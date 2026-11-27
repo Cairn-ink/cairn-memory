@@ -1,10 +1,11 @@
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, realpathSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { DatabaseSync, backup } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { toSqliteError } from "../errors.mjs";
 import { assertPrivateDirectory, byteDigest, contentSafetyInventory, entry, LegacyRefusal,
-  pinColdFile, privateFile, privateLocation, sameDirectory, syncDirectory } from "../legacy/upgrade-backup-support.mjs";
+  pinColdFile, privateLocation, publishStagedBackup, readBackupProof, sameDirectory,
+  writeBackupProof } from "../legacy/upgrade-backup-support.mjs";
 import { assertServingFilename } from "../migrate/guard.mjs";
 import { reserveSqliteFile } from "../uow.mjs";
 import { DOCUMENT_CARD_VECTOR_SCHEMA } from "./document-cards.mjs";
@@ -86,7 +87,10 @@ function sqliteReader(path) {
 /** @param {unknown} error @param {RefusalCode} fallback */
 function translate(error, fallback) {
   if (error instanceof SqliteUpgradeRefusal) throw error;
-  if (error instanceof LegacyRefusal && error.code === "legacy_unsafe_path") refuse("sqlite_upgrade_unsafe_path");
+  if (error instanceof LegacyRefusal) {
+    if (error.code === "legacy_unsafe_path") refuse("sqlite_upgrade_unsafe_path");
+    if (error.code === "legacy_backup_exists") refuse("sqlite_upgrade_backup_exists");
+  }
   if (toSqliteError(error).code === "storage_busy") refuse("sqlite_upgrade_busy");
   return refuse(fallback);
 }
@@ -99,20 +103,17 @@ export function verifySqliteUpgradeBackup({ backupDirectory, expectedStoreId }) 
     const location = backupLocation(backupDirectory);
     if (!entry(location.path)) return refuse("sqlite_upgrade_backup_partial");
     const directory = assertPrivateDirectory(location.path);
-    const proofPath = join(location.path, proofName), copyPath = join(location.path, dbName);
-    if (!entry(proofPath) || !entry(copyPath)) return refuse("sqlite_upgrade_backup_partial");
-    if (privateFile(proofPath).size > 4096n ||
-        readdirSync(location.path).sort().join(",") !== [proofName, dbName].join(",")) {
-      return refuse("sqlite_upgrade_backup_mismatch");
-    }
-    const proof = /** @type {Proof} */ (JSON.parse(readFileSync(proofPath, "utf8")));
+    const proofFile = readBackupProof(location.path, proofName, dbName);
+    if (proofFile.status === "partial") return refuse("sqlite_upgrade_backup_partial");
+    if (proofFile.status === "invalid") return refuse("sqlite_upgrade_backup_mismatch");
+    const proof = /** @type {Proof} */ (JSON.parse(proofFile.text));
     if (proof?.format !== proofFormat || proof.from !== previousVersion || proof.to !== SQLITE_PHYSICAL_VERSION ||
         typeof proof.storeId !== "string" || !proof.storeId || Object.keys(proof).length !== 6 ||
         typeof proof.logicalDigest !== "string" || !digestPattern.test(proof.logicalDigest) ||
         typeof proof.byteDigest !== "string" || !digestPattern.test(proof.byteDigest)) {
       return refuse("sqlite_upgrade_backup_mismatch");
     }
-    const file = pinColdFile(copyPath);
+    const file = pinColdFile(join(location.path, dbName));
     if (byteDigest(file.path) !== proof.byteDigest) return refuse("sqlite_upgrade_backup_mismatch");
     const db = sqliteReader(file.path);
     try {
@@ -136,10 +137,8 @@ export function verifySqliteUpgradeBackup({ backupDirectory, expectedStoreId }) 
 /** @param {DatabaseSync} source @param {ReturnType<typeof backupLocation>} destination
  * @param {string} storeId @param {string} logicalDigest
  */
-async function publishBackup(source, destination, storeId, logicalDigest) {
-  let stage = mkdtempSync(join(destination.parent, stagePrefix));
-  try {
-    assertPrivateDirectory(stage);
+function publishBackup(source, destination, storeId, logicalDigest) {
+  return publishStagedBackup(destination, stagePrefix, async stage => {
     const copyPath = join(stage, dbName);
     new DatabaseSync(copyPath).close();
     chmodSync(copyPath, 0o600);
@@ -157,21 +156,8 @@ async function publishBackup(source, destination, storeId, logicalDigest) {
     const proof = { format: proofFormat, from: previousVersion, to: SQLITE_PHYSICAL_VERSION,
       storeId, logicalDigest, byteDigest: byteDigest(copyPath, true) };
     file.check();
-    writeFileSync(join(stage, proofName), JSON.stringify(proof) + "\n", { mode: 0o600, flag: "wx", flush: true });
-    privateFile(join(stage, proofName));
-    syncDirectory(stage);
-    destination.check();
-    if (entry(destination.path)) refuse("sqlite_upgrade_backup_exists");
-    renameSync(stage, destination.path);
-    stage = "";
-    syncDirectory(destination.parent);
-  } catch (error) {
-    const code = /** @type {NodeJS.ErrnoException} */ (error)?.code;
-    if (code === "EEXIST" || code === "ENOTEMPTY") refuse("sqlite_upgrade_backup_exists");
-    throw error;
-  } finally {
-    if (stage) rmSync(stage, { recursive: true, force: true });
-  }
+    writeBackupProof(join(stage, proofName), proof);
+  });
 }
 
 /** @param {string} path @param {string} storeId @param {string} logicalDigest */
