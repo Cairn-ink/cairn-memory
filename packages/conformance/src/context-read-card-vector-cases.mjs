@@ -1,0 +1,232 @@
+import { buildDocumentCard } from "@cairn-ink/core/routing";
+import { createMemoryService } from "@cairn-ink/core/service";
+import { assemblyClock, fixtureCount, formatAssembly } from "./context-assembly-cases.mjs";
+import { check, equal, rejects, row } from "./support.mjs";
+
+/** @import { ContextCardRef, ContextReadSet, FindCandidatesInput, ReadContextInput, ReadContractStorage,
+ * ReadContextResult, Tx } from "@cairn-ink/core/ports" */
+/** @import { CaseContext, ConformanceCase } from "./index.d.mts" */
+
+const model = "test";
+const body = "Petrels navigate the open ocean.";
+const query = "seabird wayfinding";
+/** @type {ConformanceCase["needs"]} */
+const needs = ["contextRead", "documentCards", "rawArchive", "semanticRetrieval"];
+const requests = { documentCardSearch: true };
+
+/** @param {ReadContextResult} result */
+function assembledCardIds(result) {
+  return result.assembly.items.map(({ ref }) => {
+    check(ref.type === "card", "Expected an assembled card");
+    return ref.id;
+  });
+}
+
+/** @param {CaseContext} ctx */
+function fixture(ctx) {
+  const storage = /** @type {ReadContractStorage} */ (ctx.adapter);
+  const { contextRead, documentCards, raw, uow } = storage;
+  if (!contextRead?.cardVector) return;
+  check(documentCards && raw?.fenceSession, "Expected card and Raw ports");
+  const fenceSession = raw.fenceSession.bind(raw);
+  const archive = raw.archive.bind(raw);
+  const putCard = documentCards.put.bind(documentCards);
+  const { cardVector } = contextRead;
+  const scope = ctx.scope(null);
+  /** @type {ContextReadSet} */
+  const set = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [1] };
+  /** @type {FindCandidatesInput} */
+  const input = { query, types: ["card"], intent: "current", semantic: true };
+  const embedding = { vector: Float32Array.from(ctx.vec(0)), model };
+  const controls = { calls: 0, model, staleRow: /** @type {{ ref: ContextCardRef, distance: number } | undefined} */ (undefined),
+    continuing: false, withholdId: /** @type {string | undefined} */ (undefined), withholdAfterRanking: false };
+  /** @type {WeakSet<Tx>} */
+  const lexicalTransactions = new WeakSet();
+  /** @type {WeakSet<Tx>} */
+  const withheldTransactions = new WeakSet();
+  const service = createMemoryService({
+    storage: {
+      ...storage,
+      documentCards: { ...documentCards, async visibilityInputs(tx, ...args) {
+        check(documentCards.visibilityInputs, "Expected the card loader");
+        const inputs = await documentCards.visibilityInputs(tx, ...args);
+        const withhold = controls.withholdAfterRanking ? !lexicalTransactions.has(tx) : withheldTransactions.has(tx);
+        return withhold ? inputs.map((input, i) =>
+          args[1][i]?.id === controls.withholdId ? null : input) : inputs;
+      } },
+      contextRead: {
+        ...contextRead,
+        lexical(tx, ...args) {
+          lexicalTransactions.add(tx);
+          return contextRead.lexical(tx, ...args);
+        },
+        async cardVector(tx, ...args) {
+          controls.calls++;
+          equal(args[3], 24, "Card and memory retrieval use the same horizon");
+          check(lexicalTransactions.has(tx) || controls.continuing, "Card vectors share the lexical transaction");
+          const result = await cardVector.call(contextRead, tx, ...args);
+          if (controls.withholdId) withheldTransactions.add(tx);
+          return controls.staleRow ? { ...result, rows: [controls.staleRow, ...result.rows] } : result;
+        },
+      },
+    },
+    clock: assemblyClock(), config: {}, gate: { async assertOpen() {} }, tokens: { countTokens: () => 0 },
+    embedQuery: { async embedQuery() { return { ...embedding, model: controls.model }; } },
+    contextReadFormat: formatAssembly, contextReadCounter: { count: fixtureCount },
+  });
+  const { findCandidates, readContext } = service;
+  check(findCandidates && readContext, "Expected Context Read methods");
+  /** @template T @param {(tx: Tx) => Promise<T>} fn */
+  const write = fn => uow.run(ctx.owner, { pauseLock: true }, fn);
+  /** @param {Parameters<typeof putCard>[2]} card @param {Parameters<typeof putCard>[3]} [vector] */
+  const put = (card, vector) => write(tx => putCard(tx, scope, card, vector));
+  /** @param {string} id @param {Parameters<typeof putCard>[3] | null} [vector] */
+  async function manual(id, vector = embedding) {
+    /** @type {Parameters<typeof putCard>[2]} */
+    const card = { id, scope, origin: "manual", title: "Migration", body, contentHash: await ctx.hash(body),
+      date: null, sourceMessage: null, sourceMemories: [], sentences: [], stale: [] };
+    await put(card, vector ?? undefined);
+    return card;
+  }
+  async function router() {
+    const sourceMessage = { client: "fixture", sessionId: "source", messageId: "turn" };
+    const message = { id: sourceMessage.messageId, role: /** @type {const} */ ("user"), content: body, occurredAtMs: 1 };
+    const { client, sessionId } = sourceMessage;
+    await write(tx => archive(tx, { scope, client, sessionId, eventId: "turn", payloadDigest: "a".repeat(64) }, [message]));
+    const canonicalSessionKey = ctx.harness.hashSessionKey?.(sourceMessage.client, sourceMessage.sessionId) ?? sourceMessage.sessionId;
+    const { card } = await buildDocumentCard(message, { scope, client: sourceMessage.client, canonicalSessionKey });
+    check(card, "Expected a routed card");
+    await put({ id: card.id, scope, origin: "router", title: card.title, body: card.body, contentHash: await ctx.hash(card.body),
+      date: card.date, sourceMessage, sourceMemories: [], sentences: [], stale: [] }, embedding);
+    return sourceMessage;
+  }
+  /** @param {Parameters<typeof fenceSession>[2]} source */
+  const forget = source => write(tx => fenceSession(tx, scope, source));
+  /** @param {Partial<FindCandidatesInput>} [overrides] */
+  const find = overrides => findCandidates(set, { ...input, ...overrides });
+  /** @param {Partial<ReadContextInput>} [overrides] */
+  const read = overrides => readContext(set, { ...input, raw: false, ...overrides });
+  /** @param {number} [depth] */
+  const vectors = (depth = 24) => uow.run(ctx.owner, { readOnly: true },
+    tx => cardVector.call(contextRead, tx, set, embedding.vector, model, depth, {}));
+  return { controls, scope, storage, write, put, manual, router, forget, find, read, vectors };
+}
+
+/** @type {readonly ConformanceCase[]} */
+export const contextReadCardVectorCases = [
+  {
+    id: "T-CONTEXT-CARD-VECTOR-1",
+    title: "finds a vector-only paraphrase and merges distances with canonical ties",
+    needs, requests,
+    async run(ctx) {
+      const f = fixture(ctx);
+      if (!f) return;
+      for (const id of ["\u{10000}", "\uE000"]) await f.manual(id);
+      equal((await f.find({ semantic: false })).items, [], "The paraphrase has no lexical hits");
+      equal((await f.find({ intent: "history" })).items, [], "History excludes semantic cards");
+      equal(f.controls.calls, 0, "Disabled and history reads do not scan card vectors");
+      const cardOnly = await f.find();
+      equal(cardOnly.channels.semantic.state, "ready", "Complete non-empty cards are ready");
+      equal(cardOnly.coverage.byType.card, {
+        eligible: 2, indexed: 2, embedded: 2, scanned: 2, embeddedFraction: 1, scannedFraction: 1,
+      }, "Card coverage records the scan");
+      equal(cardOnly.items.map(({ ref, channels }) => [ref.id, channels.lexical, channels.semantic]),
+        [["\uE000", null, { rank: 1, rawScore: 1 }], ["\u{10000}", null, { rank: 2, rawScore: 1 }]],
+        "Equal card scores use ascending UTF-8 IDs");
+      await f.manual("distant", { model, vector: ctx.vec(1) });
+      for (const [text, distance] of /** @type {const} */ ([["A map with a compass.", 0], ["A chart with bearings.", 0.5]])) {
+        const memory = await row(ctx, text, distance);
+        await f.write(tx => f.storage.memories.insert(tx, f.scope, memory, [], 1));
+      }
+      const mixed = await f.find({ types: ["memory", "card"] });
+      equal(mixed.items.map(({ ref }) => ref.type), ["card", "card", "memory", "memory", "card"],
+        "Distances order both types and cards sort first when distance and namespace tie");
+      equal(mixed.coverage.depths.semantic, 5, "Depth counts both types");
+      const calls = f.controls.calls;
+      const memoryOnly = await f.find({ types: ["memory"] });
+      equal(f.controls.calls, calls, "A memory-only read never scans card vectors");
+      equal(memoryOnly.items.map(({ ref }) => ref.type), ["memory", "memory"], "A memory-only read excludes cards");
+      const unembedded = await row(ctx, "Drifting samples measure currents.");
+      await f.write(tx => f.storage.memories.insert(tx, f.scope, unembedded, [], 1));
+      const cardsWithIncompleteMemory = await f.find({ types: ["memory", "card"] });
+      equal(cardsWithIncompleteMemory.items.map(({ ref }) => ref.type), ["card", "card", "card"],
+        "Complete cards can contribute while incomplete memory vectors are withheld");
+    },
+  },
+  {
+    id: "T-CONTEXT-CARD-VECTOR-2",
+    title: "rejects forgotten-source vectors even when the port returns a retained row",
+    needs, requests,
+    async run(ctx) {
+      const f = fixture(ctx);
+      if (!f) return;
+      const source = await f.router();
+      const visible = await f.manual("visible");
+      const before = await f.vectors();
+      const forgotten = before.rows.find(({ ref }) => ref.id !== visible.id);
+      check(forgotten, "The source-backed card starts visible");
+      await f.forget(source);
+      equal((await f.vectors()).coverage, { eligible: 1, embedded: 1, complete: true },
+        "Forgotten-source cards are excluded from adapter coverage");
+      f.controls.staleRow = forgotten;
+      equal((await f.find()).items.map(({ ref }) => ref.id), [visible.id], "Find rechecks the stale card row");
+      equal(assembledCardIds(await f.read()), [visible.id], "Assembly withholds forgotten cards");
+    },
+  },
+  {
+    id: "T-CONTEXT-CARD-VECTOR-3",
+    title: "uses no rows from an incomplete card part and ignores stale vectors and other models",
+    needs, requests,
+    async run(ctx) {
+      const f = fixture(ctx);
+      if (!f) return;
+      const updated = await f.manual("updated");
+      const usable = await f.manual("usable");
+      const changed = "Gannets plunge after fish.";
+      equal((await f.put({ ...updated, body: changed, contentHash: await ctx.hash(changed) })).status, "replaced",
+        "The card body changes without a replacement embedding");
+      const partial = await f.vectors();
+      equal(partial.rows.map(({ ref }) => ref.id), [usable.id], "The old body vector is gone");
+      equal(partial.coverage, { eligible: 2, embedded: 1, complete: false }, "A stale vector leaves coverage incomplete");
+      const incomplete = await f.find();
+      equal(incomplete.items, [], "Incomplete card coverage contributes no rows");
+      equal(incomplete.coverage.byType.card, {
+        eligible: 2, indexed: 2, embedded: 1, scanned: 2, embeddedFraction: 0.5, scannedFraction: 1,
+      }, "Coverage reports examined and usable cards independently");
+      equal(incomplete.coverage.depths.semantic, 0, "An incomplete card part contributes zero semantic depth");
+      const memory = await row(ctx, "A compass works without a satellite.");
+      await f.write(tx => f.storage.memories.insert(tx, f.scope, { ...memory, embedding: { model, vector: ctx.vec(0) } }, [], 1));
+      const mixed = await f.find({ types: ["memory", "card"] });
+      equal(mixed.items.map(({ ref }) => ref.type), ["memory"], "Incomplete cards stay out of a ready memory channel");
+      f.controls.model = "another-model";
+      const wrongModel = await f.find();
+      equal(wrongModel.items, [], "Another model's embedding is unused");
+      equal(wrongModel.coverage.byType.card?.embedded, null, "Zero usable vectors preserve lexical diagnostics");
+    },
+  },
+  {
+    id: "T-CONTEXT-CARD-VECTOR-4",
+    title: "assembles vector-only cards and rechecks a retained cursor page",
+    needs, requests,
+    async run(ctx) {
+      const f = fixture(ctx);
+      if (!f) return;
+      for (const id of ["first", "second"]) await f.manual(id);
+      const first = await f.find({ limit: 1 });
+      check(first.nextCursor, "Expected a continuation for a vector-only ranking");
+      const cursor = first.nextCursor;
+      equal(assembledCardIds(await f.read()), ["first", "second"],
+        "Assembly hydrates both semantic-only cards");
+      f.controls.continuing = true;
+      equal((await f.find({ cursor })).items.map(({ ref }) => ref.id), ["second"], "The cursor resumes a semantic ranking");
+      // The first card keeps the channel ready while the retained page is rechecked.
+      f.controls.withholdId = "second";
+      await rejects(() => f.find({ cursor }), "cursor_stale");
+      f.controls.continuing = false;
+      f.controls.withholdAfterRanking = true;
+      const read = await f.read();
+      equal(read.diagnostics.candidates.count, 2, "Both cards reached assembly");
+      equal(assembledCardIds(read), ["first"], "Assembly rechecks visibility after ranking");
+    },
+  },
+];
