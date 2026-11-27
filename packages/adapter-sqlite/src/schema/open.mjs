@@ -6,7 +6,7 @@ import { assertMigrationComplete, assertServingFilename } from "../migrate/guard
 import { readMigratedControls } from "../migrate/capture-controls.mjs";
 import { openAdapterUnitOfWork } from "../uow.mjs";
 import { CONTEXT_READ_TABLES, installContextReadSchema } from "./context-read.mjs";
-import { DOCUMENT_CARD_TABLES, DOCUMENT_CARD_VECTOR_SCHEMA, DOCUMENT_CARD_VECTOR_TABLE } from "./document-cards.mjs";
+import { DOCUMENT_CARD_TABLES, DOCUMENT_CARD_VECTOR_TABLE } from "./document-cards.mjs";
 import { INSPECT_TABLES, installInspectSchema } from "./inspect.mjs";
 import { INITIALIZE_STORE, SQLITE_APPLICATION_ID, SQLITE_PHYSICAL_VERSION, STORAGE_SCHEMA } from "./layout.mjs";
 import { PLACEMENT_RELATION_TABLES } from "./placement-relations.mjs";
@@ -20,7 +20,7 @@ const layoutTables = [
   "cairn_raw_messages", "cairn_raw_fences", "cairn_raw_anchors",
   "cairn_migrated_raw_privacy", "cairn_migrated_safety", "cairn_migrated_raw_maps",
 ];
-const previousVersion = 9;
+export const previousVersion = 9;
 
 /** @param {Reader} db */
 function readSessionHashKey(db) {
@@ -37,7 +37,7 @@ function readSessionHashKey(db) {
 /** Return the session hash key for an attested store, or null for an empty store.
  * @param {Reader} db
  */
-function classifyStore(db) {
+export function classifyStore(db) {
   const app = db.prepare("PRAGMA application_id").get()?.application_id;
   const version = db.prepare("PRAGMA user_version").get()?.user_version;
   if (db.prepare("PRAGMA encoding").get()?.encoding !== "UTF-8") throw new CoreError("storage_error");
@@ -88,45 +88,18 @@ export function preflight(filename) {
   }
 }
 
-/** @param {DatabaseSync} db */
-function upgradeStore(db) {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const existing = classifyStore(db);
-    if (!existing) throw new CoreError("storage_error");
-    const { version, ...identity } = existing;
-    db.exec("PRAGMA secure_delete = ON");
-    if (version === previousVersion) {
-      db.exec(DOCUMENT_CARD_VECTOR_SCHEMA + `PRAGMA user_version = ${SQLITE_PHYSICAL_VERSION}`);
-    }
-    db.exec("COMMIT");
-    return identity;
-  } catch (error) {
-    if (db.isTransaction) db.exec("ROLLBACK");
-    throw error;
-  }
-}
-
 /** @param {string} filename */
 export async function openStorage(filename) {
   let prior;
   try {
     prior = preflight(filename);
+    if (prior === previousVersion) throw new CoreError("storage_error");
     if (prior === undefined) {
       new DatabaseSync(filename).close();
       chmodSync(filename, 0o600);
     }
   } catch (error) {
     throw toSqliteError(error);
-  }
-  if (prior === previousVersion) {
-    const initialized = /** @type {{ identity?: ReturnType<typeof upgradeStore> }} */ ({});
-    const connection = openAdapterUnitOfWork(filename, db => { initialized.identity = upgradeStore(db); });
-    if (!initialized.identity) {
-      await connection.close();
-      throw new CoreError("internal_error");
-    }
-    return { ...connection, ...initialized.identity };
   }
   const connection = openAdapterUnitOfWork(filename);
   const owner = "schema";
