@@ -576,6 +576,23 @@ export interface ContextReadStore extends ReadIdentityPort {
     amendment: Pick<DocumentCardAmendment, "sourceMessage" | "quote">): Promise<
     Pick<Parameters<typeof documentCardAmendmentVisible>[0], "source" | "sourceIdentity"> | null
   >;
+  /**
+   * Optional card vectors for the semantic channel, read in this read snapshot.
+   * Eligible cards are the read set's cards that pass the same visibility verdict as
+   * the lexical card channel; a hidden, purged or tombstoned card, or one with a
+   * forgotten or withheld source, is neither eligible nor returned. A usable vector was
+   * stored for `model` at the current card search text version and at the card's current
+   * content hash, with the query's dimension count; any other stored vector is ignored.
+   * Rows carry the card's qualified ref at its current revision and body revision, ordered
+   * by distance ascending, then updatedAtUs descending, then id descending by UTF-8 bytes,
+   * at most `depth` rows. `complete` is `embedded === eligible`; Core uses the rows only
+   * when it is true.
+   */
+  cardVector?(tx: Tx, readSet: ContextReadSet, query: Float32Array, model: string, depth: number,
+    options: CallOptions): Promise<{
+      rows: readonly { ref: ContextCardRef; distance: number }[];
+      coverage: { eligible: number; embedded: number; complete: boolean };
+    }>;
   readonly raw?: ContextRawReadStore;
 }
 
