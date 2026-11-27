@@ -71,6 +71,10 @@ function fixture(ctx) {
       },
     },
     clock: assemblyClock(), config: {}, gate: { async assertOpen() {} }, tokens: { countTokens: () => 0 },
+    model: { model: "unused", contextWindow: 1, countTokens: () => 0,
+      async call() { throw new Error("Unexpected model call"); } },
+    embedder: { model, dimensions: embedding.vector.length,
+      async embed() { throw new Error("Unexpected passage embedding"); } },
     embedQuery: { async embedQuery() { return { ...embedding, model: controls.model }; } },
     contextReadFormat: formatAssembly, contextReadCounter: { count: fixtureCount },
   });
