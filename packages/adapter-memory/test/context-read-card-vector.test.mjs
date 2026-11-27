@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { CASES, runCase } from "@cairn-ink/conformance";
+import { createMemoryService } from "@cairn-ink/core/service";
+import { createContextReadStore } from "../src/context-read.mjs";
+import { createDocumentCardStore } from "../src/document-cards.mjs";
+import { createFactMatcher } from "../src/fact-match.mjs";
+import { createMemoryAdapter } from "../src/index.mjs";
+import { createCardVisibilityInputs } from "../src/retrieval.mjs";
+import { createUnitOfWork } from "../src/unit-of-work.mjs";
+
+const factory = {
+  name: "memory-context-card-vector",
+  async open({ capabilities }) {
+    const adapter = createMemoryAdapter({ capabilities });
+    assert.equal(typeof adapter.contextRead?.cardVector, "function");
+    return {
+      adapter, harness: adapter.harness, nativeErrorMap: adapter.nativeErrorMap,
+      busyNativeCodes: [], embeddingDimensions: null, sessionRefs: "plain", async close() {},
+    };
+  },
+};
+
+const cases = CASES.filter(({ id }) => id.startsWith("T-CONTEXT-CARD-VECTOR-"));
+assert.equal(cases.length, 4);
+for (const candidate of cases) {
+  test(`${candidate.id} ${candidate.title}`, async () => {
+    assert.equal(await runCase(factory, candidate), null);
+  });
+}
+
+const scope = { owner: "fixture-owner", namespace: null };
+const set = { owner: scope.owner, namespaces: [null], accessGenerations: [1] };
+const model = "fixture";
+const vector = Float32Array.of(1, 0);
+
+function card(id) {
+  return { id, scope, origin: "manual", title: "Notebook", body: "The petrel patrols the coast.",
+    contentHash: id, date: null, sourceMessage: null, sourceMemories: [], sentences: [], stale: [] };
+}
+
+test("the card vector port orders by distance, newest write, and descending UTF-8 ID before depth", async () => {
+  let now = 1;
+  const adapter = createMemoryAdapter({ now: () => now, capabilities: {
+    contextRead: true, documentCards: true, documentCardSearch: true, semanticRetrieval: true,
+  } });
+  const put = (id, vector) => adapter.uow.run(scope.owner, { pauseLock: true }, tx =>
+    adapter.documentCards.put(tx, scope, card(id), { model, vector }));
+  await put("nearest", vector);
+  await put("older", [0, 1]);
+  now = 2;
+  await put("\uE000", [0, 1]);
+  await put("\u{10000}", [0, 1]);
+  const result = await adapter.uow.run(scope.owner, { readOnly: true }, tx =>
+    adapter.contextRead.cardVector(tx, set, vector, model, 3, {}));
+  assert.deepEqual(result, {
+    rows: [["nearest", 0], ["\u{10000}", 1], ["\uE000", 1]].map(([id, distance]) => ({
+      ref: { type: "card", scope, id, revision: 1, bodyRevision: 1 }, distance,
+    })),
+    coverage: { eligible: 4, embedded: 4, complete: true },
+  });
+});
+
+test("when retained, an embedding with the wrong hash, text version, or dimensions is unusable", async () => {
+  const now = () => 1;
+  const work = createUnitOfWork({}, now, false);
+  const matchFacts = createFactMatcher(false);
+  const { cardVisibilityInput, amendmentWithheld } = createCardVisibilityInputs(matchFacts, { async userKey() { return null; } });
+  const cards = createDocumentCardStore(work.port, now, cardVisibilityInput, amendmentWithheld, true);
+  const store = createContextReadStore(work, matchFacts, async () => [], undefined, cards);
+  const candidates = ["broken-hash", "old-version", "wrong-dimensions", "current"];
+  for (const id of candidates) {
+    await work.uow.run(scope.owner, { pauseLock: true }, tx => cards.put(tx, scope, card(id),
+      { model, vector: id === "wrong-dimensions" ? [1, 0, 0] : vector }));
+  }
+  await work.uow.run(scope.owner, {}, tx => work.port(tx, scope, true, (state) => {
+    const entries = state.documentCards.get(scope.namespace);
+    entries.get("broken-hash").card.contentHash = "new-hash";
+    entries.get("old-version").embedding.textVersion--;
+  }));
+  const result = await work.uow.run(scope.owner, { readOnly: true }, tx =>
+    store.cardVector(tx, set, vector, model, 4, {}));
+  assert.deepEqual(result.coverage, { eligible: 4, embedded: 1, complete: false });
+  assert.deepEqual(result.rows.map(({ ref }) => ref.id), ["current"]);
+});
+
+test("automatic card retrieval and cursors work without a memory vector port", async () => {
+  const adapter = createMemoryAdapter({ capabilities: {
+    contextRead: true, documentCards: true, documentCardSearch: true, semanticRetrieval: true,
+  } });
+  const { vector: memoryVector, ...storage } = adapter;
+  assert.ok(memoryVector);
+  let calls = 0;
+  const { findCandidates } = createMemoryService({
+    storage, config: {}, tokens: { countTokens: () => 0 }, gate: { async assertOpen() {} },
+    clock: { nowMs: Date.now, monotonicMs: () => performance.now(), async sha256Hex() {}, async hmacHex() {} },
+    embedQuery: { async embedQuery() { calls++; return { model, vector }; } },
+  });
+  const input = { query: "seabird", types: ["card"], intent: "current", limit: 1 };
+  const zero = await findCandidates(set, input);
+  assert.equal(zero.channels.semantic.state, "disabled");
+  assert.equal(zero.trace.requested, "lexical");
+  for (const id of ["first", "second"]) {
+    await adapter.uow.run(scope.owner, { pauseLock: true },
+      tx => adapter.documentCards.put(tx, scope, card(id), { model, vector }));
+  }
+  const first = await findCandidates(set, input);
+  assert.equal(first.trace.requested, "hybrid");
+  assert.ok(first.nextCursor);
+  const second = await findCandidates(set, { ...input, cursor: first.nextCursor });
+  assert.deepEqual(second.items.map(({ ref }) => ref.id), ["second"]);
+  assert.equal(calls, 3);
+});

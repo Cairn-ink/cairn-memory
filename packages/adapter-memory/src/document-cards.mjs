@@ -241,7 +241,7 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
           requireString(embedding.model);
           indexedEmbedding = {
             model: embedding.model, vector: readEmbedding(embedding.vector, "passage"),
-            textVersion: DOCUMENT_CARD_SEARCH_TEXT_VERSION,
+            textVersion: DOCUMENT_CARD_SEARCH_TEXT_VERSION, contentHash: copy.contentHash,
           };
           if (!indexedEmbedding.vector.length) throw new CoreError("invalid_input");
         }
