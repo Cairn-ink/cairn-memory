@@ -1,5 +1,6 @@
 import { canonicalKey, COMPACT_RRF_PRESETS, compareUtf8, CoreError, createBM25, rankScores } from "@cairn-ink/core";
 import { DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardSearchText, visibleDocumentCardRows } from "@cairn-ink/core/routing";
+import { cardEmbedding } from "./document-cards.mjs";
 import { cosineDistance } from "./cosine.mjs";
 import { createReceiptReadSafety } from "./receipt-read-safety.mjs";
 import { readEmbedding, validateLimit } from "./validation.mjs";
@@ -239,8 +240,10 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
           const visible = await visibleCards(tx, state, readSet);
           if (signal?.aborted) throw new CoreError("index_unavailable");
           const rows = [];
-          for (const { qualified: ref, card, entry: { embedding, updatedAtUs, createdAtMs } } of visible) {
-            if (embedding?.model !== model || embedding.textVersion !== DOCUMENT_CARD_SEARCH_TEXT_VERSION ||
+          for (const { qualified: ref, card, entry } of visible) {
+            const embedding = cardEmbedding(entry, model);
+            const { updatedAtUs, createdAtMs } = entry;
+            if (embedding?.textVersion !== DOCUMENT_CARD_SEARCH_TEXT_VERSION ||
                 embedding.contentHash !== card.contentHash || embedding.vector.length !== queryVector.length) continue;
             rows.push({ ref, distance: cosineDistance(queryVector, embedding.vector) ?? 1,
               updatedAtUs: updatedAtUs ?? BigInt(createdAtMs) * 1000n });

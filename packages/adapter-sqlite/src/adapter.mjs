@@ -76,7 +76,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     migratedRaw && hashSessionKey, () => cardVector?.clear());
   const documentCards = flags.documentCards ? handleWriteRejections(
     /** @type {Required<typeof cards.store>} */ (cards.store),
-    ["put", "linkMemories", "amend", "hideAmendment", "hide", "hideWhere", "purgeById", "markStale"]) : undefined;
+    ["put", "putEmbedding", "linkMemories", "amend", "hideAmendment", "hide", "hideWhere", "purgeById", "markStale"]) : undefined;
   const loadCards = documentCards && cards.visibilityInputs;
   const cardVector = flags.contextRead && loadCards ? createContextCardVector(port, loadCards, monotonicMs) : undefined;
   const placement = flags.placement ? handleWriteRejections(createTopicStore(port, index, visibility, now ?? Date.now, topicOptions,
