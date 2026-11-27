@@ -1,18 +1,20 @@
 import { advanceCardGeneration, cardColumns, cardWhere, copyCardSource, decodeCard, decodeCardAmendment,
-  readCardAmendments, readCardLinks, readCardRow, readCardSource, sourceKeys, unionCardLinks,
+  deleteCardVectors, encodeCardVector, putCardVector, readCardAmendments, readCardLinks, readCardRow, readCardSource, sourceKeys, unionCardLinks,
   writeCardLinks } from "./document-card-rows.mjs";
 import { decodeJson, readEntry } from "./memory-rows.mjs";
 import { opaqueSessionHash } from "./migrate/raw-privacy.mjs";
 import { exactScope, placementPort } from "./placement-visibility.mjs";
 import { copySession } from "./raw-rows.mjs";
-import { invalidInput, scopeKey, validateId, writeTime } from "./storage-values.mjs";
+import { invalidInput, ownerKey, scopeKey, validateId, writeTime } from "./storage-values.mjs";
 import { memoryCorrectionEvidence, readFacts } from "./suppressions.mjs";
 
-/** @import { DocumentCardHideSelector, DocumentCardSourceMessage, DocumentCardStore, Scope, StoredDocumentCardRecord, Tx } from "@cairn-ink/core/ports" */
+/** @import { DocumentCardHideSelector, DocumentCardSourceMessage, DocumentCardStore, ItemRef, Scope, StoredDocumentCardRecord, Tx } from "@cairn-ink/core/ports" */
 /** @import { CardWrite } from "./document-card-rows.mjs" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @typedef {ReturnType<typeof import("./document-card-visibility.mjs").createCardVisibility>} Visibility */
 /** @typedef {ReturnType<typeof import("./index-revisions.mjs").createIndexRevisions>} Index */
+/** @typedef {Parameters<NonNullable<DocumentCardStore<StoredDocumentCardRecord>["visibilityInputs"]>>[3] &
+ * { stopped?: () => boolean }} VisibilityOptions */
 /** @typedef {{ cards: Set<string>, amendments: Map<string, Set<string>> }} Selection */
 
 const write = { write: true };
@@ -133,6 +135,7 @@ function hideSelection(db, scope, selected, reason, erase, dropPlacement) {
     const cardSelected = selected.cards.has(id);
     if (cardSelected) {
       card.run(state, reason, ...keys, id);
+      deleteCardVectors(db, scope, id);
       if (parent.state === "active") hidden++;
       dropPlacement?.(db, scope, id);
       if (erase) {
@@ -160,14 +163,16 @@ function hideSelection(db, scope, selected, reason, erase, dropPlacement) {
 /** @param {Port} port @param {Index} index @param {Visibility} visibility @param {() => number} now
  * @param {(db: Connection, scope: Scope, id: string) => unknown} dropPlacement
  * @param {import("./suppressions.mjs").SessionHasher} [legacyHashSession]
+ * @param {() => void} [invalidateCardVectors]
  */
-export function createDocumentCards(port, index, visibility, now, dropPlacement, legacyHashSession) {
+export function createDocumentCards(port, index, visibility, now, dropPlacement, legacyHashSession, invalidateCardVectors) {
   const access = placementPort(port);
 
   /** @param {Connection} db @param {Tx} tx @param {Scope} scope */
   function changed(db, tx, scope) {
     advanceCardGeneration(db, scope);
     index.advanceDerived(db, tx);
+    invalidateCardVectors?.();
   }
 
   /** @param {Connection} db @param {Scope} scope @param {NonNullable<ReturnType<typeof readCardRow>>} row
@@ -187,9 +192,32 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
     return { hidden: result.hidden };
   }
 
+  /** @param {Tx} tx @param {Scope} callerScope @param {readonly ItemRef[]} refs @param {VisibilityOptions} [options] */
+  function visibilityInputs(tx, callerScope, refs, { newCard, stopped } = {}) {
+    return access(tx, callerScope, {}, (db, scope) => {
+      // Raw is always available on SQLite. Provider refreshes with
+      // requireRaw: false still use the same live evidence for existing cards.
+      const build = visibility.inputReader(db, scope);
+      return Array.from({ length: refs.length }, (_, i) => {
+        if (stopped?.()) return null;
+        try {
+          const ref = refs[i];
+          if (ref?.type !== "card" || ref.namespace !== scope.namespace || typeof ref.id !== "string" ||
+              !ref.id || /[\u0000\uD800-\uDFFF]/u.test(ref.id)) return null;
+          const row = readCardRow(db, scope, ref.id);
+          if (!row && newCard?.card.id === ref.id && newCard.card.scope.owner === scope.owner &&
+              newCard.card.scope.namespace === scope.namespace) return structuredClone(newCard);
+          return row?.state === "active" ? build(decodeCard(db, scope, row)) : null;
+        } catch {
+          return null;
+        }
+      });
+    });
+  }
+
   /** @type {DocumentCardStore<StoredDocumentCardRecord>} */
   const store = {
-    put(tx, callerScope, input) {
+    put(tx, callerScope, input, embedding) {
       return access(tx, callerScope, write, (db, scope) => {
         const { id, title, body, contentHash, date, sourceMessage, origin, sentences, stale } = input;
         validateId(id);
@@ -199,10 +227,15 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
             (origin !== undefined && origin !== "router" && origin !== "manual" && origin !== "import") ||
             !Array.isArray(sentences) || !Array.isArray(stale)) invalidInput();
         const existing = readCardRow(db, scope, id);
+        const vector = embedding === undefined ? undefined : encodeCardVector(embedding);
         if (existing && existing.state !== "active") return { status: "tombstoned" };
         const incoming = unionCardLinks(input.sourceMemories);
         rejectFutureLinks(db, scope, incoming);
-        if (existing?.content_hash === contentHash) return { status: "unchanged" };
+        if (existing?.content_hash === contentHash && existing.body === body && existing.title === title) {
+          if (vector && !visibility.vectorSourceReader(db, scope)(decodeCard(db, scope, existing)) &&
+              putCardVector(db, scope, id, contentHash, vector)) changed(db, tx, scope);
+          return { status: "unchanged" };
+        }
         const source = sourceMessage === null ? null : copyCardSource(sourceMessage);
         const oldOrigin = existing ? existing.origin : origin ?? null;
         if ((source === null) !== (oldOrigin === "import" || oldOrigin === "manual")) invalidInput();
@@ -227,7 +260,12 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
             time.updatedAtMs, time.updatedAtUs, JSON.stringify(history));
         replaceSources(db, scope, { id, sourceMessage: source, sentences: bound });
         writeCardLinks(db, scope, id, links);
-        if (existing) dropPlacement?.(db, scope, id);
+        if (existing) {
+          deleteCardVectors(db, scope, id);
+          dropPlacement?.(db, scope, id);
+        }
+        if (vector && !visibility.vectorSourceReader(db, scope)({ sourceMessage: source, sentences: bound,
+          sourceMemories: links })) putCardVector(db, scope, id, contentHash, vector);
         changed(db, tx, scope);
         return { status: existing ? "replaced" : "inserted" };
       });
@@ -248,6 +286,8 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
           return { status: "unchanged" };
         }
         writeCardLinks(db, scope, id, next);
+        if (db.prepare(`SELECT 1 FROM cairn_document_card_vectors WHERE ${cardWhere} LIMIT 1`).get(...scopeKey(scope), id) &&
+            visibility.vectorSourceReader(db, scope)(decodeCard(db, scope, row))) deleteCardVectors(db, scope, id);
         changeRevision(db, scope, id);
         changed(db, tx, scope);
         return { status: "linked" };
@@ -363,26 +403,7 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
       });
     },
 
-    visibilityInputs(tx, callerScope, refs, { newCard } = {}) {
-      return access(tx, callerScope, {}, (db, scope) => {
-        // Raw is always available on SQLite. Provider refreshes with
-        // requireRaw: false still use the same live evidence for existing cards.
-        const build = visibility.inputReader(db, scope);
-        return Array.from({ length: refs.length }, (_, i) => {
-          try {
-            const ref = refs[i];
-            if (ref?.type !== "card" || ref.namespace !== scope.namespace || typeof ref.id !== "string" ||
-                !ref.id || /[\u0000\uD800-\uDFFF]/u.test(ref.id)) return null;
-            const row = readCardRow(db, scope, ref.id);
-            if (!row && newCard?.card.id === ref.id && newCard.card.scope.owner === scope.owner &&
-                newCard.card.scope.namespace === scope.namespace) return structuredClone(newCard);
-            return row?.state === "active" ? build(decodeCard(db, scope, row)) : null;
-          } catch {
-            return null;
-          }
-        });
-      });
-    },
+    visibilityInputs,
   };
 
   /** @param {Connection} db @param {Tx} tx @param {Scope} scope
@@ -419,5 +440,30 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
     hide(db, tx, scope, selection, "source_memory_forgotten", true);
   }
 
-  return { store, purgeSources, purgeForgottenSpan, purgeErasedMemory };
+  /** @param {Connection} db @param {string} owner */
+  function eraseWithheldSourceVectors(db, owner) {
+    // A forgotten Raw root can withhold a source in a different namespace.
+    const rows = db.prepare(`SELECT DISTINCT v.namespace_key, v.card_id AS id
+      FROM cairn_document_card_vectors v WHERE v.owner_id = ? AND (
+      EXISTS (SELECT 1 FROM cairn_document_card_sources s WHERE
+        (s.owner_id, s.namespace_key, s.card_id) = (v.owner_id, v.namespace_key, v.card_id)) OR
+      EXISTS (SELECT 1 FROM cairn_document_card_memories m WHERE
+        (m.owner_id, m.namespace_key, m.card_id) = (v.owner_id, v.namespace_key, v.card_id)))
+      ORDER BY v.namespace_key, v.card_id`).all(ownerKey(owner));
+    /** @type {{ key: import("node:sqlite").SQLOutputValue, scope: Scope,
+     * withheld: ReturnType<Visibility["vectorSourceReader"]> } | undefined} */
+    let current;
+    for (const { namespace_key, id } of rows) {
+      if (!current || current.key !== namespace_key) {
+        const scope = { owner, namespace: /** @type {Scope["namespace"]} */ (decodeJson(namespace_key)) };
+        current = { key: namespace_key, scope, withheld: visibility.vectorSourceReader(db, scope) };
+      }
+      const row = readCardRow(db, current.scope, String(id));
+      if (row?.state !== "active" || current.withheld(decodeCard(db, current.scope, row))) {
+        deleteCardVectors(db, current.scope, String(id));
+      }
+    }
+  }
+
+  return { store, visibilityInputs, purgeSources, purgeForgottenSpan, purgeErasedMemory, eraseWithheldSourceVectors };
 }

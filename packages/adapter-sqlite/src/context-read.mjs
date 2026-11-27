@@ -1,20 +1,27 @@
 import { CoreError } from "@cairn-ink/core";
+import { visibleSqliteCardRows } from "./context-lexical.mjs";
 import { contextDeadline, contextEpochs, namespaceCardGenerations, namespaceEpochs } from "./context-read-state.mjs";
 import { addressReceipt, exactReceiptTurn, reconcileRawInventory, withRawEvidence } from "./context-raw-read.mjs";
-import { readCardLinks, readCardRow } from "./document-card-rows.mjs";
+import { decodeCardVector, DOCUMENT_CARD_SEARCH_TEXT_VERSION, readCardLinks, readCardRow } from "./document-card-rows.mjs";
 import { anchorsVisible, receiptProjector, storedEvidence } from "./inspect.mjs";
 import { decodeJson, readEntry } from "./memory-rows.mjs";
 import { readRawRow } from "./raw-rows.mjs";
-import { scopeKey } from "./storage-values.mjs";
+import { compareNamespaces, compareStrings } from "./retrieval-snapshot.mjs";
+import { keepBest } from "./retrieval.mjs";
+import { invalidInput, scopeKey } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
 
-/** @import { ContextEvidenceRow, ContextReadFields, ContextReadStore, ContextReadIntent, Scope, UnitOfWork } from "@cairn-ink/core/ports" */
+/** @import { ContextCardRef, ContextEvidenceRow, ContextReadFields, ContextReadStore, ContextReadIntent, Scope, UnitOfWork } from "@cairn-ink/core/ports" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @import { SessionHasher } from "./suppressions.mjs" */
 /** @import { ReceiptProjector, ReceiptReadSafety } from "./inspect.mjs" */
 /** @import { Policy } from "./receipt-read-safety.mjs" */
 /** @typedef {Extract<ContextEvidenceRow, {type: "memory"}>} Evidence */
 /** @typedef {Evidence["receipts"][number]} EvidenceReceipt */
+
+/** @typedef {import("./context-lexical.mjs").LoadCards} LoadCards */
+/** @typedef {{ ref: ContextCardRef, updatedAtUs: bigint, vector: Float32Array, norm: number }} Vector */
+/** @typedef {{ ref: ContextCardRef, updatedAtUs: bigint, distance: number }} Match */
 
 const RECEIPT_LIMIT = 16;
 
@@ -161,5 +168,139 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
         });
       });
     },
+  };
+}
+
+const cardVectorPageSize = 32;
+const maxCardVectorCacheBytes = 64 * 1024 * 1024;
+
+/** @param {Float32Array} vector */
+function cardVectorNorm(vector) {
+  let sum = 0;
+  for (let i = 0; i < vector.length; i++) sum += vector[i] * vector[i];
+  return Math.sqrt(sum);
+}
+
+/** @param {Match} a @param {Match} b */
+function cardVectorOrder(a, b) {
+  const timeOrder = a.updatedAtUs === b.updatedAtUs ? 0 : a.updatedAtUs < b.updatedAtUs ? 1 : -1;
+  return a.distance - b.distance || timeOrder || compareStrings(b.ref.id, a.ref.id) ||
+    compareNamespaces(a.ref.scope.namespace, b.ref.scope.namespace);
+}
+
+/** @param {Port} port @param {LoadCards} loadCards @param {() => number} monotonicMs */
+export function createContextCardVector(port, loadCards, monotonicMs) {
+  // One snapshot per connection, containing only the current (id, hash, model)
+  // projection. Writer transactions can read their own changes without publishing them.
+  /** @type {{ key: string, eligible: number, vectors: Map<string, Vector> } | undefined} */
+  let cache;
+  let cacheRevision = 0;
+
+  /** @type {NonNullable<ContextReadStore["cardVector"]>} */
+  async function cardVector(tx, readSet, query, model, depth, options) {
+    const stopped = contextDeadline(options, monotonicMs);
+    let eligible = 0, embedded = 0;
+    const incompleteCardVectors = () => ({ rows: [], coverage: { eligible, embedded, complete: false } });
+    if (stopped()) return incompleteCardVectors();
+    if (!Number.isSafeInteger(depth) || depth < 0) invalidInput();
+    const coordinates = new Float32Array(query);
+    const dimensions = coordinates.length, queryNorm = cardVectorNorm(coordinates);
+    if (stopped()) return incompleteCardVectors();
+    const { owner, namespaces } = readSet;
+    const key = tx.readOnly ? await port(tx, owner, {}, db => JSON.stringify([
+      owner, namespaces, readSet.accessGenerations, model, dimensions,
+      namespaceCardGenerations(db, readSet), contextEpochs(db, readSet), db.prepare("PRAGMA data_version").get()?.data_version,
+    ])) : undefined;
+    if (stopped()) return incompleteCardVectors();
+    const revision = cacheRevision;
+    /** @type {Match[]} */
+    const matches = [];
+
+    /** @param {Vector} row */
+    function score({ ref, updatedAtUs, vector, norm: vectorNorm }) {
+      embedded++;
+      if (!depth || !queryNorm || !Number.isFinite(queryNorm)) return;
+      let dot = 0;
+      for (let i = 0; i < dimensions; i++) dot += coordinates[i] * vector[i];
+      const distance = 1 - Math.max(-1, Math.min(1, dot / (queryNorm * vectorNorm)));
+      keepBest(matches, { ref, updatedAtUs, distance }, depth, cardVectorOrder);
+    }
+
+    const cached = cache?.key === key ? cache : undefined;
+    if (cached) {
+      eligible = cached.eligible;
+      for (const vector of cached.vectors.values()) {
+        if (stopped()) return incompleteCardVectors();
+        score(vector);
+        if (embedded % 256 === 0 && options.signal) await Promise.resolve();
+      }
+    } else {
+      /** @type {Map<string, Vector> | undefined} */
+      let vectors = key === undefined ? undefined : new Map();
+      let cacheBytes = 0;
+      for (const namespace of namespaces) {
+        const scope = { owner, namespace };
+        let after = "";
+        while (!stopped()) {
+          const page = await port(tx, owner, {}, db => {
+            const rows = db.prepare(`SELECT c.id, c.state, c.content_hash, c.revision, c.body_revision,
+                CAST(c.updated_at_us AS TEXT) AS sort_key, v.vector
+              FROM cairn_document_cards c LEFT JOIN cairn_document_card_vectors v
+                ON (v.owner_id, v.namespace_key, v.card_id) = (c.owner_id, c.namespace_key, c.id)
+                AND v.model = ? AND v.text_version = ? AND v.content_hash = c.content_hash AND v.dimensions = ?
+                AND c.state = 'active'
+              WHERE c.owner_id = ? AND c.namespace_key = ? AND c.id > ?
+              ORDER BY c.id LIMIT ?`);
+            const candidates = [];
+            let lastId = after, scanned = 0;
+            for (const row of rows.iterate(model, DOCUMENT_CARD_SEARCH_TEXT_VERSION, dimensions, ...scopeKey(scope), after, cardVectorPageSize)) {
+              if (stopped()) break;
+              const id = String(row.id);
+              lastId = id;
+              scanned++;
+              if (row.state !== "active") continue;
+              candidates.push({ ref: { type: /** @type {const} */ ("card"), namespace, id },
+                contentHash: String(row.content_hash),
+                revision: Number(row.revision), bodyRevision: Number(row.body_revision),
+                updatedAtUs: BigInt(String(row.sort_key)), bytes: row.vector });
+            }
+            return { candidates, lastId, scanned };
+          });
+          if (stopped()) return incompleteCardVectors();
+          const visible = page.candidates.length ? (await visibleSqliteCardRows(loadCards, tx, scope, page.candidates, stopped)).rows : [];
+          if (stopped()) return incompleteCardVectors();
+          eligible += visible.length;
+          for (const { ref: { id }, contentHash, revision, bodyRevision, updatedAtUs, bytes } of visible) {
+            if (stopped()) return incompleteCardVectors();
+            const vector = decodeCardVector(bytes, dimensions);
+            if (!vector) continue;
+            const vectorNorm = cardVectorNorm(vector);
+            if (!vectorNorm || !Number.isFinite(vectorNorm)) continue;
+            const row = { ref: { type: /** @type {const} */ ("card"), scope, id, revision, bodyRevision },
+              updatedAtUs, vector, norm: vectorNorm };
+            score(row);
+            if (vectors) {
+              const vectorKey = JSON.stringify([namespace, id, contentHash, model]);
+              cacheBytes += vector.byteLength + vectorKey.length * 2 + 256;
+              if (cacheBytes > maxCardVectorCacheBytes) vectors = undefined;
+              else vectors.set(vectorKey, row);
+            }
+          }
+          after = page.lastId;
+          if (page.scanned < cardVectorPageSize) break;
+          if (options.signal) await Promise.resolve();
+        }
+        if (stopped()) return incompleteCardVectors();
+      }
+      if (key !== undefined && revision === cacheRevision) cache = vectors && { key, eligible, vectors };
+    }
+    matches.sort(cardVectorOrder);
+    const rows = matches.map(({ ref, distance }) => ({ ref: { ...ref, scope: { ...ref.scope } }, distance }));
+    return stopped() ? incompleteCardVectors() : { rows, coverage: { eligible, embedded, complete: embedded === eligible } };
+  }
+
+  return {
+    cardVector,
+    clear() { cache = undefined; cacheRevision++; },
   };
 }

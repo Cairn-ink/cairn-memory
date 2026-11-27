@@ -52,8 +52,10 @@ function withheldPositions(options, length) {
  * @param {ReturnType<typeof import("./placement-visibility.mjs").createTitleScrubber>} [scrubTitles]
  * @param {ReturnType<typeof import("./document-cards.mjs").createDocumentCards>["purgeSources"]} [purgeCards]
  * @param {boolean} [documentCards]
+ * @param {(db: Connection, owner: string) => void} [eraseWithheldSourceVectors]
  */
-export function createRawStore(port, hashSession, lineage, index, migratedRaw, controls, scrubTitles, purgeCards, documentCards = false) {
+export function createRawStore(port, hashSession, lineage, index, migratedRaw, controls, scrubTitles, purgeCards,
+  documentCards = false, eraseWithheldSourceVectors) {
   let rawKeyConflict = 0;
 
   /** @type {RawStore & RawCapture} */
@@ -65,6 +67,13 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         const batch = copyMessages(messages);
         migratedRaw?.recordRange(db, key.scope, key, batch);
         lineage.record(db, key.scope, key, batch);
+        // A late anchor can connect an existing fork to an already forgotten root.
+        if (batch.length && eraseWithheldSourceVectors && (migratedRaw || db.prepare(`
+          SELECT 1 FROM cairn_raw_fences WHERE owner_id = ? UNION ALL
+          SELECT 1 FROM cairn_suppression_facts WHERE owner_id = ? UNION ALL
+          SELECT 1 FROM cairn_legacy_denials WHERE owner_id = ? LIMIT 1`).get(key.scope.owner, key.scope.owner, key.scope.owner))) {
+          eraseWithheldSourceVectors(db, key.scope.owner);
+        }
       });
     },
 
@@ -179,6 +188,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
       return port(tx, scope?.owner, write, db => {
         const selection = { owner: tx.owner, namespace: scope.namespace };
         if (addFence(db, selection, copySession(input))) {
+          eraseWithheldSourceVectors?.(db, selection.owner);
           scrubTitles?.(db, selection);
           index.advanceDerived(db, tx);
         }
@@ -191,6 +201,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         const sessions = eraseAddresses(selection, copyBatch(closure).map(copySession));
         const counts = eraseRawSessions(db, selection, sessions);
         purgeCards?.(db, tx, selection, sessions);
+        eraseWithheldSourceVectors?.(db, selection.owner);
         return changed(db, tx, selection, counts);
       });
     },
@@ -204,6 +215,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         const sessions = eraseAddresses(selection, [session]);
         const counts = eraseRawSessions(db, selection, sessions);
         purgeCards?.(db, tx, selection, sessions);
+        eraseWithheldSourceVectors?.(db, selection.owner);
         const { rawDeleted } = changed(db, tx, selection, counts, fenced);
         return { rawDeleted };
       });
@@ -222,6 +234,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
           if (!readRawRow(db, selection, session, source.messageId)) erased.push(source);
         }));
         purgeCards?.(db, tx, selection, erased);
+        eraseWithheldSourceVectors?.(db, selection.owner);
         return changed(db, tx, selection, counts);
       });
     },
