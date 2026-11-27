@@ -142,6 +142,17 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
   return {
     fileable: fileableCard,
     /** @param {Connection} db @param {Scope} scope */
+    vectorSourceReader(db, scope) {
+      const { withheld, memoryState } = sources(db, scope);
+      return (/** @type {Pick<CardWrite, "sourceMessage" | "sentences" | "sourceMemories">} */ card) =>
+        (card.sourceMessage !== null && withheld(card.sourceMessage) === true) ||
+        card.sentences.some(({ source }) => withheld(source) === true) ||
+        card.sourceMemories.some(link => {
+          const { status } = memoryState(link);
+          return status === "forgotten" || status === "suppressed";
+        });
+    },
+    /** @param {Connection} db @param {Scope} scope */
     inputReader(db, scope) {
       const { policy, withheld, memoryState } = sources(db, scope);
       const facts = textFacts(policy.facts);
