@@ -205,7 +205,7 @@ export async function withStdio(entry, args, directory, work) {
 // reports phase 4. The golden records the candidate's phase 1 (cards on).
 // Only these two legacy replies expect the 0.6.11 value.
 const legacyCardPhase = 4;
-export function legacyResponse(label, item) {
+export function legacyResponse(label, item, actual) {
   if (label === 'tools/list') return { result: { tools: golden.legacyToolsList } };
   const response = item.legacyResponse ?? item.response;
   if (label === 'find cards disabled') {
@@ -217,11 +217,22 @@ export function legacyResponse(label, item) {
     content.text = JSON.stringify(text);
     return reply;
   }
-  if (label === 'read context cards disabled') {
+  const cardsDisabled = label === 'read context cards disabled';
+  // The installed daemon can finish Raw upkeep before either of these reads.
+  const rawIncluded = (cardsDisabled || label === 'read context populated') &&
+    actual?.result?._meta?.[diagnosticsKey]?.coverage?.raw === 'included';
+  if (cardsDisabled || rawIncluded) {
     const reply = structuredClone(response);
-    const progress = reply.result._meta['ink.cairn/context-read-diagnostics'].candidates.coverage.maintenance.progress;
-    assert.equal(progress.phase, 1, 'golden card phase');
-    progress.phase = legacyCardPhase;
+    const diagnostics = reply.result._meta[diagnosticsKey];
+    if (cardsDisabled) {
+      const progress = diagnostics.candidates.coverage.maintenance.progress;
+      assert.equal(progress.phase, 1, 'golden card phase');
+      progress.phase = legacyCardPhase;
+    }
+    if (rawIncluded) {
+      assert.equal(diagnostics.coverage.raw, 'partial', 'golden Raw coverage');
+      diagnostics.coverage.raw = 'included';
+    }
     return reply;
   }
   return response;
@@ -239,7 +250,7 @@ export async function compareWire(request, notify, count, { legacy = false } = {
       const reply = await request(item.method, params, label);
       replies.set(label, reply);
       if (label === 'initialize') notify('notifications/initialized');
-      const expectedResponse = legacy ? legacyResponse(label, item) : item.response;
+      const expectedResponse = legacy ? legacyResponse(label, item, reply) : item.response;
       const expectedIndex = expectedResponse.result?.content?.[0]?.text?.startsWith('{') ?
         value(expectedResponse)?.indexRevision : undefined;
       if (expectedIndex !== undefined) {
