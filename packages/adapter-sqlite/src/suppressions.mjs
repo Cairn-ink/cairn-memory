@@ -4,7 +4,7 @@ import { decodeJson, readEntry, readReceipts, readSuppressionEpoch } from "./mem
 import { legacyRawHash, opaqueSessionHash } from "./migrate/raw-privacy.mjs";
 import { rawFactPolicy } from "./raw-facts.mjs";
 import { allowsRawSession } from "./raw-lineage.mjs";
-import { purgeRawMessages } from "./raw-purge.mjs";
+import { denyForgottenTextSources } from "./raw-purge.mjs";
 import { readRawRow } from "./raw-rows.mjs";
 import { FORGOTTEN_RECEIPT_PREFIX, forgottenReceiptAddressDenial, receiptAddressDenial, receiptIdentityDenial, receiptIdentityKey } from "./receipt-identity.mjs";
 import { copyReceipts, digestAliases, invalidInput, scopeKey, sha256 } from "./storage-values.mjs";
@@ -440,7 +440,7 @@ export function createSuppressionStore(port, hashSession, markDirty, migratedRaw
           purgeForgottenSpan?.(db, tx, scope, { fact, factId, epoch, incarnation, createdAtMs });
         }
         if (fact.kind === "text" && fact.origin === "forget") {
-          purgeRawMessages(db, scope, [{ fact, factId, epoch, incarnation, createdAtMs }], hashSession, { denyOnly: true });
+          denyForgottenTextSources(db, scope, [{ fact, factId, epoch, incarnation, createdAtMs }], hashSession, !!migratedRaw);
         }
         scrubTitles?.(db, scope);
         markDirty?.(db, tx);

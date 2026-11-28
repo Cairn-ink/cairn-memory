@@ -1,9 +1,9 @@
 import { CoreError } from "@cairn-ink/core";
 import { captureKey, copyBatch, copyMessages } from "./capture.mjs";
 import { cardSourceConflictKey } from "./document-card-visibility.mjs";
-import { importTextBlocked, purgeFacts, rawFactPolicy } from "./raw-facts.mjs";
+import { forgetTextFacts, importTextBlocked, purgeFacts, rawFactPolicy } from "./raw-facts.mjs";
 import { allowsRawSession } from "./raw-lineage.mjs";
-import { eraseRawSessions, purgeRawMessages } from "./raw-purge.mjs";
+import { eraseRawSessions, purgeRawMessages, receiptSourceDenier } from "./raw-purge.mjs";
 import { copySession, rawWriter, readRawRow } from "./raw-rows.mjs";
 import { receiptAddressDenial } from "./receipt-identity.mjs";
 import { invalidInput, scopeKey } from "./storage-values.mjs";
@@ -97,6 +97,9 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         const legacy = readLegacyDenials(db, scope);
         const session = migratedRaw?.storageSession(db, scope, key) ?? key;
         const insert = rawWriter(db, scope, session);
+        const forget = forgetTextFacts(facts);
+        const forgetPolicy = forget.length ? rawFactPolicy(scope, session, forget, hashSession) : undefined;
+        const denyForgotten = forgetPolicy && receiptSourceDenier(db, scope, true);
         let archived = 0;
         let conflict = false;
         for (const item of batch) {
@@ -104,8 +107,10 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
               policy.refusesSource(item, false) || importTextBlocked([], item.content, legacy) ||
               migratedRaw?.blocksSpan(db, scope, key, item.id) ||
               migratedRaw?.reservesMessage(db, scope, key, item.id)) continue;
-          if (insert(item)) archived++;
-          else {
+          if (insert(item)) {
+            if (forgetPolicy?.hides(item)) denyForgotten?.(session, item.id);
+            archived++;
+          } else {
             const previous = readRawRow(db, scope, session, item.id)?.message;
             if (previous?.content !== item.content) rawKeyConflict++;
             if (previous?.content !== item.content || previous.role !== item.role) {
@@ -215,6 +220,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         /** @type {DocumentCardSourceMessage[]} */
         const erased = [];
         const { denied, ...counts } = purgeRawMessages(db, selection, purgeFacts(selection, supplied), hashSession, {
+          legacyRawHashing: !!migratedRaw,
           onDelete(source) {
             erased.push(source);
             onDelete?.(source);

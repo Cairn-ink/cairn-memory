@@ -7,6 +7,7 @@ import { LegacyRefusal, refuse, readMigrationInput } from "../legacy/migration-i
 import { installContextReadSchema } from "../schema/context-read.mjs";
 import { installInspectSchema } from "../schema/inspect.mjs";
 import { INITIALIZE_STORE, SQLITE_APPLICATION_ID, SQLITE_PHYSICAL_VERSION, STORAGE_SCHEMA } from "../schema/layout.mjs";
+import { reconcileForgottenSources } from "../schema/open.mjs";
 import { sha256 } from "../storage-values.mjs";
 import { openMigrationUnitOfWork } from "../uow.mjs";
 import { BOOTSTRAP_FILENAME, MIGRATION_SCHEMA } from "./layout.mjs";
@@ -312,6 +313,7 @@ export async function migrateLegacyStore(input) {
         return evidence;
       });
       installContextReadSchema(db);
+      reconcileForgottenSources(db, { sessionHashKey: record.sessionKey, legacyRawHashing: source.rawPrivacy !== null });
       db.prepare("UPDATE cairn_migration SET checkpoint = 3, attestation = ?").run(proof);
       return [proof, true];
     });

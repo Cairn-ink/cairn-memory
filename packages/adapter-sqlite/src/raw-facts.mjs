@@ -11,6 +11,11 @@ import { sha256 } from "./storage-values.mjs";
 
 const { core, v1, hostedCurrent } = PRIVACY_REDACTION_VERSIONS;
 
+/** @param {readonly StoredFact[]} facts */
+export function forgetTextFacts(facts) {
+  return facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
+}
+
 /** @param {string} value @param {TextDigest["pipeline"]} pipeline @param {number} redactionVersion
  * @returns {TextDigest}
  */

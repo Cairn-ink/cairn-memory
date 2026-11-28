@@ -30,7 +30,9 @@ const clock = {
 };
 const tokens = { countTokens: text => Math.ceil(text.length / 4) };
 
-async function forgottenSourceFixture(open, t, { mixed = false, verbatim = false, overflow = false, windowFence = false } = {}) {
+export async function forgottenSourceFixture(open, t, {
+  mixed = false, verbatim = false, overflow = false, windowFence = false, forgottenBefore, omitTargetArchive = false,
+} = {}) {
   const turns = overflow ? [
     { ...messages[0], content: sentence + " " + "Go. ".repeat(2001).trimEnd() },
     messages[1],
@@ -48,7 +50,10 @@ async function forgottenSourceFixture(open, t, { mixed = false, verbatim = false
   direction[0] = 1;
   let extractions = 0;
   const service = createMemoryService({
-    storage, clock, tokens, config: { explicitWindowFence: { enabled: windowFence } }, gate: { async assertOpen() {} },
+    storage: omitTargetArchive ? { ...storage, raw: { ...storage.raw,
+      archive: (tx, key, batch) => storage.raw.archive(tx, key, batch.filter(({ id }) => id !== "target")),
+    } } : storage,
+    clock, tokens, config: { explicitWindowFence: { enabled: windowFence } }, gate: { async assertOpen() {} },
     contextReadCounter: { count: tokens.countTokens },
     contextReadFormat: value => JSON.stringify(value),
     model: {
@@ -80,22 +85,42 @@ async function forgottenSourceFixture(open, t, { mixed = false, verbatim = false
     .map(({ memoryId }) => memoryId).sort();
   const removeRaw = () => write(tx => storage.raw.deleteConversation(tx, scope, event));
 
-  assert.equal((await service.enqueueCapture(scope, { ...event, messages: turns })).status, "accepted");
-  assert.equal((await service.runCapture(scope, event)).status, "done");
-  assert.equal(extractions, 1);
-  assert.deepEqual((await rawIds()).sort(), ["control", "target"]);
+  async function record(fact, purge = false) {
+    fact = { ...scope, actionId: "fixture-forget", ...fact };
+    const incarnation = clock.sha256Hex(factIncarnationBody(fact));
+    return write(async tx => {
+      const stored = await storage.suppressions.writeFact(tx, fact, incarnation);
+      if (purge) return storage.raw.purgeWithheld(tx, scope, [{ fact, incarnation, ...stored }]);
+    });
+  }
 
-  const rows = await exported();
-  assert.equal(rows.length, items.length);
-  const ids = await Promise.all(items.map(async ({ content, sourceIndices }) => {
-    const id = rows.find(({ text }) => text === content)?.id;
-    assert.ok(id, "missing memory from extraction");
-    const result = await service.read(scope, { type: "memory", id });
-    assert.equal(result.status, "found");
-    assert.deepEqual(result.receipts.map(({ client, sessionId, messageId }) => [client, sessionId, messageId]).sort(),
-      sourceIndices.map(index => [event.client, event.sessionId, turns[index].id]).sort());
-    return id;
-  }));
+  const recordText = async (content, origin, purge) => record({
+    kind: "text", origin, mode: "exact", text: { digests: await allDigests(content), keyId: null },
+  }, purge);
+
+  if (forgottenBefore !== undefined) await recordText(forgottenBefore, "forget");
+  assert.equal((await service.enqueueCapture(scope, { ...event, messages: turns })).status, "accepted");
+  const captured = await service.runCapture(scope, event);
+  assert.equal(captured.status, "done");
+  assert.equal(extractions, 1);
+  let ids;
+  if (forgottenBefore !== undefined) {
+    assert.equal(captured.result.memories.length, items.length);
+    ids = captured.result.memories.map(({ id }) => id);
+  } else {
+    assert.deepEqual((await rawIds()).sort(), omitTargetArchive ? ["control"] : ["control", "target"]);
+    const rows = await exported();
+    assert.equal(rows.length, items.length);
+    ids = await Promise.all(items.map(async ({ content, sourceIndices }) => {
+      const id = rows.find(({ text }) => text === content)?.id;
+      assert.ok(id, "missing memory from extraction");
+      const result = await service.read(scope, { type: "memory", id });
+      assert.equal(result.status, "found");
+      assert.deepEqual(result.receipts.map(({ client, sessionId, messageId }) => [client, sessionId, messageId]).sort(),
+        sourceIndices.map(index => [event.client, event.sessionId, turns[index].id]).sort());
+      return id;
+    }));
+  }
 
   async function visibility(expected) {
     const assertIds = (actual, path) => assert.deepEqual(actual.sort(), [...expected].sort(), path);
@@ -125,21 +150,14 @@ async function forgottenSourceFixture(open, t, { mixed = false, verbatim = false
     }
   }
 
-  async function record(fact, purge = false) {
-    fact = { ...scope, actionId: "fixture-forget", ...fact };
-    const incarnation = clock.sha256Hex(factIncarnationBody(fact));
-    return write(async tx => {
-      const stored = await storage.suppressions.writeFact(tx, fact, incarnation);
-      if (purge) return storage.raw.purgeWithheld(tx, scope, [{ fact, incarnation, ...stored }]);
-    });
+  async function enqueueCopy(content) {
+    assert.equal((await service.enqueueCapture(scope, { ...event, eventId: "queued-copy",
+      messages: [{ ...turns[0], content }],
+    })).status, "accepted");
   }
 
-  const recordText = async (content, origin, purge) => record({
-    kind: "text", origin, mode: "exact", text: { digests: await allDigests(content), keyId: null },
-  }, purge);
-
-  await visibility(ids);
-  return { ids, control: [ids[2]], scope, service, visibility, rawIds, pendingIds, removeRaw, recordText,
+  if (forgottenBefore === undefined) await visibility(ids);
+  return { ids, control: [ids[2]], scope, service, visibility, rawIds, pendingIds, removeRaw, recordText, enqueueCopy,
     forget: async id => assert.equal((await service.forget(scope, id, explicitSource)).status, "forgotten") };
 }
 
@@ -241,6 +259,39 @@ export function forgottenSourceTests(test, open) {
   test("forgetting a memory that quotes a source sentence also hides the sibling", async t => {
     const f = await capture(t, { verbatim: true });
     await f.forget(f.ids[0]);
+    await f.visibility(f.control);
+  });
+
+  for (const [label, options] of [
+    ["a forgotten sentence", { forgottenBefore: sentence }],
+    ["a fail-closed Raw verdict", { forgottenBefore: "The schedule stays on the notice board.", overflow: true }],
+  ]) {
+    test(`capture archives and withholds a turn with ${label} and hides its memories`, async t => {
+      const f = await capture(t, { ...options, mixed: true });
+      assert.deepEqual(await f.rawIds(), ["control"]);
+      await f.visibility(f.control);
+      assert.deepEqual(await f.pendingIds(), f.control);
+      assert.equal((await f.removeRaw()).rawDeleted, 2);
+    });
+  }
+
+  const queued = "The workshop opens early on Saturday.";
+  test("a forgotten outbox copy leaves the archived turn and its memories visible", async t => {
+    const f = await capture(t);
+    await f.enqueueCopy(queued);
+    await f.recordText(queued, "forget");
+    await f.visibility(f.ids);
+    const counts = await f.recordText(queued, "forget", true);
+    assert.equal(counts.rawDeleted, 0);
+    assert.equal(counts.ledgerBlanked, 1);
+    assert.deepEqual((await f.rawIds()).sort(), ["control", "target"]);
+    await f.visibility(f.ids);
+  });
+
+  test("a forgotten outbox copy hides citing memories when no archived turn exists", async t => {
+    const f = await capture(t, { omitTargetArchive: true });
+    await f.enqueueCopy(queued);
+    await f.recordText(queued, "forget");
     await f.visibility(f.control);
   });
 }
