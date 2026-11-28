@@ -1,5 +1,4 @@
 import { CoreError } from "@cairn-ink/core";
-import { legacyPassageMatcher } from "../../core/src/privacy/legacy-passages.mjs";
 import { captureKey, copyBatch, copyMessages } from "./capture.mjs";
 import { cardSourceConflictKey } from "./document-card-visibility.mjs";
 import { forgetTextFacts, importTextBlocked, purgeFacts, rawFactPolicy } from "./raw-facts.mjs";
@@ -161,9 +160,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         const forget = forgetTextFacts(facts);
         const forgetPolicy = forget.length ? rawFactPolicy(selection, storedSession, forget, hashSession) : undefined;
         const denyForgotten = forgetPolicy && receiptSourceDenier(db, selection, true);
-        const serviceTextBlocked = withheld.size ? legacyPassageMatcher(selection,
-          forget.flatMap(({ fact }) => fact.kind === "text" ? [fact] : [])) : undefined;
-        /** @type {Map<string, {content: string, callerWithheld: boolean}[]>} */
+        /** @type {Map<string, {message: CaptureMessage, callerWithheld: boolean}[]>} */
         const candidates = new Map();
         let conflict = false;
         for (const [position, item] of batch.entries()) {
@@ -178,7 +175,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
           const refused = callerWithheld || importTextBlocked(facts, item.content, legacy);
           if (forgetPolicy) {
             const copies = candidates.get(item.id) ?? [];
-            if (refused) copies.push({ content: item.content, callerWithheld });
+            if (refused) copies.push({ message: item, callerWithheld });
             candidates.set(item.id, copies);
           }
           if (refused) {
@@ -198,8 +195,8 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
           // Resolve duplicate IDs against the row retained by the whole batch.
           for (const [id, copies] of candidates) {
             const archived = readRawRow(db, selection, storedSession, id)?.message;
-            const hide = archived ? forgetPolicy.hides(archived) : copies.some(({ content, callerWithheld }) =>
-              (callerWithheld && serviceTextBlocked?.(content)) || importTextBlocked(forget, content));
+            const hide = archived ? forgetPolicy.hides(archived) : copies.some(({ message, callerWithheld }) =>
+              (callerWithheld && forgetPolicy.hides(message)) || importTextBlocked(forget, message.content));
             if (hide) denied = denyForgotten(storedSession, id) || denied;
           }
         }
