@@ -143,8 +143,10 @@ export const contextReadCardVectorCases = [
         await f.write(tx => f.storage.memories.insert(tx, f.scope, memory, [], 1));
       }
       const mixed = await f.find({ types: ["memory", "card"] });
-      equal(mixed.items.map(({ ref }) => ref.type), ["card", "card", "memory", "memory", "card"],
-        "Distances order both types and cards sort first when distance and namespace tie");
+      equal(mixed.items.map(({ ref }) => ref.type), ["card", "card", "card", "memory", "memory"],
+        "Heavier semantic weights rank vector-only cards ahead of vector-only memories");
+      equal(mixed.items.map(({ channels }) => channels.semantic?.rank), [1, 2, 5, 3, 4],
+        "The shared semantic channel still orders by distance and canonical ties");
       equal(mixed.coverage.depths.semantic, 5, "Depth counts both types");
       const calls = f.controls.calls;
       const memoryOnly = await f.find({ types: ["memory"] });
