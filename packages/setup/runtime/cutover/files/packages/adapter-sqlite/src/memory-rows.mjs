@@ -96,6 +96,20 @@ export function readReceipts(db, scope, id) {
       decodeStoredReceipt(body, legacy_receipt_key));
 }
 
+/** @param {Connection} db @param {Scope} scope @param {string} id
+ * @param {import("./suppressions.mjs").SessionHasher} [lineageHash] */
+export function receiptSourceAddresses(db, scope, id, lineageHash) {
+  return readReceipts(db, scope, id).flatMap(receipt => {
+    const { client, sessionId, messageId, role, occurredAtMs, legacyReceiptKey, legacy } = receipt;
+    const address = { client, sessionId, messageId, role, occurredAtMs };
+    if (!lineageHash) return [address];
+    const sessions = legacyReceiptKey !== undefined && legacy?.spans?.length
+      ? new Set(legacy.spans.map(span => span.sessionId)) : [sessionId];
+    return Array.from(sessions, spanSession => ({ ...address, messageKey: messageId,
+      sessionKeyHash: lineageHash(scope, client, spanSession) }));
+  });
+}
+
 /** @param {Connection} db @param {Scope} scope @param {string} id */
 export function clearReceipts(db, scope, id) {
   db.prepare("DELETE FROM cairn_receipts WHERE owner_id = ? AND namespace_key = ? AND memory_id = ?")

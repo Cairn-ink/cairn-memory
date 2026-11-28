@@ -1,18 +1,22 @@
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { CoreError } from "../../../core/src/index.mjs";
+import { CoreError, PRIVACY_REDACTION_VERSIONS } from "../../../core/src/index.mjs";
 import { cleanMigrationBootstraps, installMigrationTarget, targetExists } from "../legacy/migration-bootstrap.mjs";
 import { LegacyRefusal, refuse, readMigrationInput } from "../legacy/migration-input.mjs";
+import { denyForgottenTextSources } from "../raw-purge.mjs";
 import { installContextReadSchema } from "../schema/context-read.mjs";
 import { installInspectSchema } from "../schema/inspect.mjs";
 import { INITIALIZE_STORE, SQLITE_APPLICATION_ID, SQLITE_PHYSICAL_VERSION, STORAGE_SCHEMA } from "../schema/layout.mjs";
-import { sha256 } from "../storage-values.mjs";
+import { scopeKey, sha256 } from "../storage-values.mjs";
+import { readFacts, scopesWithForgetTextFacts, sessionHasher } from "../suppressions.mjs";
 import { openMigrationUnitOfWork } from "../uow.mjs";
 import { BOOTSTRAP_FILENAME, MIGRATION_SCHEMA } from "./layout.mjs";
 import { convertPlacement } from "./placement.mjs";
-import { encodeEvidence, planMigration } from "./plan.mjs";
+import { encodeEvidence, fromNamespace, planMigration } from "./plan.mjs";
 
+/** @import { TextDigest } from "@cairn-ink/core" */
+/** @import { Scope } from "@cairn-ink/core/ports" */
 /** @import { SQLInputValue } from "node:sqlite" */
 /** @import { LegacyInput, MigrationInput } from "../legacy/migration-input.mjs" */
 /** @import { Connection } from "../storage-values.mjs" */
@@ -208,6 +212,35 @@ function verify(db, source, plan, record, schema) {
   return sha256(encodeEvidence([record.migrationId, source.logicalDigest, schema, plan.evidence, digests]));
 }
 
+/** @param {Connection} db @param {LegacyInput} source @param {string} sessionKey */
+function reconcileForgottenSources(db, source, sessionKey) {
+  /** @type {Map<string, {scope: Scope, digests: TextDigest[]}>} */
+  const scopes = new Map(Array.from(scopesWithForgetTextFacts(db), scope =>
+    [JSON.stringify(scopeKey(scope)), { scope, digests: [] }]));
+  // The verified marker copy preserves these bare legacy text fingerprints.
+  // The historical SHA pipeline shares their normalization and enables Raw passage matching.
+  for (const row of source.denials) {
+    if (!/^[0-9a-f]{64}$/u.test(row.fingerprint)) continue;
+    const scope = fromNamespace(row);
+    const key = JSON.stringify(scopeKey(scope));
+    const entry = scopes.get(key) ?? { scope, digests: [] };
+    entry.digests.push({ alg: "sha256", value: row.fingerprint, pipeline: "hosted-v1",
+      redactionVersion: PRIVACY_REDACTION_VERSIONS.v1, keyId: null });
+    scopes.set(key, entry);
+  }
+  const legacyRawHashing = source.rawPrivacy !== null;
+  const hashSession = sessionHasher(sessionKey, legacyRawHashing);
+  for (const { scope, digests } of scopes.values()) {
+    const facts = readFacts(db, scope, { onlyForgetText: true });
+    if (digests.length) {
+      const id = "legacy-text-markers";
+      facts.push({ factId: id, incarnation: id, epoch: 0n, createdAtMs: 0,
+        fact: { ...scope, actionId: id, kind: "text", origin: "forget", mode: "exact", text: { digests, keyId: null } } });
+    }
+    denyForgottenTextSources(db, scope, facts, hashSession, legacyRawHashing);
+  }
+}
+
 /**
  * Convert the current cold source into a sibling CNXT file. Keep the host's
  * quiescence barrier held until this call returns. The backup proves freshness
@@ -312,6 +345,7 @@ export async function migrateLegacyStore(input) {
         return evidence;
       });
       installContextReadSchema(db);
+      reconcileForgottenSources(db, source, record.sessionKey);
       db.prepare("UPDATE cairn_migration SET checkpoint = 3, attestation = ?").run(proof);
       return [proof, true];
     });
