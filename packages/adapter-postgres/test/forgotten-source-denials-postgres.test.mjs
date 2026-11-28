@@ -219,6 +219,73 @@ test("capture finish denies a newly archived turn containing an already forgotte
     [f.scope.owner, sessionId])).rowCount, 2);
 });
 
+const importSentence = "Keep the door shut!";
+
+/** @param {import("node:test").TestContext} t */
+async function importFixture(t) {
+  const f = await fixture(t);
+  const session = { client: "import", sessionId: "import-session" };
+  const params = [f.scope.owner, session.client, session.sessionId];
+  const updated = await f.pool.query("UPDATE core_memory_receipts SET client = $2, session_id = $3 WHERE user_id = $1", params);
+  assert.equal(updated.rowCount, f.ids.length);
+  const storedIds = async () => (await f.pool.query(`SELECT message_id FROM raw_messages
+    WHERE user_id = $1 AND client = $2 AND session_id = $3 ORDER BY message_id`, params)).rows.map(row => row.message_id);
+  assert.deepEqual(await storedIds(), []);
+  const role = /** @type {const} */ ("user");
+  const target = { id: "target", role, content: importSentence, occurredAtMs: Date.UTC(2025, 0, 1, 0, 10) };
+  const controlTurn = { id: "control", role, content: "The hinges were replaced.", occurredAtMs: Date.UTC(2025, 0, 1, 0, 40) };
+  /** @param {import("../../core/src/ports/capture.d.ts").CaptureMessage[]} messages */
+  const importMessages = messages => f.uow.run(f.scope.owner, { pauseLock: true },
+    tx => f.raw.importArchive(tx, f.scope, session, messages));
+  return { ...f, session, target, controlTurn, storedIds, importMessages };
+}
+
+test("Raw import denies a newly archived turn containing a forgotten sentence", migrationDbTest, async t => {
+  const f = await importFixture(t);
+  await f.recordText(importSentence, "forget");
+  assert.deepEqual(await f.denials(), []);
+  await f.visibility(f.ids);
+  const wrapped = { ...f.target, content: `Before. ${importSentence} After.` };
+  assert.deepEqual(await f.importMessages([wrapped, f.controlTurn]), { archived: 2, existing: 0, withheld: 0 });
+  assert.deepEqual(await f.storedIds(), [f.controlTurn.id, f.target.id]);
+  assert.deepEqual((await f.denials()).map(row => row.message_id), [f.target.id]);
+  await f.visibility(f.control);
+});
+
+test("Raw import denies a turn withheld by a forget-origin text fact", migrationDbTest, async t => {
+  const f = await importFixture(t);
+  await f.recordText(importSentence, "forget");
+  assert.deepEqual(await f.denials(), []);
+  await f.visibility(f.ids);
+  assert.deepEqual(await f.importMessages([f.target]), { archived: 0, existing: 0, withheld: 1 });
+  assert.deepEqual(await f.storedIds(), []);
+  assert.deepEqual((await f.denials()).map(row => row.message_id), [f.target.id]);
+  await f.visibility(f.control);
+});
+
+test("Raw import withholds an edit-blocked turn without a source denial", migrationDbTest, async t => {
+  const f = await importFixture(t);
+  await f.recordText(importSentence, "edit");
+  assert.deepEqual(await f.importMessages([f.target]), { archived: 0, existing: 0, withheld: 1 });
+  assert.deepEqual(await f.storedIds(), []);
+  assert.deepEqual(await f.denials(), []);
+  await f.visibility(f.ids);
+});
+
+test("Raw import skips a tombstoned turn without a source denial even when its text is forgotten", migrationDbTest, async t => {
+  const f = await importFixture(t);
+  const { client, sessionId } = f.session;
+  await f.pool.query(`INSERT INTO core_memory_receipts (user_id, memory_id, client, session_id, message_id, role, forgotten_at)
+    VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp())`,
+  [f.scope.owner, randomUUID(), client, sessionId, f.target.id, f.target.role]);
+  await f.recordText(importSentence, "forget");
+  assert.deepEqual(await f.denials(), []);
+  assert.deepEqual(await f.importMessages([f.target]), { archived: 0, existing: 0, withheld: 1 });
+  assert.deepEqual(await f.storedIds(), []);
+  assert.deepEqual(await f.denials(), []);
+  await f.visibility(f.ids);
+});
+
 test("reconciliation previews and then hides preexisting facts across Raw and outbox", migrationDbTest, async t => {
   const f = await fixture(t);
   const params = [f.scope.owner];

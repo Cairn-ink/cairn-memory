@@ -130,24 +130,24 @@ function archiveRecord({ id, role, content }, occurred_at) {
 
 /** @param {Tx} tx @param {Query} query @param {Run} run
  * @param {{scope: Scope} & Session} source @param {ReturnType<typeof archiveRecord>[]} records
- * @param {ReturnType<typeof forgottenSourceFilter>} [denies] */
-async function archiveRecords(tx, query, run, { scope, client, sessionId }, records, denies) {
-  if (!records.length) return 0;
-  const { rows } = await query(ARCHIVE, [scope.owner, client, sessionId, JSON.stringify(records)]);
-  if (rows.length) {
-    if (denies) {
-      const inserted = new Set(rows.map(({ id }) => id));
-      const withheld = [];
-      for (const { id, message_id: messageId, content, occurred_at } of records) {
-        if (!inserted.has(id)) continue;
-        const address = { client, sessionId, messageId };
-        if (await denies({ ...address, content, occurredAtMs: occurred_at === null ? null : Date.parse(occurred_at) })) {
-          withheld.push(address);
-        }
+ * @param {ReturnType<typeof forgottenSourceFilter>} [denies]
+ * @param {Parameters<typeof denyForgottenSources>[2][number][]} [deniedSources] */
+async function archiveRecords(tx, query, run, { scope, client, sessionId }, records, denies, deniedSources = []) {
+  if (!records.length && !deniedSources.length) return 0;
+  const { rows } = records.length ? await query(ARCHIVE, [scope.owner, client, sessionId, JSON.stringify(records)]) : { rows: [] };
+  if (rows.length && denies) {
+    // A conflicting copy belongs to the archived row. Only classify turns this write inserted.
+    const inserted = new Set(rows.map(({ id }) => id));
+    for (const { id, message_id: messageId, content, occurred_at } of records) {
+      if (!inserted.has(id)) continue;
+      const address = { client, sessionId, messageId };
+      if (await denies({ ...address, content, occurredAtMs: occurred_at === null ? null : Date.parse(occurred_at) })) {
+        deniedSources.push(address);
       }
-      // A conflicting copy belongs to the archived row. Only classify turns this write inserted.
-      await denyForgottenSources(query, scope, withheld);
     }
+  }
+  const denied = await denyForgottenSources(query, scope, deniedSources);
+  if (rows.length || denied) {
     await advanceIndex(query, scope.owner, run);
     await refreshFinishRevisions(tx, query);
   }
@@ -256,17 +256,24 @@ export function createPostgresRawPorts(options) {
           const facts = await readVisibilityFacts(query, source.scope.owner, { rawSpans: true });
           const spanBlocked = rawSpanFilter(facts, source, hashSessionKey);
           const textBlocked = createImportTextFilter(facts, source.scope, fingerprintKeys);
+          const denies = forgottenSourceFilter(source.scope, facts, { fingerprintKeys: readKeys });
+          const deniedSources = [];
           const eligible = [];
           for (const position of positions) {
             const message = batch[position];
             if (withheld.has(position) || forgotten.has(message.id)) continue;
             const { content, occurredAtMs } = message;
             const occurredAt = occurredAtMs === null ? null : hostedTime(occurredAtMs);
-            if ((occurredAtMs !== null && occurredAt === null) || spanBlocked(message) || await textBlocked(content)) continue;
+            if ((occurredAtMs !== null && occurredAt === null) || spanBlocked(message)) continue;
+            if (await textBlocked(content)) {
+              const address = { client: source.client, sessionId: source.sessionId, messageId: message.id };
+              if (await denies?.({ ...address, content, occurredAtMs })) deniedSources.push(address);
+              continue;
+            }
             eligible.push({ row: archiveRecord(message, occurredAt), proof: proofs[position] });
           }
+          const archived = await archiveRecords(tx, query, run, source, eligible.map(({ row }) => row), denies, deniedSources);
           if (!eligible.length) return counts;
-          const archived = await archiveRecords(tx, query, run, source, eligible.map(({ row }) => row));
           // For conflicting IDs, anchor the version that actually exists in Raw.
           const { rows: stored } = await query(`SELECT message_id, content FROM raw_messages
             WHERE user_id = $1 AND client = $2 AND session_id = $3 AND message_id = ANY($4::text[])`,
