@@ -178,7 +178,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       ...(ledgerDetails && Object.keys(ledgerDetails).length && { ledger: ledgerDetails }),
     });
     /** @type {PackOptions} */
-    const packing = { budget, policy, representation, includeCompactItemRank, now, deadline,
+    const packing = { budget, policy, representation, includeCompactItemRank, now, deadline, query: candidate.query,
       format, count: text => counter.count(text),
       fitsBytes(assembly, text, details, selected) {
         // Bound the mutable diagnostic scalars, including the final clock

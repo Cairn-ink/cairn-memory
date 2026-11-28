@@ -1,5 +1,6 @@
 import { createCaptureDeadline } from "../capture/deadline.mjs";
 import { emitDiagnostic } from "../capture/model-call.mjs";
+import { RAW_MESSAGE_MAX_UNITS } from "../capture/raw-limit.mjs";
 import { countTokens, MODEL_OUTPUT_TOKENS, modelRequestText } from "../capture/request-size.mjs";
 import { detach, identifier, isWellFormedText, validateDenseArray, validateObject } from "../capture/validate.mjs";
 import { CoreError, isErrorCode } from "../errors.mjs";
@@ -43,7 +44,7 @@ const RAW_FALLBACK_FAILURE_CODES = new Set([
 function validateMessage(raw) {
   const { id, role, content, occurredAtMs } = validateObject(raw, ["id", "role", "content", "occurredAtMs"]);
   if (!isWellFormedText(id) || !id || id.length > 200 ||
-      (role !== "user" && role !== "assistant") || typeof content !== "string" || !content || content.length > 20_000 ||
+      (role !== "user" && role !== "assistant") || typeof content !== "string" || !content || content.length > RAW_MESSAGE_MAX_UNITS ||
       (occurredAtMs !== null && (typeof occurredAtMs !== "number" || !Number.isSafeInteger(occurredAtMs)))) {
     throw new CoreError("invalid_input");
   }

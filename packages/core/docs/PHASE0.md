@@ -1567,3 +1567,20 @@ build a new port and a new service.
 The context guard throws synchronously from `run`. A detached continuation, such as a timer
 or an unawaited promise, that calls `run` without a hook record while a hook is active throws
 there, not as a hook failure. Hook callbacks must await all of their work.
+
+## Addendum 38 — Long document cards
+
+A routed document is stored in one card with its full redacted body, up to the
+Raw message maximum of 20,000 UTF-16 units. If redaction expands the body past
+that maximum, card construction reports `oversize`.
+
+Lexical search uses the full body. Embedding text is the title, a blank line,
+and at most the first 4,000 UTF-16 units of the body. For longer bodies, the
+head ends at the last paragraph break past the window midpoint if possible,
+then prefers a line break, then a sentence end. A hard cut keeps surrogate
+pairs intact. Bodies up to 4,000 units retain the same embedding text and
+search text version.
+
+When a document card exceeds the Context Read budget, the packer tries a
+query-relevant excerpt within the remaining budget. Reading a card by ID
+returns the full body.

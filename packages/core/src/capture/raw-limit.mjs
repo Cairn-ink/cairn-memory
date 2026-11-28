@@ -1,0 +1,1 @@
+export const RAW_MESSAGE_MAX_UNITS = 20_000;
