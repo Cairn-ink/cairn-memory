@@ -15,7 +15,7 @@ import { entry, entryError, scopeOf, isHostWriteHookFailure, writeHookResult } f
 import { pauseResult } from "./pause.mjs";
 import { prepareWriteText, validWriteEmbedding } from "./writes.mjs";
 
-/** @import {CaptureKey, CaptureMessage, FinishItem, RetainedDigester, Tx} from "../ports/index.d.ts" */
+/** @import {CaptureKey, CaptureMessage, FinishItem, FinishResult, RetainedDigester, Tx} from "../ports/index.d.ts" */
 /** @import {CallOptions, Scope} from "../ports/common.d.ts" */
 /** @import {ModelPort, ModelRequest} from "../ports/model.d.ts" */
 /** @import {SuppressionSnapshot} from "../ports/privacy.d.ts" */
@@ -463,6 +463,7 @@ export function captureMethods(deps) {
     }),
     runCapture: entry(async (inputScope, input, options) => {
       const scope = scopeOf(inputScope);
+      const document = options?.document === true;
       const filterCaptureSources = filterScopedCaptureSources.bind(null, scope);
       const { owner } = scope;
       const { client: inputClient, sessionId: inputSession, eventId: inputEvent } =
@@ -473,7 +474,8 @@ export function captureMethods(deps) {
       const load = capture?.load;
       const readStatus = capture?.status;
       const archive = capabilities.rawArchive ? raw : undefined;
-      if (captureUnavailable || typeof load !== "function" || typeof readStatus !== "function" ||
+      if (captureUnavailable || (document && !documents?.documentCardsAvailable) ||
+          typeof load !== "function" || typeof readStatus !== "function" ||
           [capture.claim, capture.beginDispatch, capture.finish, capture.abandon, capture.eligible, capture.assertEligible,
             suppressions?.snapshot, storage.keys?.userKey].some(method => typeof method !== "function") ||
           (capabilities.rawArchive && (typeof archive?.archiveAllowed !== "function" || typeof archive.archive !== "function"))) {
@@ -521,7 +523,9 @@ export function captureMethods(deps) {
           }
           const claim = await capture.claim(tx, key, messages, { leaseMs: config.leaseMs ?? DEFAULT_LEASE_MS });
           switch (claim.status) {
-            case "rawReplay": return /** @type {const} */ ({ status: "done", result: claim.result });
+            case "rawReplay":
+              if (document) return /** @type {const} */ ({ status: "duplicate" });
+              return /** @type {const} */ ({ status: "done", result: claim.result });
             case "duplicate": case "processing": return { status: claim.status };
             case "claimed": {
               const positions = await readEligible(tx, key, messages);
@@ -539,6 +543,20 @@ export function captureMethods(deps) {
       if (claimed.status !== "claimed") return claimed;
       const { key, admittedMessages } = claimed;
       let { token, positions } = claimed;
+      /** @type {Map<string, NonNullable<FinishResult["cards"]>[number]> | undefined} */
+      const writtenCards = document ? new Map() : undefined;
+
+      // Augment the response after commit so adapter and hook results stay unchanged.
+      /** @param {FinishResult} result @param {typeof writtenCards} [committedCards] */
+      function completedResult(result, committedCards) {
+        if (!document) return result;
+        const cards = [];
+        for (const { id } of admittedMessages) {
+          const card = committedCards?.get(id);
+          if (card) cards.push(card);
+        }
+        return { ...result, cards };
+      }
 
       /** @param {Tx} tx */
       async function readCurrentMessages(tx) {
@@ -662,7 +680,7 @@ export function captureMethods(deps) {
             await finishHook(tx, finished, []);
             return finished;
           } : tx => finish(tx, []));
-          return result === null ? { status: "paused" } : { status: "done", result };
+          return result === null ? { status: "paused" } : { status: "done", result: completedResult(result) };
         }
 
         // The outbox retains only the prepared text. Use it to derive the available historical spellings.
@@ -726,7 +744,7 @@ export function captureMethods(deps) {
           filterSources: (positions, passages, writeKey) =>
             filterCaptureSources(sources, positions, passages, null, sourceEvidence, writeKey),
           abandonKeyMismatch, readEligible, runAtGeneration, finish, finishHook: hooks ? finishHook : undefined, assertSendGeneration,
-          generation: preflight.generation, signal: options?.signal });
+          generation: preflight.generation, signal: options?.signal, writtenCards });
         /** @type {{requests: ExtractionRequest[], messages: CaptureMessage[]} | undefined} */
         let extraction;
         for (;;) {
@@ -743,7 +761,7 @@ export function captureMethods(deps) {
           });
           if (dispatch === null) return { status: "paused" };
           if ("status" in dispatch) return dispatch;
-          if ("result" in dispatch) return { status: "done", result: dispatch.result };
+          if ("result" in dispatch) return { status: "done", result: dispatch.result && completedResult(dispatch.result) };
           if ("token" in dispatch) {
             token = dispatch.token;
             break;
@@ -751,8 +769,12 @@ export function captureMethods(deps) {
 
           // Size only screened text, outside the lock. The next check can only shrink the batch.
           positions = dispatch.allowed;
-          if (supplemental && documents?.skipExtraction) return await supplemental.finishWithoutExtraction(positions,
-            createCaptureDeadline(config.deadlines?.extract ?? DEFAULT_EXTRACT_MS, clock));
+          if (supplemental && documents?.skipExtraction) {
+            const completed = await supplemental.finishWithoutExtraction(positions,
+              createCaptureDeadline(config.deadlines?.extract ?? DEFAULT_EXTRACT_MS, clock));
+            return completed.status === "done" ? { status: "done", result: completedResult(completed.result, writtenCards) }
+              : completed;
+          }
           if (rawOnly) {
             const completed = await finishRaw(positions, true);
             return completed === null ? { status: "paused" } : completed;
@@ -884,7 +906,7 @@ export function captureMethods(deps) {
         if (completed.status === "failed") return completed;
         for (let i = 0; i < completed.withheld; i++) emitDiagnostic(diagnostics, "extract", "core_finish", "candidate_withheld");
         if (supplemental) await supplemental.afterCommit();
-        return { status: "done", result: completed.result };
+        return { status: "done", result: completedResult(completed.result, writtenCards) };
       } catch (error) {
         let failure = entryError(error);
         let hookFailure = isHostWriteHookFailure(error);
@@ -893,7 +915,7 @@ export function captureMethods(deps) {
             !options?.signal?.aborted) {
           try {
             const completed = await finishRaw?.(positions, false);
-            if (completed?.status === "done") return { ...completed, code: failure.code };
+            if (completed?.status === "done") return { ...completed, result: completedResult(completed.result), code: failure.code };
           } catch (fallbackError) {
             const fallback = entryError(fallbackError);
             if (fallback.code === "commit_outcome_unknown") return resolveUnknownCommit();
@@ -923,10 +945,14 @@ export function captureMethods(deps) {
       // derive a signal that follows it without relying on properties on the caller's object.
       const input = detach(/** @type {const} */ ([scope, selection]), "invalid_input");
       if (options === undefined) return [...input, undefined];
-      const fields = validateObject(options, ["signal"]);
+      const fields = validateObject(options, ["signal", "document"]);
       const signal = Object.hasOwn(fields, "signal") ? fields.signal : undefined;
+      const document = Object.hasOwn(fields, "document") ? fields.document : undefined;
+      if (document !== undefined && typeof document !== "boolean") throw new CoreError("invalid_input");
       try {
-        return [...input, { signal: signal === undefined ? undefined : AbortSignal.any([/** @type {AbortSignal} */ (signal)]) }];
+        return [...input, {
+          signal: signal === undefined ? undefined : AbortSignal.any([/** @type {AbortSignal} */ (signal)]), document,
+        }];
       } catch { throw new CoreError("invalid_input"); }
     }),
   };

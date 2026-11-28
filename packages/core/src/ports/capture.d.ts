@@ -1,5 +1,6 @@
 import type { TextDigest } from "../suppression-fact.mjs";
 import type { Counters, MemoryKind, Receipt, Revision, Role, Scope } from "./common.d.ts";
+import type { DocumentCardStore } from "./document-card.d.ts";
 import type { Tx } from "./unit-of-work.d.ts";
 
 export interface CaptureMessage {
@@ -65,6 +66,8 @@ export interface FinishResult {
   /** Owner index revision after the finish (public capture result key). */
   indexRevision: number;
   memories: Array<{ id: string; revision: Revision; outcome: "inserted" | "touched" | "changed" }>;
+  /** Card put outcomes in admitted message order for an explicit document capture. */
+  cards?: Array<{ id: string; status: Awaited<ReturnType<DocumentCardStore["put"]>>["status"] }>;
   suppressedCount: number;
   /** Zero-based positions in the `items` passed to `finish` that the write policy suppressed. */
   suppressedItems?: readonly number[];

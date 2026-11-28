@@ -1590,3 +1590,26 @@ Core combines candidates in request order. When candidates have the same
 normalized content, Core retains the first and unions their source indices.
 Every receipt cites the original message. Eligible document cards are built
 from the whole message and link its captured memories through those receipts.
+
+## Addendum 40 — Explicit document captures
+
+`runCapture(scope, capture, { signal?, document?: boolean })` accepts a run-only
+option. A value other than a boolean or `undefined` is rejected with `invalid_input`.
+An explicit document run (`document: true`) requires an enabled document card
+store. If none is available, the run rejects with `capability_unavailable`
+before claiming or sending.
+
+An explicit document run selects every admitted message that reaches card
+building, bypassing the document router and its card limit. It also bypasses
+the minimum-length check for document embeddings. Card-building drops,
+ambiguity and embedding screens, withholding checks before embedding and
+writing, embedding withholding, visibility, pause, deadlines and Raw handling
+all still apply.
+
+An explicit document run that finishes with `done` and a result includes
+`result.cards`. The array has one `{ id, status }` entry per committed card
+put outcome in admitted message order, with the status returned by the card
+store. The array is empty if there were no committed puts.
+Replaying a completed event with `document: true` returns `duplicate` with no
+result. Runs with `document` omitted or `false` retain existing
+routing, embedding and replay behavior and omit `result.cards`.
