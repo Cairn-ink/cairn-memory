@@ -10,6 +10,7 @@ import { hasLegacyPassageDigest, legacyPassageMatcher } from "../privacy/legacy-
 import { redactCore } from "../privacy/redact.mjs";
 import { cleanContent, normalizeForHash, prepareCoreText } from "../privacy/text.mjs";
 import { requiresLegacyMacDomain, withholdsAnyPassage } from "../privacy/withholds.mjs";
+import { RAW_MESSAGE_MAX_UNITS } from "../routing/card.mjs";
 import { captureDocumentSteps } from "./capture-documents.mjs";
 import { entry, entryError, scopeOf, isHostWriteHookFailure, writeHookResult } from "./entry.mjs";
 import { pauseResult } from "./pause.mjs";
@@ -47,7 +48,7 @@ const RAW_FALLBACK_FAILURE_CODES = new Set([
 function validateMessage(raw) {
   const { id, role, content, occurredAtMs } = validateObject(raw, ["id", "role", "content", "occurredAtMs"]);
   if (!isWellFormedText(id) || !id || id.length > 200 ||
-      (role !== "user" && role !== "assistant") || typeof content !== "string" || !content || content.length > 20_000 ||
+      (role !== "user" && role !== "assistant") || typeof content !== "string" || !content || content.length > RAW_MESSAGE_MAX_UNITS ||
       (occurredAtMs !== null && (typeof occurredAtMs !== "number" || !Number.isSafeInteger(occurredAtMs)))) {
     throw new CoreError("invalid_input");
   }
