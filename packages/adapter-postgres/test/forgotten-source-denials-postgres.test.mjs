@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
-import { capabilities, userFingerprintKey } from "@cairn-ink/core";
+import { capabilities, factIncarnationBody, hostedV1Digest, userFingerprintKey } from "@cairn-ink/core";
 import { forgottenSourceFixture } from "../../conformance/test/forgotten-source-memories.mjs";
 import {
   createPostgresCapturePorts, createPostgresMemoryCandidates, createPostgresMemoryReads, createPostgresMemoryStore,
@@ -18,7 +18,12 @@ async function fixture(t, { sessionLineage = false, outboxOnly = false, keyed = 
   const { pool, source } = await migrationDatabase(t);
   const uow = createPostgresUnitOfWork(source);
   const actions = [];
-  let capture, raw;
+  /** @type {Partial<{
+   * capture: ReturnType<typeof createPostgresCapturePorts>,
+   * raw: ReturnType<typeof createPostgresRawPorts>["raw"],
+   * suppressions: ReturnType<typeof createPostgresSuppressionStore>,
+   * }>} */
+  const fixturePorts = {};
   const f = await forgottenSourceFixture(async (_t, owner) => {
     await pool.query("INSERT INTO users (id) VALUES ($1)", [owner]);
     await pool.query(`INSERT INTO core_owner_state (user_id, legacy_facts_ready, legacy_writes_reconciled)
@@ -31,8 +36,9 @@ async function fixture(t, { sessionLineage = false, outboxOnly = false, keyed = 
     const rawOptions = { ...readOptions, lineageSecret: randomUUID() };
     const ports = createPostgresRawPorts({ ...rawOptions, fingerprintKeys: async owner =>
       (await rawOptions.fingerprintKeys(owner)).map(key => ({ key, pipeline: "core" })) });
-    capture = createPostgresCapturePorts({ ...rawOptions, nearDuplicate: false });
-    raw = ports.raw;
+    const capture = createPostgresCapturePorts({ ...rawOptions, nearDuplicate: false });
+    const suppressions = createPostgresSuppressionStore({ ...readOptions, sessionRefs: "plain", vectorSuppression: true });
+    Object.assign(fixturePorts, { capture, raw: ports.raw, suppressions });
     return {
       dimensions: 1536,
       storage: {
@@ -42,7 +48,7 @@ async function fixture(t, { sessionLineage = false, outboxOnly = false, keyed = 
           rawArchive: true, rawWindowHide: true, rawSpans: true, sessionLineage, fingerprintKey: keyed,
         }),
         uow,
-        suppressions: createPostgresSuppressionStore({ ...readOptions, sessionRefs: "plain", vectorSuppression: true }),
+        suppressions,
         keys: { userKey: async () => key },
         ...createPostgresMemoryCandidates(readOptions),
         ...createPostgresMemoryReads(rawOptions),
@@ -68,9 +74,10 @@ async function fixture(t, { sessionLineage = false, outboxOnly = false, keyed = 
     const result = await pool.query("DELETE FROM raw_messages WHERE user_id = $1 AND message_id = 'target'", [f.scope.owner]);
     assert.equal(result.rowCount, 1);
   }
+  /** @returns {Promise<{core_namespace: string | null, created_at: string, client: string, session_id: string, message_id: string}[]>} */
   const denials = async () => (await pool.query(`SELECT core_namespace, created_at::text, client, session_id, message_id
     FROM public.core_forgotten_sources WHERE user_id = $1 ORDER BY client, session_id, message_id`, [f.scope.owner])).rows;
-  return { ...f, pool, source, uow, denials, actions, capture, raw };
+  return { ...f, ...fixturePorts, pool, source, uow, denials, actions };
 }
 
 test("a real receipt upsert leaves the denial set and the citing memories hidden", migrationDbTest, async t => {
@@ -188,12 +195,14 @@ test("capture finish denies a newly archived turn containing an already forgotte
   assert.deepEqual(await f.denials(), []);
   const client = "capture", sessionId = "later", eventId = "later-event";
   const key = { scope: f.scope, client, sessionId, eventId, payloadDigest: hash(eventId) };
+  /** @type {import("../../core/src/ports/capture.d.ts").CaptureMessage} */
   const message = { id: "later-turn", role: "user", content: `The shed is locked. ${forgotten}`, occurredAtMs: 10 };
   const oversized = { ...message, id: "oversized-turn", content: "A note. ".repeat(3000) };
   const messages = [message, oversized];
   const text = "The shed has a lock.";
   const vector = new Float32Array(1536);
   vector[0] = 1;
+  /** @type {import("../../core/src/ports/capture.d.ts").FinishItem} */
   const item = { kind: "fact", content: text, confidence: 0.8, textHash: "sha256:" + hash(text),
     embedding: { model: "fixture", vector }, receipts: [
       { client, sessionId, messageId: message.id, role: message.role, occurredAtMs: message.occurredAtMs },
@@ -224,20 +233,28 @@ const importSentence = "Keep the door shut!";
 /** @param {import("node:test").TestContext} t */
 async function importFixture(t) {
   const f = await fixture(t);
+  const { raw } = f;
+  assert.ok(raw);
   const session = { client: "import", sessionId: "import-session" };
   const params = [f.scope.owner, session.client, session.sessionId];
   const updated = await f.pool.query("UPDATE core_memory_receipts SET client = $2, session_id = $3 WHERE user_id = $1", params);
   assert.equal(updated.rowCount, f.ids.length);
-  const storedIds = async () => (await f.pool.query(`SELECT message_id FROM raw_messages
-    WHERE user_id = $1 AND client = $2 AND session_id = $3 ORDER BY message_id`, params)).rows.map(row => row.message_id);
+  /** @returns {Promise<{message_id: string, content: string}[]>} */
+  const storedTurns = async () => (await f.pool.query(`SELECT message_id, content FROM raw_messages
+    WHERE user_id = $1 AND client = $2 AND session_id = $3 ORDER BY message_id`, params)).rows;
+  const storedIds = async () => (await storedTurns()).map(row => row.message_id);
   assert.deepEqual(await storedIds(), []);
   const role = /** @type {const} */ ("user");
   const target = { id: "target", role, content: importSentence, occurredAtMs: Date.UTC(2025, 0, 1, 0, 10) };
   const controlTurn = { id: "control", role, content: "The hinges were replaced.", occurredAtMs: Date.UTC(2025, 0, 1, 0, 40) };
   /** @param {import("../../core/src/ports/capture.d.ts").CaptureMessage[]} messages */
   const importMessages = messages => f.uow.run(f.scope.owner, { pauseLock: true },
-    tx => f.raw.importArchive(tx, f.scope, session, messages));
-  return { ...f, session, target, controlTurn, storedIds, importMessages };
+    tx => raw.importArchive(tx, f.scope, session, messages));
+  const tombstoneTarget = () => f.pool.query(`INSERT INTO core_memory_receipts
+    (user_id, memory_id, client, session_id, message_id, role, forgotten_at)
+    VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp())`,
+  [f.scope.owner, randomUUID(), session.client, session.sessionId, target.id, target.role]);
+  return { ...f, session, target, controlTurn, storedTurns, storedIds, importMessages, tombstoneTarget };
 }
 
 test("Raw import denies a newly archived turn containing a forgotten sentence", migrationDbTest, async t => {
@@ -259,7 +276,62 @@ test("Raw import denies a turn withheld by a forget-origin text fact", migration
   await f.visibility(f.ids);
   assert.deepEqual(await f.importMessages([f.target]), { archived: 0, existing: 0, withheld: 1 });
   assert.deepEqual(await f.storedIds(), []);
-  assert.deepEqual((await f.denials()).map(row => row.message_id), [f.target.id]);
+  const denials = await f.denials();
+  assert.deepEqual(denials.map(row => row.message_id), [f.target.id]);
+  await f.visibility(f.control);
+
+  const unrelated = { ...f.target, content: f.controlTurn.content };
+  assert.deepEqual(await f.importMessages([unrelated]), { archived: 1, existing: 0, withheld: 0 });
+  assert.deepEqual(await f.storedTurns(), [{ message_id: unrelated.id, content: unrelated.content }]);
+  assert.deepEqual(await f.denials(), denials);
+  await f.visibility(f.control);
+});
+
+for (const forgottenFirst of [true, false]) {
+  test(`Raw import keeps the citing memory visible when the ${forgottenFirst ? "first" : "second"} same-ID copy is forgotten`, migrationDbTest, async t => {
+    const f = await importFixture(t);
+    await f.recordText(importSentence, "forget");
+    const unrelated = { ...f.target, content: f.controlTurn.content };
+    const copies = forgottenFirst ? [f.target, unrelated] : [unrelated, f.target];
+    assert.deepEqual(await f.importMessages(copies), { archived: 1, existing: 0, withheld: 1 });
+    assert.deepEqual(await f.storedTurns(), [{ message_id: unrelated.id, content: unrelated.content }]);
+    assert.deepEqual(await f.denials(), []);
+    await f.visibility(f.ids);
+  });
+}
+
+test("Raw import lets an existing visible turn decide when its replay is forgotten", migrationDbTest, async t => {
+  const f = await importFixture(t);
+  const unrelated = { ...f.target, content: f.controlTurn.content };
+  assert.deepEqual(await f.importMessages([unrelated]), { archived: 1, existing: 0, withheld: 0 });
+  await f.recordText(importSentence, "forget");
+  assert.deepEqual(await f.importMessages([f.target]), { archived: 0, existing: 0, withheld: 1 });
+  assert.deepEqual(await f.storedTurns(), [{ message_id: unrelated.id, content: unrelated.content }]);
+  assert.deepEqual(await f.denials(), []);
+  await f.visibility(f.ids);
+});
+
+test("Raw import through the public service denies a caller-withheld forgotten passage", migrationDbTest, async t => {
+  const f = await importFixture(t);
+  const { suppressions } = f;
+  assert.ok(suppressions);
+  // The hosted passage digest makes the service withhold a sentence inside a longer turn.
+  /** @type {import("../../core/src/suppression-fact.mjs").TextFact} */
+  const fact = {
+    ...f.scope, actionId: randomUUID(), kind: "text", origin: "forget", mode: "full",
+    text: { digests: [await hostedV1Digest(importSentence)], keyId: null, shingles: null },
+  };
+  const incarnation = createHash("sha256").update(factIncarnationBody(fact)).digest("hex");
+  await f.uow.run(f.scope.owner, { pauseLock: true }, tx => suppressions.writeFact(tx, fact, incarnation));
+  assert.deepEqual(await f.denials(), []);
+  await f.visibility(f.ids);
+
+  const wrapped = { ...f.target, content: `Before. ${importSentence} After.` };
+  const result = await f.service.importRawMessages(f.scope, [{ ...f.session, messages: [wrapped, f.controlTurn] }]);
+  assert.deepEqual(result, { imported: 1, duplicate: 0, suppressed: 1, invalid: 0 });
+  assert.deepEqual(await f.storedIds(), [f.controlTurn.id]);
+  assert.deepEqual((await f.denials()).map(({ client, session_id, message_id }) => [client, session_id, message_id]),
+    [[f.session.client, f.session.sessionId, f.target.id]]);
   await f.visibility(f.control);
 });
 
@@ -272,15 +344,23 @@ test("Raw import withholds an edit-blocked turn without a source denial", migrat
   await f.visibility(f.ids);
 });
 
-test("Raw import skips a tombstoned turn without a source denial even when its text is forgotten", migrationDbTest, async t => {
+test("Raw import denies a tombstoned turn whose text is forgotten", migrationDbTest, async t => {
   const f = await importFixture(t);
-  const { client, sessionId } = f.session;
-  await f.pool.query(`INSERT INTO core_memory_receipts (user_id, memory_id, client, session_id, message_id, role, forgotten_at)
-    VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp())`,
-  [f.scope.owner, randomUUID(), client, sessionId, f.target.id, f.target.role]);
+  await f.tombstoneTarget();
   await f.recordText(importSentence, "forget");
   assert.deepEqual(await f.denials(), []);
   assert.deepEqual(await f.importMessages([f.target]), { archived: 0, existing: 0, withheld: 1 });
+  assert.deepEqual(await f.storedIds(), []);
+  assert.deepEqual((await f.denials()).map(row => row.message_id), [f.target.id]);
+  await f.visibility(f.control);
+});
+
+test("Raw import skips a tombstoned turn without a source denial when its text is unrelated", migrationDbTest, async t => {
+  const f = await importFixture(t);
+  await f.tombstoneTarget();
+  await f.recordText(importSentence, "forget");
+  const unrelated = { ...f.target, content: f.controlTurn.content };
+  assert.deepEqual(await f.importMessages([unrelated]), { archived: 0, existing: 0, withheld: 1 });
   assert.deepEqual(await f.storedIds(), []);
   assert.deepEqual(await f.denials(), []);
   await f.visibility(f.ids);

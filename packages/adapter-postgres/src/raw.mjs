@@ -244,43 +244,62 @@ export function createPostgresRawPorts(options) {
           if (!batch.length) return counts;
           const times = batch.map(({ occurredAtMs }) => occurredAtMs);
           const proofs = await captureProofs(source, batch);
-          if (proofs === null) return counts;
-          const positions = await filterSources(query, source, times, proofs, "import", captureProofs, hashSessionKey, false, batch);
-          if (!positions.length) return counts;
+          const positions = new Set(proofs === null ? [] :
+            await filterSources(query, source, times, proofs, "import", captureProofs, hashSessionKey, false, batch));
 
           const params = [source.scope.owner, source.client, source.sessionId];
-          const { rows: tombstones } = await query(`SELECT DISTINCT message_id FROM core_memory_receipts
+          const { rows: tombstones } = positions.size ? await query(`SELECT DISTINCT message_id FROM core_memory_receipts
             WHERE user_id = $1 AND client = $2 AND session_id = $3 AND forgotten_at IS NOT NULL AND message_id = ANY($4::text[])`,
-          [...params, positions.map(position => batch[position].id)]);
+          [...params, Array.from(positions, position => batch[position].id)]) : { rows: [] };
           const forgotten = new Set(tombstones.map(({ message_id }) => message_id));
           const facts = await readVisibilityFacts(query, source.scope.owner, { rawSpans: true });
           const spanBlocked = rawSpanFilter(facts, source, hashSessionKey);
           const textBlocked = createImportTextFilter(facts, source.scope, fingerprintKeys);
           const denies = forgottenSourceFilter(source.scope, facts, { fingerprintKeys: readKeys });
-          const deniedSources = [];
+          /** @type {Map<string, CaptureMessage[]>} */
+          const candidates = new Map();
           const eligible = [];
-          for (const position of positions) {
-            const message = batch[position];
-            if (withheld.has(position) || forgotten.has(message.id)) continue;
+          for (const [position, message] of batch.entries()) {
+            if (denies) {
+              const copies = candidates.get(message.id);
+              if (copies) copies.push(message);
+              else candidates.set(message.id, [message]);
+            }
+            if (!proofs || !positions.has(position) || withheld.has(position) || forgotten.has(message.id)) continue;
             const { content, occurredAtMs } = message;
             const occurredAt = occurredAtMs === null ? null : hostedTime(occurredAtMs);
             if ((occurredAtMs !== null && occurredAt === null) || spanBlocked(message)) continue;
-            if (await textBlocked(content)) {
-              const address = { client: source.client, sessionId: source.sessionId, messageId: message.id };
-              if (await denies?.({ ...address, content, occurredAtMs })) deniedSources.push(address);
-              continue;
-            }
+            if (await textBlocked(content)) continue;
             eligible.push({ row: archiveRecord(message, occurredAt), proof: proofs[position] });
           }
-          const archived = await archiveRecords(tx, query, run, source, eligible.map(({ row }) => row), denies, deniedSources);
-          if (!eligible.length) return counts;
+          const archived = await archiveRecords(tx, query, run, source, eligible.map(({ row }) => row));
+          if (!eligible.length && !candidates.size) return counts;
           // For conflicting IDs, anchor the version that actually exists in Raw.
-          const { rows: stored } = await query(`SELECT message_id, content FROM raw_messages
-            WHERE user_id = $1 AND client = $2 AND session_id = $3 AND message_id = ANY($4::text[])`,
-          [...params, eligible.map(({ row }) => row.message_id)]);
-          const contents = new Map(stored.map(({ message_id, content }) => [message_id, content]));
+          const { rows: stored } = await query(`SELECT r.content, ${RAW_SOURCE_COLUMNS} FROM raw_messages r
+            WHERE r.user_id = $1 AND r.client = $2 AND r.session_id = $3 AND r.message_id = ANY($4::text[])`,
+          [...params, denies ? [...candidates.keys()] : eligible.map(({ row }) => row.message_id)]);
+          const storedById = new Map(stored.map(row => [row.messageId, row]));
+          if (denies) {
+            const deniedSources = [];
+            for (const [messageId, copies] of candidates) {
+              const address = { client: source.client, sessionId: source.sessionId, messageId };
+              const row = storedById.get(messageId);
+              // An archived row decides the address. Otherwise every submitted copy can supply evidence.
+              for (const { content, occurredAtMs } of row ? [row] : copies) {
+                if (await denies({ ...address, content, occurredAtMs })) {
+                  deniedSources.push(address);
+                  break;
+                }
+              }
+            }
+            const denied = await denyForgottenSources(query, source.scope, deniedSources);
+            if (denied && !archived) {
+              await advanceIndex(query, source.scope.owner, run);
+              await refreshFinishRevisions(tx, query);
+            }
+          }
           await record(query, run, source.scope, source, eligible.flatMap(({ row, proof }) =>
-            contents.get(row.message_id) === row.content ? [proof] : []), purgeCards);
+            storedById.get(row.message_id)?.content === row.content ? [proof] : []), purgeCards);
           return { archived, existing: eligible.length - archived, withheld: batch.length - eligible.length };
         };
       });
