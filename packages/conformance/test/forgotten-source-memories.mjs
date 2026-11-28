@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { allDigests, factIncarnationBody } from "@cairn-ink/core";
 import { createMemoryService } from "@cairn-ink/core/service";
+import { normalizeForHash } from "../../core/src/privacy/text.mjs";
 
 const sentence = "The archive documents are kept in a wooden cabinet.";
 const line = "Inventory includes spare workshop supplies";
@@ -18,6 +19,7 @@ const singleSourceItems = [
 ];
 const mixedSourceItem = { content: "Archive storage and cellar lighting were recorded together.", sourceIndices: [0, 1] };
 const savedText = "A violet scarf hangs beside the service entrance.";
+const savedEmbeddingText = normalizeForHash(savedText);
 const explicitSource = { kind: "mcp", client: null, sessionId: null };
 const event = { client: "capture", sessionId: "session", eventId: "event" };
 const page = { cursor: null, limit: 20 };
@@ -62,7 +64,7 @@ export async function forgottenSourceFixture(open, t, { mixed = false, verbatim 
       model: "fixture", dimensions,
       async embed(texts) {
         return texts.map(text => {
-          if (text !== savedText) return direction.slice();
+          if (text !== savedEmbeddingText) return direction.slice();
           const vector = new Float32Array(dimensions);
           vector[1] = 1;
           return vector;

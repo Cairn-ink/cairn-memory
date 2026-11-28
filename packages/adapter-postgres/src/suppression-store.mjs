@@ -87,7 +87,7 @@ async function writeFact(tx, fact, incarnation, options) {
     }
     if (stored.fact.kind === "text" && stored.fact.origin === "forget") {
       await denyWithheldRawText(query, { owner, namespace: stored.fact.namespace ?? null },
-        { fact: stored.fact, factId, incarnation, epoch, createdAtMs }, options);
+        [{ fact: stored.fact, factId, incarnation, epoch, createdAtMs }], options);
     }
     return { factId, epoch, createdAtMs, created: true };
   });

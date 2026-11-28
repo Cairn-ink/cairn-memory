@@ -3,6 +3,7 @@ export { createPostgresFingerprintKeyProvider } from "./fingerprint-keys.mjs";
 export { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 export { readSourceKind, requireEmbedding, storedSourceKind } from "./memory-metadata.mjs";
 export { applyMigrations } from "./migrate.mjs";
+export { reconcilePostgresForgottenSources } from "./reconcile-forgotten-sources.mjs";
 export { canonicalDigests, factSlot } from "./facts.mjs";
 export { legacySuppressionToFact, legacySuppressionsToFacts } from "./memory-visibility.mjs";
 export { createPostgresSuppressionStore } from "./suppression-store.mjs";

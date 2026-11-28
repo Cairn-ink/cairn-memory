@@ -76,7 +76,7 @@ test("the keyed Raw verdict and fact writer agree on which sources to deny", asy
     assert.equal(await verdict(rows[0]), available ? "withheld" : "unavailable");
     assert.equal(await verdict(rows[1]), available ? "visible" : "unavailable");
     assert.deepEqual(writes.map(([, values]) => [values[0], JSON.parse(values[1]), values[2]]),
-      available ? [[owner, [{ client: "capture", sessionId: "session", messageId: "target" }], null]] : []);
+      [[owner, rows.slice(0, available ? 1 : 2).map(({ client, sessionId, messageId }) => ({ client, sessionId, messageId })), null]]);
   }
 });
 

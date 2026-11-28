@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { capabilities, userFingerprintKey } from "@cairn-ink/core";
 import { forgottenSourceFixture } from "../../conformance/test/forgotten-source-memories.mjs";
@@ -7,6 +7,7 @@ import {
   createPostgresCapturePorts, createPostgresMemoryCandidates, createPostgresMemoryReads, createPostgresMemoryStore,
   createPostgresPauseStore, createPostgresRawPorts, createPostgresRawReads, createPostgresSuppressionStore,
   createPostgresTopicStore, createPostgresUnitOfWork, HOSTED_FINGERPRINT_LABELS,
+  reconcilePostgresForgottenSources,
 } from "../src/index.mjs";
 import { memoryReceiptSourcesSql, readReceipts } from "../src/memory-rows.mjs";
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
@@ -17,6 +18,7 @@ async function fixture(t, { sessionLineage = false, outboxOnly = false, keyed = 
   const { pool, source } = await migrationDatabase(t);
   const uow = createPostgresUnitOfWork(source);
   const actions = [];
+  let capture, raw;
   const f = await forgottenSourceFixture(async (_t, owner) => {
     await pool.query("INSERT INTO users (id) VALUES ($1)", [owner]);
     await pool.query(`INSERT INTO core_owner_state (user_id, legacy_facts_ready, legacy_writes_reconciled)
@@ -29,6 +31,8 @@ async function fixture(t, { sessionLineage = false, outboxOnly = false, keyed = 
     const rawOptions = { ...readOptions, lineageSecret: randomUUID() };
     const ports = createPostgresRawPorts({ ...rawOptions, fingerprintKeys: async owner =>
       (await rawOptions.fingerprintKeys(owner)).map(key => ({ key, pipeline: "core" })) });
+    capture = createPostgresCapturePorts({ ...rawOptions, nearDuplicate: false });
+    raw = ports.raw;
     return {
       dimensions: 1536,
       storage: {
@@ -42,7 +46,7 @@ async function fixture(t, { sessionLineage = false, outboxOnly = false, keyed = 
         keys: { userKey: async () => key },
         ...createPostgresMemoryCandidates(readOptions),
         ...createPostgresMemoryReads(rawOptions),
-        capture: createPostgresCapturePorts({ ...rawOptions, nearDuplicate: false }),
+        capture,
         memories: createPostgresMemoryStore({ ...readOptions, nearDuplicate: false }),
         pause: createPostgresPauseStore(),
         sessionLineage: ports.sessionLineage,
@@ -66,7 +70,7 @@ async function fixture(t, { sessionLineage = false, outboxOnly = false, keyed = 
   }
   const denials = async () => (await pool.query(`SELECT core_namespace, created_at::text, client, session_id, message_id
     FROM public.core_forgotten_sources WHERE user_id = $1 ORDER BY client, session_id, message_id`, [f.scope.owner])).rows;
-  return { ...f, pool, uow, denials, actions };
+  return { ...f, pool, source, uow, denials, actions, capture, raw };
 }
 
 test("a real receipt upsert leaves the denial set and the citing memories hidden", migrationDbTest, async t => {
@@ -174,4 +178,87 @@ test("a keyed memory forget leaves an unrelated visible turn eligible", migratio
   assert.deepEqual((await f.rawIds()).sort(), ["control", "target"]);
   assert.deepEqual(await f.denials(), []);
   await f.visibility(f.ids);
+});
+
+test("capture finish denies a newly archived turn containing an already forgotten sentence", migrationDbTest, async t => {
+  const f = await fixture(t);
+  const hash = text => createHash("sha256").update(text).digest("hex");
+  const forgotten = "The spare key lies under the blue flowerpot.";
+  await f.recordText(forgotten, "forget");
+  assert.deepEqual(await f.denials(), []);
+  const client = "capture", sessionId = "later", eventId = "later-event";
+  const key = { scope: f.scope, client, sessionId, eventId, payloadDigest: hash(eventId) };
+  const message = { id: "later-turn", role: "user", content: `The shed is locked. ${forgotten}`, occurredAtMs: 10 };
+  const oversized = { ...message, id: "oversized-turn", content: "A note. ".repeat(3000) };
+  const messages = [message, oversized];
+  const text = "The shed has a lock.";
+  const vector = new Float32Array(1536);
+  vector[0] = 1;
+  const item = { kind: "fact", content: text, confidence: 0.8, textHash: "sha256:" + hash(text),
+    embedding: { model: "fixture", vector }, receipts: [
+      { client, sessionId, messageId: message.id, role: message.role, occurredAtMs: message.occurredAtMs },
+    ] };
+  const write = fn => f.uow.run(f.scope.owner, { pauseLock: true }, fn);
+  const token = await write(async tx => {
+    assert.equal((await f.capture.admit(tx, key, messages)).status, "admitted");
+    const claim = await f.capture.claim(tx, key, messages, { leaseMs: 60_000 });
+    assert.equal(claim.status, "claimed");
+    return claim.token;
+  });
+  const id = await write(async tx => {
+    await f.capture.assertEligible(tx, key, [0]);
+    const result = await f.capture.finish(tx, token, [item]);
+    assert.equal(result.memories.length, 1);
+    assert.deepEqual(await f.raw.archive(tx, key, messages), { archived: 2 });
+    return result.memories[0].id;
+  });
+  assert.deepEqual((await f.denials()).map(row => row.message_id), [message.id, oversized.id]);
+  assert.equal((await f.service.read(f.scope, { type: "memory", id })).status, "not_found");
+  assert.deepEqual((await f.rawIds()).sort(), ["control", "target"]);
+  assert.equal((await f.pool.query("SELECT 1 FROM raw_messages WHERE user_id = $1 AND session_id = $2",
+    [f.scope.owner, sessionId])).rowCount, 2);
+});
+
+test("reconciliation previews and then hides preexisting facts across Raw and outbox", migrationDbTest, async t => {
+  const f = await fixture(t);
+  const params = [f.scope.owner];
+  await f.recordText(sentence, "forget");
+  await f.recordText("A red lantern hangs above the cellar stairs.", "forget");
+  await f.pool.query("DELETE FROM raw_messages WHERE user_id = $1 AND message_id = 'control'", params);
+  await f.pool.query("DELETE FROM core_forgotten_sources WHERE user_id = $1", params);
+  await f.pool.query(`INSERT INTO capture_events (user_id, client, session_id, event_id, received_at, raw_request)
+    SELECT user_id, client, session_id, 'retained-copy', received_at, raw_request
+    FROM capture_events WHERE user_id = $1`, params);
+  const payloads = async () => (await f.pool.query(`SELECT
+    (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM raw_messages r WHERE r.user_id = $1) AS raw,
+    (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.client, e.event_id) FROM capture_events e WHERE e.user_id = $1) AS outbox,
+    (SELECT index_revision::text FROM core_owner_state WHERE user_id = $1) AS revision`, params)).rows[0];
+  const before = await payloads();
+  const added = { owners: 1, factsScanned: 2, denialsAdded: 2 };
+  assert.deepEqual(await reconcilePostgresForgottenSources(f.source, { dryRun: true }), added);
+  assert.deepEqual(await f.denials(), []);
+  assert.deepEqual(await payloads(), before);
+  await f.visibility(f.ids);
+  assert.deepEqual(await reconcilePostgresForgottenSources(f.source), added);
+  assert.deepEqual((await f.denials()).map(row => row.message_id), ["control", "target"]);
+  await f.visibility([]);
+  const after = await payloads();
+  assert.deepEqual(after, { ...before, revision: String(BigInt(before.revision) + 1n) });
+  assert.deepEqual(await reconcilePostgresForgottenSources(f.source), { ...added, denialsAdded: 0 });
+  assert.deepEqual(await payloads(), after);
+});
+
+test("an archived turn decides even when the outbox copy has a different verdict", migrationDbTest, async t => {
+  const f = await fixture(t);
+  const { owner } = f.scope;
+  await f.pool.query(`UPDATE raw_messages SET content = CASE message_id
+    WHEN 'target' THEN 'Only ordinary maintenance was requested.'
+    WHEN 'control' THEN $2::text END WHERE user_id = $1`, [owner, `Earlier notes. ${sentence}`]);
+  await f.recordText(sentence, "forget", true);
+  assert.deepEqual(await f.rawIds(), ["target"]);
+  assert.deepEqual((await f.denials()).map(row => row.message_id), ["control"]);
+  await f.visibility(f.ids.slice(0, 2));
+  await f.pool.query("DELETE FROM core_forgotten_sources WHERE user_id = $1", [owner]);
+  assert.deepEqual(await reconcilePostgresForgottenSources(f.source), { owners: 1, factsScanned: 1, denialsAdded: 1 });
+  assert.deepEqual((await f.denials()).map(row => row.message_id), ["control"]);
 });

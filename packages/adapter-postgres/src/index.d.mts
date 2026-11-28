@@ -75,6 +75,7 @@ export function createPostgresSuppressionStore(
     },
 ): SuppressionStore;
 export { createPostgresCapturePorts, type CaptureOptions } from "./capture.mjs";
+export { reconcilePostgresForgottenSources } from "./reconcile-forgotten-sources.mjs";
 export { createPostgresRawPorts } from "./raw.mjs";
 export type { RawOptions } from "./raw-options.mjs";
 

@@ -213,12 +213,13 @@ export async function readRawSpanFacts(query, scope, messageId) {
 
 export function visibilityFactsSql({
   textOnly = "false", legacyOnly = "false", limit = "NULL", allowPendingLegacy = "false", rawSpans = "false",
-  hasSource = "false", namespace = "NULL", client = "NULL", sessionId = "NULL", rowEvidence = false,
+  hasSource = "false", namespace = "NULL", client = "NULL", sessionId = "NULL", rowEvidence = false, forgetOnly = false,
 } = {}) {
+  const forget = forgetOnly ? "\n      AND kind = 'text' AND origin = 'forget'" : "";
   const liveFacts = `SELECT false AS legacy, false AS pending, ${CORE_VISIBILITY_COLUMNS}
     FROM core_suppression_facts WHERE user_id = $1
       AND (kind IN ('identity', 'text', 'session', 'window') OR (${rawSpans} AND kind = 'rawSpan'))
-      AND (NOT ${textOnly} OR kind = 'text') AND NOT ${legacyOnly}
+      AND (NOT ${textOnly} OR kind = 'text') AND NOT ${legacyOnly}${forget}
       AND (NOT ${hasSource} OR (
         kind IN ('session', 'window') AND (body ->> 'namespace') IS NOT DISTINCT FROM ${namespace}::text
         OR kind = 'session' AND body #>> '{session,client}' = ${client}::text AND (
@@ -235,7 +236,7 @@ export function visibilityFactsSql({
     ${CREATED_AT_US}::text, NULL, NULL, NULL, NULL
     FROM suppressions WHERE user_id = $1
       AND (NOT ${textOnly} OR kind = 'text' OR (NOT ${allowPendingLegacy} AND NOT COALESCE((SELECT ready FROM owner_state), false)))
-      AND NOT COALESCE((SELECT ready AND reconciled FROM owner_state), false)
+      AND NOT COALESCE((SELECT ready AND reconciled FROM owner_state), false)${forget}
       AND (NOT ${hasSource} OR (
         kind IN ('session', 'window') AND ${namespace}::text IS NULL
         OR kind = 'session' AND client = ${client}::text AND session_id <> ${sessionId}::text

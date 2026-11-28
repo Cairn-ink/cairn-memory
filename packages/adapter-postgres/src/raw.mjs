@@ -12,7 +12,7 @@ import { readVisibilityFacts } from "./memory-visibility.mjs";
 import { archiveCandidates, rawMessageStorable } from "./raw-archive.mjs";
 import { createImportTextFilter, copyWithheldPositions, rawSpanFilter } from "./raw-import.mjs";
 import { LATE_PROVEN_CLOSURE, MAX_LINEAGE_SESSIONS, MAX_LINEAGE_VERTICES, PROVEN_CLOSURE } from "./raw-lineage-query.mjs";
-import { dropSourceQuantities, purgeRawText, RAW_SOURCE_COLUMNS, scrubLedger } from "./raw-purge.mjs";
+import { denyForgottenSources, dropSourceQuantities, forgottenSourceFilter, purgeRawText, RAW_SOURCE_COLUMNS, scrubLedger } from "./raw-purge.mjs";
 import { conversationSessions, rawSession } from "./raw-session.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
 
@@ -36,7 +36,7 @@ const ARCHIVE = `INSERT INTO raw_messages
   SELECT id, $1, $2, $3, message_id, occurred_at, role, content
   FROM jsonb_to_recordset($4::jsonb) AS batch(
     id text, message_id text, occurred_at timestamptz, role text, content text)
-  ON CONFLICT (user_id, client, session_id, message_id) DO NOTHING RETURNING 1`;
+  ON CONFLICT (user_id, client, session_id, message_id) DO NOTHING RETURNING id`;
 
 const RECORD = `INSERT INTO capture_raw_lineage (user_id, client, session_id, message_mac, content_mac)
   SELECT DISTINCT $1, $2, $3, message_mac, content_mac
@@ -129,11 +129,25 @@ function archiveRecord({ id, role, content }, occurred_at) {
 }
 
 /** @param {Tx} tx @param {Query} query @param {Run} run
- * @param {{scope: Scope} & Session} source @param {ReturnType<typeof archiveRecord>[]} records */
-async function archiveRecords(tx, query, run, { scope, client, sessionId }, records) {
+ * @param {{scope: Scope} & Session} source @param {ReturnType<typeof archiveRecord>[]} records
+ * @param {ReturnType<typeof forgottenSourceFilter>} [denies] */
+async function archiveRecords(tx, query, run, { scope, client, sessionId }, records, denies) {
   if (!records.length) return 0;
   const { rows } = await query(ARCHIVE, [scope.owner, client, sessionId, JSON.stringify(records)]);
   if (rows.length) {
+    if (denies) {
+      const inserted = new Set(rows.map(({ id }) => id));
+      const withheld = [];
+      for (const { id, message_id: messageId, content, occurred_at } of records) {
+        if (!inserted.has(id)) continue;
+        const address = { client, sessionId, messageId };
+        if (await denies({ ...address, content, occurredAtMs: occurred_at === null ? null : Date.parse(occurred_at) })) {
+          withheld.push(address);
+        }
+      }
+      // A conflicting copy belongs to the archived row. Only classify turns this write inserted.
+      await denyForgottenSources(query, scope, withheld);
+    }
     await advanceIndex(query, scope.owner, run);
     await refreshFinishRevisions(tx, query);
   }
@@ -143,6 +157,8 @@ async function archiveRecords(tx, query, run, { scope, client, sessionId }, reco
 /** @param {RawOptions} options @returns {{ raw: PostgresRaw, sessionLineage: SessionLineageStore }} */
 export function createPostgresRawPorts(options) {
   const { lineageSecret, hashSessionKey, fingerprintKeys, purgeCards } = options ?? {};
+  /** @param {string} owner */
+  const readKeys = async owner => (await fingerprintKeys?.(owner) ?? []).map(({ key }) => key);
   const captureProofs = createCaptureProofs(lineageSecret);
   /** @type {WeakMap<ProvenClosure, {tx: Tx, sessions: readonly Session[]}>} */
   const proven = new WeakMap();
@@ -210,9 +226,10 @@ export function createPostgresRawPorts(options) {
         const batch = copyArchiveMessages(messages);
         return async (query, run) => {
           if (!batch.length) return { archived: 0 };
-          const { candidates, withheld } = await archiveCandidates(query, capture, batch, captureProofs, hashSessionKey);
+          const { candidates, withheld, facts } = await archiveCandidates(query, capture, batch, captureProofs, hashSessionKey);
           const records = candidates.map(({ message, occurredAt }) => archiveRecord(message, occurredAt));
-          return { archived: await archiveRecords(tx, query, run, capture, records), ...(withheld > 0 && { withheld }) };
+          const denies = forgottenSourceFilter(capture.scope, facts, { fingerprintKeys: readKeys });
+          return { archived: await archiveRecords(tx, query, run, capture, records, denies), ...(withheld > 0 && { withheld }) };
         };
       });
     },
