@@ -301,15 +301,9 @@ export async function rowFactCandidate({ memory, digests, sourceKind, createdAtU
   return candidate;
 }
 
-/** @param {StoredFact} stored @param {FactMatchRow} row @param {readonly Pick<Receipt, "client" | "sessionId">[]} receipts
- * @param {FactMatchPolicy} policy @param {Pick<CandidateEntry["memory"], "source" | "createdAtMs" | "updatedAtMs" | "textHash">} legacySource */
-export function matchesRowFact(stored, row, receipts, policy, legacySource) {
-  return createRowFactCheck(row, receipts, policy, legacySource)(stored);
-}
-
 /** @param {FactMatchRow} row @param {readonly Pick<Receipt, "client" | "sessionId">[]} receipts
  * @param {FactMatchPolicy} policy @param {Pick<CandidateEntry["memory"], "source" | "createdAtMs" | "updatedAtMs" | "textHash">} legacySource */
-function createRowFactCheck(row, receipts, policy, legacySource) {
+export function createRowFactCheck(row, receipts, policy, legacySource) {
   const matches = prepareRowMatcher(row, policy);
   /** @type {ReturnType<typeof prepareRowMatcher>[]} */
   const sessionMatches = [];

@@ -1,17 +1,17 @@
-import { CoreError, factHidesRow } from "../../core/src/index.mjs";
+import { CoreError, factHidesRow, prepareRowMatcher, prepareRowMatchFact } from "../../core/src/index.mjs";
 import { documentCardVisible } from "../../core/src/routing/index.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { hasRawFence } from "./capture-source.mjs";
 import { selectMemory, readReceipts } from "./memory-rows.mjs";
-import { matchesRowFact, readVisibility, readVisibilityFacts, rowFactCandidate, rowVisibilityPolicy } from "./memory-visibility.mjs";
+import { createRowFactCheck, readVisibility, readVisibilityFacts, rowFactCandidate, rowVisibilityPolicy } from "./memory-visibility.mjs";
 import { rawSpanFilter } from "./raw-import.mjs";
 import { RAW_READ_COLUMNS, RAW_READ_FILTER, decodeRawSegment } from "./raw-read.mjs";
-import { rawTextDefinitelyWithheld } from "./raw-purge.mjs";
+import { prepareRawTextMatcher, rawTextDefinitelyWithheld } from "./raw-purge.mjs";
 import { conversationSessions, rawSession } from "./raw-session.mjs";
 import { createRawVisibility } from "./raw-visibility.mjs";
 
 /** @import { FingerprintKey, StoredFact, TextFact } from "../../core/src/index.mjs" */
-/** @import { FactMatchRow } from "../../core/src/index.mjs" */
+/** @import { FactMatchRow, PreparedRowMatchFact } from "../../core/src/index.mjs" */
 /** @import { DocumentCardSourceMessage, Receipt, Scope } from "../../core/src/ports/index.d.ts" */
 /** @import { DocumentCardMemoryState, DocumentCardVisibilityInput } from "../../core/src/routing/visibility.mjs" */
 /** @import { CardWrite, Links } from "./document-card-rows.mjs" */
@@ -41,22 +41,33 @@ function hasCorrection(facts, link, entry) {
       (!entry || fact.sourceMemory.createdAtMs === entry.memory.createdAtMs))));
 }
 
-/** @param {StoredFact} stored @param {FactMatchRow} row @param {readonly Receipt[]} receipts
+/** @param {FactMatchRow} row @param {readonly Receipt[]} receipts
  * @param {MemoryEntry["memory"]} memory @param {ReturnType<typeof rowVisibilityPolicy>} policy */
-function definitelyHidesMemory(stored, row, receipts, memory, policy) {
-  const { fact } = stored;
-  if (fact.kind === "session") {
-    const sources = receipts.length ? receipts : [memory.source];
-    return sources.some(({ client, sessionId }) => client !== null && sessionId !== null &&
-      factHidesRow(stored, { ...row, source: { client, sessionId } }, policy) === true);
-  }
-  if (fact.kind === "window") return !receipts.length && [memory.createdAtMs, memory.updatedAtMs].some(occurredAtMs =>
-    factHidesRow(stored, { ...row, source: { client: memory.source.client ?? "", occurredAtMs } }, policy) === true);
-  if (fact.kind === "text" && fact.legacyTextHash !== undefined) {
-    if (memory.textHash === "sha256:" + fact.legacyTextHash) return true;
-    if (fact.mode === "exact") return false;
-  }
-  return factHidesRow(stored, row, policy) === true;
+function createDefiniteMemoryMatch(row, receipts, memory, policy) {
+  const match = prepareRowMatcher(row, policy);
+  const sources = receipts.length ? receipts : [memory.source];
+  /** @type {ReturnType<typeof prepareRowMatcher>[]} */
+  const sessions = [];
+  /** @type {ReturnType<typeof prepareRowMatcher>[]} */
+  const windows = [];
+  return (/** @type {StoredFact} */ { fact }, /** @type {PreparedRowMatchFact} */ prepared) => {
+    if (fact.kind === "session") return sources.some(({ client, sessionId }, index) => {
+      if (client === null || sessionId === null) return false;
+      const matches = sessions[index] ??= prepareRowMatcher({ ...row, source: { client, sessionId } }, policy);
+      return matches(prepared) === true;
+    });
+    if (fact.kind === "window") return !receipts.length && [memory.createdAtMs, memory.updatedAtMs].some((occurredAtMs, index) => {
+      const matches = windows[index] ??= prepareRowMatcher({
+        ...row, source: { client: memory.source.client ?? "", occurredAtMs },
+      }, policy);
+      return matches(prepared) === true;
+    });
+    if (fact.kind === "text" && fact.legacyTextHash !== undefined) {
+      if (memory.textHash === "sha256:" + fact.legacyTextHash) return true;
+      if (fact.mode === "exact") return false;
+    }
+    return match(prepared) === true;
+  };
 }
 
 /** @param {DocumentCardOptions} options */
@@ -82,8 +93,14 @@ export function createCardVisibility({
     let allFacts;
     const facts = () => allFacts ??= readVisibilityFacts(query, owner, { rawSpans: true })
       .then(rows => rows.filter(({ fact }) => fact.namespace == null));
-    const selected = async () => (await facts()).filter(({ fact, factId }) => !action ||
-      (actionIds.has(factId) && fact.origin === "forget"));
+    /** @type {Promise<StoredFact[]> | undefined} */
+    let actionFacts;
+    const selected = () => action ? actionFacts ??= facts().then(rows => rows.filter(({ fact, factId }) =>
+      actionIds.has(factId) && fact.origin === "forget")) : facts();
+    /** @type {Promise<{stored: StoredFact, prepared: PreparedRowMatchFact}[]> | undefined} */
+    let preparedFacts;
+    const selectedMatches = () => preparedFacts ??= selected().then(rows =>
+      rows.map(stored => ({ stored, prepared: prepareRowMatchFact(stored) })));
     /** @type {Map<string, Promise<MemoryEntry | null>>} */
     const memories = new Map();
     /** @type {Map<string, Promise<boolean | null | typeof MISSING_RAW>>} */
@@ -112,17 +129,20 @@ export function createCardVisibility({
 
       if (action) {
         if (!rows.length) return null;
-        const scoped = await selected();
+        const scoped = (await selectedMatches()).filter(({ stored }) => stored.fact.kind !== "text");
         for (const row of rows) {
           const message = decodeRawSegment(row);
           if (!message.content || message.role !== "user") continue;
           const { client, sessionId, messageId, content, occurredAtMs } = message;
-          if (scoped.some(stored => stored.fact.kind !== "text" && factHidesRow(stored, {
-            type: "raw", scope, source: { client, sessionId, occurredAtMs },
-            messageKey: messageId, sessionKeyHash: hashSessionKey?.(client, sessionId) ?? "",
-            startUtf16: 0, endUtf16: content.length,
-          }, { hashSessionKey }) === true)) return true;
-          if (await definitelyWithheld(content, scoped)) return true;
+          if (scoped.length) {
+            const match = prepareRowMatcher({
+              type: "raw", scope, source: { client, sessionId, occurredAtMs },
+              messageKey: messageId, sessionKeyHash: hashSessionKey?.(client, sessionId) ?? "",
+              startUtf16: 0, endUtf16: content.length,
+            }, { hashSessionKey });
+            if (scoped.some(({ prepared }) => match(prepared) === true)) return true;
+          }
+          if (await actionTextWithheld(content)) return true;
         }
         return rows.some(row => row.client === physical.client && row.role === "user" && row.content) ? false : null;
       }
@@ -175,8 +195,30 @@ export function createCardVisibility({
       return verdict === MISSING_RAW ? null : verdict;
     }
 
+    /** @param {PreparedRowMatchFact[]} prepared */
+    function preparedTextMatcher(prepared) {
+      /** @type {Promise<ReturnType<typeof prepareRawTextMatcher>> | undefined} */
+      let match;
+      return async (/** @type {string} */ content) => {
+        if (!prepared.length) return false;
+        match ??= (keys ??= readKeys(owner)).then(({ keys: available }) => prepareRawTextMatcher(scope,
+          available.flatMap(key => [{ key, pipeline: "core" }, { key, pipeline: "hosted-v1" }]), prepared));
+        return (await match)(content, undefined);
+      };
+    }
+
+    /** @type {Promise<ReturnType<typeof preparedTextMatcher>> | undefined} */
+    let actionText;
+    /** @param {string} content */
+    async function actionTextWithheld(content) {
+      actionText ??= selectedMatches().then(matches => preparedTextMatcher(matches.flatMap(({ stored, prepared }) =>
+        stored.fact.kind === "text" ? [prepared] : [])));
+      return (await actionText)(content);
+    }
+
     /** @param {string} content @param {StoredFact[]} policy */
     async function definitelyWithheld(content, policy) {
+      if (action) return actionTextWithheld(content);
       const text = textFacts(policy);
       if (!text.length) return false;
       const { keys: available } = await (keys ??= readKeys(owner));
@@ -188,7 +230,7 @@ export function createCardVisibility({
     async function erasedMemoryText(memoryId) {
       const policy = (await facts()).filter(({ fact }) =>
         fact.kind === "text" && fact.origin === "forget" && fact.sourceMemory?.id === memoryId);
-      return (/** @type {string} */ content) => definitelyWithheld(content, policy);
+      return preparedTextMatcher(policy.map(prepareRowMatchFact));
     }
 
     /** @param {Links[number]} link */
@@ -215,10 +257,13 @@ export function createCardVisibility({
         const row = await rowFactCandidate(entry, policy);
         const receipts = (await readReceipts(query, owner, [link.id])).get(link.id) ?? [];
         const matchPolicy = rowVisibilityPolicy(hashSessionKey);
-        if (policy.some(fact => definitelyHidesMemory(fact, row, receipts, entry.memory, matchPolicy))) {
+        const preparedFacts = await selectedMatches();
+        const definitelyMatches = createDefiniteMemoryMatch(row, receipts, entry.memory, matchPolicy);
+        if (preparedFacts.some(({ stored, prepared }) => definitelyMatches(stored, prepared))) {
           return { status: "suppressed" };
         }
-        if (policy.some(fact => matchesRowFact(fact, row, receipts, matchPolicy, entry.memory))) return { status: "unknown" };
+        const matches = createRowFactCheck(row, receipts, matchPolicy, entry.memory);
+        if (preparedFacts.some(({ stored, prepared }) => matches(stored, prepared))) return { status: "unknown" };
       } else if (!action) {
         const visibility = await (memoryVisibility ??= readVisibility(query, owner, hashSessionKey));
         if ((await visibility.check([entry]))[0].hidden || (link.revision < entry.memory.revision &&

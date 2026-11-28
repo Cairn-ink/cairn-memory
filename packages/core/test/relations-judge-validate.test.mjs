@@ -9,6 +9,7 @@ const evidence = {
 };
 const transition = (overrides = {}) => ({
   replacementIndex: 0, predecessorIndex: 0, evidenceIndices: [0],
+  statementKind: "lasting_single_value", changeStated: "stated",
   relation: "supersedes", valueChange: "changed", adoption: "explicit", ...overrides,
 });
 const validate = (...transitions) => validateRelationVerdicts({ transitions }, evidence);
