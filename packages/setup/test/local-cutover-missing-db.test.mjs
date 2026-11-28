@@ -76,6 +76,69 @@ test('setup refuses unopened external paths below group-writable and symlinked a
   await assert.rejects(lstat(dirname(fixture.database)), { code: 'ENOENT' });
 });
 
+async function reinstallWithoutCapture(fixture, options = []) {
+  const staging = join(fixture.parent, 'staged-engine');
+  await stageEngineForReuse(staging);
+  const preload = join(fixture.parent, 'publish-staged-engine.mjs');
+  // Publish the cached tree after setup creates its pending descriptor.
+  // An engine tree that predates the descriptor is correctly treated as orphaned.
+  await writeFile(preload, `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const rename = fs.rename;
+    let published = false;
+    fs.rename = async (from, to) => {
+      await rename(from, to);
+      if (published || to !== ${JSON.stringify(join(fixture.root, 'installation.json'))}) return;
+      await rename(${JSON.stringify(join(staging, 'engine'))}, ${JSON.stringify(join(fixture.root, 'engine'))});
+      published = true;
+    };
+    syncBuiltinESMExports();
+  `, { mode: 0o600 });
+  assert.match(operator(fixture, [...setup, '--no-capture', ...options], { preload }), /Local memory setup complete/u);
+}
+
+async function installWithoutCaptureReceipt(t) {
+  const fixture = await unopenedInstall(t, '0.7.0');
+  await unlink(join(fixture.root, 'capture-settings.json'));
+  return fixture;
+}
+
+for (const [label, bytes, mode] of [['invalid JSON', '{', 0o600], ['unsafe mode', '{}', 0o644]]) {
+  test(`purge recovers a deferred cutover sidecar with ${label}`, linux, async t => {
+    const fixture = await installWithoutCaptureReceipt(t);
+    const sidecar = join(fixture.root, '.legacy-cutover.json');
+    await writeFile(sidecar, bytes, { mode });
+    await chmod(sidecar, mode);
+    assert.match(operator(fixture, setup, { code: 2 }), /Detach and purge it first/u);
+    operator(fixture, ['uninstall', '--local', '--yes', '--purge-config']);
+
+    await reinstallWithoutCapture(fixture);
+    assert.match(operator(fixture, setup), /Local memory setup complete/u);
+    await assert.rejects(lstat(sidecar), { code: 'ENOENT' });
+  });
+}
+
+test('purge removes a foreign sidecar and an older leftover does not route repair to cutover', linux, async t => {
+  const fixture = await installWithoutCaptureReceipt(t);
+  const sidecar = join(fixture.root, '.legacy-cutover.json');
+  const { database, createdAt } = await readDescriptor(fixture.root);
+  const foreign = JSON.stringify({ installerVersion: '0.6.12', createdAt,
+    ownerId: 'synthetic-foreign-owner', databasePath: database.path });
+  await writeFile(sidecar, foreign, { mode: 0o600 });
+  operator(fixture, ['uninstall', '--local', '--yes', '--purge-config']);
+  await assert.rejects(lstat(sidecar), { code: 'ENOENT' });
+
+  await reinstallWithoutCapture(fixture, ['--db', database.path]);
+  // Simulate a valid foreign marker that survived an older purge.
+  await writeFile(sidecar, foreign, { mode: 0o600 });
+  const core = openMemoryCore({ path: database.path, raw: false });
+  await core.close();
+  assert.match(operator(fixture, setup), /Local memory setup complete/u);
+  assert.equal((await readDescriptor(fixture.root)).version, 'cairn-local-installation-v1');
+  assert.equal(await readFile(sidecar, 'utf8'), foreign);
+});
+
 async function stageEngineForReuse(root) {
   const runtime = new URL('../runtime/engine/', import.meta.url);
   const manifestBytes = await readFile(new URL('manifest.json', runtime));

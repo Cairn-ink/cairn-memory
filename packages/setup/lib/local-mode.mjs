@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { availableClient, codexHome, withCodexInspectionEnvironment, codexEnvironmentCause, snapshot } from './codex.mjs';
 import { installEngine, engineIdFor, engineBaseId } from './local-engine.mjs';
 import { localRoot, requestedRoot, canonicalPath, boundedJSON, readDescriptor, writeDescriptor, withLocalLock,
-  engineIdPattern, executableFor, newDescriptor, beginOperation, recordClient, publishedReferences, deletionPath, inside, ownedDirectory, ownedLocalTree, localFilesystemError } from './local-descriptor.mjs';
+  engineIdPattern, executableFor, newDescriptor, beginOperation, recordClient, publishedReferences, deletionPath, inside, ownedDirectory, ownedLocalTree, localFilesystemError, legacyProvenanceFile } from './local-descriptor.mjs';
 import { readClaudeServers, registerClaude, detachClaude } from './local-claude.mjs';
 import { registerCodex, detachCodex, checkCodexLock, codexCapabilities, inspectLocalCodexServers } from './local-codex.mjs';
 import { isLegacyCutoverInstaller } from './local-cutover-eligibility.mjs';
@@ -22,7 +22,6 @@ const yes = value => /^(?:y|yes)$/iu.test(value.trim());
 const exists = path => lstat(path).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
 const retryAsCutover = Symbol('retryAsCutover');
 // Published v1 installers validate an exact set of descriptor keys.
-const legacyProvenanceFile = '.legacy-cutover.json';
 async function hasDeferredCutover(root, descriptor) {
   try {
     const provenance = await boundedJSON(join(root, legacyProvenanceFile), 65536, { privateFile: true });
@@ -674,7 +673,7 @@ async function uninstallLocal(options, selection, detection, context) {
       write(t('local_uninstall_retained')); write.literal(shellArgument(join(root, 'engine')));
       write.literal('rm -rf -- ' + shellArgument(join(root, 'engine')));
     }
-    if (options.purgeConfig) for (const name of ['installation.json', '.npmrc']) {
+    if (options.purgeConfig) for (const name of [legacyProvenanceFile, 'installation.json', '.npmrc']) {
       const path = await deletionPath(root, name, { purge: true, databasePath: activeTarget ?? descriptor?.database.path });
       if (await exists(path)) { await rm(path); write(t('local_uninstall_receipt')); write.literal(shellArgument(path)); }
     }
