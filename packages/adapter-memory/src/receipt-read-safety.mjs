@@ -1,3 +1,5 @@
+// @ts-ignore Node supplies this module at runtime.
+import { createHash } from "node:crypto";
 import { allDigests, coreDigest } from "@cairn-ink/core";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 
@@ -14,7 +16,16 @@ export function receiptIdentityKey({ client, sessionId, messageId, role, excerpt
 
 /** @param {Scope["namespace"]} namespace @param {Pick<Receipt, "client" | "sessionId" | "messageId">} receipt */
 export function receiptAddressKey(namespace, { client, sessionId, messageId }) {
-  return sha256Hex(JSON.stringify(["receipt-source-address-v1", namespace, client, sessionId, messageId]));
+  return createHash("sha256").update(JSON.stringify(["receipt-source-address-v1", namespace, client, sessionId, messageId])).digest("hex");
+}
+
+/** @param {State} state @param {Scope["namespace"]} namespace
+ * @param {Pick<Receipt, "client" | "sessionId" | "messageId">} source */
+export function denyForgottenSource(state, namespace, source) {
+  const key = receiptAddressKey(namespace, source);
+  if (state.forgottenSources.has(key)) return false;
+  state.forgottenSources.add(key);
+  return true;
 }
 
 /** @param {Scope["namespace"]} namespace @param {string} excerpt */

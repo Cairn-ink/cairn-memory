@@ -214,15 +214,18 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         const selection = { owner: tx.owner, namespace: scope.namespace };
         /** @type {DocumentCardSourceMessage[]} */
         const erased = [];
-        const counts = purgeRawMessages(db, selection, purgeFacts(selection, supplied), hashSession, source => {
-          erased.push(source);
-          onDelete?.(source);
-        }, purgeCards && (source => {
-          const session = migratedRaw?.storageSession(db, selection, source) ?? source;
-          if (!readRawRow(db, selection, session, source.messageId)) erased.push(source);
-        }));
+        const { denied, ...counts } = purgeRawMessages(db, selection, purgeFacts(selection, supplied), hashSession, {
+          onDelete(source) {
+            erased.push(source);
+            onDelete?.(source);
+          },
+          onBlank: purgeCards && (source => {
+            const session = migratedRaw?.storageSession(db, selection, source) ?? source;
+            if (!readRawRow(db, selection, session, source.messageId)) erased.push(source);
+          }),
+        });
         purgeCards?.(db, tx, selection, erased);
-        return changed(db, tx, selection, counts);
+        return changed(db, tx, selection, counts, denied);
       });
     },
   };

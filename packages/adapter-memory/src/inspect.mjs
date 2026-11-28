@@ -70,7 +70,7 @@ export function createInspectStore(related, { port, runSeed, readTokenIdentity }
     async list(tx, scope, { states, limit, after, expectedEpoch }) {
       return port(tx, scope, false, async state => {
         const epoch = epochOf(state, scope, expectedEpoch);
-        const policy = matchFacts(state.facts, scope);
+        const policy = matchFacts(state.facts, scope, state.forgottenSources);
         const entries = Array.from(state.rows.get(scope.namespace)?.values() ?? []);
         const rows = entries.filter(entry => {
           const { row } = entry;
@@ -93,7 +93,7 @@ export function createInspectStore(related, { port, runSeed, readTokenIdentity }
       const snapshot = await port(tx, scope, false, async state => {
         const epoch = epochOf(state, scope, expectedEpoch);
         const entry = state.rows.get(scope.namespace)?.get(memoryId);
-        const policy = matchFacts(state.facts, scope);
+        const policy = matchFacts(state.facts, scope, state.forgottenSources);
         if (!entry || policy.hides(entry)) return { epoch, item: null, nextAnchor: null };
         const retained = await visibleReceipts(state, scope, entry, policy);
         retained.sort((a, b) => a.createdAtMs - b.createdAtMs || compareUtf8(a.id, b.id));
@@ -136,7 +136,7 @@ export function createInspectStore(related, { port, runSeed, readTokenIdentity }
           if (!link || !replacement || replacement.row.revision < link.replacement.revision) {
             return { previousRevision: link?.previous.revision ?? null, replacement: null, receiptIds: [], evidenceAvailable: false };
           }
-          const policy = matchFacts(state.facts, scope);
+          const policy = matchFacts(state.facts, scope, state.forgottenSources);
           const visibleIds = new Set((await visibleReceipts(state, scope, replacement, policy)).map(receipt => receipt.id));
           const receiptIds = link.receiptIds.filter(id => visibleIds.has(id));
           return {

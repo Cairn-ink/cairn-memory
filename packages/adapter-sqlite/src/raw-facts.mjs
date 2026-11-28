@@ -66,11 +66,14 @@ export function rawFactPolicy(scope, session, facts, hashSession) {
       return evidence(scope, session, message, sessionKeyHash, withText);
     },
 
-    /** @param {CaptureMessage} message */
-    hides(message) {
+    /** @param {CaptureMessage} message @param {{definiteOnly?: boolean}} [options] */
+    hides(message, { definiteOnly = false } = {}) {
       if (facts.length === 0) return false;
       const candidate = evidence(scope, session, message, sessionKeyHash, withText);
-      return facts.some(stored => match(stored, candidate) !== false);
+      return facts.some(stored => {
+        const result = factHidesRow(stored, candidate, { rowShingles: false }, message.content, { definiteOnly });
+        return definiteOnly ? result === true : result !== false;
+      });
     },
 
     /** @param {CaptureMessage} message */

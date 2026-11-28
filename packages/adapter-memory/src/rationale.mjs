@@ -131,7 +131,7 @@ export function createRationaleStore(port, matchFacts, ringKeys, findVisibleSour
       const entries = state.rows.get(namespace);
       const messages = state.rationaleMessages.get(namespace);
       const target = { owner: tx.owner, namespace };
-      const policy = matchFacts(state.facts, target);
+      const policy = matchFacts(state.facts, target, state.forgottenSources);
       const textFacts = [...state.facts.values()].filter(({ fact }) =>
         fact.kind === "text" && fact.owner === target.owner && (fact.namespace ?? null) === namespace);
       const keys = !findVisibleSource || textFacts.length ? await ringKeys(tx.owner).catch(error => {
