@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { buildDocumentCard, documentCardEmbeddingText, documentCardSearchText } from "@cairn-ink/core/routing";
 import { createMemoryService } from "@cairn-ink/core/service";
-import { RAW_MESSAGE_MAX_UNITS } from "../src/capture/raw-limit.mjs";
+import { RAW_MESSAGE_MAX_UNITS } from "../src/routing/card.mjs";
 import { hostedScope as scope, serviceFake } from "./helpers/service-fake.mjs";
 
 // Core tests run before sibling package dependencies are installed.

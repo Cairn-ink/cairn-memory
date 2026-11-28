@@ -1,6 +1,8 @@
-import { RAW_MESSAGE_MAX_UNITS } from "../capture/raw-limit.mjs";
 import { cleanContent } from "../privacy/text.mjs";
 import { isMarkerOnly, redactDocumentText } from "./redaction.mjs";
+
+/** Largest message, in UTF-16 units, that capture accepts and a card can hold. */
+export const RAW_MESSAGE_MAX_UNITS = 20_000;
 
 const REVISION = 1;
 const BODY_LIMIT = RAW_MESSAGE_MAX_UNITS;
