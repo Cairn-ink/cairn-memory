@@ -1,6 +1,5 @@
 import { isWellFormedText } from "../capture/validate.mjs";
 import { renderCardAmendments } from "../routing/amendment-read.mjs";
-import { selectDocumentPiece } from "../routing/piece.mjs";
 import { CoreError } from "../errors.mjs";
 import { COMPACT_MEMORY_REPRESENTATION } from "./context-read-input.mjs";
 import { canReplaceCitedMemory, cardHits, citesMemory, compareDates, FRAMING, sourceDate, wireItem } from "./context-read-projection.mjs";
@@ -15,7 +14,7 @@ import { canReplaceCitedMemory, cardHits, citesMemory, compareDates, FRAMING, so
 /** @typedef {ContextAssemblyValue<ContextAssemblyItem | ContextCompactAssemblyItem>} AssemblyValue */
 /** @typedef {{ value: AssemblyValue, details: PackDiagnostics["items"], selected: PreparedItem[], amendmentSourceCount?: number }} Projection */
 /** @typedef {{ budget: Budget, policy: ContextAssemblyPolicy, representation: ContextAssemblyDiagnostics["representation"],
- * now: () => number, deadline: number, query: string, ledger?: ContextLedgerDigest, includeCompactItemRank?: boolean,
+ * now: () => number, deadline: number, ledger?: ContextLedgerDigest, includeCompactItemRank?: boolean,
  * format: (value: AssemblyValue) => string, count: (text: string) => number,
  * fitsBytes: (value: AssemblyValue, text: string, details: PackDiagnostics, selected: PreparedItem[], used: number) => boolean }} PackOptions */
 /** @typedef {{ tokens: number, sources: { source: Source, tokens: number }[],
@@ -23,8 +22,6 @@ import { canReplaceCitedMemory, cardHits, citesMemory, compareDates, FRAMING, so
 
 const LEDGER_OTHER_SHARE = 0.30;
 const LEDGER_ANSWER_CEILING = 0.60;
-const DOCUMENT_PIECE_WINDOW_TOKENS = 350;
-const excerptDeadline = new Error("card excerpt deadline");
 const ledgerDropOrder = { subtotal: 0, category: 1, group: 2, measure: 2, goal: 3 };
 
 /** @template T
@@ -175,7 +172,7 @@ export function fitLedgerDigest(reading, maxTokens, { block, tokens }, active, d
 /** @param {readonly PreparedItem[]} items @param {PackOptions} options
  * @param {ReturnType<typeof meter>} metering */
 export function packContext(items, options, metering) {
-  const { budget, policy, representation, includeCompactItemRank, query } = options;
+  const { budget, policy, representation, includeCompactItemRank } = options;
   const { stops, expired, tokens, trace, check } = metering;
   const dated = representation === "representation-v2-dated";
   const hits = cardHits(items, budget.maxItems);
@@ -256,35 +253,6 @@ export function packContext(items, options, metering) {
   const availableItems = budget.maxItems - Number(!!ledger);
   if (!availableItems) stops.items = true;
 
-  /** @param {PreparedItem} item @param {Map<PreparedItem, Choice>} trial */
-  function tryExcerpt(item, trial) {
-    trial.set(item, { body: "", tokens: 0, sources: [] });
-    const overhead = check(project(trial), diagnostics);
-    const remaining = overhead && budget.maxTokens - overhead.used;
-    if (remaining === null || remaining <= 0 || expired()) return null;
-
-    // The selector's ordinary-query window is fixed. Scale its meter and
-    // budget together so the window fits the available room and whole cues
-    // retain their usual share of it.
-    const scale = DOCUMENT_PIECE_WINDOW_TOKENS / Math.min(DOCUMENT_PIECE_WINDOW_TOKENS, remaining);
-    try {
-      const { body } = selectDocumentPiece(item, query, {
-        maxTokens: Math.floor(remaining * scale),
-        countTokens(text) {
-          if (expired()) throw excerptDeadline;
-          return Math.ceil(tokens(text) * scale);
-        },
-      });
-      if (!body.trim() || body === item.body || expired()) return null;
-      trial.set(item, { body, tokens: tokens(body), sources: [] });
-      const projection = project(trial);
-      return check(projection, diagnostics)?.fits && !expired() ? projection : null;
-    } catch (error) {
-      if (error === excerptDeadline) return null;
-      throw error;
-    }
-  }
-
   /** @param {PreparedItem} item @param {Source} [source] */
   function visit(item, source) {
     if (expired()) return;
@@ -331,15 +299,6 @@ export function packContext(items, options, metering) {
     const minimumChoice = source && current ? { tokens: current.tokens, sources: [{ source, tokens: unitTokens }] } : choice;
     const minimum = check(project(new Map([[item, minimumChoice]])), diagnostics,
       result.used <= budget.maxTokens ? { reusedCount: result.used } : undefined);
-    if (!source && item.evidence.documentCard) {
-      const excerpt = tryExcerpt(item, trial);
-      if (excerpt) {
-        chosen = trial;
-        accepted = excerpt;
-        if (chosen.size >= availableItems) stops.items = true;
-        return;
-      }
-    }
     if (minimum && !minimum.fits) oversized++;
   }
 

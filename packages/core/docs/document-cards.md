@@ -271,6 +271,10 @@ stored title, two newlines, and the full redacted body, which may be up to
 most 4,000 UTF-16 units. Bodies of 4,000 units or fewer produce identical
 search and embedding text. `DOCUMENT_CARD_SEARCH_TEXT_VERSION` remains `1`.
 
+Context Read renders a document card body over 4,000 UTF-16 units as a
+query-selected excerpt of at most 1,500 UTF-16 units. Amendments, citations,
+and budgets apply to the excerpt. Reading a card by ID returns the full body.
+
 Run `visibleDocumentCardRows` on each card candidate list before fusion so
 only visible cards contribute ranks and scores. Its loader supplies a
 `DocumentCardVisibilityInput` for the ref from the same read snapshot. The

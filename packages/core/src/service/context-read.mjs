@@ -157,7 +157,8 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       candidate.types.includes("memory") && hasLedgerCue(candidate.query)
       ? { query: candidate.query, asOfMs: expectedRolling?.asOfMs ?? clock.nowMs(), calendarReading } : undefined;
     const evidence = await fetch(readSet, candidate, found.generations, items.map(item => item.ref), ledgerRequest, compact);
-    const prepared = evidence.rows.flatMap((row, i) => row ? [prepareItem(row, readSet, items[i].rank, candidate.intent)] : []);
+    const prepared = evidence.rows.flatMap((row, i) => row
+      ? [prepareItem(row, readSet, items[i].rank, candidate.intent, candidate.query)] : []);
     let rawCoverage = rawRead.coverage;
     let rawPacking = rawRead.turns.length > 0;
     const unavailable = items.length - prepared.length;
@@ -178,7 +179,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       ...(ledgerDetails && Object.keys(ledgerDetails).length && { ledger: ledgerDetails }),
     });
     /** @type {PackOptions} */
-    const packing = { budget, policy, representation, includeCompactItemRank, now, deadline, query: candidate.query,
+    const packing = { budget, policy, representation, includeCompactItemRank, now, deadline,
       format, count: text => counter.count(text),
       fitsBytes(assembly, text, details, selected) {
         // Bound the mutable diagnostic scalars, including the final clock

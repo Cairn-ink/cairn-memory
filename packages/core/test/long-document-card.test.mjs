@@ -34,6 +34,8 @@ const body = (head + "\n\n").padEnd(8_000 - detail.length - 1, "Inspect the seed
 const embeddingText = title + "\n\n" + head;
 const selection = { client: "fixture", sessionId: "garden", eventId: "save" };
 const message = content => ({ id: "guide", role: "user", content, occurredAtMs: 100 });
+const readSet = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [1] };
+const readInput = { query: "Moonflowers", types: ["card"], intent: "current" };
 
 test("long messages keep the full redacted body and reject redaction over the Raw limit", async () => {
   const session = { scope, client: selection.client, canonicalSessionKey: selection.sessionId };
@@ -67,23 +69,25 @@ test("embedding heads fall back to line breaks, sentence ends, and complete code
   assert.equal(documentCardEmbeddingText({ title: null, body: noBreak + "😀" + tail }), noBreak);
 });
 
-async function captureGuide() {
+async function captureGuide({ content = body, count = fixtureCount, clock = assemblyClock(), fingerprintKey = false } = {}) {
   const storage = createMemoryAdapter({
-    capabilities: { documentCards: true, rawArchive: true, contextRead: true, inspect: true },
+    capabilities: { documentCards: true, rawArchive: true, contextRead: true, contextRawRead: true, inspect: true, fingerprintKey },
     documentCardSearch: true,
   });
   const { deps } = serviceFake({ writes: true, capture: true, hasKey: false });
   const sent = [];
   const service = createMemoryService({
-    ...deps, storage, clock: assemblyClock(), model: null, config: { documentCards: { enabled: true } },
+    ...deps, storage, clock, config: { documentCards: { enabled: true } },
+    model: fingerprintKey ? { ...deps.model, async call() { return { items: [] }; } } : null,
     embedder: { ...deps.embedder, async embed(texts) {
       sent.push(...texts);
       return texts.map(() => Float32Array.of(1));
     } },
-    contextReadCounter: { count: fixtureCount }, contextReadFormat: formatAssembly,
+    contextReadCounter: { count }, contextReadFormat: formatAssembly,
   });
-  assert.deepEqual(await service.enqueueCapture(scope, { ...selection, messages: [message(body)] }), { status: "accepted" });
-  assert.equal((await service.runCapture(scope, selection)).status, "done");
+  assert.deepEqual(await service.enqueueCapture(scope, { ...selection, messages: [message(content)] }), { status: "accepted" });
+  const captured = await service.runCapture(scope, selection);
+  assert.equal(captured.status, "done", JSON.stringify(captured));
   const read = work => storage.uow.run(scope.owner, { readOnly: true }, work);
   const cards = await read(tx => storage.documentCards.list(tx, scope));
   assert.equal(cards.length, 1);
@@ -102,9 +106,8 @@ test("capture embeds the head and stores one full card with a searchable vector"
 
 test("Context Read excerpts a matching tail under budget and readCard returns the full body", async () => {
   const { card, service } = await captureGuide();
-  const readSet = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [1] };
-  const input = { query: "Moonflowers", types: ["card"], intent: "current", raw: false };
-  const maxTokens = 90;
+  const input = { ...readInput, raw: false };
+  const maxTokens = 120;
   const result = await service.readContext(readSet, { ...input, budget: { maxTokens, maxItems: 1 } });
   assert.equal(result.assembly.items.length, 1);
   const [item] = result.assembly.items;
@@ -115,9 +118,93 @@ test("Context Read excerpts a matching tail under budget and readCard returns th
   assert.equal(result.diagnostics.omitted.items, 0);
   assert.ok(result.diagnostics.budget.used <= maxTokens);
 
-  const whole = await service.readContext(readSet, input);
-  assert.equal(whole.assembly.items[0].body, title + "\n" + body);
+  const largeBudget = await service.readContext(readSet, input);
+  assert.equal(largeBudget.assembly.items[0].body, item.body);
   const read = await service.readCard(scope, card.id);
   assert.equal(read.status, "found");
   assert.equal(read.card.body, body);
+});
+
+test("Context Read with default Raw enabled packs the matching excerpt", async () => {
+  const { card, service } = await captureGuide();
+  const maxTokens = 120;
+  const result = await service.readContext(readSet, { ...readInput, budget: { maxTokens, maxItems: 1 } });
+  assert.equal(result.diagnostics.coverage.raw, "included");
+  assert.equal(result.assembly.items.length, 1);
+  const [item] = result.assembly.items;
+  assert.equal(item.ref.id, card.id);
+  assert.ok(item.body.includes(detail));
+  assert.ok(item.body.length <= title.length + 1 + 1_500);
+  assert.ok(result.diagnostics.budget.used <= maxTokens);
+});
+
+test("Context Read packs a visible amendment with the long card excerpt", async () => {
+  const { card, service, storage } = await captureGuide();
+  const amendment = {
+    amendmentId: "moved", date: "2025-09-03", sentence: "Moonflowers now bloom beside the shed.",
+    quote: "The moonflowers have moved to the shed.",
+    sourceMessage: { client: selection.client, sessionId: "garden-update", messageId: "update" },
+  };
+  const { client, sessionId, messageId } = amendment.sourceMessage;
+  const maxTokens = 150;
+  const input = { ...readInput, raw: false, budget: { maxTokens, maxItems: 1 } };
+  const bare = (await service.readContext(readSet, input)).assembly.items[0].body;
+  assert.ok(bare.includes(detail));
+  await storage.uow.run(scope.owner, { pauseLock: true }, async tx => {
+    const key = { scope, client, sessionId, eventId: messageId, payloadDigest: "a".repeat(64) };
+    await storage.raw.archive(tx, key, [{ ...message(amendment.quote), id: messageId }]);
+    await storage.documentCards.amend(tx, scope, card.id, amendment);
+  });
+  const result = await service.readContext(readSet, input);
+  assert.equal(result.assembly.items.length, 1);
+  const [item] = result.assembly.items;
+  assert.equal(item.ref.id, card.id);
+  assert.equal(item.body, [bare, "", `${amendment.date}: ${amendment.sentence}`,
+    "These amendments are later changes and take precedence over the card text."].join("\n"));
+  assert.deepEqual(item.sources, [{ index: 0, role: "user", date: amendment.date, excerpt: amendment.quote }]);
+  assert.ok(result.diagnostics.budget.used <= maxTokens);
+});
+
+test("a late match on one long line keeps Context Read counter work bounded", async t => {
+  const content = `${title} `.padEnd(19_863 - detail.length - 1, "Inspect the seedlings. ") + " " + detail;
+  assert.equal(content.length, 19_863);
+  let calls = 0, units = 0;
+  const { card, service } = await captureGuide({ content, clock: assemblyClock(() => 0), count(text) {
+    calls++;
+    units += text.length;
+    return fixtureCount(text);
+  } });
+  const maxTokens = 150;
+  const result = await service.readContext(readSet, { ...readInput, raw: false, budget: { maxTokens, maxItems: 1 } });
+  t.diagnostic(`Context Read counter measured ${calls} calls and ${units} UTF-16 units`);
+  assert.equal(result.assembly.items.length, 1);
+  const [item] = result.assembly.items;
+  assert.equal(item.ref.id, card.id);
+  assert.ok(item.body.includes(detail));
+  assert.ok(result.diagnostics.budget.used <= maxTokens);
+  assert.ok(calls <= 50);
+  assert.ok(units <= 10_000);
+});
+
+test("forgetting a long card's tail sentence removes the card from reads and vector search", async () => {
+  const { card, service, storage, read, model } = await captureGuide({ fingerprintKey: true });
+  const source = { kind: "mcp", client: null, sessionId: null };
+  const find = () => service.find(scope, readInput.query, { kinds: ["card"] });
+  const vector = () => read(tx => storage.documentCardCandidates.vector(tx,
+    { owner: scope.owner, namespaces: [scope.namespace] }, Float32Array.of(1), model, 10));
+  assert.equal(card.body.length, 8_000);
+  assert.deepEqual((await find()).cards.map(({ id }) => id), [card.id]);
+  assert.deepEqual((await vector()).rows.map(({ ref }) => ref.id), [card.id]);
+  assert.ok((await service.readContext(readSet, readInput)).assembly.items.some(item => item.ref?.id === card.id));
+  const saved = await service.save(scope, detail, source, "fact");
+  assert.equal(saved.status, "saved");
+  assert.equal((await service.forget(scope, saved.item.id, source)).status, "forgotten");
+  const found = await find();
+  assert.equal(found.layers.card.status, "ok");
+  assert.deepEqual(found.cards, []);
+  assert.deepEqual(await service.readCard(scope, card.id), { status: "not_found" });
+  const withRaw = await service.readContext(readSet, readInput);
+  assert.ok(withRaw.assembly.items.every(item => item.ref?.type !== "card"));
+  assert.deepEqual((await service.readContext(readSet, { ...readInput, raw: false })).assembly.items, []);
+  assert.deepEqual((await vector()).rows, []);
 });

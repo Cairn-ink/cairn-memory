@@ -1581,6 +1581,6 @@ then prefers a line break, then a sentence end. A hard cut keeps surrogate
 pairs intact. Bodies up to 4,000 units retain the same embedding text and
 search text version.
 
-When a document card exceeds the Context Read budget, the packer tries a
-query-relevant excerpt within the remaining budget. Reading a card by ID
-returns the full body.
+Context Read renders a document card body over 4,000 UTF-16 units as a
+query-selected excerpt of at most 1,500 UTF-16 units. Amendments, citations,
+and budgets apply to the excerpt. Reading a card by ID returns the full body.
