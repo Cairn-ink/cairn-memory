@@ -192,9 +192,18 @@ Register `createPostgresTopicStore()` as the `placement` port with
 supports single-memory and batch annotations. Its cursors incorporate both the
 hosted topic revision and the core owner index revision.
 
-- `createRawVisibility(options)` returns a Raw policy reader that takes a query function. Call the reader with the live query of the current operation, such as the query passed to a `documentCards` callback.
-- `readVisibility(query, owner, hashSessionKey?, cache?)` takes a query function and loads memory suppression checks with receipt evidence. Pass the live query of the current operation, such as the query passed to a `documentCards` callback.
-- `selectMemory(query, owner, namespace, id)` takes a query function and reads the exact memory entry. Pass the live query of the current operation, such as the query passed to a `documentCards` callback, and use `null` or the JSON-encoded namespace key.
+- `createRawVisibility(options)` returns a Raw policy reader that takes a query function. Call it with the live query of the current operation, such as the query passed to a `documentCards` callback. First exclude segments whose client is in `withheldClients` or whose client and session ID appear together in `sessions`. Then call `visibleBatch` on the remaining segments, as the built-in reader does.
+
+  ```js
+  const policy = await createRawVisibility(options)(query, owner, clients);
+  const sessions = JSON.parse(policy.sessions);
+  const remaining = segments.filter(segment => !policy.withheldClients.includes(segment.client) &&
+    !sessions.some(session => session.client === segment.client && session.session_id === segment.sessionId));
+  const visible = await policy.visibleBatch(remaining);
+  ```
+
+- `readVisibility(query, owner, hashSessionKey?)` takes a query function and loads fresh memory suppression facts for that live query on each call. Pass the live query of the current operation, such as the query passed to a `documentCards` callback, to get suppression checks with receipt evidence.
+- `selectMemory(query, owner, namespace, id)` takes a query function and reads the exact memory entry in personal scope. Pass `null` for `namespace` and use the live query of the current operation, such as the query passed to a `documentCards` callback.
 
 The Postgres TopicStore uses the hosted topic schema and supports personal scope
 (`namespace: null`). Every method throws `capability_unavailable` for a non-null
