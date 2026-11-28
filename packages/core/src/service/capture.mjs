@@ -184,44 +184,53 @@ function planExtraction(messages, model, spec) {
 
   const whole = spec(messages);
   const wholeTokens = measure(whole);
-  if (wholeTokens <= MODEL_INPUT_TOKENS) {
-    append(whole, wholeTokens, 0, messages.length);
-    return requests;
-  }
-
-  const inputLimit = Math.min(MODEL_INPUT_TOKENS, model.contextWindow - EXTRACT_FRAMING_TOKENS - MODEL_OUTPUT_TOKENS);
-  for (let start = 0; start < messages.length;) {
-    const message = messages[start];
-    let end = start + 1;
-    let batch = spec([message]);
-    let batchTokens = measure(batch);
-    if (batchTokens > inputLimit) {
-      const segments = segmentText(message.content, {
-        maxTokens: Math.min(inputLimit, MODEL_INPUT_TOKENS - EXTRACT_FRAMING_TOKENS),
-        countTokens: content => measure(spec([{ ...message, content }])),
-      });
-      if (!segments.length || requests.length + segments.length > MAX_EXTRACT_REQUESTS) {
-        throw new CoreError("context_budget_exceeded");
-      }
-      for (const segment of segments) {
-        const content = message.content.slice(segment.start, segment.end);
-        const specification = spec([{ ...message, content }]);
-        append(specification, measure(specification), start, end, content.length);
-      }
-    } else {
-      while (end < messages.length) {
-        const extended = spec(messages.slice(start, end + 1));
-        const extendedTokens = measure(extended);
-        if (extendedTokens > inputLimit) break;
-        batch = extended;
-        batchTokens = extendedTokens;
-        end++;
-      }
-      append(batch, batchTokens, start, end);
+  if (wholeTokens > MODEL_INPUT_TOKENS) {
+    try {
+      segmented();
+      return requests;
+    } catch (error) {
+      if (!(error instanceof CoreError) || error.code !== "context_budget_exceeded") throw error;
     }
-    start = end;
+    // A plan that cannot fit falls back to the single request.
+    requests.length = 0;
   }
+  append(whole, wholeTokens, 0, messages.length);
   return requests;
+
+  function segmented() {
+    const inputLimit = Math.min(MODEL_INPUT_TOKENS, model.contextWindow - EXTRACT_FRAMING_TOKENS - MODEL_OUTPUT_TOKENS);
+    for (let start = 0; start < messages.length;) {
+      const message = messages[start];
+      let end = start + 1;
+      let batch = spec([message]);
+      let batchTokens = measure(batch);
+      if (batchTokens > inputLimit) {
+        const segments = segmentText(message.content, {
+          maxTokens: Math.min(inputLimit, MODEL_INPUT_TOKENS - EXTRACT_FRAMING_TOKENS),
+          countTokens: content => measure(spec([{ ...message, content }])),
+        });
+        if (!segments.length || requests.length + segments.length > MAX_EXTRACT_REQUESTS) {
+          throw new CoreError("context_budget_exceeded");
+        }
+        for (const segment of segments) {
+          const content = message.content.slice(segment.start, segment.end);
+          const specification = spec([{ ...message, content }]);
+          append(specification, measure(specification), start, end, content.length);
+        }
+      } else {
+        while (end < messages.length) {
+          const extended = spec(messages.slice(start, end + 1));
+          const extendedTokens = measure(extended);
+          if (extendedTokens > inputLimit) break;
+          batch = extended;
+          batchTokens = extendedTokens;
+          end++;
+        }
+        append(batch, batchTokens, start, end);
+      }
+      start = end;
+    }
+  }
 }
 
 /**

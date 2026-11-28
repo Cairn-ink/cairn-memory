@@ -221,15 +221,16 @@ test("a candidate in any segment must cite a source local to its request", async
   assert.deepEqual(f.embedded, []);
 });
 
-test("more than twelve planned requests fall back to Raw before sending anything", async () => {
+test("a plan over twelve requests falls back to today's single request", async () => {
   const messages = Array.from({ length: 13 }, (_, index) => message(`Note ${index}.`, `message-${index}`));
-  const f = fixture({ fallback: true, countTokens: text => 4500 * JSON.parse(text).input.messages.length });
+  const f = fixture({ countTokens: text => 4500 * JSON.parse(text).input.messages.length,
+    call: () => ({ items: [] }) });
   const result = await f.capture(messages);
   assert.equal(result.status, "done");
-  assert.equal(result.code, "context_budget_exceeded");
-  assert.deepEqual(f.requests, []);
-  assert.deepEqual(f.phases, []);
-  assert.deepEqual(result.result.memories, []);
+  assert.equal(f.requests.length, 1);
+  const { system, input, schema } = plainExtractionSpec(messages);
+  assert.deepEqual({ system: f.requests[0].system, input: f.requests[0].input, schema: f.requests[0].schema },
+    { system, input, schema });
   assert.deepEqual((await f.raw()).map(({ messageId }) => messageId).sort(), messages.map(({ id }) => id).sort());
 });
 
