@@ -1,6 +1,6 @@
 import { CoreError, isCoreError } from '../errors.mjs';
 import { visibleDocumentCardRows } from '../routing/visibility.mjs';
-import { readClassificationCatalog } from './catalog.mjs';
+import { CLASSIFICATION_CATALOG_LIMIT, isClassificationCatalogLimit, readClassificationCatalog } from './catalog.mjs';
 import { classifyPlacement } from './classify.mjs';
 
 /** @import { ErrorCode } from '../errors.mjs' */
@@ -33,7 +33,10 @@ export async function placePendingCards({ model, gate, deadline, signal, onDiagn
  *   ReturnType<PlacePendingCardsBatchOptions['classify']>} classify
  * @returns {Promise<PlacePendingCardsResult>}
  */
-async function runPendingCards({ uow, scope: { owner, namespace }, placement, documentCards, fence }, classify) {
+async function runPendingCards({
+  uow, scope: { owner, namespace }, placement, documentCards, fence, catalogLimit = CLASSIFICATION_CATALOG_LIMIT,
+}, classify) {
+  if (!isClassificationCatalogLimit(catalogLimit)) throw new CoreError('invalid_input');
   const scope = { owner, namespace };
   /** @param {Tx} tx @param {readonly TopicCardGuard[]} guards */
   async function readCards(tx, guards) {
@@ -74,7 +77,7 @@ async function runPendingCards({ uow, scope: { owner, namespace }, placement, do
   const batch = await uow.run(owner, { readOnly: true }, async (tx) => {
     const pending = await placement.pendingCards(tx, scope, { limit: 5 });
     if (!pending.length) return null;
-    const { indexRevision, catalogView } = await readClassificationCatalog(placement, tx, scope);
+    const { indexRevision, catalogView } = await readClassificationCatalog(placement, tx, scope, catalogLimit);
     const cards = await readCards(tx, pending);
     const visible = await visibleIds(tx, cards);
     /** @type {Parameters<PlacePendingCardsBatchOptions['classify']>[0]} */
@@ -94,19 +97,26 @@ async function runPendingCards({ uow, scope: { owner, namespace }, placement, do
   if (hidden.length) await markFailed(hidden, 'source_excluded');
   if (!snapshot.cards.length) return { status: 'idle' };
 
+  /** @param {Tx} tx */
+  async function indexIsStale(tx) {
+    const { indexRevision } = await placement.catalog(tx, scope, { cursor: null, limit: 1 });
+    return indexRevision !== basedOn.indexRevision;
+  }
+
+  let hashesChanged = false;
   /** @type {TopicCardGuard[]} */
   let newlyExcluded = [];
   const validateFresh = async () => {
-    const fresh = await uow.run(owner, { readOnly: true }, async (tx) => {
+    const conflict = await uow.run(owner, { readOnly: true }, async (tx) => {
       const cards = await readCards(tx, basedOn.cards);
+      hashesChanged ||= cards.length !== basedOn.cards.length;
       const visible = await visibleIds(tx, cards);
       newlyExcluded = cards.filter(({ id }) => !visible.has(id))
         .map(({ id: cardId, contentHash }) => ({ cardId, contentHash }));
-      if (visible.size !== basedOn.cards.length || newlyExcluded.length) return false;
-      const { indexRevision } = await placement.catalog(tx, scope, { cursor: null, limit: 1 });
-      return indexRevision === basedOn.indexRevision;
+      if (cards.length !== basedOn.cards.length || newlyExcluded.length) return 'revision_conflict';
+      return await indexIsStale(tx) ? 'topic_index_moved' : null;
     });
-    if (!fresh) throw new CoreError('revision_conflict');
+    if (conflict) throw new CoreError(conflict);
   };
 
   try {
@@ -119,8 +129,18 @@ async function runPendingCards({ uow, scope: { owner, namespace }, placement, do
     if (kind !== 'paused') {
       try {
         if (newlyExcluded.length) await markFailed(newlyExcluded, 'source_excluded');
-        const remaining = basedOn.cards.filter(({ cardId }) => !newlyExcluded.some((guard) => guard.cardId === cardId));
-        if (remaining.length) await markFailed(remaining, code);
+        if (!hashesChanged && !newlyExcluded.length) {
+          await uow.run(owner, {}, async (tx) => {
+            const cards = await readCards(tx, basedOn.cards);
+            if (cards.length !== basedOn.cards.length) return;
+            const receiptCode = await indexIsStale(tx) ? 'topic_index_moved' : code;
+            const visible = await visibleIds(tx, cards);
+            const ids = cards.map(({ id }) => id);
+            const excluded = ids.filter((id) => !visible.has(id));
+            if (excluded.length) return placement.markCardsFailed(tx, scope, excluded, 'source_excluded');
+            await placement.markCardsFailed(tx, scope, ids, receiptCode);
+          });
+        }
       } catch {
         // A failed receipt write cannot replace the original error.
       }

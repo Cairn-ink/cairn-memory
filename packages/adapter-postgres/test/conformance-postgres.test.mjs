@@ -5,11 +5,14 @@ import { Socket } from "node:net";
 import test from "node:test";
 import { Pool } from "pg";
 import * as kit from "@cairn-ink/conformance";
+import { HOSTED_TOPIC_CASES } from "@cairn-ink/conformance/topics-hosted";
 import { capabilities, coreDigest, factIncarnationBody, userFingerprintKey } from "@cairn-ink/core";
+import { buildDocumentCard, documentCardVisible } from "@cairn-ink/core/routing";
+import { placePendingBatch, placePendingCardsBatch } from "../../core/src/index.mjs";
 import { publishFingerprintKey, readFingerprintKeyId } from "../src/digest-gate.mjs";
 import { toPostgresError } from "../src/errors.mjs";
 import {
-  applyMigrations, createPostgresCapturePorts, createPostgresConflictEdgeStore, createPostgresDigestGate,
+  applyMigrations, createPostgresCapturePorts, createPostgresConflictEdgeStore, createPostgresDigestGate, createPostgresDocumentCardStore,
   createPostgresFingerprintKeyProvider, createPostgresMemoryCandidates, createPostgresMemoryReads, createPostgresMemoryStore,
   createPostgresPauseStore, createPostgresRawPorts, createPostgresRawReads, createPostgresSupersessionStore, createPostgresSuppressionStore,
   createPostgresQuantityLedgerStore, createPostgresTopicStore, createPostgresUnitOfWork, HOSTED_FINGERPRINT_LABELS, query,
@@ -17,6 +20,7 @@ import {
 import { advanceIndex, timestampUs } from "../src/memory-rows.mjs";
 import { requireLiveRun } from "../src/uow.mjs";
 import { withDistinctNamespaceText, withRelationCaptureFinish } from "./relation-fixtures.mjs";
+import { withHostedTopicIds } from "../../conformance/test/hosted-topic-fixture.mjs";
 
 /** @import { AdapterFactory, ConformanceCase, TestHarness } from "@cairn-ink/conformance" */
 /** @import { RetainedDigestFixture } from "@cairn-ink/conformance/factory" */
@@ -40,6 +44,9 @@ const dumpSql = `SELECT jsonb_build_object(
   'memories', ARRAY(
     SELECT to_jsonb(m) || jsonb_build_object('embedding', m.embedding::text) FROM memories m ORDER BY m.user_id, m.id
   ),
+  'memoryPlacements', ARRAY(SELECT to_jsonb(p) FROM memory_placements p ORDER BY p.user_id, p.memory_id),
+  'cardPlacements', ARRAY(SELECT to_jsonb(p) FROM card_placements p ORDER BY p.user_id, p.card_id),
+  'cardTopics', ARRAY(SELECT to_jsonb(t) FROM card_topics t ORDER BY t.user_id, t.card_id, t.topic_id),
   'receipts', ARRAY(
     SELECT to_jsonb(r) FROM core_memory_receipts r ORDER BY r.user_id, r.memory_id, r.client, r.session_id, r.message_id
   ),
@@ -240,7 +247,9 @@ async function openDatabase() {
   }
 }
 
-function postgresFactory(wrapSuppressions = (store) => store, { seedRetainedState = false } = {}) {
+function postgresFactory(wrapSuppressions = (store) => store, {
+  seedRetainedState = false, enableCardPlacement = false, hostedTopicFixtures = false,
+} = {}) {
   return {
     name: "Postgres",
     async open({ capabilities: requested }) {
@@ -255,8 +264,9 @@ function postgresFactory(wrapSuppressions = (store) => store, { seedRetainedStat
       const lineageSecret = randomUUID();
       const nearDuplicate = requested.nearDuplicate !== false;
       let elapsed = 0;
+      const now = () => (hostedTopicFixtures ? 1 : Date.now()) + elapsed;
       const capture = createPostgresCapturePorts({ lineageSecret, hashSessionKey, nearDuplicate,
-        allowNonNullNamespace: true, now: () => Date.now() + elapsed });
+        allowNonNullNamespace: true, now });
       const semanticRetrieval = requested.semanticRetrieval !== false;
       const rawArchive = requested.rawArchive === true;
       const fingerprintKey = requested.fingerprintKey === true;
@@ -266,7 +276,7 @@ function postgresFactory(wrapSuppressions = (store) => store, { seedRetainedStat
         embeddingRequiredOnInsert: true, nearDuplicate, vectorSuppression: true, supersession: true,
         conflictEdges: true, semanticRetrieval, rawArchive, rawWindowHide: rawArchive || requested.rawWindowHide === true,
         sessionLineage: rawArchive, rawSpans: true, fingerprintKey, shingleSuppression: rawArchive && fingerprintKey,
-        placement: true, quantityLedger: quantityLedger !== undefined,
+        placement: true, quantityLedger: quantityLedger !== undefined, documentCards: enableCardPlacement,
       });
       const fixtureSecrets = new Map(["test-secret-a", "test-secret-rotation", "test-secret-later"]
         .map(secret => [secret, randomUUID()]));
@@ -295,19 +305,42 @@ function postgresFactory(wrapSuppressions = (store) => store, { seedRetainedStat
           return key ? [key] : [];
         },
       };
-      const rawPorts = rawArchive ? createPostgresRawPorts({ ...rawOptions,
+      const documentCards = enableCardPlacement ? createPostgresDocumentCardStore({
+        ...(rawArchive ? rawOptions : { hashSessionKey }), sessionKey: hashSessionKey, fingerprintKey: keys.userKey,
+      }) : undefined;
+      const rawPorts = rawArchive ? createPostgresRawPorts({ ...rawOptions, purgeCards: documentCards?.purgeCards,
         fingerprintKeys: async (owner) => (await rawOptions.fingerprintKeys(owner)).map((key) => ({ key, pipeline: "core" })),
       }) : null;
       const readOptions = { hashSessionKey, allowNonNullNamespace: true };
       const memoryReads = createPostgresMemoryReads(rawArchive ? { ...readOptions, ...rawOptions } : readOptions);
+      /** @type {typeof memoryReads.fence} */
+      const fence = {
+        async assertVisible(tx, selection, refs, intent) {
+          if (!documentCards) return memoryReads.fence.assertVisible(tx, selection, refs, intent);
+          const visible = await memoryReads.fence.assertVisible(tx, selection, refs.filter(ref => ref.type !== "card"), intent);
+          if (!selection.namespaces.includes(null)) return visible;
+          const cards = refs.filter(ref => ref.type === "card" && ref.namespace === null);
+          const inputs = await documentCards.visibilityInputs(tx, { owner: selection.owner, namespace: null }, cards,
+            { requireRaw: rawArchive });
+          for (const [i, input] of inputs.entries()) {
+            if (input && (await documentCardVisible(input)).visible) visible.push(cards[i]);
+          }
+          return visible;
+        },
+      };
       const { lexical, vector } = createPostgresMemoryCandidates(readOptions);
-      const memories = createPostgresMemoryStore({ ...readOptions, nearDuplicate });
+      const memories = createPostgresMemoryStore({ ...readOptions, nearDuplicate, purgeCards: documentCards?.purgeCards });
       /** @type {string[]} */
       const harnessOwners = [];
       /** @type {Omit<TestHarness, "counters"> & {seedOwners(owner: string, otherOwner: string): Promise<void>}} */
       const harness = {
+        personalTopicsOnly: true,
+        personalDocumentCardsOnly: true,
+        placePendingCardsBatch,
+        placePendingBatch,
         hashSessionKey,
         async advanceClock(ms) { elapsed += ms; },
+        withHostedTopicIds,
         async rowsMissingKeyedDigest(owner) {
           return (await digestCoverage(owner)).missingPairs;
         },
@@ -381,7 +414,8 @@ function postgresFactory(wrapSuppressions = (store) => store, { seedRetainedStat
       return {
         adapter: {
           capabilities: flags, uow, suppressions, keys, lexical, ...memoryReads,
-          placement: createPostgresTopicStore({ hashSessionKey }),
+          placement: createPostgresTopicStore({ hashSessionKey, now, documentCards }),
+          ...(documentCards && { documentCards, fence }),
           ...(semanticRetrieval && { vector }),
           ...(rawPorts && { raw: { ...rawPorts.raw, ...createPostgresRawReads(rawOptions) }, sessionLineage: rawPorts.sessionLineage }),
           capture: requested.supersession ? withRelationCaptureFinish(capture, memories) : capture,
@@ -436,9 +470,20 @@ const selected = new Set([
   "K-RAW-1", "K-RAW-2", "K-RAW-2s", "K-RAW-8w",
   "K-REL-1", "K-REL-2", "K-REL-3", "K-REL-4", "K-REL-5", "K-REL-6",
   "K-REL-7", "K-REL-8", "K-REL-9", "K-REL-10", "K-REL-11", "K-REL-12",
+  "K-RELH-1", "K-RELH-2", "K-RELH-3", "K-RELH-4", "K-RELH-5", "K-RELH-6",
+  "K-RELH-7", "K-RELH-8", "K-RELH-9",
+  "K-RELJ-1", "K-RELJ-2", "K-RELJ-3", "K-RELJ-4", "K-RELJ-5", "K-RELJ-6",
+  "K-RELJ-7", "K-RELJ-8", "K-RELJ-9", "K-RELJ-10", "K-RELJ-11", "K-RELJ-12",
+  "K-RELJ-13", "K-RELJ-14", "K-RELJ-15", "K-RELJ-16", "K-RELJ-17", "K-RELJ-18",
+  "K-RELJ-19", "K-RELJ-20",
   "T-TFM-1", "T-TFM-2", "T-TFM-3", "T-TFM-4", "T-TFM-5", "T-TFM-6", "T-TFM-7", "T-TFM-8",
+  "T-TOP-HU-1", "T-TOP-HU-2", "T-TOP-HU-3",
+  "T-TOP-HU-4",
   "T-TOP-1", "T-TOP-2", "T-TOP-5", "T-TOP-6", "T-TOP-7", "T-TOP-8",
-  "T-TOP-9", "T-TOP-10", "T-TOP-11", "T-TOP-12", "T-TOP-13", "T-TOP-15",
+  "T-TOP-9", "T-TOP-10", "T-TOP-11", "T-TOP-12", "T-TOP-13", "T-TOP-15", "T-TOP-16", "T-TOP-17",
+  "T-TOP-18", "T-TOP-19", "T-TOP-20", "T-TOP-21",
+  ...kit.TOPIC_CARD_CASES.map(({ id }) => id),
+  ...HOSTED_TOPIC_CASES.map(({ id }) => id),
   "K-CAP-DEL-1", "K-CAP-DEL-2", "K-CAP-DEL-3",
   "K-FIN-BIND-1", "K-FIN-BIND-2", "K-FIN-BIND-3", "K-FIN-BIND-4",
   "K-IDX-COMMIT-1", "K-IDX-COMMIT-2", "K-IDX-COMMIT-3", "K-IDX-COMMIT-4",
@@ -446,6 +491,7 @@ const selected = new Set([
   "CAPTURE-LEDGER-1", "CAPTURE-FORGET-3",
   "K-LEG-PASS-1", "K-LEG-PASS-2", "K-LEG-PASS-3", "K-LEG-PASS-4", "K-LEG-PASS-5", "K-LEG-PASS-6",
   "K-LEG-PASS-7", "K-LEG-PASS-7-raw-import", "K-LEG-PASS-8", "K-LEG-PASS-9", "K-LEG-PASS-10", "K-LEG-PASS-N1", "K-LEG-PASS-N2",
+  "K-RELH-11", "K-RELH-12",
 ]);
 
 // Each entry names a missing port, method, capability, or profile behavior.
@@ -457,6 +503,7 @@ const notApplicable = {
   "K-KD-9 expects two missing domains. Its direct insert supplies no current digest, so Postgres counts three": ["K-KD-9"],
   "snapshot retains ineligible full facts in the no-key profile": ["K-SNAP-C2"],
   "hosted profile requires an embedding": ["K-MEM-10"],
+  "relation stores are always enabled in the hosted profile": ["K-RELH-10"],
   "pending historical edit case has no assertions": ["K-MEM-5h"],
   "hosted raw is personal-only (namespace guard)": ["K-RAW-4", "K-RAW-5", "K-RAW-6", "K-RAW-8", "K-IMP-RAW-4", "K-IMP-RAW-4e"],
   "raw conflict counters": ["K-RAW-7"],
@@ -468,7 +515,6 @@ const notApplicable = {
     "T-DVIS-text", "T-DVIS-identity", "T-DVIS-session", "T-DVIS-linked-session", "CAPTURE-CARD-1", "CAPTURE-AMEND-1",
     "CAPTURE-AMEND-2", "CAPTURE-FORGET-1", "CAPTURE-FORGET-2", "T-CARD-PURGE-1", "T-CARD-PURGE-2", "CAPTURE-LEDGER-2",
     "K-LEG-PASS-7-router"],
-  "topics.cards": ["T-TCARD-1", "T-TCARD-2", "T-TCARD-3", "T-TCARD-4", "T-TCARD-5", "T-TCARD-6", "T-TCARD-7", "T-TCARD-8", "T-TCARD-9", "T-TCARD-10"],
   "topics.forCards": ["T-FOR-CARDS-1", "T-FOR-CARDS-2", "T-FOR-CARDS-3", "T-FOR-CARDS-4", "T-FOR-CARDS-5", "T-FOR-CARDS-6", "T-FOR-CARDS-7", "T-FOR-CARDS-8", "T-FOR-CARDS-9"],
   rationaleEdges: ["T-RAT-content", "T-RAT-correct", "T-RAT-currentness", "T-RAT-degree", "T-RAT-duplicate", "T-RAT-forget",
     "T-RAT-hidden", "T-RAT-index", "T-RAT-insert", "T-RAT-namespace", "T-RAT-raw-deleted", "T-RAT-receipt-add",
@@ -500,7 +546,7 @@ function discoverCases(exports) {
   return cases;
 }
 
-const allCases = discoverCases(kit);
+const allCases = [...discoverCases(kit), ...HOSTED_TOPIC_CASES];
 assert.deepEqual(
   [...selected, ...Object.values(notApplicable).flat()].sort(),
   allCases.map(({ id }) => id).sort(),
@@ -537,15 +583,370 @@ async function runPreparedCase(factory, testCase, t, execute = runCase) {
 
 const factory = postgresFactory();
 const retainedStateFactory = postgresFactory(undefined, { seedRetainedState: true });
+const cardPlacementFactory = postgresFactory(undefined, { enableCardPlacement: true });
+const hostedTopicFactory = postgresFactory(undefined, { enableCardPlacement: true, hostedTopicFixtures: true });
 for (const testCase of allCases.filter(({ id }) => selected.has(id))) {
   const name = `${factory.name} conformance ${testCase.id} ${testCase.title}`;
   // K-HYD-2 contains assertions even though the kit marks the supersession suite pending.
   const prepared = testCase.id === "K-HYD-2" ? { ...testCase, pending: undefined } : testCase;
   // The primary cases cover the memory ports. Their semantic follow-ups belong to the vector lane.
   const memoryOnly = ["K-HIDE-2", "K-HIDE-3", "K-WRITE-1"].includes(testCase.id);
-  test(name, options, (t) => runPreparedCase(testCase.id === "K-KD-5" ? retainedStateFactory : factory,
-    memoryOnly ? { ...prepared, followUp: undefined } : prepared, t));
+  const caseFactory = testCase.id === "K-KD-5" ? retainedStateFactory :
+    testCase.id.startsWith("T-TCARD-") ? cardPlacementFactory :
+      testCase.id.startsWith("T-TOP-HL-") ? hostedTopicFactory : factory;
+  test(name, options, async t => {
+    const reason = await runPreparedCase(caseFactory, memoryOnly ? { ...prepared, followUp: undefined } : prepared, t);
+    if (caseFactory === cardPlacementFactory) assert.equal(reason, null, "Card placement cases must run on Postgres");
+    if (caseFactory === hostedTopicFactory) assert.equal(reason, null, "Hosted topic cases must run on Postgres");
+  });
 }
+
+async function openTopicCardFixture(t) {
+  const { pool, source, close } = await openDatabase();
+  t.after(close);
+  const owner = randomUUID();
+  const scope = { owner, namespace: null };
+  const topicId = "fixture-topic";
+  const cardOnlyTopic = "card-only-topic";
+  await pool.query("INSERT INTO users (id) VALUES ($1)", [owner]);
+  await pool.query(`INSERT INTO topics (user_id, id, level, title, title_key)
+    VALUES ($1, $2, 1, 'Topic', 'topic'), ($1, $3, 1, 'Card only', 'card only')`, [owner, topicId, cardOnlyTopic]);
+  const { run } = createPostgresUnitOfWork(source);
+  const write = work => run(owner, {}, work);
+  const read = work => run(owner, { readOnly: true }, work);
+  const importCard = id => ({
+    id, contentHash: createHash("sha256").update(id).digest("hex"), scope, origin: "import",
+    body: id, title: id, date: null, sourceMessage: null, sourceMemories: [], sentences: [], stale: [],
+  });
+  const seedMemberships = (card, topics) => write(async tx => {
+    await query(tx, `INSERT INTO card_placements (user_id, card_id, content_hash, status)
+      VALUES ($1, $2, $3, 'filed')`, [owner, card.id, card.contentHash]);
+    await query(tx, `INSERT INTO card_topics (user_id, card_id, content_hash, topic_id)
+      SELECT $1, $2, $3, unnest($4::text[])`, [owner, card.id, card.contentHash, topics]);
+  });
+  return { pool, owner, scope, topicId, cardOnlyTopic, write, read, importCard, seedMemberships };
+}
+
+const firstTopicPage = { cursor: null, limit: 10 };
+const noTopicItems = { items: [], nextCursor: null };
+const cardGuard = ({ id, contentHash }) => ({ cardId: id, contentHash });
+async function applyFixtureCard(placement, tx, scope, card, topicId) {
+  const { indexRevision } = await placement.catalog(tx, scope, firstTopicPage);
+  return placement.applyCardPlacement(tx, scope, { indexRevision, cards: [cardGuard(card)] },
+    { items: [{ cardId: card.id, parentIds: [topicId] }] });
+}
+
+test("Postgres T-TOP-HL-PG seeks between adjacent microseconds and fences both topic clocks", options, async t => {
+  const { pool, owner, scope, topicId, cardOnlyTopic, write, read } = await openTopicCardFixture(t);
+  const placement = createPostgresTopicStore({ now: () => 1 });
+  const guards = ["a-newer", "z-older"].map(memoryId => ({ memoryId, revision: 1 }));
+  const vector = JSON.stringify([1, ...Array(1535).fill(0)]);
+  await pool.query(`INSERT INTO memories (user_id, id, text, text_hash, kind, embedding, embedding_model, source_kind)
+    SELECT $1, id, id, md5(id), 'fact', $3, 'fixture', 'plugin' FROM unnest($2::text[]) AS rows(id)`,
+  [owner, guards.map(({ memoryId }) => memoryId), vector]);
+  await write(async tx => {
+    const { indexRevision } = await placement.catalog(tx, scope, firstTopicPage);
+    await placement.applyPlacement(tx, scope, { indexRevision, memoryRevisions: guards }, {
+      items: [{ memoryId: "a-newer", parentIds: [topicId, cardOnlyTopic] },
+        { memoryId: "z-older", parentIds: [topicId] }],
+    });
+  });
+  await pool.query(`UPDATE memory_topics SET placed_at = ${timestampUs("$3")}
+    WHERE user_id = $1 AND memory_id = $2`, [owner, "a-newer", "1001"]);
+
+  const page = { projection: "hosted", cursor: null, limit: 1 };
+  const list = cursor => read(tx => placement.list(tx, scope, { ...page, cursor }));
+  const members = cursor => read(tx => placement.members(tx, scope, topicId, { ...page, cursor }));
+  const [firstList, firstMember] = [await list(null), await members(null)];
+  assert.ok(firstList.nextCursor && firstMember.nextCursor);
+  assert.deepEqual(firstMember.items, [{ kind: "memory", id: "a-newer", placedAtUs: 1001n }]);
+  assert.deepEqual(await members(firstMember.nextCursor), {
+    topic: { id: topicId, level: "L1", title: null },
+    items: [{ kind: "memory", id: "z-older", placedAtUs: 1000n }], nextCursor: null,
+  });
+
+  await pool.query(`INSERT INTO topic_index_state (user_id, revision) VALUES ($1, 1)
+    ON CONFLICT (user_id) DO UPDATE SET revision = topic_index_state.revision + 1`, [owner]);
+  await assert.rejects(list(firstList.nextCursor), { code: "cursor_stale" });
+  await assert.rejects(members(firstMember.nextCursor), { code: "cursor_stale" });
+
+  const [secondList, secondMember] = [await list(null), await members(null)];
+  assert.ok(secondList.nextCursor && secondMember.nextCursor);
+  await write(tx => placement.dropMemory(tx, scope, "z-older"));
+  await assert.rejects(list(secondList.nextCursor), { code: "cursor_stale" });
+  await assert.rejects(members(secondMember.nextCursor), { code: "cursor_stale" });
+});
+
+test("Postgres T-TOP-HL-PG-refill pages across a whole batch of hidden members", options, async t => {
+  const { pool, owner, scope, topicId, write, read } = await openTopicCardFixture(t);
+  const placement = createPostgresTopicStore();
+  const vector = JSON.stringify([1, ...Array(1535).fill(0)]);
+  const ids = ["a-newest", ...Array.from({ length: 17 }, (_, i) => `hidden-${i + 1}`), "y-middle", "z-oldest"];
+  await pool.query(`
+    INSERT INTO memories (user_id, id, text, text_hash, kind, embedding, embedding_model,
+      source_kind, source_client, source_session_id)
+    SELECT $1, id, id, md5(id), 'fact', $3, 'fixture', 'plugin', 'fixture-client',
+      CASE WHEN id LIKE 'hidden-%' THEN 'hidden-session' END
+    FROM unnest($2::text[]) AS members(id)`, [owner, ids, vector]);
+  await pool.query(`INSERT INTO memory_placements (user_id, memory_id, memory_revision, status)
+    SELECT user_id, id, revision, 'filed' FROM memories WHERE user_id = $1`, [owner]);
+  await pool.query(`INSERT INTO memory_topics (user_id, memory_id, memory_revision, topic_id, placed_at)
+    SELECT m.user_id, m.id, m.revision, $2, to_timestamp(21 - members.ordinality)
+    FROM unnest($3::text[]) WITH ORDINALITY AS members(id, ordinality)
+    JOIN memories m ON m.user_id = $1 AND m.id = members.id`, [owner, topicId, ids]);
+  const page = { projection: "hosted", cursor: null, limit: 1 };
+  const before = await read(tx => placement.list(tx, scope, page));
+  assert.deepEqual(before.items.map(({ id, memberCount, newestMemberIds }) => ({ id, memberCount, newestMemberIds })),
+    [{ id: topicId, memberCount: 20, newestMemberIds: ["a-newest", "hidden-1", "hidden-2"] }]);
+  await write(tx => createPostgresSuppressionStore().writeFact(tx, {
+    ...scope, kind: "session", session: { client: "fixture-client", sessionId: "hidden-session" },
+    origin: "forget", actionId: "hide-hosted-refill-batch",
+  }, createHash("sha256").update("hide-hosted-refill-batch").digest("hex")));
+
+  await read(async tx => {
+    const list = await placement.list(tx, scope, page);
+    assert.deepEqual(list.items.map(({ id, memberCount, newestMemberIds }) => ({ id, memberCount, newestMemberIds })),
+      [{ id: topicId, memberCount: 3, newestMemberIds: ["a-newest", "y-middle", "z-oldest"] }]);
+    assert.equal(list.nextCursor, null);
+
+    const first = await placement.members(tx, scope, topicId, page);
+    assert.deepEqual(first.items, [{ kind: "memory", id: "a-newest", placedAtUs: 20_000_000n }]);
+    assert.ok(first.nextCursor);
+    // The seek starts with 17 hidden candidates ahead of the next visible member.
+    const second = await placement.members(tx, scope, topicId, { ...page, cursor: first.nextCursor });
+    assert.deepEqual(second.items, [{ kind: "memory", id: "y-middle", placedAtUs: 2_000_000n }]);
+    assert.ok(second.nextCursor);
+    const last = await placement.members(tx, scope, topicId, { ...page, cursor: second.nextCursor });
+    assert.deepEqual(last.items, [{ kind: "memory", id: "z-oldest", placedAtUs: 1_000_000n }]);
+    assert.equal(last.nextCursor, null);
+  });
+});
+
+test("Postgres keyed topic cards withhold an HMAC-only forgotten source without Raw", options, async t => {
+  const { pool, owner, scope, topicId, cardOnlyTopic, write, read, importCard, seedMemberships } =
+    await openTopicCardFixture(t);
+  const key = await userFingerprintKey(randomUUID(), owner, HOSTED_FINGERPRINT_LABELS);
+  const documentCards = createPostgresDocumentCardStore({
+    fingerprintKey: requestedOwner => requestedOwner === owner ? key : null,
+  });
+  const placement = createPostgresTopicStore({ documentCards });
+  const sourceMessage = { client: "fixture-client", sessionId: "fixture-session", messageId: "forgotten" };
+  const { card: built } = await buildDocumentCard({
+    id: sourceMessage.messageId, role: "user", content: "Private inventory of brass fasteners.",
+  }, { scope, client: sourceMessage.client, canonicalSessionKey: JSON.stringify([sourceMessage.client, sourceMessage.sessionId]) });
+  assert.ok(built);
+  const forgotten = { ...importCard(built.id), origin: "router", title: built.title, body: built.body, sourceMessage };
+  const visible = importCard("visible");
+  await write(async tx => {
+    for (const card of [forgotten, visible]) {
+      assert.equal((await documentCards.put(tx, scope, card)).status, "inserted");
+    }
+    await applyFixtureCard(placement, tx, scope, visible, topicId);
+  });
+  const pending = () => read(tx => placement.pendingCards(tx, scope, { limit: 5 }));
+  assert.deepEqual(await pending(), [cardGuard(forgotten)], "The routed card is fileable before the forget");
+
+  const digest = await coreDigest(forgotten.body, key);
+  assert.equal(digest.alg, "hmac");
+  const fact = { ...scope, kind: "text", mode: "exact", origin: "forget", actionId: "forget-card-body",
+    text: { digests: [digest], keyId: key.id } };
+  const incarnation = createHash("sha256").update(factIncarnationBody(fact)).digest("hex");
+  const facts = createPostgresSuppressionStore();
+  assert.equal((await write(tx => facts.writeFact(tx, fact, incarnation))).created, true);
+  await read(async tx => {
+    const [input] = await documentCards.visibilityInputs(tx, scope,
+      [{ type: "card", id: forgotten.id, namespace: null }], { requireRaw: false });
+    assert.ok(input);
+    assert.deepEqual(await documentCardVisible(input), { visible: false, reason: "source_withheld" });
+  });
+  assert.deepEqual(await pending(), [], "The keyed store must withhold the card from the pending queue");
+  await assert.rejects(write(tx => applyFixtureCard(placement, tx, scope, forgotten, topicId)),
+    { code: "revision_conflict" });
+  assert.equal((await pool.query("SELECT 1 FROM card_placements WHERE user_id = $1 AND card_id = $2",
+    [owner, forgotten.id])).rowCount, 0);
+  assert.equal((await pool.query("SELECT 1 FROM card_topics WHERE user_id = $1 AND card_id = $2",
+    [owner, forgotten.id])).rowCount, 0);
+
+  // Stored hosted memberships still need the configured visibility check at read time.
+  await seedMemberships(forgotten, [topicId, cardOnlyTopic]);
+  await read(async tx => {
+    const { items, nextCursor } = await placement.list(tx, scope, firstTopicPage);
+    assert.equal(nextCursor, null);
+    assert.deepEqual(items.map(({ id, memberCount, cardCount }) => ({ id, memberCount, cardCount })),
+      [{ id: topicId, memberCount: 0, cardCount: 1 }]);
+    assert.deepEqual(await placement.forCard(tx, scope, forgotten.id), []);
+    assert.deepEqual(await placement.forCard(tx, scope, visible.id), [topicId]);
+    assert.deepEqual(await placement.members(tx, scope, cardOnlyTopic, firstTopicPage), noTopicItems);
+    const members = await placement.members(tx, scope, topicId, firstTopicPage);
+    assert.deepEqual(members.items.map(({ kind, id }) => ({ kind, id })), [{ kind: "card", id: visible.id }]);
+    assert.equal(members.nextCursor, null);
+  });
+});
+
+test("Postgres memory-only topic placement ignores stored cards", options, async t => {
+  const { pool, owner, scope, topicId, cardOnlyTopic, write, read, importCard, seedMemberships } =
+    await openTopicCardFixture(t);
+  const placement = createPostgresTopicStore({ now: () => 1_000 });
+  const documentCards = createPostgresDocumentCardStore();
+  const pending = importCard("pending-card");
+  const filed = importCard("filed-card");
+  await write(async tx => {
+    for (const card of [pending, filed]) {
+      assert.equal((await documentCards.put(tx, scope, card)).status, "inserted");
+    }
+  });
+  await seedMemberships(filed, [topicId, cardOnlyTopic]);
+  const memory = { memoryId: "memory", revision: 1 };
+  const vector = JSON.stringify([1, ...Array(1535).fill(0)]);
+  await pool.query(`INSERT INTO memories (user_id, id, text, text_hash, kind, embedding, embedding_model, source_kind)
+    VALUES ($1, $2, 'Personal memory', md5('Personal memory'), 'fact', $3, 'fixture', 'plugin')`,
+  [owner, memory.memoryId, vector]);
+
+  await read(async tx => {
+    assert.deepEqual(await placement.pendingCards(tx, scope, { limit: 5 }), [], "Omitting the card store disables the queue");
+    assert.deepEqual(await placement.pending(tx, scope, { limit: 5 }), [memory]);
+  });
+  await assert.rejects(write(tx => applyFixtureCard(placement, tx, scope, pending, topicId)),
+    { code: "capability_unavailable" });
+  await assert.rejects(write(tx => placement.markCardsFailed(tx, scope, [pending.id], "provider_error")),
+    { code: "capability_unavailable" });
+  assert.deepEqual(await write(tx => placement.dropCard(tx, scope, filed.id)), { dropped: 0 });
+  await write(async tx => {
+    const { indexRevision } = await placement.catalog(tx, scope, firstTopicPage);
+    await placement.applyPlacement(tx, scope, { indexRevision, memoryRevisions: [memory] },
+      { items: [{ memoryId: memory.memoryId, parentIds: [topicId] }] });
+  });
+  await read(async tx => {
+    assert.deepEqual(await placement.forCard(tx, scope, filed.id), []);
+    assert.deepEqual(await placement.forMemory(tx, scope, memory.memoryId), [topicId]);
+    assert.deepEqual(await placement.pending(tx, scope, { limit: 5 }), []);
+    assert.deepEqual(await placement.list(tx, scope, firstTopicPage), { items: [{
+      id: topicId, level: "L1", title: null, parentIds: [], memberCount: 1, newestMemberIds: [memory.memoryId],
+    }], nextCursor: null });
+    assert.deepEqual(await placement.members(tx, scope, cardOnlyTopic, firstTopicPage), noTopicItems);
+    assert.deepEqual(await placement.members(tx, scope, topicId, firstTopicPage), {
+      items: [{ kind: "memory", id: memory.memoryId, placedAtUs: 1_000_000n }], nextCursor: null,
+    });
+  });
+  assert.equal((await pool.query("SELECT 1 FROM card_placements WHERE user_id = $1 AND card_id = $2",
+    [owner, pending.id])).rowCount, 0);
+  assert.equal((await pool.query("SELECT 1 FROM card_topics WHERE user_id = $1 AND card_id = $2",
+    [owner, filed.id])).rowCount, 2);
+});
+
+test("Postgres personal topic card methods exclude same-owner team rows", options, async t => {
+  const { pool, owner, scope, topicId, write, read, importCard, seedMemberships } = await openTopicCardFixture(t);
+  const placement = createPostgresTopicStore({ documentCards: createPostgresDocumentCardStore() });
+  const card = importCard("team-card");
+  await pool.query(`INSERT INTO document_cards (user_id, scope_id, id, content_hash, title, body, origin,
+      source_memories, sentences, stale)
+    VALUES ($1, 'team:fixture', $2, $3, 'Team', 'Team', 'import', '[]', '[]', '[]')`, [owner, card.id, card.contentHash]);
+  assert.deepEqual(await read(tx => placement.pendingCards(tx, scope, { limit: 5 })), []);
+  await assert.rejects(write(tx => applyFixtureCard(placement, tx, scope, card, topicId)), { code: "revision_conflict" });
+  await write(tx => placement.markCardsFailed(tx, scope, [card.id], "provider_error"));
+  assert.equal((await pool.query("SELECT 1 FROM card_placements WHERE user_id = $1 AND card_id = $2",
+    [owner, card.id])).rowCount, 0);
+
+  await seedMemberships(card, [topicId]);
+  await read(async tx => {
+    assert.deepEqual(await placement.forCard(tx, scope, card.id), []);
+    assert.deepEqual(await placement.list(tx, scope, firstTopicPage), noTopicItems);
+    assert.deepEqual(await placement.members(tx, scope, topicId, firstTopicPage), noTopicItems);
+  });
+  assert.deepEqual(await write(tx => placement.dropCard(tx, scope, card.id)), { dropped: 0 });
+  assert.equal((await pool.query("SELECT 1 FROM card_topics WHERE user_id = $1 AND card_id = $2",
+    [owner, card.id])).rowCount, 1);
+});
+
+test("Postgres topic cards exchange current placement rows with the hosted product store", options, async t => {
+  const { pool, source, close } = await openDatabase();
+  t.after(close);
+  const owner = randomUUID();
+  const scope = { owner, namespace: null };
+  const topicId = "existing-topic";
+  await pool.query("INSERT INTO users (id) VALUES ($1)", [owner]);
+  await pool.query("INSERT INTO topics (user_id, id, level, title, title_key) VALUES ($1, $2, 1, 'Topic', 'topic')",
+    [owner, topicId]);
+
+  const uow = createPostgresUnitOfWork(source);
+  const documentCards = createPostgresDocumentCardStore();
+  const placement = createPostgresTopicStore({ documentCards });
+  const [adapterCard, hostedCard] = ["adapter-card", "hosted-card"].map(id =>
+    ({ id, contentHash: createHash("sha256").update(id).digest("hex") }));
+  await uow.run(owner, {}, async tx => {
+    for (const card of [adapterCard, hostedCard]) {
+      assert.equal((await documentCards.put(tx, scope, {
+        ...card, scope, origin: "import", body: card.id, title: card.id, date: null, sourceMessage: null,
+        sourceMemories: [], sentences: [], stale: [],
+      })).status, "inserted");
+    }
+  });
+  await uow.run(owner, {}, async tx => {
+    const { indexRevision } = await placement.catalog(tx, scope, { cursor: null, limit: 1 });
+    const { id: cardId, contentHash } = adapterCard;
+    await placement.applyCardPlacement(tx, scope, { indexRevision, cards: [{ cardId, contentHash }] },
+      { items: [{ cardId, parentIds: [topicId] }] });
+  });
+  const { rows } = await pool.query(`
+    SELECT ct.content_hash, ct.topic_id, p.status, p.code, p.attempts FROM card_topics ct
+    JOIN card_placements p ON (p.user_id, p.card_id, p.content_hash) = (ct.user_id, ct.card_id, ct.content_hash)
+      AND p.status = 'filed'
+    JOIN document_cards c ON (c.user_id, c.id, c.content_hash) = (p.user_id, p.card_id, p.content_hash)
+      AND c.scope_id = c.user_id AND c.hidden_reason IS NULL AND NOT c.tombstoned
+    WHERE ct.user_id = $1 AND ct.card_id = $2`, [owner, adapterCard.id]);
+  assert.deepEqual(rows, [{ content_hash: adapterCard.contentHash, topic_id: topicId, status: "filed", code: null, attempts: 0 }]);
+
+  await uow.run(owner, {}, async tx => {
+    await query(tx, "INSERT INTO card_placements (user_id, card_id, content_hash, status) VALUES ($1, $2, $3, 'filed')",
+      [owner, hostedCard.id, hostedCard.contentHash]);
+    await query(tx, "INSERT INTO card_topics (user_id, card_id, content_hash, topic_id) VALUES ($1, $2, $3, $4)",
+      [owner, hostedCard.id, hostedCard.contentHash, topicId]);
+  });
+  await uow.run(owner, { readOnly: true }, async tx => {
+    assert.deepEqual(await placement.forCard(tx, scope, hostedCard.id), [topicId]);
+    assert.deepEqual(await placement.pendingCards(tx, scope, { limit: 5 }), []);
+    const first = await placement.members(tx, scope, topicId, { cursor: null, limit: 1 });
+    assert.ok(first.nextCursor);
+    const second = await placement.members(tx, scope, topicId, { cursor: first.nextCursor, limit: 1 });
+    assert.equal(second.nextCursor, null);
+    assert.deepEqual([...first.items, ...second.items].map(({ kind, id }) => [kind, id]).sort(),
+      [["card", adapterCard.id], ["card", hostedCard.id]]);
+  });
+
+  // Fill the first SQL batch with hidden rows and a memory tied with a card.
+  await uow.run(owner, {}, async tx => {
+    await query(tx, `UPDATE card_topics SET placed_at = to_timestamp(CASE WHEN card_id = $2 THEN 2 ELSE 1 END)
+      WHERE user_id = $1`, [owner, adapterCard.id]);
+    const vector = JSON.stringify([1, ...Array(1535).fill(0)]);
+    await query(tx, `
+      INSERT INTO memories (user_id, id, text, text_hash, kind, embedding, embedding_model,
+        source_kind, source_client, source_session_id)
+      SELECT $1, id, id, md5(id), 'fact', $3, 'fixture', 'plugin', 'fixture-client', session_id FROM (
+        SELECT $2::text AS id, NULL::text AS session_id
+        UNION ALL SELECT 'hidden-' || i, 'hidden-session' FROM generate_series(1, 15) AS i
+      ) fixtures`, [owner, adapterCard.id, vector]);
+    await query(tx, `INSERT INTO memory_placements (user_id, memory_id, memory_revision, status)
+      SELECT user_id, id, revision, 'filed' FROM memories WHERE user_id = $1`, [owner]);
+    await query(tx, `INSERT INTO memory_topics (user_id, memory_id, memory_revision, topic_id, placed_at)
+      SELECT user_id, id, revision, $2, to_timestamp(CASE WHEN id = $3 THEN 2 ELSE 3 END)
+      FROM memories WHERE user_id = $1`, [owner, topicId, adapterCard.id]);
+    await createPostgresSuppressionStore().writeFact(tx, {
+      ...scope, kind: "session", session: { client: "fixture-client", sessionId: "hidden-session" },
+      origin: "forget", actionId: "hide-member-fixtures",
+    }, createHash("sha256").update("hide-member-fixtures").digest("hex"));
+  });
+  await uow.run(owner, { readOnly: true }, async tx => {
+    const first = await placement.members(tx, scope, topicId, { cursor: null, limit: 1 });
+    assert.deepEqual(first.items.map(({ kind, id }) => [kind, id]), [["memory", adapterCard.id]]);
+    assert.ok(first.nextCursor);
+    const second = await placement.members(tx, scope, topicId, { cursor: first.nextCursor, limit: 1 });
+    assert.deepEqual(second.items.map(({ kind, id }) => [kind, id]), [["card", adapterCard.id]]);
+    assert.ok(second.nextCursor);
+    const third = await placement.members(tx, scope, topicId, { cursor: second.nextCursor, limit: 1 });
+    assert.deepEqual(third.items.map(({ kind, id }) => [kind, id]), [["card", hostedCard.id]]);
+    assert.equal(third.nextCursor, null);
+  });
+});
 
 test("Postgres conformance K-FACT-6 detects a bypassed foreign-owner guard", options, async (t) => {
   const testCase = PRIVACY_CASES.find(({ id }) => id === "K-FACT-6");
