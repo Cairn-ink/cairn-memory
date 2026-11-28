@@ -215,7 +215,11 @@ function planExtraction(messages, model, spec) {
       if (tokens > inputLimit) return null;
       const segmentTokens = emptyTokens === undefined ? undefined : Math.max(0, tokens - emptyTokens);
       const planned = buildRequest(specification, tokens, start, end, segmentTokens);
-      return model.fits?.("extract", planned.request) === false ? null : planned;
+      if (!model.fits) return planned;
+      let accepted;
+      // The port contract counts a throw as a rejection.
+      try { accepted = model.fits("extract", planned.request); } catch { accepted = false; }
+      return accepted === false ? null : planned;
     }
 
     for (let start = 0; start < messages.length;) {
@@ -363,15 +367,17 @@ async function embedCaptureCandidates(prepared, owner, { storage, gate, embedder
   const texts = prepared.map(({ item }) => normalizeForHash(item.content));
   const { model, dimensions } = embedder;
   const { signal, check } = captureTransport(caller, deadline);
-  await gate.assertOpen(owner, "dispatch");
-  check();
   if (texts.some(text => encoder.encode(text).byteLength + EMBED_INPUT_OVERHEAD_BYTES > EMBED_INPUT_BYTES)) {
+    await gate.assertOpen(owner, "dispatch");
+    check();
     throw new CoreError("context_item_too_large");
   }
   const embedded = [];
   for (let start = 0; start < texts.length; start += EMBED_BATCH_SIZE) {
     const batch = texts.slice(start, start + EMBED_BATCH_SIZE);
     let vectors;
+    // Every batch is its own send, so each one passes the dispatch gate.
+    await gate.assertOpen(owner, "dispatch");
     try {
       check();
       vectors = await untilAborted(signal, embedder.embed(batch, { signal }));

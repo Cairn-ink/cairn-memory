@@ -58,7 +58,7 @@ function sectionOutput(request) {
 }
 
 function fixture({ countTokens = count, fits, call, embed, cards = false, ledger = false, fallback = false,
-  contextWindow = 128_000, monotonicMs = () => performance.now(), extractMs } = {}) {
+  contextWindow = 128_000, monotonicMs = () => performance.now(), extractMs, assertOpen } = {}) {
   const adapter = createMemoryAdapter({ capabilities: {
     rawArchive: true, documentCards: cards, contextRead: ledger, inspect: ledger,
   } });
@@ -97,7 +97,7 @@ function fixture({ countTokens = count, fits, call, embed, cards = false, ledger
       hmacHex() { assert.fail("Unexpected keyed hash"); },
     },
     tokens: { countTokens: count },
-    gate: { async assertOpen(_owner, phase) { phases.push(phase); } },
+    gate: { async assertOpen(owner, phase) { phases.push(phase); await assertOpen?.(owner, phase); } },
     config: { documentCards: { enabled: cards }, quantityLedger: { enabled: ledger },
       rawCapture: { onModelFailure: fallback }, ...(extractMs === undefined ? {} : { deadlines: { extract: extractMs } }) },
   });
@@ -326,13 +326,14 @@ for (const cancel of [false, true]) {
   });
 }
 
-function bulkCapture({ failSecondChunk = false } = {}) {
+function bulkCapture({ failSecondChunk = false, assertOpen } = {}) {
   const messages = Array.from({ length: 3 }, (_, index) => ({ ...segmentedSource(6000), id: `source-${index}` }));
   const texts = Array.from({ length: 75 }, (_, index) => `目錄項目 ${index} ${"資料".repeat(240)}。`);
   const batches = [];
   let active = 0;
   let offset = 0;
-  const f = fixture({ fallback: failSecondChunk, call(_request, index) {
+  const f = fixture({ fallback: failSecondChunk, assertOpen: (owner, phase) => assertOpen?.(owner, phase, batches),
+    call(_request, index) {
     const start = index < 3 ? index * 13 : 39 + (index - 3) * 12;
     return { items: texts.slice(start, start + (index < 3 ? 13 : 12)).map(text => fact(text)) };
   }, async embed(batch, signal) {
@@ -370,6 +371,30 @@ test("an embedding failure in a later chunk leaves only the configured Raw fallb
   assert.deepEqual(result.result.memories, []);
   assert.deepEqual(await f.memories(), []);
   assert.equal((await f.raw()).length, 3);
+});
+
+test("the dispatch gate is checked before every embedding batch", async () => {
+  const { f, batches, capture } = bulkCapture({ assertOpen(_owner, phase, sent) {
+    if (phase === "dispatch" && sent.length === 1) throw new CoreError("capture_paused");
+  } });
+  const result = await capture();
+  assert.notEqual(result.status, "done");
+  assert.deepEqual(batches.map(batch => batch.texts.length), [32]);
+  assert.deepEqual(await f.memories(), []);
+});
+
+test("a throwing provider fit check counts as a rejection", async () => {
+  const source = segmentedSource(3200);
+  const notes = ["A", "B"].map(id => message(id.repeat(2000), id));
+  const fits = (_stage, request) => {
+    const total = request.input.messages.reduce((sum, { content }) => sum + content.length, 0);
+    if (total > 3600) throw new Error("provider check failed");
+    return true;
+  };
+  const f = fixture({ fits, call: () => ({ items: [] }) });
+  assert.equal((await f.capture([source, ...notes])).status, "done");
+  assert.deepEqual(f.requests.map(({ input }) => input.messages.map(({ content }) => content)),
+    [[section(0, 3200)], [section(1, 3200)], [notes[0].content], [notes[1].content]]);
 });
 
 test("a candidate in any segment must cite a source local to its request", async () => {
