@@ -97,6 +97,7 @@
   "packages/core/src/routing/amendment-prompts.mjs",
   "packages/core/src/routing/amendment-read.mjs",
   "packages/core/src/routing/amendments.mjs",
+  "packages/core/src/routing/card-embedding.mjs",
   "packages/core/src/routing/card.mjs",
   "packages/core/src/routing/decision.mjs",
   "packages/core/src/routing/index.mjs",
