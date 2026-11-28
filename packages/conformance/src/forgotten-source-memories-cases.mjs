@@ -1,7 +1,7 @@
 // @ts-nocheck -- Node-only test helper shared by the adapter suites; the conformance typecheck has no Node types.
 import assert from "node:assert/strict";
 import { createHash, createHmac, randomUUID } from "node:crypto";
-import { allDigests, factIncarnationBody } from "@cairn-ink/core";
+import { allDigests, factIncarnationBody, hostedV1Digest } from "@cairn-ink/core";
 import { createMemoryService } from "@cairn-ink/core/service";
 
 const sentence = "The archive documents are kept in a wooden cabinet.";
@@ -80,7 +80,8 @@ export async function forgottenSourceFixture(open, t, {
   const read = work => storage.uow.run(scope.owner, { readOnly: true }, work);
   const write = work => storage.uow.run(scope.owner, { pauseLock: true }, work);
   const exported = async () => (await service.exportMemories(scope, page)).items;
-  const rawIds = async () => (await read(tx => storage.raw.listRaw(tx, readSet, page))).items.map(row => row.messageId);
+  const rawRows = async () => (await read(tx => storage.raw.listRaw(tx, readSet, page))).items;
+  const rawIds = async () => (await rawRows()).map(row => row.messageId);
   const pendingIds = async () => (await read(tx => storage.placement.pending(tx, scope, { limit: 5 })))
     .map(({ memoryId }) => memoryId).sort();
   const removeRaw = () => write(tx => storage.raw.deleteConversation(tx, scope, event));
@@ -158,7 +159,8 @@ export async function forgottenSourceFixture(open, t, {
   }
 
   if (forgottenBefore === undefined) await visibility(ids);
-  return { ids, control: [ids[2]], scope, service, visibility, rawIds, pendingIds, removeRaw, recordText, enqueueCopy, importTurns,
+  return { ids, control: [ids[2]], scope, service, visibility, rawRows, rawIds, pendingIds, removeRaw, record, recordText,
+    enqueueCopy, importTurns,
     forget: async id => assert.equal((await service.forget(scope, id, explicitSource)).status, "forgotten") };
 }
 
@@ -301,7 +303,11 @@ export function forgottenSourceTests(test, open) {
     test(`Raw import of a sentence matched by ${origin}-origin text`, async t => {
       const f = await capture(t, { omittedArchiveIds: ["target", "control"] });
       await f.recordText(importText, origin);
-      await f.importTurns([{ ...messages[0], content: `Before. ${importText} After.` }, messages[1]]);
+      const counts = await f.importTurns([{ ...messages[0], content: `Before. ${importText} After.` }, messages[1]]);
+      if (origin === "forget") {
+        assert.deepEqual(counts, { archived: 2, existing: 0, withheld: 0 });
+        assert.deepEqual(await f.rawIds(), ["control"]);
+      }
       await f.visibility(origin === "forget" ? f.control : f.ids);
     });
   }
@@ -311,6 +317,32 @@ export function forgottenSourceTests(test, open) {
     await f.recordText(importText, "forget");
     assert.deepEqual(await f.importTurns([{ ...messages[0], content: importText }]),
       { archived: 0, existing: 0, withheld: 1 });
+    await f.visibility(f.control);
+  });
+
+  for (const forgottenFirst of [true, false]) {
+    test(`same-ID Raw import keeps the archived copy and its memories visible with the forgotten copy ${forgottenFirst ? "first" : "last"}`, async t => {
+      const f = await capture(t, { omittedArchiveIds: ["target"] });
+      await f.recordText(importText, "forget");
+      const forgotten = { ...messages[0], content: importText };
+      const unrelated = { ...messages[0], content: "Copper conducts electricity." };
+      const batch = forgottenFirst ? [forgotten, unrelated] : [unrelated, forgotten];
+      assert.deepEqual(await f.importTurns(batch), { archived: 1, existing: 0, withheld: 1 });
+      assert.equal((await f.rawRows()).find(({ messageId }) => messageId === unrelated.id)?.content, unrelated.content);
+      await f.visibility(f.ids);
+    });
+  }
+
+  test("service Raw import of a forgotten sentence hides citing memories without archiving the turn", async t => {
+    const f = await capture(t, { omittedArchiveIds: ["target", "control"] });
+    // Full historical text facts let the service withhold a sentence inside a turn.
+    await f.record({ kind: "text", origin: "forget", mode: "full",
+      text: { digests: [await hostedV1Digest(importText)], keyId: null } });
+    const target = { ...messages[0], content: `Before. ${importText} After.` };
+    const { client, sessionId } = event;
+    assert.deepEqual(await f.service.importRawMessages(f.scope, [{ client, sessionId, messages: [target, messages[1]] }]),
+      { imported: 1, duplicate: 0, suppressed: 1, invalid: 0 });
+    assert.deepEqual(await f.rawIds(), ["control"]);
     await f.visibility(f.control);
   });
 }

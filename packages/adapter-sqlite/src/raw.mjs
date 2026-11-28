@@ -1,4 +1,5 @@
 import { CoreError } from "@cairn-ink/core";
+import { legacyPassageMatcher } from "../../core/src/privacy/legacy-passages.mjs";
 import { captureKey, copyBatch, copyMessages } from "./capture.mjs";
 import { cardSourceConflictKey } from "./document-card-visibility.mjs";
 import { forgetTextFacts, importTextBlocked, purgeFacts, rawFactPolicy } from "./raw-facts.mjs";
@@ -160,22 +161,29 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         const forget = forgetTextFacts(facts);
         const forgetPolicy = forget.length ? rawFactPolicy(selection, storedSession, forget, hashSession) : undefined;
         const denyForgotten = forgetPolicy && receiptSourceDenier(db, selection, true);
+        const serviceTextBlocked = withheld.size ? legacyPassageMatcher(selection,
+          forget.flatMap(({ fact }) => fact.kind === "text" ? [fact] : [])) : undefined;
+        /** @type {Map<string, {content: string, callerWithheld: boolean}[]>} */
+        const candidates = new Map();
         let conflict = false;
-        let denied = false;
         for (const [position, item] of batch.entries()) {
-          if (withheld.has(position) || hasSourceTombstone(legacy, session, item.id, policy.sessionKeyHash) ||
+          const callerWithheld = withheld.has(position);
+          if ((callerWithheld && !forgetPolicy) || hasSourceTombstone(legacy, session, item.id, policy.sessionKeyHash) ||
               policy.refusesSource(item, true) ||
               migratedRaw?.blocksSpan(db, selection, session, item.id) ||
               migratedRaw?.reservesMessage(db, selection, session, item.id)) {
             counts.withheld++;
-          } else if (importTextBlocked(facts, item.content, legacy)) {
+            continue;
+          }
+          const refused = callerWithheld || importTextBlocked(facts, item.content, legacy);
+          if (forgetPolicy) {
+            const copies = candidates.get(item.id) ?? [];
+            if (refused) copies.push({ content: item.content, callerWithheld });
+            candidates.set(item.id, copies);
+          }
+          if (refused) {
             counts.withheld++;
-            if (denyForgotten && importTextBlocked(forget, item.content) &&
-                !readRawRow(db, selection, storedSession, item.id)) {
-              denied = denyForgotten(storedSession, item.id) || denied;
-            }
           } else if (insert(item)) {
-            if (forgetPolicy?.hides(item)) denyForgotten?.(storedSession, item.id);
             counts.archived++;
           } else {
             counts.existing++;
@@ -183,6 +191,16 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
             if (previous?.content !== item.content || previous.role !== item.role) {
               conflict = noteConflict(db, selection, { ...storedSession, messageId: item.id }) || conflict;
             }
+          }
+        }
+        let denied = false;
+        if (forgetPolicy && denyForgotten) {
+          // Resolve duplicate IDs against the row retained by the whole batch.
+          for (const [id, copies] of candidates) {
+            const archived = readRawRow(db, selection, storedSession, id)?.message;
+            const hide = archived ? forgetPolicy.hides(archived) : copies.some(({ content, callerWithheld }) =>
+              (callerWithheld && serviceTextBlocked?.(content)) || importTextBlocked(forget, content));
+            if (hide) denied = denyForgotten(storedSession, id) || denied;
           }
         }
         migratedRaw?.recordRange(db, selection, session, batch);

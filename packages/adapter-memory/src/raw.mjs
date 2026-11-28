@@ -1,7 +1,7 @@
 import { allDigests, cleanContent, compareUtf8, CoreError, coreDigest, factHidesRow, tokenizeT1, RAW_FIND_DEPTH,
   legacyExactMac, PRIVACY_REDACTION_VERSIONS, withholdsAnyPassage } from "@cairn-ink/core";
 import { fingerprintMemoryPassages, sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
-import { forgetPassageMatcher } from "../../core/src/privacy/legacy-passages.mjs";
+import { forgetPassageMatcher, legacyPassageMatcher } from "../../core/src/privacy/legacy-passages.mjs";
 import { requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
 import { redactDocumentText } from "../../core/src/routing/redaction.mjs";
 import { prepareMessageContent } from "../../core/src/service/capture.mjs";
@@ -655,26 +655,35 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
           const textBlocked = importTextFilter(tx, texts);
           const forget = facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
           const withholds = forget.length ? rawWithholds(selection, forget) : undefined;
-          const forgetTextBlocked = importTextFilter(tx, texts.filter(({ origin }) => origin === "forget"));
+          const forgetTexts = texts.filter(({ origin }) => origin === "forget");
+          const forgetTextBlocked = importTextFilter(tx, forgetTexts);
+          const serviceTextBlocked = withheld.size ? legacyPassageMatcher(selection, forgetTexts) : undefined;
           const hash = spans.length ? await spanSessionHash(admission).catch(() => "") : "";
+          /** @type {Map<string, {content: string, callerWithheld: boolean}[]>} */
+          const candidates = new Map();
           counts.withheld = withheld.size;
-          let denied = false;
           for (let position = 0; position < copied.length; position++) {
-            if (withheld.has(position)) continue;
+            const callerWithheld = withheld.has(position);
+            if (callerWithheld && !withholds) continue;
             const entry = rawEntry(selection, admission, copied[position]);
             const { id } = entry.ref;
-            const previous = state.rawRows.get(id);
             const candidate = evidence(entry, selection, hash);
             const nonTextBlocked = windows.some((stored) => factHidesRow(stored, candidate, policy) !== false) ||
                 spans.some((stored) => stored.fact.kind === "rawSpan" && factHidesRow(stored, {
                   ...candidate, startUtf16: stored.fact.startUtf16, endUtf16: stored.fact.endUtf16,
                 }, policy) !== false);
-            if (nonTextBlocked || await textBlocked(entry.content)) {
-              counts.withheld++;
-              if (!nonTextBlocked && !previous && await forgetTextBlocked(entry.content)) {
-                denied = denyForgottenSource(state, selection.namespace, entry) || denied;
-              }
-            } else if (previous) {
+            const refused = callerWithheld || nonTextBlocked || await textBlocked(entry.content);
+            if (withholds && !nonTextBlocked) {
+              const copies = candidates.get(entry.messageId) ?? [];
+              if (refused) copies.push({ content: entry.content, callerWithheld });
+              candidates.set(entry.messageId, copies);
+            }
+            if (refused) {
+              if (!callerWithheld) counts.withheld++;
+              continue;
+            }
+            const previous = state.rawRows.get(id);
+            if (previous) {
               counts.existing++;
               if (previous.content !== entry.content && recordSourceConflict(state, id)) {
                 if (rationaleEdges) advanceRawInspectEpoch(state);
@@ -682,10 +691,24 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
               }
             } else {
               state.rawRows.set(id, entry);
-              if (withholds && await withholds(entry)) {
-                denied = denyForgottenSource(state, selection.namespace, entry) || denied;
-              }
               counts.archived++;
+            }
+          }
+          let denied = false;
+          if (withholds) {
+            // Resolve duplicate IDs against the row retained by the whole batch.
+            for (const [messageId, copies] of candidates) {
+              const archived = state.rawRows.get(rawId(selection, admission, messageId));
+              let hide = archived ? await withholds(archived) : false;
+              if (!archived) {
+                for (const { content, callerWithheld } of copies) {
+                  if ((callerWithheld && serviceTextBlocked?.(content)) || await forgetTextBlocked(content)) {
+                    hide = true;
+                    break;
+                  }
+                }
+              }
+              if (hide) denied = denyForgottenSource(state, selection.namespace, { ...admission, messageId }) || denied;
             }
           }
           if (denied) advanceInspectEpoch(state, selection.namespace);
