@@ -42,10 +42,11 @@ different value without such words is not an adopted change; use contradicts
 when both values cannot be true now, otherwise compatible or unresolved. Being
 newer, more detailed or about the same subject never establishes supersedes.
 If the candidate itself records a change, such as a user who used to prefer one
-thing and now prefers another, evidence about the new value reaffirms the
-candidate; never retire the candidate that holds the correction. The evidence
-message is a stored memory, often written in the third person; treat it as the
-user's statement only as far as its words go.
+thing and now prefers another, its current value is the new one. Evidence that
+describes or confirms that new value reaffirms the candidate and never retires
+it. Only evidence that states a further change to a different current value can
+supersede it. The evidence message is a stored memory, often written in the
+third person; treat it as the user's statement only as far as its words go.
 
 Use these relation values:
 - supersedes: a current user message explicitly adopts a different current value
