@@ -202,6 +202,7 @@ export interface ContextCandidateDiagnostics {
     embedder: string | null;
     tokenizer: "hr1-t1-v1";
     representation: "candidate-text-v1";
+    cardWeights?: readonly [lexical: number, semantic: number];
     timings: { maintenanceMs: number; lexicalMs: number; semanticPreflightMs: number; embeddingMs: number; fusionMs: number };
     maintenance?: Counters;
   };

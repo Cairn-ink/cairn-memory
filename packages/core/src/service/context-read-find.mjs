@@ -1,4 +1,5 @@
 import { validateObject } from "../capture/validate.mjs";
+import { FUSION_PRESETS } from "../decisions.mjs";
 import { CoreError } from "../errors.mjs";
 import { prepareCoreText } from "../privacy/text.mjs";
 import { canonicalKey, rankScores } from "../retrieval/bm25.mjs";
@@ -267,7 +268,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
     const stopped = () => options.signal?.aborted || clock.monotonicMs() >= deadlineAtMs;
     const horizon = compact ? COMPACT_MEMORY_MAX_ITEMS : CONTEXT_HORIZON;
     const preset = compact ? compactPreset : config.preset;
-    const presetDepth = compact ? COMPACT_RRF_PRESETS[compactPreset].depth : RRF_PRESETS[config.preset].depth;
+    const { depth: presetDepth, weights } = compact ? COMPACT_RRF_PRESETS[compactPreset] : RRF_PRESETS[config.preset];
     const fusionDepth = Math.max(presetDepth, Math.min(horizon, maxItems ?? presetDepth));
     const diagnostics = preflight(types, semanticRequested, store.maintenanceAvailable, preset);
     let hybridRequested = semanticRequested;
@@ -318,7 +319,14 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
       }
       const memoryRows = memory?.coverage.complete ? memory.rows : [];
       // Sort by increasing distance through 1 - distance. Ties use namespace (null first), type, then id in UTF-8 order.
-      const rows = card?.rows.length ? rankScores([...memoryRows, ...card.rows]) : memoryRows;
+      const cardRows = card?.coverage.complete ? card.rows : [];
+      const rows = cardRows.length ? rankScores([...memoryRows, ...cardRows]) : memoryRows;
+      if (cardRows.length) {
+        const { lexicalWeight, vectorWeight } = FUSION_PRESETS.hosted;
+        const total = weights[0] + weights[1];
+        const hostedTotal = lexicalWeight + vectorWeight;
+        diagnostics.trace.cardWeights = [total * lexicalWeight / hostedTotal, total * vectorWeight / hostedTotal];
+      }
       if (rows.length) diagnostics.channels.semantic = { state: "ready", causes: [] };
       return { rows, memory: memory?.coverage, card: card?.coverage };
     }
@@ -353,7 +361,11 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
       const configuration = await signer.bind("ranking-config", [config, diagnostics.trace.requested, diagnostics.trace.effective]);
       const access = await signer.bind("access", readSet.accessGenerations);
       const semanticRequest = () => signer.bind("ranking-request", [...semanticArgs, diagnostics.trace.embedder]);
-      const semanticConfig = () => signer.bind("ranking-config", [config, "hybrid", diagnostics.channels.semantic.state]);
+      const semanticConfig = () => {
+        const { cardWeights } = diagnostics.trace;
+        return signer.bind("ranking-config", [config, "hybrid", diagnostics.channels.semantic.state,
+          ...(cardWeights ? [cardWeights] : [])]);
+      };
       if (cursor !== undefined) {
         const token = cursorPayload(await signer.decode("cursor", cursor));
         if (token.q === undefined) {
@@ -419,8 +431,10 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
           row.ref.type !== "card" || await visibleCard(tx, readSet, row.qualified, intent, generations) ? row : null
         ))).filter(row => row !== null) : lexicalRows;
       const semanticState = diagnostics.channels.semantic.state;
+      const { cardWeights } = diagnostics.trace;
       const fused = fuseCandidates(accepted, semanticResult?.rows ?? [], {
         preset, depth: fusionDepth, limit: horizon, semanticState, coverageComplete: semanticState === "ready",
+        ...(cardWeights && { cardWeights }),
       });
       diagnostics.trace.effective = fused.mode;
       const items = fused.rows.map(({ qualified: ref, fusionScore, channels }, i) => ({ ref, rank: i + 1, fusionScore, channels }));
