@@ -29,7 +29,11 @@ const clock = {
 };
 const tokens = { countTokens: text => Math.ceil(text.length / 4) };
 
-async function capture(open, t, { mixed = false, verbatim = false, windowFence = false } = {}) {
+export async function forgottenSourceFixture(open, t, { mixed = false, verbatim = false, overflow = false, windowFence = false } = {}) {
+  const turns = overflow ? [
+    { ...messages[0], content: sentence + " " + "Go. ".repeat(2001).trimEnd() },
+    messages[1],
+  ] : messages;
   const items = singleSourceItems.map((item, index) => verbatim && index === 0 ? { ...item, content: sentence } : item);
   if (mixed) items.push(mixedSourceItem);
   const scope = { owner: randomUUID(), namespace: null };
@@ -49,7 +53,7 @@ async function capture(open, t, { mixed = false, verbatim = false, windowFence =
       model: "fixture", contextWindow: 32_768, ...tokens,
       async call(method, { input }) {
         assert.equal(method, "extract");
-        assert.deepEqual(input.messages.map(({ content }) => content), messages.map(({ content }) => content));
+        assert.deepEqual(input.messages.map(({ content }) => content), turns.map(({ content }) => content));
         extractions++;
         return { items: items.map(item => ({ ...item, kind: "fact", confidence: 0.9 })) };
       },
@@ -72,7 +76,7 @@ async function capture(open, t, { mixed = false, verbatim = false, windowFence =
   const rawIds = async () => (await read(tx => storage.raw.listRaw(tx, readSet, page))).items.map(row => row.messageId);
   const removeRaw = () => write(tx => storage.raw.deleteConversation(tx, scope, event));
 
-  assert.equal((await service.enqueueCapture(scope, { ...event, messages })).status, "accepted");
+  assert.equal((await service.enqueueCapture(scope, { ...event, messages: turns })).status, "accepted");
   assert.equal((await service.runCapture(scope, event)).status, "done");
   assert.equal(extractions, 1);
   assert.deepEqual((await rawIds()).sort(), ["control", "target"]);
@@ -85,7 +89,7 @@ async function capture(open, t, { mixed = false, verbatim = false, windowFence =
     const result = await service.read(scope, { type: "memory", id });
     assert.equal(result.status, "found");
     assert.deepEqual(result.receipts.map(({ client, sessionId, messageId }) => [client, sessionId, messageId]).sort(),
-      sourceIndices.map(index => [event.client, event.sessionId, messages[index].id]).sort());
+      sourceIndices.map(index => [event.client, event.sessionId, turns[index].id]).sort());
     return id;
   }));
 
@@ -136,8 +140,9 @@ async function capture(open, t, { mixed = false, verbatim = false, windowFence =
 }
 
 export function forgottenSourceTests(test, open, options = {}) {
+  const capture = (t, config) => forgottenSourceFixture(open, t, config);
   test("an exact Raw purge hides every memory citing the purged message", options, async t => {
-    const f = await capture(open, t);
+    const f = await capture(t);
     const counts = await f.recordText(messages[0].content, "forget", true);
     assert.equal(counts.rawDeleted, 1);
     assert.deepEqual(await f.rawIds(), ["control"]);
@@ -145,7 +150,7 @@ export function forgottenSourceTests(test, open, options = {}) {
   });
 
   test("forgetting one memory withholds its Raw source and keeps the sibling visible", options, async t => {
-    const f = await capture(open, t);
+    const f = await capture(t);
     const [forgotten, sibling, control] = f.ids;
     await f.forget(forgotten);
     assert.ok(!(await f.rawIds()).includes("target"));
@@ -153,14 +158,14 @@ export function forgottenSourceTests(test, open, options = {}) {
   });
 
   test("Raw-only deletion keeps both single-source and mixed-source memories visible", options, async t => {
-    const f = await capture(open, t, { mixed: true });
+    const f = await capture(t, { mixed: true });
     assert.equal((await f.removeRaw()).rawDeleted, 2);
     assert.deepEqual(await f.rawIds(), []);
     await f.visibility(f.ids);
   });
 
   test("forgetting one memory after Raw-only deletion keeps the sibling visible", options, async t => {
-    const f = await capture(open, t);
+    const f = await capture(t);
     assert.equal((await f.removeRaw()).rawDeleted, 2);
     const [forgotten, sibling, control] = f.ids;
     await f.forget(forgotten);
@@ -168,7 +173,7 @@ export function forgottenSourceTests(test, open, options = {}) {
   });
 
   test("an edit-origin text fact leaves cited memories visible", options, async t => {
-    const f = await capture(open, t, { mixed: true });
+    const f = await capture(t, { mixed: true });
     assert.equal((await f.recordText(messages[0].content, "edit", true)).rawDeleted, 1);
     assert.deepEqual(await f.rawIds(), ["control"]);
     await f.visibility(f.ids);
@@ -176,7 +181,7 @@ export function forgottenSourceTests(test, open, options = {}) {
 
   for (const [label, text] of [["sentence", sentence], ["line", line]]) {
     test(`forgetting a ${label} withholds the cited turn and memories while retaining the turn`, options, async t => {
-      const f = await capture(open, t);
+      const f = await capture(t);
       const counts = await f.recordText(text, "forget", true);
       assert.equal(counts.rawDeleted, 0);
       assert.equal(counts.ledgerBlanked, 0);
@@ -187,16 +192,26 @@ export function forgottenSourceTests(test, open, options = {}) {
     });
   }
 
-  test("a text fact written without the purge scan withholds Raw and keeps cited memories visible", options, async t => {
-    const f = await capture(open, t);
+  test("a standalone text fact withholds a matching Raw sentence and hides the citing memories", options, async t => {
+    const f = await capture(t, { mixed: true });
     await f.recordText(sentence, "forget");
     assert.deepEqual(await f.rawIds(), ["control"]);
-    await f.visibility(f.ids);
+    await f.visibility(f.control);
+    assert.equal((await f.removeRaw()).rawDeleted, 2);
+  });
+
+  test("the Raw sentence limit hides the citing memories without purging the message", options, async t => {
+    const f = await capture(t, { overflow: true });
+    const counts = await f.recordText(sentence, "forget", true);
+    assert.equal(counts.rawDeleted, 0);
+    assert.equal(counts.ledgerBlanked, 0);
+    assert.deepEqual(await f.rawIds(), ["control"]);
+    await f.visibility(f.control);
     assert.equal((await f.removeRaw()).rawDeleted, 2);
   });
 
   test("forgetting a saved memory with a window keeps memories citing turns in that window visible", options, async t => {
-    const f = await capture(open, t, { windowFence: true });
+    const f = await capture(t, { windowFence: true });
     const saved = await f.service.save(f.scope, savedText, explicitSource, "fact");
     assert.equal(saved.status, "saved");
     await f.forget(saved.item.id);
@@ -206,14 +221,14 @@ export function forgottenSourceTests(test, open, options = {}) {
   });
 
   test("a denied source hides a memory that also cites a retained source", options, async t => {
-    const f = await capture(open, t, { mixed: true });
+    const f = await capture(t, { mixed: true });
     assert.equal((await f.recordText(messages[0].content, "forget", true)).rawDeleted, 1);
     assert.deepEqual(await f.rawIds(), ["control"]);
     await f.visibility(f.control);
   });
 
   test("forgetting a memory that quotes a source sentence also hides the sibling", options, async t => {
-    const f = await capture(open, t, { verbatim: true });
+    const f = await capture(t, { verbatim: true });
     await f.forget(f.ids[0]);
     await f.visibility(f.control);
   });

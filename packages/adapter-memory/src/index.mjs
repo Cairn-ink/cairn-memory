@@ -50,14 +50,14 @@ export function createMemoryAdapter(options = {}) {
   const matchFacts = createFactMatcher(flags.vectorSuppression, options.hashSessionKey, sessionRefs);
   const { keys, ringKeys, labels, setFingerprintSecret, setRetainedDigestFixture } =
     createFingerprintProvider(flags.fingerprintKey, options.fingerprint, work);
-  const archive = flags.rawArchive ?
-    createRawPorts(work, keys, ringKeys, labels, options.hashSessionKey, flags.rationaleEdges, flags.documentCards) : undefined;
+  const rawPorts = createRawPorts(work, keys, ringKeys, labels, options.hashSessionKey, flags.rationaleEdges, flags.documentCards);
+  const archive = flags.rawArchive ? rawPorts : undefined;
   const hooks = flags.hostWriteHooks ? createMemoryHostWriteHooks(work, archive) : undefined;
   const { receiptReadSafety, receiptWithheld } = createReceiptReadSafety(ringKeys, archive?.receiptSourcesVisible);
   const store = createMemoryStore(port, flags, newId, matchFacts, ringKeys);
   const { supersession, conflicts } = createRelationStores(port, matchFacts);
   const { suppressions, seedFact } = createFactStore(port, runSeed, { sessionRefs, newId, now }, matchFacts,
-    flags.fingerprintKey ? ringKeys : undefined);
+    flags.fingerprintKey ? ringKeys : undefined, rawPorts.denyForgottenTextSources);
   const cardRawSources = archive && createCardRawSourceChecks(archive, matchFacts, receiptReadSafety);
   const forgottenReceiptCheck = createForgottenReceiptCheck(matchFacts, ringKeys);
   const { cardVisibilityInput, amendmentWithheld } = createCardVisibilityInputs(matchFacts, keys, cardRawSources?.sourceVisible,

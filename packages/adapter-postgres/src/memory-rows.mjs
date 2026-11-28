@@ -122,9 +122,18 @@ export async function advanceIndex(query, owner, run, { perCall = false } = {}) 
   run.indexStart ??= BigInt(row.index_revision) - 1n;
 }
 
+export const FORGOTTEN_SOURCE_MARKER = ":forgotten-source:";
+
+/** Replay tombstones belong to real receipts. @param {string} [alias] SQL table alias. */
+export function receiptTombstoneSql(alias) {
+  const prefix = alias ? alias + "." : "";
+  return `${prefix}forgotten_at IS NOT NULL AND ${prefix}memory_id NOT LIKE '${FORGOTTEN_SOURCE_MARKER}%'`;
+}
+
 /** @param {string} ids SQL expression returning the selected memory IDs as text[]. */
 function activeReceiptsSql(ids) {
-  return `FROM core_memory_receipts WHERE user_id = $1 AND memory_id = ANY(${ids}) AND forgotten_at IS NULL`;
+  return `FROM core_memory_receipts WHERE user_id = $1 AND memory_id = ANY(${ids}) AND forgotten_at IS NULL
+    AND memory_id NOT LIKE '${FORGOTTEN_SOURCE_MARKER}%'`;
 }
 
 /** @param {string} owner @param {string | null} namespace @param {string} memoryId
@@ -137,8 +146,6 @@ export function canonicalReceiptId(owner, namespace, memoryId, { client, session
 export function memoryReceiptSourcesSql(ids) {
   return `SELECT memory_id, client, session_id AS "sessionId" ${activeReceiptsSql(ids)}`;
 }
-
-export const FORGOTTEN_SOURCE_MARKER = ":forgotten-source:";
 
 /** @param {string} memory SQL alias for a memory row. */
 export function memorySourceDenied(memory) {
@@ -168,7 +175,7 @@ export function memoryReceiptsSql(ids, limit = "NULL", delivery = false) {
       COALESCE(core_occurred_at_ms, EXTRACT(EPOCH FROM occurred_at) * 1000)::text AS occurred_ms
     ${activeReceiptsSql(ids)}
     ${delivery ? `AND NOT EXISTS (
-      SELECT 1 FROM core_memory_receipts forgotten WHERE forgotten.forgotten_at IS NOT NULL
+      SELECT 1 FROM core_memory_receipts forgotten WHERE ${receiptTombstoneSql("forgotten")}
         AND (forgotten.user_id, forgotten.client, forgotten.session_id, forgotten.message_id) =
           (core_memory_receipts.user_id, core_memory_receipts.client, core_memory_receipts.session_id, core_memory_receipts.message_id)
     )` : ""}
@@ -201,6 +208,7 @@ export async function readReceipts(query, owner, ids, limit, delivery) {
 
 /** @param {Query} query @param {string} owner @param {string} id @param {readonly Receipt[]} receipts */
 export async function attachReceipts(query, owner, id, receipts) {
+  if (id.startsWith(FORGOTTEN_SOURCE_MARKER)) throw new CoreError("invalid_input");
   if (receipts.length === 0) return false;
   const times = receipts.map(({ occurredAtMs }) =>
     occurredAtMs === null ? { us: null, exact: null } : receiptTimestamp(occurredAtMs));

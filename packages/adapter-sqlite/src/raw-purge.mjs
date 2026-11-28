@@ -59,10 +59,10 @@ export function eraseRawSessions(db, scope, sessions) {
 }
 
 /** @param {Connection} db @param {Scope} scope @param {StoredFact[]} facts @param {SessionHasher} hashSession
- * @param {(source: DocumentCardSourceMessage) => void} [onDelete]
- * @param {(source: DocumentCardSourceMessage) => void} [onBlank]
+ * @param {{denyOnly?: boolean, onDelete?: (source: DocumentCardSourceMessage) => void,
+ *   onBlank?: (source: DocumentCardSourceMessage) => void}} [options]
  */
-export function purgeRawMessages(db, scope, facts, hashSession, onDelete, onBlank) {
+export function purgeRawMessages(db, scope, facts, hashSession, { denyOnly = false, onDelete, onBlank } = {}) {
   if (!facts.length) return { rawDeleted: 0, ledgerBlanked: 0, denied: false };
   const rows = db.prepare(`SELECT * FROM cairn_raw_messages WHERE owner_id = ? AND namespace_key = ?`)
     .all(...scopeKey(scope));
@@ -70,15 +70,20 @@ export function purgeRawMessages(db, scope, facts, hashSession, onDelete, onBlan
   const suppress = receiptSourceDenier(db, scope);
   const forget = facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
   const denyForgotten = receiptSourceDenier(db, scope, true);
-  const matches = (/** @type {Session} */ session, /** @type {CaptureMessage} */ message) =>
-    rawFactPolicy(scope, session, facts, hashSession).purges(message);
   let rawDeleted = 0;
   let denied = false;
+  /** @param {Session} session @param {CaptureMessage} message */
+  function matches(session, message) {
+    if (forget.length) {
+      const policy = rawFactPolicy(scope, session, forget, hashSession);
+      if (denyOnly ? policy.hides(message) : policy.purges(message)) {
+        denied = denyForgotten(session, message.id) || denied;
+      }
+    }
+    return !denyOnly && rawFactPolicy(scope, session, facts, hashSession).purges(message);
+  }
   for (const row of rows) {
     const decoded = decodeRawRow(row);
-    if (forget.length && rawFactPolicy(scope, decoded, forget, hashSession).hides(decoded.message, { definiteOnly: true })) {
-      denied = denyForgotten(decoded, decoded.message.id) || denied;
-    }
     if (matches(decoded, decoded.message)) {
       suppress(decoded, decoded.message.id);
       scrubAttestedReceipts(db, scope, decoded, decoded.message.id);
@@ -89,12 +94,7 @@ export function purgeRawMessages(db, scope, facts, hashSession, onDelete, onBlan
       onDelete?.({ client: decoded.client, sessionId: decoded.sessionId, messageId: decoded.message.id });
     }
   }
-  const ledgerBlanked = scrubOutbox(db, scope, (session, message) => {
-    if (forget.length && rawFactPolicy(scope, session, forget, hashSession).purges(message)) {
-      denied = denyForgotten(session, message.id) || denied;
-    }
-    return matches(session, message);
-  }, undefined, onBlank);
+  const ledgerBlanked = scrubOutbox(db, scope, matches, undefined, onBlank);
   return { rawDeleted, ledgerBlanked, denied };
 }
 

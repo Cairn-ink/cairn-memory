@@ -1,3 +1,4 @@
+import { receiptTombstoneSql } from "./memory-rows.mjs";
 import { CoreError } from "../../core/src/index.mjs";
 import { filterSources, hasRawFence } from "./capture-source.mjs";
 import { readRawSpanFacts } from "./memory-visibility.mjs";
@@ -25,7 +26,7 @@ export async function assertReceiptSource(query, scope, receipt, signer, hashSes
   const params = [scope.owner, sessions.map(session => session.client), sessionId, messageId];
   const address = "user_id = $1 AND client = ANY($2::text[]) AND session_id = $3 AND message_id = $4";
   const { rows: tombstones } = await query(`SELECT 1 FROM core_memory_receipts
-    WHERE ${address} AND forgotten_at IS NOT NULL LIMIT 1`, params);
+    WHERE ${address} AND ${receiptTombstoneSql()} LIMIT 1`, params);
   if (tombstones.length) throw new CoreError("suppressed");
   if (scope.namespace === null) {
     const { rows } = await query(`SELECT client, role, content, floor(EXTRACT(EPOCH FROM occurred_at) * 1000)::text AS occurred_at_ms

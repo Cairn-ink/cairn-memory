@@ -2,7 +2,7 @@ import { CoreError, factHidesRow } from "../../core/src/index.mjs";
 import { documentCardVisible } from "../../core/src/routing/index.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { hasRawFence } from "./capture-source.mjs";
-import { selectMemory, readReceipts } from "./memory-rows.mjs";
+import { selectMemory, readReceipts, receiptTombstoneSql } from "./memory-rows.mjs";
 import { matchesRowFact, readVisibility, readVisibilityFacts, rowFactCandidate, rowVisibilityPolicy } from "./memory-visibility.mjs";
 import { rawSpanFilter } from "./raw-import.mjs";
 import { RAW_READ_COLUMNS, RAW_READ_FILTER, decodeRawSegment } from "./raw-read.mjs";
@@ -129,7 +129,7 @@ export function createCardVisibility({
 
       const { rows: tombstones } = await query(`SELECT 1 FROM core_memory_receipts
         WHERE user_id = $1 AND client = ANY($2::text[]) AND session_id = $3 AND message_id = $4
-          AND forgotten_at IS NOT NULL LIMIT 1`, address);
+          AND ${receiptTombstoneSql()} LIMIT 1`, address);
       if (tombstones.length || await hasRawFence(query, { ...source, scope })) return true;
       const policy = await facts();
       for (const { client, sessionId } of related) {

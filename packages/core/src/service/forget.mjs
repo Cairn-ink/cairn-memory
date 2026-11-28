@@ -251,10 +251,6 @@ export function forgetMethod({ storage, clock, config, hooks }) {
       }
       if (enabled(capabilities, "raw.purge", "rawArchive")) {
         if (!raw) throw new CoreError("capability_unavailable");
-        if (closure?.length) {
-          const erased = await raw.eraseSessions(tx, scope, closure, purgeSourceOptions);
-          if (hooks) collectPurgedMessages(erased.deletedSources);
-        }
         if (fact.kind === "text") {
           const facts = created ? [{ fact, incarnation, factId, epoch, createdAtMs }]
             : await suppressions.factsFor(tx, scope, { memoryId: id });
@@ -267,6 +263,10 @@ export function forgetMethod({ storage, clock, config, hooks }) {
           } : purgeSourceOptions;
           const purged = await raw.purgeWithheld(tx, scope, [stored], purgeOptions);
           if (hooks) collectPurgedMessages(purged.deletedSources);
+        }
+        if (closure?.length) {
+          const erased = await raw.eraseSessions(tx, scope, closure, purgeSourceOptions);
+          if (hooks) collectPurgedMessages(erased.deletedSources);
         }
       }
 

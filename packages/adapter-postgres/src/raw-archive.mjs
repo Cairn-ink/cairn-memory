@@ -1,3 +1,4 @@
+import { receiptTombstoneSql } from "./memory-rows.mjs";
 import { decodeRequest, hostedTime, pgText } from "./capture-input.mjs";
 import { filterSources } from "./capture-source.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
@@ -23,7 +24,7 @@ export function rawMessageStorable({ id, content }) {
 export async function archiveCandidates(query, capture, batch, signer, hashSessionKey, requireOutbox = false) {
   const { scope, client, sessionId, eventId } = capture;
   const { rows: tombstones } = await query(`SELECT DISTINCT message_id FROM core_memory_receipts
-    WHERE user_id = $1 AND client = $2 AND session_id = $3 AND forgotten_at IS NOT NULL AND message_id = ANY($4::text[])`,
+    WHERE user_id = $1 AND client = $2 AND session_id = $3 AND ${receiptTombstoneSql()} AND message_id = ANY($4::text[])`,
   [scope.owner, client, sessionId, batch.map(({ id }) => id)]);
   const forgotten = new Set(tombstones.map(({ message_id }) => message_id));
   const times = batch.map(({ occurredAtMs }) => occurredAtMs);

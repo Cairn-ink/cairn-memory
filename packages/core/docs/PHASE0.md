@@ -1646,12 +1646,18 @@ routing, embedding and replay behavior and omit `result.cards`.
 
 ## Addendum 41 — Memory visibility after source forget
 
-The Raw and capture outbox purge scan records a source denial when a
-forget-origin text fact definitely purges or withholds a source message.
-The denial covers its `(client, sessionId, messageId)` tuple in the owner
-and namespace of the forget. Purge includes deletion from the archive or
-blanking a capture outbox copy. A containment match, including a matching
-line or sentence, can withhold the message while retaining its Raw text.
+Writing a forget-origin text fact records source denials in the same
+transaction, including when the fact is written outside the forget
+service. The scan checks the Raw archive and capture outbox using the
+Raw reader's withholding verdict, including cases where the reader
+withholds in doubt. A denial covers the `(client, sessionId, messageId)`
+tuple in the owner and namespace of the fact.
+
+Purge requires definite evidence. It can delete a Raw row or blank a
+capture outbox copy and records denials for messages a forget-origin
+text fact purges. A matched line or sentence, or an exceeded passage
+matching limit, can produce a denial while retaining the stored text.
+The forget service scans for its text fact before erasing proven sessions.
 
 Every memory read applies these denials, including export, recall, find,
 read by ID, Context Read, Inspect and retrieval candidate selection. One
@@ -1659,11 +1665,11 @@ denied receipt is enough to hide the entire memory, even when other
 receipts cite retained messages. Other message tuples remain eligible.
 
 Window, session and Raw span facts, edit-origin facts, and Raw-only
-deletion or retention create no memory source denial. A standalone fact
-write can withhold receipts and Raw through the existing read rules.
+deletion or retention create no memory source denial.
 
 Memory erasure removes the selected memory and applies the existing Raw
 and receipt fences. Erasure itself creates no memory source denial, so
-sibling memories remain visible. If the erased memory quotes a line or
-sentence of its source verbatim, its forget text fact can match that
-passage in the purge scan and hide the other memories citing the message.
+sibling memories remain eligible under the existing session and receipt
+rules. If the erased memory quotes a line or sentence of its source
+verbatim, its forget text fact can withhold that passage and hide the
+other memories citing the message.

@@ -183,7 +183,7 @@ for (const removal of ["conversation deletion", "text purge"]) {
       return;
     }
     assert.equal((await f.review(refs, [edge])).inserted, 0);
-    assert.deepEqual((await f.context(root.ref)).refs, []);
+    assert.deepEqual(await f.context(root.ref), { status: "unassessed", refs: [] });
   });
 }
 

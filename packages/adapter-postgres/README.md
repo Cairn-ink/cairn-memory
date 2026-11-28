@@ -97,6 +97,11 @@ advance the revision within their run. This is the value returned as
 must keep each non-null `legacy_ref` within 256 UTF-8 bytes so the owner and
 reference can be indexed together.
 
+Supply the same `fingerprintKeys` provider to `createPostgresSuppressionStore`
+and `createPostgresRawReads`. A forget text fact records memory-source denials
+using the Raw reader's withholding policy, including its treatment of
+unavailable key evidence.
+
 Use `legacySuppressionsToFacts(rows, owner)` to convert an owner's legacy rows
 before writing them into `core_suppression_facts`. The batch helper calls
 `legacySuppressionToFact(row, owner)`, which the live read union also uses.
