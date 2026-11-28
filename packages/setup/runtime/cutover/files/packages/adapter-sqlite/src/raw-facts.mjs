@@ -50,10 +50,39 @@ function evidence(scope, session, { id, content = "", occurredAtMs }, sessionKey
   };
 }
 
+// Longest run of consecutive sentences matched against a forgotten text.
+const MAX_SENTENCE_RUN = 8;
+
+/** Sentence spans in order, using the document-card boundaries within each line.
+ * @param {string} content @returns {Array<[number, number]>} */
+function sentenceSpans(content) {
+  /** @type {Array<[number, number]>} */
+  const spans = [];
+  /** @param {number} start @param {number} end */
+  const addLine = (start, end) => {
+    let from = start;
+    for (const match of content.slice(start, end).matchAll(/[。！？!?]|\.(?= )/gu)) {
+      const cut = start + match.index + match[0].length;
+      if (content.slice(from, cut).trim()) spans.push([from, cut]);
+      from = cut;
+    }
+    if (content.slice(from, end).trim()) spans.push([from, end]);
+  };
+  let start = 0;
+  for (const match of content.matchAll(/\r\n?|[\n\u2028\u2029]/gu)) {
+    addLine(start, match.index);
+    start = match.index + match[0].length;
+  }
+  addLine(start, content.length);
+  return spans;
+}
+
 /** @param {Scope} scope @param {Session} session @param {readonly StoredFact[]} facts @param {SessionHasher} hashSession */
 export function rawFactPolicy(scope, session, facts, hashSession) {
   const sessionKeyHash = hashSession(scope, session.client, session.sessionId);
   const withText = facts.some(({ fact }) => fact.kind === "text");
+  /** @type {Set<string> | undefined} */
+  let forgottenDigests;
 
   /** @param {StoredFact} stored @param {Extract<FactMatchRow, { type: "raw" }>} candidate */
   const match = (stored, candidate) => factHidesRow(stored, candidate, { rowShingles: false });
@@ -70,7 +99,46 @@ export function rawFactPolicy(scope, session, facts, hashSession) {
     hides(message) {
       if (facts.length === 0) return false;
       const candidate = evidence(scope, session, message, sessionKeyHash, withText);
-      return facts.some(stored => match(stored, candidate) !== false);
+      if (facts.some(stored => match(stored, candidate) !== false)) return true;
+      if (!withText) return false;
+
+      if (forgottenDigests === undefined) {
+        forgottenDigests = new Set();
+        for (const { fact } of facts) {
+          if (fact.kind !== "text" || fact.owner !== scope.owner || (fact.namespace ?? null) !== scope.namespace) continue;
+          for (const { alg, keyId, label, value } of fact.text.digests) {
+            // Unlabelled SHA-256 aliases share a domain in the whole-turn matcher.
+            if (alg === "sha256" && keyId === null && label === undefined) forgottenDigests.add(value);
+          }
+        }
+      }
+      const digests = forgottenDigests;
+      if (!digests.size) return false;
+
+      const seen = new Set([message.content]);
+      /** @param {string} text */
+      const matchesSpan = (text) => {
+        const span = text.trim();
+        if (!span || seen.has(span)) return false;
+        // A span that normalizes to nothing (for example only control characters) never matches.
+        if (!normalizeForHash(cleanContent(span))) return false;
+        seen.add(span);
+        return exactDigests(span).some(({ value }) => digests.has(value));
+      };
+      const { content } = message;
+      for (const line of content.split(/\r\n?|[\n\u2028\u2029]/u)) {
+        if (matchesSpan(line)) return true;
+      }
+      // Single sentences, then runs of consecutive sentences (also across line
+      // breaks), so a forgotten text of several sentences is still matched.
+      // A run stops at MAX_SENTENCE_RUN sentences; its length is not capped.
+      const spans = sentenceSpans(content);
+      for (let first = 0; first < spans.length; first++) {
+        for (let last = first; last < spans.length && last - first < MAX_SENTENCE_RUN; last++) {
+          if (matchesSpan(content.slice(spans[first][0], spans[last][1]))) return true;
+        }
+      }
+      return false;
     },
 
     /** @param {CaptureMessage} message */
