@@ -17,7 +17,7 @@ const paused = { status: "paused" };
 
 /** @param {string} relation @param {number} [predecessorIndex] */
 const verdict = (relation, predecessorIndex = 0) => ({
-  replacementIndex: 0, predecessorIndex, evidenceIndices: [0], relation, valueChange: "changed", adoption: "explicit",
+  replacementIndex: 0, predecessorIndex, evidenceIndices: [0], statementKind: "lasting_single_value", changeStated: "stated", relation, valueChange: "changed", adoption: "explicit",
 });
 
 /** @param {ReturnType<typeof verdict>[]} transitions */

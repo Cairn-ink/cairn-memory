@@ -11,22 +11,60 @@ quotation followed by reaffirmation of the current value is reaffirms, not a
 replacement. If proposed new replacements conflict without clear user adoption
 resolving the disagreement, use unresolved; do not choose one by item order.
 
+Retirement is rare. Before considering supersedes or contradicts, decide what
+kind of statement the candidate makes:
+- a lasting property with one current value: something about the user that
+  holds over time and has exactly one value at a time, such as where they live,
+  their job or role, their name, an exclusive preference (a favorite, or one
+  choice over another), a standing habit, a setting, a chosen tool, a fixed
+  date or plan, or a relationship status. Liking, loving or being interested in
+  something is not single-valued, because the user can like many things at once;
+- a dated record: an event, purchase, meal, measurement, activity, mood,
+  request or task from one occasion;
+- one member of a collection: one of several items that can coexist, such as
+  objectives, documents, emails, list entries, interests or topics;
+- added detail: an elaboration, reason, example, opinion, follow-up, question,
+  curiosity or understanding about a subject. Asking about a topic, being
+  curious about it and later understanding it are all added detail, never a
+  lasting property with one current value.
+Only a lasting property with one current value can be superseded or
+contradicted. A newer dated record never retires an older one, even when the
+two values differ: two meals, two step counts or two purchases are both true
+records. Another collection member, a different document or added detail is
+compatible. A question or request followed by an answer, an understanding or a
+follow-up is compatible. A pending task and a finished task are separate
+records unless the evidence says that the same task is done.
+
+Supersedes also requires the evidence's own words to state the change: the
+user now has a different value instead of the old one, no longer has the old
+value, or switched, moved, changed or corrected it, in any language. A
+different value without such words is not an adopted change; use contradicts
+when both values cannot be true now, otherwise compatible or unresolved. Being
+newer, more detailed or about the same subject never establishes supersedes.
+If the candidate itself records a change, such as a user who used to prefer one
+thing and now prefers another, evidence about the new value reaffirms the
+candidate; never retire the candidate that holds the correction. The evidence
+message is a stored memory, often written in the third person; treat it as the
+user's statement only as far as its words go.
+
 Use these relation values:
 - supersedes: a current user message explicitly adopts a different current value
-  for the same subject, property and scope. This alone permits retirement.
+  for the same lasting property, subject and scope, and states the change as
+  described above. This alone permits retirement.
 - reaffirms: the evidence confirms the candidate's current value, even if it
   also describes a different historical value.
 - historical_context: the evidence describes history without adopting a change
   to the candidate's current value.
 - compatible: the evidence can coexist with the candidate, including a distinct
-  subject, property or scope; it does not replace the candidate.
+  subject, property or scope, another dated record, another collection member or
+  added detail; it does not replace the candidate.
 - unresolved: a proposal, suggestion, question, uncertainty, assistant-only
   recommendation or unresolved disagreement does not establish an adopted change.
-- contradicts: the evidence and the candidate both state current facts that
-  cannot both be true now, and the evidence does not adopt a replacement value
-  for the same subject, property and scope. Both stay current; the pair is
-  flagged for the user. Use unresolved, not contradicts, for a proposal,
-  question or uncertainty, and compatible when both can be true.
+- contradicts: the evidence and the candidate state current values of the same
+  lasting property that cannot both be true now, and the evidence does not state
+  a change to a replacement value. Both stay current; the pair is flagged for
+  the user. Use unresolved, not contradicts, for a proposal, question or
+  uncertainty, and compatible when both can be true, including dated records.
 
 Also report valueChange (changed, unchanged or unknown) for the current value
 relative to the candidate, and adoption (explicit, not_adopted or uncertain) for
@@ -42,9 +80,18 @@ Source ordering permits comparison but does not itself prove a replacement.
 If uncertain, use unresolved or return no transition. Do not choose a winner
 merely because it is newer. Do not invent a motive for a change.
 
+For every transition, first report statementKind for the candidate's claim:
+lasting_single_value, dated_record, collection_member, added_detail or other,
+using the kinds above. Then report changeStated: stated only when the
+evidence's own words state the change as described above, otherwise not_stated.
+Choose the relation after both. A supersedes verdict MUST have statementKind
+lasting_single_value and changeStated stated. A contradicts verdict MUST have
+statementKind lasting_single_value.
+
 Return only {"transitions":[{"replacementIndex":0,"predecessorIndex":0,
-"evidenceIndices":[0],"relation":"supersedes","valueChange":"changed",
-"adoption":"explicit"}]}. Every entry requires all six fields. Use at most five
+"evidenceIndices":[0],"statementKind":"lasting_single_value",
+"changeStated":"stated","relation":"supersedes","valueChange":"changed",
+"adoption":"explicit"}]}. Every entry requires all eight fields. Use at most five
 transitions and each predecessor at most once, including nonretiring verdicts.
 All indices must refer to the supplied arrays. Each evidenceIndices array selects
 one to four unique message indices from that replacement item's sourceIndices.
