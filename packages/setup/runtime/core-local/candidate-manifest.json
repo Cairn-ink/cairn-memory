@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-34a2be845cee3f9e7bfa1c0f7b34cc02ed70f7c03b11157f592cedc5eb6ba793",
+  "engineId": "core-local-v1-d69dd7f23e6b92e850a08f740a02f780b60199a4a809b7fed016463edbba0d3b",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2932817,
-    "sha256": "bb54cbd3641a47446cd015dfe18c8a112a7f0431ee3ae7c18bf2e89ffcd7e942"
+    "bytes": 2934855,
+    "sha256": "b93f4f0700baac5e3162410cf2bca346ee884b6f94fd7f02ba21fd59f6f010b0"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -43,7 +43,7 @@
     "integrations/codex/session-source.mjs": "1341cc42eebf5a996be305f471393a717bfdd5eddd19fc3fd556fe8483fdfbc3",
     "integrations/codex/source.mjs": "6bf982b4227d6a7834c02faa74690340c72b269ccf1e9a1242358135de37b580",
     "licenses/tiktoken-LICENSE": "1432b164b5be63a7fe11b89a5b5ca87a26153d0db1d6855cd89ef27c728f433b",
-    "package.json": "a00bacd9c907fe2c017cbdd28f7aa33f7628eded33d6afa41d5eb11ac787db13",
+    "package.json": "769a57d7ffd6bdfacc47bba188c07c8b9cd8e0509e229b75aa4a3b1711a8e1c3",
     "packages/adapter-sqlite/src/adapter.mjs": "c50ba00c7552cf833d79f1117b69e13fe8515a834b850f220e98a7abbf9e965b",
     "packages/adapter-sqlite/src/capture-finish.mjs": "e99b03f12d5a20fb92940304f2267ccf9d11ab9cc723d2296f302865ffb6faf8",
     "packages/adapter-sqlite/src/capture.mjs": "2c1dc512d62cf648c13639fe47bae292260fdb764da4515b210ba812d29a42af",
@@ -98,6 +98,7 @@
     "packages/core/src/capture/model-call.mjs": "7f2bd77e6a4f160215e11e84efea8eaa6bf72f2a6dd029baa4a2ea704b911741",
     "packages/core/src/capture/qualification-text-catalog.mjs": "46cd5e4ec9fac04c3347f4baadb9e78c627de6e5a45d605ede8b60518e8bb6a7",
     "packages/core/src/capture/request-size.mjs": "f8cc21757d3ee19af05bd5ffe9b1f450f4f801e1351160f5652a8cd8ec198115",
+    "packages/core/src/capture/segments.mjs": "805f4b89a1d3caaf79e8086a774ee2129f9e668d19656cf2e2d71ad4bf4e2094",
     "packages/core/src/capture/validate.mjs": "734d8085f0558de24d19eebfbe6aea4190aac415d0e929f4b20aba367db7b4f1",
     "packages/core/src/capture/wire-schemas.mjs": "3a1e1c51d76d79f3aea1c7e4fe33f2321040c8f5c44548c185246add80aa44b2",
     "packages/core/src/capture/wire.mjs": "8900c3dd59d84a76521e094165655fe53c6f1a66513613ad05502e40c632ccc6",
@@ -151,8 +152,8 @@
     "packages/core/src/routing/redaction.mjs": "1e6140da107a3a792e6cbabbacc2299b1d34069f720ffe50ac64f6d87d65eda0",
     "packages/core/src/routing/text.mjs": "c59b4c9281121a3f6c9a2da49b3d597fe92fd48707337f9de68c30098e45843a",
     "packages/core/src/routing/visibility.mjs": "c81fb9a0bd3a905e3bfaf57df02fce2a8a919c7895db5eab150f09a14088d104",
-    "packages/core/src/service/capture-documents.mjs": "2cf3c66e751d8e02a3bc37f2b9443d70ab9c4973b00835af7cf56218c272d64b",
-    "packages/core/src/service/capture.mjs": "8001b4ec3ec1e41066ccf4f60f2abdc3832606bda38cb236a5e8a20ea1564054",
+    "packages/core/src/service/capture-documents.mjs": "d88967b6257338eaac5eaeb7416ef016f2abb7c86244702531860648bf270a96",
+    "packages/core/src/service/capture.mjs": "819560ba6da68cac7bd4c7854d2379f3477d1704b962d10050a5621d1138652a",
     "packages/core/src/service/context-read-assembly-evidence.mjs": "792b26ce6f4a0a1bfea2577e70c8f3018d0bed620eb909afc33867e3170e0f2c",
     "packages/core/src/service/context-read-evidence.mjs": "2c84a9c318513f5b2a7f5da9b760c19dc63a5eae6dc70cb52cb74bdc642d1d01",
     "packages/core/src/service/context-read-fetch.mjs": "b6c8e6777da1f1f393664df2c1a451e93a3dea4bbf479ce688c725c25cd618d0",
