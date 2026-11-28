@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync,
+  unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -140,6 +141,60 @@ for (const [name, sql] of [
     }
   });
 }
+
+test("a second hard link prevents upgrading through either name", async () => {
+  const { path, remove } = scratch();
+  try {
+    const input = await versionNine(path, "WAL");
+    uncheckpointedWal(path, "UPDATE cairn_document_cards SET body = 'A committed change in WAL.'");
+    const alias = join(dirname(path), "alias.sqlite");
+    linkSync(path, alias);
+    const bytes = readFileSync(path);
+    const walBytes = readFileSync(path + "-wal");
+    for (const name of [alias, path]) {
+      await assert.rejects(upgradeSqliteStore({ ...input, path: name }), { code: "sqlite_upgrade_unsafe_path" });
+      assert.deepEqual(readFileSync(path), bytes);
+      assert.deepEqual(readFileSync(alias), bytes);
+      assert.deepEqual(readFileSync(path + "-wal"), walBytes);
+      assert.equal(existsSync(input.backupDirectory), false);
+    }
+    unlinkSync(alias);
+    assert.equal((await upgradeSqliteStore(input)).to, 10);
+    checkVersionTen(path);
+    const copy = new DatabaseSync(join(input.backupDirectory, "store.sqlite"), { readOnly: true });
+    try {
+      assert.equal(copy.prepare("SELECT body FROM cairn_document_cards").get().body, "A committed change in WAL.");
+    } finally {
+      copy.close();
+    }
+  } finally {
+    remove();
+  }
+});
+
+test("the upgrade rechecks the link count after backing up", async () => {
+  const { path, remove } = scratch();
+  try {
+    const input = await versionNine(path);
+    const bytes = readFileSync(path);
+    const alias = join(dirname(path), "alias.sqlite");
+    const exec = DatabaseSync.prototype.exec;
+    DatabaseSync.prototype.exec = function (sql) {
+      if (sql === "PRAGMA trusted_schema = OFF; PRAGMA journal_mode = DELETE; BEGIN") linkSync(path, alias);
+      return exec.call(this, sql);
+    };
+    try {
+      await assert.rejects(upgradeSqliteStore(input), { code: "sqlite_upgrade_unsafe_path" });
+    } finally {
+      DatabaseSync.prototype.exec = exec;
+    }
+    assert.deepEqual(readFileSync(path), bytes);
+    assert.deepEqual(readFileSync(alias), bytes);
+    assert.equal(verifySqliteUpgradeBackup(input).from, 9);
+  } finally {
+    remove();
+  }
+});
 
 test("a locked v9 upgrade refuses with a busy code and keeps its bytes", async () => {
   const { path, remove } = scratch();

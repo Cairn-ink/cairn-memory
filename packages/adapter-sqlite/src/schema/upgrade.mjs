@@ -192,7 +192,9 @@ export async function upgradeSqliteStore({ path, backupDirectory, expectedStoreI
     const canonical = realpathSync(path);
     assertServingFilename(canonical);
     const sourceFile = entry(canonical);
-    if (!sourceFile?.isFile()) return refuse("sqlite_upgrade_unsafe_path");
+    // WAL files belong to the filename. Another name for this inode may
+    // leave committed frames out of the snapshot.
+    if (!sourceFile?.isFile() || sourceFile.nlink !== 1n) return refuse("sqlite_upgrade_unsafe_path");
     const reservation = reserveSqliteFile(canonical);
     try {
       /** @type {DatabaseSync | undefined} */
@@ -210,7 +212,9 @@ export async function upgradeSqliteStore({ path, backupDirectory, expectedStoreI
         const logicalDigest = contentSafetyInventory(source);
         await publishBackup(source, destination, storeId, logicalDigest);
         const current = entry(canonical);
-        if (current?.dev !== sourceFile.dev || current?.ino !== sourceFile.ino) return refuse("sqlite_upgrade_unsafe_path");
+        if (current?.nlink !== 1n || current.dev !== sourceFile.dev || current.ino !== sourceFile.ino) {
+          return refuse("sqlite_upgrade_unsafe_path");
+        }
         // Keep the WAL snapshot pinned while closing a failed writer. A rollback
         // journal reader would block the writer's commit, so release it first.
         if (source.prepare("PRAGMA journal_mode").get()?.journal_mode !== "wal") {
