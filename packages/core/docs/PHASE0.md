@@ -1592,7 +1592,7 @@ A card whose search text exceeds 8,176 UTF-8 bytes is counted as skipped and is 
 `putEmbedding` rechecks visibility, the content hash and the body revision in its write transaction before storing. Otherwise it returns `hidden` or `stale` and writes nothing. It makes no provider calls.
 Forgetting or deleting a card, or forgetting one of its sources, removes the card's vectors in the same transaction. A vector left on a card hidden for any other reason is never eligible.
 
-The SQLite adapter stores card vectors at physical version 10, and opening a version 9 store is refused.
+The SQLite adapter stores card vectors at physical version 10 and opens version 9 stores with card vectors disabled and their schema intact.
 `upgradeSqliteStore` upgrades a quiescent store after it writes and verifies a backup, and refuses with `sqlite_upgrade_*` codes otherwise.
 It resumes a version 10 store whose backup proof verifies.
 The Postgres adapter has no card vector port, so its cards stay in the lexical channel.

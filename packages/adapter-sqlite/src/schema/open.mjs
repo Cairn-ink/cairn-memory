@@ -90,11 +90,8 @@ export function preflight(filename) {
 
 /** @param {string} filename */
 export async function openStorage(filename) {
-  let prior;
   try {
-    prior = preflight(filename);
-    if (prior === previousVersion) throw new CoreError("storage_error");
-    if (prior === undefined) {
+    if (preflight(filename) === undefined) {
       new DatabaseSync(filename).close();
       chmodSync(filename, 0o600);
     }
@@ -106,19 +103,16 @@ export async function openStorage(filename) {
   try {
     const identity = await connection.uow.run(owner, {}, (tx) =>
       connection.port(tx, owner, { write: true }, (db) => {
-        const existingKey = classifyStore(db);
+        const existing = classifyStore(db);
         db.exec("PRAGMA secure_delete = ON");
-        if (existingKey === null) {
-          db.exec(STORAGE_SCHEMA + INITIALIZE_STORE);
-          installInspectSchema(db);
-          installContextReadSchema(db);
+        if (existing) {
+          const { version, ...identity } = existing;
+          return { ...identity, supportsCardVectors: version === SQLITE_PHYSICAL_VERSION };
         }
-        if (existingKey) {
-          const { version, ...identity } = existingKey;
-          if (version === previousVersion) throw new CoreError("storage_error");
-          return identity;
-        }
-        return { sessionHashKey: readSessionHashKey(db), legacyRawHashing: false, controls: undefined };
+        db.exec(STORAGE_SCHEMA + INITIALIZE_STORE);
+        installInspectSchema(db);
+        installContextReadSchema(db);
+        return { sessionHashKey: readSessionHashKey(db), legacyRawHashing: false, controls: undefined, supportsCardVectors: true };
       }));
     return { ...connection, ...identity };
   } catch (error) {

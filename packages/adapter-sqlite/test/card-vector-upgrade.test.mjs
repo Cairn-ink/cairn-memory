@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -55,7 +55,7 @@ function uncheckpointedWal(path, sql) {
 }
 
 for (const mode of ["WAL", "DELETE"]) {
-  test(`v9 ${mode} refuses serving and backs up the complete source before upgrading`, async () => {
+  test(`v9 ${mode} serves cards and the upgrade backs up the complete source`, async () => {
     const { path, remove } = scratch();
     try {
       const input = await versionNine(path, mode);
@@ -64,7 +64,20 @@ for (const mode of ["WAL", "DELETE"]) {
       const bytes = readFileSync(path);
       const walBytes = mode === "WAL" ? readFileSync(path + "-wal") : null;
       assert.equal(preflight(path), 9);
-      await assert.rejects(open(path), { code: "storage_error" });
+      // Serving may checkpoint WAL. Exercise it on a copy so the upgrade
+      // still has to back up the original uncheckpointed write.
+      const servingPath = join(dirname(path), "serving.sqlite");
+      copyFileSync(path, servingPath);
+      if (walBytes) copyFileSync(path + "-wal", servingPath + "-wal");
+      const serving = await open(servingPath);
+      try {
+        const got = await serving.uow.run(scope.owner, { readOnly: true },
+          tx => serving.documentCards.get(tx, scope, card.id));
+        assert.equal(got.body, expectedBody);
+      } finally {
+        await serving.close();
+      }
+      assert.equal(preflight(servingPath), 9);
       assert.deepEqual(readFileSync(path), bytes);
       if (walBytes) assert.deepEqual(readFileSync(path + "-wal"), walBytes);
       assert.equal(existsSync(input.backupDirectory), false);

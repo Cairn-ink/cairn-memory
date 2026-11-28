@@ -122,9 +122,10 @@ function replaceSources(db, scope, { id, sourceMessage, sentences }) {
 }
 
 /** @param {Connection} db @param {Scope} scope @param {Selection} selected @param {string} reason
- * @param {boolean} erase @param {(db: Connection, scope: Scope, id: string) => unknown} [dropPlacement]
+ * @param {boolean} erase @param {boolean} supportsCardVectors
+ * @param {(db: Connection, scope: Scope, id: string) => unknown} dropPlacement
  */
-function hideSelection(db, scope, selected, reason, erase, dropPlacement) {
+function hideSelection(db, scope, selected, reason, erase, supportsCardVectors, dropPlacement) {
   requireText(reason);
   const keys = scopeKey(scope);
   const ids = new Set([...selected.cards, ...selected.amendments.keys()]);
@@ -142,7 +143,7 @@ function hideSelection(db, scope, selected, reason, erase, dropPlacement) {
     const cardSelected = selected.cards.has(id);
     if (cardSelected) {
       card.run(state, reason, ...keys, id);
-      deleteCardVectors(db, scope, id);
+      if (supportsCardVectors) deleteCardVectors(db, scope, id);
       if (parent.state === "active") hidden++;
       dropPlacement?.(db, scope, id);
       if (erase) {
@@ -169,10 +170,12 @@ function hideSelection(db, scope, selected, reason, erase, dropPlacement) {
 
 /** @param {Port} port @param {Index} index @param {Visibility} visibility @param {() => number} now
  * @param {(db: Connection, scope: Scope, id: string) => unknown} dropPlacement
+ * @param {boolean} supportsCardVectors
  * @param {import("./suppressions.mjs").SessionHasher} [legacyHashSession]
  * @param {() => void} [invalidateCardVectors]
  */
-export function createDocumentCards(port, index, visibility, now, dropPlacement, legacyHashSession, invalidateCardVectors) {
+export function createDocumentCards(port, index, visibility, now, dropPlacement, supportsCardVectors,
+  legacyHashSession, invalidateCardVectors) {
   const access = placementPort(port);
 
   /** @param {Connection} db @param {Tx} tx @param {Scope} scope */
@@ -194,7 +197,7 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
   /** @param {Connection} db @param {Tx} tx @param {Scope} scope @param {Selection} selection
    * @param {string} reason @param {boolean} erase */
   function hide(db, tx, scope, selection, reason, erase) {
-    const result = hideSelection(db, scope, selection, reason, erase, dropPlacement);
+    const result = hideSelection(db, scope, selection, reason, erase, supportsCardVectors, dropPlacement);
     if (result.changed) changed(db, tx, scope);
     return { hidden: result.hidden };
   }
@@ -222,8 +225,8 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
     });
   }
 
-  /** @type {DocumentCardStore<StoredDocumentCardRecord>} */
-  const store = {
+  /** @type {Pick<DocumentCardStore<StoredDocumentCardRecord>, "embeddingBacklog" | "putEmbedding">} */
+  const embeddings = {
     embeddingBacklog(tx, readSet, options) {
       const { model, dimensions } = options;
       return collectCardEmbeddingBacklog(readSet, options, (scope, after, count) =>
@@ -274,7 +277,11 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
         if (result !== null) return result;
       }
     },
+  };
 
+  /** @type {DocumentCardStore<StoredDocumentCardRecord>} */
+  const store = {
+    ...(supportsCardVectors && embeddings),
     put(tx, callerScope, input, embedding) {
       return access(tx, callerScope, write, (db, scope) => {
         const { id, title, body, contentHash, date, sourceMessage, origin, sentences, stale } = input;
@@ -285,7 +292,7 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
             (origin !== undefined && origin !== "router" && origin !== "manual" && origin !== "import") ||
             !Array.isArray(sentences) || !Array.isArray(stale)) invalidInput();
         const existing = readCardRow(db, scope, id);
-        const vector = embedding === undefined ? undefined : encodeCardVector(embedding);
+        const vector = supportsCardVectors && embedding !== undefined ? encodeCardVector(embedding) : undefined;
         if (existing && existing.state !== "active") return { status: "tombstoned" };
         const incoming = unionCardLinks(input.sourceMemories);
         rejectFutureLinks(db, scope, incoming);
@@ -319,7 +326,7 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
         replaceSources(db, scope, { id, sourceMessage: source, sentences: bound });
         writeCardLinks(db, scope, id, links);
         if (existing) {
-          deleteCardVectors(db, scope, id);
+          if (supportsCardVectors) deleteCardVectors(db, scope, id);
           dropPlacement?.(db, scope, id);
         }
         if (vector && !visibility.vectorSourceReader(db, scope)({ sourceMessage: source, sentences: bound,
@@ -344,7 +351,7 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
           return { status: "unchanged" };
         }
         writeCardLinks(db, scope, id, next);
-        if (db.prepare(`SELECT 1 FROM cairn_document_card_vectors WHERE ${cardWhere} LIMIT 1`).get(...scopeKey(scope), id) &&
+        if (supportsCardVectors && db.prepare(`SELECT 1 FROM cairn_document_card_vectors WHERE ${cardWhere} LIMIT 1`).get(...scopeKey(scope), id) &&
             visibility.vectorSourceReader(db, scope)(decodeCard(db, scope, row))) deleteCardVectors(db, scope, id);
         changeRevision(db, scope, id);
         changed(db, tx, scope);

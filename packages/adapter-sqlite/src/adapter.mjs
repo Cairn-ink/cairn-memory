@@ -46,7 +46,8 @@ export async function openSqliteAdapter(filename, options) {
 }
 
 /** @param {Awaited<ReturnType<typeof openStorage>>} storage @param {Options} [options] */
-export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRawHashing, controls, preserveArrivalRefusal, watchVectorChanges },
+export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRawHashing, controls,
+  preserveArrivalRefusal, watchVectorChanges, supportsCardVectors },
   { now, localAuthority, monotonicMs = () => performance.now(), capabilities: requested, legacyInspectPlacements, ...topicOptions } = {}) {
   const flags = capabilities({ rawArchive: true, rawSpans: true, rawWindowHide: true, spanLineage: true, inspect: true,
     contextRead: requested?.contextRead ?? false, contextRawRead: requested?.contextRawRead ?? false,
@@ -56,11 +57,11 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     embeddingRequiredOnInsert: false, receiptAttachAdvancesRevision: true, proceduralTags: true });
   if (flags.contextRawRead && !flags.contextRead) throw new CoreError("capability_unavailable");
   const hashSessionKey = sessionHasher(sessionHashKey, legacyRawHashing);
-  /** @param {import("./storage-values.mjs").Connection} db @param {string} owner */
-  const eraseWithheldSourceVectors = (db, owner) => {
+  /** @type {((db: import("./storage-values.mjs").Connection, owner: string) => void) | undefined} */
+  const eraseWithheldSourceVectors = supportsCardVectors ? (db, owner) => {
     cards.eraseWithheldSourceVectors(db, owner);
     cardVector?.clear();
-  };
+  } : undefined;
   const migratedRaw = legacyRawHashing ?
     createMigratedRawPolicy(sessionHashKey, hashSessionKey, controls?.evidence.localRawPrivacy === true,
       eraseWithheldSourceVectors) : undefined;
@@ -72,13 +73,14 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
   const scrubTitles = createTitleScrubber(visibility);
   const cardVisibility = createCardVisibility(hashSessionKey, receiptReadSafety, visibility, migratedRaw, captureControls);
   // Privacy operations continue to cover disk-resident cards when the port is disabled.
-  const cards = createDocumentCards(port, index, cardVisibility, now ?? Date.now, clearCardPlacement,
+  const cards = createDocumentCards(port, index, cardVisibility, now ?? Date.now, clearCardPlacement, supportsCardVectors,
     migratedRaw && hashSessionKey, () => cardVector?.clear());
   const documentCards = flags.documentCards ? handleWriteRejections(
     /** @type {Required<typeof cards.store>} */ (cards.store),
-    ["put", "putEmbedding", "linkMemories", "amend", "hideAmendment", "hide", "hideWhere", "purgeById", "markStale"]) : undefined;
+    ["put", "linkMemories", "amend", "hideAmendment", "hide", "hideWhere", "purgeById", "markStale",
+      ...(supportsCardVectors ? /** @type {const} */ (["putEmbedding"]) : [])]) : undefined;
   const loadCards = documentCards && cards.visibilityInputs;
-  const cardVector = flags.contextRead && loadCards ? createContextCardVector(port, loadCards, monotonicMs) : undefined;
+  const cardVector = supportsCardVectors && flags.contextRead && loadCards ? createContextCardVector(port, loadCards, monotonicMs) : undefined;
   const placement = flags.placement ? handleWriteRejections(createTopicStore(port, index, visibility, now ?? Date.now, topicOptions,
     controls !== undefined, flags.documentCards ? cardVisibility : undefined),
     ["applyPlacement", "markFailed", "dropMemory", "applyCardPlacement", "markCardsFailed", "dropCard"]) : undefined;
