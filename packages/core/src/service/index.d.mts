@@ -74,7 +74,7 @@ export interface CaptureRunner {
   runCapture(
     scope: Scope,
     capture: { client: string; sessionId: string; eventId: string },
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; document?: boolean },
   ): Promise<{ status: "done" | "duplicate" | "processing" | "paused" | "failed"; code?: string; result?: FinishResult }>;
 }
 
