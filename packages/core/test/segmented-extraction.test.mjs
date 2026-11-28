@@ -167,7 +167,7 @@ test("a 12,000-unit source extracts concurrently from every segment and merges a
   const tokens = f.requests.map(request => count(frame(request)));
   assert.ok(tokens.every(size => size <= MODEL_INPUT_TOKENS));
   t.diagnostic(`${f.requests.length} extract requests at ${tokens.join(", ")} tokens`);
-  assert.deepEqual(f.requests.map(request => request.schema.properties.items.maxItems), [6, 6]);
+  assert.deepEqual(f.requests.map(request => request.schema.properties.items.maxItems), [13, 13]);
   assert.equal(f.signals[0], f.signals[1]);
   assert.deepEqual(f.phases.slice(0, 3), ["pre-send", "dispatch", "post-send"]);
   const memories = await f.memories();

@@ -1577,8 +1577,9 @@ A message too large to send alone is split into contiguous segments with room
 for the prompt, schema and framing. Each segment is sent in a separate request
 with the original role. Cuts prefer Markdown headings, blank lines, line
 breaks and sentence ends, in that order. Hard cuts preserve surrogate pairs.
-For a segment of `units` UTF-16 units, both the extraction schema and the
-output validator use `min(20, max(5, ceil(units / 1000)))` as the item limit.
+For a segment whose text counts `tokens` model tokens, both the extraction
+schema and the output validator use `min(20, max(5, ceil(tokens / 250)))` as
+the item limit.
 
 A plan that would need more than 12 requests, or that cannot fit a segment,
 falls back to the single request used before this addendum. All requests share one source re-screen, one set of send

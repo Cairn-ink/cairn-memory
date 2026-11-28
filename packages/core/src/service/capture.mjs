@@ -34,6 +34,8 @@ const HOSTED_EXTRACT_OUTPUT_TOKENS = 32_768;
 // The provider budget allows 1,024 tokens for schema and framing above the local count.
 const EXTRACT_FRAMING_TOKENS = 1024;
 const MAX_EXTRACT_REQUESTS = 12;
+// A segment request allows about one memory per this many content tokens.
+const SEGMENT_TOKENS_PER_ITEM = 250;
 const MAX_EXTRACT_OUTPUT_UNITS = 80_000;
 const RAW_FALLBACK_FAILURE_CODES = new Set([
   "model_timeout", "extraction_failed", "provider_error", "invalid_model_output",
@@ -167,15 +169,17 @@ function planExtraction(messages, model, spec) {
   /** @type {ExtractionRequest[]} */
   const requests = [];
   /** @param {ReturnType<typeof spec>} specification @param {number} inputTokens
-   * @param {number} start @param {number} end @param {number} [segmentUnits] */
-  function append({ system, input, schema }, inputTokens, start, end, segmentUnits) {
+   * @param {number} start @param {number} end @param {number} [segmentTokens] */
+  function append({ system, input, schema }, inputTokens, start, end, segmentTokens) {
     const maxOutputTokens = Math.min(HOSTED_EXTRACT_OUTPUT_TOKENS,
       model.contextWindow - inputTokens - EXTRACT_FRAMING_TOKENS);
     if (requests.length === MAX_EXTRACT_REQUESTS || maxOutputTokens < MODEL_OUTPUT_TOKENS) {
       throw new CoreError("context_budget_exceeded");
     }
     const { properties: { items } } = /** @type {{properties: {items: {maxItems: number}}}} */ (schema);
-    if (segmentUnits !== undefined) items.maxItems = Math.min(20, Math.max(5, Math.ceil(segmentUnits / 1000)));
+    if (segmentTokens !== undefined) {
+      items.maxItems = Math.min(20, Math.max(5, Math.ceil(segmentTokens / SEGMENT_TOKENS_PER_ITEM)));
+    }
     const sourceCount = end - start;
     requests.push({ request: { system, input, schema, schemaName: "extract_memories", maxOutputTokens },
       sourceIndices: Array.from({ length: sourceCount }, (_, index) => start + index),
@@ -212,10 +216,13 @@ function planExtraction(messages, model, spec) {
         if (!segments.length || requests.length + segments.length > MAX_EXTRACT_REQUESTS) {
           throw new CoreError("context_budget_exceeded");
         }
+        // Count a segment's own tokens as its request minus the same request with empty content.
+        const framing = measure(spec([{ ...message, content: "" }]));
         for (const segment of segments) {
           const content = message.content.slice(segment.start, segment.end);
           const specification = spec([{ ...message, content }]);
-          append(specification, measure(specification), start, end, content.length);
+          const tokens = measure(specification);
+          append(specification, tokens, start, end, Math.max(0, tokens - framing));
         }
       } else {
         while (end < messages.length) {
