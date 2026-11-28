@@ -19,6 +19,8 @@ const query = "quartz";
 const sentence = "Quartz shards are blue.";
 const line = sentence + " Keep them dry.";
 const fourSentences = line + " Use a cloth. Set them aside.";
+const longSentence = ("Quartz shards are blue and " + "very ".repeat(300)).slice(0, 1_499) + ".";
+const longPassage = longSentence + " " + ("Keep the quartz dry and " + "safe ".repeat(200)).slice(0, 499) + ".";
 
 const longTurn = ("Inspect the seedlings every morning. ").repeat(240).slice(0, 8_000 - sentence.length - 2) +
   ". " + sentence;
@@ -62,6 +64,10 @@ for (const { label, lag, text, content, card } of [
     content: "Sort the shelf first.\n" + sentence + "\nKeep them dry.\nThen label the jars." },
   { label: "four sentences inside a longer line", lag: outsideWindow, text: fourSentences,
     content: "Sort the shelf first. " + fourSentences + " Then label the jars." },
+  { label: "one sentence of 1,500 units after a short one", lag: outsideWindow, text: longSentence,
+    content: "Before. " + longSentence + " After." },
+  { label: "a 2,000-unit passage of two sentences", lag: outsideWindow, text: longPassage,
+    content: "Before. " + longPassage + " After." },
   { label: "four sentences split across lines", lag: outsideWindow, text: fourSentences,
     content: "Sort the shelf first.\n" + sentence + " Keep them dry.\nUse a cloth.\nSet them aside. Then label the jars." },
 ]) {

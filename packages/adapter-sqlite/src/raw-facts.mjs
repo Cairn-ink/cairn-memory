@@ -50,9 +50,8 @@ function evidence(scope, session, { id, content = "", occurredAtMs }, sessionKey
   };
 }
 
-// Bounds for matching a forgotten text against runs of consecutive sentences.
+// Longest run of consecutive sentences matched against a forgotten text.
 const MAX_SENTENCE_RUN = 8;
-const MAX_RUN_UNITS = 1_500;
 
 /** Sentence spans in order, using the document-card boundaries within each line.
  * @param {string} content @returns {Array<[number, number]>} */
@@ -132,11 +131,10 @@ export function rawFactPolicy(scope, session, facts, hashSession) {
       }
       // Single sentences, then runs of consecutive sentences (also across line
       // breaks), so a forgotten text of several sentences is still matched.
-      // A run stops at MAX_SENTENCE_RUN sentences or MAX_RUN_UNITS units.
+      // A run stops at MAX_SENTENCE_RUN sentences; its length is not capped.
       const spans = sentenceSpans(content);
       for (let first = 0; first < spans.length; first++) {
         for (let last = first; last < spans.length && last - first < MAX_SENTENCE_RUN; last++) {
-          if (spans[last][1] - spans[first][0] > MAX_RUN_UNITS) break;
           if (matchesSpan(content.slice(spans[first][0], spans[last][1]))) return true;
         }
       }
