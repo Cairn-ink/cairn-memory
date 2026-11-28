@@ -1,6 +1,7 @@
 import { allDigests, coreDigest, CoreError, compareUtf8, createBM25, rankScores, scoreBM25, termFrequencies,
   tokenizeT1 } from "@cairn-ink/core";
 import { DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardSearchText, documentCardVisible } from "@cairn-ink/core/routing";
+import { cardEmbedding } from "./document-cards.mjs";
 import { fingerprintMemoryPassages } from "../../core/src/privacy/fingerprint.mjs";
 import { prepareCoreText } from "../../core/src/privacy/text.mjs";
 import { passageWithholding, requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
@@ -272,13 +273,14 @@ export function createDocumentCardCandidates(port, cardVisible) {
     const rows = [];
     for (const namespace of namespaces) {
       const scope = { owner, namespace };
-      for (const [id, { card, embedding, createdAtMs, updatedAtUs }] of state.documentCards.get(namespace) ?? []) {
+      for (const [id, entry] of state.documentCards.get(namespace) ?? []) {
+        const { card, createdAtMs, updatedAtUs } = entry;
         if (!card || !withinWindow(window, card.date) ||
             (clients && (!card.sourceMessage || !clients.includes(card.sourceMessage.client))) ||
             !await cardVisible(tx, state, scope, card, true)) continue;
         /** @type {ItemRef} */
         const ref = { type: "card", id, namespace };
-        rows.push({ ref, card, embedding, updatedAtUs: updatedAtUs ?? BigInt(createdAtMs) * 1000n });
+        rows.push({ ref, card, entry, updatedAtUs: updatedAtUs ?? BigInt(createdAtMs) * 1000n });
       }
     }
     return rows;
@@ -322,8 +324,9 @@ export function createDocumentCardCandidates(port, cardVisible) {
 
         const visible = await visibleCards(tx, getState(), selection);
         const rows = [];
-        for (const { ref, embedding, updatedAtUs } of visible) {
-          if (embedding?.model !== model || embedding.textVersion !== DOCUMENT_CARD_SEARCH_TEXT_VERSION ||
+        for (const { ref, entry, updatedAtUs } of visible) {
+          const embedding = cardEmbedding(entry, model);
+          if (embedding?.textVersion !== DOCUMENT_CARD_SEARCH_TEXT_VERSION ||
               embedding.vector.length !== queryVector.length) continue;
           const distance = cosineDistance(queryVector, embedding.vector) ?? 1;
           rows.push({ ref, distance, updatedAtUs });

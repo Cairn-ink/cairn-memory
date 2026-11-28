@@ -31,6 +31,7 @@ import { addKeyedDigest, createFactStore, digestDomain, liveKeyedDomains } from 
 /** @typedef {{ card: import("./document-cards.mjs").CardWrite | null, createdAtMs: number, revision: number, bodyRevision: number,
  * hiddenReason?: string,
  * updatedAtUs?: bigint, embedding?: {model: string, vector: number[], textVersion: number, contentHash: string},
+ * embeddings?: Map<string, {vector: number[], textVersion: number, contentHash: string}>,
  * hiddenCard?: import("./document-cards.mjs").CardWrite, amendments?: Map<string, AmendmentEntry> }} CardEntry */
 /** @typedef {{text: string, role: import("@cairn-ink/core/ports").Role, occurredAtMs: number | null}} RationaleMessage */
 /** @typedef {import("./memory-relations.mjs").RelationState} RelationState */

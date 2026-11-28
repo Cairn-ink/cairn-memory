@@ -26,6 +26,7 @@
       "types": "./src/document-card-visibility-input-cases.d.mts",
       "default": "./src/document-card-visibility-input-cases.mjs"
     },
+    "./document-card-embedding": "./src/document-card-embedding-cases.mjs",
     "./capture-documents-support": "./src/capture-documents-support.mjs",
     "./host-forget-raw": "./src/host-forget-raw.mjs",
     "./host-write-hooks": "./src/host-write-hooks-cases.mjs",

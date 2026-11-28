@@ -55,6 +55,11 @@ function reserveFile(identity) {
   }
 }
 
+/** @param {string} path */
+export function reserveSqliteFile(path) {
+  return reserveFile(fileIdentity(path));
+}
+
 /** @param {unknown} value */
 function hasThenableResult(value) {
   if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
@@ -77,9 +82,9 @@ export function openSqliteUnitOfWork(filename) {
   return { uow, port, close };
 }
 
-/** @param {string} filename @param {(db: DatabaseSync) => void} [upgrade] */
-export function openAdapterUnitOfWork(filename, upgrade) {
-  return openUnitOfWork(filename, false, upgrade);
+/** @param {string} filename */
+export function openAdapterUnitOfWork(filename) {
+  return openUnitOfWork(filename, false);
 }
 
 /** @param {string} filename */
@@ -95,8 +100,8 @@ export function scheduleVectorWarmup(work) {
   });
 }
 
-/** @param {string} filename @param {boolean} migration @param {(db: DatabaseSync) => void} [upgrade] */
-function openUnitOfWork(filename, migration, upgrade) {
+/** @param {string} filename @param {boolean} migration */
+function openUnitOfWork(filename, migration) {
   if (typeof filename !== "string" || !filename || filename === ":memory:") throw new CoreError("invalid_input");
   if (runContext.getStore()) throw new CoreError("internal_error");
 
@@ -118,35 +123,20 @@ function openUnitOfWork(filename, migration, upgrade) {
     openingWriter = new DatabaseSync(uri.href);
     if (migration) openingWriter.exec("PRAGMA main.secure_delete = ON");
     if (!migration) assertMigrationComplete(openingWriter);
-    // Changing journal mode can change file bytes outside the schema transaction.
-    if (!upgrade && openingWriter.prepare("PRAGMA main.journal_mode = WAL").get()?.journal_mode !== "wal") {
+    if (openingWriter.prepare("PRAGMA main.journal_mode = WAL").get()?.journal_mode !== "wal") {
       throw new CoreError("storage_error");
     }
     openingReader = new DatabaseSync(path, { readOnly: true });
     openingReader.exec("PRAGMA query_only = ON");
     if (fileIdentity(path) !== identity) throw new CoreError("storage_error");
     migratedRaw = Boolean(openingWriter.prepare("SELECT 1 FROM sqlite_schema WHERE name='cairn_migration'").get());
-    upgrade?.(openingWriter);
   } catch (error) {
     try {
-      if (upgrade && openingReader?.isOpen) {
-        // Keep a read snapshot open while closing the failed writer, so it
-        // cannot checkpoint previously committed WAL frames into the file.
-        try {
-          openingReader.exec("BEGIN");
-          openingReader.prepare("PRAGMA user_version").get();
-        } finally {
-          closeConnections(openingWriter, openingReader, reservation);
-        }
-      } else {
-        closeConnections(openingReader, openingWriter, reservation);
-      }
+      closeConnections(openingReader, openingWriter, reservation);
     } catch {
       // Keep the startup failure and reserve the file if a handle could not close.
     }
-    const translated = toSqliteError(error);
-    if (upgrade && isNativeSqliteError(error) && translated.code === "internal_error") throw new CoreError("storage_error");
-    throw translated;
+    throw toSqliteError(error);
   }
   const writer = openingWriter;
   const reader = openingReader;

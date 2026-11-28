@@ -156,3 +156,4 @@ export declare function documentCardMemoryLinks(
   sourceMessage: DocumentCardSourceMessage,
   memories: ReadonlyArray<{ id: string; revision: Revision; receipts: readonly Receipt[] }>,
 ): { id: string; revision: Revision }[];
+export { collectCardEmbeddingBacklog, usableCardEmbedding, validateCardEmbeddingTarget } from "./card-embedding.mjs";

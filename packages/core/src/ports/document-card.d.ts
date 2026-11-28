@@ -1,6 +1,7 @@
 import type { DocumentSentence, DocumentVector } from "../routing/index.mjs";
 import type { DocumentCardVisibilityInput } from "../routing/visibility.mjs";
 import type { ItemRef, Revision, Scope } from "./common.d.ts";
+import type { ContextReadSet } from "./host.d.ts";
 import type { LexicalCandidates, RetrievalScope, VectorCandidates } from "./retrieval.d.ts";
 import type { Tx } from "./unit-of-work.d.ts";
 
@@ -79,6 +80,14 @@ export interface DocumentCardEmbedding {
   model: string;
   vector: DocumentVector;
 }
+
+export interface DocumentCardEmbeddingRef {
+  scope: Scope;
+  id: string;
+  bodyRevision: Revision;
+}
+
+export type DocumentCardEmbeddingCursor = Pick<Scope, "namespace"> & Pick<DocumentCardEmbeddingRef, "id">;
 
 /**
  * Optional (capability documentCards). All calls use the live Tx from UnitOfWork.
@@ -164,6 +173,35 @@ export interface DocumentCardStore<Card extends StoredDocumentCardRecord = Docum
   get(tx: Tx, scope: Scope, cardId: string): Promise<Card | null>;
   /** Same read snapshot, visibility, and amendment ordering as get. */
   list(tx: Tx, scope: Scope): Promise<Card[]>;
+  /**
+   * Read a bounded page in one snapshot using the Context Read card visibility
+   * verdict. Emit only cards that lack a usable vector for the requested model,
+   * dimensions, search-text version and content hash. Text is exactly
+   * documentCardSearchText(card). Count visible over-cap candidates skipped in
+   * this page. The limit bounds cards examined, so a page may be empty.
+   * Order by namespace (null first), then by card ID, both in UTF-8 byte order.
+   * Continue strictly after the last examined card with next until next is null.
+   * Restart without after when the read set, model or dimensions change.
+   */
+  embeddingBacklog?(tx: Tx, readSet: ContextReadSet, options: {
+    model: string;
+    dimensions: number;
+    limit: number;
+    after?: DocumentCardEmbeddingCursor | null;
+  }): Promise<{
+    cards: Array<{ ref: DocumentCardEmbeddingRef; contentHash: string; text: string }>;
+    next: DocumentCardEmbeddingCursor | null;
+    skippedOverCap: number;
+  }>;
+  /**
+   * Validate the model, dimensions and vector. In the same write transaction
+   * load the current card and recheck Context Read visibility and its final
+   * content hash and body revision before writing. Return hidden for a card or
+   * source that is no longer visible, and stale for a missing or changed card.
+   * Neither outcome writes a vector. No provider calls are made.
+   */
+  putEmbedding?(tx: Tx, scope: Scope, ref: DocumentCardEmbeddingRef, contentHash: string,
+    embedding: DocumentCardEmbedding & { dimensions: number }): Promise<"stored" | "stale" | "hidden">;
   /**
    * One entry per ref in input order, computed from the live Tx's read snapshot.
    * Include the stored card fields, capture's canonical session key, every linked

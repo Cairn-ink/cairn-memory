@@ -1,6 +1,8 @@
+import { collectCardEmbeddingBacklog, documentCardVisible, usableCardEmbedding,
+  validateCardEmbeddingTarget } from "@cairn-ink/core/routing";
 import { advanceCardGeneration, cardColumns, cardWhere, copyCardSource, decodeCard, decodeCardAmendment,
-  deleteCardVectors, encodeCardVector, putCardVector, readCardAmendments, readCardLinks, readCardRow, readCardSource, sourceKeys, unionCardLinks,
-  writeCardLinks } from "./document-card-rows.mjs";
+  decodeCardVector, deleteCardVectors, DOCUMENT_CARD_SEARCH_TEXT_VERSION, encodeCardVector, putCardVector,
+  readCardAmendments, readCardLinks, readCardRow, readCardSource, sourceKeys, unionCardLinks, writeCardLinks } from "./document-card-rows.mjs";
 import { decodeJson, readEntry } from "./memory-rows.mjs";
 import { opaqueSessionHash } from "./migrate/raw-privacy.mjs";
 import { exactScope, placementPort } from "./placement-visibility.mjs";
@@ -18,6 +20,11 @@ import { memoryCorrectionEvidence, readFacts } from "./suppressions.mjs";
 /** @typedef {{ cards: Set<string>, amendments: Map<string, Set<string>> }} Selection */
 
 const write = { write: true };
+
+/** @param {Connection} db */
+function writeFence(db) {
+  return db.prepare("SELECT CAST(total_changes() AS TEXT) AS fence").get()?.fence;
+}
 
 /** @param {Connection} db @param {Scope} scope @param {CardWrite["sourceMemories"]} links */
 function rejectFutureLinks(db, scope, links) {
@@ -217,6 +224,57 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
 
   /** @type {DocumentCardStore<StoredDocumentCardRecord>} */
   const store = {
+    embeddingBacklog(tx, readSet, options) {
+      const { model, dimensions } = options;
+      return collectCardEmbeddingBacklog(readSet, options, (scope, after, count) =>
+        access(tx, scope, {}, db => db.prepare(`SELECT c.id, c.title, c.body, c.content_hash, c.body_revision, v.vector
+          FROM cairn_document_cards c LEFT JOIN cairn_document_card_vectors v
+            ON (v.owner_id, v.namespace_key, v.card_id) = (c.owner_id, c.namespace_key, c.id)
+            AND v.model = ? AND v.text_version = ? AND v.content_hash = c.content_hash AND v.dimensions = ?
+          WHERE c.owner_id = ? AND c.namespace_key = ? AND c.state = 'active' AND c.id > ?
+          ORDER BY c.id LIMIT ?`).all(model, DOCUMENT_CARD_SEARCH_TEXT_VERSION, dimensions, ...scopeKey(scope), after, count)
+          .map(row => ({ id: String(row.id), title: String(row.title), body: String(row.body),
+            bodyRevision: Number(row.body_revision), contentHash: String(row.content_hash),
+            hasVector: usableCardEmbedding(decodeCardVector(row.vector, dimensions), dimensions) }))),
+      async (scope, examined) => {
+        const candidates = examined.filter(row => !row.hasVector);
+        if (!candidates.length) return candidates;
+        const inputs = await visibilityInputs(tx, scope, candidates.map(({ id }) => ({ type: "card", id, namespace: scope.namespace })));
+        const visible = await Promise.all(inputs.map(async input => input !== null && (await documentCardVisible(input)).visible));
+        return candidates.filter((_, i) => visible[i]);
+      });
+    },
+
+    async putEmbedding(tx, callerScope, ref, contentHash, embedding) {
+      const { id, bodyRevision, scope: refScope } = ref;
+      const scope = { owner: callerScope.owner, namespace: callerScope.namespace };
+      const sameScope = scope.owner === refScope.owner && scope.namespace === refScope.namespace;
+      validateId(id);
+      validateCardEmbeddingTarget(embedding.model, embedding.dimensions);
+      const vector = encodeCardVector(embedding);
+      if (vector.dimensions !== embedding.dimensions ||
+          !usableCardEmbedding(decodeCardVector(vector.bytes, vector.dimensions), vector.dimensions)) invalidInput();
+      while (true) {
+        const current = await access(tx, scope, write, db => {
+          const row = sameScope ? readCardRow(db, scope, id) : undefined;
+          return { row, fence: writeFence(db) };
+        });
+        if (!current.row) return "stale";
+        if (current.row.state !== "active") return "hidden";
+        const [input] = await visibilityInputs(tx, scope, [{ type: "card", id, namespace: scope.namespace }]);
+        if (!input || !(await documentCardVisible(input)).visible) return "hidden";
+        const result = await access(tx, scope, write, db => {
+          // Other port calls in this Tx can run while the visibility verdict awaits.
+          // The writer lock excludes other transactions. Retry after any local write.
+          if (writeFence(db) !== current.fence) return null;
+          if (current.row?.content_hash !== contentHash || current.row.body_revision !== bodyRevision) return "stale";
+          if (putCardVector(db, scope, id, contentHash, vector)) changed(db, tx, scope);
+          return "stored";
+        });
+        if (result !== null) return result;
+      }
+    },
+
     put(tx, callerScope, input, embedding) {
       return access(tx, callerScope, write, (db, scope) => {
         const { id, title, body, contentHash, date, sourceMessage, origin, sentences, stale } = input;
