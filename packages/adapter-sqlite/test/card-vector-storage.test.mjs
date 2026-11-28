@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { checkCardVectorDispatch } from "@cairn-ink/conformance/context-read-card-vector";
 import { DOCUMENT_CARD_SEARCH_TEXT_VERSION, buildDocumentCard } from "@cairn-ink/core/routing";
 import { createSqliteAdapter } from "../src/adapter.mjs";
 import { openStorage } from "../src/schema/open.mjs";
@@ -81,6 +82,34 @@ test("the stored-vector probe is scoped to the read set and accepts any model", 
   assert.equal(await probe("other", [project.namespace]), false);
   assert.equal(await probe(scope.owner, [null, project.namespace]), true);
 });
+
+for (const name of ["stale content hash", "old text version", "non-active card", "usable vector"]) {
+  test(`card query dispatch with one stored row (${name})`, async t => {
+    const f = await fixture(t, { capabilities: { ...options.capabilities, semanticRetrieval: true }, monotonicMs: () => 0 });
+    const record = card("notes");
+    await f.put(record);
+    await f.access(db => {
+      if (name === "non-active card") {
+        // Keep the current hash on the hidden card so only its state disqualifies the vector.
+        assert.equal(db.prepare(`UPDATE cairn_document_cards SET state = 'hidden', hidden_reason = 'hidden'
+          WHERE owner_id = ? AND namespace_key = ? AND id = ?`).run(...scopeKey(scope), record.id).changes, 1);
+      }
+      const textVersion = DOCUMENT_CARD_SEARCH_TEXT_VERSION - Number(name === "old text version");
+      const contentHash = name === "stale content hash" ? "old-hash" : record.contentHash;
+      // Version 1 is the first valid version. Seed a retained older row directly.
+      if (textVersion < 1) db.exec("PRAGMA ignore_check_constraints = ON");
+      try {
+        db.prepare(`INSERT INTO cairn_document_card_vectors
+          (owner_id, namespace_key, card_id, model, text_version, content_hash, dimensions, vector)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(...scopeKey(scope), record.id, model, textVersion, contentHash, embedding.vector.length, vectorBytes);
+      } finally {
+        if (textVersion < 1) db.exec("PRAGMA ignore_check_constraints = OFF");
+      }
+    }, true);
+    await checkCardVectorDispatch(f.storage, scope, embedding, name === "usable vector" ? 1 : 0);
+  });
+}
 
 test("put stores content-bound Float32 bytes and unchanged puts preserve them", async t => {
   const f = await fixture(t);

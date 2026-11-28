@@ -234,9 +234,14 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
       async cardVectorsStored(tx, readSet, { signal }) {
         return port(tx, readSet, false, state => {
           for (const namespace of readSet.namespaces) {
-            for (const { embedding, embeddings } of state.documentCards.get(namespace)?.values() ?? []) {
+            for (const { card, embedding, embeddings } of state.documentCards.get(namespace)?.values() ?? []) {
               if (signal?.aborted) return false;
-              if (embedding || embeddings?.size) return true;
+              if (!card) continue;
+              if (embedding?.textVersion === DOCUMENT_CARD_SEARCH_TEXT_VERSION && embedding.contentHash === card.contentHash) return true;
+              for (const vector of embeddings?.values() ?? []) {
+                if (signal?.aborted) return false;
+                if (vector.textVersion === DOCUMENT_CARD_SEARCH_TEXT_VERSION && vector.contentHash === card.contentHash) return true;
+              }
             }
           }
           return false;

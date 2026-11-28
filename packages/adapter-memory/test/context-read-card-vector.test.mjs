@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CASES, runCase } from "@cairn-ink/conformance";
-import { contextReadCardVectorDispatchCase } from "@cairn-ink/conformance/context-read-card-vector";
+import { checkCardVectorDispatch, contextReadCardVectorDispatchCase } from "@cairn-ink/conformance/context-read-card-vector";
 import { createMemoryService } from "@cairn-ink/core/service";
 import { createContextReadStore } from "../src/context-read.mjs";
 import { createDocumentCardStore } from "../src/document-cards.mjs";
 import { createFactMatcher } from "../src/fact-match.mjs";
 import { createMemoryAdapter } from "../src/index.mjs";
-import { createCardVisibilityInputs } from "../src/retrieval.mjs";
+import { createCardVisibilityInputs, createRetrievalPorts } from "../src/retrieval.mjs";
 import { createUnitOfWork } from "../src/unit-of-work.mjs";
 
 const factory = {
@@ -62,13 +62,18 @@ test("the card vector port orders by distance, newest write, and descending UTF-
   });
 });
 
-test("when retained, an embedding with the wrong hash, text version, or dimensions is unusable", async () => {
+function cardStorage() {
   const now = () => 1;
   const work = createUnitOfWork({}, now, false);
   const matchFacts = createFactMatcher(false);
   const { cardVisibilityInput, amendmentWithheld } = createCardVisibilityInputs(matchFacts, { async userKey() { return null; } });
   const cards = createDocumentCardStore(work.port, now, cardVisibilityInput, amendmentWithheld, true);
-  const store = createContextReadStore(work, matchFacts, async () => [], undefined, cards);
+  const contextRead = createContextReadStore(work, matchFacts, async () => [], undefined, cards);
+  return { work, matchFacts, cards, contextRead };
+}
+
+test("when retained, an embedding with the wrong hash, text version, or dimensions is unusable", async () => {
+  const { work, cards, contextRead } = cardStorage();
   const candidates = ["broken-hash", "old-version", "wrong-dimensions", "current"];
   for (const id of candidates) {
     await work.uow.run(scope.owner, { pauseLock: true }, tx => cards.put(tx, scope, card(id),
@@ -80,10 +85,33 @@ test("when retained, an embedding with the wrong hash, text version, or dimensio
     entries.get("old-version").embedding.textVersion--;
   }));
   const result = await work.uow.run(scope.owner, { readOnly: true }, tx =>
-    store.cardVector(tx, set, vector, model, 4, {}));
+    contextRead.cardVector(tx, set, vector, model, 4, {}));
   assert.deepEqual(result.coverage, { eligible: 4, embedded: 1, complete: false });
   assert.deepEqual(result.rows.map(({ ref }) => ref.id), ["current"]);
 });
+
+for (const [name, change] of [
+  ["stale content hash", entry => { entry.embedding.contentHash = "old-hash"; }],
+  ["old text version", entry => { entry.embedding.textVersion--; }],
+  ["non-active card", entry => { entry.card = null; }],
+  ["usable vector", null],
+]) {
+  test(`card query dispatch with one stored row (${name})`, async () => {
+    const adapter = createMemoryAdapter({ capabilities: {
+      contextRead: true, documentCards: true, documentCardSearch: true, semanticRetrieval: true, fingerprintKey: true,
+    } });
+    const { work, matchFacts, cards, contextRead } = cardStorage();
+    const { vector: memoryVector } = createRetrievalPorts(work.port, adapter.capabilities, matchFacts);
+    const record = { ...card("notes"), title: "Notes" };
+    await work.uow.run(scope.owner, { pauseLock: true }, async tx => {
+      await cards.put(tx, scope, record, { model, vector });
+      // Normal writes remove or reject these retained rows.
+      if (change) await work.port(tx, scope, true, state => change(state.documentCards.get(scope.namespace).get(record.id)));
+    });
+    await checkCardVectorDispatch({ ...adapter, uow: work.uow, documentCards: cards, contextRead, vector: memoryVector },
+      scope, { model, vector }, change ? 0 : 1);
+  });
+}
 
 test("automatic card retrieval and cursors work without a memory vector port", async () => {
   const adapter = createMemoryAdapter({ capabilities: {

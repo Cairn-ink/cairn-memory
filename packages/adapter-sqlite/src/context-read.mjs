@@ -306,9 +306,12 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
       const stopped = contextDeadline(options, monotonicMs);
       if (stopped()) return false;
       return port(tx, owner, {}, db => {
-        const exists = db.prepare(`SELECT EXISTS (SELECT 1 FROM cairn_document_card_vectors
-          WHERE owner_id = ? AND namespace_key = ?) AS stored`);
-        return namespaces.some(namespace => !stopped() && exists.get(...scopeKey({ owner, namespace }))?.stored === 1);
+        const exists = db.prepare(`SELECT EXISTS (SELECT 1 FROM cairn_document_card_vectors v
+          JOIN cairn_document_cards c ON (c.owner_id, c.namespace_key, c.id) = (v.owner_id, v.namespace_key, v.card_id)
+          WHERE v.owner_id = ? AND v.namespace_key = ? AND c.state = 'active'
+            AND v.text_version = ? AND v.content_hash = c.content_hash) AS stored`);
+        return namespaces.some(namespace => !stopped() &&
+          exists.get(...scopeKey({ owner, namespace }), DOCUMENT_CARD_SEARCH_TEXT_VERSION)?.stored === 1);
       });
     },
     clear() { cache = undefined; cacheRevision++; },

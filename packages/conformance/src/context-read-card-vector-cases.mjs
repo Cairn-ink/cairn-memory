@@ -4,7 +4,7 @@ import { assemblyClock, fixtureCount, formatAssembly } from "./context-assembly-
 import { check, equal, rejects, row } from "./support.mjs";
 
 /** @import { ContextCardRef, ContextReadSet, FindCandidatesInput, ReadContextInput, ReadContractStorage,
- * ReadContextResult, Tx } from "@cairn-ink/core/ports" */
+ * ReadContextResult, Scope, Tx } from "@cairn-ink/core/ports" */
 /** @import { CaseContext, ConformanceCase } from "./index.d.mts" */
 
 const model = "test";
@@ -269,3 +269,37 @@ export const contextReadCardVectorDispatchCase = {
       [[card.id, 1]], "The semantic channel uses the card vector");
   },
 };
+
+/** @param {ReadContractStorage} storage @param {Scope} scope
+ * @param {{ model: string, vector: Float32Array }} embedding @param {number} expectedCalls */
+export async function checkCardVectorDispatch(storage, scope, embedding, expectedCalls) {
+  check(storage.vector, "Expected a memory vector port for the mixed read");
+  let calls = 0;
+  /** @param {ReadContractStorage} keyedStorage */
+  function service(keyedStorage) {
+    const { findCandidates } = createMemoryService({
+      storage: keyedStorage, config: {}, clock: assemblyClock(() => 0), tokens: { countTokens: () => 0 },
+      gate: { async assertOpen() {} },
+      model: { model: "unused", contextWindow: 1, countTokens: () => 0,
+        async call() { throw new Error("Unexpected model call"); } },
+      embedQuery: { async embedQuery() { calls++; return embedding; } },
+    });
+    check(findCandidates, "Expected Find Candidates");
+    return findCandidates;
+  }
+  const findCards = service({ ...storage, vector: undefined });
+  const findMixed = service(storage);
+  const set = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [1] };
+  /** @type {FindCandidatesInput} */
+  const input = { query: "notes", types: ["card"], intent: "current" };
+  const disabledRead = () => findCards(set, { ...input, semantic: false });
+  await disabledRead();
+  const disabled = await disabledRead();
+  equal(calls, 0, "Semantic-off reads do not embed");
+  const enabled = await findCards(set, input);
+  const cardCalls = calls;
+  await findMixed(set, { ...input, types: ["memory", "card"] });
+  equal(calls - cardCalls, 1, "The mixed read embeds once");
+  equal(cardCalls, expectedCalls, "Card-only query embedding calls");
+  if (expectedCalls === 0) equal(JSON.stringify(enabled), JSON.stringify(disabled), "The response matches the semantic-off bytes");
+}
