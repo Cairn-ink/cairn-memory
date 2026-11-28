@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-ff88ea863c7e3f7ab33825315dbacc174b07e9500d0b97bc524a8b2621efb090",
+  "engineId": "core-local-v1-075c88c75185b0dc2e01d940b1165508fd7313ba94d3229deb5d60b75aa21948",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2932584,
-    "sha256": "c4455579c5290035ac0c617805b073e26303986a568cda13c9d6f3ec20adad9f"
+    "bytes": 2932635,
+    "sha256": "c93fb95c81d6498d870999790841f5fa4f31f5350f354aabe2f7568b1d7543f5"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -158,11 +158,11 @@
     "packages/core/src/service/context-read-fetch.mjs": "b6c8e6777da1f1f393664df2c1a451e93a3dea4bbf479ce688c725c25cd618d0",
     "packages/core/src/service/context-read-find.mjs": "f8d6e69f9d9781bc8572352b1c0b73855d294937a0e8e63b9b375594043b4a35",
     "packages/core/src/service/context-read-input.mjs": "8481d871bb4bcc31c95bae2d81e8f2260c06a6dcdc0b12ffb45d3759f38b6523",
-    "packages/core/src/service/context-read-pack.mjs": "037d2b2cd07f5800fb2ac49c3cb577e904796b6b04d732d4d798261044999312",
-    "packages/core/src/service/context-read-projection.mjs": "b520cc13e2e6bbd48b84c38e08e9ef952ec9a7fef2d230c3519c2b2faf3012c3",
+    "packages/core/src/service/context-read-pack.mjs": "cb985e94d2ca3641e90fc503ddbef21a5218dada00a1dcf24757dac3ad93772d",
+    "packages/core/src/service/context-read-projection.mjs": "fb22b694bebe3ea32883940b052055934b3d50a4d8cca801413d978b96d79713",
     "packages/core/src/service/context-read-raw.mjs": "4d8415ef1cb3b949c95780109373217ea6e690b4b0a0f2cf94ca071d95d70f0d",
     "packages/core/src/service/context-read-tokens.mjs": "0ec21f4889e5f93e40fd59a4dd493edfdb02e4c85595307eec7106605472662e",
-    "packages/core/src/service/context-read.mjs": "8c49ad7ca57fb2890527d6dde335d37031382b44cb1f41248ce37ad33a95598f",
+    "packages/core/src/service/context-read.mjs": "b978b12b3797e91cf321de090b80a4477f70abbef40bd68ea28839e58632149d",
     "packages/core/src/service/entry.mjs": "55cecfc6216cfddc02d4157358d75a5018c4e35c1e09066c5862005d6e78b21f",
     "packages/core/src/service/find.mjs": "42737b7f68db9c922d49521e04dd5a5f7f1f505acdb5bf96d67be8f2faa469c1",
     "packages/core/src/service/forget.mjs": "ec4c84d7eeb75990a091484d8771f1eef7149aa79b748a6aa2e953bb0952b987",
