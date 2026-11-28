@@ -272,8 +272,12 @@ most 4,000 UTF-16 units. Bodies of 4,000 units or fewer produce identical
 search and embedding text. `DOCUMENT_CARD_SEARCH_TEXT_VERSION` remains `1`.
 
 Context Read renders a document card body over 4,000 UTF-16 units as a
-query-selected excerpt of at most 1,500 UTF-16 units. Amendments, citations,
-and budgets apply to the excerpt. Reading a card by ID returns the full body.
+query-selected excerpt of at most 1,500 UTF-16 units. The excerpt includes the
+first case-insensitive literal match of the trimmed query when one exists. If
+that match exceeds the excerpt limit, the excerpt starts at the match and ends
+on a code point boundary. Linked memories remain eligible for their own items
+when the card is excerpted. Amendments and budgets apply to the excerpt.
+Reading a card by ID returns the full body.
 
 Run `visibleDocumentCardRows` on each card candidate list before fusion so
 only visible cards contribute ranks and scores. Its loader supplies a

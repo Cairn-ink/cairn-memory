@@ -15,20 +15,23 @@ const DOCUMENT_EXCERPT_MAX_UNITS = 1_500;
 
 /** @param {string} body @param {string} query */
 function documentExcerpt(body, query) {
-  const needle = query ? new RegExp(query.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "iu") : null;
+  const literal = query.trim();
+  const match = literal && new RegExp(literal.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "iu").exec(body);
+  if (match) {
+    const lineStart = body.lastIndexOf("\n", match.index - 1) + 1;
+    const matchEnd = match.index + match[0].length;
+    const start = matchEnd - lineStart <= DOCUMENT_EXCERPT_MAX_UNITS ? lineStart : match.index;
+    return body.slice(start, start + DOCUMENT_EXCERPT_MAX_UNITS).replace(/[\uD800-\uDBFF]$/u, "");
+  }
+
   // The selector probes progressively shorter windows. Bound that work on
-  // oversized lines while keeping every line available for query matching.
-  const bounded = body.split("\n").map(line => {
-    if (line.length <= DOCUMENT_EXCERPT_MAX_UNITS) return line;
-    const match = needle?.exec(line);
-    const start = match ? Math.max(0, Math.min(line.length - DOCUMENT_EXCERPT_MAX_UNITS,
-      match.index - Math.max(0, Math.floor((DOCUMENT_EXCERPT_MAX_UNITS - match[0].length) / 2)))) : 0;
-    return line.slice(start, start + DOCUMENT_EXCERPT_MAX_UNITS).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/gu, "");
-  }).join("\n");
+  // oversized lines while keeping the beginning of each line available.
+  const bounded = body.split("\n").map(line => line.length <= DOCUMENT_EXCERPT_MAX_UNITS ? line
+    : line.slice(0, DOCUMENT_EXCERPT_MAX_UNITS).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/gu, "")).join("\n");
   const excerpt = selectDocumentPiece({ body: bounded }, query, {
     maxTokens: DOCUMENT_EXCERPT_MAX_UNITS, countTokens: text => text.length,
   }).body;
-  // A prepended heading can extend the selected window. Keep the match at
+  // A prepended heading can extend the selected window. Keep the selection at
   // the end and avoid splitting a code point at the cut.
   return excerpt.slice(-DOCUMENT_EXCERPT_MAX_UNITS).replace(/^[\uDC00-\uDFFF]/u, "");
 }
@@ -56,9 +59,9 @@ export function prepareItem(evidence, readSet, rank, intent, query = "") {
     ? { state, reviewState: item.reviewState, filing: item.filing, kind: item.kind, origin, confidence: item.confidence }
     : { state, support: item.support, origin, ...(origin === "engine" &&
       { builtAt: item.builtAt, clusterKey: item.clusterKey, status: item.status }) };
-  let original = item.type === "memory" ? item.text : item.body;
+  const excerpted = item.type === "card" && evidence.documentCard && item.body.length > DOCUMENT_EXCERPT_THRESHOLD_UNITS;
+  let original = item.type === "memory" ? item.text : excerpted ? documentExcerpt(item.body, query) : item.body;
   if (item.type === "card") {
-    if (evidence.documentCard && original.length > DOCUMENT_EXCERPT_THRESHOLD_UNITS) original = documentExcerpt(original, query);
     if (!evidence.documentCard || item.title) original = item.title + "\n" + original;
   }
   const engine = item.type === "card" && origin === "engine";
@@ -86,7 +89,7 @@ export function prepareItem(evidence, readSet, rank, intent, query = "") {
   });
   const sortDate = earliest === undefined ? receiptDate : minute(earliest);
   return {
-    evidence, rank, compact, body, metadata, engine, cited, receiptDate, sortDate, date: receiptDate ?? sortDate,
+    evidence, rank, compact, body, metadata, engine, cited, excerpted, receiptDate, sortDate, date: receiptDate ?? sortDate,
     sourceAccess: item.type === "memory" ? item.provenance.sourceAccess : /** @type {const} */ ("unsupported"),
     sourcesComplete: item.type === "memory" && item.provenance.sourceAccess === "available" &&
       item.provenance.coverage.status === "complete",
@@ -97,12 +100,12 @@ export function prepareItem(evidence, readSet, rank, intent, query = "") {
 }
 
 /** @param {PreparedItem} item */
-export const canReplaceCitedMemory = item => item.engine || item.evidence.documentCard;
+export const canReplaceCitedMemory = item => !item.excerpted && (item.engine || item.evidence.documentCard);
 
 /** @param {PreparedItem} card @param {PreparedItem} memory */
 export function citesMemory(card, memory) {
   const { item } = card.evidence, { ref } = memory.evidence.item;
-  if (item.type !== "card" || ref.type !== "memory") return false;
+  if (card.excerpted || item.type !== "card" || ref.type !== "memory") return false;
   if (card.evidence.documentCard) return item.triggerMemoryRefs.some(trigger => trigger.id === ref.id &&
     trigger.scope.owner === ref.scope.owner && trigger.scope.namespace === ref.scope.namespace && trigger.revision === ref.revision);
   if (!card.cited.has(ref.id)) return false;

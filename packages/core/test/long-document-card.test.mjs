@@ -138,6 +138,66 @@ test("Context Read with default Raw enabled packs the matching excerpt", async (
   assert.ok(result.diagnostics.budget.used <= maxTokens);
 });
 
+test("Context Read keeps a literal final sentence even when the query asks for the full card", async () => {
+  const sentence = "Look for the FULL MOON above the gate.";
+  const { card, service } = await captureGuide({ content: `${head}\n${firstLine.repeat(40)}\n${sentence}` });
+  const readExcerpt = async query => {
+    const { assembly } = await service.readContext(readSet, { ...readInput, query, raw: false });
+    assert.equal(assembly.items.length, 1);
+    assert.equal(assembly.items[0].ref.id, card.id);
+    const excerpt = assembly.items[0].body.slice(card.title.length + 1);
+    assert.ok(excerpt.length <= 1_500);
+    return excerpt;
+  };
+  assert.equal(await readExcerpt("  full moon  "), sentence);
+
+  const fallback = await readExcerpt("full seedlings");
+  assert.ok(fallback.startsWith(`${title}\n${firstLine}`));
+  assert.ok(!fallback.includes(sentence));
+});
+
+test("Context Read keeps the first literal match and ends on a code point boundary", async () => {
+  const line = "First marker [garden]".padEnd(1_499, "x");
+  const content = `${title}\n${firstLine.repeat(80)}\n${line}😀\nSecond marker [garden]\n${firstLine.repeat(50)}`;
+  const { card, service } = await captureGuide({ content });
+  const { assembly } = await service.readContext(readSet, { ...readInput, query: "marker [garden]", raw: false });
+  assert.equal(assembly.items.length, 1);
+  assert.equal(assembly.items[0].body, `${card.title}\n${line}`);
+});
+
+test("Context Read caps a literal match longer than the excerpt limit", async () => {
+  const prefix = "Orchids ".repeat(187) + "red";
+  const query = `${prefix}😀 are blooming.`;
+  const { card, service } = await captureGuide({ content: `${head}\n${firstLine.repeat(40)}\n${query}` });
+  const { assembly } = await service.readContext(readSet, { ...readInput, query, raw: false });
+  assert.equal(assembly.items.length, 1);
+  assert.equal(assembly.items[0].body, `${card.title}\n${prefix}`);
+});
+
+test("Context Read keeps a linked memory outside the excerpt with Raw on and off", async () => {
+  const query = "North plots are reserved";
+  const sentence = "Reserved plots require a permit.";
+  const { card, service, storage } = await captureGuide({ content: `${query}\n${firstLine.repeat(130)}\n${sentence}` });
+  const saved = await service.save(scope, sentence, { kind: "mcp", client: null, sessionId: null }, "fact");
+  assert.equal(saved.status, "saved");
+  const { id, revision } = saved.item;
+  const linked = await storage.uow.run(scope.owner, { pauseLock: true }, tx =>
+    storage.documentCards.linkMemories(tx, scope, card.id, [{ id, revision }]));
+  assert.deepEqual(linked, { status: "linked" });
+
+  for (const raw of [true, false]) {
+    const { assembly, diagnostics } = await service.readContext(readSet, { ...readInput, query, types: ["card", "memory"], raw });
+    assert.equal(diagnostics.coverage.raw, raw ? "included" : "unavailable");
+    const excerpt = assembly.items.find(item => item.ref?.id === card.id);
+    assert.ok(excerpt, `expected the card with raw=${raw}`);
+    assert.ok(excerpt.body.includes(query));
+    assert.ok(!excerpt.body.includes(sentence));
+    const memory = assembly.items.find(item => item.ref?.id === id);
+    assert.ok(memory, `expected the linked memory with raw=${raw}`);
+    assert.equal(memory.body, sentence);
+  }
+});
+
 test("Context Read packs a visible amendment with the long card excerpt", async () => {
   const { card, service, storage } = await captureGuide();
   const amendment = {
