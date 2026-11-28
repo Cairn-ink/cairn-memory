@@ -1,5 +1,6 @@
 import { CONTAINMENT_THRESHOLD, SUPPRESSION_DISTANCE } from "../decisions.mjs";
 import { validateSuppressionFact } from "../suppression-fact.mjs";
+import { forgetPassageMatcher } from "./legacy-passages.mjs";
 import {
   compareValidatedDigests, isValidFingerprint, isValidThreshold, shingleContainmentMatch, snapshotReader,
 } from "./withholds.mjs";
@@ -372,9 +373,11 @@ function blocksIncoming(fact, incoming, policy) {
 /**
  * `rowShingles` defaults to true. Set it to false for stores without row shingles to use
  * exact digests and enabled vectors for full text facts. Paraphrases that miss both can stay visible.
- * @param {StoredFact} storedFact @param {FactMatchRow} row @param {FactMatchPolicy} [policy] @returns {FactMatchResult}
+ * @param {StoredFact} storedFact @param {FactMatchRow} row @param {FactMatchPolicy} [policy]
+ * @param {string} [rawContent] Only for delivery withholding, since passage matches do not authorize erasure.
+ * @returns {FactMatchResult}
  */
-export function factHidesRow(storedFact, row, policy = {}) {
+export function factHidesRow(storedFact, row, policy = {}, rawContent) {
   try {
     const snapshot = matchReader();
     const fact = validateSuppressionFact(snapshot.fact(storedFact));
@@ -382,7 +385,10 @@ export function factHidesRow(storedFact, row, policy = {}) {
       fact.kind === "text" && fact.explicitSaveExemptAfterUs !== undefined);
     const rules = snapshot.policy(policy);
     if (!isValidPolicy(rules)) return "ineligible";
-    return hidesRow(fact, candidate, rules);
+    const result = hidesRow(fact, candidate, rules);
+    if (result === false && fact.kind === "text" && candidate.type === "raw" && typeof rawContent === "string" &&
+        forgetPassageMatcher(candidate.scope, [fact])?.(rawContent)) return true;
+    return result;
   } catch {
     return "ineligible";
   }

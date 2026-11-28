@@ -60,7 +60,7 @@ export function createRelationStores(port, matchFacts) {
     /** @type {Map<string, SupersessionView>} */
     const result = new Map(ids.map((id) => [id, { supersededBy: null, supersedes: [] }]));
     const rows = state.rows.get(scope.namespace);
-    const policy = matchFacts(state.facts, scope);
+    const policy = matchFacts(state.facts, scope, state.forgottenSources);
     for (const { previous, replacement } of state.relations.get(scope.namespace)?.supersessions.values() ?? []) {
       const predecessor = result.get(previous.id);
       const successor = result.get(replacement.id);
@@ -80,7 +80,7 @@ export function createRelationStores(port, matchFacts) {
     /** @type {Map<string, ConflictEdge[]>} */
     const result = new Map(ids.map((id) => [id, []]));
     const rows = state.rows.get(scope.namespace);
-    const policy = matchFacts(state.facts, scope);
+    const policy = matchFacts(state.facts, scope, state.forgottenSources);
     for (const { left, right, relation, source } of state.relations.get(scope.namespace)?.conflicts.values() ?? []) {
       const leftEdges = result.get(left.id);
       const rightEdges = result.get(right.id);

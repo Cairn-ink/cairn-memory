@@ -5,7 +5,7 @@ import { createFactMatcher } from "./fact-match.mjs";
 import { eraseRelations } from "./memory-relations.mjs";
 import { invalidateRationale } from "./rationale.mjs";
 import { addKeyedDigest, recordTextReplacement } from "./privacy.mjs";
-import { receiptAddressKey, receiptExcerptDenial, receiptIdentityKey } from "./receipt-read-safety.mjs";
+import { denyForgottenSource, receiptAddressKey, receiptExcerptDenial, receiptIdentityKey } from "./receipt-read-safety.mjs";
 import { advanceInspectEpoch, advanceRawInspectEpoch, copyPublicRow, dropMemoryPlacement } from "./unit-of-work.mjs";
 import {
   attachReceipts, copyContent, copyDuplicateBatch, copyMerge, copyReceipts, validateLimit, validateMemoryId,
@@ -217,7 +217,7 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
         const batch = prepareBatch();
         const selection = { owner: tx.owner, namespace: scope.namespace };
         const state = getState();
-        const policy = matchFacts(state.facts, selection);
+        const policy = matchFacts(state.facts, selection, state.forgottenSources);
         const namespace = state.rows.get(selection.namespace);
         const entries = entriesIn(namespace).filter(({ row }) => row.id !== editId);
         // The synchronous scan processes only adapter-owned rows and queries.
@@ -260,7 +260,7 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
         const { nearDistance, excludeId } = options;
         const state = getState();
         const selection = { owner: tx.owner, namespace: scope.namespace };
-        const policy = matchFacts(state.facts, selection);
+        const policy = matchFacts(state.facts, selection, state.forgottenSources);
         const rows = entriesIn(state.rows.get(selection.namespace))
           .filter((entry) => entry.row.id !== excludeId && !policy.hides(entry)).map(({ row }) => row);
         return matches(rows, batch, nearDistance);
@@ -304,7 +304,7 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
           if (content.textHash === row.textHash) return { outcome: "unchanged", revision: row.revision };
 
           const digests = await rowDigests(tx.owner, content);
-          const policy = matchFacts(state.facts, { owner: tx.owner, namespace });
+          const policy = matchFacts(state.facts, { owner: tx.owner, namespace }, state.forgottenSources);
           if (entriesIn(entries).some((other) => other.row.id !== id && other.row.textHash === content.textHash &&
             !policy.hides(other))) {
             throw new CoreError("memory_conflict");
@@ -337,6 +337,12 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
       });
     },
 
+    async receiptSourcesForForget(tx, scope, id) {
+      if (tx.readOnly) throw new CoreError("internal_error");
+      return port(tx, scope, false, state => (state.rows.get(scope.namespace)?.get(id)?.receipts ?? [])
+        .map(({ client, sessionId, messageId }) => ({ client, sessionId, messageId })), true);
+    },
+
     async erase(tx, scope, id) {
       return port.write(tx, scope, true, () => {
         validateMemoryId(id);
@@ -347,10 +353,11 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
           const entries = state.rows.get(namespace);
           const entry = entries?.get(id);
           if (!entries || !entry) return false;
+          for (const receipt of entry.receipts) denyForgottenSource(state, namespace, receipt);
           if (capabilities.inspect || capabilities.contextRead) {
             // Retain only opaque suppression coordinates before erasing the source links.
             for (const receipt of entry.receipts) {
-              state.receiptDenials.add(await receiptAddressKey(namespace, receipt));
+              state.receiptDenials.add(receiptAddressKey(namespace, receipt));
               const key = entry.receiptKeys?.get(receipt);
               if (key) state.receiptDenials.add(JSON.stringify([namespace, key]));
             }
@@ -378,7 +385,7 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
         validateLimit(limit);
         const after = cursor === null ? null : decodeCursor(cursor);
         const selection = { owner: tx.owner, namespace: scope.namespace };
-        const policy = matchFacts(state.facts, selection);
+        const policy = matchFacts(state.facts, selection, state.forgottenSources);
         const rows = entriesIn(state.rows.get(selection.namespace))
           .filter((entry) => (!after || newestFirst(entry.row, after) > 0) && !policy.hides(entry))
           .map(({ row }) => row).sort(newestFirst);

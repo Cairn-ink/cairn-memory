@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { CoreError, receiptExcerpt } from "@cairn-ink/core";
-import { receiptAddressDenial, receiptExcerptDenial, receiptIdentityDenial, receiptIdentityKey } from "./receipt-identity.mjs";
+import { forgottenReceiptAddressDenial, receiptAddressDenial, receiptExcerptDenial, receiptIdentityDenial, receiptIdentityKey } from "./receipt-identity.mjs";
 import { invalidInput, ownerKey, scopeKey, writeTime } from "./storage-values.mjs";
 
 /** @import { TextDigest } from "@cairn-ink/core" */
@@ -96,6 +96,20 @@ export function readReceipts(db, scope, id) {
       decodeStoredReceipt(body, legacy_receipt_key));
 }
 
+/** @param {Connection} db @param {Scope} scope @param {string} id
+ * @param {import("./suppressions.mjs").SessionHasher} [lineageHash] */
+export function receiptSourceAddresses(db, scope, id, lineageHash) {
+  return readReceipts(db, scope, id).flatMap(receipt => {
+    const { client, sessionId, messageId, role, occurredAtMs, legacyReceiptKey, legacy } = receipt;
+    const address = { client, sessionId, messageId, role, occurredAtMs };
+    if (!lineageHash) return [address];
+    const sessions = legacyReceiptKey !== undefined && legacy?.spans?.length
+      ? new Set(legacy.spans.map(span => span.sessionId)) : [sessionId];
+    return Array.from(sessions, spanSession => ({ ...address, messageKey: messageId,
+      sessionKeyHash: lineageHash(scope, client, spanSession) }));
+  });
+}
+
 /** @param {Connection} db @param {Scope} scope @param {string} id */
 export function clearReceipts(db, scope, id) {
   db.prepare("DELETE FROM cairn_receipts WHERE owner_id = ? AND namespace_key = ? AND memory_id = ?")
@@ -150,6 +164,7 @@ export function suppressReceiptSources(db, scope, id, text) {
     const receipt = /** @type {import("./receipt-identity.mjs").StoredReceipt} */ (decodeJson(body));
     const key = receipt.receiptKey ?? legacy_receipt_key;
     insert.run(...scopeKey(scope), receiptAddressDenial(receipt));
+    insert.run(...scopeKey(scope), forgottenReceiptAddressDenial(receipt));
     if (typeof key === "string") insert.run(...scopeKey(scope), receiptIdentityDenial(key));
     scrubAttestedReceipts(db, scope, receipt, receipt.messageId);
   }

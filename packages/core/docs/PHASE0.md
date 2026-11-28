@@ -1643,3 +1643,24 @@ It omits `tombstoned` refusals and is empty when no put writes or keeps a card.
 Replaying a completed event with `document: true` returns `duplicate` with no
 result. Runs with `document` omitted or `false` retain existing
 routing, embedding and replay behavior and omit `result.cards`.
+
+## Addendum 41 — Memory visibility after source forget
+
+When a forget-origin fact withholds or purges a Raw source message, the
+adapter records a denial for its `(client, sessionId, messageId)` tuple in
+the owner and namespace of the forget. Purge includes deletion from the
+archive and blanking a capture ledger copy. A read-time match can deny a
+source while retaining its Raw text. Forgetting a memory denies the tuples
+named by that memory's receipts, including when the Raw text has already
+been removed.
+
+Every memory read applies these denials, including export, recall, find,
+read by ID, Context Read, Inspect and retrieval candidate selection. One
+denied receipt is enough to hide the entire memory. The adapter errs on the
+side of hiding when it cannot rule out the forget match, including when
+other receipts cite retained sources. An unrelated message in the same
+session is outside a tuple denial.
+
+Raw-only deletion and retention do not create memory source denials. This
+includes conversation deletion and session erasure without a forget fact.
+Edit-origin facts keep their existing behavior.

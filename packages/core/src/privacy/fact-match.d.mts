@@ -79,7 +79,7 @@ export interface FactMatchIncoming {
 export declare function placeholderReceipt(receipt: unknown): boolean;
 
 /** An ineligible comparison provides no permission to reveal the row. */
-export declare function factHidesRow(storedFact: StoredFact, row: FactMatchRow, policy?: FactMatchPolicy): FactMatchResult;
+export declare function factHidesRow(storedFact: StoredFact, row: FactMatchRow, policy?: FactMatchPolicy, rawContent?: string): FactMatchResult;
 
 declare const preparedRowMatchFact: unique symbol;
 export interface PreparedRowMatchFact {

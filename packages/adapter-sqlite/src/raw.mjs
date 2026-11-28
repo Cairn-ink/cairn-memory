@@ -214,7 +214,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         const selection = { owner: tx.owner, namespace: scope.namespace };
         /** @type {DocumentCardSourceMessage[]} */
         const erased = [];
-        const counts = purgeRawMessages(db, selection, purgeFacts(selection, supplied), hashSession, source => {
+      const { denied, ...counts } = purgeRawMessages(db, selection, purgeFacts(selection, supplied), hashSession, source => {
           erased.push(source);
           onDelete?.(source);
         }, purgeCards && (source => {
@@ -222,7 +222,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
           if (!readRawRow(db, selection, session, source.messageId)) erased.push(source);
         }));
         purgeCards?.(db, tx, selection, erased);
-        return changed(db, tx, selection, counts);
+        return changed(db, tx, selection, counts, denied);
       });
     },
   };

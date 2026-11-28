@@ -70,7 +70,7 @@ export function rawFactPolicy(scope, session, facts, hashSession) {
     hides(message) {
       if (facts.length === 0) return false;
       const candidate = evidence(scope, session, message, sessionKeyHash, withText);
-      return facts.some(stored => match(stored, candidate) !== false);
+      return facts.some(stored => factHidesRow(stored, candidate, { rowShingles: false }, message.content) !== false);
     },
 
     /** @param {CaptureMessage} message */

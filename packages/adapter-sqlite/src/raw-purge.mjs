@@ -1,7 +1,7 @@
 import { decodeJson, scrubAttestedReceipts } from "./memory-rows.mjs";
 import { rawFactPolicy } from "./raw-facts.mjs";
 import { decodeRawRow, rawSessionKey, rawSessionWhere } from "./raw-rows.mjs";
-import { receiptAddressDenial } from "./receipt-identity.mjs";
+import { forgottenReceiptAddressDenial, receiptAddressDenial } from "./receipt-identity.mjs";
 import { scopeKey } from "./storage-values.mjs";
 
 /** @import { StoredFact } from "@cairn-ink/core" */
@@ -63,16 +63,22 @@ export function eraseRawSessions(db, scope, sessions) {
  * @param {(source: DocumentCardSourceMessage) => void} [onBlank]
  */
 export function purgeRawMessages(db, scope, facts, hashSession, onDelete, onBlank) {
-  if (!facts.length) return { rawDeleted: 0, ledgerBlanked: 0 };
+  if (!facts.length) return { rawDeleted: 0, ledgerBlanked: 0, denied: false };
   const rows = db.prepare(`SELECT * FROM cairn_raw_messages WHERE owner_id = ? AND namespace_key = ?`)
     .all(...scopeKey(scope));
   const remove = db.prepare(`DELETE FROM cairn_raw_messages WHERE ${rawSessionWhere} AND message_key = ?`);
   const suppress = receiptSourceDenier(db, scope);
+  const forget = facts.filter(({ fact }) => fact.origin === "forget");
+  const denyForgotten = receiptSourceDenier(db, scope, true);
   const matches = (/** @type {Session} */ session, /** @type {CaptureMessage} */ message) =>
     rawFactPolicy(scope, session, facts, hashSession).purges(message);
   let rawDeleted = 0;
+  let denied = false;
   for (const row of rows) {
     const decoded = decodeRawRow(row);
+    if (forget.length && rawFactPolicy(scope, decoded, forget, hashSession).hides(decoded.message)) {
+      denied = denyForgotten(decoded, decoded.message.id) || denied;
+    }
     if (matches(decoded, decoded.message)) {
       suppress(decoded, decoded.message.id);
       scrubAttestedReceipts(db, scope, decoded, decoded.message.id);
@@ -83,13 +89,33 @@ export function purgeRawMessages(db, scope, facts, hashSession, onDelete, onBlan
       onDelete?.({ client: decoded.client, sessionId: decoded.sessionId, messageId: decoded.message.id });
     }
   }
-  return { rawDeleted, ledgerBlanked: scrubOutbox(db, scope, matches, undefined, onBlank) };
+  const ledgerBlanked = scrubOutbox(db, scope, (session, message) => {
+    if (forget.length && rawFactPolicy(scope, session, forget, hashSession).purges(message)) {
+      denied = denyForgotten(session, message.id) || denied;
+    }
+    return matches(session, message);
+  }, undefined, onBlank);
+  return { rawDeleted, ledgerBlanked, denied };
 }
 
-/** @param {Connection} db @param {Scope} scope */
-function receiptSourceDenier(db, scope) {
+/** @param {Connection} db @param {Scope} scope @param {StoredFact} stored @param {SessionHasher} hashSession */
+export function denyWithheldRaw(db, scope, stored, hashSession) {
+  if (stored.fact.origin !== "forget" || stored.fact.kind === "identity") return;
+  const rows = db.prepare("SELECT * FROM cairn_raw_messages WHERE owner_id = ? AND namespace_key = ?");
+  const deny = receiptSourceDenier(db, scope, true);
+  for (const row of rows.iterate(...scopeKey(scope))) {
+    const source = decodeRawRow(row);
+    if (rawFactPolicy(scope, source, [stored], hashSession).hides(source.message)) deny(source, source.message.id);
+  }
+}
+
+/** @param {Connection} db @param {Scope} scope @param {boolean} [forget] */
+function receiptSourceDenier(db, scope, forget = false) {
   const insert = db.prepare("INSERT INTO cairn_legacy_denials VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
   const keys = scopeKey(scope);
-  return (/** @type {Session} */ session, /** @type {string} */ messageId) =>
-    insert.run(...keys, receiptAddressDenial({ ...session, messageId }));
+  return (/** @type {Session} */ session, /** @type {string} */ messageId) => {
+    const source = { ...session, messageId };
+    const fingerprint = forget ? forgottenReceiptAddressDenial(source) : receiptAddressDenial(source);
+    return Number(insert.run(...keys, fingerprint).changes) > 0;
+  };
 }

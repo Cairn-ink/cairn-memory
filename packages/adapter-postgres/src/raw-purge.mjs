@@ -5,7 +5,10 @@ import {
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { decodeRequest, hostedTime, jsonbSource, pgText } from "./capture-input.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
+import { namespaceKey } from "./memory-input.mjs";
+import { FORGOTTEN_SOURCE_MARKER } from "./memory-rows.mjs";
 import { conversationSessions } from "./raw-session.mjs";
+import { createRawFactVisibility } from "./raw-visibility.mjs";
 
 /** @import { Scope } from "../../core/src/ports/common.d.ts" */
 /** @import { PassageFingerprint, RawSourceTuple } from "../../core/src/ports/privacy.d.ts" */
@@ -17,6 +20,7 @@ import { conversationSessions } from "./raw-session.mjs";
 /** @typedef {{client: string, sessionId: string}} Session */
 /** @typedef {Session & {messageId?: string}} SourceAddress */
 /** @typedef {Session & {messageId: string}} MessageAddress */
+/** @typedef {Pick<RawOptions, "fingerprintKeys" | "hashSessionKey">} FactOptions */
 /** @typedef {{id: string, content: string, occurred_at?: string, normalized_empty?: true,
  *   legacy_fingerprint?: {text_hmac: string, key_id: string, shingles: string[]}, document_ill_formed?: true}} LedgerMessage */
 
@@ -116,24 +120,78 @@ export async function dropSourceQuantities(query, scope, addresses) {
   return result.changed;
 }
 
-/** @param {Query} query @param {Scope} scope @param {readonly StoredFact<TextFact>[]} facts
- * @param {RawOptions["fingerprintKeys"]} fingerprintKeys @param {RawSourceTuple[]} [deletedSources]
- * @param {MessageAddress[]} [ledgerSources] */
-export async function purgeRawText(query, scope, facts, fingerprintKeys, deletedSources, ledgerSources) {
-  if (!facts.length) return { rawDeleted: 0, ledgerBlanked: 0, ledgerChanged: false };
-  const keys = await fingerprintKeys?.(scope.owner) ?? [];
-  /** @param {LedgerMessage} message */
-  const matches = ({ content, legacy_fingerprint }) => definitelyWithheld(content, legacy_fingerprint, keys, facts, scope);
-  let rawDeleted = 0;
+/** @param {Query} query @param {Scope} scope */
+async function* rawBatches(query, scope) {
   /** @type {string | null} */
   let after = null;
   for (;;) {
-    const { rows } = await query(`SELECT id, content FROM raw_messages
-      WHERE user_id = $1 AND ($2::text IS NULL OR id > $2)
+    const { rows } = await query(`SELECT r.id, r.content, ${RAW_SOURCE_COLUMNS} FROM raw_messages r
+      WHERE r.user_id = $1 AND ($2::text IS NULL OR r.id > $2)
       ORDER BY id LIMIT 100`, [scope.owner, after]);
-    if (!rows.length) break;
+    if (!rows.length) return;
+    yield rows;
+    after = rows.at(-1).id;
+  }
+}
+
+/** @param {Query} query @param {Scope} scope @param {readonly MessageAddress[]} sources */
+export async function denyForgottenSources(query, scope, sources) {
+  if (!sources.length) return false;
+  const addresses = sources.map(({ client, sessionId, messageId }) => ({ client, sessionId, messageId }));
+  // Reserve a non-memory ID per namespace. The existing forgotten_at
+  // tombstones still govern Raw replay and receipt delivery.
+  const marker = FORGOTTEN_SOURCE_MARKER + (namespaceKey(scope.namespace, true) ?? "");
+  const { rows } = await query(`INSERT INTO core_memory_receipts
+      (user_id, memory_id, client, session_id, message_id, role)
+    SELECT $1, $3, p.client, p."sessionId", p."messageId", 'user'
+    FROM jsonb_to_recordset($2::jsonb) AS p(client text, "sessionId" text, "messageId" text)
+    ON CONFLICT DO NOTHING RETURNING 1`, [scope.owner, JSON.stringify(addresses), marker]);
+  return rows.length > 0;
+}
+
+/** @param {Scope} scope @param {readonly StoredFact[]} facts @param {FactOptions} options */
+function forgetVisibility(scope, facts, { hashSessionKey, fingerprintKeys }) {
+  return createRawFactVisibility(scope, facts, { hashSessionKey,
+    fingerprintKeys: async owner => (await fingerprintKeys?.(owner) ?? []).map(({ key }) => key),
+  });
+}
+
+/** @param {Query} query @param {Scope} scope @param {StoredFact} stored @param {FactOptions} options */
+export async function denyWithheldRaw(query, scope, stored, options) {
+  if (scope.namespace !== null || stored.fact.origin !== "forget" || stored.fact.kind === "identity") return;
+  const visible = forgetVisibility(scope, [stored], options);
+  for await (const rows of rawBatches(query, scope)) {
+    const denied = [];
+    for (const row of rows) if (!await visible(row)) denied.push(row);
+    await denyForgottenSources(query, scope, denied);
+  }
+}
+
+/** @param {Query} query @param {Scope} scope @param {readonly StoredFact<TextFact>[]} facts
+ * @param {FactOptions} options @param {RawSourceTuple[]} [deletedSources]
+ * @param {MessageAddress[]} [ledgerSources] */
+export async function purgeRawText(query, scope, facts, options, deletedSources, ledgerSources) {
+  if (!facts.length) return { rawDeleted: 0, ledgerBlanked: 0, ledgerChanged: false, denied: false };
+  const keys = await options.fingerprintKeys?.(scope.owner) ?? [];
+  /** @param {LedgerMessage} message */
+  const matches = ({ content, legacy_fingerprint }) => definitelyWithheld(content, legacy_fingerprint, keys, facts, scope);
+  const forget = facts.filter(({ fact }) => fact.origin === "forget");
+  const visible = forgetVisibility(scope, forget, { ...options, fingerprintKeys: () => keys });
+  /** @type {(message: LedgerMessage) => Promise<boolean>} */
+  const forgetMatches = forget.length === facts.length ? matches
+    : ({ content, legacy_fingerprint }) => definitelyWithheld(content, legacy_fingerprint, keys, forget, scope);
+  let rawDeleted = 0;
+  let denied = false;
+  for await (const rows of rawBatches(query, scope)) {
     const ids = [];
-    for (const row of rows) if (await matches(row)) ids.push(row.id);
+    const withheld = [];
+    for (const row of rows) {
+      const purge = await matches(row);
+      if (purge) ids.push(row.id);
+      if (forget.length && ((purge && (forgetMatches === matches || await forgetMatches(row))) ||
+          !await visible(row))) withheld.push(row);
+    }
+    denied = await denyForgottenSources(query, scope, withheld) || denied;
     if (ids.length) {
       const { rows: deleted } = await query(`DELETE FROM raw_messages${deletedSources ? " r" : ""}
         WHERE user_id = $1 AND id = ANY($2::text[])
@@ -143,9 +201,15 @@ export async function purgeRawText(query, scope, facts, fingerprintKeys, deleted
       deletedSources?.push(...deleted);
       await dropSourceQuantities(query, scope, deleted);
     }
-    after = rows.at(-1).id;
   }
-  return { rawDeleted, ...await scrubLedger(query, scope, [], { matches, ledgerSources }) };
+  /** @type {MessageAddress[]} */
+  const forgottenLedger = [];
+  const scrubbed = await scrubLedger(query, scope, [], { matches, ledgerSources,
+    forgetMatches: forget.length ? forgetMatches : undefined,
+    forgottenLedger,
+  });
+  denied = await denyForgottenSources(query, scope, forgottenLedger) || denied;
+  return { rawDeleted, ...scrubbed, denied };
 }
 
 /** @param {Query} query @param {Run} run @param {Scope} scope @param {string} memoryId
@@ -185,8 +249,9 @@ export async function eraseReceiptRaw(query, run, scope, memoryId, purgeCards) {
 
 /** @param {Query} query @param {Scope} scope @param {readonly Session[]} sessions
  * @param {{matches?: (message: LedgerMessage) => boolean | Promise<boolean>, messageIds?: Map<string, Set<string>>,
- *   ledgerSources?: MessageAddress[]}} [options] */
-export async function scrubLedger(query, scope, sessions, { matches, messageIds, ledgerSources } = {}) {
+ *   ledgerSources?: MessageAddress[], forgetMatches?: (message: LedgerMessage) => Promise<boolean>,
+ *   forgottenLedger?: MessageAddress[]}} [options] */
+export async function scrubLedger(query, scope, sessions, { matches, messageIds, ledgerSources, forgetMatches, forgottenLedger } = {}) {
   const targets = JSON.stringify(sessions.map(({ client, sessionId }) => ({ client, session_id: sessionId })));
   let ledgerBlanked = 0;
   let ledgerChanged = false;
@@ -218,7 +283,11 @@ export async function scrubLedger(query, scope, sessions, { matches, messageIds,
         if (selected) {
           if (message.content !== "") {
             // Outbox IDs can escape characters that a ledger source's text column cannot store.
-            if (matches && pgText(messageId)) removed.push({ client, sessionId: session_id, messageId });
+            if (matches && pgText(messageId)) {
+              const source = { client, sessionId: session_id, messageId };
+              removed.push(source);
+              if (forgetMatches === matches || await forgetMatches?.(message)) forgottenLedger?.push(source);
+            }
             message.content = "";
             ledgerBlanked++;
             changed = true;

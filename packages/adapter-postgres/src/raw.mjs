@@ -298,12 +298,13 @@ export function createPostgresRawPorts(options) {
           const deletedSources = includeDeletedSources || purgeCards ? [] : undefined;
           /** @type {import("./raw-purge.mjs").MessageAddress[] | undefined} */
           const ledgerSources = purgeCards ? [] : undefined;
-          const { rawDeleted, ledgerBlanked, ledgerChanged } = await purgeRawText(query, target, selected, fingerprintKeys,
+          const { rawDeleted, ledgerBlanked, ledgerChanged, denied } = await purgeRawText(query, target, selected,
+            { fingerprintKeys, hashSessionKey },
             deletedSources, ledgerSources);
           if (purgeCards && deletedSources && ledgerSources) {
             await purgeCards(query, run, target, [...deletedSources, ...ledgerSources]);
           }
-          if (rawDeleted || ledgerChanged) await advanceIndex(query, target.owner, run);
+          if (rawDeleted || ledgerChanged || denied) await advanceIndex(query, target.owner, run);
           return { rawDeleted, ledgerBlanked, ...(includeDeletedSources && { deletedSources }) };
         };
       });

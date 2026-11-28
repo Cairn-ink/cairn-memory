@@ -138,6 +138,29 @@ export function memoryReceiptSourcesSql(ids) {
   return `SELECT memory_id, client, session_id AS "sessionId" ${activeReceiptsSql(ids)}`;
 }
 
+export const FORGOTTEN_SOURCE_MARKER = ":forgotten-source:";
+
+/** @param {string} memory SQL alias for a memory row. */
+export function memorySourceDenied(memory) {
+  const sameAddress = `(denied.user_id, denied.client, denied.session_id, denied.message_id) =
+    (receipt.user_id, receipt.client, receipt.session_id, receipt.message_id)`;
+  return `EXISTS (
+    SELECT 1 FROM
+      core_memory_receipts receipt
+    WHERE receipt.user_id = ${memory}.user_id AND receipt.memory_id = ${memory}.id AND receipt.forgotten_at IS NULL
+      AND (EXISTS (SELECT 1 FROM
+        core_memory_receipts denied WHERE ${sameAddress}
+        AND denied.memory_id = '${FORGOTTEN_SOURCE_MARKER}' || COALESCE(${memory}.core_namespace, ''))
+      OR (${memory}.core_namespace IS NULL AND EXISTS (SELECT 1 FROM
+        core_memory_receipts denied WHERE ${sameAddress} AND denied.forgotten_at IS NOT NULL))))`;
+}
+
+/** @param {string} ids SQL expression returning the selected memory IDs as text[]. */
+export function deniedMemorySourcesSql(ids) {
+  return `SELECT m.id AS memory_id FROM memories m
+    WHERE m.user_id = $1 AND m.id = ANY(${ids}) AND ${memorySourceDenied("m")}`;
+}
+
 /** @param {string} ids SQL expression returning the selected memory IDs as text[].
  * @param {string} [limit] SQL expression limiting the returned receipts.
  * @param {boolean} [delivery] Exclude addresses withdrawn by a forgotten sharer. */

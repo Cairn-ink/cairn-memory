@@ -32,7 +32,10 @@ export interface SuppressionStore {
    * created:false. Different incarnation in the slot → throws fact_conflict (tx rolls back).
    * A new fact advances the owner epoch by exactly 1.
    */
-  writeFact(tx: Tx, fact: SuppressionFact, incarnation: string): Promise<{ factId: string; epoch: bigint; createdAtMs: number; created: boolean }>;
+  writeFact(tx: Tx, fact: SuppressionFact, incarnation: string, options?: {
+    /** The caller will pass this text fact to raw.purgeWithheld in the same transaction. */
+    rawPurgeFollows?: boolean;
+  }): Promise<{ factId: string; epoch: bigint; createdAtMs: number; created: boolean }>;
   /**
    * For capture, returns live text facts with their shingle evidence, in `passages`,
    * filtered only by owner/namespace and by a definite false from core's own capture matcher.
