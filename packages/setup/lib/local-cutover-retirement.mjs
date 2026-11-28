@@ -4,7 +4,7 @@ import { parseStrictJSON, removeCutoverDirectory } from './local-descriptor.mjs'
 import { cutoverImport } from './local-cutover-runtime.mjs';
 
 const { privateList, privateRead, privateRemove, privateWrite, syncDirectory } = await cutoverImport('state');
-const { assertPrivateDirectory, entry, pinColdFile, privateFile } = await cutoverImport('paths');
+const { assertPrivateDirectory, entry, pinColdFile, privateFile, privateLocation } = await cutoverImport('paths');
 
 const phases = ['staging', 'exchanging', 'sealed', 'reclaimed', 'active'];
 const pathFor = maintenance => join(maintenance, 'activation.json');
@@ -12,6 +12,26 @@ const retiredFor = ({ sourcePath, attemptId }) => join(dirname(sourcePath), '.ca
 const tombstone = 'Cairn local store migrated. This path is retired.\n';
 const inode = info => info && [info.dev, info.ino].join(':');
 const fenceState = { privateList, privateRead, privateWrite };
+
+export function assertPrivateCutoverSource(source, cutover, receipt) {
+  if (privateLocation(source).path !== source) throw refuse('cutover_unsafe_path');
+  const retired = receipt && retiredFor(cutover);
+  // macOS can resume with the same private legacy inode linked at both names.
+  if (receipt?.phase === 'exchanging' && process.platform === 'darwin') {
+    const linked = entry(source);
+    if (linked?.nlink === 2n && inode(linked) === receipt.source) {
+      localCutoverExclusion().assertLinked(source, retired, receipt);
+      return;
+    }
+  }
+  const current = privateFile(source);
+  // After exchange the registered name is a tombstone. Check the legacy
+  // inode as long as it still exists, including before resuming its removal.
+  if (receipt && inode(current) !== receipt.source &&
+      (receipt.phase === 'exchanging' || receipt.phase === 'sealed' && entry(retired))) {
+    if (inode(privateFile(retired)) !== receipt.source) throw refuse('cutover_activation_changed');
+  }
+}
 
 export async function readActivation(maintenance, cutover) {
   const text = await privateRead(pathFor(maintenance), { missing: true });
