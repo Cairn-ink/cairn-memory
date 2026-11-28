@@ -1582,9 +1582,11 @@ pairs intact. Bodies up to 4,000 units retain the same embedding text and
 search text version.
 
 Context Read renders a document card body over 4,000 UTF-16 units as a
-query-selected excerpt of at most 1,500 UTF-16 units. The excerpt includes the
-first case-insensitive literal match of the trimmed query when one exists. If
-that match exceeds the excerpt limit, the excerpt starts at the match and ends
-on a code point boundary. Linked memories remain eligible for their own items
+query-selected excerpt. When the trimmed query occurs as a case-insensitive
+literal, the excerpt is a window of at most 350 UTF-16 units that starts at
+the first match's line (or at the match when the line is too long) and ends on
+a complete line when one ends inside the window. A match longer than the window
+is cut on a code point boundary. Without a literal match, the piece selector
+chooses an excerpt of at most 1,500 UTF-16 units. Linked memories remain eligible for their own items
 when the card is excerpted. Amendments and budgets apply to the excerpt.
 Reading a card by ID returns the full body.

@@ -157,7 +157,7 @@ test("Context Read keeps a literal final sentence even when the query asks for t
 });
 
 test("Context Read keeps the first literal match and ends on a code point boundary", async () => {
-  const line = "First marker [garden]".padEnd(1_499, "x");
+  const line = "First marker [garden]".padEnd(349, "x");
   const content = `${title}\n${firstLine.repeat(80)}\n${line}😀\nSecond marker [garden]\n${firstLine.repeat(50)}`;
   const { card, service } = await captureGuide({ content });
   const { assembly } = await service.readContext(readSet, { ...readInput, query: "marker [garden]", raw: false });
@@ -165,13 +165,27 @@ test("Context Read keeps the first literal match and ends on a code point bounda
   assert.equal(assembly.items[0].body, `${card.title}\n${line}`);
 });
 
-test("Context Read caps a literal match longer than the excerpt limit", async () => {
-  const prefix = "Orchids ".repeat(187) + "red";
+test("Context Read caps a literal match longer than the match window", async () => {
+  const prefix = "Orchids ".repeat(43) + "reddd";
   const query = `${prefix}😀 are blooming.`;
   const { card, service } = await captureGuide({ content: `${head}\n${firstLine.repeat(40)}\n${query}` });
   const { assembly } = await service.readContext(readSet, { ...readInput, query, raw: false });
   assert.equal(assembly.items.length, 1);
   assert.equal(assembly.items[0].body, `${card.title}\n${prefix}`);
+});
+
+test("a literal match near the top fits a tight budget with Raw on and off", async () => {
+  const filler = Array.from({ length: 140 }, (_, index) => `Row ${index} of the seed list.`).join("\n");
+  const content = `${title}\n${detail}\n${filler}`.padEnd(5_102, "x");
+  assert.ok(content.length > 4_000);
+  const { card, service } = await captureGuide({ content });
+  for (const raw of [true, false]) {
+    const { assembly } = await service.readContext(readSet,
+      { ...readInput, raw, budget: { maxTokens: 120, maxItems: 1 } });
+    const item = assembly.items.find(entry => entry.ref?.id === card.id);
+    assert.ok(item, `raw=${raw}`);
+    assert.ok(item.body.includes(detail));
+  }
 });
 
 test("Context Read keeps a linked memory outside the excerpt with Raw on and off", async () => {
