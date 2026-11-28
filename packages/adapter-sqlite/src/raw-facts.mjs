@@ -50,6 +50,10 @@ function evidence(scope, session, { id, content = "", occurredAtMs }, sessionKey
   };
 }
 
+// Bounds for matching a forgotten text against runs of consecutive sentences.
+const MAX_SENTENCE_RUN = 8;
+const MAX_RUN_UNITS = 1_500;
+
 /** Sentence spans in order, using the document-card boundaries within each line.
  * @param {string} content @returns {Array<[number, number]>} */
 function sentenceSpans(content) {
@@ -117,6 +121,8 @@ export function rawFactPolicy(scope, session, facts, hashSession) {
       const matchesSpan = (text) => {
         const span = text.trim();
         if (!span || seen.has(span)) return false;
+        // A span that normalizes to nothing (for example only control characters) never matches.
+        if (!normalizeForHash(cleanContent(span))) return false;
         seen.add(span);
         return exactDigests(span).some(({ value }) => digests.has(value));
       };
@@ -124,12 +130,14 @@ export function rawFactPolicy(scope, session, facts, hashSession) {
       for (const line of content.split(/\r\n?|[\n\u2028\u2029]/u)) {
         if (matchesSpan(line)) return true;
       }
-      // Single sentences, then windows of 2 and 3 consecutive sentences, so a
-      // forgotten text that spans a sentence or line break is still matched.
+      // Single sentences, then runs of consecutive sentences (also across line
+      // breaks), so a forgotten text of several sentences is still matched.
+      // A run stops at MAX_SENTENCE_RUN sentences or MAX_RUN_UNITS units.
       const spans = sentenceSpans(content);
-      for (let size = 1; size <= 3; size++) {
-        for (let first = 0; first + size <= spans.length; first++) {
-          if (matchesSpan(content.slice(spans[first][0], spans[first + size - 1][1]))) return true;
+      for (let first = 0; first < spans.length; first++) {
+        for (let last = first; last < spans.length && last - first < MAX_SENTENCE_RUN; last++) {
+          if (spans[last][1] - spans[first][0] > MAX_RUN_UNITS) break;
+          if (matchesSpan(content.slice(spans[first][0], spans[last][1]))) return true;
         }
       }
       return false;
