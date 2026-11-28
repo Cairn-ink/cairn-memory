@@ -1,7 +1,7 @@
 import { constants } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { readFile, lstat, stat, access, mkdir, open, readdir, rm } from 'node:fs/promises';
-import { basename, dirname, join, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { availableClient, codexHome, withCodexInspectionEnvironment, codexEnvironmentCause, snapshot } from './codex.mjs';
 import { installEngine, engineIdFor, engineBaseId } from './local-engine.mjs';
@@ -35,7 +35,22 @@ async function hasDeferredCutover(root, descriptor) {
 }
 async function absentCutoverStore(path) {
   try {
-    if (await exists(path) || /^\.cairn-(?:cutover|retired)-/u.test(basename(path))) return false;
+    if (resolve(path) !== path || await exists(path) || /^\.cairn-(?:cutover|retired)-/u.test(basename(path))) return false;
+    let missing = path;
+    let parent = dirname(missing);
+    while (!await exists(parent)) {
+      missing = parent;
+      parent = dirname(missing);
+    }
+    if (missing !== path) {
+      // The legacy engine creates missing directories on its first store open.
+      // A missing first component also rules out the store and its companions.
+      const { directory } = await cutoverImport('files');
+      const before = await directory(parent);
+      if (await exists(missing)) return false;
+      const after = await directory(parent);
+      return before.device === after.device && before.inode === after.inode && !await exists(missing);
+    }
     const { privateLocation } = await cutoverImport('paths');
     const location = privateLocation(path);
     if (location.path !== path) return false;

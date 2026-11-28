@@ -1,20 +1,31 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmod, cp, lstat, mkdir, readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { openMemoryCore } from '../../../core/index.mjs';
 import { initLocalRawStore } from '../../../integrations/client/raw/local-setup-init.mjs';
 import { captureSettings } from '../lib/local-capture.mjs';
-import { readDescriptor, withLocalLock, writeDescriptor } from '../lib/local-descriptor.mjs';
+import { readDescriptor, vectorArguments, withLocalLock, writeDescriptor } from '../lib/local-descriptor.mjs';
 import { engineIdFor } from '../lib/local-engine.mjs';
 import { legacyFixture, linux, operator, setup } from './local-cutover-fix-support.mjs';
 
-async function unopenedInstall(t, version) {
+async function unopenedInstall(t, version, relativePath) {
   const fixture = await legacyFixture(t);
   await unlink(fixture.database);
   await withLocalLock(fixture.root, async () => {
     const descriptor = await readDescriptor(fixture.root);
+    if (relativePath) {
+      fixture.database = join(fixture.parent, relativePath);
+      descriptor.database.path = fixture.database;
+      const { vector } = descriptor.clients.claude;
+      vector.databasePath = fixture.database;
+      const path = join(fixture.home, '.claude.json');
+      const config = JSON.parse(await readFile(path, 'utf8'));
+      config.mcpServers['cairn-local'].args = vectorArguments(fixture.root, vector);
+      await writeFile(path, JSON.stringify(config));
+    }
     descriptor.installerVersion = version;
     await writeDescriptor(fixture.root, descriptor);
     await writeFile(join(fixture.root, 'capture-settings.json'), JSON.stringify({
@@ -23,6 +34,47 @@ async function unopenedInstall(t, version) {
   });
   return fixture;
 }
+
+for (const [label, relativePath] of [['missing parent', 'external/store.sqlite'],
+  ['missing grandparent', 'external/nested/store.sqlite']]) {
+  test(`setup defers an unopened 0.6.12 external store with a ${label}`, linux, async t => {
+    const fixture = await unopenedInstall(t, '0.6.12', relativePath);
+    await stageEngineForReuse(fixture.root);
+    assert.match(operator(fixture, [...setup, '--no-capture']), /Local memory setup complete/u);
+    const descriptor = await readDescriptor(fixture.root);
+    assert.equal(descriptor.installerVersion, '0.7.0');
+    assert.deepEqual({ ...descriptor.database }, { path: fixture.database, external: true });
+    await assert.rejects(lstat(join(fixture.parent, 'external')), { code: 'ENOENT' });
+
+    const core = openMemoryCore({ path: fixture.database, raw: false });
+    await core.close();
+    assert.equal((await lstat(join(fixture.parent, 'external'))).mode & 0o777, 0o700);
+    assert.equal((await lstat(dirname(fixture.database))).mode & 0o777, 0o700);
+    assert.equal((await lstat(fixture.database)).mode & 0o777, 0o600);
+    assert.match(operator(fixture, setup), /Local cutover verified/u);
+    assert.equal((await readDescriptor(fixture.root, { allowV2: true })).migration.state, 'verified');
+  });
+}
+
+test('setup refuses unopened external paths below group-writable and symlinked ancestors', linux, async t => {
+  const fixture = await unopenedInstall(t, '0.6.12', 'external/nested/store.sqlite');
+  await stageEngineForReuse(fixture.root);
+  const descriptor = join(fixture.root, 'installation.json');
+  const before = await readFile(descriptor);
+  const ancestor = join(fixture.parent, 'external');
+  await mkdir(ancestor, { mode: 0o770 });
+  await chmod(ancestor, 0o770);
+  assert.match(operator(fixture, setup, { code: 2 }), /Local cutover paused/u);
+  assert.deepEqual(await readFile(descriptor), before);
+  await assert.rejects(lstat(dirname(fixture.database)), { code: 'ENOENT' });
+
+  await rename(ancestor, ancestor + '-real');
+  await chmod(ancestor + '-real', 0o700);
+  await symlink(ancestor + '-real', ancestor);
+  assert.match(operator(fixture, setup, { code: 2 }), /Local cutover paused/u);
+  assert.deepEqual(await readFile(descriptor), before);
+  await assert.rejects(lstat(dirname(fixture.database)), { code: 'ENOENT' });
+});
 
 async function stageEngineForReuse(root) {
   const runtime = new URL('../runtime/engine/', import.meta.url);
