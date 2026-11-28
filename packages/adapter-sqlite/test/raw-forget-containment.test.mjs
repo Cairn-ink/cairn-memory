@@ -55,6 +55,10 @@ for (const { label, lag, text, content, card } of [
   { label: "a within the window", lag: 5 * 60_000, text: sentence, content: longTurn },
   { label: "b outside the window", lag: outsideWindow, text: sentence, content: longTurn },
   { label: "a complete line outside the window", lag: outsideWindow, text: line, content: documentTurn, card: true },
+  { label: "two sentences inside a longer line", lag: outsideWindow, text: line,
+    content: "Sort the shelf first. " + line + " Then label the jars." },
+  { label: "two sentences across a line break", lag: outsideWindow, text: line,
+    content: "Sort the shelf first.\n" + sentence + "\nKeep them dry.\nThen label the jars." },
 ]) {
   test(`keyless forget hides Raw for ${label}`, async t => {
     const { path, remove } = scratch();

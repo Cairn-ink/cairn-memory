@@ -50,6 +50,30 @@ function evidence(scope, session, { id, content = "", occurredAtMs }, sessionKey
   };
 }
 
+/** Sentence spans in order, using the document-card boundaries within each line.
+ * @param {string} content @returns {Array<[number, number]>} */
+function sentenceSpans(content) {
+  /** @type {Array<[number, number]>} */
+  const spans = [];
+  /** @param {number} start @param {number} end */
+  const addLine = (start, end) => {
+    let from = start;
+    for (const match of content.slice(start, end).matchAll(/[。！？!?]|\.(?= )/gu)) {
+      const cut = start + match.index + match[0].length;
+      if (content.slice(from, cut).trim()) spans.push([from, cut]);
+      from = cut;
+    }
+    if (content.slice(from, end).trim()) spans.push([from, end]);
+  };
+  let start = 0;
+  for (const match of content.matchAll(/\r\n?|[\n\u2028\u2029]/gu)) {
+    addLine(start, match.index);
+    start = match.index + match[0].length;
+  }
+  addLine(start, content.length);
+  return spans;
+}
+
 /** @param {Scope} scope @param {Session} session @param {readonly StoredFact[]} facts @param {SessionHasher} hashSession */
 export function rawFactPolicy(scope, session, facts, hashSession) {
   const sessionKeyHash = hashSession(scope, session.client, session.sessionId);
@@ -96,10 +120,17 @@ export function rawFactPolicy(scope, session, facts, hashSession) {
         seen.add(span);
         return exactDigests(span).some(({ value }) => digests.has(value));
       };
-      for (const line of message.content.split(/\r\n?|[\n\u2028\u2029]/u)) {
+      const { content } = message;
+      for (const line of content.split(/\r\n?|[\n\u2028\u2029]/u)) {
         if (matchesSpan(line)) return true;
-        // Use the document-card sentence boundaries within each line.
-        if (line.split(/(?<=[。！？!?])|(?<=\.)(?= )/u).some(matchesSpan)) return true;
+      }
+      // Single sentences, then windows of 2 and 3 consecutive sentences, so a
+      // forgotten text that spans a sentence or line break is still matched.
+      const spans = sentenceSpans(content);
+      for (let size = 1; size <= 3; size++) {
+        for (let first = 0; first + size <= spans.length; first++) {
+          if (matchesSpan(content.slice(spans[first][0], spans[first + size - 1][1]))) return true;
+        }
       }
       return false;
     },
