@@ -192,6 +192,10 @@ Register `createPostgresTopicStore()` as the `placement` port with
 supports single-memory and batch annotations. Its cursors incorporate both the
 hosted topic revision and the core owner index revision.
 
+- `createRawVisibility(options)` returns a Raw policy reader that takes a query function. Call the reader with the live query of the current operation, such as the query passed to a `documentCards` callback.
+- `readVisibility(query, owner, hashSessionKey?, cache?)` takes a query function and loads memory suppression checks with receipt evidence. Pass the live query of the current operation, such as the query passed to a `documentCards` callback.
+- `selectMemory(query, owner, namespace, id)` takes a query function and reads the exact memory entry. Pass the live query of the current operation, such as the query passed to a `documentCards` callback, and use `null` or the JSON-encoded namespace key.
+
 The Postgres TopicStore uses the hosted topic schema and supports personal scope
 (`namespace: null`). Every method throws `capability_unavailable` for a non-null
 namespace. Hosted scope mapping is deferred to scopes step 2.
