@@ -3,7 +3,22 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { forgottenSourceFixture, forgottenSourceTests } from "@cairn-ink/conformance/forgotten-source-memories";
 import { openSqliteAdapter } from "../src/index.mjs";
+import { installContextReadSchema } from "../src/schema/context-read.mjs";
+import { installInspectSchema } from "../src/schema/inspect.mjs";
+import { INITIALIZE_STORE, STORAGE_SCHEMA } from "../src/schema/layout.mjs";
 import { scratch } from "./storage-fixtures.mjs";
+
+const schemaRows = db => db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name").all();
+
+function baseSchema() {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(STORAGE_SCHEMA + INITIALIZE_STORE);
+    installInspectSchema(db);
+    installContextReadSchema(db);
+    return schemaRows(db);
+  } finally { db.close(); }
+}
 
 forgottenSourceTests(test, async t => {
   const { path, remove } = scratch();
@@ -46,11 +61,9 @@ test("first open reconciles earlier forget facts against retained Raw and outbox
     try {
       if (preUpgrade) {
         assert.equal(db.prepare("DELETE FROM cairn_legacy_denials WHERE fingerprint LIKE 'forget-%'").run().changes, 2);
-        db.exec("ALTER TABLE cairn_store DROP COLUMN forgotten_sources_reconciled");
       }
-      const hasFlag = db.prepare("SELECT 1 FROM pragma_table_info('cairn_store') WHERE name = 'forgotten_sources_reconciled'").get();
       return {
-        flag: hasFlag ? db.prepare("SELECT forgotten_sources_reconciled AS value FROM cairn_store").get().value : null,
+        schema: schemaRows(db),
         denials: db.prepare("SELECT * FROM cairn_legacy_denials ORDER BY owner_id, namespace_key, fingerprint").all(),
         raw: db.prepare("SELECT * FROM cairn_raw_messages ORDER BY owner_id, namespace_key, client_key, session_key, message_key").all(),
         outbox: db.prepare("SELECT * FROM cairn_capture_outbox ORDER BY owner_id, client_key, event_key").all(),
@@ -60,7 +73,8 @@ test("first open reconciles earlier forget facts against retained Raw and outbox
   }
 
   const before = diskState({ preUpgrade: true });
-  assert.equal(before.flag, null);
+  const expectedSchema = baseSchema();
+  assert.deepEqual(before.schema, expectedSchema);
   for (const f of [archived, queued]) {
     assert.ok(!before.denials.some(({ owner_id, fingerprint }) => owner_id === f.scope.owner && fingerprint.startsWith("forget-")));
   }
@@ -74,7 +88,7 @@ test("first open reconciles earlier forget facts against retained Raw and outbox
   await storage.close();
   storage = undefined;
   const reconciled = diskState();
-  assert.equal(reconciled.flag, 1);
+  assert.deepEqual(reconciled.schema, expectedSchema);
   assert.equal(reconciled.denials.length - before.denials.length, 2);
   assert.deepEqual(reconciled.raw, before.raw);
   assert.deepEqual(reconciled.outbox, before.outbox);

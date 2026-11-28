@@ -41,16 +41,32 @@ function archivedSourceLookup(db, scope, legacyHashSession, deleted) {
 export function denyForgottenTextSources(db, scope, facts, hashSession, legacyRawHashing) {
   if (!facts.length) return;
   const deny = receiptSourceDenier(db, scope, true);
+  const keys = scopeKey(scope);
+  const denied = db.prepare("SELECT 1 FROM cairn_legacy_denials WHERE owner_id = ? AND namespace_key = ? AND fingerprint = ?");
   const hasArchive = archivedSourceLookup(db, scope, legacyRawHashing ? hashSession : undefined);
+  /** @param {Session} session @param {string} messageId */
+  const alreadyDenied = (session, messageId) =>
+    !!denied.get(...keys, forgottenReceiptAddressDenial({ ...session, messageId }));
+  /** @type {Session | undefined} */
+  let session;
+  /** @type {ReturnType<typeof rawFactPolicy> | undefined} */
+  let policy;
   for (const row of rawRows(db, scope)) {
     const archived = decodeRawRow(row);
-    if (rawFactPolicy(scope, archived, facts, hashSession).hides(archived.message)) deny(archived, archived.message.id);
+    const { message } = archived;
+    if (alreadyDenied(archived, message.id)) continue;
+    if (!policy || session?.client !== archived.client || session.sessionId !== archived.sessionId) {
+      session = archived;
+      policy = rawFactPolicy(scope, session, facts, hashSession);
+    }
+    if (policy.hides(message)) deny(archived, message.id);
   }
   for (const row of outboxQuery(db).iterate(...scopeKey(scope))) {
     const session = { client: decodeJson(row.client_key), sessionId: decodeJson(row.session_key) };
     const policy = rawFactPolicy(scope, session, facts, hashSession);
     for (const message of /** @type {CaptureMessage[]} */ (decodeJson(row.messages))) {
-      if (message.content !== "" && !hasArchive(session, message.id) && policy.hides(message)) deny(session, message.id);
+      if (message.content !== "" && !hasArchive(session, message.id) &&
+          !alreadyDenied(session, message.id) && policy.hides(message)) deny(session, message.id);
     }
   }
 }

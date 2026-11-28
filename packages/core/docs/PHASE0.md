@@ -1656,6 +1656,12 @@ Raw reader's withholding verdict, including cases where the reader
 withholds in doubt. A denial covers the `(client, sessionId, messageId)`
 tuple in the owner and namespace of the fact.
 
+On every serving open and during legacy migration finalization, SQLite
+reconciles retained Raw and outbox messages in scopes with forget-origin
+text facts. It uses the same withholding verdict and inserts missing
+source denials in the existing transaction. Reconciliation preserves
+the schema, Raw archive, capture outbox and suppression facts.
+
 Purge requires definite evidence. It can delete a Raw row or blank a
 capture outbox copy and records denials for messages a forget-origin
 text fact purges. A matched line or sentence, or an exceeded passage

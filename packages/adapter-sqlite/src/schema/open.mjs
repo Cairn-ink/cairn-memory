@@ -4,10 +4,8 @@ import { CoreError } from "@cairn-ink/core";
 import { toSqliteError } from "../errors.mjs";
 import { assertMigrationComplete, assertServingFilename } from "../migrate/guard.mjs";
 import { readMigratedControls } from "../migrate/capture-controls.mjs";
-import { decodeJson } from "../memory-rows.mjs";
-import { forgetTextFacts } from "../raw-facts.mjs";
 import { denyForgottenTextSources } from "../raw-purge.mjs";
-import { readFacts, sessionHasher } from "../suppressions.mjs";
+import { readFacts, scopesWithForgetTextFacts, sessionHasher } from "../suppressions.mjs";
 import { openAdapterUnitOfWork } from "../uow.mjs";
 import { CONTEXT_READ_TABLES, installContextReadSchema } from "./context-read.mjs";
 import { DOCUMENT_CARD_TABLES } from "./document-cards.mjs";
@@ -96,20 +94,11 @@ function preflight(filename) {
  * @param {{sessionHashKey: string, legacyRawHashing: boolean}} identity
  */
 export function reconcileForgottenSources(db, { sessionHashKey, legacyRawHashing }) {
-  if (!db.prepare("SELECT 1 FROM pragma_table_info('cairn_store') WHERE name = 'forgotten_sources_reconciled'").get()) {
-    db.exec(`ALTER TABLE cairn_store ADD COLUMN forgotten_sources_reconciled INTEGER NOT NULL DEFAULT 0
-      CHECK (forgotten_sources_reconciled IN (0, 1))`);
+  let hashSession;
+  for (const scope of scopesWithForgetTextFacts(db)) {
+    hashSession ??= sessionHasher(sessionHashKey, legacyRawHashing);
+    denyForgottenTextSources(db, scope, readFacts(db, scope, { onlyForgetText: true }), hashSession, legacyRawHashing);
   }
-  if (db.prepare("SELECT forgotten_sources_reconciled FROM cairn_store WHERE singleton = 1").get()?.forgotten_sources_reconciled === 1) return;
-
-  const hashSession = sessionHasher(sessionHashKey, legacyRawHashing);
-  const scopes = db.prepare(`SELECT DISTINCT owner_id, namespace_key FROM cairn_suppression_facts
-    WHERE json_extract(body, '$.kind') = 'text' AND json_extract(body, '$.origin') = 'forget'`);
-  for (const row of scopes.iterate()) {
-    const scope = { owner: String(row.owner_id), namespace: decodeJson(row.namespace_key) };
-    denyForgottenTextSources(db, scope, forgetTextFacts(readFacts(db, scope)), hashSession, legacyRawHashing);
-  }
-  db.exec("UPDATE cairn_store SET forgotten_sources_reconciled = 1 WHERE singleton = 1");
 }
 
 /** @param {string} filename */
