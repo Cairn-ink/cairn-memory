@@ -70,6 +70,18 @@ async function expectErased({ path, storage, stored }) {
   assert.equal(readFileSync(path).includes(vectorBytes), false);
 }
 
+test("the stored-vector probe is scoped to the read set and accepts any model", async t => {
+  const f = await fixture(t);
+  const probe = (owner, namespaces) => f.storage.uow.run(owner, { readOnly: true }, tx =>
+    f.storage.contextRead.cardVectorsStored(tx, { owner, namespaces, accessGenerations: namespaces.map(() => 1) }, {}));
+  await f.put(card("unembedded"));
+  assert.equal(await probe(scope.owner, [null, project.namespace]), false);
+  await f.put(card("embedded", { scope: project }), { ...embedding, model: "other-model" });
+  assert.equal(await probe(scope.owner, [null]), false);
+  assert.equal(await probe("other", [project.namespace]), false);
+  assert.equal(await probe(scope.owner, [null, project.namespace]), true);
+});
+
 test("put stores content-bound Float32 bytes and unchanged puts preserve them", async t => {
   const f = await fixture(t);
   const record = card("original");

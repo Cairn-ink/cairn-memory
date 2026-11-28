@@ -230,6 +230,18 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
       });
     },
     ...(loadCardInputs && {
+      /** @type {NonNullable<ContextReadStore["cardVectorsStored"]>} */
+      async cardVectorsStored(tx, readSet, { signal }) {
+        return port(tx, readSet, false, state => {
+          for (const namespace of readSet.namespaces) {
+            for (const { embedding, embeddings } of state.documentCards.get(namespace)?.values() ?? []) {
+              if (signal?.aborted) return false;
+              if (embedding || embeddings?.size) return true;
+            }
+          }
+          return false;
+        });
+      },
       /** @type {NonNullable<ContextReadStore["cardVector"]>} */
       async cardVector(tx, readSet, query, model, depth, { signal }) {
         validateLimit(depth);

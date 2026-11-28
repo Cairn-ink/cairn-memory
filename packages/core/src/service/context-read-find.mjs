@@ -193,7 +193,8 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
     const memoryVector = semanticRequested && hasVector && intent === "current" && types.includes("memory");
     const cardVector = semantic !== false && intent === "current" && types.includes("card") &&
       storage.capabilities.semanticRetrieval === true && !!store?.cardVector;
-    return { semanticRequested, memoryVector, cardVector, queryEmbedder: memoryVector || cardVector ? embedQuery : undefined };
+    const queryEmbedder = memoryVector || (cardVector && store?.cardVectorsStored) ? embedQuery : undefined;
+    return { semanticRequested, memoryVector, cardVector, queryEmbedder };
   }
 
   /** @param {QueryEmbedding} memo @param {EmbedQuery} queryEmbedder @param {string} owner
@@ -281,6 +282,16 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
     };
     const portOptions = { signal: options.signal, deadlineAtMs };
 
+    /** @param {Tx} tx */
+    async function hasStoredCardVectors(tx) {
+      if (stopped()) return false;
+      try {
+        return await store?.cardVectorsStored?.(tx, readSet, portOptions) === true;
+      } catch {
+        return false;
+      }
+    }
+
     async function prepareSemantic() {
       if (!queryEmbedder) return;
       const attempt = await startEmbedding(memo, queryEmbedder, readSet.owner, query, portOptions);
@@ -350,7 +361,10 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
     if (cursor === undefined) {
       if (semanticRequested && !embedQuery) return { diagnostics, code: /** @type {const} */ ("invalid_input") };
       if (!await prepareLexical()) return unavailable();
-      if (queryEmbedder && (!forAssembly || !memo.result)) await prepareSemantic();
+      if (queryEmbedder && (!forAssembly || !memo.result) &&
+          (memoryVector || await uow.run(readSet.owner, { readOnly: true }, hasStoredCardVectors).catch(() => false))) {
+        await prepareSemantic();
+      }
     }
 
     const rank = () => uow.run(readSet.owner, { readOnly: true }, async tx => {
@@ -383,7 +397,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
           if (!semanticRequested && !cardVector) throw new CoreError("cursor_stale");
           // Validate the cursor before dispatch. Recheck the index in the
           // transaction that qualifies the channel and delivers the page.
-          if (queryEmbedder && !memo.result) return { embed: true };
+          if (queryEmbedder && !memo.result && (memoryVector || await hasStoredCardVectors(tx))) return { embed: true };
           await readSemantic(tx);
           if (!hybridRequested || token.b !== await semanticRequest() || token.c !== await semanticConfig()) throw new CoreError("cursor_stale");
         }

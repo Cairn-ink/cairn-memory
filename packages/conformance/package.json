@@ -9,6 +9,7 @@
     "./factory": { "types": "./src/factory.d.ts" },
     "./inspect": { "types": "./src/inspect-cases.d.mts", "default": "./src/inspect-cases.mjs" },
     "./context-read": { "default": "./src/context-read-cases.mjs" },
+    "./context-read-card-vector": "./src/context-read-card-vector-cases.mjs",
     "./context-read-semantic": {
       "types": "./src/context-read-semantic-cases.d.mts",
       "default": "./src/context-read-semantic-cases.mjs"

@@ -22,8 +22,8 @@ function assembledCardIds(result) {
   });
 }
 
-/** @param {CaseContext} ctx */
-function fixture(ctx) {
+/** @param {CaseContext} ctx @param {{ cardOnly?: boolean, monotonicMs?: () => number }} [options] */
+function fixture(ctx, { cardOnly = false, monotonicMs } = {}) {
   const storage = /** @type {ReadContractStorage} */ (ctx.adapter);
   const { contextRead, documentCards, raw, uow } = storage;
   if (!contextRead?.cardVector) return;
@@ -38,7 +38,7 @@ function fixture(ctx) {
   /** @type {FindCandidatesInput} */
   const input = { query, types: ["card"], intent: "current", semantic: true };
   const embedding = { vector: Float32Array.from(ctx.vec(0)), model };
-  const controls = { calls: 0, model, staleRow: /** @type {{ ref: ContextCardRef, distance: number } | undefined} */ (undefined),
+  const controls = { calls: 0, embedCalls: 0, model, staleRow: /** @type {{ ref: ContextCardRef, distance: number } | undefined} */ (undefined),
     continuing: false, withholdId: /** @type {string | undefined} */ (undefined), withholdAfterRanking: false };
   /** @type {WeakSet<Tx>} */
   const lexicalTransactions = new WeakSet();
@@ -47,6 +47,7 @@ function fixture(ctx) {
   const service = createMemoryService({
     storage: {
       ...storage,
+      ...(cardOnly && { vector: undefined }),
       documentCards: { ...documentCards, async visibilityInputs(tx, ...args) {
         check(documentCards.visibilityInputs, "Expected the card loader");
         const inputs = await documentCards.visibilityInputs(tx, ...args);
@@ -70,12 +71,15 @@ function fixture(ctx) {
         },
       },
     },
-    clock: assemblyClock(), config: {}, gate: { async assertOpen() {} }, tokens: { countTokens: () => 0 },
+    clock: assemblyClock(monotonicMs), config: {}, gate: { async assertOpen() {} }, tokens: { countTokens: () => 0 },
     model: { model: "unused", contextWindow: 1, countTokens: () => 0,
       async call() { throw new Error("Unexpected model call"); } },
     embedder: { model, dimensions: embedding.vector.length,
       async embed() { throw new Error("Unexpected passage embedding"); } },
-    embedQuery: { async embedQuery() { return { ...embedding, model: controls.model }; } },
+    embedQuery: { async embedQuery() {
+      controls.embedCalls++;
+      return { ...embedding, model: controls.model };
+    } },
     contextReadFormat: formatAssembly, contextReadCounter: { count: fixtureCount },
   });
   const { findCandidates, readContext } = service;
@@ -236,3 +240,32 @@ export const contextReadCardVectorCases = [
     },
   },
 ];
+
+/** @type {ConformanceCase} */
+export const contextReadCardVectorDispatchCase = {
+  id: "T-CONTEXT-CARD-VECTOR-5",
+  title: "checks for stored card vectors before dispatching a card-only query embedding",
+  needs, requests,
+  async run(ctx) {
+    const cards = fixture(ctx, { cardOnly: true, monotonicMs: () => 0 });
+    const mixed = fixture(ctx);
+    check(cards && mixed, "Expected a card vector port");
+    const card = await cards.manual("visible", null);
+    const input = { query: "migration", semantic: undefined };
+    await cards.find({ ...input, semantic: false });
+    const disabled = await cards.find({ ...input, semantic: false });
+    equal(disabled.items.map(({ ref }) => ref.id), [card.id], "The lexical ranking contains the card");
+    const enabled = await cards.find(input);
+    equal(cards.controls.embedCalls, 0, "A card-only read with no stored vectors makes no provider call");
+    equal(JSON.stringify(enabled), JSON.stringify(disabled), "The response matches the semantic-off bytes");
+
+    await mixed.find({ types: ["memory", "card"] });
+    equal(mixed.controls.embedCalls, 1, "The mixed read embeds once with no card vectors");
+    const revised = "Petrels navigate the open ocean by scent.";
+    await cards.put({ ...card, body: revised, contentHash: await ctx.hash(revised) }, { model, vector: ctx.vec(0) });
+    const semantic = await cards.find(input);
+    equal(cards.controls.embedCalls, 1, "A stored vector permits one provider call");
+    equal(semantic.items.map(({ ref, channels }) => [ref.id, channels.semantic?.rank]),
+      [[card.id, 1]], "The semantic channel uses the card vector");
+  },
+};

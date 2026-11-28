@@ -301,6 +301,16 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
 
   return {
     cardVector,
+    /** @type {NonNullable<ContextReadStore["cardVectorsStored"]>} */
+    async cardVectorsStored(tx, { owner, namespaces }, options) {
+      const stopped = contextDeadline(options, monotonicMs);
+      if (stopped()) return false;
+      return port(tx, owner, {}, db => {
+        const exists = db.prepare(`SELECT EXISTS (SELECT 1 FROM cairn_document_card_vectors
+          WHERE owner_id = ? AND namespace_key = ?) AS stored`);
+        return namespaces.some(namespace => !stopped() && exists.get(...scopeKey({ owner, namespace }))?.stored === 1);
+      });
+    },
     clear() { cache = undefined; cacheRevision++; },
   };
 }

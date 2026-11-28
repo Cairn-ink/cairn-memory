@@ -43,6 +43,7 @@ test("a v9 store serves cards and forget operations with its original schema", a
       const service = contextReadTestService(adapter);
       const write = fn => adapter.uow.run(scope.owner, { pauseLock: true }, fn);
       const read = fn => adapter.uow.run(scope.owner, { readOnly: true }, fn);
+      assert.equal(await read(tx => adapter.contextRead.cardVectorsStored(tx, readSet, {})), false);
       const text = "Exact source text for a separate memory.";
       const session = { client: "fixture", sessionId: "source" };
       const message = { id: "message", role: "user", content: text, occurredAtMs: 1 };

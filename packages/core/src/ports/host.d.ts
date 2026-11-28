@@ -597,6 +597,9 @@ export interface ContextReadStore extends ReadIdentityPort {
       rows: readonly { ref: ContextCardRef; distance: number }[];
       coverage: { eligible: number; embedded: number; complete: boolean };
     }>;
+  /** Whether this snapshot stores any card vector, for any model, within the read set.
+   * Core uses this check before a card-only query embedding. Eligibility is checked by cardVector. */
+  cardVectorsStored?(tx: Tx, readSet: ContextReadSet, options: CallOptions): Promise<boolean>;
   readonly raw?: ContextRawReadStore;
 }
 

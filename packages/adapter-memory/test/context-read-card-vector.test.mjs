@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CASES, runCase } from "@cairn-ink/conformance";
+import { contextReadCardVectorDispatchCase } from "@cairn-ink/conformance/context-read-card-vector";
 import { createMemoryService } from "@cairn-ink/core/service";
 import { createContextReadStore } from "../src/context-read.mjs";
 import { createDocumentCardStore } from "../src/document-cards.mjs";
@@ -23,7 +24,7 @@ const factory = {
 
 const cases = CASES.filter(({ id }) => id.startsWith("T-CONTEXT-CARD-VECTOR-"));
 assert.equal(cases.length, 4);
-for (const candidate of cases) {
+for (const candidate of [...cases, contextReadCardVectorDispatchCase]) {
   test(`${candidate.id} ${candidate.title}`, async () => {
     assert.equal(await runCase(factory, candidate), null);
   });
@@ -100,6 +101,7 @@ test("automatic card retrieval and cursors work without a memory vector port", a
   const zero = await findCandidates(set, input);
   assert.equal(zero.channels.semantic.state, "disabled");
   assert.equal(zero.trace.requested, "lexical");
+  assert.equal(calls, 0);
   for (const id of ["first", "second"]) {
     await adapter.uow.run(scope.owner, { pauseLock: true },
       tx => adapter.documentCards.put(tx, scope, card(id), { model, vector }));
@@ -109,5 +111,5 @@ test("automatic card retrieval and cursors work without a memory vector port", a
   assert.ok(first.nextCursor);
   const second = await findCandidates(set, { ...input, cursor: first.nextCursor });
   assert.deepEqual(second.items.map(({ ref }) => ref.id), ["second"]);
-  assert.equal(calls, 3);
+  assert.equal(calls, 2);
 });
