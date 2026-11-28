@@ -1,6 +1,7 @@
 import { createCaptureDeadline } from "../capture/deadline.mjs";
 import { emitDiagnostic } from "../capture/model-call.mjs";
-import { countTokens, MODEL_OUTPUT_TOKENS, modelRequestText } from "../capture/request-size.mjs";
+import { countTokens, MODEL_INPUT_TOKENS, MODEL_OUTPUT_TOKENS, modelRequestText } from "../capture/request-size.mjs";
+import { segmentText } from "../capture/segments.mjs";
 import { detach, identifier, isWellFormedText, validateDenseArray, validateObject } from "../capture/validate.mjs";
 import { CoreError, isErrorCode } from "../errors.mjs";
 import { plainExtractionSpec, validatePlainCandidates } from "../extraction/extraction.mjs";
@@ -15,9 +16,9 @@ import { entry, entryError, scopeOf, isHostWriteHookFailure, writeHookResult } f
 import { pauseResult } from "./pause.mjs";
 import { prepareWriteText, validWriteEmbedding } from "./writes.mjs";
 
-/** @import {CaptureKey, CaptureMessage, FinishItem, RetainedDigester, Tx} from "../ports/index.d.ts" */
+/** @import {CaptureKey, CaptureMessage, FinishItem, FinishResult, RetainedDigester, Tx} from "../ports/index.d.ts" */
 /** @import {CallOptions, Scope} from "../ports/common.d.ts" */
-/** @import {ModelRequest} from "../ports/model.d.ts" */
+/** @import {ModelPort, ModelRequest} from "../ports/model.d.ts" */
 /** @import {SuppressionSnapshot} from "../ports/privacy.d.ts" */
 /** @typedef {ReturnType<typeof createCaptureDeadline>} CaptureDeadline */
 /** @typedef {Awaited<ReturnType<import("../ports/privacy.d.ts").FingerprintKeyProvider["userKey"]>>} FingerprintKey */
@@ -33,7 +34,15 @@ const DEFAULT_EXTRACT_MS = 30_000;
 const HOSTED_EXTRACT_OUTPUT_TOKENS = 32_768;
 // The provider budget allows 1,024 tokens for schema and framing above the local count.
 const EXTRACT_FRAMING_TOKENS = 1024;
+const MAX_EXTRACT_REQUESTS = 12;
+// A segment request allows about one memory per this many content tokens.
+const SEGMENT_TOKENS_PER_ITEM = 250;
 const MAX_EXTRACT_OUTPUT_UNITS = 80_000;
+// At the per-input byte limit, 32 inputs stay below the transport's total byte limit.
+const EMBED_BATCH_SIZE = 32;
+const EMBED_INPUT_BYTES = 8192;
+const EMBED_INPUT_OVERHEAD_BYTES = 16;
+const encoder = new TextEncoder();
 const RAW_FALLBACK_FAILURE_CODES = new Set([
   "model_timeout", "extraction_failed", "provider_error", "invalid_model_output",
   "token_count_unavailable", "context_budget_exceeded", "embedding_failed",
@@ -154,6 +163,99 @@ async function untilAborted(signal, pending) {
   finally { signal.removeEventListener("abort", onAbort); }
 }
 
+/** @typedef {{request: ModelRequest, sourceIndices: number[], policy: {sourceCount: number, itemLimit: number}}} ExtractionRequest */
+/**
+ * @param {CaptureMessage[]} messages
+ * @param {ModelPort} model
+ * @param {(messages: CaptureMessage[]) => ReturnType<typeof plainExtractionSpec>} spec
+ */
+function planExtraction(messages, model, spec) {
+  /** @param {ReturnType<typeof spec>} specification */
+  const measure = ({ system, input }) => countTokens(model, modelRequestText(system, input, HOSTED_EXTRACT_OUTPUT_TOKENS));
+  /** @param {ReturnType<typeof spec>} specification @param {number} inputTokens
+   * @param {number} start @param {number} end @param {number} [segmentTokens]
+   * @returns {ExtractionRequest} */
+  function buildRequest({ system, input, schema }, inputTokens, start, end, segmentTokens) {
+    const maxOutputTokens = Math.min(HOSTED_EXTRACT_OUTPUT_TOKENS,
+      model.contextWindow - inputTokens - EXTRACT_FRAMING_TOKENS);
+    if (maxOutputTokens < MODEL_OUTPUT_TOKENS) {
+      throw new CoreError("context_budget_exceeded");
+    }
+    const { properties: { items } } = /** @type {{properties: {items: {maxItems: number}}}} */ (schema);
+    if (segmentTokens !== undefined) {
+      items.maxItems = Math.min(20, Math.max(5, Math.ceil(segmentTokens / SEGMENT_TOKENS_PER_ITEM)));
+    }
+    const sourceCount = end - start;
+    return { request: { system, input, schema, schemaName: "extract_memories", maxOutputTokens },
+      sourceIndices: Array.from({ length: sourceCount }, (_, index) => start + index),
+      policy: { sourceCount, itemLimit: items.maxItems } };
+  }
+
+  const whole = spec(messages);
+  const wholeTokens = measure(whole);
+  if (wholeTokens > MODEL_INPUT_TOKENS) {
+    try {
+      return segmented();
+    } catch (error) {
+      if (!(error instanceof CoreError) || error.code !== "context_budget_exceeded") throw error;
+      // A plan that cannot fit falls back to the single request.
+    }
+  }
+  return [buildRequest(whole, wholeTokens, 0, messages.length)];
+
+  function segmented() {
+    const inputLimit = Math.min(MODEL_INPUT_TOKENS - EXTRACT_FRAMING_TOKENS,
+      model.contextWindow - EXTRACT_FRAMING_TOKENS - MODEL_OUTPUT_TOKENS);
+    /** @type {ExtractionRequest[]} */
+    const requests = [];
+    /** @param {ReturnType<typeof spec>} specification @param {number} start @param {number} end
+     * @param {number} [emptyTokens] */
+    function fit(specification, start, end, emptyTokens) {
+      const tokens = measure(specification);
+      if (tokens > inputLimit) return null;
+      const segmentTokens = emptyTokens === undefined ? undefined : Math.max(0, tokens - emptyTokens);
+      const planned = buildRequest(specification, tokens, start, end, segmentTokens);
+      if (!model.fits) return planned;
+      let accepted;
+      // The port contract counts a throw as a rejection.
+      try { accepted = model.fits("extract", planned.request); } catch { accepted = false; }
+      return accepted === false ? null : planned;
+    }
+
+    for (let start = 0; start < messages.length;) {
+      if (requests.length === MAX_EXTRACT_REQUESTS) throw new CoreError("context_budget_exceeded");
+      const message = messages[start];
+      let end = start + 1;
+      let batch = fit(spec([message]), start, end);
+      if (!batch) {
+        // Count a segment's own tokens as its request minus the same request with empty content.
+        const emptyTokens = measure(spec([{ ...message, content: "" }]));
+        /** @param {string} content */
+        const fitSegment = content => fit(spec([{ ...message, content }]), start, end, emptyTokens);
+        const segments = segmentText(message.content, content => fitSegment(content) !== null);
+        if (!segments.length || requests.length + segments.length > MAX_EXTRACT_REQUESTS) {
+          throw new CoreError("context_budget_exceeded");
+        }
+        for (const { start: from, end: to } of segments) {
+          const planned = fitSegment(message.content.slice(from, to));
+          if (!planned) throw new CoreError("context_budget_exceeded");
+          requests.push(planned);
+        }
+      } else {
+        while (end < messages.length) {
+          const extended = fit(spec(messages.slice(start, end + 1)), start, end + 1);
+          if (!extended) break;
+          batch = extended;
+          end++;
+        }
+        requests.push(batch);
+      }
+      start = end;
+    }
+    return requests;
+  }
+}
+
 /**
  * @param {unknown} raw
  * @param {{sourceCount: number, itemLimit: number}} policy
@@ -185,6 +287,26 @@ function hostedCandidates(raw, policy, diagnostics, validate) {
     emitDiagnostic(diagnostics, "extract", "core_validation", code);
     throw new CoreError("invalid_model_output");
   }
+}
+
+/**
+ * @param {unknown[]} outputs
+ * @param {ExtractionRequest[]} requests
+ * @param {CallOptions["onDiagnostic"]} diagnostics
+ * @param {NonNullable<ReturnType<typeof captureDocumentSteps>>["validateExtraction"]} validate
+ */
+function mergeExtraction(outputs, requests, diagnostics, validate) {
+  if (requests.length === 1) return hostedCandidates(outputs[0], requests[0].policy, diagnostics, validate);
+  /** @type {Map<string, ReturnType<typeof hostedCandidates>[number]>} */
+  const merged = new Map();
+  for (const [index, { policy, sourceIndices }] of requests.entries()) {
+    for (const candidate of hostedCandidates(outputs[index], policy, diagnostics, validate)) {
+      const indices = candidate.sourceIndices.map(source => sourceIndices[source]);
+      const key = JSON.stringify([normalizeForHash(candidate.content), [...indices].sort((a, b) => a - b)]);
+      if (!merged.has(key)) merged.set(key, { ...candidate, sourceIndices: indices });
+    }
+  }
+  return [...merged.values()];
 }
 
 /**
@@ -245,24 +367,32 @@ async function embedCaptureCandidates(prepared, owner, { storage, gate, embedder
   const texts = prepared.map(({ item }) => normalizeForHash(item.content));
   const { model, dimensions } = embedder;
   const { signal, check } = captureTransport(caller, deadline);
-  /** @type {Float32Array[]} */
-  let vectors;
-  await gate.assertOpen(owner, "dispatch");
-  try {
+  if (texts.some(text => encoder.encode(text).byteLength + EMBED_INPUT_OVERHEAD_BYTES > EMBED_INPUT_BYTES)) {
+    await gate.assertOpen(owner, "dispatch");
     check();
-    vectors = await untilAborted(signal, embedder.embed(texts, { signal }));
-  } catch (error) {
-    check();
-    throw error;
+    throw new CoreError("context_item_too_large");
   }
-  check();
-
-  return prepared.map(({ item, raw, passages }, index) => {
-    const vector = Array.isArray(vectors) && vectors.length <= prepared.length ? vectors[index] : undefined;
-    const embedding = validWriteEmbedding(vector, dimensions) ? { model, vector } : null;
-    if (storage.capabilities.embeddingRequiredOnInsert && embedding === null) throw new CoreError("embedding_failed");
-    return { item: { ...item, embedding }, raw, passages };
-  });
+  const embedded = [];
+  for (let start = 0; start < texts.length; start += EMBED_BATCH_SIZE) {
+    const batch = texts.slice(start, start + EMBED_BATCH_SIZE);
+    let vectors;
+    // Every batch is its own send, so each one passes the dispatch gate.
+    await gate.assertOpen(owner, "dispatch");
+    try {
+      check();
+      vectors = await untilAborted(signal, embedder.embed(batch, { signal }));
+    } finally {
+      check();
+    }
+    for (let index = 0; index < batch.length; index++) {
+      const { item, raw, passages } = prepared[start + index];
+      const vector = Array.isArray(vectors) && vectors.length <= batch.length ? vectors[index] : undefined;
+      const embedding = validWriteEmbedding(vector, dimensions) ? { model, vector } : null;
+      if (storage.capabilities.embeddingRequiredOnInsert && embedding === null) throw new CoreError("embedding_failed");
+      embedded.push({ item: { ...item, embedding }, raw, passages });
+    }
+  }
+  return embedded;
 }
 
 /**
@@ -362,6 +492,7 @@ export function captureMethods(deps) {
     }),
     runCapture: entry(async (inputScope, input, options) => {
       const scope = scopeOf(inputScope);
+      const document = options?.document === true;
       const filterCaptureSources = filterScopedCaptureSources.bind(null, scope);
       const { owner } = scope;
       const { client: inputClient, sessionId: inputSession, eventId: inputEvent } =
@@ -372,7 +503,8 @@ export function captureMethods(deps) {
       const load = capture?.load;
       const readStatus = capture?.status;
       const archive = capabilities.rawArchive ? raw : undefined;
-      if (captureUnavailable || typeof load !== "function" || typeof readStatus !== "function" ||
+      if (captureUnavailable || (document && !documents?.documentCardsAvailable) ||
+          typeof load !== "function" || typeof readStatus !== "function" ||
           [capture.claim, capture.beginDispatch, capture.finish, capture.abandon, capture.eligible, capture.assertEligible,
             suppressions?.snapshot, storage.keys?.userKey].some(method => typeof method !== "function") ||
           (capabilities.rawArchive && (typeof archive?.archiveAllowed !== "function" || typeof archive.archive !== "function"))) {
@@ -420,7 +552,9 @@ export function captureMethods(deps) {
           }
           const claim = await capture.claim(tx, key, messages, { leaseMs: config.leaseMs ?? DEFAULT_LEASE_MS });
           switch (claim.status) {
-            case "rawReplay": return /** @type {const} */ ({ status: "done", result: claim.result });
+            case "rawReplay":
+              if (document) return /** @type {const} */ ({ status: "duplicate" });
+              return /** @type {const} */ ({ status: "done", result: claim.result });
             case "duplicate": case "processing": return { status: claim.status };
             case "claimed": {
               const positions = await readEligible(tx, key, messages);
@@ -438,6 +572,20 @@ export function captureMethods(deps) {
       if (claimed.status !== "claimed") return claimed;
       const { key, admittedMessages } = claimed;
       let { token, positions } = claimed;
+      /** @type {Map<string, NonNullable<FinishResult["cards"]>[number]> | undefined} */
+      const writtenCards = document ? new Map() : undefined;
+
+      // Augment the response after commit so adapter and hook results stay unchanged.
+      /** @param {FinishResult} result @param {typeof writtenCards} [committedCards] */
+      function completedResult(result, committedCards) {
+        if (!document) return result;
+        const cards = [];
+        for (const { id } of admittedMessages) {
+          const card = committedCards?.get(id);
+          if (card) cards.push(card);
+        }
+        return { ...result, cards };
+      }
 
       /** @param {Tx} tx */
       async function readCurrentMessages(tx) {
@@ -561,7 +709,7 @@ export function captureMethods(deps) {
             await finishHook(tx, finished, []);
             return finished;
           } : tx => finish(tx, []));
-          return result === null ? { status: "paused" } : { status: "done", result };
+          return result === null ? { status: "paused" } : { status: "done", result: completedResult(result) };
         }
 
         // The outbox retains only the prepared text. Use it to derive the available historical spellings.
@@ -625,8 +773,8 @@ export function captureMethods(deps) {
           filterSources: (positions, passages, writeKey) =>
             filterCaptureSources(sources, positions, passages, null, sourceEvidence, writeKey),
           abandonKeyMismatch, readEligible, runAtGeneration, finish, finishHook: hooks ? finishHook : undefined, assertSendGeneration,
-          generation: preflight.generation, signal: options?.signal });
-        /** @type {{request: ModelRequest, messages: CaptureMessage[], policy: {sourceCount: number, itemLimit: number}} | undefined} */
+          generation: preflight.generation, signal: options?.signal, writtenCards });
+        /** @type {{requests: ExtractionRequest[], messages: CaptureMessage[]} | undefined} */
         let extraction;
         for (;;) {
           const dispatch = await runAtGeneration(async tx => {
@@ -642,7 +790,7 @@ export function captureMethods(deps) {
           });
           if (dispatch === null) return { status: "paused" };
           if ("status" in dispatch) return dispatch;
-          if ("result" in dispatch) return { status: "done", result: dispatch.result };
+          if ("result" in dispatch) return { status: "done", result: dispatch.result && completedResult(dispatch.result) };
           if ("token" in dispatch) {
             token = dispatch.token;
             break;
@@ -650,25 +798,22 @@ export function captureMethods(deps) {
 
           // Size only screened text, outside the lock. The next check can only shrink the batch.
           positions = dispatch.allowed;
-          if (supplemental && documents?.skipExtraction) return await supplemental.finishWithoutExtraction(positions,
-            createCaptureDeadline(config.deadlines?.extract ?? DEFAULT_EXTRACT_MS, clock));
+          if (supplemental && documents?.skipExtraction) {
+            const completed = await supplemental.finishWithoutExtraction(positions,
+              createCaptureDeadline(config.deadlines?.extract ?? DEFAULT_EXTRACT_MS, clock));
+            return completed.status === "done" ? { status: "done", result: completedResult(completed.result, writtenCards) }
+              : completed;
+          }
           if (rawOnly) {
             const completed = await finishRaw(positions, true);
             return completed === null ? { status: "paused" } : completed;
           }
           if (model === null) throw new CoreError("capability_unavailable");
           const messages = positions.map(position => admittedMessages[position]);
-          const { system, input, schema } = (documents?.extractionSpec ?? plainExtractionSpec)(messages);
-          const inputTokens = countTokens(model, modelRequestText(system, input, HOSTED_EXTRACT_OUTPUT_TOKENS));
-          const maxOutputTokens = Math.min(HOSTED_EXTRACT_OUTPUT_TOKENS,
-            model.contextWindow - inputTokens - EXTRACT_FRAMING_TOKENS);
-          if (maxOutputTokens < MODEL_OUTPUT_TOKENS) throw new CoreError("context_budget_exceeded");
-          const { properties } = /** @type {{properties: {items: {maxItems: number}}}} */ (schema);
-          extraction = { messages, request: { system, input, schema, schemaName: "extract_memories", maxOutputTokens },
-            policy: { sourceCount: messages.length, itemLimit: properties.items.maxItems } };
+          extraction = { messages, requests: planExtraction(messages, model, documents?.extractionSpec ?? plainExtractionSpec) };
         }
         if (!extraction || model === null) throw new CoreError("internal_error");
-        const { request, messages, policy } = extraction;
+        const { requests, messages } = extraction;
         const signal = options?.signal;
         const deadline = createCaptureDeadline(config.deadlines?.extract ?? DEFAULT_EXTRACT_MS, clock);
         await gate.assertOpen(owner, "pre-send");
@@ -679,7 +824,7 @@ export function captureMethods(deps) {
           onDiagnostic: diagnostics && (event => emitDiagnostic(diagnostics, event.stage, event.layer, event.reason)),
         };
         await assertSendGeneration();
-        // Recheck the positions bound to the request before the dispatch gate.
+        // Recheck the positions bound to the requests before the dispatch gate.
         // As with callBuiltModel, a hide can still commit while the gate is pending.
         // The finish-time source recheck keeps withheld evidence out of storage.
         transport.check();
@@ -696,10 +841,15 @@ export function captureMethods(deps) {
           throw failure;
         }
         await gate.assertOpen(owner, "dispatch");
-        let output;
+        let outputs;
         try {
           transport.check();
-          output = await untilAborted(transport.signal, model.call("extract", request, portOptions));
+          outputs = requests.length === 1
+            ? [await untilAborted(transport.signal, model.call("extract", requests[0].request, portOptions))]
+            : await untilAborted(transport.signal, Promise.all(requests.map(async ({ request }) => {
+              transport.check();
+              return model.call("extract", request, portOptions);
+            })));
         } catch (error) {
           transport.check();
           const failure = entryError(error);
@@ -713,7 +863,7 @@ export function captureMethods(deps) {
           await gate.assertOpen(owner, "post-send");
         }
         transport.check();
-        const candidates = hostedCandidates(output, policy, diagnostics, documents?.validateExtraction);
+        const candidates = mergeExtraction(outputs, requests, diagnostics, documents?.validateExtraction);
         const fingerprintKey = candidates.length ? await keys.userKey(owner) : null;
         const prepared = await prepareCaptureCandidates(candidates, messages, key, fingerprintKey, clock, digesters);
         supplemental?.trackQuantities(candidates, prepared);
@@ -787,7 +937,7 @@ export function captureMethods(deps) {
         if (completed.status === "failed") return completed;
         for (let i = 0; i < completed.withheld; i++) emitDiagnostic(diagnostics, "extract", "core_finish", "candidate_withheld");
         if (supplemental) await supplemental.afterCommit();
-        return { status: "done", result: completed.result };
+        return { status: "done", result: completedResult(completed.result, writtenCards) };
       } catch (error) {
         let failure = entryError(error);
         let hookFailure = isHostWriteHookFailure(error);
@@ -796,7 +946,7 @@ export function captureMethods(deps) {
             !options?.signal?.aborted) {
           try {
             const completed = await finishRaw?.(positions, false);
-            if (completed?.status === "done") return { ...completed, code: failure.code };
+            if (completed?.status === "done") return { ...completed, result: completedResult(completed.result), code: failure.code };
           } catch (fallbackError) {
             const fallback = entryError(fallbackError);
             if (fallback.code === "commit_outcome_unknown") return resolveUnknownCommit();
@@ -826,10 +976,14 @@ export function captureMethods(deps) {
       // derive a signal that follows it without relying on properties on the caller's object.
       const input = detach(/** @type {const} */ ([scope, selection]), "invalid_input");
       if (options === undefined) return [...input, undefined];
-      const fields = validateObject(options, ["signal"]);
+      const fields = validateObject(options, ["signal", "document"]);
       const signal = Object.hasOwn(fields, "signal") ? fields.signal : undefined;
+      const document = Object.hasOwn(fields, "document") ? fields.document : undefined;
+      if (document !== undefined && typeof document !== "boolean") throw new CoreError("invalid_input");
       try {
-        return [...input, { signal: signal === undefined ? undefined : AbortSignal.any([/** @type {AbortSignal} */ (signal)]) }];
+        return [...input, {
+          signal: signal === undefined ? undefined : AbortSignal.any([/** @type {AbortSignal} */ (signal)]), document,
+        }];
       } catch { throw new CoreError("invalid_input"); }
     }),
   };

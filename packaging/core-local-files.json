@@ -53,6 +53,7 @@
   "packages/core/src/capture/model-call.mjs",
   "packages/core/src/capture/qualification-text-catalog.mjs",
   "packages/core/src/capture/request-size.mjs",
+  "packages/core/src/capture/segments.mjs",
   "packages/core/src/capture/validate.mjs",
   "packages/core/src/capture/wire-schemas.mjs",
   "packages/core/src/capture/wire.mjs",

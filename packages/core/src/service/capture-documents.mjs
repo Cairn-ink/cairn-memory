@@ -23,6 +23,7 @@ import { validWriteEmbedding } from "./writes.mjs";
 /** @import {DocumentCardVisibilityInput} from "../routing/visibility.mjs" */
 /** @typedef {import("./index.d.mts").MemoryServiceDeps} Deps */
 /** @typedef {Map<string, DocumentCardEmbedding>} CardVectors */
+/** @typedef {Map<string, NonNullable<FinishResult["cards"]>[number]>} WrittenCards */
 /** @typedef {ReturnType<typeof validatePlainExtraction>["items"][number] & {quantities?: ExtractedQuantity[]}} ExtractedCandidate */
 /** @typedef {Awaited<ReturnType<import("../ports/privacy.d.ts").FingerprintKeyProvider["userKey"]>>} FingerprintKey */
 /** @typedef {{status: "failed", code: "fingerprint_key_mismatch"}} KeyMismatch */
@@ -45,6 +46,7 @@ import { validWriteEmbedding } from "./writes.mjs";
  *   assertSendGeneration: () => Promise<void>,
  *   generation: number,
  *   signal: AbortSignal | undefined,
+ *   writtenCards: WrittenCards | undefined,
  * }} CaptureContext
  */
 /** @typedef {ReturnType<typeof import("../capture/deadline.mjs").createCaptureDeadline>} CaptureDeadline */
@@ -167,8 +169,9 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
    * @param {WeakMap<FinishItem["receipts"], ExtractedQuantity[]> | undefined} quantities
    * @param {Set<string> | undefined} screenedForEmbedding
    * @param {Set<string> | undefined} withheldEmbeddings
+   * @param {WrittenCards | undefined} writtenCards
    */
-  async function write(tx, key, messages, items, result, vectors, quantities, screenedForEmbedding, withheldEmbeddings) {
+  async function write(tx, key, messages, items, result, vectors, quantities, screenedForEmbedding, withheldEmbeddings, writtenCards) {
     const { scope, client, sessionId } = key;
     const allowed = await screenReceipts(tx, key, messages);
     if (!allowed.length) return allowed;
@@ -186,9 +189,9 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     const canonicalSessionKey = cards && sessionKey({ client, sessionId });
     if (cards && canonicalSessionKey) {
       const cardSources = allowed.filter(({ id }) => !ambiguous.has(id) && (!embedder || screenedForEmbedding?.has(id)));
-      const { chosen } = routeDocumentMessages(cardSources);
-      for (const { position } of chosen) {
-        const message = cardSources[position];
+      const chosen = writtenCards ? cardSources
+        : routeDocumentMessages(cardSources).chosen.map(({ position }) => cardSources[position]);
+      for (const message of chosen) {
         const { card } = await buildDocumentCard(message, { scope, client, canonicalSessionKey });
         if (!card) continue;
         // Whole-source and extracted-memory checks can miss an exact forget of the title or a sentence.
@@ -206,6 +209,9 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
           sentences: card.sentences.map(({ start, end }) => ({ start, end, source: sourceMessage })), stale: [],
         };
         const { status } = embedding ? await cards.put(tx, scope, record, embedding) : await cards.put(tx, scope, record);
+        if (status === "inserted" || status === "replaced" || status === "unchanged") {
+          writtenCards?.set(message.id, { id: card.id, status });
+        }
         if (status === "unchanged" || status === "replaced") {
           await cards.linkMemories(tx, scope, card.id, sourceMemories);
         }
@@ -481,7 +487,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
   function forCapture(context) {
     const { key, messages, excludedSources, sourceKey, readSourcePassages, unchangedPositions, selectWriteKey,
       filterSources, abandonKeyMismatch, readEligible, runAtGeneration, finish, finishHook, assertSendGeneration, generation,
-      signal } = context;
+      signal, writtenCards } = context;
     const { capture } = storage;
     const archive = capabilities.rawArchive ? raw : undefined;
     // Candidate preparation and embedding preserve the receipts array through finish.
@@ -548,7 +554,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       const candidates = [];
       for (const message of screened) {
         const { card } = await buildDocumentCard(message, { scope, client, canonicalSessionKey });
-        if (!card || (card.body.length < 200 && (redactDocumentText(message.content)?.length ?? 0) < 200)) continue;
+        if (!card || (!writtenCards && card.body.length < 200 && (redactDocumentText(message.content)?.length ?? 0) < 200)) continue;
         candidates.push({ message, card });
       }
       if (!candidates.length) return;
@@ -613,7 +619,8 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     /** @param {Tx} tx @param {readonly CaptureMessage[]} allowed @param {readonly FinishItem[]} items @param {FinishResult} result */
     async function finishDocuments(tx, allowed, items, result) {
       if (allowed.length) {
-        finishedMessages = await write(tx, key, allowed, items, result, vectors, quantities, screenedForEmbedding, withheldEmbeddings);
+        finishedMessages = await write(tx, key, allowed, items, result, vectors, quantities,
+          screenedForEmbedding, withheldEmbeddings, writtenCards);
       }
     }
 
@@ -666,6 +673,6 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     return { trackQuantities, embed, finishDocuments, afterCommit, finishWithoutExtraction };
   }
 
-  return { captureUnavailable, skipExtraction, forCapture,
+  return { captureUnavailable, documentCardsAvailable: !!cards, skipExtraction, forCapture,
     extractionSpec: ledger ? extractionSpec : undefined, validateExtraction: ledger ? validateExtraction : undefined };
 }
