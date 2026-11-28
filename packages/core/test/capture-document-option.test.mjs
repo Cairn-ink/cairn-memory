@@ -80,10 +80,12 @@ function fixture({ supported = true, enabled = true, rawFallback = false } = {})
   const read = work => storage.uow.run(scope.owner, { readOnly: true }, work);
   return {
     calls, service,
-    async enqueue(messages = [plain]) {
-      assert.deepEqual(await service.enqueueCapture(scope, { ...selection, messages }), { status: "accepted" });
+    async enqueue(messages = [plain], event = selection) {
+      assert.deepEqual(await service.enqueueCapture(scope, { ...event, messages }), { status: "accepted" });
     },
-    run: options => service.runCapture(scope, selection, options),
+    run: (options, event = selection) => service.runCapture(scope, event, options),
+    hideCard: messageId => storage.uow.run(scope.owner, { pauseLock: true }, tx =>
+      storage.documentCards.hideWhere(tx, scope, { sourceMessage: { ...session, messageId } }, "forget")),
     cards: () => read(tx => storage.documentCards.list(tx, scope)),
     raw: () => read(tx => storage.raw.listRaw(tx, readScope, { cursor: null, limit: 10 })),
     memories: ids => read(tx => storage.hydrate.hydrate(tx, readScope,
@@ -135,6 +137,26 @@ test("an explicit document capture embeds short cards and reports every put in m
   const ordered = messages.map(({ id }) => cards.get(id));
   assert.deepEqual(f.calls.embedded, ordered.map(documentCardSearchText));
   assert.deepEqual(result.cards, ordered.map(({ id }) => ({ id, status: "inserted" })));
+});
+
+test("an explicit document recapture omits a tombstoned put and reports a card it keeps", async () => {
+  const f = fixture();
+  const messages = [message("first", "The lawn slopes west."), message("second", "The wall faces east.")];
+  await f.enqueue(messages);
+  const { status, result } = await f.run({ document: true });
+  assert.equal(status, "done");
+  assert.deepEqual(result.cards.map(({ status }) => status), ["inserted", "inserted"]);
+  const [hidden, kept] = result.cards;
+  assert.deepEqual(await f.hideCard(messages[0].id), { hidden: 1 });
+
+  const event = { ...selection, eventId: "recapture" };
+  await f.enqueue(messages, event);
+  const second = await f.run({ document: true }, event);
+  assert.equal(second.status, "done");
+  assert.equal(f.calls.puts, 4);
+  assert.deepEqual(second.result.cards, [{ id: kept.id, status: "unchanged" }]);
+  assert.deepEqual(await f.service.readCard(scope, hidden.id), { status: "not_found" });
+  assert.equal((await f.service.readCard(scope, kept.id)).status, "found");
 });
 
 test("an explicit document capture withholds a card containing a forgotten sentence", async () => {

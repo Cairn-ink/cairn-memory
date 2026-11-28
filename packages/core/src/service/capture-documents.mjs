@@ -209,7 +209,9 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
           sentences: card.sentences.map(({ start, end }) => ({ start, end, source: sourceMessage })), stale: [],
         };
         const { status } = embedding ? await cards.put(tx, scope, record, embedding) : await cards.put(tx, scope, record);
-        writtenCards?.set(message.id, { id: card.id, status });
+        if (status === "inserted" || status === "replaced" || status === "unchanged") {
+          writtenCards?.set(message.id, { id: card.id, status });
+        }
         if (status === "unchanged" || status === "replaced") {
           await cards.linkMemories(tx, scope, card.id, sourceMemories);
         }

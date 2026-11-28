@@ -38,6 +38,11 @@ const MAX_EXTRACT_REQUESTS = 12;
 // A segment request allows about one memory per this many content tokens.
 const SEGMENT_TOKENS_PER_ITEM = 250;
 const MAX_EXTRACT_OUTPUT_UNITS = 80_000;
+// At the per-input byte limit, 32 inputs stay below the transport's total byte limit.
+const EMBED_BATCH_SIZE = 32;
+const EMBED_INPUT_BYTES = 8192;
+const EMBED_INPUT_OVERHEAD_BYTES = 16;
+const encoder = new TextEncoder();
 const RAW_FALLBACK_FAILURE_CODES = new Set([
   "model_timeout", "extraction_failed", "provider_error", "invalid_model_output",
   "token_count_unavailable", "context_budget_exceeded", "embedding_failed",
@@ -167,14 +172,13 @@ async function untilAborted(signal, pending) {
 function planExtraction(messages, model, spec) {
   /** @param {ReturnType<typeof spec>} specification */
   const measure = ({ system, input }) => countTokens(model, modelRequestText(system, input, HOSTED_EXTRACT_OUTPUT_TOKENS));
-  /** @type {ExtractionRequest[]} */
-  const requests = [];
   /** @param {ReturnType<typeof spec>} specification @param {number} inputTokens
-   * @param {number} start @param {number} end @param {number} [segmentTokens] */
-  function append({ system, input, schema }, inputTokens, start, end, segmentTokens) {
+   * @param {number} start @param {number} end @param {number} [segmentTokens]
+   * @returns {ExtractionRequest} */
+  function buildRequest({ system, input, schema }, inputTokens, start, end, segmentTokens) {
     const maxOutputTokens = Math.min(HOSTED_EXTRACT_OUTPUT_TOKENS,
       model.contextWindow - inputTokens - EXTRACT_FRAMING_TOKENS);
-    if (requests.length === MAX_EXTRACT_REQUESTS || maxOutputTokens < MODEL_OUTPUT_TOKENS) {
+    if (maxOutputTokens < MODEL_OUTPUT_TOKENS) {
       throw new CoreError("context_budget_exceeded");
     }
     const { properties: { items } } = /** @type {{properties: {items: {maxItems: number}}}} */ (schema);
@@ -182,62 +186,69 @@ function planExtraction(messages, model, spec) {
       items.maxItems = Math.min(20, Math.max(5, Math.ceil(segmentTokens / SEGMENT_TOKENS_PER_ITEM)));
     }
     const sourceCount = end - start;
-    requests.push({ request: { system, input, schema, schemaName: "extract_memories", maxOutputTokens },
+    return { request: { system, input, schema, schemaName: "extract_memories", maxOutputTokens },
       sourceIndices: Array.from({ length: sourceCount }, (_, index) => start + index),
-      policy: { sourceCount, itemLimit: items.maxItems } });
+      policy: { sourceCount, itemLimit: items.maxItems } };
   }
 
   const whole = spec(messages);
   const wholeTokens = measure(whole);
   if (wholeTokens > MODEL_INPUT_TOKENS) {
     try {
-      segmented();
-      return requests;
+      return segmented();
     } catch (error) {
       if (!(error instanceof CoreError) || error.code !== "context_budget_exceeded") throw error;
+      // A plan that cannot fit falls back to the single request.
     }
-    // A plan that cannot fit falls back to the single request.
-    requests.length = 0;
   }
-  append(whole, wholeTokens, 0, messages.length);
-  return requests;
+  return [buildRequest(whole, wholeTokens, 0, messages.length)];
 
   function segmented() {
-    const inputLimit = Math.min(MODEL_INPUT_TOKENS, model.contextWindow - EXTRACT_FRAMING_TOKENS - MODEL_OUTPUT_TOKENS);
+    const inputLimit = Math.min(MODEL_INPUT_TOKENS - EXTRACT_FRAMING_TOKENS,
+      model.contextWindow - EXTRACT_FRAMING_TOKENS - MODEL_OUTPUT_TOKENS);
+    /** @type {ExtractionRequest[]} */
+    const requests = [];
+    /** @param {ReturnType<typeof spec>} specification @param {number} start @param {number} end
+     * @param {number} [emptyTokens] */
+    function fit(specification, start, end, emptyTokens) {
+      const tokens = measure(specification);
+      if (tokens > inputLimit) return null;
+      const segmentTokens = emptyTokens === undefined ? undefined : Math.max(0, tokens - emptyTokens);
+      const planned = buildRequest(specification, tokens, start, end, segmentTokens);
+      return model.fits?.("extract", planned.request) === false ? null : planned;
+    }
+
     for (let start = 0; start < messages.length;) {
+      if (requests.length === MAX_EXTRACT_REQUESTS) throw new CoreError("context_budget_exceeded");
       const message = messages[start];
       let end = start + 1;
-      let batch = spec([message]);
-      let batchTokens = measure(batch);
-      if (batchTokens > inputLimit) {
-        const segments = segmentText(message.content, {
-          maxTokens: Math.min(inputLimit, MODEL_INPUT_TOKENS - EXTRACT_FRAMING_TOKENS),
-          countTokens: content => measure(spec([{ ...message, content }])),
-        });
+      let batch = fit(spec([message]), start, end);
+      if (!batch) {
+        // Count a segment's own tokens as its request minus the same request with empty content.
+        const emptyTokens = measure(spec([{ ...message, content: "" }]));
+        /** @param {string} content */
+        const fitSegment = content => fit(spec([{ ...message, content }]), start, end, emptyTokens);
+        const segments = segmentText(message.content, content => fitSegment(content) !== null);
         if (!segments.length || requests.length + segments.length > MAX_EXTRACT_REQUESTS) {
           throw new CoreError("context_budget_exceeded");
         }
-        // Count a segment's own tokens as its request minus the same request with empty content.
-        const framing = measure(spec([{ ...message, content: "" }]));
-        for (const segment of segments) {
-          const content = message.content.slice(segment.start, segment.end);
-          const specification = spec([{ ...message, content }]);
-          const tokens = measure(specification);
-          append(specification, tokens, start, end, Math.max(0, tokens - framing));
+        for (const { start: from, end: to } of segments) {
+          const planned = fitSegment(message.content.slice(from, to));
+          if (!planned) throw new CoreError("context_budget_exceeded");
+          requests.push(planned);
         }
       } else {
         while (end < messages.length) {
-          const extended = spec(messages.slice(start, end + 1));
-          const extendedTokens = measure(extended);
-          if (extendedTokens > inputLimit) break;
+          const extended = fit(spec(messages.slice(start, end + 1)), start, end + 1);
+          if (!extended) break;
           batch = extended;
-          batchTokens = extendedTokens;
           end++;
         }
-        append(batch, batchTokens, start, end);
+        requests.push(batch);
       }
       start = end;
     }
+    return requests;
   }
 }
 
@@ -286,11 +297,9 @@ function mergeExtraction(outputs, requests, diagnostics, validate) {
   const merged = new Map();
   for (const [index, { policy, sourceIndices }] of requests.entries()) {
     for (const candidate of hostedCandidates(outputs[index], policy, diagnostics, validate)) {
-      const key = normalizeForHash(candidate.content);
       const indices = candidate.sourceIndices.map(source => sourceIndices[source]);
-      const earlier = merged.get(key);
-      if (earlier) earlier.sourceIndices = [...new Set([...earlier.sourceIndices, ...indices])];
-      else merged.set(key, { ...candidate, sourceIndices: indices });
+      const key = JSON.stringify([normalizeForHash(candidate.content), [...indices].sort((a, b) => a - b)]);
+      if (!merged.has(key)) merged.set(key, { ...candidate, sourceIndices: indices });
     }
   }
   return [...merged.values()];
@@ -354,24 +363,30 @@ async function embedCaptureCandidates(prepared, owner, { storage, gate, embedder
   const texts = prepared.map(({ item }) => normalizeForHash(item.content));
   const { model, dimensions } = embedder;
   const { signal, check } = captureTransport(caller, deadline);
-  /** @type {Float32Array[]} */
-  let vectors;
   await gate.assertOpen(owner, "dispatch");
-  try {
-    check();
-    vectors = await untilAborted(signal, embedder.embed(texts, { signal }));
-  } catch (error) {
-    check();
-    throw error;
-  }
   check();
-
-  return prepared.map(({ item, raw, passages }, index) => {
-    const vector = Array.isArray(vectors) && vectors.length <= prepared.length ? vectors[index] : undefined;
-    const embedding = validWriteEmbedding(vector, dimensions) ? { model, vector } : null;
-    if (storage.capabilities.embeddingRequiredOnInsert && embedding === null) throw new CoreError("embedding_failed");
-    return { item: { ...item, embedding }, raw, passages };
-  });
+  if (texts.some(text => encoder.encode(text).byteLength + EMBED_INPUT_OVERHEAD_BYTES > EMBED_INPUT_BYTES)) {
+    throw new CoreError("context_item_too_large");
+  }
+  const embedded = [];
+  for (let start = 0; start < texts.length; start += EMBED_BATCH_SIZE) {
+    const batch = texts.slice(start, start + EMBED_BATCH_SIZE);
+    let vectors;
+    try {
+      check();
+      vectors = await untilAborted(signal, embedder.embed(batch, { signal }));
+    } finally {
+      check();
+    }
+    for (let index = 0; index < batch.length; index++) {
+      const { item, raw, passages } = prepared[start + index];
+      const vector = Array.isArray(vectors) && vectors.length <= batch.length ? vectors[index] : undefined;
+      const embedding = validWriteEmbedding(vector, dimensions) ? { model, vector } : null;
+      if (storage.capabilities.embeddingRequiredOnInsert && embedding === null) throw new CoreError("embedding_failed");
+      embedded.push({ item: { ...item, embedding }, raw, passages });
+    }
+  }
+  return embedded;
 }
 
 /**
@@ -825,8 +840,10 @@ export function captureMethods(deps) {
           transport.check();
           outputs = requests.length === 1
             ? [await untilAborted(transport.signal, model.call("extract", requests[0].request, portOptions))]
-            : await untilAborted(transport.signal, Promise.all(requests.map(async ({ request }) =>
-              model.call("extract", request, portOptions))));
+            : await untilAborted(transport.signal, Promise.all(requests.map(async ({ request }) => {
+              transport.check();
+              return model.call("extract", request, portOptions);
+            })));
         } catch (error) {
           transport.check();
           const failure = entryError(error);

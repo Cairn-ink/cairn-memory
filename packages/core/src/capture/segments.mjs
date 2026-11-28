@@ -11,10 +11,10 @@ const breaks = [
 
 /**
  * @param {string} content
- * @param {{maxTokens: number, countTokens(text: string): number}} options
+ * @param {(text: string) => boolean} fitsText
  * @returns {{start: number, end: number}[]}
  */
-export function segmentText(content, { maxTokens, countTokens }) {
+export function segmentText(content, fitsText) {
   const offsets = [0];
   for (const point of content) offsets.push(offsets[offsets.length - 1] + point.length);
   const last = offsets.length - 1;
@@ -22,7 +22,7 @@ export function segmentText(content, { maxTokens, countTokens }) {
   for (let first = 0; first < last;) {
     const start = offsets[first];
     /** @param {number} end */
-    const fits = end => countTokens(content.slice(start, end)) <= maxTokens;
+    const fits = end => fitsText(content.slice(start, end));
     if (fits(content.length)) {
       ranges.push({ start, end: content.length });
       break;

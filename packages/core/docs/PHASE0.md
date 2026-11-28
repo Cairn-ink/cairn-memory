@@ -1595,9 +1595,11 @@ Reading a card by ID returns the full body.
 
 A capture whose extraction request fits the 6,000-token input budget uses the
 existing request and item limit. For larger captures, Core packs consecutive
-whole messages in source order until adding another would exceed the budget.
-A message too large to send alone is split into contiguous segments with room
-for the prompt, schema and framing. Each segment is sent in a separate request
+whole messages in source order. Packed and segmented requests use the same
+input budget with 1,024 tokens reserved for framing. When the model port
+provides a fit check, it also checks each planned request with its schema.
+A message that cannot fit alone is split into contiguous segments.
+Each segment is sent in a separate request
 with the original role. Cuts prefer Markdown headings, blank lines, line
 breaks and sentence ends, in that order. Hard cuts preserve surrogate pairs.
 For a segment whose text counts `tokens` model tokens, both the extraction
@@ -1605,14 +1607,18 @@ schema and the output validator use `min(20, max(5, ceil(tokens / 250)))` as
 the item limit.
 
 A plan that would need more than 12 requests, or that cannot fit a segment,
-falls back to the single request used before this addendum. All requests share one source re-screen, one set of send
-gates and one extraction deadline, and run concurrently. All outputs must
+falls back to a single request. All requests share one source re-screen, one set
+of send gates and one extraction deadline. Requests run concurrently, with a
+deadline and cancellation check before each invocation. All outputs must
 pass validation before any memories are written. A request failure follows
 the existing capture failure handling, including Raw fallback when enabled.
 
-Core combines candidates in request order. When candidates have the same
-normalized content, Core retains the first and unions their source indices.
-Every receipt cites the original message. Eligible document cards are built
+Core combines candidates in request order and keeps the first candidate for
+each combination of normalized content and original source set. Quantities
+stay with their candidate and every receipt cites the original message.
+Candidates are embedded sequentially in batches of at most 32 within the
+transport's byte limits. All batches must succeed before memories can be
+written. Eligible document cards are built
 from the whole message and link its captured memories through those receipts.
 
 ## Addendum 40 — Explicit document captures
@@ -1631,9 +1637,9 @@ writing, embedding withholding, visibility, pause, deadlines and Raw handling
 all still apply.
 
 An explicit document run that finishes with `done` and a result includes
-`result.cards`. The array has one `{ id, status }` entry per committed card
-put outcome in admitted message order, with the status returned by the card
-store. The array is empty if there were no committed puts.
+`result.cards`. The array has one `{ id, status }` entry per committed
+`inserted`, `replaced` or `unchanged` card put in admitted message order.
+It omits `tombstoned` refusals and is empty when no put writes or keeps a card.
 Replaying a completed event with `document: true` returns `duplicate` with no
 result. Runs with `document` omitted or `false` retain existing
 routing, embedding and replay behavior and omit `result.cards`.

@@ -6,6 +6,7 @@ import { CoreError } from "../src/errors.mjs";
 import { MODEL_INPUT_TOKENS, modelRequestText } from "../src/capture/request-size.mjs";
 import { segmentText, SEGMENTER_VERSION } from "../src/capture/segments.mjs";
 import { plainExtractionSpec } from "../src/extraction/extraction.mjs";
+import { receiptExcerpt } from "../src/privacy/text.mjs";
 import { createMemoryService } from "../src/service/index.mjs";
 
 // Core tests also run before the sibling adapter's dependencies are installed.
@@ -56,15 +57,27 @@ function sectionOutput(request) {
   return { items: [fact(index === 0 ? shared : shared.toUpperCase()), ...facts[index].map(text => fact(text))] };
 }
 
-function fixture({ countTokens = count, call, cards = false, fallback = false, contextWindow = 128_000 } = {}) {
-  const storage = createMemoryAdapter({ capabilities: { rawArchive: true, documentCards: cards } });
+function fixture({ countTokens = count, fits, call, embed, cards = false, ledger = false, fallback = false,
+  contextWindow = 128_000, monotonicMs = () => performance.now(), extractMs } = {}) {
+  const adapter = createMemoryAdapter({ capabilities: {
+    rawArchive: true, documentCards: cards, contextRead: ledger, inspect: ledger,
+  } });
+  const rows = [];
+  const storage = ledger ? {
+    ...adapter,
+    capabilities: { ...adapter.capabilities, quantityLedger: true },
+    quantityLedger: {
+      async listForMemory(_tx, _scope, id) { return rows.filter(row => row.memoryId === id); },
+      async put(_tx, _scope, written) { rows.push(...written); return { inserted: written.length }; },
+    },
+  } : adapter;
   const requests = [];
   const signals = [];
   const phases = [];
   const embedded = [];
   const service = createMemoryService({
     storage,
-    model: { model: "fixture", contextWindow, countTokens,
+    model: { model: "fixture", contextWindow, countTokens, fits,
       async call(stage, request, { signal }) {
         assert.equal(stage, "extract");
         requests.push(request);
@@ -73,36 +86,44 @@ function fixture({ countTokens = count, call, cards = false, fallback = false, c
       },
     },
     embedder: { model: "fixture", dimensions: 1,
-      async embed(texts) {
+      async embed(texts, { signal }) {
         embedded.push(...texts);
-        return texts.map(() => Float32Array.of(1));
+        return embed ? embed(texts, signal) : texts.map(() => Float32Array.of(1));
       },
     },
     clock: {
-      nowMs: () => 1000, monotonicMs: () => performance.now(),
+      nowMs: () => 1000, monotonicMs,
       sha256Hex: text => createHash("sha256").update(text).digest("hex"),
       hmacHex() { assert.fail("Unexpected keyed hash"); },
     },
     tokens: { countTokens: count },
     gate: { async assertOpen(_owner, phase) { phases.push(phase); } },
-    config: { documentCards: { enabled: cards }, rawCapture: { onModelFailure: fallback } },
+    config: { documentCards: { enabled: cards }, quantityLedger: { enabled: ledger },
+      rawCapture: { onModelFailure: fallback }, ...(extractMs === undefined ? {} : { deadlines: { extract: extractMs } }) },
   });
   const read = work => storage.uow.run(scope.owner, { readOnly: true }, work);
   return {
     storage, service, requests, signals, phases, embedded, read,
-    async capture(messages) {
-      assert.deepEqual(await service.enqueueCapture(scope, { ...selection, messages }), { status: "accepted" });
-      return service.runCapture(scope, selection);
+    async capture(messages, { eventId = selection.eventId, signal } = {}) {
+      const event = { ...selection, eventId };
+      assert.deepEqual(await service.enqueueCapture(scope, { ...event, messages }), { status: "accepted" });
+      return service.runCapture(scope, event, { signal });
     },
     async memories() {
-      const { items } = await service.exportMemories(scope, { cursor: null, limit: 50 });
-      return read(tx => storage.hydrate.hydrate(tx, readScope,
-        items.map(({ id }) => ({ id, namespace: scope.namespace, type: "memory" })), "read"));
+      const refs = [];
+      let cursor = null;
+      do {
+        const page = await service.exportMemories(scope, { cursor, limit: 50 });
+        refs.push(...page.items.map(({ id }) => ({ id, namespace: scope.namespace, type: "memory" })));
+        cursor = page.nextCursor;
+      } while (cursor !== null);
+      return read(tx => storage.hydrate.hydrate(tx, readScope, refs, "read"));
     },
     async raw() {
       return (await read(tx => storage.raw.listRaw(tx, readScope, { cursor: null, limit: 50 }))).items;
     },
     cards: () => read(tx => storage.documentCards.list(tx, scope)),
+    quantities: () => rows,
   };
 }
 
@@ -115,7 +136,7 @@ test("the segmenter prefers headings, blank lines, line breaks and sentence ends
     ["Intro\nSentence. More details follow.", 20, "Intro\n"],
     ["Intro! More details follow.", 15, "Intro!"],
   ]) {
-    const ranges = segmentText(content, { maxTokens, countTokens: text => text.length });
+    const ranges = segmentText(content, text => text.length <= maxTokens);
     let cursor = 0;
     const parts = ranges.map(({ start, end }) => {
       assert.equal(start, cursor);
@@ -130,18 +151,18 @@ test("the segmenter prefers headings, blank lines, line breaks and sentence ends
 
 test("hard cuts cover a long paragraph without splitting surrogate pairs", () => {
   const content = "a🦉bc🦆d";
-  const options = { maxTokens: 2, countTokens: text => text.length };
-  const ranges = segmentText(content, options);
-  assert.deepEqual(ranges, segmentText(content, options));
+  const fits = text => text.length <= 2;
+  const ranges = segmentText(content, fits);
+  assert.deepEqual(ranges, segmentText(content, fits));
   assert.deepEqual(ranges.map(({ start, end }) => content.slice(start, end)), ["a", "🦉", "bc", "🦆", "d"]);
-  assert.deepEqual(segmentText("", options), []);
-  assert.throws(() => segmentText("🦉", { ...options, maxTokens: 1 }), { code: "context_budget_exceeded" });
+  assert.deepEqual(segmentText("", fits), []);
+  assert.throws(() => segmentText("🦉", text => text.length <= 1), { code: "context_budget_exceeded" });
 });
 
 test("a fitting capture sends the original request and item limit once", async () => {
   const contextWindow = 8192;
   const messages = Array.from({ length: 6 }, (_, index) => message(`Cabinet note ${index}.`, `message-${index}`));
-  const f = fixture({ contextWindow });
+  const f = fixture({ contextWindow, fits: () => assert.fail("The fast path uses the original token check") });
   assert.equal((await f.capture(messages)).status, "done");
   const spec = plainExtractionSpec(messages);
   const maxOutputTokens = contextWindow - count(modelRequestText(spec.system, spec.input, 32_768)) - 1024;
@@ -179,19 +200,96 @@ test("a 12,000-unit source extracts concurrently from every segment and merges a
   assert.deepEqual((await f.raw()).map(({ content }) => content), [source.content]);
 });
 
-test("oversized batches pack whole messages and union original source positions across requests", async () => {
+test("packed requests reserve framing and merge equal source sets regardless of index order", async () => {
   const messages = Array.from({ length: 4 }, (_, index) =>
     message(`${index} ${"x".repeat(2998)}`, `message-${index}`, index === 1 ? "assistant" : "user"));
-  const f = fixture({ call: (_request, index) => ({ items: [index === 0 ? fact(shared, [1, 0]) : fact(shared.toUpperCase())] }) });
+  const f = fixture({ call: (_request, index) => ({ items: index === 0
+    ? [fact(shared, [1, 0]), fact(shared.toUpperCase(), [0, 1])]
+    : [fact(shared.toUpperCase())] }) });
   assert.equal((await f.capture(messages)).status, "done");
-  assert.deepEqual(f.requests.map(({ input }) => input.messages), [messages.slice(0, 3), messages.slice(3)].map(batch =>
+  assert.deepEqual(f.requests.map(({ input }) => input.messages), [messages.slice(0, 2), messages.slice(2)].map(batch =>
     batch.map(({ role, content }, index) => ({ role, content, index }))));
-  assert.ok(f.requests.every(request => count(frame(request)) <= MODEL_INPUT_TOKENS));
-  assert.deepEqual(f.embedded, [shared.toLowerCase()]);
+  assert.ok(f.requests.every(request => count(frame(request)) <= MODEL_INPUT_TOKENS - 1024));
+  assert.deepEqual(f.embedded, [shared.toLowerCase(), shared.toLowerCase()]);
   const [saved] = await f.memories();
   assert.equal(saved.memory.text, shared);
-  assert.deepEqual(saved.receipts.map(({ messageId }) => messageId).sort(), ["message-0", "message-1", "message-3"]);
+  assert.deepEqual(saved.receipts.map(({ messageId }) => messageId).sort(), ["message-0", "message-1", "message-2"]);
 });
+
+test("packing and splitting honor the provider's stricter check on the complete request", async () => {
+  const source = segmentedSource(3200);
+  const notes = ["A", "B"].map(id => message(id.repeat(2000), id));
+  const rejected = [];
+  function fits(stage, request) {
+    assert.equal(stage, "extract");
+    assert.equal(request.schemaName, "extract_memories");
+    const lengths = request.input.messages.map(({ content }) => content.length);
+    const accepted = lengths.reduce((total, length) => total + length, 0) <= 3600;
+    if (!accepted) rejected.push(lengths);
+    return accepted;
+  }
+  const f = fixture({ fits, call(request) {
+    if (!fits("extract", request)) throw new CoreError("context_budget_exceeded");
+    return { items: [] };
+  } });
+  assert.equal((await f.capture([source, ...notes])).status, "done");
+  assert.deepEqual(f.requests.map(({ input }) => input.messages.map(({ content }) => content)),
+    [[section(0, 3200)], [section(1, 3200)], [notes[0].content], [notes[1].content]]);
+  assert.ok(rejected.some(lengths => lengths.length === 1 && lengths[0] === 6400));
+  assert.ok(rejected.some(lengths => lengths.length === 2 && lengths.every(length => length === 2000)));
+});
+
+const coffee = (extras = {}) => ({ item: 0, kind: "record", measure: "spend", value: 8, unit: "USD",
+  category: "coffee", group: "food", period: "none", comparator: "none", ...extras });
+const books = coffee({ measure: "count", unit: "books", category: "books", group: "shopping" });
+
+for (const { name, sources, quantities, expected } of [
+  {
+    name: "an assistant estimate cannot borrow the user's receipt for eight books",
+    sources: [message("A coffee might cost $8.", "estimate", "assistant"), message("I bought eight books.", "books")],
+    quantities: [coffee(), books],
+    expected: [["books", "count", "books", 8]],
+  },
+  {
+    name: "two separate $8 purchases both retain their own receipts",
+    sources: [message("I paid $8 for coffee in the morning.", "morning"), message("I paid $8 for coffee after lunch.", "lunch")],
+    quantities: [coffee(), coffee()],
+    expected: [["lunch", "spend", "USD", 8], ["morning", "spend", "USD", 8]],
+  },
+]) {
+  test(name, async () => {
+    const messages = sources.map(source => ({ ...source, content: source.content + " x".repeat(2000) }));
+    const options = {
+      ledger: true,
+      call({ input: { messages: [source] } }) {
+        const index = messages.findIndex(({ content }) => source.content === content);
+        assert.ok(index >= 0);
+        const content = "The purchase was logged.";
+        return { items: [fact(index === 0 ? content : content.toUpperCase())], quantities: [quantities[index]] };
+      },
+    };
+    const separate = fixture(options);
+    for (const source of messages) {
+      assert.equal((await separate.capture([source], { eventId: source.id })).status, "done");
+    }
+    assert.deepEqual(separate.requests.map(({ input }) => input.messages.length), [1, 1]);
+    const packed = fixture(options);
+    assert.equal((await packed.capture(messages)).status, "done");
+    assert.deepEqual(packed.requests.map(({ input }) => input.messages.length), [1, 1]);
+    async function ledgerResult(f) {
+      const [saved] = await f.memories();
+      const ids = await f.read(tx => f.storage.capture.retainedReceiptIds(tx, scope, saved.memory.id,
+        messages.map(({ id: messageId, content, role, occurredAtMs }) =>
+          ({ ...session, messageId, role, occurredAtMs, excerpt: receiptExcerpt(content) }))));
+      const receipts = new Map(ids.map((id, index) => [id, messages[index].id]));
+      return f.quantities().map(({ receiptId, measure, unit, value }) =>
+        [receipts.get(receiptId), measure, unit, value]).sort();
+    }
+    const singleRequestRows = await ledgerResult(separate);
+    assert.deepEqual(singleRequestRows, expected);
+    assert.deepEqual(await ledgerResult(packed), singleRequestRows);
+  });
+}
 
 test("a failing segment has the same Raw-only outcome as a single failing request", async () => {
   const fail = () => { throw new CoreError("provider_error"); };
@@ -209,6 +307,69 @@ test("a failing segment has the same Raw-only outcome as a single failing reques
   assert.deepEqual(long.embedded, []);
   assert.deepEqual(await long.memories(), []);
   assert.deepEqual((await long.raw()).map(({ content }) => content), [source.content]);
+});
+
+for (const cancel of [false, true]) {
+  test(`a later extract call does not start after ${cancel ? "cancellation" : "the deadline"}`, async () => {
+    const controller = new AbortController();
+    let time = 0;
+    const f = fixture({ extractMs: 30, monotonicMs: () => time, call() {
+      if (cancel) controller.abort();
+      else time = 40;
+      return { items: [fact(shared)] };
+    } });
+    const result = await f.capture([segmentedSource(6000)], { signal: controller.signal });
+    assert.deepEqual(result, { status: "failed", code: cancel ? "model_cancelled" : "model_timeout" });
+    assert.equal(f.requests.length, 1);
+    assert.deepEqual(f.embedded, []);
+    assert.deepEqual(await f.memories(), []);
+  });
+}
+
+function bulkCapture({ failSecondChunk = false } = {}) {
+  const messages = Array.from({ length: 3 }, (_, index) => ({ ...segmentedSource(6000), id: `source-${index}` }));
+  const texts = Array.from({ length: 75 }, (_, index) => `目錄項目 ${index} ${"資料".repeat(240)}。`);
+  const batches = [];
+  let active = 0;
+  let offset = 0;
+  const f = fixture({ fallback: failSecondChunk, call(_request, index) {
+    const start = index < 3 ? index * 13 : 39 + (index - 3) * 12;
+    return { items: texts.slice(start, start + (index < 3 ? 13 : 12)).map(text => fact(text)) };
+  }, async embed(batch, signal) {
+    assert.equal(active++, 0, "Only one embedding call may be in flight");
+    const sizes = batch.map(text => Buffer.byteLength(text) + 16);
+    if (batch.length > 64 || sizes.some(bytes => bytes > 8192) || sizes.reduce((sum, bytes) => sum + bytes, 0) > 300_000) {
+      throw new CoreError("context_item_too_large");
+    }
+    batches.push({ texts: batch, signal });
+    await Promise.resolve();
+    active--;
+    if (failSecondChunk && batches.length === 2) throw new CoreError("embedding_failed");
+    return batch.map(() => Float32Array.of(++offset));
+  } });
+  return { f, texts, batches, capture: () => f.capture(messages) };
+}
+
+test("75 candidates embed in sequential bounded chunks and keep their vector order", async () => {
+  const { f, texts, batches, capture } = bulkCapture();
+  assert.equal((await capture()).status, "done");
+  assert.equal(f.requests.length, 6);
+  assert.deepEqual(batches.map(batch => batch.texts.length), [32, 32, 11]);
+  assert.deepEqual(batches.flatMap(batch => batch.texts), texts);
+  assert.ok(batches.every(({ signal }) => signal === batches[0].signal));
+  const memories = new Map((await f.memories()).map(({ memory }) => [memory.text, memory.embedding.vector[0]]));
+  assert.deepEqual(texts.map(text => memories.get(text)), texts.map((_, index) => index + 1));
+});
+
+test("an embedding failure in a later chunk leaves only the configured Raw fallback", async () => {
+  const { f, batches, capture } = bulkCapture({ failSecondChunk: true });
+  const result = await capture();
+  assert.equal(result.status, "done");
+  assert.equal(result.code, "embedding_failed");
+  assert.deepEqual(batches.map(batch => batch.texts.length), [32, 32]);
+  assert.deepEqual(result.result.memories, []);
+  assert.deepEqual(await f.memories(), []);
+  assert.equal((await f.raw()).length, 3);
 });
 
 test("a candidate in any segment must cite a source local to its request", async () => {
