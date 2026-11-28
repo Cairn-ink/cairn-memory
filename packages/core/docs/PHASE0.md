@@ -1567,3 +1567,26 @@ build a new port and a new service.
 The context guard throws synchronously from `run`. A detached continuation, such as a timer
 or an unawaited promise, that calls `run` without a hook record while a hook is active throws
 there, not as a hook failure. Hook callbacks must await all of their work.
+
+## Addendum 39 — Segmented extraction
+
+A capture whose extraction request fits the 6,000-token input budget uses the
+existing request and item limit. For larger captures, Core packs consecutive
+whole messages in source order until adding another would exceed the budget.
+A message too large to send alone is split into contiguous segments with room
+for the prompt, schema and framing. Each segment is sent in a separate request
+with the original role. Cuts prefer Markdown headings, blank lines, line
+breaks and sentence ends, in that order. Hard cuts preserve surrogate pairs.
+For a segment of `units` UTF-16 units, both the extraction schema and the
+output validator use `min(20, max(5, ceil(units / 1000)))` as the item limit.
+
+Planning more than 12 requests fails with `context_budget_exceeded` before any
+request is sent. All requests share one source re-screen, one set of send
+gates and one extraction deadline, and run concurrently. All outputs must
+pass validation before any memories are written. A request failure follows
+the existing capture failure handling, including Raw fallback when enabled.
+
+Core combines candidates in request order. When candidates have the same
+normalized content, Core retains the first and unions their source indices.
+Every receipt cites the original message. Eligible document cards are built
+from the whole message and link its captured memories through those receipts.

@@ -1,6 +1,7 @@
 import { createCaptureDeadline } from "../capture/deadline.mjs";
 import { emitDiagnostic } from "../capture/model-call.mjs";
-import { countTokens, MODEL_OUTPUT_TOKENS, modelRequestText } from "../capture/request-size.mjs";
+import { countTokens, MODEL_INPUT_TOKENS, MODEL_OUTPUT_TOKENS, modelRequestText } from "../capture/request-size.mjs";
+import { segmentText } from "../capture/segments.mjs";
 import { detach, identifier, isWellFormedText, validateDenseArray, validateObject } from "../capture/validate.mjs";
 import { CoreError, isErrorCode } from "../errors.mjs";
 import { plainExtractionSpec, validatePlainCandidates } from "../extraction/extraction.mjs";
@@ -16,7 +17,7 @@ import { prepareWriteText, validWriteEmbedding } from "./writes.mjs";
 
 /** @import {CaptureKey, CaptureMessage, FinishItem, RetainedDigester, Tx} from "../ports/index.d.ts" */
 /** @import {CallOptions, Scope} from "../ports/common.d.ts" */
-/** @import {ModelRequest} from "../ports/model.d.ts" */
+/** @import {ModelPort, ModelRequest} from "../ports/model.d.ts" */
 /** @import {SuppressionSnapshot} from "../ports/privacy.d.ts" */
 /** @typedef {ReturnType<typeof createCaptureDeadline>} CaptureDeadline */
 /** @typedef {Awaited<ReturnType<import("../ports/privacy.d.ts").FingerprintKeyProvider["userKey"]>>} FingerprintKey */
@@ -32,6 +33,7 @@ const DEFAULT_EXTRACT_MS = 30_000;
 const HOSTED_EXTRACT_OUTPUT_TOKENS = 32_768;
 // The provider budget allows 1,024 tokens for schema and framing above the local count.
 const EXTRACT_FRAMING_TOKENS = 1024;
+const MAX_EXTRACT_REQUESTS = 12;
 const MAX_EXTRACT_OUTPUT_UNITS = 80_000;
 const RAW_FALLBACK_FAILURE_CODES = new Set([
   "model_timeout", "extraction_failed", "provider_error", "invalid_model_output",
@@ -153,6 +155,75 @@ async function untilAborted(signal, pending) {
   finally { signal.removeEventListener("abort", onAbort); }
 }
 
+/** @typedef {{request: ModelRequest, sourceIndices: number[], policy: {sourceCount: number, itemLimit: number}}} ExtractionRequest */
+/**
+ * @param {CaptureMessage[]} messages
+ * @param {ModelPort} model
+ * @param {(messages: CaptureMessage[]) => ReturnType<typeof plainExtractionSpec>} spec
+ */
+function planExtraction(messages, model, spec) {
+  /** @param {ReturnType<typeof spec>} specification */
+  const measure = ({ system, input }) => countTokens(model, modelRequestText(system, input, HOSTED_EXTRACT_OUTPUT_TOKENS));
+  /** @type {ExtractionRequest[]} */
+  const requests = [];
+  /** @param {ReturnType<typeof spec>} specification @param {number} inputTokens
+   * @param {number} start @param {number} end @param {number} [segmentUnits] */
+  function append({ system, input, schema }, inputTokens, start, end, segmentUnits) {
+    const maxOutputTokens = Math.min(HOSTED_EXTRACT_OUTPUT_TOKENS,
+      model.contextWindow - inputTokens - EXTRACT_FRAMING_TOKENS);
+    if (requests.length === MAX_EXTRACT_REQUESTS || maxOutputTokens < MODEL_OUTPUT_TOKENS) {
+      throw new CoreError("context_budget_exceeded");
+    }
+    const { properties: { items } } = /** @type {{properties: {items: {maxItems: number}}}} */ (schema);
+    if (segmentUnits !== undefined) items.maxItems = Math.min(20, Math.max(5, Math.ceil(segmentUnits / 1000)));
+    const sourceCount = end - start;
+    requests.push({ request: { system, input, schema, schemaName: "extract_memories", maxOutputTokens },
+      sourceIndices: Array.from({ length: sourceCount }, (_, index) => start + index),
+      policy: { sourceCount, itemLimit: items.maxItems } });
+  }
+
+  const whole = spec(messages);
+  const wholeTokens = measure(whole);
+  if (wholeTokens <= MODEL_INPUT_TOKENS) {
+    append(whole, wholeTokens, 0, messages.length);
+    return requests;
+  }
+
+  const inputLimit = Math.min(MODEL_INPUT_TOKENS, model.contextWindow - EXTRACT_FRAMING_TOKENS - MODEL_OUTPUT_TOKENS);
+  for (let start = 0; start < messages.length;) {
+    const message = messages[start];
+    let end = start + 1;
+    let batch = spec([message]);
+    let batchTokens = measure(batch);
+    if (batchTokens > inputLimit) {
+      const segments = segmentText(message.content, {
+        maxTokens: Math.min(inputLimit, MODEL_INPUT_TOKENS - EXTRACT_FRAMING_TOKENS),
+        countTokens: content => measure(spec([{ ...message, content }])),
+      });
+      if (!segments.length || requests.length + segments.length > MAX_EXTRACT_REQUESTS) {
+        throw new CoreError("context_budget_exceeded");
+      }
+      for (const segment of segments) {
+        const content = message.content.slice(segment.start, segment.end);
+        const specification = spec([{ ...message, content }]);
+        append(specification, measure(specification), start, end, content.length);
+      }
+    } else {
+      while (end < messages.length) {
+        const extended = spec(messages.slice(start, end + 1));
+        const extendedTokens = measure(extended);
+        if (extendedTokens > inputLimit) break;
+        batch = extended;
+        batchTokens = extendedTokens;
+        end++;
+      }
+      append(batch, batchTokens, start, end);
+    }
+    start = end;
+  }
+  return requests;
+}
+
 /**
  * @param {unknown} raw
  * @param {{sourceCount: number, itemLimit: number}} policy
@@ -184,6 +255,28 @@ function hostedCandidates(raw, policy, diagnostics, validate) {
     emitDiagnostic(diagnostics, "extract", "core_validation", code);
     throw new CoreError("invalid_model_output");
   }
+}
+
+/**
+ * @param {unknown[]} outputs
+ * @param {ExtractionRequest[]} requests
+ * @param {CallOptions["onDiagnostic"]} diagnostics
+ * @param {NonNullable<ReturnType<typeof captureDocumentSteps>>["validateExtraction"]} validate
+ */
+function mergeExtraction(outputs, requests, diagnostics, validate) {
+  if (requests.length === 1) return hostedCandidates(outputs[0], requests[0].policy, diagnostics, validate);
+  /** @type {Map<string, ReturnType<typeof hostedCandidates>[number]>} */
+  const merged = new Map();
+  for (const [index, { policy, sourceIndices }] of requests.entries()) {
+    for (const candidate of hostedCandidates(outputs[index], policy, diagnostics, validate)) {
+      const key = normalizeForHash(candidate.content);
+      const indices = candidate.sourceIndices.map(source => sourceIndices[source]);
+      const earlier = merged.get(key);
+      if (earlier) earlier.sourceIndices = [...new Set([...earlier.sourceIndices, ...indices])];
+      else merged.set(key, { ...candidate, sourceIndices: indices });
+    }
+  }
+  return [...merged.values()];
 }
 
 /**
@@ -625,7 +718,7 @@ export function captureMethods(deps) {
             filterCaptureSources(sources, positions, passages, null, sourceEvidence, writeKey),
           abandonKeyMismatch, readEligible, runAtGeneration, finish, finishHook: hooks ? finishHook : undefined, assertSendGeneration,
           generation: preflight.generation, signal: options?.signal });
-        /** @type {{request: ModelRequest, messages: CaptureMessage[], policy: {sourceCount: number, itemLimit: number}} | undefined} */
+        /** @type {{requests: ExtractionRequest[], messages: CaptureMessage[]} | undefined} */
         let extraction;
         for (;;) {
           const dispatch = await runAtGeneration(async tx => {
@@ -657,17 +750,10 @@ export function captureMethods(deps) {
           }
           if (model === null) throw new CoreError("capability_unavailable");
           const messages = positions.map(position => admittedMessages[position]);
-          const { system, input, schema } = (documents?.extractionSpec ?? plainExtractionSpec)(messages);
-          const inputTokens = countTokens(model, modelRequestText(system, input, HOSTED_EXTRACT_OUTPUT_TOKENS));
-          const maxOutputTokens = Math.min(HOSTED_EXTRACT_OUTPUT_TOKENS,
-            model.contextWindow - inputTokens - EXTRACT_FRAMING_TOKENS);
-          if (maxOutputTokens < MODEL_OUTPUT_TOKENS) throw new CoreError("context_budget_exceeded");
-          const { properties } = /** @type {{properties: {items: {maxItems: number}}}} */ (schema);
-          extraction = { messages, request: { system, input, schema, schemaName: "extract_memories", maxOutputTokens },
-            policy: { sourceCount: messages.length, itemLimit: properties.items.maxItems } };
+          extraction = { messages, requests: planExtraction(messages, model, documents?.extractionSpec ?? plainExtractionSpec) };
         }
         if (!extraction || model === null) throw new CoreError("internal_error");
-        const { request, messages, policy } = extraction;
+        const { requests, messages } = extraction;
         const signal = options?.signal;
         const deadline = createCaptureDeadline(config.deadlines?.extract ?? DEFAULT_EXTRACT_MS, clock);
         await gate.assertOpen(owner, "pre-send");
@@ -678,7 +764,7 @@ export function captureMethods(deps) {
           onDiagnostic: diagnostics && (event => emitDiagnostic(diagnostics, event.stage, event.layer, event.reason)),
         };
         await assertSendGeneration();
-        // Recheck the positions bound to the request before the dispatch gate.
+        // Recheck the positions bound to the requests before the dispatch gate.
         // As with callBuiltModel, a hide can still commit while the gate is pending.
         // The finish-time source recheck keeps withheld evidence out of storage.
         transport.check();
@@ -695,10 +781,13 @@ export function captureMethods(deps) {
           throw failure;
         }
         await gate.assertOpen(owner, "dispatch");
-        let output;
+        let outputs;
         try {
           transport.check();
-          output = await untilAborted(transport.signal, model.call("extract", request, portOptions));
+          outputs = requests.length === 1
+            ? [await untilAborted(transport.signal, model.call("extract", requests[0].request, portOptions))]
+            : await untilAborted(transport.signal, Promise.all(requests.map(async ({ request }) =>
+              model.call("extract", request, portOptions))));
         } catch (error) {
           transport.check();
           const failure = entryError(error);
@@ -712,7 +801,7 @@ export function captureMethods(deps) {
           await gate.assertOpen(owner, "post-send");
         }
         transport.check();
-        const candidates = hostedCandidates(output, policy, diagnostics, documents?.validateExtraction);
+        const candidates = mergeExtraction(outputs, requests, diagnostics, documents?.validateExtraction);
         const fingerprintKey = candidates.length ? await keys.userKey(owner) : null;
         const prepared = await prepareCaptureCandidates(candidates, messages, key, fingerprintKey, clock, digesters);
         supplemental?.trackQuantities(candidates, prepared);
