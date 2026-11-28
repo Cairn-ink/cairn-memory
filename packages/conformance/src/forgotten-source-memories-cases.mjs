@@ -31,7 +31,7 @@ const clock = {
 const tokens = { countTokens: text => Math.ceil(text.length / 4) };
 
 export async function forgottenSourceFixture(open, t, {
-  mixed = false, verbatim = false, overflow = false, windowFence = false, forgottenBefore, omitTargetArchive = false,
+  mixed = false, verbatim = false, overflow = false, windowFence = false, forgottenBefore, omittedArchiveIds = [],
 } = {}) {
   const turns = overflow ? [
     { ...messages[0], content: sentence + " " + "Go. ".repeat(2001).trimEnd() },
@@ -50,8 +50,8 @@ export async function forgottenSourceFixture(open, t, {
   direction[0] = 1;
   let extractions = 0;
   const service = createMemoryService({
-    storage: omitTargetArchive ? { ...storage, raw: { ...storage.raw,
-      archive: (tx, key, batch) => storage.raw.archive(tx, key, batch.filter(({ id }) => id !== "target")),
+    storage: omittedArchiveIds.length ? { ...storage, raw: { ...storage.raw,
+      archive: (tx, key, batch) => storage.raw.archive(tx, key, batch.filter(({ id }) => !omittedArchiveIds.includes(id))),
     } } : storage,
     clock, tokens, config: { explicitWindowFence: { enabled: windowFence } }, gate: { async assertOpen() {} },
     contextReadCounter: { count: tokens.countTokens },
@@ -84,6 +84,7 @@ export async function forgottenSourceFixture(open, t, {
   const pendingIds = async () => (await read(tx => storage.placement.pending(tx, scope, { limit: 5 })))
     .map(({ memoryId }) => memoryId).sort();
   const removeRaw = () => write(tx => storage.raw.deleteConversation(tx, scope, event));
+  const importTurns = turns => write(tx => storage.raw.importArchive(tx, scope, event, turns));
 
   async function record(fact, purge = false) {
     fact = { ...scope, actionId: "fixture-forget", ...fact };
@@ -108,7 +109,7 @@ export async function forgottenSourceFixture(open, t, {
     assert.equal(captured.result.memories.length, items.length);
     ids = captured.result.memories.map(({ id }) => id);
   } else {
-    assert.deepEqual((await rawIds()).sort(), omitTargetArchive ? ["control"] : ["control", "target"]);
+    assert.deepEqual((await rawIds()).sort(), turns.map(({ id }) => id).filter(id => !omittedArchiveIds.includes(id)).sort());
     const rows = await exported();
     assert.equal(rows.length, items.length);
     ids = await Promise.all(items.map(async ({ content, sourceIndices }) => {
@@ -157,7 +158,7 @@ export async function forgottenSourceFixture(open, t, {
   }
 
   if (forgottenBefore === undefined) await visibility(ids);
-  return { ids, control: [ids[2]], scope, service, visibility, rawIds, pendingIds, removeRaw, recordText, enqueueCopy,
+  return { ids, control: [ids[2]], scope, service, visibility, rawIds, pendingIds, removeRaw, recordText, enqueueCopy, importTurns,
     forget: async id => assert.equal((await service.forget(scope, id, explicitSource)).status, "forgotten") };
 }
 
@@ -289,9 +290,27 @@ export function forgottenSourceTests(test, open) {
   });
 
   test("a forgotten outbox copy hides citing memories when no archived turn exists", async t => {
-    const f = await capture(t, { omitTargetArchive: true });
+    const f = await capture(t, { omittedArchiveIds: ["target"] });
     await f.enqueueCopy(queued);
     await f.recordText(queued, "forget");
+    await f.visibility(f.control);
+  });
+
+  const importText = "Keep the door shut!";
+  for (const origin of ["forget", "edit"]) {
+    test(`Raw import of a sentence matched by ${origin}-origin text`, async t => {
+      const f = await capture(t, { omittedArchiveIds: ["target", "control"] });
+      await f.recordText(importText, origin);
+      await f.importTurns([{ ...messages[0], content: `Before. ${importText} After.` }, messages[1]]);
+      await f.visibility(origin === "forget" ? f.control : f.ids);
+    });
+  }
+
+  test("a text-withheld Raw import hides citing memories without archiving a turn", async t => {
+    const f = await capture(t, { omittedArchiveIds: ["target"] });
+    await f.recordText(importText, "forget");
+    assert.deepEqual(await f.importTurns([{ ...messages[0], content: importText }]),
+      { archived: 0, existing: 0, withheld: 1 });
     await f.visibility(f.control);
   });
 }

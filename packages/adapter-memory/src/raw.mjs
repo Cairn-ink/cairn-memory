@@ -653,19 +653,27 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
           const spans = facts.filter(({ fact }) => fact.kind === "rawSpan");
           const texts = facts.map(({ fact }) => fact).filter((fact) => fact.kind === "text");
           const textBlocked = importTextFilter(tx, texts);
+          const forget = facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
+          const withholds = forget.length ? rawWithholds(selection, forget) : undefined;
+          const forgetTextBlocked = importTextFilter(tx, texts.filter(({ origin }) => origin === "forget"));
           const hash = spans.length ? await spanSessionHash(admission).catch(() => "") : "";
           counts.withheld = withheld.size;
+          let denied = false;
           for (let position = 0; position < copied.length; position++) {
             if (withheld.has(position)) continue;
             const entry = rawEntry(selection, admission, copied[position]);
             const { id } = entry.ref;
             const previous = state.rawRows.get(id);
             const candidate = evidence(entry, selection, hash);
-            if (windows.some((stored) => factHidesRow(stored, candidate, policy) !== false) ||
+            const nonTextBlocked = windows.some((stored) => factHidesRow(stored, candidate, policy) !== false) ||
                 spans.some((stored) => stored.fact.kind === "rawSpan" && factHidesRow(stored, {
                   ...candidate, startUtf16: stored.fact.startUtf16, endUtf16: stored.fact.endUtf16,
-                }, policy) !== false) || await textBlocked(entry.content)) {
+                }, policy) !== false);
+            if (nonTextBlocked || await textBlocked(entry.content)) {
               counts.withheld++;
+              if (!nonTextBlocked && !previous && await forgetTextBlocked(entry.content)) {
+                denied = denyForgottenSource(state, selection.namespace, entry) || denied;
+              }
             } else if (previous) {
               counts.existing++;
               if (previous.content !== entry.content && recordSourceConflict(state, id)) {
@@ -674,10 +682,14 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
               }
             } else {
               state.rawRows.set(id, entry);
+              if (withholds && await withholds(entry)) {
+                denied = denyForgottenSource(state, selection.namespace, entry) || denied;
+              }
               counts.archived++;
             }
           }
-          if (counts.archived) {
+          if (denied) advanceInspectEpoch(state, selection.namespace);
+          if (counts.archived || denied) {
             advanceRawInspectEpoch(state);
             advanceRevision(run);
           }

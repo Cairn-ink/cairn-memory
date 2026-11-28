@@ -3,6 +3,7 @@ import test from "node:test";
 import { allDigests, engineLegacyDigest, factIncarnationBody } from "@cairn-ink/core";
 import { rawFactPolicy } from "../src/raw-facts.mjs";
 import { forgottenReceiptAddressDenial, receiptAddressDenial } from "../src/receipt-identity.mjs";
+import { scopeKey } from "../src/storage-values.mjs";
 import { service } from "./migration-fixtures.mjs";
 import { fixture, seedFact, sha256, testAccess } from "./storage-fixtures.mjs";
 
@@ -19,7 +20,7 @@ const textFact = (origin, digests) => ({
   text: { digests, keyId: null },
 });
 
-async function archivedTurns(t, target) {
+async function turnFixture(t, target, { archive = true } = {}) {
   const opened = await fixture();
   t.after(opened.close);
   const { adapter } = opened;
@@ -27,21 +28,23 @@ async function archivedTurns(t, target) {
   const api = service(adapter);
   const rawIds = () => adapter.uow.run(scope.owner, { readOnly: true }, async tx =>
     (await adapter.raw.listRaw(tx, view, page)).items.map(({ messageId }) => messageId).sort());
+  const importTurns = () => adapter.uow.run(scope.owner, { pauseLock: true },
+    tx => adapter.raw.importArchive(tx, scope, session, [target, control]));
   const [citing, sibling] = await adapter.uow.run(scope.owner, { pauseLock: true }, async tx => {
-    assert.deepEqual(await adapter.raw.archive(tx, key, [target, control]), { archived: 2 });
+    if (archive) assert.deepEqual(await adapter.raw.archive(tx, key, [target, control]), { archived: 2 });
     const insert = (text, turn) => adapter.memories.insert(tx, scope, {
       text, textHash: "sha256:" + sha256(text), source, origin: "explicit", embedding: null, kind: "fact", confidence: 1,
     }, [{ ...session, messageId: turn.id, role: turn.role, occurredAtMs: turn.occurredAtMs }], 1);
     return [await insert("The entryway was inspected.", target), await insert("The hallway has lighting.", control)];
   });
-  assert.deepEqual(await rawIds(), [control.id, target.id]);
-  return { opened, adapter, api, rawIds, citing, sibling };
+  assert.deepEqual(await rawIds(), archive ? [control.id, target.id] : []);
+  return { opened, adapter, api, rawIds, importTurns, citing, sibling };
 }
 
 test("a forgotten sentence ending before another terminator hides Raw and its citing memory", async t => {
   const text = "Keep the door shut!";
   const target = message("target", "Before. Keep the door shut!? After.");
-  const { api, rawIds, citing, sibling } = await archivedTurns(t, target);
+  const { api, rawIds, citing, sibling } = await turnFixture(t, target);
   const exportIds = async () => (await api.exportMemories(scope, page)).items.map(({ id }) => id).sort();
   assert.deepEqual(await exportIds(), [citing.id, sibling.id].sort());
 
@@ -52,10 +55,41 @@ test("a forgotten sentence ending before another terminator hides Raw and its ci
   assert.deepEqual({ raw: await rawIds(), memories: await exportIds() }, { raw: [control.id], memories: [sibling.id] });
 });
 
+test("importing a turn with an additional terminator hides Raw and its citing memory", async t => {
+  const text = "Keep the door shut!";
+  const target = message("target", "Before. Keep the door shut!? After.");
+  const { adapter, api, rawIds, importTurns, citing, sibling } = await turnFixture(t, target, { archive: false });
+  await seedFact(adapter, textFact("forget", await allDigests(text)));
+  assert.equal((await api.read(scope, { type: "memory", id: citing.id })).status, "found");
+
+  assert.deepEqual(await importTurns(), { archived: 2, existing: 0, withheld: 0 });
+  assert.deepEqual(await rawIds(), [control.id]);
+  assert.deepEqual({
+    read: (await api.read(scope, { type: "memory", id: citing.id })).status,
+    exported: (await api.exportMemories(scope, page)).items.map(({ id }) => id).sort(),
+  }, { read: "not_found", exported: [sibling.id] });
+});
+
+test("a legacy text marker withholds a Raw import and leaves its citing memory visible", async t => {
+  const target = message("target", "Use the side entrance!");
+  const { opened, api, rawIds, importTurns, citing } = await turnFixture(t, target, { archive: false });
+  const { value } = await engineLegacyDigest(target.content);
+  await testAccess(opened, scope, { write: true }, db =>
+    db.prepare("INSERT INTO cairn_legacy_denials VALUES (?, ?, ?)").run(...scopeKey(scope), value));
+
+  assert.deepEqual(await importTurns(), { archived: 1, existing: 0, withheld: 1 });
+  assert.deepEqual(await rawIds(), [control.id]);
+  assert.equal((await api.read(scope, { type: "memory", id: citing.id })).status, "found");
+  const address = { ...session, messageId: target.id };
+  assert.equal(await testAccess(opened, scope, {}, db =>
+    db.prepare("SELECT count(*) AS total FROM cairn_legacy_denials WHERE fingerprint IN (?, ?)")
+      .get(receiptAddressDenial(address), forgottenReceiptAddressDenial(address)).total), 0);
+});
+
 test("an engine-legacy-only unkeyed digest hides a sentence inside a Raw turn", async t => {
   const text = "Use the side entrance!";
   const target = message("target", `Before. ${text} After.`);
-  const { adapter, rawIds } = await archivedTurns(t, target);
+  const { adapter, rawIds } = await turnFixture(t, target);
   await seedFact(adapter, textFact("forget", [await engineLegacyDigest(text)]));
   assert.deepEqual(await rawIds(), [control.id]);
 });
@@ -63,10 +97,10 @@ test("an engine-legacy-only unkeyed digest hides a sentence inside a Raw turn", 
 test("an edit-origin sentence hides Raw without adding a source denial", async t => {
   const text = "Leave by the side entrance!";
   const target = message("target", `Before. ${text} After.`);
-  const { opened, adapter, api, rawIds, citing } = await archivedTurns(t, target);
+  const { opened, adapter, api, rawIds, citing } = await turnFixture(t, target);
   await seedFact(adapter, textFact("edit", await allDigests(text)));
   const exported = await api.exportMemories(scope, page);
-  t.diagnostic(`Export after edit-origin fact: citing memory ${exported.items.some(({ id }) => id === citing.id) ? "visible" : "withheld"}`);
+  assert.ok(exported.items.some(({ id }) => id === citing.id), "edit-origin fact leaves the citing memory visible");
   const address = { ...session, messageId: target.id };
   assert.equal(await testAccess(opened, scope, {}, db =>
     db.prepare("SELECT count(*) AS total FROM cairn_legacy_denials WHERE fingerprint IN (?, ?)")

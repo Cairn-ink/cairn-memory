@@ -157,14 +157,25 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         const legacy = readLegacyDenials(db, selection);
         const storedSession = migratedRaw?.storageSession(db, selection, session) ?? session;
         const insert = rawWriter(db, selection, storedSession);
+        const forget = forgetTextFacts(facts);
+        const forgetPolicy = forget.length ? rawFactPolicy(selection, storedSession, forget, hashSession) : undefined;
+        const denyForgotten = forgetPolicy && receiptSourceDenier(db, selection, true);
         let conflict = false;
+        let denied = false;
         for (const [position, item] of batch.entries()) {
           if (withheld.has(position) || hasSourceTombstone(legacy, session, item.id, policy.sessionKeyHash) ||
-              policy.refusesSource(item, true) || importTextBlocked(facts, item.content, legacy) ||
+              policy.refusesSource(item, true) ||
               migratedRaw?.blocksSpan(db, selection, session, item.id) ||
               migratedRaw?.reservesMessage(db, selection, session, item.id)) {
             counts.withheld++;
+          } else if (importTextBlocked(facts, item.content, legacy)) {
+            counts.withheld++;
+            if (denyForgotten && importTextBlocked(forget, item.content) &&
+                !readRawRow(db, selection, storedSession, item.id)) {
+              denied = denyForgotten(storedSession, item.id) || denied;
+            }
           } else if (insert(item)) {
+            if (forgetPolicy?.hides(item)) denyForgotten?.(storedSession, item.id);
             counts.archived++;
           } else {
             counts.existing++;
@@ -175,7 +186,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
           }
         }
         migratedRaw?.recordRange(db, selection, session, batch);
-        if (counts.archived || conflict) index.advanceDerived(db, tx);
+        if (counts.archived || conflict || denied) index.advanceDerived(db, tx);
         return counts;
       });
     },
