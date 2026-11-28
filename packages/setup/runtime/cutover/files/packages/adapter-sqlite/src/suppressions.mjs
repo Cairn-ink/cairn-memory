@@ -391,9 +391,11 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
  * @param {MigratedRawPolicy} [migratedRaw] @param {MigratedCaptureControls} [controls]
  * @param {ReturnType<typeof import("./placement-visibility.mjs").createTitleScrubber>} [scrubTitles]
  * @param {(db: Connection, tx: Tx, scope: Scope, stored: StoredFact<RawSpanFact>) => void} [purgeForgottenSpan]
+ * @param {(db: Connection, owner: string) => void} [eraseWithheldSourceVectors]
  * @returns {SuppressionStore}
  */
-export function createSuppressionStore(port, hashSession, markDirty, migratedRaw, controls, scrubTitles, purgeForgottenSpan) {
+export function createSuppressionStore(port, hashSession, markDirty, migratedRaw, controls, scrubTitles, purgeForgottenSpan,
+  eraseWithheldSourceVectors) {
   return {
     writeFact(tx, input, incarnation) {
       return port(tx, input?.owner, { write: true }, db => {
@@ -423,6 +425,7 @@ export function createSuppressionStore(port, hashSession, markDirty, migratedRaw
         if (fact.kind === "rawSpan" && fact.origin === "forget") {
           purgeForgottenSpan?.(db, tx, scope, { fact, factId, epoch, incarnation, createdAtMs });
         }
+        if (fact.origin === "forget") eraseWithheldSourceVectors?.(db, owner);
         scrubTitles?.(db, scope);
         markDirty?.(db, tx);
         return { factId, epoch, createdAtMs, created: true };
