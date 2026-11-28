@@ -220,10 +220,7 @@ export function forgetMethod({ storage, clock, config, hooks }) {
       const hookFacts = hooks ? [] : undefined;
       // suppression.write
       const { fact, incarnation } = await predecessorFact(scope, row, key, clock, "forget");
-      const purgeRaw = enabled(capabilities, "raw.purge", "rawArchive");
-      const { factId, epoch, createdAtMs, created } = purgeRaw && fact.kind === "text"
-        ? await suppressions.writeFact(tx, fact, incarnation, { rawPurgeFollows: true })
-        : await suppressions.writeFact(tx, fact, incarnation);
+      const { factId, epoch, createdAtMs, created } = await suppressions.writeFact(tx, fact, incarnation);
       hookFacts?.push(factReference(fact.kind, { factId, epoch, createdAtMs }));
       const factIds = new Set([factId]);
       if (config?.explicitWindowFence?.enabled === true) {
@@ -252,7 +249,7 @@ export function forgetMethod({ storage, clock, config, hooks }) {
           affectedMessages.set(sourceBinding(source), source);
         }
       }
-      if (purgeRaw) {
+      if (enabled(capabilities, "raw.purge", "rawArchive")) {
         if (!raw) throw new CoreError("capability_unavailable");
         if (closure?.length) {
           const erased = await raw.eraseSessions(tx, scope, closure, purgeSourceOptions);

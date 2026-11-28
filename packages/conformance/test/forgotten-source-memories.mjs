@@ -3,28 +3,35 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { allDigests, factIncarnationBody } from "@cairn-ink/core";
 import { createMemoryService } from "@cairn-ink/core/service";
 
-const sentence = "The original documents are kept in a wooden cabinet.";
+const sentence = "The archive documents are kept in a wooden cabinet.";
+const line = "Inventory includes spare workshop supplies";
+const minute = 60_000;
+const anchor = Date.UTC(2025, 0, 1);
 const messages = [
-  { id: "target", role: "user", occurredAtMs: 10, content: sentence + "\nInventory includes spare workshop supplies." },
-  { id: "control", role: "user", occurredAtMs: 1000, content: "A red lantern hangs above the cellar stairs." },
+  { id: "target", role: "user", occurredAtMs: anchor + 10 * minute, content: sentence + "\n" + line },
+  { id: "control", role: "user", occurredAtMs: anchor + 40 * minute, content: "A red lantern hangs above the cellar stairs." },
 ];
-const items = [
+const singleSourceItems = [
   { content: "Archive records sit in a timber cupboard.", sourceIndices: [0] },
   { content: "Archive inventory tracks workshop stock.", sourceIndices: [0] },
   { content: "Archive stairway lighting comes from a crimson lantern.", sourceIndices: [1] },
-  { content: "Archive storage and cellar lighting were recorded together.", sourceIndices: [0, 1] },
 ];
+const mixedSourceItem = { content: "Archive storage and cellar lighting were recorded together.", sourceIndices: [0, 1] };
+const savedText = "A violet scarf hangs beside the service entrance.";
+const explicitSource = { kind: "mcp", client: null, sessionId: null };
 const event = { client: "capture", sessionId: "session", eventId: "event" };
 const page = { cursor: null, limit: 20 };
 const clock = {
-  nowMs: Date.now,
+  nowMs: () => anchor,
   monotonicMs: () => performance.now(),
   sha256Hex: text => createHash("sha256").update(text).digest("hex"),
   hmacHex: (key, text) => createHmac("sha256", key).update(text).digest("hex"),
 };
 const tokens = { countTokens: text => Math.ceil(text.length / 4) };
 
-async function capture(open, t) {
+async function capture(open, t, { mixed = false, verbatim = false, windowFence = false } = {}) {
+  const items = singleSourceItems.map((item, index) => verbatim && index === 0 ? { ...item, content: sentence } : item);
+  if (mixed) items.push(mixedSourceItem);
   const scope = { owner: randomUUID(), namespace: null };
   const { storage, dimensions = 4 } = await open(t, scope.owner);
   const readSet = { owner: scope.owner, namespaces: [null] };
@@ -35,7 +42,7 @@ async function capture(open, t) {
   direction[0] = 1;
   let extractions = 0;
   const service = createMemoryService({
-    storage, clock, tokens, config: {}, gate: { async assertOpen() {} },
+    storage, clock, tokens, config: { explicitWindowFence: { enabled: windowFence } }, gate: { async assertOpen() {} },
     contextReadCounter: { count: tokens.countTokens },
     contextReadFormat: value => JSON.stringify(value),
     model: {
@@ -50,7 +57,12 @@ async function capture(open, t) {
     embedder: {
       model: "fixture", dimensions,
       async embed(texts) {
-        return texts.map(() => direction.slice());
+        return texts.map(text => {
+          if (text !== savedText) return direction.slice();
+          const vector = new Float32Array(dimensions);
+          vector[1] = 1;
+          return vector;
+        });
       },
     },
   });
@@ -109,7 +121,7 @@ async function capture(open, t) {
     fact = { ...scope, actionId: "fixture-forget", ...fact };
     const incarnation = clock.sha256Hex(factIncarnationBody(fact));
     return write(async tx => {
-      const stored = await storage.suppressions.writeFact(tx, fact, incarnation, { rawPurgeFollows: purge });
+      const stored = await storage.suppressions.writeFact(tx, fact, incarnation);
       if (purge) return storage.raw.purgeWithheld(tx, scope, [{ fact, incarnation, ...stored }]);
     });
   }
@@ -119,7 +131,8 @@ async function capture(open, t) {
   }, purge);
 
   await visibility(ids);
-  return { ids, control: [ids[2]], scope, service, visibility, rawIds, removeRaw, record, recordText };
+  return { ids, control: [ids[2]], scope, service, visibility, rawIds, removeRaw, recordText,
+    forget: async id => assert.equal((await service.forget(scope, id, explicitSource)).status, "forgotten") };
 }
 
 export function forgottenSourceTests(test, open, options = {}) {
@@ -131,59 +144,77 @@ export function forgottenSourceTests(test, open, options = {}) {
     await f.visibility(f.control);
   });
 
-  test("service forget hides sibling memories from the same message", options, async t => {
+  test("forgetting one memory withholds its Raw source and keeps the sibling visible", options, async t => {
     const f = await capture(open, t);
-    assert.equal((await f.service.forget(f.scope, f.ids[0], { kind: "mcp", client: null, sessionId: null })).status, "forgotten");
-    await f.visibility(f.control);
+    const [forgotten, sibling, control] = f.ids;
+    await f.forget(forgotten);
+    assert.ok(!(await f.rawIds()).includes("target"));
+    await f.visibility([sibling, control]);
   });
 
-  test("Raw-only deletion preserves memories and mixed receipts", options, async t => {
-    const f = await capture(open, t);
+  test("Raw-only deletion keeps both single-source and mixed-source memories visible", options, async t => {
+    const f = await capture(open, t, { mixed: true });
     assert.equal((await f.removeRaw()).rawDeleted, 2);
     assert.deepEqual(await f.rawIds(), []);
     await f.visibility(f.ids);
   });
 
-  test("memory forget denies its receipt addresses after Raw-only deletion", options, async t => {
+  test("forgetting one memory after Raw-only deletion keeps the sibling visible", options, async t => {
     const f = await capture(open, t);
     assert.equal((await f.removeRaw()).rawDeleted, 2);
-    await f.visibility(f.ids);
-    assert.equal((await f.service.forget(f.scope, f.ids[0], { kind: "mcp", client: null, sessionId: null })).status, "forgotten");
-    await f.visibility(f.control);
+    const [forgotten, sibling, control] = f.ids;
+    await f.forget(forgotten);
+    await f.visibility([sibling, control]);
   });
 
   test("an edit-origin text fact leaves cited memories visible", options, async t => {
-    const f = await capture(open, t);
-    await f.recordText(messages[0].content, "edit");
+    const f = await capture(open, t, { mixed: true });
+    assert.equal((await f.recordText(messages[0].content, "edit", true)).rawDeleted, 1);
     assert.deepEqual(await f.rawIds(), ["control"]);
     await f.visibility(f.ids);
   });
 
-  test("forgetting a sentence hides the cited turn and memories without purging the turn", options, async t => {
-    const f = await capture(open, t);
-    const counts = await f.recordText(sentence, "forget", true);
-    assert.equal(counts.rawDeleted, 0);
-    assert.equal(counts.ledgerBlanked, 0);
-    assert.deepEqual(await f.rawIds(), ["control"]);
-    await f.visibility(f.control);
-    assert.equal((await f.removeRaw()).rawDeleted, 2);
-    await f.visibility(f.control);
-  });
+  for (const [label, text] of [["sentence", sentence], ["line", line]]) {
+    test(`forgetting a ${label} withholds the cited turn and memories while retaining the turn`, options, async t => {
+      const f = await capture(open, t);
+      const counts = await f.recordText(text, "forget", true);
+      assert.equal(counts.rawDeleted, 0);
+      assert.equal(counts.ledgerBlanked, 0);
+      assert.deepEqual(await f.rawIds(), ["control"]);
+      await f.visibility(f.control);
+      assert.equal((await f.removeRaw()).rawDeleted, 2);
+      await f.visibility(f.control);
+    });
+  }
 
-  test("writing a sentence forget without a purge immediately hides its cited memories", options, async t => {
+  test("a text fact written without the purge scan withholds Raw and keeps cited memories visible", options, async t => {
     const f = await capture(open, t);
     await f.recordText(sentence, "forget");
     assert.deepEqual(await f.rawIds(), ["control"]);
-    await f.visibility(f.control);
+    await f.visibility(f.ids);
     assert.equal((await f.removeRaw()).rawDeleted, 2);
   });
 
-  test("a forget window hides the memories citing a withheld Raw turn", options, async t => {
-    const f = await capture(open, t);
-    await f.record({ kind: "window", origin: "forget", client: event.client, window: { startMs: 5, endMs: 20 } });
+  test("forgetting a saved memory with a window keeps memories citing turns in that window visible", options, async t => {
+    const f = await capture(open, t, { windowFence: true });
+    const saved = await f.service.save(f.scope, savedText, explicitSource, "fact");
+    assert.equal(saved.status, "saved");
+    await f.forget(saved.item.id);
+    assert.equal((await f.service.read(f.scope, { type: "memory", id: saved.item.id })).status, "not_found");
+    assert.deepEqual(await f.rawIds(), ["control"]);
+    await f.visibility(f.ids);
+  });
+
+  test("a denied source hides a memory that also cites a retained source", options, async t => {
+    const f = await capture(open, t, { mixed: true });
+    assert.equal((await f.recordText(messages[0].content, "forget", true)).rawDeleted, 1);
     assert.deepEqual(await f.rawIds(), ["control"]);
     await f.visibility(f.control);
-    assert.equal((await f.removeRaw()).rawDeleted, 2);
+  });
+
+  test("forgetting a memory that quotes a source sentence also hides the sibling", options, async t => {
+    const f = await capture(open, t, { verbatim: true });
+    await f.forget(f.ids[0]);
     await f.visibility(f.control);
   });
 }

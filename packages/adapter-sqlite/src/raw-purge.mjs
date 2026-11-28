@@ -68,7 +68,7 @@ export function purgeRawMessages(db, scope, facts, hashSession, onDelete, onBlan
     .all(...scopeKey(scope));
   const remove = db.prepare(`DELETE FROM cairn_raw_messages WHERE ${rawSessionWhere} AND message_key = ?`);
   const suppress = receiptSourceDenier(db, scope);
-  const forget = facts.filter(({ fact }) => fact.origin === "forget");
+  const forget = facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
   const denyForgotten = receiptSourceDenier(db, scope, true);
   const matches = (/** @type {Session} */ session, /** @type {CaptureMessage} */ message) =>
     rawFactPolicy(scope, session, facts, hashSession).purges(message);
@@ -76,7 +76,7 @@ export function purgeRawMessages(db, scope, facts, hashSession, onDelete, onBlan
   let denied = false;
   for (const row of rows) {
     const decoded = decodeRawRow(row);
-    if (forget.length && rawFactPolicy(scope, decoded, forget, hashSession).hides(decoded.message)) {
+    if (forget.length && rawFactPolicy(scope, decoded, forget, hashSession).hides(decoded.message, { definiteOnly: true })) {
       denied = denyForgotten(decoded, decoded.message.id) || denied;
     }
     if (matches(decoded, decoded.message)) {
@@ -96,17 +96,6 @@ export function purgeRawMessages(db, scope, facts, hashSession, onDelete, onBlan
     return matches(session, message);
   }, undefined, onBlank);
   return { rawDeleted, ledgerBlanked, denied };
-}
-
-/** @param {Connection} db @param {Scope} scope @param {StoredFact} stored @param {SessionHasher} hashSession */
-export function denyWithheldRaw(db, scope, stored, hashSession) {
-  if (stored.fact.origin !== "forget" || stored.fact.kind === "identity") return;
-  const rows = db.prepare("SELECT * FROM cairn_raw_messages WHERE owner_id = ? AND namespace_key = ?");
-  const deny = receiptSourceDenier(db, scope, true);
-  for (const row of rows.iterate(...scopeKey(scope))) {
-    const source = decodeRawRow(row);
-    if (rawFactPolicy(scope, source, [stored], hashSession).hides(source.message)) deny(source, source.message.id);
-  }
 }
 
 /** @param {Connection} db @param {Scope} scope @param {boolean} [forget] */

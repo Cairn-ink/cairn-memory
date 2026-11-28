@@ -20,7 +20,7 @@ import { createRawFactVisibility } from "./raw-visibility.mjs";
 /** @typedef {{client: string, sessionId: string}} Session */
 /** @typedef {Session & {messageId?: string}} SourceAddress */
 /** @typedef {Session & {messageId: string}} MessageAddress */
-/** @typedef {Pick<RawOptions, "fingerprintKeys" | "hashSessionKey">} FactOptions */
+/** @typedef {Pick<RawOptions, "fingerprintKeys">} FactOptions */
 /** @typedef {{id: string, content: string, occurred_at?: string, normalized_empty?: true,
  *   legacy_fingerprint?: {text_hmac: string, key_id: string, shingles: string[]}, document_ill_formed?: true}} LedgerMessage */
 
@@ -135,7 +135,7 @@ async function* rawBatches(query, scope) {
 }
 
 /** @param {Query} query @param {Scope} scope @param {readonly MessageAddress[]} sources */
-export async function denyForgottenSources(query, scope, sources) {
+async function denyForgottenSources(query, scope, sources) {
   if (!sources.length) return false;
   const addresses = sources.map(({ client, sessionId, messageId }) => ({ client, sessionId, messageId }));
   // Reserve a non-memory ID per namespace. The existing forgotten_at
@@ -149,24 +149,6 @@ export async function denyForgottenSources(query, scope, sources) {
   return rows.length > 0;
 }
 
-/** @param {Scope} scope @param {readonly StoredFact[]} facts @param {FactOptions} options */
-function forgetVisibility(scope, facts, { hashSessionKey, fingerprintKeys }) {
-  return createRawFactVisibility(scope, facts, { hashSessionKey,
-    fingerprintKeys: async owner => (await fingerprintKeys?.(owner) ?? []).map(({ key }) => key),
-  });
-}
-
-/** @param {Query} query @param {Scope} scope @param {StoredFact} stored @param {FactOptions} options */
-export async function denyWithheldRaw(query, scope, stored, options) {
-  if (scope.namespace !== null || stored.fact.origin !== "forget" || stored.fact.kind === "identity") return;
-  const visible = forgetVisibility(scope, [stored], options);
-  for await (const rows of rawBatches(query, scope)) {
-    const denied = [];
-    for (const row of rows) if (!await visible(row)) denied.push(row);
-    await denyForgottenSources(query, scope, denied);
-  }
-}
-
 /** @param {Query} query @param {Scope} scope @param {readonly StoredFact<TextFact>[]} facts
  * @param {FactOptions} options @param {RawSourceTuple[]} [deletedSources]
  * @param {MessageAddress[]} [ledgerSources] */
@@ -176,7 +158,9 @@ export async function purgeRawText(query, scope, facts, options, deletedSources,
   /** @param {LedgerMessage} message */
   const matches = ({ content, legacy_fingerprint }) => definitelyWithheld(content, legacy_fingerprint, keys, facts, scope);
   const forget = facts.filter(({ fact }) => fact.origin === "forget");
-  const visible = forgetVisibility(scope, forget, { ...options, fingerprintKeys: () => keys });
+  const visible = createRawFactVisibility(scope, forget, {
+    fingerprintKeys: () => keys.map(({ key }) => key), definiteOnly: true,
+  });
   /** @type {(message: LedgerMessage) => Promise<boolean>} */
   const forgetMatches = forget.length === facts.length ? matches
     : ({ content, legacy_fingerprint }) => definitelyWithheld(content, legacy_fingerprint, keys, forget, scope);

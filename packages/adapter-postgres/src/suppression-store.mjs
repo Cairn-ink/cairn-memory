@@ -2,14 +2,12 @@ import { CoreError } from "../../core/src/index.mjs";
 import { toPostgresError } from "./errors.mjs";
 import { buildFactStorage, canonicalDigests, matchesFactSlot } from "./facts.mjs";
 import { decodeCoreFact, readCreatedAtMs, readEpoch } from "./memory-visibility.mjs";
-import { denyWithheldRaw } from "./raw-purge.mjs";
 import { createSuppressionReads } from "./suppression-read.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
 
 /** @import { SuppressionStore } from "../../core/src/ports/privacy.d.ts" */
 /** @import { FactMatchPolicy } from "../../core/src/index.mjs" */
-/** @typedef {Pick<FactMatchPolicy, "hashSessionKey" | "vectorSuppression"> &
- * Pick<import("./raw-options.d.mts").RawOptions, "fingerprintKeys"> & {
+/** @typedef {Pick<FactMatchPolicy, "hashSessionKey" | "vectorSuppression"> & {
  *   sessionRefs?: "plain" | "hashed", allowNonNullNamespace?: boolean, lineageSecret?: string
  * }} SuppressionOptions */
 
@@ -30,9 +28,9 @@ const INSERT_DIGESTS = `INSERT INTO core_fact_digests (user_id, fact_id, alg, va
 
 /** @param {Parameters<SuppressionStore["writeFact"]>[0]} tx
  * @param {Parameters<SuppressionStore["writeFact"]>[1]} fact
- * @param {string} incarnation @param {SuppressionOptions} options @param {boolean} [rawPurgeFollows]
+ * @param {string} incarnation @param {boolean} hashedSessions
  */
-async function writeFact(tx, fact, incarnation, options, rawPurgeFollows) {
+async function writeFact(tx, fact, incarnation, hashedSessions) {
   requireLiveRun(tx, true);
   try {
     if (fact?.owner !== tx.owner) throw new CoreError("internal_error");
@@ -48,7 +46,7 @@ async function writeFact(tx, fact, incarnation, options, rawPurgeFollows) {
   const { owner, slot, slotHash, historicalSlot, historicalSlotHash } = stored;
   // A proxy can report a different owner when storage snapshots its own fields.
   if (owner !== tx.owner) throw new CoreError("internal_error");
-  if (options.sessionRefs === "hashed" && stored.fact.kind === "session" && "sessionId" in stored.fact.session) {
+  if (hashedSessions && stored.fact.kind === "session" && "sessionId" in stored.fact.session) {
     throw new CoreError("invalid_input");
   }
 
@@ -85,10 +83,6 @@ async function writeFact(tx, fact, incarnation, options, rawPurgeFollows) {
         digests.map((d) => d.pipeline), digests.map((d) => d.redactionVersion), digests.map((d) => d.keyId),
         digests.map((d) => d.label ?? d.pipeline)]);
     }
-    if (stored.kind !== "text" || !rawPurgeFollows) {
-      const scope = { owner, namespace: stored.fact.namespace ?? null };
-      await denyWithheldRaw(query, scope, { fact: stored.fact, factId, epoch, createdAtMs, incarnation }, options);
-    }
     return { factId, epoch, createdAtMs, created: true };
   });
 }
@@ -107,8 +101,9 @@ async function epoch(tx, owner) {
 
 /** @param {SuppressionOptions} [options] @returns {SuppressionStore} */
 export function createPostgresSuppressionStore(options = {}) {
+  const hashedSessions = options.sessionRefs === "hashed";
   return {
-    writeFact: (tx, fact, incarnation, { rawPurgeFollows } = {}) => writeFact(tx, fact, incarnation, options, rawPurgeFollows),
+    writeFact: (tx, fact, incarnation) => writeFact(tx, fact, incarnation, hashedSessions),
     epoch,
     ...createSuppressionReads(options),
   };

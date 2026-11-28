@@ -8,4 +8,5 @@ export declare function hasLegacyPassageDigest(fact: TextFact): boolean;
 /** Returns a matcher for the scope's legacy passage facts, or undefined when none apply. */
 export declare function legacyPassageMatcher(scope: Scope, facts: readonly TextFact[]): ((raw: string) => boolean) | undefined;
 /** Returns the bounded sentence and line matcher for Raw forget facts. */
-export declare function forgetPassageMatcher(scope: Scope, facts: readonly TextFact[]): ((raw: string) => boolean) | undefined;
+export declare function forgetPassageMatcher(scope: Scope, facts: readonly TextFact[],
+  options?: { failClosed?: boolean }): ((raw: string) => boolean) | undefined;

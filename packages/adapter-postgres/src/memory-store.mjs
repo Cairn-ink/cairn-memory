@@ -10,7 +10,7 @@ import {
 import { duplicateMatches, exactCandidates } from "./memory-duplicates.mjs";
 import { readVisibility } from "./memory-visibility.mjs";
 import { memoryPage } from "./memory-read.mjs";
-import { denyForgottenSources, eraseReceiptRaw } from "./raw-purge.mjs";
+import { eraseReceiptRaw } from "./raw-purge.mjs";
 import { runOperation } from "./uow.mjs";
 
 /** @import { FactMatchPolicy } from "../../core/src/index.mjs" */
@@ -194,8 +194,6 @@ export function createPostgresMemoryStore({ nearDuplicate = true, allowNonNullNa
           await query(`UPDATE core_memory_receipts SET forgotten_at = now()
             WHERE user_id = $1 AND memory_id = $2 AND forgotten_at IS NULL`, [owner, key]);
         } else {
-          await denyForgottenSources(query, { owner, namespace: JSON.parse(ns) },
-            (await readReceipts(query, owner, [key])).get(key) ?? []);
           await deleteActiveReceipts(query, owner, key);
         }
         for (const table of ["memory_topics", "memory_placements"]) {

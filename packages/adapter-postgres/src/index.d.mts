@@ -67,8 +67,7 @@ export function legacySuppressionsToFacts(
 ): { facts: SuppressionFact[]; uncopyable: string[] };
 type SessionHashOptions = Pick<FactMatchPolicy, "hashSessionKey">;
 export function createPostgresSuppressionStore(
-  options?: SessionHashOptions & Pick<FactMatchPolicy, "vectorSuppression">
-  & Pick<import("./raw-options.mjs").RawOptions, "fingerprintKeys"> & {
+  options?: SessionHashOptions & Pick<FactMatchPolicy, "vectorSuppression"> & {
     sessionRefs?: "plain" | "hashed";
     allowNonNullNamespace?: boolean;
     lineageSecret?: string;

@@ -20,8 +20,8 @@ import { readVisibilityFacts } from "./memory-visibility.mjs";
 const MAX_MESSAGE_UNITS = 20_000;
 
 /** @param {Scope} scope @param {readonly StoredFact[]} facts
- * @param {Pick<RawReadOptions, "fingerprintKeys" | "hashSessionKey">} options */
-export function createRawFactVisibility(scope, facts, { hashSessionKey, fingerprintKeys }) {
+ * @param {Pick<RawReadOptions, "fingerprintKeys" | "hashSessionKey"> & {definiteOnly?: boolean}} options */
+export function createRawFactVisibility(scope, facts, { hashSessionKey, fingerprintKeys, definiteOnly = false }) {
   const { owner } = scope;
   const policy = { hashSessionKey };
   const textFacts = facts.filter(({ fact }) => fact.kind === "text");
@@ -29,7 +29,10 @@ export function createRawFactVisibility(scope, facts, { hashSessionKey, fingerpr
   const spans = facts.some(({ fact }) => fact.kind === "rawSpan");
   const hasHostedMac = textFacts.some(({ fact }) =>
     fact.kind === "text" && fact.text.digests.some(digest => digest.alg === "hmac" && digest.pipeline === "hosted-v1"));
-  const passage = forgetPassageMatcher(scope, textFacts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []));
+  const passage = forgetPassageMatcher(scope, textFacts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []),
+    { failClosed: !definiteOnly });
+  /** @param {ReturnType<typeof factHidesRow>} result */
+  const withheld = result => definiteOnly ? result === true : result !== false;
   /** @type {Promise<readonly FingerprintKey[]> | undefined} */
   let keys;
 
@@ -41,9 +44,9 @@ export function createRawFactVisibility(scope, facts, { hashSessionKey, fingerpr
     }, sessionKeyHash: "", messageKey: messageId, startUtf16: 0, endUtf16: content.length };
     try {
       if (spans) row.sessionKeyHash = hashSessionKey?.(client, sessionId) ?? "";
-      if (otherFacts.some(fact => factHidesRow(fact, row, policy) !== false)) return false;
+      if (otherFacts.some(fact => withheld(factHidesRow(fact, row, policy)))) return false;
       if (!textFacts.length) return true;
-      if (content.length > MAX_MESSAGE_UNITS) return false;
+      if (content.length > MAX_MESSAGE_UNITS) return definiteOnly;
       const digests = await allDigests(content);
       const activeKeys = await (keys ??= Promise.resolve(fingerprintKeys?.(owner) ?? []));
       const legacyPassages = new Map([redactV1(content), redactV1(content.normalize("NFKC"))]
@@ -68,20 +71,23 @@ export function createRawFactVisibility(scope, facts, { hashSessionKey, fingerpr
         if (fact.kind !== "text") continue;
         const rowShingles = fact.mode === "full" && fact.text.shingles != null;
         // Exact matches take precedence, and a store with no shingle evidence keeps its digest policy.
-        if (factHidesRow(stored, row, { rowShingles: false }) !== false) return false;
+        if (withheld(factHidesRow(stored, row, { rowShingles: false }))) return false;
         if (!rowShingles) continue;
         const key = activeKeys.find(({ id }) => id === fact.text.keyId);
-        if (!key) return false;
+        if (!key) {
+          if (definiteOnly) continue;
+          return false;
+        }
         let values = shingles.get(key.id);
         if (!values) {
           values = await Promise.all([...passages.values()].map(text => passageShingles(text, key, HOSTED_FINGERPRINT_LABELS)));
           shingles.set(key.id, values);
         }
-        if (values.some(shingles => factHidesRow(stored, { ...row, keyId: key.id, shingles }, policy) !== false)) return false;
+        if (values.some(shingles => withheld(factHidesRow(stored, { ...row, keyId: key.id, shingles }, policy)))) return false;
       }
       return !passage?.(content);
     } catch {
-      return false;
+      return definiteOnly;
     }
   };
 }

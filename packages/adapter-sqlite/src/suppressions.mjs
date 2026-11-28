@@ -4,7 +4,6 @@ import { decodeJson, readEntry, readReceipts, readSuppressionEpoch } from "./mem
 import { legacyRawHash, opaqueSessionHash } from "./migrate/raw-privacy.mjs";
 import { rawFactPolicy } from "./raw-facts.mjs";
 import { allowsRawSession } from "./raw-lineage.mjs";
-import { denyWithheldRaw } from "./raw-purge.mjs";
 import { readRawRow } from "./raw-rows.mjs";
 import { FORGOTTEN_RECEIPT_PREFIX, forgottenReceiptAddressDenial, receiptAddressDenial, receiptIdentityDenial, receiptIdentityKey } from "./receipt-identity.mjs";
 import { copyReceipts, digestAliases, invalidInput, scopeKey, sha256 } from "./storage-values.mjs";
@@ -225,6 +224,9 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
   const sessions = facts.filter(({ fact }) => fact.kind === "session");
   const windows = facts.filter(({ fact }) => fact.kind === "window");
   const hasSpans = facts.some(({ fact }) => fact.kind === "rawSpan");
+  const memoryForgetActions = new Set(hasSpans ? all.flatMap(({ fact }) =>
+    fact.origin === "forget" && (fact.kind === "identity" || (fact.kind === "text" && fact.sourceMemory))
+      ? [fact.actionId] : []) : []);
   const legacy = forgetFactIds ? new Set() : readLegacyDenials(db, scope);
   const hasLegacyReceipts = [...legacy].some(key => key.startsWith("rs1:"));
   const hasForgottenSources = [...legacy].some(key => key.startsWith(FORGOTTEN_RECEIPT_PREFIX));
@@ -275,7 +277,9 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
               client, sessionKeyHash: hashSession(scope, client, sessionId), occurredAtMs,
             } }));
         case "rawSpan": {
-          const { sessionKeyHash, messageKey } = stored.fact;
+          const { actionId, origin, sessionKeyHash, messageKey } = stored.fact;
+          // Spans written by memory forget fence Raw and receipt delivery.
+          if (origin === "forget" && memoryForgetActions.has(actionId)) return false;
           // A capture receipt attributes the full message to the memory.
           return receipts.some(receipt => receipt.messageId === messageKey &&
             hashSession(scope, receipt.client, receipt.sessionId) === sessionKeyHash);
@@ -406,7 +410,7 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
  */
 export function createSuppressionStore(port, hashSession, markDirty, migratedRaw, controls, scrubTitles, purgeForgottenSpan) {
   return {
-    writeFact(tx, input, incarnation, { rawPurgeFollows } = {}) {
+    writeFact(tx, input, incarnation) {
       return port(tx, input?.owner, { write: true }, db => {
         const fact = copyFact(input);
         if (fact.owner !== tx.owner) throw new CoreError("internal_error");
@@ -430,9 +434,6 @@ export function createSuppressionStore(port, hashSession, markDirty, migratedRaw
           .get(...keys, incarnation, epoch.toString(), createdAtMs, JSON.stringify(actionId), factBody(fact));
         const scope = { owner, namespace };
         const factId = String(inserted?.fact_id);
-        if (fact.kind !== "text" || !rawPurgeFollows) {
-          denyWithheldRaw(db, scope, { fact, factId, epoch, incarnation, createdAtMs }, hashSession);
-        }
         if (isReplacement(fact) && !firstReplacementEpoch.has(tx)) firstReplacementEpoch.set(tx, epoch);
         if (fact.kind === "rawSpan" && fact.origin === "forget") {
           purgeForgottenSpan?.(db, tx, scope, { fact, factId, epoch, incarnation, createdAtMs });

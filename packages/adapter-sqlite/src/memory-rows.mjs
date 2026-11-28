@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { CoreError, receiptExcerpt } from "@cairn-ink/core";
-import { forgottenReceiptAddressDenial, receiptAddressDenial, receiptExcerptDenial, receiptIdentityDenial, receiptIdentityKey } from "./receipt-identity.mjs";
+import { receiptAddressDenial, receiptExcerptDenial, receiptIdentityDenial, receiptIdentityKey } from "./receipt-identity.mjs";
 import { invalidInput, ownerKey, scopeKey, writeTime } from "./storage-values.mjs";
 
 /** @import { TextDigest } from "@cairn-ink/core" */
@@ -164,7 +164,6 @@ export function suppressReceiptSources(db, scope, id, text) {
     const receipt = /** @type {import("./receipt-identity.mjs").StoredReceipt} */ (decodeJson(body));
     const key = receipt.receiptKey ?? legacy_receipt_key;
     insert.run(...scopeKey(scope), receiptAddressDenial(receipt));
-    insert.run(...scopeKey(scope), forgottenReceiptAddressDenial(receipt));
     if (typeof key === "string") insert.run(...scopeKey(scope), receiptIdentityDenial(key));
     scrubAttestedReceipts(db, scope, receipt, receipt.messageId);
   }

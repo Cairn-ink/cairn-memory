@@ -215,29 +215,24 @@ function storeFact(getState, fact, incarnation, { newId = () => crypto.randomUUI
  * @param {Pick<Options, "newId" | "now" | "sessionRefs" | "hashSessionKey">} options
  * @param {ReturnType<typeof createFactMatcher>} [matchFacts]
  * @param {RingKeys} [ringKeys]
- * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["denyWithheldRaw"]} [denyWithheldRaw]
  */
-export function createFactStore(port, runSeed, options, matchFacts = createFactMatcher(false, options.hashSessionKey),
-  ringKeys, denyWithheldRaw) {
-  /** @param {SuppressionFact} fact @param {string} incarnation @param {boolean} [rawPurgeFollows] */
-  function prepareFactWrite(fact, incarnation, rawPurgeFollows) {
+export function createFactStore(port, runSeed, options, matchFacts = createFactMatcher(false, options.hashSessionKey), ringKeys) {
+  /** @param {SuppressionFact} fact @param {string} incarnation */
+  function prepareFactWrite(fact, incarnation) {
     if (typeof incarnation !== "string" ||
         (options.sessionRefs === "hashed" && fact.kind === "session" && "sessionId" in fact.session)) {
       throw new CoreError("invalid_input");
     }
-    return async (/** @type {() => import("./unit-of-work.mjs").State} */ getState) => {
-      const result = storeFact(getState, fact, incarnation, options);
-      if (result.created && !rawPurgeFollows) await denyWithheldRaw?.(getState(), { ...result, incarnation, fact });
-      return result;
-    };
+    return (/** @type {() => import("./unit-of-work.mjs").State} */ getState) =>
+      storeFact(getState, fact, incarnation, options);
   }
 
   /** @type {import("@cairn-ink/core/ports").SuppressionStore} */
   const suppressions = {
-    async writeFact(tx, fact, incarnation, { rawPurgeFollows } = {}) {
+    async writeFact(tx, fact, incarnation) {
       return port.write(tx, fact, true, () => {
         const copy = structuredClone(validateFact(fact));
-        return prepareFactWrite(copy, incarnation, copy.kind === "text" && rawPurgeFollows);
+        return prepareFactWrite(copy, incarnation);
       });
     },
     async snapshot(tx, scope, candidates) {

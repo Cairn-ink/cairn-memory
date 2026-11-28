@@ -375,9 +375,10 @@ function blocksIncoming(fact, incoming, policy) {
  * exact digests and enabled vectors for full text facts. Paraphrases that miss both can stay visible.
  * @param {StoredFact} storedFact @param {FactMatchRow} row @param {FactMatchPolicy} [policy]
  * @param {string} [rawContent] Only for delivery withholding, since passage matches do not authorize erasure.
+ * @param {{definiteOnly?: boolean}} [options] Require positive evidence for passage matches.
  * @returns {FactMatchResult}
  */
-export function factHidesRow(storedFact, row, policy = {}, rawContent) {
+export function factHidesRow(storedFact, row, policy = {}, rawContent, { definiteOnly = false } = {}) {
   try {
     const snapshot = matchReader();
     const fact = validateSuppressionFact(snapshot.fact(storedFact));
@@ -386,8 +387,9 @@ export function factHidesRow(storedFact, row, policy = {}, rawContent) {
     const rules = snapshot.policy(policy);
     if (!isValidPolicy(rules)) return "ineligible";
     const result = hidesRow(fact, candidate, rules);
-    if (result === false && fact.kind === "text" && candidate.type === "raw" && typeof rawContent === "string" &&
-        forgetPassageMatcher(candidate.scope, [fact])?.(rawContent)) return true;
+    if ((result === false || (definiteOnly && result === "ineligible")) && fact.kind === "text" &&
+        candidate.type === "raw" && typeof rawContent === "string" &&
+        forgetPassageMatcher(candidate.scope, [fact], { failClosed: !definiteOnly })?.(rawContent)) return true;
     return result;
   } catch {
     return "ineligible";

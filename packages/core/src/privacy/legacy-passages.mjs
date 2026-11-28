@@ -114,8 +114,8 @@ export function legacyPassageMatcher(scope, facts) {
   return passageMatcher(digests, historicalSpellings);
 }
 
-/** @param {Scope} scope @param {readonly TextFact[]} facts */
-export function forgetPassageMatcher(scope, facts) {
+/** @param {Scope} scope @param {readonly TextFact[]} facts @param {{failClosed?: boolean}} [options] */
+export function forgetPassageMatcher(scope, facts, { failClosed = true } = {}) {
   const core = new Set();
   const hosted = new Set();
   for (const fact of facts) {
@@ -127,8 +127,8 @@ export function forgetPassageMatcher(scope, facts) {
   }
   const coreMatch = passageMatcher(core, raw => ({
     spellings: [redactCore(cleanContent(raw).normalize("NFKC"))], contextualSpelling: undefined,
-  }));
-  const hostedMatch = passageMatcher(hosted, historicalSpellings);
+  }), failClosed);
+  const hostedMatch = passageMatcher(hosted, historicalSpellings, failClosed);
   if (!coreMatch) return hostedMatch;
   if (!hostedMatch) return coreMatch;
   return raw => coreMatch(raw) || hostedMatch(raw);
@@ -136,19 +136,20 @@ export function forgetPassageMatcher(scope, facts) {
 
 /** @param {ReadonlySet<string>} digests
  * @param {(raw: string) => {spellings: Iterable<string>, contextualSpelling?: string}} spellingsFor
+ * @param {boolean} [failClosed]
  * @returns {((raw: string) => boolean) | undefined}
  */
-function passageMatcher(digests, spellingsFor) {
+function passageMatcher(digests, spellingsFor, failClosed = true) {
   if (digests.size === 0) return undefined;
   const prefixes = new Set([...digests].map(value => Number.parseInt(value.slice(0, 8), 16)));
 
   return raw => {
-    if (raw.length > MAX_LEGACY_PASSAGE_TEXT_UNITS) return true;
+    if (raw.length > MAX_LEGACY_PASSAGE_TEXT_UNITS) return failClosed;
     const stream = new StreamingSha256();
     const copy = new StreamingSha256();
     /** @param {ReturnType<typeof sentencesOf>} sentences */
     function matches(sentences) {
-      if (sentences === null) return true;
+      if (sentences === null) return failClosed;
       const starts = sentences.map(({ text }) => encoder.encode(text));
       const tails = sentences.map(({ text, spaceBefore }, i) => spaceBefore ? encoder.encode(" " + text) : starts[i]);
       for (let i = 0; i < starts.length; i++) {

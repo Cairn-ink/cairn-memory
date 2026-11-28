@@ -148,11 +148,10 @@ export function memorySourceDenied(memory) {
     SELECT 1 FROM
       core_memory_receipts receipt
     WHERE receipt.user_id = ${memory}.user_id AND receipt.memory_id = ${memory}.id AND receipt.forgotten_at IS NULL
-      AND (EXISTS (SELECT 1 FROM
+      AND EXISTS (SELECT 1 FROM
         core_memory_receipts denied WHERE ${sameAddress}
         AND denied.memory_id = '${FORGOTTEN_SOURCE_MARKER}' || COALESCE(${memory}.core_namespace, ''))
-      OR (${memory}.core_namespace IS NULL AND EXISTS (SELECT 1 FROM
-        core_memory_receipts denied WHERE ${sameAddress} AND denied.forgotten_at IS NOT NULL))))`;
+  )`;
 }
 
 /** @param {string} ids SQL expression returning the selected memory IDs as text[]. */

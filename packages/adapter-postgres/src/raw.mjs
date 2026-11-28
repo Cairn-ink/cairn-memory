@@ -299,7 +299,7 @@ export function createPostgresRawPorts(options) {
           /** @type {import("./raw-purge.mjs").MessageAddress[] | undefined} */
           const ledgerSources = purgeCards ? [] : undefined;
           const { rawDeleted, ledgerBlanked, ledgerChanged, denied } = await purgeRawText(query, target, selected,
-            { fingerprintKeys, hashSessionKey },
+            { fingerprintKeys },
             deletedSources, ledgerSources);
           if (purgeCards && deletedSources && ledgerSources) {
             await purgeCards(query, run, target, [...deletedSources, ...ledgerSources]);
