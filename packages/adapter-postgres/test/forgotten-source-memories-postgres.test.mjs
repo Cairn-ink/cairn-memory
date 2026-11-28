@@ -27,7 +27,7 @@ forgottenSourceTests(test, async (t, owner) => {
         rawArchive: true, rawWindowHide: true, rawSpans: true,
       }),
       uow: createPostgresUnitOfWork(source),
-      suppressions: createPostgresSuppressionStore({ ...readOptions, sessionRefs: "plain", vectorSuppression: true }),
+      suppressions: createPostgresSuppressionStore({ ...rawOptions, sessionRefs: "plain", vectorSuppression: true }),
       keys: { userKey: async () => null },
       ...createPostgresMemoryCandidates(readOptions),
       ...createPostgresMemoryReads(rawOptions),

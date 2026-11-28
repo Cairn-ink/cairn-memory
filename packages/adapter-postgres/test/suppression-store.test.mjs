@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CoreError } from "../../core/src/index.mjs";
+import { CoreError, coreFingerprintLabels, userFingerprintKey } from "../../core/src/index.mjs";
+import { predecessorFact } from "../../core/src/service/writes.mjs";
 import { buildFactStorage } from "../src/facts.mjs";
 import { createPostgresSuppressionStore, createPostgresUnitOfWork } from "../src/index.mjs";
+import { createRawFactVerdict } from "../src/raw-visibility.mjs";
 
 const owner = "owner";
 const incarnation = "a".repeat(64);
@@ -42,6 +44,41 @@ function controlledStub(reply) {
   } });
   return { run: uow.run, calls, lifecycle };
 }
+
+test("the keyed Raw verdict and fact writer agree on which sources to deny", async () => {
+  const scope = { owner, namespace: null };
+  const key = await userFingerprintKey("fixture-secret", owner, coreFingerprintLabels);
+  const target = "The archive documents are kept in a wooden cabinet.";
+  const { fact } = await predecessorFact(scope, { id: "memory", text: target, createdAtMs: 0 },
+    key, { sha256Hex: () => incarnation }, "forget");
+  const rows = [
+    { id: "a", client: "capture", sessionId: "session", messageId: "target",
+      content: target + " The cabinet has brass handles.", occurredAtMs: null },
+    { id: "b", client: "capture", sessionId: "session", messageId: "control",
+      content: "A red lantern hangs above the cellar stairs.", occurredAtMs: null },
+  ];
+
+  for (const available of [true, false]) {
+    const options = { fingerprintKeys: () => available ? [key] : [] };
+    const db = controlledStub((sql, values) => {
+      if (sql === advance) return [{ fact_epoch: "1", index_revision: "1" }];
+      if (sql === insert) return [{ created_at_us: "1234999" }];
+      if (sql.startsWith("SELECT id, octet_length(content)")) {
+        return values[1] === null ? rows.map(({ id, content }) => ({ id, payload_bytes: Buffer.byteLength(content) })) : [];
+      }
+      if (sql.startsWith("SELECT r.id, r.content")) return rows;
+      return [];
+    });
+    const writer = createPostgresSuppressionStore(options);
+    const stored = await db.run(owner, {}, tx => writer.writeFact(tx, fact, incarnation));
+    const verdict = createRawFactVerdict(scope, [{ fact, incarnation, ...stored }], options);
+    const writes = db.calls.filter(([sql]) => sql.startsWith("INSERT INTO public.core_forgotten_sources"));
+    assert.equal(await verdict(rows[0]), available ? "withheld" : "unavailable");
+    assert.equal(await verdict(rows[1]), available ? "visible" : "unavailable");
+    assert.deepEqual(writes.map(([, values]) => [values[0], JSON.parse(values[1]), values[2]]),
+      available ? [[owner, [{ client: "capture", sessionId: "session", messageId: "target" }], null]] : []);
+  }
+});
 
 for (const fact of [identity, text]) {
   test(`new ${fact.kind} binds the storage snapshot and runs the exact statement sequence`, async () => {

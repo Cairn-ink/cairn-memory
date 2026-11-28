@@ -6,9 +6,8 @@ import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { decodeRequest, hostedTime, jsonbSource, pgText } from "./capture-input.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { namespaceKey } from "./memory-input.mjs";
-import { FORGOTTEN_SOURCE_MARKER } from "./memory-rows.mjs";
 import { conversationSessions } from "./raw-session.mjs";
-import { createRawFactVisibility } from "./raw-visibility.mjs";
+import { createRawFactVerdict } from "./raw-visibility.mjs";
 
 /** @import { Scope } from "../../core/src/ports/common.d.ts" */
 /** @import { PassageFingerprint, RawSourceTuple } from "../../core/src/ports/privacy.d.ts" */
@@ -40,6 +39,7 @@ function* chunksByBytes(rows, budget) {
   let start = 0;
   let bytes = 0;
   for (const [index, row] of rows.entries()) {
+    // A row over the budget still needs to be examined, so fetch it alone.
     if (index > start && bytes + row.payload_bytes > budget) {
       yield rows.slice(start, index);
       start = index;
@@ -145,20 +145,19 @@ export async function dropSourceQuantities(query, scope, addresses) {
 /** @param {Query} query @param {Scope} scope @param {readonly MessageAddress[]} sources */
 async function denyForgottenSources(query, scope, sources) {
   if (!sources.length) return false;
-  const marker = FORGOTTEN_SOURCE_MARKER + (namespaceKey(scope.namespace, true) ?? "");
-  const { rows } = await query(`INSERT INTO core_memory_receipts
-      (user_id, memory_id, client, session_id, message_id, role, forgotten_at)
-    SELECT $1, $3, p.client, p."sessionId", p."messageId", 'user', now()
+  const { rows } = await query(`INSERT INTO public.core_forgotten_sources
+      (user_id, core_namespace, client, session_id, message_id)
+    SELECT $1, $3, p.client, p."sessionId", p."messageId"
     FROM jsonb_to_recordset($2::jsonb) AS p(client text, "sessionId" text, "messageId" text)
-    ON CONFLICT DO NOTHING RETURNING 1`, [scope.owner, JSON.stringify(sources), marker]);
+    ON CONFLICT DO NOTHING RETURNING 1`, [scope.owner, JSON.stringify(sources), namespaceKey(scope.namespace, true)]);
   return rows.length > 0;
 }
 
 /** @param {Query} query @param {Scope} scope @param {StoredFact<TextFact>} fact @param {ReadKeys} keys */
 export async function denyWithheldRawText(query, scope, fact, keys) {
-  const visible = createRawFactVisibility(scope, [fact], keys);
+  const verdict = createRawFactVerdict(scope, [fact], keys);
   /** @type {SourceMatch} */
-  const denies = async source => !await visible(source);
+  const denies = async source => await verdict(source) === "withheld";
   await scanRawText(query, scope, { denies });
   await scrubLedger(query, scope, [], { denies });
 }
@@ -262,7 +261,7 @@ export async function eraseReceiptRaw(query, run, scope, memoryId, purgeCards) {
  *   ledgerSources?: MessageAddress[], forgetMatches?: LedgerMatch, denies?: SourceMatch}} [options] */
 export async function scrubLedger(query, scope, sessions, { matches, messageIds, ledgerSources, forgetMatches, denies } = {}) {
   const targets = JSON.stringify(sessions.map(({ client, sessionId }) => ({ client, session_id: sessionId })));
-  const { namespace } = scope;
+  const namespace = namespaceKey(scope.namespace, true);
   let ledgerBlanked = 0;
   let ledgerChanged = false;
   let denied = false;

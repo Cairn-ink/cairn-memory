@@ -7,7 +7,7 @@ import { checkSourceLineage, createCaptureProofs, filterSources } from "./captur
 import { pauseLockedWrite } from "./capture-lock.mjs";
 import { blankForgottenMessages, terminateDirectClaims } from "./capture.mjs";
 import { namespaceKey } from "./memory-input.mjs";
-import { advanceIndex, receiptTombstoneSql } from "./memory-rows.mjs";
+import { advanceIndex } from "./memory-rows.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
 import { archiveCandidates, rawMessageStorable } from "./raw-archive.mjs";
 import { createImportTextFilter, copyWithheldPositions, rawSpanFilter } from "./raw-import.mjs";
@@ -233,7 +233,7 @@ export function createPostgresRawPorts(options) {
 
           const params = [source.scope.owner, source.client, source.sessionId];
           const { rows: tombstones } = await query(`SELECT DISTINCT message_id FROM core_memory_receipts
-            WHERE user_id = $1 AND client = $2 AND session_id = $3 AND ${receiptTombstoneSql()} AND message_id = ANY($4::text[])`,
+            WHERE user_id = $1 AND client = $2 AND session_id = $3 AND forgotten_at IS NOT NULL AND message_id = ANY($4::text[])`,
           [...params, positions.map(position => batch[position].id)]);
           const forgotten = new Set(tombstones.map(({ message_id }) => message_id));
           const facts = await readVisibilityFacts(query, source.scope.owner, { rawSpans: true });

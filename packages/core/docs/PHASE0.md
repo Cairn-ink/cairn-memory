@@ -1649,9 +1649,16 @@ routing, embedding and replay behavior and omit `result.cards`.
 Writing a forget-origin text fact records source denials in the same
 transaction, including when the fact is written outside the forget
 service. The scan checks the Raw archive and capture outbox using the
-Raw reader's withholding verdict, including cases where the reader
-withholds in doubt. A denial covers the `(client, sessionId, messageId)`
+Raw reader's text matcher. A denial covers the `(client, sessionId, messageId)`
 tuple in the owner and namespace of the fact.
+
+Postgres stores these denials in `core_forgotten_sources` (migration 0028).
+Reads join the memory's receipts to that table by owner, namespace and message
+address. Receipt upserts leave the denial in force. Account deletion cascades
+through the table's owner foreign key. The adapter has no namespace deletion
+operation. The Postgres fact writer and Raw reader share the fingerprint key
+provider. If key evidence is unavailable, the reader withholds the turn and
+the writer skips recording a source denial from that verdict.
 
 Purge requires definite evidence. It can delete a Raw row or blank a
 capture outbox copy and records denials for messages a forget-origin

@@ -122,18 +122,9 @@ export async function advanceIndex(query, owner, run, { perCall = false } = {}) 
   run.indexStart ??= BigInt(row.index_revision) - 1n;
 }
 
-export const FORGOTTEN_SOURCE_MARKER = ":forgotten-source:";
-
-/** Replay tombstones belong to real receipts. @param {string} [alias] SQL table alias. */
-export function receiptTombstoneSql(alias) {
-  const prefix = alias ? alias + "." : "";
-  return `${prefix}forgotten_at IS NOT NULL AND ${prefix}memory_id NOT LIKE '${FORGOTTEN_SOURCE_MARKER}%'`;
-}
-
 /** @param {string} ids SQL expression returning the selected memory IDs as text[]. */
 function activeReceiptsSql(ids) {
-  return `FROM core_memory_receipts WHERE user_id = $1 AND memory_id = ANY(${ids}) AND forgotten_at IS NULL
-    AND memory_id NOT LIKE '${FORGOTTEN_SOURCE_MARKER}%'`;
+  return `FROM core_memory_receipts WHERE user_id = $1 AND memory_id = ANY(${ids}) AND forgotten_at IS NULL`;
 }
 
 /** @param {string} owner @param {string | null} namespace @param {string} memoryId
@@ -149,15 +140,13 @@ export function memoryReceiptSourcesSql(ids) {
 
 /** @param {string} memory SQL alias for a memory row. */
 export function memorySourceDenied(memory) {
-  const sameAddress = `(denied.user_id, denied.client, denied.session_id, denied.message_id) =
-    (receipt.user_id, receipt.client, receipt.session_id, receipt.message_id)`;
   return `EXISTS (
-    SELECT 1 FROM
-      core_memory_receipts receipt
+    SELECT 1 FROM public.core_forgotten_sources denied
+    JOIN core_memory_receipts receipt
+      ON (denied.user_id, denied.client, denied.session_id, denied.message_id) =
+        (receipt.user_id, receipt.client, receipt.session_id, receipt.message_id)
+      AND COALESCE(':' || denied.core_namespace, '') = COALESCE(':' || ${memory}.core_namespace, '')
     WHERE receipt.user_id = ${memory}.user_id AND receipt.memory_id = ${memory}.id AND receipt.forgotten_at IS NULL
-      AND EXISTS (SELECT 1 FROM
-        core_memory_receipts denied WHERE ${sameAddress}
-        AND denied.memory_id = '${FORGOTTEN_SOURCE_MARKER}' || COALESCE(${memory}.core_namespace, ''))
   )`;
 }
 
@@ -175,7 +164,7 @@ export function memoryReceiptsSql(ids, limit = "NULL", delivery = false) {
       COALESCE(core_occurred_at_ms, EXTRACT(EPOCH FROM occurred_at) * 1000)::text AS occurred_ms
     ${activeReceiptsSql(ids)}
     ${delivery ? `AND NOT EXISTS (
-      SELECT 1 FROM core_memory_receipts forgotten WHERE ${receiptTombstoneSql("forgotten")}
+      SELECT 1 FROM core_memory_receipts forgotten WHERE forgotten.forgotten_at IS NOT NULL
         AND (forgotten.user_id, forgotten.client, forgotten.session_id, forgotten.message_id) =
           (core_memory_receipts.user_id, core_memory_receipts.client, core_memory_receipts.session_id, core_memory_receipts.message_id)
     )` : ""}
@@ -208,7 +197,6 @@ export async function readReceipts(query, owner, ids, limit, delivery) {
 
 /** @param {Query} query @param {string} owner @param {string} id @param {readonly Receipt[]} receipts */
 export async function attachReceipts(query, owner, id, receipts) {
-  if (id.startsWith(FORGOTTEN_SOURCE_MARKER)) throw new CoreError("invalid_input");
   if (receipts.length === 0) return false;
   const times = receipts.map(({ occurredAtMs }) =>
     occurredAtMs === null ? { us: null, exact: null } : receiptTimestamp(occurredAtMs));

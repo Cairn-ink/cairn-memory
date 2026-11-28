@@ -98,9 +98,11 @@ must keep each non-null `legacy_ref` within 256 UTF-8 bytes so the owner and
 reference can be indexed together.
 
 Supply the same `fingerprintKeys` provider to `createPostgresSuppressionStore`
-and `createPostgresRawReads`. A forget text fact records memory-source denials
-using the Raw reader's withholding policy, including its treatment of
-unavailable key evidence.
+and `createPostgresRawReads`. Migration 0028 stores memory-source denials by
+owner, namespace and message address in `core_forgotten_sources`. The fact
+writer and the Raw reader share the text matcher. A key lookup failure
+withholds Raw delivery and leaves the source eligible for memory reads under
+the other visibility rules.
 
 Use `legacySuppressionsToFacts(rows, owner)` to convert an owner's legacy rows
 before writing them into `core_suppression_facts`. The batch helper calls
