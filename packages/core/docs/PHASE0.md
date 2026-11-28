@@ -1657,11 +1657,12 @@ withholds in doubt. A denial covers the `(client, sessionId, messageId)`
 tuple in the owner and namespace of the fact.
 
 SQLite reconciles retained Raw and outbox messages once, during legacy
-cutover finalization. It checks forget-origin text facts and migrated
-legacy text hashes with the Raw reader's withholding matcher for whole
-messages, lines, sentences and sentence runs. It inserts missing source
-denials in the cutover transaction and preserves the schema and stored
-content. After cutover, denials are recorded when forget text facts are
+cutover finalization. It checks stored forget-origin text facts with the
+Raw reader's withholding matcher for whole messages, lines, sentences and
+sentence runs. It inserts missing source denials in the cutover
+transaction and preserves the schema and stored content. Legacy
+fingerprints from memory forgets, corrections and supersessions do not
+cascade. After cutover, denials are recorded when forget text facts are
 written and when later captures finish.
 
 Purge requires definite evidence. It can delete a Raw row or blank a

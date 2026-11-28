@@ -7,9 +7,10 @@ import { rationaleModel } from "../../../core/testing/rationale-model.mjs";
 import { rawRequest, splitRaw } from "../../../core/testing/raw-fixtures.mjs";
 import { openSqliteAdapter } from "../src/index.mjs";
 import { migrateLegacyStore } from "../src/migrate/index.mjs";
-import { forgottenReceiptAddressDenial } from "../src/receipt-identity.mjs";
 import { editFixture, fixture, scratch } from "./legacy/fixtures.mjs";
-import { admit, coreScope, createLegacyBackup, ok, personal, prepareInput, sha256 } from "./migration-fixtures.mjs";
+import {
+  admit, coreScope, createLegacyBackup, legacyVisible, migratedVisible, ok, personal, prepareInput, sha256,
+} from "./migration-fixtures.mjs";
 import { legacyRawVisible } from "./raw-migration-fixtures.mjs";
 import { scratch as storageScratch } from "./storage-fixtures.mjs";
 
@@ -24,66 +25,85 @@ forgottenSourceTests(test, async t => {
   return storage;
 });
 
-test("cutover reconciles legacy text markers against retained Raw and outbox", async t => {
+const scope = coreScope(personal);
+
+async function legacyMarkerStore(t) {
   const directory = scratch(t);
-  const legacy = await fixture(directory, 29, { localPrivacy: true });
-  const input = prepareInput(directory, legacy);
-  const scope = coreScope(personal);
-  const forgotten = "The spare key is in the upper drawer.";
-  const target = "The cabinet was checked. " + forgotten + " The checklist is complete.";
-  const control = "The closet inventory is up to date.";
-  const run = "The shelves are empty. The deliveries can wait.";
-  const queued = "The checklist is filed. " + run + " The boxes are ready.";
+  const input = prepareInput(directory, await fixture(directory, 29, { localPrivacy: true }));
+  const markers = {
+    forgotten: "The spare key is in the upper drawer.",
+    corrected: "The deliveries arrive on Tuesday.",
+    superseded: "The supply room closes at noon.",
+  };
+  const turns = Object.entries(markers).map(([id, text]) => [id, `The checklist was opened. ${text} The checklist was filed.`]);
+  const control = ["sibling", "The closet inventory is up to date."];
+  const queuedAddress = { client: "manual", sessionId: "queued-session", eventId: "queued-event" };
+  const batch = [{ id: "queued", role: "user", content: turns[0][1], occurredAtMs: null }];
   const occurredAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
-  const first = rawRequest(splitRaw(target, { id: "target", occurredAt })[0], { namespace: personal });
-  const { client, sessionId } = first;
-  const address = { client, sessionId };
-  const queuedAddress = { client: "manual", sessionId };
   const engine = openMemoryCore({ path: input.path, raw: true, rawSearch: false, model: {
     ...rationaleModel(),
-    extract: ({ input }) => ({ items: input.messages.map(({ content, index }) => ({
-      content: content === target ? "Cabinet inspection note" : "Closet inspection note",
-      kind: "fact", confidence: 0.7, sourceIndices: [index],
-    })) }),
+    extract: ({ input }) => ({ items: input.messages.flatMap(({ content, index }) => {
+      const [id] = [...turns, control].find(([, text]) => text === content);
+      const notes = id === control[0] ? ["Inspection"] : ["Inspection", "Inventory"];
+      return notes.map(note => ({ content: `${note} note for ${id}`, kind: "fact", confidence: 0.7, sourceIndices: [index] }));
+    }) }),
   } });
-  let archivedMemory, controlMemory, queuedMemory;
+  const citing = [];
   try {
-    const capture = async request => {
+    for (const [index, [id, content]] of [...turns, control].entries()) {
+      const request = rawRequest(splitRaw(content, { id, ordinal: index + 1, occurredAt })[0], { namespace: personal });
       const result = ok(await engine.captureRaw(request));
-      const [memory] = ok(result.interpretation).admission.memories;
-      assert.ok(memory);
-      return memory;
-    };
-    archivedMemory = await capture(first);
-    controlMemory = await capture(rawRequest(splitRaw(control, { id: "control", ordinal: 2, occurredAt })[0],
-      { ...address, namespace: personal }));
-    queuedMemory = admit(engine, "Checklist inspection note", personal, [{
-      ...queuedAddress, eventId: "queued", excerpt: "The checklist is filed.", role: "user",
-    }]);
-    for (const text of [forgotten, run]) {
-      const memory = admit(engine, text);
-      ok(engine.forget({ namespace: personal, memoryId: memory.id, expectedRevision: memory.revision }));
+      const { memories } = ok(result.interpretation).admission;
+      assert.equal(memories.length, id === control[0] ? 1 : 2);
+      citing.push(...memories.map(memory => [memory.id, id]));
     }
+    const queued = admit(engine, "Queued inspection note", personal, [{
+      client: queuedAddress.client, sessionId: queuedAddress.sessionId, eventId: batch[0].id,
+      excerpt: "The checklist was opened.", role: "user",
+    }]);
+    citing.push([queued.id, batch[0].id]);
+
+    const forgotten = admit(engine, markers.forgotten);
+    ok(engine.forget({ namespace: personal, memoryId: forgotten.id, expectedRevision: forgotten.revision }));
+    const corrected = admit(engine, markers.corrected);
+    ok(engine.correct({ namespace: personal, memoryId: corrected.id, expectedRevision: corrected.revision,
+      content: "The deliveries arrive on Wednesday.", kind: "fact",
+      receipt: { ...queuedAddress, eventId: "correction", excerpt: "Delivery rescheduled.", role: "user" } }));
+    const superseded = admit(engine, markers.superseded);
+    ok(engine.supersede({ namespace: personal, memoryId: superseded.id, expectedRevision: superseded.revision,
+      replacement: { content: "The supply room closes at dusk.", kind: "fact" },
+      receipts: [{ ...queuedAddress, eventId: "supersession", excerpt: "Hours were extended.", role: "user" }] }));
   } finally {
     await engine.close();
   }
-  assert.deepEqual((await legacyRawVisible(input.path, [personal])).map(row => row.content), [control, target]);
-  const textMarker = sha256(forgotten.toLowerCase());
-  const otherMarker = "rs1:a:" + sha256(control.toLowerCase());
-  editFixture(input.path, db => {
-    assert.ok(db.prepare("SELECT 1 FROM suppressed WHERE fingerprint = ?").get(textMarker));
-    db.prepare("INSERT INTO suppressed VALUES (?, ?, ?, ?)").run(personal.ownerId, personal.scope, "", otherMarker);
-  });
-  await createLegacyBackup(input);
 
-  // Legacy capture admissions migrate as closed records. Supply a retained
-  // outbox batch after copy verification to exercise the finalization scan.
-  const batch = [{ id: "queued", role: "user", content: queued, occurredAtMs: null }];
+  const visible = await legacyVisible(input.path, [personal]);
+  for (const [id, messageId] of citing) {
+    assert.ok(visible.find(memory => memory.id === id)?.receipts.some(receipt => receipt.messageId === messageId));
+  }
+  const raw = [...turns, control].sort(([a], [b]) => a.localeCompare(b));
+  assert.deepEqual((await legacyRawVisible(input.path, [personal])).map(row => row.content).sort(),
+    raw.map(([, content]) => content).sort());
+  const legacyMarkers = editFixture(input.path, db =>
+    db.prepare("SELECT fingerprint FROM suppressed ORDER BY fingerprint").all().map(row => row.fingerprint));
+  for (const text of Object.values(markers)) assert.ok(legacyMarkers.includes(sha256(text.toLowerCase())));
+
+  await createLegacyBackup(input);
+  return { input, visible, raw, legacyMarkers, queuedAddress, batch };
+}
+
+function readDenials(db) {
+  return db.prepare("SELECT fingerprint FROM cairn_legacy_denials ORDER BY fingerprint").all().map(row => row.fingerprint);
+}
+
+async function finishCutover(t, { input, queuedAddress, batch }) {
+  // Legacy capture admissions migrate as closed records. Seed a retained
+  // outbox batch in finalization to exercise the outbox alongside archived Raw.
   const exec = DatabaseSync.prototype.exec;
   const seedOutbox = t.mock.method(DatabaseSync.prototype, "exec", function (sql) {
     const result = exec.call(this, sql);
     if (sql.includes("CREATE TABLE cairn_context_raw_checkpoints")) {
-      const eventKey = JSON.stringify("queued-event");
+      const eventKey = JSON.stringify(queuedAddress.eventId);
       const clientKey = JSON.stringify(queuedAddress.client);
       this.prepare(`INSERT INTO cairn_capture_claims
         (owner_id, namespace_key, client_key, event_key, session_key, payload_digest, status)
@@ -95,40 +115,39 @@ test("cutover reconciles legacy text markers against retained Raw and outbox", a
     }
     return result;
   });
-  await migrateLegacyStore(input);
-  seedOutbox.mock.restore();
+  try {
+    await migrateLegacyStore(input);
+  } finally {
+    seedOutbox.mock.restore();
+  }
+}
 
-  editFixture(input.destination, db => {
-    const denials = db.prepare("SELECT fingerprint FROM cairn_legacy_denials").all().map(row => row.fingerprint);
-    const archived = db.prepare("SELECT client_key, session_key FROM cairn_raw_messages WHERE message_key = ?")
-      .get(JSON.stringify("target"));
-    assert.ok(archived);
-    assert.deepEqual(denials.filter(value => value.startsWith("forget-")).sort(), [
-      forgottenReceiptAddressDenial({
-        client: JSON.parse(archived.client_key), sessionId: JSON.parse(archived.session_key), messageId: "target",
-      }),
-      forgottenReceiptAddressDenial({ ...queuedAddress, messageId: "queued" }),
-    ].sort());
-    assert.ok(denials.includes(textMarker));
-    assert.ok(denials.includes(otherMarker));
-    assert.deepEqual(db.prepare("SELECT content FROM cairn_raw_messages ORDER BY message_key")
-      .all().map(row => JSON.parse(row.content)), [control, target]);
+async function assertMarkerParity({ input, visible, raw, legacyMarkers, batch }) {
+  const denials = editFixture(input.destination, db => {
+    assert.deepEqual(db.prepare("SELECT message_key, content FROM cairn_raw_messages ORDER BY message_key")
+      .all().map(row => [JSON.parse(row.message_key), JSON.parse(row.content)]), raw);
     assert.deepEqual(db.prepare("SELECT messages FROM cairn_capture_outbox")
       .all().map(row => JSON.parse(row.messages)), [batch]);
-    for (const [{ id }, messageId] of [[archivedMemory, "target"], [queuedMemory, "queued"]]) {
-      assert.ok(db.prepare("SELECT 1 FROM cairn_memories WHERE id = ? AND deleted = 0").get(id));
-      assert.ok(db.prepare("SELECT 1 FROM cairn_receipts WHERE memory_id = ? AND json_extract(body, '$.messageId') = ?")
-        .get(id, messageId));
-    }
+    return readDenials(db);
   });
   const storage = await openSqliteAdapter(input.destination);
+  let exported;
   try {
-    const page = await storage.uow.run(scope.owner, { readOnly: true }, tx =>
-      storage.memories.exportPage(tx, scope, { cursor: null, limit: 20 }));
-    assert.deepEqual(page.items.map(({ id }) => id), [controlMemory.id]);
+    exported = await migratedVisible(storage, [personal]);
   } finally {
     await storage.close();
   }
+  assert.deepEqual({
+    addedDenials: denials.filter(fingerprint => fingerprint.startsWith("forget-")),
+    visibleIds: exported.map(({ id }) => id),
+  }, { addedDenials: [], visibleIds: visible.map(({ id }) => id) });
+  assert.deepEqual(denials, legacyMarkers);
+}
+
+test("legacy forget, correction and supersession markers do not cascade at cutover", async t => {
+  const legacy = await legacyMarkerStore(t);
+  await finishCutover(t, legacy);
+  await assertMarkerParity(legacy);
 });
 
 test("serving opens of a migrated store do no source reconciliation work", async t => {
@@ -166,81 +185,17 @@ async function crash(input, at) {
   assert.equal(child.signal, "SIGKILL", child.stderr);
 }
 
-test("cutover reconciliation survives an interrupted migration", async t => {
-  const directory = scratch(t);
-  const input = prepareInput(directory, await fixture(directory, 29, { localPrivacy: true }));
-  const scope = coreScope(personal);
-  const forgotten = "The spare key is in the upper drawer.";
-  const target = "The cabinet was checked. " + forgotten + " The checklist is complete.";
-  const control = "The closet inventory is up to date.";
-  const occurredAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
-  const first = rawRequest(splitRaw(target, { id: "target", occurredAt })[0], { namespace: personal });
-  const { client, sessionId } = first;
-  const engine = openMemoryCore({ path: input.path, raw: true, rawSearch: false, model: {
-    ...rationaleModel(),
-    extract: ({ input }) => ({ items: input.messages.map(({ content, index }) => ({
-      content: content === target ? "Cabinet inspection note" : "Closet inspection note",
-      kind: "fact", confidence: 0.7, sourceIndices: [index],
-    })) }),
-  } });
-  let targetMemory, controlMemory;
-  try {
-    const capture = async request => {
-      const result = ok(await engine.captureRaw(request));
-      const [memory] = ok(result.interpretation).admission.memories;
-      assert.ok(memory);
-      return memory;
-    };
-    targetMemory = await capture(first);
-    controlMemory = await capture(rawRequest(splitRaw(control, { id: "control", ordinal: 2, occurredAt })[0],
-      { client, sessionId, namespace: personal }));
-    const memory = admit(engine, forgotten);
-    ok(engine.forget({ namespace: personal, memoryId: memory.id, expectedRevision: memory.revision }));
-  } finally {
-    await engine.close();
-  }
-  assert.deepEqual((await legacyRawVisible(input.path, [personal])).map(row => row.content), [control, target]);
-  await createLegacyBackup(input);
-
-  const readDenials = db => db.prepare(`SELECT owner_id, namespace_key, fingerprint
-    FROM cairn_legacy_denials ORDER BY owner_id, namespace_key, fingerprint`).all();
-  await crash(input, "privacy");
-  editFixture(input.destination, db => {
+test("legacy markers still do not cascade when cutover resumes after the privacy checkpoint", async t => {
+  const legacy = await legacyMarkerStore(t);
+  await crash(legacy.input, "privacy");
+  editFixture(legacy.input.destination, db => {
     assert.equal(db.prepare("SELECT checkpoint FROM cairn_migration").get().checkpoint, 2);
-    const denials = readDenials(db).map(row => row.fingerprint);
-    assert.ok(denials.includes(sha256(forgotten.toLowerCase())));
-    assert.ok(denials.every(fingerprint => !fingerprint.startsWith("forget-")));
+    assert.deepEqual(readDenials(db), legacy.legacyMarkers);
   });
 
-  await migrateLegacyStore(input);
-  const denials = editFixture(input.destination, db => {
-    const raw = db.prepare(`SELECT client_key, session_key, message_key, content
-      FROM cairn_raw_messages ORDER BY message_key`).all();
-    assert.deepEqual(raw.map(row => [JSON.parse(row.message_key), JSON.parse(row.content)]),
-      [["control", control], ["target", target]]);
-    const [controlRow, targetRow] = raw;
-    assert.equal(controlRow.client_key, targetRow.client_key);
-    assert.equal(controlRow.session_key, targetRow.session_key);
-    const targetDenial = forgottenReceiptAddressDenial({
-      client: JSON.parse(targetRow.client_key), sessionId: JSON.parse(targetRow.session_key),
-      messageId: JSON.parse(targetRow.message_key),
-    });
-    const rows = readDenials(db);
-    assert.equal(rows.filter(row => row.fingerprint === targetDenial).length, 1);
-    assert.ok(db.prepare("SELECT 1 FROM cairn_memories WHERE id = ? AND deleted = 0").get(targetMemory.id));
-    assert.ok(db.prepare("SELECT 1 FROM cairn_receipts WHERE memory_id = ? AND json_extract(body, '$.messageId') = ?")
-      .get(targetMemory.id, "target"));
-    return rows;
-  });
-  const storage = await openSqliteAdapter(input.destination);
-  try {
-    const page = await storage.uow.run(scope.owner, { readOnly: true }, tx =>
-      storage.memories.exportPage(tx, scope, { cursor: null, limit: 20 }));
-    assert.deepEqual(page.items.map(({ id }) => id), [controlMemory.id]);
-  } finally {
-    await storage.close();
-  }
+  await finishCutover(t, legacy);
+  await assertMarkerParity(legacy);
 
-  await migrateLegacyStore(input);
-  assert.deepEqual(editFixture(input.destination, readDenials), denials);
+  await migrateLegacyStore(legacy.input);
+  await assertMarkerParity(legacy);
 });
