@@ -21,6 +21,8 @@ import { conversationSessions } from "./raw-session.mjs";
  *   legacy_fingerprint?: {text_hmac: string, key_id: string, shingles: string[]}, document_ill_formed?: true}} LedgerMessage */
 
 const HOSTED_TIME = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u;
+export const RAW_PURGE_PAGE = 250;
+export const LEDGER_SCRUB_PAGE = 128;
 export const RAW_SOURCE_COLUMNS = `r.client, r.session_id AS "sessionId", r.message_id AS "messageId", r.role,
   (EXTRACT(EPOCH FROM r.occurred_at) * 1000)::double precision AS "occurredAtMs"`;
 
@@ -130,7 +132,7 @@ export async function purgeRawText(query, scope, facts, fingerprintKeys, deleted
   for (;;) {
     const { rows } = await query(`SELECT id, content FROM raw_messages
       WHERE user_id = $1 AND ($2::text IS NULL OR id > $2)
-      ORDER BY id LIMIT 100`, [scope.owner, after]);
+      ORDER BY id LIMIT ${RAW_PURGE_PAGE}`, [scope.owner, after]);
     if (!rows.length) break;
     const ids = [];
     for (const row of rows) if (await matches(row)) ids.push(row.id);
@@ -202,7 +204,7 @@ export async function scrubLedger(query, scope, sessions, { matches, messageIds,
           SELECT 1 FROM jsonb_to_recordset($4::jsonb) AS target(client text, session_id text)
           WHERE (target.client, target.session_id) = (e.client, e.session_id)
         ))
-      ORDER BY e.client, e.event_id LIMIT 16 FOR UPDATE`,
+      ORDER BY e.client, e.event_id LIMIT ${LEDGER_SCRUB_PAGE} FOR UPDATE`,
     [scope.owner, afterClient, afterEvent, targets, matches !== undefined]);
     if (!rows.length) return { ledgerBlanked, ledgerChanged };
     for (const { client, session_id, event_id, raw_request, core_outbox_metadata } of rows) {
