@@ -1,6 +1,6 @@
 import {
   allDigests, coreDigest, coreFingerprintLabels, CoreError, factHidesRow, fingerprintLegacyCapture,
-  normalizeForHash, PRIVACY_REDACTION_VERSIONS, redactHostedCurrent, redactV1,
+  normalizeForHash, prepareRowMatcher, prepareRowMatchFact, PRIVACY_REDACTION_VERSIONS, redactHostedCurrent, redactV1,
 } from "../../core/src/index.mjs";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { decodeRequest, hostedTime, jsonbSource, pgText } from "./capture-input.mjs";
@@ -9,11 +9,13 @@ import { conversationSessions } from "./raw-session.mjs";
 
 /** @import { Scope } from "../../core/src/ports/common.d.ts" */
 /** @import { PassageFingerprint, RawSourceTuple } from "../../core/src/ports/privacy.d.ts" */
+/** @import { PreparedRowMatchFact } from "../../core/src/privacy/fact-match.mjs" */
 /** @import { StoredFact, TextFact, TextDigest } from "../../core/src/suppression-fact.mjs" */
 /** @import { Connection } from "./driver.mjs" */
 /** @import { RawOptions } from "./raw-options.d.mts" */
 /** @import { Run } from "./uow.mjs" */
 /** @typedef {Connection["query"]} Query */
+/** @typedef {Awaited<ReturnType<NonNullable<RawOptions["fingerprintKeys"]>>>} FingerprintKeys */
 /** @typedef {{client: string, sessionId: string}} Session */
 /** @typedef {Session & {messageId?: string}} SourceAddress */
 /** @typedef {Session & {messageId: string}} MessageAddress */
@@ -25,6 +27,8 @@ export const RAW_PURGE_PAGE = 250;
 export const RAW_PURGE_PAGE_BYTES = 8 * 1024 * 1024;
 export const LEDGER_SCRUB_PAGE = 128;
 export const LEDGER_SCRUB_PAGE_BYTES = 16 * 1024 * 1024;
+const TEXT_MATCH_CACHE_ENTRIES = 4_096;
+const TEXT_MATCH_CACHE_UTF16 = 1_048_576;
 export const RAW_SOURCE_COLUMNS = `r.client, r.session_id AS "sessionId", r.message_id AS "messageId", r.role,
   (EXTRACT(EPOCH FROM r.occurred_at) * 1000)::double precision AS "occurredAtMs"`;
 
@@ -55,11 +59,8 @@ function validHostedTime(value) {
   return day <= days[month - 1] && Number.isFinite(ms) && hostedTime(ms) !== null;
 }
 
-/** @param {string} content @param {NonNullable<LedgerMessage["legacy_fingerprint"]> | undefined} legacy
- * @param {Awaited<ReturnType<NonNullable<RawOptions["fingerprintKeys"]>>>} keys
- * @param {readonly StoredFact<TextFact>[]} facts @param {Scope} scope */
-async function definitelyWithheld(content, legacy, keys, facts, scope) {
-  if (content === "") return false;
+/** @param {string} content @param {FingerprintKeys} keys */
+async function fingerprintPassages(content, keys) {
   /** @type {PassageFingerprint[]} */
   const passages = [];
   /** @type {TextDigest[]} */
@@ -81,13 +82,57 @@ async function definitelyWithheld(content, legacy, keys, facts, scope) {
       });
     }
   }
-  if (legacy) {
-    passages.push({
-      digests: [{ alg: "hmac", pipeline: "hosted-v1", value: legacy.text_hmac, keyId: legacy.key_id, redactionVersion }],
-      shingles: legacy.shingles, keyId: legacy.key_id,
-    });
+  return passages;
+}
+
+/** @param {NonNullable<LedgerMessage["legacy_fingerprint"]>} legacy @returns {PassageFingerprint} */
+function legacyPassage(legacy) {
+  return {
+    digests: [{ alg: "hmac", pipeline: "hosted-v1", value: legacy.text_hmac, keyId: legacy.key_id,
+      redactionVersion: PRIVACY_REDACTION_VERSIONS.v1 }],
+    shingles: legacy.shingles, keyId: legacy.key_id,
+  };
+}
+
+/** @param {Scope} scope @param {string} content @param {PassageFingerprint} passage */
+function rawTextRow(scope, content, passage) {
+  return { type: /** @type {const} */ ("raw"), scope, sessionKeyHash: "", messageKey: "",
+    startUtf16: 0, endUtf16: content.length, ...passage };
+}
+
+/** @param {string} content @param {LedgerMessage["legacy_fingerprint"]} legacy @param {FingerprintKeys} keys
+ * @param {readonly StoredFact<TextFact>[]} facts @param {Scope} scope */
+export async function rawTextDefinitelyWithheld(content, legacy, keys, facts, scope) {
+  if (content === "") return false;
+  const passages = await fingerprintPassages(content, keys);
+  if (legacy) passages.push(legacyPassage(legacy));
+  return facts.some(fact => passages.some(passage => factHidesRow(fact, rawTextRow(scope, content, passage)) === true));
+}
+
+/** @param {Scope} scope @param {FingerprintKeys} keys @param {readonly PreparedRowMatchFact[]} facts */
+export function prepareRawTextMatcher(scope, keys, facts) {
+  /** @type {Map<string, boolean>} */
+  const contentMatches = new Map();
+  let cachedLength = 0;
+  /** @param {string} content @param {PassageFingerprint} passage */
+  function matchesPassage(content, passage) {
+    const match = prepareRowMatcher(rawTextRow(scope, content, passage));
+    return facts.some(fact => match(fact) === true);
   }
-  return facts.some((fact) => passages.some((passage) => factHidesRow(fact, { type: "raw", scope, sessionKeyHash: "", messageKey: "", startUtf16: 0, endUtf16: content.length, ...passage }) === true));
+  return async (/** @type {string} */ content, /** @type {LedgerMessage["legacy_fingerprint"]} */ legacy) => {
+    if (content === "" || !facts.length) return false;
+    let matched = contentMatches.get(content);
+    if (matched === undefined) {
+      const passages = await fingerprintPassages(content, keys);
+      matched = passages.some(passage => matchesPassage(content, passage));
+      if (contentMatches.size < TEXT_MATCH_CACHE_ENTRIES && cachedLength + content.length <= TEXT_MATCH_CACHE_UTF16) {
+        contentMatches.set(content, matched);
+        cachedLength += content.length;
+      }
+    }
+    // A ledger message can carry different stored evidence from another copy of its content.
+    return matched || (!!legacy && matchesPassage(content, legacyPassage(legacy)));
+  };
 }
 
 /** @param {Query} query @param {Scope} scope @param {readonly SourceAddress[]} addresses
@@ -141,8 +186,9 @@ export async function dropSourceQuantities(query, scope, addresses) {
 export async function purgeRawText(query, scope, facts, fingerprintKeys, deletedSources, ledgerSources) {
   if (!facts.length) return { rawDeleted: 0, ledgerBlanked: 0, ledgerChanged: false };
   const keys = await fingerprintKeys?.(scope.owner) ?? [];
+  const matchText = prepareRawTextMatcher(scope, keys, facts.map(prepareRowMatchFact));
   /** @param {LedgerMessage} message */
-  const matches = ({ content, legacy_fingerprint }) => definitelyWithheld(content, legacy_fingerprint, keys, facts, scope);
+  const matches = ({ content, legacy_fingerprint }) => matchText(content, legacy_fingerprint);
   let rawDeleted = 0;
   /** @type {string | null} */
   let after = null;
@@ -290,5 +336,3 @@ export async function scrubLedger(query, scope, sessions, { matches, messageIds,
     ({ client: afterClient, event_id: afterEvent } = rows.at(-1));
   }
 }
-
-export { definitelyWithheld as rawTextDefinitelyWithheld };

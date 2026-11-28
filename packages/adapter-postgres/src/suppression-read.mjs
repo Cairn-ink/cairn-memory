@@ -1,11 +1,11 @@
-import { CoreError, factBlocksIncoming, validateSuppressionFact } from "../../core/src/index.mjs";
+import { CoreError, factBlocksIncoming, prepareRowMatchFact, validateSuppressionFact } from "../../core/src/index.mjs";
 import { finishedReceiptMessages } from "./capture-finish.mjs";
 import { copyMessages } from "./capture-input.mjs";
 import { createCaptureProofs } from "./capture-source.mjs";
 import { copyReceipts, inputText } from "./memory-input.mjs";
 import { readReceipts, selectMemory } from "./memory-rows.mjs";
 import {
-  decodeCoreFact, matchesRowFact, readVisibilityFacts, rowFactCandidate, rowVisibilityPolicy, sessionBlocksIncoming, usesSource,
+  createRowFactCheck, decodeCoreFact, readVisibilityFacts, rowFactCandidate, rowVisibilityPolicy, sessionBlocksIncoming, usesSource,
 } from "./memory-visibility.mjs";
 import { assertReceiptSource } from "./receipt-source.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
@@ -277,7 +277,8 @@ export function createSuppressionReads({ hashSessionKey, allowNonNullNamespace =
           ? (await readReceipts(query, scoped.owner, [memoryId], MAX_POSITIONS + 1)).get(memoryId) ?? []
           : [];
         if (receipts.length > MAX_POSITIONS || receipts.length * facts.length > MAX_COMPARISONS) ineligible();
-        return facts.filter(stored => matchesRowFact(stored, row, receipts, policy, entry.memory));
+        const matches = createRowFactCheck(row, receipts, policy, entry.memory);
+        return facts.filter(stored => matches(stored, prepareRowMatchFact(stored)));
       } catch {
         return "ineligible";
       }
