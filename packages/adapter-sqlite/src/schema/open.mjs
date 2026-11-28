@@ -4,8 +4,6 @@ import { CoreError } from "@cairn-ink/core";
 import { toSqliteError } from "../errors.mjs";
 import { assertMigrationComplete, assertServingFilename } from "../migrate/guard.mjs";
 import { readMigratedControls } from "../migrate/capture-controls.mjs";
-import { denyForgottenTextSources } from "../raw-purge.mjs";
-import { readFacts, scopesWithForgetTextFacts, sessionHasher } from "../suppressions.mjs";
 import { openAdapterUnitOfWork } from "../uow.mjs";
 import { CONTEXT_READ_TABLES, installContextReadSchema } from "./context-read.mjs";
 import { DOCUMENT_CARD_TABLES } from "./document-cards.mjs";
@@ -90,17 +88,6 @@ function preflight(filename) {
   return true;
 }
 
-/** @param {import("../storage-values.mjs").Connection} db
- * @param {{sessionHashKey: string, legacyRawHashing: boolean}} identity
- */
-export function reconcileForgottenSources(db, { sessionHashKey, legacyRawHashing }) {
-  let hashSession;
-  for (const scope of scopesWithForgetTextFacts(db)) {
-    hashSession ??= sessionHasher(sessionHashKey, legacyRawHashing);
-    denyForgottenTextSources(db, scope, readFacts(db, scope, { onlyForgetText: true }), hashSession, legacyRawHashing);
-  }
-}
-
 /** @param {string} filename */
 export async function openStorage(filename) {
   try {
@@ -123,9 +110,7 @@ export async function openStorage(filename) {
           installInspectSchema(db);
           installContextReadSchema(db);
         }
-        const identity = existingKey ?? { sessionHashKey: readSessionHashKey(db), legacyRawHashing: false, controls: undefined };
-        reconcileForgottenSources(db, identity);
-        return identity;
+        return existingKey ?? { sessionHashKey: readSessionHashKey(db), legacyRawHashing: false, controls: undefined };
       }));
     return { ...connection, ...identity };
   } catch (error) {
