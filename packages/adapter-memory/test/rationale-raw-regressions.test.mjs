@@ -182,8 +182,8 @@ for (const removal of ["conversation deletion", "text purge"]) {
       assert.deepEqual(await f.read(tx => rationale.incident(tx, scope, root.ref.memoryId, { limit: 11 })), []);
       return;
     }
-    assert.equal((await f.review(refs, [edge])).inserted, 1);
-    assert.deepEqual(await f.context(root.ref), before);
+    assert.equal((await f.review(refs, [edge])).inserted, 0);
+    assert.deepEqual((await f.context(root.ref)).refs, []);
   });
 }
 

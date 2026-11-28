@@ -63,7 +63,16 @@ const expectedTrace = [
                   ORDER BY embedding <=> $8::vector LIMIT $9
                 )
                 SELECT page.*, c.distance FROM candidates c CROSS JOIN LATERAL (
-                  SELECT id, core_namespace, revision, (EXTRACT(EPOCH FROM updated_at) * 1000000)::bigint::text AS updated_us, false AS vector_hidden FROM memories m WHERE m.id = c.id AND m.user_id = $1
+                  SELECT id, core_namespace, revision, (EXTRACT(EPOCH FROM updated_at) * 1000000)::bigint::text AS updated_us, false AS vector_hidden, EXISTS (
+    SELECT 1 FROM
+      core_memory_receipts receipt
+    WHERE receipt.user_id = m.user_id AND receipt.memory_id = m.id AND receipt.forgotten_at IS NULL
+      AND EXISTS (SELECT 1 FROM
+        core_memory_receipts denied WHERE (denied.user_id, denied.client, denied.session_id, denied.message_id) =
+    (receipt.user_id, receipt.client, receipt.session_id, receipt.message_id)
+        AND denied.memory_id = ':forgotten-source:' || COALESCE(m.core_namespace, ''))
+  ) AS source_denied
+                  FROM memories m WHERE m.id = c.id AND m.user_id = $1
                   OFFSET 0
                 ) page ORDER BY c.distance + 0, c.updated_at DESC, c.id COLLATE "C" DESC`, 2, 10],
   [`SET LOCAL enable_sort = on`, 2, 0],
@@ -77,7 +86,16 @@ const expectedTrace = [
                   ORDER BY updated_at DESC, id COLLATE "C" DESC LIMIT $9 OFFSET $10
                 )
                 SELECT page.*, c.distance FROM candidates c CROSS JOIN LATERAL (
-                  SELECT id, core_namespace, revision, (EXTRACT(EPOCH FROM updated_at) * 1000000)::bigint::text AS updated_us, false AS vector_hidden FROM memories m WHERE m.id = c.id AND m.user_id = $1
+                  SELECT id, core_namespace, revision, (EXTRACT(EPOCH FROM updated_at) * 1000000)::bigint::text AS updated_us, false AS vector_hidden, EXISTS (
+    SELECT 1 FROM
+      core_memory_receipts receipt
+    WHERE receipt.user_id = m.user_id AND receipt.memory_id = m.id AND receipt.forgotten_at IS NULL
+      AND EXISTS (SELECT 1 FROM
+        core_memory_receipts denied WHERE (denied.user_id, denied.client, denied.session_id, denied.message_id) =
+    (receipt.user_id, receipt.client, receipt.session_id, receipt.message_id)
+        AND denied.memory_id = ':forgotten-source:' || COALESCE(m.core_namespace, ''))
+  ) AS source_denied
+                  FROM memories m WHERE m.id = c.id AND m.user_id = $1
                   OFFSET 0
                 ) page ORDER BY c.distance, c.updated_at DESC, c.id COLLATE "C" DESC`, 2, 10],
   [`COMMIT`, 1, 0],
