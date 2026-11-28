@@ -11,7 +11,7 @@ import { prepareCoreText, receiptExcerpt } from "../privacy/text.mjs";
 import { withholdsAnyPassage } from "../privacy/withholds.mjs";
 import {
   buildDocumentCard, buildVerifyRequest, checkChangeCandidates, detectCardAmendments, documentCardMemoryLinks,
-  documentCardSearchText, documentCardVisible, routeDocumentMessages,
+  documentCardEmbeddingText, documentCardVisible, routeDocumentMessages,
 } from "../routing/index.mjs";
 import { redactDocumentText } from "../routing/redaction.mjs";
 import { pauseResult } from "./pause.mjs";
@@ -198,7 +198,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
         const sourceMemories = documentCardMemoryLinks(sourceMessage, written);
         // A card that passes the stored-state checks can still have its embedding withheld.
         const embeddingWithheld = withheldEmbeddings?.has(message.id);
-        const embedding = embeddingWithheld ? undefined : vectors?.get(documentCardSearchText(card));
+        const embedding = embeddingWithheld ? undefined : vectors?.get(documentCardEmbeddingText(card));
         if (embedder && !embeddingWithheld && !embedding) throw new CoreError("embedding_failed");
         const record = {
           id: card.id, scope, origin: /** @type {const} */ ("router"), title: card.title, body: card.body,
@@ -576,7 +576,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
           // A null get can mean either absent or withheld. The loader can confirm
           // absence and accept newCard, or supply the verdict for the stored card.
           if (!await visibleWithEvidence(tx, scope, target, stored ? undefined : newCard)) continue;
-          const text = documentCardSearchText(card);
+          const text = documentCardEmbeddingText(card);
           const payload = [text, card.body, ...cardPassageTexts(card)];
           if (!await withholds(payload)) survivors.push({ message, text });
         }

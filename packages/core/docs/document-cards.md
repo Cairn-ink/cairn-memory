@@ -264,11 +264,22 @@ vector rows by distance ascending, then `updatedAtUs` descending, then ID
 descending by UTF-8 bytes. Pass `null` for a vector channel when it is
 unavailable or its `coverage.complete` is false.
 
-Index and embed exactly `documentCardSearchText(card)`. It is the stored title,
-two newlines, and the body. A null or empty title yields the body alone. The
-stored fields are already redacted. Use `DOCUMENT_CARD_SEARCH_TEXT_VERSION`
-(currently `1`) to gate lexical reindexing and re-embedding when the text
-format changes.
+Index the full `documentCardSearchText(card)` for lexical search. It is the
+stored title, two newlines, and the full redacted body, which may be up to
+20,000 UTF-16 units. A null or empty title yields the body alone.
+`documentCardEmbeddingText(card)` uses the same format with a body head of at
+most 4,000 UTF-16 units. Bodies of 4,000 units or fewer produce identical
+search and embedding text. `DOCUMENT_CARD_SEARCH_TEXT_VERSION` remains `1`.
+
+Context Read renders a document card body over 4,000 UTF-16 units as a
+query-selected excerpt. When the trimmed query occurs as a case-insensitive
+literal, the excerpt is a window of at most 350 UTF-16 units that starts at
+the first match's line (or at the match when the line is too long) and ends on
+a complete line when one ends inside the window. A match longer than the window
+is cut on a code point boundary. Without a literal match, the piece selector
+chooses an excerpt of at most 1,500 UTF-16 units. Linked memories remain eligible for their own items
+when the card is excerpted. Amendments and budgets apply to the excerpt.
+Reading a card by ID returns the full body.
 
 Run `visibleDocumentCardRows` on each card candidate list before fusion so
 only visible cards contribute ranks and scores. Its loader supplies a

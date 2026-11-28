@@ -1,8 +1,12 @@
 import { cleanContent } from "../privacy/text.mjs";
 import { isMarkerOnly, redactDocumentText } from "./redaction.mjs";
 
+/** Largest message, in UTF-16 units, that capture accepts and a card can hold. */
+export const RAW_MESSAGE_MAX_UNITS = 20_000;
+
 const REVISION = 1;
-const BODY_LIMIT = 4_000;
+const BODY_LIMIT = RAW_MESSAGE_MAX_UNITS;
+const EMBEDDING_HEAD_LIMIT = 4_000;
 const TITLE_LIMIT = 200;
 const encoder = new TextEncoder();
 
@@ -12,6 +16,20 @@ export const DOCUMENT_CARD_SEARCH_TEXT_VERSION = 1;
 /** @param {{ title: string | null, body: string }} card */
 export function documentCardSearchText({ title, body }) {
   return title ? `${title}\n\n${body}` : body;
+}
+
+/** @param {{ title: string | null, body: string }} card */
+export function documentCardEmbeddingText({ title, body }) {
+  if (body.length <= EMBEDDING_HEAD_LIMIT) return documentCardSearchText({ title, body });
+  const head = body.slice(0, EMBEDDING_HEAD_LIMIT);
+  const midpoint = EMBEDDING_HEAD_LIMIT / 2;
+  let end = head.lastIndexOf("\n\n");
+  if (end <= midpoint) end = head.lastIndexOf("\n");
+  if (end <= midpoint) {
+    for (const match of head.matchAll(/[。！？!?]|\.(?=\s)/gu)) end = match.index + match[0].length;
+  }
+  const prefix = end > midpoint ? head.slice(0, end) : head.replace(/[\uD800-\uDBFF]$/u, "");
+  return documentCardSearchText({ title, body: prefix });
 }
 
 /** @param {string} body @param {import("./index.mjs").DocumentMessageRef} source */
