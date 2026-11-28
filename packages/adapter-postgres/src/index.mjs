@@ -5,7 +5,8 @@ export { readSourceKind, requireEmbedding, storedSourceKind } from "./memory-met
 export { applyMigrations } from "./migrate.mjs";
 export { reconcilePostgresForgottenSources } from "./reconcile-forgotten-sources.mjs";
 export { canonicalDigests, factSlot } from "./facts.mjs";
-export { legacySuppressionToFact, legacySuppressionsToFacts } from "./memory-visibility.mjs";
+export { legacySuppressionToFact, legacySuppressionsToFacts, readVisibility } from "./memory-visibility.mjs";
+export { selectMemory } from "./memory-rows.mjs";
 export { createPostgresSuppressionStore } from "./suppression-store.mjs";
 export { createPostgresTopicStore } from "./topics.mjs";
 export { createPostgresCapturePorts } from "./capture.mjs";
@@ -14,6 +15,7 @@ export { createPostgresMemoryStore } from "./memory-store.mjs";
 export { backfillPostgresHostedDigests, createPostgresDigestGate } from "./digest-gate.mjs";
 export { createPostgresMemoryCandidates } from "./memory-candidates.mjs";
 export { createPostgresRawReads } from "./raw-read.mjs";
+export { createRawVisibility } from "./raw-visibility.mjs";
 export { createPostgresMemoryReads } from "./memory-read.mjs";
 export { createPostgresPauseStore } from "./pause-store.mjs";
 export { createPostgresSupersessionStore } from "./supersession-store.mjs";
