@@ -151,3 +151,96 @@ test("serving opens of a migrated store do no source reconciliation work", async
   }
   assert.deepEqual(reconcileStatements, []);
 });
+
+async function crash(input, at) {
+  const { spawnSync } = await import("node:child_process");
+  const source = `
+    import { migrateLegacyStore } from ${JSON.stringify(new URL("../src/migrate/index.mjs", import.meta.url).href)};
+    const [json, at] = process.argv.slice(1);
+    await migrateLegacyStore({ ...JSON.parse(json), onCheckpoint(name) {
+      if (name === at) process.kill(process.pid, "SIGKILL");
+    } });
+  `;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", source, JSON.stringify(input), at],
+    { encoding: "utf8", timeout: 30_000 });
+  assert.equal(child.signal, "SIGKILL", child.stderr);
+}
+
+test("cutover reconciliation survives an interrupted migration", async t => {
+  const directory = scratch(t);
+  const input = prepareInput(directory, await fixture(directory, 29, { localPrivacy: true }));
+  const scope = coreScope(personal);
+  const forgotten = "The spare key is in the upper drawer.";
+  const target = "The cabinet was checked. " + forgotten + " The checklist is complete.";
+  const control = "The closet inventory is up to date.";
+  const occurredAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+  const first = rawRequest(splitRaw(target, { id: "target", occurredAt })[0], { namespace: personal });
+  const { client, sessionId } = first;
+  const engine = openMemoryCore({ path: input.path, raw: true, rawSearch: false, model: {
+    ...rationaleModel(),
+    extract: ({ input }) => ({ items: input.messages.map(({ content, index }) => ({
+      content: content === target ? "Cabinet inspection note" : "Closet inspection note",
+      kind: "fact", confidence: 0.7, sourceIndices: [index],
+    })) }),
+  } });
+  let targetMemory, controlMemory;
+  try {
+    const capture = async request => {
+      const result = ok(await engine.captureRaw(request));
+      const [memory] = ok(result.interpretation).admission.memories;
+      assert.ok(memory);
+      return memory;
+    };
+    targetMemory = await capture(first);
+    controlMemory = await capture(rawRequest(splitRaw(control, { id: "control", ordinal: 2, occurredAt })[0],
+      { client, sessionId, namespace: personal }));
+    const memory = admit(engine, forgotten);
+    ok(engine.forget({ namespace: personal, memoryId: memory.id, expectedRevision: memory.revision }));
+  } finally {
+    await engine.close();
+  }
+  assert.deepEqual((await legacyRawVisible(input.path, [personal])).map(row => row.content), [control, target]);
+  await createLegacyBackup(input);
+
+  const readDenials = db => db.prepare(`SELECT owner_id, namespace_key, fingerprint
+    FROM cairn_legacy_denials ORDER BY owner_id, namespace_key, fingerprint`).all();
+  await crash(input, "privacy");
+  editFixture(input.destination, db => {
+    assert.equal(db.prepare("SELECT checkpoint FROM cairn_migration").get().checkpoint, 2);
+    const denials = readDenials(db).map(row => row.fingerprint);
+    assert.ok(denials.includes(sha256(forgotten.toLowerCase())));
+    assert.ok(denials.every(fingerprint => !fingerprint.startsWith("forget-")));
+  });
+
+  await migrateLegacyStore(input);
+  const denials = editFixture(input.destination, db => {
+    const raw = db.prepare(`SELECT client_key, session_key, message_key, content
+      FROM cairn_raw_messages ORDER BY message_key`).all();
+    assert.deepEqual(raw.map(row => [JSON.parse(row.message_key), JSON.parse(row.content)]),
+      [["control", control], ["target", target]]);
+    const [controlRow, targetRow] = raw;
+    assert.equal(controlRow.client_key, targetRow.client_key);
+    assert.equal(controlRow.session_key, targetRow.session_key);
+    const targetDenial = forgottenReceiptAddressDenial({
+      client: JSON.parse(targetRow.client_key), sessionId: JSON.parse(targetRow.session_key),
+      messageId: JSON.parse(targetRow.message_key),
+    });
+    const rows = readDenials(db);
+    assert.equal(rows.filter(row => row.fingerprint === targetDenial).length, 1);
+    assert.ok(db.prepare("SELECT 1 FROM cairn_memories WHERE id = ? AND deleted = 0").get(targetMemory.id));
+    assert.ok(db.prepare("SELECT 1 FROM cairn_receipts WHERE memory_id = ? AND json_extract(body, '$.messageId') = ?")
+      .get(targetMemory.id, "target"));
+    return rows;
+  });
+  const storage = await openSqliteAdapter(input.destination);
+  try {
+    const page = await storage.uow.run(scope.owner, { readOnly: true }, tx =>
+      storage.memories.exportPage(tx, scope, { cursor: null, limit: 20 }));
+    assert.deepEqual(page.items.map(({ id }) => id), [controlMemory.id]);
+  } finally {
+    await storage.close();
+  }
+
+  await migrateLegacyStore(input);
+  assert.deepEqual(editFixture(input.destination, readDenials), denials);
+});
