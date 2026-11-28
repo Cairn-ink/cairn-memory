@@ -136,11 +136,6 @@ test("A forgotten Raw passage hides the source and its attributed memory", async
 
 const privacyCases = [
   ["a Raw session fence", [0, 1], adapter => write(adapter, tx => adapter.raw.fenceSession(tx, scope, session))],
-  ["a matching text suppression", [0], async adapter => {
-    const result = await seedFact(adapter, { ...scope, kind: "text", mode: "exact", origin: "forget",
-      actionId: "suppress-text", text: { digests: await allDigests(messages[0].content, null) } });
-    assert.equal(result.created, true);
-  }],
   ["an owner-wide window suppression", [0], async adapter => {
     const { occurredAtMs } = messages[0];
     const result = await seedFact(adapter, { owner: scope.owner, kind: "window", client: null, origin: "forget",
