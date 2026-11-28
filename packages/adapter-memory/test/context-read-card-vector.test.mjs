@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CASES, runCase } from "@cairn-ink/conformance";
-import { checkCardVectorDispatch, contextReadCardVectorDispatchCase } from "@cairn-ink/conformance/context-read-card-vector";
+import { checkCardVectorDispatch, contextReadCardVectorCursorCases, contextReadCardVectorDispatchCase }
+  from "@cairn-ink/conformance/context-read-card-vector";
 import { createMemoryService } from "@cairn-ink/core/service";
 import { createContextReadStore } from "../src/context-read.mjs";
 import { createDocumentCardStore } from "../src/document-cards.mjs";
@@ -24,7 +25,7 @@ const factory = {
 
 const cases = CASES.filter(({ id }) => id.startsWith("T-CONTEXT-CARD-VECTOR-"));
 assert.equal(cases.length, 4);
-for (const candidate of [...cases, contextReadCardVectorDispatchCase]) {
+for (const candidate of [...cases, contextReadCardVectorDispatchCase, ...contextReadCardVectorCursorCases]) {
   test(`${candidate.id} ${candidate.title}`, async () => {
     assert.equal(await runCase(factory, candidate), null);
   });

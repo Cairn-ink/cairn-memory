@@ -39,7 +39,8 @@ function fixture(ctx, { cardOnly = false, monotonicMs } = {}) {
   const input = { query, types: ["card"], intent: "current", semantic: true };
   const embedding = { vector: Float32Array.from(ctx.vec(0)), model };
   const controls = { calls: 0, embedCalls: 0, model, staleRow: /** @type {{ ref: ContextCardRef, distance: number } | undefined} */ (undefined),
-    continuing: false, withholdId: /** @type {string | undefined} */ (undefined), withholdAfterRanking: false };
+    probeCalls: 0, probeFails: false, embeddingFails: false, continuing: false,
+    withholdId: /** @type {string | undefined} */ (undefined), withholdAfterRanking: false };
   /** @type {WeakSet<Tx>} */
   const lexicalTransactions = new WeakSet();
   /** @type {WeakSet<Tx>} */
@@ -57,6 +58,11 @@ function fixture(ctx, { cardOnly = false, monotonicMs } = {}) {
       } },
       contextRead: {
         ...contextRead,
+        ...(contextRead.cardVectorsStored && { async cardVectorsStored(tx, ...args) {
+          controls.probeCalls++;
+          if (controls.probeFails) throw new Error("Card vector probe failed");
+          return contextRead.cardVectorsStored?.(tx, ...args) ?? false;
+        } }),
         lexical(tx, ...args) {
           lexicalTransactions.add(tx);
           return contextRead.lexical(tx, ...args);
@@ -78,6 +84,7 @@ function fixture(ctx, { cardOnly = false, monotonicMs } = {}) {
       async embed() { throw new Error("Unexpected passage embedding"); } },
     embedQuery: { async embedQuery() {
       controls.embedCalls++;
+      if (controls.embeddingFails) throw new Error("Query embedding failed");
       return { ...embedding, model: controls.model };
     } },
     contextReadFormat: formatAssembly, contextReadCounter: { count: fixtureCount },
@@ -269,6 +276,76 @@ export const contextReadCardVectorDispatchCase = {
       [[card.id, 1]], "The semantic channel uses the card vector");
   },
 };
+
+/** @type {readonly ConformanceCase[]} */
+export const contextReadCardVectorCursorCases = [
+  ...[
+    { id: "6", scenario: "a failed card probe", probeFails: true },
+    { id: "8", scenario: "a successful card embedding" },
+    { id: "9", scenario: "a mixed memory and card embedding", mixed: true },
+    { id: "10", scenario: "a failed card embedding", embeddingFails: true },
+  ].map(({ id, scenario, probeFails = false, mixed = false, embeddingFails = false }) => ({
+    id: `T-CONTEXT-CARD-VECTOR-${id}`,
+    title: `resumes a cursor after ${scenario}`,
+    needs, requests,
+    /** @param {CaseContext} ctx */
+    async run(ctx) {
+      const f = fixture(ctx, { monotonicMs: () => 0 });
+      check(f && f.storage.vector, "Expected card and memory vector ports");
+      for (const id of ["first", "second"]) await f.manual(id);
+      if (mixed) {
+        const memory = await row(ctx, "A compass works without a satellite.");
+        await f.write(tx => f.storage.memories.insert(tx, f.scope, { ...memory, embedding: { model, vector: ctx.vec(0) } }, [], 1));
+      }
+      f.controls.probeFails = probeFails;
+      f.controls.embeddingFails = embeddingFails;
+      /** @type {Partial<FindCandidatesInput>} */
+      const input = { query: "migration", types: mixed ? ["memory", "card"] : ["card"],
+        semantic: mixed || probeFails ? undefined : true, limit: 1 };
+      const first = await f.find(input);
+      check(first.nextCursor && first.items.length === 1, "Expected a ranked first page and continuation");
+      const firstCalls = Number(!probeFails);
+      const resumeCalls = Number(!probeFails && !embeddingFails);
+      equal(f.controls.embedCalls, firstCalls, "First page provider calls");
+      equal(f.controls.probeCalls, mixed ? 0 : 1, "First page vector probe calls");
+      const { probeCalls } = f.controls;
+      f.controls.probeFails = false;
+      f.controls.embeddingFails = false;
+      f.controls.continuing = true;
+      const next = await f.find({ ...input, cursor: first.nextCursor }).finally(() => {
+        equal(f.controls.embedCalls - firstCalls, resumeCalls, "Cursor provider calls");
+        equal(f.controls.probeCalls - probeCalls, mixed ? 0 : resumeCalls, "Cursor vector probe calls");
+      });
+      equal(next.items.map(({ rank }) => rank), [2], "Cursor returns the next rank");
+      check(next.items[0]?.ref.id !== first.items[0]?.ref.id, "Cursor returns a different item");
+      if (!mixed) equal(next.nextCursor, null, "Both matching cards were served");
+    },
+  })),
+  {
+    id: "T-CONTEXT-CARD-VECTOR-7",
+    title: "rejects a cursor after a card vector write changes the index without calling the provider",
+    needs, requests,
+    async run(ctx) {
+      const f = fixture(ctx, { monotonicMs: () => 0 });
+      const putEmbedding = f?.storage.documentCards?.putEmbedding;
+      check(f && putEmbedding, "Expected a card embedding write port");
+      const card = await f.manual("first", null);
+      await f.manual("second", null);
+      const input = { query: "migration", limit: 1 };
+      const first = await f.find(input);
+      const cursor = first.nextCursor;
+      check(cursor, "Expected a lexical continuation");
+      equal(f.controls.probeCalls, 1, "First page checks for stored vectors");
+      equal(f.controls.embedCalls, 0, "First page makes no provider call");
+      const vector = ctx.vec(0);
+      equal(await f.write(tx => putEmbedding(tx, f.scope, { id: card.id, scope: f.scope, bodyRevision: 1 },
+        card.contentHash, { model, dimensions: vector.length, vector })), "stored", "A usable vector was stored");
+      await rejects(() => f.find({ ...input, cursor }), "cursor_stale");
+      equal(f.controls.probeCalls, 1, "The stale cursor skips the vector probe");
+      equal(f.controls.embedCalls, 0, "The stale cursor makes no provider call");
+    },
+  },
+];
 
 /** @param {ReadContractStorage} storage @param {Scope} scope
  * @param {{ model: string, vector: Float32Array }} embedding @param {number} expectedCalls */

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { checkCardVectorDispatch } from "@cairn-ink/conformance/context-read-card-vector";
+import { runCase } from "@cairn-ink/conformance";
+import { checkCardVectorDispatch, contextReadCardVectorCursorCases } from "@cairn-ink/conformance/context-read-card-vector";
 import { DOCUMENT_CARD_SEARCH_TEXT_VERSION, buildDocumentCard } from "@cairn-ink/core/routing";
-import { createSqliteAdapter } from "../src/adapter.mjs";
+import { createSqliteAdapter, openSqliteAdapter } from "../src/adapter.mjs";
 import { openStorage } from "../src/schema/open.mjs";
 import { scopeKey } from "../src/storage-values.mjs";
 import { scratch, seedFact, sha256 } from "./storage-fixtures.mjs";
@@ -15,6 +16,31 @@ const embedding = { model, vector: Float32Array.from([0.1289, 0.9925, -0.358, -0
 const vectorBytes = Buffer.alloc(embedding.vector.length * 4);
 for (const [i, value] of embedding.vector.entries()) vectorBytes.writeFloatLE(value, i * 4);
 const options = { capabilities: { documentCards: true, contextRead: true } };
+
+const factory = {
+  name: "sqlite-context-card-vector",
+  async open({ capabilities }) {
+    const { path, remove } = scratch();
+    try {
+      const adapter = await openSqliteAdapter(path, { capabilities });
+      return { adapter, nativeErrorMap: {}, busyNativeCodes: [], embeddingDimensions: null, sessionRefs: "hashed",
+        harness: {}, async close() {
+          try { await adapter.close(); }
+          finally { remove(); }
+        },
+      };
+    } catch (error) {
+      remove();
+      throw error;
+    }
+  },
+};
+
+for (const candidate of contextReadCardVectorCursorCases) {
+  test(`${candidate.id} ${candidate.title}`, async () => {
+    assert.equal(await runCase(factory, candidate), null);
+  });
+}
 
 function card(id, overrides = {}) {
   return { id, scope, origin: "manual", title: "Notes", body: "A distant headland.", contentHash: `hash-${id}`,

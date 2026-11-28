@@ -397,7 +397,9 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
           if (!semanticRequested && !cardVector) throw new CoreError("cursor_stale");
           // Validate the cursor before dispatch. Recheck the index in the
           // transaction that qualifies the channel and delivers the page.
-          if (queryEmbedder && !memo.result && (memoryVector || await hasStoredCardVectors(tx))) return { embed: true };
+          // Without a recorded card embedding, the binding matches the unset model.
+          if (queryEmbedder && !memo.result &&
+              (memoryVector || (token.b !== await semanticRequest() && await hasStoredCardVectors(tx)))) return { embed: true };
           await readSemantic(tx);
           if (!hybridRequested || token.b !== await semanticRequest() || token.c !== await semanticConfig()) throw new CoreError("cursor_stale");
         }
