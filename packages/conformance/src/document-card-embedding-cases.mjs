@@ -101,7 +101,7 @@ async function payloadCard(ctx, f, sample) {
 export const DOCUMENT_CARD_EMBEDDING_CASES = [
   {
     id: "T-DOCUMENT-CARD-EMBEDDING-1",
-    title: "pages a bounded backlog in namespace and UTF-8 ID order and counts over-cap texts",
+    title: "pages a bounded backlog in namespace and UTF-8 ID order and bounds over-cap texts",
     needs, requests,
     async run(ctx) {
       const f = fixture(ctx);
@@ -110,13 +110,16 @@ export const DOCUMENT_CARD_EMBEDDING_CASES = [
       const short = await f.manual("\u{10000}");
       const atCap = "好".repeat(2086) + "x".repeat(1914);
       const exact = await f.manual("\uE000", { title: "é", body: atCap });
-      await f.manual("oversized", { title: "é", body: atCap.slice(0, -1) + "é" });
+      const over = await f.manual("oversized", { title: "é", body: atCap.slice(0, -1) + "é" });
       await f.manual("first", { scope: project });
       await f.manual("not-in-read-set", { scope: ctx.scope("other") });
       const first = await f.backlog({ limit: 1 }, set);
-      equal(first.cards, [], "An over-cap row consumes its place in the sweep");
-      equal(first.skippedOverCap, 1, "Count an embedding text one UTF-8 byte over the cap");
-      equal(first.next, { namespace: null, id: "oversized" }, "Advance past an over-cap row");
+      equal(first.cards.map(({ ref }) => ref.id), ["oversized"], "A text one UTF-8 byte over the cap is bounded, not skipped");
+      equal(first.cards[0].text, documentCardEmbeddingText(over), "Return the byte-bounded embedding text");
+      check(new TextEncoder().encode(first.cards[0].text).byteLength <= 8_176, "The bounded text fits the byte cap");
+      check(first.cards[0].text.length < documentCardSearchText(over).length, "The bounded text is shorter than the search text");
+      equal(first.skippedOverCap, 0, "Nothing is over the cap after bounding");
+      equal(first.next, { namespace: null, id: "oversized" }, "Advance past the examined row");
       const second = await f.backlog({ limit: 2, after: first.next }, set);
       equal(second.cards.map(({ ref }) => ref.id), ["\uE000", "\u{10000}"], "Use UTF-8 order within the personal scope");
       equal(second.cards[0], { ref: { scope: f.scope, id: exact.id, bodyRevision: 1 }, contentHash: exact.contentHash,
@@ -228,16 +231,17 @@ export const DOCUMENT_CARD_EMBEDDING_CASES = [
   },
   {
     id: "T-DOCUMENT-CARD-EMBEDDING-5",
-    title: "counts and skips a long card whose embedding head exceeds the UTF-8 cap",
+    title: "bounds a long card whose unit-bounded head exceeds the UTF-8 cap",
     needs, requests,
     async run(ctx) {
       const f = fixture(ctx);
       const card = await f.manual("wide-head", { body: "好".repeat(4_500) });
-      check(new TextEncoder().encode(documentCardEmbeddingText(card)).byteLength > 8_176,
-        "The embedding head itself exceeds the byte cap");
+      check(new TextEncoder().encode(documentCardSearchText({ title: card.title, body: card.body.slice(0, 4_000) })).byteLength > 8_176,
+        "The 4,000-unit head alone exceeds the byte cap");
       const { cards, skippedOverCap } = await f.backlog();
-      equal(cards, [], "An over-cap embedding head is never returned");
-      equal(skippedOverCap, 1, "Count the skipped embedding head");
+      equal(cards.map(({ text }) => text), [documentCardEmbeddingText(card)], "Return the byte-bounded head");
+      check(new TextEncoder().encode(cards[0].text).byteLength <= 8_176, "The returned head fits the byte cap");
+      equal(skippedOverCap, 0, "A bounded head is never skipped");
     },
   },
   ...cardVectorPayloadSamples.flatMap((sample, i) => /** @type {ConformanceCase[]} */ ([
