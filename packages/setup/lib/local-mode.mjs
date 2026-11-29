@@ -163,9 +163,9 @@ function refusal(key, detection, { write, t }, params = {}) {
   if (key === 'mode_required') {
     command(write, 'npx @cairn-ink/memory setup --local'); command(write, 'npx @cairn-ink/memory setup --cloud');
   }
-  if (key === 'local_cutover_pending') {
-    command(write, 'npx @cairn-ink/memory local-cutover --confirm'); command(write, 'npx @cairn-ink/memory local-cutover --abort');
-  }
+  if (key === 'local_cutover_pending') command(write, 'npx @cairn-ink/memory local-cutover --confirm');
+  if (key === 'local_cutover_interrupted') command(write, 'npx @cairn-ink/memory setup --local');
+  if (['local_cutover_pending', 'local_cutover_interrupted'].includes(key)) command(write, 'npx @cairn-ink/memory local-cutover --abort');
   if (key === 'local_client_home_changed') {
     command(write, shellArgument(params.previous)); command(write, shellArgument(params.current));
     command(write, `${params.client === 'claude' ? 'HOME' : 'CODEX_HOME'}=${shellArgument(params.client === 'claude' ? params.previous : dirname(params.previous))} npx @cairn-ink/memory ${params.action ?? 'setup'} --local`);
@@ -244,7 +244,7 @@ export async function routeLocalMode(options, selection, context) {
     }
     if (action === 'uninstall' && options.local) {
       const target = await activeCutoverTarget(detection.root, descriptor).catch(() => undefined);
-      if (!target) return refusal(await pendingCutover(detection.root, descriptor) ? 'local_cutover_pending' : 'local_recovery_required', detection, context);
+      if (!target) return refusal(await pendingCutover(detection.root, descriptor) ?? 'local_recovery_required', detection, context);
       validateLocalOptions(options, selection, descriptor);
       return { handled: true, code: await uninstallLocal(options, selection, detection, context) };
     }
@@ -254,7 +254,7 @@ export async function routeLocalMode(options, selection, context) {
         { retryPrepare: action === 'setup' && !flags.includes('--dry-run') && !selection.client && !options.noCapture,
           requestModel }) };
     }
-    return refusal(await pendingCutover(detection.root, descriptor) ? 'local_cutover_pending' : 'local_recovery_required', detection, context);
+    return refusal(await pendingCutover(detection.root, descriptor) ?? 'local_recovery_required', detection, context);
   }
   if (action === 'raw') return { handled: true, code: await rawLocal(options, selection, detection, context) };
   if (action === 'uninstall' && options.local) {
@@ -563,7 +563,14 @@ export function runLocalDaemon(action, root, descriptor, env, stdout) {
 async function daemonLocal(action, { env, write, t }) {
   const root = await localRoot(env);
   const notInstalled = () => { write(t('not_installed')); return 2; };
-  if ((await readDescriptor(root, { allowV2: true }))?.state !== 'installed') return notInstalled();
+  const recorded = await readDescriptor(root, { allowV2: true });
+  if (recorded?.state !== 'installed') return notInstalled();
+  if (recorded.migration?.cutover) {
+    // Refuse a pending cutover before taking the lock, so nothing is written.
+    const { pendingCutover } = await import('./local-cutover-command.mjs');
+    const pending = await pendingCutover(root, recorded);
+    if (pending) throw new SetupError(pending, 2);
+  }
   return withLocalLock(root, async () => {
     const descriptor = await readDescriptor(root, { allowV2: true });
     if (descriptor?.state !== 'installed') return notInstalled();

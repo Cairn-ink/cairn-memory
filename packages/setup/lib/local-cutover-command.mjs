@@ -47,13 +47,24 @@ export async function activeCutoverTarget(root, descriptor) {
   return (await installedCutoverState(root, descriptor))?.target;
 }
 
-// True while a recorded cutover is verified or paused, before it is active.
-// Commands that need the active store then point to --confirm or --abort.
+// The refusal key for commands that need the active store while a cutover is
+// verified, or its prepare was interrupted, and rollback is still possible: no
+// activation receipt, no capture activation, and the legacy store unretired.
+// Any other state keeps the recovery refusal, so --abort is never suggested
+// after retirement has started, even if a receipt was lost.
 export async function pendingCutover(root, descriptor) {
   try {
     const state = await installedCutoverState(root, descriptor);
-    return !!state && state.state !== 'active';
-  } catch { return false; }
+    if (!state || state.state === 'active' || state.canResumeConfirm || state.cutover.aborting) return null;
+    const [{ hasCaptureActivation }, { legacySourceRetained }] = await Promise.all([
+      import('./local-cutover-activation.mjs'), import('./local-cutover-retirement.mjs'),
+    ]);
+    if (await hasCaptureActivation(state.maintenance) || !legacySourceRetained(state.cutover)) return null;
+    const step = descriptor.migration.state;
+    if (step === 'verified') return 'local_cutover_pending';
+    if (['staged', 'quiesced', 'backup-proved', 'migrated'].includes(step)) return 'local_cutover_interrupted';
+    return null;
+  } catch { return null; }
 }
 
 // macOS has no local daemon: each session runs its own stdio engine, and the
@@ -67,7 +78,6 @@ export function activeDaemonStopped(result) {
 
 export async function runActiveDaemon(action, root, descriptor) {
   const target = await activeCutoverTarget(root, descriptor).catch(() => undefined);
-  if (!target && await pendingCutover(root, descriptor)) throw new SetupError('local_cutover_pending', 2);
   if (!target) throw new SetupError('local_recovery_required', 2);
   try {
     const { runDaemonCommand } = await cutoverImport('liveness');

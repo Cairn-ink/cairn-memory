@@ -105,6 +105,12 @@ export async function rawLocal(options, selection, detection, context) {
       (selection.client && (!descriptor.clients[selection.client] || states[selection.client].cloud)))
     throw new SetupError('local_raw_unavailable', 2);
   const [, operation, id] = selection.argv;
+  if (descriptor.migration?.cutover) {
+    // Refuse a pending cutover before taking the lock, so nothing is written.
+    const { pendingCutover } = await import('./local-cutover-command.mjs');
+    const pending = await pendingCutover(detection.root, descriptor);
+    if (pending) throw new SetupError(pending, 2);
+  }
   return withLocalLock(detection.root, async onChild => {
     const active = !!descriptor.migration?.cutover;
     const current = await readDescriptor(detection.root, active ? { allowV2: true } : undefined);
@@ -112,9 +118,8 @@ export async function rawLocal(options, selection, detection, context) {
     const receipt = current.clients[selection.client ?? Object.keys(current.clients).find(client => current.clients[client])];
     let vector = receipt.vector;
     if (active) {
-      const { activeCutoverTarget, pendingCutover } = await import('./local-cutover-command.mjs');
+      const { activeCutoverTarget } = await import('./local-cutover-command.mjs');
       const target = await activeCutoverTarget(detection.root, current).catch(() => undefined);
-      if (!target && await pendingCutover(detection.root, current)) throw new SetupError('local_cutover_pending', 2);
       if (!target || !current.node) throw new SetupError('local_recovery_required', 2);
       vector = { ...vector, node: current.node, databasePath: target, engineId: current.migration.targetEngineId };
     }

@@ -13,6 +13,14 @@ const tombstone = 'Cairn local store migrated. This path is retired.\n';
 const inode = info => info && [info.dev, info.ino].join(':');
 const fenceState = { privateList, privateRead, privateWrite };
 
+// True while the registered legacy path is still a store (not the tombstone)
+// and no retired copy exists: retirement has not started, so rollback can.
+export function legacySourceRetained(cutover) {
+  if (entry(retiredFor(cutover))) return false;
+  const info = entry(cutover.sourcePath);
+  return !!info?.isFile() && Number(info.size) !== Buffer.byteLength(tombstone);
+}
+
 export function assertPrivateCutoverSource(source, cutover, receipt) {
   if (privateLocation(source).path !== source) throw refuse('cutover_unsafe_path');
   const retired = receipt && retiredFor(cutover);

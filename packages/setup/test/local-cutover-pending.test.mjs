@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { readDescriptor, withLocalLock, writeDescriptor } from '../lib/local-descriptor.mjs';
-import { installer, launch, legacyFixture, linux, operator, setup } from './local-cutover-fix-support.mjs';
+import { confirm, installer, launch, legacyFixture, linux, operator, setup } from './local-cutover-fix-support.mjs';
 
-// Between a verified (or paused) cutover and --confirm, the legacy store still
-// serves. Commands that need the active store must say the upgrade is waiting,
-// point to --confirm or --abort, and write nothing.
+// Between a verified (or interrupted) cutover and --confirm, the legacy store
+// still serves. Commands that need the active store must say the upgrade is
+// waiting, point to the commands that move it on, and write nothing.
 const pending = 'A local upgrade is waiting for confirmation. Run local-cutover --confirm to finish it, ' +
   'or local-cutover --abort to go back, then run this command again.';
+const interrupted = 'A local upgrade was interrupted. Run setup --local to continue it, ' +
+  'or local-cutover --abort to go back, then run this command again.';
+const flat = text => text.replace(/\s+/gu, ' ');
 const commands = [
   ['raw', 'list'],
   ['raw', 'list', '--client', 'claude'],
@@ -24,6 +27,7 @@ const commands = [
 function tree(...roots) {
   const rows = [];
   const walk = path => {
+    if (!existsSync(path)) { rows.push([path, 'absent']); return; }
     const stat = lstatSync(path);
     if (stat.isDirectory()) {
       rows.push([path, 'dir', stat.mode]);
@@ -36,17 +40,23 @@ function tree(...roots) {
   return rows;
 }
 
-// The installation directory and the legacy store files. Fixture client call
-// logs next to them record read-only detection and are not part of either.
-const storeRoots = f => [f.root, ...['', '-wal', '-shm', '-journal'].map(suffix => f.database + suffix).filter(existsSync)];
+// The installation directory, the legacy store and the staged target, with
+// their SQLite sidecars (absent ones too, so a newly created sidecar shows).
+// Fixture client call logs next to them record read-only detection.
+const sidecars = path => ['', '-wal', '-shm', '-journal'].map(suffix => path + suffix);
+const storeRoots = (f, descriptor) => [f.root, ...sidecars(f.database), ...sidecars(descriptor.migration.cutover.targetPath)];
 
-function assertPending(f, args, roots) {
-  const before = tree(...roots);
+function run(f, args) {
   const result = launch(f, installer, [...args, '--lang', 'en']);
-  const output = result.stdout + result.stderr;
-  assert.equal(result.status, 2, args.join(' ') + '\n' + output);
-  assert.ok(output.replace(/\s+/gu, ' ').includes(pending), args.join(' ') + '\n' + output);
-  assert.match(output, /^npx @cairn-ink\/memory local-cutover --confirm$/mu, args.join(' '));
+  return { status: result.status, output: result.stdout + result.stderr };
+}
+
+function assertPending(f, args, roots, { text = pending, next = 'npx @cairn-ink/memory local-cutover --confirm' } = {}) {
+  const before = tree(...roots);
+  const { status, output } = run(f, args);
+  assert.equal(status, 2, args.join(' ') + '\n' + output);
+  assert.ok(flat(output).includes(text), args.join(' ') + '\n' + output);
+  assert.ok(output.split('\n').includes(next), args.join(' ') + '\n' + output);
   assert.match(output, /^npx @cairn-ink\/memory local-cutover --abort$/mu, args.join(' '));
   assert.doesNotMatch(output, /purge-config|cannot be read safely/u, args.join(' '));
   const after = tree(...roots), key = row => JSON.stringify(row);
@@ -60,12 +70,12 @@ test('a verified cutover refuses active-store commands with the pending message 
   assert.match(operator(f, setup), /Local cutover verified/u);
   const verified = await readDescriptor(f.root, { allowV2: true });
   assert.equal(verified.migration.state, 'verified');
-  const roots = storeRoots(f);
+  const roots = storeRoots(f, verified);
   for (const args of commands) assertPending(f, args, roots);
   assert.deepEqual(await readDescriptor(f.root, { allowV2: true }), verified);
 });
 
-test('a paused cutover refuses active-store commands with the pending message and writes nothing', linux, async t => {
+test('an interrupted prepare refuses active-store commands with the resume message and writes nothing', linux, async t => {
   const f = await legacyFixture(t);
   assert.match(operator(f, setup), /Local cutover verified/u);
   // An interrupted prepare leaves the journal short of verified: the paused window.
@@ -76,7 +86,23 @@ test('a paused cutover refuses active-store commands with the pending message an
   });
   assert.match(operator(f, ['status'], { code: 2 }), /Local cutover paused/u);
   const paused = await readDescriptor(f.root, { allowV2: true });
-  const roots = storeRoots(f);
-  for (const args of commands) assertPending(f, args, roots);
+  const roots = storeRoots(f, paused);
+  for (const args of commands) {
+    assertPending(f, args, roots, { text: interrupted, next: 'npx @cairn-ink/memory setup --local' });
+  }
   assert.deepEqual(await readDescriptor(f.root, { allowV2: true }), paused);
+});
+
+test('a confirmed cutover whose activation receipt is lost never suggests --abort', linux, async t => {
+  const f = await legacyFixture(t);
+  assert.match(operator(f, setup), /Local cutover verified/u);
+  operator(f, confirm);
+  const active = await readDescriptor(f.root, { allowV2: true });
+  unlinkSync(join(f.root, '.cutover-' + active.migration.cutover.id, 'activation.json'));
+  for (const args of [['raw', 'list'], ['daemon', 'status', '--local'], ['uninstall', '--local'], ['pause']]) {
+    const { status, output } = run(f, args);
+    assert.equal(status, 2, args.join(' ') + '\n' + output);
+    assert.ok(!flat(output).includes(pending) && !flat(output).includes(interrupted), args.join(' ') + '\n' + output);
+    assert.doesNotMatch(output, /local-cutover --abort/u, args.join(' ') + '\n' + output);
+  }
 });
