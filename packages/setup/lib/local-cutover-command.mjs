@@ -47,6 +47,15 @@ export async function activeCutoverTarget(root, descriptor) {
   return (await installedCutoverState(root, descriptor))?.target;
 }
 
+// True while a recorded cutover is verified or paused, before it is active.
+// Commands that need the active store then point to --confirm or --abort.
+export async function pendingCutover(root, descriptor) {
+  try {
+    const state = await installedCutoverState(root, descriptor);
+    return !!state && state.state !== 'active';
+  } catch { return false; }
+}
+
 // macOS has no local daemon: each session runs its own stdio engine, and the
 // daemon command reports the platform instead of JSON. Nothing is left to stop.
 export function activeDaemonStopped(result) {
@@ -58,6 +67,7 @@ export function activeDaemonStopped(result) {
 
 export async function runActiveDaemon(action, root, descriptor) {
   const target = await activeCutoverTarget(root, descriptor).catch(() => undefined);
+  if (!target && await pendingCutover(root, descriptor)) throw new SetupError('local_cutover_pending', 2);
   if (!target) throw new SetupError('local_recovery_required', 2);
   try {
     const { runDaemonCommand } = await cutoverImport('liveness');
