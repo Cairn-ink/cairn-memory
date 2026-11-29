@@ -1643,3 +1643,16 @@ It omits `tombstoned` refusals and is empty when no put writes or keeps a card.
 Replaying a completed event with `document: true` returns `duplicate` with no
 result. Runs with `document` omitted or `false` retain existing
 routing, embedding and replay behavior and omit `result.cards`.
+
+## Addendum 42 — Byte-bounded card embedding text
+
+This amends the embedding rule in Addendum 38. Card embedding text is also
+limited to 8,176 UTF-8 bytes, including the title and its two-newline separator.
+If the unit-bounded text exceeds that limit, Core clips the body head to the
+remaining byte budget on a code point boundary. Past the new head's midpoint
+it uses the last paragraph break, then the last line break, then the last
+sentence end, and otherwise keeps the hard cut. Text that already fits stays
+byte-identical, so `DOCUMENT_CARD_SEARCH_TEXT_VERSION` remains `1`.
+
+If the embedding provider rejects a card batch with `context_item_too_large`,
+Core stores the cards without vectors and completes the capture.
