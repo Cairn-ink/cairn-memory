@@ -44,16 +44,16 @@ export function migratedCaptureControls(controls, binding) {
   const grants = new Map(controls?.evidence.consent.map(row => [consentId({ scope: fromLegacy(row), client: row.client }), row]));
   const raw = new Map(controls?.evidence.rawControls.map(row => [rawId(row.owner_id, row.client), row]));
 
-  /** @param {Selection} key */
-  function assertCapture(key) {
+  /** @param {Selection} key @param {boolean} requireEnabled */
+  function assertControls(key, requireEnabled) {
     const { scope, client } = key;
     const namespace = namespaces.get(scopeId(scope));
     const grant = grants.get(consentId(key));
     if (authority && (authority.storeId !== controls?.storeId || authority.client !== client ||
         scopeId(authority.scope) !== scopeId(scope))) throw new CoreError("revision_conflict");
-    if (namespace?.paused === "1" || namespace?.enabled === "0" ||
-        (authority && grant?.automatic_capture_enabled !== "1")) throw new CoreError("capture_disabled");
-    if (authority && grant && (authority.targetId !== grant.target_id ||
+    if (requireEnabled && (namespace?.paused === "1" || namespace?.enabled === "0" ||
+        (authority && grant?.automatic_capture_enabled !== "1"))) throw new CoreError("capture_disabled");
+    if (authority && (!grant || authority.targetId !== grant.target_id ||
         authority.expectedControlRevision !== Number(grant.revision) ||
         authority.expectedConsentGeneration !== grant.consent_generation ||
         authority.expectedNamespaceGeneration !== (namespace?.generation ?? "initial") ||
@@ -62,8 +62,17 @@ export function migratedCaptureControls(controls, binding) {
     }
   }
 
+  /** @param {Selection} key */
+  function assertCapture(key) {
+    assertControls(key, true);
+  }
+
   return {
     assertCapture,
+    /** @param {Selection} key */
+    assertCaptureAuthority(key) {
+      assertControls(key, false);
+    },
     /** @param {Scope} scope */
     rawReadable(scope) {
       const namespace = namespaces.get(scopeId(scope));
