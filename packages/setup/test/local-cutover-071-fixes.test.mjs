@@ -33,7 +33,8 @@ test('uninstall --yes and config --local-capture get the pending message when a 
   writeFileSync(verifiedBytes, readFileSync(descriptorPath), { mode: 0o600 });
   const preload = join(f.parent, 'pending-race.mjs');
   writeFileSync(preload, racer, { mode: 0o600 });
-  for (const args of [['uninstall', '--local', '--yes'], ['config', '--local-capture', 'off']]) {
+  for (const args of [['uninstall', '--local', '--yes'], ['uninstall', '--local', '--yes', '--purge-config'],
+    ['config', '--local-capture', 'off']]) {
     // The command first reads the legacy (pre-cutover) descriptor.
     writeFileSync(descriptorPath, legacy, { mode: 0o600 });
     const result = launch(f, installer, [...args, '--lang', 'en'], { preload, env: {
@@ -84,10 +85,15 @@ test('config --local-capture refuses an unchanged v2 descriptor without a cutove
   delete v2.migration;
   writeFileSync(descriptorPath, JSON.stringify(v2, null, 2) + '\n', { mode: 0o600 });
   const before = readFileSync(descriptorPath);
+  // A regression could save the setting before refusing: compare presence and bytes.
+  const settingsPath = join(f.root, 'capture-settings.json');
+  const snapshot = () => existsSync(settingsPath) ? readFileSync(settingsPath).toString('base64') : null;
+  const settings = snapshot();
   const result = launch(f, installer, ['config', '--local-capture', 'off', '--lang', 'en']);
   const output = result.stdout + result.stderr;
   assert.equal(result.status, 2, output);
   assert.match(output, /cannot be read safely/u, output);
   assert.ok(output.includes(descriptorPath), 'the recovery advice names installation.json\n' + output);
   assert.ok(readFileSync(descriptorPath).equals(before), 'the descriptor must stay unchanged');
+  assert.equal(snapshot(), settings, 'capture settings must stay unchanged');
 });

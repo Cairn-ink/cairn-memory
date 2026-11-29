@@ -283,10 +283,9 @@ export async function routeLocalMode(options, selection, context) {
     await withLocalLock(detection.root, async onChild => {
       const current = await readDescriptor(detection.root, { allowV2: true });
       // Capture config serves v1 only. A v2 descriptor (for example a cutover
-      // prepared while this command waited for the lock) or a changed one is refused.
-      if (current?.version === 'cairn-local-installation-v2' || JSON.stringify(current) !== JSON.stringify(descriptor)) {
-        throw await pendingRefusal(detection.root, current);
-      }
+      // prepared while this command waited for the lock) is refused as before.
+      if (current?.version === 'cairn-local-installation-v2') throw await pendingRefusal(detection.root, current);
+      if (JSON.stringify(current) !== JSON.stringify(descriptor)) throw new SetupError('local_recovery_required', 2);
       await configureCapture(detection.root, current, selected, { ...context, onChild }, { enabled: options.localCapture });
     });
     return { handled: true, code: 0 };
