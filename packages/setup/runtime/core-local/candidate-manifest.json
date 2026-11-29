@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-da5c2cadd4cf47782c0c6b1417bed4dce9ba31493a4eb12cf7909dba52691df1",
+  "engineId": "core-local-v1-41cc0c415658d148e928b190a24811fa7da1f0c9eb97249a72338b54a4cc1f79",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2941518,
-    "sha256": "e1e31f0fff4fe0a91e24c46c6c3c1b586e3882434613dc43ed2ce111b1c641c0"
+    "bytes": 2942089,
+    "sha256": "7135329f2704ed80f9941da4a99f31afbd991387a54c785e74cabe0250f5562c"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -74,7 +74,7 @@
     "packages/adapter-sqlite/src/raw-purge.mjs": "3ee1985305197aa1c4bf02ff879da2aa1d1580587ec5051f825b2191d86f0448",
     "packages/adapter-sqlite/src/raw-read.mjs": "7088aa229af34854a36acce2c63a1d6f95b2ce1e82778bb578fbd4b5a8052864",
     "packages/adapter-sqlite/src/raw-rows.mjs": "997b0244902246a4d77499e738c7b9435ad49f2fe4545ae49003b8162bd59583",
-    "packages/adapter-sqlite/src/raw.mjs": "901ebcd64510f5b84981447776b215f75f4c7a06d592a4da9ea5367efe9fc7c2",
+    "packages/adapter-sqlite/src/raw.mjs": "3f6e4f7326f7b574bb901ebdff236ead37fe578c61894ef38d548825b649d741",
     "packages/adapter-sqlite/src/receipt-identity.mjs": "b819154bf8ece30f3f171e8745e07ace99734394481e0e68c0c0a11bc796196a",
     "packages/adapter-sqlite/src/receipt-read-safety.mjs": "d30e83c38f70e0939081b8da4f032adc952ea838ef9af169c3a361b000956b5b",
     "packages/adapter-sqlite/src/retrieval-snapshot.mjs": "653d5fa78aa0cb8f334abf00f7525c8fbc172dacbb5b96d33e3e7410b339e5a9",
@@ -167,7 +167,7 @@
     "packages/core/src/service/entry.mjs": "55cecfc6216cfddc02d4157358d75a5018c4e35c1e09066c5862005d6e78b21f",
     "packages/core/src/service/find.mjs": "42737b7f68db9c922d49521e04dd5a5f7f1f505acdb5bf96d67be8f2faa469c1",
     "packages/core/src/service/forget.mjs": "1c9fea86df736ca3e68f5f52d2f6db7f6ba65cce8b6b6d20818033dc7519708a",
-    "packages/core/src/service/import.mjs": "9f05a78cb6d72d74b9f2e85e44094558aab6d58592856cd34cfeb6afa6e88fbd",
+    "packages/core/src/service/import.mjs": "d4b6a2f29a1dd538a9e21281863bddf1be567a301204e8cbbd528b6ed0cfba0c",
     "packages/core/src/service/index.mjs": "886c06cf5185c39089111f747ac53de8adfa257f3d63f1413250d2584708e64b",
     "packages/core/src/service/inspect-cursor.mjs": "48eb7c4b2e261606d522b10b7fea98b3ed21de0c97ef8485d3a7db9d0403b19c",
     "packages/core/src/service/inspect.mjs": "fe7961eb1d6d9e08edcb4c6eecbb0cb438b6550605a4dce33f5f285b990d2719",
