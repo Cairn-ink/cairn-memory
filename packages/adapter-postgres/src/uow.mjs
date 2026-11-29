@@ -7,7 +7,10 @@ import { LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT, LOCK_TIMEOUT, READ_BEGIN, 
 /** @import { OwnerId, Tx, UnitOfWork, UnitOfWorkOptions } from "../../core/src/index.mjs" */
 /** @import { Connection, ConnectionSource } from "./driver.mjs" */
 /** @import { VisibilityFactsCache } from "./memory-visibility.mjs" */
-/** @typedef {{ connection: Connection, pending: Set<Promise<unknown>>, operationTail?: Promise<unknown>, failure?: CoreError, statementFailure?: CoreError, pauseLock: boolean, indexStart?: bigint, visibilityFacts?: VisibilityFactsCache }} Run */
+/** @typedef {{ connection: Connection, pending: Set<Promise<unknown>>, operationTail?: Promise<unknown>,
+ * failure?: CoreError, statementFailure?: CoreError, refusedImportDenialFailure?: CoreError,
+ * importDenialIneligibleNamespaces?: Set<string | null>, pauseLock: boolean, indexStart?: bigint,
+ * visibilityFacts?: VisibilityFactsCache }} Run */
 
 // Match the hosted service so both implementations serialize on the same locks.
 const PAUSE_LOCK_KEY = "hashtextextended('cairn:memory-pause:' || $1, 0)";
@@ -228,7 +231,15 @@ export function createPostgresUnitOfWork(source) {
             liveRuns.delete(tx);
             await Promise.allSettled(state.pending);
             state.visibilityFacts?.clear();
-            if (state.failure) throw state.failure;
+            if (state.failure) {
+              const refusal = callbackFailure.error;
+              // A failed denial must roll back even when the callback swallows the SQL
+              // error. The refused-import callback can report its earlier refusal.
+              if (state.failure !== state.refusedImportDenialFailure || !callbackFailure.caught ||
+                  !(refusal instanceof CoreError) || (refusal.code !== "ineligible" && refusal.code !== "capture_disabled")) {
+                throw state.failure;
+              }
+            }
           }
         } catch (error) {
           try {

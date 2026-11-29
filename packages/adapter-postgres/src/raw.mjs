@@ -340,7 +340,7 @@ export function createPostgresRawPorts(options) {
         const batch = copyArchiveMessages(messages);
         const { forgotten } = copyWithheldPositions(options, batch.length, true);
         return async (query, run) => {
-          if (!batch.length) return { denied: 0 };
+          if (!batch.length || run.importDenialIneligibleNamespaces?.has(source.scope.namespace)) return { denied: 0 };
           const facts = await readVisibilityFacts(query, source.scope.owner, { textOnly: true });
           const denies = forgottenSourceFilter(source.scope, facts, { fingerprintKeys: readKeys });
           const candidates = importDenialCandidates(batch, forgotten, denies);
@@ -350,7 +350,7 @@ export function createPostgresRawPorts(options) {
           for (let i = 0; i < denied; i++) await advanceIndex(query, source.scope.owner, run, { perCall: true });
           return { denied };
         };
-      });
+      }, { preserveImportRefusal: true });
     },
 
     fenceSession(tx, scope, session) {

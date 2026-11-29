@@ -5,7 +5,7 @@ import {
   coreDigest, coreFingerprintLabels, factBody, hostedV1Digest, legacyExactMac, userFingerprintKey,
 } from "../../core/src/index.mjs";
 import { importRawMethod } from "../../core/src/service/import.mjs";
-import { createPostgresRawPorts, createPostgresSuppressionStore, createPostgresUnitOfWork, factSlot } from "../src/index.mjs";
+import { createPostgresRawPorts, createPostgresSuppressionStore, createPostgresUnitOfWork, factSlot, query } from "../src/index.mjs";
 import { denyWithheldRawText } from "../src/raw-purge.mjs";
 import { createRawFactVerdict } from "../src/raw-visibility.mjs";
 import { LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT } from "../src/statement-batches.mjs";
@@ -290,3 +290,77 @@ for (const legacy of [false, true]) {
     assert.equal(indexWrites, 1);
   });
 }
+
+for (const [reason, namespace, allowNonNullNamespace, denied] of [
+  ["personal-only snapshot rejects a project", "fixture-project", false, false],
+  ["personal-only snapshot admits the personal scope", null, false, true],
+  ["project-enabled snapshot admits a project", "fixture-project", true, true],
+  ["malformed text-only snapshot evidence", null, false, false],
+]) {
+  test(`refused Postgres import denial respects ${reason}`, async () => {
+    const selection = { ...scope, namespace };
+    const textRow = factRow({ ...selection, actionId: "fixture", kind: "text", origin: "forget", mode: "full",
+      text: { digests: [await hostedV1Digest(sentence)] } }, 1);
+    const writes = [];
+    const { uow, outcomes } = stubUnitOfWork((sql, values) => {
+      if (sql.startsWith("WITH owner_state AS")) return { rows: values[2] ? [] : [textRow] };
+      if (sql.startsWith("WITH hits AS")) {
+        assert.equal(values[1], namespace);
+        return { rows: denied ? Array(4097).fill(textRow) : [{ ...textRow, body: null }] };
+      }
+      if (sql.startsWith("SELECT r.content,") && sql.includes("FROM raw_messages")) return { rows: [] };
+      if (sql.startsWith("INSERT INTO public.core_forgotten_sources")) {
+        writes.push([values[2], ...JSON.parse(values[1])]);
+        return { rows: [{}] };
+      }
+      if (sql.startsWith("INSERT INTO core_owner_state")) return { rows: [{ index_revision: "1" }] };
+      throw new Error(`Unexpected import SQL: ${sql}`);
+    });
+    const { raw } = createPostgresRawPorts({ lineageSecret: randomUUID() });
+    const importRaw = importRawMethod({ storage: { capabilities: { rawArchive: true }, uow, raw,
+      pause: { get: async () => ({ paused: false, generation: 0 }) },
+      suppressions: createPostgresSuppressionStore({ allowNonNullNamespace }) } });
+    const messages = [{ id: address.messageId, role: "user", occurredAtMs: 10, content: sentence }];
+    await assert.rejects(importRaw(selection, [{ ...session, messages }]), { code: "ineligible", message: "ineligible" });
+    assert.deepEqual(outcomes, ["COMMIT"]);
+    assert.deepEqual(writes, denied ? [[namespace === null ? null : JSON.stringify(namespace), address]] : []);
+  });
+}
+
+test("Postgres denial-side SQL failure rolls back with the original import refusal", async () => {
+  const textRow = factRow({ ...scope, actionId: "fixture", kind: "text", origin: "forget", mode: "full",
+    text: { digests: [await hostedV1Digest(sentence)] } }, 1);
+  let inserted = false;
+  let indexAttempted = false;
+  const { uow, outcomes } = stubUnitOfWork((sql, values) => {
+    if (sql.startsWith("WITH owner_state AS")) return { rows: values[2] ? [] : [textRow] };
+    if (sql.startsWith("WITH hits AS")) return { rows: Array(4097).fill(textRow) };
+    if (sql.startsWith("SELECT r.content,") && sql.includes("FROM raw_messages")) return { rows: [] };
+    if (sql.startsWith("INSERT INTO public.core_forgotten_sources")) {
+      assert.deepEqual(JSON.parse(values[1]), [address]);
+      inserted = true;
+      return { rows: [{}] };
+    }
+    if (sql.startsWith("INSERT INTO core_owner_state")) {
+      assert.ok(inserted);
+      indexAttempted = true;
+      throw { code: "08000" };
+    }
+    assert.equal(sql, "SELECT fixture_failure()");
+    throw { code: "08000" };
+  });
+  const { raw } = createPostgresRawPorts({ lineageSecret: randomUUID() });
+  const importRaw = importRawMethod({ storage: { capabilities: { rawArchive: true }, uow, raw,
+    pause: { get: async () => ({ paused: false, generation: 0 }) }, suppressions: createPostgresSuppressionStore() } });
+  const messages = [{ id: address.messageId, role: "user", occurredAtMs: 10, content: sentence }];
+  await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible", message: "ineligible" });
+  assert.ok(indexAttempted);
+  assert.deepEqual(outcomes, ["ROLLBACK"]);
+
+  await assert.rejects(uow.run(scope.owner, { pauseLock: true }, async tx => {
+    await assert.rejects(query(tx, "SELECT fixture_failure()"), { code: "storage_error" });
+    // The ordinary statement failure still takes precedence over a callback rejection.
+    await createPostgresSuppressionStore().snapshot(tx, { ...scope, namespace: "fixture-project" }, {});
+  }), { code: "storage_error" });
+  assert.deepEqual(outcomes, ["ROLLBACK", "ROLLBACK"]);
+});

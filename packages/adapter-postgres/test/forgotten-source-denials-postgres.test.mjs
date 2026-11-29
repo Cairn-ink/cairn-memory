@@ -82,7 +82,8 @@ test("Raw import denies an unarchived caller-forgotten address even when a fence
   assert.equal(expected.length, 0);
 });
 
-async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keyed = false, contextRead = false } = {}) {
+async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keyed = false, contextRead = false,
+  monotonicMs = undefined, allowNonNullNamespace = false } = {}) {
   const { pool, source } = await migrationDatabase(t);
   const uow = createPostgresUnitOfWork(source);
   const actions = [];
@@ -108,8 +109,8 @@ async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keye
       (await rawOptions.fingerprintKeys(owner)).map(key => ({ key, pipeline: "core" })) });
     const capture = createPostgresCapturePorts({ ...rawOptions, nearDuplicate: false });
     const suppressions = createPostgresSuppressionStore({ ...readOptions, sessionRefs: "plain", vectorSuppression: true });
-    const candidates = createPostgresMemoryCandidates(readOptions);
-    const reads = createPostgresMemoryReads(rawOptions);
+    const candidates = createPostgresMemoryCandidates({ ...readOptions, allowNonNullNamespace });
+    const reads = createPostgresMemoryReads({ ...rawOptions, allowNonNullNamespace: allowNonNullNamespace || undefined });
     const memories = createPostgresMemoryStore({ ...readOptions, nearDuplicate: false });
     Object.assign(fixturePorts, { capture, raw: ports.raw, suppressions });
     return {
@@ -143,7 +144,7 @@ async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keye
         },
       },
     };
-  }, t, { verbatim: sessionLineage, omittedArchiveIds });
+  }, t, { verbatim: sessionLineage, omittedArchiveIds, monotonicMs });
   /** @returns {Promise<{core_namespace: string | null, created_at: string, client: string, session_id: string, message_id: string}[]>} */
   const denials = async () => (await pool.query(`SELECT core_namespace, created_at::text, client, session_id, message_id
     FROM public.core_forgotten_sources WHERE user_id = $1 ORDER BY client, session_id, message_id`, [f.scope.owner])).rows;
@@ -455,10 +456,15 @@ async function seedImportTextFacts(f, editDigest, legacy) {
   [f.scope.owner, JSON.stringify(facts)]);
 }
 
-for (const legacy of [false, true]) {
-  test(`refused public import hides citing memories after both snapshots exceed the Postgres ${legacy ? "legacy" : "core"} text fact cap`,
+const importRefusal = { name: "CoreError", code: "ineligible", message: "ineligible" };
+
+for (const [legacy, oversized] of [[false, false], [true, false], [false, true]]) {
+  const title = oversized ? "refused over-cap import hides citing memories for an unrelated 2,001-sentence copy without purging" :
+    `refused public import hides citing memories after both snapshots exceed the Postgres ${legacy ? "legacy" : "core"} text fact cap`;
+  test(title,
     migrationDbTest, async t => {
-      const f = await fixture(t, { omittedArchiveIds: ["target"], contextRead: true });
+      // Thousands of facts make Context Read's wall-clock deadline machine-dependent.
+      const f = await fixture(t, { omittedArchiveIds: ["target"], contextRead: true, monotonicMs: () => 0 });
       const cited = await f.service.read(f.scope, { type: "memory", id: f.ids[0] });
       const [{ client, sessionId, messageId, role, occurredAtMs }] = cited.receipts;
       const session = { client, sessionId };
@@ -466,10 +472,9 @@ for (const legacy of [false, true]) {
       await seedImportTextFacts(f, await hostedV1Digest(editText), legacy);
       await f.record({ kind: "text", origin: "forget", mode: "full",
         text: { digests: [await hostedV1Digest(importSentence)] } });
-      const refusal = { name: "CoreError", code: "ineligible", message: "ineligible" };
       await f.uow.run(f.scope.owner, { pauseLock: true }, async tx => {
-        await assert.rejects(f.suppressions.snapshot(tx, f.scope, { ...session, occurredAtMs: [occurredAtMs, occurredAtMs] }), refusal);
-        await assert.rejects(f.suppressions.snapshot(tx, f.scope, {}), refusal);
+        await assert.rejects(f.suppressions.snapshot(tx, f.scope, { ...session, occurredAtMs: [occurredAtMs, occurredAtMs] }), importRefusal);
+        await assert.rejects(f.suppressions.snapshot(tx, f.scope, {}), importRefusal);
       });
       const before = await retainedImportState(f);
       assert.deepEqual(before.raw.map(row => row.message_id), ["control"]);
@@ -479,17 +484,82 @@ for (const legacy of [false, true]) {
       assert.deepEqual(await f.denials(), []);
       await f.visibility(f.ids);
 
+      const content = oversized ? "Go. ".repeat(2001).trimEnd() : `Before. ${importSentence} After.`;
       const messages = [
-        { id: messageId, role, occurredAtMs, content: `Before. ${importSentence} After.` },
+        { id: messageId, role, occurredAtMs, content },
         { id: randomUUID(), role, occurredAtMs, content: editText },
       ];
-      await assert.rejects(f.service.importRawMessages(f.scope, [{ ...session, messages }]), refusal);
+      await assert.rejects(f.service.importRawMessages(f.scope, [{ ...session, messages }]), importRefusal);
       assert.deepEqual((await f.denials()).map(({ core_namespace, client, session_id, message_id }) =>
         [core_namespace, client, session_id, message_id]), [[f.scope.namespace, client, sessionId, messageId]]);
       await f.visibility(f.control);
       assert.deepEqual(await retainedImportState(f), { ...before, revision: String(BigInt(before.revision) + 1n) });
     });
 }
+
+test("personal-only Postgres snapshots prevent a project import denial and permit the personal control", migrationDbTest, async t => {
+  const f = await fixture(t, { omittedArchiveIds: ["target"], allowNonNullNamespace: true });
+  const cited = await f.service.read(f.scope, { type: "memory", id: f.ids[0] });
+  const [{ client, sessionId, messageId, role, occurredAtMs }] = cited.receipts;
+  const project = { ...f.scope, namespace: "fixture-project" };
+  const session = { client, sessionId };
+  const move = namespace => f.pool.query("UPDATE memories SET core_namespace = $2 WHERE user_id = $1",
+    [f.scope.owner, namespace === null ? null : JSON.stringify(namespace)]);
+  const visible = async scope => (await f.service.exportMemories(scope, { cursor: null, limit: 20 })).items.map(({ id }) => id).sort();
+  const text = { kind: "text", origin: "forget", mode: "full", text: { digests: [await hostedV1Digest(importSentence)] } };
+  const messages = [{ id: messageId, role, occurredAtMs, content: importSentence }];
+
+  await move(project.namespace);
+  await f.record({ ...text, namespace: project.namespace });
+  await f.uow.run(f.scope.owner, { pauseLock: true }, async tx => {
+    await assert.rejects(f.suppressions.snapshot(tx, project, { ...session, occurredAtMs: [occurredAtMs] }), importRefusal);
+    await assert.rejects(f.suppressions.snapshot(tx, project, {}), importRefusal);
+  });
+  assert.deepEqual(await visible(project), [...f.ids].sort());
+  assert.deepEqual(await f.denials(), []);
+  const before = await retainedImportState(f);
+  await assert.rejects(f.service.importRawMessages(project, [{ ...session, messages }]), importRefusal);
+  assert.deepEqual(await f.denials(), []);
+  assert.deepEqual(await visible(project), [...f.ids].sort());
+  assert.deepEqual(await retainedImportState(f), before);
+
+  await move(null);
+  const personal = { client, sessionId: "s".repeat(513) };
+  await f.pool.query("UPDATE core_memory_receipts SET session_id = $2 WHERE user_id = $1", [f.scope.owner, personal.sessionId]);
+  await f.record(text);
+  assert.deepEqual(await visible(f.scope), [...f.ids].sort());
+  await assert.rejects(f.service.importRawMessages(f.scope, [{ ...personal, messages }]), importRefusal);
+  assert.deepEqual((await f.denials()).map(row => [row.core_namespace, row.message_id]), [[null, messageId]]);
+  assert.deepEqual(await visible(f.scope), f.control);
+});
+
+test("Postgres rolls back a refused import denial when advancing the index fails", migrationDbTest, async t => {
+  const f = await importFixture(t);
+  const session = { ...f.session, sessionId: "s".repeat(513) };
+  await f.pool.query("UPDATE core_memory_receipts SET session_id = $2 WHERE user_id = $1", [f.scope.owner, session.sessionId]);
+  await f.record({ kind: "text", origin: "forget", mode: "full", text: { digests: [await hostedV1Digest(importSentence)] } });
+  assert.deepEqual(await f.denials(), []);
+  await f.pool.query(`CREATE FUNCTION fixture_fail_denial_index() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM public.core_forgotten_sources WHERE user_id = NEW.user_id) THEN
+        RAISE EXCEPTION 'fixture index failure' USING ERRCODE = '08000';
+      END IF;
+      RETURN NEW;
+    END; $$`);
+  await f.pool.query(`CREATE TRIGGER fixture_fail_denial_index BEFORE UPDATE OF index_revision ON core_owner_state
+    FOR EACH ROW EXECUTE FUNCTION fixture_fail_denial_index()`);
+  const before = await retainedImportState(f);
+  const batch = [{ ...session, messages: [f.target] }];
+  await assert.rejects(f.service.importRawMessages(f.scope, batch), importRefusal);
+  assert.deepEqual(await f.denials(), []);
+  assert.deepEqual(await retainedImportState(f), before);
+  await f.visibility(f.ids);
+
+  await f.pool.query("DROP TRIGGER fixture_fail_denial_index ON core_owner_state");
+  await assert.rejects(f.service.importRawMessages(f.scope, batch), importRefusal);
+  assert.deepEqual((await f.denials()).map(row => row.message_id), [f.target.id]);
+  await f.visibility(f.control);
+});
 
 for (const [reason, windows, count, legacy] of [
   ["comparison limit", 525, 500],

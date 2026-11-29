@@ -19,6 +19,7 @@ const MAX_FACTS = 4096;
 const MAX_POSITIONS = 16384;
 const MAX_COMPARISONS = 262144;
 const STORABLE = /^[^\u0000\uD800-\uDFFF]+$/u;
+const overFactCap = Symbol("over suppression fact cap");
 
 const FACT_COLUMNS = `f.fact_id, f.action_id, f.kind, f.origin, f.mode, f.body, f.slot,
   f.incarnation, f.epoch::text, trunc(EXTRACT(EPOCH FROM f.created_at) * 1000000)::text AS created_at_us`;
@@ -131,9 +132,9 @@ function copyCandidates(candidates) {
   return { client, sessionId, occurredAtMs, passages };
 }
 
-/** @param {Tx} tx @param {Scope} scope @param {boolean} allowNonNullNamespace */
-function readScope(tx, scope, allowNonNullNamespace) {
-  requireLiveRun(tx);
+/** @param {Tx} tx @param {Scope} scope @param {boolean} allowNonNullNamespace @param {boolean} [snapshot] */
+function readScope(tx, scope, allowNonNullNamespace, snapshot = false) {
+  const run = requireLiveRun(tx);
   let owner;
   let namespace;
   try {
@@ -143,13 +144,18 @@ function readScope(tx, scope, allowNonNullNamespace) {
     ineligible();
   }
   if (owner !== tx.owner) throw new CoreError("internal_error");
-  if (namespace !== null && (!allowNonNullNamespace || !validString(namespace))) ineligible();
+  if (namespace !== null && (!allowNonNullNamespace || !validString(namespace))) {
+    // The ports are configured independently. Share the snapshot's scope
+    // decision with the deny-only write on this transaction.
+    if (snapshot) (run.importDenialIneligibleNamespaces ??= new Set()).add(namespace);
+    ineligible();
+  }
   return { owner: tx.owner, namespace };
 }
 
 /** @param {any[]} rows @param {Scope} scope @returns {StoredFact[]} */
 function decodeFacts(rows, scope) {
-  if (rows.length > MAX_FACTS) ineligible();
+  if (rows.length > MAX_FACTS) throw overFactCap;
   return rows.map((row) => {
     const stored = decodeCoreFact(row, scope.owner);
     if ((stored.fact.namespace ?? null) !== scope.namespace) ineligible();
@@ -160,7 +166,7 @@ function decodeFacts(rows, scope) {
 /** @param {Connection["query"]} query @param {Scope} scope @param {boolean} [textOnly] */
 async function legacyFacts(query, scope, textOnly = false) {
   const facts = await readVisibilityFacts(query, scope.owner, { legacyOnly: true, textOnly, limit: MAX_FACTS + 1 });
-  if (facts.length > MAX_FACTS) ineligible();
+  if (facts.length > MAX_FACTS) throw overFactCap;
   return scope.namespace === null ? facts : [];
 }
 
@@ -172,7 +178,7 @@ export function createSuppressionReads({ hashSessionKey, allowNonNullNamespace =
 
   /** @type {SuppressionStore["snapshot"]} */
   async function snapshot(tx, scope, candidates) {
-    const scoped = readScope(tx, scope, allowNonNullNamespace);
+    const scoped = readScope(tx, scope, allowNonNullNamespace, true);
     let copy;
     try {
       copy = copyCandidates(candidates);
@@ -189,19 +195,21 @@ export function createSuppressionReads({ hashSessionKey, allowNonNullNamespace =
     const slotPrefix = JSON.stringify([scoped.namespace, "text", "exact"]).slice(0, -1) + ',[["sha256",';
     const session = client !== undefined && sessionId !== undefined ? { client, sessionId } : undefined;
     const messageSession = client === undefined ? undefined : { client, sessionId: sessionId ?? "" };
+    const textOnly = session === undefined && occurredAtMs.length === 0;
+    const emptyRetry = textOnly && client === undefined && sessionId === undefined && passages === undefined;
     const result = await runOperation(tx, async (query, run) => {
       try {
         // A text-only retry does not spend its fact budget on legacy windows or sessions.
-        const legacy = await legacyFacts(query, scoped, session === undefined && occurredAtMs.length === 0);
+        const legacy = await legacyFacts(query, scoped, textOnly);
         const { rows } = await query(SNAPSHOT_FACTS, [
           scoped.owner, scoped.namespace, session !== undefined, occurredAtMs.length > 0,
           passages?.length !== 0, digestValues, slotPrefix,
         ]);
         const facts = [...decodeFacts(rows, scoped), ...legacy];
-        if (facts.length > MAX_FACTS) ineligible();
+        if (facts.length > MAX_FACTS) throw overFactCap;
         const windows = facts.filter(({ fact }) => fact.kind === "window");
         const texts = /** @type {StoredFact<TextFact>[]} */ (facts.filter(({ fact }) => fact.kind === "text"));
-        if (windows.length * occurredAtMs.length + texts.length * (passages?.length ?? 0) > MAX_COMPARISONS) ineligible();
+        if (windows.length * occurredAtMs.length + texts.length * (passages?.length ?? 0) > MAX_COMPARISONS) return null;
         const blockedSession = session !== undefined && facts.some(stored =>
           sessionBlocksIncoming(stored, scoped, session, capture));
         const blockedMessages = [];
@@ -217,10 +225,13 @@ export function createSuppressionReads({ hashSessionKey, allowNonNullNamespace =
           texts.filter((stored) => stored.fact.mode === "full" ||
             factBlocksIncoming(stored, { scope: scoped, passages }, capture) !== false);
         return { blockedSession, blockedMessages, passages: projected };
-      } catch {
+      } catch (error) {
         // SQL errors still invalidate the transaction. Logical refusals leave
         // it available for the import's text-only snapshot and denial write.
         if (run.statementFailure) throw run.statementFailure;
+        // The empty retry may waive the volume cap. A different failure in
+        // that retry leaves no eligible text snapshot to fall back from.
+        if (emptyRetry && error !== overFactCap) (run.importDenialIneligibleNamespaces ??= new Set()).add(scoped.namespace);
         return null;
       }
     });
