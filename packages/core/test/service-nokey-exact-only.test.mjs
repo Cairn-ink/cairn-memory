@@ -215,7 +215,7 @@ test("Raw import admits unrelated text and withholds an exact replay without key
   seedForgotten();
   assert.deepEqual(await service.importRawMessages(scope, [{ client, sessionId, messages }]),
     { imported: 1, duplicate: 0, suppressed: 1, invalid: 0 });
-  assert.deepEqual(calls.find(([method]) => method === "raw.importArchive").at(-1), { withheld: [1] });
+  assert.deepEqual(calls.find(([method]) => method === "raw.importArchive").at(-1), { withheld: [1], forgotten: [1] });
   assert.deepEqual(archived(scope.owner), [fresh]);
 });
 
@@ -224,7 +224,7 @@ test("Raw import still withholds a keyless candidate when the fact has shingles"
   seedForgotten(keyed);
   assert.deepEqual(await service.importRawMessages(scope, [{ client, sessionId, messages: [fresh] }]),
     { imported: 0, duplicate: 0, suppressed: 1, invalid: 0 });
-  assert.deepEqual(calls.find(([method]) => method === "raw.importArchive").at(-1), { withheld: [0] });
+  assert.deepEqual(calls.find(([method]) => method === "raw.importArchive").at(-1), { withheld: [0], forgotten: [0] });
   assert.deepEqual(archived(scope.owner), []);
 });
 
