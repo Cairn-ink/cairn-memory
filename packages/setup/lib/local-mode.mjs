@@ -163,6 +163,9 @@ function refusal(key, detection, { write, t }, params = {}) {
   if (key === 'mode_required') {
     command(write, 'npx @cairn-ink/memory setup --local'); command(write, 'npx @cairn-ink/memory setup --cloud');
   }
+  if (key === 'local_cutover_pending') {
+    command(write, 'npx @cairn-ink/memory local-cutover --confirm'); command(write, 'npx @cairn-ink/memory local-cutover --abort');
+  }
   if (key === 'local_client_home_changed') {
     command(write, shellArgument(params.previous)); command(write, shellArgument(params.current));
     command(write, `${params.client === 'claude' ? 'HOME' : 'CODEX_HOME'}=${shellArgument(params.client === 'claude' ? params.previous : dirname(params.previous))} npx @cairn-ink/memory ${params.action ?? 'setup'} --local`);
@@ -218,7 +221,7 @@ export async function routeLocalMode(options, selection, context) {
   if (descriptor?.migration?.cutover && !detection.descriptorError) {
     if (action === 'raw') return { handled: true, code: await rawLocal(options, selection, detection, context) };
     if (action === 'setup' && options.cloud) return refusal('mode_conflict_local', detection, context);
-    const { activeCutoverTarget, checkSetupProvider, showInstalledCutover } = await import('./local-cutover-command.mjs');
+    const { activeCutoverTarget, checkSetupProvider, pendingCutover, showInstalledCutover } = await import('./local-cutover-command.mjs');
     if (action === 'setup' && ['uninstalled', 'pending'].includes(descriptor.state)) {
       if (union === 'mixed' || union === 'cloud') return refusal(union === 'mixed' ? 'mode_mixed' : 'mode_conflict_cloud', detection, context);
       if (union === 'unknown') return refusal('mode_unknown', detection, context);
@@ -241,7 +244,7 @@ export async function routeLocalMode(options, selection, context) {
     }
     if (action === 'uninstall' && options.local) {
       const target = await activeCutoverTarget(detection.root, descriptor).catch(() => undefined);
-      if (!target) return refusal('local_recovery_required', detection, context);
+      if (!target) return refusal(await pendingCutover(detection.root, descriptor) ? 'local_cutover_pending' : 'local_recovery_required', detection, context);
       validateLocalOptions(options, selection, descriptor);
       return { handled: true, code: await uninstallLocal(options, selection, detection, context) };
     }
@@ -251,7 +254,7 @@ export async function routeLocalMode(options, selection, context) {
         { retryPrepare: action === 'setup' && !flags.includes('--dry-run') && !selection.client && !options.noCapture,
           requestModel }) };
     }
-    return refusal('local_recovery_required', detection, context);
+    return refusal(await pendingCutover(detection.root, descriptor) ? 'local_cutover_pending' : 'local_recovery_required', detection, context);
   }
   if (action === 'raw') return { handled: true, code: await rawLocal(options, selection, detection, context) };
   if (action === 'uninstall' && options.local) {
