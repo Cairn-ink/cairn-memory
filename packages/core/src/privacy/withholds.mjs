@@ -356,9 +356,10 @@ export function withholdsAnyPassage(passages, facts, threshold = CONTAINMENT_THR
  * @param {readonly PassageFingerprint[]} passages
  * @param {readonly TextFact[]} facts
  * @param {number} [threshold]
+ * @param {{onKeyUnavailable?: () => void}} [options]
  * @returns {boolean | "ineligible"}
  */
-export function passageWithholding(passages, facts, threshold = CONTAINMENT_THRESHOLD) {
+export function passageWithholding(passages, facts, threshold = CONTAINMENT_THRESHOLD, { onKeyUnavailable } = {}) {
   try {
     const snapshot = snapshotReader();
     const candidates = snapshot.list(passages, snapshot.fingerprint);
@@ -370,20 +371,21 @@ export function passageWithholding(passages, facts, threshold = CONTAINMENT_THRE
       for (const fact of stored) {
         const match = comparePassage(passage, fact, cutoff, true);
         if (match === true) return true;
-        if (match === "ineligible") result = match;
+        if (match === "ineligible") {
+          const digest = onKeyUnavailable && compareValidatedDigests(passage.digests, fact.text.digests);
+          if (onKeyUnavailable && (digest === false ||
+              (digest === "ineligible" && fact.text.digests.every(({ keyId }) => keyId !== null)))) {
+            onKeyUnavailable();
+          } else {
+            result = match;
+          }
+        }
       }
     }
     return result;
   } catch {
     return "ineligible";
   }
-}
-
-/** @param {readonly PassageFingerprint[]} passages @param {readonly TextFact[]} facts */
-export function matchesRefusedImportPassage(passages, facts) {
-  return passageWithholding(passages, facts) === true || facts.some(fact =>
-    fact.mode === "full" && fact.text.shingles != null && passages.some(passage =>
-      shingleContainmentMatch(passage, fact.text, CONTAINMENT_THRESHOLD, true) === true));
 }
 
 /**

@@ -1,9 +1,7 @@
 import { detach, identifier, isWellFormedText, validateObject } from "../capture/validate.mjs";
 import { CoreError, toCoreError } from "../errors.mjs";
 import { decideWrite } from "../memory-policy/index.mjs";
-import { fingerprintMemoryPassages } from "../privacy/fingerprint.mjs";
 import { cleanContent, prepareCoreText } from "../privacy/text.mjs";
-import { matchesRefusedImportPassage } from "../privacy/withholds.mjs";
 import { captureTextWithholding, prepareMessageContent } from "./capture.mjs";
 import { entryError, scopeOf } from "./entry.mjs";
 import { pauseResult } from "./pause.mjs";
@@ -211,58 +209,29 @@ export function importRawMethod({ storage }) {
   /** @param {import("../ports/index.d.ts").Tx} tx @param {import("../ports/index.d.ts").Scope} scope
    * @param {{message: CaptureMessage, originalContent: string}[]} messages
    * @param {import("../ports/privacy.d.ts").SuppressionSnapshot["passages"]} passages
-   * @param {ReturnType<typeof captureTextWithholding>} allText
+   * @param {ReturnType<typeof captureTextWithholding>} [allText]
    */
   async function importTextPositions(tx, scope, messages, passages, allText) {
     const forgetPassages = passages.filter(({ fact }) => fact.origin === "forget");
-    const forgetText = captureTextWithholding(forgetPassages, scope);
+    const forgetText = captureTextWithholding(forgetPassages, scope, { ignoreKeyUnavailable: !allText });
+    const originalOnly = !allText && captureTextWithholding(forgetPassages, scope, { failClosed: false });
     const key = messages.length && capabilities.fingerprintKey &&
-        ((!allText.legacyKeyUnavailable && allText.matches) || (!forgetText.legacyKeyUnavailable && forgetText.matches))
+        ((!allText?.legacyKeyUnavailable && allText?.matches) || (!forgetText.legacyKeyUnavailable && forgetText.matches))
       ? await (keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(scope.owner)) : null;
     const verdicts = await Promise.all(messages.map(async ({ message, originalContent }) => {
-      // Fail closed for every position when the forget-only legacy key is unavailable.
-      const forgotten = forgetText.legacyKeyUnavailable ||
-        await forgetText.matches?.(originalContent, message.content, key);
-      const withheld = forgotten || allText.legacyKeyUnavailable ||
-        await allText.matches?.(originalContent, message.content, key);
+      let forgotten = (allText && forgetText.legacyKeyUnavailable) ||
+        await forgetText.matches?.(allText ? originalContent : message.content, message.content, key);
+      if (!forgotten && originalOnly && originalContent !== message.content) {
+        forgotten = await originalOnly.matches?.(originalContent, message.content, key).catch(() => false);
+      }
+      const withheld = forgotten || allText?.legacyKeyUnavailable ||
+        await allText?.matches?.(originalContent, message.content, key);
       return { forgotten, withheld };
     }));
     return {
       withheld: verdicts.flatMap((verdict, position) => verdict.withheld ? [position] : []),
       forgotten: verdicts.flatMap((verdict, position) => verdict.forgotten ? [position] : []),
     };
-  }
-
-  /** @param {import("../ports/index.d.ts").Tx} tx @param {import("../ports/index.d.ts").Scope} scope
-   * @param {{message: CaptureMessage, originalContent: string}[]} messages
-   * @param {import("../ports/privacy.d.ts").SuppressionSnapshot["passages"]} passages
-   */
-  async function definiteForgetPositions(tx, scope, messages, passages) {
-    const forget = passages.filter(({ fact }) => fact.origin === "forget" &&
-      fact.owner === scope.owner && (fact.namespace ?? null) === scope.namespace);
-    const { matches } = captureTextWithholding(forget, scope, { failClosed: false });
-    if (!matches) return [];
-    const facts = forget.map(({ fact }) => fact);
-    const readKey = () => Promise.resolve()
-      .then(() => keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(scope.owner)).catch(() => null);
-    const readDigesters = () => Promise.resolve().then(() => keys.retainedDigesters?.(scope.owner)).catch(() => undefined);
-    /** @type {Promise<[Awaited<ReturnType<typeof readKey>>, Awaited<ReturnType<typeof readDigesters>>]> | undefined} */
-    let active;
-    const verdicts = await Promise.all(messages.map(async ({ message: { content }, originalContent }) => {
-      const copies = content === originalContent ? [content] : [content, originalContent];
-      for (const copy of copies) {
-        if (await matches(copy, content, null).catch(() => false)) return true;
-      }
-      if (!capabilities.fingerprintKey) return false;
-      const [key, digesters] = await (active ??= Promise.all([readKey(), readDigesters()]));
-      if (!key && !digesters?.length) return false;
-      for (const copy of copies) {
-        const evidence = await fingerprintMemoryPassages(copy, content, key, undefined, digesters, () => {}).catch(() => []);
-        if (matchesRefusedImportPassage(evidence, facts)) return true;
-      }
-      return false;
-    }));
-    return verdicts.flatMap((matched, position) => matched ? [position] : []);
   }
 
   return async (input, inputSessions) => {
@@ -303,7 +272,8 @@ export function importRawMethod({ storage }) {
             }
             let forgotten;
             try {
-              forgotten = textSnapshot === null ? [] : await definiteForgetPositions(tx, scope, messages, textSnapshot.passages);
+              forgotten = textSnapshot === null ? [] :
+                (await importTextPositions(tx, scope, messages, textSnapshot.passages)).forgotten;
             } catch {
               throw refusal;
             }

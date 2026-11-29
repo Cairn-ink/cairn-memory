@@ -446,7 +446,8 @@ for (const scenario of ["missing shingle key", "prepared sentence cap", "forward
     } });
     await assert.rejects(importRaw(scope, [{ ...session, messages: [{ id: "target", role: "user", content, occurredAtMs: 10 }] }]),
       { code: "ineligible", message: "ineligible" });
-    const expected = Number(scenario !== "missing shingle key");
+    // Without a text-only snapshot, R2 did not treat this prepared cap as a denial.
+    const expected = Number(scenario === "forwarded legacy Core exact HMAC");
     assert.equal(writes.length, expected);
     assert.equal(revisions, expected);
   });

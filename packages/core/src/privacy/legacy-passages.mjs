@@ -115,15 +115,12 @@ export function legacyPassageMatcher(scope, facts, { failClosed = true } = {}) {
   return passageMatcher(digests, historicalSpellings, failClosed);
 }
 
-/** @param {Scope} scope @param {readonly TextFact[]} facts
- * @param {{failClosed?: boolean, fallbackToLimit?: boolean}} [options] */
-export function forgetPassageMatcher(scope, facts, { failClosed = true, fallbackToLimit = false } = {}) {
+/** @param {Scope} scope @param {readonly TextFact[]} facts @param {{failClosed?: boolean}} [options] */
+export function forgetPassageMatcher(scope, facts, { failClosed = true } = {}) {
   const core = new Set();
   const hosted = new Set();
-  let hasForget = false;
   for (const fact of facts) {
     if (fact.origin !== "forget" || fact.owner !== scope.owner || (fact.namespace ?? null) !== scope.namespace) continue;
-    hasForget = true;
     for (const digest of fact.text.digests) {
       if (isHostedSha(digest)) hosted.add(digest.value);
       if (digest.alg === "sha256" && digest.keyId === null && digest.pipeline === "core") core.add(digest.value);
@@ -133,15 +130,9 @@ export function forgetPassageMatcher(scope, facts, { failClosed = true, fallback
     spellings: [redactCore(cleanContent(raw).normalize("NFKC"))], contextualSpelling: undefined,
   }), failClosed);
   const hostedMatch = passageMatcher(hosted, historicalSpellings, failClosed);
-  if (!coreMatch) return hostedMatch ?? (fallbackToLimit && failClosed && hasForget ? exceedsForgetPassageLimit : undefined);
+  if (!coreMatch) return hostedMatch;
   if (!hostedMatch) return coreMatch;
   return raw => coreMatch(raw) || hostedMatch(raw);
-}
-
-/** Use the same sentence bound when a forget fact has no SHA passage matcher.
- * @param {string} content */
-function exceedsForgetPassageLimit(content) {
-  return content.length > MAX_LEGACY_PASSAGE_TEXT_UNITS || sentencesOf(content) === null;
 }
 
 /** @param {ReadonlySet<string>} digests

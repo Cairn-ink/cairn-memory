@@ -10,4 +10,4 @@ export declare function legacyPassageMatcher(scope: Scope, facts: readonly TextF
   options?: { failClosed?: boolean }): ((raw: string) => boolean) | undefined;
 /** Returns the bounded sentence and line matcher for Raw forget facts. */
 export declare function forgetPassageMatcher(scope: Scope, facts: readonly TextFact[],
-  options?: { failClosed?: boolean, fallbackToLimit?: boolean }): ((raw: string) => boolean) | undefined;
+  options?: { failClosed?: boolean }): ((raw: string) => boolean) | undefined;

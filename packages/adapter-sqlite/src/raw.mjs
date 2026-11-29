@@ -1,7 +1,7 @@
 import { CoreError, forgetPassageMatcher } from "@cairn-ink/core";
 import { captureKey, copyBatch, copyMessages } from "./capture.mjs";
 import { cardSourceConflictKey } from "./document-card-visibility.mjs";
-import { forgetTextFacts, importTextBlocked, importTextVerdict, purgeFacts, rawFactPolicy } from "./raw-facts.mjs";
+import { forgetTextFacts, importTextBlocked, purgeFacts, rawFactPolicy } from "./raw-facts.mjs";
 import { allowsRawSession } from "./raw-lineage.mjs";
 import { eraseRawSessions, purgeRawMessages, receiptSourceDenier } from "./raw-purge.mjs";
 import { copySession, rawWriter, readRawRow } from "./raw-rows.mjs";
@@ -225,7 +225,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         controls?.assertCaptureAuthority({ scope: selection, client: session.client });
         const facts = readFacts(db, selection);
         const storedSession = migratedRaw?.storageSession(db, selection, session) ?? session;
-        const denied = recordRefusedImportDenials(db, selection, storedSession, batch, forgotten, facts, originals);
+        const denied = recordImportDenials(db, selection, storedSession, batch, forgotten, facts, { originals });
         for (let i = 0; i < denied; i++) index.advanceDerived(db, tx);
         return { denied };
       });
@@ -289,70 +289,40 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
 
   /** @param {Connection} db @param {Scope} scope @param {import("./raw-rows.mjs").Session} session
    * @param {readonly CaptureMessage[]} batch @param {ReadonlySet<number>} forgotten @param {ReturnType<typeof readFacts>} facts
+   * @param {{ originals: readonly string[] | undefined }} [refused]
    */
-  function recordImportDenials(db, scope, session, batch, forgotten, facts) {
+  function recordImportDenials(db, scope, session, batch, forgotten, facts, refused) {
     const forget = forgetTextFacts(facts);
     if (!forget.length && !forgotten.size) return 0;
     const forgetPolicy = forget.length ? rawFactPolicy(scope, session, forget, hashSession) : undefined;
+    const texts = forget.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
+    const passage = refused?.originals && forgetPassageMatcher(scope, texts, { failClosed: false });
+    let keyUnavailable = false;
+    const onKeyUnavailable = refused && (() => { keyUnavailable = true; });
+    /** @param {string} content */
+    const matchesCopy = content => passage?.(content) ||
+      importTextBlocked(forget, content, undefined, undefined, true, onKeyUnavailable);
     const denyForgotten = receiptSourceDenier(db, scope, true);
     const decided = new Set();
+    let matched = false;
     let denied = 0;
     // A retained row decides for its address after the full batch.
     for (const [position, { id, content }] of batch.entries()) {
       if (decided.has(id)) continue;
       const archived = readRawRow(db, scope, session, id)?.message;
-      const hide = archived ? forgetPolicy?.hides(archived) : forgotten.has(position) ||
-        importTextBlocked(forget, content);
+      const original = refused?.originals?.[position];
+      const hide = archived ? forgetPolicy?.hides(archived, { onKeyUnavailable }) : forgotten.has(position) ||
+        matchesCopy(content) || (original !== undefined && original !== content &&
+          (passage?.(original) || importTextBlocked(forget, original, undefined, undefined, false)));
       if (archived || hide) decided.add(id);
-      if (hide && denyForgotten(session, id)) denied++;
+      if (hide) {
+        matched = true;
+        if (denyForgotten(session, id)) denied++;
+      }
     }
+    // An unavailable key alone cannot authorize a new denial.
+    if (keyUnavailable && !matched) throw new CoreError("fingerprint_unavailable");
     return denied;
-  }
-
-  /** @param {Connection} db @param {Scope} scope @param {import("./raw-rows.mjs").Session} session
-   * @param {readonly CaptureMessage[]} batch @param {ReadonlySet<number>} forgotten @param {ReturnType<typeof readFacts>} facts
-   * @param {readonly string[]} [originals]
-   */
-  function recordRefusedImportDenials(db, scope, session, batch, forgotten, facts, originals) {
-    const forget = forgetTextFacts(facts);
-    if (!forget.length && !forgotten.size) return 0;
-    const forgetPolicy = forget.length ? rawFactPolicy(scope, session, forget, hashSession) : undefined;
-    const texts = forget.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
-    const passage = forgetPassageMatcher(scope, texts, { failClosed: false });
-    const archivedPassage = forgetPassageMatcher(scope, texts);
-    const preparedPassage = archivedPassage ?? forgetPassageMatcher(scope, texts, { fallbackToLimit: true });
-    // This store only derives SHA evidence. Core can forward a keyed match when available.
-    const needsKey = texts.some(({ mode, text }) => (mode === "full" && text.shingles != null) ||
-      text.digests.every(({ keyId }) => keyId !== null));
-    /** @type {Map<string, number[]>} */
-    const candidates = new Map();
-    for (const [position, { id }] of batch.entries()) {
-      const positions = candidates.get(id);
-      if (positions) positions.push(position);
-      else candidates.set(id, [position]);
-    }
-    const denials = [];
-    for (const [id, positions] of candidates) {
-      const archived = readRawRow(db, scope, session, id)?.message;
-      if (archived) {
-        if (forgetPolicy?.hides(archived, { definiteOnly: true }) || archivedPassage?.(archived.content)) denials.push(id);
-        else if (forgetPolicy?.hides(archived)) throw new CoreError("fingerprint_unavailable");
-        continue;
-      }
-      const prepared = positions.map(position => batch[position].content);
-      const copies = [...new Set([...prepared, ...positions.flatMap(position => originals ? [originals[position]] : [])])];
-      if (positions.some(position => forgotten.has(position)) || copies.some(content => {
-        try { return passage?.(content) === true || importTextVerdict(forget, content) === true; }
-        catch { return false; }
-      })) {
-        denials.push(id);
-        continue;
-      }
-      if (prepared.some(content => preparedPassage?.(content))) denials.push(id);
-      else if (needsKey) throw new CoreError("fingerprint_unavailable");
-    }
-    const denyForgotten = receiptSourceDenier(db, scope, true);
-    return denials.filter(id => denyForgotten(session, id)).length;
   }
 
   /** @param {Connection} db @param {Scope} scope @param {DocumentCardSourceMessage} source */

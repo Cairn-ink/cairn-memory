@@ -98,7 +98,7 @@ for (const matches of [true, false]) {
 }
 
 for (const available of [true, false]) {
-  test(`a successful text-only Raw retry ${available ? "forwards a legacy Core exact HMAC" : "survives a key lookup failure"}`, async () => {
+  test(`a successful text-only Raw retry ${available ? "forwards a legacy Core exact HMAC" : "aborts on a key lookup failure"}`, async () => {
     const { coreFingerprintLabels, legacyExactMac, userFingerprintKey } = await import("@cairn-ink/core");
     const { importRawMethod } = await import("../src/service/import.mjs");
     const key = await userFingerprintKey(randomUUID(), scope.owner, coreFingerprintLabels);
@@ -131,6 +131,14 @@ for (const available of [true, false]) {
     await assert.rejects(importRaw(scope, [{ client: "archive", sessionId: "fixture", messages: [
       { id: "target", role: "user", content, occurredAtMs: 10 },
     ] }]), { code: "ineligible", message: "ineligible" });
-    assert.deepEqual(forwarded, [available ? [0] : []]);
+    assert.deepEqual(forwarded, available ? [[0]] : []);
   });
 }
+
+test("a text-only Raw retry forwards the prepared sentence cap with fingerprint keys disabled", async () => {
+  const content = "Go. ".repeat(2001).trimEnd();
+  const fact = { ...scope, kind: "text", origin: "forget", mode: "full",
+    text: { digests: [await hostedV1Digest("An unrelated sentence.")] } };
+  await setup(undefined, undefined, { content, preparedContent: content, passages: [{ fact }], forgotten: [0] })
+    .check("ineligible", true);
+});

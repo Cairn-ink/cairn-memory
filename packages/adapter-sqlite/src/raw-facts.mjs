@@ -100,12 +100,20 @@ export function rawFactPolicy(scope, session, facts, hashSession) {
       return evidence(scope, session, message, sessionKeyHash, withText);
     },
 
-    /** @param {CaptureMessage} message @param {{definiteOnly?: boolean}} [options] */
-    hides(message, { definiteOnly = false } = {}) {
+    /** @param {CaptureMessage} message @param {{definiteOnly?: boolean, onKeyUnavailable?: () => void}} [options] */
+    hides(message, { definiteOnly = false, onKeyUnavailable } = {}) {
       if (facts.length === 0) return false;
       const candidate = evidence(scope, session, message, sessionKeyHash, withText);
       if (facts.some(stored => {
-        const result = factHidesRow(stored, candidate, { rowShingles: false }, message.content, { definiteOnly });
+        const { fact } = stored;
+        const missingKey = onKeyUnavailable && fact.kind === "text" &&
+          fact.text.digests.every(({ keyId }) => keyId !== null);
+        const result = factHidesRow(stored, candidate, { rowShingles: false }, message.content,
+          { definiteOnly: definiteOnly || !!missingKey });
+        if (result === "ineligible" && missingKey) {
+          onKeyUnavailable?.();
+          return false;
+        }
         return definiteOnly ? result === true : result !== false;
       })) return true;
       if (!withText) return false;
@@ -173,16 +181,10 @@ export function rawFactPolicy(scope, session, facts, hashSession) {
 }
 
 /** @param {StoredFact[]} facts @param {string} content @param {ReadonlySet<string>} [legacy]
- * @param {string} [retirementHash]
+ * @param {string} [retirementHash] @param {boolean} [failClosed]
+ * @param {(() => void) | undefined} [onKeyUnavailable]
  */
-export function importTextBlocked(facts, content, legacy, retirementHash) {
-  return importTextVerdict(facts, content, legacy, retirementHash) !== false;
-}
-
-/** @param {StoredFact[]} facts @param {string} content @param {ReadonlySet<string>} [legacy]
- * @param {string} [retirementHash] @returns {boolean | "ineligible"}
- */
-export function importTextVerdict(facts, content, legacy, retirementHash) {
+export function importTextBlocked(facts, content, legacy, retirementHash, failClosed = true, onKeyUnavailable) {
   const texts = facts.map(({ fact }) => fact).filter(fact => fact.kind === "text");
   if (!texts.length && !legacy?.size) return false;
   const original = cleanContent(content);
@@ -190,7 +192,9 @@ export function importTextVerdict(facts, content, legacy, retirementHash) {
   const prepared = redactCore(normalized);
   if (!prepared) {
     if (exactDigests(original).some(({ value }) => value !== retirementHash && legacy?.has(value))) return true;
-    return texts.some(unavailableLegacyDomain) ? "ineligible" : false;
+    if (!failClosed || !texts.some(unavailableLegacyDomain)) return false;
+    onKeyUnavailable?.();
+    return !onKeyUnavailable;
   }
 
   // Match the exact aliases Core uses at capture admission, including historical redaction spellings.
@@ -207,7 +211,9 @@ export function importTextVerdict(facts, content, legacy, retirementHash) {
     if (digests.some(({ value }) => value !== retirementHash && legacy?.has(value))) return true;
     spellings.set(spelling, digests);
   }
-  return passageWithholding(Array.from(spellings.values(), digests => ({ digests, shingles: null, keyId: null })), texts);
+  const verdict = passageWithholding(Array.from(spellings.values(), digests => ({ digests, shingles: null, keyId: null })),
+    texts, undefined, onKeyUnavailable ? { onKeyUnavailable } : undefined);
+  return verdict === true || (failClosed && verdict === "ineligible");
 }
 
 /** @param {TextFact} fact */

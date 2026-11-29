@@ -579,11 +579,13 @@ for (const match of ["original passage", "exact digest", "later copy", "none"]) 
   });
 }
 
-async function orderedRefusedImport(facts, key, { retry = false, archived = [] } = {}) {
+async function orderedRefusedImport(facts, key, { retry = false, archived = [], pipeline = "core",
+  userKeyForWrite, onKeySelect } = {}) {
   const rows = facts.map((fact, index) => factRow(fact, index + 1));
   const denials = [];
   const { uow, outcomes } = stubUnitOfWork((sql, values) => {
     if (sql.startsWith("WITH owner_state AS")) return { rows: values[2] ? [] : rows };
+    if (sql === "SELECT owner_key FROM fixture_keys") return onKeySelect();
     if (sql.startsWith("SELECT r.content,") && sql.includes("FROM raw_messages")) return { rows: archived };
     if (sql.startsWith("INSERT INTO public.core_forgotten_sources")) {
       const addresses = JSON.parse(values[1]);
@@ -594,10 +596,10 @@ async function orderedRefusedImport(facts, key, { retry = false, archived = [] }
     assert.fail("Unexpected SQL in refused import");
   });
   const { raw } = createPostgresRawPorts({ lineageSecret: randomUUID(),
-    fingerprintKeys: () => key ? [{ key, pipeline: "core" }] : [] });
+    fingerprintKeys: () => key ? [{ key, pipeline }] : [] });
   const importRaw = importRawMethod({ storage: {
     capabilities: { rawArchive: true, fingerprintKey: key !== null }, raw, uow,
-    keys: { userKey: async () => key },
+    keys: { userKey: async () => key, userKeyForWrite },
     pause: { get: async () => ({ paused: false, generation: 0 }) },
     suppressions: { async snapshot(_tx, _scope, candidates) {
       if (!retry || candidates.occurredAtMs !== undefined) throw new CoreError("ineligible");
@@ -644,7 +646,7 @@ test("refused Postgres import denies a prepared cap when only original shingle s
   assert.ok(failureCount <= 1);
 });
 
-test("refused Postgres import rolls back other addresses when the archived address lacks its key", async () => {
+test("refused Postgres import commits the definite denial when another archived address lacks its key", async () => {
   const { fact } = await keyedFact();
   const sha = { ...fact, actionId: "sha", text: { digests: [await hostedV1Digest("A definite match.")] } };
   const archived = [{ ...turn, messageId: "archived" }];
@@ -654,6 +656,52 @@ test("refused Postgres import rolls back other addresses when the archived addre
     { id: "archived", role: "user", content: "A definite match.", occurredAtMs: 10 },
   ];
   await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible", message: "ineligible" });
-  assert.deepEqual(denials, []);
-  assert.deepEqual(outcomes, ["ROLLBACK"]);
+  assert.deepEqual(denials, [address]);
+  assert.deepEqual(outcomes, ["COMMIT"]);
+});
+
+test("refused Postgres import commits the prepared cap without a failing owner-key SELECT", async () => {
+  const { fact, key } = await keyedFact();
+  const { HOSTED_FINGERPRINT_LABELS } = await import("../src/fingerprint-labels.mjs");
+  const hosted = { ...fact, actionId: "hosted", text: { digests: [{
+    alg: "hmac", keyId: key.id, pipeline: "hosted-v1", redactionVersion: 1,
+    value: await legacyExactMac(sentence, key, HOSTED_FINGERPRINT_LABELS),
+  }] } };
+  const sha = { ...fact, actionId: "sha", mode: "full",
+    text: { digests: [await hostedV1Digest("An unrelated sentence.")] } };
+  let selectCount = 0;
+  const { importRaw, denials, outcomes } = await orderedRefusedImport([sha, hosted], key, {
+    retry: true,
+    userKeyForWrite: tx => query(tx, "SELECT owner_key FROM fixture_keys"),
+    onKeySelect() {
+      selectCount++;
+      throw Object.assign(new Error("Statement timeout"), { code: "57014" });
+    },
+  });
+  const messages = [{ id: address.messageId, role: "user", content: "Go. ".repeat(2001).trimEnd(), occurredAtMs: 10 }];
+  await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible", message: "ineligible" });
+  assert.equal(selectCount, 0);
+  assert.deepEqual(denials, [address]);
+  assert.deepEqual(outcomes, ["COMMIT"]);
+});
+
+test("refused Postgres import matches the original hosted-current exact HMAC", async () => {
+  const { redactHostedCurrent, redactV1 } = await import("../../core/src/index.mjs");
+  const { HOSTED_FINGERPRINT_LABELS } = await import("../src/fingerprint-labels.mjs");
+  const { rawTextDefinitelyWithheld } = await import("../src/raw-purge.mjs");
+  const key = await userFingerprintKey(randomUUID(), scope.owner, HOSTED_FINGERPRINT_LABELS);
+  const content = "Fixture crn_pat_" + "a".repeat(35) + " done.";
+  const spelling = redactHostedCurrent(content);
+  assert.notEqual(redactV1(content), spelling);
+  const fact = { ...scope, actionId: "hosted", kind: "text", origin: "forget", mode: "exact", text: { digests: [{
+    alg: "hmac", keyId: key.id, pipeline: "hosted-v1", redactionVersion: 1,
+    value: await legacyExactMac(spelling, key, HOSTED_FINGERPRINT_LABELS),
+  }] } };
+  const pipeline = "hosted-v1";
+  assert.equal(await rawTextDefinitelyWithheld(content, undefined, [{ key, pipeline }], [{ fact }], scope), true);
+  const { importRaw, denials, outcomes } = await orderedRefusedImport([fact], key, { retry: true, pipeline });
+  const messages = [{ id: address.messageId, role: "user", content, occurredAtMs: 10 }];
+  await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible", message: "ineligible" });
+  assert.deepEqual(denials, [address]);
+  assert.deepEqual(outcomes, ["COMMIT"]);
 });

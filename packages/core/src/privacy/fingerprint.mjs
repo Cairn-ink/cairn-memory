@@ -241,26 +241,20 @@ export async function allDigests(raw, key) {
 }
 
 /** @param {string} raw @param {FingerprintKey | null} [key]
- * @param {(text: string) => boolean} [allows] @param {() => void} [onKeyFailure]
- * @returns {Promise<TextDigest[]>}
+ * @param {(text: string) => boolean} [allows] @returns {Promise<TextDigest[]>}
  */
-async function digestAliases(raw, key, allows = () => true, onKeyFailure) {
+async function digestAliases(raw, key, allows = () => true) {
   const engine = engineLegacyText(raw, 4_000, 20_000);
   const core = coreDigestText(raw);
   const hosted = hostedV1Text(raw);
   const digests = await Promise.all([
-    ...(allows(core) ? [hashCore(core, key).catch(error => {
-      if (!key || !onKeyFailure) throw error;
-      onKeyFailure();
-      return null;
-    })] : []),
+    ...(allows(core) ? [hashCore(core, key)] : []),
     ...(allows(hosted) ? [hashHostedV1(hosted)] : []),
   ]);
   if (engine !== undefined && allows(engine)) digests.push(await hashEngineLegacy(engine));
 
   const unique = new Map();
   for (const digest of digests) {
-    if (!digest) continue;
     const identity = `${digest.alg}:${digest.value}`;
     if (!unique.has(identity)) unique.set(identity, digest);
   }
@@ -303,11 +297,11 @@ function passageSpellings(raw, text) {
 
 /** @param {string} normalized @param {TextVariants[number]} variant
  * @param {FingerprintKey | null} key @param {(text: string) => Promise<string>} hash
- * @param {(text: string) => boolean} allows @param {() => void} [onKeyFailure]
+ * @param {(text: string) => boolean} allows
  */
-async function passageDigests(normalized, [variant, pipeline, redactionVersion], key, hash, allows, onKeyFailure) {
+async function passageDigests(normalized, [variant, pipeline, redactionVersion], key, hash, allows) {
   const [digests, exact] = await Promise.all([
-    digestAliases(variant, key, allows, onKeyFailure),
+    digestAliases(variant, key, allows),
     allows(normalized) ? hash(normalized) : null,
   ]);
   // The aliases re-redact their input. Keep the exact variant for historical facts.
@@ -329,9 +323,8 @@ export async function unkeyedForgetDigests(raw, text, allows) {
   return digests;
 }
 
-/** @param {Map<string, TextVariants>} spellings @param {RetainedDigester} digester
- * @param {() => void} [onKeyFailure] */
-async function retainedFingerprints(spellings, digester, onKeyFailure) {
+/** @param {Map<string, TextVariants>} spellings @param {RetainedDigester} digester */
+async function retainedFingerprints(spellings, digester) {
   try {
     const { alg, keyId, label } = digester;
     if (typeof alg !== "string" || !alg || alg.length > 512 ||
@@ -352,14 +345,8 @@ async function retainedFingerprints(spellings, digester, onKeyFailure) {
       return pending;
     }
     const signedVariants = (await Promise.all(Array.from(spellings, async ([normalized, variants]) => {
-      try {
-        const value = await mac(normalized);
-        return variants.map(([, pipeline, redactionVersion]) => ({ alg, keyId, label, value, pipeline, redactionVersion }));
-      } catch (error) {
-        if (!onKeyFailure) throw error;
-        onKeyFailure();
-        return [];
-      }
+      const value = await mac(normalized);
+      return variants.map(([, pipeline, redactionVersion]) => ({ alg, keyId, label, value, pipeline, redactionVersion }));
     }))).flat();
     const digests = [...new Map(signedVariants.map(digest =>
       [JSON.stringify([digest.pipeline, digest.redactionVersion, digest.value]), digest])).values()];
@@ -368,13 +355,11 @@ async function retainedFingerprints(spellings, digester, onKeyFailure) {
         try {
           return { keyId, shingles: await signShingles(normalized, mac) };
         } catch {
-          onKeyFailure?.();
           return null;
         }
       })) : [];
     return { digests, shingles };
   } catch {
-    onKeyFailure?.();
     // A partial set of exact spellings cannot prove a miss for the signing domain.
     return null;
   }
@@ -384,33 +369,17 @@ async function retainedFingerprints(spellings, digester, onKeyFailure) {
  * @param {string} raw @param {string} text @param {FingerprintKey | null} key
  * @param {(text: string) => Promise<string>} [sha256Hex]
  * @param {readonly RetainedDigester[]} [digesters]
- * @param {() => void} [onKeyFailure] Preserve successful evidence after a key failure during a refused import.
  * @returns {Promise<import("../ports/privacy.d.ts").PassageFingerprint[]>}
  */
-export async function fingerprintMemoryPassages(raw, text, key, sha256Hex = sha256, digesters, onKeyFailure) {
+export async function fingerprintMemoryPassages(raw, text, key, sha256Hex = sha256, digesters) {
   const spellings = passageSpellings(raw, text);
   const retained = digesters?.length ?
-    (await Promise.all(digesters.map(digester => retainedFingerprints(spellings, digester, onKeyFailure))))
-      .filter(evidence => evidence !== null) : [];
+    (await Promise.all(digesters.map(digester => retainedFingerprints(spellings, digester)))).filter(evidence => evidence !== null) : [];
   const retainedDigests = retained.flatMap(evidence => evidence.digests);
   // Each spelling has the complete exact evidence. Containment still checks its own shingles.
   return Promise.all(Array.from(spellings, async ([normalized, variants], index) => {
     const spelling = variants[variants.length - 1];
     const [variant, , redactionVersion] = spelling;
-    const retainedShingles = retained.map(evidence => evidence.shingles[index]).filter(shingles => shingles != null);
-    if (key && onKeyFailure) {
-      const failures = () => { onKeyFailure(); return null; };
-      const [digests, exact, shingles] = await Promise.all([
-        passageDigests(normalized, spelling, key, sha256Hex, () => true, onKeyFailure),
-        legacyExactMac(variant, key, coreFingerprintLabels).catch(failures),
-        passageShingles(variant, key, coreFingerprintLabels).catch(failures),
-      ]);
-      if (exact !== null) addDigest(digests, {
-        alg: "hmac", value: exact, pipeline: "core", redactionVersion, keyId: key.id,
-      });
-      return { digests: [...digests, ...retainedDigests], shingles, keyId: key.id,
-        ...(retainedShingles.length && { retainedShingles }) };
-    }
     const [digests, legacy] = await Promise.all([
       passageDigests(normalized, spelling, key, sha256Hex, () => true),
       key && fingerprintLegacyCapture(variant, key, coreFingerprintLabels),
@@ -420,6 +389,7 @@ export async function fingerprintMemoryPassages(raw, text, key, sha256Hex = sha2
         alg: "hmac", value: legacy.text_hmac, pipeline: "core", redactionVersion, keyId: legacy.key_id,
       });
     }
+    const retainedShingles = retained.map(evidence => evidence.shingles[index]).filter(shingles => shingles != null);
     return { digests: [...digests, ...retainedDigests], shingles: legacy?.shingles ?? null,
       keyId: legacy?.key_id ?? null, ...(retainedShingles.length && { retainedShingles }) };
   }));

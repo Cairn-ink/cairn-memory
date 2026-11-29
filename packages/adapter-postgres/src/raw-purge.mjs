@@ -1,13 +1,14 @@
 import {
-  allDigests, coreDigest, coreFingerprintLabels, CoreError, factHidesRow, fingerprintLegacyCapture,
-  normalizeForHash, prepareRowMatcher, prepareRowMatchFact, PRIVACY_REDACTION_VERSIONS, redactHostedCurrent, redactV1,
+  allDigests, coreDigest, coreFingerprintLabels, CoreError, factHidesRow, fingerprintLegacyCapture, legacyExactMac,
+  normalizeForHash, passageShingles, prepareRowMatcher, prepareRowMatchFact, PRIVACY_REDACTION_VERSIONS, redactHostedCurrent, redactV1,
 } from "../../core/src/index.mjs";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
+import { forgetPassageMatcher } from "../../core/src/privacy/legacy-passages.mjs";
 import { decodeRequest, hostedTime, jsonbSource, pgText } from "./capture-input.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { namespaceKey } from "./memory-input.mjs";
 import { conversationSessions } from "./raw-session.mjs";
-import { createRawFactVerdict } from "./raw-visibility.mjs";
+import { createRawFactVerdict, MAX_MESSAGE_UNITS } from "./raw-visibility.mjs";
 
 /** @import { Scope } from "../../core/src/ports/common.d.ts" */
 /** @import { PassageFingerprint, RawSourceTuple } from "../../core/src/ports/privacy.d.ts" */
@@ -67,8 +68,8 @@ function validHostedTime(value) {
   return day <= days[month - 1] && Number.isFinite(ms) && hostedTime(ms) !== null;
 }
 
-/** @param {string} content @param {FingerprintKeys} keys */
-async function fingerprintPassages(content, keys) {
+/** @param {string} content @param {FingerprintKeys} keys @param {boolean} [ignoreKeyFailure] */
+async function fingerprintPassages(content, keys, ignoreKeyFailure = false) {
   /** @type {PassageFingerprint[]} */
   const passages = [];
   /** @type {TextDigest[]} */
@@ -81,11 +82,19 @@ async function fingerprintPassages(content, keys) {
     passages.push({ digests, shingles: null, keyId: null });
     for (const { key, pipeline } of keys) {
       const labels = pipeline === "core" ? coreFingerprintLabels : HOSTED_FINGERPRINT_LABELS;
-      const { text_hmac, shingles } = await fingerprintLegacyCapture(variant, key, labels);
-      const keyed = pipeline === "core" ? await coreDigest(content, key) : null;
+      const [exact, shingles] = ignoreKeyFailure
+        ? await Promise.all([
+          legacyExactMac(variant, key, labels).catch(() => null),
+          passageShingles(variant, key, labels).catch(() => null),
+        ])
+        : await fingerprintLegacyCapture(variant, key, labels)
+          .then(({ text_hmac, shingles }) => /** @type {const} */ ([text_hmac, shingles]));
+      const coreExact = pipeline === "core" ? coreDigest(content, key) : null;
+      const keyed = await (ignoreKeyFailure ? coreExact?.catch(() => null) : coreExact);
       passages.push({
-        digests: [...digests, { alg: "hmac", pipeline, value: text_hmac, keyId: key.id, redactionVersion },
-          ...(keyed ? [keyed] : [])],
+        digests: [...digests, ...(exact === null ? [] : [
+          /** @type {const} */ ({ alg: "hmac", pipeline, value: exact, keyId: key.id, redactionVersion }),
+        ]), ...(keyed ? [keyed] : [])],
         shingles, keyId: key.id,
       });
     }
@@ -109,10 +118,10 @@ function rawTextRow(scope, content, passage) {
 }
 
 /** @param {string} content @param {LedgerMessage["legacy_fingerprint"]} legacy @param {FingerprintKeys} keys
- * @param {readonly StoredFact<TextFact>[]} facts @param {Scope} scope */
-export async function rawTextDefinitelyWithheld(content, legacy, keys, facts, scope) {
+ * @param {readonly StoredFact<TextFact>[]} facts @param {Scope} scope @param {boolean} [ignoreKeyFailure] */
+export async function rawTextDefinitelyWithheld(content, legacy, keys, facts, scope, ignoreKeyFailure = false) {
   if (content === "") return false;
-  const passages = await fingerprintPassages(content, keys);
+  const passages = await fingerprintPassages(content, keys, ignoreKeyFailure);
   if (legacy) passages.push(legacyPassage(legacy));
   return facts.some(fact => passages.some(passage => factHidesRow(fact, rawTextRow(scope, content, passage)) === true));
 }
@@ -199,15 +208,44 @@ export async function denyForgottenSources(query, scope, sources) {
   return rows.length;
 }
 
-/** @param {Scope} scope @param {readonly StoredFact[]} facts @param {ReadKeys & {throwOnKeyFailure?: boolean}} keys */
+/** @param {Scope} scope @param {readonly StoredFact[]} facts
+ * @param {ReadKeys & {throwOnKeyFailure?: boolean, skipUnavailableKey?: boolean}} keys */
 export function forgottenSourceFilter(scope, facts, keys) {
   const forget = facts.filter(({ fact }) =>
     fact.kind === "text" && fact.origin === "forget" && (fact.namespace ?? null) === scope.namespace);
   if (!forget.length) return undefined;
   const verdict = createRawFactVerdict(scope, forget, keys);
-  /** @param {Parameters<SourceMatch>[0]} source */
-  const denies = async source => (await verdict(source)) !== "visible";
-  return Object.assign(denies, { matchesCopies: verdict.matchesCopies });
+  /** @param {Parameters<SourceMatch>[0]} source @param {boolean} [positiveOnly] */
+  const denies = async (source, positiveOnly = false) => {
+    const result = await verdict(source, positiveOnly);
+    return positiveOnly ? result === "withheld" : result !== "visible";
+  };
+  return denies;
+}
+
+/** @param {Scope} scope @param {readonly StoredFact[]} facts @param {RawOptions["fingerprintKeys"]} fingerprintKeys */
+export function refusedImportSourceFilter(scope, facts, fingerprintKeys) {
+  const forget = facts.flatMap(stored => {
+    const { fact } = stored;
+    return fact.kind === "text" && fact.origin === "forget" && (fact.namespace ?? null) === scope.namespace
+      ? [{ ...stored, fact }] : [];
+  });
+  /** @type {FingerprintKeys} */
+  let keys = [];
+  const denies = forgottenSourceFilter(scope, forget, {
+    throwOnKeyFailure: true,
+    skipUnavailableKey: true,
+    async fingerprintKeys(owner) {
+      keys = await fingerprintKeys?.(owner) ?? [];
+      return keys.map(({ key }) => key);
+    },
+  });
+  const passage = forgetPassageMatcher(scope, forget.map(({ fact }) => fact), { failClosed: false });
+  /** @param {string} content */
+  const definitely = async content => passage?.(content) ||
+    (content.length <= MAX_MESSAGE_UNITS &&
+      await rawTextDefinitelyWithheld(content, undefined, keys, forget, scope, true).catch(() => false));
+  return denies && { denies, definitely };
 }
 
 /** @param {Query} query @param {Scope} scope @param {readonly StoredFact[]} facts @param {ReadKeys} keys
