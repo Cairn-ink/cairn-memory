@@ -152,3 +152,36 @@ test('forget in a startup fallback clears the store files while a second client 
   const results = await Promise.all([c.close(), holder.close()]);
   for (const { code, stderr } of results) assert.equal(code, 0, stderr);
 });
+
+test('daemon startup timeout replays every request sent under stdin backpressure', linux, async t => {
+  const f = await activeFixture(t);
+  failDaemonStart(f);
+  const c = client(f);
+  // About 300 KB of complete frames before the refusal fills the forwarder's
+  // stream buffers, so stdin is paused when the daemon path refuses.
+  const pad = 'p'.repeat(60_000);
+  const ids = [1, 2, 3, 4, 5];
+  for (const id of ids) c.write(rpc('tools/list', { cursor: pad + id }, id));
+  await c.fallback();
+  for (const id of ids) assert.ok(await c.reply(id), 'reply ' + id);
+  const { code, stderr } = await c.close();
+  assert.equal(code, 0, stderr);
+  assert.deepEqual(c.replies.map(reply => reply.id), ids);
+});
+
+test('a daemon_active_store refusal from connect never falls back to in-process serving', linux, async t => {
+  const f = await activeFixture(t);
+  // Make connect() refuse with daemon_active_store while the store's authority
+  // is still active, so only the fallback's exclusion can stop serving.
+  const [entry] = claude(f).args;
+  const source = readFileSync(entry.replace(/cli\.mjs$/u, 'daemon-entry.mjs'), 'utf8');
+  const guard = "if (!identity.eligible || canonical(identity.record.store) !== canonical(store)) throw refuse('daemon_active_store');";
+  assert.ok(source.includes(guard), 'the installed connect() guard is present');
+  writeFileSync(entry.replace(/cli\.mjs$/u, 'daemon-entry.mjs'), source.replace(guard, "throw refuse('daemon_active_store');"));
+  const { command: node, args: [cli, ...vector] } = claude(f);
+  const result = launch(f, cli, vector, { node, input: rpc('tools/list', {}, 1) });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stdout, '');
+  assert.ok(!result.stderr.includes('cairn_daemon_fallback'), result.stderr);
+  assert.equal(result.stderr.trim(), 'daemon_active_store');
+});

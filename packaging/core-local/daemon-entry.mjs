@@ -102,8 +102,11 @@ async function forwardStdio(args, connect) {
     const outcome = await result;
     return { code: outcome?.refused ?? outcome, buffered: outcome?.refused ? buffered : undefined };
   } finally {
-    stdin.unpipe(incoming);
+    // Remove the capture listener before unpiping: unpipe resumes a paused
+    // stream that still has a data listener, which would drop unread bytes.
     stdin.off('data', capture);
+    stdin.unpipe(incoming);
+    stdin.pause();
     stdin.off('error', abort);
     stdout.off('error', abort);
     incoming.destroy();
@@ -113,8 +116,15 @@ async function forwardStdio(args, connect) {
 }
 
 async function serveDirect(options, readKey, fallback) {
+  const stdin = process.stdin;
+  // Listen for stdin errors from the forwarder's cleanup onward, with no gap.
+  const replay = fallback && new PassThrough();
+  const inputError = error => replay.destroy(error);
+  if (replay) stdin.on('error', inputError);
   const generation = managedGeneration();
-  const store = await assertActiveAuthority(generation, options);
+  let store;
+  try { store = await assertActiveAuthority(generation, options); }
+  catch (error) { if (replay) stdin.off('error', inputError); throw error; }
   const authorize = async () => {
     const current = await assertActiveAuthority(generation, options, { modelConsent: !!readKey });
     if (current.dev !== store.dev || current.ino !== store.ino || (readKey && !current.modelConsent)) {
@@ -122,9 +132,6 @@ async function serveDirect(options, readKey, fallback) {
     }
   };
   if (readKey) options.provider = { readKey, owner: options.owner, authorize, request: fetch };
-  const stdin = process.stdin;
-  const replay = fallback && new PassThrough();
-  const inputError = error => replay.destroy(error);
   const controller = new AbortController();
   const stop = () => controller.abort();
   const shared = {
@@ -143,7 +150,6 @@ async function serveDirect(options, readKey, fallback) {
       process.stderr.write('cairn_daemon_fallback:' + fallback.code + '\n');
       for (const bytes of fallback.buffered) replay.write(bytes);
       fallback.buffered.length = 0;
-      stdin.on('error', inputError);
       stdin.pipe(replay);
     }
     await serveStdio(replay ?? stdin, process.stdout, options,
