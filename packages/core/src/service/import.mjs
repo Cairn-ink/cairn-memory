@@ -256,25 +256,16 @@ export function importRawMethod({ storage }) {
             const code = importErrorCode(refusal);
             if ((code !== "ineligible" && code !== "capture_disabled") ||
                 typeof recordForgottenImportSources !== "function") throw refusal;
-            let textSnapshot;
+            let positions;
             try {
               // With no session, time or passage candidates, the scope supplies all live text facts.
-              textSnapshot = await suppressions.snapshot(tx, scope, {});
-            } catch (error) {
-              const retryCode = importErrorCode(error);
-              if (retryCode !== "ineligible" && retryCode !== "capture_disabled") throw refusal;
-              // The adapter can still match forget-origin facts without the snapshot.
-              textSnapshot = null;
-            }
-            let forgotten;
-            try {
-              forgotten = textSnapshot === null ? [] :
-                (await importTextPositions(tx, scope, messages, textSnapshot.passages)).forgotten;
+              const { passages } = await suppressions.snapshot(tx, scope, {});
+              positions = await importTextPositions(tx, scope, messages, passages);
             } catch {
               throw refusal;
             }
             try {
-              await recordForgottenImportSources.call(raw, tx, scope, session, prepared, { forgotten });
+              await recordForgottenImportSources.call(raw, tx, scope, session, prepared, { forgotten: positions.forgotten });
             } catch (error) {
               // A rejected authority must surface the conflict an ordinary import would report.
               if (importErrorCode(error) === "revision_conflict") throw error;
