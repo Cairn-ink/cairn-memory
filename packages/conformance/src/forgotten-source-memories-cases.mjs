@@ -158,9 +158,21 @@ export async function forgottenSourceFixture(open, t, {
     })).status, "accepted");
   }
 
+  async function finishCopy(content) {
+    const copy = [{ ...turns[0], content }];
+    const key = { ...event, scope, eventId: "finished-copy", payloadDigest: clock.sha256Hex(JSON.stringify(copy)) };
+    await write(async tx => {
+      const claim = await storage.capture.claim(tx, key, copy, { leaseMs: minute });
+      assert.equal(claim.status, "claimed");
+      const finished = await storage.capture.finish(tx, claim.token, []);
+      assert.deepEqual(finished.memories, []);
+      assert.deepEqual(await storage.raw.archive(tx, key, copy), { archived: 1 });
+    });
+  }
+
   if (forgottenBefore === undefined) await visibility(ids);
   return { ids, control: [ids[2]], scope, service, visibility, rawRows, rawIds, pendingIds, removeRaw, record, recordText,
-    enqueueCopy, importTurns,
+    enqueueCopy, finishCopy, importTurns,
     forget: async id => assert.equal((await service.forget(scope, id, explicitSource)).status, "forgotten") };
 }
 
@@ -295,6 +307,15 @@ export function forgottenSourceTests(test, open) {
     const f = await capture(t, { omittedArchiveIds: ["target"] });
     await f.enqueueCopy(queued);
     await f.recordText(queued, "forget");
+    await f.visibility(f.control);
+  });
+
+  test("a warm Context Read hides cited memories after a denying capture finish", async t => {
+    const f = await capture(t, { omittedArchiveIds: ["target"] });
+    await f.recordText(queued, "forget");
+    await f.visibility(f.ids);
+    await f.finishCopy(queued);
+    assert.deepEqual(await f.rawIds(), ["control"]);
     await f.visibility(f.control);
   });
 
