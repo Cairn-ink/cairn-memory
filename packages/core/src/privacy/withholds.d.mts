@@ -39,6 +39,10 @@ export declare function withholdsAnyPassage(
 export declare function passageWithholding(
   passages: readonly PassageFingerprint[], facts: readonly TextFact[], threshold?: number,
 ): boolean | "ineligible";
+/** @internal Captures the fact side for repeated passage comparisons. */
+export declare function preparePassageWithholding(
+  facts: readonly TextFact[], threshold?: number,
+): (passages: readonly PassageFingerprint[]) => boolean | "ineligible";
 export declare function blocksMemoryPassage(
   passages: readonly PassageFingerprint[], facts: readonly TextFact[], key: { id: string } | null,
   threshold?: number, edit?: { id: string; createdAtMs: number },

@@ -277,11 +277,18 @@ export function createCardVisibility({
         ...await correction(link) };
     }
 
+    /** @type {StoredFact<TextFact>[] | undefined} */
+    let selectedText;
+    /** @type {TextFact[] | undefined} */
+    let sharedTextFacts;
+    /** @type {DocumentCardVisibilityInput["legacyFingerprint"]} */
+    let legacyFingerprint;
+
     /** @param {CardWrite} card @param {boolean} [requireRaw] @returns {Promise<DocumentCardVisibilityInput>} */
     async function input(card, requireRaw = true) {
       const { id, origin, sourceMessage, title, body, sourceMemories } = card;
       const policy = await selected();
-      const text = textFacts(policy);
+      const text = selectedText ??= textFacts(policy);
       const verdicts = [];
       for (const source of bindings(card)) verdicts.push(await sourceEvidence(source));
       const blocked = verdicts.includes(true) || (sourceMessage !== null &&
@@ -292,26 +299,37 @@ export function createCardVisibility({
       const memoryStates = new Map();
       for (const link of sourceMemories) memoryStates.set(link.id, await memoryState(link));
       const active = text.length ? (await (keys ??= readKeys(owner))).active : null;
+      if (active) legacyFingerprint ??= { key: active, labels: HOSTED_FINGERPRINT_LABELS };
       return { card: { id, scope, origin, sourceMessage, title, body, sourceMemories,
         canonicalSessionKey: sourceMessage ? sessionKey(sourceMessage.client, sourceMessage.sessionId) : null },
-        requestedScope: scope, memoryStates, sourceWithheld, textFacts: text.map(({ fact }) => fact),
-        fingerprintKey: active, ...(active && { legacyFingerprint: { key: active, labels: HOSTED_FINGERPRINT_LABELS } }) };
+        requestedScope: scope, memoryStates, sourceWithheld, textFacts: sharedTextFacts ??= text.map(({ fact }) => fact),
+        fingerprintKey: active, ...(legacyFingerprint && { legacyFingerprint }) };
+    }
+
+    /** @type {ReturnType<typeof documentCardVisible.forRequest> | undefined} */
+    let verifyRequest;
+    /** @param {DocumentCardVisibilityInput} evidence */
+    function check(evidence) {
+      // The reader already captures one scope's facts and keys for all cards.
+      verifyRequest ??= documentCardVisible.forRequest(evidence);
+      const { card, memoryStates, sourceWithheld } = evidence;
+      return verifyRequest({ card, memoryStates, sourceWithheld });
     }
 
     /** @param {CardWrite} card */
     async function visible(card) {
       const evidence = await input(card);
       if (!card.sourceMessage && evidence.sourceWithheld !== false) return false;
-      return (await documentCardVisible(evidence)).visible;
+      return (await check(evidence)).visible;
     }
 
-    /** @param {CardWrite} card */
-    async function stored(card) {
+    /** @param {CardWrite} card @param {typeof check} [verify] */
+    async function stored(card, verify = documentCardVisible) {
       // Draft records can predate Raw or the linked memories. Delivery requires
       // the stricter verdict even when the store can return a draft.
       const evidence = await input(card);
       if (evidence.sourceWithheld === true) return false;
-      if (card.sourceMessage === null && !(await documentCardVisible({
+      if (card.sourceMessage === null && !(await verify({
         ...evidence, card: { ...evidence.card, sourceMemories: [] },
       })).visible) return false;
       return card.sourceMemories.every(({ id, revision }) => {
@@ -323,7 +341,7 @@ export function createCardVisibility({
       });
     }
 
-    return { input, visible, stored, withheld, memory, correction, erasedMemoryText };
+    return { input, visible, stored, check, withheld, memory, correction, erasedMemoryText };
   }
 
   return reader;

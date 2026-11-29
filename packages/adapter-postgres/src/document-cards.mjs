@@ -1,6 +1,6 @@
 import { CoreError } from "../../core/src/index.mjs";
 import { pauseLockedWrite } from "./capture-lock.mjs";
-import { DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardStaleness, documentCardVisible } from "../../core/src/routing/index.mjs";
+import { DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardStaleness } from "../../core/src/routing/index.mjs";
 import { CARD_COLUMNS, LIVE_CARD, PERSONAL_CARD, cardRow, copyCard, copyMessage, copySelector, copyStale,
   decodeCard, nonempty, personalOwner, readCard, sourceMessage, unionLinks } from "./document-card-rows.mjs";
 import { createCardVisibility } from "./document-card-visibility.mjs";
@@ -223,7 +223,7 @@ export function createPostgresDocumentCardStore(options = {}) {
       const records = [];
       for (const row of rows) {
         const card = readCard(row, owner);
-        if (card && await reader.stored(card)) records.push({ ...card, amendments: [] });
+        if (card && await reader.stored(card, id === undefined ? reader.check : undefined)) records.push({ ...card, amendments: [] });
       }
       /** @type {Map<string, DocumentCardAmendment[]>} */
       const amendments = new Map(records.map(({ id }) => [id, []]));
@@ -439,7 +439,10 @@ export function createPostgresDocumentCardStore(options = {}) {
             if (hidden(row)) return null;
             const card = readCard(row, owner);
             if (!card) return null;
-            return visibilityInput(reader, card, requireRaw);
+            const input = await visibilityInput(reader, card, requireRaw);
+            return input && { ...input, textFacts: input.textFacts?.slice(), ...(input.legacyFingerprint && {
+              legacyFingerprint: { ...input.legacyFingerprint },
+            }) };
           } catch {
             return null;
           }
@@ -461,7 +464,7 @@ export function createPostgresDocumentCardStore(options = {}) {
       if (!card) continue;
       const input = await visibilityInput(reader, card, false);
       if (input && !documentCardStaleness({ card, memoryStates: input.memoryStates }) &&
-          (await documentCardVisible(input)).visible) hashes.set(id, card.contentHash);
+          (await reader.check(input)).visible) hashes.set(id, card.contentHash);
     }
     return hashes;
   }
