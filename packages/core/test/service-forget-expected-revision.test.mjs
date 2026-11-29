@@ -193,7 +193,7 @@ for (const fingerprintKey of [true, false]) {
       quantityDrops: [{ by: "memoryId", id: target.id }], logs: [target.id],
     });
     assert.deepEqual(writeCalls(), [
-      "suppressions.writeFact", "raw.fenceSession", "raw.eraseSessions", "raw.purgeWithheld",
+      "suppressions.writeFact", "raw.fenceSession", "raw.purgeWithheld", "raw.eraseSessions",
       "suppressions.writeFact", ...Array(3).fill("documentCards.hideWhere"),
       "conflicts.invalidate", "rationale.invalidate", "quantityLedger.dropWhere", "memories.erase", "forgetLog.record",
     ]);

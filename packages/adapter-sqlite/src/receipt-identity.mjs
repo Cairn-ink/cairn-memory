@@ -15,6 +15,13 @@ export function receiptAddressDenial({ client, sessionId, messageId }) {
   return "read-receipt-address-v1:" + sha256(JSON.stringify([client, sessionId, messageId]));
 }
 
+export const FORGOTTEN_RECEIPT_PREFIX = "forget-";
+
+/** @param {Parameters<typeof receiptAddressDenial>[0]} source */
+export function forgottenReceiptAddressDenial(source) {
+  return FORGOTTEN_RECEIPT_PREFIX + receiptAddressDenial(source);
+}
+
 /** @param {string} key */
 export function receiptIdentityDenial(key) {
   return "read-receipt-identity-v1:" + key;

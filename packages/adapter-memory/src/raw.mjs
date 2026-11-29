@@ -1,6 +1,7 @@
 import { allDigests, cleanContent, compareUtf8, CoreError, coreDigest, factHidesRow, tokenizeT1, RAW_FIND_DEPTH,
   legacyExactMac, PRIVACY_REDACTION_VERSIONS, withholdsAnyPassage } from "@cairn-ink/core";
 import { fingerprintMemoryPassages, sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
+import { forgetPassageMatcher, legacyPassageMatcher } from "../../core/src/privacy/legacy-passages.mjs";
 import { requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
 import { redactDocumentText } from "../../core/src/routing/redaction.mjs";
 import { prepareMessageContent } from "../../core/src/service/capture.mjs";
@@ -8,10 +9,10 @@ import { decodePayload, encodePayload } from "./cursor.mjs";
 import { purgeDeletedDocumentSources } from "./document-cards.mjs";
 import { addKeyedDigest, validateFact } from "./privacy.mjs";
 import { invalidateRationaleSources } from "./rationale.mjs";
-import { receiptAddressKey } from "./receipt-read-safety.mjs";
+import { denyForgottenSource, receiptAddressKey } from "./receipt-read-safety.mjs";
 import { withinWindow } from "./retrieval-window.mjs";
 import { rankLexical, stateToken, validateToken } from "./retrieval.mjs";
-import { advanceRawInspectEpoch, recordCardWrite } from "./unit-of-work.mjs";
+import { advanceInspectEpoch, advanceRawInspectEpoch, recordCardWrite } from "./unit-of-work.mjs";
 import { admissionScope, copyCaptureMessages, copyReadScope, guardCaptureScope, isPlaceholderReceipt, snapshotArray, validateLimit,
   writeNamespace } from "./validation.mjs";
 
@@ -340,15 +341,49 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
       if (match === true) return true;
       if (match === "ineligible") result = null;
     }
+    if (!definiteOnly && forgetPassageMatcher(scope, facts.flatMap(({ fact }) =>
+      fact.kind === "text" ? [fact] : []))?.(row.content)) return true;
     return result;
+  }
+
+  /** @param {Scope} scope @param {readonly StoredFact[]} facts */
+  function rawWithholdingEvidence(scope, facts) {
+    const project = readEvidence(scope, facts);
+    const passage = forgetPassageMatcher(scope, facts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []));
+    return { facts, project, passage };
+  }
+
+  /** @param {Scope} scope @param {readonly StoredFact[]} facts */
+  function rawWithholds(scope, facts) {
+    const { project, passage } = rawWithholdingEvidence(scope, facts);
+    return async (/** @type {RawEvidence} */ row) => {
+      const candidate = await project(row);
+      return facts.some(stored => factHidesRow(stored, candidate, policy) !== false) || passage?.(row.content) === true;
+    };
+  }
+
+  /** @param {State} state @param {StoredFact<TextFact>} stored */
+  async function denyForgottenTextSources(state, stored) {
+    const { owner, namespace = null } = stored.fact;
+    const scope = { owner, namespace };
+    const withholds = rawWithholds(scope, [stored]);
+    for (const row of state.rawRows.values()) {
+      if (row.ref.namespace === namespace && await withholds(row)) denyForgottenSource(state, namespace, row);
+    }
+    await blankCaptureMessages(state, namespace, async ({ client, sessionId }, { id: messageId, content, occurredAtMs }) => {
+      const source = { client, sessionId, messageId, content, occurredAtMs };
+      if (!state.rawRows.has(rawId(scope, source, messageId)) && await withholds(source)) {
+        denyForgottenSource(state, namespace, source);
+      }
+      return false;
+    });
   }
 
   /** @param {Pick<State, "facts" | "rawFences" | "rawRows">} state @param {RetrievalScope} selection */
   async function visibleRows(state, selection) {
     const byNamespace = new Map(selection.namespaces.map((namespace) => {
       const scope = { owner: selection.owner, namespace };
-      const facts = scopedFacts(state, scope);
-      return [namespace, { facts, project: readEvidence(scope, facts) }];
+      return [namespace, rawWithholdingEvidence(scope, scopedFacts(state, scope))];
     }));
     const clients = selection.clients && new Set(selection.clients);
     const eligible = [...state.rawRows.values()].filter((row) =>
@@ -362,6 +397,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
       if (match.facts.length) {
         const candidate = await match.project(row);
         if (match.facts.some((stored) => factHidesRow(stored, candidate, policy) !== false)) continue;
+        if (match.passage?.(row.content)) continue;
       }
       rows.push(row);
     }
@@ -558,6 +594,8 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
           if (!entries.length) return { archived: 0 };
           const state = getState();
           const facts = scopedFacts(state, scope);
+          const forget = facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
+          const withholds = forget.length ? rawWithholds(scope, forget) : undefined;
           const allowed = allowsArchive(state, scope, admission, facts);
           const refusalFacts = facts.filter(({ fact }) => fact.kind === "window" || fact.kind === "rawSpan");
           const hash = allowed && refusalFacts.some(({ fact }) => fact.kind === "rawSpan") ? await spanSessionHash(admission) : "";
@@ -582,6 +620,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
             }
             if (previous) continue;
             state.rawRows.set(entry.ref.id, entry);
+            if (withholds && await withholds(entry)) denyForgottenSource(state, scope.namespace, entry);
             archived++;
           }
           if ((rationaleEdges && newConflict) || archived) advanceRawInspectEpoch(state);
@@ -614,20 +653,37 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
           const spans = facts.filter(({ fact }) => fact.kind === "rawSpan");
           const texts = facts.map(({ fact }) => fact).filter((fact) => fact.kind === "text");
           const textBlocked = importTextFilter(tx, texts);
+          const forget = facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
+          const withholds = forget.length ? rawWithholds(selection, forget) : undefined;
+          const forgetTexts = texts.filter(({ origin }) => origin === "forget");
+          const forgetTextBlocked = importTextFilter(tx, forgetTexts);
+          const serviceTextBlocked = withheld.size ? legacyPassageMatcher(selection, forgetTexts) : undefined;
           const hash = spans.length ? await spanSessionHash(admission).catch(() => "") : "";
+          /** @type {Map<string, {content: string, callerWithheld: boolean}[]>} */
+          const candidates = new Map();
           counts.withheld = withheld.size;
           for (let position = 0; position < copied.length; position++) {
-            if (withheld.has(position)) continue;
+            const callerWithheld = withheld.has(position);
+            if (callerWithheld && !withholds) continue;
             const entry = rawEntry(selection, admission, copied[position]);
             const { id } = entry.ref;
-            const previous = state.rawRows.get(id);
             const candidate = evidence(entry, selection, hash);
-            if (windows.some((stored) => factHidesRow(stored, candidate, policy) !== false) ||
+            const nonTextBlocked = windows.some((stored) => factHidesRow(stored, candidate, policy) !== false) ||
                 spans.some((stored) => stored.fact.kind === "rawSpan" && factHidesRow(stored, {
                   ...candidate, startUtf16: stored.fact.startUtf16, endUtf16: stored.fact.endUtf16,
-                }, policy) !== false) || await textBlocked(entry.content)) {
-              counts.withheld++;
-            } else if (previous) {
+                }, policy) !== false);
+            const refused = callerWithheld || nonTextBlocked || await textBlocked(entry.content);
+            if (withholds && !nonTextBlocked) {
+              const copies = candidates.get(entry.messageId) ?? [];
+              if (refused) copies.push({ content: entry.content, callerWithheld });
+              candidates.set(entry.messageId, copies);
+            }
+            if (refused) {
+              if (!callerWithheld) counts.withheld++;
+              continue;
+            }
+            const previous = state.rawRows.get(id);
+            if (previous) {
               counts.existing++;
               if (previous.content !== entry.content && recordSourceConflict(state, id)) {
                 if (rationaleEdges) advanceRawInspectEpoch(state);
@@ -638,7 +694,25 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
               counts.archived++;
             }
           }
-          if (counts.archived) {
+          let denied = false;
+          if (withholds) {
+            // Resolve duplicate IDs against the row retained by the whole batch.
+            for (const [messageId, copies] of candidates) {
+              const archived = state.rawRows.get(rawId(selection, admission, messageId));
+              let hide = archived ? await withholds(archived) : false;
+              if (!archived) {
+                for (const { content, callerWithheld } of copies) {
+                  if ((callerWithheld && serviceTextBlocked?.(content)) || await forgetTextBlocked(content)) {
+                    hide = true;
+                    break;
+                  }
+                }
+              }
+              if (hide) denied = denyForgottenSource(state, selection.namespace, { ...admission, messageId }) || denied;
+            }
+          }
+          if (denied) advanceInspectEpoch(state, selection.namespace);
+          if (counts.archived || denied) {
             advanceRawInspectEpoch(state);
             advanceRevision(run);
           }
@@ -711,6 +785,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
           (fact.kind === "text" || fact.kind === "rawSpan") && fact.owner === target.owner &&
           (fact.namespace ?? null) === target.namespace);
         const project = readEvidence(target, candidates);
+        const forget = candidates.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
         return async (getState, _markDirty, run) => {
           /** @type {RawSourceTuple[] | undefined} */
           const sources = includeDeletedSources ? [] : undefined;
@@ -719,6 +794,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
           const deleted = [];
           const deletedSources = new Set();
           const hasEdges = state.rationale.has(target.namespace);
+          let denied = false;
           let rawDeleted = 0;
           for (const [id, row] of state.rawRows) {
             if (row.ref.namespace === target.namespace && await matches(row)) {
@@ -733,17 +809,23 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
               rawDeleted++;
             }
           }
-          /** @param {RawEvidence} row */
-          async function matches(row) {
+          /** @param {RawEvidence} row @param {boolean} [canDeny] */
+          async function matches(row, canDeny = true) {
             const candidate = await project(row);
+            if (canDeny && forget.some(stored => factHidesRow(stored, candidate, policy) === true)) {
+              denied = denyForgottenSource(state, target.namespace, row) || denied;
+            }
             return candidates.some((stored) => factHidesRow(stored, candidate, policy) === true);
           }
           await invalidateRationaleSources(state, target.namespace, deleted);
           /** @type {Map<string, {erased: string[], retained: string[]}>} */
           const ledgerCopies = new Map();
           const ledgerBlanked = await blankCaptureMessages(state, target.namespace,
-            ({ client, sessionId }, { id: messageId, content, occurredAtMs }) =>
-              matches({ client, sessionId, messageId, content, occurredAtMs }), (source, content) => {
+            ({ client, sessionId }, { id: messageId, content, occurredAtMs }) => {
+              const source = { client, sessionId, messageId, content, occurredAtMs };
+              const id = rawId(target, source, messageId);
+              return matches(source, !state.rawRows.has(id) && !deletedSources.has(id));
+            }, (source, content) => {
               const id = rawId(target, source, source.messageId);
               if (state.rawRows.has(id) || deletedSources.has(id)) return;
               const copies = ledgerCopies.get(id) ?? { erased: [], retained: [] };
@@ -778,8 +860,9 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
             });
             if (changed) recordCardWrite(run, target.namespace);
           }
-          if (rawDeleted || ledgerBlanked) advanceRawInspectEpoch(state);
-          if (rawDeleted) advanceRevision(run);
+          if (rawDeleted || ledgerBlanked || denied) advanceRawInspectEpoch(state);
+          if (denied) advanceInspectEpoch(state, target.namespace);
+          if (rawDeleted || denied) advanceRevision(run);
           if (ledgerBlanked) run.stateWritten = true;
           return { rawDeleted, ledgerBlanked, ...(sources && { deletedSources: sources }) };
         };
@@ -800,7 +883,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     }));
   }
 
-  return { raw, findVisibleSource, visibleRawRows, captureProofs, hasRawFence, lineageFenced, sourceWithholding, sourceLineageVisible,
+  return { raw, denyForgottenTextSources, findVisibleSource, visibleRawRows, captureProofs, hasRawFence, lineageFenced, sourceWithholding, sourceLineageVisible,
     amendmentSource, receiptSourcesVisible, seedClientlessRaw,
     counters: () => ({ rawKeyConflict, rawArchiveRefused }) };
 }

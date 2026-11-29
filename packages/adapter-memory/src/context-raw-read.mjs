@@ -105,7 +105,7 @@ export function createCardRawSourceChecks({ findVisibleSource, sourceLineageVisi
     const links = receiptLinks(state, { owner: scope.owner, namespaces: [scope.namespace] },
       new Set([sourceSlot(scope, row)]), () => false);
     if (!links) return false;
-    const policy = matchFacts(state.facts, scope);
+    const policy = matchFacts(state.facts, scope, state.forgottenSources);
     const current = checkLineage(state, links, sourceLineageVisible,
       ref => currentMemoryReceipts(state, ref, policy, receiptReadSafety),
       ({ id, revision }, receipt) => {

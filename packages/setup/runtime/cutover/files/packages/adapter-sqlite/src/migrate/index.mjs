@@ -4,10 +4,12 @@ import { DatabaseSync } from "node:sqlite";
 import { CoreError } from "../../../core/src/index.mjs";
 import { cleanMigrationBootstraps, installMigrationTarget, targetExists } from "../legacy/migration-bootstrap.mjs";
 import { LegacyRefusal, refuse, readMigrationInput } from "../legacy/migration-input.mjs";
+import { denyForgottenTextSources } from "../raw-purge.mjs";
 import { installContextReadSchema } from "../schema/context-read.mjs";
 import { installInspectSchema } from "../schema/inspect.mjs";
 import { INITIALIZE_STORE, SQLITE_APPLICATION_ID, SQLITE_PHYSICAL_VERSION, STORAGE_SCHEMA } from "../schema/layout.mjs";
 import { sha256 } from "../storage-values.mjs";
+import { readFacts, scopesWithForgetTextFacts, sessionHasher } from "../suppressions.mjs";
 import { openMigrationUnitOfWork } from "../uow.mjs";
 import { BOOTSTRAP_FILENAME, MIGRATION_SCHEMA } from "./layout.mjs";
 import { convertPlacement } from "./placement.mjs";
@@ -208,6 +210,17 @@ function verify(db, source, plan, record, schema) {
   return sha256(encodeEvidence([record.migrationId, source.logicalDigest, schema, plan.evidence, digests]));
 }
 
+/** @param {Connection} db @param {LegacyInput} source @param {string} sessionKey */
+function reconcileForgottenSources(db, source, sessionKey) {
+  const scopes = Array.from(scopesWithForgetTextFacts(db));
+  const legacyRawHashing = source.rawPrivacy !== null;
+  const hashSession = sessionHasher(sessionKey, legacyRawHashing);
+  for (const scope of scopes) {
+    const facts = readFacts(db, scope, { onlyForgetText: true });
+    denyForgottenTextSources(db, scope, facts, hashSession, legacyRawHashing);
+  }
+}
+
 /**
  * Convert the current cold source into a sibling CNXT file. Keep the host's
  * quiescence barrier held until this call returns. The backup proves freshness
@@ -312,6 +325,7 @@ export async function migrateLegacyStore(input) {
         return evidence;
       });
       installContextReadSchema(db);
+      reconcileForgottenSources(db, source, record.sessionKey);
       db.prepare("UPDATE cairn_migration SET checkpoint = 3, attestation = ?").run(proof);
       return [proof, true];
     });
