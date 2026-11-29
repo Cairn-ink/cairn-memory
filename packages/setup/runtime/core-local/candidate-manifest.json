@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-fd6cf8e8dc5c9747010f405a2eddb8f90727201247d15cdd729e0b3055e0838e",
+  "engineId": "core-local-v1-0878497a27cf7528813458925fc3639a0a9de18e3ed835316c04804b4dc2a00f",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2945186,
-    "sha256": "641a7e297a7ec24bbaee3619ddcebfe7c15cd7cc5c1109e10d694ad8cf684b9d"
+    "bytes": 2945090,
+    "sha256": "b9df519f53110fa24ac4901d1f2777488b273a59a0b54791310b81e320ab0b4a"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -118,7 +118,7 @@
     "packages/core/src/memory-policy/index.mjs": "6569497958bd1780be5f76774c3c6e62af148653a42540da63c88b8c8e3cb069",
     "packages/core/src/memory-policy/relation-limits.mjs": "152d392195ba92bd24808333a89d61aaaf9dec1a27066db6cad8b16bf20af3b7",
     "packages/core/src/privacy/fact-match.mjs": "583c02cee1361445cd00dd3e48fc5cbcb24c46ff19491bca387e0a8829e08523",
-    "packages/core/src/privacy/fingerprint.mjs": "479f84785438b8e9c4b1c99342bf777987bfc2f082e817e948cb2ea2dfb4ee9e",
+    "packages/core/src/privacy/fingerprint.mjs": "f79827d494f2ece6e59a1f1426a6d0313faeee9797f4e4e0a4e20dad5295e0e0",
     "packages/core/src/privacy/forget-steps.mjs": "404cb33d80def660424d7ae312f548eca76ebefd6cb73eeb14ab75a40776db3f",
     "packages/core/src/privacy/legacy-passages.mjs": "c2c810d5ddd98c1c0ecc606342e2648e93f42b25132aa436b02507f53d0d8762",
     "packages/core/src/privacy/pause.mjs": "02b0f7615a67fda1f80ef499c490726f61ef050d3854c390526a71dcb6b3c830",
@@ -151,7 +151,7 @@
     "packages/core/src/routing/rank.mjs": "2b58d9d73610651282efa2f1a1d7b237bce4468eaf4e7362bf8540a00cab7b93",
     "packages/core/src/routing/redaction.mjs": "1e6140da107a3a792e6cbabbacc2299b1d34069f720ffe50ac64f6d87d65eda0",
     "packages/core/src/routing/text.mjs": "c59b4c9281121a3f6c9a2da49b3d597fe92fd48707337f9de68c30098e45843a",
-    "packages/core/src/routing/visibility.mjs": "156c6d8820acd5ecde3cb815ab754696eafed5a95756d81cdbafa074c376e4d8",
+    "packages/core/src/routing/visibility.mjs": "20a8696189a21c453a2613bab894e5d9d5bf923f8f972acb89234c1810682c6c",
     "packages/core/src/service/capture-documents.mjs": "e13f918a6f1cd37d7a6877a8ecf381e9e4b531e39b4b7d37db84a730ce714c7e",
     "packages/core/src/service/capture.mjs": "198364b96b69eb916aa61ee443788abd8e57a5a0e0f32fd52f218d367312b3fe",
     "packages/core/src/service/context-read-assembly-evidence.mjs": "792b26ce6f4a0a1bfea2577e70c8f3018d0bed620eb909afc33867e3170e0f2c",
