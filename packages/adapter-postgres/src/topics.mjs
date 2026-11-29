@@ -4,7 +4,7 @@ import {
 } from "../../core/src/index.mjs";
 import { decodeCursor, encodeCursor, readUnfiledCursor, unfiledPage } from "../../core/src/retrieval/hosted-paging.mjs";
 import { LIVE_CARD, nonempty, PERSONAL_CARD } from "./document-card-rows.mjs";
-import { advanceIndex, CREATED_AT_US, readCandidate, timestampUs } from "./memory-rows.mjs";
+import { advanceIndex, CREATED_AT_US, memorySourceDenied, readCandidate, timestampUs } from "./memory-rows.mjs";
 import { readVisibility } from "./memory-visibility.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
 
@@ -72,7 +72,8 @@ const passesHostedTopicFacts = `(m.id <> '' OR NOT EXISTS (SELECT 1 FROM identit
       OR (m.source_session_id = '' AND m.source_client IN (SELECT client FROM plain_sessions))
       OR (m.source_client = '' AND EXISTS (SELECT 1 FROM plain_sessions))
     )
-  ) AND NOT EXISTS (SELECT 1 FROM unnest($2::text[]) AS hidden(id) WHERE hidden.id = m.id)`;
+  ) AND NOT ${memorySourceDenied("m")}
+    AND NOT EXISTS (SELECT 1 FROM unnest($2::text[]) AS hidden(id) WHERE hidden.id = m.id)`;
 
 /** @param {string} visibleSources */
 const visibleTopicTitle = (visibleSources) => `CASE WHEN EXISTS (

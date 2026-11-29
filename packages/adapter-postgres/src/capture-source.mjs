@@ -10,8 +10,12 @@ import { conversationSessions } from "./raw-session.mjs";
 /** @import { Connection } from "./driver.mjs" */
 /** @typedef {{message_mac: string, content_mac: string | null}} Proof */
 
-const ANCESTOR_SESSION_FACTS = `SELECT kind, body, action_id FROM core_suppression_facts
-  WHERE user_id = $1 AND kind = 'session' AND body #>> '{session,client}' = $2`;
+const ANCESTOR_SESSION_FACTS = `SELECT kind, body, action_id, false AS stored_fence FROM core_suppression_facts
+  WHERE user_id = $1 AND kind = 'session' AND body #>> '{session,client}' = $2
+  UNION ALL
+  SELECT NULL, NULL, NULL, true WHERE
+    EXISTS (SELECT 1 FROM capture_raw_fences WHERE user_id = $1 AND client = $2)
+    OR EXISTS (SELECT 1 FROM suppressions WHERE user_id = $1 AND client = $2 AND kind = 'session')`;
 
 const encoder = new TextEncoder();
 
@@ -61,10 +65,11 @@ export async function hasRawFence(query, { scope, client, sessionId }) {
 /** @param {Connection["query"]} query @param {Source} source */
 async function readAncestorFacts(query, { scope, client }) {
   const { rows } = await query(ANCESTOR_SESSION_FACTS, [scope.owner, client]);
-  return /** @type {StoredFact[]} */ (rows.map(({ kind, body, action_id: actionId }) => {
+  const facts = /** @type {StoredFact[]} */ (rows.filter(row => !row.stored_fence).map(({ kind, body, action_id: actionId }) => {
     if (body?.kind !== kind) throw new CoreError("suppressed");
     return { fact: { ...body, owner: scope.owner, actionId } };
   }));
+  return { facts, hasStoredFence: rows.some(row => row.stored_fence) };
 }
 
 /**
@@ -107,7 +112,7 @@ async function legacyProofs(query, { scope, client, sessionId }, signer, fences,
 
 /**
  * @param {Connection["query"]} query @param {Source} source @param {Proof[] | null} proofs
- * @param {{incoming: StoredFact[], ancestors?: StoredFact[]}} facts
+ * @param {{incoming: StoredFact[], ancestors?: Awaited<ReturnType<typeof readAncestorFacts>>}} facts
  * @param {Signer | undefined} signer @param {CaptureOptions["hashSessionKey"]} hashSessionKey
  * @param {boolean} raw @param {boolean} [allowEdited] @param {boolean} [allowExactFence]
  * @returns {Promise<"allowed" | "suppressed" | "proven" | "id-only" | "unknown" | "session-unknown">}
@@ -130,9 +135,12 @@ async function lineageVerdict(query, source, proofs, { incoming, ancestors }, si
   // incoming-scope visibility read can omit a plain fact for the same session ID.
   // The lineage SQL's FENCES still reads legacy session suppressions directly.
   ancestors ??= await readAncestorFacts(query, source);
+  // Without a source fence, eligibility has no ancestor to resolve. Raw mode
+  // also examines weak links to other scopes, even when this scope has no fence.
+  if (!raw && !ancestors.facts.length && !ancestors.hasStoredFence) return "allowed";
   const fences = [];
   const hashes = [];
-  for (const stored of ancestors) {
+  for (const stored of ancestors.facts) {
     const { fact } = stored;
     if (fact.kind !== "session") continue;
     const ancestorScope = { owner: scope.owner, namespace: fact.namespace ?? null };
@@ -177,7 +185,7 @@ async function lineageVerdict(query, source, proofs, { incoming, ancestors }, si
   if (raw) {
     for (const [id, namespace] of lineage.weak_roots) {
       const ancestor = { scope: { owner: scope.owner, namespace }, client, sessionId: id };
-      const result = await lineageVerdict(query, ancestor, [], { incoming: ancestors, ancestors }, signer, hashSessionKey, false);
+      const result = await lineageVerdict(query, ancestor, [], { incoming: ancestors.facts, ancestors }, signer, hashSessionKey, false);
       if (result === "unknown" || result === "session-unknown") return "unknown";
       if (result === "proven" || result === "suppressed") return "id-only";
     }

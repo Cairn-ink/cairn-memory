@@ -1,9 +1,10 @@
 import { compareUtf8, CoreError, NEAR_DUPLICATE_DISTANCE } from "../../core/src/index.mjs";
+import { pauseLockedWrite } from "./capture-lock.mjs";
 import {
   copyContent, copyMerge, copyQueries, copyReceipts, copySource, guardOwner, inputText, invalid, namespaceKey, writeTime,
 } from "./memory-input.mjs";
 import {
-  advanceIndex, attachReceipts, contentDigests, deleteActiveReceipts, selectMemory,
+  advanceIndex, attachReceipts, contentDigests, deleteActiveReceipts, readReceipts, selectMemory,
   storageHash, TEXT_HASH, timestampParts, timestampUs,
 } from "./memory-rows.mjs";
 import { duplicateMatches, exactCandidates } from "./memory-duplicates.mjs";
@@ -163,6 +164,19 @@ export function createPostgresMemoryStore({ nearDuplicate = true, allowNonNullNa
       const ns = namespaceKey(scope.namespace, true);
       const key = inputText(id);
       return runOperation(tx, async (query) => (await selectMemory(query, tx.owner, ns, key))?.memory ?? null);
+    },
+
+    receiptSourcesForForget(tx, scope, id) {
+      return pauseLockedWrite(tx, () => {
+        guardOwner(tx, scope, true);
+        const ns = namespaceKey(scope.namespace, true);
+        const key = inputText(id);
+        return async query => {
+          if (!await selectMemory(query, tx.owner, ns, key)) return [];
+          const receipts = await readReceipts(query, tx.owner, [key]);
+          return (receipts.get(key) ?? []).map(({ client, sessionId, messageId }) => ({ client, sessionId, messageId }));
+        };
+      });
     },
 
     async erase(tx, scope, id) {

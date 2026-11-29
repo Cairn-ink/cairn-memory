@@ -20,6 +20,8 @@ export interface LegacyCaptureFingerprint {
 
 /** Validates a frozen record of non-empty string labels and returns a frozen snapshot. */
 export declare function validateFingerprintLabels(labels: unknown): FingerprintLabels;
+/** @internal Signs an empty input and returns the HMAC-SHA-256 probe as hex. */
+export declare function fingerprintSigningKeyProbe(key: CryptoKey): Promise<string>;
 /** @internal Verifies signing with an empty input and returns the usable HMAC-SHA-256 key. */
 export declare function validateFingerprintSigningKey(value: unknown): Promise<CryptoKey>;
 /** Derives the key ID and per-user signing key using the supplied domains. Prefixes include their delimiters. */

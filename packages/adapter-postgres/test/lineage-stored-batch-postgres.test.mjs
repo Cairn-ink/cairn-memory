@@ -266,3 +266,95 @@ for (const keyed of [false, true]) {
     assert.deepEqual(await f.proofs(replay), [proof(replay, blank)]);
   });
 }
+
+for (const keyed of [false, true]) {
+  const mode = keyed ? "keyed" : "keyless";
+
+  test(`Postgres ${mode} keeps a duplicate's stored content proof for ancestor forget`, migrationDbTest, async t => {
+    const f = await fixture(t, keyed);
+    const blank = { ...resent, content: "" };
+    const messages = [resent, { ...resent, content: initialTurn.content }];
+    const keyFor = (event, batch) => ({ scope, ...event, payloadDigest: sha256Hex(JSON.stringify(batch)) });
+    const key = keyFor(replay, messages);
+    const inherited = { ...replay, sessionId: crypto.randomUUID(), eventId: crypto.randomUUID() };
+    const record = (tx, event, batch) => f.raw.recordLineage(tx, keyFor(event, batch), batch);
+    await f.write(async tx => {
+      assert.deepEqual(await f.capture.admit(tx, key, [blank, resent]), { status: "admitted" });
+      await f.raw.recordLineage(tx, key, messages);
+      await record(tx, initial, [resent]);
+      // The inherited session is reachable through the replay session's separate control proof.
+      // Archive the inherited turn without adding a direct content edge to the ancestor.
+      await record(tx, { ...replay, eventId: crypto.randomUUID() }, [control]);
+      await record(tx, inherited, [control]);
+      assert.deepEqual(await f.raw.archive(tx, keyFor(inherited, [resent]), [resent]), { archived: 1 });
+    });
+    assert.equal((await f.outbox(replay)).raw_lineage_key_id, null);
+
+    const uow = createPostgresUnitOfWork(f.database);
+    const readInherited = async () => {
+      const { items } = await uow.run(scope.owner, { readOnly: true }, tx =>
+        f.raw.listRaw(tx, { owner: scope.owner, namespaces: [null] }, { limit: 10, cursor: null }));
+      return items.filter(({ sessionId }) => sessionId === inherited.sessionId).map(({ content }) => content);
+    };
+    assert.deepEqual(await readInherited(), [resent.content]);
+    await f.forgetReceipt();
+    assert.deepEqual(await readInherited(), []);
+    assert.deepEqual(new Set(await f.proofs(replay)), new Set([
+      proof(replay, blank), proof(replay, resent), proof(replay, control),
+    ]));
+    assert.deepEqual((await f.pool.query(`SELECT 1 FROM raw_messages WHERE user_id = $1 AND client = $2 AND session_id = $3`,
+      eventParams(inherited).slice(0, 3))).rows, []);
+  });
+
+  test(`Postgres ${mode} honors moved blanks and matching copies in longer caller batches`, migrationDbTest, async t => {
+    const f = await fixture(t, keyed);
+    const blank = { ...resent, content: "" };
+    const moved = [control, initialTurn, resent];
+    const edited = { ...resent, content: initialTurn.content };
+    for (const [stored, messages, expected] of [
+      [[blank, control], moved, [blank, control, initialTurn]],
+      [[blank, control, resent], [...moved, edited], [blank, control, initialTurn, resent]],
+    ]) {
+      // Each variant is its own capture event, so its payload never conflicts with the previous one.
+      const event = { ...replay, sessionId: crypto.randomUUID(), eventId: crypto.randomUUID() };
+      const key = { scope, ...event, payloadDigest: sha256Hex(JSON.stringify(messages)) };
+      assert.deepEqual(await f.write(tx => f.capture.admit(tx, key, stored)), { status: "admitted" });
+      await f.write(tx => f.raw.recordLineage(tx, key, messages));
+
+      assert.equal((await f.outbox(event)).raw_lineage_key_id, null);
+      assert.deepEqual(new Set(await f.proofs(event)), new Set(expected.map(message => proof(event, message))));
+    }
+  });
+
+  test(`Postgres ${mode} blanks every unmatched repeat in a mismatched outbox`, migrationDbTest, async t => {
+    const f = await fixture(t, keyed);
+    const blank = { ...resent, content: "" };
+    const messages = [resent, control, resent];
+    const key = { scope, ...replay, payloadDigest: sha256Hex(JSON.stringify(messages)) };
+    assert.deepEqual(await f.write(tx => f.capture.admit(tx, key, [blank, control])), { status: "admitted" });
+    await f.write(tx => f.raw.recordLineage(tx, key, messages));
+
+    assert.equal((await f.outbox(replay)).raw_lineage_key_id, null);
+    // The insert deduplicates the two blank proofs. A signed repeat would leave an extra row.
+    assert.deepEqual(new Set(await f.proofs(replay)), new Set([proof(replay, blank), proof(replay, control)]));
+  });
+
+  test(`Postgres ${mode} honors a tombstoned receipt with a mismatched outbox`, migrationDbTest, async t => {
+    const f = await fixture(t, keyed);
+    await f.forgetReceipt();
+    const messages = [resent, control];
+    const key = { scope, ...replay, payloadDigest: sha256Hex(JSON.stringify(messages)) };
+    assert.deepEqual(await f.write(tx => f.capture.admit(tx, key, [control])), { status: "admitted" });
+    const stored = await f.outbox(replay);
+    assert.deepEqual(stored.raw_request.messages.map(({ id, content }) => ({ id, content })),
+      [{ id: control.id, content: control.content }]);
+    assert.equal(stored.raw_lineage_key_id, null);
+
+    await f.write(tx => f.raw.recordLineage(tx, key, messages));
+
+    assert.deepEqual(await f.outbox(replay), stored);
+    assert.deepEqual(new Set(await f.proofs(replay)), new Set([
+      proof(replay, { ...resent, content: "" }), proof(replay, control),
+    ]));
+  });
+}

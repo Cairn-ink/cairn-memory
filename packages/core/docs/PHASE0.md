@@ -1731,6 +1731,35 @@ The SQLite adapter stores card vectors at physical version 10 and opens version 
 It resumes a version 10 store whose backup proof verifies.
 The Postgres adapter has no card vector port, so its cards stay in the lexical channel.
 
+## Addendum 44 — Postgres memory source denials
+
+Addendum 41's memory source denials also apply to the Postgres adapter.
+Postgres stores them in `core_forgotten_sources` (migration 0028). Memory
+reads join active receipts to the denial table by owner, namespace and message
+address. Receipt upserts leave the denial in force. Account deletion
+cascades through the denial table's owner foreign key. The adapter has
+no namespace deletion operation.
+
+The Postgres fact writer and Raw reader share the fingerprint key provider.
+Missing key evidence for a digest or full-mode shingle comparison can make
+the Raw verdict `unavailable`. The Raw reader withholds the turn in that
+case. The denial scan uses the same matcher with forget-origin text facts
+and records the address on both `withheld` and `unavailable` verdicts.
+Purging Raw still requires definite evidence. A forget-origin match in the
+purge matcher records the denial before deletion or outbox blanking, even
+when the Raw reader cannot match that evidence.
+
+After each Raw import batch, an archived row decides its address by its own
+forget-only verdict. If no row is archived at that address, a submitted copy
+denies the address if its position is in the caller's `forgotten` list or
+its content matches forget-origin text, including when another rule also
+refused the copy. An `unavailable` forget-only verdict also denies.
+When a scoped forget-origin text fact exists, Postgres withholds turns over
+the 2,000-sentence cap and records a source denial, hiding memories that cite
+those turns without purging any data. SHA-backed passage scans apply the cap
+to their normalized spellings. Without an eligible SHA digest, the Postgres
+Raw verdict counts sentence and line boundaries in the turn itself.
+
 ## Addendum 45 — Prepared document card visibility
 
 Hosts that check several cards against one read snapshot can call
@@ -1783,6 +1812,35 @@ existing denial leave the epochs unchanged. A denial hides citing memories
 and preserves stored evidence. Raw admission rules and edit-origin facts
 have no bearing on the denial.
 
-The memory and SQLite adapters support the deny-only path. Postgres follows
-with its own forget-source change. An adapter without the optional port
-returns the original refusal without recording denials.
+The memory, SQLite and Postgres adapters support the deny-only path. An
+adapter without the optional port returns the original refusal without
+recording denials.
+
+## Addendum 48 — Byte-bounded document card fingerprint cache
+
+This amends Addendum 45's cache capacity and admission policy.
+`createDocumentCardFingerprintCache({ maxEntries, maxBytes })` defaults to
+10,000 entries and 16 MiB of estimated retained heap. Both limits must be
+positive safe integers. The same defaults apply to visibility batches.
+
+Core charges each entry for its cache bookkeeping, identity, signing probe,
+passages, digests, shingle strings, and array storage across all spellings.
+Arrays shared between passages are charged once. Equal shingles within an
+entry share one string, with each spelling keeping its own array and
+containment evidence. The budget applies to retained entries. Computing a
+fingerprint and checking it against the request may also use temporary heap.
+
+An entry can use at most one quarter of the byte budget, rounded down. A new
+entry is admitted only if it fits both limits without evicting prior entries.
+A recomputed entry for an existing identity may replace it if the
+replacement fits. Keeping prior admissions retains warm hits when a host
+repeatedly scans a collection larger than the cache. Every check still uses
+the current request's evidence, and an entry that cannot be retained still
+supplies its ordinary fingerprint result.
+
+The cache never evicts. Once full, it admits nothing for the rest of its life,
+and entries for edited text or re-derived keys stay until the cache is
+dropped. Hosts should create a cache per request, scan or owner, not one
+shared for the life of a process. Only keys whose ID is 16 lowercase hex
+characters are cached; other keys take the ordinary fingerprint path. This
+narrows Addendum 45's caching and changes no verdict.

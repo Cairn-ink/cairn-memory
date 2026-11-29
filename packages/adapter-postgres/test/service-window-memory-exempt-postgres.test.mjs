@@ -37,7 +37,7 @@ async function fixture(t, fingerprintKey) {
     capabilities: capabilities({ fingerprintKey, embeddingRequiredOnInsert: true, rawArchive: true,
       rawWindowHide: true, sessionLineage: true, placement: true }),
     memories: createPostgresMemoryStore(), pause: createPostgresPauseStore(),
-    suppressions: createPostgresSuppressionStore(options), capture,
+    suppressions: createPostgresSuppressionStore(reads), capture,
     ...createPostgresMemoryCandidates(), ...createPostgresMemoryReads(reads), ...archive,
     raw: { ...archive.raw, ...createPostgresRawReads(reads) }, placement: createPostgresTopicStore(),
     async seedReceipt({ client, sessionId, eventId, role, occurredAtMs }, content) {

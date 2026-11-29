@@ -6,13 +6,14 @@ import { refreshFinishRevisions } from "./capture-finish.mjs";
 import { checkSourceLineage, createCaptureProofs, filterSources } from "./capture-source.mjs";
 import { pauseLockedWrite } from "./capture-lock.mjs";
 import { blankForgottenMessages, terminateDirectClaims } from "./capture.mjs";
+import { toPostgresError } from "./errors.mjs";
 import { namespaceKey } from "./memory-input.mjs";
 import { advanceIndex } from "./memory-rows.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
 import { archiveCandidates, rawMessageStorable } from "./raw-archive.mjs";
 import { createImportTextFilter, copyWithheldPositions, rawSpanFilter } from "./raw-import.mjs";
 import { LATE_PROVEN_CLOSURE, MAX_LINEAGE_SESSIONS, MAX_LINEAGE_VERTICES, PROVEN_CLOSURE } from "./raw-lineage-query.mjs";
-import { dropSourceQuantities, purgeRawText, RAW_SOURCE_COLUMNS, scrubLedger } from "./raw-purge.mjs";
+import { denyForgottenSources, dropSourceQuantities, forgottenSourceFilter, purgeRawText, RAW_SOURCE_COLUMNS, scrubLedger } from "./raw-purge.mjs";
 import { conversationSessions, rawSession } from "./raw-session.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
 
@@ -27,7 +28,7 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
 /** @typedef {{client: string, sessionId: string}} Session */
 /** @typedef {{message_mac: string, content_mac: string | null}} Proof */
 /** @typedef {Connection["query"]} Query */
-/** @typedef {Omit<RawCapture, "archive"> & Required<Pick<RawCapture, "importArchive">> & RawStore & {
+/** @typedef {Omit<RawCapture, "archive"> & Required<Pick<RawCapture, "importArchive" | "recordForgottenImportSources">> & RawStore & {
  *   archive: (...args: Parameters<RawCapture["archive"]>) => Promise<{ archived: number, withheld?: number }>,
  * }} PostgresRaw */
 
@@ -36,7 +37,7 @@ const ARCHIVE = `INSERT INTO raw_messages
   SELECT id, $1, $2, $3, message_id, occurred_at, role, content
   FROM jsonb_to_recordset($4::jsonb) AS batch(
     id text, message_id text, occurred_at timestamptz, role text, content text)
-  ON CONFLICT (user_id, client, session_id, message_id) DO NOTHING RETURNING 1`;
+  ON CONFLICT (user_id, client, session_id, message_id) DO NOTHING RETURNING id`;
 
 const RECORD = `INSERT INTO capture_raw_lineage (user_id, client, session_id, message_mac, content_mac)
   SELECT DISTINCT $1, $2, $3, message_mac, content_mac
@@ -129,20 +130,90 @@ function archiveRecord({ id, role, content }, occurred_at) {
 }
 
 /** @param {Tx} tx @param {Query} query @param {Run} run
- * @param {{scope: Scope} & Session} source @param {ReturnType<typeof archiveRecord>[]} records */
-async function archiveRecords(tx, query, run, { scope, client, sessionId }, records) {
-  if (!records.length) return 0;
-  const { rows } = await query(ARCHIVE, [scope.owner, client, sessionId, JSON.stringify(records)]);
-  if (rows.length) {
+ * @param {{scope: Scope} & Session} source @param {ReturnType<typeof archiveRecord>[]} records
+ * @param {ReturnType<typeof forgottenSourceFilter>} [denies]
+ * @param {Parameters<typeof denyForgottenSources>[2][number][]} [deniedSources] */
+async function archiveRecords(tx, query, run, { scope, client, sessionId }, records, denies, deniedSources = []) {
+  if (!records.length && !deniedSources.length) return 0;
+  const { rows } = records.length ? await query(ARCHIVE, [scope.owner, client, sessionId, JSON.stringify(records)]) : { rows: [] };
+  if (rows.length && denies) {
+    // A conflicting copy belongs to the archived row. Only classify turns this write inserted.
+    const inserted = new Set(rows.map(({ id }) => id));
+    for (const { id, message_id: messageId, content, occurred_at } of records) {
+      if (!inserted.has(id)) continue;
+      const address = { client, sessionId, messageId };
+      if (await denies({ ...address, content, occurredAtMs: occurred_at === null ? null : Date.parse(occurred_at) })) {
+        deniedSources.push(address);
+      }
+    }
+  }
+  const denied = await denyForgottenSources(query, scope, deniedSources);
+  if (rows.length || denied) {
     await advanceIndex(query, scope.owner, run);
     await refreshFinishRevisions(tx, query);
   }
   return rows.length;
 }
 
+/** @param {readonly CaptureMessage[]} batch @param {Set<number>} forgotten
+ * @param {ReturnType<typeof forgottenSourceFilter>} denies */
+function importDenialCandidates(batch, forgotten, denies) {
+  /** @type {Map<string, number[]>} */
+  const candidates = new Map();
+  for (const [position, message] of batch.entries()) {
+    if (!denies && !forgotten.has(position)) continue;
+    const copies = candidates.get(message.id);
+    if (copies) copies.push(position);
+    else candidates.set(message.id, [position]);
+  }
+  return candidates;
+}
+
+/** @param {Query} query @param {{scope: Scope} & Session} source @param {string[]} ids */
+async function readImportedRows(query, { scope, client, sessionId }, ids) {
+  // The hosted Raw table only archives personal turns.
+  if (scope.namespace !== null) return new Map();
+  const { rows } = await query(`SELECT r.content, ${RAW_SOURCE_COLUMNS} FROM raw_messages r
+    WHERE r.user_id = $1 AND r.client = $2 AND r.session_id = $3 AND r.message_id = ANY($4::text[])`,
+  [scope.owner, client, sessionId, ids]);
+  return new Map(rows.map(row => [row.messageId, row]));
+}
+
+/** @param {Session} source @param {readonly CaptureMessage[]} batch
+ * @param {Set<number>} forgotten @param {ReturnType<typeof forgottenSourceFilter>} denies
+ * @param {Map<string, number[]>} candidates @param {Awaited<ReturnType<typeof readImportedRows>>} storedById
+ * @param {readonly string[]} [originals] */
+async function findImportDenials({ client, sessionId }, batch, forgotten, denies, candidates, storedById, originals) {
+  const deniedSources = [];
+  for (const [messageId, copies] of candidates) {
+    const address = { client, sessionId, messageId };
+    const row = storedById.get(messageId);
+    // An archived row decides the address. Otherwise every submitted copy can supply evidence.
+    if (row) {
+      const { content, occurredAtMs } = row;
+      if (await denies?.({ ...address, content, occurredAtMs })) deniedSources.push(address);
+      continue;
+    }
+    for (const position of copies) {
+      const { content, occurredAtMs } = batch[position];
+      const original = originals?.[position];
+      if (forgotten.has(position) || await denies?.({ ...address, content, occurredAtMs }) ||
+          (original !== undefined && original !== content &&
+            await denies?.({ ...address, content: original, occurredAtMs }, true))) {
+        deniedSources.push(address);
+        break;
+      }
+    }
+  }
+  return deniedSources;
+}
+
 /** @param {RawOptions} options @returns {{ raw: PostgresRaw, sessionLineage: SessionLineageStore }} */
 export function createPostgresRawPorts(options) {
   const { lineageSecret, hashSessionKey, fingerprintKeys, purgeCards } = options ?? {};
+  /** @param {string} owner */
+  const readKeys = async owner => (await fingerprintKeys?.(owner) ?? []).map(({ key }) => key);
+  const denialKeys = { fingerprintKeys: readKeys, throwOnKeyFailure: true };
   const captureProofs = createCaptureProofs(lineageSecret);
   /** @type {WeakMap<ProvenClosure, {tx: Tx, sessions: readonly Session[]}>} */
   const proven = new WeakMap();
@@ -172,11 +243,15 @@ export function createPostgresRawPorts(options) {
             if (stored) {
               /** @type {Set<string>} */
               const blankIds = new Set();
+              /** @type {Set<string>} */
+              const nonEmptyPairs = new Set();
               for (const { id, content } of stored) {
                 if (content === "") blankIds.add(id);
+                else nonEmptyPairs.add(JSON.stringify([id, content]));
               }
               for (const message of batch) {
-                if (blankIds.has(message.id)) message.content = "";
+                const { id, content } = message;
+                if (blankIds.has(id) && !nonEmptyPairs.has(JSON.stringify([id, content]))) message.content = "";
               }
             }
             await blankForgottenMessages(query, capture, batch);
@@ -210,9 +285,10 @@ export function createPostgresRawPorts(options) {
         const batch = copyArchiveMessages(messages);
         return async (query, run) => {
           if (!batch.length) return { archived: 0 };
-          const { candidates, withheld } = await archiveCandidates(query, capture, batch, captureProofs, hashSessionKey);
+          const { candidates, withheld, facts } = await archiveCandidates(query, capture, batch, captureProofs, hashSessionKey);
           const records = candidates.map(({ message, occurredAt }) => archiveRecord(message, occurredAt));
-          return { archived: await archiveRecords(tx, query, run, capture, records), ...(withheld > 0 && { withheld }) };
+          const denies = forgottenSourceFilter(capture.scope, facts, denialKeys);
+          return { archived: await archiveRecords(tx, query, run, capture, records, denies), ...(withheld > 0 && { withheld }) };
         };
       });
     },
@@ -222,44 +298,86 @@ export function createPostgresRawPorts(options) {
         const source = { scope: rawScope(copyScope(tx, scope)), ...copySession(session) };
         const batch = copyArchiveMessages(messages);
         const withheld = copyWithheldPositions(options, batch.length);
+        const { forgotten } = withheld;
         return async (query, run) => {
           const counts = { archived: 0, existing: 0, withheld: batch.length };
           if (!batch.length) return counts;
           const times = batch.map(({ occurredAtMs }) => occurredAtMs);
           const proofs = await captureProofs(source, batch);
-          if (proofs === null) return counts;
-          const positions = await filterSources(query, source, times, proofs, "import", captureProofs, hashSessionKey, false, batch);
-          if (!positions.length) return counts;
+          const positions = new Set(proofs === null ? [] :
+            await filterSources(query, source, times, proofs, "import", captureProofs, hashSessionKey, false, batch));
 
           const params = [source.scope.owner, source.client, source.sessionId];
-          const { rows: tombstones } = await query(`SELECT DISTINCT message_id FROM core_memory_receipts
+          const { rows: tombstones } = positions.size ? await query(`SELECT DISTINCT message_id FROM core_memory_receipts
             WHERE user_id = $1 AND client = $2 AND session_id = $3 AND forgotten_at IS NOT NULL AND message_id = ANY($4::text[])`,
-          [...params, positions.map(position => batch[position].id)]);
-          const forgotten = new Set(tombstones.map(({ message_id }) => message_id));
+          [...params, Array.from(positions, position => batch[position].id)]) : { rows: [] };
+          const tombstoned = new Set(tombstones.map(({ message_id }) => message_id));
           const facts = await readVisibilityFacts(query, source.scope.owner, { rawSpans: true });
           const spanBlocked = rawSpanFilter(facts, source, hashSessionKey);
-          const textBlocked = createImportTextFilter(facts, source.scope, fingerprintKeys);
+          const denies = forgottenSourceFilter(source.scope, facts, denialKeys);
+          const textBlocked = createImportTextFilter(facts, source.scope, fingerprintKeys, denies !== undefined);
+          const candidates = importDenialCandidates(batch, forgotten, denies);
           const eligible = [];
-          for (const position of positions) {
-            const message = batch[position];
-            if (withheld.has(position) || forgotten.has(message.id)) continue;
+          for (const [position, message] of batch.entries()) {
+            if (!proofs || !positions.has(position) || withheld.has(position) || tombstoned.has(message.id)) continue;
             const { content, occurredAtMs } = message;
             const occurredAt = occurredAtMs === null ? null : hostedTime(occurredAtMs);
-            if ((occurredAtMs !== null && occurredAt === null) || spanBlocked(message) || await textBlocked(content)) continue;
+            if ((occurredAtMs !== null && occurredAt === null) || spanBlocked(message)) continue;
+            if (await textBlocked(content)) continue;
             eligible.push({ row: archiveRecord(message, occurredAt), proof: proofs[position] });
           }
-          if (!eligible.length) return counts;
           const archived = await archiveRecords(tx, query, run, source, eligible.map(({ row }) => row));
-          // For conflicting IDs, anchor the version that actually exists in Raw.
-          const { rows: stored } = await query(`SELECT message_id, content FROM raw_messages
-            WHERE user_id = $1 AND client = $2 AND session_id = $3 AND message_id = ANY($4::text[])`,
-          [...params, eligible.map(({ row }) => row.message_id)]);
-          const contents = new Map(stored.map(({ message_id, content }) => [message_id, content]));
+          if (!eligible.length && !candidates.size) return counts;
+          const storedById = await readImportedRows(query, source, denies ? [...candidates.keys()] :
+            [...candidates.keys(), ...eligible.map(({ row }) => row.message_id)]);
+          if (candidates.size) {
+            const sources = await findImportDenials(source, batch, forgotten, denies, candidates, storedById);
+            const denied = await denyForgottenSources(query, source.scope, sources);
+            if (denied && !archived) {
+              await advanceIndex(query, source.scope.owner, run);
+              await refreshFinishRevisions(tx, query);
+            }
+          }
           await record(query, run, source.scope, source, eligible.flatMap(({ row, proof }) =>
-            contents.get(row.message_id) === row.content ? [proof] : []), purgeCards);
+            storedById.get(row.message_id)?.content === row.content ? [proof] : []), purgeCards);
           return { archived, existing: eligible.length - archived, withheld: batch.length - eligible.length };
         };
       });
+    },
+
+    async recordForgottenImportSources(tx, scope, session, messages, options) {
+      const result = await pauseLockedWrite(tx, () => {
+        const source = { scope: copyScope(tx, scope), ...copySession(session) };
+        const batch = copyArchiveMessages(messages);
+        const { forgotten, originals } = copyWithheldPositions(options, batch.length, true);
+        return async (query, run) => {
+          if (!batch.length || run.importDenialIneligibleNamespaces?.has(source.scope.namespace)) return { denied: 0 };
+          const facts = await readVisibilityFacts(query, source.scope.owner, { textOnly: true });
+          const denies = forgottenSourceFilter(source.scope, facts, denialKeys);
+          const candidates = importDenialCandidates(batch, forgotten, denies);
+          if (!candidates.size) return { denied: 0 };
+          const storedById = await readImportedRows(query, source, [...candidates.keys()]);
+          let sources;
+          try {
+            sources = await findImportDenials(source, batch, forgotten, denies, candidates, storedById, originals);
+          } catch {
+            // The key failure precedes all writes. Let core roll back with its earlier refusal.
+            return { error: new CoreError("fingerprint_unavailable") };
+          }
+          const denied = await denyForgottenSources(query, source.scope, sources);
+          try {
+            for (let i = 0; i < denied; i++) await advanceIndex(query, source.scope.owner, run, { perCall: true });
+          } catch (error) {
+            // Only an error after a successful denial insert can override the SQL failure.
+            const failure = toPostgresError(error);
+            if (!run.failure || run.failure === failure) run.refusedImportDenialFailure = run.failure ??= failure;
+            throw error;
+          }
+          return { denied };
+        };
+      });
+      if (result.error) throw result.error;
+      return { denied: result.denied };
     },
 
     fenceSession(tx, scope, session) {
@@ -298,12 +416,13 @@ export function createPostgresRawPorts(options) {
           const deletedSources = includeDeletedSources || purgeCards ? [] : undefined;
           /** @type {import("./raw-purge.mjs").MessageAddress[] | undefined} */
           const ledgerSources = purgeCards ? [] : undefined;
-          const { rawDeleted, ledgerBlanked, ledgerChanged } = await purgeRawText(query, target, selected, fingerprintKeys,
+          const { rawDeleted, ledgerBlanked, ledgerChanged, denied } = await purgeRawText(query, target, selected,
+            { fingerprintKeys },
             deletedSources, ledgerSources);
           if (purgeCards && deletedSources && ledgerSources) {
             await purgeCards(query, run, target, [...deletedSources, ...ledgerSources]);
           }
-          if (rawDeleted || ledgerChanged) await advanceIndex(query, target.owner, run);
+          if (rawDeleted || ledgerChanged || denied) await advanceIndex(query, target.owner, run);
           return { rawDeleted, ledgerBlanked, ...(includeDeletedSources && { deletedSources }) };
         };
       });
