@@ -75,6 +75,14 @@ async function connect(args, options, generation, environment) {
 async function forwardStdio(args, connect) {
   const stdin = process.stdin, stdout = process.stdout;
   const input = new PassThrough(), ledger = requestLedger();
+  // The frame guard may hold an incomplete line when the connection is refused.
+  // Keep the raw chunks until attach, with the existing pipe's backpressure.
+  const buffered = [];
+  const capture = bytes => buffered.push(bytes);
+  const onConnected = () => {
+    stdin.off('data', capture);
+    buffered.length = 0;
+  };
   let ended = false;
   // Piped callers may close stdin immediately after sending a request. Let
   // the daemon finish every accepted response before closing the transport.
@@ -87,11 +95,15 @@ async function forwardStdio(args, connect) {
   incoming.on('error', abort);
   incoming.once('end', () => { ended = true; finish(); });
   output.pipe(stdout, { end: false });
-  const result = runForwarder(args, { input, output, connect });
+  const result = runForwarder(args, { input, output, connect, onConnected });
+  stdin.on('data', capture);
   stdin.pipe(incoming).pipe(input, { end: false });
-  try { return await result; }
-  finally {
+  try {
+    const outcome = await result;
+    return { code: outcome?.refused ?? outcome, buffered: outcome?.refused ? buffered : undefined };
+  } finally {
     stdin.unpipe(incoming);
+    stdin.off('data', capture);
     stdin.off('error', abort);
     stdout.off('error', abort);
     incoming.destroy();
@@ -100,7 +112,7 @@ async function forwardStdio(args, connect) {
   }
 }
 
-async function serveDirect(options, readKey) {
+async function serveDirect(options, readKey, fallback) {
   const generation = managedGeneration();
   const store = await assertActiveAuthority(generation, options);
   const authorize = async () => {
@@ -110,6 +122,9 @@ async function serveDirect(options, readKey) {
     }
   };
   if (readKey) options.provider = { readKey, owner: options.owner, authorize, request: fetch };
+  const stdin = process.stdin;
+  const replay = fallback && new PassThrough();
+  const inputError = error => replay.destroy(error);
   const controller = new AbortController();
   const stop = () => controller.abort();
   const shared = {
@@ -124,12 +139,24 @@ async function serveDirect(options, readKey) {
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
   try {
-    await serveStdio(process.stdin, process.stdout, options,
+    if (replay) {
+      process.stderr.write('cairn_daemon_fallback:' + fallback.code + '\n');
+      for (const bytes of fallback.buffered) replay.write(bytes);
+      fallback.buffered.length = 0;
+      stdin.on('error', inputError);
+      stdin.pipe(replay);
+    }
+    await serveStdio(replay ?? stdin, process.stdout, options,
       { shared, closed: () => controller.signal.aborted, signal: controller.signal });
   } finally {
     process.off('SIGTERM', stop);
     process.off('SIGINT', stop);
-    if (controller.signal.aborted) process.stdin.destroy();
+    if (replay) {
+      stdin.unpipe(replay);
+      stdin.off('error', inputError);
+      replay.destroy();
+    }
+    if (controller.signal.aborted) stdin.destroy();
     await (await shared.runtime?.catch(() => {}))?.close();
   }
 }
@@ -172,8 +199,10 @@ export async function serveManaged(args, options) {
       return await serveDirect(options);
     }
     const result = await forwardStdio(args, () => connect(args, options, generation, environment));
-    const code = result?.refused ?? result;
-    if (code) throw refuse(code);
+    if (result.buffered && result.code !== 'daemon_active_store') {
+      return await serveDirect(options, undefined, result);
+    }
+    if (result.code) throw refuse(result.code);
   } catch (error) {
     process.stderr.write((process.platform === 'darwin' ?
       'cairn_mcp_start_failed: check documented startup arguments and dependencies' :
