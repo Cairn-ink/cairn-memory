@@ -198,3 +198,28 @@ test("Memory deny-only Raw import ignores unavailable digest evidence from the o
   assert.deepEqual(await deny({ forgotten: [] }), { denied: 0 });
   assert.deepEqual(await deny({ forgotten: [], originals: ["password=synthetic-value"] }), { denied: 0 });
 });
+
+for (const matches of [true, false]) {
+  test(`Memory refused import with a missing shingle key and ${matches ? "an original SHA match" : "no definite match"}`, async () => {
+    const work = createUnitOfWork({});
+    const { raw } = createRawPorts(work, { userKey: async () => null }, async () => [], coreFingerprintLabels);
+    const scope = { owner: "fixture", namespace: null };
+    const session = { client: "capture", sessionId: "session" };
+    const sentence = "Keep the door shut!";
+    const fact = { ...scope, kind: "text", origin: "forget", mode: "full" };
+    await work.appendFact(scope.owner, { ...fact, actionId: "shingles",
+      text: { digests: [await hostedV1Digest("An unrelated sentence.")], keyId: "retired", shingles: ["0".repeat(64)] } });
+    await work.appendFact(scope.owner, { ...fact, actionId: "digest", text: { digests: [await hostedV1Digest(sentence)] } });
+    const importRaw = importRawMethod({ storage: {
+      capabilities: { rawArchive: true }, uow: work.uow, raw,
+      pause: { get: async () => ({ paused: false, generation: 0 }) },
+      suppressions: { async snapshot() { throw new ServiceCoreError("ineligible"); } },
+    } });
+    const content = matches ? `Before．${sentence} After.` : "An ordinary turn.";
+    const messages = [{ id: "target", role: "user", content, occurredAtMs: 10 }];
+    await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible", message: "ineligible" });
+    const denials = await work.uow.run(scope.owner, { readOnly: true }, tx =>
+      work.port.read(tx, scope, getState => [...getState().forgottenSources]));
+    assert.deepEqual(denials, matches ? [receiptAddressKey(scope.namespace, { ...session, messageId: "target" })] : []);
+  });
+}

@@ -85,3 +85,14 @@ test("a successful text-only retry forwards the position of a definite original 
     text: { digests: [await hostedV1Digest("Keep the door shut!")] } };
   await setup(undefined, undefined, { passages: [{ fact }], forgotten: [0] }).check("ineligible", true);
 });
+
+for (const matches of [true, false]) {
+  test(`a text-only Raw retry with unavailable digest evidence reports ${matches ? "a definite match" : "no forgotten position"}`, async () => {
+    const fact = { ...scope, kind: "text", origin: "forget", mode: "full", text: { digests: [{
+      alg: "hmac", keyId: "retired", label: "legacy", pipeline: "hosted-v1", redactionVersion: 1, value: "0".repeat(64),
+    }] } };
+    const passages = [{ fact }];
+    if (matches) passages.push({ fact: { ...fact, text: { digests: [await hostedV1Digest("Keep the door shut!")] } } });
+    await setup(undefined, undefined, { passages, forgotten: matches ? [0] : [] }).check("ineligible", true);
+  });
+}

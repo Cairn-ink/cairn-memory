@@ -833,3 +833,29 @@ test("an archived turn decides even when the outbox copy has a different verdict
   assert.deepEqual(await reconcilePostgresForgottenSources(f.source), { owners: 1, factsScanned: 1, denialsAdded: 1 });
   assert.deepEqual((await f.denials()).map(row => row.message_id), ["control"]);
 });
+
+for (const matches of [true, false]) {
+  test(`refused public Postgres import with a missing shingle key and ${matches ? "an original SHA match" : "no definite match"}`,
+    { ...migrationDbTest, timeout: 120_000 }, async t => {
+      const f = await fixture(t, { omittedArchiveIds: ["target"], rawFingerprintKeys: () => [] });
+      const { receipts: [{ client, sessionId, messageId, role, occurredAtMs }] } =
+        await f.service.read(f.scope, { type: "memory", id: f.ids[0] });
+      await f.record({ kind: "text", origin: "forget", mode: "full",
+        text: { digests: [await hostedV1Digest("An unrelated sentence.")], keyId: "retired", shingles: ["0".repeat(64)] } });
+      await f.record({ kind: "text", origin: "forget", mode: "full",
+        text: { digests: [await hostedV1Digest(importSentence)] } });
+      await seedImportTextFacts(f, await hostedV1Digest("The hinges were replaced."), false, 4095);
+      await f.uow.run(f.scope.owner, { pauseLock: true }, async tx => {
+        await assert.rejects(f.suppressions.snapshot(tx, f.scope, { client, sessionId, occurredAtMs: [occurredAtMs] }), importRefusal);
+        await assert.rejects(f.suppressions.snapshot(tx, f.scope, {}), importRefusal);
+      });
+      const before = await retainedImportState(f);
+      assert.deepEqual(before.raw.map(row => row.message_id), ["control"]);
+      assert.deepEqual(await f.denials(), []);
+      const content = matches ? `Before．${importSentence} After.` : "An ordinary turn.";
+      const messages = [{ id: messageId, role, occurredAtMs, content }];
+      await assert.rejects(f.service.importRawMessages(f.scope, [{ client, sessionId, messages }]), importRefusal);
+      assert.deepEqual((await f.denials()).map(row => row.message_id), matches ? [messageId] : []);
+      assert.deepEqual(await retainedImportState(f), { ...before, revision: String(BigInt(before.revision) + BigInt(matches)) });
+    });
+}

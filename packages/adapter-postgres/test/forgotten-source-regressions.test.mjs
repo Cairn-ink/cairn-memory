@@ -542,3 +542,39 @@ for (const operation of ["importArchive", "archive"]) {
     assert.deepEqual(outcomes, ["ROLLBACK"]);
   });
 }
+
+for (const match of ["original passage", "exact digest", "later copy", "none"]) {
+  test(`refused Postgres import checks ${match} with a missing shingle key`, async () => {
+    const { engineLegacyDigest } = await import("../../core/src/index.mjs");
+    const unrelated = { ...scope, actionId: "shingles", kind: "text", origin: "forget", mode: "full",
+      text: { digests: [await hostedV1Digest("An unrelated sentence.")], keyId: "retired", shingles: ["0".repeat(64)] } };
+    const exact = match === "exact digest";
+    const forget = { ...scope, actionId: "digest", kind: "text", origin: "forget", mode: exact ? "exact" : "full",
+      text: { digests: [exact ? await engineLegacyDigest(sentence) : await hostedV1Digest(sentence)] } };
+    const facts = [factRow(unrelated, 1), factRow(forget, 2)];
+    const denials = [];
+    const { uow, outcomes } = stubUnitOfWork((sql, values) => {
+      if (sql.startsWith("WITH owner_state AS")) return { rows: values[2] ? [] : facts };
+      if (sql.startsWith("WITH hits AS")) return { rows: Array(4097).fill(facts[0]) };
+      if (sql.startsWith("SELECT r.content,") && sql.includes("FROM raw_messages")) return { rows: [] };
+      if (sql.startsWith("INSERT INTO public.core_forgotten_sources")) {
+        const rows = JSON.parse(values[1]);
+        denials.push(...rows);
+        return { rows };
+      }
+      if (sql.startsWith("INSERT INTO core_owner_state")) return { rows: [{ index_revision: "1" }] };
+      assert.fail("Unexpected SQL in refused import");
+    });
+    const { raw } = createPostgresRawPorts({ lineageSecret: randomUUID(), fingerprintKeys: () => [] });
+    const importRaw = importRawMethod({ storage: { capabilities: { rawArchive: true }, uow, raw,
+      pause: { get: async () => ({ paused: false, generation: 0 }) }, suppressions: createPostgresSuppressionStore() } });
+    const fullwidth = `Before．${sentence} After.`;
+    const content = exact ? sentence : match === "original passage" ? fullwidth : "An ordinary turn.";
+    const message = { id: address.messageId, role: "user", content, occurredAtMs: 10 };
+    const messages = match === "later copy" ? [message, { ...message, content: fullwidth }] : [message];
+    await assert.rejects(importRaw(scope, [{ ...session, messages }]),
+      { name: "CoreError", code: "ineligible", message: "ineligible" });
+    assert.deepEqual(denials, match === "none" ? [] : [address]);
+    assert.deepEqual(outcomes, [match === "none" ? "ROLLBACK" : "COMMIT"]);
+  });
+}

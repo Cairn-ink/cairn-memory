@@ -1,7 +1,7 @@
 import { CoreError, forgetPassageMatcher } from "@cairn-ink/core";
 import { captureKey, copyBatch, copyMessages } from "./capture.mjs";
 import { cardSourceConflictKey } from "./document-card-visibility.mjs";
-import { forgetTextFacts, importTextBlocked, purgeFacts, rawFactPolicy } from "./raw-facts.mjs";
+import { forgetTextFacts, importTextBlocked, importTextVerdict, purgeFacts, rawFactPolicy } from "./raw-facts.mjs";
 import { allowsRawSession } from "./raw-lineage.mjs";
 import { eraseRawSessions, purgeRawMessages, receiptSourceDenier } from "./raw-purge.mjs";
 import { copySession, rawWriter, readRawRow } from "./raw-rows.mjs";
@@ -225,7 +225,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         controls?.assertCaptureAuthority({ scope: selection, client: session.client });
         const facts = readFacts(db, selection);
         const storedSession = migratedRaw?.storageSession(db, selection, session) ?? session;
-        const denied = recordImportDenials(db, selection, storedSession, batch, forgotten, facts, originals);
+        const denied = recordRefusedImportDenials(db, selection, storedSession, batch, forgotten, facts, originals);
         for (let i = 0; i < denied; i++) index.advanceDerived(db, tx);
         return { denied };
       });
@@ -289,16 +289,11 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
 
   /** @param {Connection} db @param {Scope} scope @param {import("./raw-rows.mjs").Session} session
    * @param {readonly CaptureMessage[]} batch @param {ReadonlySet<number>} forgotten @param {ReturnType<typeof readFacts>} facts
-   * @param {readonly string[]} [originals]
    */
-  function recordImportDenials(db, scope, session, batch, forgotten, facts, originals) {
+  function recordImportDenials(db, scope, session, batch, forgotten, facts) {
     const forget = forgetTextFacts(facts);
     if (!forget.length && !forgotten.size) return 0;
     const forgetPolicy = forget.length ? rawFactPolicy(scope, session, forget, hashSession) : undefined;
-    const passage = originals && forgetPassageMatcher(scope,
-      forget.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []), { failClosed: false });
-    /** @param {string} content */
-    const matchesCopy = content => passage?.(content) || importTextBlocked(forget, content);
     const denyForgotten = receiptSourceDenier(db, scope, true);
     const decided = new Set();
     let denied = 0;
@@ -306,14 +301,52 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
     for (const [position, { id, content }] of batch.entries()) {
       if (decided.has(id)) continue;
       const archived = readRawRow(db, scope, session, id)?.message;
-      const original = originals?.[position];
       const hide = archived ? forgetPolicy?.hides(archived) : forgotten.has(position) ||
-        matchesCopy(content) || (original !== undefined && original !== content &&
-          (passage?.(original) || importTextBlocked(forget, original, undefined, undefined, false)));
+        importTextBlocked(forget, content);
       if (archived || hide) decided.add(id);
       if (hide && denyForgotten(session, id)) denied++;
     }
     return denied;
+  }
+
+  /** @param {Connection} db @param {Scope} scope @param {import("./raw-rows.mjs").Session} session
+   * @param {readonly CaptureMessage[]} batch @param {ReadonlySet<number>} forgotten @param {ReturnType<typeof readFacts>} facts
+   * @param {readonly string[]} [originals]
+   */
+  function recordRefusedImportDenials(db, scope, session, batch, forgotten, facts, originals) {
+    const forget = forgetTextFacts(facts);
+    if (!forget.length && !forgotten.size) return 0;
+    const forgetPolicy = forget.length ? rawFactPolicy(scope, session, forget, hashSession) : undefined;
+    const texts = forget.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
+    const passage = forgetPassageMatcher(scope, texts, { failClosed: false });
+    const preparedPassage = forgetPassageMatcher(scope, texts);
+    /** @type {Map<string, number[]>} */
+    const candidates = new Map();
+    for (const [position, { id }] of batch.entries()) {
+      const positions = candidates.get(id);
+      if (positions) positions.push(position);
+      else candidates.set(id, [position]);
+    }
+    const denials = [];
+    for (const [id, positions] of candidates) {
+      const archived = readRawRow(db, scope, session, id)?.message;
+      if (archived) {
+        if (forgetPolicy?.hides(archived)) denials.push(id);
+        continue;
+      }
+      const prepared = positions.map(position => batch[position].content);
+      const copies = [...new Set([...prepared, ...positions.map(position => originals?.[position] ?? batch[position].content)])];
+      if (positions.some(position => forgotten.has(position)) || copies.some(content => passage?.(content))) {
+        denials.push(id);
+        continue;
+      }
+      const verdicts = copies.map(content => importTextVerdict(forget, content));
+      if (verdicts.includes(true)) denials.push(id);
+      else if (verdicts.includes("ineligible")) return 0;
+      else if (prepared.some(content => preparedPassage?.(content))) denials.push(id);
+    }
+    const denyForgotten = receiptSourceDenier(db, scope, true);
+    return denials.filter(id => denyForgotten(session, id)).length;
   }
 
   /** @param {Connection} db @param {Scope} scope @param {DocumentCardSourceMessage} source */

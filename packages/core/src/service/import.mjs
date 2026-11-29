@@ -209,30 +209,41 @@ export function importRawMethod({ storage }) {
   /** @param {import("../ports/index.d.ts").Tx} tx @param {import("../ports/index.d.ts").Scope} scope
    * @param {{message: CaptureMessage, originalContent: string}[]} messages
    * @param {import("../ports/privacy.d.ts").SuppressionSnapshot["passages"]} passages
-   * @param {ReturnType<typeof captureTextWithholding>} [allText]
+   * @param {ReturnType<typeof captureTextWithholding>} allText
    */
   async function importTextPositions(tx, scope, messages, passages, allText) {
     const forgetPassages = passages.filter(({ fact }) => fact.origin === "forget");
     const forgetText = captureTextWithholding(forgetPassages, scope);
-    const originalOnly = !allText && captureTextWithholding(forgetPassages, scope, { failClosed: false });
     const key = messages.length && capabilities.fingerprintKey &&
-        ((!allText?.legacyKeyUnavailable && allText?.matches) || (!forgetText.legacyKeyUnavailable && forgetText.matches))
+        ((!allText.legacyKeyUnavailable && allText.matches) || (!forgetText.legacyKeyUnavailable && forgetText.matches))
       ? await (keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(scope.owner)) : null;
     const verdicts = await Promise.all(messages.map(async ({ message, originalContent }) => {
       // Fail closed for every position when the forget-only legacy key is unavailable.
-      let forgotten = forgetText.legacyKeyUnavailable ||
-        await forgetText.matches?.(allText ? originalContent : message.content, message.content, key);
-      if (!forgotten && originalOnly && originalContent !== message.content) {
-        forgotten = await originalOnly.matches?.(originalContent, message.content, key).catch(() => false);
-      }
-      const withheld = forgotten || allText?.legacyKeyUnavailable ||
-        await allText?.matches?.(originalContent, message.content, key);
+      const forgotten = forgetText.legacyKeyUnavailable ||
+        await forgetText.matches?.(originalContent, message.content, key);
+      const withheld = forgotten || allText.legacyKeyUnavailable ||
+        await allText.matches?.(originalContent, message.content, key);
       return { forgotten, withheld };
     }));
     return {
       withheld: verdicts.flatMap((verdict, position) => verdict.withheld ? [position] : []),
       forgotten: verdicts.flatMap((verdict, position) => verdict.forgotten ? [position] : []),
     };
+  }
+
+  /** @param {import("../ports/index.d.ts").Scope} scope
+   * @param {{message: CaptureMessage, originalContent: string}[]} messages
+   * @param {import("../ports/privacy.d.ts").SuppressionSnapshot["passages"]} passages
+   */
+  async function definiteForgetPositions(scope, messages, passages) {
+    // The adapter owns the archived-row, keyed and fail-closed verdicts for a refused write.
+    const { matches } = captureTextWithholding(passages.filter(({ fact }) => fact.origin === "forget"),
+      scope, { failClosed: false });
+    if (!matches) return [];
+    const verdicts = await Promise.all(messages.map(async ({ message: { content }, originalContent }) =>
+      await matches(content, content, null) ||
+      (originalContent !== content && await matches(originalContent, content, null))));
+    return verdicts.flatMap((matched, position) => matched ? [position] : []);
   }
 
   return async (input, inputSessions) => {
@@ -273,8 +284,7 @@ export function importRawMethod({ storage }) {
             }
             let forgotten;
             try {
-              forgotten = textSnapshot === null ? [] :
-                (await importTextPositions(tx, scope, messages, textSnapshot.passages)).forgotten;
+              forgotten = textSnapshot === null ? [] : await definiteForgetPositions(scope, messages, textSnapshot.passages);
             } catch {
               throw refusal;
             }

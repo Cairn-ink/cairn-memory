@@ -383,3 +383,24 @@ test("SQLite refused Raw import forwards a NUL-padded original without denying t
   assert.equal(await visible(), 2);
   assert.deepEqual(await state(importScope), before);
 });
+
+for (const matches of [true, false]) {
+  test(`SQLite refused import with a missing shingle key and ${matches ? "an original SHA match" : "no definite match"}`, async t => {
+    const { storage, state } = await open(t);
+    const sentence = "Keep the door shut!";
+    const fact = { ...importScope, kind: "text", origin: "forget", mode: "full" };
+    await seedFact(storage, { ...fact, actionId: "shingles",
+      text: { digests: [await hostedV1Digest("An unrelated sentence.")], keyId: "retired", shingles: ["0".repeat(64)] } });
+    await seedFact(storage, { ...fact, actionId: "digest", text: { digests: [await hostedV1Digest(sentence)] } });
+    const before = await state(importScope);
+    const api = service({ ...storage,
+      suppressions: { ...storage.suppressions, async snapshot() { throw new AdapterCoreError("ineligible"); } },
+    });
+    const content = matches ? `Before．${sentence} After.` : "An ordinary turn.";
+    await assert.rejects(api.importRawMessages(importScope, [{ ...importSession, messages: [{ ...importTarget, content }] }]),
+      { code: "ineligible", message: "ineligible" });
+    const after = await state(importScope);
+    assert.deepEqual(after.archive, before.archive);
+    assert.equal(after.denials.length, before.denials.length + Number(matches));
+  });
+}

@@ -182,8 +182,8 @@ async function readImportedRows(query, { scope, client, sessionId }, ids) {
 /** @param {Session} source @param {readonly CaptureMessage[]} batch
  * @param {Set<number>} forgotten @param {ReturnType<typeof forgottenSourceFilter>} denies
  * @param {Map<string, number[]>} candidates @param {Awaited<ReturnType<typeof readImportedRows>>} storedById
- * @param {readonly string[]} [originals] */
-async function findImportDenials({ client, sessionId }, batch, forgotten, denies, candidates, storedById, originals) {
+ * @param {{ originals?: readonly string[] | undefined }} [refused] */
+async function findImportDenials({ client, sessionId }, batch, forgotten, denies, candidates, storedById, refused) {
   const deniedSources = [];
   for (const [messageId, copies] of candidates) {
     const address = { client, sessionId, messageId };
@@ -194,12 +194,20 @@ async function findImportDenials({ client, sessionId }, batch, forgotten, denies
       if (await denies?.({ ...address, content, occurredAtMs })) deniedSources.push(address);
       continue;
     }
+    if (refused) {
+      const checks = copies.flatMap(position => {
+        const { content, occurredAtMs } = batch[position];
+        const original = refused.originals?.[position];
+        const copy = { ...address, content, occurredAtMs };
+        return [{ copy, original: false }, ...(original !== undefined && original !== content ?
+          [{ copy: { ...copy, content: original }, original: true }] : [])];
+      });
+      if (copies.some(position => forgotten.has(position)) || await denies?.matchesCopies(checks)) deniedSources.push(address);
+      continue;
+    }
     for (const position of copies) {
       const { content, occurredAtMs } = batch[position];
-      const original = originals?.[position];
-      if (forgotten.has(position) || await denies?.({ ...address, content, occurredAtMs }) ||
-          (original !== undefined && original !== content &&
-            await denies?.({ ...address, content: original, occurredAtMs }, true))) {
+      if (forgotten.has(position) || await denies?.({ ...address, content, occurredAtMs })) {
         deniedSources.push(address);
         break;
       }
@@ -359,7 +367,7 @@ export function createPostgresRawPorts(options) {
           const storedById = await readImportedRows(query, source, [...candidates.keys()]);
           let sources;
           try {
-            sources = await findImportDenials(source, batch, forgotten, denies, candidates, storedById, originals);
+            sources = await findImportDenials(source, batch, forgotten, denies, candidates, storedById, { originals });
           } catch {
             // The key failure precedes all writes. Let core roll back with its earlier refusal.
             return { error: new CoreError("fingerprint_unavailable") };

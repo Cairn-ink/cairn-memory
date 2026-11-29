@@ -294,50 +294,104 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     let key;
     /** @type {ReturnType<NonNullable<FingerprintKeyProvider["retainedDigesters"]>> | undefined} */
     let retained;
-    /** @param {string} content @param {boolean} [failClosed] */
-    return async (content, failClosed = true) => {
+    return async (/** @type {string} */ content) => {
       if (!facts.length) return false;
       try {
         const prepared = prepareMessageContent(cleanContent(content));
         const digesters = await (retained ??= keys.retainedDigesters?.(tx.owner));
-        if (!digesters?.length && (legacyKeyUnavailable || !prepared)) return failClosed && legacyKeyUnavailable;
+        if (!digesters?.length && (legacyKeyUnavailable || !prepared)) return legacyKeyUnavailable;
         const activeKey = await (key ??= keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(tx.owner));
         const evidence = await fingerprintMemoryPassages(content, prepared, activeKey, undefined, digesters);
         const verdict = passageWithholding(evidence, facts);
-        return verdict === true || (failClosed && verdict === "ineligible");
+        return verdict !== false;
       } catch {
-        return failClosed;
+        return true;
       }
     };
   }
 
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {Session} session
    * @param {readonly CaptureMessage[]} batch @param {ReadonlySet<number>} forgotten @param {StoredFact[]} facts
-   * @param {readonly string[]} [originals]
    */
-  async function recordImportDenials(tx, state, scope, session, batch, forgotten, facts, originals) {
+  async function recordImportDenials(tx, state, scope, session, batch, forgotten, facts) {
     const forget = facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
     if (!forget.length && !forgotten.size) return 0;
     const withholds = forget.length ? rawWithholds(scope, forget) : undefined;
     const texts = forget.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
     const forgetTextBlocked = importTextFilter(tx, texts);
-    const passage = originals && forgetPassageMatcher(scope, texts, { failClosed: false });
-    /** @param {string} content */
-    const matchesCopy = async content => passage?.(content) || await forgetTextBlocked(content);
     const decided = new Set();
     let denied = 0;
     // A retained row decides for its address after the full batch.
     for (const [position, { id: messageId, content }] of batch.entries()) {
       if (decided.has(messageId)) continue;
       const archived = state.rawRows.get(rawId(scope, session, messageId));
-      const original = originals?.[position];
-      const hide = archived ? await withholds?.(archived) : forgotten.has(position) ||
-        await matchesCopy(content) || (original !== undefined && original !== content &&
-          (passage?.(original) || await forgetTextBlocked(original, false)));
+      const hide = archived ? await withholds?.(archived) : forgotten.has(position) || await forgetTextBlocked(content);
       if (archived || hide) decided.add(messageId);
       if (hide && denyForgottenSource(state, scope.namespace, { ...session, messageId })) denied++;
     }
     return denied;
+  }
+
+  /** @param {Tx} tx @param {State} state @param {Scope} scope @param {Session} session
+   * @param {readonly CaptureMessage[]} batch @param {ReadonlySet<number>} forgotten @param {StoredFact[]} facts
+   * @param {readonly string[]} [originals]
+   */
+  async function recordRefusedImportDenials(tx, state, scope, session, batch, forgotten, facts, originals) {
+    const forget = facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
+    if (!forget.length && !forgotten.size) return 0;
+    const withholds = forget.length ? rawWithholds(scope, forget) : undefined;
+    const texts = forget.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
+    const passage = forgetPassageMatcher(scope, texts, { failClosed: false });
+    const preparedPassage = forgetPassageMatcher(scope, texts);
+    /** @type {Promise<[Awaited<ReturnType<FingerprintKeyProvider["userKey"]>>,
+     * Awaited<ReturnType<NonNullable<FingerprintKeyProvider["retainedDigesters"]>>> | undefined]> | undefined} */
+    let activeKeys;
+    /** @param {string} content @param {boolean} keyless */
+    async function match(content, keyless) {
+      try {
+        const prepared = prepareMessageContent(cleanContent(content));
+        const [key, digesters] = keyless ? [null, undefined] : await (activeKeys ??= Promise.all([
+          Promise.resolve().then(() => keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(tx.owner)),
+          Promise.resolve().then(() => keys.retainedDigesters?.(tx.owner)),
+        ]));
+        return passageWithholding(await fingerprintMemoryPassages(content, prepared, key, undefined, digesters), texts);
+      } catch {
+        return "ineligible";
+      }
+    }
+
+    /** @type {Map<string, number[]>} */
+    const candidates = new Map();
+    for (const [position, { id }] of batch.entries()) {
+      const positions = candidates.get(id);
+      if (positions) positions.push(position);
+      else candidates.set(id, [position]);
+    }
+    const denials = [];
+    for (const [messageId, positions] of candidates) {
+      const archived = state.rawRows.get(rawId(scope, session, messageId));
+      if (archived) {
+        if (await withholds?.(archived)) denials.push(messageId);
+        continue;
+      }
+      if (positions.some(position => forgotten.has(position))) {
+        denials.push(messageId);
+        continue;
+      }
+      if (!texts.length) continue;
+      const prepared = positions.map(position => batch[position].content);
+      const copies = [...new Set([...prepared, ...positions.map(position => originals?.[position] ?? batch[position].content)])];
+      if (copies.some(content => passage?.(content)) ||
+          (await Promise.all(copies.map(content => match(content, true)))).includes(true)) {
+        denials.push(messageId);
+        continue;
+      }
+      const keyedVerdicts = await Promise.all(copies.map(content => match(content, false)));
+      if (keyedVerdicts.includes(true)) denials.push(messageId);
+      else if (keyedVerdicts.includes("ineligible")) return 0;
+      else if (prepared.some(content => preparedPassage?.(content))) denials.push(messageId);
+    }
+    return denials.filter(messageId => denyForgottenSource(state, scope.namespace, { ...session, messageId })).length;
   }
 
   /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {string} [sessionKeyHash] */
@@ -751,7 +805,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
         return async (getState, _markDirty, run) => {
           if (!batch.length) return { denied: 0 };
           const state = getState();
-          const denied = await recordImportDenials(tx, state, selection, admission, batch, forgotten,
+          const denied = await recordRefusedImportDenials(tx, state, selection, admission, batch, forgotten,
             scopedFacts(state, selection), originals);
           for (let i = 0; i < denied; i++) {
             advanceInspectEpoch(state, selection.namespace);

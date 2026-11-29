@@ -205,12 +205,9 @@ export function forgottenSourceFilter(scope, facts, keys) {
     fact.kind === "text" && fact.origin === "forget" && (fact.namespace ?? null) === scope.namespace);
   if (!forget.length) return undefined;
   const verdict = createRawFactVerdict(scope, forget, keys);
-  /** @param {Parameters<SourceMatch>[0]} source @param {boolean} [positiveOnly] */
-  const denies = async (source, positiveOnly = false) => {
-    const result = await verdict(source, positiveOnly);
-    return positiveOnly ? result === "withheld" : result !== "visible";
-  };
-  return denies;
+  /** @param {Parameters<SourceMatch>[0]} source */
+  const denies = async source => (await verdict(source)) !== "visible";
+  return Object.assign(denies, { matchesCopies: verdict.matchesCopies });
 }
 
 /** @param {Query} query @param {Scope} scope @param {readonly StoredFact[]} facts @param {ReadKeys} keys
