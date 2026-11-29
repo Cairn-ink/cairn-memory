@@ -32,6 +32,13 @@ async function hasDeferredCutover(root, descriptor) {
     throw localFilesystemError(error);
   }
 }
+// The refusal for a descriptor that changed under the lock: the pending or
+// interrupted cutover message when one applies, otherwise recovery.
+async function pendingRefusal(root, current) {
+  if (!current?.migration?.cutover) return 'local_recovery_required';
+  const { pendingCutover } = await import('./local-cutover-command.mjs');
+  return await pendingCutover(root, current) ?? 'local_recovery_required';
+}
 async function absentCutoverStore(path) {
   try {
     if (resolve(path) !== path || await exists(path) || /^\.cairn-(?:cutover|retired)-/u.test(basename(path))) return false;
@@ -270,8 +277,9 @@ export async function routeLocalMode(options, selection, context) {
     const selected = clientNames.filter(client => descriptor.clients[client] && (!selection.client || selection.client === client));
     if (!selected.length) throw new SetupError('local_option_invalid', 2);
     await withLocalLock(detection.root, async onChild => {
-      const current = await readDescriptor(detection.root);
-      if (JSON.stringify(current) !== JSON.stringify(descriptor)) throw new SetupError('local_recovery_required', 2);
+      const current = await readDescriptor(detection.root, { allowV2: true });
+      // A cutover prepared while this command waited for the lock gets the pending refusal.
+      if (JSON.stringify(current) !== JSON.stringify(descriptor)) throw new SetupError(await pendingRefusal(detection.root, current), 2);
       await configureCapture(detection.root, current, selected, { ...context, onChild }, { enabled: options.localCapture });
     });
     return { handled: true, code: 0 };
@@ -612,7 +620,9 @@ async function uninstallLocal(options, selection, detection, context) {
   const root = await localRoot(env, { create: true });
   return withLocalLock(root, async onChild => {
     const active = detection.descriptor?.migration?.cutover;
-    let descriptor = detection.descriptorError ? null : await readDescriptor(root, { allowV2: !!active });
+    let descriptor = detection.descriptorError ? null : await readDescriptor(root, { allowV2: true });
+    // A cutover prepared while this command waited for the lock gets the pending refusal.
+    if (!active && descriptor?.version === 'cairn-local-installation-v2') throw new SetupError(await pendingRefusal(root, descriptor), 2);
     let activeTarget, activeDaemon, disableCapture;
     if (active) {
       if (JSON.stringify(descriptor) !== JSON.stringify(detection.descriptor)) throw new SetupError('local_recovery_required', 2);
