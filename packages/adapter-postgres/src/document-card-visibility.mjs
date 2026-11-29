@@ -306,7 +306,15 @@ export function createCardVisibility({
         fingerprintKey: active, ...(legacyFingerprint && { legacyFingerprint }) };
     }
 
-    const check = documentCardVisible.forRequest();
+    /** @type {ReturnType<typeof documentCardVisible.forRequest> | undefined} */
+    let verifyRequest;
+    /** @param {DocumentCardVisibilityInput} evidence */
+    function check(evidence) {
+      // The reader already captures one scope's facts and keys for all cards.
+      verifyRequest ??= documentCardVisible.forRequest(evidence);
+      const { card, memoryStates, sourceWithheld } = evidence;
+      return verifyRequest({ card, memoryStates, sourceWithheld });
+    }
 
     /** @param {CardWrite} card */
     async function visible(card) {
@@ -315,7 +323,7 @@ export function createCardVisibility({
       return (await check(evidence)).visible;
     }
 
-    /** @param {CardWrite} card @param {ReturnType<typeof documentCardVisible.forRequest>} [verify] */
+    /** @param {CardWrite} card @param {typeof check} [verify] */
     async function stored(card, verify = documentCardVisible) {
       // Draft records can predate Raw or the linked memories. Delivery requires
       // the stricter verdict even when the store can return a draft.

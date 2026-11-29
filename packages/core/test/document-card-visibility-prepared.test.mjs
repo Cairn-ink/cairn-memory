@@ -95,10 +95,11 @@ test("prepared visibility matches ordinary visibility across card, fact and cita
           for (const [status, sourceMemories, entries] of states) {
             const example = { ...card, origin, title, body: text, sourceMemories };
             if (origin === "router") Object.assign(example, { id: routed.card.id, sourceMessage, canonicalSessionKey });
-            const input = { ...shared, card: example, sourceWithheld: false, memoryStates: new Map(entries) };
+            const cardInput = { card: example, sourceWithheld: false, memoryStates: new Map(entries) };
             for (const definiteOnly of [false, true]) {
-              assert.deepEqual(await documentCardVisible(input, { definiteOnly, prepared, fingerprints }),
-                await documentCardVisible(input, { definiteOnly }), JSON.stringify([scenario, origin, title, text, status, definiteOnly]));
+              assert.deepEqual(await prepared.visible(cardInput, { definiteOnly, fingerprints }),
+                await documentCardVisible({ ...shared, ...cardInput }, { definiteOnly }),
+                JSON.stringify([scenario, origin, title, text, status, definiteOnly]));
             }
           }
         }
@@ -110,13 +111,13 @@ test("prepared visibility matches ordinary visibility across card, fact and cita
   }
 });
 
-test("prepared facts are guarded by request identity", async () => {
+test("prepared facts are bound to the request that supplied them", async () => {
   const textFacts = [await exact(body)];
   const input = inputWith({ textFacts });
   const prepared = prepareDocumentCardVisibility(request);
   for (const definiteOnly of [false, true]) {
     assert.deepEqual(await documentCardVisible(input, { definiteOnly }), withheld);
-    assert.deepEqual(await documentCardVisible(input, { definiteOnly, prepared }), withheld);
+    assert.deepEqual(await prepared.visible({ card: input.card, memoryStates: input.memoryStates }, { definiteOnly }), visible);
   }
 });
 
@@ -125,11 +126,12 @@ test("preparation preserves the verdict when only one mode can read the evidence
   Object.defineProperty(digests, "filter", { value() { throw new TypeError("Unusable filter"); } });
   const input = inputWith({ textFacts: [fact({ digests })] });
   const prepared = prepareDocumentCardVisibility(input);
+  const { card, memoryStates } = input;
   assert.deepEqual(await documentCardVisible(input), visible);
-  assert.deepEqual(await documentCardVisible(input, { definiteOnly: true, prepared }), visible);
+  assert.deepEqual(await prepared.visible({ card, memoryStates }, { definiteOnly: true }), visible);
 
   const unreadableThreshold = { ...inputWith(), get containmentThreshold() { throw new TypeError("Unusable threshold"); } };
-  assert.deepEqual(await documentCardVisible(unreadableThreshold, { prepared: prepareDocumentCardVisibility(request) }), visible);
+  assert.deepEqual(await prepareDocumentCardVisibility(unreadableThreshold).visible({ card, memoryStates }), visible);
 });
 
 test("fingerprint memo isolates key IDs and signing keys in both fingerprint kinds", async () => {
@@ -160,9 +162,9 @@ test("fingerprint memo isolates key IDs and signing keys in both fingerprint kin
 
 test("one memo handles title and body in both definiteOnly modes across a forget", async () => {
   const fingerprints = createDocumentCardFingerprintCache();
-  const check = (input, definiteOnly) => documentCardVisible(input, {
-    definiteOnly, fingerprints, prepared: prepareDocumentCardVisibility(input),
-  });
+  const check = (input, definiteOnly) => prepareDocumentCardVisibility(input).visible({
+    card: input.card, memoryStates: input.memoryStates,
+  }, { definiteOnly, fingerprints });
   const input = inputWith({ textFacts: [await exact("unrelated")] });
   assert.deepEqual(await check(input, false), visible);
   const ambiguous = { ...input, textFacts: [await exact(body, rotatedKey)] };

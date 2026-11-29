@@ -280,20 +280,30 @@ export async function visibleCardRefs(load, tx, selection, refs) {
     const selected = refs.filter(ref => ref.type === "card" && ref.namespace === namespace);
     if (!selected.length) continue;
     const inputs = await load(tx, { owner: selection.owner, namespace }, selected);
-    const check = documentCardVisible.forRequest();
+    const request = inputs.find(evidence => evidence !== null);
+    if (!request) continue;
+    const check = documentCardVisible.forRequest(request);
     for (const [i, evidence] of inputs.entries()) {
-      if (evidence && (!selection.clients || (evidence.card.sourceMessage && selection.clients.includes(evidence.card.sourceMessage.client))) &&
-          (await check(evidence)).visible) visible.push(selected[i]);
+      if (!evidence) continue;
+      const { card, memoryStates, sourceWithheld } = evidence;
+      if ((!selection.clients || (card.sourceMessage && selection.clients.includes(card.sourceMessage.client))) &&
+          (await check({ card, memoryStates, sourceWithheld })).visible) visible.push(selected[i]);
     }
   }
   return visible;
 }
 
 function fileableBatch() {
-  const check = documentCardVisible.forRequest();
+  /** @type {ReturnType<typeof documentCardVisible.forRequest> | undefined} */
+  let check;
   /** @param {DocumentCardVisibilityInput | null} input @param {CardWrite} card */
-  return async (input, card) => input !== null && card.stale.length === 0 && card.sourceMemories.every(({ id, revision }) => {
-    const memory = input.memoryStates.get(id);
-    return memory?.status === "visible" && memory.revision === revision;
-  }) && (await check(input)).visible;
+  return async (input, card) => {
+    if (!input || card.stale.length > 0 || !card.sourceMemories.every(({ id, revision }) => {
+      const memory = input.memoryStates.get(id);
+      return memory?.status === "visible" && memory.revision === revision;
+    })) return false;
+    // Each batch uses evidence from a single scoped input reader.
+    check ??= documentCardVisible.forRequest(input);
+    return (await check({ card: input.card, memoryStates: input.memoryStates, sourceWithheld: input.sourceWithheld })).visible;
+  };
 }

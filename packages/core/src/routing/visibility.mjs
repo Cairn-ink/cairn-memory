@@ -13,12 +13,12 @@ import { buildDocumentCard } from "./card.mjs";
 /** @import { ItemRef, Scope } from "../ports/common.d.ts" */
 /** @import { PassageFingerprint } from "../ports/privacy.d.ts" */
 /** @import { TextDigest, TextFact } from "../suppression-fact.mjs" */
-/** @import { DocumentCardFingerprintCache, DocumentCardHiddenReason, DocumentCardRowDropReason, DocumentCardSourceWithheldInput, DocumentCardStalenessInput, DocumentCardVisibility, DocumentCardVisibilityInput, DocumentCardVisibilityOptions, DocumentCardVisibilityRequest, LoadDocumentCardVisibility, PreparedDocumentCardVisibility, StaleReplacement, StaleReplacementInput } from "./visibility.mjs" */
+/** @import { DocumentCardFingerprintCache, DocumentCardHiddenReason, DocumentCardRowDropReason, DocumentCardSourceWithheldInput, DocumentCardStalenessInput, DocumentCardVisibility, DocumentCardVisibilityCardInput, DocumentCardVisibilityInput, DocumentCardVisibilityOptions, DocumentCardVisibilityRequest, LoadDocumentCardVisibility, PreparedDocumentCardVisibility, StaleReplacement, StaleReplacementInput } from "./visibility.mjs" */
 
 /** @param {unknown} value @returns {value is string} */
 const nonempty = (value) => typeof value === "string" && value.length > 0;
 
-/** @param {Scope | undefined} scope */
+/** @param {Scope | undefined} scope @returns {scope is Scope} */
 const validScope = (scope) => nonempty(scope?.owner) && (scope.namespace === null || nonempty(scope.namespace));
 
 /** @param {unknown} value @returns {value is number} */
@@ -32,15 +32,15 @@ const hidden = (reason) => ({ visible: false, reason });
 /** @param {TextDigest} digest */
 const isLegacyMac = (digest) => digest.alg === "hmac" && digest.pipeline !== "core";
 
-/** @param {LegacyFingerprint} input @returns {Promise<LegacyFingerprint | null>} */
-async function readLegacyFingerprint(input) {
+/** @param {LegacyFingerprint} input @returns {LegacyFingerprint | null} */
+function snapshotLegacyFingerprint(input) {
   const { field } = snapshotReader();
   const labels = validateFingerprintLabels(field(input, "labels"));
   const key = field(input, "key");
   if (!key || typeof key !== "object" || Array.isArray(key)) return null;
   const id = field(key, "id");
   if (typeof id !== "string" || !/^[0-9a-f]{16}$/u.test(id)) return null;
-  const signingKey = await validateFingerprintSigningKey(field(key, "signingKey"));
+  const signingKey = /** @type {CryptoKey} */ (field(key, "signingKey"));
   return { key: { id, signingKey }, labels };
 }
 
@@ -102,6 +102,30 @@ function fingerprintText(text, key, legacy) {
 /** @type {WeakMap<DocumentCardFingerprintCache, FingerprintText>} */
 const fingerprintCaches = new WeakMap();
 const fingerprintVersions = Object.values(PRIVACY_REDACTION_VERSIONS);
+const keyProperties = /** @type {const} */ (["type", "extractable", "algorithm", "usages"]);
+
+/** @param {CryptoKey} key */
+function signingKeyProperties(key) {
+  const prototype = Object.getPrototypeOf(key);
+  if (!prototype) throw new TypeError("Missing signing key prototype");
+  const getters = keyProperties.map(property => {
+    const getter = Object.getOwnPropertyDescriptor(prototype, property)?.get;
+    if (!getter || Object.hasOwn(key, property)) throw new TypeError("Unexpected signing key properties");
+    return getter;
+  });
+  const { type, extractable, algorithm, usages } = key;
+  const { name, hash, length } = /** @type {HmacKeyAlgorithm} */ (algorithm);
+  return { prototype, getters, values: JSON.stringify([type, extractable, name, hash.name, length, [...usages].sort()]) };
+}
+
+/** @typedef {ReturnType<typeof signingKeyProperties> | null} SigningKeyProperties */
+
+/** @param {SigningKeyProperties} left @param {SigningKeyProperties} right */
+function sameSigningProperties(left, right) {
+  if (!left || !right) return left === right;
+  return left.values === right.values && left.prototype === right.prototype &&
+    left.getters.every((getter, index) => getter === right.getters[index]);
+}
 
 /** @param {string} text */
 function hashCardText(text) {
@@ -119,7 +143,7 @@ function hashCardText(text) {
 export function createDocumentCardFingerprintCache({ maxEntries = 10_000 } = {}) {
   if (!Number.isSafeInteger(maxEntries) || maxEntries < 1) throw new CoreError("invalid_input");
   const cache = /** @type {DocumentCardFingerprintCache} */ (Object.freeze({}));
-  /** @type {Map<string, PassageFingerprint[]>} */
+  /** @type {Map<string, { passages: PassageFingerprint[]; properties: SigningKeyProperties }>} */
   const entries = new Map();
   /** @type {WeakMap<CryptoKey, number>} */
   const signingKeys = new WeakMap();
@@ -128,38 +152,56 @@ export function createDocumentCardFingerprintCache({ maxEntries = 10_000 } = {})
     const active = legacy?.key ?? key;
     const labels = legacy?.labels ?? coreFingerprintLabels;
     let identity;
+    let id = null;
+    let signingKey = null;
+    let signingIdentity = null;
+    /** @type {SigningKeyProperties} */
+    let properties = null;
     try {
-      let signingIdentity = null;
+      const textHash = await hashCardText(text);
       if (active != null) {
         const { field } = snapshotReader();
-        const id = field(active, "id");
-        const signingKey = /** @type {CryptoKey} */ (field(active, "signingKey"));
+        id = field(active, "id");
+        signingKey = /** @type {CryptoKey} */ (field(active, "signingKey"));
         // Unusual keys still use the original fingerprint path.
         if (typeof id !== "string" || !signingKey || typeof signingKey !== "object" ||
             active.id !== id || active.signingKey !== signingKey) return fingerprintText(text, key, legacy);
+        properties = signingKeyProperties(signingKey);
         signingIdentity = signingKeys.get(signingKey);
         if (signingIdentity === undefined) {
           signingIdentity = ++nextSigningKey;
           signingKeys.set(signingKey, signingIdentity);
         }
-        // Bind the lookup and signing to the same captured key.
-        key = { id, signingKey };
-        if (legacy) legacy = { key, labels };
       }
-      identity = JSON.stringify([legacy ? "legacy" : "core", active == null ? null : key?.id, signingIdentity,
-        labels.keyIdDomain, labels.legacyExactPrefix, labels.shingleKeyPrefix, fingerprintVersions, await hashCardText(text)]);
+      identity = JSON.stringify([legacy ? "legacy" : "core", id, signingIdentity,
+        labels.keyIdDomain, labels.legacyExactPrefix, labels.shingleKeyPrefix, fingerprintVersions, textHash]);
     } catch {
       return fingerprintText(text, key, legacy);
     }
+    const sameSigningKey = () => !signingKey || (active?.id === id && active.signingKey === signingKey &&
+      sameSigningProperties(signingKeyProperties(signingKey), properties));
     const cached = entries.get(identity);
-    if (cached) {
-      entries.delete(identity);
-      entries.set(identity, cached);
-      return cached;
+    if (cached && sameSigningProperties(cached.properties, properties)) {
+      try {
+        // A native HMAC probe also checks that the runtime can still use this key.
+        if (signingKey) await validateFingerprintSigningKey(signingKey);
+        if (sameSigningKey()) {
+          entries.delete(identity);
+          entries.set(identity, cached);
+          return cached.passages;
+        }
+      } catch {
+        // Recompute to preserve the ordinary result if the probe fails.
+      }
     }
     const passages = await fingerprintText(text, key, legacy);
+    try {
+      if (!sameSigningKey()) return passages;
+    } catch {
+      return passages;
+    }
     entries.delete(identity);
-    entries.set(identity, passages);
+    entries.set(identity, { passages, properties });
     if (entries.size > maxEntries) {
       const oldest = entries.keys().next();
       if (!oldest.done) entries.delete(oldest.value);
@@ -169,29 +211,34 @@ export function createDocumentCardFingerprintCache({ maxEntries = 10_000 } = {})
   return cache;
 }
 
-/** @typedef {{ request: DocumentCardVisibilityRequest; scope: Scope;
- *   plans: Promise<Awaited<ReturnType<typeof prepareTextPlans>>> }} PreparedRequest */
-/** @type {WeakMap<PreparedDocumentCardVisibility, PreparedRequest>} */
-const preparedRequests = new WeakMap();
+/** @typedef {{ scope: Scope; plans: ReturnType<typeof prepareTextPlans> }} PreparedRequest */
 
 /** @param {DocumentCardVisibilityRequest} request @returns {PreparedDocumentCardVisibility} */
 export function prepareDocumentCardVisibility(request) {
-  const prepared = /** @type {PreparedDocumentCardVisibility} */ (Object.freeze({}));
+  /** @type {PreparedRequest | undefined} */
+  let snapshot;
   try {
-    const { requestedScope, textFacts, fingerprintKey, legacyFingerprint, containmentThreshold } = request;
-    const snapshot = { requestedScope, textFacts, fingerprintKey, legacyFingerprint, containmentThreshold };
+    const { requestedScope } = request;
     const scope = { owner: requestedScope.owner, namespace: requestedScope.namespace };
-    preparedRequests.set(prepared, { request: snapshot, scope, plans: prepareTextPlans(snapshot, scope) });
-  } catch {
-    // A request whose fields cannot be read is checked by the ordinary path.
-  }
-  return prepared;
+    snapshot = { scope, plans: prepareTextPlans(request, scope) };
+  } catch { /* A missing scope has no definite verdict. */ }
+  return Object.freeze({
+    /** @type {PreparedDocumentCardVisibility["visible"]} */
+    visible(input, options) {
+      return snapshot ? evaluateCardVisibility(input, options, snapshot) : Promise.resolve(hidden("uncertain"));
+    },
+  });
 }
 
 /** @param {DocumentCardVisibilityInput} input @param {DocumentCardVisibilityOptions} [options]
  * @returns {Promise<DocumentCardVisibility>} */
-export async function documentCardVisible(input, { definiteOnly = false, prepared, fingerprints } = {}) {
-  const request = prepared && preparedRequests.get(prepared);
+export function documentCardVisible(input, options) {
+  return evaluateCardVisibility(input, options);
+}
+
+/** @param {DocumentCardVisibilityCardInput & Partial<DocumentCardVisibilityRequest>} input
+ * @param {DocumentCardVisibilityOptions} [options] @param {PreparedRequest} [request] */
+async function evaluateCardVisibility(input, { definiteOnly = false, fingerprints } = {}, request) {
   const memo = (fingerprints && fingerprintCaches.get(fingerprints)) || fingerprintText;
   const verdict = await readCardVisibility(input, false, request, memo);
   if (!definiteOnly || verdict.visible) return verdict;
@@ -206,27 +253,31 @@ export async function documentCardVisible(input, { definiteOnly = false, prepare
 }
 
 // Let packaged adapters use their existing audited routing import for batches.
-documentCardVisible.forRequest = function forRequest() {
+documentCardVisible.forRequest = function forRequest(/** @type {DocumentCardVisibilityRequest} */ request) {
   /** @type {PreparedDocumentCardVisibility | undefined} */
   let prepared;
   /** @type {DocumentCardFingerprintCache | undefined} */
   let fingerprints;
-  /** @param {DocumentCardVisibilityInput} input */
+  /** @param {DocumentCardVisibilityCardInput} input */
   return input => {
     const origin = input.card?.origin;
-    if (origin !== "import" && origin !== "manual") return documentCardVisible(input);
-    prepared ??= prepareDocumentCardVisibility(input);
+    if (origin !== "import" && origin !== "manual") {
+      return documentCardVisible({ ...input, requestedScope: request.requestedScope });
+    }
+    prepared ??= prepareDocumentCardVisibility(request);
     fingerprints ??= createDocumentCardFingerprintCache();
-    return documentCardVisible(input, { prepared, fingerprints });
+    return prepared.visible(input, { fingerprints });
   };
 };
 
-/** @param {DocumentCardVisibilityInput} input @param {boolean} definiteOnly
+/** @param {DocumentCardVisibilityCardInput & Partial<DocumentCardVisibilityRequest>} input @param {boolean} definiteOnly
  * @param {PreparedRequest | undefined} request @param {FingerprintText} memo
  * @returns {Promise<DocumentCardVisibility>} */
 async function readCardVisibility(input, definiteOnly, request, memo) {
   try {
-    const { card, requestedScope, memoryStates, sourceWithheld } = input;
+    const { card } = input;
+    const requestedScope = request ? request.scope : input.requestedScope;
+    const { memoryStates, sourceWithheld } = input;
     const { field, array } = snapshotReader();
     if (!nonempty(card?.id) || !validScope(card.scope) || !validScope(requestedScope)) return hidden("uncertain");
     if (card.scope.owner !== requestedScope.owner || card.scope.namespace !== requestedScope.namespace) {
@@ -301,13 +352,21 @@ async function readCardVisibility(input, definiteOnly, request, memo) {
   }
 }
 
+/** @param {DocumentCardVisibilityRequest["textFacts"]} textFacts @param {Scope} scope */
+function validateScopedTextFacts(textFacts, scope) {
+  const facts = snapshotReader().array(textFacts, validateSuppressionFact);
+  return facts?.every(fact => fact.kind === "text" && fact.owner === scope.owner &&
+    (fact.namespace ?? null) === scope.namespace) ? facts : null;
+}
+
 /** @param {Pick<DocumentCardVisibilityRequest, "textFacts" | "legacyFingerprint">} request @param {Scope} scope */
 async function readTextFacts({ textFacts, legacyFingerprint }, scope) {
-  const facts = snapshotReader().array(textFacts, validateSuppressionFact);
-  if (!facts?.every(fact => fact.kind === "text") ||
-      facts.some(fact => fact.owner !== scope.owner || (fact.namespace ?? null) !== scope.namespace)) return null;
-  const legacy = legacyFingerprint === undefined ? undefined : await readLegacyFingerprint(legacyFingerprint);
-  return legacy === null ? null : { facts, legacy };
+  const facts = validateScopedTextFacts(textFacts, scope);
+  if (!facts) return null;
+  const legacy = legacyFingerprint === undefined ? undefined : snapshotLegacyFingerprint(legacyFingerprint);
+  if (legacy === null) return null;
+  if (legacy) await validateFingerprintSigningKey(legacy.key.signingKey);
+  return { facts, legacy };
 }
 
 /** @param {readonly TextFact[]} facts @param {LegacyFingerprint | undefined} legacy @param {boolean} definiteOnly */
@@ -350,57 +409,52 @@ function textMatchPlan(split, prepared, threshold) {
 }
 
 /** @param {DocumentCardVisibilityRequest} request @param {Scope} scope */
-async function prepareTextPlans(request, scope) {
+function prepareTextPlans(request, scope) {
   try {
-    const evidence = await readTextFacts(request, scope);
-    if (!evidence) return null;
-    const { facts, legacy } = evidence;
-    /** @param {boolean} definiteOnly */
-    function mode(definiteOnly) {
+    const { textFacts, fingerprintKey, legacyFingerprint } = request;
+    const facts = validateScopedTextFacts(textFacts, scope);
+    if (!facts) return null;
+    const legacy = legacyFingerprint === undefined ? undefined : snapshotLegacyFingerprint(legacyFingerprint);
+    if (legacy === null) return null;
+    const mode = (/** @type {boolean} */ definiteOnly) => {
       try {
-        return textMatchPlan(splitTextFacts(facts, legacy, definiteOnly), true, request.containmentThreshold);
+        const split = splitTextFacts(facts, legacy, definiteOnly);
+        return textMatchPlan(split, true, split?.legacyFacts.length ? request.containmentThreshold : undefined);
       } catch {
         return undefined;
       }
+    };
+    const normal = mode(false), definite = mode(true);
+    let key = null;
+    try {
+      if (fingerprintKey != null) key = { id: fingerprintKey.id, signingKey: fingerprintKey.signingKey };
+    } catch {
+      // Key fields are only needed when computing core fingerprints.
+      return { legacy, normal, definite, get key() { throw new TypeError("Unreadable fingerprint key"); } };
     }
-    return { legacy, normal: mode(false), definite: mode(true) };
+    return { legacy, normal, definite, key };
   } catch {
     return null;
   }
 }
 
-/**
- * @param {DocumentCardVisibilityInput} input
- * @param {PreparedRequest} request
- * @param {DocumentCardVisibilityRequest["textFacts"]} textFacts
- * @param {DocumentCardVisibilityRequest["fingerprintKey"]} fingerprintKey
- * @param {LegacyFingerprint | undefined} legacyFingerprint
- */
-function matchesPreparedRequest(input, request, textFacts, fingerprintKey, legacyFingerprint) {
-  try {
-    return input.requestedScope === request.request.requestedScope && textFacts === request.request.textFacts &&
-      fingerprintKey === request.request.fingerprintKey && legacyFingerprint === request.request.legacyFingerprint &&
-      input.containmentThreshold === request.request.containmentThreshold;
-  } catch {
-    return false;
-  }
-}
-
-/** @param {DocumentCardVisibilityInput} input @param {boolean} definiteOnly
+/** @param {DocumentCardVisibilityCardInput & Partial<DocumentCardVisibilityRequest>} input @param {boolean} definiteOnly
  * @param {PreparedRequest | undefined} request @param {FingerprintText} memo
  * @returns {Promise<DocumentCardVisibility>} */
 async function authoredTextVisibility(input, definiteOnly, request, memo) {
   try {
-    const { card: { title, body, scope }, textFacts, fingerprintKey, legacyFingerprint } = input;
+    const { card: { title, body, scope } } = input;
     if ((title !== null && typeof title !== "string") || typeof body !== "string") return hidden("uncertain");
-    let legacy, plan;
-    if (request && matchesPreparedRequest(input, request, textFacts, fingerprintKey, legacyFingerprint) &&
-        scope.owner === request.scope.owner && scope.namespace === request.scope.namespace) {
-      const plans = await request.plans;
+    let legacy, plan, fingerprintKey;
+    if (request) {
+      const { plans } = request;
       if (!plans) return hidden("uncertain");
       legacy = plans.legacy;
+      if (legacy) await validateFingerprintSigningKey(legacy.key.signingKey);
       plan = definiteOnly ? plans.definite : plans.normal;
     } else {
+      const { textFacts, fingerprintKey: key, legacyFingerprint } = input;
+      fingerprintKey = key;
       const evidence = await readTextFacts({ textFacts, legacyFingerprint }, scope);
       if (!evidence) return hidden("uncertain");
       legacy = evidence.legacy;
@@ -418,6 +472,7 @@ async function authoredTextVisibility(input, definiteOnly, request, memo) {
       if (match === "ineligible") uncertain = true;
     }
     if (plan.core) {
+      if (request?.plans) fingerprintKey = request.plans.key;
       const passages = await Promise.all(texts.map(text => memo(text, fingerprintKey)));
       const match = plan.core(passages.flat());
       if (match === true || (!definiteOnly && match === "ineligible")) return hidden("text_withheld");

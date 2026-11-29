@@ -273,12 +273,19 @@ export function createCardVisibility(buildInput) {
 
   /** @param {Tx} tx @param {State} state @param {Scope} scope */
   function forScope(tx, state, scope) {
+    /** @param {CardWrite} card @param {boolean} [requireRaw] */
+    const current = (card, requireRaw) => visible(tx, state, scope, card, requireRaw);
+    // A write in the same transaction can change suppression between cards.
+    if (!tx.readOnly) return current;
     const inputFor = buildInput.forScope(tx, state, scope);
-    const check = documentCardVisible.forRequest();
+    /** @type {ReturnType<typeof documentCardVisible.forRequest> | undefined} */
+    let check;
     /** @param {CardWrite} card @param {boolean} [requireRaw] */
     return async (card, requireRaw) => {
       const input = await inputFor(card, requireRaw);
-      return input !== null && (await check(input)).visible;
+      if (!input) return false;
+      check ??= documentCardVisible.forRequest(input);
+      return (await check({ card: input.card, memoryStates: input.memoryStates, sourceWithheld: input.sourceWithheld })).visible;
     };
   }
 

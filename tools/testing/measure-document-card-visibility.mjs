@@ -6,7 +6,7 @@ import {
 } from "../../packages/core/src/index.mjs";
 import { coreFingerprintLabels } from "../../packages/core/src/privacy/fingerprint.mjs";
 import {
-  buildDocumentCard, createDocumentCardFingerprintCache, documentCardVisible, prepareDocumentCardVisibility,
+  buildDocumentCard, createDocumentCardFingerprintCache, prepareDocumentCardVisibility,
 } from "../../packages/core/src/routing/index.mjs";
 
 const baselineRoot = process.argv[2];
@@ -60,14 +60,14 @@ for (let index = 0; index < 500; index++) {
       { digests: [digest], keyId: key.id, shingles: await passageShingles(text, key, domains) } });
 }
 
-async function measure(check, request, optimized) {
+async function measure(request, optimized) {
   const start = process.cpuUsage();
-  const options = optimized ? {
-    prepared: prepareDocumentCardVisibility(request), fingerprints: createDocumentCardFingerprintCache(),
-  } : undefined;
+  const prepared = optimized ? prepareDocumentCardVisibility(request) : null;
+  const options = optimized ? { fingerprints: createDocumentCardFingerprintCache() } : undefined;
   const verdicts = [];
   for (const card of cards) {
-    verdicts.push(await check({ ...request, card, memoryStates, sourceWithheld: false }, options));
+    const input = { card, memoryStates, sourceWithheld: false };
+    verdicts.push(prepared ? await prepared.visible(input, options) : await baseline({ ...request, ...input }));
   }
   const { user, system } = process.cpuUsage(start);
   return { cpuMs: (user + system) / 1000, verdicts };
@@ -79,8 +79,8 @@ for (const count of [50, 500]) {
   const before = [], after = [];
   for (let run = 0; run < runs; run++) {
     // Alternate order to reduce first-run and steady-state bias.
-    const first = run % 2 ? await measure(documentCardVisible, request, true) : await measure(baseline, request, false);
-    const second = run % 2 ? await measure(baseline, request, false) : await measure(documentCardVisible, request, true);
+    const first = await measure(request, run % 2 === 1);
+    const second = await measure(request, run % 2 === 0);
     const [older, newer] = run % 2 ? [second, first] : [first, second];
     assert.equal(JSON.stringify(newer.verdicts), JSON.stringify(older.verdicts));
     assert.equal(newer.verdicts.filter(({ visible }) => !visible).length, Math.ceil(Math.min(count, authored.length) / 21));
