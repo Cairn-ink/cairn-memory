@@ -25,7 +25,7 @@ async function fixture(t, hostWriteHooks = true) {
   } });
   const lineageSecret = "synthetic-forget-fixture";
   const key = await userFingerprintKey(lineageSecret, scope.owner, coreFingerprintLabels);
-  const options = { lineageSecret, nearDuplicate: false, fingerprintKeys: async () => [{ pipeline: "core", key }] };
+  const options = { lineageSecret, nearDuplicate: false, fingerprintKeys: async () => [key] };
   const hostWriteHookPort = hostWriteHooks ? createPostgresHostWriteHookPort({ context: new AsyncLocalStorage(),
     rawVisibility: options, operations: {
       tombstone: { mode: "write", sql: "INSERT INTO fixture_tombstones VALUES ($1, $2, $3, $4::jsonb)" },
@@ -41,7 +41,8 @@ async function fixture(t, hostWriteHooks = true) {
     suppressions: createPostgresSuppressionStore(options),
     ...createPostgresMemoryReads(options),
     ...createPostgresMemoryCandidates(options),
-    ...createPostgresRawPorts(options),
+    ...createPostgresRawPorts({ ...options, fingerprintKeys: async owner =>
+      (await options.fingerprintKeys(owner)).map(key => ({ pipeline: "core", key })) }),
   };
   Object.assign(storage.raw, createPostgresRawReads(options));
   const embedder = { model: "fixture", dimensions: 1536, async embed(texts) {

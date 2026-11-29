@@ -267,7 +267,7 @@ export function createPostgresCapturePorts(options) {
     },
 
     async finish(tx, token, items) {
-      const { scope, source, batch, lease, nowMs, current, bound } = await pauseLockedWrite(tx, () => {
+      const { scope, source, batch, lease, nowMs, current, bound, checkReceipts } = await pauseLockedWrite(tx, () => {
         const lease = readToken(token);
         const batch = copyFinishItems(items);
         return async (query) => {
@@ -322,31 +322,44 @@ export function createPostgresCapturePorts(options) {
               if (position == null || !binding.positions.has(position)) throw new CoreError("suppressed");
             }
           }
-          const sessions = receipts.size ? await conversationSessions(query, scope, source) : [];
-          for (const receipt of receipts.values()) {
-            const fromLease = sessions.some(session => session.client === receipt.client && session.sessionId === receipt.sessionId);
-            const evidence = { times: /** @type {(number | null)[]} */ ([]), proofs: /** @type {NonNullable<typeof proofs>} */ ([]) };
-            if (fromLease && !current && proofs) {
-              const mac = await captureProofs.sign(receipt.messageId);
-              for (const [i, proof] of proofs.entries()) {
-                if (proof.message_mac === mac && proof.content_mac !== null && i < times.length) {
-                  evidence.times.push(times[i]);
-                  if (receipt.client === source.client) evidence.proofs.push(proof);
+          /** @param {Query} query */
+          async function checkReceipts(query) {
+            const sessions = await conversationSessions(query, scope, source);
+            for (const receipt of receipts.values()) {
+              const fromLease = sessions.some(session => session.client === receipt.client && session.sessionId === receipt.sessionId);
+              const evidence = { times: /** @type {(number | null)[]} */ ([]), proofs: /** @type {NonNullable<typeof proofs>} */ ([]) };
+              if (fromLease && !current && proofs) {
+                const mac = await captureProofs.sign(receipt.messageId);
+                for (const [i, proof] of proofs.entries()) {
+                  if (proof.message_mac === mac && proof.content_mac !== null && i < times.length) {
+                    evidence.times.push(times[i]);
+                    if (receipt.client === source.client) evidence.proofs.push(proof);
+                  }
                 }
               }
+              await assertReceiptSource(query, scope, receipt, captureProofs, hashSessionKey,
+                fromLease ? current ?? [] : [], evidence);
             }
-            await assertReceiptSource(query, scope, receipt, captureProofs, hashSessionKey,
-              fromLease ? current ?? [] : [], evidence);
           }
-          return { scope, source, batch, lease, nowMs, current, bound };
+          return { scope, source, batch, lease, nowMs, current, bound, checkReceipts };
         };
       });
 
+      function assertSelection() {
+        if (bound && selections.get(tx)?.get(bound.key) !== bound.binding) throw new CoreError("suppressed");
+      }
+      if (bound) {
+        await runOperation(tx, async query => {
+          // A queued recheck gets to report its own result before finish checks receipts or writes.
+          assertSelection();
+          await checkReceipts(query);
+        });
+      }
       const { result, saved } = await finishMemories(tx, scope, source, batch, nowMs, memories);
       return runOperation(tx, async (query) => {
         // An assertEligible queued after the binding check replaces or clears the selection, even for the
         // same positions. Refusing here fails the transaction, so the writeback above rolls back too.
-        if (bound && selections.get(tx)?.get(bound.key) !== bound.binding) throw new CoreError("suppressed");
+        assertSelection();
         // The hook path stamps the ledger with the revision after host effects.
         if (!hostCaptureEffects.has(tx)) result.indexRevision = await readIndexRevision(query, tx.owner);
         const { rows: [completed] } = await query(COMPLETE, [tx.owner, lease, saved, JSON.stringify(result)]);

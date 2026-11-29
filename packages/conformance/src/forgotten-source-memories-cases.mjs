@@ -40,8 +40,8 @@ export async function forgottenSourceFixture(open, t, {
   const items = singleSourceItems.map((item, index) => verbatim && index === 0 ? { ...item, content: sentence } : item);
   if (mixed) items.push(mixedSourceItem);
   const scope = { owner: randomUUID(), namespace: null };
-  const storage = await open(t);
-  const dimensions = 4;
+  const opened = await open(t, scope.owner);
+  const { storage, dimensions = 4 } = opened && Object.hasOwn(opened, "storage") ? opened : { storage: opened };
   const readSet = { owner: scope.owner, namespaces: [null] };
   const contextSet = { ...readSet, accessGenerations: [0] };
   const query = "archive";

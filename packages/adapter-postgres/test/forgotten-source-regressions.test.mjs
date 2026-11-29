@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import {
+  coreDigest, coreFingerprintLabels, factBody, hostedV1Digest, legacyExactMac, userFingerprintKey,
+} from "../../core/src/index.mjs";
+import { importRawMethod } from "../../core/src/service/import.mjs";
+import { createPostgresRawPorts, createPostgresSuppressionStore, createPostgresUnitOfWork, factSlot } from "../src/index.mjs";
+import { denyWithheldRawText } from "../src/raw-purge.mjs";
+import { createRawFactVerdict } from "../src/raw-visibility.mjs";
+import { LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT } from "../src/statement-batches.mjs";
+
+const scope = { owner: "fixture-owner", namespace: null };
+const session = { client: "capture", sessionId: "session" };
+const address = { ...session, messageId: "target" };
+const sentence = "Keep the door shut!";
+const turn = { ...address, id: "row", content: sentence, occurredAtMs: 10 };
+
+async function keyedFact(origin = "forget", content = sentence) {
+  const key = await userFingerprintKey(randomUUID(), scope.owner, coreFingerprintLabels);
+  const fact = { ...scope, actionId: "fixture", kind: "text", origin, mode: "exact", text: { digests: [{
+    alg: "hmac", pipeline: "core", redactionVersion: 1, keyId: key.id,
+    value: await legacyExactMac(content, key, coreFingerprintLabels),
+  }] } };
+  return { fact, key };
+}
+
+function rawTextQueries({ archived, outbox }) {
+  const writes = [];
+  async function query(sql, values) {
+    if (sql.startsWith("SELECT id, octet_length(content)")) {
+      return { rows: archived && values[1] === null ? [{ id: archived.id, payload_bytes: archived.content.length }] : [] };
+    }
+    if (sql.startsWith("SELECT r.id, r.content,")) return { rows: [archived] };
+    if (sql.startsWith("SELECT client, session_id, event_id,")) {
+      return { rows: outbox && values[1] === null ? [outbox] : [] };
+    }
+    if (sql.startsWith("SELECT e.client, e.session_id, e.event_id,")) return { rows: [structuredClone(outbox)] };
+    if (sql.startsWith('SELECT p.client, p."sessionId"')) return { rows: JSON.parse(values[1]) };
+    if (sql.startsWith("INSERT INTO public.core_forgotten_sources")) {
+      assert.deepEqual(values, [scope.owner, JSON.stringify([address]), null]);
+      writes.push("deny");
+      return { rows: [{}] };
+    }
+    if (sql.startsWith("DELETE FROM raw_messages")) {
+      writes.push("delete");
+      return { rows: [{ ...address }] };
+    }
+    if (sql.startsWith("UPDATE capture_events SET raw_request")) {
+      assert.deepEqual(JSON.parse(values[3]).messages, [{ id: address.messageId, content: "" }]);
+      writes.push("blank");
+      return { rows: [] };
+    }
+    if (sql.startsWith("WITH removed AS")) return { rows: [{ changed: false }] };
+    if (sql.startsWith("SELECT DISTINCT") && sql.includes("source_session_id")) return { rows: [] };
+    throw new Error(`Unexpected Raw text SQL: ${sql}`);
+  }
+  return { query, writes };
+}
+
+function stubUnitOfWork(dispatch) {
+  const outcomes = [];
+  const uow = createPostgresUnitOfWork({
+    async connect() {
+      return {
+        async query(sql, values) {
+          if (sql === "COMMIT" || sql === "ROLLBACK") {
+            outcomes.push(sql);
+            return { command: sql, rows: [] };
+          }
+          if (["BEGIN", LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT, "DISCARD ALL"].includes(sql) ||
+              sql.startsWith("SELECT pg_advisory_xact_lock")) return { command: sql, rows: [] };
+          if (sql.includes("FROM pg_catalog.pg_locks")) return { rows: [{ held: true }] };
+          return dispatch(sql, values);
+        },
+        async release() {},
+      };
+    },
+  });
+  return { uow, outcomes };
+}
+
+for (const archived of [true, false]) {
+  test(`legacy exact HMAC purge records its denial before ${archived ? "deleting Raw" : "blanking the outbox"}`, async () => {
+    const outbox = archived ? undefined : { client: session.client, session_id: session.sessionId, event_id: "event",
+      payload_bytes: sentence.length, raw_request: { messages: [{ id: address.messageId, content: sentence }] } };
+    for (const origin of ["edit", "forget"]) {
+      const { fact, key } = await keyedFact(origin);
+      const verdict = createRawFactVerdict(scope, [{ fact }], { fingerprintKeys: () => [key] });
+      assert.equal(await verdict(turn), "visible");
+      const { query, writes } = rawTextQueries({ archived: archived ? turn : undefined, outbox });
+      const { uow, outcomes } = stubUnitOfWork((sql, values) => sql.startsWith("INSERT INTO core_owner_state")
+        ? { rows: [{ index_revision: "1" }] } : query(sql, values));
+      const { raw } = createPostgresRawPorts({ lineageSecret: randomUUID(), fingerprintKeys: () => [{ key, pipeline: "core" }] });
+      const other = { ...fact, origin: origin === "edit" ? "forget" : "edit",
+        text: { digests: [{ ...fact.text.digests[0], value: await legacyExactMac("An unrelated turn.", key, coreFingerprintLabels) }] } };
+      assert.deepEqual(await uow.run(scope.owner, { pauseLock: true },
+        tx => raw.purgeWithheld(tx, scope, [{ fact }, { fact: other }])),
+      { rawDeleted: Number(archived), ledgerBlanked: Number(!archived) });
+      assert.deepEqual(outcomes, ["COMMIT"]);
+      const mutation = archived ? "delete" : "blank";
+      assert.deepEqual(writes, origin === "forget" ? ["deny", mutation] : [mutation]);
+    }
+  });
+}
+
+for (const related of [true, false]) {
+  test(`over-cap Raw is denied with ${related ? "a related" : "an unrelated"} HMAC-only forget fact`, async () => {
+    const { fact, key } = await keyedFact();
+    fact.text.digests = [await coreDigest(related ? sentence : "An unrelated turn.", key)];
+    const keys = { fingerprintKeys: () => [key] };
+    const content = `${"Go. ".repeat(1999)}${sentence} Go.`;
+    const archived = { ...turn, content };
+    const verdict = createRawFactVerdict(scope, [{ fact }], keys);
+    assert.equal(await verdict(turn), related ? "withheld" : "visible");
+    assert.equal(await verdict({ ...archived, content: "Go. ".repeat(2000).trimEnd() }), "visible");
+    const { query, writes } = rawTextQueries({ archived });
+    assert.equal(await denyWithheldRawText(query, scope, [{ fact }], keys), 1);
+    assert.equal(await verdict(archived), "unavailable");
+    assert.deepEqual(writes, ["deny"]);
+  });
+}
+
+function factRow(fact, epoch) {
+  const { kind, origin, actionId } = fact;
+  return { fact_id: `fact-${epoch}`, kind, origin, action_id: actionId, mode: fact.mode ?? null,
+    body: JSON.parse(factBody(fact)), slot: factSlot(fact), epoch: String(epoch), created_at_us: "0", incarnation: "0".repeat(64) };
+}
+
+function windowRows(count) {
+  return Array.from({ length: count }, (_, index) => factRow({
+    ...scope, actionId: "fixture", kind: "window", origin: "forget", client: session.client,
+    window: { startMs: index + 100, endMs: index + 101 },
+  }, index + 2));
+}
+
+test("logical snapshot refusal leaves the open Postgres transaction usable", async () => {
+  const suppressions = createPostgresSuppressionStore();
+  const { uow, outcomes } = stubUnitOfWork((sql, values) => {
+    if (sql.startsWith("WITH owner_state AS")) return { rows: [] };
+    if (sql.startsWith("WITH hits AS")) return { rows: values[3] ? windowRows(525) : [] };
+    throw new Error(`Unexpected snapshot SQL: ${sql}`);
+  });
+  await uow.run(scope.owner, { pauseLock: true }, async tx => {
+    await assert.rejects(suppressions.snapshot(tx, scope, { ...session, occurredAtMs: Array(500).fill(10) }),
+      { code: "ineligible" });
+    assert.deepEqual(await suppressions.snapshot(tx, scope, {}), { blockedSession: false, blockedMessages: [], passages: [] });
+  });
+  assert.deepEqual(outcomes, ["COMMIT"]);
+});
+
+test("deny-only Postgres import validates the batch and defers to an archived row", async () => {
+  const fact = { ...scope, actionId: "fixture", kind: "text", origin: "forget", mode: "full",
+    text: { digests: [await hostedV1Digest(sentence)] } };
+  const archived = { ...turn, messageId: "control", content: "An ordinary turn." };
+  const writes = [];
+  const { uow } = stubUnitOfWork((sql, values) => {
+    if (sql.startsWith("WITH owner_state AS")) return { rows: [factRow(fact, 1)] };
+    if (sql.startsWith("SELECT r.content,") && sql.includes("FROM raw_messages")) return { rows: [archived] };
+    if (sql.startsWith("INSERT INTO public.core_forgotten_sources")) {
+      const addresses = JSON.parse(values[1]);
+      writes.push({ addresses, namespace: values[2] });
+      return { rows: addresses };
+    }
+    if (sql.startsWith("INSERT INTO core_owner_state")) return { rows: [{ index_revision: String(writes.length) }] };
+    throw new Error(`Unexpected deny-only SQL: ${sql}`);
+  });
+  const { raw } = createPostgresRawPorts({ lineageSecret: randomUUID() });
+  const control = { id: archived.messageId, role: "user", content: sentence, occurredAtMs: 10 };
+  const target = { ...control, id: address.messageId };
+  const deny = (scope, batch, options) => uow.run(scope.owner, { pauseLock: true },
+    tx => raw.recordForgottenImportSources(tx, scope, session, batch, options));
+  for (const options of [undefined, {}, { forgotten: [0, 0] }, { forgotten: [2] }, { forgotten: [0], withheld: [0] }]) {
+    await assert.rejects(deny(scope, [control, target], options), { code: "invalid_input" });
+  }
+  await assert.rejects(deny(scope, [control, { ...target, role: "system" }], { forgotten: [0] }), { code: "invalid_input" });
+  assert.deepEqual(writes, []);
+
+  assert.deepEqual(await deny(scope, [control, target, target], { forgotten: [0] }), { denied: 1 });
+  assert.deepEqual(writes, [{ addresses: [address], namespace: null }]);
+
+  const namespace = "fixture-project";
+  assert.deepEqual(await deny({ ...scope, namespace }, [control], { forgotten: [0] }), { denied: 1 });
+  assert.deepEqual(writes[1], { addresses: [{ ...address, messageId: archived.messageId }], namespace: JSON.stringify(namespace) });
+});
+
+for (const [reason, windows, count, sessionId, legacy] of [
+  ["comparison limit", 525, 500, session.sessionId],
+  ["fact count limit", 4097, 1, session.sessionId],
+  ["legacy fact count limit", 4097, 1, session.sessionId, true],
+  ["session identifier limit", 0, 1, "s".repeat(513)],
+]) {
+  test(`service import commits only denials after the Postgres snapshot refuses at the ${reason}`, async () => {
+    const textRow = factRow({ ...scope, actionId: "fixture", kind: "text", origin: "forget", mode: "full",
+      text: { digests: [await hostedV1Digest(sentence)] } }, 1);
+    const legacyRows = legacy ? Array.from({ length: windows }, (_, index) => ({
+      legacy: true, fact_id: `legacy-${index}`, created_at_us: "0",
+      body: { kind: "window", origin: "forget", client: session.client, start_ms: index + 100, end_ms: index + 101 },
+    })) : [];
+    for (const forgotten of [true, false]) {
+      const denials = [];
+      let indexWrites = 0;
+      const { uow, outcomes } = stubUnitOfWork((sql, values) => {
+        if (sql.startsWith("WITH owner_state AS")) {
+          if (!values[2]) return { rows: [textRow] };
+          return { rows: values[1] ? [] : legacyRows };
+        }
+        if (sql.startsWith("WITH hits AS")) {
+          assert.equal(values[4], true);
+          return { rows: [...values[3] && !legacy ? windowRows(windows) : [], textRow] };
+        }
+        if (sql.startsWith("SELECT r.content,") && sql.includes("FROM raw_messages")) return { rows: [] };
+        if (sql.startsWith("INSERT INTO public.core_forgotten_sources")) {
+          denials.push(...JSON.parse(values[1]));
+          return { rows: [{}] };
+        }
+        if (sql.startsWith("INSERT INTO core_owner_state")) {
+          return { rows: [{ index_revision: String(++indexWrites) }] };
+        }
+        throw new Error(`Unexpected import SQL: ${sql}`);
+      });
+      const { raw } = createPostgresRawPorts({ lineageSecret: randomUUID() });
+      const importRaw = importRawMethod({ storage: { capabilities: { rawArchive: true }, uow, raw,
+        pause: { get: async () => ({ paused: false, generation: 0 }) }, suppressions: createPostgresSuppressionStore() } });
+      const messages = Array.from({ length: count }, (_, i) => ({
+        id: i === 0 ? address.messageId : `ordinary-${i}`, role: "user", occurredAtMs: 10,
+        content: i === 0 && forgotten ? `Before. ${sentence} After.` : "An ordinary turn.",
+      }));
+      await assert.rejects(importRaw(scope, [{ ...session, sessionId, messages }]), { code: "ineligible", message: "ineligible" });
+      assert.deepEqual(outcomes, ["COMMIT"]);
+      assert.deepEqual(denials, forgotten ? [{ ...address, sessionId }] : []);
+      assert.equal(indexWrites, Number(forgotten));
+    }
+  });
+}

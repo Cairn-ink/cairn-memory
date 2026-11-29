@@ -2,7 +2,7 @@ import { compareSortKey, compareUtf8, CoreError, tokenizeT1 } from "../../core/s
 import { copyReadScope, guardOwner, inputText, invalid } from "./memory-input.mjs";
 import { SUPPRESSION_DISTANCE, SUPPRESSION_DISTANCE_TOLERANCE } from "../../core/src/privacy/fact-match.mjs";
 import { toPostgresError } from "./errors.mjs";
-import { CREATED_AT_US, readCandidate } from "./memory-rows.mjs";
+import { CREATED_AT_US, memorySourceDenied, readCandidate } from "./memory-rows.mjs";
 import { readVisibility } from "./memory-visibility.mjs";
 import { MEMORY_FILTER, memoryScopeParams } from "./retrieval-scope.mjs";
 import { ANN_SETUP_BATCH, DISABLE_SORT, HNSW_ITERATIVE_SCAN, READ_SORT, RESTORE_SORT } from "./statement-batches.mjs";
@@ -177,7 +177,8 @@ export function createPostgresMemoryCandidates({ hashSessionKey, allowNonNullNam
                   ${boundary}
                 )${vectorFacts}
                 SELECT page.*, c.distance FROM candidates c CROSS JOIN LATERAL (
-                  SELECT ${columns}, ${suppression} AS vector_hidden FROM memories m WHERE m.id = c.id AND m.user_id = $1
+                  SELECT ${columns}, ${suppression} AS vector_hidden, ${memorySourceDenied("m")} AS source_denied
+                  FROM memories m WHERE m.id = c.id AND m.user_id = $1
                   OFFSET 0
                 ) page ORDER BY ${rankDistance}, c.updated_at DESC, c.id COLLATE "C" DESC`, arguments_);
               if (ann) {
@@ -185,7 +186,8 @@ export function createPostgresMemoryCandidates({ hashSessionKey, allowNonNullNam
                 poolReturned += rows.length;
               }
               const pending = rows.filter(row => !seen.has(row.id) && Number.isFinite(row.distance));
-              const checked = await visibility.check(pending.map(row => readCandidate(row, selection.owner)));
+              const denied = new Set(pending.filter(row => row.source_denied).map(row => row.id));
+              const checked = await visibility.check(pending.map(row => readCandidate(row, selection.owner)), false, denied);
               for (const [i, { memory, hidden }] of checked.entries()) {
                 seen.add(memory.id);
                 if (hidden || pending[i].vector_hidden) {
