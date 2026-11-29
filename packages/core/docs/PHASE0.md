@@ -1730,3 +1730,59 @@ The SQLite adapter stores card vectors at physical version 10 and opens version 
 `upgradeSqliteStore` upgrades a quiescent store after it writes and verifies a backup, and refuses with `sqlite_upgrade_*` codes otherwise.
 It resumes a version 10 store whose backup proof verifies.
 The Postgres adapter has no card vector port, so its cards stay in the lexical channel.
+
+## Addendum 45 — Prepared document card visibility
+
+Hosts that check several cards against one read snapshot can call
+`prepareDocumentCardVisibility(request)` once and call
+`prepared.visible({ card, memoryStates, sourceWithheld }, { definiteOnly })`
+for each card. Core validates the text facts, snapshots their matching evidence
+and the request scope, and prepares containment checks for both modes. The
+verdict uses the facts as they were at preparation, including nested digests
+and shingles. A later forget requires a new preparation or an ordinary
+`documentCardVisible` call with the current facts. Core checks signing
+capability at evaluation time.
+
+`createDocumentCardFingerprintCache({ maxEntries })` creates an engine-owned
+LRU with a default capacity of 10,000 entries.
+Pass it as `{ fingerprints }`. Each entry binds the SHA-256 of the text's exact
+UTF-16 code units, the core or legacy fingerprint kind, the key ID and signing
+key identity (when keyed), the fingerprint labels, and the redaction versions.
+The key ID identifies a secret and label domain, while the derived signing key
+also depends on the owner. Core tracks the signing key with a WeakMap. The
+cache retains digests, shingles, and their key IDs and Core computes every
+fingerprint internally.
+
+Both options preserve the same visibility verdicts as an ordinary call,
+including fail-closed decisions and definite erasure evidence. The cache holds
+fingerprints across checks, so each request still supplies its current facts
+and can withhold a previously visible card. Core inserts only after successful
+fingerprinting. A hit requires the same key type, extractability, algorithm,
+hash, length, and sorted usages. Core hashes the input with the live crypto
+provider and probes signing capability on keyed hits. A failed hash or signing
+probe sends the check through ordinary fingerprinting. The
+adapters keep their caches local to a single visibility batch. The memory
+adapter reads facts separately for each card in a writable transaction.
+
+## Addendum 46 — Forget denials for refused imports
+
+A Raw import can record a forget source denial even when its time-bearing
+suppression snapshot refuses the session. Core reads the scoped text facts
+without session, time or passage candidates and evaluates forget text against
+the original and prepared messages. It fails closed for forget-only facts
+whose legacy key is unavailable. Core records denials in the same transaction
+and returns the original refusal after commit. If recording fails, the
+transaction rolls back and the caller receives the original refusal.
+
+The optional Raw port `recordForgottenImportSources` applies the same
+per-address forget rule as `importArchive`. A retained Raw row decides by its
+own forget-only verdict. When the address has no retained row, any copy that
+matches forget text or occupies a caller-forgotten position denies that
+address. Each new denial invalidates the affected reads. Replays of an
+existing denial leave the epochs unchanged. A denial hides citing memories
+and preserves stored evidence. Raw admission rules and edit-origin facts
+have no bearing on the denial.
+
+The memory and SQLite adapters support the deny-only path. Postgres follows
+with its own forget-source change. An adapter without the optional port
+returns the original refusal without recording denials.

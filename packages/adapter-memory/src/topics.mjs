@@ -186,20 +186,28 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
     failure.attempts < topicMaxAttempts && readNow() - failure.failedAtMs >= topicRetryAfterMs;
 
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {string} cardId @param {string} contentHash
-   * @param {ReturnType<typeof visibility>["current"]} current */
-  async function visibleCardAt(tx, state, scope, cardId, contentHash, current) {
+   * @param {ReturnType<typeof visibility>["current"]} current
+   * @param {ReturnType<typeof cardVisible.forScope>} [check] */
+  async function visibleCardAt(tx, state, scope, cardId, contentHash, current, check) {
     const card = state.documentCards.get(scope.namespace)?.get(cardId)?.card;
     return card?.contentHash === contentHash &&
       !cardIsStale(card, current, state) &&
-      await cardVisible(tx, state, scope, card);
+      (check ? await check(card) : await cardVisible(tx, state, scope, card));
+  }
+
+  /** @param {Tx} tx @param {State} state @param {Scope} scope */
+  function cardVisibilityForScope(tx, state, scope) {
+    return cardVisible.forScope?.(tx, state, scope) ??
+      (/** @type {Parameters<typeof cardVisible>[3]} */ card => cardVisible(tx, state, scope, card));
   }
 
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {TopicState} scoped */
   async function visibleFiledCards(tx, state, scope, scoped) {
     const { current } = visibility(state, scope, matchFacts);
     const ids = new Set();
+    const check = cardVisibilityForScope(tx, state, scope);
     for (const [id, { contentHash, memberships }] of scoped.cardOutcomes) {
-      if (memberships.size && await visibleCardAt(tx, state, scope, id, contentHash, current)) ids.add(id);
+      if (memberships.size && await visibleCardAt(tx, state, scope, id, contentHash, current, check)) ids.add(id);
     }
     return ids;
   }
@@ -347,9 +355,10 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
           })
           .sort((a, b) => a.createdAtMs - b.createdAtMs || compareUtf8(a.card.id, b.card.id));
         const pending = [];
+        const check = cardVisibilityForScope(tx, state, selection);
         for (const { card } of candidates) {
           if (pending.length >= limit) break;
-          if (hasReplacedCitation(state, card) && !await cardVisible(tx, state, selection, card)) continue;
+          if (hasReplacedCitation(state, card) && !await check(card)) continue;
           pending.push({ cardId: card.id, contentHash: card.contentHash });
         }
         return pending;
@@ -508,8 +517,9 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
           if (indexRevision !== state.indexRevision) throw new CoreError("revision_conflict");
           const previous = state.topics.get(namespace);
           const { current } = view(state, tx.owner, namespace);
+          const check = cardVisibilityForScope(tx, state, selection);
           for (const [id, hash] of hashes) {
-            if (!await visibleCardAt(tx, state, selection, id, hash, current)) throw new CoreError("revision_conflict");
+            if (!await visibleCardAt(tx, state, selection, id, hash, current, check)) throw new CoreError("revision_conflict");
           }
           for (const { topicIds } of items) {
             if (topicIds.some((id) => previous?.topics.get(id)?.level !== "L1")) throw new CoreError("revision_conflict");
@@ -635,10 +645,11 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         const scoped = state.topics.get(namespace);
         if (!scoped) return [];
         const { current, topic } = view(state, tx.owner, namespace);
+        const check = cardVisibilityForScope(tx, state, selection);
         const rows = [];
         for (const cardId of new Set(ids)) {
           const outcome = scoped.cardOutcomes.get(cardId);
-          if (!outcome || !await visibleCardAt(tx, state, selection, cardId, outcome.contentHash, current)) continue;
+          if (!outcome || !await visibleCardAt(tx, state, selection, cardId, outcome.contentHash, current, check)) continue;
           const topics = cardTopics(scoped, outcome).map((stored) => ({ id: stored.id, title: topic(stored).title }));
           rows.push({ cardId, topics });
         }

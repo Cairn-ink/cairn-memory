@@ -170,6 +170,13 @@ const isHex = (value) => typeof value === "string" && /^[0-9a-f]+$/u.test(value)
 /** @param {unknown} value */
 const isKeyId = (value) => typeof value === "string" && value.length > 0;
 
+/** @param {unknown} shingles @returns {Set<string> | null} */
+function shingleSet(shingles) {
+  return Array.isArray(shingles) && shingles.every(isHex) ? new Set(shingles) : null;
+}
+
+/** @typedef {{ reference: Set<string> | null; candidate: (shingles: unknown) => Set<string> | null }} PreparedShingles */
+
 /** @param {readonly DigestSnapshot[]} digests */
 function hasValidDigests(digests) {
   if (digests.length === 0) return false;
@@ -268,6 +275,18 @@ function hasNoKeyOrShingles({ keyId, shingles, retainedShingles, digests }) {
  * @param {boolean} [containmentKeyUnavailable]
  */
 export function shingleContainmentMatch(passage, reference, threshold, checkContainment, containmentKeyUnavailable = false) {
+  return compareShingles(passage, reference, threshold, checkContainment, containmentKeyUnavailable);
+}
+
+/**
+ * @param {Partial<FingerprintSnapshot>} passage
+ * @param {Partial<FingerprintSnapshot>} reference
+ * @param {number} threshold
+ * @param {boolean} checkContainment
+ * @param {boolean} containmentKeyUnavailable
+ * @param {PreparedShingles} [prepared]
+ */
+function compareShingles(passage, reference, threshold, checkContainment, containmentKeyUnavailable, prepared) {
   if (reference.shingles == null && passage.digests?.some(left => left.label !== undefined &&
     reference.digests?.some(right => sameDigestDomain(left, right)))) return false;
   // A comparable digest miss settles containment only when neither side has key evidence.
@@ -278,15 +297,24 @@ export function shingleContainmentMatch(passage, reference, threshold, checkCont
       digest.pipeline === "core" && (digest.label ?? digest.pipeline) === "core") &&
     passage.retainedShingles.find(evidence => evidence.keyId === reference.keyId);
   const candidate = retained || passage;
-  if (!Array.isArray(candidate.shingles) || !Array.isArray(reference.shingles) ||
-      !candidate.shingles.every(isHex) || !reference.shingles.every(isHex)) return "ineligible";
+  if (!Array.isArray(candidate.shingles) || !Array.isArray(reference.shingles)) return "ineligible";
+  const candidateSet = prepared?.candidate(candidate.shingles);
+  const referenceSet = prepared?.reference;
+  if (prepared ? !candidateSet || !referenceSet :
+    !candidate.shingles.every(isHex) || !reference.shingles.every(isHex)) return "ineligible";
   if (!isKeyId(candidate.keyId) || !isKeyId(reference.keyId)) return "ineligible";
   if (!checkContainment) return false;
   if ((!retained && containmentKeyUnavailable) || reference.keyId !== candidate.keyId) return "ineligible";
   if (candidate.shingles.length === 0 || reference.shingles.length === 0) return false;
 
-  const shingles = new Set(candidate.shingles);
-  const shared = reference.shingles.filter((shingle) => shingles.has(shingle)).length;
+  const shingles = candidateSet ?? new Set(candidate.shingles);
+  let shared = 0;
+  if (referenceSet && referenceSet.size === reference.shingles.length && shingles.size < referenceSet.size) {
+    for (const shingle of shingles) if (referenceSet.has(shingle)) shared++;
+  } else {
+    // Historical facts can repeat a shingle. Each occurrence counts toward containment.
+    for (const shingle of reference.shingles) if (shingles.has(shingle)) shared++;
+  }
   // Round toward withholding at the threshold.
   return shared > 0 && shared / reference.shingles.length >= threshold - 1e-12;
 }
@@ -297,12 +325,13 @@ export function shingleContainmentMatch(passage, reference, threshold, checkCont
  * @param {number} threshold
  * @param {boolean} checkContainment
  * @param {boolean} [containmentKeyUnavailable]
+ * @param {PreparedShingles} [prepared]
  */
-function comparePassage(passage, fact, threshold, checkContainment, containmentKeyUnavailable) {
+function comparePassage(passage, fact, threshold, checkContainment, containmentKeyUnavailable = false, prepared) {
   const digest = compareValidatedDigests(passage.digests, fact.text.digests);
   if (digest !== false) return digest;
   if (fact.mode === "exact") return false;
-  return shingleContainmentMatch(passage, fact.text, threshold, checkContainment, containmentKeyUnavailable);
+  return compareShingles(passage, fact.text, threshold, checkContainment, containmentKeyUnavailable, prepared);
 }
 
 /**
@@ -354,6 +383,48 @@ export function passageWithholding(passages, facts, threshold = CONTAINMENT_THRE
     return result;
   } catch {
     return "ineligible";
+  }
+}
+
+/**
+ * Captures and validates the stored side once for repeated passage comparisons.
+ * @param {readonly TextFact[]} facts
+ * @param {number} [threshold]
+ * @returns {(passages: readonly PassageFingerprint[]) => boolean | "ineligible"}
+ */
+export function preparePassageWithholding(facts, threshold = CONTAINMENT_THRESHOLD) {
+  try {
+    const snapshot = snapshotReader();
+    const stored = snapshot.list(facts, snapshot.fact);
+    if (!isValidThreshold(threshold) || !stored.every(isValidFact)) return () => "ineligible";
+    const references = stored.map(fact => ({ fact, reference: shingleSet(fact.text.shingles) }));
+    return passages => {
+      try {
+        const snapshot = snapshotReader();
+        const candidates = snapshot.list(passages, snapshot.fingerprint);
+        if (!candidates.every(isValidFingerprint)) return "ineligible";
+        /** @type {Map<unknown, Set<string> | null>} */
+        const sets = new Map();
+        /** @param {unknown} shingles */
+        const candidate = shingles => {
+          if (!sets.has(shingles)) sets.set(shingles, shingleSet(shingles));
+          return sets.get(shingles) ?? null;
+        };
+        let result = /** @type {false | "ineligible"} */ (false);
+        for (const passage of candidates) {
+          for (const { fact, reference } of references) {
+            const match = comparePassage(passage, fact, threshold, true, false, { reference, candidate });
+            if (match === true) return true;
+            if (match === "ineligible") result = match;
+          }
+        }
+        return result;
+      } catch {
+        return "ineligible";
+      }
+    };
+  } catch {
+    return () => "ineligible";
   }
 }
 

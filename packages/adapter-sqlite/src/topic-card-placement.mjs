@@ -59,9 +59,10 @@ export async function visibleCardTopicMembers(rows, visibility) {
   const groups = new Map();
   /** @type {Map<string, boolean>} */
   const seen = new Map();
+  const fileable = visibility.fileableBatch();
   for (const { evidence, topic, member } of rows) {
     const { id } = member;
-    if (!seen.has(id)) seen.set(id, await visibility.fileable(evidence.input, evidence.card));
+    if (!seen.has(id)) seen.set(id, await fileable(evidence.input, evidence.card));
     if (!seen.get(id)) continue;
     const group = groups.get(topic) ?? [];
     if (group.length === 0) groups.set(topic, group);
@@ -124,8 +125,9 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
       });
     });
     const result = [];
+    const fileable = visibility.fileableBatch();
     for (const { cardId, evidence, topics } of candidates) {
-      if (await visibility.fileable(evidence.input, evidence.card)) result.push({ cardId, topics });
+      if (await fileable(evidence.input, evidence.card)) result.push({ cardId, topics });
     }
     return result;
   }
@@ -150,8 +152,9 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
         });
       });
       const result = [];
+      const fileable = visibility.fileableBatch();
       for (const { card, input } of candidates) {
-        if (await visibility.fileable(input, card)) result.push({ cardId: card.id, contentHash: card.contentHash });
+        if (await fileable(input, card)) result.push({ cardId: card.id, contentHash: card.contentHash });
         if (result.length === limit) break;
       }
       return result;
@@ -173,7 +176,8 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
         return { scope, items, evidence, version: stamp(db, tx, scope) };
       });
       const { scope, items, evidence, version } = snapshot;
-      const verified = await Promise.all(evidence.map(({ input, card }) => visibility.fileable(input, card)));
+      const fileable = visibility.fileableBatch();
+      const verified = await Promise.all(evidence.map(({ input, card }) => fileable(input, card)));
       return access(tx, scope, write, (db, scope) => {
         if (verified.includes(false) || version !== stamp(db, tx, scope)) throw new CoreError("revision_conflict");
         const keys = scopeKey(scope);
