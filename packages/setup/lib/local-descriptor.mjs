@@ -22,6 +22,7 @@ export const validPath = value => typeof value === 'string' && isAbsolute(value)
 export const inside = (root, path) => path === root || (!relative(root, path).startsWith('..' + sep) &&
   relative(root, path) !== '..' && !isAbsolute(relative(root, path)));
 const recovery = root => new SetupError('local_recovery_required', 2, { path: join(root, 'installation.json') });
+export const legacyProvenanceFile = '.legacy-cutover.json';
 export const localFilesystemError = (error, key = 'local_recovery_required') => error instanceof SetupError ? error :
   new SetupError(key, 2, { code: typeof error.code === 'string' ? error.code : 'filesystem_error' });
 export const pidIsDead = pid => {
@@ -274,7 +275,7 @@ export function publishedReferences(descriptor) {
 export async function deletionPath(root, name, { purge = false, databasePath, references = new Set(), renameOnly = false } = {}) {
   try {
   await ownedDirectory(root);
-  const allowed = ['.setup.lock', 'engine', ...(purge ? ['installation.json', '.npmrc'] : [])];
+  const allowed = ['.setup.lock', 'engine', ...(purge ? ['installation.json', '.npmrc', legacyProvenanceFile] : [])];
   if (!allowed.includes(name) && !(renameOnly && name.startsWith('engine/') &&
       engineIdPattern.test(name.slice(7)) && !references.has(name.slice(7)))) throw recovery(root);
   const path = join(root, name);

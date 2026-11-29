@@ -1,14 +1,16 @@
 import { constants } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { readFile, lstat, stat, access, mkdir, open, readdir, rm } from 'node:fs/promises';
-import { dirname, join, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { availableClient, codexHome, withCodexInspectionEnvironment, codexEnvironmentCause, snapshot } from './codex.mjs';
 import { installEngine, engineIdFor, engineBaseId } from './local-engine.mjs';
-import { localRoot, requestedRoot, canonicalPath, readDescriptor, writeDescriptor, withLocalLock,
-  engineIdPattern, executableFor, newDescriptor, beginOperation, recordClient, publishedReferences, deletionPath, inside, ownedDirectory, ownedLocalTree, localFilesystemError } from './local-descriptor.mjs';
+import { localRoot, requestedRoot, canonicalPath, boundedJSON, readDescriptor, writeDescriptor, withLocalLock,
+  engineIdPattern, executableFor, newDescriptor, beginOperation, recordClient, publishedReferences, deletionPath, inside, ownedDirectory, ownedLocalTree, localFilesystemError, legacyProvenanceFile } from './local-descriptor.mjs';
 import { readClaudeServers, registerClaude, detachClaude } from './local-claude.mjs';
 import { registerCodex, detachCodex, checkCodexLock, codexCapabilities, inspectLocalCodexServers } from './local-codex.mjs';
+import { isLegacyCutoverInstaller } from './local-cutover-eligibility.mjs';
+import { cutoverImport } from './local-cutover-runtime.mjs';
 import { shellArgument } from './output.mjs';
 import { configureCapture, captureStatus, captureSettings, retainedCapture, clientConfigDirectory, captureRequested, finishCaptureSetup, engineOperatorEnvironment } from './local-capture.mjs';
 import { SetupError } from './errors.mjs';
@@ -18,6 +20,44 @@ const clientNames = ['claude', 'codex'];
 const controls = ['disable', 'pause', 'resume', 'prompt-recall-on', 'prompt-recall-off', 'config'];
 const yes = value => /^(?:y|yes)$/iu.test(value.trim());
 const exists = path => lstat(path).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
+const retryAsCutover = Symbol('retryAsCutover');
+// Published v1 installers validate an exact set of descriptor keys.
+async function hasDeferredCutover(root, descriptor) {
+  try {
+    const provenance = await boundedJSON(join(root, legacyProvenanceFile), 65536, { privateFile: true });
+    return isLegacyCutoverInstaller(provenance?.installerVersion) && provenance.createdAt === descriptor.createdAt &&
+      provenance.ownerId === descriptor.ownerId && provenance.databasePath === descriptor.database.path;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw localFilesystemError(error);
+  }
+}
+async function absentCutoverStore(path) {
+  try {
+    if (resolve(path) !== path || await exists(path) || /^\.cairn-(?:cutover|retired)-/u.test(basename(path))) return false;
+    let missing = path;
+    let parent = dirname(missing);
+    while (!await exists(parent)) {
+      missing = parent;
+      parent = dirname(missing);
+    }
+    if (missing !== path) {
+      // The legacy engine creates missing directories on its first store open.
+      // A missing first component also rules out the store and its companions.
+      const { directory } = await cutoverImport('files');
+      const before = await directory(parent);
+      if (await exists(missing)) return false;
+      const after = await directory(parent);
+      return before.device === after.device && before.inode === after.inode && !await exists(missing);
+    }
+    const { privateLocation } = await cutoverImport('paths');
+    const location = privateLocation(path);
+    if (location.path !== path) return false;
+    for (const suffix of ['-journal', '-wal', '-shm']) if (await exists(path + suffix)) return false;
+    location.check();
+    return !await exists(path);
+  } catch { return false; }
+}
 const recorded = (descriptor, client) => Boolean(descriptor?.clients[client] ||
   (descriptor?.operation?.checkpoints[client] && descriptor.operation.checkpoints[client].state !== 'detached'));
 export function modeUnion(states, pending = false) {
@@ -170,7 +210,7 @@ export async function routeLocalMode(options, selection, context) {
   if (descriptor && !detection.descriptorError && (action === 'status' || action === 'setup' && options.local)) {
     const { showKeylessProviderNotice, showLegacyCutoverLimit } = await import('./local-cutover-command.mjs');
     await showKeylessProviderNotice(detection.root, descriptor, context);
-    if (action === 'status' && descriptor.state === 'installed' && descriptor.installerVersion === '0.6.11' &&
+    if (action === 'status' && descriptor.state === 'installed' && isLegacyCutoverInstaller(descriptor.installerVersion) &&
         !descriptor.migration?.cutover && ['linux', 'darwin'].includes(context.platform ?? process.platform)) {
       await showLegacyCutoverLimit(detection.root, descriptor, context);
     }
@@ -277,8 +317,13 @@ export async function routeLocalMode(options, selection, context) {
   for (const client of clientNames) if (states[client].changedHome) return refusal('local_client_home_changed', detection, context,
     { client, ...states[client].changedHome });
   if (descriptor?.operation && descriptor.operation.kind !== 'setup') return refusal('local_recovery_required', detection, context);
-  if (descriptor?.state === 'installed' && descriptor.installerVersion === '0.6.11' &&
-      (context.platform ?? process.platform) === process.platform && ['linux', 'darwin'].includes(process.platform)) {
+  if (descriptor?.state === 'installed' && descriptor.version === 'cairn-local-installation-v1' &&
+      (context.platform ?? process.platform) === process.platform && ['linux', 'darwin'].includes(process.platform) &&
+      (isLegacyCutoverInstaller(descriptor.installerVersion) || await hasDeferredCutover(detection.root, descriptor))) {
+    if (await absentCutoverStore(descriptor.database.path)) {
+      const code = await setupLocal(options, selection, detection, context, { requireAbsentStore: true });
+      if (code !== retryAsCutover) return { handled: true, code };
+    }
     if (options.noCapture || selection.client) throw new SetupError('local_option_invalid', 2);
     const { runInstalledCutover } = await import('./local-cutover-command.mjs');
     return { handled: true, code: await runInstalledCutover('prepare-activation', context, { requestModel }) };
@@ -323,7 +368,7 @@ async function localDryRun(options, selection, detection, context) {
   if (descriptor?.operation) writeLocalResume(write, t, 'local_resume_hint');
   return 0;
 }
-async function setupLocal(options, selection, detection, context) {
+async function setupLocal(options, selection, detection, context, { requireAbsentStore = false } = {}) {
   const { write, t, prompt, interactive, env, runClaude, installerVersion, progress = {} } = context;
   write(t('local_privacy'));
   let selected = detection.descriptor?.operation?.clients;
@@ -362,7 +407,8 @@ async function setupLocal(options, selection, detection, context) {
   const root = await localRoot(env, { create: true });
   return withLocalLock(root, async updateChild => {
     let descriptor = await readDescriptor(root);
-    if (descriptor && JSON.stringify(descriptor) !== JSON.stringify(detection.descriptor)) throw new SetupError('local_recovery_required', 2, { path: join(root, 'installation.json') });
+    if ((descriptor || requireAbsentStore) && JSON.stringify(descriptor) !== JSON.stringify(detection.descriptor)) throw new SetupError('local_recovery_required', 2, { path: join(root, 'installation.json') });
+    if (requireAbsentStore && !await absentCutoverStore(descriptor.database.path)) return retryAsCutover;
     descriptor ??= newDescriptor(root, installerVersion, options);
     if (options.project !== undefined) descriptor.projectId = options.project;
     if (options.db && inside(root, await canonicalPath(options.db)) && options.db !== join(root, 'data/memory.sqlite')) throw new SetupError('local_option_invalid', 2);
@@ -383,6 +429,13 @@ async function setupLocal(options, selection, detection, context) {
     for (const client of descriptor.operation.clients) {
       if (!detection.states[client].available) throw new SetupError('mode_unknown', 2, { client, probe: 'CLI' });
       if (descriptor.operation.checkpoints[client].destination !== detection.destinations[client]) throw new SetupError('local_client_home_changed', 2);
+    }
+    if (requireAbsentStore && isLegacyCutoverInstaller(descriptor.installerVersion)) {
+      const { privateWrite } = await cutoverImport('state');
+      if (!await absentCutoverStore(descriptor.database.path)) return retryAsCutover;
+      const provenance = { installerVersion: descriptor.installerVersion, createdAt: descriptor.createdAt,
+        ownerId: descriptor.ownerId, databasePath: descriptor.database.path };
+      await privateWrite(join(root, legacyProvenanceFile), JSON.stringify(provenance) + '\n');
     }
     descriptor.installerVersion = installerVersion;
     await writeDescriptor(root, descriptor);
@@ -620,7 +673,7 @@ async function uninstallLocal(options, selection, detection, context) {
       write(t('local_uninstall_retained')); write.literal(shellArgument(join(root, 'engine')));
       write.literal('rm -rf -- ' + shellArgument(join(root, 'engine')));
     }
-    if (options.purgeConfig) for (const name of ['installation.json', '.npmrc']) {
+    if (options.purgeConfig) for (const name of [legacyProvenanceFile, 'installation.json', '.npmrc']) {
       const path = await deletionPath(root, name, { purge: true, databasePath: activeTarget ?? descriptor?.database.path });
       if (await exists(path)) { await rm(path); write(t('local_uninstall_receipt')); write.literal(shellArgument(path)); }
     }
