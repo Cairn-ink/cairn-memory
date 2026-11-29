@@ -404,3 +404,50 @@ for (const matches of [true, false]) {
     assert.equal(after.denials.length, before.denials.length + Number(matches));
   });
 }
+
+for (const scenario of ["missing shingle key", "prepared sentence cap", "forwarded legacy Core exact HMAC"]) {
+  test(`SQLite deny-only stub checks ${scenario}`, async () => {
+    const { coreFingerprintLabels, factBody, legacyExactMac, userFingerprintKey } = await import("@cairn-ink/core");
+    const { importRawMethod } = await import("../../core/src/service/import.mjs");
+    const { createRawStore } = await import("../src/raw.mjs");
+    const scope = { owner: "fixture", namespace: null };
+    const session = { client: "capture", sessionId: "fixture" };
+    const key = scenario === "forwarded legacy Core exact HMAC"
+      ? await userFingerprintKey(crypto.randomUUID(), scope.owner, coreFingerprintLabels) : null;
+    const content = scenario === "prepared sentence cap" ? "Go. ".repeat(2001).trimEnd() : "An ordinary turn.";
+    const text = key ? { digests: [{ alg: "hmac", pipeline: "core", redactionVersion: 1, keyId: key.id,
+      value: await legacyExactMac(content, key, coreFingerprintLabels) }] } :
+      { digests: [await hostedV1Digest("An unrelated sentence.")] };
+    if (scenario === "missing shingle key") Object.assign(text, { keyId: "retired", shingles: ["0".repeat(64)] });
+    const fact = { ...scope, kind: "text", origin: "forget", mode: key ? "exact" : "full", actionId: "forget", text };
+    const rows = [{ fact_id: "forget", incarnation: "0".repeat(64), epoch: "1", created_at_ms: 0,
+      action_id: JSON.stringify(fact.actionId), body: factBody(fact) }];
+    const writes = [];
+    let revisions = 0;
+    const connection = { prepare(sql) {
+      if (sql.includes("FROM cairn_suppression_facts")) return { all: () => rows };
+      if (sql.includes("FROM cairn_raw_messages")) return { get: () => undefined };
+      if (sql.startsWith("INSERT INTO cairn_legacy_denials")) {
+        return { run: (...values) => { writes.push(values); return { changes: 1 }; } };
+      }
+      assert.fail("Unexpected SQLite statement in deny-only write");
+    } };
+    const { raw } = createRawStore((_tx, _owner, _options, action) => action(connection), () => "0".repeat(64), {},
+      { advanceDerived() { revisions++; } });
+    const importRaw = importRawMethod({ storage: {
+      capabilities: { rawArchive: true, fingerprintKey: key !== null }, keys: { userKey: async () => key },
+      uow: { run: (owner, _options, action) => action({ owner }) },
+      pause: { get: async () => ({ paused: false, generation: 0 }) },
+      suppressions: { async snapshot(_tx, _scope, candidates) {
+        if (candidates.occurredAtMs !== undefined || key === null) throw new ServiceCoreError("ineligible");
+        return { passages: [{ fact }] };
+      } },
+      raw,
+    } });
+    await assert.rejects(importRaw(scope, [{ ...session, messages: [{ id: "target", role: "user", content, occurredAtMs: 10 }] }]),
+      { code: "ineligible", message: "ineligible" });
+    const expected = Number(scenario !== "missing shingle key");
+    assert.equal(writes.length, expected);
+    assert.equal(revisions, expected);
+  });
+}

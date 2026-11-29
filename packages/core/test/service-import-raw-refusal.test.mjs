@@ -96,3 +96,41 @@ for (const matches of [true, false]) {
     await setup(undefined, undefined, { passages, forgotten: matches ? [0] : [] }).check("ineligible", true);
   });
 }
+
+for (const available of [true, false]) {
+  test(`a successful text-only Raw retry ${available ? "forwards a legacy Core exact HMAC" : "survives a key lookup failure"}`, async () => {
+    const { coreFingerprintLabels, legacyExactMac, userFingerprintKey } = await import("@cairn-ink/core");
+    const { importRawMethod } = await import("../src/service/import.mjs");
+    const key = await userFingerprintKey(randomUUID(), scope.owner, coreFingerprintLabels);
+    const content = "Keep the door shut!";
+    const fact = { ...scope, kind: "text", origin: "forget", mode: "exact", text: { digests: [{
+      alg: "hmac", keyId: key.id, pipeline: "core", redactionVersion: 1,
+      value: await legacyExactMac(content, key, coreFingerprintLabels),
+    }] } };
+    const forwarded = [];
+    const importRaw = importRawMethod({ storage: {
+      capabilities: { rawArchive: true, fingerprintKey: true },
+      uow: { run: (owner, _options, action) => action({ owner }) },
+      pause: { get: async () => ({ paused: false, generation: 0 }) },
+      keys: { async userKey() {
+        if (available) return key;
+        throw new CoreError("fingerprint_unavailable");
+      } },
+      suppressions: { async snapshot(_tx, _scope, candidates) {
+        if (candidates.occurredAtMs !== undefined) throw new CoreError("ineligible");
+        return { passages: [{ fact }] };
+      } },
+      raw: {
+        importArchive() { assert.fail("Refused batch reached the archive"); },
+        recordForgottenImportSources(_tx, _scope, _session, _messages, { forgotten }) {
+          forwarded.push(forgotten);
+          return { denied: forgotten.length };
+        },
+      },
+    } });
+    await assert.rejects(importRaw(scope, [{ client: "archive", sessionId: "fixture", messages: [
+      { id: "target", role: "user", content, occurredAtMs: 10 },
+    ] }]), { code: "ineligible", message: "ineligible" });
+    assert.deepEqual(forwarded, [available ? [0] : []]);
+  });
+}

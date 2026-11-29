@@ -191,7 +191,9 @@ async function findImportDenials({ client, sessionId }, batch, forgotten, denies
     // An archived row decides the address. Otherwise every submitted copy can supply evidence.
     if (row) {
       const { content, occurredAtMs } = row;
-      if (await denies?.({ ...address, content, occurredAtMs })) deniedSources.push(address);
+      const copy = { ...address, content, occurredAtMs };
+      const hidden = refused ? await denies?.matchesCopies([{ copy, original: false }]) : await denies?.(copy);
+      if (hidden) deniedSources.push(address);
       continue;
     }
     if (refused) {

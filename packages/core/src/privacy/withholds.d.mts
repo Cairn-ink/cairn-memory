@@ -39,6 +39,7 @@ export declare function withholdsAnyPassage(
 export declare function passageWithholding(
   passages: readonly PassageFingerprint[], facts: readonly TextFact[], threshold?: number,
 ): boolean | "ineligible";
+export declare function matchesRefusedImportPassage(passages: readonly PassageFingerprint[], facts: readonly TextFact[]): boolean;
 /** @internal Captures the fact side for repeated passage comparisons. */
 export declare function preparePassageWithholding(
   facts: readonly TextFact[], threshold?: number,

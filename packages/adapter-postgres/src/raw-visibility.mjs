@@ -1,6 +1,8 @@
 import {
-  allDigests, CoreError, coreDigest, factHidesRow, isCoreError, legacyExactMac, passageShingles, PRIVACY_REDACTION_VERSIONS, redactV1,
+  allDigests, CoreError, coreDigest, coreFingerprintLabels, factHidesRow, isCoreError, legacyExactMac, passageShingles,
+  PRIVACY_REDACTION_VERSIONS, redactV1,
 } from "../../core/src/index.mjs";
+import { textVariants } from "../../core/src/privacy/fingerprint.mjs";
 import { normalizeForHash, prepareCoreText } from "../../core/src/privacy/text.mjs";
 import { forgetPassageMatcher, MAX_LEGACY_PASSAGE_SENTENCES } from "../../core/src/privacy/legacy-passages.mjs";
 import { createCaptureProofs, readLineageFence } from "./capture-source.mjs";
@@ -51,6 +53,8 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
   const spans = facts.some(({ fact }) => fact.kind === "rawSpan");
   const hasHostedMac = textFacts.some(({ fact }) =>
     fact.kind === "text" && fact.text.digests.some(digest => digest.alg === "hmac" && digest.pipeline === "hosted-v1"));
+  const coreMacKeys = new Set(textFacts.flatMap(({ fact }) => fact.kind === "text"
+    ? fact.text.digests.filter(digest => digest.alg === "hmac" && digest.pipeline === "core").map(digest => digest.keyId) : []));
   const texts = textFacts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
   const passage = forgetPassageMatcher(scope, texts);
   /** @type {ReturnType<typeof forgetPassageMatcher>} */
@@ -61,7 +65,7 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
   let keys;
 
   /** @param {RawCopy} segment
-   * @param {"normal" | "keyless" | "prepared" | "original"} [phase]
+   * @param {"normal" | "keyless" | "keyed"} [phase]
    * @returns {Promise<"visible" | "withheld" | "unavailable">}
    */
   async function verdict({ client, sessionId, messageId, content, occurredAtMs }, phase = "normal") {
@@ -93,19 +97,27 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
       const legacyPassages = new Map([redactV1(content), redactV1(content.normalize("NFKC"))]
         .map(text => [normalizeForHash(text), text]));
       let keyFailed = false;
+      /** @param {unknown} error */
+      const signingFailed = error => {
+        if (!refused) throw error;
+        keyFailed = true;
+        return null;
+      };
       for (const key of activeKeys) {
-        try {
-          digests.push(await coreDigest(content, key));
-          if (hasHostedMac) {
-            for (const text of legacyPassages.values()) {
-              digests.push({ alg: "hmac", keyId: key.id, pipeline: "hosted-v1",
-                redactionVersion: PRIVACY_REDACTION_VERSIONS.v1,
-                value: await legacyExactMac(text, key, HOSTED_FINGERPRINT_LABELS) });
-            }
+        const current = await coreDigest(content, key).catch(signingFailed);
+        if (current) digests.push(current);
+        if (hasHostedMac) {
+          for (const text of legacyPassages.values()) {
+            const value = await legacyExactMac(text, key, HOSTED_FINGERPRINT_LABELS).catch(signingFailed);
+            if (value !== null) digests.push({ alg: "hmac", keyId: key.id, pipeline: "hosted-v1",
+              redactionVersion: PRIVACY_REDACTION_VERSIONS.v1, value });
           }
-        } catch (error) {
-          if (!refused) throw error;
-          keyFailed = true;
+        }
+        if (refused && coreMacKeys.has(key.id)) {
+          for (const [text, , redactionVersion] of textVariants(content, prepareCoreText(content))) {
+            const value = await legacyExactMac(text, key, coreFingerprintLabels).catch(signingFailed);
+            if (value !== null) digests.push({ alg: "hmac", keyId: key.id, pipeline: "core", redactionVersion, value });
+          }
         }
       }
       const passages = new Map([content, ...legacyPassages.values(), prepareCoreText(content)]
@@ -135,13 +147,8 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
         }
         let values = shingles.get(key.id);
         if (!values) {
-          try {
-            values = await Promise.all([...passages.values()].map(text => passageShingles(text, key, HOSTED_FINGERPRINT_LABELS)));
-          } catch (error) {
-            if (!refused) throw error;
-            keyFailed = true;
-            continue;
-          }
+          values = (await Promise.all([...passages.values()].map(text =>
+            passageShingles(text, key, HOSTED_FINGERPRINT_LABELS).catch(signingFailed)))).filter(value => value !== null);
           shingles.set(key.id, values);
         }
         for (const shingles of values) {
@@ -151,7 +158,8 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
         }
       }
       if (keyFailed) throw new CoreError("fingerprint_unavailable");
-      if (phase !== "original" && passage?.(content)) return refused ? "unavailable" : "withheld";
+      if (refused) return "visible";
+      if (passage?.(content)) return "withheld";
       return needsSentenceCap && exceedsSentenceCap(content) ? "unavailable" : "visible";
     } catch (error) {
       if (refused || (throwOnKeyFailure &&
@@ -164,20 +172,19 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
   verdict.matchesCopies = async copies => {
     // Settle definite evidence across the address before acting on a failed key check or cap.
     let failed = false;
-    let capped = false;
     for (const phase of /** @type {const} */ (["keyless", "keyed"])) {
       for (const { copy, original } of copies) {
         try {
-          const result = await verdict(copy, phase === "keyless" ? phase : original ? "original" : "prepared");
-          if (result === "withheld") return true;
-          if (phase === "keyed" && !original && result === "unavailable") capped = true;
+          if (await verdict(copy, phase) === "withheld") return true;
         } catch {
-          failed = true;
+          if (!original) failed = true;
         }
       }
     }
+    if (copies.some(({ copy: { content }, original }) => !original &&
+      (content.length > MAX_MESSAGE_UNITS || passage?.(content) || (needsSentenceCap && exceedsSentenceCap(content))))) return true;
     if (failed) throw new CoreError("fingerprint_unavailable");
-    return capped;
+    return false;
   };
   return verdict;
 }

@@ -2,7 +2,7 @@ import { allDigests, cleanContent, compareUtf8, CoreError, coreDigest, factHides
   legacyExactMac, PRIVACY_REDACTION_VERSIONS } from "@cairn-ink/core";
 import { fingerprintMemoryPassages, sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { forgetPassageMatcher } from "../../core/src/privacy/legacy-passages.mjs";
-import { passageWithholding, requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
+import { compareValidatedDigests, matchesRefusedImportPassage, passageWithholding, requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
 import { redactDocumentText } from "../../core/src/routing/redaction.mjs";
 import { prepareMessageContent } from "../../core/src/service/capture.mjs";
 import { decodePayload, encodePayload } from "./cursor.mjs";
@@ -339,25 +339,60 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
   async function recordRefusedImportDenials(tx, state, scope, session, batch, forgotten, facts, originals) {
     const forget = facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
     if (!forget.length && !forgotten.size) return 0;
-    const withholds = forget.length ? rawWithholds(scope, forget) : undefined;
     const texts = forget.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
     const passage = forgetPassageMatcher(scope, texts, { failClosed: false });
-    const preparedPassage = forgetPassageMatcher(scope, texts);
-    /** @type {Promise<[Awaited<ReturnType<FingerprintKeyProvider["userKey"]>>,
-     * Awaited<ReturnType<NonNullable<FingerprintKeyProvider["retainedDigesters"]>>> | undefined]> | undefined} */
+    const archivedPassage = forgetPassageMatcher(scope, texts);
+    const preparedPassage = archivedPassage ?? forgetPassageMatcher(scope, texts, { fallbackToLimit: true });
+    let keyLookupFailed = false;
+    const readKey = () => Promise.resolve()
+      .then(() => keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(tx.owner))
+      .catch(() => { keyLookupFailed = true; return null; });
+    const readDigesters = () => Promise.resolve().then(() => keys.retainedDigesters?.(tx.owner))
+      .catch(() => { keyLookupFailed = true; return undefined; });
+    /** @type {Promise<[Awaited<ReturnType<typeof readKey>>, Awaited<ReturnType<typeof readDigesters>>]> | undefined} */
     let activeKeys;
-    /** @param {string} content @param {boolean} keyless */
-    async function match(content, keyless) {
+    /** @type {ReturnType<typeof ringKeys> | undefined} */
+    let archivedKeys;
+    /** @param {string} content @param {boolean} useKeys */
+    async function match(content, useKeys) {
       try {
         const prepared = prepareMessageContent(cleanContent(content));
-        const [key, digesters] = keyless ? [null, undefined] : await (activeKeys ??= Promise.all([
-          Promise.resolve().then(() => keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(tx.owner)),
-          Promise.resolve().then(() => keys.retainedDigesters?.(tx.owner)),
-        ]));
-        return passageWithholding(await fingerprintMemoryPassages(content, prepared, key, undefined, digesters), texts);
+        const [key, digesters] = useKeys ? await (activeKeys ??= Promise.all([readKey(), readDigesters()])) : [null, undefined];
+        let failed = useKeys && keyLookupFailed;
+        const evidence = await fingerprintMemoryPassages(content, prepared, key, undefined, digesters, () => { failed = true; });
+        if (matchesRefusedImportPassage(evidence, texts)) return true;
+        if (!useKeys) return false;
+        const digests = evidence.flatMap(passage => passage.digests);
+        const missingDomain = texts.some(({ mode, text }) =>
+          (text.digests.some(({ keyId }) => keyId !== null) && compareValidatedDigests(digests, text.digests) === "ineligible") ||
+          (mode === "full" && text.shingles != null && !evidence.some(passage =>
+            (passage.keyId === text.keyId && passage.shingles != null) ||
+            passage.retainedShingles?.some(({ keyId }) => keyId === text.keyId))));
+        return failed || missingDomain ? "failed" : false;
       } catch {
-        return "ineligible";
+        return "failed";
       }
+    }
+
+    /** @param {RawEntry} row */
+    async function archivedMatch(row) {
+      if (passage?.(row.content)) return true;
+      const digests = await allDigests(row.content, null);
+      const exact = () => forget.some(stored => factHidesRow(stored, evidence(row, scope, "", digests), policy) === true);
+      if (exact() || archivedPassage?.(row.content)) return true;
+      let failed = false;
+      const ownerKeys = await (archivedKeys ??= ringKeys(scope.owner)).catch(() => { failed = true; return []; });
+      for (const key of ownerKeys) {
+        try {
+          addKeyedDigest(digests, await coreDigest(row.content, key));
+        } catch {
+          failed = true;
+        }
+      }
+      if (exact()) return true;
+      if (failed || texts.some(({ text }) => text.digests.some(({ keyId }) => keyId !== null) &&
+          compareValidatedDigests(digests, text.digests) === "ineligible")) throw new CoreError("fingerprint_unavailable");
+      return false;
     }
 
     /** @type {Map<string, number[]>} */
@@ -371,7 +406,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     for (const [messageId, positions] of candidates) {
       const archived = state.rawRows.get(rawId(scope, session, messageId));
       if (archived) {
-        if (await withholds?.(archived)) denials.push(messageId);
+        if (texts.length && await archivedMatch(archived)) denials.push(messageId);
         continue;
       }
       if (positions.some(position => forgotten.has(position))) {
@@ -380,16 +415,24 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
       }
       if (!texts.length) continue;
       const prepared = positions.map(position => batch[position].content);
-      const copies = [...new Set([...prepared, ...positions.map(position => originals?.[position] ?? batch[position].content)])];
-      if (copies.some(content => passage?.(content)) ||
-          (await Promise.all(copies.map(content => match(content, true)))).includes(true)) {
+      const original = positions.flatMap(position =>
+        originals && originals[position] !== batch[position].content ? [originals[position]] : []);
+      /** @param {string} content */
+      const positivePassage = content => {
+        try { return passage?.(content) === true; } catch { return false; }
+      };
+      const copies = [...new Set([...prepared, ...original])];
+      if (copies.some(positivePassage) || (await Promise.all(copies.map(content => match(content, false)))).includes(true)) {
         denials.push(messageId);
         continue;
       }
-      const keyedVerdicts = await Promise.all(copies.map(content => match(content, false)));
-      if (keyedVerdicts.includes(true)) denials.push(messageId);
-      else if (keyedVerdicts.includes("ineligible")) return 0;
-      else if (prepared.some(content => preparedPassage?.(content))) denials.push(messageId);
+      const submitted = await Promise.all(prepared.map(content => match(content, true)));
+      if (submitted.includes(true) || (await Promise.all(original.map(content => match(content, true)))).includes(true) ||
+          prepared.some(content => preparedPassage?.(content))) {
+        denials.push(messageId);
+      } else if (submitted.includes("failed")) {
+        throw new CoreError("fingerprint_unavailable");
+      }
     }
     return denials.filter(messageId => denyForgottenSource(state, scope.namespace, { ...session, messageId })).length;
   }

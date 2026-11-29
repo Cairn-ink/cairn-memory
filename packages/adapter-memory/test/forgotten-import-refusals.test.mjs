@@ -223,3 +223,68 @@ for (const matches of [true, false]) {
     assert.deepEqual(denials, matches ? [receiptAddressKey(scope.namespace, { ...session, messageId: "target" })] : []);
   });
 }
+
+for (const originalFails of [false, true]) {
+  test(`Memory denies a prepared sentence cap ${originalFails ? "when only original signing fails" : "with a usable active key and a SHA-only fact"}`, async t => {
+    const { userFingerprintKey } = await import("../../core/src/index.mjs");
+    const work = createUnitOfWork({});
+    const scope = { owner: "fixture", namespace: null };
+    const session = { client: "capture", sessionId: "fixture" };
+    const key = await userFingerprintKey(crypto.randomUUID(), scope.owner, coreFingerprintLabels);
+    const { raw } = createRawPorts(work, { userKey: async () => key }, async () => [key], coreFingerprintLabels);
+    const fact = { ...scope, kind: "text", origin: "forget", mode: "full", actionId: "forget",
+      text: { digests: [await hostedV1Digest("An unrelated sentence.")],
+        ...(originalFails && { keyId: key.id, shingles: [] }) } };
+    await work.appendFact(scope.owner, fact);
+    if (originalFails) {
+      const sign = crypto.subtle.sign.bind(crypto.subtle);
+      t.mock.method(crypto.subtle, "sign", (algorithm, signingKey, bytes) => {
+        if (new TextDecoder().decode(bytes).includes("synthetic-value")) {
+          return Promise.reject(new CoreError("fingerprint_unavailable"));
+        }
+        return sign(algorithm, signingKey, bytes);
+      });
+    }
+    const importRaw = importRawMethod({ storage: {
+      capabilities: { rawArchive: true, fingerprintKey: originalFails }, uow: work.uow, raw, keys: { userKey: async () => key },
+      pause: { get: async () => ({ paused: false, generation: 0 }) },
+      suppressions: { async snapshot(_tx, _scope, candidates) {
+        if (!originalFails || candidates.occurredAtMs !== undefined) throw new ServiceCoreError("ineligible");
+        return { passages: [{ fact }] };
+      } },
+    } });
+    const content = (originalFails ? "password=synthetic-value\n" : "") + "Go. ".repeat(2001).trimEnd();
+    const messages = [{ id: "target", role: "user", content, occurredAtMs: 10 }];
+    await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible", message: "ineligible" });
+    const denials = await work.uow.run(scope.owner, { readOnly: true }, tx =>
+      work.port.read(tx, scope, getState => [...getState().forgottenSources]));
+    assert.deepEqual(denials, [receiptAddressKey(scope.namespace, { ...session, messageId: "target" })]);
+  });
+}
+
+test("Memory keeps a legacy Core exact HMAC in a refused import", async () => {
+  const { legacyExactMac, userFingerprintKey } = await import("../../core/src/index.mjs");
+  const work = createUnitOfWork({});
+  const scope = { owner: "fixture", namespace: null };
+  const session = { client: "capture", sessionId: "fixture" };
+  const content = "Keep the door shut!";
+  const key = await userFingerprintKey(crypto.randomUUID(), scope.owner, coreFingerprintLabels);
+  const { raw } = createRawPorts(work, { userKey: async () => key }, async () => [key], coreFingerprintLabels);
+  const fact = { ...scope, kind: "text", origin: "forget", mode: "exact", actionId: "forget", text: { digests: [{
+    alg: "hmac", pipeline: "core", redactionVersion: 1, keyId: key.id, value: await legacyExactMac(content, key, coreFingerprintLabels),
+  }] } };
+  await work.appendFact(scope.owner, fact);
+  const importRaw = importRawMethod({ storage: {
+    capabilities: { rawArchive: true, fingerprintKey: true }, uow: work.uow, raw, keys: { userKey: async () => key },
+    pause: { get: async () => ({ paused: false, generation: 0 }) },
+    suppressions: { async snapshot(_tx, _scope, candidates) {
+      if (candidates.occurredAtMs !== undefined) throw new ServiceCoreError("ineligible");
+      return { passages: [{ fact }] };
+    } },
+  } });
+  await assert.rejects(importRaw(scope, [{ ...session, messages: [{ id: "target", role: "user", content, occurredAtMs: 10 }] }]),
+    { code: "ineligible", message: "ineligible" });
+  const denials = await work.uow.run(scope.owner, { readOnly: true }, tx =>
+    work.port.read(tx, scope, getState => [...getState().forgottenSources]));
+  assert.deepEqual(denials, [receiptAddressKey(scope.namespace, { ...session, messageId: "target" })]);
+});

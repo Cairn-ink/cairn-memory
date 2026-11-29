@@ -578,3 +578,82 @@ for (const match of ["original passage", "exact digest", "later copy", "none"]) 
     assert.deepEqual(outcomes, [match === "none" ? "ROLLBACK" : "COMMIT"]);
   });
 }
+
+async function orderedRefusedImport(facts, key, { retry = false, archived = [] } = {}) {
+  const rows = facts.map((fact, index) => factRow(fact, index + 1));
+  const denials = [];
+  const { uow, outcomes } = stubUnitOfWork((sql, values) => {
+    if (sql.startsWith("WITH owner_state AS")) return { rows: values[2] ? [] : rows };
+    if (sql.startsWith("SELECT r.content,") && sql.includes("FROM raw_messages")) return { rows: archived };
+    if (sql.startsWith("INSERT INTO public.core_forgotten_sources")) {
+      const addresses = JSON.parse(values[1]);
+      denials.push(...addresses);
+      return { rows: addresses };
+    }
+    if (sql.startsWith("INSERT INTO core_owner_state")) return { rows: [{ index_revision: "1" }] };
+    assert.fail("Unexpected SQL in refused import");
+  });
+  const { raw } = createPostgresRawPorts({ lineageSecret: randomUUID(),
+    fingerprintKeys: () => key ? [{ key, pipeline: "core" }] : [] });
+  const importRaw = importRawMethod({ storage: {
+    capabilities: { rawArchive: true, fingerprintKey: key !== null }, raw, uow,
+    keys: { userKey: async () => key },
+    pause: { get: async () => ({ paused: false, generation: 0 }) },
+    suppressions: { async snapshot(_tx, _scope, candidates) {
+      if (!retry || candidates.occurredAtMs !== undefined) throw new CoreError("ineligible");
+      return { passages: facts.map(fact => ({ fact })) };
+    } },
+  } });
+  return { importRaw, denials, outcomes };
+}
+
+for (const retry of [true, false]) {
+  test(`refused Postgres import denies a legacy Core exact HMAC when the text-only snapshot ${retry ? "succeeds" : "refuses"}`, async () => {
+    const { fact, key } = await keyedFact();
+    const { importRaw, denials, outcomes } = await orderedRefusedImport([fact], key, { retry });
+    const messages = [{ id: address.messageId, role: "user", content: sentence, occurredAtMs: 10 }];
+    await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible", message: "ineligible" });
+    assert.deepEqual(denials, [address]);
+    assert.deepEqual(outcomes, ["COMMIT"]);
+  });
+}
+
+test("refused Postgres import denies a prepared cap when only original shingle signing fails", async t => {
+  const { fact, key } = await keyedFact();
+  fact.mode = "full";
+  fact.text = { digests: [await hostedV1Digest("An unrelated sentence.")], keyId: key.id, shingles: ["0".repeat(64)] };
+  const { importRaw, denials, outcomes } = await orderedRefusedImport([fact], key);
+  let failureCount = 0;
+  let preparedSigned = false;
+  const sign = crypto.subtle.sign.bind(crypto.subtle);
+  t.mock.method(crypto.subtle, "sign", (algorithm, signingKey, bytes) => {
+    const text = new TextDecoder().decode(bytes);
+    if (text.length === 4 && text.includes("\0")) {
+      failureCount++;
+      return Promise.reject(new CoreError("fingerprint_unavailable"));
+    }
+    if (text.length === 4) preparedSigned = true;
+    return sign(algorithm, signingKey, bytes);
+  });
+  const messages = [{ id: address.messageId, role: "user", content: "\0" + "Go. ".repeat(2001).trimEnd(), occurredAtMs: 10 }];
+  await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible", message: "ineligible" });
+  assert.equal(preparedSigned, true);
+  assert.deepEqual(denials, [address]);
+  assert.deepEqual(outcomes, ["COMMIT"]);
+  // R2 can settle the prepared cap without signing the original.
+  assert.ok(failureCount <= 1);
+});
+
+test("refused Postgres import rolls back other addresses when the archived address lacks its key", async () => {
+  const { fact } = await keyedFact();
+  const sha = { ...fact, actionId: "sha", text: { digests: [await hostedV1Digest("A definite match.")] } };
+  const archived = [{ ...turn, messageId: "archived" }];
+  const { importRaw, denials, outcomes } = await orderedRefusedImport([sha, fact], null, { archived });
+  const messages = [
+    { id: address.messageId, role: "user", content: "A definite match.", occurredAtMs: 10 },
+    { id: "archived", role: "user", content: "A definite match.", occurredAtMs: 10 },
+  ];
+  await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible", message: "ineligible" });
+  assert.deepEqual(denials, []);
+  assert.deepEqual(outcomes, ["ROLLBACK"]);
+});

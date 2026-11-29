@@ -319,7 +319,11 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
     const forgetPolicy = forget.length ? rawFactPolicy(scope, session, forget, hashSession) : undefined;
     const texts = forget.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
     const passage = forgetPassageMatcher(scope, texts, { failClosed: false });
-    const preparedPassage = forgetPassageMatcher(scope, texts);
+    const archivedPassage = forgetPassageMatcher(scope, texts);
+    const preparedPassage = archivedPassage ?? forgetPassageMatcher(scope, texts, { fallbackToLimit: true });
+    // This store only derives SHA evidence. Core can forward a keyed match when available.
+    const needsKey = texts.some(({ mode, text }) => (mode === "full" && text.shingles != null) ||
+      text.digests.every(({ keyId }) => keyId !== null));
     /** @type {Map<string, number[]>} */
     const candidates = new Map();
     for (const [position, { id }] of batch.entries()) {
@@ -331,19 +335,21 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
     for (const [id, positions] of candidates) {
       const archived = readRawRow(db, scope, session, id)?.message;
       if (archived) {
-        if (forgetPolicy?.hides(archived)) denials.push(id);
+        if (forgetPolicy?.hides(archived, { definiteOnly: true }) || archivedPassage?.(archived.content)) denials.push(id);
+        else if (forgetPolicy?.hides(archived)) throw new CoreError("fingerprint_unavailable");
         continue;
       }
       const prepared = positions.map(position => batch[position].content);
-      const copies = [...new Set([...prepared, ...positions.map(position => originals?.[position] ?? batch[position].content)])];
-      if (positions.some(position => forgotten.has(position)) || copies.some(content => passage?.(content))) {
+      const copies = [...new Set([...prepared, ...positions.flatMap(position => originals ? [originals[position]] : [])])];
+      if (positions.some(position => forgotten.has(position)) || copies.some(content => {
+        try { return passage?.(content) === true || importTextVerdict(forget, content) === true; }
+        catch { return false; }
+      })) {
         denials.push(id);
         continue;
       }
-      const verdicts = copies.map(content => importTextVerdict(forget, content));
-      if (verdicts.includes(true)) denials.push(id);
-      else if (verdicts.includes("ineligible")) return 0;
-      else if (prepared.some(content => preparedPassage?.(content))) denials.push(id);
+      if (prepared.some(content => preparedPassage?.(content))) denials.push(id);
+      else if (needsKey) throw new CoreError("fingerprint_unavailable");
     }
     const denyForgotten = receiptSourceDenier(db, scope, true);
     return denials.filter(id => denyForgotten(session, id)).length;

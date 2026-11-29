@@ -379,6 +379,13 @@ export function passageWithholding(passages, facts, threshold = CONTAINMENT_THRE
   }
 }
 
+/** @param {readonly PassageFingerprint[]} passages @param {readonly TextFact[]} facts */
+export function matchesRefusedImportPassage(passages, facts) {
+  return passageWithholding(passages, facts) === true || facts.some(fact =>
+    fact.mode === "full" && fact.text.shingles != null && passages.some(passage =>
+      shingleContainmentMatch(passage, fact.text, CONTAINMENT_THRESHOLD, true) === true));
+}
+
 /**
  * Captures and validates the stored side once for repeated passage comparisons.
  * @param {readonly TextFact[]} facts
