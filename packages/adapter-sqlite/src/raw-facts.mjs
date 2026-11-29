@@ -174,17 +174,15 @@ export function rawFactPolicy(scope, session, facts, hashSession) {
 
 /** @param {StoredFact[]} facts @param {string} content @param {ReadonlySet<string>} [legacy]
  * @param {string} [retirementHash] @param {boolean} [failClosed]
- * @param {{ignoreKeyUnavailable?: boolean}} [options]
  */
-export function importTextBlocked(facts, content, legacy, retirementHash, failClosed = true, options) {
+export function importTextBlocked(facts, content, legacy, retirementHash, failClosed = true) {
   const texts = facts.map(({ fact }) => fact).filter(fact => fact.kind === "text");
   if (!texts.length && !legacy?.size) return false;
   const original = cleanContent(content);
   const normalized = original.normalize("NFKC");
   const prepared = redactCore(normalized);
   if (!prepared) return exactDigests(original).some(({ value }) => value !== retirementHash && legacy?.has(value)) ||
-    (failClosed && texts.some(fact => unavailableLegacyDomain(fact) &&
-      (!options?.ignoreKeyUnavailable || (fact.mode === "full" && fact.text.shingles == null))));
+    (failClosed && texts.some(unavailableLegacyDomain));
 
   // Match the exact aliases Core uses at capture admission, including historical redaction spellings.
   /** @type {Map<string, TextDigest[]>} */
@@ -200,8 +198,7 @@ export function importTextBlocked(facts, content, legacy, retirementHash, failCl
     if (digests.some(({ value }) => value !== retirementHash && legacy?.has(value))) return true;
     spellings.set(spelling, digests);
   }
-  const verdict = passageWithholding(Array.from(spellings.values(), digests => ({ digests, shingles: null, keyId: null })),
-    texts, undefined, options);
+  const verdict = passageWithholding(Array.from(spellings.values(), digests => ({ digests, shingles: null, keyId: null })), texts);
   return verdict === true || (failClosed && verdict === "ineligible");
 }
 

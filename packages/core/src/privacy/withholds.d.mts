@@ -38,7 +38,6 @@ export declare function withholdsAnyPassage(
 /** @internal Distinguishes definite passage matches from ineligible evidence. */
 export declare function passageWithholding(
   passages: readonly PassageFingerprint[], facts: readonly TextFact[], threshold?: number,
-  options?: { ignoreKeyUnavailable?: boolean, onKeyOnly?: () => void },
 ): boolean | "ineligible";
 /** @internal Captures the fact side for repeated passage comparisons. */
 export declare function preparePassageWithholding(

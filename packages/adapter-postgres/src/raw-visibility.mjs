@@ -80,6 +80,7 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
       if (content.length > MAX_MESSAGE_UNITS) return "unavailable";
       const digests = await allDigests(content);
       readingKeys = true;
+      // Recovery may use the earlier read, including a rejected read, but cannot start one.
       const activeKeys = recover ? await keys?.catch(() => []) ?? [] :
         await (keys ??= Promise.resolve(fingerprintKeys?.(owner) ?? []));
       readingKeys = false;
@@ -111,10 +112,7 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
         // Exact matches take precedence, and a store with no shingle evidence keeps its digest policy.
         const exact = factHidesRow(stored, row, { rowShingles: false });
         if (exact === true) return "withheld";
-        if (exact === "ineligible") {
-          if (recover) continue;
-          return "unavailable";
-        }
+        if (!recover && exact === "ineligible") return "unavailable";
         if (!rowShingles) continue;
         const key = activeKeys.find(({ id }) => id === fact.text.keyId);
         if (!key) {

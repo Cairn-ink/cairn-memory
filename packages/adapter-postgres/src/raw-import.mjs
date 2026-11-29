@@ -15,14 +15,11 @@ export function copyWithheldPositions(options, length, forgetOnly = false) {
   const prototype = Object.getPrototypeOf(options);
   const keys = Reflect.ownKeys(options);
   if ((prototype !== Object.prototype && prototype !== null) ||
-      keys.some(key => key !== "forgotten" && (forgetOnly ? key !== "originals" && key !== "keyOnly" : key !== "withheld")) ||
+      keys.some(key => key !== "forgotten" && key !== (forgetOnly ? "originals" : "withheld")) ||
       (forgetOnly && !keys.includes("forgotten"))) throw new CoreError("invalid_input");
   const withheld = forgetOnly ? new Set() : readPositions(options, "withheld");
   const forgotten = readPositions(options, "forgotten");
-  if (forgetOnly) {
-    // Postgres uses R2's positions on the ordinary deny-only path.
-    for (const position of readPositions(options, "keyOnly")) forgotten.add(position);
-  } else {
+  if (!forgetOnly) {
     for (const position of forgotten) if (!withheld.has(position)) throw new CoreError("invalid_input");
   }
   const originalValues = forgetOnly ? arrayField(options, "originals") : undefined;
@@ -32,7 +29,7 @@ export function copyWithheldPositions(options, length, forgetOnly = false) {
   }
   return withForgotten(withheld, forgotten, /** @type {string[] | undefined} */ (originals));
 
-  /** @param {object} input @param {"withheld" | "forgotten" | "originals" | "keyOnly"} field */
+  /** @param {object} input @param {"withheld" | "forgotten" | "originals"} field */
   function arrayField(input, field) {
     const slot = Object.getOwnPropertyDescriptor(input, field);
     if (keys.includes(field) !== (slot !== undefined) || (field in input) !== (slot !== undefined)) {
@@ -44,7 +41,7 @@ export function copyWithheldPositions(options, length, forgetOnly = false) {
     return slot.value;
   }
 
-  /** @param {object} input @param {"withheld" | "forgotten" | "keyOnly"} field @returns {Set<number>} */
+  /** @param {object} input @param {"withheld" | "forgotten"} field @returns {Set<number>} */
   function readPositions(input, field) {
     const positions = copyPositions(arrayField(input, field) ?? []);
     if (positions.some(position => position >= length)) throw new CoreError("invalid_input");

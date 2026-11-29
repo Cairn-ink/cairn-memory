@@ -220,7 +220,7 @@ for (const matches of [true, false]) {
     await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible", message: "ineligible" });
     const denials = await work.uow.run(scope.owner, { readOnly: true }, tx =>
       work.port.read(tx, scope, getState => [...getState().forgottenSources]));
-    assert.deepEqual(denials, matches ? [receiptAddressKey(scope.namespace, { ...session, messageId: "target" })] : []);
+    assert.deepEqual(denials, [receiptAddressKey(scope.namespace, { ...session, messageId: "target" })]);
   });
 }
 
@@ -290,7 +290,7 @@ test("Memory keeps a legacy Core exact HMAC in a refused import", async () => {
 });
 
 for (const batch of [false, true]) {
-  test(`Memory commits the refused import with ${batch ? "a definite address and a key-only address" : "only a key-only address"}`, async t => {
+  test(`Memory commits denials with a missing shingle key ${batch ? "for a mixed batch" : "for an unrelated turn"}`, async () => {
     const work = createUnitOfWork({});
     const scope = { owner: "fixture", namespace: null };
     const session = { client: "capture", sessionId: "fixture" };
@@ -321,21 +321,20 @@ for (const batch of [false, true]) {
       pause: { get: async () => ({ paused: false, generation: 0 }) },
       suppressions: { async snapshot() { throw new ServiceCoreError("ineligible"); } },
     } });
-    const messages = [{ id: "key-only", role: "user", content: "An ordinary turn.", occurredAtMs: 10 }];
+    const messages = [{ id: "unrelated", role: "user", content: "An ordinary turn.", occurredAtMs: 10 }];
     if (batch) messages.push({ ...messages[0], id: "definite", content: sentence });
     await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible" });
     const denials = await work.uow.run(scope.owner, { readOnly: true }, tx =>
       work.port.read(tx, scope, getState => [...getState().forgottenSources]));
     assert.equal(adapterKeys, 1);
     assert.equal(ownerKeys, 0);
-    t.diagnostic(`committed denials: ${denials.length}`);
     assert.deepEqual(outcomes, ["COMMIT"]);
-    if (batch) assert.deepEqual(denials, [receiptAddressKey(scope.namespace, { ...session, messageId: "definite" })]);
+    assert.deepEqual(denials, messages.map(({ id }) => receiptAddressKey(scope.namespace, { ...session, messageId: id })));
   });
 }
 
 for (const failure of ["lookup", "signing"]) {
-  test(`Memory commits a refused import without a key-only denial after a ${failure} failure`, async t => {
+  test(`Memory commits a refused-import denial after a key ${failure} failure`, async t => {
     const { coreDigest, userFingerprintKey } = await import("../../core/src/index.mjs");
     const work = createUnitOfWork({});
     const scope = { owner: "fixture", namespace: null };
@@ -356,11 +355,14 @@ for (const failure of ["lookup", "signing"]) {
     const result = await work.uow.run(scope.owner, { pauseLock: true },
       tx => raw.recordForgottenImportSources(tx, scope, session, messages, { forgotten: [] }));
     assert.equal(adapterKeys, 1);
-    assert.deepEqual(result, { denied: 0 });
+    assert.deepEqual(result, { denied: 1 });
+    const denials = await work.uow.run(scope.owner, { readOnly: true }, tx =>
+      work.port.read(tx, scope, getState => [...getState().forgottenSources]));
+    assert.deepEqual(denials, [receiptAddressKey(scope.namespace, { ...session, messageId: messages[0].id })]);
   });
 }
 
-test("a filtered core position does not add a Memory adapter key read", async () => {
+test("a core-forwarded position records a Memory denial without an adapter key read", async () => {
   const { coreDigest, userFingerprintKey } = await import("../../core/src/index.mjs");
   const work = createUnitOfWork({});
   const scope = { owner: "fixture", namespace: null };
@@ -388,5 +390,5 @@ test("a filtered core position does not add a Memory adapter key read", async ()
   assert.equal(adapterKeys, 0);
   const denials = await work.uow.run(scope.owner, { readOnly: true }, tx =>
     work.port.read(tx, scope, getState => [...getState().forgottenSources]));
-  assert.deepEqual(denials, []);
+  assert.deepEqual(denials, [receiptAddressKey(scope.namespace, { ...session, messageId: messages[0].id })]);
 });

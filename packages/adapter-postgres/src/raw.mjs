@@ -233,8 +233,9 @@ async function recoverImportDenials(session, batch, candidates, storedById, orig
     for (const position of copies) {
       const { content, occurredAtMs } = batch[position];
       const original = originals?.[position];
+      // The purge matcher can recognize evidence the prepared matcher cannot, even for equal text.
       if (await recovery.matchesPrepared({ ...address, content, occurredAtMs }) ||
-          (original !== undefined && original !== content && await recovery.matchesOriginal(original))) {
+          (original !== undefined && await recovery.matchesOriginal(original))) {
         deniedSources.push(address);
         break;
       }

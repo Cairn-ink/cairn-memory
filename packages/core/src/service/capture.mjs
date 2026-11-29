@@ -74,21 +74,17 @@ function prepareMessage(raw) {
 }
 
 /** @param {SuppressionSnapshot["passages"]} passages @param {Scope} [scope]
- * @param {{failClosed?: boolean, ignoreKeyUnavailable?: boolean}} [options] */
-export function captureTextWithholding(passages, scope, { failClosed = true, ignoreKeyUnavailable = false } = {}) {
+ * @param {{failClosed?: boolean}} [options] */
+export function captureTextWithholding(passages, scope, { failClosed = true } = {}) {
   const textFacts = passages.map(({ fact }) => fact);
   if (!scope && textFacts.some(hasLegacyPassageDigest)) throw new CoreError("internal_error");
   const legacyKeyUnavailable = textFacts.some(requiresLegacyMacDomain);
   const legacyWithholds = scope && legacyPassageMatcher(scope, textFacts, { failClosed });
   // Historical aliases are used for suppression only.
-  /** @param {string} originalContent @param {string} preparedContent @param {FingerprintKey | null} key
-   * @param {() => void} [onKeyOnly] */
-  const matches = async (originalContent, preparedContent, key, onKeyOnly) => {
+  /** @param {string} originalContent @param {string} preparedContent @param {FingerprintKey | null} key */
+  const matches = async (originalContent, preparedContent, key) => {
     if (legacyWithholds?.(originalContent)) return true;
-    const evidence = await fingerprintMemoryPassages(originalContent, preparedContent, key);
-    const verdict = ignoreKeyUnavailable
-      ? passageWithholding(evidence, textFacts, undefined, { ignoreKeyUnavailable, ...(onKeyOnly && { onKeyOnly }) })
-      : passageWithholding(evidence, textFacts);
+    const verdict = passageWithholding(await fingerprintMemoryPassages(originalContent, preparedContent, key), textFacts);
     return verdict === true || (failClosed && verdict === "ineligible");
   };
   return { legacyKeyUnavailable, legacyWithholds, matches: textFacts.length ? matches : null };

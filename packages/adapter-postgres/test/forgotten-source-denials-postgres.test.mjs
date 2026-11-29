@@ -837,7 +837,9 @@ test("an archived turn decides even when the outbox copy has a different verdict
 for (const matches of [true, false]) {
   test(`refused public Postgres import with a missing shingle key and ${matches ? "an original SHA match" : "no definite match"}`,
     { ...migrationDbTest, timeout: 120_000 }, async t => {
-      const f = await fixture(t, { omittedArchiveIds: ["target"], rawFingerprintKeys: () => [] });
+      let adapterKeys = 0;
+      const f = await fixture(t, { omittedArchiveIds: ["target"],
+        rawFingerprintKeys() { adapterKeys++; return []; } });
       const { receipts: [{ client, sessionId, messageId, role, occurredAtMs }] } =
         await f.service.read(f.scope, { type: "memory", id: f.ids[0] });
       await f.record({ kind: "text", origin: "forget", mode: "full",
@@ -858,7 +860,9 @@ for (const matches of [true, false]) {
       assert.deepEqual(await f.denials(), []);
       const content = matches ? `Before．${importSentence} After.` : "An ordinary turn.";
       const messages = [{ id: messageId, role, occurredAtMs, content }];
+      adapterKeys = 0;
       await assert.rejects(f.service.importRawMessages(f.scope, [{ client, sessionId, messages }]), importRefusal);
+      assert.equal(adapterKeys, 1);
       assert.deepEqual((await f.denials()).map(row => row.message_id), matches ? [messageId] : []);
       assert.deepEqual(await retainedImportState(f), { ...before, revision: String(BigInt(before.revision) + BigInt(matches)) });
     });

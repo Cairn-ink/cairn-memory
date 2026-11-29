@@ -245,13 +245,17 @@ export function refusedImportSourceFilter(scope, facts, fingerprintKeys) {
     const result = await verdict(source, positiveOnly);
     return positiveOnly ? result === "withheld" : result !== "visible";
   };
-  const passage = forgetPassageMatcher(scope, forget.map(({ fact }) => fact), { failClosed: false });
+  /** @type {ReturnType<typeof forgetPassageMatcher> | null} */
+  let passage = null;
   return {
     denies,
     /** @param {Parameters<SourceMatch>[0]} source */
     async matchesPrepared(source) { return await verdict(source, true, true) === "withheld"; },
     /** @param {string} content */
     async matchesOriginal(content) {
+      if (passage === null) {
+        passage = forgetPassageMatcher(scope, forget.map(({ fact }) => fact), { failClosed: false });
+      }
       return passage?.(content) ||
         await rawTextDefinitelyWithheld(content, undefined, keys, forget, scope, true).catch(() => false);
     },

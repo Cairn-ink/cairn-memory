@@ -1817,27 +1817,18 @@ narrows Addendum 45's caching and changes no verdict.
 
 This amends Addendum 46.
 
-`recordForgottenImportSources` takes two optional, non-enumerable options
-beside `forgotten`. `originals` lists each message's original text in message
-order. Adapters use it only for forget-only matching and never retain or log
-it. `keyOnly` lists positions core left out of `forgotten` only because a
-required key was absent or a key call failed.
+`recordForgottenImportSources` also accepts the optional `originals` field.
+Core supplies it as a non-enumerable array of original message texts in
+message order. Adapters use it only for forget-origin matching and never
+retain or log it.
 
-A key-only verdict records no denial. A verdict is key-only when the denial
-would rest solely on a required key that is absent from the active keys, or
-on a key lookup or signing call that failed. Deterministic fail-closed
-verdicts still deny. These include facts without shingles, SHA-only facts,
-length and sentence caps, and malformed evidence. On the original copy, only
-a definite positive match counts. On the deny-only path, an unavailable legacy
-key makes every position key-only when the store has no fingerprint-key
-capability. With that capability, the legacy MAC domains stay with the
-adapter, and core forwards every position as before.
-
-When the prepared copy's key work fails during a Postgres refused import, the
-adapter checks each address that has no retained row for a definite positive
-match. It uses its existing matchers and limits and only the keys it has
-already read. Addresses with a definite match are denied, and the write
-commits. Otherwise the write rolls back and the caller receives the original
-refusal. A retained row still decides by its own forget-only verdict.
-Suppose a failing key check comes first for a retained row's address. A
-definite match behind it is then not recovered.
+If a prepared copy's key check would roll back the Postgres deny-only write,
+Postgres checks every address without a retained row. Any submitted copy can
+supply a definite positive forget-origin match. Postgres uses the existing
+matchers and limits for each copy and the keys it already read. It checks the
+original with the purge matcher even when the original and prepared texts
+are equal. Forwarded positions and fail-closed verdicts alone supply no
+definite evidence. Postgres commits the denials for the definite matches, or
+rolls back if there are none. The caller still receives the original refusal.
+Retained rows follow the ordinary deny-only verdict and are excluded from
+recovery.

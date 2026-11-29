@@ -112,8 +112,6 @@ export interface RawCapture {
       forgotten: readonly number[];
       /** Original text in message order, for forget-only matching. Never retained. */
       originals?: readonly string[];
-      /** Positions where core withheld solely because a key was absent. Preserves the adapter's key-read ordering. */
-      keyOnly?: readonly number[];
     }): Promise<{ denied: number }>;
 }
 

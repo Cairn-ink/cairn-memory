@@ -565,8 +565,11 @@ for (const match of ["original passage", "exact digest", "later copy", "none"]) 
       if (sql.startsWith("INSERT INTO core_owner_state")) return { rows: [{ index_revision: "1" }] };
       assert.fail("Unexpected SQL in refused import");
     });
-    const { raw } = createPostgresRawPorts({ lineageSecret: randomUUID(), fingerprintKeys: () => [] });
+    const reads = { adapter: 0, owner: 0 };
+    const { raw } = createPostgresRawPorts({ lineageSecret: randomUUID(),
+      fingerprintKeys() { reads.adapter++; return []; } });
     const importRaw = importRawMethod({ storage: { capabilities: { rawArchive: true }, uow, raw,
+      keys: { async userKey() { reads.owner++; return null; } },
       pause: { get: async () => ({ paused: false, generation: 0 }) }, suppressions: createPostgresSuppressionStore() } });
     const fullwidth = `Before．${sentence} After.`;
     const content = exact ? sentence : match === "original passage" ? fullwidth : "An ordinary turn.";
@@ -574,6 +577,7 @@ for (const match of ["original passage", "exact digest", "later copy", "none"]) 
     const messages = match === "later copy" ? [message, { ...message, content: fullwidth }] : [message];
     await assert.rejects(importRaw(scope, [{ ...session, messages }]),
       { name: "CoreError", code: "ineligible", message: "ineligible" });
+    assert.deepEqual(reads, { adapter: 1, owner: 0 });
     assert.deepEqual(denials, match === "none" ? [] : [address]);
     assert.deepEqual(outcomes, [match === "none" ? "ROLLBACK" : "COMMIT"]);
   });
@@ -797,14 +801,54 @@ test("Postgres recovery uses the original purge limit and checks every unarchive
   assert.deepEqual(outcomes, ["COMMIT"]);
 });
 
-test("a filtered core position preserves Postgres denial ordering and key-read counts", async t => {
+test("a core-forwarded position records a Postgres denial without an adapter key read", async () => {
   const { fact } = await keyedFact();
   const { key } = await keyedFact();
   const { importRaw, denials, outcomes, forwarded, reads } = await orderedRefusedImport([fact], key, { retry: true });
   const messages = [{ id: address.messageId, role: "user", content: "An ordinary turn.", occurredAtMs: 10 }];
   await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible" });
-  t.diagnostic(`forwarded positions: ${forwarded[0].length}`);
+  assert.deepEqual(forwarded, [[0]]);
   assert.deepEqual(reads, { adapter: 0, owner: 1, ownerSelect: 0 });
+  assert.deepEqual(denials, [address]);
+  assert.deepEqual(outcomes, ["COMMIT"]);
+});
+
+test("Postgres recovers a long hosted-current original from a later copy at the same address", async () => {
+  const { redactHostedCurrent, redactV1 } = await import("../../core/src/index.mjs");
+  const { prepareMessageContent } = await import("../../core/src/service/capture.mjs");
+  const { HOSTED_FINGERPRINT_LABELS } = await import("../src/fingerprint-labels.mjs");
+  const pipeline = "hosted-v1";
+  const key = await userFingerprintKey(randomUUID(), scope.owner, HOSTED_FINGERPRINT_LABELS);
+  const content = "Ｆixture crn_pat_" + "a".repeat(35) + " " + "x".repeat(20_001) + ".";
+  const spelling = redactHostedCurrent(content);
+  assert.notEqual(spelling, redactV1(content));
+  assert.ok(prepareMessageContent(content).length > 20_000);
+  const retired = { ...scope, actionId: "shingles", kind: "text", origin: "forget", mode: "full",
+    text: { digests: [await hostedV1Digest("Unrelated.")], keyId: "retired", shingles: ["0".repeat(64)] } };
+  const exact = { ...retired, actionId: "exact", mode: "exact", text: { digests: [{
+    alg: "hmac", keyId: key.id, pipeline, redactionVersion: 1,
+    value: await legacyExactMac(spelling, key, HOSTED_FINGERPRINT_LABELS),
+  }] } };
+  const { importRaw, denials, outcomes, forwarded, reads } = await orderedRefusedImport([retired, exact], key, { pipeline });
+  const message = { id: address.messageId, role: "user", content: "An ordinary turn.", occurredAtMs: 10 };
+  await assert.rejects(importRaw(scope, [{ ...session, messages: [message, { ...message, content }] }]), { code: "ineligible" });
+  assert.deepEqual(forwarded, [[]]);
+  assert.deepEqual(reads, { adapter: 1, owner: 0, ownerSelect: 0 });
+  assert.deepEqual(denials, [address]);
+  assert.deepEqual(outcomes, ["COMMIT"]);
+});
+
+test("Postgres recovery uses the purge matcher when the original equals the prepared text", async () => {
+  const { prepareMessageContent } = await import("../../core/src/service/capture.mjs");
+  assert.equal(prepareMessageContent(sentence), sentence);
+  const { fact: exact, key } = await keyedFact();
+  const retired = { ...exact, actionId: "shingles", mode: "full",
+    text: { digests: [await hostedV1Digest("Unrelated.")], keyId: "retired", shingles: ["0".repeat(64)] } };
+  const { importRaw, denials, outcomes, forwarded, reads } = await orderedRefusedImport([retired, exact], key);
+  const messages = [{ id: address.messageId, role: "user", content: sentence, occurredAtMs: 10 }];
+  await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible" });
+  assert.deepEqual(forwarded, [[]]);
+  assert.deepEqual(reads, { adapter: 1, owner: 0, ownerSelect: 0 });
   assert.deepEqual(denials, [address]);
   assert.deepEqual(outcomes, ["COMMIT"]);
 });

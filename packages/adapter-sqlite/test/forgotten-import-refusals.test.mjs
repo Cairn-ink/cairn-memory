@@ -401,7 +401,7 @@ for (const matches of [true, false]) {
       { code: "ineligible", message: "ineligible" });
     const after = await state(importScope);
     assert.deepEqual(after.archive, before.archive);
-    assert.equal(after.denials.length, before.denials.length + Number(matches));
+    assert.equal(after.denials.length, before.denials.length + 1);
   });
 }
 
@@ -446,15 +446,15 @@ for (const scenario of ["missing shingle key", "prepared sentence cap", "forward
     } });
     await assert.rejects(importRaw(scope, [{ ...session, messages: [{ id: "target", role: "user", content, occurredAtMs: 10 }] }]),
       { code: "ineligible", message: "ineligible" });
-    // Without a text-only snapshot, R2 did not treat this prepared cap as a denial.
-    const expected = Number(scenario === "forwarded legacy Core exact HMAC");
+    // Without a text-only snapshot, a prepared sentence cap alone leaves the address visible.
+    const expected = Number(scenario !== "prepared sentence cap");
     assert.equal(writes.length, expected);
     assert.equal(revisions, expected);
   });
 }
 
 for (const batch of [false, true]) {
-  test(`SQLite commits the refused import with ${batch ? "a definite address and a key-only address" : "only a key-only address"}`, async t => {
+  test(`SQLite commits denials with a missing shingle key ${batch ? "for a mixed batch" : "for an unrelated turn"}`, async t => {
     const { importRawMethod } = await import("../../core/src/service/import.mjs");
     const { storage, state } = await open(t);
     const outcomes = [];
@@ -487,11 +487,10 @@ for (const batch of [false, true]) {
     const after = await state(importScope);
     const denials = after.denials.length - before.denials.length;
     assert.equal(ownerKeys, 0);
-    t.diagnostic(`committed denials: ${denials}`);
     assert.deepEqual(outcomes, ["COMMIT"]);
     assert.deepEqual(after.archive, before.archive);
+    assert.equal(denials, messages.length);
     if (batch) {
-      assert.equal(denials, 1);
       const target = { ...importSession, messages: [messages[1]] };
       // Repeating just the definite address must find the original denial.
       await assert.rejects(importRaw(importScope, [target]), { code: "ineligible" });
