@@ -82,7 +82,8 @@ test("Raw import denies an unarchived caller-forgotten address even when a fence
   assert.equal(expected.length, 0);
 });
 
-async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keyed = false, contextRead = false } = {}) {
+async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keyed = false, contextRead = false,
+  monotonicMs = undefined, allowNonNullNamespace = false, rawFingerprintKeys } = {}) {
   const { pool, source } = await migrationDatabase(t);
   const uow = createPostgresUnitOfWork(source);
   const actions = [];
@@ -104,12 +105,12 @@ async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keye
     fingerprintKey = key;
     const readOptions = { hashSessionKey, fingerprintKeys: async () => key ? [key] : [] };
     const rawOptions = { ...readOptions, lineageSecret: randomUUID() };
-    const ports = createPostgresRawPorts({ ...rawOptions, fingerprintKeys: async owner =>
-      (await rawOptions.fingerprintKeys(owner)).map(key => ({ key, pipeline: "core" })) });
+    const ports = createPostgresRawPorts({ ...rawOptions, fingerprintKeys: rawFingerprintKeys ?? (async owner =>
+      (await rawOptions.fingerprintKeys(owner)).map(key => ({ key, pipeline: "core" }))) });
     const capture = createPostgresCapturePorts({ ...rawOptions, nearDuplicate: false });
     const suppressions = createPostgresSuppressionStore({ ...readOptions, sessionRefs: "plain", vectorSuppression: true });
-    const candidates = createPostgresMemoryCandidates(readOptions);
-    const reads = createPostgresMemoryReads(rawOptions);
+    const candidates = createPostgresMemoryCandidates({ ...readOptions, allowNonNullNamespace });
+    const reads = createPostgresMemoryReads({ ...rawOptions, allowNonNullNamespace: allowNonNullNamespace || undefined });
     const memories = createPostgresMemoryStore({ ...readOptions, nearDuplicate: false });
     Object.assign(fixturePorts, { capture, raw: ports.raw, suppressions });
     return {
@@ -143,7 +144,7 @@ async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keye
         },
       },
     };
-  }, t, { verbatim: sessionLineage, omittedArchiveIds });
+  }, t, { verbatim: sessionLineage, omittedArchiveIds, monotonicMs });
   /** @returns {Promise<{core_namespace: string | null, created_at: string, client: string, session_id: string, message_id: string}[]>} */
   const denials = async () => (await pool.query(`SELECT core_namespace, created_at::text, client, session_id, message_id
     FROM public.core_forgotten_sources WHERE user_id = $1 ORDER BY client, session_id, message_id`, [f.scope.owner])).rows;
@@ -422,6 +423,185 @@ async function retainedImportState(f) {
     FROM core_owner_state s WHERE s.user_id = $1`, [f.scope.owner]);
   return state;
 }
+
+async function seedImportTextFacts(f, editDigest, legacy, count = 4097) {
+  const hash = text => createHash("sha256").update(text).digest("hex");
+  if (legacy) {
+    await f.pool.query("UPDATE core_owner_state SET legacy_writes_reconciled = false WHERE user_id = $1", [f.scope.owner]);
+    const embedding = JSON.stringify(Array(1536).fill(0));
+    await f.pool.query(`INSERT INTO suppressions (id, user_id, kind, origin, text_hash, embedding, redaction_version)
+      SELECT 'fixture-text-' || n, $1, 'text', 'edit',
+        CASE WHEN n = 1 THEN $2 ELSE lpad(to_hex(n), 64, '0') END, $3::vector, $4
+      FROM generate_series(1, $5::integer) AS seed(n)`,
+    [f.scope.owner, editDigest.value, embedding, editDigest.redactionVersion, count]);
+    return;
+  }
+  const facts = Array.from({ length: count }, (_, index) => {
+    const value = index === 0 ? editDigest.value : hash(`Unrelated text ${index}`);
+    const fact = { ...f.scope, actionId: "fixture-text", kind: "text", origin: "edit", mode: "exact",
+      text: { digests: [{ ...editDigest, value }] } };
+    const slot = factSlot(fact);
+    return { fact_id: `fixture-text-${index}`, slot, slot_hash: hash(slot),
+      incarnation: hash(factIncarnationBody(fact)), body: JSON.parse(factBody(fact)), ordinal: index + 1 };
+  });
+  await f.pool.query(`WITH seeded AS (
+    INSERT INTO core_suppression_facts (user_id, fact_id, slot, slot_hash, incarnation, action_id, epoch, origin, kind, mode, body)
+    SELECT $1, p.fact_id, p.slot, p.slot_hash, p.incarnation, 'fixture-text',
+      s.fact_epoch + p.ordinal, 'edit', 'text', 'exact', p.body
+    FROM core_owner_state s CROSS JOIN jsonb_to_recordset($2::jsonb)
+      AS p(fact_id text, slot text, slot_hash text, incarnation text, body jsonb, ordinal integer)
+    WHERE s.user_id = $1 RETURNING epoch
+  ) UPDATE core_owner_state SET fact_epoch = (SELECT max(epoch) FROM seeded) WHERE user_id = $1`,
+  [f.scope.owner, JSON.stringify(facts)]);
+}
+
+const importRefusal = { name: "CoreError", code: "ineligible", message: "ineligible" };
+
+for (const [legacy, oversized, fullwidth] of [[false, false, false], [true, false, false], [false, true, false], [false, false, true]]) {
+  const title = fullwidth ? "refused public import matches the original fullwidth sentence boundary at the Postgres text fact cap" :
+    oversized ? "refused over-cap import hides citing memories for an unrelated 2,001-sentence copy without purging" :
+    `refused public import hides citing memories after both snapshots exceed the Postgres ${legacy ? "legacy" : "core"} text fact cap`;
+  // Seeding thousands of facts takes about 15 s on a quiet local database, close to the default 20 s.
+  test(title,
+    { ...migrationDbTest, timeout: 120_000 }, async t => {
+      // Thousands of facts make Context Read's wall-clock deadline machine-dependent.
+      const f = await fixture(t, { omittedArchiveIds: ["target"], contextRead: true, monotonicMs: () => 0 });
+      const cited = await f.service.read(f.scope, { type: "memory", id: f.ids[0] });
+      const [{ client, sessionId, messageId, role, occurredAtMs }] = cited.receipts;
+      const session = { client, sessionId };
+      const editText = "The hinges were replaced.";
+      await seedImportTextFacts(f, await hostedV1Digest(editText), legacy, fullwidth ? 4096 : 4097);
+      await f.record({ kind: "text", origin: "forget", mode: "full",
+        text: { digests: [await hostedV1Digest(importSentence)] } });
+      await f.uow.run(f.scope.owner, { pauseLock: true }, async tx => {
+        await assert.rejects(f.suppressions.snapshot(tx, f.scope, { ...session, occurredAtMs: [occurredAtMs, occurredAtMs] }), importRefusal);
+        await assert.rejects(f.suppressions.snapshot(tx, f.scope, {}), importRefusal);
+      });
+      const before = await retainedImportState(f);
+      assert.deepEqual(before.raw.map(row => row.message_id), ["control"]);
+      assert.ok(JSON.stringify(before.outbox).includes(sentence));
+      assert.equal(before.memories.length, f.ids.length);
+      assert.equal(before.receipts.length, f.ids.length);
+      assert.deepEqual(await f.denials(), []);
+      await f.visibility(f.ids);
+
+      const content = oversized ? "Go. ".repeat(2001).trimEnd() :
+        fullwidth ? `Before．${importSentence} After.` : `Before. ${importSentence} After.`;
+      const messages = [
+        { id: messageId, role, occurredAtMs, content },
+        { id: randomUUID(), role, occurredAtMs, content: editText },
+      ];
+      const logs = [];
+      if (fullwidth) {
+        for (const method of ["log", "info", "debug", "warn", "error"]) {
+          t.mock.method(console, method, (...args) => logs.push(args));
+        }
+      }
+      await assert.rejects(f.service.importRawMessages(f.scope, [{ ...session, messages }]), importRefusal);
+      const denials = await f.denials();
+      assert.deepEqual(denials.map(({ core_namespace, client, session_id, message_id }) =>
+        [core_namespace, client, session_id, message_id]), [[f.scope.namespace, client, sessionId, messageId]]);
+      await f.visibility(f.control);
+      const after = await retainedImportState(f);
+      assert.deepEqual(after, { ...before, revision: String(BigInt(before.revision) + 1n) });
+      if (fullwidth) assert.ok(!JSON.stringify([after, denials, logs]).includes(content));
+    });
+}
+
+for (const keyFailure of [false, true]) {
+  test(`refused public import ignores the NUL-padded original with ${keyFailure ? "a failing key provider" : "no keys"}`,
+    { ...migrationDbTest, timeout: 120_000 }, async t => {
+      let keyLookups = 0;
+      const f = await fixture(t, { omittedArchiveIds: ["target"], rawFingerprintKeys: async () => {
+        keyLookups++;
+        if (keyFailure) throw new Error("Fingerprint provider unavailable");
+        return [];
+      } });
+      const { receipts: [{ client, sessionId, messageId, role, occurredAtMs }] } =
+        await f.service.read(f.scope, { type: "memory", id: f.ids[0] });
+      await seedImportTextFacts(f, await hostedV1Digest("The hinges were replaced."), false, 4096);
+      await f.record({ kind: "text", origin: "forget", mode: "full",
+        text: { digests: [await hostedV1Digest(importSentence)] } });
+      await f.uow.run(f.scope.owner, { pauseLock: true }, async tx => {
+        await assert.rejects(f.suppressions.snapshot(tx, f.scope, { client, sessionId, occurredAtMs: [occurredAtMs] }), importRefusal);
+        await assert.rejects(f.suppressions.snapshot(tx, f.scope, {}), importRefusal);
+      });
+      const before = await retainedImportState(f);
+      assert.deepEqual(before.raw.map(row => row.message_id), ["control"]);
+      assert.deepEqual(await f.denials(), []);
+      const beforeLookups = keyLookups;
+      const messages = [{ id: messageId, role, occurredAtMs, content: "\0".repeat(20_001) + "An ordinary turn." }];
+      await assert.rejects(f.service.importRawMessages(f.scope, [{ client, sessionId, messages }]), importRefusal);
+      assert.deepEqual(await f.denials(), []);
+      assert.equal(keyLookups, beforeLookups + 1);
+      await f.visibility(f.ids);
+      assert.deepEqual(await retainedImportState(f), before);
+    });
+}
+
+test("personal-only Postgres snapshots prevent a project import denial and permit the personal control", migrationDbTest, async t => {
+  const f = await fixture(t, { omittedArchiveIds: ["target"], allowNonNullNamespace: true });
+  const cited = await f.service.read(f.scope, { type: "memory", id: f.ids[0] });
+  const [{ client, sessionId, messageId, role, occurredAtMs }] = cited.receipts;
+  const project = { ...f.scope, namespace: "fixture-project" };
+  const session = { client, sessionId };
+  const move = namespace => f.pool.query("UPDATE memories SET core_namespace = $2 WHERE user_id = $1",
+    [f.scope.owner, namespace === null ? null : JSON.stringify(namespace)]);
+  const visible = async scope => (await f.service.exportMemories(scope, { cursor: null, limit: 20 })).items.map(({ id }) => id).sort();
+  const text = { kind: "text", origin: "forget", mode: "full", text: { digests: [await hostedV1Digest(importSentence)] } };
+  const messages = [{ id: messageId, role, occurredAtMs, content: importSentence }];
+
+  await move(project.namespace);
+  await f.record({ ...text, namespace: project.namespace });
+  await f.uow.run(f.scope.owner, { pauseLock: true }, async tx => {
+    await assert.rejects(f.suppressions.snapshot(tx, project, { ...session, occurredAtMs: [occurredAtMs] }), importRefusal);
+    await assert.rejects(f.suppressions.snapshot(tx, project, {}), importRefusal);
+  });
+  assert.deepEqual(await visible(project), [...f.ids].sort());
+  assert.deepEqual(await f.denials(), []);
+  const before = await retainedImportState(f);
+  await assert.rejects(f.service.importRawMessages(project, [{ ...session, messages }]), importRefusal);
+  assert.deepEqual(await f.denials(), []);
+  assert.deepEqual(await visible(project), [...f.ids].sort());
+  assert.deepEqual(await retainedImportState(f), before);
+
+  await move(null);
+  const personal = { client, sessionId: "s".repeat(513) };
+  await f.pool.query("UPDATE core_memory_receipts SET session_id = $2 WHERE user_id = $1", [f.scope.owner, personal.sessionId]);
+  await f.record(text);
+  assert.deepEqual(await visible(f.scope), [...f.ids].sort());
+  await assert.rejects(f.service.importRawMessages(f.scope, [{ ...personal, messages }]), importRefusal);
+  assert.deepEqual((await f.denials()).map(row => [row.core_namespace, row.message_id]), [[null, messageId]]);
+  assert.deepEqual(await visible(f.scope), f.control);
+});
+
+test("Postgres rolls back a refused import denial when advancing the index fails", migrationDbTest, async t => {
+  const f = await importFixture(t);
+  const session = { ...f.session, sessionId: "s".repeat(513) };
+  await f.pool.query("UPDATE core_memory_receipts SET session_id = $2 WHERE user_id = $1", [f.scope.owner, session.sessionId]);
+  await f.record({ kind: "text", origin: "forget", mode: "full", text: { digests: [await hostedV1Digest(importSentence)] } });
+  assert.deepEqual(await f.denials(), []);
+  await f.pool.query(`CREATE FUNCTION fixture_fail_denial_index() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM public.core_forgotten_sources WHERE user_id = NEW.user_id) THEN
+        RAISE EXCEPTION 'fixture index failure' USING ERRCODE = '08000';
+      END IF;
+      RETURN NEW;
+    END; $$`);
+  await f.pool.query(`CREATE TRIGGER fixture_fail_denial_index BEFORE UPDATE OF index_revision ON core_owner_state
+    FOR EACH ROW EXECUTE FUNCTION fixture_fail_denial_index()`);
+  const before = await retainedImportState(f);
+  const batch = [{ ...session, messages: [f.target] }];
+  await assert.rejects(f.service.importRawMessages(f.scope, batch), importRefusal);
+  assert.deepEqual(await f.denials(), []);
+  assert.deepEqual(await retainedImportState(f), before);
+  await f.visibility(f.ids);
+
+  await f.pool.query("DROP TRIGGER fixture_fail_denial_index ON core_owner_state");
+  await assert.rejects(f.service.importRawMessages(f.scope, batch), importRefusal);
+  assert.deepEqual((await f.denials()).map(row => row.message_id), [f.target.id]);
+  await f.visibility(f.control);
+});
 
 for (const [reason, windows, count, legacy] of [
   ["comparison limit", 525, 500],

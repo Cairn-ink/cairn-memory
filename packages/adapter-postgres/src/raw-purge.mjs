@@ -199,14 +199,17 @@ export async function denyForgottenSources(query, scope, sources) {
   return rows.length;
 }
 
-/** @param {Scope} scope @param {readonly StoredFact[]} facts @param {ReadKeys} keys */
+/** @param {Scope} scope @param {readonly StoredFact[]} facts @param {ReadKeys & {throwOnKeyFailure?: boolean}} keys */
 export function forgottenSourceFilter(scope, facts, keys) {
   const forget = facts.filter(({ fact }) =>
     fact.kind === "text" && fact.origin === "forget" && (fact.namespace ?? null) === scope.namespace);
   if (!forget.length) return undefined;
   const verdict = createRawFactVerdict(scope, forget, keys);
-  /** @type {SourceMatch} */
-  const denies = async source => await verdict(source) !== "visible";
+  /** @param {Parameters<SourceMatch>[0]} source @param {boolean} [positiveOnly] */
+  const denies = async (source, positiveOnly = false) => {
+    const result = await verdict(source, positiveOnly);
+    return positiveOnly ? result === "withheld" : result !== "visible";
+  };
   return denies;
 }
 

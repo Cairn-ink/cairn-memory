@@ -1,6 +1,6 @@
 import {
-  boundedText, cleanContent, CoreError, factHidesRow, normalizeForHash, prepareCoreText,
-  PRIVACY_REDACTION_VERSIONS, redactCore, redactHostedCurrent, redactV1, validateSuppressionFact, withholdsAnyPassage,
+  boundedText, cleanContent, CoreError, factHidesRow, normalizeForHash, passageWithholding, prepareCoreText,
+  PRIVACY_REDACTION_VERSIONS, redactCore, redactHostedCurrent, redactV1, validateSuppressionFact,
 } from "../../core/src/index.mjs";
 import { sha256 } from "./storage-values.mjs";
 
@@ -173,16 +173,16 @@ export function rawFactPolicy(scope, session, facts, hashSession) {
 }
 
 /** @param {StoredFact[]} facts @param {string} content @param {ReadonlySet<string>} [legacy]
- * @param {string} [retirementHash]
+ * @param {string} [retirementHash] @param {boolean} [failClosed]
  */
-export function importTextBlocked(facts, content, legacy, retirementHash) {
+export function importTextBlocked(facts, content, legacy, retirementHash, failClosed = true) {
   const texts = facts.map(({ fact }) => fact).filter(fact => fact.kind === "text");
   if (!texts.length && !legacy?.size) return false;
   const original = cleanContent(content);
   const normalized = original.normalize("NFKC");
   const prepared = redactCore(normalized);
   if (!prepared) return exactDigests(original).some(({ value }) => value !== retirementHash && legacy?.has(value)) ||
-    texts.some(unavailableLegacyDomain);
+    (failClosed && texts.some(unavailableLegacyDomain));
 
   // Match the exact aliases Core uses at capture admission, including historical redaction spellings.
   /** @type {Map<string, TextDigest[]>} */
@@ -198,7 +198,8 @@ export function importTextBlocked(facts, content, legacy, retirementHash) {
     if (digests.some(({ value }) => value !== retirementHash && legacy?.has(value))) return true;
     spellings.set(spelling, digests);
   }
-  return withholdsAnyPassage(Array.from(spellings.values(), digests => ({ digests, shingles: null, keyId: null })), texts);
+  const verdict = passageWithholding(Array.from(spellings.values(), digests => ({ digests, shingles: null, keyId: null })), texts);
+  return verdict === true || (failClosed && verdict === "ineligible");
 }
 
 /** @param {TextFact} fact */
