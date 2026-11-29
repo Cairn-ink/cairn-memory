@@ -1675,3 +1675,16 @@ The SQLite adapter stores card vectors at physical version 10 and opens version 
 `upgradeSqliteStore` upgrades a quiescent store after it writes and verifies a backup, and refuses with `sqlite_upgrade_*` codes otherwise.
 It resumes a version 10 store whose backup proof verifies.
 The Postgres adapter has no card vector port, so its cards stay in the lexical channel.
+
+## Addendum 42 — Byte-bounded card embedding text
+
+This amends the embedding rule in Addendum 38. Card embedding text is also
+limited to 8,176 UTF-8 bytes, including the title and its two-newline separator.
+If the unit-bounded text exceeds that limit, Core clips the body head to the
+remaining byte budget on a code point boundary. Past the new head's midpoint
+it uses the last paragraph break, then the last line break, then the last
+sentence end, and otherwise keeps the hard cut. Text that already fits stays
+byte-identical, so `DOCUMENT_CARD_SEARCH_TEXT_VERSION` remains `1`.
+
+If the embedding provider rejects a card batch with `context_item_too_large`,
+Core stores the cards without vectors and completes the capture.
