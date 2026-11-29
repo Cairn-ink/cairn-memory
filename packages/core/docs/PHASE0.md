@@ -1754,3 +1754,16 @@ have no bearing on the denial.
 The memory and SQLite adapters support the deny-only path. Postgres follows
 with its own forget-source change. An adapter without the optional port
 returns the original refusal without recording denials.
+
+## Addendum 47 — Find phase timing
+
+Pass `findTiming` to `createMemoryService` to receive one content-free
+`FindTimingRecord` when each `find` call succeeds or fails. The record uses
+the service's monotonic clock and reports total, dispatch gate, query
+embedding, per-layer and delivery milliseconds. An unattempted embedding has
+`embedMs: null`. Gate and embedding time also contribute to their enclosing
+layer. Each layer and delivery report attempted transactions. The first layer
+that loads the shared cursor identity counts that read. Layer states are
+`searched`, `skipped` or `unavailable`, and `paging` reflects whether valid
+options supplied a cursor map. The callback receives no query, identifiers
+or item counts. Find ignores callback errors and does not await the callback.

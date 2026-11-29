@@ -17,6 +17,7 @@ import { isReadMac, signedReadToken } from "./signed-read-token.mjs";
 /** @typedef {import("../ports/common.d.ts").MemoryRow} MemoryRow */
 /** @typedef {import("../ports/retrieval.d.ts").RawSegment} RawSegment */
 /** @typedef {import("./index.d.mts").MemoryServiceDeps["storage"]} StorageAdapter */
+/** @typedef {import("./index.d.mts").FindTimingRecord} FindTimingRecord */
 /** @typedef {import("../ports/common.d.ts").Scope} Scope */
 /** @typedef {import("../ports/common.d.ts").ItemRef} ItemRef */
 /** @typedef {import("../ports/unit-of-work.d.ts").Tx} Tx */
@@ -176,25 +177,100 @@ async function readVisibleCard(store, load, tx, scope, ref) {
   return verdict.visible ? { card: checkedCard, memoryStates: input.memoryStates, version: cardVersion(input, checkedCard) } : null;
 }
 
+/** @param {import("./index.d.mts").MemoryServiceDeps} deps @param {StorageAdapter["uow"]} baseUow */
+function trackFind({ clock, gate, embedQuery }, baseUow) {
+  /** @type {FindTimingRecord} */
+  const record = {
+    version: 1, totalMs: 0, gateMs: 0, embedMs: null,
+    memory: { status: "skipped", ms: 0, tx: 0 },
+    raw: { status: "skipped", ms: 0, tx: 0 },
+    card: { status: "skipped", ms: 0, tx: 0 },
+    delivery: { ms: 0, tx: 0 },
+    paging: false,
+  };
+  function now() {
+    try {
+      const ms = clock.monotonicMs();
+      return Number.isFinite(ms) ? ms : NaN;
+    } catch {
+      return NaN;
+    }
+  }
+  /** @param {number} start */
+  function elapsed(start) {
+    const ms = now() - start;
+    return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  }
+  const start = now();
+  let phaseStart = start;
+  /** @type {Kind | "delivery" | undefined} */
+  let phase;
+  function endPhase() {
+    if (phase === undefined) return;
+    record[phase].ms = elapsed(phaseStart);
+    phase = undefined;
+  }
+  /** @type {StorageAdapter["uow"]} */
+  const uow = {
+    run(owner, options, fn) {
+      if (phase !== undefined) record[phase].tx++;
+      return baseUow.run(owner, options, fn);
+    },
+  };
+  /** @template T @param {"gateMs" | "embedMs"} field @param {() => Promise<T>} operation */
+  function measure(field, operation) {
+    const start = now();
+    function finish() {
+      record[field] = (record[field] ?? 0) + elapsed(start);
+    }
+    try {
+      return Promise.resolve(operation()).finally(finish);
+    } catch (error) {
+      finish();
+      // A synchronous throw must leave the shared embedding promise unset.
+      throw error;
+    }
+  }
+  /** @type {typeof gate} */
+  const timedGate = { assertOpen: (...args) => measure("gateMs", () => gate.assertOpen(...args)) };
+  /** @type {typeof embedQuery} */
+  const timedEmbed = embedQuery && { embedQuery: (...args) => measure("embedMs", () => embedQuery.embedQuery(...args)) };
+  return {
+    record, uow, gate: timedGate, embedQuery: timedEmbed, endPhase,
+    /** @param {Kind | "delivery"} next */
+    startPhase(next) {
+      phase = next;
+      phaseStart = now();
+    },
+    finish() {
+      endPhase();
+      record.totalMs = elapsed(start);
+    },
+  };
+}
+
 /** @param {import("./index.d.mts").MemoryServiceDeps} deps @returns {MemoryService["find"]} */
 export function findMethod(deps) {
-  const { storage, embedQuery, gate } = deps;
-  const { uow, fence, raw, capabilities, documentCards, documentCardCandidates, snapshot, contextRead, inspect } = storage;
+  const { storage, findTiming } = deps;
+  const { uow: baseUow, fence, raw, capabilities, documentCards, documentCardCandidates, snapshot, contextRead, inspect } = storage;
   const memoryDeps = snapshot.findMemory
     ? { ...deps, storage: { ...storage, snapshot: snapshot.findMemory } }
     : deps;
   const searchMemories = prepareRecallSearch(deps);
   const pageMemories = prepareRecallSearch(memoryDeps, true);
-  /** @type {(...args: Parameters<MemoryService["find"]>) => ReturnType<MemoryService["find"]>} */
-  const find = entry(async (input, rawQuery, options) => {
+  /** @type {(timing: ReturnType<typeof trackFind> | undefined, ...args: Parameters<MemoryService["find"]>) => ReturnType<MemoryService["find"]>} */
+  const runFind = async (timing, input, rawQuery, options) => {
     const scope = scopeOf(input);
     if (rawQuery !== null && typeof rawQuery !== "string") throw new CoreError("invalid_input");
     const { limit, requested, filters, cursors } = findOptions(options);
     const paging = cursors !== undefined;
+    if (timing) timing.record.paging = paging;
     const firstPage = !paging || Object.keys(cursors).length === 0;
     const query = prepareCoreText(rawQuery ?? "");
     const readScope = readSet(scope, filters);
     const clients = filters.clients?.slice().sort() ?? null;
+    const uow = timing?.uow ?? baseUow;
+    const { gate, embedQuery } = timing ?? deps;
     /** @param {Kind} kind */
     const selected = kind => firstPage ? requested.includes(kind) : cursors?.[kind] !== undefined;
     /** @param {Kind} kind */
@@ -243,6 +319,7 @@ export function findMethod(deps) {
     /** @type {RankedLayer<MemoryRow>} */
     let memory = { layer: notSearched() };
     if (selected("memory")) {
+      timing?.startPhase("memory");
       let wrongModel = false;
       try {
         const tokens = paging ? await loadTokens() : undefined;
@@ -253,10 +330,13 @@ export function findMethod(deps) {
         }
         // Capture the embedding as recall computes it and check a hybrid
         // continuation's model before sending the vector to the memory index.
+        const recallDeps = paging ? memoryDeps : deps;
         let search = paging ? pageMemories : searchMemories;
-        if (embedQuery && (paging ? query : searchRaw || searchCards)) search = prepareRecallSearch({
-          ...(paging ? memoryDeps : deps),
-          embedQuery: {
+        const shareEmbedding = embedQuery && (paging ? query : searchRaw || searchCards);
+        if (timing || shareEmbedding) search = prepareRecallSearch({
+          ...recallDeps,
+          ...(timing && { storage: { ...recallDeps.storage, uow }, gate }),
+          embedQuery: shareEmbedding ? {
             async embedQuery(owner, text, options) {
               sharedEmbedding ??= embedQuery.embedQuery(owner, text, options);
               const embedding = await sharedEmbedding;
@@ -267,7 +347,7 @@ export function findMethod(deps) {
               }
               return embedding;
             },
-          },
+          } : embedQuery,
         }, paging);
         const result = await search(scope, query, { cursor: page?.position ?? null, limit, mode: "search" }, filters);
         const inner = result.nextCursor;
@@ -288,11 +368,13 @@ export function findMethod(deps) {
       } catch (error) {
         memory = { layer: unavailable(wrongModel ? new CoreError("invalid_cursor") : error, paging) };
       }
+      timing?.endPhase();
     }
 
     /** @type {RankedLayer<RawSegment>} */
     let rawLayer = { layer: notSearched(rawRequested && !rawAvailable) };
     if (searchRaw || cursors?.raw !== undefined) {
+      timing?.startPhase("raw");
       try {
         const tokens = paging ? await loadTokens() : undefined;
         const request = binding("raw");
@@ -340,11 +422,13 @@ export function findMethod(deps) {
       } catch (error) {
         rawLayer = { layer: unavailable(error, paging) };
       }
+      timing?.endPhase();
     }
 
     /** @type {RankedLayer<DocumentCardFindItem>} */
     let card = { layer: notSearched(cardRequested && query.length > 0 && !cardAvailable) };
     if (searchCards || cursors?.card !== undefined) {
+      timing?.startPhase("card");
       try {
         const tokens = paging ? await loadTokens() : undefined;
         const request = binding("card");
@@ -413,6 +497,7 @@ export function findMethod(deps) {
       } catch (error) {
         card = { layer: unavailable(error, paging) };
       }
+      timing?.endPhase();
     }
     /** @param {Tx} [tx] */
     async function deliver(tx) {
@@ -424,6 +509,7 @@ export function findMethod(deps) {
         layers: { memory: memories.layer, card: cards.layer, raw: segments.layer },
       };
     }
+    timing?.startPhase("delivery");
     if (!memory.deliver && !card.deliver && !rawLayer.deliver) return deliver();
 
     // All delivery checks observe the same snapshot, opened after every
@@ -437,9 +523,31 @@ export function findMethod(deps) {
       if (rawLayer.deliver) rawLayer = { layer: unavailable(error, paging) };
       return deliver();
     }
-  });
+  };
   // A null query leaves both the raw and card arrays empty.
-  return /** @type {MemoryService["find"]} */ (find);
+  const find = entry(runFind.bind(null, undefined));
+  if (typeof findTiming !== "function") return /** @type {MemoryService["find"]} */ (find);
+  /** @type {typeof find} */
+  const timedFind = async (...args) => {
+    const timing = trackFind(deps, baseUow);
+    try {
+      const result = await entry(runFind.bind(null, timing))(...args);
+      for (const kind of kindsForFind) {
+        const layer = result.layers[kind];
+        timing.record[kind].status = layer.status === "ok" ? "searched"
+          : layer.status === "unavailable" || layer.code === "capability_unavailable" ? "unavailable" : "skipped";
+      }
+      return result;
+    } finally {
+      timing.finish();
+      try {
+        void Promise.resolve(findTiming(timing.record)).catch(() => {});
+      } catch {
+        // The host observer cannot change the outcome.
+      }
+    }
+  };
+  return /** @type {MemoryService["find"]} */ (timedFind);
 }
 
 /** @param {Pick<import("../ports/index.d.ts").StorageAdapter, "uow" | "hydrate" | "fence">} storage
