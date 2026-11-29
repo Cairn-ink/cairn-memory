@@ -207,6 +207,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
       return port(tx, scope?.owner, write, db => {
         if (!batch.length) return { denied: 0 };
         const selection = { owner: tx.owner, namespace: scope.namespace };
+        controls?.assertCaptureAuthority({ scope: selection, client: session.client });
         const facts = readFacts(db, selection);
         const storedSession = migratedRaw?.storageSession(db, selection, session) ?? session;
         const denied = recordImportDenials(db, selection, storedSession, batch, forgotten, facts);

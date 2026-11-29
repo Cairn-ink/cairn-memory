@@ -1,5 +1,5 @@
 import { detach, identifier, isWellFormedText, validateObject } from "../capture/validate.mjs";
-import { CoreError } from "../errors.mjs";
+import { CoreError, toCoreError } from "../errors.mjs";
 import { decideWrite } from "../memory-policy/index.mjs";
 import { cleanContent, prepareCoreText } from "../privacy/text.mjs";
 import { captureTextWithholding, prepareMessageContent } from "./capture.mjs";
@@ -196,6 +196,12 @@ function snapshotRawSessions(input) {
   return { sessions, invalid };
 }
 
+/** @param {unknown} error */
+function importErrorCode(error) {
+  try { return toCoreError(error).code; }
+  catch { return "internal_error"; }
+}
+
 /** @param {import("./index.d.mts").MemoryServiceDeps} deps @returns {MemoryService["importRawMessages"]} */
 export function importRawMethod({ storage }) {
   const { capabilities, raw, uow, pause, suppressions, keys } = storage;
@@ -247,14 +253,22 @@ export function importRawMethod({ storage }) {
               ...session, occurredAtMs: prepared.map(({ occurredAtMs }) => occurredAtMs),
             });
           } catch (refusal) {
-            if (!(refusal instanceof CoreError) || (refusal.code !== "ineligible" && refusal.code !== "capture_disabled") ||
+            const code = importErrorCode(refusal);
+            if ((code !== "ineligible" && code !== "capture_disabled") ||
                 typeof recordForgottenImportSources !== "function") throw refusal;
+            let positions;
             try {
               // With no session, time or passage candidates, the scope supplies all live text facts.
               const { passages } = await suppressions.snapshot(tx, scope, {});
-              const { forgotten } = await importTextPositions(tx, scope, messages, passages);
-              await recordForgottenImportSources.call(raw, tx, scope, session, prepared, { forgotten });
+              positions = await importTextPositions(tx, scope, messages, passages);
             } catch {
+              throw refusal;
+            }
+            try {
+              await recordForgottenImportSources.call(raw, tx, scope, session, prepared, { forgotten: positions.forgotten });
+            } catch (error) {
+              // A rejected authority must surface the conflict an ordinary import would report.
+              if (importErrorCode(error) === "revision_conflict") throw error;
               throw refusal;
             }
             return { refusal };
