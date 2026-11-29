@@ -78,9 +78,11 @@ async function checkpointWal(database) {
     catch (error) {
       // SQLITE_BUSY (5) or SQLITE_LOCKED (6) can also surface as an error without a busy timeout.
       const busy = error.code === 'storage_busy' || [5, 6].includes(error.errcode & 0xff);
-      if (!busy || performance.now() >= deadline) throw error;
+      if (!busy || performance.now() + 25 >= deadline) throw error;
+      await new Promise(resolve => setTimeout(resolve, 25));
+      // A late timer must not start an attempt past the budget either.
+      if (performance.now() >= deadline) throw error;
     }
-    await new Promise(resolve => setTimeout(resolve, 25));
   }
 }
 
