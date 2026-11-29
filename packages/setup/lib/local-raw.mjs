@@ -113,14 +113,17 @@ export async function rawLocal(options, selection, detection, context) {
   }
   return withLocalLock(detection.root, async onChild => {
     const active = !!descriptor.migration?.cutover;
-    const current = await readDescriptor(detection.root, active ? { allowV2: true } : undefined);
-    if (JSON.stringify(current) !== JSON.stringify(descriptor)) throw new SetupError('local_recovery_required', 2);
+    const current = await readDescriptor(detection.root, { allowV2: true });
+    if (JSON.stringify(current) !== JSON.stringify(descriptor)) {
+      // A cutover prepared after the unlocked check above is refused the same way.
+      const { pendingCutover } = await import('./local-cutover-command.mjs');
+      throw new SetupError((current.migration?.cutover && await pendingCutover(detection.root, current)) || 'local_recovery_required', 2);
+    }
     const receipt = current.clients[selection.client ?? Object.keys(current.clients).find(client => current.clients[client])];
     let vector = receipt.vector;
     if (active) {
       const { activeCutoverTarget, pendingCutover } = await import('./local-cutover-command.mjs');
       const target = await activeCutoverTarget(detection.root, current).catch(() => undefined);
-      // A cutover prepared after the unlocked check above is refused the same way.
       if (!target) throw new SetupError(await pendingCutover(detection.root, current) ?? 'local_recovery_required', 2);
       if (!current.node) throw new SetupError('local_recovery_required', 2);
       vector = { ...vector, node: current.node, databasePath: target, engineId: current.migration.targetEngineId };

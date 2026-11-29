@@ -63,10 +63,26 @@ for (const [host, names] of [[fs.promises, ['open', 'writeFile', 'mkdir', 'renam
     const original = host[name];
     host[name] = function (path, flags, ...rest) {
       if (!/^open/u.test(name) || writing(flags)) note(name, path);
+      if (/^rename/u.test(name)) note(name, flags);
       return original.call(this, path, flags, ...rest);
     };
   }
 }
+syncBuiltinESMExports();
+`;
+
+// Simulates a prepare that reaches verified while the command waits for the
+// lock: the first .setup.lock open swaps in the verified descriptor bytes.
+const racer = `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const lock = process.env.PENDING_RACE_LOCK, descriptor = process.env.PENDING_RACE_DESCRIPTOR;
+const bytes = fs.readFileSync(process.env.PENDING_RACE_BYTES);
+const original = fs.promises.open;
+let swapped = false;
+fs.promises.open = function (path, ...rest) {
+  if (!swapped && path === lock) { swapped = true; fs.writeFileSync(descriptor, bytes, { mode: 0o600 }); }
+  return original.call(this, path, ...rest);
+};
 syncBuiltinESMExports();
 `;
 
@@ -151,4 +167,26 @@ test('a verified cutover whose activation target is already published never sugg
     assert.ok(!flat(output).includes(pending) && !flat(output).includes(interrupted), args.join(' ') + '\n' + output);
     assert.doesNotMatch(output, /local-cutover --abort/u, args.join(' ') + '\n' + output);
   }
+});
+
+test('a prepare that reaches verified while raw or daemon waits for the lock gets the pending message', linux, async t => {
+  const f = await legacyFixture(t);
+  const descriptorPath = join(f.root, 'installation.json');
+  const legacy = readFileSync(descriptorPath);
+  assert.match(operator(f, setup), /Local cutover verified/u);
+  const verifiedBytes = join(f.parent, 'verified-installation.json');
+  writeFileSync(verifiedBytes, readFileSync(descriptorPath), { mode: 0o600 });
+  const preload = join(f.parent, 'pending-race.mjs');
+  writeFileSync(preload, racer, { mode: 0o600 });
+  for (const args of [['raw', 'list'], ['daemon', 'status', '--local']]) {
+    // The command first reads the legacy (pre-cutover) descriptor.
+    writeFileSync(descriptorPath, legacy, { mode: 0o600 });
+    const result = launch(f, installer, [...args, '--lang', 'en'], { preload, env: {
+      PENDING_RACE_LOCK: join(f.root, '.setup.lock'), PENDING_RACE_DESCRIPTOR: descriptorPath, PENDING_RACE_BYTES: verifiedBytes } });
+    const output = result.stdout + result.stderr;
+    assert.equal(result.status, 2, args.join(' ') + '\n' + output);
+    assert.ok(flat(output).includes(pending), args.join(' ') + '\n' + output);
+    assert.doesNotMatch(output, /purge-config|cannot be read safely/u, args.join(' ') + '\n' + output);
+  }
+  writeFileSync(descriptorPath, readFileSync(verifiedBytes), { mode: 0o600 });
 });
