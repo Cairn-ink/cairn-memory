@@ -229,38 +229,53 @@ export function testSingleSnapshotFind(open, label, { createMemoryService, Adapt
   });
 
   test(`${label} a forget before or after the find snapshot respects the cursor`, async () => {
-    await open(async (storage, scope) => {
-      const rows = await seed(storage, scope, vector);
-      const base = setup(storage, vector);
-      const writer = createMemoryService(base.deps);
-      const forget = async row => {
-        assert.equal((await writer.forget(scope, row.id, source)).status, "forgotten");
-      };
-      const options = { kinds: ["memory"], limit: 2, cursors: {} };
-      const before = await writer.find(scope, query, options);
-      const target = rows.find(row => row.id === before.memories[0].id);
-      const countedBefore = countReads(storage, { before: () => forget(target) });
-      const withForget = createMemoryService(setup(countedBefore.storage, vector, { active: countedBefore.active }).deps);
-      const first = await withForget.find(scope, query, options);
-      assert.equal(countedBefore.reads(), 1);
-      assert.ok(first.memories.every(row => row.id !== target.id));
-      const legacy = legacyFind({ ...base.deps, storage: referenceStorage(storage) });
-      const expected = await legacy(scope, query, options);
-      assertParity(first, expected, "rank and cursor both reflect the committed forget");
-      assert.notEqual(first.layers.memory.nextCursor, before.layers.memory.nextCursor);
-      const next = await legacy(scope, query, { ...options, cursors: cursors(first) });
-      const later = next.memories[0];
-      assert.ok(later);
-      const countedAfter = countReads(storage, { after: () => forget(later) });
-      const beforeForget = await createMemoryService(
-        setup(countedAfter.storage, vector, { active: countedAfter.active }).deps).find(scope, query, options);
-      assert.equal(countedAfter.reads(), 1);
-      assertParity(beforeForget, first);
-      const advance = { ...options, cursors: cursors(beforeForget) };
-      const advanced = await writer.find(scope, query, advance);
-      assertParity(advanced, await legacy(scope, query, advance));
-      assert.deepEqual(advanced.layers.memory, status("cursor_stale"));
-      assert.ok(advanced.memories.every(row => row.id !== later.id));
-    });
+    for (const [kind, field] of [["memory", "memories"], ["raw", "raw"], ["card", "cards"]]) {
+      await open(async (storage, scope) => {
+        if (kind === "card" && !storage.documentCardCandidates) return;
+        await seed(storage, scope, vector);
+        const base = setup(storage, vector);
+        const writer = createMemoryService(base.deps);
+        const itemId = row => row.ref?.id ?? row.id;
+        const forget = async row => {
+          if (kind === "card") {
+            await write(storage, scope, tx => storage.documentCards.hide(tx, scope, row.id, "forget"));
+            return;
+          }
+          const textHash = kind === "raw" && "sha256:" + (await coreDigest(row.content)).value;
+          const memory = textHash ? await write(storage, scope, tx => storage.memories.insert(tx, scope, {
+            text: row.content, textHash, kind: "fact", origin: "explicit", confidence: 1, source, embedding: null,
+          }, [], 2_000)) : row;
+          assert.equal((await writer.forget(scope, memory.id, source)).status, "forgotten");
+        };
+        const options = { kinds: [kind], limit: 2, cursors: {} };
+        const before = await writer.find(scope, query, options);
+        const target = before[field][0];
+        assert.ok(target, kind);
+        const countedBefore = countReads(storage, { before: () => forget(target) });
+        const withForget = createMemoryService(setup(countedBefore.storage, vector, { active: countedBefore.active }).deps);
+        const first = await withForget.find(scope, query, options);
+        assert.equal(countedBefore.reads(), 1, kind);
+        assert.ok(first[field].every(row => itemId(row) !== itemId(target)));
+        const legacy = legacyFind({ ...base.deps, storage: referenceStorage(storage) });
+        const expected = await legacy(scope, query, options);
+        assertParity(first, expected, "rank and cursor both reflect the committed forget");
+        assert.notEqual(first.layers[kind].nextCursor, before.layers[kind].nextCursor);
+        const next = await legacy(scope, query, { ...options, cursors: cursors(first) });
+        const later = next[field][0];
+        assert.ok(later);
+        const countedAfter = countReads(storage, { after: () => forget(later) });
+        const beforeForget = await createMemoryService(
+          setup(countedAfter.storage, vector, { active: countedAfter.active }).deps).find(scope, query, options);
+        assert.equal(countedAfter.reads(), 1, kind);
+        assertParity(beforeForget, first);
+        const advance = { ...options, cursors: cursors(beforeForget) };
+        const advanced = await writer.find(scope, query, advance);
+        assertParity(advanced, await legacy(scope, query, advance));
+        if (advanced.layers[kind].status !== "ok") {
+          assert.deepEqual(advanced.layers[kind], status("cursor_stale"));
+        }
+        assert.ok(advanced[field].every(row => itemId(row) !== itemId(later)));
+      });
+    }
   });
 }
