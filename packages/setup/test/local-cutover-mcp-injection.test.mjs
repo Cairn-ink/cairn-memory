@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import { claude, confirm, installer, launch, legacyFixture, linux, operator, rpc, setup, tool } from './local-cutover-fix-support.mjs';
 
 // An active local cutover must keep serving MCP when the client starts with
@@ -13,6 +13,11 @@ const fallback = 'cairn_daemon_fallback:daemon_node_injection';
 const running = f => JSON.parse(operator(f, ['daemon', 'status', '--local'])).daemons.filter(row => row.running);
 
 // A long-lived MCP client, so daemon attachment is observed while it serves.
+const children = new Set();
+// Every client is killed at test teardown, so a failed assertion cannot leave
+// one running with its stdin open.
+afterEach(() => { for (const child of children) child.kill('SIGKILL'); children.clear(); });
+
 function client(f, { env = {}, preload } = {}) {
   const { command: node, args: [entry, ...vector] } = claude(f);
   const child = spawn(node, [...(preload ? ['--import', preload] : []), entry, ...vector],
@@ -29,7 +34,8 @@ function client(f, { env = {}, preload } = {}) {
   });
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', chunk => { stderr += chunk; });
-  const exited = new Promise(resolve => child.once('exit', code => resolve(code)));
+  children.add(child);
+  const exited = new Promise(resolve => child.once('exit', code => { children.delete(child); resolve(code); }));
   let id = 0;
   const send = line => new Promise((resolve, reject) => {
     const current = JSON.parse(line).id;
@@ -42,6 +48,13 @@ function client(f, { env = {}, preload } = {}) {
     call: async (name, args) => JSON.parse((await send(tool(name, args, ++id))).result.content[0].text),
     async close() { child.stdin.end(); return { code: await exited, stderr }; },
   };
+}
+
+// A post-forget read must succeed; a refused read would hide nothing.
+async function readsWithout(c, text, label) {
+  const read = await c.call('read_memory_context', { query: text, types: ['memory'], intent: 'current' });
+  assert.equal(read.ok, true, label + ': ' + JSON.stringify(read));
+  assert.doesNotMatch(JSON.stringify(read), new RegExp(text, 'u'), label);
 }
 
 async function assertServes(c, label) {
@@ -111,8 +124,7 @@ test('a forget in either session leaves no forgotten text on disk and is hidden 
     const forgotten = await clean.call('forget_memory', { memoryId, expectedRevision });
     assert.equal(forgotten.ok, true, JSON.stringify(forgotten));
     assert.deepEqual(onDisk(), [], 'forgotten text stayed on disk after the daemon acknowledged the forget');
-    assert.doesNotMatch(JSON.stringify(await injected.call('read_memory_context', { query: marker, types: ['memory'], intent: 'current' })),
-      new RegExp(marker, 'u'));
+    await readsWithout(injected, marker, 'direct session after daemon forget');
     // The reverse: the in-process session forgets, the daemon session no longer sees it.
     const second = marker + '-direct';
     const kept = await injected.call('remember_memory', { content: second + ' is a synthetic note.' });
@@ -122,8 +134,7 @@ test('a forget in either session leaves no forgotten text on disk and is hidden 
     const dropped = await injected.call('forget_memory', { memoryId: kept.value.memory.id, expectedRevision: kept.value.memory.revision });
     assert.equal(dropped.ok, true, JSON.stringify(dropped));
     assert.deepEqual(onDisk().filter(path => readFileSync(path).includes(second)), [], 'direct forget left text on disk');
-    assert.doesNotMatch(JSON.stringify(await clean.call('read_memory_context', { query: second, types: ['memory'], intent: 'current' })),
-      new RegExp(second, 'u'));
+    await readsWithout(clean, second, 'daemon session after direct forget');
   } finally {
     await injected.close();
     await clean.close();

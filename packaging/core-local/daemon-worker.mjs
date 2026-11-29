@@ -68,6 +68,22 @@ async function run(args) {
   });
 }
 
+// Truncate without SQLite's synchronous busy wait, which would block every
+// session's heartbeat in this process. Retry for the same 5 s budget, yielding
+// between attempts; a store still busy then fails this acknowledgement.
+async function checkpointWal(database) {
+  const deadline = performance.now() + 5000;
+  for (;;) {
+    try { return await truncateWal(database); }
+    catch (error) {
+      // SQLITE_BUSY (5) or SQLITE_LOCKED (6) can also surface as an error without a busy timeout.
+      const busy = error.code === 'storage_busy' || [5, 6].includes(error.errcode & 0xff);
+      if (!busy || performance.now() >= deadline) throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+}
+
 function sharedStorage(authorize, database) {
   let active = 0, becameIdle, checkpoint = Promise.resolve();
   const shared = {
@@ -89,7 +105,7 @@ function sharedStorage(authorize, database) {
         const done = checkpoint.then(async () => {
           if (active) await new Promise(resolve => { becameIdle = resolve; });
           await closeRuntime();
-          await truncateWal(database, { wait: true });
+          await checkpointWal(database);
         });
         // A failed checkpoint fails this acknowledgement only; later calls go on.
         checkpoint = done.catch(() => {});
