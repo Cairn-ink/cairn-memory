@@ -21,6 +21,7 @@ const REMEMBER = new RegExp(
 );
 const CJK = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/gu;
 const CARD_LIMIT = 4;
+export const USER_PROSE_MIN_WEIGHT = 800;
 
 /** @param {string} content @returns {import("./index.mjs").DocumentCardReason | null} */
 function structuredReason(content) {
@@ -34,9 +35,12 @@ function structuredReason(content) {
 }
 
 /** @param {readonly import("./index.mjs").DocumentMessage[]} messages
+ * @param {{ userProse?: boolean }} [options]
  * @returns {import("./index.mjs").DocumentRoutingDecision}
  */
-export function routeDocumentMessages(messages) {
+export function routeDocumentMessages(messages, options = {}) {
+  const property = Object.getOwnPropertyDescriptor(options, "userProse");
+  const userProse = property?.enumerable && Object.hasOwn(property, "value") && property.value === true;
   /** @type {import("./index.mjs").DocumentRouteChoice[][]} */
   const groups = [[], [], []];
   let extractOnly = 0;
@@ -68,6 +72,9 @@ export function routeDocumentMessages(messages) {
     else if (weighted >= 1_600) reason = "long_any";
     else if (content.length >= 200) reason = structuredReason(content);
     if (!reason && explicit) reason = "explicit";
+    if (!reason && userProse && message.role === "user" && weighted >= USER_PROSE_MIN_WEIGHT) {
+      reason = "long_user";
+    }
 
     if (reason) {
       // The first matching rule supplies the reason. An explicit request still gets

@@ -10,7 +10,7 @@ export interface DocumentMessage {
 }
 
 export type DocumentCardReason =
-  | "long_assistant" | "long_any" | "explicit"
+  | "long_assistant" | "long_any" | "explicit" | "long_user"
   | "structured:list" | "structured:table" | "structured:code"
   | "structured:list+table" | "structured:list+code" | "structured:table+code"
   | "structured:list+table+code";
@@ -33,8 +33,13 @@ export interface DocumentRoutingDecision {
   };
 }
 
+/** Minimum redacted, weighted length for the opt-in user prose rule. */
+export declare const USER_PROSE_MIN_WEIGHT: number;
+
 /** Determines eligible cards. All messages remain eligible for the existing extraction flow. */
-export declare function routeDocumentMessages(messages: readonly DocumentMessage[]): DocumentRoutingDecision;
+export declare function routeDocumentMessages(
+  messages: readonly DocumentMessage[], options?: { userProse?: boolean },
+): DocumentRoutingDecision;
 
 export interface DocumentSession {
   scope: Scope;

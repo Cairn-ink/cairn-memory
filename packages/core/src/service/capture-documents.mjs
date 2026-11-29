@@ -190,7 +190,8 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     if (cards && canonicalSessionKey) {
       const cardSources = allowed.filter(({ id }) => !ambiguous.has(id) && (!embedder || screenedForEmbedding?.has(id)));
       const chosen = writtenCards ? cardSources
-        : routeDocumentMessages(cardSources).chosen.map(({ position }) => cardSources[position]);
+        : routeDocumentMessages(cardSources, { userProse: config.documentCards?.userProse })
+          .chosen.map(({ position }) => cardSources[position]);
       for (const message of chosen) {
         const { card } = await buildDocumentCard(message, { scope, client, canonicalSessionKey });
         if (!card) continue;

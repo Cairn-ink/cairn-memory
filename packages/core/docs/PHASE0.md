@@ -1812,3 +1812,23 @@ dropped. Hosts should create a cache per request, scan or owner, not one
 shared for the life of a process. Only keys whose ID is 16 lowercase hex
 characters are cached; other keys take the ordinary fingerprint path. This
 narrows Addendum 45's caching and changes no verdict.
+
+## Addendum 50 — User prose Document Cards (default off)
+
+When a store enables capture-time Document Cards, it can also set
+`config.documentCards.userProse` to `true`. The service validates this optional
+boolean and defaults it to `false`. An ordinary capture passes it to
+`routeDocumentMessages(messages, { userProse })`.
+
+The `long_user` rule applies only to user messages that pass the existing text
+checks and match none of the earlier rules. It uses the same weight as the other
+length rules, counting UTF-16 units plus two units per CJK character in the
+redacted routing text. The exported `USER_PROSE_MIN_WEIGHT` is provisionally
+800. At 1,600 weighted units or more, a user message still receives `long_any`.
+
+Explicit requests retain first priority, followed by assistant choices and then
+other choices, including `long_user`. Within each group, choices follow input
+order. The capture limit remains four cards. Cards keep the complete redacted
+body within the existing 20,000-unit limit. The embedding text still uses at
+most the first 4,000 body units and is bounded by 8,176 UTF-8 bytes including
+the title and separator.
