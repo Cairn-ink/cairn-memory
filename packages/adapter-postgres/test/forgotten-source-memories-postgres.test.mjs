@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
-import { capabilities } from "@cairn-ink/core";
-import { forgottenImportRefusalTests, forgottenSourceTests } from "@cairn-ink/conformance/forgotten-source-memories";
+import { capabilities } from "../../core/src/index.mjs";
 import {
   createPostgresCapturePorts, createPostgresMemoryCandidates, createPostgresMemoryReads, createPostgresMemoryStore,
   createPostgresPauseStore, createPostgresRawPorts, createPostgresRawReads, createPostgresSuppressionStore,
   createPostgresTopicStore, createPostgresUnitOfWork,
 } from "../src/index.mjs";
+import { forgottenImportRefusalTests, forgottenSourceTests } from "./forgotten-source-cases.mjs";
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 
 const overLimitEditCase = "service Raw import keeps citing memories visible when an edit withholds an over-limit turn";
@@ -67,6 +67,38 @@ async function openPostgres(t) {
   };
 }
 
+async function openImportRefusalPostgres(t) {
+  const { storage, dimensions, state, hashSessionKey } = await openPostgres(t);
+  // The shared refusal cases pass a bare storage object to their capture
+  // fixture, which uses short vectors. Pad both writes and queries for pgvector.
+  function hostedVector(vector) {
+    const padded = new Float32Array(dimensions);
+    padded.set(vector);
+    return padded;
+  }
+  return {
+    state,
+    storage: {
+      ...storage,
+      hashSessionKey,
+      capture: {
+        ...storage.capture,
+        finish(tx, token, items) {
+          return storage.capture.finish(tx, token, items.map(item => ({
+            ...item,
+            embedding: { ...item.embedding, vector: hostedVector(item.embedding.vector) },
+          })));
+        },
+      },
+      vector: {
+        vector(tx, scope, query, model, depth) {
+          return storage.vector.vector(tx, scope, hostedVector(query), model, depth);
+        },
+      },
+    },
+  };
+}
+
 forgottenSourceTests((name, fn) => sharedCases.push({ name, fn }), openPostgres);
 
 assert.equal(sharedCases.filter(({ name }) => name === overLimitEditCase).length, 1,
@@ -77,5 +109,5 @@ for (const { name, fn } of sharedCases) {
 
 // Postgres has no managed namespace capture binding and its snapshot does not
 // refuse spans. The shared span cases inject the refusal at the service boundary.
-forgottenImportRefusalTests((name, fn) => test(name, migrationDbTest, fn), openPostgres,
+forgottenImportRefusalTests((name, fn) => test(name, migrationDbTest, fn), openImportRefusalPostgres,
   { captureControl: false, spanSnapshotRefuses: false });

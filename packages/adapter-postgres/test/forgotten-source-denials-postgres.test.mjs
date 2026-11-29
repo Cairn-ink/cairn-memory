@@ -4,8 +4,7 @@ import test from "node:test";
 import {
   capabilities, coreDigest, coreFingerprintLabels, factBody, factIncarnationBody, hostedV1Digest, legacyExactMac,
   userFingerprintKey,
-} from "@cairn-ink/core";
-import { forgottenSourceFixture } from "@cairn-ink/conformance/forgotten-source-memories";
+} from "../../core/src/index.mjs";
 import {
   createPostgresCapturePorts, createPostgresMemoryCandidates, createPostgresMemoryReads, createPostgresMemoryStore,
   createPostgresPauseStore, createPostgresRawPorts, createPostgresRawReads, createPostgresSuppressionStore,
@@ -16,6 +15,7 @@ import { memoryReceiptSourcesSql, readReceipts } from "../src/memory-rows.mjs";
 import { copyWithheldPositions } from "../src/raw-import.mjs";
 import { CHECK_LINEAGE, LEGACY_EVENTS } from "../src/raw-lineage-query.mjs";
 import { LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT } from "../src/statement-batches.mjs";
+import { forgottenSourceFixture } from "./forgotten-source-cases.mjs";
 import { contextReadStore } from "./memory-context-read-fixture.mjs";
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 
@@ -153,30 +153,32 @@ async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keye
 for (const archived of [true, false]) {
   test(`legacy exact HMAC forget purges ${archived ? "archived Raw" : "outbox-only Raw"} and hides citing memories`, migrationDbTest, async t => {
     const f = await fixture(t, { keyed: true, omittedArchiveIds: archived ? [] : ["target"] });
-    const key = f.fingerprintKey;
-    assert.ok(key);
+    const { fingerprintKey: key, raw } = f;
+    assert.ok(key && raw);
     const rows = await f.rawRows();
     const control = rows.find(row => row.messageId === "control");
     const ledger = async () => (await f.pool.query("SELECT raw_request FROM capture_events WHERE user_id = $1",
       [f.scope.owner])).rows;
-    async function factFor(origin, content) {
-      return { kind: "text", origin, mode: "exact", text: { digests: [{
+    async function purge(origin, content) {
+      const fact = { ...f.scope, actionId: "fixture-forget", kind: "text", origin, mode: "exact", text: { digests: [{
         alg: "hmac", pipeline: "core", redactionVersion: 1, keyId: key.id,
         value: await legacyExactMac(content, key, coreFingerprintLabels),
       }] } };
+      // Writing this fact would label its v1 digest. Current v3 memory digests
+      // are then incomparable and direct memory text suppression fails closed.
+      // Exercise the purge port in isolation so only source denials affect visibility.
+      return f.uow.run(f.scope.owner, { pauseLock: true }, tx => raw.purgeWithheld(tx, f.scope, [{ fact }]));
     }
 
-    assert.deepEqual(await f.record(await factFor("edit", control.content), true), { rawDeleted: 1, ledgerBlanked: 1 });
+    assert.deepEqual(await purge("edit", control.content), { rawDeleted: 1, ledgerBlanked: 1 });
     assert.deepEqual(await f.denials(), []);
     await f.visibility(f.ids);
 
     const content = `${sentence}\nInventory includes spare workshop supplies`;
-    const forget = await factFor("forget", content);
-    await f.record(forget);
     assert.deepEqual(await f.denials(), []);
     assert.deepEqual(await f.rawIds(), archived ? ["target"] : []);
     assert.ok(JSON.stringify(await ledger()).includes(sentence));
-    assert.deepEqual(await f.record(forget, true), { rawDeleted: Number(archived), ledgerBlanked: 1 });
+    assert.deepEqual(await purge("forget", content), { rawDeleted: Number(archived), ledgerBlanked: 1 });
     assert.deepEqual(await f.rawIds(), []);
     assert.deepEqual((await f.denials()).map(({ message_id }) => message_id), ["target"]);
     assert.ok(!JSON.stringify(await ledger()).includes(sentence));
