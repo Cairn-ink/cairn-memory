@@ -1197,7 +1197,7 @@
     "packages/core/src/extraction/generated/extract-memories-prompt.mjs": "b29e0c76c2c073361ed6c6d6fc19e2096381a46f2a1cf1fc6df20702d092ce31",
     "packages/core/src/extraction/quantity-spec.mjs": "ffa85820958831d54833372c71ff2ad4201b4fe62d95a63069190f9c1251e3cd",
     "packages/core/src/extraction/redact.mjs": "7c17e79f0440d937e3db722761e64b1e95e7a9ed80907067ab60adcb97e53247",
-    "packages/core/src/index.mjs": "0168aba9c73d3c4f079a96fb3e088e2b1110810a76dfafd7fe732d4c7b4fa762",
+    "packages/core/src/index.mjs": "f622b4aa2150666b4ef8e9c49aaccf4267aefad2bbd90047f2456694e8deb218",
     "packages/core/src/ledger/quantities.mjs": "92d22ec33d667a538848f21e7c675043ccfc2ab47333e5d898a2fe2d33d7dfd7",
     "packages/core/src/memory-policy/index.mjs": "6569497958bd1780be5f76774c3c6e62af148653a42540da63c88b8c8e3cb069",
     "packages/core/src/memory-policy/relation-limits.mjs": "152d392195ba92bd24808333a89d61aaaf9dec1a27066db6cad8b16bf20af3b7",
