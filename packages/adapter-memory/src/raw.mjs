@@ -1,8 +1,8 @@
 import { allDigests, cleanContent, compareUtf8, CoreError, coreDigest, factHidesRow, tokenizeT1, RAW_FIND_DEPTH,
-  legacyExactMac, PRIVACY_REDACTION_VERSIONS, withholdsAnyPassage } from "@cairn-ink/core";
+  legacyExactMac, PRIVACY_REDACTION_VERSIONS } from "@cairn-ink/core";
 import { fingerprintMemoryPassages, sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { forgetPassageMatcher } from "../../core/src/privacy/legacy-passages.mjs";
-import { requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
+import { passageWithholding, requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
 import { redactDocumentText } from "../../core/src/routing/redaction.mjs";
 import { prepareMessageContent } from "../../core/src/service/capture.mjs";
 import { decodePayload, encodePayload } from "./cursor.mjs";
@@ -294,17 +294,19 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     let key;
     /** @type {ReturnType<NonNullable<FingerprintKeyProvider["retainedDigesters"]>> | undefined} */
     let retained;
-    return async (/** @type {string} */ content) => {
+    /** @param {string} content @param {boolean} [failClosed] */
+    return async (content, failClosed = true) => {
       if (!facts.length) return false;
       try {
         const prepared = prepareMessageContent(cleanContent(content));
         const digesters = await (retained ??= keys.retainedDigesters?.(tx.owner));
-        if (!digesters?.length && (legacyKeyUnavailable || !prepared)) return legacyKeyUnavailable;
+        if (!digesters?.length && (legacyKeyUnavailable || !prepared)) return failClosed && legacyKeyUnavailable;
         const activeKey = await (key ??= keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(tx.owner));
         const evidence = await fingerprintMemoryPassages(content, prepared, activeKey, undefined, digesters);
-        return withholdsAnyPassage(evidence, facts);
+        const verdict = passageWithholding(evidence, facts);
+        return verdict === true || (failClosed && verdict === "ineligible");
       } catch {
-        return true;
+        return failClosed;
       }
     };
   }
@@ -328,9 +330,10 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     for (const [position, { id: messageId, content }] of batch.entries()) {
       if (decided.has(messageId)) continue;
       const archived = state.rawRows.get(rawId(scope, session, messageId));
-      const original = originals?.[position] ?? content;
+      const original = originals?.[position];
       const hide = archived ? await withholds?.(archived) : forgotten.has(position) ||
-        await matchesCopy(original) || (original !== content && await matchesCopy(content));
+        await matchesCopy(content) || (original !== undefined && original !== content &&
+          (passage?.(original) || await forgetTextBlocked(original, false)));
       if (archived || hide) decided.add(messageId);
       if (hide && denyForgottenSource(state, scope.namespace, { ...session, messageId })) denied++;
     }

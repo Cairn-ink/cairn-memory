@@ -24,7 +24,7 @@ export const adapterImports = {
   "placement-input.mjs": { core: "CoreError decodeCursor encodeCursor memoryGuards placementProposal" },
   "port-scope.mjs": { core: "CoreError" },
   "procedural-tags.mjs": { core: "CoreError" },
-  "raw-facts.mjs": { core: "boundedText cleanContent CoreError factHidesRow normalizeForHash prepareCoreText PRIVACY_REDACTION_VERSIONS redactCore redactHostedCurrent redactV1 validateSuppressionFact withholdsAnyPassage" },
+  "raw-facts.mjs": { core: "boundedText cleanContent CoreError factHidesRow normalizeForHash passageWithholding prepareCoreText PRIVACY_REDACTION_VERSIONS redactCore redactHostedCurrent redactV1 validateSuppressionFact" },
   "raw-lineage.mjs": { crypto: "createHmac", core: "CoreError factHidesRow" },
   "raw-read.mjs": { crypto: "randomUUID", core: "compareUtf8 CoreError tokenizeT1" },
   "raw.mjs": { core: "CoreError forgetPassageMatcher" },

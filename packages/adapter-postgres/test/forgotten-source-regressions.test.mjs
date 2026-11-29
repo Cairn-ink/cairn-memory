@@ -431,6 +431,45 @@ test("refused Postgres Raw import matches the original fullwidth sentence bounda
   assert.ok(!statements.some(([sql]) => sql.startsWith("INSERT INTO raw_messages")));
 });
 
+for (const keyFailure of [false, true]) {
+  test(`refused Postgres Raw import ignores the NUL-padded original with ${keyFailure ? "a failing key provider" : "no keys"}`, async () => {
+    let keyLookups = 0;
+    const { importRaw, snapshotAttempts, denials, outcomes, statements } = await refusedTextImport({
+      async fingerprintKeys() {
+        keyLookups++;
+        if (keyFailure) throw new CoreError("fingerprint_unavailable");
+        return [];
+      },
+    });
+    const content = "\0".repeat(20_001) + "An ordinary turn.";
+    const messages = [{ id: address.messageId, role: "user", occurredAtMs: 10, content }];
+    await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible", message: "ineligible" });
+    assert.deepEqual(snapshotAttempts, [false, true]);
+    assert.deepEqual(denials, []);
+    assert.deepEqual(outcomes, [keyFailure ? "ROLLBACK" : "COMMIT"]);
+    assert.equal(keyLookups, 1);
+    assert.ok(!statements.some(([sql]) => sql.startsWith("INSERT INTO raw_messages")));
+  });
+}
+
+test("refused Postgres Raw import ignores a sentence cap reached only by the original", async () => {
+  const { importRaw, denials, outcomes } = await refusedTextImport();
+  const messages = [{ id: address.messageId, role: "user", occurredAtMs: 10, content: "Go．".repeat(2001) }];
+  await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible" });
+  assert.deepEqual(denials, []);
+  assert.deepEqual(outcomes, ["COMMIT"]);
+});
+
+test("refused Postgres Raw import still denies an over-cap prepared turn", async () => {
+  const { importRaw, snapshotAttempts, denials, outcomes } = await refusedTextImport();
+  const content = "Go. ".repeat(2001).trimEnd();
+  const messages = [{ id: address.messageId, role: "user", occurredAtMs: 10, content }];
+  await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible" });
+  assert.deepEqual(snapshotAttempts, [false, true]);
+  assert.deepEqual(denials, [address]);
+  assert.deepEqual(outcomes, ["COMMIT"]);
+});
+
 test("refused Postgres Raw import rolls back without a denial when fingerprint key lookup fails", async () => {
   let keyLookups = 0;
   const { importRaw, snapshotAttempts, denials, outcomes } = await refusedTextImport({

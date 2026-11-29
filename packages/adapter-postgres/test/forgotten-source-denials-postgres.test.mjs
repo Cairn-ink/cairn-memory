@@ -83,7 +83,7 @@ test("Raw import denies an unarchived caller-forgotten address even when a fence
 });
 
 async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keyed = false, contextRead = false,
-  monotonicMs = undefined, allowNonNullNamespace = false } = {}) {
+  monotonicMs = undefined, allowNonNullNamespace = false, rawFingerprintKeys } = {}) {
   const { pool, source } = await migrationDatabase(t);
   const uow = createPostgresUnitOfWork(source);
   const actions = [];
@@ -105,8 +105,8 @@ async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keye
     fingerprintKey = key;
     const readOptions = { hashSessionKey, fingerprintKeys: async () => key ? [key] : [] };
     const rawOptions = { ...readOptions, lineageSecret: randomUUID() };
-    const ports = createPostgresRawPorts({ ...rawOptions, fingerprintKeys: async owner =>
-      (await rawOptions.fingerprintKeys(owner)).map(key => ({ key, pipeline: "core" })) });
+    const ports = createPostgresRawPorts({ ...rawOptions, fingerprintKeys: rawFingerprintKeys ?? (async owner =>
+      (await rawOptions.fingerprintKeys(owner)).map(key => ({ key, pipeline: "core" }))) });
     const capture = createPostgresCapturePorts({ ...rawOptions, nearDuplicate: false });
     const suppressions = createPostgresSuppressionStore({ ...readOptions, sessionRefs: "plain", vectorSuppression: true });
     const candidates = createPostgresMemoryCandidates({ ...readOptions, allowNonNullNamespace });
@@ -505,6 +505,37 @@ for (const [legacy, oversized, fullwidth] of [[false, false, false], [true, fals
       const after = await retainedImportState(f);
       assert.deepEqual(after, { ...before, revision: String(BigInt(before.revision) + 1n) });
       if (fullwidth) assert.ok(!JSON.stringify([after, denials, logs]).includes(content));
+    });
+}
+
+for (const keyFailure of [false, true]) {
+  test(`refused public import ignores the NUL-padded original with ${keyFailure ? "a failing key provider" : "no keys"}`,
+    { ...migrationDbTest, timeout: 120_000 }, async t => {
+      let keyLookups = 0;
+      const f = await fixture(t, { omittedArchiveIds: ["target"], rawFingerprintKeys: async () => {
+        keyLookups++;
+        if (keyFailure) throw new Error("Fingerprint provider unavailable");
+        return [];
+      } });
+      const { receipts: [{ client, sessionId, messageId, role, occurredAtMs }] } =
+        await f.service.read(f.scope, { type: "memory", id: f.ids[0] });
+      await seedImportTextFacts(f, await hostedV1Digest("The hinges were replaced."), false, 4096);
+      await f.record({ kind: "text", origin: "forget", mode: "full",
+        text: { digests: [await hostedV1Digest(importSentence)] } });
+      await f.uow.run(f.scope.owner, { pauseLock: true }, async tx => {
+        await assert.rejects(f.suppressions.snapshot(tx, f.scope, { client, sessionId, occurredAtMs: [occurredAtMs] }), importRefusal);
+        await assert.rejects(f.suppressions.snapshot(tx, f.scope, {}), importRefusal);
+      });
+      const before = await retainedImportState(f);
+      assert.deepEqual(before.raw.map(row => row.message_id), ["control"]);
+      assert.deepEqual(await f.denials(), []);
+      const beforeLookups = keyLookups;
+      const messages = [{ id: messageId, role, occurredAtMs, content: "\0".repeat(20_001) + "An ordinary turn." }];
+      await assert.rejects(f.service.importRawMessages(f.scope, [{ client, sessionId, messages }]), importRefusal);
+      assert.deepEqual(await f.denials(), []);
+      assert.equal(keyLookups, beforeLookups + 1);
+      await f.visibility(f.ids);
+      assert.deepEqual(await retainedImportState(f), before);
     });
 }
 

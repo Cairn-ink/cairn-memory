@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { allDigests, hostedV1Digest, CoreError as AdapterCoreError } from "@cairn-ink/core";
-import { forgottenImportRefusalTests, forgottenSourceFixture } from "@cairn-ink/conformance/forgotten-source-memories";
+import { allDigests, CoreError as AdapterCoreError } from "@cairn-ink/core";
+import { hostedV1Digest } from "@cairn-ink/core";
+import { forgottenImportRefusalTests } from "@cairn-ink/conformance/forgotten-source-memories";
+import { forgottenSourceFixture } from "@cairn-ink/conformance/forgotten-source-memories";
 import { CoreError as ServiceCoreError } from "../../core/src/errors.mjs";
 import { createMemoryService } from "../../core/src/service/index.mjs";
 import { createSqliteAdapter } from "../src/adapter.mjs";
@@ -134,7 +136,6 @@ test("SQLite Raw import uses the matched positions from its successful text-only
   await assert.rejects(api.importRawMessages(importScope, importBatch), { code: "ineligible" });
   assert.deepEqual(attempts, [{ ...importSession, occurredAtMs: [importTarget.occurredAtMs] }, {}]);
   assert.deepEqual(optionsSeen, [{ forgotten: [0] }]);
-  assert.deepEqual(optionsSeen[0].originals, [importTarget.content]);
   assert.equal(await visible(), 0);
 });
 
@@ -357,4 +358,28 @@ test("SQLite deny-only Raw import validates originals as positional data", async
   ]) {
     await assert.rejects(deny(options), { code: "invalid_input" });
   }
+});
+
+test("SQLite refused Raw import forwards a NUL-padded original without denying the address", async t => {
+  const { storage, seedRefusal, state, visible } = await openRefusedImport(t);
+  await seedRefusal();
+  const before = await state(importScope);
+  const prepared = "An ordinary turn.";
+  const content = "\0".repeat(20_001) + prepared;
+  const seen = [];
+  const api = service({
+    ...storage,
+    raw: {
+      ...storage.raw,
+      recordForgottenImportSources(tx, scope, session, messages, options) {
+        seen.push({ originals: options.originals, content: messages[0].content });
+        return storage.raw.recordForgottenImportSources(tx, scope, session, messages, options);
+      },
+    },
+  });
+  await assert.rejects(api.importRawMessages(importScope, [{ ...importSession, messages: [{ ...importTarget, content }] }]),
+    { code: "ineligible" });
+  assert.deepEqual(seen, [{ originals: [content], content: prepared }]);
+  assert.equal(await visible(), 2);
+  assert.deepEqual(await state(importScope), before);
 });

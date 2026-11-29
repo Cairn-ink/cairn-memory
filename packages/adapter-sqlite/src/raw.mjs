@@ -306,9 +306,10 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
     for (const [position, { id, content }] of batch.entries()) {
       if (decided.has(id)) continue;
       const archived = readRawRow(db, scope, session, id)?.message;
-      const original = originals?.[position] ?? content;
+      const original = originals?.[position];
       const hide = archived ? forgetPolicy?.hides(archived) : forgotten.has(position) ||
-        matchesCopy(original) || (original !== content && matchesCopy(content));
+        matchesCopy(content) || (original !== undefined && original !== content &&
+          (passage?.(original) || importTextBlocked(forget, original, undefined, undefined, false)));
       if (archived || hide) decided.add(id);
       if (hide && denyForgotten(session, id)) denied++;
     }

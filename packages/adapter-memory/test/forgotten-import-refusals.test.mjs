@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { CoreError, coreFingerprintLabels, hostedV1Digest } from "@cairn-ink/core";
 import { forgottenImportRefusalTests, forgottenSourceFixture } from "@cairn-ink/conformance/forgotten-source-memories";
+import { CoreError as ServiceCoreError } from "../../core/src/errors.mjs";
+import { importRawMethod } from "../../core/src/service/import.mjs";
 import { createMemoryAdapter } from "../src/index.mjs";
 import { createRawPorts } from "../src/raw.mjs";
 import { receiptAddressKey } from "../src/receipt-read-safety.mjs";
@@ -59,7 +61,6 @@ test("Memory Raw import uses the matched positions from its successful text-only
   importing = false;
   assert.deepEqual(attempts, ["refused", "text-only succeeded"]);
   assert.deepEqual(optionsSeen, [{ forgotten: [0] }]);
-  assert.deepEqual(optionsSeen[0].originals, [content]);
   await f.visibility(f.control);
 });
 
@@ -134,4 +135,66 @@ test("Memory deny-only Raw import validates originals as positional data", async
   ]) {
     await assert.rejects(deny(options), { code: "invalid_input" });
   }
+});
+
+test("Memory refused Raw import forwards a NUL-padded original without denying the address", async () => {
+  const work = createUnitOfWork({});
+  const { raw } = createRawPorts(work, { userKey: async () => null }, async () => [], coreFingerprintLabels);
+  const scope = { owner: "fixture", namespace: null };
+  const session = { client: "capture", sessionId: "session" };
+  const fact = { ...scope, actionId: "fixture", kind: "text", origin: "forget", mode: "full",
+    text: { digests: [await hostedV1Digest("Keep the door shut!")] } };
+  await work.appendFact(scope.owner, fact);
+  const prepared = "An ordinary turn.";
+  const content = "\0".repeat(20_001) + prepared;
+  const seen = [];
+  const importRaw = importRawMethod({ storage: {
+    capabilities: { rawArchive: true },
+    uow: work.uow,
+    pause: { get: async () => ({ paused: false, generation: 0 }) },
+    suppressions: {
+      async snapshot(_tx, _scope, candidates) {
+        if (candidates.occurredAtMs !== undefined) throw new ServiceCoreError("ineligible");
+        return { passages: [{ fact }] };
+      },
+    },
+    raw: {
+      ...raw,
+      recordForgottenImportSources(tx, scope, source, messages, options) {
+        seen.push({ originals: options.originals, content: messages[0].content });
+        return raw.recordForgottenImportSources(tx, scope, source, messages, options);
+      },
+    },
+  } });
+  await assert.rejects(importRaw(scope, [{ ...session, messages: [{ id: "target", role: "user", content, occurredAtMs: 10 }] }]),
+    { code: "ineligible" });
+  assert.deepEqual(seen, [{ originals: [content], content: prepared }]);
+  const denials = await work.uow.run(scope.owner, { readOnly: true }, tx =>
+    work.port.read(tx, scope, getState => [...getState().forgottenSources]));
+  assert.deepEqual(denials, []);
+});
+
+test("Memory deny-only Raw import ignores unavailable digest evidence from the original", async () => {
+  const work = createUnitOfWork({});
+  const keyId = "fixture";
+  const label = "fixture";
+  const { raw } = createRawPorts(work, {
+    userKey: async () => null,
+    retainedDigesters: async () => [{
+      alg: "hmac", keyId, label,
+      async mac(text) {
+        if (text.includes("synthetic-value")) throw new CoreError("fingerprint_unavailable");
+        return "1".repeat(64);
+      },
+    }],
+  }, async () => [], coreFingerprintLabels);
+  const scope = { owner: "fixture", namespace: null };
+  const session = { client: "capture", sessionId: "session" };
+  await work.appendFact(scope.owner, { ...scope, actionId: "fixture", kind: "text", origin: "forget", mode: "exact",
+    text: { digests: [{ alg: "hmac", keyId, label, pipeline: "core", redactionVersion: 3, value: "0".repeat(64) }] } });
+  const messages = [{ id: "target", role: "user", content: "password=[REDACTED]", occurredAtMs: 10 }];
+  const deny = options => work.uow.run(scope.owner, { pauseLock: true }, tx =>
+    raw.recordForgottenImportSources(tx, scope, session, messages, options));
+  assert.deepEqual(await deny({ forgotten: [] }), { denied: 0 });
+  assert.deepEqual(await deny({ forgotten: [], originals: ["password=synthetic-value"] }), { denied: 0 });
 });

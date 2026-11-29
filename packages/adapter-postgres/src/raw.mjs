@@ -196,9 +196,10 @@ async function findImportDenials({ client, sessionId }, batch, forgotten, denies
     }
     for (const position of copies) {
       const { content, occurredAtMs } = batch[position];
-      const original = originals?.[position] ?? content;
-      if (forgotten.has(position) || await denies?.({ ...address, content: original, occurredAtMs }) ||
-          (original !== content && await denies?.({ ...address, content, occurredAtMs }))) {
+      const original = originals?.[position];
+      if (forgotten.has(position) || await denies?.({ ...address, content, occurredAtMs }) ||
+          (original !== undefined && original !== content &&
+            await denies?.({ ...address, content: original, occurredAtMs }, true))) {
         deniedSources.push(address);
         break;
       }

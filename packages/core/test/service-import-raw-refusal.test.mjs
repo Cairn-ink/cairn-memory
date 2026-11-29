@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { CoreError } from "@cairn-ink/core";
+import { CoreError, hostedV1Digest } from "@cairn-ink/core";
 import { createMemoryService } from "@cairn-ink/core/service";
 import { hostedScope as scope, serviceFake } from "./helpers/service-fake.mjs";
 
-function setup(retryError, denialError) {
+function setup(retryError, denialError, {
+  content = "Before．Keep the door shut! After.", preparedContent = "Before.Keep the door shut! After.",
+  passages, forgotten = [],
+} = {}) {
   const { deps } = serviceFake({ capture: true, rawArchive: true, writes: true, forgetting: {} });
   const { storage } = deps;
   const session = { client: "archive", sessionId: randomUUID() };
-  const messages = [{ id: randomUUID(), role: "user", content: "Before．Keep the door shut! After.", occurredAtMs: 10 }];
+  const messages = [{ id: randomUUID(), role: "user", content, occurredAtMs: 10 }];
   const candidatesSeen = [];
   const denialCalls = [];
   const service = createMemoryService({
@@ -21,6 +24,7 @@ function setup(retryError, denialError) {
         async snapshot(_tx, _scope, candidates) {
           candidatesSeen.push(candidates);
           if (candidates.occurredAtMs !== undefined) throw new CoreError("ineligible");
+          if (passages) return { passages };
           throw retryError;
         },
       },
@@ -40,8 +44,8 @@ function setup(retryError, denialError) {
       await assert.rejects(service.importRawMessages(scope, [{ ...session, messages }]),
         { name: "CoreError", code: publicCode, message: publicCode });
       assert.deepEqual(candidatesSeen, [{ ...session, occurredAtMs: [10] }, {}]);
-      const prepared = messages.map(message => ({ ...message, content: "Before.Keep the door shut! After." }));
-      assert.deepEqual(denialCalls, recordsDenial ? [{ scope, session, messages: prepared, options: { forgotten: [] } }] : []);
+      const prepared = messages.map(message => ({ ...message, content: preparedContent }));
+      assert.deepEqual(denialCalls, recordsDenial ? [{ scope, session, messages: prepared, options: { forgotten } }] : []);
       if (recordsDenial) {
         assert.deepEqual(Object.getOwnPropertyDescriptor(denialCalls[0].options, "originals"), {
           value: messages.map(({ content }) => content), enumerable: false, writable: false, configurable: false,
@@ -65,4 +69,19 @@ test("a deny-only revision conflict takes precedence after two Raw snapshot refu
 
 test("a non-recoverable text-only snapshot error keeps the original Raw refusal without a denial call", async () => {
   await setup(new CoreError("storage_error")).check("ineligible", false);
+});
+
+test("a successful text-only retry ignores an original-only Raw passage cap", async () => {
+  const fact = { ...scope, kind: "text", origin: "forget", mode: "full",
+    text: { digests: [await hostedV1Digest("Keep the door shut!")] } };
+  const preparedContent = "An ordinary turn.";
+  await setup(undefined, undefined, {
+    content: "\0".repeat(200_001) + preparedContent, preparedContent, passages: [{ fact }],
+  }).check("ineligible", true);
+});
+
+test("a successful text-only retry forwards the position of a definite original Raw match", async () => {
+  const fact = { ...scope, kind: "text", origin: "forget", mode: "full",
+    text: { digests: [await hostedV1Digest("Keep the door shut!")] } };
+  await setup(undefined, undefined, { passages: [{ fact }], forgotten: [0] }).check("ineligible", true);
 });
