@@ -98,7 +98,18 @@ export interface RawCapture {
   archiveAllowed(tx: Tx, key: CaptureKey): Promise<boolean>;
   archive(tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[]): Promise<{ archived: number }>;
   /** Checks session, window, lineage and text eligibility, failing closed. Counts refused messages without storing them and ignores existing message ids. */
-  importArchive?(tx: Tx, scope: Scope, session: Pick<CaptureKey, "client" | "sessionId">, messages: readonly CaptureMessage[], options?: { withheld?: readonly number[] }): Promise<{ archived: number; existing: number; withheld: number }>;
+  importArchive?(tx: Tx, scope: Scope, session: Pick<CaptureKey, "client" | "sessionId">, messages: readonly CaptureMessage[], options?: {
+    withheld?: readonly number[];
+    /** Positions the caller withheld because forget-origin text matched the original content, a subset of withheld. */
+    forgotten?: readonly number[];
+  }): Promise<{ archived: number; existing: number; withheld: number }>;
+  /** Records new forget-only source denials without applying archive gates or changing capture or Raw state. A retained row decides for its address. Otherwise a matching copy, including any caller-forgotten position, denies its address. */
+  recordForgottenImportSources?(tx: Tx, scope: Scope, session: Pick<CaptureKey, "client" | "sessionId">,
+    messages: readonly CaptureMessage[], options: {
+      forgotten: readonly number[];
+      /** Original text in message order, for forget-only matching. Never retained. */
+      originals?: readonly string[];
+    }): Promise<{ denied: number }>;
 }
 
 /** Optional (capability stagedEvidence). */

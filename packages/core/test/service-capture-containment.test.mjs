@@ -42,7 +42,7 @@ test("raw import withholds a message containing a forgotten passage", async () =
   seedForgotten();
   assert.deepEqual(await service.importRawMessages(scope, [{ client, sessionId, messages }]),
     { imported: 1, duplicate: 0, suppressed: 1, invalid: 0 });
-  assert.deepEqual(calls.find(([method]) => method === "raw.importArchive").at(-1), { withheld: [0] });
+  assert.deepEqual(calls.find(([method]) => method === "raw.importArchive").at(-1), { withheld: [0], forgotten: [0] });
   assert.deepEqual(archived(scope.owner), [messages[1]]);
 });
 

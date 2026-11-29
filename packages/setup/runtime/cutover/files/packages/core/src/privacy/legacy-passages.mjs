@@ -99,9 +99,10 @@ function historicalSpellings(raw) {
  * Compare every contiguous run with the legacy SHA set. Substrings within a
  * sentence, bullet prefixes and paraphrases are outside this SHA-only check.
  * @param {Scope} scope @param {readonly TextFact[]} facts
+ * @param {{failClosed?: boolean}} [options]
  * @returns {((raw: string) => boolean) | undefined}
  */
-export function legacyPassageMatcher(scope, facts) {
+export function legacyPassageMatcher(scope, facts, { failClosed = true } = {}) {
   if (facts.length === 0) return undefined;
   const digests = new Set();
   for (const fact of facts) {
@@ -111,7 +112,7 @@ export function legacyPassageMatcher(scope, facts) {
       digests.add(digest.value);
     }
   }
-  return passageMatcher(digests, historicalSpellings);
+  return passageMatcher(digests, historicalSpellings, failClosed);
 }
 
 /** @param {Scope} scope @param {readonly TextFact[]} facts @param {{failClosed?: boolean}} [options] */

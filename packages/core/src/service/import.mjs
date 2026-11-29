@@ -1,5 +1,5 @@
 import { detach, identifier, isWellFormedText, validateObject } from "../capture/validate.mjs";
-import { CoreError } from "../errors.mjs";
+import { CoreError, toCoreError } from "../errors.mjs";
 import { decideWrite } from "../memory-policy/index.mjs";
 import { cleanContent, prepareCoreText } from "../privacy/text.mjs";
 import { captureTextWithholding, prepareMessageContent } from "./capture.mjs";
@@ -196,14 +196,51 @@ function snapshotRawSessions(input) {
   return { sessions, invalid };
 }
 
+/** @param {unknown} error */
+function importErrorCode(error) {
+  try { return toCoreError(error).code; }
+  catch { return "internal_error"; }
+}
+
 /** @param {import("./index.d.mts").MemoryServiceDeps} deps @returns {MemoryService["importRawMessages"]} */
 export function importRawMethod({ storage }) {
   const { capabilities, raw, uow, pause, suppressions, keys } = storage;
+
+  /** @param {import("../ports/index.d.ts").Tx} tx @param {import("../ports/index.d.ts").Scope} scope
+   * @param {{message: CaptureMessage, originalContent: string}[]} messages
+   * @param {import("../ports/privacy.d.ts").SuppressionSnapshot["passages"]} passages
+   * @param {ReturnType<typeof captureTextWithholding>} [allText]
+   */
+  async function importTextPositions(tx, scope, messages, passages, allText) {
+    const forgetPassages = passages.filter(({ fact }) => fact.origin === "forget");
+    const forgetText = captureTextWithholding(forgetPassages, scope);
+    const originalOnly = !allText && captureTextWithholding(forgetPassages, scope, { failClosed: false });
+    const key = messages.length && capabilities.fingerprintKey &&
+        ((!allText?.legacyKeyUnavailable && allText?.matches) || (!forgetText.legacyKeyUnavailable && forgetText.matches))
+      ? await (keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(scope.owner)) : null;
+    const verdicts = await Promise.all(messages.map(async ({ message, originalContent }) => {
+      // Fail closed for every position when the forget-only legacy key is unavailable.
+      let forgotten = forgetText.legacyKeyUnavailable ||
+        await forgetText.matches?.(allText ? originalContent : message.content, message.content, key);
+      if (!forgotten && originalOnly && originalContent !== message.content) {
+        forgotten = await originalOnly.matches?.(originalContent, message.content, key).catch(() => false);
+      }
+      const withheld = forgotten || allText?.legacyKeyUnavailable ||
+        await allText?.matches?.(originalContent, message.content, key);
+      return { forgotten, withheld };
+    }));
+    return {
+      withheld: verdicts.flatMap((verdict, position) => verdict.withheld ? [position] : []),
+      forgotten: verdicts.flatMap((verdict, position) => verdict.forgotten ? [position] : []),
+    };
+  }
+
   return async (input, inputSessions) => {
     try {
       const scope = scopeOf(detach(input, "invalid_input"));
       const { sessions, invalid } = snapshotRawSessions(inputSessions);
       const importArchive = raw?.importArchive;
+      const recordForgottenImportSources = raw?.recordForgottenImportSources;
       if (!capabilities.rawArchive || typeof importArchive !== "function") {
         throw new CoreError("capability_unavailable");
       }
@@ -214,25 +251,53 @@ export function importRawMethod({ storage }) {
         const committed = await uow.run(owner, { pauseLock: true }, async tx => {
           if (pauseResult(await pause.get(tx, owner)).paused) return null;
           const session = { client, sessionId };
-          const { passages } = await suppressions.snapshot(tx, scope, {
-            ...session, occurredAtMs: messages.map(({ message }) => message.occurredAtMs),
-          });
-          const { legacyKeyUnavailable, matches } = captureTextWithholding(passages, scope);
           const prepared = messages.map(({ message }) => message);
-          /** @type {number[]} */
-          let withheld = [];
-          if (legacyKeyUnavailable) {
-            withheld = prepared.map((_, position) => position);
-          } else if (matches && messages.length) {
-            const key = capabilities.fingerprintKey
-              ? await (keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(owner)) : null;
-            const blocked = await Promise.all(messages.map(({ message, originalContent }) =>
-              matches(originalContent, message.content, key)));
-            withheld = blocked.flatMap((matched, position) => matched ? [position] : []);
+          let snapshot;
+          try {
+            snapshot = await suppressions.snapshot(tx, scope, {
+              ...session, occurredAtMs: prepared.map(({ occurredAtMs }) => occurredAtMs),
+            });
+          } catch (refusal) {
+            const code = importErrorCode(refusal);
+            if ((code !== "ineligible" && code !== "capture_disabled") ||
+                typeof recordForgottenImportSources !== "function") throw refusal;
+            let textSnapshot;
+            try {
+              // With no session, time or passage candidates, the scope supplies all live text facts.
+              textSnapshot = await suppressions.snapshot(tx, scope, {});
+            } catch (error) {
+              const retryCode = importErrorCode(error);
+              if (retryCode !== "ineligible" && retryCode !== "capture_disabled") throw refusal;
+              // The adapter can still match forget-origin facts without the snapshot.
+              textSnapshot = null;
+            }
+            let forgotten;
+            try {
+              forgotten = textSnapshot === null ? [] :
+                (await importTextPositions(tx, scope, messages, textSnapshot.passages)).forgotten;
+            } catch {
+              throw refusal;
+            }
+            try {
+              // Originals stay available for matching and out of ordinary option copies.
+              const denialOptions = Object.defineProperty({ forgotten }, "originals", {
+                value: messages.map(({ originalContent }) => originalContent),
+              });
+              await recordForgottenImportSources.call(raw, tx, scope, session, prepared, denialOptions);
+            } catch (error) {
+              // A rejected authority must surface the conflict an ordinary import would report.
+              if (importErrorCode(error) === "revision_conflict") throw error;
+              throw refusal;
+            }
+            return { refusal };
           }
-          return importArchive.call(raw, tx, scope, session, prepared, { withheld });
+          const { passages } = snapshot;
+          const { withheld, forgotten } = await importTextPositions(tx, scope, messages, passages,
+            captureTextWithholding(passages, scope));
+          return importArchive.call(raw, tx, scope, session, prepared, forgotten.length ? { withheld, forgotten } : { withheld });
         });
         if (committed === null) return { status: "paused" };
+        if ("refusal" in committed) throw committed.refusal;
         counts.imported += committed.archived;
         counts.duplicate += committed.existing;
         counts.suppressed += committed.withheld;

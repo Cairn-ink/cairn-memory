@@ -32,6 +32,7 @@ const tokens = { countTokens: text => Math.ceil(text.length / 4) };
 
 export async function forgottenSourceFixture(open, t, {
   mixed = false, verbatim = false, overflow = false, windowFence = false, forgottenBefore, omittedArchiveIds = [],
+  monotonicMs = clock.monotonicMs,
 } = {}) {
   const turns = overflow ? [
     { ...messages[0], content: sentence + " " + "Go. ".repeat(2001).trimEnd() },
@@ -40,8 +41,8 @@ export async function forgottenSourceFixture(open, t, {
   const items = singleSourceItems.map((item, index) => verbatim && index === 0 ? { ...item, content: sentence } : item);
   if (mixed) items.push(mixedSourceItem);
   const scope = { owner: randomUUID(), namespace: null };
-  const storage = await open(t);
-  const dimensions = 4;
+  const opened = await open(t, scope.owner);
+  const { storage, dimensions = 4 } = opened && Object.hasOwn(opened, "storage") ? opened : { storage: opened };
   const readSet = { owner: scope.owner, namespaces: [null] };
   const contextSet = { ...readSet, accessGenerations: [0] };
   const query = "archive";
@@ -53,7 +54,7 @@ export async function forgottenSourceFixture(open, t, {
     storage: omittedArchiveIds.length ? { ...storage, raw: { ...storage.raw,
       archive: (tx, key, batch) => storage.raw.archive(tx, key, batch.filter(({ id }) => !omittedArchiveIds.includes(id))),
     } } : storage,
-    clock, tokens, config: { explicitWindowFence: { enabled: windowFence } }, gate: { async assertOpen() {} },
+    clock: { ...clock, monotonicMs }, tokens, config: { explicitWindowFence: { enabled: windowFence } }, gate: { async assertOpen() {} },
     contextReadCounter: { count: tokens.countTokens },
     contextReadFormat: value => JSON.stringify(value),
     model: {
@@ -85,7 +86,7 @@ export async function forgottenSourceFixture(open, t, {
   const pendingIds = async () => (await read(tx => storage.placement.pending(tx, scope, { limit: 5 })))
     .map(({ memoryId }) => memoryId).sort();
   const removeRaw = () => write(tx => storage.raw.deleteConversation(tx, scope, event));
-  const importTurns = turns => write(tx => storage.raw.importArchive(tx, scope, event, turns));
+  const importTurns = (turns, options) => write(tx => storage.raw.importArchive(tx, scope, event, turns, options));
 
   async function record(fact, purge = false) {
     fact = { ...scope, actionId: "fixture-forget", ...fact };
@@ -158,9 +159,21 @@ export async function forgottenSourceFixture(open, t, {
     })).status, "accepted");
   }
 
+  async function finishCopy(content) {
+    const copy = [{ ...turns[0], content }];
+    const key = { ...event, scope, eventId: "finished-copy", payloadDigest: clock.sha256Hex(JSON.stringify(copy)) };
+    await write(async tx => {
+      const claim = await storage.capture.claim(tx, key, copy, { leaseMs: minute });
+      assert.equal(claim.status, "claimed");
+      const finished = await storage.capture.finish(tx, claim.token, []);
+      assert.deepEqual(finished.memories, []);
+      assert.deepEqual(await storage.raw.archive(tx, key, copy), { archived: 1 });
+    });
+  }
+
   if (forgottenBefore === undefined) await visibility(ids);
   return { ids, control: [ids[2]], scope, service, visibility, rawRows, rawIds, pendingIds, removeRaw, record, recordText,
-    enqueueCopy, importTurns,
+    enqueueCopy, finishCopy, importTurns,
     forget: async id => assert.equal((await service.forget(scope, id, explicitSource)).status, "forgotten") };
 }
 
@@ -298,6 +311,15 @@ export function forgottenSourceTests(test, open) {
     await f.visibility(f.control);
   });
 
+  test("a warm Context Read hides cited memories after a denying capture finish", async t => {
+    const f = await capture(t, { omittedArchiveIds: ["target"] });
+    await f.recordText(queued, "forget");
+    await f.visibility(f.ids);
+    await f.finishCopy(queued);
+    assert.deepEqual(await f.rawIds(), ["control"]);
+    await f.visibility(f.control);
+  });
+
   const importText = "Keep the door shut!";
   for (const origin of ["forget", "edit"]) {
     test(`Raw import of a sentence matched by ${origin}-origin text`, async t => {
@@ -344,5 +366,236 @@ export function forgottenSourceTests(test, open) {
       { imported: 1, duplicate: 0, suppressed: 1, invalid: 0 });
     assert.deepEqual(await f.rawIds(), ["control"]);
     await f.visibility(f.control);
+  });
+
+  for (const warm of [false, true]) {
+    test(`service Raw import keeps the forget verdict when redaction removes a sentence boundary${warm ? " with a warm Context Read" : ""}`, async t => {
+      const f = await capture(t, { omittedArchiveIds: ["target"] });
+      await f.record({ kind: "text", origin: "forget", mode: "full",
+        text: { digests: [await hostedV1Digest(importText)], keyId: null } });
+      if (warm) await f.visibility(f.ids);
+      const target = { ...messages[0], content: `Before, password=sampleonly123. ${importText} After.` };
+      const { client, sessionId } = event;
+      assert.deepEqual(await f.service.importRawMessages(f.scope, [{ client, sessionId, messages: [target] }]),
+        { imported: 0, duplicate: 0, suppressed: 1, invalid: 0 });
+      assert.deepEqual(await f.rawIds(), ["control"]);
+      await f.visibility(f.control);
+    });
+  }
+
+  test("service Raw import keeps citing memories visible when an edit withholds an over-limit turn", async t => {
+    const f = await capture(t, { omittedArchiveIds: ["target"] });
+    const target = { ...messages[0], content: "Go. ".repeat(2001).trimEnd() };
+    await f.recordText(target.content, "edit");
+    await f.recordText(importText, "forget");
+    const { client, sessionId } = event;
+    assert.deepEqual(await f.service.importRawMessages(f.scope, [{ client, sessionId, messages: [target] }]),
+      { imported: 0, duplicate: 0, suppressed: 1, invalid: 0 });
+    assert.deepEqual(await f.rawIds(), ["control"]);
+    await f.visibility(f.ids);
+  });
+
+  test("direct Raw import validates and applies caller-forgotten positions", async t => {
+    const f = await capture(t, { omittedArchiveIds: ["target"] });
+    await assert.rejects(f.importTurns(messages, { withheld: [0], forgotten: [1] }), { code: "invalid_input" });
+    assert.deepEqual(await f.importTurns([messages[0]], { withheld: [0], forgotten: [0] }),
+      { archived: 0, existing: 0, withheld: 1 });
+    assert.deepEqual(await f.rawIds(), ["control"]);
+    await f.visibility(f.control);
+  });
+
+  for (const entry of ["service", "direct"]) {
+    for (const blocker of ["window", "session fence", "rawSpan"]) {
+      for (const origin of ["forget", "none", ...(blocker === "window" ? ["edit"] : [])]) {
+        test(`${entry} Raw import under a ${blocker} ${origin === "none" ? "without" : `with ${origin}`} text`, async t => {
+          let storage;
+          let textOnlySnapshot = false;
+          const f = await forgottenSourceFixture(async t => {
+            storage = await open(t);
+            return { ...storage, suppressions: { ...storage.suppressions,
+              snapshot(tx, scope, candidates) {
+                if (!textOnlySnapshot) return storage.suppressions.snapshot(tx, scope, candidates);
+                const { occurredAtMs, ...textCandidates } = candidates;
+                return storage.suppressions.snapshot(tx, scope, textCandidates);
+              },
+            } };
+          }, t, { omittedArchiveIds: ["target"] });
+          const { client, sessionId } = event;
+          const target = { ...messages[0], content: origin === "forget" && entry === "service"
+            ? `The checklist was opened. ${importText} The checklist was filed.` : importText };
+          if (blocker === "window") {
+            await f.record({ kind: "window", origin: "forget", client,
+              window: { startMs: target.occurredAtMs - 1, endMs: target.occurredAtMs + 1 } });
+          } else if (blocker === "session fence") {
+            await storage.uow.run(f.scope.owner, { pauseLock: true }, tx => storage.raw.fenceSession(tx, f.scope, event));
+          } else {
+            const sessionKeyHash = storage.hashSessionKey?.(f.scope, client, sessionId) ??
+              clock.sha256Hex(JSON.stringify([client, sessionId]));
+            // A span paired with a memory forget fences the Raw turn without hiding its other citing memories.
+            await f.record({ kind: "identity", origin: "forget", memoryId: "unrelated-memory" });
+            await f.record({ kind: "rawSpan", origin: "forget", sessionKeyHash, messageKey: target.id,
+              startUtf16: 0, endUtf16: target.content.length, contentDigest: clock.sha256Hex(target.content) });
+          }
+          if (origin === "forget" && entry === "service") {
+            await f.record({ kind: "text", origin, mode: "full",
+              text: { digests: [await hostedV1Digest(importText)], keyId: null } });
+          } else if (origin !== "none") {
+            await f.recordText(importText, origin);
+          }
+          await f.visibility(f.ids);
+          if (entry === "service") {
+            // SQLite rejects time-bearing snapshots for a span-fenced session. Ask the real
+            // snapshot for text so the service can reach the real, span-aware import port.
+            textOnlySnapshot = blocker === "rawSpan" && storage.hashSessionKey !== undefined;
+            assert.deepEqual(await f.service.importRawMessages(f.scope, [{ client, sessionId, messages: [target] }]),
+              { imported: 0, duplicate: 0, suppressed: 1, invalid: 0 });
+            textOnlySnapshot = false;
+          } else {
+            assert.deepEqual(await f.importTurns([target]), { archived: 0, existing: 0, withheld: 1 });
+          }
+          await f.visibility(origin === "forget" ? f.control : f.ids);
+        });
+      }
+    }
+  }
+
+  test("direct Raw import checks forget text even when the caller withheld the copy", async t => {
+    const f = await capture(t, { omittedArchiveIds: ["target"] });
+    await f.recordText(importText, "forget");
+    await f.visibility(f.ids);
+    assert.deepEqual(await f.importTurns([{ ...messages[0], content: importText }], { withheld: [0] }),
+      { archived: 0, existing: 0, withheld: 1 });
+    await f.visibility(f.control);
+  });
+}
+
+import { CoreError } from "@cairn-ink/core";
+
+export function forgottenImportRefusalTests(test, open, { captureControl = false, spanSnapshotRefuses = true } = {}) {
+  const importText = "Keep the door shut!";
+  const cases = [
+    { title: "a Raw span with forget text", code: "ineligible", origin: "forget" },
+    { title: "a Raw span without text", code: "ineligible" },
+    { title: "a Raw span with edit text", code: "ineligible", origin: "edit" },
+    { title: "a denial write failure", code: "ineligible", origin: "forget", failRecording: true },
+    ...(captureControl ? [{ title: "disabled namespace capture", code: "capture_disabled", origin: "forget" }] : []),
+  ];
+  for (const { title, code, origin, failRecording } of cases) {
+    test(`refused service Raw import preserves the public error after ${title}`, async t => {
+      const { storage, state, disableCapture } = await open(t);
+      let importing = false;
+      let active = storage;
+      const attempts = [];
+      const f = await forgottenSourceFixture(() => ({
+        ...storage,
+        uow: { run: (...args) => active.uow.run(...args) },
+        suppressions: { ...storage.suppressions,
+          async snapshot(tx, scope, candidates) {
+            if (importing && candidates.occurredAtMs !== undefined) {
+              if (code === "capture_disabled") {
+                // Exercise the actual namespace capture gate on the initial snapshot.
+                return active.suppressions.snapshot(tx, scope, { client: candidates.client, sessionId: candidates.sessionId });
+              }
+              if (!spanSnapshotRefuses) throw new CoreError("ineligible");
+            }
+            return active.suppressions.snapshot(tx, scope, candidates);
+          },
+        },
+        raw: { ...storage.raw,
+          ...(storage.raw.recordForgottenImportSources && {
+            async recordForgottenImportSources(tx, scope, session, batch, options) {
+              const result = await active.raw.recordForgottenImportSources(tx, scope, session, batch, options);
+              attempts.push({ ...result, ...options });
+              if (failRecording) throw new CoreError("storage_error");
+              return result;
+            },
+          }),
+        },
+      }), t, { omittedArchiveIds: ["target"] });
+      const { client, sessionId } = event;
+      // The original has a sentence boundary that redaction removes.
+      const target = { ...messages[0], content: `Before, password=sampleonly123. ${importText} After.` };
+      await f.enqueueCopy("The workshop lights are on.");
+      if (code === "ineligible") {
+        const sessionKeyHash = storage.hashSessionKey?.(f.scope, client, sessionId) ??
+          clock.sha256Hex(JSON.stringify([client, sessionId]));
+        await f.record({ kind: "identity", origin: "forget", memoryId: "unrelated-memory" });
+        await f.record({ kind: "rawSpan", origin: "forget", sessionKeyHash, messageKey: target.id,
+          startUtf16: 0, endUtf16: target.content.length, contentDigest: clock.sha256Hex(target.content) });
+      }
+      if (origin) await f.record({ kind: "text", origin, mode: "full",
+        text: { digests: [await hostedV1Digest(importText)], keyId: null } });
+      await f.visibility(f.ids);
+      const denied = origin === "forget" && !failRecording ? 1 : 0;
+      const before = await state(f.scope);
+
+      async function importBatch() {
+        active = code === "capture_disabled" ? disableCapture(f.scope) : storage;
+        importing = true;
+        try {
+          await assert.rejects(f.service.importRawMessages(f.scope, [{ client, sessionId, messages: [target] }]),
+            { name: "CoreError", code, message: code });
+        } finally {
+          importing = false;
+          active = storage;
+        }
+      }
+
+      await importBatch();
+      await f.visibility(denied ? f.control : f.ids);
+      const after = await state(f.scope);
+      assert.deepEqual(after.archive, before.archive);
+      assert.equal(after.epoch, before.epoch + denied);
+      assert.equal(after.revision, before.revision + denied);
+      assert.deepEqual(attempts, [{ denied: origin === "forget" ? 1 : 0, forgotten: origin === "forget" ? [0] : [] }]);
+
+      if (denied) {
+        await importBatch();
+        await f.visibility(f.control);
+        assert.deepEqual(await state(f.scope), after);
+        assert.deepEqual(attempts[1], { denied: 0, forgotten: [0] });
+      }
+    });
+  }
+
+  test("deny-only Raw import validates the entire batch and forgotten positions", async t => {
+    const { storage, state } = await open(t);
+    const f = await forgottenSourceFixture(() => storage, t, { omittedArchiveIds: ["target"] });
+    const before = await state(f.scope);
+    const denials = (batch, options) => storage.uow.run(f.scope.owner, { pauseLock: true },
+      tx => storage.raw.recordForgottenImportSources(tx, f.scope, event, batch, options));
+    for (const options of [undefined, null, {}, { forgotten: null }, { forgotten: [0, 0] },
+      { forgotten: [2] }, { forgotten: [-1] }, { forgotten: [0.5] }, { forgotten: ["0"] },
+      { forgotten: Array(1) }, { forgotten: [0], withheld: [0] }]) {
+      await assert.rejects(denials(messages, options), { code: "invalid_input" });
+    }
+    for (const batch of [null, Array(1), [messages[0], { ...messages[1], id: "" }],
+      [messages[0], { ...messages[1], role: "system" }]]) {
+      await assert.rejects(denials(batch, { forgotten: [0] }), { code: "invalid_input" });
+    }
+    assert.deepEqual(await denials([], { forgotten: [] }), { denied: 0 });
+    assert.deepEqual(await state(f.scope), before);
+    await f.visibility(f.ids);
+  });
+
+  test("deny-only Raw import prefers an archived row and counts each matching address once", async t => {
+    const { storage, state } = await open(t);
+    const f = await forgottenSourceFixture(() => storage, t, { omittedArchiveIds: ["target"] });
+    await f.recordText(importText, "forget");
+    const before = await state(f.scope);
+    const denials = (batch, forgotten) => storage.uow.run(f.scope.owner, { pauseLock: true },
+      tx => storage.raw.recordForgottenImportSources(tx, f.scope, event, batch, { forgotten }));
+    const batch = [
+      { ...messages[1], content: importText }, messages[0], { ...messages[0], content: importText }, messages[0],
+      { ...messages[0], id: "additional" }, { ...messages[0], id: "additional" },
+    ];
+    assert.deepEqual(await denials(batch, [0, 3, 4, 5]), { denied: 2 });
+    const after = await state(f.scope);
+    assert.deepEqual(after.archive, before.archive);
+    assert.equal(after.epoch, before.epoch + 2);
+    assert.equal(after.revision, before.revision + 2);
+    await f.visibility(f.control);
+    assert.deepEqual(await denials(batch, [0, 3, 4, 5]), { denied: 0 });
+    assert.deepEqual(await state(f.scope), after);
   });
 }
