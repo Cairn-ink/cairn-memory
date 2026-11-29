@@ -112,6 +112,10 @@ export interface MemoryStore {
    */
   replaceContent(tx: Tx, scope: Scope, id: string, expectedRevision: Revision, next: InsertRow, receipts: readonly Receipt[] | null, nowMs: number): Promise<{ outcome: "changed" | "unchanged"; revision: Revision }>;
   get(tx: Tx, scope: Scope, id: string): Promise<MemoryRow | null>;
+  /** Source addresses for dependent invalidation when the target is already withheld. Requires the forget write lock. */
+  receiptSourcesForForget?(tx: Tx, scope: Scope, id: string): Promise<readonly (
+    Pick<Receipt, "client" | "sessionId" | "messageId"> & { sessionKeyHash?: string; messageKey?: string }
+  )[]>;
   /**
    * Forget's row step: the row becomes permanently invisible and its content is erased.
    * Adapters may delete or tombstone (content null, deleted, revision + 1). Dependent rows

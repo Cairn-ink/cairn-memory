@@ -1515,3 +1515,45 @@ Compact follows Addendum 25. Omitting `semantic` selects semantic retrieval when
 Pack whole `{ date, body }` items in ascending date order with undated items last, and meter the formatted block without source excerpts or ledger digests.
 Diagnostics carry the qualified refs, evidence fences and source access, and the signed snapshot binds the compact representation and replays through the usual delivery checks.
 Pack bodies within the response, token and item limits. Return `snapshot: null` when the signed token exceeds its size limit or would exceed either the read response cap or the qualified evidence replay cap.
+
+## Addendum 41 — Memory visibility after source forget
+
+The memory source denials in this addendum apply to the Memory and SQLite
+adapters.
+
+Writing a forget-origin text fact records source denials in the same
+transaction, including when the fact is written outside the forget
+service. The scan checks the Raw archive and capture outbox using the
+Raw reader's withholding verdict, including cases where the reader
+withholds in doubt. A denial covers the `(client, sessionId, messageId)`
+tuple in the owner and namespace of the fact.
+
+SQLite reconciles retained Raw and outbox messages once, during legacy
+cutover finalization. It checks stored forget-origin text facts with the
+Raw reader's withholding matcher for whole messages, lines, sentences and
+sentence runs. It inserts missing source denials in the cutover
+transaction and preserves the schema and stored content. Legacy
+fingerprints from memory forgets, corrections and supersessions do not
+cascade. After cutover, denials are recorded when forget text facts are
+written and when later captures finish.
+
+Purge requires definite evidence. It can delete a Raw row or blank a
+capture outbox copy and records denials for messages a forget-origin
+text fact purges. A matched line or sentence, or an exceeded passage
+matching limit, can produce a denial while retaining the stored text.
+The forget service scans for its text fact before erasing proven sessions.
+
+Every memory read applies these denials, including export, recall, find,
+read by ID, Context Read, Inspect and retrieval candidate selection. One
+denied receipt is enough to hide the entire memory, even when other
+receipts cite retained messages. Other message tuples remain eligible.
+
+Window, session and Raw span facts, edit-origin facts, and Raw-only
+deletion or retention create no memory source denial.
+
+Memory erasure removes the selected memory and applies the existing Raw
+and receipt fences. Erasure itself creates no memory source denial, so
+sibling memories remain eligible under the existing session and receipt
+rules. If the erased memory quotes a line or sentence of its source
+verbatim, its forget text fact can withhold that passage and hide the
+other memories citing the message.

@@ -293,7 +293,7 @@ test("forget writes and cascades in order on one transaction, hiding every resol
   assert.deepEqual(operations, [
     "keys.userKey", "run", "lock", "lock", "memories.get", "memories.findDuplicates",
     "spanLineage.resolveSpans", "hydrate.hydrate", "sessionLineage.provenClosure", "suppressions.writeFact",
-    "raw.fenceSession", "raw.fenceSession", "raw.eraseSessions", "raw.purgeWithheld", "suppressions.writeFact",
+    "raw.fenceSession", "raw.fenceSession", "raw.purgeWithheld", "raw.eraseSessions", "suppressions.writeFact",
     ...Array(5).fill("documentCards.hideWhere"), "conflicts.invalidate", "quantityLedger.dropWhere", "memories.erase",
     "forgetLog.record",
   ]);
@@ -353,7 +353,7 @@ test("resolved spans must be written and a store refusal rolls back the entire f
 for (const [port, selector] of [
   ["keys.userKey"], ["memories.get"], ["memories.findDuplicates"], ["spanLineage.resolveSpans"],
   ["hydrate.hydrate"], ["sessionLineage.provenClosure"], ["clock.sha256Hex"], ["suppressions.writeFact"],
-  ["raw.fenceSession"], ["raw.eraseSessions"], ["raw.purgeWithheld"], ["suppressions.writeSpan"],
+  ["raw.fenceSession"], ["raw.purgeWithheld"], ["raw.eraseSessions"], ["suppressions.writeSpan"],
   ["documentCards.hideWhere", { session: fork }], ["conflicts.invalidate"], ["quantityLedger.dropWhere"],
   ["memories.erase"], ["forgetLog.record"], ["commit"],
 ]) {

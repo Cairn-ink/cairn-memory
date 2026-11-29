@@ -63,15 +63,17 @@ async function similarCount({ memories, capabilities }, tx, scope, row, withKey)
   return ids.size;
 }
 
-/** @param {StorageAdapter["hydrate"]} hydrate @param {Tx} tx @param {Scope} scope @param {MemoryRow} row
+/** @param {StorageAdapter["hydrate"]} hydrate @param {StorageAdapter["memories"]} memories
+ * @param {Tx} tx @param {Scope} scope @param {MemoryRow} row
  * @param {readonly RawSpanFact[]} spans @param {boolean} resolvedEmptySpans
  */
-async function cardSources(hydrate, tx, scope, row, spans, resolvedEmptySpans) {
+async function cardSources(hydrate, memories, tx, scope, row, spans, resolvedEmptySpans) {
   if (typeof hydrate?.hydrate !== "function") throw new CoreError("raw_lineage_unavailable");
   const receipts = hydrate.receiptsForForget ? await hydrate.receiptsForForget(tx, scope, row.id) :
     (await hydrate.hydrate(tx, { owner: scope.owner, namespaces: [scope.namespace] },
       [{ type: "memory", id: row.id, namespace: scope.namespace }], "read"))
-      .find(({ ref }) => ref.type === "memory" && ref.id === row.id && ref.namespace === scope.namespace)?.receipts;
+      .find(({ ref }) => ref.type === "memory" && ref.id === row.id && ref.namespace === scope.namespace)?.receipts ??
+      await memories.receiptSourcesForForget?.(tx, scope, row.id);
   // A confirmed empty span lookup can outlive the hydrated source. The memory
   // and session selectors still invalidate their dependent cards.
   if (receipts === undefined && resolvedEmptySpans) return [];
@@ -189,7 +191,7 @@ export function forgetMethod({ storage, clock, config, hooks }) {
       const hideCards = enabled(capabilities, "dependents.invalidate", "documentCards");
       const assessCardPurge = hideCards && typeof documentCards?.listForPurge === "function" &&
         typeof documentCards.purgeById === "function";
-      const messages = hideCards ? await cardSources(hydrate, tx, scope, row, spans, resolveSpans && spans.length === 0) : [];
+      const messages = hideCards ? await cardSources(hydrate, memories, tx, scope, row, spans, resolveSpans && spans.length === 0) : [];
 
       const fenceRaw = enabled(capabilities, "session.fence", "rawArchive");
       /** @type {Map<string, DocumentCardSession>} */
@@ -250,10 +252,6 @@ export function forgetMethod({ storage, clock, config, hooks }) {
       }
       if (enabled(capabilities, "raw.purge", "rawArchive")) {
         if (!raw) throw new CoreError("capability_unavailable");
-        if (closure?.length) {
-          const erased = await raw.eraseSessions(tx, scope, closure, purgeSourceOptions);
-          if (hooks) collectPurgedMessages(erased.deletedSources);
-        }
         if (fact.kind === "text") {
           const facts = created ? [{ fact, incarnation, factId, epoch, createdAtMs }]
             : await suppressions.factsFor(tx, scope, { memoryId: id });
@@ -266,6 +264,10 @@ export function forgetMethod({ storage, clock, config, hooks }) {
           } : purgeSourceOptions;
           const purged = await raw.purgeWithheld(tx, scope, [stored], purgeOptions);
           if (hooks) collectPurgedMessages(purged.deletedSources);
+        }
+        if (closure?.length) {
+          const erased = await raw.eraseSessions(tx, scope, closure, purgeSourceOptions);
+          if (hooks) collectPurgedMessages(erased.deletedSources);
         }
       }
 

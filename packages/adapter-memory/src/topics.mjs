@@ -29,7 +29,7 @@ function ensureTopicState(state, namespace) {
 /** @param {State} state @param {Scope} scope @param {ReturnType<typeof import("./fact-match.mjs").createFactMatcher>} matchFacts */
 function visibility(state, scope, matchFacts) {
   const rows = state.rows.get(scope.namespace);
-  const policy = matchFacts(state.facts, scope);
+  const policy = matchFacts(state.facts, scope, state.forgottenSources);
   /** @param {string} id */
   const current = (id) => {
     const entry = rows?.get(id);
