@@ -53,7 +53,7 @@ export function migratedCaptureControls(controls, binding) {
         scopeId(authority.scope) !== scopeId(scope))) throw new CoreError("revision_conflict");
     if (requireEnabled && (namespace?.paused === "1" || namespace?.enabled === "0" ||
         (authority && grant?.automatic_capture_enabled !== "1"))) throw new CoreError("capture_disabled");
-    if (authority && grant && (authority.targetId !== grant.target_id ||
+    if (authority && (!grant || authority.targetId !== grant.target_id ||
         authority.expectedControlRevision !== Number(grant.revision) ||
         authority.expectedConsentGeneration !== grant.consent_generation ||
         authority.expectedNamespaceGeneration !== (namespace?.generation ?? "initial") ||

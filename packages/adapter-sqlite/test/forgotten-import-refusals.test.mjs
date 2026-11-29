@@ -33,12 +33,14 @@ async function open(t, capabilities, filename) {
       revision: connection.prepare("SELECT revision FROM cairn_index_revisions WHERE owner_id = ?").get(scope.owner)?.revision ?? 0,
     })),
     disableCapture(scope) {
-      // Bind capture to this scope with no enabled automatic capture grant.
+      // The shared fixture uses a hosted namespace. Exercise the capture gate
+      // on its snapshot and use the unmanaged store for the denial write.
       const storeId = "fixture";
-      return createSqliteAdapter({ ...db, controls: { storeId, evidence: {
+      const bound = createSqliteAdapter({ ...db, controls: { storeId, evidence: {
         scopedCaptureControls: true, localRawPrivacy: false, consent: [], rawControls: [],
         episodeControls: [],
       } } }, { localAuthority: { scope, client: "capture", storeId } });
+      return { ...storage, suppressions: bound.suppressions };
     },
     bindCapture(localAuthority, { consent, episodeControls }) {
       return createSqliteAdapter({ ...db, controls: { storeId: "fixture", evidence: {
@@ -71,17 +73,39 @@ async function openRefusedImport(t) {
   });
   const api = service(storage);
   const visible = async () => (await api.exportMemories(importScope, { cursor: null, limit: 10 })).items.length;
-  return { ...opened, visible, async seedRefusal() {
+  async function seedForgetText() {
+    await seedFact(storage, { ...importScope, actionId: "fixture", origin: "forget", kind: "text", mode: "exact",
+      text: { digests: await allDigests(importTarget.content), keyId: null } });
+    assert.equal(await visible(), 2);
+  }
+  return { ...opened, visible, seedForgetText, async seedRefusal() {
     const base = { ...importScope, actionId: "fixture", origin: "forget" };
     // A span from a memory forget blocks the snapshot while the other citing memories remain visible.
     await seedFact(storage, { ...base, kind: "identity", memoryId: "unrelated-memory" });
     await seedFact(storage, { ...base, kind: "rawSpan", messageKey: importTarget.id,
       sessionKeyHash: storage.hashSessionKey(importScope, importSession.client, importSession.sessionId),
       startUtf16: 0, endUtf16: importTarget.content.length, contentDigest: sha256(importTarget.content) });
-    await seedFact(storage, { ...base, kind: "text", mode: "exact",
-      text: { digests: await allDigests(importTarget.content), keyId: null } });
-    assert.equal(await visible(), 2);
+    await seedForgetText();
   } };
+}
+
+function bindImportCapture(bindCapture, scenario) {
+  const namespace = scenario.otherNamespace ? project : personal;
+  const row = { owner_id: namespace.ownerId, scope: namespace.scope, project_id: namespace.projectId ?? "" };
+  const grant = { ...row, client: importSession.client, target_id: "target", revision: "1", consent_generation: "consent",
+    automatic_capture_enabled: scenario.automaticOff ? "0" : "1", raw_notice_version: "local-plain-v1" };
+  const grantFields = scenario.undefinedGrantFields ? {
+    targetId: undefined, expectedControlRevision: undefined, expectedConsentGeneration: undefined,
+    expectedNamespaceGeneration: undefined, expectedRawRevision: undefined,
+  } : {
+    targetId: "target", expectedControlRevision: scenario.stale ? 0 : 1, expectedConsentGeneration: "consent",
+    expectedNamespaceGeneration: "namespace", expectedRawRevision: 0,
+  };
+  return bindCapture({ scope: coreScope(namespace), client: importSession.client, storeId: "fixture", ...grantFields }, {
+    consent: scenario.missingGrant ? [] : [grant],
+    episodeControls: [{ ...row, generation: "namespace", paused: scenario.paused ? "1" : "0",
+      enabled: scenario.disabled ? "0" : "1" }],
+  });
 }
 
 for (const scenario of [
@@ -93,16 +117,7 @@ for (const scenario of [
 ]) {
   test(`deny-only SQLite import respects managed authority with ${scenario.name}`, async t => {
     const { bindCapture, seedRefusal, state, visible } = await openRefusedImport(t);
-    const namespace = scenario.otherNamespace ? project : personal;
-    const row = { owner_id: namespace.ownerId, scope: namespace.scope, project_id: namespace.projectId ?? "" };
-    const bound = bindCapture({ scope: coreScope(namespace), client: importSession.client, storeId: "fixture",
-      targetId: "target", expectedControlRevision: scenario.stale ? 0 : 1, expectedConsentGeneration: "consent",
-      expectedNamespaceGeneration: "namespace", expectedRawRevision: 0 }, {
-      consent: [{ ...row, client: importSession.client, target_id: "target", revision: "1", consent_generation: "consent",
-        automatic_capture_enabled: scenario.automaticOff ? "0" : "1", raw_notice_version: "local-plain-v1" }],
-      episodeControls: [{ ...row, generation: "namespace", paused: scenario.paused ? "1" : "0",
-        enabled: scenario.disabled ? "0" : "1" }],
-    });
+    const bound = bindImportCapture(bindCapture, scenario);
     const api = service(bound);
     const run = () => api.importRawMessages(importScope, importBatch);
     const conflict = scenario.otherNamespace || scenario.stale;
@@ -127,6 +142,76 @@ for (const scenario of [
     assert.equal(after.revision, before.revision + (conflict ? 0 : 1));
   });
 }
+
+for (const { name, undefinedGrantFields } of [
+  { name: "a complete binding" },
+  { name: "undefined grant fields", undefinedGrantFields: true },
+]) {
+  test(`deny-only SQLite import rejects a missing grant with ${name}`, async t => {
+    const { bindCapture, seedRefusal, state, visible } = await openRefusedImport(t);
+    const api = service(bindImportCapture(bindCapture, { missingGrant: true, undefinedGrantFields }));
+    await seedRefusal();
+    const before = await state(importScope);
+    const refusal = await api.importRawMessages(importScope, importBatch).then(
+      () => null, ({ name, code, message }) => ({ name, code, message }));
+    const after = await state(importScope);
+    assert.deepEqual({ refusal, denials: after.denials.length - before.denials.length, visible: await visible() }, {
+      refusal: { name: "CoreError", code: "revision_conflict", message: "revision_conflict" },
+      denials: 0, visible: 2,
+    });
+    assert.deepEqual(after, before);
+  });
+}
+
+const captureRefusals = [
+  { name: "automatic capture off", automaticOff: true },
+  { name: "a paused namespace", paused: true },
+  { name: "a disabled namespace", disabled: true },
+];
+
+for (const scenario of [
+  ...captureRefusals.map(scenario => ({ ...scenario, name: `${scenario.name} and a stale grant`, stale: true })),
+  { name: "a missing grant", missingGrant: true },
+  ...captureRefusals.map(scenario => ({ ...scenario, name: `${scenario.name} and a current grant` })),
+  { name: "an unmanaged store", unmanaged: true },
+]) {
+  test(`SQLite importArchive preserves counts and checks denial authority with ${scenario.name}`, async t => {
+    const { storage, bindCapture, seedForgetText, state, visible } = await openRefusedImport(t);
+    const active = scenario.unmanaged ? storage : bindImportCapture(bindCapture, scenario);
+    await seedForgetText();
+    const before = await state(importScope);
+    const api = service(active);
+    assert.deepEqual(await api.importRawMessages(importScope, importBatch),
+      { imported: 0, duplicate: 0, suppressed: 1, invalid: 0 });
+    const after = await state(importScope);
+    const denied = scenario.stale || scenario.missingGrant ? 0 : 1;
+    assert.deepEqual({ denials: after.denials.length - before.denials.length, visible: await visible() },
+      { denials: denied, visible: denied ? 0 : 2 });
+    assert.deepEqual(after.archive, before.archive);
+    assert.equal(after.epoch, before.epoch + denied);
+    assert.equal(after.revision, before.revision + denied);
+  });
+}
+
+test("a managed snapshot capture refusal preserves the public error and records the denial with a current grant", async t => {
+  const { bindCapture, seedForgetText, state, visible } = await openRefusedImport(t);
+  const bound = bindImportCapture(bindCapture, { paused: true });
+  const api = service({ ...bound, suppressions: { ...bound.suppressions,
+    snapshot(tx, scope, { client, sessionId }) {
+      return bound.suppressions.snapshot(tx, scope, { client, sessionId });
+    },
+  } });
+  await seedForgetText();
+  const before = await state(importScope);
+  await assert.rejects(() => api.importRawMessages(importScope, importBatch),
+    { name: "CoreError", code: "capture_disabled", message: "capture_disabled" });
+  const after = await state(importScope);
+  assert.equal(await visible(), 0);
+  assert.deepEqual(after.archive, before.archive);
+  assert.equal(after.denials.length, before.denials.length + 1);
+  assert.equal(after.epoch, before.epoch + 1);
+  assert.equal(after.revision, before.revision + 1);
+});
 
 test("refused Raw import records forget denials with separate copies of Core", async t => {
   assert.notEqual(AdapterCoreError, ServiceCoreError);

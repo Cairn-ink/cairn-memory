@@ -145,9 +145,10 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         const selection = { owner: tx.owner, namespace: scope.namespace };
         const counts = { archived: 0, existing: 0, withheld: 0 };
         if (!batch.length) return counts;
+        const key = { scope: selection, client: session.client };
         let captureDisabled;
         try {
-          captureDisabled = controls?.rawDisposition({ scope: selection, client: session.client });
+          captureDisabled = controls?.rawDisposition(key);
         } catch (error) {
           // Explicit imports count policy refusals per message.
           if (!(error instanceof CoreError) || error.code !== "capture_disabled") throw error;
@@ -193,9 +194,16 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         return counts;
 
         function refuseBatch(facts = readFacts(db, selection)) {
+          const refused = { ...counts, withheld: batch.length };
+          try {
+            controls?.assertCaptureAuthority(key);
+          } catch (error) {
+            if (!(error instanceof CoreError) || error.code !== "revision_conflict") throw error;
+            return refused;
+          }
           const storedSession = migratedRaw?.storageSession(db, selection, session) ?? session;
           if (recordImportDenials(db, selection, storedSession, batch, forgotten, facts)) index.advanceDerived(db, tx);
-          return { ...counts, withheld: batch.length };
+          return refused;
         }
       });
     },
