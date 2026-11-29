@@ -69,19 +69,22 @@ async function runPendingBatch({ uow, scope, placement, memories, catalogLimit =
     }
   };
 
+  let applying = false;
   try {
     const proposal = await classify(snapshot, catalogView, validateFresh);
+    applying = true;
     const result = await uow.run(scope.owner, {}, (tx) => placement.applyPlacement(tx, scope, basedOn, proposal));
     return { status: 'applied', ...result };
   } catch (error) {
     if (!isCoreError(error)) throw error;
     const { code, kind, retryable } = error;
-    if (kind !== 'paused' && !revisionsChanged) {
+    if (kind !== 'paused' && !revisionsChanged && code !== 'topic_index_moved') {
       try {
         await uow.run(scope.owner, {}, async (tx) => {
           // Hold the write lock from the guard reads through the receipt write.
           const conflict = await snapshotConflict(tx);
           if (conflict === 'revision_conflict') return;
+          if (applying && code === 'revision_conflict' && conflict === 'topic_index_moved') return;
           const ids = basedOn.memoryRevisions.map(({ memoryId }) => memoryId);
           await placement.markFailed(tx, scope, ids, conflict ?? code);
         });
