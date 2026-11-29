@@ -76,11 +76,12 @@ function freezeConfig(input) {
   }
   let cards;
   if (documentCards !== undefined) {
-    const { enabled, amendments } = validateObject(documentCards, ["enabled", "amendments"]);
-    if (typeof enabled !== "boolean" || (amendments !== undefined && typeof amendments !== "boolean")) {
+    const { enabled, amendments, userProse = false } = validateObject(documentCards, ["enabled", "amendments", "userProse"]);
+    if (typeof enabled !== "boolean" || (amendments !== undefined && typeof amendments !== "boolean") ||
+        typeof userProse !== "boolean") {
       throw new CoreError("invalid_input");
     }
-    cards = Object.freeze({ enabled, amendments });
+    cards = Object.freeze({ enabled, amendments, userProse });
   }
   let raw;
   if (rawCapture !== undefined) {

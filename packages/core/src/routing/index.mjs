@@ -1,4 +1,4 @@
-export { routeDocumentMessages } from "./decision.mjs";
+export { routeDocumentMessages, USER_PROSE_MIN_WEIGHT } from "./decision.mjs";
 export { buildDocumentCard, documentCardEmbeddingText, documentCardSearchText, DOCUMENT_CARD_SEARCH_TEXT_VERSION } from "./card.mjs";
 export { selectDocumentPiece, documentCardFindItem } from "./piece.mjs";
 export { rankDocumentCards } from "./rank.mjs";

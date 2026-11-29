@@ -26,8 +26,13 @@ export interface MemoryServiceConfig {
   /** Relative stage deadlines in milliseconds. */
   readonly deadlines?: Readonly<Partial<Record<ModelStage, number>>>;
   readonly rowShingles?: boolean;
-  /** Opt in to capture-time cards and, separately, post-commit amendments. Requires documentCards storage. */
-  readonly documentCards?: { readonly enabled: boolean; readonly amendments?: boolean };
+  /** Opt in to capture-time cards, post-commit amendments and user prose. Requires documentCards storage. */
+  readonly documentCards?: {
+    readonly enabled: boolean;
+    readonly amendments?: boolean;
+    /** Admit user prose at the lower weighted length threshold. Defaults to false. */
+    readonly userProse?: boolean;
+  };
   /** Opt in to quantity extraction and persistence. Requires quantityLedger storage and a model. */
   readonly quantityLedger?: {
     readonly enabled: boolean;
