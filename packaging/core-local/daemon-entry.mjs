@@ -154,7 +154,7 @@ function daemonSkipped() {
     if (error.code === 'daemon_node_injection') return error.code;
     throw error;
   }
-  return process.execArgv.some(arg => !DAEMON_EXEC_ARGV.includes(arg)) ? 'daemon_node_injection' : null;
+  return !Array.isArray(process.execArgv) || process.execArgv.some(arg => !DAEMON_EXEC_ARGV.includes(arg)) ? 'daemon_node_injection' : null;
 }
 
 export async function serveManaged(args, options) {
