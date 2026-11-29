@@ -1,6 +1,27 @@
 # Changelog
 
-## 0.7.0
+## 0.7.0 — 2026-11-29
+
+- **Local installs on Linux and macOS move to the new memory engine.** Rerunning `npx @cairn-ink/memory setup --local` on an install from 0.6.11 or 0.6.12 checks the store and migrates a copy. The existing store keeps serving until you confirm. `cairn-memory local-cutover --activate` runs the same check explicitly. `cairn-memory local-cutover --confirm` switches the registered clients, then removes the previous store, its migration backup and the old search indexes. Before you confirm, `cairn-memory local-cutover --abort` returns you to the previous engine. While an upgrade waits for confirmation, commands that need the new store say so and point to `--confirm` or `--abort`.
+- Saved conversation IDs change once, at the upgrade. Run `raw list` to see the new IDs.
+- **Keyed recall returns a compact set of whole memories.** With an OpenAI key and recorded consent, `recall_memory` returns up to 24 memories in rank order when no limit is given. The allowed range is 1 to 24. Only the recall query is sent, for embeddings. Without a key or consent, the reply is unchanged.
+- **What the upgraded local engine sends to OpenAI.** With recorded consent and a key, it sends memory text when you save, correct or import, and recall query text, both for embeddings. Conversation capture builds Cards locally, and no saved conversation text is sent for extraction. Keyless installs send nothing. Running `setup --local` with `OPENAI_API_KEY` set records consent; if you add a key later, run setup again.
+- Keyless capture creates word-matched Cards, without amendments or Card embeddings.
+- **The MCP server starts when your client sets Node or loader variables.** If `NODE_OPTIONS`, `NODE_PATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH` or a `DYLD_*` variable is set, the session is served in-process instead of by the shared background server, as in 0.6.12. `status` says so.
+- **Forgetting reaches more places.**
+  - Text you forget is hidden inside saved conversations, including ones saved more than 30 minutes from the forget. It is matched as a whole turn, a whole line, or a run of up to eight consecutive sentences. The saved row stays stored but is hidden from reads.
+  - Forgetting a saved conversation message also hides memories built from it, on every read path, even when those memories have other sources. Every path that archives saved conversations records this, including archive imports.
+  - A forget acknowledged by the background server leaves no forgotten text in the database's write-ahead log, even while another session has the store open.
+- The previous engine, bundled for installs that stay on it, carries the 0.6.12 fixes.
+- Installs older than 0.6.11 keep the previous engine in this release. A later release moves them.
+- Known limits:
+  - Forgotten text is not matched when it is paraphrased. Text longer than eight sentences is caught only as a whole line or a whole turn.
+  - A legacy (pre-core) memory forget never hides the same text in another conversation; only its source session stays fenced.
+  - A forgotten sentence that comes right after a hidden password or key, in a conversation imported later, may not hide memories that already cite that conversation. The conversation itself stays hidden. A fix is planned for 0.7.1.
+  - On import, a copy refused for another reason (window, span, receipt tombstone or fence) is not checked again for forgotten text. A forgotten text inside such a turn may not hide memories that already cite it. This is planned for the next release.
+  - Hiding errs on the side of hiding more. If a message ID was refused as forgotten and different text is later archived under the same ID, the memories citing it stay hidden.
+  - Local installs whose capture was set up by hand to interpret conversations with a model (not through `npx @cairn-ink/memory setup`) stay on the previous local engine for now. Nothing is lost, and the previous engine keeps working.
+  - Known issue: if confirmation is interrupted just as it takes the Codex configuration lock, it can leave an empty Codex lock file, and later setup runs refuse until you remove it. Make sure no other Cairn setup is running, run the `rm` command that setup prints, then run `setup --local` again.
 
 ## 0.6.12 — 2026-11-24
 
