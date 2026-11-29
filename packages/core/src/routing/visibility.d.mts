@@ -57,7 +57,36 @@ export type DocumentCardVisibility =
  * For erasure, definiteOnly classifies correction-only and indeterminate verdicts as uncertain. Supply a null
  * sourceWithheld or an unknown memory state when that withholding evidence is indeterminate.
  */
-export declare function documentCardVisible(input: DocumentCardVisibilityInput, options?: { definiteOnly?: boolean }): Promise<DocumentCardVisibility>;
+export type DocumentCardVisibilityRequest = Pick<DocumentCardVisibilityInput,
+  "requestedScope" | "textFacts" | "fingerprintKey" | "legacyFingerprint" | "containmentThreshold">;
+
+export type DocumentCardVisibilityCardInput = Pick<DocumentCardVisibilityInput, "card" | "memoryStates" | "sourceWithheld">;
+
+export interface PreparedDocumentCardVisibility {
+  /** Evaluates a card against the validated fact snapshot captured at preparation. */
+  visible(input: DocumentCardVisibilityCardInput, options?: DocumentCardVisibilityOptions): Promise<DocumentCardVisibility>;
+}
+
+declare const fingerprintCache: unique symbol;
+export interface DocumentCardFingerprintCache {
+  readonly [fingerprintCache]: true;
+}
+
+export interface DocumentCardVisibilityOptions {
+  definiteOnly?: boolean;
+  fingerprints?: DocumentCardFingerprintCache;
+}
+
+/** Captures and validates the request facts at preparation. Later edits to those facts
+ * do not affect the prepared verdict. Signing capability is checked at evaluation. */
+export declare function prepareDocumentCardVisibility(request: DocumentCardVisibilityRequest): PreparedDocumentCardVisibility;
+/** Creates an engine-owned LRU of fingerprint passages. The default capacity is 10,000. */
+export declare function createDocumentCardFingerprintCache(options?: { maxEntries?: number }): DocumentCardFingerprintCache;
+export declare function documentCardVisible(input: DocumentCardVisibilityInput, options?: DocumentCardVisibilityOptions): Promise<DocumentCardVisibility>;
+export declare namespace documentCardVisible {
+  /** @internal Binds a visibility batch to one request's facts. */
+  function forRequest(request: DocumentCardVisibilityRequest): (input: DocumentCardVisibilityCardInput) => Promise<DocumentCardVisibility>;
+}
 
 export type DocumentCardRowDropReason = DocumentCardHiddenReason | "invalid_ref" | "load_failed" | "missing_input";
 

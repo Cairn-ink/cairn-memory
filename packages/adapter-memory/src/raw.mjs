@@ -78,19 +78,21 @@ function copyRawMessages(messages) {
   return copied;
 }
 
-/** @param {unknown} options @param {number} length */
-function copyImportPositions(options, length) {
-  if (options === undefined) return { withheld: new Set(), forgotten: new Set() };
+/** @param {unknown} options @param {number} length @param {boolean} forgetOnly */
+function copyImportPositions(options, length, forgetOnly = false) {
+  if (!forgetOnly && options === undefined) return { withheld: new Set(), forgotten: new Set() };
   try {
     if (options === null || typeof options !== "object") throw new CoreError("invalid_input");
     const prototype = Object.getPrototypeOf(options);
     const keys = Reflect.ownKeys(options);
-    if ((prototype !== Object.prototype && prototype !== null) || keys.some(key => key !== "withheld" && key !== "forgotten")) {
+    if ((prototype !== Object.prototype && prototype !== null) ||
+        keys.some(key => key !== "forgotten" && (forgetOnly || key !== "withheld")) ||
+        (forgetOnly && !keys.includes("forgotten"))) {
       throw new CoreError("invalid_input");
     }
-    const withheld = readPositions(options, keys, "withheld");
+    const withheld = forgetOnly ? new Set() : readPositions(options, keys, "withheld");
     const forgotten = readPositions(options, keys, "forgotten");
-    for (const position of forgotten) if (!withheld.has(position)) throw new CoreError("invalid_input");
+    if (!forgetOnly) for (const position of forgotten) if (!withheld.has(position)) throw new CoreError("invalid_input");
     return { withheld, forgotten };
   } catch {
     throw new CoreError("invalid_input");
@@ -297,6 +299,27 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
         return true;
       }
     };
+  }
+
+  /** @param {Tx} tx @param {State} state @param {Scope} scope @param {Session} session
+   * @param {readonly CaptureMessage[]} batch @param {ReadonlySet<number>} forgotten @param {StoredFact[]} facts
+   */
+  async function recordImportDenials(tx, state, scope, session, batch, forgotten, facts) {
+    const forget = facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
+    if (!forget.length && !forgotten.size) return 0;
+    const withholds = forget.length ? rawWithholds(scope, forget) : undefined;
+    const forgetTextBlocked = importTextFilter(tx, forget.map(({ fact }) => fact).filter(fact => fact.kind === "text"));
+    const decided = new Set();
+    let denied = 0;
+    // A retained row decides for its address after the full batch.
+    for (const [position, { id: messageId, content }] of batch.entries()) {
+      if (decided.has(messageId)) continue;
+      const archived = state.rawRows.get(rawId(scope, session, messageId));
+      const hide = archived ? await withholds?.(archived) : forgotten.has(position) || await forgetTextBlocked(content);
+      if (archived || hide) decided.add(messageId);
+      if (hide && denyForgottenSource(state, scope.namespace, { ...session, messageId })) denied++;
+    }
+    return denied;
   }
 
   /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {string} [sessionKeyHash] */
@@ -663,8 +686,6 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
           const spans = facts.filter(({ fact }) => fact.kind === "rawSpan");
           const texts = facts.map(({ fact }) => fact).filter((fact) => fact.kind === "text");
           const textBlocked = importTextFilter(tx, texts);
-          const forget = facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
-          const withholds = forget.length ? rawWithholds(selection, forget) : undefined;
           const hash = !batchRefused && spans.length ? await spanSessionHash(admission).catch(() => "") : "";
           counts.withheld = batchRefused ? copied.length : withheld.size;
           for (const [position, message] of batchRefused ? [] : copied.entries()) {
@@ -692,25 +713,33 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
               counts.archived++;
             }
           }
-          let denied = false;
-          if (withholds || forgotten.size) {
-            const forgetTextBlocked = importTextFilter(tx, texts.filter(({ origin }) => origin === "forget"));
-            const decided = new Set();
-            // A retained row decides for its address after the full batch.
-            for (const [position, { id: messageId, content }] of copied.entries()) {
-              if (decided.has(messageId)) continue;
-              const archived = state.rawRows.get(rawId(selection, admission, messageId));
-              const hide = archived ? await withholds?.(archived) : forgotten.has(position) || await forgetTextBlocked(content);
-              if (archived || hide) decided.add(messageId);
-              if (hide) denied = denyForgottenSource(state, selection.namespace, { ...admission, messageId }) || denied;
-            }
-          }
+          const denied = await recordImportDenials(tx, state, selection, admission, copied, forgotten, facts);
           if (denied) advanceInspectEpoch(state, selection.namespace);
           if (counts.archived || denied) {
             advanceRawInspectEpoch(state);
             advanceRevision(run);
           }
           return counts;
+        };
+      });
+    },
+    async recordForgottenImportSources(tx, scope, session, messages, options) {
+      const guarded = guardCaptureScope(tx, () => scope);
+      return port.write(tx, guarded, "conditional", () => {
+        const selection = guarded.copyScope();
+        const admission = copySession(session);
+        const batch = copyRawMessages(messages);
+        const { forgotten } = copyImportPositions(options, batch.length, true);
+        return async (getState, _markDirty, run) => {
+          if (!batch.length) return { denied: 0 };
+          const state = getState();
+          const denied = await recordImportDenials(tx, state, selection, admission, batch, forgotten, scopedFacts(state, selection));
+          for (let i = 0; i < denied; i++) {
+            advanceInspectEpoch(state, selection.namespace);
+            advanceRawInspectEpoch(state);
+            advanceRevision(run);
+          }
+          return { denied };
         };
       });
     },
