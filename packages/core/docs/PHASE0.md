@@ -1783,3 +1783,25 @@ have no bearing on the denial.
 The memory, SQLite and Postgres adapters support the deny-only path. An
 adapter without the optional port returns the original refusal without
 recording denials.
+
+## Addendum 48 — Byte-bounded document card fingerprint cache
+
+This amends Addendum 45's cache capacity and admission policy.
+`createDocumentCardFingerprintCache({ maxEntries, maxBytes })` defaults to
+10,000 entries and 16 MiB of estimated retained heap. Both limits must be
+positive safe integers. The same defaults apply to visibility batches.
+
+Core charges each entry for its cache bookkeeping, identity, signing probe,
+passages, digests, shingle strings, and array storage across all spellings.
+Arrays shared between passages are charged once. Equal shingles within an
+entry share one string, with each spelling keeping its own array and
+containment evidence. The budget applies to retained entries. Computing a
+fingerprint and checking it against the request may also use temporary heap.
+
+An entry can use at most one quarter of the byte budget, rounded down. A new
+entry is admitted only if it fits both limits without evicting prior entries.
+A recomputed entry for an existing identity may replace it if the
+replacement fits. Keeping prior admissions retains warm hits when a host
+repeatedly scans a collection larger than the cache. Every check still uses
+the current request's evidence, and an entry that cannot be retained still
+supplies its ordinary fingerprint result.

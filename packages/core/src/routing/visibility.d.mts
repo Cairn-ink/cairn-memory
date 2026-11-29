@@ -80,8 +80,8 @@ export interface DocumentCardVisibilityOptions {
 /** Captures and validates the request facts at preparation. Later edits to those facts
  * do not affect the prepared verdict. Signing capability is checked at evaluation. */
 export declare function prepareDocumentCardVisibility(request: DocumentCardVisibilityRequest): PreparedDocumentCardVisibility;
-/** Creates an engine-owned LRU of fingerprint passages. The default capacity is 10,000. */
-export declare function createDocumentCardFingerprintCache(options?: { maxEntries?: number }): DocumentCardFingerprintCache;
+/** Creates an engine-owned cache of fingerprint passages. Defaults to 10,000 entries and 16 MiB of estimated retained heap. */
+export declare function createDocumentCardFingerprintCache(options?: { maxEntries?: number; maxBytes?: number }): DocumentCardFingerprintCache;
 export declare function documentCardVisible(input: DocumentCardVisibilityInput, options?: DocumentCardVisibilityOptions): Promise<DocumentCardVisibility>;
 export declare namespace documentCardVisible {
   /** @internal Binds a visibility batch to one request's facts. */
