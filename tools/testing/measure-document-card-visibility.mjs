@@ -60,34 +60,46 @@ for (let index = 0; index < 500; index++) {
       { digests: [digest], keyId: key.id, shingles: await passageShingles(text, key, domains) } });
 }
 
-async function measure(request, optimized) {
+async function measure(request, fingerprints) {
   const start = process.cpuUsage();
-  const prepared = optimized ? prepareDocumentCardVisibility(request) : null;
-  const options = optimized ? { fingerprints: createDocumentCardFingerprintCache() } : undefined;
+  const prepared = fingerprints ? prepareDocumentCardVisibility(request) : null;
   const verdicts = [];
   for (const card of cards) {
     const input = { card, memoryStates, sourceWithheld: false };
-    verdicts.push(prepared ? await prepared.visible(input, options) : await baseline({ ...request, ...input }));
+    verdicts.push(prepared ? await prepared.visible(input, { fingerprints }) : await baseline({ ...request, ...input }));
   }
   const { user, system } = process.cpuUsage(start);
   return { cpuMs: (user + system) / 1000, verdicts };
 }
 
+async function measurePrepared(request) {
+  const fingerprints = createDocumentCardFingerprintCache();
+  const cold = await measure(request, fingerprints);
+  const warm = await measure(request, fingerprints);
+  return { cold, warm };
+}
+
 const median = values => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)];
 for (const count of [50, 500]) {
   const request = { requestedScope: scope, textFacts: facts.slice(0, count), fingerprintKey, legacyFingerprint };
-  const before = [], after = [];
+  const ordinary = [], cold = [], warm = [];
   for (let run = 0; run < runs; run++) {
-    // Alternate order to reduce first-run and steady-state bias.
-    const first = await measure(request, run % 2 === 1);
-    const second = await measure(request, run % 2 === 0);
-    const [older, newer] = run % 2 ? [second, first] : [first, second];
-    assert.equal(JSON.stringify(newer.verdicts), JSON.stringify(older.verdicts));
-    assert.equal(newer.verdicts.filter(({ visible }) => !visible).length, Math.ceil(Math.min(count, authored.length) / 21));
-    before.push(older.cpuMs);
-    after.push(newer.cpuMs);
-    console.log(JSON.stringify({ facts: count, run: run + 1, beforeCpuMs: older.cpuMs, afterCpuMs: newer.cpuMs }));
+    const measureOrdinary = () => measure(request);
+    // Alternate the order while keeping the two prepared listings together.
+    const checks = [measureOrdinary, () => measurePrepared(request)];
+    if (run % 2) checks.reverse();
+    const first = await checks[0]();
+    const second = await checks[1]();
+    const [baselineRun, preparedRun] = run % 2 ? [second, first] : [first, second];
+    assert.deepEqual(preparedRun.cold.verdicts, baselineRun.verdicts);
+    assert.deepEqual(preparedRun.warm.verdicts, baselineRun.verdicts);
+    assert.equal(baselineRun.verdicts.filter(({ visible }) => !visible).length, Math.ceil(Math.min(count, authored.length) / 21));
+    ordinary.push(baselineRun.cpuMs);
+    cold.push(preparedRun.cold.cpuMs);
+    warm.push(preparedRun.warm.cpuMs);
+    console.log(JSON.stringify({ facts: count, run: run + 1, ordinaryCpuMs: baselineRun.cpuMs,
+      coldCpuMs: preparedRun.cold.cpuMs, warmCpuMs: preparedRun.warm.cpuMs }));
   }
   console.log(JSON.stringify({ facts: count, authored: authored.length, router: router.length, runs,
-    beforeMedianCpuMs: median(before), afterMedianCpuMs: median(after) }));
+    ordinaryMedianCpuMs: median(ordinary), coldMedianCpuMs: median(cold), warmMedianCpuMs: median(warm) }));
 }
