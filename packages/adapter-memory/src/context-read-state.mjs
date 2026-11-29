@@ -11,10 +11,13 @@ function unchanged(next, previous) {
  * @param {State} previous @param {State} next */
 export function advanceContextEpochs(previous, next) {
   for (const namespace of new Set([...previous.rows.keys(), ...next.rows.keys()])) {
+    const epoch = previous.contextEpochs.get(namespace) ?? 1;
+    // A new forgotten-source denial has already invalidated this namespace.
+    if ((next.contextEpochs.get(namespace) ?? 1) !== epoch) continue;
     const before = previous.rows.get(namespace);
     const after = next.rows.get(namespace);
     if (before?.size === after?.size && after &&
         [...after].every(([id, entry]) => unchanged(entry, before?.get(id)))) continue;
-    next.contextEpochs.set(namespace, (previous.contextEpochs.get(namespace) ?? 1) + 1);
+    next.contextEpochs.set(namespace, epoch + 1);
   }
 }

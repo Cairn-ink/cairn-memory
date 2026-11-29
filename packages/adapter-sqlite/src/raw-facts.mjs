@@ -11,6 +11,11 @@ import { sha256 } from "./storage-values.mjs";
 
 const { core, v1, hostedCurrent } = PRIVACY_REDACTION_VERSIONS;
 
+/** @param {readonly StoredFact[]} facts */
+export function forgetTextFacts(facts) {
+  return facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
+}
+
 /** @param {string} value @param {TextDigest["pipeline"]} pipeline @param {number} redactionVersion
  * @returns {TextDigest}
  */
@@ -95,11 +100,14 @@ export function rawFactPolicy(scope, session, facts, hashSession) {
       return evidence(scope, session, message, sessionKeyHash, withText);
     },
 
-    /** @param {CaptureMessage} message */
-    hides(message) {
+    /** @param {CaptureMessage} message @param {{definiteOnly?: boolean}} [options] */
+    hides(message, { definiteOnly = false } = {}) {
       if (facts.length === 0) return false;
       const candidate = evidence(scope, session, message, sessionKeyHash, withText);
-      if (facts.some(stored => match(stored, candidate) !== false)) return true;
+      if (facts.some(stored => {
+        const result = factHidesRow(stored, candidate, { rowShingles: false }, message.content, { definiteOnly });
+        return definiteOnly ? result === true : result !== false;
+      })) return true;
       if (!withText) return false;
 
       if (forgottenDigests === undefined) {

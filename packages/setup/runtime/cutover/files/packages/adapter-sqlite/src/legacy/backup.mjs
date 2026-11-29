@@ -21,7 +21,7 @@ function assertQuiescent(quiescence, expectedStoreId) {
   }
 }
 
-export function syncDirectory(path) {
+function syncDirectory(path) {
   const fd = openSync(path, 'r');
   try { fsyncSync(fd); }
   finally { closeSync(fd); }

@@ -38,7 +38,7 @@ function documentsFor(state, readSet, selection, matchFacts) {
   if (!selection.types.includes("memory")) return [];
   return readSet.namespaces.flatMap(namespace => {
     const scope = { owner: readSet.owner, namespace };
-    const policy = matchFacts(state.facts, scope);
+    const policy = matchFacts(state.facts, scope, state.forgottenSources);
     const rows = state.rows.get(namespace);
     return rows ? [...rows.values()].filter(entry => eligible(entry, selection.intent, policy)).map(({ row }) => ({
       ref: { type: /** @type {const} */ ("memory"), namespace, id: row.id },
@@ -151,7 +151,7 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
     const card = entry?.card;
     if (!entry || !card || card.scope.owner !== scope.owner || card.scope.namespace !== scope.namespace) return null;
     const memoryRows = state.rows.get(scope.namespace);
-    const policy = matchFacts(state.facts, scope);
+    const policy = matchFacts(state.facts, scope, state.forgottenSources);
     const triggerMemoryRefs = card.sourceMemories.flatMap(({ id, revision }) => {
       const memory = memoryRows?.get(id);
       return memory && eligible(memory, intent, policy)
@@ -298,7 +298,7 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
             continue;
           }
           const entry = state.rows.get(scope.namespace)?.get(id);
-          const policy = matchFacts(state.facts, scope);
+          const policy = matchFacts(state.facts, scope, state.forgottenSources);
           if (!entry || !eligible(entry, intent, policy)) {
             rows.push(null);
             continue;

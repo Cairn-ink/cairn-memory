@@ -64,7 +64,7 @@ test("a null key still erases the row, cascades through lineage and withholds ex
   assert.deepEqual(calls.map(([method]) => method), [
     "keys.userKey", "run", "lock", "lock", "memories.get", "memories.findDuplicates",
     "spanLineage.resolveSpans", "sessionLineage.provenClosure", "suppressions.writeFact",
-    "raw.fenceSession", "raw.fenceSession", "raw.eraseSessions", "raw.purgeWithheld", "suppressions.writeFact",
+    "raw.fenceSession", "raw.fenceSession", "raw.purgeWithheld", "raw.eraseSessions", "suppressions.writeFact",
     "conflicts.invalidate", "memories.erase", "forgetLog.record",
   ]);
   assert.equal(calls.find(([method]) => method === "memories.findDuplicates")[2].embedding, undefined);

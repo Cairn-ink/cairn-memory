@@ -13,16 +13,27 @@ export function copyWithheldPositions(options, length) {
   if (options === undefined) return new Set();
   if (!options || typeof options !== "object") throw new CoreError("invalid_input");
   const prototype = Object.getPrototypeOf(options);
-  const slot = Object.getOwnPropertyDescriptor(options, "withheld");
+  const keys = Reflect.ownKeys(options);
   if ((prototype !== Object.prototype && prototype !== null) ||
-      Reflect.ownKeys(options).length !== Number(slot !== undefined) ||
-      ("withheld" in options) !== (slot !== undefined)) throw new CoreError("invalid_input");
-  if (!slot) return new Set();
-  if (!Object.hasOwn(slot, "value") || !Object.is(slot.value, options.withheld) ||
-      !Array.isArray(slot.value) || slot.value.length > length) throw new CoreError("invalid_input");
-  const positions = copyPositions(slot.value);
-  if (positions.some(position => position >= length)) throw new CoreError("invalid_input");
-  return new Set(positions);
+      keys.some(key => key !== "withheld" && key !== "forgotten")) throw new CoreError("invalid_input");
+  const withheld = readPositions(options, "withheld");
+  const forgotten = readPositions(options, "forgotten");
+  for (const position of forgotten) if (!withheld.has(position)) throw new CoreError("invalid_input");
+  return withheld;
+
+  /** @param {object} input @param {"withheld" | "forgotten"} field @returns {Set<number>} */
+  function readPositions(input, field) {
+    const slot = Object.getOwnPropertyDescriptor(input, field);
+    if (keys.includes(field) !== (slot !== undefined) || (field in input) !== (slot !== undefined)) {
+      throw new CoreError("invalid_input");
+    }
+    if (!slot) return new Set();
+    if (!Object.hasOwn(slot, "value") || !Object.is(slot.value, Reflect.get(input, field)) ||
+        !Array.isArray(slot.value) || slot.value.length > length) throw new CoreError("invalid_input");
+    const positions = copyPositions(slot.value);
+    if (positions.some(position => position >= length)) throw new CoreError("invalid_input");
+    return new Set(positions);
+  }
 }
 
 /** @param {readonly StoredFact[]} facts @param {{scope: Scope, client: string, sessionId: string}} source

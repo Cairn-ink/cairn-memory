@@ -1,13 +1,6 @@
 import { CONTAINMENT_THRESHOLD } from "../decisions.mjs";
-import { CoreError } from "../errors.mjs";
 import { validateSuppressionFact } from "../suppression-fact.mjs";
-import { fingerprintMemoryPassages, fingerprintUnkeyedMemoryPassages } from "./fingerprint.mjs";
-import { legacyPassageMatcher } from "./legacy-passages.mjs";
-import { prepareCoreText } from "./text.mjs";
 
-/** @import { Scope } from "../ports/common.d.ts" */
-/** @import { RetainedDigester } from "../ports/privacy.d.ts" */
-/** @import { FingerprintKey } from "./fingerprint.mjs" */
 /** @typedef {import("../suppression-fact.mjs").TextDigest} TextDigest */
 /** @typedef {import("../suppression-fact.mjs").TextFact} TextFact */
 /** @typedef {import("../ports/privacy.d.ts").PassageFingerprint} PassageFingerprint */
@@ -390,42 +383,4 @@ export function blocksMemoryPassage(passages, facts, key, threshold = CONTAINMEN
   } catch {
     return true;
   }
-}
-
-/** @param {Scope} scope @param {readonly TextFact[]} facts */
-function legacyMatcher(scope, facts) {
-  if (facts.some(fact => fact?.owner !== scope.owner || (fact.namespace ?? null) !== scope.namespace)) {
-    throw new CoreError("internal_error");
-  }
-  return legacyPassageMatcher(scope, facts);
-}
-
-/** @param {Scope} scope @param {readonly TextFact[]} textFacts
- * @param {() => Promise<{ fingerprintKey: FingerprintKey | null, digesters?: readonly RetainedDigester[] }>} loadKeys
- * @param {boolean} allOrigins
- */
-export async function createTextWithholding(scope, textFacts, loadKeys, allOrigins) {
-  const legacyWithholds = legacyMatcher(scope, textFacts);
-  const facts = allOrigins ? textFacts : textFacts.filter(({ origin }) => origin === "forget");
-  const { fingerprintKey, digesters } = facts.length ? await loadKeys() : { fingerprintKey: null };
-  return async (/** @type {readonly string[]} */ texts, legacyTexts = texts) => {
-    if (legacyWithholds && legacyTexts.some(legacyWithholds)) return true;
-    if (!facts.length) return false;
-    const passages = await Promise.all([...new Set(texts)].map(text =>
-      fingerprintMemoryPassages(text, prepareCoreText(text), fingerprintKey, undefined, digesters)));
-    return withholdsAnyPassage(passages.flat(), facts);
-  };
-}
-
-/** All-origin withholding for a keyless store whose operations are synchronous.
- * @param {Scope} scope @param {readonly TextFact[]} facts @param {(text: string) => string} hash
- */
-export function createUnkeyedTextWithholding(scope, facts, hash) {
-  const legacyWithholds = legacyMatcher(scope, facts);
-  return (/** @type {readonly string[]} */ texts) => {
-    if (legacyWithholds && texts.some(legacyWithholds)) return true;
-    if (!facts.length) return false;
-    const passages = [...new Set(texts)].flatMap(text => fingerprintUnkeyedMemoryPassages(text, prepareCoreText(text), hash));
-    return withholdsAnyPassage(passages, facts);
-  };
 }

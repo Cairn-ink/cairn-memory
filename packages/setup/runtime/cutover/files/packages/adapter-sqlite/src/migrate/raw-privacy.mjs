@@ -37,9 +37,8 @@ function fenced(db, scope, hash) {
     .get(...scopeKey(scope), hash));
 }
 
-/** @param {string} key @param {SessionHasher} hashSession @param {boolean} localPrivacy
- * @param {(db: Connection, owner: string) => void} [eraseWithheldSourceVectors] */
-export function createMigratedRawPolicy(key, hashSession, localPrivacy, eraseWithheldSourceVectors) {
+/** @param {string} key @param {SessionHasher} hashSession @param {boolean} localPrivacy */
+export function createMigratedRawPolicy(key, hashSession, localPrivacy) {
   /** @param {Scope} scope @param {Session} session */
   function fenceHashes(scope, { client, sessionId }) {
     const direct = hashSession(scope, client, sessionId);
@@ -175,7 +174,6 @@ export function createMigratedRawPolicy(key, hashSession, localPrivacy, eraseWit
         source_positions=NULL, source_proofs=NULL, failure_code='lineage_fenced'
         WHERE ${rawSessionWhere} AND status IN ('pending', 'leased', 'retryable')`).run(...sessionKeys);
       if (fence.changes) advanceSuppressionEpoch(db, scope.owner);
-      eraseWithheldSourceVectors?.(db, scope.owner);
     },
     /** @param {Connection} db @param {boolean | undefined} receiptProof */
     receiptAncestryEmpty(db, receiptProof) {

@@ -1,5 +1,5 @@
 import { compareSortKey, compareUtf8, CoreError, createBM25, rankScores, scoreBM25, termFrequencies, tokenizeT1 } from "@cairn-ink/core";
-import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS, readEntry, readReceipts } from "./memory-rows.mjs";
+import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS, readEntry, receiptSourceAddresses } from "./memory-rows.mjs";
 import { compareNamespaces, compareStrings, createSnapshotToken, validateSnapshotToken, vectorCacheEpoch } from "./retrieval-snapshot.mjs";
 import { invalidInput, ownerKey, scopeKey } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
@@ -445,16 +445,7 @@ export function keepBest(heap, item, depth, order) {
 
 /** @param {Connection} db @param {Entry} entry @param {SessionHasher} [lineageHash] @returns {HydratedItem} */
 function hydrateRow(db, { row }, lineageHash) {
-  const receipts = readReceipts(db, row.scope, row.id).flatMap(receipt => {
-    const { client, sessionId, messageId, role, occurredAtMs, legacyReceiptKey, legacy } = receipt;
-    const address = { client, sessionId, messageId, role, occurredAtMs };
-    if (!lineageHash) return [address];
-    // Forget joins opaque span keys to the retained clear source selectors.
-    const sessions = legacyReceiptKey !== undefined && legacy?.spans?.length
-      ? new Set(legacy.spans.map(span => span.sessionId)) : [sessionId];
-    return Array.from(sessions, spanSession => ({ ...address, messageKey: messageId,
-      sessionKeyHash: lineageHash(row.scope, client, spanSession) }));
-  });
+  const receipts = receiptSourceAddresses(db, row.scope, row.id, lineageHash);
   let firstMs = null;
   let lastMs = null;
   for (const { occurredAtMs } of receipts) {

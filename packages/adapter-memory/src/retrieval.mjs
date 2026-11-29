@@ -152,7 +152,7 @@ export function createCardVisibilityInputs(matchFacts, keys, rawSourceVisible, r
    * @returns {Promise<DocumentCardVisibilityInput | null>} */
   async function cardVisibilityInput(tx, state, scope, card, requireRaw = false, purgeFacts) {
     const definiteOnly = purgeFacts !== undefined;
-    const policy = matchFacts(purgeFacts ?? state.facts, scope);
+    const policy = matchFacts(purgeFacts ?? state.facts, scope, state.forgottenSources);
     const rows = state.rows.get(scope.namespace);
     const checkReceipt = definiteOnly ? undefined : forgottenReceiptCheck?.(state, scope);
     /** @type {Map<string, DocumentCardMemoryState>} */
@@ -358,7 +358,7 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
   /** @param {State} state @param {RetrievalScope} scope */
   function policies(state, scope) {
     return new Map(scope.namespaces.map((namespace) =>
-      [namespace, matchFacts(state.facts, { owner: scope.owner, namespace })]));
+      [namespace, matchFacts(state.facts, { owner: scope.owner, namespace }, state.forgottenSources)]));
   }
 
   /** @param {State} state @param {RetrievalScope} scope */

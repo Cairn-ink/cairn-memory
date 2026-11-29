@@ -1,6 +1,6 @@
 import { compareSortKey, compareUtf8, CoreError } from "@cairn-ink/core";
 import { eraseContextDocuments } from "./context-lexical.mjs";
-import { attachReceipts, clearReceipts, decodeEntry, insertMemory, LIVE_SCOPE, MEMORY_COLUMNS, readEntry, suppressReceiptSources } from "./memory-rows.mjs";
+import { attachReceipts, clearReceipts, decodeEntry, insertMemory, LIVE_SCOPE, MEMORY_COLUMNS, readEntry, receiptSourceAddresses, suppressReceiptSources } from "./memory-rows.mjs";
 import { clearProceduralTag, deleteProceduralTag } from "./procedural-tags.mjs";
 import { recordTextReplacement, scopedSuppression } from "./suppressions.mjs";
 import {
@@ -217,6 +217,13 @@ export function createMemoryStore(port, hashSession, index, scrubTitles, purgeCa
     },
 
     get: liveRow,
+
+    receiptSourcesForForget(tx, scope, id) {
+      return port(tx, scope?.owner, { write: true, pauseLock: true }, db => {
+        validateId(id);
+        return receiptSourceAddresses(db, scope, id, hashSession);
+      });
+    },
 
     async readRevision(tx, scope, id) {
       const row = await liveRow(tx, scope, id);

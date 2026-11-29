@@ -217,20 +217,23 @@ export function importRawMethod({ storage }) {
           const { passages } = await suppressions.snapshot(tx, scope, {
             ...session, occurredAtMs: messages.map(({ message }) => message.occurredAtMs),
           });
-          const { legacyKeyUnavailable, matches } = captureTextWithholding(passages, scope);
+          const allText = captureTextWithholding(passages, scope);
+          const forgetText = captureTextWithholding(passages.filter(({ fact }) => fact.origin === "forget"), scope);
           const prepared = messages.map(({ message }) => message);
-          /** @type {number[]} */
-          let withheld = [];
-          if (legacyKeyUnavailable) {
-            withheld = prepared.map((_, position) => position);
-          } else if (matches && messages.length) {
-            const key = capabilities.fingerprintKey
-              ? await (keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(owner)) : null;
-            const blocked = await Promise.all(messages.map(({ message, originalContent }) =>
-              matches(originalContent, message.content, key)));
-            withheld = blocked.flatMap((matched, position) => matched ? [position] : []);
-          }
-          return importArchive.call(raw, tx, scope, session, prepared, { withheld });
+          const key = messages.length && capabilities.fingerprintKey &&
+              ((!allText.legacyKeyUnavailable && allText.matches) || (!forgetText.legacyKeyUnavailable && forgetText.matches))
+            ? await (keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(owner)) : null;
+          const verdicts = await Promise.all(messages.map(async ({ message, originalContent }) => {
+            // Fail closed for every position when the forget-only legacy key is unavailable.
+            const forgotten = forgetText.legacyKeyUnavailable ||
+              await forgetText.matches?.(originalContent, message.content, key);
+            const withheld = forgotten || allText.legacyKeyUnavailable ||
+              await allText.matches?.(originalContent, message.content, key);
+            return { forgotten, withheld };
+          }));
+          const withheld = verdicts.flatMap((verdict, position) => verdict.withheld ? [position] : []);
+          const forgotten = verdicts.flatMap((verdict, position) => verdict.forgotten ? [position] : []);
+          return importArchive.call(raw, tx, scope, session, prepared, forgotten.length ? { withheld, forgotten } : { withheld });
         });
         if (committed === null) return { status: "paused" };
         counts.imported += committed.archived;

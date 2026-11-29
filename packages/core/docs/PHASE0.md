@@ -1644,7 +1644,62 @@ Replaying a completed event with `document: true` returns `duplicate` with no
 result. Runs with `document` omitted or `false` retain existing
 routing, embedding and replay behavior and omit `result.cards`.
 
-## Addendum 41 — Card vectors in the Context Read semantic channel
+## Addendum 41 — Memory visibility after source forget
+
+The memory source denials in this addendum apply to the Memory and SQLite
+adapters.
+
+Writing a forget-origin text fact records source denials in the same
+transaction, including when the fact is written outside the forget
+service. The scan checks the Raw archive and capture outbox using the
+Raw reader's withholding verdict, including cases where the reader
+withholds in doubt. A denial covers the `(client, sessionId, messageId)`
+tuple in the owner and namespace of the fact.
+
+SQLite reconciles retained Raw and outbox messages once, during legacy
+cutover finalization. It checks stored forget-origin text facts with the
+Raw reader's withholding matcher for whole messages, lines, sentences and
+sentence runs. It inserts missing source denials in the cutover
+transaction and preserves the schema and stored content. Legacy
+fingerprints from memory forgets, corrections and supersessions do not
+cascade. After cutover, denials are recorded when forget text facts are
+written and when later captures finish.
+
+Purge requires definite evidence. It can delete a Raw row or blank a
+capture outbox copy and records denials for messages a forget-origin
+text fact purges. A matched line or sentence, or an exceeded passage
+matching limit, can produce a denial while retaining the stored text.
+The forget service scans for its text fact before erasing proven sessions.
+
+Every memory read applies these denials, including export, recall, find,
+read by ID, Context Read, Inspect and retrieval candidate selection. One
+denied receipt is enough to hide the entire memory, even when other
+receipts cite retained messages. Other message tuples remain eligible.
+
+Window, session and Raw span facts, edit-origin facts, and Raw-only
+deletion or retention create no memory source denial.
+
+Memory erasure removes the selected memory and applies the existing Raw
+and receipt fences. Erasure itself creates no memory source denial, so
+sibling memories remain eligible under the existing session and receipt
+rules. If the erased memory quotes a line or sentence of its source
+verbatim, its forget text fact can withhold that passage and hide the
+other memories citing the message.
+
+## Addendum 42 — Byte-bounded card embedding text
+
+This amends the embedding rule in Addendum 38. Card embedding text is also
+limited to 8,176 UTF-8 bytes, including the title and its two-newline separator.
+If the unit-bounded text exceeds that limit, Core clips the body head to the
+remaining byte budget on a code point boundary. Past the new head's midpoint
+it uses the last paragraph break, then the last line break, then the last
+sentence end, and otherwise keeps the hard cut. Text that already fits stays
+byte-identical, so `DOCUMENT_CARD_SEARCH_TEXT_VERSION` remains `1`.
+
+If the embedding provider rejects a card batch with `context_item_too_large`,
+Core stores the cards without vectors and completes the capture.
+
+## Addendum 43 — Card vectors in the Context Read semantic channel
 
 Context Read stores may implement `cardVector`. Eligible cards pass the lexical card channel's visibility verdict and capture's embedding payload screen.
 A card vector may be created, stored or used only when the composed embedding text, full body and card passages pass capture's text withholding check over all origins.
@@ -1675,16 +1730,3 @@ The SQLite adapter stores card vectors at physical version 10 and opens version 
 `upgradeSqliteStore` upgrades a quiescent store after it writes and verifies a backup, and refuses with `sqlite_upgrade_*` codes otherwise.
 It resumes a version 10 store whose backup proof verifies.
 The Postgres adapter has no card vector port, so its cards stay in the lexical channel.
-
-## Addendum 42 — Byte-bounded card embedding text
-
-This amends the embedding rule in Addendum 38. Card embedding text is also
-limited to 8,176 UTF-8 bytes, including the title and its two-newline separator.
-If the unit-bounded text exceeds that limit, Core clips the body head to the
-remaining byte budget on a code point boundary. Past the new head's midpoint
-it uses the last paragraph break, then the last line break, then the last
-sentence end, and otherwise keeps the hard cut. Text that already fits stays
-byte-identical, so `DOCUMENT_CARD_SEARCH_TEXT_VERSION` remains `1`.
-
-If the embedding provider rejects a card batch with `context_item_too_large`,
-Core stores the cards without vectors and completes the capture.

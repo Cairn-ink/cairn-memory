@@ -1,5 +1,6 @@
 import { CoreError, factBlocksIncoming, factHidesRow, hasLegacyPassageDigest, PRIVACY_REDACTION_VERSIONS, withholdsAnyPassage } from "@cairn-ink/core";
 import { requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
+import { receiptAddressKey } from "./receipt-read-safety.mjs";
 import { isPlaceholderReceipt, readEmbedding, snapshotArray } from "./validation.mjs";
 
 /** @import { FactMatchIncoming, FactMatchPolicy, FactMatchRow, StoredFact, SuppressionFact, TextDigest, TextFact } from "@cairn-ink/core" */
@@ -158,8 +159,8 @@ export function createFactMatcher(vectorSuppression, hashSessionKey, sessionRefs
     };
   }
 
-  /** @param {State["facts"]} facts @param {Scope} scope */
-  return function matchFacts(facts, scope) {
+  /** @param {State["facts"]} facts @param {Scope} scope @param {ReadonlySet<string>} [forgottenSources] */
+  return function matchFacts(facts, scope, forgottenSources) {
     const scoped = [...facts.values()].filter(({ fact }) =>
       fact.owner === scope.owner && (fact.namespace ?? null) === scope.namespace);
     const texts = scoped.filter((stored) => isKind(stored, "text"));
@@ -194,6 +195,8 @@ export function createFactMatcher(vectorSuppression, hashSessionKey, sessionRefs
     return {
       /** @param {Entry} entry */
       hides(entry) {
+        if (forgottenSources?.size && entry.receipts.some(receipt =>
+          forgottenSources.has(receiptAddressKey(scope.namespace, receipt)))) return true;
         return scoped.length > 0 && scoped.some(rowMatcher(entry));
       },
 

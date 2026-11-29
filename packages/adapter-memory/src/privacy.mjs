@@ -188,12 +188,11 @@ function factSlot(fact) {
 }
 
 /**
- * @param {() => import("./unit-of-work.mjs").State} getState @param {SuppressionFact} fact
+ * @param {State} state @param {SuppressionFact} fact
  * @param {string} incarnation @param {Pick<Options, "newId" | "now">} [options]
  */
-function storeFact(getState, fact, incarnation, { newId = () => crypto.randomUUID(), now = Date.now } = {}) {
+function storeFact(state, fact, incarnation, { newId = () => crypto.randomUUID(), now = Date.now } = {}) {
   const slot = factSlot(fact);
-  const state = getState();
   const previous = state.facts.get(slot);
   if (previous) {
     if (previous.incarnation !== incarnation) throw new CoreError("fact_conflict");
@@ -215,18 +214,25 @@ function storeFact(getState, fact, incarnation, { newId = () => crypto.randomUUI
  * @param {Pick<Options, "newId" | "now" | "sessionRefs" | "hashSessionKey">} options
  * @param {ReturnType<typeof createFactMatcher>} [matchFacts]
  * @param {RingKeys} [ringKeys]
+ * @param {(state: State, stored: import("@cairn-ink/core").StoredFact<TextFact>) => Promise<void>} [denyForgottenTextSources]
  * @param {ReturnType<typeof import("./document-cards.mjs").createCardEmbeddingEraser>} [eraseCardEmbeddings]
  */
 export function createFactStore(port, runSeed, options, matchFacts = createFactMatcher(false, options.hashSessionKey),
-  ringKeys, eraseCardEmbeddings) {
+  ringKeys, denyForgottenTextSources, eraseCardEmbeddings) {
   /** @param {SuppressionFact} fact @param {string} incarnation */
   function prepareFactWrite(fact, incarnation) {
     if (typeof incarnation !== "string" ||
         (options.sessionRefs === "hashed" && fact.kind === "session" && "sessionId" in fact.session)) {
       throw new CoreError("invalid_input");
     }
-    return (/** @type {() => import("./unit-of-work.mjs").State} */ getState) =>
-      storeFact(getState, fact, incarnation, options);
+    return async (/** @type {() => State} */ getState) => {
+      const state = getState();
+      const written = storeFact(state, fact, incarnation, options);
+      if (written.created && fact.kind === "text" && fact.origin === "forget") {
+        await denyForgottenTextSources?.(state, { fact, incarnation, ...written });
+      }
+      return written;
+    };
   }
 
   /** @type {import("@cairn-ink/core/ports").SuppressionStore} */
@@ -235,11 +241,11 @@ export function createFactStore(port, runSeed, options, matchFacts = createFactM
       return port.write(tx, fact, true, () => {
         const copy = structuredClone(validateFact(fact));
         const write = prepareFactWrite(copy, incarnation);
-        return (getState, _markDirty, run) => {
-          const result = write(getState);
+        return async (getState, _markDirty, run) => {
+          const result = await write(getState);
           if (eraseCardEmbeddings && result.created && copy.kind === "text" && copy.origin === "forget") {
             const scope = { owner: copy.owner, namespace: copy.namespace ?? null };
-            return eraseCardEmbeddings(tx, scope, run).then(() => result);
+            await eraseCardEmbeddings(tx, scope, run);
           }
           return result;
         };
