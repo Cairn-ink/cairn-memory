@@ -119,8 +119,10 @@ async function runPendingCards({
     if (conflict) throw new CoreError(conflict);
   };
 
+  let applying = false;
   try {
     const proposal = await classify(snapshot, catalogView, { validateFresh }, basedOn.indexRevision, owner);
+    applying = true;
     const result = await uow.run(owner, {}, (tx) => placement.applyCardPlacement(tx, scope, basedOn, proposal));
     return { status: 'applied', ...result };
   } catch (error) {
@@ -133,12 +135,13 @@ async function runPendingCards({
           await uow.run(owner, {}, async (tx) => {
             const cards = await readCards(tx, basedOn.cards);
             if (cards.length !== basedOn.cards.length) return;
-            const receiptCode = await indexIsStale(tx) ? 'topic_index_moved' : code;
+            const indexMoved = await indexIsStale(tx);
             const visible = await visibleIds(tx, cards);
             const ids = cards.map(({ id }) => id);
             const excluded = ids.filter((id) => !visible.has(id));
             if (excluded.length) return placement.markCardsFailed(tx, scope, excluded, 'source_excluded');
-            await placement.markCardsFailed(tx, scope, ids, receiptCode);
+            if (code === 'topic_index_moved' || (applying && code === 'revision_conflict' && indexMoved)) return;
+            await placement.markCardsFailed(tx, scope, ids, indexMoved ? 'topic_index_moved' : code);
           });
         }
       } catch {
