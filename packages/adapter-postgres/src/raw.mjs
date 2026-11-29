@@ -27,7 +27,7 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
 /** @typedef {{client: string, sessionId: string}} Session */
 /** @typedef {{message_mac: string, content_mac: string | null}} Proof */
 /** @typedef {Connection["query"]} Query */
-/** @typedef {Omit<Required<RawCapture>, "archive"> & RawStore & {
+/** @typedef {Omit<RawCapture, "archive"> & Required<Pick<RawCapture, "importArchive">> & RawStore & {
  *   archive: (...args: Parameters<RawCapture["archive"]>) => Promise<{ archived: number, withheld?: number }>,
  * }} PostgresRaw */
 
