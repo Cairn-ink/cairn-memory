@@ -11,7 +11,8 @@ import {
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 
 const overLimitEditCase = "service Raw import keeps citing memories visible when an edit withholds an over-limit turn";
-const skipReason = "Postgres withholds over-cap turns when any forget fact exists, so citing memories are hidden (Rule A); covered by a Postgres-specific test.";
+// Not registered for Postgres: it withholds over-cap turns when any forget fact exists, so citing memories
+// are hidden (Rule A). forgotten-source-denials-postgres.test.mjs asserts that hide instead.
 const sharedCases = [];
 
 forgottenSourceTests((name, fn) => sharedCases.push({ name, fn }), async t => {
@@ -62,6 +63,5 @@ forgottenSourceTests((name, fn) => sharedCases.push({ name, fn }), async t => {
 assert.equal(sharedCases.filter(({ name }) => name === overLimitEditCase).length, 1,
   `Expected exactly one shared case named "${overLimitEditCase}"`);
 for (const { name, fn } of sharedCases) {
-  const options = name === overLimitEditCase ? { ...migrationDbTest, skip: skipReason } : migrationDbTest;
-  test(name, options, fn);
+  if (name !== overLimitEditCase) test(name, migrationDbTest, fn);
 }
