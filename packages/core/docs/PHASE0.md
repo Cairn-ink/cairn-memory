@@ -1805,3 +1805,10 @@ replacement fits. Keeping prior admissions retains warm hits when a host
 repeatedly scans a collection larger than the cache. Every check still uses
 the current request's evidence, and an entry that cannot be retained still
 supplies its ordinary fingerprint result.
+
+The cache never evicts. Once full, it admits nothing for the rest of its life,
+and entries for edited text or re-derived keys stay until the cache is
+dropped. Hosts should create a cache per request, scan or owner, not one
+shared for the life of a process. Only keys whose ID is 16 lowercase hex
+characters are cached; other keys take the ordinary fingerprint path. This
+narrows Addendum 45's caching and changes no verdict.
