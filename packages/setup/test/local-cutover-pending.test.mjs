@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { captureTargetFor } from '../lib/local-cutover-journal.mjs';
 import { readDescriptor, withLocalLock, writeDescriptor } from '../lib/local-descriptor.mjs';
 import { confirm, installer, launch, legacyFixture, linux, operator, setup } from './local-cutover-fix-support.mjs';
 
@@ -46,14 +47,42 @@ function tree(...roots) {
 const sidecars = path => ['', '-wal', '-shm', '-journal'].map(suffix => path + suffix);
 const storeRoots = (f, descriptor) => [f.root, ...sidecars(f.database), ...sidecars(descriptor.migration.cutover.targetPath)];
 
+// Records every write-mode open, mkdir, rename or rm under the installation
+// root in the installer process, including a lock created and removed before
+// exit, which a before/after snapshot cannot see.
+const tracer = `import fs, { appendFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const root = process.env.PENDING_TRACE_ROOT, log = process.env.PENDING_TRACE_LOG;
+const under = path => typeof path === 'string' && (path === root || path.startsWith(root + '/'));
+const note = (name, path) => { if (under(path)) appendFileSync(log, name + ' ' + path + '\\n'); };
+const writing = flags => typeof flags === 'number' ? (flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR | fs.constants.O_CREAT)) !== 0
+  : /[wa+]/u.test(flags ?? 'r');
+for (const [host, names] of [[fs.promises, ['open', 'writeFile', 'mkdir', 'rename', 'rm', 'unlink']],
+  [fs, ['openSync', 'writeFileSync', 'mkdirSync', 'renameSync', 'rmSync', 'unlinkSync']]]) {
+  for (const name of names) {
+    const original = host[name];
+    host[name] = function (path, flags, ...rest) {
+      if (!/^open/u.test(name) || writing(flags)) note(name, path);
+      return original.call(this, path, flags, ...rest);
+    };
+  }
+}
+syncBuiltinESMExports();
+`;
+
 function run(f, args) {
-  const result = launch(f, installer, [...args, '--lang', 'en']);
-  return { status: result.status, output: result.stdout + result.stderr };
+  const preload = join(f.parent, 'pending-write-trace.mjs'), log = join(f.parent, 'pending-write-trace.log');
+  if (!existsSync(preload)) writeFileSync(preload, tracer, { mode: 0o600 });
+  writeFileSync(log, '', { mode: 0o600 });
+  const result = launch(f, installer, [...args, '--lang', 'en'], { preload,
+    env: { PENDING_TRACE_ROOT: f.root, PENDING_TRACE_LOG: log } });
+  return { status: result.status, output: result.stdout + result.stderr, writes: readFileSync(log, 'utf8') };
 }
 
 function assertPending(f, args, roots, { text = pending, next = 'npx @cairn-ink/memory local-cutover --confirm' } = {}) {
   const before = tree(...roots);
-  const { status, output } = run(f, args);
+  const { status, output, writes } = run(f, args);
+  assert.equal(writes, '', args.join(' ') + ' wrote under the installation root');
   assert.equal(status, 2, args.join(' ') + '\n' + output);
   assert.ok(flat(output).includes(text), args.join(' ') + '\n' + output);
   assert.ok(output.split('\n').includes(next), args.join(' ') + '\n' + output);
@@ -99,6 +128,23 @@ test('a confirmed cutover whose activation receipt is lost never suggests --abor
   operator(f, confirm);
   const active = await readDescriptor(f.root, { allowV2: true });
   unlinkSync(join(f.root, '.cutover-' + active.migration.cutover.id, 'activation.json'));
+  for (const args of [['raw', 'list'], ['daemon', 'status', '--local'], ['uninstall', '--local'], ['pause']]) {
+    const { status, output } = run(f, args);
+    assert.equal(status, 2, args.join(' ') + '\n' + output);
+    assert.ok(!flat(output).includes(pending) && !flat(output).includes(interrupted), args.join(' ') + '\n' + output);
+    assert.doesNotMatch(output, /local-cutover --abort/u, args.join(' ') + '\n' + output);
+  }
+});
+
+test('a verified cutover whose activation target is already published never suggests --abort', linux, async t => {
+  const f = await legacyFixture(t);
+  assert.match(operator(f, setup), /Local cutover verified/u);
+  const { migration: { cutover } } = await readDescriptor(f.root, { allowV2: true });
+  // Confirmation publishes this target before it switches any client. With the
+  // receipt lost, the state looks verified, but rollback is no longer safe.
+  const target = captureTargetFor(cutover.sourcePath, cutover.attemptId);
+  writeFileSync(target, 'synthetic published target', { mode: 0o600 });
+  t.after(() => { try { unlinkSync(target); } catch {} });
   for (const args of [['raw', 'list'], ['daemon', 'status', '--local'], ['uninstall', '--local'], ['pause']]) {
     const { status, output } = run(f, args);
     assert.equal(status, 2, args.join(' ') + '\n' + output);

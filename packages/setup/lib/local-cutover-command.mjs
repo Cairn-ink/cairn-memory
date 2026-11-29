@@ -48,10 +48,11 @@ export async function activeCutoverTarget(root, descriptor) {
 }
 
 // The refusal key for commands that need the active store while a cutover is
-// verified, or its prepare was interrupted, and rollback is still possible: no
-// activation receipt, no capture activation, and the legacy store unretired.
+// verified, or its prepare was interrupted, and confirmation has not started:
+// no activation receipt, no capture activation, no published activation
+// target (it precedes every client switch) and the legacy store unretired.
 // Any other state keeps the recovery refusal, so --abort is never suggested
-// after retirement has started, even if a receipt was lost.
+// once confirmation has begun, even if its receipt was lost.
 export async function pendingCutover(root, descriptor) {
   try {
     const state = await installedCutoverState(root, descriptor);
@@ -78,7 +79,7 @@ export function activeDaemonStopped(result) {
 
 export async function runActiveDaemon(action, root, descriptor) {
   const target = await activeCutoverTarget(root, descriptor).catch(() => undefined);
-  if (!target) throw new SetupError('local_recovery_required', 2);
+  if (!target) throw new SetupError(await pendingCutover(root, descriptor) ?? 'local_recovery_required', 2);
   try {
     const { runDaemonCommand } = await cutoverImport('liveness');
     let stdout = '';
