@@ -498,7 +498,7 @@ export function findMethod(deps) {
     }
     /** @param {Awaited<ReturnType<typeof rankLayers>>} ranked */
     function hasDelivery({ memory, raw, card }) {
-      return Boolean(memory.deliver || raw.deliver || card.deliver);
+      return memory.deliver !== undefined || raw.deliver !== undefined || card.deliver !== undefined;
     }
     /** @param {Awaited<ReturnType<typeof rankLayers>>} ranked @param {unknown} error */
     function failedDelivery({ memory, raw, card }, error) {
