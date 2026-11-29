@@ -52,7 +52,7 @@ function fixture(ctx) {
    * @param {ContextReadSet} [set] */
   const backlog = (options, set = readSet) => read(tx => embeddingBacklog(tx, set, { ...target, limit: 24, ...options }));
   /** @param {string} id @param {{ scope?: typeof scope, title?: string, body?: string,
-   * sentences?: Parameters<typeof put>[2]["sentences"] }} [overrides]
+   * sentences?: Parameters<typeof put>[2]["sentences"], sourceMemories?: Parameters<typeof put>[2]["sourceMemories"] }} [overrides]
    * @param {Parameters<DocumentCardStore["put"]>[3]} [embedding] */
   async function manual(id, overrides, embedding) {
     const card = { id, scope, origin: /** @type {const} */ ("manual"), title: "Notes", body,
@@ -344,4 +344,58 @@ export const DOCUMENT_CARD_EMBEDDING_CASES = [
       equal((await f.list()).map(({ id }) => id), [card.id], "The edit fact did not hide the card");
     },
   },
+  ...(["fact", "archive", "import", "purge"]).map((operation, i) => /** @satisfies {ConformanceCase} */ ({
+    id: `T-DOCUMENT-CARD-EMBEDDING-${19 + i}`,
+    title: `erases a source-linked card vector when ${operation} records a source denial`,
+    needs, requests,
+    async run(ctx) {
+      const f = fixture(ctx);
+      const { raw, memories } = ctx.adapter;
+      check(raw?.importArchive && raw.purgeWithheld, "Expected Raw import and purge");
+      const importArchive = raw.importArchive.bind(raw);
+      const purge = raw.purgeWithheld.bind(raw);
+      const session = { client: "fixture", sessionId: "source" };
+      const forgotten = "A seal swims past the harbor.";
+      const message = { id: "turn", role: /** @type {const} */ ("user"), occurredAtMs: 1,
+        content: operation === "purge" ? forgotten : forgotten + "\nBehind it, a boat approaches." };
+      const key = { ...session, scope: f.scope, eventId: "archive", payloadDigest: "a".repeat(64) };
+      const memory = await row(ctx, "Marine animals were seen beside a boat.");
+      const receipt = { ...session, messageId: message.id, role: message.role, occurredAtMs: message.occurredAtMs };
+      const { id, revision } = await f.write(tx => memories.insert(tx, f.scope, memory, [receipt], 1));
+      if (operation === "fact" || operation === "purge") await f.write(tx => raw.archive(tx, key, [message]));
+      const card = await f.manual("source-linked", { sourceMemories: [{ id, revision }] });
+      const ref = { id: card.id, scope: f.scope, bodyRevision: 1 };
+      equal(await f.store(ref, card.contentHash), "stored", "A visible linked memory permits a vector");
+      if (operation === "archive") {
+        await f.write(tx => writeCardTextFact(ctx, tx, f.scope, forgotten));
+      }
+      await f.write(async tx => {
+        equal(await f.stored(tx), true, "The card still has a vector before the source denial");
+        if (operation === "fact") {
+          await writeCardTextFact(ctx, tx, f.scope, forgotten);
+        } else if (operation === "archive") {
+          equal(await raw.archive(tx, key, [message]), { archived: 1 }, "Archive retains the source and records a denial");
+        } else if (operation === "import") {
+          equal(await importArchive(tx, f.scope, session, [message], { withheld: [0] }),
+            { archived: 0, existing: 0, withheld: 1 }, "An ordinary withheld position does not record a denial");
+          equal(await f.stored(tx), true, "Only a forgotten position erases the vector");
+          equal(await importArchive(tx, f.scope, session, [message], { withheld: [0], forgotten: [0] }),
+            { archived: 0, existing: 0, withheld: 1 }, "A forgotten position records a denial without storing a Raw row");
+        } else {
+          const fact = { ...f.scope, kind: /** @type {const} */ ("text"), origin: /** @type {const} */ ("forget"),
+            actionId: "purge", mode: /** @type {const} */ ("exact"), text: { digests: [await coreDigest(forgotten)] } };
+          const incarnation = (await ctx.hash(factIncarnationBody(fact))).slice("sha256:".length);
+          const counts = await purge(tx, f.scope, [{ fact, incarnation, factId: "purge", epoch: 1n, createdAtMs: 1 }]);
+          equal(counts.rawDeleted, 1, "The purge records a source denial without writing a new suppression fact");
+        }
+        equal(await f.stored(tx), false, "The source denial and vector erasure share a transaction");
+        equal(await f.putEmbedding(tx, f.scope, ref, card.contentHash, { ...target, vector }), "hidden",
+          "A later write sees the source denial");
+      });
+      equal(await f.read(f.stored), false, "Vector erasure commits with the denial");
+      equal((await f.backlog()).cards, [], "The denied source stays out of the backlog");
+      equal((await f.read(tx => f.cardVector(tx, f.readSet, vector, model, 10, {}))).rows, [],
+        "The denied source cannot yield a vector hit");
+    },
+  })),
 ];

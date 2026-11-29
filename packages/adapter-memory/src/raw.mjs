@@ -176,9 +176,10 @@ function publicSegment(segment) {
  * @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey]
  * @param {boolean} [rationaleEdges]
  * @param {boolean} [documentCards]
+ * @param {ReturnType<typeof import("./document-cards.mjs").createCardEmbeddingEraser>} [eraseDeniedVectors]
  */
 export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSessionKey,
-  rationaleEdges = false, documentCards = false) {
+  rationaleEdges = false, documentCards = false, eraseDeniedVectors) {
   const cursorBinding = crypto.randomUUID();
   const policy = { hashSessionKey, rowShingles: false };
   let rawKeyConflict = 0;
@@ -445,6 +446,23 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     return true;
   }
 
+  /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source */
+  async function cardSourceForgotten(state, scope, source) {
+    const { client, messageId } = source;
+    if (state.forgottenSources.has(receiptAddressKey(scope.namespace, source))) return true;
+    const roots = state.rawAnchors.get(client);
+    if (!roots) return false;
+    const row = state.rawRows.get(rawId(scope, source, messageId));
+    if (!row) return false;
+    const proofs = await captureProofs(scope, client, [{ id: messageId, content: row.content }]);
+    if (!proofs) return true;
+    for (const root of roots.values()) {
+      if (state.forgottenSources.has(receiptAddressKey(root.namespace, { client, sessionId: root.sessionId, messageId })) &&
+          matchesAnchor(root, proofs)) return true;
+    }
+    return false;
+  }
+
   /** @param {State} state @param {Scope} scope @param {import("./receipt-read-safety.mjs").StoredReceipt} receipt
    * @param {string} [admittedContent] */
   async function receiptSourcesVisible(state, scope, receipt, admittedContent) {
@@ -575,6 +593,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
           const sessions = rawAnchors.get(client) ?? new Map();
           const slot = sessionSlot(selection.namespace, { client, sessionId });
           const anchor = sessions.get(slot) ?? { namespace: selection.namespace, sessionId, messages: new Map() };
+          let linkedForgottenSource = false;
           for (const { id, digest } of proofs) {
             const recorded = anchor.messages.get(id) ?? new Set();
             if (recorded.has(digest)) continue;
@@ -582,9 +601,12 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
             anchor.messages.set(id, recorded);
             advanceRawInspectEpoch(state);
             run.stateWritten = true;
+            if (state.forgottenSources.size && state.forgottenSources.has(receiptAddressKey(selection.namespace,
+              { client, sessionId, messageId: id }))) linkedForgottenSource = true;
           }
           sessions.set(slot, anchor);
           rawAnchors.set(client, sessions);
+          if (linkedForgottenSource) await eraseDeniedVectors?.(tx, selection, run);
         };
       });
     },
@@ -613,6 +635,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
           const hash = allowed && refusalFacts.some(({ fact }) => fact.kind === "rawSpan") ? await spanSessionHash(admission) : "";
           let archived = 0;
           let newConflict = false;
+          let denied = false;
           for (const entry of entries) {
             const previous = state.rawRows.get(entry.ref.id);
             if (previous && previous.content !== entry.content) {
@@ -632,9 +655,10 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
             }
             if (previous) continue;
             state.rawRows.set(entry.ref.id, entry);
-            if (withholds && await withholds(entry)) denyForgottenSource(state, scope.namespace, entry);
+            if (withholds && await withholds(entry)) denied = denyForgottenSource(state, scope.namespace, entry) || denied;
             archived++;
           }
+          if (denied) await eraseDeniedVectors?.(tx, scope, run);
           if ((rationaleEdges && newConflict) || archived) advanceRawInspectEpoch(state);
           if (newConflict && !archived) {
             if (rationaleEdges) markDirty();
@@ -705,7 +729,10 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
               if (hide) denied = denyForgottenSource(state, selection.namespace, { ...admission, messageId }) || denied;
             }
           }
-          if (denied) advanceInspectEpoch(state, selection.namespace);
+          if (denied) {
+            await eraseDeniedVectors?.(tx, selection, run);
+            advanceInspectEpoch(state, selection.namespace);
+          }
           if (counts.archived || denied) {
             advanceRawInspectEpoch(state);
             advanceRevision(run);
@@ -855,7 +882,10 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
             if (changed) recordCardWrite(run, target.namespace);
           }
           if (rawDeleted || ledgerBlanked || denied) advanceRawInspectEpoch(state);
-          if (denied) advanceInspectEpoch(state, target.namespace);
+          if (denied) {
+            await eraseDeniedVectors?.(tx, target, run);
+            advanceInspectEpoch(state, target.namespace);
+          }
           if (rawDeleted || denied) advanceRevision(run);
           if (ledgerBlanked) run.stateWritten = true;
           return { rawDeleted, ledgerBlanked, ...(sources && { deletedSources: sources }) };
@@ -877,7 +907,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     }));
   }
 
-  return { raw, denyForgottenTextSources, findVisibleSource, visibleRawRows, captureProofs, hasRawFence, lineageFenced, sourceWithholding, sourceLineageVisible,
+  return { raw, denyForgottenTextSources, cardSourceForgotten, findVisibleSource, visibleRawRows, captureProofs, hasRawFence, lineageFenced, sourceWithholding, sourceLineageVisible,
     amendmentSource, receiptSourcesVisible, seedClientlessRaw,
     counters: () => ({ rawKeyConflict, rawArchiveRefused }) };
 }

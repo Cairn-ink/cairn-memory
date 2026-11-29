@@ -234,6 +234,29 @@ test("erasing a source Memory removes the card vector and its bytes", async t =>
   await expectErased(f);
 });
 
+test("an import-denied sentence source erases stored vectors and prevents new vectors", async t => {
+  const f = await fixture(t);
+  const { source, message } = rawSource();
+  const text = "A distant headland.";
+  const sentences = [{ start: 0, end: text.length, source }];
+  const record = card("bound", { body: text, sentences });
+  await f.put(record, embedding);
+  assert.equal((await f.stored()).length, 1);
+
+  const { documentCards, raw } = f.storage;
+  await f.write(async tx => {
+    assert.deepEqual(await raw.importArchive(tx, scope, source, [message], { withheld: [0], forgotten: [0] }),
+      { archived: 0, existing: 0, withheld: 1 });
+    assert.equal(await f.storage.contextRead.cardVectorsStored(tx,
+      { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [1] }, {}), false);
+    assert.equal((await documentCards.put(tx, scope, card("late", { body: text, sentences }), embedding)).status, "inserted");
+    assert.equal(await documentCards.putEmbedding(tx, scope, { id: record.id, scope, bodyRevision: 1 }, record.contentHash,
+      { ...embedding, dimensions: embedding.vector.length }), "hidden");
+  });
+  assert.deepEqual((await f.readVector()).rows, []);
+  await expectErased(f);
+});
+
 test("erasing a receipt-bearing Memory removes a card vector linked only by Raw address", async t => {
   const f = await fixture(t);
   const source = rawSource();

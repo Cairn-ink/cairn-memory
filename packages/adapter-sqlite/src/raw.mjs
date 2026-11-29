@@ -121,13 +121,14 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         const denyForgotten = forgetPolicy && receiptSourceDenier(db, scope, true);
         let archived = 0;
         let conflict = false;
+        let denied = false;
         for (const item of batch) {
           if (hasSourceTombstone(legacy, key, item.id, policy.sessionKeyHash) ||
               policy.refusesSource(item, false) || importTextBlocked([], item.content, legacy) ||
               migratedRaw?.blocksSpan(db, scope, key, item.id) ||
               migratedRaw?.reservesMessage(db, scope, key, item.id)) continue;
           if (insert(item)) {
-            if (forgetPolicy?.hides(item)) denyForgotten?.(session, item.id);
+            if (denyForgotten && forgetPolicy.hides(item)) denied = denyForgotten(session, item.id) || denied;
             archived++;
           } else {
             const previous = readRawRow(db, scope, session, item.id)?.message;
@@ -137,6 +138,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
             }
           }
         }
+        if (denied) eraseWithheldSourceVectors?.(db, scope.owner);
         if (archived || conflict) index.advanceDerived(db, tx);
         return { archived };
       });
@@ -220,6 +222,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
             if (archived || hide) decided.add(id);
             if (hide) denied = denyForgotten(storedSession, id) || denied;
           }
+          if (denied) eraseWithheldSourceVectors?.(db, selection.owner);
           return denied;
         }
       });

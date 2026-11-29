@@ -311,17 +311,15 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
       }
     });
     const retained = row.historical && legacyHash === "sha256:" + historyHash ? historyHash : undefined;
-    const sourceDenied = hasForgottenSources && receipts.some(receipt =>
-      legacy.has(forgottenReceiptAddressDenial(receipt)) ||
-      legacy.has(migratedRawAddress(receipt)));
+    const sourceDenied = hasForgottenSources && receipts.some(withholdsForgottenSource);
     return { applicable, legacyDenied: sourceDenied || legacyText(aliases, retained) || blocksReceipts(receipts, true) };
   }
 
-  /** @param {Receipt} receipt */
-  function migratedRawAddress(receipt) {
-    return forgottenReceiptAddressDenial({
+  /** @param {Parameters<typeof forgottenReceiptAddressDenial>[0]} receipt */
+  function withholdsForgottenSource(receipt) {
+    return hasForgottenSources && (legacy.has(forgottenReceiptAddressDenial(receipt)) || legacy.has(forgottenReceiptAddressDenial({
       ...receipt, sessionId: "legacy-raw:" + hashSession(scope, receipt.client, receipt.sessionId),
-    });
+    })));
   }
   /** @param {SourceRef["client"] | undefined} client @param {SourceRef["sessionId"] | undefined} sessionId */
   function blocksSession(client, sessionId) {
@@ -357,6 +355,7 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
     facts,
     legacy,
     hasReceiptDenial,
+    withholdsForgottenSource,
 
     /** @param {Receipt} receipt @param {string} [key] @param {string} [legacyKey] */
     withholdsReceipt(receipt, key, legacyKey) {

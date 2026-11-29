@@ -11,15 +11,15 @@ const readSet = { ...selection, accessGenerations: [1] };
 const model = "fixture";
 const vector = Float32Array.of(1, 0);
 
-function fixture(fingerprintKey = false) {
+function fixture(fingerprintKey = false, rawArchive = false) {
   const adapter = createMemoryAdapter({ capabilities: {
-    contextRead: true, documentCards: true, documentCardSearch: true, semanticRetrieval: true, fingerprintKey,
+    contextRead: true, documentCards: true, documentCardSearch: true, semanticRetrieval: true, fingerprintKey, rawArchive,
   } });
   const write = fn => adapter.uow.run(scope.owner, { pauseLock: true }, fn);
   const read = fn => adapter.uow.run(scope.owner, { readOnly: true }, fn);
-  async function storeCard(id, body) {
+  async function storeCard(id, body, overrides = {}) {
     const card = { id, scope, title: "Notes", body, origin: "manual", contentHash: id, date: null,
-      sourceMessage: null, sourceMemories: [], sentences: [], stale: [] };
+      sourceMessage: null, sourceMemories: [], sentences: [], stale: [], ...overrides };
     await write(tx => adapter.documentCards.put(tx, scope, card, { model, vector }));
     return card;
   }
@@ -86,3 +86,45 @@ for (const signerAvailable of [true, false]) {
     assert.deepEqual(cards.filter(([, entry]) => entry.embedding || entry.embeddings?.length).map(([id]) => id), surviving);
   });
 }
+
+test("late lineage to an import-denied source erases an existing fork vector", async () => {
+  const { adapter, write, storeCard, read, findVector } = fixture(false, true);
+  const root = { ...scope, namespace: "project" };
+  const raw = adapter.raw;
+  const session = { client: "fixture", sessionId: "root" };
+  const fork = { ...session, sessionId: "fork" };
+  const message = { id: "turn", role: "user", content: "Petrels patrol the coast.", occurredAtMs: 1 };
+  const key = { ...session, scope: root, eventId: "anchor", payloadDigest: "a".repeat(64) };
+  await write(tx => raw.archive(tx, { ...key, ...fork, scope }, [message]));
+  const card = await storeCard("fork", message.content, { sentences: [
+    { start: 0, end: message.content.length, source: { ...fork, messageId: message.id } },
+  ] });
+  assert.deepEqual(ids(await read(findVector)), [card.id]);
+  await write(async tx => {
+    await raw.importArchive(tx, root, session, [message], { withheld: [0], forgotten: [0] });
+    assert.equal(await adapter.contextRead.cardVectorsStored(tx, readSet, {}), true);
+    await raw.recordLineage(tx, key, [message]);
+    assert.equal(await adapter.contextRead.cardVectorsStored(tx, readSet, {}), false);
+  });
+  assert.deepEqual(ids(await read(findVector)), []);
+});
+
+test("linking a card to a memory with an import-denied source erases its vectors", async () => {
+  const { adapter, write, storeCard, read } = fixture(false, true);
+  const session = { client: "fixture", sessionId: "root" };
+  const message = { id: "turn", role: "user", content: "Petrels patrol the coast.", occurredAtMs: 1 };
+  const receipt = { ...session, messageId: message.id, role: message.role, occurredAtMs: message.occurredAtMs };
+  const text = "Gulls appeared nearby.";
+  const { id, revision } = await write(async tx => adapter.memories.insert(tx, scope, {
+    text, textHash: "sha256:" + createHash("sha256").update(text).digest("hex"), kind: "fact", origin: "explicit",
+    confidence: 1, source: { kind: "import", client: null, sessionId: null }, embedding: null,
+  }, [receipt], 1));
+  const card = await storeCard("notes", "Observations about the coast.");
+  await write(async tx => {
+    await adapter.raw.importArchive(tx, scope, session, [message], { withheld: [0], forgotten: [0] });
+    assert.equal(await adapter.contextRead.cardVectorsStored(tx, readSet, {}), true);
+    assert.equal((await adapter.documentCards.linkMemories(tx, scope, card.id, [{ id, revision }])).status, "linked");
+    assert.equal(await adapter.contextRead.cardVectorsStored(tx, readSet, {}), false);
+  });
+  assert.equal(await read(tx => adapter.contextRead.cardVectorsStored(tx, readSet, {})), false);
+});

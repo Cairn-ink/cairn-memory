@@ -51,16 +51,21 @@ export function createMemoryAdapter(options = {}) {
   const matchFacts = createFactMatcher(flags.vectorSuppression, options.hashSessionKey, sessionRefs);
   const { keys, ringKeys, labels, retainedDigestersForFacts, setFingerprintSecret, setRetainedDigestFixture } =
     createFingerprintProvider(flags.fingerprintKey, options.fingerprint, work);
-  const rawPorts = createRawPorts(work, keys, ringKeys, labels, options.hashSessionKey, flags.rationaleEdges, flags.documentCards);
+  /** @type {ReturnType<typeof createCardEmbeddingEraser>} */
+  const eraseDeniedVectors = (tx, scope, run) => eraseCardEmbeddings(tx, scope, run, false);
+  const rawPorts = createRawPorts(work, keys, ringKeys, labels, options.hashSessionKey, flags.rationaleEdges, flags.documentCards,
+    flags.documentCards ? eraseDeniedVectors : undefined);
   const archive = flags.rawArchive ? rawPorts : undefined;
   const hooks = flags.hostWriteHooks ? createMemoryHostWriteHooks(work, archive) : undefined;
   const { receiptReadSafety, receiptWithheld } = createReceiptReadSafety(ringKeys, archive?.receiptSourcesVisible);
   const store = createMemoryStore(port, flags, newId, matchFacts, ringKeys);
   const { supersession, conflicts } = createRelationStores(port, matchFacts);
-  const readCardEmbeddingWithholding = createCardEmbeddingWithholding(matchFacts, keys, flags.fingerprintKey, retainedDigestersForFacts);
+  const readCardEmbeddingWithholding = createCardEmbeddingWithholding(matchFacts, keys, flags.fingerprintKey,
+    retainedDigestersForFacts, rawPorts.cardSourceForgotten);
+  const eraseCardEmbeddings = createCardEmbeddingEraser(readCardEmbeddingWithholding);
   const { suppressions, seedFact } = createFactStore(port, runSeed, { sessionRefs, newId, now }, matchFacts,
-    flags.fingerprintKey ? ringKeys : undefined, rawPorts.denyForgottenTextSources,
-    flags.documentCards ? createCardEmbeddingEraser(readCardEmbeddingWithholding) : undefined);
+    flags.fingerprintKey ? ringKeys : undefined, flags.documentCards ? eraseCardEmbeddings : undefined,
+    rawPorts.denyForgottenTextSources);
   const cardRawSources = archive && createCardRawSourceChecks(archive, matchFacts, receiptReadSafety);
   const forgottenReceiptCheck = createForgottenReceiptCheck(matchFacts, ringKeys);
   const { cardVisibilityInput, amendmentWithheld } = createCardVisibilityInputs(matchFacts, keys, cardRawSources?.sourceVisible,

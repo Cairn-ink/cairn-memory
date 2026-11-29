@@ -214,11 +214,11 @@ function storeFact(state, fact, incarnation, { newId = () => crypto.randomUUID()
  * @param {Pick<Options, "newId" | "now" | "sessionRefs" | "hashSessionKey">} options
  * @param {ReturnType<typeof createFactMatcher>} [matchFacts]
  * @param {RingKeys} [ringKeys]
- * @param {(state: State, stored: import("@cairn-ink/core").StoredFact<TextFact>) => Promise<void>} [denyForgottenTextSources]
  * @param {ReturnType<typeof import("./document-cards.mjs").createCardEmbeddingEraser>} [eraseCardEmbeddings]
+ * @param {(state: State, stored: import("@cairn-ink/core").StoredFact<TextFact>) => Promise<void>} [denyForgottenTextSources]
  */
 export function createFactStore(port, runSeed, options, matchFacts = createFactMatcher(false, options.hashSessionKey),
-  ringKeys, denyForgottenTextSources, eraseCardEmbeddings) {
+  ringKeys, eraseCardEmbeddings, denyForgottenTextSources) {
   /** @param {SuppressionFact} fact @param {string} incarnation */
   function prepareFactWrite(fact, incarnation) {
     if (typeof incarnation !== "string" ||

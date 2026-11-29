@@ -164,20 +164,31 @@ export function purgeDeletedDocumentSources(state, namespace, isDeleted) {
 
 /** @param {ReturnType<typeof import("./fact-match.mjs").createFactMatcher>} matchFacts
  * @param {import("@cairn-ink/core/ports").FingerprintKeyProvider} keys @param {boolean} fingerprintKeyEnabled
- * @param {ReturnType<typeof import("./privacy.mjs").createFingerprintProvider>["retainedDigestersForFacts"]} [retainedDigestersForFacts] */
-export function createCardEmbeddingWithholding(matchFacts, keys, fingerprintKeyEnabled, retainedDigestersForFacts) {
-  /** @param {Tx} tx @param {State} state @param {Scope} scope */
-  return async (tx, state, scope) => {
-    const { textFacts } = matchFacts(state.facts, scope);
-    if (!textFacts.length) return () => false;
-    const withholds = await createTextWithholding(scope, textFacts, async () => ({
+ * @param {ReturnType<typeof import("./privacy.mjs").createFingerprintProvider>["retainedDigestersForFacts"]} [retainedDigestersForFacts]
+ * @param {(state: State, scope: Scope, source: DocumentCardSourceMessage) => Promise<boolean>} [cardSourceForgotten] */
+export function createCardEmbeddingWithholding(matchFacts, keys, fingerprintKeyEnabled, retainedDigestersForFacts, cardSourceForgotten) {
+  /** @param {Tx} tx @param {State} state @param {Scope} scope @param {boolean} [screenPayload] */
+  return async (tx, state, scope, screenPayload = true) => {
+    const textFacts = screenPayload ? matchFacts(state.facts, scope).textFacts : [];
+    const withholds = textFacts.length ? await createTextWithholding(scope, textFacts, async () => ({
       fingerprintKey: fingerprintKeyEnabled
         ? await (!tx.readOnly && keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(scope.owner)) : null,
       digesters: await (retainedDigestersForFacts
         ? retainedDigestersForFacts(scope.owner, state.facts)
         : keys.retainedDigesters?.(scope.owner)),
-    }), true);
-    return (/** @type {CardWrite} */ card) => withholds(documentCardEmbeddingPayload(card));
+    }), true) : undefined;
+    return async (/** @type {CardWrite} */ card) => {
+      if (state.forgottenSources.size && cardSourceForgotten) {
+        const rows = state.rows.get(scope.namespace);
+        const sources = [
+          ...(card.sourceMessage ? [card.sourceMessage] : []),
+          ...card.sentences.map(({ source }) => source),
+          ...card.sourceMemories.flatMap(({ id }) => rows?.get(id)?.receipts ?? []),
+        ];
+        for (const source of sources) if (await cardSourceForgotten(state, scope, source)) return true;
+      }
+      return withholds ? withholds(documentCardEmbeddingPayload(card)) : false;
+    };
   };
 }
 
@@ -194,21 +205,27 @@ export async function screenCardEmbeddingRows(tx, state, scope, rows, readWithho
 
 /** @param {CardEmbeddingWithholding} readWithholding */
 export function createCardEmbeddingEraser(readWithholding) {
-  /** @param {Tx} tx @param {Scope} scope @param {import("./unit-of-work.mjs").IssuedRun} run */
-  return async (tx, scope, run) => {
-    const entries = [...(run.state.documentCards.get(scope.namespace)?.values() ?? [])]
-      .filter(entry => entry.card && (entry.embedding || entry.embeddings?.size));
-    if (!entries.length) return;
-    const withholds = await readWithholding(tx, run.state, scope);
-    let erased = false;
-    for (const entry of entries) {
-      if (entry.card && await withholds(entry.card)) {
-        delete entry.embedding;
-        delete entry.embeddings;
-        erased = true;
+  /** @param {Tx} tx @param {Scope} scope @param {import("./unit-of-work.mjs").IssuedRun} run
+   * @param {boolean} [screenPayload] */
+  return async (tx, scope, run, screenPayload = true) => {
+    const { state } = run;
+    for (const [namespace, cards] of state.documentCards) {
+      const sameNamespace = namespace === scope.namespace;
+      // Matching Raw roots can cross namespaces. Text payload facts are scoped.
+      if (!sameNamespace && (!state.forgottenSources.size || !state.rawAnchors.size)) continue;
+      const entries = [...cards.values()].filter(entry => entry.card && (entry.embedding || entry.embeddings?.size));
+      if (!entries.length) continue;
+      const withholds = await readWithholding(tx, state, { owner: scope.owner, namespace }, sameNamespace && screenPayload);
+      let erased = false;
+      for (const entry of entries) {
+        if (entry.card && await withholds(entry.card)) {
+          delete entry.embedding;
+          delete entry.embeddings;
+          erased = true;
+        }
       }
+      if (erased) recordCardWrite(run, namespace);
     }
-    if (erased) recordCardWrite(run, scope.namespace);
   };
 }
 
@@ -408,7 +425,6 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
           // A later correction cannot make a citation written before its text valid.
           if (hasFutureCitation(state, namespace, copy.sourceMemories)) throw new CoreError("invalid_input");
           if (previous?.card?.contentHash === copy.contentHash) return { status: "unchanged" };
-          if (indexedEmbedding && await (await readWithholding(tx, state, copy.scope))(copy)) indexedEmbedding = undefined;
           const bodyChanged = previous?.card?.body !== copy.body;
           const titleChanged = previous?.card?.title !== copy.title;
           if (previous?.card) {
@@ -417,6 +433,7 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
             copy.sourceMemories = updateMemoryLinks(state, copy.scope, previous.card.sourceMemories,
               copy.sourceMemories, bodyChanged, !!(previous.card.sourceMessage && copy.sourceMessage));
           }
+          if (indexedEmbedding && await (await readWithholding(tx, state, copy.scope))(copy)) indexedEmbedding = undefined;
           const createdAtMs = previous?.createdAtMs ?? now();
           validateTime(createdAtMs);
           let searchIndex;
@@ -449,7 +466,7 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
           if (!Number.isSafeInteger(revision) || revision < 0) throw new CoreError("invalid_input");
           return { id, revision };
         });
-        return (getState, _markDirty, run) => {
+        return async (getState, _markDirty, run) => {
           const state = getState();
           const entry = state.documentCards.get(scope.namespace)?.get(cardId);
           if (!entry) return { status: "not_found" };
@@ -460,6 +477,11 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
           if (sourceMemories.length === existing.length && sourceMemories.every(({ id, revision }, index) =>
             id === existing[index].id && revision === existing[index].revision)) return { status: "unchanged" };
           entry.card = { ...entry.card, sourceMemories };
+          if (state.forgottenSources.size && (entry.embedding || entry.embeddings?.size) &&
+              await (await readWithholding(tx, state, scope, false))(entry.card)) {
+            delete entry.embedding;
+            delete entry.embeddings;
+          }
           entry.revision++;
           recordCardWrite(run, scope.namespace);
           return { status: "linked" };
