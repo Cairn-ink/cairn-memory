@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { CoreError } from "../src/errors.mjs";
 import { createMemoryService } from "../src/service/index.mjs";
 import { serviceFake } from "./helpers/service-fake.mjs";
@@ -30,7 +31,7 @@ const embedding = { model: "fixture-model", vector: Float32Array.of(1, 0) };
 const sha256 = text => createHash("sha256").update(text).digest("hex");
 const skipped = { status: "skipped", ms: 0, tx: 0 };
 
-async function fixture({ rawFails = false } = {}) {
+async function fixture({ rawFails = false, storagePorts = value => value, onGate, onEmbed } = {}) {
   const adapter = createMemoryAdapter({
     documentCardSearch: true,
     capabilities: {
@@ -72,7 +73,7 @@ async function fixture({ rawFails = false } = {}) {
     if (phase === "raw" && rawFails) throw new CoreError("index_unavailable");
     return port[method](tx, ...args);
   };
-  const storage = {
+  const storage = storagePorts({
     ...adapter,
     uow: {
       async run(owner, opts, work) {
@@ -103,12 +104,12 @@ async function fixture({ rawFails = false } = {}) {
     documentCards: {
       ...adapter.documentCards, get: trace(adapter.documentCards, "get", "delivery"),
     },
-  };
+  });
   const { deps } = serviceFake();
   const service = findTiming => createMemoryService({
     ...deps, storage, ...(findTiming && { findTiming }),
     clock: { ...deps.clock, monotonicMs: () => ms, sha256Hex: async text => sha256(text) },
-    gate: { async assertOpen() { ms += 7; } },
+    gate: { async assertOpen() { ms += 7; onGate?.(); } },
     embedQuery: {
       embedQuery() {
         ms += 41;
@@ -117,6 +118,7 @@ async function fixture({ rawFails = false } = {}) {
           failEmbed = false;
           throw new CoreError("internal_error");
         }
+        onEmbed?.();
         return Promise.resolve(embedding);
       },
     },
@@ -158,6 +160,7 @@ test("keyed find emits only phase timings and counts all transactions in the ori
   const { observed, records, service, transactions, embeds } = await fixture();
   const result = await observed.find(scope, query, options);
   assert.deepEqual([result.memories.length, result.raw.length, result.cards.length], [1, 1, 1]);
+  await delay(0);
   assert.equal(records.length, 1);
   assert.equal(embeds(), 1);
   const [record] = records;
@@ -178,6 +181,7 @@ test("keyed find emits only phase timings and counts all transactions in the ori
 test("queryless find measures the recent read and skips raw and card", async () => {
   const { observed, records, transactions, embeds } = await fixture();
   await observed.find(scope, null, options);
+  await delay(0);
   assert.equal(records.length, 1);
   const [record] = records;
   checkTransactions(record, transactions, ["memory", "delivery"]);
@@ -192,6 +196,7 @@ test("queryless find measures the recent read and skips raw and card", async () 
 test("find with one requested kind skips the other layers", async () => {
   const { observed, records, transactions } = await fixture();
   await observed.find(scope, query, { ...options, kinds: ["raw"] });
+  await delay(0);
   assert.equal(records.length, 1);
   const [record] = records;
   checkTransactions(record, transactions, ["raw", "delivery"]);
@@ -205,6 +210,7 @@ test("find with one requested kind skips the other layers", async () => {
 test("paging attributes shared cursor reads and continuation embedding to the active layers", async () => {
   const { observed, records, service, transactions } = await fixture();
   const first = await observed.find(scope, query, { ...options, cursors: {} });
+  await delay(0);
   assert.equal(records.length, 1);
   checkTransactions(records[0], transactions.splice(0), ["identity", "memory", "raw", "card", "delivery"]);
   assert.equal(records[0].paging, true);
@@ -212,6 +218,7 @@ test("paging attributes shared cursor reads and continuation embedding to the ac
   assert.equal(typeof raw, "string");
   const continuation = { ...options, cursors: { raw } };
   const page = await observed.find(scope, query, continuation);
+  await delay(0);
   assert.equal(records.length, 2);
   const record = records[1];
   checkTransactions(record, transactions.splice(0), ["identity", "raw", "delivery"]);
@@ -229,10 +236,12 @@ test("failed layers count attempted transactions and rejected calls emit a recor
   const { observed, records, transactions } = await fixture({ rawFails: true });
   const result = await observed.find(scope, query, options);
   assert.equal(result.layers.raw.status, "unavailable");
+  await delay(0);
   assert.equal(records.length, 1);
   checkTransactions(records[0], transactions.splice(0), ["memory", "raw", "card", "delivery"]);
   assert.deepEqual(records[0].raw, { status: "unavailable", ms: 3, tx: 1 });
   await assert.rejects(observed.find(scope, query, { ...options, limit: 0 }), { code: "invalid_input" });
+  await delay(0);
   assert.equal(records.length, 2);
   checkTransactions(records[1], transactions, []);
   assert.deepEqual(records[1], {
@@ -256,6 +265,7 @@ test("a synchronous embedding failure leaves a later layer free to retry", async
   const order = transactions.splice(0);
   failNextEmbed();
   assert.deepEqual(await observed.find(scope, query, { ...options, cursors }), expected);
+  await delay(0);
   assert.equal(records.length, 1);
   const [record] = records;
   checkTransactions(record, transactions, order, "memory");
@@ -271,5 +281,122 @@ test("throwing and rejecting observers leave find results and errors unchanged",
     const find = service(observer).find;
     assert.deepEqual(await find(scope, query, options), expected);
     await assert.rejects(find(scope, query, { ...options, limit: 0 }), { code: "invalid_input" });
+    await delay(0);
+  }
+});
+
+test("P1 observer delivery follows settlement of both successful and rejected finds", async () => {
+  const { service } = await fixture();
+  const records = [];
+  const find = service(async record => {
+    records.push(record);
+    const until = performance.now() + 300;
+    while (performance.now() < until) {}
+  }).find;
+
+  const start = performance.now();
+  await find(scope, query, options);
+  assert.equal(records.length, 0, "the fulfilled find settles before the observer starts");
+  assert.ok(performance.now() - start < 275, "find resolves without the observer's busy wait");
+  await delay(0);
+  assert.equal(records.length, 1);
+
+  await assert.rejects(find(scope, query, { ...options, limit: 0 }), { code: "invalid_input" });
+  assert.equal(records.length, 1, "the rejected find settles before the observer starts");
+  await delay(0);
+  assert.equal(records.length, 2);
+  checkShape(records[1]);
+});
+
+test("P1 timing preserves gate-to-embed promise turns and the send-time pause boundary", async () => {
+  let trace;
+  let pauseAfter;
+  let paused;
+  let turns;
+  let dispatchTurn;
+  const { service } = await fixture({
+    onGate() {
+      if (!trace) return;
+      trace.push("approved");
+      queueMicrotask(function tick() {
+        turns++;
+        if (turns === pauseAfter) {
+          paused = true;
+          trace.push("paused");
+        }
+        if (turns < 12) queueMicrotask(tick);
+      });
+    },
+    onEmbed() {
+      if (!trace) return;
+      dispatchTurn = turns;
+      trace.push(paused ? "blocked" : "sent");
+      if (paused) throw new CoreError("internal_error");
+    },
+  });
+  const plain = service();
+  const timed = service(() => {});
+  const first = await plain.find(scope, query, { ...options, cursors: {} });
+  const raw = first.layers.raw.nextCursor;
+  assert.equal(typeof raw, "string");
+
+  async function run(service, findOptions, boundary) {
+    trace = [];
+    pauseAfter = boundary;
+    paused = false;
+    turns = 0;
+    dispatchTurn = null;
+    const result = await service.find(scope, query, findOptions);
+    await delay(0);
+    return { result, dispatchTurn, trace };
+  }
+
+  for (const findOptions of [{ ...options, kinds: ["memory"] }, options, { ...options, cursors: { raw } }]) {
+    const expected = await run(plain, findOptions);
+    assert.deepEqual(expected.trace, ["approved", "sent"]);
+    // The next tick is queued behind the regular dispatch in the same microtask checkpoint.
+    const boundary = expected.dispatchTurn + 1;
+    const paused = await run(plain, findOptions, boundary);
+    assert.deepEqual(paused.trace, ["approved", "sent", "paused"]);
+    assert.deepEqual(await run(timed, findOptions, boundary), paused);
+    assert.deepEqual(await run(timed, findOptions), expected);
+  }
+});
+
+test("P1 timing preserves inherited getters and non-enumerable storage ports", async t => {
+  for (const inherited of [true, false]) {
+    await t.test(inherited ? "prototype getter" : "non-enumerable port", async () => {
+      const { service, observed, records, transactions } = await fixture({
+        storagePorts(ports) {
+          const { lexical, recent } = ports;
+          if (inherited) {
+            delete ports.lexical;
+            delete ports.recent;
+            Object.setPrototypeOf(ports, {
+              get lexical() {
+                assert.equal(this, ports);
+                return lexical;
+              },
+              get recent() {
+                assert.equal(this, ports);
+                return recent;
+              },
+            });
+          } else Object.defineProperties(ports, { lexical: { enumerable: false }, recent: { enumerable: false } });
+          return Object.freeze(ports);
+        },
+      });
+      const findOptions = { ...options, kinds: ["memory"] };
+      for (const text of [query, null]) {
+        const expected = await service().find(scope, text, findOptions);
+        assert.equal(expected.memories.length, 1);
+        const order = transactions.splice(0);
+        assert.deepEqual(await observed.find(scope, text, findOptions), expected);
+        await delay(0);
+        assert.equal(records.length, 1);
+        assert.equal(records[0].memory.status, "searched");
+        checkTransactions(records.pop(), transactions.splice(0), order);
+      }
+    });
   }
 });

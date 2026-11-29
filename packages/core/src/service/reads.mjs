@@ -134,8 +134,9 @@ export function listRawMessagesMethod({ uow, raw, capabilities, snapshot, fence 
 
 /** @param {StorageAdapter} storage @param {"recent-v1" | "export-v1"} route
  * @param {Scope} scope @param {unknown} options @param {Pick<RetrievalScope, "clients" | "window">} [filters]
+ * @param {() => void} [countTx]
  */
-async function prepareStorePage({ uow, recent, memories, snapshot, hydrate, fence }, route, scope, options, filters) {
+async function prepareStorePage({ uow, recent, memories, snapshot, hydrate, fence }, route, scope, options, filters, countTx) {
   const readScope = readSet(scope, filters);
   const { cursor, limit } = validateObject(options === undefined ? {} : options, ["cursor", "limit"]);
   if (limit !== undefined && typeof limit !== "number") throw new CoreError("invalid_input");
@@ -145,6 +146,7 @@ async function prepareStorePage({ uow, recent, memories, snapshot, hydrate, fenc
   if (position && (typeof positionToken !== "string" || !positionToken || typeof inner !== "string" || !inner)) {
     throw new CoreError("cursor_stale");
   }
+  countTx?.();
   const { items, nextCursor, token } = await uow.run(scope.owner, { readOnly: true }, async tx => {
     const token = await readStateToken(snapshot, tx, readScope, positionToken);
     const page = { cursor: inner ?? null, limit: pageLimit(limit) };
@@ -191,9 +193,10 @@ async function storePage(storage, route, scope, options, filters) {
 
 /** @param {StorageAdapter} storage @param {Scope} scope @param {unknown} options
  * @param {Pick<RetrievalScope, "clients" | "window">} [filters]
+ * @param {() => void} [countTx]
  */
-export function prepareRecentPage(storage, scope, options, filters) {
-  return prepareStorePage(storage, "recent-v1", scope, options, filters);
+export function prepareRecentPage(storage, scope, options, filters, countTx) {
+  return prepareStorePage(storage, "recent-v1", scope, options, filters, countTx);
 }
 
 /** @param {StorageAdapter} storage @param {Scope} scope @param {unknown} options

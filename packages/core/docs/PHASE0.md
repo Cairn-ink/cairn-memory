@@ -1758,7 +1758,7 @@ returns the original refusal without recording denials.
 ## Addendum 47 — Find phase timing
 
 Pass `findTiming` to `createMemoryService` to receive one content-free
-`FindTimingRecord` when each `find` call succeeds or fails. The record uses
+`FindTimingRecord` on a later task after each `find` call settles. The record uses
 the service's monotonic clock and reports total, dispatch gate, query
 embedding, per-layer and delivery milliseconds. An unattempted embedding has
 `embedMs: null`. Gate and embedding time also contribute to their enclosing
@@ -1767,3 +1767,5 @@ that loads the shared cursor identity counts that read. Layer states are
 `searched`, `skipped` or `unavailable`, and `paging` reflects whether valid
 options supplied a cursor map. The callback receives no query, identifiers
 or item counts. Find ignores callback errors and does not await the callback.
+A host on a request-scoped runtime that logs afterwards should keep the request
+alive, for example with its own wait mechanism.

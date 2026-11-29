@@ -177,8 +177,8 @@ async function readVisibleCard(store, load, tx, scope, ref) {
   return verdict.visible ? { card: checkedCard, memoryStates: input.memoryStates, version: cardVersion(input, checkedCard) } : null;
 }
 
-/** @param {import("./index.d.mts").MemoryServiceDeps} deps @param {StorageAdapter["uow"]} baseUow */
-function trackFind({ clock, gate, embedQuery }, baseUow) {
+/** @param {import("./index.d.mts").MemoryServiceDeps["clock"]} clock @param {StorageAdapter["uow"]} baseUow */
+function trackFind(clock, baseUow) {
   /** @type {FindTimingRecord} */
   const record = {
     version: 1, totalMs: 0, gateMs: 0, embedMs: null,
@@ -210,33 +210,25 @@ function trackFind({ clock, gate, embedQuery }, baseUow) {
     record[phase].ms = elapsed(phaseStart);
     phase = undefined;
   }
+  function countTx() {
+    if (phase !== undefined) record[phase].tx++;
+  }
   /** @type {StorageAdapter["uow"]} */
   const uow = {
     run(owner, options, fn) {
-      if (phase !== undefined) record[phase].tx++;
+      countTx();
       return baseUow.run(owner, options, fn);
     },
   };
-  /** @template T @param {"gateMs" | "embedMs"} field @param {() => Promise<T>} operation */
-  function measure(field, operation) {
+  /** @param {"gateMs" | "embedMs"} field */
+  function measure(field) {
     const start = now();
-    function finish() {
+    return () => {
       record[field] = (record[field] ?? 0) + elapsed(start);
-    }
-    try {
-      return Promise.resolve(operation()).finally(finish);
-    } catch (error) {
-      finish();
-      // A synchronous throw must leave the shared embedding promise unset.
-      throw error;
-    }
+    };
   }
-  /** @type {typeof gate} */
-  const timedGate = { assertOpen: (...args) => measure("gateMs", () => gate.assertOpen(...args)) };
-  /** @type {typeof embedQuery} */
-  const timedEmbed = embedQuery && { embedQuery: (...args) => measure("embedMs", () => embedQuery.embedQuery(...args)) };
   return {
-    record, uow, gate: timedGate, embedQuery: timedEmbed, endPhase,
+    record, uow, countTx, measure, endPhase,
     /** @param {Kind | "delivery"} next */
     startPhase(next) {
       phase = next;
@@ -249,9 +241,20 @@ function trackFind({ clock, gate, embedQuery }, baseUow) {
   };
 }
 
+/** @param {(record: FindTimingRecord) => void} observe @param {FindTimingRecord} record */
+function scheduleFindTiming(observe, record) {
+  setTimeout(async () => {
+    try {
+      await observe(record);
+    } catch {
+      // Observer failures are isolated from the request.
+    }
+  }, 0);
+}
+
 /** @param {import("./index.d.mts").MemoryServiceDeps} deps @returns {MemoryService["find"]} */
 export function findMethod(deps) {
-  const { storage, findTiming } = deps;
+  const { storage, findTiming, gate, embedQuery } = deps;
   const { uow: baseUow, fence, raw, capabilities, documentCards, documentCardCandidates, snapshot, contextRead, inspect } = storage;
   const memoryDeps = snapshot.findMemory
     ? { ...deps, storage: { ...storage, snapshot: snapshot.findMemory } }
@@ -270,7 +273,6 @@ export function findMethod(deps) {
     const readScope = readSet(scope, filters);
     const clients = filters.clients?.slice().sort() ?? null;
     const uow = timing?.uow ?? baseUow;
-    const { gate, embedQuery } = timing ?? deps;
     /** @param {Kind} kind */
     const selected = kind => firstPage ? requested.includes(kind) : cursors?.[kind] !== undefined;
     /** @param {Kind} kind */
@@ -303,11 +305,24 @@ export function findMethod(deps) {
       if (page.model === null) return undefined;
       try {
         if (embedQuery) {
+          /** @type {(() => void) | undefined} */
+          let finishEmbed;
           sharedEmbedding ??= (async () => {
-            await gate.assertOpen(scope.owner, "dispatch");
+            const finishGate = timing?.measure("gateMs");
+            try {
+              await gate.assertOpen(scope.owner, "dispatch");
+            } finally {
+              finishGate?.();
+            }
+            finishEmbed = timing?.measure("embedMs");
             return embedRecallQuery(embedQuery, scope.owner, query);
           })();
-          const embedding = await sharedEmbedding;
+          let embedding;
+          try {
+            embedding = await sharedEmbedding;
+          } finally {
+            finishEmbed?.();
+          }
           if (await tokens?.mac(embedding.model) === page.model) return embedding;
         }
       } catch {
@@ -333,13 +348,18 @@ export function findMethod(deps) {
         const recallDeps = paging ? memoryDeps : deps;
         let search = paging ? pageMemories : searchMemories;
         const shareEmbedding = embedQuery && (paging ? query : searchRaw || searchCards);
-        if (timing || shareEmbedding) search = prepareRecallSearch({
+        if (shareEmbedding) search = prepareRecallSearch({
           ...recallDeps,
-          ...(timing && { storage: { ...recallDeps.storage, uow }, gate }),
-          embedQuery: shareEmbedding ? {
+          embedQuery: {
             async embedQuery(owner, text, options) {
-              sharedEmbedding ??= embedQuery.embedQuery(owner, text, options);
-              const embedding = await sharedEmbedding;
+              const finishEmbed = sharedEmbedding ? undefined : timing?.measure("embedMs");
+              let embedding;
+              try {
+                sharedEmbedding ??= embedQuery.embedQuery(owner, text, options);
+                embedding = await sharedEmbedding;
+              } finally {
+                finishEmbed?.();
+              }
               firstEmbedding = embedding;
               if (page?.model && page.model !== await tokens?.mac(embedding.model)) {
                 wrongModel = true;
@@ -347,9 +367,9 @@ export function findMethod(deps) {
               }
               return embedding;
             },
-          } : embedQuery,
-        }, paging);
-        const result = await search(scope, query, { cursor: page?.position ?? null, limit, mode: "search" }, filters);
+          },
+        }, paging, true);
+        const result = await search(scope, query, { cursor: page?.position ?? null, limit, mode: "search" }, filters, timing);
         const inner = result.nextCursor;
         let nextCursor = null;
         if (tokens && inner !== null) {
@@ -529,7 +549,7 @@ export function findMethod(deps) {
   if (typeof findTiming !== "function") return /** @type {MemoryService["find"]} */ (find);
   /** @type {typeof find} */
   const timedFind = async (...args) => {
-    const timing = trackFind(deps, baseUow);
+    const timing = trackFind(deps.clock, baseUow);
     try {
       const result = await entry(runFind.bind(null, timing))(...args);
       for (const kind of kindsForFind) {
@@ -540,11 +560,7 @@ export function findMethod(deps) {
       return result;
     } finally {
       timing.finish();
-      try {
-        void Promise.resolve(findTiming(timing.record)).catch(() => {});
-      } catch {
-        // The host observer cannot change the outcome.
-      }
+      scheduleFindTiming(findTiming, timing.record);
     }
   };
   return /** @type {MemoryService["find"]} */ (timedFind);

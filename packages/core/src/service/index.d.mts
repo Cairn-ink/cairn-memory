@@ -85,7 +85,8 @@ export interface MemoryServiceDeps {
   /** Capture emits extract/core_finish/candidate_withheld once per core-filtered candidate after commit.
    * It emits extract/core_validation/ungrounded_extraction_quantity once per ungrounded ledger record. */
   readonly diagnostics?: (e: DiagnosticEvent) => void;
-  /** Observe content-free phase timings when find settles. Observer errors are ignored. */
+  /** Content-free timings arrive on a later task after find settles. Observer errors are ignored.
+   * A request-scoped host that logs afterwards should keep the request alive using its own wait mechanism. */
   readonly findTiming?: (record: FindTimingRecord) => void;
 }
 
