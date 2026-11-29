@@ -49,7 +49,7 @@ export function createMemoryAdapter(options = {}) {
   const work = createUnitOfWork(nativeErrorMap, now, flags.placement);
   const { uow, port, dump, runSeed, setWriteTime, rowsMissingKeyedDigest } = work;
   const matchFacts = createFactMatcher(flags.vectorSuppression, options.hashSessionKey, sessionRefs);
-  const { keys, ringKeys, labels, setFingerprintSecret, setRetainedDigestFixture } =
+  const { keys, ringKeys, labels, retainedDigestersForFacts, setFingerprintSecret, setRetainedDigestFixture } =
     createFingerprintProvider(flags.fingerprintKey, options.fingerprint, work);
   const archive = flags.rawArchive ?
     createRawPorts(work, keys, ringKeys, labels, options.hashSessionKey, flags.rationaleEdges, flags.documentCards) : undefined;
@@ -57,7 +57,7 @@ export function createMemoryAdapter(options = {}) {
   const { receiptReadSafety, receiptWithheld } = createReceiptReadSafety(ringKeys, archive?.receiptSourcesVisible);
   const store = createMemoryStore(port, flags, newId, matchFacts, ringKeys);
   const { supersession, conflicts } = createRelationStores(port, matchFacts);
-  const readCardEmbeddingWithholding = createCardEmbeddingWithholding(matchFacts, keys, flags.fingerprintKey);
+  const readCardEmbeddingWithholding = createCardEmbeddingWithholding(matchFacts, keys, flags.fingerprintKey, retainedDigestersForFacts);
   const { suppressions, seedFact } = createFactStore(port, runSeed, { sessionRefs, newId, now }, matchFacts,
     flags.fingerprintKey ? ringKeys : undefined, flags.documentCards ? createCardEmbeddingEraser(readCardEmbeddingWithholding) : undefined);
   const cardRawSources = archive && createCardRawSourceChecks(archive, matchFacts, receiptReadSafety);
@@ -121,7 +121,7 @@ export function createMemoryAdapter(options = {}) {
     ...(placement && { placement }),
     ...(inspect && { inspect: inspect.inspect }),
     ...(documentCards && { documentCards }),
-    ...(flags.documentCardSearch && { documentCardCandidates: createDocumentCardCandidates(port, cardVisible) }),
+    ...(flags.documentCardSearch && { documentCardCandidates: createDocumentCardCandidates(port, cardVisible, readCardEmbeddingWithholding) }),
     nativeErrorMap,
     harness: {
       ...(hooks && { createHostHookTable: hooks.createTable }),

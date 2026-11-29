@@ -163,8 +163,9 @@ export function purgeDeletedDocumentSources(state, namespace, isDeleted) {
 }
 
 /** @param {ReturnType<typeof import("./fact-match.mjs").createFactMatcher>} matchFacts
- * @param {import("@cairn-ink/core/ports").FingerprintKeyProvider} keys @param {boolean} fingerprintKeyEnabled */
-export function createCardEmbeddingWithholding(matchFacts, keys, fingerprintKeyEnabled) {
+ * @param {import("@cairn-ink/core/ports").FingerprintKeyProvider} keys @param {boolean} fingerprintKeyEnabled
+ * @param {ReturnType<typeof import("./privacy.mjs").createFingerprintProvider>["retainedDigestersForFacts"]} [retainedDigestersForFacts] */
+export function createCardEmbeddingWithholding(matchFacts, keys, fingerprintKeyEnabled, retainedDigestersForFacts) {
   /** @param {Tx} tx @param {State} state @param {Scope} scope */
   return async (tx, state, scope) => {
     const { textFacts } = matchFacts(state.facts, scope);
@@ -172,10 +173,23 @@ export function createCardEmbeddingWithholding(matchFacts, keys, fingerprintKeyE
     const withholds = await createTextWithholding(scope, textFacts, async () => ({
       fingerprintKey: fingerprintKeyEnabled
         ? await (!tx.readOnly && keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(scope.owner)) : null,
-      digesters: await keys.retainedDigesters?.(scope.owner),
+      digesters: await (retainedDigestersForFacts
+        ? retainedDigestersForFacts(scope.owner, state.facts)
+        : keys.retainedDigesters?.(scope.owner)),
     }), true);
     return (/** @type {CardWrite} */ card) => withholds(documentCardEmbeddingPayload(card));
   };
+}
+
+/** @template {{card: CardWrite}} Row
+ * @param {Tx} tx @param {State} state @param {Scope} scope
+ * @param {Row[]} rows @param {CardEmbeddingWithholding} readWithholding */
+export async function screenCardEmbeddingRows(tx, state, scope, rows, readWithholding) {
+  if (!rows.length) return rows;
+  const withholds = await readWithholding(tx, state, scope);
+  const allowed = [];
+  for (const row of rows) if (!await withholds(row.card)) allowed.push(row);
+  return allowed;
 }
 
 /** @param {CardEmbeddingWithholding} readWithholding */

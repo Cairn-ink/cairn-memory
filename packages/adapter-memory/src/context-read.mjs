@@ -1,6 +1,6 @@
 import { canonicalKey, COMPACT_RRF_PRESETS, compareUtf8, CoreError, createBM25, rankScores } from "@cairn-ink/core";
 import { DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardSearchText, visibleDocumentCardRows } from "@cairn-ink/core/routing";
-import { cardEmbedding } from "./document-cards.mjs";
+import { cardEmbedding, screenCardEmbeddingRows } from "./document-cards.mjs";
 import { cosineDistance } from "./cosine.mjs";
 import { createReceiptReadSafety } from "./receipt-read-safety.mjs";
 import { readEmbedding, validateLimit } from "./validation.mjs";
@@ -140,11 +140,7 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
       const inputs = await loadCardInputs(tx, scope, cards.map(({ ref }) => ref));
       const byId = new Map(cards.map(({ ref }, i) => [ref.id, inputs[i]]));
       const { rows } = await visibleDocumentCardRows(cards, ref => byId.get(ref.id) ?? null);
-      if (!forVectors || !rows.length) return rows;
-      const withholds = await readWithholding(tx, state, scope);
-      const allowed = [];
-      for (const row of rows) if (!await withholds(row.card)) allowed.push(row);
-      return allowed;
+      return forVectors ? screenCardEmbeddingRows(tx, state, scope, rows, readWithholding) : rows;
     }));
     return documents.flat();
   }

@@ -328,6 +328,36 @@ export function createFingerprintProvider(enabled, config, { rotateRowDigests, k
     return derived.filter((key) => key !== null);
   };
 
+  /** @param {string} owner @param {ReturnType<typeof liveKeyedDomains>} domains */
+  async function digestersForDomains(owner, domains) {
+    if (domains.size === 0) return [];
+    const fixture = fixtures.get(owner);
+    const [current, ...retained] = await ringKeys(owner);
+    if (!current) return [];
+    /** @type {Map<string, RetainedDigester>} */
+    const signers = new Map();
+    for (const digest of domains.values()) {
+      const { alg, keyId } = digest;
+      const label = digest.label ?? digest.pipeline;
+      if (alg !== "hmac" || (keyId === current.id && label === "core")) continue;
+      const signingDomain = JSON.stringify([alg, keyId, label]);
+      if (signers.has(signingDomain)) continue;
+      if (fixture && fixture.keyId === keyId && fixture.label === label) {
+        signers.set(signingDomain, fixture);
+        continue;
+      }
+      // The ring's native exact MAC uses the core domain. Foreign domains need their own signer.
+      const key = label === "core" && retained.find(({ id }) => id === keyId);
+      if (key) signers.set(signingDomain, localDigester(key, label));
+    }
+    return [...signers.values()];
+  }
+
+  /** @param {string} owner @param {State["facts"]} facts */
+  function retainedDigestersForFacts(owner, facts) {
+    return digestersForDomains(owner, liveKeyedDomains(facts.values(), true));
+  }
+
   /** @type {import("@cairn-ink/core/ports").FingerprintKeyProvider} */
   const keys = {
     async userKey(owner) {
@@ -337,29 +367,8 @@ export function createFingerprintProvider(enabled, config, { rotateRowDigests, k
       // The owner write lock prevents publication until this transaction ends.
       return userFingerprintKey(secret, writeOwner(tx), labels);
     },
-    async retainedDigesters(owner) {
-      const domains = keyedDomains(owner, true);
-      if (domains.size === 0) return [];
-      const fixture = fixtures.get(owner);
-      const [current, ...retained] = await ringKeys(owner);
-      if (!current) return [];
-      /** @type {Map<string, RetainedDigester>} */
-      const signers = new Map();
-      for (const digest of domains.values()) {
-        const { alg, keyId } = digest;
-        const label = digest.label ?? digest.pipeline;
-        if (alg !== "hmac" || (keyId === current.id && label === "core")) continue;
-        const signingDomain = JSON.stringify([alg, keyId, label]);
-        if (signers.has(signingDomain)) continue;
-        if (fixture && fixture.keyId === keyId && fixture.label === label) {
-          signers.set(signingDomain, fixture);
-          continue;
-        }
-        // The ring's native exact MAC uses the core domain. Foreign domains need their own signer.
-        const key = label === "core" && retained.find(({ id }) => id === keyId);
-        if (key) signers.set(signingDomain, localDigester(key, label));
-      }
-      return [...signers.values()];
+    retainedDigesters(owner) {
+      return digestersForDomains(owner, keyedDomains(owner, true));
     },
   };
 
@@ -407,5 +416,5 @@ export function createFingerprintProvider(enabled, config, { rotateRowDigests, k
     }
   }
 
-  return { keys, ringKeys, labels, setFingerprintSecret, setRetainedDigestFixture };
+  return { keys, ringKeys, labels, retainedDigestersForFacts, setFingerprintSecret, setRetainedDigestFixture };
 }
