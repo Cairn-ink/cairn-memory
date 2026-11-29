@@ -274,7 +274,11 @@ export function importRawMethod({ storage }) {
               throw refusal;
             }
             try {
-              await recordForgottenImportSources.call(raw, tx, scope, session, prepared, { forgotten });
+              // Originals stay available for matching and out of ordinary option copies.
+              const denialOptions = Object.defineProperty({ forgotten }, "originals", {
+                value: messages.map(({ originalContent }) => originalContent),
+              });
+              await recordForgottenImportSources.call(raw, tx, scope, session, prepared, denialOptions);
             } catch (error) {
               // A rejected authority must surface the conflict an ordinary import would report.
               if (importErrorCode(error) === "revision_conflict") throw error;

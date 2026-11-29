@@ -21,9 +21,8 @@ const HAS_PAUSE_LOCK = `SELECT EXISTS (
  * Prepare inputs synchronously, then check the pause lock before touching capture state.
  * Guard and validation failures leave an otherwise usable run, as in the reference adapter.
  * @template T @param {Tx} tx @param {() => (query: Query, run: Run) => Promise<T>} prepare
- * @param {{preserveImportRefusal?: boolean}} [options]
  */
-export async function pauseLockedWrite(tx, prepare, { preserveImportRefusal = false } = {}) {
+export async function pauseLockedWrite(tx, prepare) {
   requireLiveRun(tx, true);
   /** @type {((query: Query, run: Run) => Promise<T>) | undefined} */
   let body;
@@ -35,18 +34,10 @@ export async function pauseLockedWrite(tx, prepare, { preserveImportRefusal = fa
     invalidInput = toPostgresError(error);
   }
   const result = await runOperation(tx, async (query, run) => {
-    try {
-      const { rows: [lock] } = await query(HAS_PAUSE_LOCK, [tx.owner]);
-      if (lock?.held !== true) return { error: new CoreError("internal_error") };
-      if (!body) return { error: invalidInput };
-      return { value: await body(query, run) };
-    } catch (error) {
-      if (preserveImportRefusal) {
-        const failure = toPostgresError(error);
-        if (!run.failure || run.failure === failure) run.refusedImportDenialFailure = run.failure ??= failure;
-      }
-      throw error;
-    }
+    const { rows: [lock] } = await query(HAS_PAUSE_LOCK, [tx.owner]);
+    if (lock?.held !== true) return { error: new CoreError("internal_error") };
+    if (!body) return { error: invalidInput };
+    return { value: await body(query, run) };
   });
   if ("value" in result) return /** @type {T} */ (result.value);
   throw result.error;

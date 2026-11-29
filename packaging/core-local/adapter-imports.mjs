@@ -27,7 +27,7 @@ export const adapterImports = {
   "raw-facts.mjs": { core: "boundedText cleanContent CoreError factHidesRow normalizeForHash prepareCoreText PRIVACY_REDACTION_VERSIONS redactCore redactHostedCurrent redactV1 validateSuppressionFact withholdsAnyPassage" },
   "raw-lineage.mjs": { crypto: "createHmac", core: "CoreError factHidesRow" },
   "raw-read.mjs": { crypto: "randomUUID", core: "compareUtf8 CoreError tokenizeT1" },
-  "raw.mjs": { core: "CoreError" },
+  "raw.mjs": { core: "CoreError forgetPassageMatcher" },
   "receipt-read-safety.mjs": { core: "receiptExcerpt" },
   "retrieval-snapshot.mjs": { crypto: "createHmac", core: "compareUtf8 CoreError" },
   "retrieval.mjs": { core: "compareSortKey compareUtf8 CoreError createBM25 rankScores scoreBM25 termFrequencies tokenizeT1" },

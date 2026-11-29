@@ -424,9 +424,8 @@ async function retainedImportState(f) {
   return state;
 }
 
-async function seedImportTextFacts(f, editDigest, legacy) {
+async function seedImportTextFacts(f, editDigest, legacy, count = 4097) {
   const hash = text => createHash("sha256").update(text).digest("hex");
-  const count = 4097;
   if (legacy) {
     await f.pool.query("UPDATE core_owner_state SET legacy_writes_reconciled = false WHERE user_id = $1", [f.scope.owner]);
     const embedding = JSON.stringify(Array(1536).fill(0));
@@ -458,8 +457,9 @@ async function seedImportTextFacts(f, editDigest, legacy) {
 
 const importRefusal = { name: "CoreError", code: "ineligible", message: "ineligible" };
 
-for (const [legacy, oversized] of [[false, false], [true, false], [false, true]]) {
-  const title = oversized ? "refused over-cap import hides citing memories for an unrelated 2,001-sentence copy without purging" :
+for (const [legacy, oversized, fullwidth] of [[false, false, false], [true, false, false], [false, true, false], [false, false, true]]) {
+  const title = fullwidth ? "refused public import matches the original fullwidth sentence boundary at the Postgres text fact cap" :
+    oversized ? "refused over-cap import hides citing memories for an unrelated 2,001-sentence copy without purging" :
     `refused public import hides citing memories after both snapshots exceed the Postgres ${legacy ? "legacy" : "core"} text fact cap`;
   // Seeding thousands of facts takes about 15 s on a quiet local database, close to the default 20 s.
   test(title,
@@ -470,7 +470,7 @@ for (const [legacy, oversized] of [[false, false], [true, false], [false, true]]
       const [{ client, sessionId, messageId, role, occurredAtMs }] = cited.receipts;
       const session = { client, sessionId };
       const editText = "The hinges were replaced.";
-      await seedImportTextFacts(f, await hostedV1Digest(editText), legacy);
+      await seedImportTextFacts(f, await hostedV1Digest(editText), legacy, fullwidth ? 4096 : 4097);
       await f.record({ kind: "text", origin: "forget", mode: "full",
         text: { digests: [await hostedV1Digest(importSentence)] } });
       await f.uow.run(f.scope.owner, { pauseLock: true }, async tx => {
@@ -485,16 +485,26 @@ for (const [legacy, oversized] of [[false, false], [true, false], [false, true]]
       assert.deepEqual(await f.denials(), []);
       await f.visibility(f.ids);
 
-      const content = oversized ? "Go. ".repeat(2001).trimEnd() : `Before. ${importSentence} After.`;
+      const content = oversized ? "Go. ".repeat(2001).trimEnd() :
+        fullwidth ? `Before．${importSentence} After.` : `Before. ${importSentence} After.`;
       const messages = [
         { id: messageId, role, occurredAtMs, content },
         { id: randomUUID(), role, occurredAtMs, content: editText },
       ];
+      const logs = [];
+      if (fullwidth) {
+        for (const method of ["log", "info", "debug", "warn", "error"]) {
+          t.mock.method(console, method, (...args) => logs.push(args));
+        }
+      }
       await assert.rejects(f.service.importRawMessages(f.scope, [{ ...session, messages }]), importRefusal);
-      assert.deepEqual((await f.denials()).map(({ core_namespace, client, session_id, message_id }) =>
+      const denials = await f.denials();
+      assert.deepEqual(denials.map(({ core_namespace, client, session_id, message_id }) =>
         [core_namespace, client, session_id, message_id]), [[f.scope.namespace, client, sessionId, messageId]]);
       await f.visibility(f.control);
-      assert.deepEqual(await retainedImportState(f), { ...before, revision: String(BigInt(before.revision) + 1n) });
+      const after = await retainedImportState(f);
+      assert.deepEqual(after, { ...before, revision: String(BigInt(before.revision) + 1n) });
+      if (fullwidth) assert.ok(!JSON.stringify([after, denials, logs]).includes(content));
     });
 }
 

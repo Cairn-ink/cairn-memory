@@ -9,7 +9,7 @@ function setup(retryError, denialError) {
   const { deps } = serviceFake({ capture: true, rawArchive: true, writes: true, forgetting: {} });
   const { storage } = deps;
   const session = { client: "archive", sessionId: randomUUID() };
-  const messages = [{ id: randomUUID(), role: "user", content: "The archived turn.", occurredAtMs: 10 }];
+  const messages = [{ id: randomUUID(), role: "user", content: "Before．Keep the door shut! After.", occurredAtMs: 10 }];
   const candidatesSeen = [];
   const denialCalls = [];
   const service = createMemoryService({
@@ -40,7 +40,13 @@ function setup(retryError, denialError) {
       await assert.rejects(service.importRawMessages(scope, [{ ...session, messages }]),
         { name: "CoreError", code: publicCode, message: publicCode });
       assert.deepEqual(candidatesSeen, [{ ...session, occurredAtMs: [10] }, {}]);
-      assert.deepEqual(denialCalls, recordsDenial ? [{ scope, session, messages, options: { forgotten: [] } }] : []);
+      const prepared = messages.map(message => ({ ...message, content: "Before.Keep the door shut! After." }));
+      assert.deepEqual(denialCalls, recordsDenial ? [{ scope, session, messages: prepared, options: { forgotten: [] } }] : []);
+      if (recordsDenial) {
+        assert.deepEqual(Object.getOwnPropertyDescriptor(denialCalls[0].options, "originals"), {
+          value: messages.map(({ content }) => content), enumerable: false, writable: false, configurable: false,
+        });
+      }
     },
   };
 }

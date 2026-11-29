@@ -233,8 +233,8 @@ export function createPostgresUnitOfWork(source) {
             state.visibilityFacts?.clear();
             if (state.failure) {
               const refusal = callbackFailure.error;
-              // A failed denial must roll back even when the callback swallows the SQL
-              // error. The refused-import callback can report its earlier refusal.
+              // A failure after inserting a denial must roll back. The refused-import
+              // callback can report its earlier refusal for that write.
               if (state.failure !== state.refusedImportDenialFailure || !callbackFailure.caught ||
                   !(refusal instanceof CoreError) || (refusal.code !== "ineligible" && refusal.code !== "capture_disabled")) {
                 throw state.failure;

@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import {
-  coreDigest, coreFingerprintLabels, factBody, hostedV1Digest, legacyExactMac, userFingerprintKey,
+  CoreError, coreDigest, coreFingerprintLabels, factBody, hostedV1Digest, legacyExactMac, userFingerprintKey,
 } from "../../core/src/index.mjs";
 import { importRawMethod } from "../../core/src/service/import.mjs";
 import { createPostgresRawPorts, createPostgresSuppressionStore, createPostgresUnitOfWork, factSlot, query } from "../src/index.mjs";
+import { CHECK_LINEAGE, LEGACY_EVENTS } from "../src/raw-lineage-query.mjs";
 import { denyWithheldRawText } from "../src/raw-purge.mjs";
 import { createRawFactVerdict } from "../src/raw-visibility.mjs";
 import { LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT } from "../src/statement-batches.mjs";
@@ -58,7 +59,7 @@ function rawTextQueries({ archived, outbox }) {
   return { query, writes };
 }
 
-function stubUnitOfWork(dispatch) {
+function stubUnitOfWork(dispatch, checkPauseLock = () => ({ rows: [{ held: true }] })) {
   const outcomes = [];
   const uow = createPostgresUnitOfWork({
     async connect() {
@@ -70,7 +71,7 @@ function stubUnitOfWork(dispatch) {
           }
           if (["BEGIN", LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT, "DISCARD ALL"].includes(sql) ||
               sql.startsWith("SELECT pg_advisory_xact_lock")) return { command: sql, rows: [] };
-          if (sql.includes("FROM pg_catalog.pg_locks")) return { rows: [{ held: true }] };
+          if (sql.includes("FROM pg_catalog.pg_locks")) return checkPauseLock();
           return dispatch(sql, values);
         },
         async release() {},
@@ -364,3 +365,141 @@ test("Postgres denial-side SQL failure rolls back with the original import refus
   }), { code: "storage_error" });
   assert.deepEqual(outcomes, ["ROLLBACK", "ROLLBACK"]);
 });
+
+test("deny-only Postgres Raw import validates originals as positional data", async () => {
+  const { uow } = stubUnitOfWork(sql => {
+    assert.ok(sql.startsWith("WITH owner_state AS"));
+    return { rows: [] };
+  });
+  const { raw } = createPostgresRawPorts({ lineageSecret: randomUUID() });
+  const messages = [{ id: address.messageId, role: "user", content: "Prepared text.", occurredAtMs: 10 }];
+  const deny = options => uow.run(scope.owner, { pauseLock: true },
+    tx => raw.recordForgottenImportSources(tx, scope, session, messages, options));
+  assert.deepEqual(await deny({ forgotten: [], originals: ["Original text."] }), { denied: 0 });
+  for (const options of [
+    { forgotten: [], originals: [] },
+    { forgotten: [], originals: [10] },
+    { forgotten: [], originals: ["Original text."], unknown: true },
+    { forgotten: [], get originals() { assert.fail("Read an accessor"); } },
+    Object.assign(Object.create({ originals: ["Original text."] }), { forgotten: [] }),
+  ]) {
+    await assert.rejects(deny(options), { code: "invalid_input" });
+  }
+});
+
+async function refusedTextImport({ fingerprintKeys, checkPauseLock } = {}) {
+  const fact = { ...scope, actionId: "fixture", kind: "text", origin: "forget", mode: "full",
+    text: { digests: [await hostedV1Digest(sentence)] } };
+  const textRow = factRow(fact, 1);
+  const snapshotAttempts = [];
+  const denials = [];
+  const statements = [];
+  const { uow, outcomes } = stubUnitOfWork((sql, values) => {
+    statements.push([sql, values]);
+    if (sql.startsWith("WITH owner_state AS")) return { rows: values[2] ? [] : [textRow] };
+    if (sql.startsWith("WITH hits AS")) {
+      snapshotAttempts.push(!values[3]);
+      return { rows: Array(4097).fill(textRow) };
+    }
+    if (sql.startsWith("SELECT r.content,") && sql.includes("FROM raw_messages")) return { rows: [] };
+    if (sql.startsWith("INSERT INTO public.core_forgotten_sources")) {
+      const rows = JSON.parse(values[1]);
+      denials.push(...rows);
+      return { rows };
+    }
+    if (sql.startsWith("INSERT INTO core_owner_state")) return { rows: [{ index_revision: "1" }] };
+    throw new Error(`Unexpected import SQL: ${sql}`);
+  }, checkPauseLock);
+  const { raw } = createPostgresRawPorts({ lineageSecret: randomUUID(), fingerprintKeys });
+  const importRaw = importRawMethod({ storage: { capabilities: { rawArchive: true }, uow, raw,
+    pause: { get: async () => ({ paused: false, generation: 0 }) }, suppressions: createPostgresSuppressionStore() } });
+  return { importRaw, outcomes, snapshotAttempts, denials, statements };
+}
+
+test("refused Postgres Raw import matches the original fullwidth sentence boundary", async () => {
+  const { importRaw, snapshotAttempts, denials, outcomes, statements } = await refusedTextImport();
+  const content = `Before．${sentence} After.`;
+  const messages = [
+    { id: address.messageId, role: "user", occurredAtMs: 10, content },
+    { id: "control", role: "user", occurredAtMs: 10, content: "An ordinary turn." },
+  ];
+  await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible" });
+  assert.deepEqual(snapshotAttempts, [false, true]);
+  assert.deepEqual(outcomes, ["COMMIT"]);
+  assert.deepEqual(denials, [address]);
+  assert.ok(!JSON.stringify(statements).includes(content));
+  assert.ok(!statements.some(([sql]) => sql.startsWith("INSERT INTO raw_messages")));
+});
+
+test("refused Postgres Raw import rolls back without a denial when fingerprint key lookup fails", async () => {
+  let keyLookups = 0;
+  const { importRaw, snapshotAttempts, denials, outcomes } = await refusedTextImport({
+    async fingerprintKeys() {
+      keyLookups++;
+      throw new CoreError("fingerprint_unavailable");
+    },
+  });
+  const messages = [{ id: address.messageId, role: "user", occurredAtMs: 10, content: "An ordinary turn." }];
+  await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible", message: "ineligible" });
+  assert.deepEqual(snapshotAttempts, [false, true]);
+  assert.equal(keyLookups, 1);
+  assert.deepEqual(denials, []);
+  assert.deepEqual(outcomes, ["ROLLBACK"]);
+});
+
+test("refused Postgres Raw import rolls back without a denial when fingerprint key derivation fails", async () => {
+  const { importRaw, denials, outcomes } = await refusedTextImport({
+    fingerprintKeys: () => [{ key: { id: "fixture" }, pipeline: "core" }],
+  });
+  const messages = [{ id: address.messageId, role: "user", occurredAtMs: 10, content: "An ordinary turn." }];
+  await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible", message: "ineligible" });
+  assert.deepEqual(denials, []);
+  assert.deepEqual(outcomes, ["ROLLBACK"]);
+});
+
+test("refused Postgres Raw import surfaces a timeout in the denial pause-lock check", async () => {
+  const { importRaw, snapshotAttempts, denials, outcomes } = await refusedTextImport({
+    checkPauseLock() { throw { code: "57014" }; },
+  });
+  const messages = [{ id: address.messageId, role: "user", occurredAtMs: 10, content: sentence }];
+  await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "statement_timeout", message: "statement_timeout" });
+  assert.deepEqual(snapshotAttempts, [false, true]);
+  assert.deepEqual(denials, []);
+  assert.deepEqual(outcomes, ["ROLLBACK"]);
+});
+
+for (const operation of ["importArchive", "archive"]) {
+  test(`normal Postgres ${operation} rolls back without a denial when fingerprint key lookup fails`, async () => {
+    const fact = { ...scope, actionId: "fixture", kind: "text", origin: "forget", mode: "full",
+      text: { digests: [await hostedV1Digest(sentence)] } };
+    let denialAttempts = 0;
+    let keyLookups = 0;
+    const { uow, outcomes } = stubUnitOfWork((sql, values) => {
+      if (sql.startsWith("WITH owner_state AS")) return { rows: values[9] ? [factRow(fact, 1)] : [] };
+      if (sql.startsWith("SELECT kind, body, action_id, false AS stored_fence") || sql === LEGACY_EVENTS ||
+          sql.startsWith("SELECT DISTINCT message_id FROM core_memory_receipts") ||
+          sql.startsWith("SELECT raw_request, core_outbox_metadata FROM capture_events")) return { rows: [] };
+      if (sql === CHECK_LINEAGE) return { rows: [{ hash_candidates: [], weak_roots: [] }] };
+      if (sql.startsWith("INSERT INTO raw_messages")) return { rows: JSON.parse(values[3]) };
+      if (sql.startsWith("SELECT r.content,") && sql.includes("FROM raw_messages")) return { rows: [] };
+      if (sql.startsWith("INSERT INTO public.core_forgotten_sources")) {
+        denialAttempts++;
+        return { rows: [{}] };
+      }
+      if (sql.startsWith("INSERT INTO core_owner_state")) return { rows: [{ index_revision: "1" }] };
+      throw new Error(`Unexpected Raw SQL: ${sql}`);
+    });
+    const { raw } = createPostgresRawPorts({ lineageSecret: randomUUID(), async fingerprintKeys() {
+      keyLookups++;
+      throw new CoreError("fingerprint_unavailable");
+    } });
+    const messages = [{ id: address.messageId, role: "user", occurredAtMs: 10, content: "An ordinary turn." }];
+    const key = { ...session, scope, eventId: "event", payloadDigest: "0".repeat(64) };
+    await assert.rejects(uow.run(scope.owner, { pauseLock: true }, tx =>
+      operation === "archive" ? raw.archive(tx, key, messages) : raw.importArchive(tx, scope, session, messages)),
+    { code: "fingerprint_unavailable" });
+    assert.equal(keyLookups, 1);
+    assert.equal(denialAttempts, 0);
+    assert.deepEqual(outcomes, ["ROLLBACK"]);
+  });
+}
