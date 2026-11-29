@@ -38,7 +38,8 @@ function structuredReason(content) {
  * @param {{ userProse?: boolean }} [options]
  * @returns {import("./index.mjs").DocumentRoutingDecision}
  */
-export function routeDocumentMessages(messages, { userProse = false } = {}) {
+export function routeDocumentMessages(messages, options = {}) {
+  const userProse = Object.hasOwn(options, "userProse") ? options.userProse : false;
   /** @type {import("./index.mjs").DocumentRouteChoice[][]} */
   const groups = [[], [], []];
   let extractOnly = 0;

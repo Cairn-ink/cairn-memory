@@ -76,7 +76,9 @@ function freezeConfig(input) {
   }
   let cards;
   if (documentCards !== undefined) {
-    const { enabled, amendments, userProse = false } = validateObject(documentCards, ["enabled", "amendments", "userProse"]);
+    const fields = validateObject(documentCards, ["enabled", "amendments", "userProse"]);
+    const { enabled, amendments } = fields;
+    const userProse = Object.hasOwn(fields, "userProse") ? fields.userProse : false;
     if (typeof enabled !== "boolean" || (amendments !== undefined && typeof amendments !== "boolean") ||
         typeof userProse !== "boolean") {
       throw new CoreError("invalid_input");
