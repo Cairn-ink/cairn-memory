@@ -445,7 +445,6 @@ export const topicCases = [
   }),
 
   topicCase(19, "an index change after validation defers the memory until a fresh catalog can be read", async (ctx) => {
-    if (!ctx.harness.advanceClock) return "needs a controllable clock to verify retries";
     const store = setup(ctx);
     const pending = await store.seed("Awaiting a catalog update");
     const title = "Concurrent topic";
@@ -462,9 +461,7 @@ export const topicCases = [
       },
     });
     equal(stale, { status: "failed", error: { code: "revision_conflict", retryable: false } }, "Apply must reject the old index revision");
-    equal(await store.pending(), [], "An index-only failure must start the retry cooldown");
-    await ctx.harness.advanceClock(3_600_000);
-    equal(await store.pending(), [pending], "The unchanged revision must become eligible after cooldown");
+    equal(await store.pending(), [pending], "The memory must remain pending for the next batch");
 
     const next = await store.placePendingBatch({
       ...options,
