@@ -78,7 +78,7 @@ export interface TopicStore {
       placed: Array<{ memoryId: string; topicIds: string[] }>;
       createdTopics: Topic[];
     }>;
-  /** Stores only the failure code at each memory's current revision. An index-only batch conflict leaves items pending without a failure receipt. */
+  /** Stores only the failure code at each memory's current revision. Items stay pending without a receipt when the batch's own freshness check finds the index moved. */
   markFailed(tx: Tx, scope: Scope, memoryIds: readonly string[], code: ErrorCode): Promise<void>;
   /** Oldest unhidden, untombstoned cards in this exact scope, with no outcome at their content hash.
    * All linked source memories must be current at their recorded revisions.

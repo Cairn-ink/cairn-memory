@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import { test } from 'node:test';
-import { CoreError, placePendingBatch, placePendingCardsBatch } from '../src/index.mjs';
+import { CoreError, placePending, placePendingBatch, placePendingCards, placePendingCardsBatch } from '../src/index.mjs';
+
+// The core suite runs before the adapter's dependency install in CI.
+const adapterImports = new Map([
+  ['@cairn-ink/core', new URL('../src/index.mjs', import.meta.url).href],
+  ['@cairn-ink/core/routing', new URL('../src/routing/index.mjs', import.meta.url).href],
+]);
+const resolver = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    return nextResolve(adapterImports.get(specifier) ?? specifier, context);
+  },
+});
+let createMemoryAdapter;
+try {
+  ({ createMemoryAdapter } = await import('../../adapter-memory/src/index.mjs'));
+} finally {
+  resolver.deregister();
+}
 
 const scope = { owner: 'owner', namespace: 'notes' };
 const memory = { id: 'note', revision: 1, kind: 'fact', text: 'A note' };
@@ -38,22 +56,26 @@ function memoryBatch() {
     placed: items.map(({ memoryId, parentIds }) => ({ memoryId, topicIds: parentIds })), createdTopics: [],
   }));
   const proposalFor = ({ memories }) => ({ items: memories.map(({ id }) => ({ memoryId: id, parentIds: [] })) });
-  const run = (classify) => placePendingBatch({
-    scope, classify, uow: h.uow,
+  const options = {
+    scope, uow: h.uow,
     placement: {
       async pending() { return h.pending({ memoryId: memory.id, revision: memory.revision }); },
       catalog: h.catalog, applyPlacement: h.apply, markFailed: h.markFailed,
     },
     memories: { async get() { return memory; }, async readRevision() { return { revision: memory.revision }; } },
-  });
-  return { h, run, proposalFor, placed: { memoryId: memory.id, topicIds: [] } };
+  };
+  return {
+    h, proposalFor, placed: { memoryId: memory.id, topicIds: [] },
+    run: (classify) => placePendingBatch({ ...options, classify }),
+    runModel: (modelOptions) => placePending({ ...options, ...modelOptions }),
+  };
 }
 
 function cardBatch() {
   const h = harness(card, ({ items }) => ({ placed: items.map(({ cardId, parentIds }) => ({ cardId, topicIds: parentIds })) }));
   const proposalFor = ({ cards }) => ({ items: cards.map(({ cardId }) => ({ cardId, parentIds: [] })) });
-  const run = (classify) => placePendingCardsBatch({
-    scope, classify, uow: h.uow,
+  const options = {
+    scope, uow: h.uow,
     placement: {
       async pendingCards() { return h.pending({ cardId: card.id, contentHash: card.contentHash }); },
       catalog: h.catalog, applyCardPlacement: h.apply, markCardsFailed: h.markFailed,
@@ -65,21 +87,24 @@ function cardBatch() {
       },
     },
     fence: { async assertVisible(_tx, _readSet, refs) { return refs; } },
-  });
-  return { h, run, proposalFor, placed: { cardId: card.id, topicIds: [] } };
+  };
+  return {
+    h, proposalFor, placed: { cardId: card.id, topicIds: [] },
+    run: (classify) => placePendingCardsBatch({ ...options, classify }),
+    runModel: (modelOptions) => placePendingCards({ ...options, ...modelOptions }),
+  };
 }
 
-async function assertStaleAttemptStaysPending({ h, run, proposalFor, placed }, beforeApply) {
-  assert.deepEqual(await run(async (snapshot, _catalog, { validateFresh }) => {
-    if (beforeApply) await validateFresh();
+const indexMoved = { status: 'failed', error: { code: 'topic_index_moved', retryable: true } };
+const revisionConflict = { status: 'failed', error: { code: 'revision_conflict', retryable: false } };
+
+async function assertStaleAttemptStaysPending({ h, run, proposalFor, placed }) {
+  assert.deepEqual(await run(async (_snapshot, _catalog, { validateFresh }) => {
     h.moveIndex();
-    if (!beforeApply) await validateFresh();
-    return proposalFor(snapshot);
-  }), {
-    status: 'failed',
-    error: beforeApply ? { code: 'revision_conflict', retryable: false } : { code: 'topic_index_moved', retryable: true },
-  });
-  assert.equal(h.applyCalls, Number(beforeApply));
+    await validateFresh();
+    assert.fail('Freshness check accepted a moved index');
+  }), indexMoved);
+  assert.equal(h.applyCalls, 0);
   const retry = await run(async (snapshot, _catalog, { validateFresh }) => {
     await validateFresh();
     return proposalFor(snapshot);
@@ -91,12 +116,43 @@ async function assertStaleAttemptStaysPending({ h, run, proposalFor, placed }, b
 
 for (const [kind, batch] of [['memory', memoryBatch], ['card', cardBatch]]) {
   test(`${kind}: an index move caught by validateFresh leaves the batch pending`, async () => {
-    await assertStaleAttemptStaysPending(batch(), false);
+    await assertStaleAttemptStaysPending(batch());
   });
 
-  test(`${kind}: an apply conflict with a moved index leaves the batch pending`, async () => {
-    await assertStaleAttemptStaysPending(batch(), true);
+  test(`${kind}: an apply conflict with a moved index writes the legacy receipt`, async () => {
+    const { h, run, proposalFor } = batch();
+    assert.deepEqual(await run(async (snapshot, _catalog, { validateFresh }) => {
+      await validateFresh();
+      h.moveIndex();
+      return proposalFor(snapshot);
+    }), revisionConflict);
+    assert.equal(h.applyCalls, 1);
+    assert.deepEqual(h.receipts, [{ ids: [h.id], code: 'topic_index_moved' }]);
   });
+
+  test(`${kind}: an external index error from the classifier writes a receipt with an unchanged index`, async () => {
+    const { h, run } = batch();
+    assert.deepEqual(await run(async (_snapshot, _catalog, { validateFresh }) => {
+      await validateFresh();
+      throw new CoreError('topic_index_moved');
+    }), indexMoved);
+    assert.deepEqual(h.receipts, [{ ids: [h.id], code: 'topic_index_moved' }]);
+  });
+
+  for (const source of ['gate', 'model wrapper']) {
+    test(`${kind}: an external index error from the ${source} writes a receipt with an unchanged index`, async () => {
+      const { h, runModel } = batch();
+      const raise = () => { throw new CoreError('topic_index_moved'); };
+      const model = {
+        contextWindow: 8192, countTokens: () => 1,
+        async call() { assert.fail('The model must not run after the error'); },
+      };
+      const gate = { assertOpen: source === 'gate' ? raise : () => {} };
+      const deadline = source === 'model wrapper' ? { check() {}, expired: raise } : undefined;
+      assert.deepEqual(await runModel({ model, gate, deadline }), indexMoved);
+      assert.deepEqual(h.receipts, [{ ids: [h.id], code: 'topic_index_moved' }]);
+    });
+  }
 
   test(`${kind}: a provider failure with a moved index still writes the legacy receipt`, async () => {
     const { h, run } = batch();
@@ -108,6 +164,56 @@ for (const [kind, batch] of [['memory', memoryBatch], ['card', cardBatch]]) {
     assert.deepEqual(h.receipts, [{ ids: [h.id], code: 'topic_index_moved' }]);
 
     // Under the same index change, a freshness failure alone leaves no receipt.
-    await assertStaleAttemptStaysPending(batch(), false);
+    await assertStaleAttemptStaysPending(batch());
   });
 }
+
+test('card: an invalid L2 parent followed by an index advance writes the legacy receipt', async () => {
+  const { uow, placement, documentCards, fence, memories, harness } = createMemoryAdapter({
+    capabilities: { placement: true, documentCards: true }, now: () => 1,
+  });
+  const write = (fn) => uow.run(scope.owner, {}, fn);
+  const readIndex = async (tx) => (await placement.catalog(tx, scope, { cursor: null, limit: 1 })).indexRevision;
+  const index = () => uow.run(scope.owner, { readOnly: true }, readIndex);
+  const { id: memoryId, revision } = await write((tx) => memories.insert(tx, scope, {
+    kind: memory.kind, origin: 'explicit', text: memory.text, textHash: 'sha256:' + 'a'.repeat(64),
+    confidence: 1, source: { kind: 'mcp', client: null, sessionId: null }, embedding: null,
+  }, [], 1));
+  const { createdTopics } = await write(async (tx) => placement.applyPlacement(tx, scope, {
+    indexRevision: await readIndex(tx), memoryRevisions: [{ memoryId, revision }],
+  }, { items: [{ memoryId, parentIds: [], newL1: { title: 'Notes', parentL2Ids: [], newL2Title: 'Overview' } }] }));
+  const parent = createdTopics.find(({ level }) => level === 'L2');
+  assert.ok(parent);
+  await write((tx) => documentCards.put(tx, scope, card));
+  const originalIndex = await index();
+
+  const result = await placePendingCardsBatch({
+    scope, placement, documentCards, fence,
+    uow: {
+      async run(owner, options, fn) {
+        try {
+          return await uow.run(owner, options, fn);
+        } catch (error) {
+          assert.equal(options.readOnly, undefined);
+          assert.equal(error.code, 'revision_conflict');
+          assert.equal(await index(), originalIndex);
+          // Advance the index after apply has rejected and released its write lock.
+          await write((tx) => documentCards.put(tx, scope, { ...card, id: 'concurrent', contentHash: 'new-hash' }));
+          assert.ok(await index() > originalIndex);
+          throw error;
+        }
+      },
+    },
+    async classify({ cards }, _catalog, { validateFresh }) {
+      await validateFresh();
+      assert.deepEqual(cards.map(({ cardId }) => cardId), [card.id]);
+      return { items: [{ cardId: card.id, parentIds: [parent.id] }] };
+    },
+  });
+  assert.deepEqual(result, revisionConflict);
+  const [state] = await harness.dump();
+  const { cardFailures } = state.topics.find(({ namespace }) => namespace === scope.namespace);
+  assert.deepEqual(cardFailures.map(([id, { code, attempts }]) => [id, code, attempts]), [
+    [card.id, 'topic_index_moved', 1],
+  ]);
+});

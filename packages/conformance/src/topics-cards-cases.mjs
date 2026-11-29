@@ -334,6 +334,7 @@ export const TOPIC_CARD_CASES = [
     equal(await store.pending(), [], "A terminal receipt must also consume the sixth card");
   }),
   topicCardCase(13, "an index change after validation defers the card until a fresh catalog can be read", async (ctx) => {
+    if (!ctx.harness.advanceClock) return "needs a controllable clock to verify retries";
     const store = setup(ctx);
     const source = await store.memory("Source for the concurrent topic");
     const card = await store.card("awaiting-index-update");
@@ -352,7 +353,9 @@ export const TOPIC_CARD_CASES = [
       },
     });
     equal(stale, { status: "failed", error: { code: "revision_conflict", retryable: false } }, "Apply must reject the old index revision");
-    equal(await store.pending(), [guard(card)], "The card must remain pending for the next batch");
+    equal(await store.pending(), [], "An index-only failure must start the card retry cooldown");
+    await ctx.harness.advanceClock(3_600_000);
+    equal(await store.pending(), [guard(card)], "The unchanged hash must become eligible after cooldown");
 
     const next = await placeCards(ctx, {
       ...options,
