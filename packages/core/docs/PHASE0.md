@@ -1812,3 +1812,32 @@ dropped. Hosts should create a cache per request, scan or owner, not one
 shared for the life of a process. Only keys whose ID is 16 lowercase hex
 characters are cached; other keys take the ordinary fingerprint path. This
 narrows Addendum 45's caching and changes no verdict.
+
+## Addendum 49 — Refused-import denial evidence
+
+This amends Addendum 46.
+
+`recordForgottenImportSources` takes two optional, non-enumerable options
+beside `forgotten`. `originals` lists each message's original text in message
+order. Adapters use it only for forget-only matching and never retain or log
+it. `keyOnly` lists positions core left out of `forgotten` only because a
+required key was absent or a key call failed.
+
+A key-only verdict records no denial. A verdict is key-only when the denial
+would rest solely on a required key that is absent from the active keys, or
+on a key lookup or signing call that failed. Deterministic fail-closed
+verdicts still deny. These include facts without shingles, SHA-only facts,
+length and sentence caps, and malformed evidence. On the original copy, only
+a definite positive match counts. On the deny-only path, an unavailable legacy
+key makes every position key-only when the store has no fingerprint-key
+capability. With that capability, the legacy MAC domains stay with the
+adapter, and core forwards every position as before.
+
+When the prepared copy's key work fails during a Postgres refused import, the
+adapter checks each address that has no retained row for a definite positive
+match. It uses its existing matchers and limits and only the keys it has
+already read. Addresses with a definite match are denied, and the write
+commits. Otherwise the write rolls back and the caller receives the original
+refusal. A retained row still decides by its own forget-only verdict.
+Suppose a failing key check comes first for a retained row's address. A
+definite match behind it is then not recovered.
