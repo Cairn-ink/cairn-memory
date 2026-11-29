@@ -1,9 +1,9 @@
 import { CoreError } from "@cairn-ink/core";
 import { captureKey, copyBatch, copyMessages } from "./capture.mjs";
 import { cardSourceConflictKey } from "./document-card-visibility.mjs";
-import { importTextBlocked, purgeFacts, rawFactPolicy } from "./raw-facts.mjs";
+import { forgetTextFacts, importTextBlocked, purgeFacts, rawFactPolicy } from "./raw-facts.mjs";
 import { allowsRawSession } from "./raw-lineage.mjs";
-import { eraseRawSessions, purgeRawMessages } from "./raw-purge.mjs";
+import { eraseRawSessions, purgeRawMessages, receiptSourceDenier } from "./raw-purge.mjs";
 import { copySession, rawWriter, readRawRow } from "./raw-rows.mjs";
 import { receiptAddressDenial } from "./receipt-identity.mjs";
 import { invalidInput, scopeKey } from "./storage-values.mjs";
@@ -97,6 +97,9 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         const legacy = readLegacyDenials(db, scope);
         const session = migratedRaw?.storageSession(db, scope, key) ?? key;
         const insert = rawWriter(db, scope, session);
+        const forget = forgetTextFacts(facts);
+        const forgetPolicy = forget.length ? rawFactPolicy(scope, session, forget, hashSession) : undefined;
+        const denyForgotten = forgetPolicy && receiptSourceDenier(db, scope, true);
         let archived = 0;
         let conflict = false;
         for (const item of batch) {
@@ -104,8 +107,10 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
               policy.refusesSource(item, false) || importTextBlocked([], item.content, legacy) ||
               migratedRaw?.blocksSpan(db, scope, key, item.id) ||
               migratedRaw?.reservesMessage(db, scope, key, item.id)) continue;
-          if (insert(item)) archived++;
-          else {
+          if (insert(item)) {
+            if (forgetPolicy?.hides(item)) denyForgotten?.(session, item.id);
+            archived++;
+          } else {
             const previous = readRawRow(db, scope, session, item.id)?.message;
             if (previous?.content !== item.content) rawKeyConflict++;
             if (previous?.content !== item.content || previous.role !== item.role) {
@@ -152,12 +157,28 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         const legacy = readLegacyDenials(db, selection);
         const storedSession = migratedRaw?.storageSession(db, selection, session) ?? session;
         const insert = rawWriter(db, selection, storedSession);
+        const forget = forgetTextFacts(facts);
+        const forgetPolicy = forget.length ? rawFactPolicy(selection, storedSession, forget, hashSession) : undefined;
+        const denyForgotten = forgetPolicy && receiptSourceDenier(db, selection, true);
+        /** @type {Map<string, {message: CaptureMessage, callerWithheld: boolean}[]>} */
+        const candidates = new Map();
         let conflict = false;
         for (const [position, item] of batch.entries()) {
-          if (withheld.has(position) || hasSourceTombstone(legacy, session, item.id, policy.sessionKeyHash) ||
-              policy.refusesSource(item, true) || importTextBlocked(facts, item.content, legacy) ||
+          const callerWithheld = withheld.has(position);
+          if ((callerWithheld && !forgetPolicy) || hasSourceTombstone(legacy, session, item.id, policy.sessionKeyHash) ||
+              policy.refusesSource(item, true) ||
               migratedRaw?.blocksSpan(db, selection, session, item.id) ||
               migratedRaw?.reservesMessage(db, selection, session, item.id)) {
+            counts.withheld++;
+            continue;
+          }
+          const refused = callerWithheld || importTextBlocked(facts, item.content, legacy);
+          if (forgetPolicy) {
+            const copies = candidates.get(item.id) ?? [];
+            if (refused) copies.push({ message: item, callerWithheld });
+            candidates.set(item.id, copies);
+          }
+          if (refused) {
             counts.withheld++;
           } else if (insert(item)) {
             counts.archived++;
@@ -169,8 +190,18 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
             }
           }
         }
+        let denied = false;
+        if (forgetPolicy && denyForgotten) {
+          // Resolve duplicate IDs against the row retained by the whole batch.
+          for (const [id, copies] of candidates) {
+            const archived = readRawRow(db, selection, storedSession, id)?.message;
+            const hide = archived ? forgetPolicy.hides(archived) : copies.some(({ message, callerWithheld }) =>
+              (callerWithheld && forgetPolicy.hides(message)) || importTextBlocked(forget, message.content));
+            if (hide) denied = denyForgotten(storedSession, id) || denied;
+          }
+        }
         migratedRaw?.recordRange(db, selection, session, batch);
-        if (counts.archived || conflict) index.advanceDerived(db, tx);
+        if (counts.archived || conflict || denied) index.advanceDerived(db, tx);
         return counts;
       });
     },
@@ -215,6 +246,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         /** @type {DocumentCardSourceMessage[]} */
         const erased = [];
         const { denied, ...counts } = purgeRawMessages(db, selection, purgeFacts(selection, supplied), hashSession, {
+          legacyRawHashing: !!migratedRaw,
           onDelete(source) {
             erased.push(source);
             onDelete?.(source);

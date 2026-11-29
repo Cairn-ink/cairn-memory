@@ -602,7 +602,8 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
         embedded = await untilAborted(transport.signal, embedder.embed(texts, { signal: transport.signal }));
       } catch (error) {
         transport.check();
-        throw error;
+        if (!(error instanceof CoreError) || error.code !== "context_item_too_large") throw error;
+        withheldEmbeddings = new Set(candidates.map(({ message }) => message.id));
       } finally {
         await gate.assertOpen(owner, "post-send");
       }

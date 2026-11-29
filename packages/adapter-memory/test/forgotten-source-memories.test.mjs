@@ -1,7 +1,7 @@
 import test from "node:test";
-import { forgottenSourceTests } from "../../conformance/test/forgotten-source-memories.mjs";
+import { forgottenSourceTests } from "@cairn-ink/conformance/forgotten-source-memories";
 import { createMemoryAdapter } from "../src/index.mjs";
 
-forgottenSourceTests(test, async () => ({
-  storage: createMemoryAdapter({ capabilities: { rawArchive: true, contextRead: true, inspect: true, semanticRetrieval: true } }),
+forgottenSourceTests(test, () => createMemoryAdapter({
+  capabilities: { rawArchive: true, contextRead: true, inspect: true, semanticRetrieval: true, placement: true },
 }));

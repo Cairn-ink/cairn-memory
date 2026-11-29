@@ -281,3 +281,33 @@ test("A text fact matching the derived excerpt withholds the excerpt and date", 
   assert.equal(result.created, true);
   assertWithheld(await read(api), 0);
 });
+
+test("An exact match against normalized Raw hides its memory and preserves control evidence", async t => {
+  const adapter = await open(t);
+  const api = await capture(adapter);
+  const readWithRaw = () => api.readContext(readSet, { ...search, raw: true });
+  const before = await readWithRaw();
+  const [target, control] = memories.map(body => before.assembly.items.find(item => item.body === body));
+  assert.ok(target?.evidence?.some(({ ref }) => ref.type === "raw"));
+  assert.ok(control?.evidence?.some(({ ref }) => ref.type === "raw"));
+  const initial = await api.fetchEvidence(readSet, { snapshot: before.snapshot });
+  const targetEvidence = initial.items.find(item => item.ref.id === target.ref.id);
+  const controlEvidence = initial.items.find(item => item.ref.id === control.ref.id);
+  assert.equal(targetEvidence?.provenance.sources.length, 1);
+  assert.equal(controlEvidence?.provenance.sources.length, 1);
+
+  assert.notEqual(messages[0].content, excerpts[0]);
+  const fact = await seedFact(adapter, { ...scope, kind: "text", mode: "exact", origin: "forget",
+    actionId: "suppress-normalized-text", text: { digests: await allDigests(excerpts[0], null) } });
+  assert.equal(fact.created, true);
+
+  const after = await readWithRaw();
+  const visibleMemories = after.assembly.items.filter(item => item.ref.type === "memory");
+  assert.deepEqual(visibleMemories.map(item => item.ref), [control.ref]);
+  assert.deepEqual(visibleMemories[0].evidence, control.evidence);
+  assert.ok(!JSON.stringify(after.assembly).includes(sourceWords[0]));
+  const fetched = await api.fetchEvidence(readSet, { snapshot: after.snapshot });
+  assert.deepEqual(fetched.items, [controlEvidence]);
+  await assert.rejects(api.fetchEvidence(readSet, { refs: [targetEvidence.ref],
+    intent: search.intent }), { code: "evidence_unavailable" });
+});

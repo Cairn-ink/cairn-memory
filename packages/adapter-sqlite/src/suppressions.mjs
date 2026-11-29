@@ -4,7 +4,7 @@ import { decodeJson, readEntry, readReceipts, readSuppressionEpoch } from "./mem
 import { legacyRawHash, opaqueSessionHash } from "./migrate/raw-privacy.mjs";
 import { rawFactPolicy } from "./raw-facts.mjs";
 import { allowsRawSession } from "./raw-lineage.mjs";
-import { purgeRawMessages } from "./raw-purge.mjs";
+import { denyForgottenTextSources } from "./raw-purge.mjs";
 import { readRawRow } from "./raw-rows.mjs";
 import { FORGOTTEN_RECEIPT_PREFIX, forgottenReceiptAddressDenial, receiptAddressDenial, receiptIdentityDenial, receiptIdentityKey } from "./receipt-identity.mjs";
 import { copyReceipts, digestAliases, invalidInput, scopeKey, sha256 } from "./storage-values.mjs";
@@ -114,10 +114,31 @@ export function advanceSuppressionEpoch(db, owner) {
   return epoch;
 }
 
-/** @param {Connection} db @param {Scope} scope @returns {StoredFact[]} */
-export function readFacts(db, scope) {
+// factSlot encodes the kind as the first array item. The comma at the end
+// of the prefix sorts just before the hyphen in the exclusive upper bound.
+const forgetTextFilter = `slot >= '["text",' AND slot < '["text"-'
+  AND json_extract(body, '$.kind') = 'text' AND json_extract(body, '$.origin') = 'forget'`;
+
+/** @param {Connection} db @returns {Iterable<Scope>} */
+export function* scopesWithForgetTextFacts(db) {
+  const scopes = db.prepare(`SELECT owner_id, namespace_key
+    FROM (SELECT DISTINCT owner_id, namespace_key FROM cairn_suppression_facts) AS scope
+    WHERE EXISTS (
+      SELECT 1 FROM cairn_suppression_facts
+      WHERE owner_id = scope.owner_id AND namespace_key = scope.namespace_key AND ${forgetTextFilter}
+    )`);
+  for (const row of scopes.iterate()) {
+    yield { owner: String(row.owner_id), namespace: decodeJson(row.namespace_key) };
+  }
+}
+
+/** @param {Connection} db @param {Scope} scope
+ * @param {{onlyForgetText?: boolean}} [options] @returns {StoredFact[]}
+ */
+export function readFacts(db, scope, { onlyForgetText = false } = {}) {
   const rows = db.prepare(`SELECT fact_id, incarnation, epoch, created_at_ms, action_id, body
-    FROM cairn_suppression_facts WHERE owner_id = ? AND namespace_key = ? ORDER BY length(epoch), epoch`)
+    FROM cairn_suppression_facts WHERE owner_id = ? AND namespace_key = ?
+      ${onlyForgetText ? `AND ${forgetTextFilter}` : ""} ORDER BY length(epoch), epoch`)
     .all(...scopeKey(scope));
   return rows.map(row => {
     const { textPredecessor, ...body } = decodeJson(row.body);
@@ -440,7 +461,7 @@ export function createSuppressionStore(port, hashSession, markDirty, migratedRaw
           purgeForgottenSpan?.(db, tx, scope, { fact, factId, epoch, incarnation, createdAtMs });
         }
         if (fact.kind === "text" && fact.origin === "forget") {
-          purgeRawMessages(db, scope, [{ fact, factId, epoch, incarnation, createdAtMs }], hashSession, { denyOnly: true });
+          denyForgottenTextSources(db, scope, [{ fact, factId, epoch, incarnation, createdAtMs }], hashSession, !!migratedRaw);
         }
         scrubTitles?.(db, scope);
         markDirty?.(db, tx);

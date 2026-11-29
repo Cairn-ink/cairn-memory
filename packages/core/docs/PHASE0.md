@@ -1646,19 +1646,24 @@ routing, embedding and replay behavior and omit `result.cards`.
 
 ## Addendum 41 — Memory visibility after source forget
 
+The memory source denials in this addendum apply to the Memory and SQLite
+adapters.
+
 Writing a forget-origin text fact records source denials in the same
 transaction, including when the fact is written outside the forget
 service. The scan checks the Raw archive and capture outbox using the
-Raw reader's text matcher. A denial covers the `(client, sessionId, messageId)`
+Raw reader's withholding verdict, including cases where the reader
+withholds in doubt. A denial covers the `(client, sessionId, messageId)`
 tuple in the owner and namespace of the fact.
 
-Postgres stores these denials in `core_forgotten_sources` (migration 0028).
-Reads join the memory's receipts to that table by owner, namespace and message
-address. Receipt upserts leave the denial in force. Account deletion cascades
-through the table's owner foreign key. The adapter has no namespace deletion
-operation. The Postgres fact writer and Raw reader share the fingerprint key
-provider. If key evidence is unavailable, the reader withholds the turn and
-the writer skips recording a source denial from that verdict.
+SQLite reconciles retained Raw and outbox messages once, during legacy
+cutover finalization. It checks stored forget-origin text facts with the
+Raw reader's withholding matcher for whole messages, lines, sentences and
+sentence runs. It inserts missing source denials in the cutover
+transaction and preserves the schema and stored content. Legacy
+fingerprints from memory forgets, corrections and supersessions do not
+cascade. After cutover, denials are recorded when forget text facts are
+written and when later captures finish.
 
 Purge requires definite evidence. It can delete a Raw row or blank a
 capture outbox copy and records denials for messages a forget-origin
@@ -1680,3 +1685,39 @@ sibling memories remain eligible under the existing session and receipt
 rules. If the erased memory quotes a line or sentence of its source
 verbatim, its forget text fact can withhold that passage and hide the
 other memories citing the message.
+
+## Addendum 42 — Byte-bounded card embedding text
+
+This amends the embedding rule in Addendum 38. Card embedding text is also
+limited to 8,176 UTF-8 bytes, including the title and its two-newline separator.
+If the unit-bounded text exceeds that limit, Core clips the body head to the
+remaining byte budget on a code point boundary. Past the new head's midpoint
+it uses the last paragraph break, then the last line break, then the last
+sentence end, and otherwise keeps the hard cut. Text that already fits stays
+byte-identical, so `DOCUMENT_CARD_SEARCH_TEXT_VERSION` remains `1`.
+
+If the embedding provider rejects a card batch with `context_item_too_large`,
+Core stores the cards without vectors and completes the capture.
+
+## Addendum 44 — Postgres memory source denials
+
+Addendum 41's memory source denials also apply to the Postgres adapter.
+Postgres stores them in `core_forgotten_sources` (migration 0028). Memory
+reads join active receipts to the denial table by owner, namespace and message
+address. Receipt upserts leave the denial in force. Account deletion
+cascades through the denial table's owner foreign key. The adapter has
+no namespace deletion operation.
+
+The Postgres fact writer and Raw reader share the fingerprint key provider.
+Missing key evidence for a digest or full-mode shingle comparison can make
+the Raw verdict `unavailable`. The Raw reader withholds the turn in that
+case. The denial scan uses the same matcher with forget-origin text facts
+and records the address on both `withheld` and `unavailable` verdicts.
+Purging Raw still requires definite evidence.
+
+After each Raw import batch, an archived row decides its address by its own
+forget-only verdict. If no row is archived at that address, a submitted copy
+that matches forget-origin text denies the address, including when another
+rule also refused the copy. An `unavailable` forget-only verdict also denies.
+Postgres matches the submitted content itself and does not yet accept a
+caller-supplied `forgotten` import position list.

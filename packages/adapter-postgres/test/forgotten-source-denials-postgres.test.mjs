@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { capabilities, factIncarnationBody, hostedV1Digest, userFingerprintKey } from "@cairn-ink/core";
-import { forgottenSourceFixture } from "../../conformance/test/forgotten-source-memories.mjs";
+import { forgottenSourceFixture } from "@cairn-ink/conformance/forgotten-source-memories";
 import {
   createPostgresCapturePorts, createPostgresMemoryCandidates, createPostgresMemoryReads, createPostgresMemoryStore,
   createPostgresPauseStore, createPostgresRawPorts, createPostgresRawReads, createPostgresSuppressionStore,
@@ -14,7 +14,7 @@ import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 
 const sentence = "The archive documents are kept in a wooden cabinet.";
 
-async function fixture(t, { sessionLineage = false, outboxOnly = false, keyed = false } = {}) {
+async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keyed = false } = {}) {
   const { pool, source } = await migrationDatabase(t);
   const uow = createPostgresUnitOfWork(source);
   const actions = [];
@@ -69,11 +69,7 @@ async function fixture(t, { sessionLineage = false, outboxOnly = false, keyed = 
         },
       },
     };
-  }, t, { verbatim: sessionLineage });
-  if (outboxOnly) {
-    const result = await pool.query("DELETE FROM raw_messages WHERE user_id = $1 AND message_id = 'target'", [f.scope.owner]);
-    assert.equal(result.rowCount, 1);
-  }
+  }, t, { verbatim: sessionLineage, omittedArchiveIds });
   /** @returns {Promise<{core_namespace: string | null, created_at: string, client: string, session_id: string, message_id: string}[]>} */
   const denials = async () => (await pool.query(`SELECT core_namespace, created_at::text, client, session_id, message_id
     FROM public.core_forgotten_sources WHERE user_id = $1 ORDER BY client, session_id, message_id`, [f.scope.owner])).rows;
@@ -128,7 +124,8 @@ test("a source denial stays out of receipt and source delivery", migrationDbTest
 });
 
 test("a standalone fact denies the source even when only the outbox still has the text", migrationDbTest, async t => {
-  const f = await fixture(t, { outboxOnly: true });
+  const f = await fixture(t, { omittedArchiveIds: ["target"] });
+  assert.deepEqual(await f.rawIds(), ["control"]);
   const outbox = async () => (await f.pool.query("SELECT raw_request FROM capture_events WHERE user_id = $1", [f.scope.owner])).rows;
   const before = await outbox();
   assert.ok(JSON.stringify(before).includes(sentence));
