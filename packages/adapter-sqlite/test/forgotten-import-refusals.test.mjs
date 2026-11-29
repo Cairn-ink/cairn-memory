@@ -108,6 +108,35 @@ function bindImportCapture(bindCapture, scenario) {
   });
 }
 
+test("SQLite Raw import uses the matched positions from its successful text-only retry", async t => {
+  const { storage, seedRefusal, visible } = await openRefusedImport(t);
+  await seedRefusal();
+  const attempts = [];
+  const optionsSeen = [];
+  const api = service({
+    ...storage,
+    suppressions: {
+      ...storage.suppressions,
+      async snapshot(tx, scope, candidates) {
+        attempts.push(candidates);
+        return storage.suppressions.snapshot(tx, scope, candidates);
+      },
+    },
+    raw: {
+      ...storage.raw,
+      recordForgottenImportSources(tx, scope, session, messages, options) {
+        optionsSeen.push(options);
+        return storage.raw.recordForgottenImportSources(tx, scope, session, messages, options);
+      },
+    },
+  });
+
+  await assert.rejects(api.importRawMessages(importScope, importBatch), { code: "ineligible" });
+  assert.deepEqual(attempts, [{ ...importSession, occurredAtMs: [importTarget.occurredAtMs] }, {}]);
+  assert.deepEqual(optionsSeen, [{ forgotten: [0] }]);
+  assert.equal(await visible(), 0);
+});
+
 for (const scenario of [
   { name: "another namespace", otherNamespace: true },
   { name: "a stale control revision", stale: true },
