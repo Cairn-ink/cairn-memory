@@ -239,6 +239,7 @@ export function createPostgresRawPorts(options) {
         const source = { scope: rawScope(copyScope(tx, scope)), ...copySession(session) };
         const batch = copyArchiveMessages(messages);
         const withheld = copyWithheldPositions(options, batch.length);
+        const { forgotten } = withheld;
         return async (query, run) => {
           const counts = { archived: 0, existing: 0, withheld: batch.length };
           if (!batch.length) return counts;
@@ -251,21 +252,21 @@ export function createPostgresRawPorts(options) {
           const { rows: tombstones } = positions.size ? await query(`SELECT DISTINCT message_id FROM core_memory_receipts
             WHERE user_id = $1 AND client = $2 AND session_id = $3 AND forgotten_at IS NOT NULL AND message_id = ANY($4::text[])`,
           [...params, Array.from(positions, position => batch[position].id)]) : { rows: [] };
-          const forgotten = new Set(tombstones.map(({ message_id }) => message_id));
+          const tombstoned = new Set(tombstones.map(({ message_id }) => message_id));
           const facts = await readVisibilityFacts(query, source.scope.owner, { rawSpans: true });
           const spanBlocked = rawSpanFilter(facts, source, hashSessionKey);
           const textBlocked = createImportTextFilter(facts, source.scope, fingerprintKeys);
           const denies = forgottenSourceFilter(source.scope, facts, { fingerprintKeys: readKeys });
-          /** @type {Map<string, CaptureMessage[]>} */
+          /** @type {Map<string, number[]>} */
           const candidates = new Map();
           const eligible = [];
           for (const [position, message] of batch.entries()) {
-            if (denies) {
+            if (denies || forgotten.has(position)) {
               const copies = candidates.get(message.id);
-              if (copies) copies.push(message);
-              else candidates.set(message.id, [message]);
+              if (copies) copies.push(position);
+              else candidates.set(message.id, [position]);
             }
-            if (!proofs || !positions.has(position) || withheld.has(position) || forgotten.has(message.id)) continue;
+            if (!proofs || !positions.has(position) || withheld.has(position) || tombstoned.has(message.id)) continue;
             const { content, occurredAtMs } = message;
             const occurredAt = occurredAtMs === null ? null : hostedTime(occurredAtMs);
             if ((occurredAtMs !== null && occurredAt === null) || spanBlocked(message)) continue;
@@ -277,16 +278,23 @@ export function createPostgresRawPorts(options) {
           // For conflicting IDs, anchor the version that actually exists in Raw.
           const { rows: stored } = await query(`SELECT r.content, ${RAW_SOURCE_COLUMNS} FROM raw_messages r
             WHERE r.user_id = $1 AND r.client = $2 AND r.session_id = $3 AND r.message_id = ANY($4::text[])`,
-          [...params, denies ? [...candidates.keys()] : eligible.map(({ row }) => row.message_id)]);
+            [...params, denies ? [...candidates.keys()] :
+              [...candidates.keys(), ...eligible.map(({ row }) => row.message_id)]]);
           const storedById = new Map(stored.map(row => [row.messageId, row]));
-          if (denies) {
+          if (candidates.size) {
             const deniedSources = [];
             for (const [messageId, copies] of candidates) {
               const address = { client: source.client, sessionId: source.sessionId, messageId };
               const row = storedById.get(messageId);
               // An archived row decides the address. Otherwise every submitted copy can supply evidence.
-              for (const { content, occurredAtMs } of row ? [row] : copies) {
-                if (await denies({ ...address, content, occurredAtMs })) {
+              if (row) {
+                const { content, occurredAtMs } = row;
+                if (await denies?.({ ...address, content, occurredAtMs })) deniedSources.push(address);
+                continue;
+              }
+              for (const position of copies) {
+                const { content, occurredAtMs } = batch[position];
+                if (forgotten.has(position) || await denies?.({ ...address, content, occurredAtMs })) {
                   deniedSources.push(address);
                   break;
                 }

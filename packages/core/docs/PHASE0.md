@@ -1717,7 +1717,6 @@ Purging Raw still requires definite evidence.
 
 After each Raw import batch, an archived row decides its address by its own
 forget-only verdict. If no row is archived at that address, a submitted copy
-that matches forget-origin text denies the address, including when another
-rule also refused the copy. An `unavailable` forget-only verdict also denies.
-Postgres matches the submitted content itself and does not yet accept a
-caller-supplied `forgotten` import position list.
+denies the address if its position is in the caller's `forgotten` list or
+its content matches forget-origin text, including when another rule also
+refused the copy. An `unavailable` forget-only verdict also denies.

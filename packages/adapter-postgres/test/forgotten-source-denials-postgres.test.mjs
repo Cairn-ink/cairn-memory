@@ -10,9 +10,73 @@ import {
   reconcilePostgresForgottenSources,
 } from "../src/index.mjs";
 import { memoryReceiptSourcesSql, readReceipts } from "../src/memory-rows.mjs";
+import { copyWithheldPositions } from "../src/raw-import.mjs";
+import { CHECK_LINEAGE, LEGACY_EVENTS } from "../src/raw-lineage-query.mjs";
+import { LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT } from "../src/statement-batches.mjs";
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 
 const sentence = "The archive documents are kept in a wooden cabinet.";
+
+test("Raw import copies withheld and forgotten positions into separate sets", () => {
+  const options = { withheld: [0, 2], forgotten: [2] };
+  const withheld = copyWithheldPositions(options, 3);
+  options.withheld.push(1);
+  options.forgotten.push(0);
+  assert.deepEqual(withheld, new Set([0, 2]));
+  assert.deepEqual(withheld.forgotten, new Set([2]));
+  for (const empty of [undefined, {}]) {
+    const positions = copyWithheldPositions(empty, 0);
+    assert.equal(positions.size, 0);
+    assert.equal(positions.forgotten.size, 0);
+  }
+});
+
+test("Raw import denies an unarchived caller-forgotten address even when a fence refused the batch", async () => {
+  const scope = { owner: "owner", namespace: null };
+  const session = { client: "import", sessionId: "session" };
+  const messages = ["target", "already-archived", "withheld-only"].map(id =>
+    ({ id, role: "user", content: "An ordinary turn.", occurredAtMs: 10 }));
+  const expected = [
+    ["BEGIN"],
+    [LOCAL_LOCK_TIMEOUT],
+    [LOCAL_STATEMENT_TIMEOUT],
+    [/^SELECT pg_advisory_xact_lock\(hashtextextended\(/u],
+    [/^SELECT pg_advisory_xact_lock\(hashtext\(/u],
+    [/FROM pg_catalog\.pg_locks/u, [{ held: true }]],
+    [/^WITH owner_state AS/u],
+    [/^SELECT kind, body, action_id, false AS stored_fence/u],
+    [LEGACY_EVENTS],
+    [CHECK_LINEAGE, [{ fenced: true }]],
+    [/^WITH owner_state AS/u],
+    [/^SELECT r\.content,[\s\S]*FROM raw_messages r/u,
+      [{ messageId: "already-archived", content: "A stored turn.", occurredAtMs: 10 }],
+      [scope.owner, session.client, session.sessionId, ["target", "already-archived"]]],
+    [/^INSERT INTO public\.core_forgotten_sources/u, [{ "?column?": 1 }],
+      [scope.owner, JSON.stringify([{ ...session, messageId: "target" }]), null]],
+    [/^INSERT INTO core_owner_state \(user_id, index_revision\)/u, [{ index_revision: "1" }]],
+    ["COMMIT"],
+    ["DISCARD ALL"],
+  ];
+  const connection = {
+    async query(sql, params) {
+      const [statement, rows = [], values] = expected.shift() ?? [];
+      if (typeof statement === "string" ? sql !== statement : !statement?.test(sql)) {
+        throw new Error(`Unexpected SQL: ${sql}`);
+      }
+      if (values) assert.deepEqual(params, values);
+      return { rows, command: sql };
+    },
+    async release(discard) {
+      assert.equal(discard, undefined);
+    },
+  };
+  const uow = createPostgresUnitOfWork({ connect: async () => connection });
+  const { raw } = createPostgresRawPorts({ lineageSecret: randomUUID() });
+  const counts = await uow.run(scope.owner, { pauseLock: true }, tx =>
+    raw.importArchive(tx, scope, session, messages, { withheld: [0, 1, 2], forgotten: [0, 1] }));
+  assert.deepEqual(counts, { archived: 0, existing: 0, withheld: 3 });
+  assert.equal(expected.length, 0);
+});
 
 async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keyed = false } = {}) {
   const { pool, source } = await migrationDatabase(t);
