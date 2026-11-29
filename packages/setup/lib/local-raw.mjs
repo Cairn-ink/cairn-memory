@@ -117,7 +117,7 @@ export async function rawLocal(options, selection, detection, context) {
     if (JSON.stringify(current) !== JSON.stringify(descriptor)) {
       // A cutover prepared after the unlocked check above is refused the same way.
       const { pendingCutover } = await import('./local-cutover-command.mjs');
-      throw new SetupError((current.migration?.cutover && await pendingCutover(detection.root, current)) || 'local_recovery_required', 2);
+      throw new SetupError((current?.migration?.cutover && await pendingCutover(detection.root, current)) || 'local_recovery_required', 2);
     }
     const receipt = current.clients[selection.client ?? Object.keys(current.clients).find(client => current.clients[client])];
     let vector = receipt.vector;

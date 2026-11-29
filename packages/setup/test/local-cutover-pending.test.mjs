@@ -76,11 +76,15 @@ syncBuiltinESMExports();
 const racer = `import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 const lock = process.env.PENDING_RACE_LOCK, descriptor = process.env.PENDING_RACE_DESCRIPTOR;
-const bytes = fs.readFileSync(process.env.PENDING_RACE_BYTES);
+// Without bytes, the descriptor is removed instead (a concurrent purge).
+const bytes = process.env.PENDING_RACE_BYTES ? fs.readFileSync(process.env.PENDING_RACE_BYTES) : null;
 const original = fs.promises.open;
 let swapped = false;
 fs.promises.open = function (path, ...rest) {
-  if (!swapped && path === lock) { swapped = true; fs.writeFileSync(descriptor, bytes, { mode: 0o600 }); }
+  if (!swapped && path === lock) {
+    swapped = true;
+    if (bytes) fs.writeFileSync(descriptor, bytes, { mode: 0o600 }); else fs.unlinkSync(descriptor);
+  }
   return original.call(this, path, ...rest);
 };
 syncBuiltinESMExports();
@@ -189,4 +193,23 @@ test('a prepare that reaches verified while raw or daemon waits for the lock get
     assert.doesNotMatch(output, /purge-config|cannot be read safely/u, args.join(' ') + '\n' + output);
   }
   writeFileSync(descriptorPath, readFileSync(verifiedBytes), { mode: 0o600 });
+});
+
+test('a descriptor removed while raw waits for the lock keeps the recovery refusal', linux, async t => {
+  const f = await legacyFixture(t);
+  const descriptorPath = join(f.root, 'installation.json');
+  const legacy = readFileSync(descriptorPath);
+  assert.match(operator(f, setup), /Local cutover verified/u);
+  const verified = readFileSync(descriptorPath);
+  const preload = join(f.parent, 'pending-race.mjs');
+  writeFileSync(preload, racer, { mode: 0o600 });
+  // raw reads the legacy descriptor, then it disappears before the locked reread.
+  writeFileSync(descriptorPath, legacy, { mode: 0o600 });
+  const result = launch(f, installer, ['raw', 'list', '--lang', 'en'], { preload, env: {
+    PENDING_RACE_LOCK: join(f.root, '.setup.lock'), PENDING_RACE_DESCRIPTOR: descriptorPath, PENDING_RACE_BYTES: '' } });
+  const output = result.stdout + result.stderr;
+  writeFileSync(descriptorPath, verified, { mode: 0o600 });
+  assert.equal(result.status, 2, output);
+  assert.match(flat(output), /The local installation record cannot be read safely\. Detach and purge it first\./u, output);
+  assert.ok(!flat(output).includes(pending), output);
 });
