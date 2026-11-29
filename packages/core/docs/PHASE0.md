@@ -1822,7 +1822,8 @@ Core supplies it as a non-enumerable array of original message texts in
 message order. Adapters use it only for forget-origin matching and never
 retain or log it.
 
-If a prepared copy's key check would roll back the Postgres deny-only write,
+If a prepared copy's fingerprint work (a key check, a digest or a signature)
+fails and would roll back the Postgres deny-only write,
 Postgres checks every address without a retained row. Any submitted copy can
 supply a definite positive forget-origin match. Postgres uses the existing
 matchers and limits for each copy and the keys it already read. It checks the
