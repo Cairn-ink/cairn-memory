@@ -143,53 +143,37 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         const selection = { owner: tx.owner, namespace: scope.namespace };
         const counts = { archived: 0, existing: 0, withheld: 0 };
         if (!batch.length) return counts;
+        let captureDisabled;
         try {
-          if (controls?.rawDisposition({ scope: selection, client: session.client })) {
-            return { ...counts, withheld: batch.length };
-          }
+          captureDisabled = controls?.rawDisposition({ scope: selection, client: session.client });
         } catch (error) {
           // Explicit imports count policy refusals per message.
           if (!(error instanceof CoreError) || error.code !== "capture_disabled") throw error;
-          return { ...counts, withheld: batch.length };
+          return refuseBatch();
         }
+        if (captureDisabled) return refuseBatch();
         const facts = readFacts(db, selection);
         const policy = rawFactPolicy(selection, session, facts, hashSession);
         if (!allowsRawSession(db, selection, session.client, policy.sessionKeyHash, facts)) {
-          return { ...counts, withheld: batch.length };
+          return refuseBatch(facts);
         }
         if (migratedRaw?.blocks(db, selection, session, batch)) {
           migratedRaw.fenceArrival(db, selection, session, batch);
-          return { ...counts, withheld: batch.length };
+          return refuseBatch(facts);
         }
         if (lineage.fenced(db, selection, session, lineage.proofs(selection.owner, session.client, batch), batch)) {
-          return { ...counts, withheld: batch.length };
+          return refuseBatch(facts);
         }
         const legacy = readLegacyDenials(db, selection);
         const storedSession = migratedRaw?.storageSession(db, selection, session) ?? session;
         const insert = rawWriter(db, selection, storedSession);
-        const forget = forgetTextFacts(facts);
-        const forgetPolicy = forget.length ? rawFactPolicy(selection, storedSession, forget, hashSession) : undefined;
-        const denyForgotten = (forgetPolicy || forgotten.size) ? receiptSourceDenier(db, selection, true) : undefined;
-        /** @type {Map<string, {content: string, callerWithheld: boolean, callerForgotten: boolean}[]>} */
-        const candidates = new Map();
         let conflict = false;
         for (const [position, item] of batch.entries()) {
-          const callerWithheld = withheld.has(position);
-          const callerForgotten = forgotten.has(position);
-          if ((callerWithheld && !forgetPolicy && !callerForgotten) || hasSourceTombstone(legacy, session, item.id, policy.sessionKeyHash) ||
+          if (withheld.has(position) || hasSourceTombstone(legacy, session, item.id, policy.sessionKeyHash) ||
               policy.refusesSource(item, true) ||
               migratedRaw?.blocksSpan(db, selection, session, item.id) ||
-              migratedRaw?.reservesMessage(db, selection, session, item.id)) {
-            counts.withheld++;
-            continue;
-          }
-          const refused = callerWithheld || importTextBlocked(facts, item.content, legacy);
-          if (forgetPolicy || callerForgotten) {
-            const copies = candidates.get(item.id) ?? [];
-            if (refused) copies.push({ content: item.content, callerWithheld, callerForgotten });
-            candidates.set(item.id, copies);
-          }
-          if (refused) {
+              migratedRaw?.reservesMessage(db, selection, session, item.id) ||
+              importTextBlocked(facts, item.content, legacy)) {
             counts.withheld++;
           } else if (insert(item)) {
             counts.archived++;
@@ -201,19 +185,34 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
             }
           }
         }
-        let denied = false;
-        if (denyForgotten) {
-          // Resolve duplicate IDs against the row retained by the whole batch.
-          for (const [id, copies] of candidates) {
-            const archived = readRawRow(db, selection, storedSession, id)?.message;
-            const hide = archived ? forgetPolicy?.hides(archived) : copies.some(({ content, callerWithheld, callerForgotten }) =>
-              callerForgotten || (!callerWithheld && importTextBlocked(forget, content)));
-            if (hide) denied = denyForgotten(storedSession, id) || denied;
-          }
-        }
+        const denied = recordDenials(facts, storedSession);
         migratedRaw?.recordRange(db, selection, session, batch);
         if (counts.archived || conflict || denied) index.advanceDerived(db, tx);
         return counts;
+
+        function refuseBatch(facts = readFacts(db, selection)) {
+          if (recordDenials(facts)) index.advanceDerived(db, tx);
+          return { ...counts, withheld: batch.length };
+        }
+
+        /** @param {ReturnType<typeof readFacts>} facts */
+        function recordDenials(facts, storedSession = migratedRaw?.storageSession(db, selection, session) ?? session) {
+          const forget = forgetTextFacts(facts);
+          if (!forget.length && !forgotten.size) return false;
+          const forgetPolicy = forget.length ? rawFactPolicy(selection, storedSession, forget, hashSession) : undefined;
+          const denyForgotten = receiptSourceDenier(db, selection, true);
+          const decided = new Set();
+          let denied = false;
+          // A retained row decides for its address after the full batch.
+          for (const [position, { id, content }] of batch.entries()) {
+            if (decided.has(id)) continue;
+            const archived = readRawRow(db, selection, storedSession, id)?.message;
+            const hide = archived ? forgetPolicy?.hides(archived) : forgotten.has(position) || importTextBlocked(forget, content);
+            if (archived || hide) decided.add(id);
+            if (hide) denied = denyForgotten(storedSession, id) || denied;
+          }
+          return denied;
+        }
       });
     },
 

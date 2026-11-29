@@ -657,41 +657,27 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
           if (!copied.length) return counts;
           const state = getState();
           const facts = scopedFacts(state, selection);
-          if (!allowsArchive(state, selection, admission, facts) ||
-              lineageFenced(state, selection, admission, await captureProofs(selection, admission.client, copied))) {
-            return { ...counts, withheld: copied.length };
-          }
+          const batchRefused = !allowsArchive(state, selection, admission, facts) ||
+            lineageFenced(state, selection, admission, await captureProofs(selection, admission.client, copied));
           const windows = facts.filter(({ fact }) => fact.kind === "window");
           const spans = facts.filter(({ fact }) => fact.kind === "rawSpan");
           const texts = facts.map(({ fact }) => fact).filter((fact) => fact.kind === "text");
           const textBlocked = importTextFilter(tx, texts);
           const forget = facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
           const withholds = forget.length ? rawWithholds(selection, forget) : undefined;
-          const forgetTexts = texts.filter(({ origin }) => origin === "forget");
-          const forgetTextBlocked = importTextFilter(tx, forgetTexts);
-          const hash = spans.length ? await spanSessionHash(admission).catch(() => "") : "";
-          /** @type {Map<string, {content: string, callerWithheld: boolean, callerForgotten: boolean}[]>} */
-          const candidates = new Map();
-          counts.withheld = withheld.size;
-          for (let position = 0; position < copied.length; position++) {
-            const callerWithheld = withheld.has(position);
-            const callerForgotten = forgotten.has(position);
-            if (callerWithheld && !withholds && !callerForgotten) continue;
-            const entry = rawEntry(selection, admission, copied[position]);
+          const hash = !batchRefused && spans.length ? await spanSessionHash(admission).catch(() => "") : "";
+          counts.withheld = batchRefused ? copied.length : withheld.size;
+          for (const [position, message] of batchRefused ? [] : copied.entries()) {
+            if (withheld.has(position)) continue;
+            const entry = rawEntry(selection, admission, message);
             const { id } = entry.ref;
             const candidate = evidence(entry, selection, hash);
             const nonTextBlocked = windows.some((stored) => factHidesRow(stored, candidate, policy) !== false) ||
                 spans.some((stored) => stored.fact.kind === "rawSpan" && factHidesRow(stored, {
                   ...candidate, startUtf16: stored.fact.startUtf16, endUtf16: stored.fact.endUtf16,
                 }, policy) !== false);
-            const refused = callerWithheld || nonTextBlocked || await textBlocked(entry.content);
-            if ((withholds || callerForgotten) && !nonTextBlocked) {
-              const copies = candidates.get(entry.messageId) ?? [];
-              if (refused) copies.push({ content: entry.content, callerWithheld, callerForgotten });
-              candidates.set(entry.messageId, copies);
-            }
-            if (refused) {
-              if (!callerWithheld) counts.withheld++;
+            if (nonTextBlocked || await textBlocked(entry.content)) {
+              counts.withheld++;
               continue;
             }
             const previous = state.rawRows.get(id);
@@ -707,19 +693,17 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
             }
           }
           let denied = false;
-          // Resolve duplicate IDs against the row retained by the whole batch.
-          for (const [messageId, copies] of candidates) {
-            const archived = state.rawRows.get(rawId(selection, admission, messageId));
-            let hide = archived ? await withholds?.(archived) : false;
-            if (!archived) {
-              for (const { content, callerWithheld, callerForgotten } of copies) {
-                if (callerForgotten || (!callerWithheld && await forgetTextBlocked(content))) {
-                  hide = true;
-                  break;
-                }
-              }
+          if (withholds || forgotten.size) {
+            const forgetTextBlocked = importTextFilter(tx, texts.filter(({ origin }) => origin === "forget"));
+            const decided = new Set();
+            // A retained row decides for its address after the full batch.
+            for (const [position, { id: messageId, content }] of copied.entries()) {
+              if (decided.has(messageId)) continue;
+              const archived = state.rawRows.get(rawId(selection, admission, messageId));
+              const hide = archived ? await withholds?.(archived) : forgotten.has(position) || await forgetTextBlocked(content);
+              if (archived || hide) decided.add(messageId);
+              if (hide) denied = denyForgottenSource(state, selection.namespace, { ...admission, messageId }) || denied;
             }
-            if (hide) denied = denyForgottenSource(state, selection.namespace, { ...admission, messageId }) || denied;
           }
           if (denied) advanceInspectEpoch(state, selection.namespace);
           if (counts.archived || denied) {

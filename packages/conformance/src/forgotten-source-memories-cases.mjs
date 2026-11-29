@@ -402,4 +402,68 @@ export function forgottenSourceTests(test, open) {
     assert.deepEqual(await f.rawIds(), ["control"]);
     await f.visibility(f.control);
   });
+
+  for (const entry of ["service", "direct"]) {
+    for (const blocker of ["window", "session fence", "rawSpan"]) {
+      for (const origin of ["forget", "none", ...(blocker === "window" ? ["edit"] : [])]) {
+        test(`${entry} Raw import under a ${blocker} ${origin === "none" ? "without" : `with ${origin}`} text`, async t => {
+          let storage;
+          let textOnlySnapshot = false;
+          const f = await forgottenSourceFixture(async t => {
+            storage = await open(t);
+            return { ...storage, suppressions: { ...storage.suppressions,
+              snapshot(tx, scope, candidates) {
+                if (!textOnlySnapshot) return storage.suppressions.snapshot(tx, scope, candidates);
+                const { occurredAtMs, ...textCandidates } = candidates;
+                return storage.suppressions.snapshot(tx, scope, textCandidates);
+              },
+            } };
+          }, t, { omittedArchiveIds: ["target"] });
+          const { client, sessionId } = event;
+          const target = { ...messages[0], content: origin === "forget" && entry === "service"
+            ? `The checklist was opened. ${importText} The checklist was filed.` : importText };
+          if (blocker === "window") {
+            await f.record({ kind: "window", origin: "forget", client,
+              window: { startMs: target.occurredAtMs - 1, endMs: target.occurredAtMs + 1 } });
+          } else if (blocker === "session fence") {
+            await storage.uow.run(f.scope.owner, { pauseLock: true }, tx => storage.raw.fenceSession(tx, f.scope, event));
+          } else {
+            const sessionKeyHash = storage.hashSessionKey?.(f.scope, client, sessionId) ??
+              clock.sha256Hex(JSON.stringify([client, sessionId]));
+            // A span paired with a memory forget fences the Raw turn without hiding its other citing memories.
+            await f.record({ kind: "identity", origin: "forget", memoryId: "unrelated-memory" });
+            await f.record({ kind: "rawSpan", origin: "forget", sessionKeyHash, messageKey: target.id,
+              startUtf16: 0, endUtf16: target.content.length, contentDigest: clock.sha256Hex(target.content) });
+          }
+          if (origin === "forget" && entry === "service") {
+            await f.record({ kind: "text", origin, mode: "full",
+              text: { digests: [await hostedV1Digest(importText)], keyId: null } });
+          } else if (origin !== "none") {
+            await f.recordText(importText, origin);
+          }
+          await f.visibility(f.ids);
+          if (entry === "service") {
+            // SQLite rejects time-bearing snapshots for a span-fenced session. Ask the real
+            // snapshot for text so the service can reach the real, span-aware import port.
+            textOnlySnapshot = blocker === "rawSpan" && storage.hashSessionKey !== undefined;
+            assert.deepEqual(await f.service.importRawMessages(f.scope, [{ client, sessionId, messages: [target] }]),
+              { imported: 0, duplicate: 0, suppressed: 1, invalid: 0 });
+            textOnlySnapshot = false;
+          } else {
+            assert.deepEqual(await f.importTurns([target]), { archived: 0, existing: 0, withheld: 1 });
+          }
+          await f.visibility(origin === "forget" ? f.control : f.ids);
+        });
+      }
+    }
+  }
+
+  test("direct Raw import checks forget text even when the caller withheld the copy", async t => {
+    const f = await capture(t, { omittedArchiveIds: ["target"] });
+    await f.recordText(importText, "forget");
+    await f.visibility(f.ids);
+    assert.deepEqual(await f.importTurns([{ ...messages[0], content: importText }], { withheld: [0] }),
+      { archived: 0, existing: 0, withheld: 1 });
+    await f.visibility(f.control);
+  });
 }
