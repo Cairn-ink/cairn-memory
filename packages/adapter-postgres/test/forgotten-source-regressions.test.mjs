@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import {
   coreDigest, coreFingerprintLabels, factBody, hostedV1Digest, legacyExactMac, userFingerprintKey,
@@ -231,5 +231,62 @@ for (const [reason, windows, count, sessionId, legacy] of [
       assert.deepEqual(denials, forgotten ? [{ ...address, sessionId }] : []);
       assert.equal(indexWrites, Number(forgotten));
     }
+  });
+}
+
+for (const legacy of [false, true]) {
+  test(`service import commits a forget denial when both Postgres snapshots exceed the ${legacy ? "legacy" : "core"} text fact cap`, async () => {
+    const editText = "The hinges were replaced.";
+    const editDigest = await hostedV1Digest(editText);
+    const textRow = factRow({ ...scope, actionId: "fixture", kind: "text", origin: "forget", mode: "full",
+      text: { digests: [await hostedV1Digest(sentence)] } }, 4098);
+    const editRows = Array.from({ length: 4097 }, (_, index) => {
+      const value = index === 0 ? editDigest.value : createHash("sha256").update(`Unrelated text ${index}`).digest("hex");
+      if (legacy) return { legacy: true, fact_id: `legacy-${index}`, created_at_us: "0",
+        body: { kind: "text", origin: "edit", text_hash: value, redaction_version: editDigest.redactionVersion } };
+      return factRow({ ...scope, actionId: "fixture", kind: "text", origin: "edit", mode: "exact",
+        text: { digests: [{ ...editDigest, value }] } }, index + 1);
+    });
+    const snapshots = [];
+    const denials = [];
+    let indexWrites = 0;
+    const { uow, outcomes } = stubUnitOfWork((sql, values) => {
+      if (sql.startsWith("WITH owner_state AS")) {
+        if (values[2]) {
+          if (legacy) snapshots.push(values[1]);
+          return { rows: legacy ? editRows : [] };
+        }
+        assert.deepEqual(values.slice(1, 4), [true, false, null]);
+        return { rows: [...editRows, textRow] };
+      }
+      if (sql.startsWith("WITH hits AS")) {
+        snapshots.push(!values[3]);
+        assert.equal(values[4], true);
+        assert.ok(!legacy);
+        return { rows: editRows };
+      }
+      if (sql.startsWith("SELECT r.content,") && sql.includes("FROM raw_messages")) return { rows: [] };
+      if (sql.startsWith("INSERT INTO public.core_forgotten_sources")) {
+        const addresses = JSON.parse(values[1]);
+        denials.push(...addresses);
+        return { rows: addresses };
+      }
+      if (sql.startsWith("INSERT INTO core_owner_state")) {
+        return { rows: [{ index_revision: String(++indexWrites) }] };
+      }
+      throw new Error(`Unexpected import SQL: ${sql}`);
+    });
+    const { raw } = createPostgresRawPorts({ lineageSecret: randomUUID() });
+    const importRaw = importRawMethod({ storage: { capabilities: { rawArchive: true }, uow, raw,
+      pause: { get: async () => ({ paused: false, generation: 0 }) }, suppressions: createPostgresSuppressionStore() } });
+    const messages = [
+      { id: address.messageId, role: "user", occurredAtMs: 10, content: `Before. ${sentence} After.` },
+      { id: "control", role: "user", occurredAtMs: 10, content: editText },
+    ];
+    await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible", message: "ineligible" });
+    assert.deepEqual(snapshots, [false, true]);
+    assert.deepEqual(outcomes, ["COMMIT"]);
+    assert.deepEqual(denials, [address]);
+    assert.equal(indexWrites, 1);
   });
 }
