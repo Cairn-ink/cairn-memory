@@ -237,11 +237,15 @@ export function createPostgresRawPorts(options) {
             if (stored) {
               /** @type {Set<string>} */
               const blankIds = new Set();
+              /** @type {Set<string>} */
+              const nonEmptyPairs = new Set();
               for (const { id, content } of stored) {
                 if (content === "") blankIds.add(id);
+                else nonEmptyPairs.add(JSON.stringify([id, content]));
               }
               for (const message of batch) {
-                if (blankIds.has(message.id)) message.content = "";
+                const { id, content } = message;
+                if (blankIds.has(id) && !nonEmptyPairs.has(JSON.stringify([id, content]))) message.content = "";
               }
             }
             await blankForgottenMessages(query, capture, batch);
