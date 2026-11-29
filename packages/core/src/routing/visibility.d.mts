@@ -57,7 +57,34 @@ export type DocumentCardVisibility =
  * For erasure, definiteOnly classifies correction-only and indeterminate verdicts as uncertain. Supply a null
  * sourceWithheld or an unknown memory state when that withholding evidence is indeterminate.
  */
-export declare function documentCardVisible(input: DocumentCardVisibilityInput, options?: { definiteOnly?: boolean }): Promise<DocumentCardVisibility>;
+export type DocumentCardVisibilityRequest = Pick<DocumentCardVisibilityInput,
+  "requestedScope" | "textFacts" | "fingerprintKey" | "legacyFingerprint" | "containmentThreshold">;
+
+declare const preparedVisibility: unique symbol;
+export interface PreparedDocumentCardVisibility {
+  readonly [preparedVisibility]: true;
+}
+
+declare const fingerprintCache: unique symbol;
+export interface DocumentCardFingerprintCache {
+  readonly [fingerprintCache]: true;
+}
+
+export interface DocumentCardVisibilityOptions {
+  definiteOnly?: boolean;
+  prepared?: PreparedDocumentCardVisibility;
+  fingerprints?: DocumentCardFingerprintCache;
+}
+
+/** Prepares the facts from one stable request snapshot for repeated card checks. */
+export declare function prepareDocumentCardVisibility(request: DocumentCardVisibilityRequest): PreparedDocumentCardVisibility;
+/** Creates an engine-owned LRU of fingerprint passages. The default capacity is 10,000. */
+export declare function createDocumentCardFingerprintCache(options?: { maxEntries?: number }): DocumentCardFingerprintCache;
+export declare function documentCardVisible(input: DocumentCardVisibilityInput, options?: DocumentCardVisibilityOptions): Promise<DocumentCardVisibility>;
+export declare namespace documentCardVisible {
+  /** @internal Binds a visibility batch to one request's facts. */
+  function forRequest(): (input: DocumentCardVisibilityInput) => Promise<DocumentCardVisibility>;
+}
 
 export type DocumentCardRowDropReason = DocumentCardHiddenReason | "invalid_ref" | "load_failed" | "missing_input";
 

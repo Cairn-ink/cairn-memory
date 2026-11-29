@@ -12,7 +12,7 @@ import { memoryCorrectionEvidence, readFacts, scopedSuppression } from "./suppre
 
 /** @import { RawSpanFact, StoredFact, TextFact } from "@cairn-ink/core" */
 /** @import { DocumentCardAmendment, DocumentCardSourceMessage, ItemRef, RetrievalScope, Scope, StoredDocumentCardRecord, Tx } from "@cairn-ink/core/ports" */
-/** @import { DocumentCardMemoryState, DocumentCardVisibilityInput } from "../../core/src/routing/visibility.mjs" */
+/** @import { DocumentCardMemoryState, DocumentCardVisibilityInput } from "@cairn-ink/core/routing" */
 /** @import { CardWrite } from "./document-card-rows.mjs" */
 /** @import { Connection } from "./storage-values.mjs" */
 /** @import { SessionHasher } from "./suppressions.mjs" */
@@ -140,7 +140,7 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
   }
 
   return {
-    fileable: fileableCard,
+    fileableBatch,
     /** @param {Connection} db @param {Scope} scope */
     inputReader(db, scope) {
       const { policy, withheld, memoryState } = sources(db, scope);
@@ -280,18 +280,20 @@ export async function visibleCardRefs(load, tx, selection, refs) {
     const selected = refs.filter(ref => ref.type === "card" && ref.namespace === namespace);
     if (!selected.length) continue;
     const inputs = await load(tx, { owner: selection.owner, namespace }, selected);
+    const check = documentCardVisible.forRequest();
     for (const [i, evidence] of inputs.entries()) {
       if (evidence && (!selection.clients || (evidence.card.sourceMessage && selection.clients.includes(evidence.card.sourceMessage.client))) &&
-          (await documentCardVisible(evidence)).visible) visible.push(selected[i]);
+          (await check(evidence)).visible) visible.push(selected[i]);
     }
   }
   return visible;
 }
 
-/** @param {DocumentCardVisibilityInput | null} input @param {CardWrite} card */
-async function fileableCard(input, card) {
-  return input !== null && card.stale.length === 0 && card.sourceMemories.every(({ id, revision }) => {
+function fileableBatch() {
+  const check = documentCardVisible.forRequest();
+  /** @param {DocumentCardVisibilityInput | null} input @param {CardWrite} card */
+  return async (input, card) => input !== null && card.stale.length === 0 && card.sourceMemories.every(({ id, revision }) => {
     const memory = input.memoryStates.get(id);
     return memory?.status === "visible" && memory.revision === revision;
-  }) && (await documentCardVisible(input)).visible;
+  }) && (await check(input)).visible;
 }

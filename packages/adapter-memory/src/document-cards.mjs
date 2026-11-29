@@ -1,6 +1,7 @@
 import { allDigests, coreDigest, CoreError, compareUtf8 } from "@cairn-ink/core";
-import { DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardVisible } from "@cairn-ink/core/routing";
+import { DOCUMENT_CARD_SEARCH_TEXT_VERSION } from "@cairn-ink/core/routing";
 import { hasReplacedCitation, memoryCorrectionEvidence } from "./privacy.mjs";
+import { createCardVisibility } from "./retrieval.mjs";
 import { dropCardMemberships, dropCardPlacement } from "./topics.mjs";
 import { recordCardWrite } from "./unit-of-work.mjs";
 import { copyScope, readEmbedding, snapshotArray, validateCardId, validateTime, writeNamespace, writeTime } from "./validation.mjs";
@@ -191,13 +192,14 @@ export function createForgottenReceiptCheck(matchFacts, ringKeys) {
  * @param {ReturnType<typeof createForgottenReceiptCheck>} forgottenReceiptCheck
  * @returns {DocumentCardStore<StoredDocumentCardRecord>} */
 export function createDocumentCardStore(port, now, buildVisibilityInput, amendmentWithheld, searchEnabled, forgottenReceiptCheck) {
-  /** @param {Tx} tx @param {State} state @param {Scope} scope @param {CardEntry | undefined} entry */
-  async function readStoredCard(tx, state, scope, entry) {
+  const cardVisible = createCardVisibility(buildVisibilityInput);
+  /** @param {Tx} tx @param {State} state @param {Scope} scope @param {CardEntry | undefined} entry
+   * @param {ReturnType<typeof cardVisible.forScope>} [check] */
+  async function readStoredCard(tx, state, scope, entry, check) {
     const card = entry?.card;
     if (!card || hasFutureCitation(state, scope.namespace, card.sourceMemories)) return null;
     if (hasReplacedCitation(state, card)) {
-      const input = await buildVisibilityInput(tx, state, scope, card);
-      if (!input || !(await documentCardVisible(input)).visible) return null;
+      if (check ? !await check(card) : !await cardVisible(tx, state, scope, card)) return null;
     } else {
       const checkReceipt = forgottenReceiptCheck(state, scope);
       if (checkReceipt) {
@@ -419,7 +421,8 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
     async list(tx, scope) {
       return port(tx, scope, false, async state => {
         const entries = state.documentCards.get(scope.namespace)?.values() ?? [];
-        const cards = await Promise.all(Array.from(entries, entry => readStoredCard(tx, state, scope, entry)));
+        const check = cardVisible.forScope(tx, state, scope);
+        const cards = await Promise.all(Array.from(entries, entry => readStoredCard(tx, state, scope, entry, check)));
         return cards.filter(card => card !== null);
       });
     },

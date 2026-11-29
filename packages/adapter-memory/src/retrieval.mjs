@@ -148,10 +148,11 @@ export function createCardVisibilityInputs(matchFacts, keys, rawSourceVisible, r
 
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {CardWrite} card
    * @param {boolean} [requireRaw] @param {State["facts"]} [purgeFacts]
+   * @param {ReturnType<ReturnType<typeof createFactMatcher>>} [sharedPolicy]
    * @returns {Promise<DocumentCardVisibilityInput | null>} */
-  async function cardVisibilityInput(tx, state, scope, card, requireRaw = false, purgeFacts) {
+  async function cardVisibilityInput(tx, state, scope, card, requireRaw = false, purgeFacts, sharedPolicy) {
     const definiteOnly = purgeFacts !== undefined;
-    const policy = matchFacts(purgeFacts ?? state.facts, scope, state.forgottenSources);
+    const policy = sharedPolicy ?? matchFacts(purgeFacts ?? state.facts, scope, state.forgottenSources);
     const rows = state.rows.get(scope.namespace);
     const checkReceipt = definiteOnly ? undefined : forgottenReceiptCheck?.(state, scope);
     /** @type {Map<string, DocumentCardMemoryState>} */
@@ -250,16 +251,38 @@ export function createCardVisibilityInputs(matchFacts, keys, rawSourceVisible, r
     }
     return matched;
   }
-  return { cardVisibilityInput, amendmentWithheld };
+  /** @param {Tx} tx @param {State} state @param {Scope} scope */
+  function forScope(tx, state, scope) {
+    /** @type {ReturnType<ReturnType<typeof createFactMatcher>> | undefined} */
+    let policy;
+    /** @param {CardWrite} card @param {boolean} [requireRaw] */
+    return (card, requireRaw) => cardVisibilityInput(tx, state, scope, card, requireRaw, undefined,
+      policy ??= matchFacts(state.facts, scope, state.forgottenSources));
+  }
+
+  return { cardVisibilityInput: Object.assign(cardVisibilityInput, { forScope }), amendmentWithheld };
 }
 
 /** @param {ReturnType<typeof createCardVisibilityInputs>["cardVisibilityInput"]} buildInput */
 export function createCardVisibility(buildInput) {
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {CardWrite} card @param {boolean} [requireRaw] */
-  return async (tx, state, scope, card, requireRaw) => {
+  async function visible(tx, state, scope, card, requireRaw) {
     const input = await buildInput(tx, state, scope, card, requireRaw);
     return input !== null && (await documentCardVisible(input)).visible;
-  };
+  }
+
+  /** @param {Tx} tx @param {State} state @param {Scope} scope */
+  function forScope(tx, state, scope) {
+    const inputFor = buildInput.forScope(tx, state, scope);
+    const check = documentCardVisible.forRequest();
+    /** @param {CardWrite} card @param {boolean} [requireRaw] */
+    return async (card, requireRaw) => {
+      const input = await inputFor(card, requireRaw);
+      return input !== null && (await check(input)).visible;
+    };
+  }
+
+  return Object.assign(visible, { forScope });
 }
 
 /** @param {Parameters<typeof createRetrievalPorts>[0]} port
@@ -271,11 +294,11 @@ export function createDocumentCardCandidates(port, cardVisible) {
   async function visibleCards(tx, state, { owner, namespaces, clients, window }) {
     const rows = [];
     for (const namespace of namespaces) {
-      const scope = { owner, namespace };
+      const visible = cardVisible.forScope(tx, state, { owner, namespace });
       for (const [id, { card, embedding, createdAtMs, updatedAtUs }] of state.documentCards.get(namespace) ?? []) {
         if (!card || !withinWindow(window, card.date) ||
             (clients && (!card.sourceMessage || !clients.includes(card.sourceMessage.client))) ||
-            !await cardVisible(tx, state, scope, card, true)) continue;
+            !await visible(card, true)) continue;
         /** @type {ItemRef} */
         const ref = { type: "card", id, namespace };
         rows.push({ ref, card, embedding, updatedAtUs: updatedAtUs ?? BigInt(createdAtMs) * 1000n });
@@ -486,7 +509,8 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
             return rawFence().then(raw => [...visible, ...raw]);
           }
           return (async () => {
-            const byNamespace = policies(state, selection);
+            const byNamespace = new Map(selection.namespaces.map(namespace =>
+              [namespace, cardVisible.forScope(tx, state, { owner: tx.owner, namespace })]));
             const visible = [];
             for (const ref of references) {
               if (ref.type === "memory") {
@@ -494,9 +518,10 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
                 for (const { ref: shown } of visibleRefs(state, selection, [ref], includeHistorical)) visible.push(shown);
               } else if (ref.type === "card") {
                 const { namespace, id } = ref;
-                if (!byNamespace.get(namespace)) continue;
+                const check = byNamespace.get(namespace);
+                if (!check) continue;
                 const card = state.documentCards.get(namespace)?.get(id)?.card;
-                if (card && await cardVisible(tx, state, { owner: tx.owner, namespace }, card)) visible.push(ref);
+                if (card && await check(card)) visible.push(ref);
               }
             }
             if (!rawFence) return visible;
