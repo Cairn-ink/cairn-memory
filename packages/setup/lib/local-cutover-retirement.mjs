@@ -1,6 +1,7 @@
 import { basename, dirname, join } from 'node:path';
 import { cutoverRefusal as refuse, exchange, localCutoverExclusion, withColdStoreLease } from './local-cutover-lease.mjs';
 import { parseStrictJSON, removeCutoverDirectory } from './local-descriptor.mjs';
+import { captureTargetFor } from './local-cutover-journal.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 
 const { privateList, privateRead, privateRemove, privateWrite, syncDirectory } = await cutoverImport('state');
@@ -13,10 +14,11 @@ const tombstone = 'Cairn local store migrated. This path is retired.\n';
 const inode = info => info && [info.dev, info.ino].join(':');
 const fenceState = { privateList, privateRead, privateWrite };
 
-// True while the registered legacy path is still a store (not the tombstone)
-// and no retired copy exists: retirement has not started, so rollback can.
+// True while confirmation has not touched the stores: no activation target is
+// published (it precedes every client switch), no retired copy exists, and the
+// registered legacy path is still a store rather than the tombstone.
 export function legacySourceRetained(cutover) {
-  if (entry(retiredFor(cutover))) return false;
+  if (entry(captureTargetFor(cutover.sourcePath, cutover.attemptId)) || entry(retiredFor(cutover))) return false;
   const info = entry(cutover.sourcePath);
   return !!info?.isFile() && Number(info.size) !== Buffer.byteLength(tombstone);
 }

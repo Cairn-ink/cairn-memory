@@ -118,9 +118,11 @@ export async function rawLocal(options, selection, detection, context) {
     const receipt = current.clients[selection.client ?? Object.keys(current.clients).find(client => current.clients[client])];
     let vector = receipt.vector;
     if (active) {
-      const { activeCutoverTarget } = await import('./local-cutover-command.mjs');
+      const { activeCutoverTarget, pendingCutover } = await import('./local-cutover-command.mjs');
       const target = await activeCutoverTarget(detection.root, current).catch(() => undefined);
-      if (!target || !current.node) throw new SetupError('local_recovery_required', 2);
+      // A cutover prepared after the unlocked check above is refused the same way.
+      if (!target) throw new SetupError(await pendingCutover(detection.root, current) ?? 'local_recovery_required', 2);
+      if (!current.node) throw new SetupError('local_recovery_required', 2);
       vector = { ...vector, node: current.node, databasePath: target, engineId: current.migration.targetEngineId };
     }
     const [executable, ...flags] = vectorArguments(detection.root, vector);
