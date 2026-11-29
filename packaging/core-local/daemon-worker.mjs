@@ -10,6 +10,7 @@ import { daemonMonotonicMs, localProcessIdentity, startAwareAlive } from '../../
 import { authenticateServer, DAEMON_LIVENESS_FRAME, DAEMON_LIVENESS_MS, frameGuard, queuedBytes, QUEUE_BYTES, requestLedger } from '../../adapters/mcp/local-daemon-wire.mjs';
 import { assertActiveAuthority, managedGeneration } from './daemon-authority.mjs';
 import { serveStdio } from './host.mjs';
+import { truncateWal } from './wal-checkpoint.mjs';
 
 async function reap(directory, paths, live, predecessor) {
   const text = await readPrivate(directory, paths.ready, { fileClass: 'descriptor', missing: true });
@@ -67,7 +68,25 @@ async function run(args) {
   });
 }
 
-function sharedStorage(authorize) {
+// Truncate without SQLite's synchronous busy wait, which would block every
+// session's heartbeat in this process. Retry for the same 5 s budget, yielding
+// between attempts; a store still busy then fails this acknowledgement.
+async function checkpointWal(database) {
+  const deadline = performance.now() + 5000;
+  for (;;) {
+    try { return await truncateWal(database); }
+    catch (error) {
+      // SQLITE_BUSY (5) or SQLITE_LOCKED (6) can also surface as an error without a busy timeout.
+      const busy = error.code === 'storage_busy' || [5, 6].includes(error.errcode & 0xff);
+      if (!busy || performance.now() + 25 >= deadline) throw error;
+      await new Promise(resolve => setTimeout(resolve, 25));
+      // A late timer must not start an attempt past the budget either.
+      if (performance.now() >= deadline) throw error;
+    }
+  }
+}
+
+function sharedStorage(authorize, database) {
   let active = 0, becameIdle, checkpoint = Promise.resolve();
   const shared = {
     authorize,
@@ -83,11 +102,16 @@ function sharedStorage(authorize) {
         if (!checkpointAfter) return;
         // Close the writer after a forget before acknowledging it. This
         // checkpoints old SQLite pages while the daemon keeps its sessions.
-        checkpoint = checkpoint.then(async () => {
+        // An in-process session can hold the same file open, so the last close
+        // need not checkpoint: truncate the WAL explicitly, as direct sessions do.
+        const done = checkpoint.then(async () => {
           if (active) await new Promise(resolve => { becameIdle = resolve; });
           await closeRuntime();
+          await checkpointWal(database);
         });
-        await checkpoint;
+        // A failed checkpoint fails this acknowledgement only; later calls go on.
+        checkpoint = done.catch(() => {});
+        await done;
       };
     },
     async close() {
@@ -106,7 +130,7 @@ function sharedStorage(authorize) {
 async function serve(directory, paths, identity, owner, options, authorize) {
   const descriptor = { version: 1, protocol: DAEMON_PROTOCOL, identity, owner,
     incarnation: randomBytes(32).toString('hex'), capability: randomBytes(32).toString('hex'), socket: null };
-  const connections = new Map(), tasks = new Set(), shared = sharedStorage(authorize);
+  const connections = new Map(), tasks = new Set(), shared = sharedStorage(authorize, options.database);
   const codes = [];
   let idle, ticks, closing, drained, reject, startup, tail = Promise.resolve();
   const done = new Promise((resolve, fail) => { drained = resolve; reject = fail; });

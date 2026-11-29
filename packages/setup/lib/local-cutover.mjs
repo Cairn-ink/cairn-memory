@@ -5,7 +5,7 @@ import { atLeast, captureTargetFor, checkpointOf, evidenceKeys, targetFor } from
 import { cutoverRefusal as refuse, localCutoverExclusion, withColdStoreLease } from './local-cutover-lease.mjs';
 import { assertReclaimedMaintenance, backupFor, maintenanceFor, reclaimAttempt, reclaimMaintenance,
   reclaimPastAttempts } from './local-cutover-reclaim.mjs';
-import { abortRetirement, readActivation } from './local-cutover-retirement.mjs';
+import { abortRetirement, assertPrivateCutoverSource, readActivation } from './local-cutover-retirement.mjs';
 import { boundedJSON, canonicalPath, executableFor, ownedDirectory, pidIsDead, readDescriptor, withLocalLock,
   writeDescriptor } from './local-descriptor.mjs';
 import { checkCoreLocalConfig } from './local-engine.mjs';
@@ -120,6 +120,7 @@ async function prepare(root, descriptor, maintenance, env, onCheckpoint, onMigra
     await onCheckpoint(state, structuredClone(cutover));
   };
   const recovery = async state => {
+    assertPrivateCutoverSource(path);
     migration.state = 'paused-recovery';
     migration.resumeFrom = state;
     await writeDescriptor(root, descriptor);
@@ -322,12 +323,17 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
       let migration = descriptor.migration;
       if (descriptor.version === 'cairn-local-installation-v2' && !migration?.cutover) throw refuse('cutover_journal_required');
       if (migration?.cutover.aborting || action === 'abort') {
+        // Rollback can restore the bindings without opening the legacy store.
+        // Reclaim and retirement separately validate every artifact they touch.
         if (migration) return abort(root, descriptor, maintenanceFor(root, migration.cutover.id), onCheckpoint, env, context);
         await reclaimPastAttempts(root, descriptor.database.path, null, onCheckpoint);
         return { state: 'aborted' };
       }
       const releaseAction = action === 'prepare-activation' || action === 'confirm-activation';
       const receipt = migration ? await readActivation(maintenanceFor(root, migration.cutover.id), migration.cutover) : null;
+      const { engine, database: { path } } = descriptor;
+      if (basename(path).startsWith('.cairn-cutover-')) throw refuse('cutover_unsafe_path');
+      assertPrivateCutoverSource(path, migration?.cutover, receipt);
       let assertSourceContents;
       let consent;
       if (receipt && action !== 'confirm-activation') throw refuse('cutover_activation_pending');
@@ -349,19 +355,18 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
         const { hasCaptureActivation } = await import('./local-cutover-activation.mjs');
         if (await hasCaptureActivation(maintenanceFor(root, migration.cutover.id))) throw refuse('cutover_capture_active');
       }
-      const { engine, database } = descriptor;
-      const executable = executableFor(root, engine.id), path = database.path;
+      const executable = executableFor(root, engine.id);
       if (migration?.cutover.reclaiming) {
         await finishRollback(root, descriptor, maintenanceFor(root, migration.cutover.id), onCheckpoint);
       }
       await reclaimPastAttempts(root, path, migration?.cutover, onCheckpoint);
-      if (!entry(executable) || !entry(path) || await canonicalPath(executable) !== executable || await canonicalPath(path) !== path ||
-          basename(path).startsWith('.cairn-cutover-')) throw refuse('cutover_unsafe_path');
+      if (!entry(executable) || await canonicalPath(executable) !== executable) throw refuse('cutover_unsafe_path');
       const targetEngineId = manifest?.engineId;
       if (migration && migration.targetEngineId !== targetEngineId) throw refuse('cutover_candidate_changed');
       await stageCandidate?.({ descriptor, updateChild });
       await checkCoreLocalConfig({ appDirectory: join(root, 'engine', targetEngineId ?? '', 'app'),
         manifest, engineId: targetEngineId, node: descriptor.node });
+      assertPrivateCutoverSource(path, migration?.cutover, receipt);
       if (!migration) {
         const id = randomUUID();
         const cutover = { id, attemptId: id, sourcePath: path, targetPath: targetFor(path, id),
@@ -370,6 +375,7 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
         migration = descriptor.migration = { state: 'staged', sourceEngineId: engine.id, targetEngineId, cutover };
         await writeDescriptor(root, descriptor);
         await onCheckpoint('staged', structuredClone(cutover));
+        assertPrivateCutoverSource(path);
       }
       const maintenance = maintenanceFor(root, migration.cutover.id);
       await ensureMaintenance(root, maintenance);
