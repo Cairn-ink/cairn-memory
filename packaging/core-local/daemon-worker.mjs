@@ -10,6 +10,7 @@ import { daemonMonotonicMs, localProcessIdentity, startAwareAlive } from '../../
 import { authenticateServer, DAEMON_LIVENESS_FRAME, DAEMON_LIVENESS_MS, frameGuard, queuedBytes, QUEUE_BYTES, requestLedger } from '../../adapters/mcp/local-daemon-wire.mjs';
 import { assertActiveAuthority, managedGeneration } from './daemon-authority.mjs';
 import { serveStdio } from './host.mjs';
+import { truncateWal } from './wal-checkpoint.mjs';
 
 async function reap(directory, paths, live, predecessor) {
   const text = await readPrivate(directory, paths.ready, { fileClass: 'descriptor', missing: true });
@@ -67,7 +68,7 @@ async function run(args) {
   });
 }
 
-function sharedStorage(authorize) {
+function sharedStorage(authorize, database) {
   let active = 0, becameIdle, checkpoint = Promise.resolve();
   const shared = {
     authorize,
@@ -83,11 +84,16 @@ function sharedStorage(authorize) {
         if (!checkpointAfter) return;
         // Close the writer after a forget before acknowledging it. This
         // checkpoints old SQLite pages while the daemon keeps its sessions.
-        checkpoint = checkpoint.then(async () => {
+        // An in-process session can hold the same file open, so the last close
+        // need not checkpoint: truncate the WAL explicitly, as direct sessions do.
+        const done = checkpoint.then(async () => {
           if (active) await new Promise(resolve => { becameIdle = resolve; });
           await closeRuntime();
+          await truncateWal(database, { wait: true });
         });
-        await checkpoint;
+        // A failed checkpoint fails this acknowledgement only; later calls go on.
+        checkpoint = done.catch(() => {});
+        await done;
       };
     },
     async close() {
@@ -106,7 +112,7 @@ function sharedStorage(authorize) {
 async function serve(directory, paths, identity, owner, options, authorize) {
   const descriptor = { version: 1, protocol: DAEMON_PROTOCOL, identity, owner,
     incarnation: randomBytes(32).toString('hex'), capability: randomBytes(32).toString('hex'), socket: null };
-  const connections = new Map(), tasks = new Set(), shared = sharedStorage(authorize);
+  const connections = new Map(), tasks = new Set(), shared = sharedStorage(authorize, options.database);
   const codes = [];
   let idle, ticks, closing, drained, reject, startup, tail = Promise.resolve();
   const done = new Promise((resolve, fail) => { drained = resolve; reject = fail; });

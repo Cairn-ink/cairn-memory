@@ -164,7 +164,7 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
   // The engine serves MCP in-process when injected Node or loader settings
   // would otherwise reach the shared daemon (daemon-entry.mjs daemonSkipped).
   if ((context.platform ?? process.platform) === 'linux' && daemonInjection(context.env ?? process.env)) {
-    write.literal('MCP serves in-process (daemon skipped: daemon_node_injection)');
+    write.literal('MCP clients started with this environment are served in-process (daemon skipped: daemon_node_injection)');
   }
   for (const [client, label] of [['claude', 'Claude Code'], ['codex', 'Codex']]) {
     const journal = await optionalJSON(join(current.maintenance, `capture-${client}.json`));
