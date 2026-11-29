@@ -47,6 +47,27 @@ export async function activeCutoverTarget(root, descriptor) {
   return (await installedCutoverState(root, descriptor))?.target;
 }
 
+// The refusal key for commands that need the active store while a cutover is
+// verified, or its prepare was interrupted, and confirmation has not started:
+// no activation receipt, no capture activation, no published activation
+// target (it precedes every client switch) and the legacy store unretired.
+// Any other state keeps the recovery refusal, so --abort is never suggested
+// once confirmation has begun, even if its receipt was lost.
+export async function pendingCutover(root, descriptor) {
+  try {
+    const state = await installedCutoverState(root, descriptor);
+    if (!state || state.state === 'active' || state.canResumeConfirm || state.cutover.aborting) return null;
+    const [{ hasCaptureActivation }, { legacySourceRetained }] = await Promise.all([
+      import('./local-cutover-activation.mjs'), import('./local-cutover-retirement.mjs'),
+    ]);
+    if (await hasCaptureActivation(state.maintenance) || !legacySourceRetained(state.cutover)) return null;
+    const step = descriptor.migration.state;
+    if (step === 'verified') return 'local_cutover_pending';
+    if (['staged', 'quiesced', 'backup-proved', 'migrated'].includes(step)) return 'local_cutover_interrupted';
+    return null;
+  } catch { return null; }
+}
+
 // macOS has no local daemon: each session runs its own stdio engine, and the
 // daemon command reports the platform instead of JSON. Nothing is left to stop.
 export function activeDaemonStopped(result) {
@@ -58,7 +79,7 @@ export function activeDaemonStopped(result) {
 
 export async function runActiveDaemon(action, root, descriptor) {
   const target = await activeCutoverTarget(root, descriptor).catch(() => undefined);
-  if (!target) throw new SetupError('local_recovery_required', 2);
+  if (!target) throw new SetupError(await pendingCutover(root, descriptor) ?? 'local_recovery_required', 2);
   try {
     const { runDaemonCommand } = await cutoverImport('liveness');
     let stdout = '';
