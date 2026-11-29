@@ -238,6 +238,13 @@ test("a keyed memory forget leaves an unrelated visible turn eligible", migratio
   const saved = await f.service.save(f.scope, "A violet scarf hangs beside the service entrance.",
     { kind: "mcp", client: null, sessionId: null }, "fact");
   assert.equal(saved.status, "saved");
+  // Save embeds normalized text, which misses the shared fixture's mixed-case check.
+  // Give this unrelated memory an embedding orthogonal to the capture memories.
+  const vector = Array(1536).fill(0);
+  vector[1] = 1;
+  const updated = await f.pool.query("UPDATE memories SET embedding = $3::vector WHERE user_id = $1 AND id = $2",
+    [f.scope.owner, saved.item.id, JSON.stringify(vector)]);
+  assert.equal(updated.rowCount, 1);
   await f.forget(saved.item.id);
   const { rows: [fact] } = await f.pool.query(`SELECT mode, key_id FROM core_suppression_facts
     WHERE user_id = $1 AND kind = 'text' AND origin = 'forget'`, [f.scope.owner]);
