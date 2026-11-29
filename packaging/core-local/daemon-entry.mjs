@@ -143,15 +143,34 @@ export async function readManagedModelConsent(options) {
   }
 }
 
+// The shared daemon never inherits injected Node or loader settings. A client
+// whose own environment or flags carry them is served in-process instead, as
+// 0.6.12 did, with the same engine and store. Checked before stdin is read, so
+// the in-process server receives every request.
+const DAEMON_EXEC_ARGV = ['--no-warnings', '--experimental-sqlite'];
+function daemonSkipped() {
+  try { selectedEnvironment(undefined, { providerKeys: false }); }
+  catch (error) {
+    if (error.code === 'daemon_node_injection') return error.code;
+    throw error;
+  }
+  return process.execArgv.some(arg => !DAEMON_EXEC_ARGV.includes(arg)) ? 'daemon_node_injection' : null;
+}
+
 export async function serveManaged(args, options) {
   try {
-    const environment = selectedEnvironment(undefined, { providerKeys: false });
+    const skipped = daemonSkipped();
+    const environment = skipped ? undefined : selectedEnvironment(undefined, { providerKeys: false });
     const generation = managedGeneration();
     const { modelConsent } = await assertActiveAuthority(generation, options, { modelConsent: true });
     if (modelConsent && !documentCardsReady) throw refuse('daemon_configuration');
     const readKey = () => localModelKey(process.env);
     const keyed = modelConsent && !!readKey();
     if (process.platform === 'darwin' || keyed) return await serveDirect(options, keyed ? readKey : undefined);
+    if (skipped) {
+      process.stderr.write('cairn_daemon_fallback:' + skipped + '\n');
+      return await serveDirect(options);
+    }
     const result = await forwardStdio(args, () => connect(args, options, generation, environment));
     const code = result?.refused ?? result;
     if (code) throw refuse(code);

@@ -43,6 +43,9 @@ async function installedCutoverState(root, descriptor) {
   canResumeConfirm: (!!receipt || cutover.aborting) && receipt?.phase !== 'active', maintenance, cutover, target };
 }
 
+const injectionNames = ['NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH'];
+const daemonInjection = env => injectionNames.some(name => typeof env[name] === 'string' && env[name] !== '');
+
 export async function activeCutoverTarget(root, descriptor) {
   return (await installedCutoverState(root, descriptor))?.target;
 }
@@ -158,6 +161,11 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
   if (retryPrepare && current.state === 'verified' && !await checkSetupProvider(root, descriptor, context, requestModel)) return 2;
   write.literal(lines[current.state]);
   if (current.state !== 'active') return current.state === 'paused' ? 2 : 0;
+  // The engine serves MCP in-process when injected Node or loader settings
+  // would otherwise reach the shared daemon (daemon-entry.mjs daemonSkipped).
+  if ((context.platform ?? process.platform) === 'linux' && daemonInjection(context.env ?? process.env)) {
+    write.literal('MCP serves in-process (daemon skipped: daemon_node_injection)');
+  }
   for (const [client, label] of [['claude', 'Claude Code'], ['codex', 'Codex']]) {
     const journal = await optionalJSON(join(current.maintenance, `capture-${client}.json`));
     if (journal?.attempt !== current.cutover.attemptId ||
