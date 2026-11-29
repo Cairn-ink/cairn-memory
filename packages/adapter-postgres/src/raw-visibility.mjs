@@ -1,5 +1,5 @@
 import {
-  allDigests, coreDigest, factHidesRow, legacyExactMac, passageShingles, PRIVACY_REDACTION_VERSIONS, redactV1,
+  allDigests, CoreError, coreDigest, factHidesRow, isCoreError, legacyExactMac, passageShingles, PRIVACY_REDACTION_VERSIONS, redactV1,
 } from "../../core/src/index.mjs";
 import { normalizeForHash, prepareCoreText } from "../../core/src/privacy/text.mjs";
 import { forgetPassageMatcher, MAX_LEGACY_PASSAGE_SENTENCES } from "../../core/src/privacy/legacy-passages.mjs";
@@ -41,8 +41,8 @@ function exceedsSentenceCap(content) {
 }
 
 /** @param {Scope} scope @param {readonly StoredFact[]} facts
- * @param {Pick<RawReadOptions, "fingerprintKeys" | "hashSessionKey">} options */
-export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys }) {
+ * @param {Pick<RawReadOptions, "fingerprintKeys" | "hashSessionKey"> & {throwOnKeyFailure?: boolean}} options */
+export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOnKeyFailure }) {
   const { owner } = scope;
   const policy = { hashSessionKey };
   const textFacts = facts.filter(({ fact }) => fact.kind === "text");
@@ -50,20 +50,25 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
   const spans = facts.some(({ fact }) => fact.kind === "rawSpan");
   const hasHostedMac = textFacts.some(({ fact }) =>
     fact.kind === "text" && fact.text.digests.some(digest => digest.alg === "hmac" && digest.pipeline === "hosted-v1"));
-  const passage = forgetPassageMatcher(scope, textFacts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []));
+  const texts = textFacts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
+  const passage = forgetPassageMatcher(scope, texts);
+  /** @type {ReturnType<typeof forgetPassageMatcher>} */
+  let positivePassage;
   const needsSentenceCap = !passage && textFacts.some(({ fact }) =>
     fact.origin === "forget" && fact.owner === owner && (fact.namespace ?? null) === scope.namespace);
   /** @type {Promise<readonly FingerprintKey[]> | undefined} */
   let keys;
 
   /** @param {Pick<RawSegment, "client" | "sessionId" | "messageId" | "content" | "occurredAtMs">} segment
+   * @param {boolean} [positiveOnly]
    * @returns {Promise<"visible" | "withheld" | "unavailable">}
    */
-  return async function verdict({ client, sessionId, messageId, content, occurredAtMs }) {
+  return async function verdict({ client, sessionId, messageId, content, occurredAtMs }, positiveOnly = false) {
     /** @type {FactMatchRow} */
     const row = { type: "raw", scope, source: {
       client, sessionId, occurredAtMs: occurredAtMs === null ? null : Math.floor(occurredAtMs),
     }, sessionKeyHash: "", messageKey: messageId, startUtf16: 0, endUtf16: content.length };
+    let readingKeys = false;
     try {
       if (spans) row.sessionKeyHash = hashSessionKey?.(client, sessionId) ?? "";
       for (const fact of otherFacts) {
@@ -73,7 +78,9 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
       if (!textFacts.length) return "visible";
       if (content.length > MAX_MESSAGE_UNITS) return "unavailable";
       const digests = await allDigests(content);
+      readingKeys = true;
       const activeKeys = await (keys ??= Promise.resolve(fingerprintKeys?.(owner) ?? []));
+      readingKeys = false;
       const legacyPassages = new Map([redactV1(content), redactV1(content.normalize("NFKC"))]
         .map(text => [normalizeForHash(text), text]));
       for (const key of activeKeys) {
@@ -100,7 +107,10 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
         if (exact !== false) return exact === true ? "withheld" : "unavailable";
         if (!rowShingles) continue;
         const key = activeKeys.find(({ id }) => id === fact.text.keyId);
-        if (!key) return "unavailable";
+        if (!key) {
+          if (throwOnKeyFailure && !positiveOnly) throw new CoreError("fingerprint_unavailable");
+          return "unavailable";
+        }
         let values = shingles.get(key.id);
         if (!values) {
           values = await Promise.all([...passages.values()].map(text => passageShingles(text, key, HOSTED_FINGERPRINT_LABELS)));
@@ -111,9 +121,13 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
           if (match !== false) return match === true ? "withheld" : "unavailable";
         }
       }
-      if (passage?.(content)) return "withheld";
+      const matchPassage = positiveOnly && passage
+        ? (positivePassage ??= forgetPassageMatcher(scope, texts, { failClosed: false })) : passage;
+      if (matchPassage?.(content)) return "withheld";
       return needsSentenceCap && exceedsSentenceCap(content) ? "unavailable" : "visible";
-    } catch {
+    } catch (error) {
+      if (throwOnKeyFailure && !positiveOnly &&
+          (readingKeys || (isCoreError(error) && error.code === "fingerprint_unavailable"))) throw error;
       return "unavailable";
     }
   };
