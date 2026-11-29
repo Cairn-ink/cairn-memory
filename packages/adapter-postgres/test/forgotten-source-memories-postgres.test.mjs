@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { capabilities } from "@cairn-ink/core";
@@ -9,7 +10,11 @@ import {
 } from "../src/index.mjs";
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 
-forgottenSourceTests((name, fn) => test(name, migrationDbTest, fn), async t => {
+const overLimitEditCase = "service Raw import keeps citing memories visible when an edit withholds an over-limit turn";
+const skipReason = "Postgres withholds over-cap turns when any forget fact exists, so citing memories are hidden (Rule A); covered by a Postgres-specific test.";
+const sharedCases = [];
+
+forgottenSourceTests((name, fn) => sharedCases.push({ name, fn }), async t => {
   const { pool, source } = await migrationDatabase(t);
   const uow = createPostgresUnitOfWork(source);
   const seededOwners = new Set();
@@ -53,3 +58,10 @@ forgottenSourceTests((name, fn) => test(name, migrationDbTest, fn), async t => {
     dimensions: 1536,
   };
 });
+
+assert.equal(sharedCases.filter(({ name }) => name === overLimitEditCase).length, 1,
+  `Expected exactly one shared case named "${overLimitEditCase}"`);
+for (const { name, fn } of sharedCases) {
+  const options = name === overLimitEditCase ? { ...migrationDbTest, skip: skipReason } : migrationDbTest;
+  test(name, options, fn);
+}

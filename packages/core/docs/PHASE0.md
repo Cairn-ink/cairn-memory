@@ -1720,3 +1720,6 @@ forget-only verdict. If no row is archived at that address, a submitted copy
 denies the address if its position is in the caller's `forgotten` list or
 its content matches forget-origin text, including when another rule also
 refused the copy. An `unavailable` forget-only verdict also denies.
+When any forget fact exists, Postgres withholds turns over the 2,000-sentence
+cap and records a source denial, hiding memories that cite those turns without
+purging any data.

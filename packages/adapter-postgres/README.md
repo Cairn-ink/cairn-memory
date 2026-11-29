@@ -105,6 +105,8 @@ for forget-origin facts. A withheld or unavailable verdict denies the source.
 For a tuple with an archived Raw row, that row supplies the verdict. A retained
 outbox copy can supply it when the archived row is absent.
 
+On hosted Cairn, if you have forgotten anything, a very long imported conversation turn (over 2,000 sentences) is kept hidden, and so are memories saved from that turn.
+
 After applying migration 0028, run the reconciliation job from the adapter's
 checkout. Pass a host configuration module that exports `source` (the
 `ConnectionSource`), `fingerprintKeys` (the Raw read provider on keyed

@@ -13,6 +13,7 @@ import { memoryReceiptSourcesSql, readReceipts } from "../src/memory-rows.mjs";
 import { copyWithheldPositions } from "../src/raw-import.mjs";
 import { CHECK_LINEAGE, LEGACY_EVENTS } from "../src/raw-lineage-query.mjs";
 import { LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT } from "../src/statement-batches.mjs";
+import { contextReadStore } from "./memory-context-read-fixture.mjs";
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 
 const sentence = "The archive documents are kept in a wooden cabinet.";
@@ -78,7 +79,7 @@ test("Raw import denies an unarchived caller-forgotten address even when a fence
   assert.equal(expected.length, 0);
 });
 
-async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keyed = false } = {}) {
+async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keyed = false, contextRead = false } = {}) {
   const { pool, source } = await migrationDatabase(t);
   const uow = createPostgresUnitOfWork(source);
   const actions = [];
@@ -102,6 +103,9 @@ async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keye
       (await rawOptions.fingerprintKeys(owner)).map(key => ({ key, pipeline: "core" })) });
     const capture = createPostgresCapturePorts({ ...rawOptions, nearDuplicate: false });
     const suppressions = createPostgresSuppressionStore({ ...readOptions, sessionRefs: "plain", vectorSuppression: true });
+    const candidates = createPostgresMemoryCandidates(readOptions);
+    const reads = createPostgresMemoryReads(rawOptions);
+    const memories = createPostgresMemoryStore({ ...readOptions, nearDuplicate: false });
     Object.assign(fixturePorts, { capture, raw: ports.raw, suppressions });
     return {
       dimensions: 1536,
@@ -109,15 +113,16 @@ async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keye
         name: "postgres",
         capabilities: capabilities({
           embeddingRequiredOnInsert: true, nearDuplicate: false, vectorSuppression: true, semanticRetrieval: true,
-          rawArchive: true, rawWindowHide: true, rawSpans: true, sessionLineage, fingerprintKey: keyed,
+          rawArchive: true, rawWindowHide: true, rawSpans: true, sessionLineage, fingerprintKey: keyed, contextRead,
         }),
         uow,
         suppressions,
         keys: { userKey: async () => key },
-        ...createPostgresMemoryCandidates(readOptions),
-        ...createPostgresMemoryReads(rawOptions),
+        ...candidates,
+        ...reads,
+        ...(contextRead && { contextRead: contextReadStore({ owner, namespace: null }, memories, candidates.lexical, reads.hydrate) }),
         capture,
-        memories: createPostgresMemoryStore({ ...readOptions, nearDuplicate: false }),
+        memories,
         pause: createPostgresPauseStore(),
         sessionLineage: ports.sessionLineage,
         raw: {
@@ -400,6 +405,42 @@ test("Raw import through the public service denies a caller-withheld forgotten p
   assert.deepEqual(await f.storedIds(), [f.controlTurn.id]);
   assert.deepEqual((await f.denials()).map(({ client, session_id, message_id }) => [client, session_id, message_id]),
     [[f.session.client, f.session.sessionId, f.target.id]]);
+  await f.visibility(f.control);
+});
+
+test("service Raw import denies an edit-withheld over-limit turn when an unrelated forget fact exists", migrationDbTest, async t => {
+  const f = await fixture(t, { omittedArchiveIds: ["target"], contextRead: true });
+  const cited = await f.service.read(f.scope, { type: "memory", id: f.ids[0] });
+  const [{ client, sessionId, messageId, role, occurredAtMs }] = cited.receipts;
+  const target = { id: messageId, role, occurredAtMs, content: "Go. ".repeat(2001).trimEnd() };
+  const importTarget = () => f.service.importRawMessages(f.scope, [{ client, sessionId, messages: [target] }]);
+  const withheld = { imported: 0, duplicate: 0, suppressed: 1, invalid: 0 };
+  const retained = async () => (await f.pool.query(`SELECT
+    (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM raw_messages r WHERE r.user_id = $1) AS raw,
+    (SELECT jsonb_agg(e.raw_request ORDER BY e.client, e.event_id) FROM capture_events e WHERE e.user_id = $1) AS outbox,
+    (SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id) FROM memories m WHERE m.user_id = $1) AS memories,
+    (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.memory_id, r.client, r.session_id, r.message_id)
+      FROM core_memory_receipts r WHERE r.user_id = $1) AS receipts`, [f.scope.owner])).rows[0];
+  const before = await retained();
+  assert.deepEqual(before.raw.map(row => row.message_id), ["control"]);
+  assert.ok(JSON.stringify(before.outbox).includes(sentence));
+  assert.equal(before.memories.length, f.ids.length);
+  assert.equal(before.receipts.length, f.ids.length);
+
+  await f.recordText(target.content, "edit");
+  assert.deepEqual(await importTarget(), withheld);
+  assert.deepEqual(await f.denials(), []);
+  assert.deepEqual(await retained(), before);
+  await f.visibility(f.ids);
+
+  await f.recordText(importSentence, "forget");
+  assert.deepEqual(await f.denials(), []);
+  await f.visibility(f.ids);
+
+  assert.deepEqual(await importTarget(), withheld);
+  assert.deepEqual((await f.denials()).map(({ core_namespace, client, session_id, message_id }) =>
+    [core_namespace, client, session_id, message_id]), [[f.scope.namespace, client, sessionId, messageId]]);
+  assert.deepEqual(await retained(), before);
   await f.visibility(f.control);
 });
 
