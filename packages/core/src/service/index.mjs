@@ -37,8 +37,14 @@ function freezeQuantityLedger(quantityLedger) {
   return Object.freeze({ enabled, calendarReading });
 }
 
-/** @param {import("./index.d.mts").MemoryServiceConfig} input */
-function freezeConfig(input) {
+/** @param {object} input @param {string} key */
+function enumerableDataProperty(input, key) {
+  const property = Object.getOwnPropertyDescriptor(input, key);
+  return property?.enumerable && Object.hasOwn(property, "value") ? property : undefined;
+}
+
+/** @param {import("./index.d.mts").MemoryServiceConfig} input @param {boolean} ownConfig */
+function freezeConfig(input, ownConfig) {
   const config = {
     nearDuplicateDistance: NEAR_DUPLICATE_DISTANCE,
     lexicalWeight: FUSION_PRESETS.hosted.lexicalWeight,
@@ -48,6 +54,7 @@ function freezeConfig(input) {
   validateObject(input, [
     ...Object.keys(config), "leaseMs", "deadlines", "documentCards", "quantityLedger", "rawCapture", "explicitWindowFence",
   ]);
+  const cardsProperty = ownConfig ? enumerableDataProperty(input, "documentCards") : undefined;
   const {
     nearDuplicateDistance = config.nearDuplicateDistance,
     lexicalWeight = config.lexicalWeight,
@@ -78,7 +85,8 @@ function freezeConfig(input) {
   if (documentCards !== undefined) {
     const fields = validateObject(documentCards, ["enabled", "amendments", "userProse"]);
     const { enabled, amendments } = fields;
-    const userProse = Object.hasOwn(fields, "userProse") ? fields.userProse : false;
+    const proseProperty = cardsProperty?.value === documentCards ? enumerableDataProperty(fields, "userProse") : undefined;
+    const userProse = proseProperty ? proseProperty.value : false;
     if (typeof enabled !== "boolean" || (amendments !== undefined && typeof amendments !== "boolean") ||
         typeof userProse !== "boolean") {
       throw new CoreError("invalid_input");
@@ -142,6 +150,8 @@ function validateReadRegistration(storage) {
 
 /** @param {import("./index.d.mts").MemoryServiceRegistrationDeps} input */
 function freezeDeps(input) {
+  // The spread can turn a config getter into an own data property.
+  const configProperty = enumerableDataProperty(input, "config");
   const deps = { ...input };
   const { storage, model: configuredModel, embedder: configuredEmbedder, gate, clock, tokens, embedQuery, diagnostics } = deps;
   identifier(storage?.name);
@@ -183,7 +193,9 @@ function freezeDeps(input) {
   assertHostWriteHookCapability(storage.capabilities, storage.hostWriteHookPort);
   const hooks = bindHostWriteHooks(deps.hostWriteHooks, storage.hostWriteHookPort);
   if (hooks) requireMethods(storage.memories, "committedIndexRevision", "readRevision");
-  return Object.freeze({ ...deps, model, embedder, config: freezeConfig(deps.config), hooks });
+  const config = deps.config;
+  const ownConfig = configProperty !== undefined && Object.hasOwn(deps, "config") && configProperty.value === config;
+  return Object.freeze({ ...deps, model, embedder, config: freezeConfig(config, ownConfig), hooks });
 }
 
 /** @param {import("./index.d.mts").KeylessMemoryServiceDeps["storage"] | import("./index.d.mts").MemoryServiceDeps["storage"]} storage

@@ -39,7 +39,8 @@ function structuredReason(content) {
  * @returns {import("./index.mjs").DocumentRoutingDecision}
  */
 export function routeDocumentMessages(messages, options = {}) {
-  const userProse = Object.hasOwn(options, "userProse") ? options.userProse : false;
+  const property = Object.getOwnPropertyDescriptor(options, "userProse");
+  const userProse = property?.enumerable && Object.hasOwn(property, "value") && property.value === true;
   /** @type {import("./index.mjs").DocumentRouteChoice[][]} */
   const groups = [[], [], []];
   let extractOnly = 0;
@@ -71,7 +72,7 @@ export function routeDocumentMessages(messages, options = {}) {
     else if (weighted >= 1_600) reason = "long_any";
     else if (content.length >= 200) reason = structuredReason(content);
     if (!reason && explicit) reason = "explicit";
-    if (!reason && userProse === true && message.role === "user" && weighted >= USER_PROSE_MIN_WEIGHT) {
+    if (!reason && userProse && message.role === "user" && weighted >= USER_PROSE_MIN_WEIGHT) {
       reason = "long_user";
     }
 
