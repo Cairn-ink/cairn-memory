@@ -32,10 +32,10 @@ export async function archiveCandidates(query, capture, batch, signer, hashSessi
   const withheld = batch.filter(({ id }, index) => forgotten.has(id) || hostedTimes[index] === undefined).length;
   const positions = await filterSources(query, capture, times, await signer(capture, batch),
     "raw", signer, hashSessionKey, false, batch);
-  if (!positions.length) return { candidates: [], withheld };
+  if (!positions.length) return { candidates: [], withheld, facts: [] };
 
   const { rows: [outbox] } = await query(LOCK_ARCHIVE_OUTBOX, [scope.owner, client, sessionId, eventId]);
-  if (!outbox && requireOutbox) return { candidates: [], withheld };
+  if (!outbox && requireOutbox) return { candidates: [], withheld, facts: [] };
   /** @type {Set<string> | undefined} */
   let eligible;
   if (outbox) {
@@ -53,5 +53,5 @@ export async function archiveCandidates(query, capture, batch, signer, hashSessi
         (eligible && !eligible.has(JSON.stringify([message.id, message.content])))) return [];
     return [{ message, occurredAt }];
   });
-  return { candidates, withheld };
+  return { candidates, withheld, facts };
 }

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { allDigests, CoreError as AdapterCoreError } from "@cairn-ink/core";
+import { hostedV1Digest } from "@cairn-ink/core";
 import { forgottenImportRefusalTests } from "@cairn-ink/conformance/forgotten-source-memories";
+import { forgottenSourceFixture } from "@cairn-ink/conformance/forgotten-source-memories";
 import { CoreError as ServiceCoreError } from "../../core/src/errors.mjs";
 import { createMemoryService } from "../../core/src/service/index.mjs";
 import { createSqliteAdapter } from "../src/adapter.mjs";
@@ -107,6 +109,35 @@ function bindImportCapture(bindCapture, scenario) {
       enabled: scenario.disabled ? "0" : "1" }],
   });
 }
+
+test("SQLite Raw import uses the matched positions from its successful text-only retry", async t => {
+  const { storage, seedRefusal, visible } = await openRefusedImport(t);
+  await seedRefusal();
+  const attempts = [];
+  const optionsSeen = [];
+  const api = service({
+    ...storage,
+    suppressions: {
+      ...storage.suppressions,
+      async snapshot(tx, scope, candidates) {
+        attempts.push(candidates);
+        return storage.suppressions.snapshot(tx, scope, candidates);
+      },
+    },
+    raw: {
+      ...storage.raw,
+      recordForgottenImportSources(tx, scope, session, messages, options) {
+        optionsSeen.push(options);
+        return storage.raw.recordForgottenImportSources(tx, scope, session, messages, options);
+      },
+    },
+  });
+
+  await assert.rejects(api.importRawMessages(importScope, importBatch), { code: "ineligible" });
+  assert.deepEqual(attempts, [{ ...importSession, occurredAtMs: [importTarget.occurredAtMs] }, {}]);
+  assert.deepEqual(optionsSeen, [{ forgotten: [0] }]);
+  assert.equal(await visible(), 0);
+});
 
 for (const scenario of [
   { name: "another namespace", otherNamespace: true },
@@ -269,4 +300,86 @@ test("refused import on a migrated window leaves retained Raw and pending captur
   assert.deepEqual(await raw(), visible);
   assert.deepEqual(await status(), { status: "pending" });
   assert.deepEqual(attempts, [{ denied: 0, forgotten: [] }]);
+});
+
+test("SQLite refused Raw import matches the original fullwidth sentence boundary", async t => {
+  const { storage, state } = await open(t, { semanticRetrieval: true, placement: true });
+  const sentence = "Keep the door shut!";
+  const content = `Before．${sentence} After.`;
+  const attempts = [];
+  let importing = false;
+  const f = await forgottenSourceFixture(() => ({
+    ...storage,
+    suppressions: {
+      ...storage.suppressions,
+      snapshot(tx, scope, candidates) {
+        if (!importing) return storage.suppressions.snapshot(tx, scope, candidates);
+        attempts.push(candidates);
+        throw new AdapterCoreError("ineligible");
+      },
+    },
+  }), t, { omittedArchiveIds: ["target"] });
+  const { receipts: [{ client, sessionId, messageId: id, role, occurredAtMs }] } =
+    await f.service.read(f.scope, { type: "memory", id: f.ids[0] });
+  await f.record({ kind: "text", origin: "forget", mode: "full", text: { digests: [await hostedV1Digest(sentence)] } });
+  await f.visibility(f.ids);
+  assert.deepEqual(await f.rawIds(), ["control"]);
+  const before = await state(f.scope);
+
+  const logs = [];
+  for (const method of ["log", "info", "debug", "warn", "error"]) t.mock.method(console, method, (...args) => logs.push(args));
+  importing = true;
+  await assert.rejects(f.service.importRawMessages(f.scope, [{ client, sessionId, messages: [{ id, role, content, occurredAtMs }] }]),
+    { code: "ineligible" });
+  importing = false;
+  assert.deepEqual(attempts, [{ client, sessionId, occurredAtMs: [occurredAtMs] }, {}]);
+  await f.visibility(f.control);
+  assert.deepEqual(await f.rawIds(), ["control"]);
+  const { archive, denials } = await state(f.scope);
+  assert.deepEqual(archive, before.archive);
+  assert.equal(denials.length, 1);
+  assert.ok(!JSON.stringify([archive, denials, logs]).includes(content));
+});
+
+test("SQLite deny-only Raw import validates originals as positional data", async t => {
+  const { storage } = await open(t);
+  const scope = { owner: "fixture", namespace: null };
+  const session = { client: "capture", sessionId: "session" };
+  const messages = [{ id: "target", role: "user", content: "Prepared text.", occurredAtMs: 10 }];
+  const deny = options => storage.uow.run(scope.owner, { pauseLock: true },
+    tx => storage.raw.recordForgottenImportSources(tx, scope, session, messages, options));
+  assert.deepEqual(await deny({ forgotten: [], originals: ["Original text."] }), { denied: 0 });
+  for (const options of [
+    { forgotten: [], originals: [] },
+    { forgotten: [], originals: [10] },
+    { forgotten: [], originals: ["Original text."], unknown: true },
+    { forgotten: [], get originals() { assert.fail("Read an accessor"); } },
+    Object.assign(Object.create({ originals: ["Original text."] }), { forgotten: [] }),
+  ]) {
+    await assert.rejects(deny(options), { code: "invalid_input" });
+  }
+});
+
+test("SQLite refused Raw import forwards a NUL-padded original without denying the address", async t => {
+  const { storage, seedRefusal, state, visible } = await openRefusedImport(t);
+  await seedRefusal();
+  const before = await state(importScope);
+  const prepared = "An ordinary turn.";
+  const content = "\0".repeat(20_001) + prepared;
+  const seen = [];
+  const api = service({
+    ...storage,
+    raw: {
+      ...storage.raw,
+      recordForgottenImportSources(tx, scope, session, messages, options) {
+        seen.push({ originals: options.originals, content: messages[0].content });
+        return storage.raw.recordForgottenImportSources(tx, scope, session, messages, options);
+      },
+    },
+  });
+  await assert.rejects(api.importRawMessages(importScope, [{ ...importSession, messages: [{ ...importTarget, content }] }]),
+    { code: "ineligible" });
+  assert.deepEqual(seen, [{ originals: [content], content: prepared }]);
+  assert.equal(await visible(), 2);
+  assert.deepEqual(await state(importScope), before);
 });

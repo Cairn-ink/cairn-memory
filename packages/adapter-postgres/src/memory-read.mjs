@@ -1,6 +1,6 @@
 import { CoreError } from "../../core/src/index.mjs";
 import { copyReadScope, copyRefs, guardOwner, invalid, namespaceKey, pgText } from "./memory-input.mjs";
-import { MEMORY_COLUMNS, readEntry, readReceipts, timestampUs } from "./memory-rows.mjs";
+import { MEMORY_COLUMNS, memorySourceDenied, readEntry, readReceipts, timestampUs } from "./memory-rows.mjs";
 import { readVisibility } from "./memory-visibility.mjs";
 import { createRawRefReader } from "./raw-read.mjs";
 import { decode, encode, readStateToken, validateToken } from "./read-snapshot.mjs";
@@ -118,9 +118,10 @@ export function createPostgresMemoryReads(options = {}) {
       // The owner revision also advances for Raw writes. Use only the rows
       // and suppression facts that can affect memory ranking or delivery.
       const { rows: [row] } = await query(`WITH selected AS MATERIALIZED (
-        SELECT id, xmin::text AS version FROM memories WHERE ${MEMORY_FILTER}
+        SELECT id, xmin::text AS version, ${memorySourceDenied("m")} AS source_denied
+        FROM memories m WHERE ${MEMORY_FILTER}
       ), versions AS (
-        SELECT jsonb_build_array('memory', id, version) AS row FROM selected
+        SELECT jsonb_build_array('memory', id, version, source_denied) AS row FROM selected
         UNION ALL
         SELECT jsonb_build_array('receipt', r.memory_id, r.client, r.session_id, r.message_id, r.xmin::text)
           FROM core_memory_receipts r JOIN selected m ON m.id = r.memory_id WHERE r.user_id = $1

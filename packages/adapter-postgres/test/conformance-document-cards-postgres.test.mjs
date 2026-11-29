@@ -78,7 +78,7 @@ function postgresFactory(t) {
       const exposePlacement = requested.placement && !requested.contextRead;
       const memoryReads = createPostgresMemoryReads(rawArchive ? rawOptions : readOptions);
       const { lexical, vector } = createPostgresMemoryCandidates(readOptions);
-      const suppressions = createPostgresSuppressionStore({ ...readOptions, sessionRefs: "plain", vectorSuppression: true });
+      const suppressions = createPostgresSuppressionStore({ ...rawOptions, sessionRefs: "plain", vectorSuppression: true });
       const fence = {
         async assertVisible(tx, selection, refs, intent) {
           const items = await memoryReads.fence.assertVisible(tx, selection, refs.filter(ref => ref.type !== "card"), intent);

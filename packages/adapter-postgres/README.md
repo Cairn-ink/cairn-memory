@@ -97,6 +97,39 @@ advance the revision within their run. This is the value returned as
 must keep each non-null `legacy_ref` within 256 UTF-8 bytes so the owner and
 reference can be indexed together.
 
+Supply the same `fingerprintKeys` provider to `createPostgresSuppressionStore`
+and `createPostgresRawReads`. Migration 0028 stores memory-source denials by
+owner, namespace and message address in `core_forgotten_sources`. The fact
+writer, Raw archive and reconciliation job use the Raw reader's text verdict
+for forget-origin facts. A withheld or unavailable verdict denies the source.
+For a tuple with an archived Raw row, that row supplies the verdict. A retained
+outbox copy can supply it when the archived row is absent. A purge backed by
+forget text records the denial before deleting Raw or blanking an outbox copy.
+
+When the scope has a forget-origin text fact, Postgres keeps turns over the
+2,000-sentence cap hidden, along with any memories that cite them. SHA-backed
+passage scans apply the cap to their normalized spellings. Without an eligible
+SHA digest, including for HMAC-only facts, the Raw verdict checks the turn's
+sentence and line boundaries directly.
+
+After applying migration 0028, run the reconciliation job from the adapter's
+checkout. Pass a host configuration module that exports `source` (the
+`ConnectionSource`), `fingerprintKeys` (the Raw read provider on keyed
+deployments), and optionally `close` to release host resources.
+
+```sh
+node packages/adapter-postgres/scripts/reconcile-forgotten-sources.mjs --config ./deploy-config.mjs --dry-run
+node packages/adapter-postgres/scripts/reconcile-forgotten-sources.mjs --config ./deploy-config.mjs
+```
+
+The job emits one JSON line with `owners`, `factsScanned`, and
+`denialsAdded`. Dry run counts distinct missing denials in read-only owner
+transactions. Apply mode commits each owner independently, retains Raw and
+outbox content, and advances the index revision when it adds denials. A repeat
+run over the same facts and sources adds zero. The host can also call
+`reconcilePostgresForgottenSources(source, { fingerprintKeys, dryRun })`
+from a cutover script.
+
 Use `legacySuppressionsToFacts(rows, owner)` to convert an owner's legacy rows
 before writing them into `core_suppression_facts`. The batch helper calls
 `legacySuppressionToFact(row, owner)`, which the live read union also uses.

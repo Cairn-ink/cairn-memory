@@ -256,9 +256,6 @@ function postgresFactory(wrapSuppressions = (store) => store, {
       const sessionKey = randomBytes(32);
       const hashSessionKey = (client, sessionId) =>
         createHmac("sha256", sessionKey).update(JSON.stringify([client, sessionId])).digest("hex");
-      const suppressions = wrapSuppressions(createPostgresSuppressionStore({
-        sessionRefs: "hashed", hashSessionKey, vectorSuppression: true, allowNonNullNamespace: true,
-      }));
       const { pool, source, close } = await openDatabase();
       const uow = createPostgresUnitOfWork(source);
       const lineageSecret = randomUUID();
@@ -305,6 +302,9 @@ function postgresFactory(wrapSuppressions = (store) => store, {
           return key ? [key] : [];
         },
       };
+      const suppressions = wrapSuppressions(createPostgresSuppressionStore({
+        ...rawOptions, sessionRefs: "hashed", vectorSuppression: true, allowNonNullNamespace: true,
+      }));
       const documentCards = enableCardPlacement ? createPostgresDocumentCardStore({
         ...(rawArchive ? rawOptions : { hashSessionKey }), sessionKey: hashSessionKey, fingerprintKey: keys.userKey,
       }) : undefined;
