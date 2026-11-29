@@ -210,5 +210,5 @@ export function darwinExclusion(refuse, { closed = assertClosed, rename = rename
     await notify('activation-darwin-source-restored');
   }
 
-  return Object.freeze({ withColdStoreLease, drainDaemon, retireLegacy, abortRetirement });
+  return Object.freeze({ withColdStoreLease, drainDaemon, retireLegacy, abortRetirement, assertLinked });
 }
