@@ -17,7 +17,7 @@ import { readVisibilityFacts } from "./memory-visibility.mjs";
  *   fingerprintKeys?: (owner: string) => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>
  * }} RawReadOptions */
 
-export const MAX_MESSAGE_UNITS = 20_000;
+const MAX_MESSAGE_UNITS = 20_000;
 const sentenceBreaks = /([.!?。！？．]+)(["'”’」』）)\]]*)|\r\n?|[\n\u2028\u2029]/gu;
 
 /** Count the source boundaries when core has no SHA digest to run its bounded scan.
@@ -41,9 +41,8 @@ function exceedsSentenceCap(content) {
 }
 
 /** @param {Scope} scope @param {readonly StoredFact[]} facts
- * @param {Pick<RawReadOptions, "fingerprintKeys" | "hashSessionKey"> &
- *   {throwOnKeyFailure?: boolean, skipUnavailableKey?: boolean}} options */
-export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOnKeyFailure, skipUnavailableKey }) {
+ * @param {Pick<RawReadOptions, "fingerprintKeys" | "hashSessionKey"> & {throwOnKeyFailure?: boolean}} options */
+export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOnKeyFailure }) {
   const { owner } = scope;
   const policy = { hashSessionKey };
   const textFacts = facts.filter(({ fact }) => fact.kind === "text");
@@ -57,15 +56,15 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
   let positivePassage;
   const needsSentenceCap = !passage && textFacts.some(({ fact }) =>
     fact.origin === "forget" && fact.owner === owner && (fact.namespace ?? null) === scope.namespace);
-  const positivePassageFor = () => positivePassage ??= forgetPassageMatcher(scope, texts, { failClosed: false });
   /** @type {Promise<readonly FingerprintKey[]> | undefined} */
   let keys;
 
   /** @param {Pick<RawSegment, "client" | "sessionId" | "messageId" | "content" | "occurredAtMs">} segment
    * @param {boolean} [positiveOnly]
+   * @param {boolean} [recover]
    * @returns {Promise<"visible" | "withheld" | "unavailable">}
    */
-  return async function verdict({ client, sessionId, messageId, content, occurredAtMs }, positiveOnly = false) {
+  return async function verdict({ client, sessionId, messageId, content, occurredAtMs }, positiveOnly = false, recover = false) {
     /** @type {FactMatchRow} */
     const row = { type: "raw", scope, source: {
       client, sessionId, occurredAtMs: occurredAtMs === null ? null : Math.floor(occurredAtMs),
@@ -81,17 +80,22 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
       if (content.length > MAX_MESSAGE_UNITS) return "unavailable";
       const digests = await allDigests(content);
       readingKeys = true;
-      const activeKeys = await (keys ??= Promise.resolve(fingerprintKeys?.(owner) ?? []));
+      const activeKeys = recover ? await keys?.catch(() => []) ?? [] :
+        await (keys ??= Promise.resolve(fingerprintKeys?.(owner) ?? []));
       readingKeys = false;
       const legacyPassages = new Map([redactV1(content), redactV1(content.normalize("NFKC"))]
         .map(text => [normalizeForHash(text), text]));
       for (const key of activeKeys) {
-        digests.push(await coreDigest(content, key));
+        const core = coreDigest(content, key);
+        const digest = await (recover ? core.catch(() => null) : core);
+        if (digest) digests.push(digest);
         if (hasHostedMac) {
           for (const text of legacyPassages.values()) {
-            digests.push({ alg: "hmac", keyId: key.id, pipeline: "hosted-v1",
+            const sign = legacyExactMac(text, key, HOSTED_FINGERPRINT_LABELS);
+            const value = await (recover ? sign.catch(() => null) : sign);
+            if (value !== null) digests.push({ alg: "hmac", keyId: key.id, pipeline: "hosted-v1",
               redactionVersion: PRIVACY_REDACTION_VERSIONS.v1,
-              value: await legacyExactMac(text, key, HOSTED_FINGERPRINT_LABELS) });
+              value });
           }
         }
       }
@@ -106,30 +110,34 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
         const rowShingles = fact.mode === "full" && fact.text.shingles != null;
         // Exact matches take precedence, and a store with no shingle evidence keeps its digest policy.
         const exact = factHidesRow(stored, row, { rowShingles: false });
-        if (exact === "ineligible" && skipUnavailableKey && fact.text.digests.every(({ keyId }) => keyId !== null)) {
-          // This comparison did not throw in R2. Preserve that outcome, including
-          // deterministic prepared caps, and leave other positive checks to the caller.
-          return (positiveOnly ? positivePassageFor()?.(content) : passage?.(content)) ? "withheld" :
-            !positiveOnly && needsSentenceCap && exceedsSentenceCap(content) ? "unavailable" : "visible";
+        if (exact === true) return "withheld";
+        if (exact === "ineligible") {
+          if (recover) continue;
+          return "unavailable";
         }
-        if (exact !== false) return exact === true ? "withheld" : "unavailable";
         if (!rowShingles) continue;
         const key = activeKeys.find(({ id }) => id === fact.text.keyId);
         if (!key) {
+          if (recover) continue;
           if (throwOnKeyFailure && !positiveOnly) throw new CoreError("fingerprint_unavailable");
           return "unavailable";
         }
         let values = shingles.get(key.id);
         if (!values) {
-          values = await Promise.all([...passages.values()].map(text => passageShingles(text, key, HOSTED_FINGERPRINT_LABELS)));
+          values = (await Promise.all([...passages.values()].map(text => {
+            const sign = passageShingles(text, key, HOSTED_FINGERPRINT_LABELS);
+            return recover ? sign.catch(() => null) : sign;
+          }))).filter(value => value !== null);
           shingles.set(key.id, values);
         }
         for (const shingles of values) {
           const match = factHidesRow(stored, { ...row, keyId: key.id, shingles }, policy);
-          if (match !== false) return match === true ? "withheld" : "unavailable";
+          if (match === true) return "withheld";
+          if (!recover && match === "ineligible") return "unavailable";
         }
       }
-      const matchPassage = positiveOnly && passage ? positivePassageFor() : passage;
+      const matchPassage = positiveOnly && passage
+        ? (positivePassage ??= forgetPassageMatcher(scope, texts, { failClosed: false })) : passage;
       if (matchPassage?.(content)) return "withheld";
       return needsSentenceCap && exceedsSentenceCap(content) ? "unavailable" : "visible";
     } catch (error) {

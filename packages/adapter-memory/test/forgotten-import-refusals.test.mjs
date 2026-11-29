@@ -288,3 +288,105 @@ test("Memory keeps a legacy Core exact HMAC in a refused import", async () => {
     work.port.read(tx, scope, getState => [...getState().forgottenSources]));
   assert.deepEqual(denials, [receiptAddressKey(scope.namespace, { ...session, messageId: "target" })]);
 });
+
+for (const batch of [false, true]) {
+  test(`Memory commits the refused import with ${batch ? "a definite address and a key-only address" : "only a key-only address"}`, async t => {
+    const work = createUnitOfWork({});
+    const scope = { owner: "fixture", namespace: null };
+    const session = { client: "capture", sessionId: "fixture" };
+    const outcomes = [];
+    let adapterKeys = 0;
+    let ownerKeys = 0;
+    const keys = { async userKey() { adapterKeys++; return null; } };
+    const { raw } = createRawPorts(work, keys, async () => [], coreFingerprintLabels);
+    const fact = { ...scope, kind: "text", origin: "forget", mode: "full" };
+    await work.appendFact(scope.owner, { ...fact, actionId: "shingles",
+      text: { digests: [await hostedV1Digest("An unrelated turn.")], keyId: "retired", shingles: ["0".repeat(64)] } });
+    const sentence = "Keep the door shut!";
+    if (batch) await work.appendFact(scope.owner, { ...fact, actionId: "digest",
+      text: { digests: [await hostedV1Digest(sentence)] } });
+    const importRaw = importRawMethod({ storage: {
+      capabilities: { rawArchive: true, fingerprintKey: true }, raw,
+      keys: { async userKey() { ownerKeys++; return null; } },
+      uow: { async run(...args) {
+        try {
+          const result = await work.uow.run(...args);
+          outcomes.push("COMMIT");
+          return result;
+        } catch (error) {
+          outcomes.push("ROLLBACK");
+          throw error;
+        }
+      } },
+      pause: { get: async () => ({ paused: false, generation: 0 }) },
+      suppressions: { async snapshot() { throw new ServiceCoreError("ineligible"); } },
+    } });
+    const messages = [{ id: "key-only", role: "user", content: "An ordinary turn.", occurredAtMs: 10 }];
+    if (batch) messages.push({ ...messages[0], id: "definite", content: sentence });
+    await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible" });
+    const denials = await work.uow.run(scope.owner, { readOnly: true }, tx =>
+      work.port.read(tx, scope, getState => [...getState().forgottenSources]));
+    assert.equal(adapterKeys, 1);
+    assert.equal(ownerKeys, 0);
+    t.diagnostic(`committed denials: ${denials.length}`);
+    assert.deepEqual(outcomes, ["COMMIT"]);
+    if (batch) assert.deepEqual(denials, [receiptAddressKey(scope.namespace, { ...session, messageId: "definite" })]);
+  });
+}
+
+for (const failure of ["lookup", "signing"]) {
+  test(`Memory commits a refused import without a key-only denial after a ${failure} failure`, async t => {
+    const { coreDigest, userFingerprintKey } = await import("../../core/src/index.mjs");
+    const work = createUnitOfWork({});
+    const scope = { owner: "fixture", namespace: null };
+    const session = { client: "capture", sessionId: "fixture" };
+    const key = await userFingerprintKey(crypto.randomUUID(), scope.owner, coreFingerprintLabels);
+    await work.appendFact(scope.owner, { ...scope, kind: "text", origin: "forget", mode: "exact", actionId: "forget",
+      text: { digests: [await coreDigest("An unrelated turn.", key)] } });
+    let adapterKeys = 0;
+    const { raw } = createRawPorts(work, { async userKey() {
+      adapterKeys++;
+      if (failure === "lookup") throw new CoreError("fingerprint_unavailable");
+      return key;
+    } }, async () => [], coreFingerprintLabels);
+    if (failure === "signing") {
+      t.mock.method(crypto.subtle, "sign", async () => { throw new CoreError("fingerprint_unavailable"); });
+    }
+    const messages = [{ id: "target", role: "user", content: "An ordinary turn.", occurredAtMs: 10 }];
+    const result = await work.uow.run(scope.owner, { pauseLock: true },
+      tx => raw.recordForgottenImportSources(tx, scope, session, messages, { forgotten: [] }));
+    assert.equal(adapterKeys, 1);
+    assert.deepEqual(result, { denied: 0 });
+  });
+}
+
+test("a filtered core position does not add a Memory adapter key read", async () => {
+  const { coreDigest, userFingerprintKey } = await import("../../core/src/index.mjs");
+  const work = createUnitOfWork({});
+  const scope = { owner: "fixture", namespace: null };
+  const session = { client: "capture", sessionId: "fixture" };
+  const retired = await userFingerprintKey(crypto.randomUUID(), scope.owner, coreFingerprintLabels);
+  const key = await userFingerprintKey(crypto.randomUUID(), scope.owner, coreFingerprintLabels);
+  const fact = { ...scope, kind: "text", origin: "forget", mode: "exact", actionId: "forget",
+    text: { digests: [await coreDigest("An unrelated turn.", retired)] } };
+  await work.appendFact(scope.owner, fact);
+  let adapterKeys = 0;
+  let ownerKeys = 0;
+  const { raw } = createRawPorts(work, { async userKey() { adapterKeys++; return key; } }, async () => [], coreFingerprintLabels);
+  const importRaw = importRawMethod({ storage: {
+    capabilities: { rawArchive: true, fingerprintKey: true }, raw, uow: work.uow,
+    keys: { async userKey() { ownerKeys++; return key; } },
+    pause: { get: async () => ({ paused: false, generation: 0 }) },
+    suppressions: { async snapshot(_tx, _scope, candidates) {
+      if (candidates.occurredAtMs !== undefined) throw new ServiceCoreError("ineligible");
+      return { passages: [{ fact }] };
+    } },
+  } });
+  const messages = [{ id: "target", role: "user", content: "An ordinary turn.", occurredAtMs: 10 }];
+  await assert.rejects(importRaw(scope, [{ ...session, messages }]), { code: "ineligible" });
+  assert.equal(ownerKeys, 1);
+  assert.equal(adapterKeys, 0);
+  const denials = await work.uow.run(scope.owner, { readOnly: true }, tx =>
+    work.port.read(tx, scope, getState => [...getState().forgottenSources]));
+  assert.deepEqual(denials, []);
+});

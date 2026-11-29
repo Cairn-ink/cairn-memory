@@ -452,3 +452,50 @@ for (const scenario of ["missing shingle key", "prepared sentence cap", "forward
     assert.equal(revisions, expected);
   });
 }
+
+for (const batch of [false, true]) {
+  test(`SQLite commits the refused import with ${batch ? "a definite address and a key-only address" : "only a key-only address"}`, async t => {
+    const { importRawMethod } = await import("../../core/src/service/import.mjs");
+    const { storage, state } = await open(t);
+    const outcomes = [];
+    let ownerKeys = 0;
+    const fact = { ...importScope, kind: "text", origin: "forget", mode: "full" };
+    await seedFact(storage, { ...fact, actionId: "shingles",
+      text: { digests: [await hostedV1Digest("An unrelated turn.")], keyId: "retired", shingles: ["0".repeat(64)] } });
+    const sentence = "Keep the door shut!";
+    if (batch) await seedFact(storage, { ...fact, actionId: "digest",
+      text: { digests: [await hostedV1Digest(sentence)] } });
+    const before = await state(importScope);
+    const importRaw = importRawMethod({ storage: {
+      ...storage, capabilities: { rawArchive: true, fingerprintKey: true },
+      keys: { async userKey() { ownerKeys++; return null; } },
+      uow: { async run(...args) {
+        try {
+          const result = await storage.uow.run(...args);
+          outcomes.push("COMMIT");
+          return result;
+        } catch (error) {
+          outcomes.push("ROLLBACK");
+          throw error;
+        }
+      } },
+      suppressions: { async snapshot() { throw new ServiceCoreError("ineligible"); } },
+    } });
+    const messages = [{ ...importTarget, content: "An ordinary turn." }];
+    if (batch) messages.push({ ...importTarget, id: "definite", content: sentence });
+    await assert.rejects(importRaw(importScope, [{ ...importSession, messages }]), { code: "ineligible" });
+    const after = await state(importScope);
+    const denials = after.denials.length - before.denials.length;
+    assert.equal(ownerKeys, 0);
+    t.diagnostic(`committed denials: ${denials}`);
+    assert.deepEqual(outcomes, ["COMMIT"]);
+    assert.deepEqual(after.archive, before.archive);
+    if (batch) {
+      assert.equal(denials, 1);
+      const target = { ...importSession, messages: [messages[1]] };
+      // Repeating just the definite address must find the original denial.
+      await assert.rejects(importRaw(importScope, [target]), { code: "ineligible" });
+      assert.deepEqual((await state(importScope)).denials, after.denials);
+    }
+  });
+}

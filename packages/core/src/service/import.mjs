@@ -213,24 +213,30 @@ export function importRawMethod({ storage }) {
    */
   async function importTextPositions(tx, scope, messages, passages, allText) {
     const forgetPassages = passages.filter(({ fact }) => fact.origin === "forget");
-    const forgetText = captureTextWithholding(forgetPassages, scope, { ignoreKeyUnavailable: !allText });
+    const forgetText = allText ? captureTextWithholding(forgetPassages, scope) :
+      captureTextWithholding(forgetPassages, scope, { ignoreKeyUnavailable: true });
     const originalOnly = !allText && captureTextWithholding(forgetPassages, scope, { failClosed: false });
     const key = messages.length && capabilities.fingerprintKey &&
         ((!allText?.legacyKeyUnavailable && allText?.matches) || (!forgetText.legacyKeyUnavailable && forgetText.matches))
       ? await (keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(scope.owner)) : null;
     const verdicts = await Promise.all(messages.map(async ({ message, originalContent }) => {
-      let forgotten = (allText && forgetText.legacyKeyUnavailable) ||
-        await forgetText.matches?.(allText ? originalContent : message.content, message.content, key);
+      const { legacyKeyUnavailable, matches } = forgetText;
+      let keyOnly = legacyKeyUnavailable && !capabilities.fingerprintKey;
+      // With key support enabled, legacy MAC domains can be adapter-owned.
+      let forgotten = allText ? legacyKeyUnavailable || await matches?.(originalContent, message.content, key) :
+        (legacyKeyUnavailable && capabilities.fingerprintKey) ||
+          await matches?.(message.content, message.content, key, () => { keyOnly = true; });
       if (!forgotten && originalOnly && originalContent !== message.content) {
         forgotten = await originalOnly.matches?.(originalContent, message.content, key).catch(() => false);
       }
       const withheld = forgotten || allText?.legacyKeyUnavailable ||
         await allText?.matches?.(originalContent, message.content, key);
-      return { forgotten, withheld };
+      return { forgotten, withheld, keyOnly: !forgotten && keyOnly };
     }));
     return {
       withheld: verdicts.flatMap((verdict, position) => verdict.withheld ? [position] : []),
       forgotten: verdicts.flatMap((verdict, position) => verdict.forgotten ? [position] : []),
+      keyOnly: verdicts.flatMap((verdict, position) => verdict.keyOnly ? [position] : []),
     };
   }
 
@@ -270,17 +276,19 @@ export function importRawMethod({ storage }) {
               // The adapter can still match forget-origin facts without the snapshot.
               textSnapshot = null;
             }
-            let forgotten;
+            let verdicts;
             try {
-              forgotten = textSnapshot === null ? [] :
-                (await importTextPositions(tx, scope, messages, textSnapshot.passages)).forgotten;
+              verdicts = textSnapshot === null ? { forgotten: [], keyOnly: [] } :
+                await importTextPositions(tx, scope, messages, textSnapshot.passages);
             } catch {
               throw refusal;
             }
             try {
               // Originals stay available for matching and out of ordinary option copies.
-              const denialOptions = Object.defineProperty({ forgotten }, "originals", {
-                value: messages.map(({ originalContent }) => originalContent),
+              const { forgotten, keyOnly } = verdicts;
+              const denialOptions = Object.defineProperties({ forgotten }, {
+                originals: { value: messages.map(({ originalContent }) => originalContent) },
+                ...(keyOnly.length && { keyOnly: { value: keyOnly } }),
               });
               await recordForgottenImportSources.call(raw, tx, scope, session, prepared, denialOptions);
             } catch (error) {

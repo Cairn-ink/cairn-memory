@@ -88,9 +88,11 @@ test("a successful text-only retry forwards the position of a definite original 
 
 for (const matches of [true, false]) {
   test(`a text-only Raw retry with unavailable digest evidence reports ${matches ? "a definite match" : "no forgotten position"}`, async () => {
-    const fact = { ...scope, kind: "text", origin: "forget", mode: "full", text: { digests: [{
-      alg: "hmac", keyId: "retired", label: "legacy", pipeline: "hosted-v1", redactionVersion: 1, value: "0".repeat(64),
-    }] } };
+    const fact = { ...scope, kind: "text", origin: "forget", mode: "full", text: {
+      keyId: "retired", shingles: ["1".repeat(64)], digests: [{
+        alg: "hmac", keyId: "retired", label: "legacy", pipeline: "hosted-v1", redactionVersion: 1, value: "0".repeat(64),
+      }],
+    } };
     const passages = [{ fact }];
     if (matches) passages.push({ fact: { ...fact, text: { digests: [await hostedV1Digest("Keep the door shut!")] } } });
     await setup(undefined, undefined, { passages, forgotten: matches ? [0] : [] }).check("ineligible", true);
@@ -142,3 +144,37 @@ test("a text-only Raw retry forwards the prepared sentence cap with fingerprint 
   await setup(undefined, undefined, { content, preparedContent: content, passages: [{ fact }], forgotten: [0] })
     .check("ineligible", true);
 });
+
+for (const domain of ["Core HMAC", "hosted SHA"]) {
+  test(`a text-only Raw retry forwards a deterministic ${domain} denial with a working key`, async () => {
+    const { coreDigest, coreFingerprintLabels, userFingerprintKey } = await import("@cairn-ink/core");
+    const { importRawMethod } = await import("../src/service/import.mjs");
+    const key = await userFingerprintKey(randomUUID(), scope.owner, coreFingerprintLabels);
+    const digest = await (domain === "Core HMAC" ? coreDigest("An unrelated turn.", key) : hostedV1Digest("An unrelated turn."));
+    const fact = { ...scope, actionId: "fixture", kind: "text", origin: "forget", mode: "full", text: { digests: [digest] } };
+    const forwarded = [];
+    let ownerKeys = 0;
+    const importRaw = importRawMethod({ storage: {
+      capabilities: { rawArchive: true, fingerprintKey: true },
+      uow: { run: (owner, _options, action) => action({ owner }) },
+      pause: { get: async () => ({ paused: false, generation: 0 }) },
+      keys: { async userKeyForWrite() { ownerKeys++; return key; } },
+      suppressions: { async snapshot(_tx, _scope, candidates) {
+        if (candidates.occurredAtMs !== undefined) throw new CoreError("ineligible");
+        return { passages: [{ fact }] };
+      } },
+      raw: {
+        importArchive() { assert.fail("Refused batch reached the archive"); },
+        recordForgottenImportSources(_tx, _scope, _session, _messages, { forgotten }) {
+          forwarded.push(forgotten);
+          return { denied: forgotten.length };
+        },
+      },
+    } });
+    await assert.rejects(importRaw(scope, [{ client: "archive", sessionId: "fixture", messages: [
+      { id: "target", role: "user", content: "An ordinary turn.", occurredAtMs: 10 },
+    ] }]), { code: "ineligible", message: "ineligible" });
+    assert.equal(ownerKeys, 1);
+    assert.deepEqual(forwarded, [[0]]);
+  });
+}

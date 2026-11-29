@@ -81,11 +81,14 @@ export function captureTextWithholding(passages, scope, { failClosed = true, ign
   const legacyKeyUnavailable = textFacts.some(requiresLegacyMacDomain);
   const legacyWithholds = scope && legacyPassageMatcher(scope, textFacts, { failClosed });
   // Historical aliases are used for suppression only.
-  /** @param {string} originalContent @param {string} preparedContent @param {FingerprintKey | null} key */
-  const matches = async (originalContent, preparedContent, key) => {
+  /** @param {string} originalContent @param {string} preparedContent @param {FingerprintKey | null} key
+   * @param {() => void} [onKeyOnly] */
+  const matches = async (originalContent, preparedContent, key, onKeyOnly) => {
     if (legacyWithholds?.(originalContent)) return true;
-    const verdict = passageWithholding(await fingerprintMemoryPassages(originalContent, preparedContent, key), textFacts,
-      undefined, ignoreKeyUnavailable ? { onKeyUnavailable() {} } : undefined);
+    const evidence = await fingerprintMemoryPassages(originalContent, preparedContent, key);
+    const verdict = ignoreKeyUnavailable
+      ? passageWithholding(evidence, textFacts, undefined, { ignoreKeyUnavailable, ...(onKeyOnly && { onKeyOnly }) })
+      : passageWithholding(evidence, textFacts);
     return verdict === true || (failClosed && verdict === "ineligible");
   };
   return { legacyKeyUnavailable, legacyWithholds, matches: textFacts.length ? matches : null };

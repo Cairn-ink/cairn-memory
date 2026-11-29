@@ -327,6 +327,21 @@ function comparePassage(passage, fact, threshold, checkContainment, containmentK
   return compareShingles(passage, fact.text, threshold, checkContainment, containmentKeyUnavailable, prepared);
 }
 
+/** @param {FingerprintSnapshot} passage @param {FactSnapshot} fact */
+function missingPassageKey(passage, { mode, text }) {
+  // A full fact without shingles can remain ineligible even with a usable key.
+  if (mode === "full" && (!Array.isArray(text.shingles) || !isKeyId(text.keyId))) return false;
+  const digest = compareValidatedDigests(passage.digests, text.digests);
+  if (digest === "ineligible") {
+    return text.digests.every(({ keyId }) => keyId != null && !passage.digests.some(digest => digest.keyId === keyId));
+  }
+  if (mode !== "full" || text.keyId === passage.keyId) return false;
+  // Keep malformed evidence fail-closed, including sparse or invalid shingles.
+  return (passage.shingles == null ||
+    (Array.isArray(passage.shingles) && passage.shingles.every(isHex) && isKeyId(passage.keyId))) &&
+    !passage.retainedShingles?.some(({ keyId }) => keyId === text.keyId);
+}
+
 /**
  * @param {PassageFingerprint} passage
  * @param {TextFact} fact
@@ -356,10 +371,10 @@ export function withholdsAnyPassage(passages, facts, threshold = CONTAINMENT_THR
  * @param {readonly PassageFingerprint[]} passages
  * @param {readonly TextFact[]} facts
  * @param {number} [threshold]
- * @param {{onKeyUnavailable?: () => void}} [options]
+ * @param {{ignoreKeyUnavailable?: boolean, onKeyOnly?: () => void}} [options]
  * @returns {boolean | "ineligible"}
  */
-export function passageWithholding(passages, facts, threshold = CONTAINMENT_THRESHOLD, { onKeyUnavailable } = {}) {
+export function passageWithholding(passages, facts, threshold = CONTAINMENT_THRESHOLD, { ignoreKeyUnavailable, onKeyOnly } = {}) {
   try {
     const snapshot = snapshotReader();
     const candidates = snapshot.list(passages, snapshot.fingerprint);
@@ -367,21 +382,18 @@ export function passageWithholding(passages, facts, threshold = CONTAINMENT_THRE
     const cutoff = finiteNumber(threshold);
     if (!candidates.every(isValidFingerprint) || !stored.every(isValidFact) || !isValidThreshold(cutoff)) return "ineligible";
     let result = /** @type {false | "ineligible"} */ (false);
+    let missingKey = false;
     for (const passage of candidates) {
       for (const fact of stored) {
         const match = comparePassage(passage, fact, cutoff, true);
         if (match === true) return true;
         if (match === "ineligible") {
-          const digest = onKeyUnavailable && compareValidatedDigests(passage.digests, fact.text.digests);
-          if (onKeyUnavailable && (digest === false ||
-              (digest === "ineligible" && fact.text.digests.every(({ keyId }) => keyId !== null)))) {
-            onKeyUnavailable();
-          } else {
-            result = match;
-          }
+          if (ignoreKeyUnavailable && missingPassageKey(passage, fact)) missingKey = true;
+          else result = match;
         }
       }
     }
+    if (result === false && missingKey) onKeyOnly?.();
     return result;
   } catch {
     return "ineligible";

@@ -33,18 +33,19 @@ function importPositions(options, length, forgetOnly = false) {
   const prototype = Object.getPrototypeOf(options);
   const keys = Reflect.ownKeys(options);
   if ((prototype !== Object.prototype && prototype !== null) ||
-      keys.some(key => key !== "forgotten" && key !== (forgetOnly ? "originals" : "withheld")) ||
+      keys.some(key => key !== "forgotten" && (forgetOnly ? key !== "originals" && key !== "keyOnly" : key !== "withheld")) ||
       (forgetOnly && !keys.includes("forgotten"))) {
     invalidInput();
   }
   const withheld = forgetOnly ? new Set() : readPositions(options, "withheld");
   const forgotten = readPositions(options, "forgotten");
+  if (forgetOnly) readPositions(options, "keyOnly");
   if (!forgetOnly) for (const position of forgotten) if (!withheld.has(position)) invalidInput();
   const originals = forgetOnly ? readArray(options, "originals") : undefined;
   if (originals && (originals.length !== length || originals.some(value => typeof value !== "string"))) invalidInput();
   return { withheld, forgotten, originals: /** @type {string[] | undefined} */ (originals) };
 
-  /** @param {object} input @param {"withheld" | "forgotten" | "originals"} field */
+  /** @param {object} input @param {"withheld" | "forgotten" | "originals" | "keyOnly"} field */
   function readArray(input, field) {
     const slot = Object.getOwnPropertyDescriptor(input, field);
     if (keys.includes(field) !== (slot !== undefined) || (field in input) !== (slot !== undefined) ||
@@ -55,7 +56,7 @@ function importPositions(options, length, forgetOnly = false) {
     return copyBatch(slot.value);
   }
 
-  /** @param {object} input @param {"withheld" | "forgotten"} field @returns {Set<number>} */
+  /** @param {object} input @param {"withheld" | "forgotten" | "keyOnly"} field @returns {Set<number>} */
   function readPositions(input, field) {
     const positions = readArray(input, field) ?? [];
     const unique = new Set(positions);
@@ -225,7 +226,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         controls?.assertCaptureAuthority({ scope: selection, client: session.client });
         const facts = readFacts(db, selection);
         const storedSession = migratedRaw?.storageSession(db, selection, session) ?? session;
-        const denied = recordImportDenials(db, selection, storedSession, batch, forgotten, facts, { originals });
+        const denied = recordImportDenials(db, selection, storedSession, batch, forgotten, facts, originals, true);
         for (let i = 0; i < denied; i++) index.advanceDerived(db, tx);
         return { denied };
       });
@@ -289,39 +290,32 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
 
   /** @param {Connection} db @param {Scope} scope @param {import("./raw-rows.mjs").Session} session
    * @param {readonly CaptureMessage[]} batch @param {ReadonlySet<number>} forgotten @param {ReturnType<typeof readFacts>} facts
-   * @param {{ originals: readonly string[] | undefined }} [refused]
+   * @param {readonly string[]} [originals] @param {boolean} [refused]
    */
-  function recordImportDenials(db, scope, session, batch, forgotten, facts, refused) {
+  function recordImportDenials(db, scope, session, batch, forgotten, facts, originals, refused = false) {
     const forget = forgetTextFacts(facts);
     if (!forget.length && !forgotten.size) return 0;
     const forgetPolicy = forget.length ? rawFactPolicy(scope, session, forget, hashSession) : undefined;
-    const texts = forget.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
-    const passage = refused?.originals && forgetPassageMatcher(scope, texts, { failClosed: false });
-    let keyUnavailable = false;
-    const onKeyUnavailable = refused && (() => { keyUnavailable = true; });
+    const passage = originals && forgetPassageMatcher(scope,
+      forget.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []), { failClosed: false });
     /** @param {string} content */
-    const matchesCopy = content => passage?.(content) ||
-      importTextBlocked(forget, content, undefined, undefined, true, onKeyUnavailable);
+    const matchesCopy = content => passage?.(content) || (refused
+      ? importTextBlocked(forget, content, undefined, undefined, true, { ignoreKeyUnavailable: true })
+      : importTextBlocked(forget, content));
     const denyForgotten = receiptSourceDenier(db, scope, true);
     const decided = new Set();
-    let matched = false;
     let denied = 0;
     // A retained row decides for its address after the full batch.
     for (const [position, { id, content }] of batch.entries()) {
       if (decided.has(id)) continue;
       const archived = readRawRow(db, scope, session, id)?.message;
-      const original = refused?.originals?.[position];
-      const hide = archived ? forgetPolicy?.hides(archived, { onKeyUnavailable }) : forgotten.has(position) ||
+      const original = originals?.[position];
+      const hide = archived ? forgetPolicy?.hides(archived) : forgotten.has(position) ||
         matchesCopy(content) || (original !== undefined && original !== content &&
           (passage?.(original) || importTextBlocked(forget, original, undefined, undefined, false)));
       if (archived || hide) decided.add(id);
-      if (hide) {
-        matched = true;
-        if (denyForgotten(session, id)) denied++;
-      }
+      if (hide && denyForgotten(session, id)) denied++;
     }
-    // An unavailable key alone cannot authorize a new denial.
-    if (keyUnavailable && !matched) throw new CoreError("fingerprint_unavailable");
     return denied;
   }
 

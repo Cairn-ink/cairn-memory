@@ -8,7 +8,7 @@ import { decodeRequest, hostedTime, jsonbSource, pgText } from "./capture-input.
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { namespaceKey } from "./memory-input.mjs";
 import { conversationSessions } from "./raw-session.mjs";
-import { createRawFactVerdict, MAX_MESSAGE_UNITS } from "./raw-visibility.mjs";
+import { createRawFactVerdict } from "./raw-visibility.mjs";
 
 /** @import { Scope } from "../../core/src/ports/common.d.ts" */
 /** @import { PassageFingerprint, RawSourceTuple } from "../../core/src/ports/privacy.d.ts" */
@@ -209,7 +209,7 @@ export async function denyForgottenSources(query, scope, sources) {
 }
 
 /** @param {Scope} scope @param {readonly StoredFact[]} facts
- * @param {ReadKeys & {throwOnKeyFailure?: boolean, skipUnavailableKey?: boolean}} keys */
+ * @param {ReadKeys & {throwOnKeyFailure?: boolean}} keys */
 export function forgottenSourceFilter(scope, facts, keys) {
   const forget = facts.filter(({ fact }) =>
     fact.kind === "text" && fact.origin === "forget" && (fact.namespace ?? null) === scope.namespace);
@@ -232,20 +232,30 @@ export function refusedImportSourceFilter(scope, facts, fingerprintKeys) {
   });
   /** @type {FingerprintKeys} */
   let keys = [];
-  const denies = forgottenSourceFilter(scope, forget, {
+  if (!forget.length) return undefined;
+  const verdict = createRawFactVerdict(scope, forget, {
     throwOnKeyFailure: true,
-    skipUnavailableKey: true,
     async fingerprintKeys(owner) {
       keys = await fingerprintKeys?.(owner) ?? [];
       return keys.map(({ key }) => key);
     },
   });
+  /** @param {Parameters<SourceMatch>[0]} source @param {boolean} [positiveOnly] */
+  const denies = async (source, positiveOnly = false) => {
+    const result = await verdict(source, positiveOnly);
+    return positiveOnly ? result === "withheld" : result !== "visible";
+  };
   const passage = forgetPassageMatcher(scope, forget.map(({ fact }) => fact), { failClosed: false });
-  /** @param {string} content */
-  const definitely = async content => passage?.(content) ||
-    (content.length <= MAX_MESSAGE_UNITS &&
-      await rawTextDefinitelyWithheld(content, undefined, keys, forget, scope, true).catch(() => false));
-  return denies && { denies, definitely };
+  return {
+    denies,
+    /** @param {Parameters<SourceMatch>[0]} source */
+    async matchesPrepared(source) { return await verdict(source, true, true) === "withheld"; },
+    /** @param {string} content */
+    async matchesOriginal(content) {
+      return passage?.(content) ||
+        await rawTextDefinitelyWithheld(content, undefined, keys, forget, scope, true).catch(() => false);
+    },
+  };
 }
 
 /** @param {Query} query @param {Scope} scope @param {readonly StoredFact[]} facts @param {ReadKeys} keys

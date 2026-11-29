@@ -241,14 +241,18 @@ export async function allDigests(raw, key) {
 }
 
 /** @param {string} raw @param {FingerprintKey | null} [key]
- * @param {(text: string) => boolean} [allows] @returns {Promise<TextDigest[]>}
+ * @param {(text: string) => boolean} [allows] @param {() => void} [onSigningFailure]
+ * @returns {Promise<TextDigest[]>}
  */
-async function digestAliases(raw, key, allows = () => true) {
+async function digestAliases(raw, key, allows = () => true, onSigningFailure) {
   const engine = engineLegacyText(raw, 4_000, 20_000);
   const core = coreDigestText(raw);
   const hosted = hostedV1Text(raw);
   const digests = await Promise.all([
-    ...(allows(core) ? [hashCore(core, key)] : []),
+    ...(allows(core) ? [key && onSigningFailure ? hashCore(core, key).catch(() => {
+      onSigningFailure();
+      return hashCore(core, null);
+    }) : hashCore(core, key)] : []),
     ...(allows(hosted) ? [hashHostedV1(hosted)] : []),
   ]);
   if (engine !== undefined && allows(engine)) digests.push(await hashEngineLegacy(engine));
@@ -297,11 +301,11 @@ function passageSpellings(raw, text) {
 
 /** @param {string} normalized @param {TextVariants[number]} variant
  * @param {FingerprintKey | null} key @param {(text: string) => Promise<string>} hash
- * @param {(text: string) => boolean} allows
+ * @param {(text: string) => boolean} allows @param {() => void} [onSigningFailure]
  */
-async function passageDigests(normalized, [variant, pipeline, redactionVersion], key, hash, allows) {
+async function passageDigests(normalized, [variant, pipeline, redactionVersion], key, hash, allows, onSigningFailure) {
   const [digests, exact] = await Promise.all([
-    digestAliases(variant, key, allows),
+    digestAliases(variant, key, allows, onSigningFailure),
     allows(normalized) ? hash(normalized) : null,
   ]);
   // The aliases re-redact their input. Keep the exact variant for historical facts.
@@ -369,9 +373,10 @@ async function retainedFingerprints(spellings, digester) {
  * @param {string} raw @param {string} text @param {FingerprintKey | null} key
  * @param {(text: string) => Promise<string>} [sha256Hex]
  * @param {readonly RetainedDigester[]} [digesters]
+ * @param {() => void} [onSigningFailure]
  * @returns {Promise<import("../ports/privacy.d.ts").PassageFingerprint[]>}
  */
-export async function fingerprintMemoryPassages(raw, text, key, sha256Hex = sha256, digesters) {
+export async function fingerprintMemoryPassages(raw, text, key, sha256Hex = sha256, digesters, onSigningFailure) {
   const spellings = passageSpellings(raw, text);
   const retained = digesters?.length ?
     (await Promise.all(digesters.map(digester => retainedFingerprints(spellings, digester)))).filter(evidence => evidence !== null) : [];
@@ -380,9 +385,14 @@ export async function fingerprintMemoryPassages(raw, text, key, sha256Hex = sha2
   return Promise.all(Array.from(spellings, async ([normalized, variants], index) => {
     const spelling = variants[variants.length - 1];
     const [variant, , redactionVersion] = spelling;
+    const aliases = passageDigests(normalized, spelling, key, sha256Hex, () => true, onSigningFailure);
+    const signed = key && fingerprintLegacyCapture(variant, key, coreFingerprintLabels);
     const [digests, legacy] = await Promise.all([
-      passageDigests(normalized, spelling, key, sha256Hex, () => true),
-      key && fingerprintLegacyCapture(variant, key, coreFingerprintLabels),
+      aliases,
+      onSigningFailure && signed ? signed.catch(() => {
+        onSigningFailure();
+        return null;
+      }) : signed,
     ]);
     if (legacy) {
       addDigest(digests, {
@@ -390,7 +400,7 @@ export async function fingerprintMemoryPassages(raw, text, key, sha256Hex = sha2
       });
     }
     const retainedShingles = retained.map(evidence => evidence.shingles[index]).filter(shingles => shingles != null);
-    return { digests: [...digests, ...retainedDigests], shingles: legacy?.shingles ?? null,
-      keyId: legacy?.key_id ?? null, ...(retainedShingles.length && { retainedShingles }) };
+    return { digests: [...digests, ...retainedDigests], shingles: legacy?.shingles ?? (onSigningFailure && key ? [] : null),
+      keyId: legacy?.key_id ?? (onSigningFailure ? key?.id ?? null : null), ...(retainedShingles.length && { retainedShingles }) };
   }));
 }
