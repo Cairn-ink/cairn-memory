@@ -15,9 +15,13 @@ test("find replays healthy layers after a ranking statement aborts the shared Po
     const pool = new Pool({ connectionString: url, connectionTimeoutMillis: 3_000 });
     try {
       const { deps, storage, identity, memories, raw } = findFixture({ semantic: false });
+      const begins = [];
       const uow = createPostgresUnitOfWork({ async connect() {
         const client = await pool.connect();
-        return { query: (sql, params) => client.query(sql, params), release: destroy => client.release(destroy) };
+        return { query(sql, params) {
+          begins.push(...sql.split(";").map(statement => statement.trim()).filter(statement => /^BEGIN\b/i.test(statement)));
+          return client.query(sql, params);
+        }, release: destroy => client.release(destroy) };
       } });
       const refs = memories.map(({ id }) => ({ id, namespace: scope.namespace, type: "memory" }));
       const current = { ...storage, uow, capabilities: { ...storage.capabilities, semanticRetrieval: false },
@@ -51,6 +55,7 @@ test("find replays healthy layers after a ranking statement aborts the shared Po
       const run = findMethod({ ...deps, storage: counted.storage });
       const reference = legacyFind({ ...deps, storage: current });
       let page = await run(scope, text, first);
+      assert.deepEqual(begins, ["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"]);
       assert.deepEqual(serialize(page), serialize(await reference(scope, text, first)));
       assert.equal(counted.reads(), 1);
       const next = { ...options, cursors: takeCursors(page.layers) };

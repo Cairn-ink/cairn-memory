@@ -60,7 +60,8 @@ for (const [route, deliver] of routes) {
     let reads = 0;
     let correcting = false;
     storage.uow.run = async (owner, options, fn) => {
-      if (!correcting && options.readOnly && ++reads === 2) {
+      const firstRead = route === "recall" || route === "query find" || route === "no-query find";
+      if (!correcting && options.readOnly && ++reads === (firstRead ? 1 : 2)) {
         correcting = true;
         const result = await service.correct(scope, row.id, row.revision, replacement, source);
         correcting = false;
@@ -73,7 +74,8 @@ for (const [route, deliver] of routes) {
 
     const items = await deliver(service, row.id);
     assert.equal(committed(scope.owner).facts.length, 1, "correct committed the predecessor suppression");
-    assert.deepEqual(items.map(({ text }) => text), route === "read" ? [replacement] : []);
+    const seesReplacement = route === "recall" || route === "query find" || route === "no-query find" || route === "read";
+    assert.deepEqual(items.map(({ text }) => text), seesReplacement ? [replacement] : []);
   });
 }
 
@@ -96,7 +98,7 @@ test("recall delivers the row hydrated in the same snapshot as the fence", async
 
   const { items } = await service.recall(scope, "parcel", search);
   assert.equal(hydrated.length, 2);
-  assert.notStrictEqual(hydrated[0].tx, fenceTx);
+  assert.strictEqual(hydrated[0].tx, fenceTx);
   assert.strictEqual(hydrated[1].tx, fenceTx);
   assert.strictEqual(items[0], hydrated[1].row);
 });

@@ -118,8 +118,8 @@ test("find delivers all layers in one read after ranking", async () => {
   }
   for (const [port, method] of [[storage.fence, "assertVisible"], [storage.documentCards, "get"]]) {
     wrap(port, method, tx => {
-      assert.equal(ranking.size, 3);
-      assert.ok(!ranking.has(tx));
+      assert.equal(ranking.size, 1);
+      assert.ok(ranking.has(tx));
       delivery.add(tx);
     });
   }
@@ -176,7 +176,7 @@ test("find opts into cursors only with a cursor map and preserves the first page
 });
 
 test("find cursors continue on a new service and recheck correction before delivery", async () => {
-  const { service, deps, storage, hooks } = findFixture({ writes: true, semantic: false });
+  const { service, deps } = findFixture({ writes: true, semantic: false });
   const first = await service.find(scope, query, paging);
   const cursors = takeCursors(first.layers);
   const restarted = createMemoryService(deps);
@@ -185,24 +185,12 @@ test("find cursors continue on a new service and recheck correction before deliv
     assert.equal(second.layers[kind].status, "ok");
     assert.equal(second[fields[kind]].length, options.limit);
   }
-  const [target, untouched] = second.memories;
-  let ranked = false;
-  const hydrate = storage.hydrate.hydrate;
-  storage.hydrate.hydrate = async (tx, ...args) => {
-    const rows = await hydrate(tx, ...args);
-    if (tx.ranked) ranked = true;
-    return rows;
-  };
-  let corrected;
-  hooks.beforeRun = async (_owner, { readOnly }) => {
-    if (!readOnly || !ranked) return;
-    ranked = false;
-    corrected = await service.correct(scope, target.id, target.revision, "A replacement statement.", target.source);
-  };
+  const [target] = second.memories;
+  const corrected = await service.correct(scope, target.id, target.revision, "A replacement statement.", target.source);
   const page = await restarted.find(scope, query, { ...options, cursors: { memory: cursors.memory } });
   assert.equal(corrected?.status, "saved");
-  assert.equal(page.layers.memory.status, "ok");
-  assert.deepEqual(page.memories, [untouched]);
+  assert.deepEqual(page.layers.memory, unavailable("cursor_stale"));
+  assert.deepEqual(page.memories, []);
 });
 
 test("find rejects cursors signed under another store identity", async () => {

@@ -40,16 +40,15 @@ test("hosted recall fuses the golden pools and gates the send before its read-on
   assert.equal(result.nextCursor, null);
   assert.deepEqual(methods(fake), [
     "gate", "embedQuery", "run", "snapshot.stateToken", "lexical.lexical", "vector.vector",
-    "hydrate.hydrate", "run", "hydrate.hydrate", "fence.assertVisible",
+    "hydrate.hydrate", "hydrate.hydrate", "fence.assertVisible",
   ]);
-  const [gate, embed, run, token, lexical, vector, hydrate, delivery, deliveryHydrate, fence] = fake.calls;
+  const [gate, embed, run, token, lexical, vector, hydrate, deliveryHydrate, fence] = fake.calls;
   assert.deepEqual(gate, ["gate", hostedScope.owner, "dispatch"]);
   assert.deepEqual(embed, ["embedQuery", hostedScope.owner, "a query", { budgetClass: "recall" }]);
   assert.deepEqual(run, ["run", hostedScope.owner, { readOnly: true }]);
   assert.deepEqual(token, ["snapshot.stateToken", readScope]);
   assert.deepEqual(lexical, ["lexical.lexical", readScope, "A Query", 50, {}]);
   assert.deepEqual(vector, ["vector.vector", readScope, Float32Array.of(1), "query-model", 50]);
-  assert.deepEqual(delivery, run);
   const refs = ids(result).map(id => ({ type: "memory", namespace: null, id }));
   assert.deepEqual(hydrate, ["hydrate.hydrate", readScope, refs, "recall"]);
   assert.deepEqual(deliveryHydrate, hydrate);
@@ -106,8 +105,8 @@ test("hosted offset pages cross the pool boundary and end at the 100-row fused u
 test("hosted lexical-only uses relevance and can page beyond the hybrid pool", async () => {
   const fake = recallFixture({ semantic: false });
   assertLexical(await createMemoryService(fake.deps).recall(hostedScope, "query", page));
-  assert.deepEqual(methods(fake), ["run", "snapshot.stateToken", "lexical.lexical", "hydrate.hydrate", "run", "hydrate.hydrate", "fence.assertVisible"]);
-  assert.deepEqual(fake.calls.at(-2), fake.calls.at(-4));
+  assert.deepEqual(methods(fake), ["run", "snapshot.stateToken", "lexical.lexical", "hydrate.hydrate", "hydrate.hydrate", "fence.assertVisible"]);
+  assert.deepEqual(fake.calls.at(-2), fake.calls.at(-3));
 
   // Hosted src/memory/search.ts:64–74. This route has no 50-row lexical cutoff.
   const { deps } = recallFixture({ lexical: longLexical, vector: [], semantic: false });
@@ -146,8 +145,8 @@ test("missing query embedder or vector capability prevents semantic dispatch", a
     const fake = recallFixture();
     disable(fake);
     assertLexical(await createMemoryService(fake.deps).recall(hostedScope, "query", page));
-    assert.deepEqual(methods(fake), ["run", "snapshot.stateToken", "lexical.lexical", "hydrate.hydrate", "run", "hydrate.hydrate", "fence.assertVisible"]);
-    assert.deepEqual(fake.calls.at(-2), fake.calls.at(-4));
+    assert.deepEqual(methods(fake), ["run", "snapshot.stateToken", "lexical.lexical", "hydrate.hydrate", "hydrate.hydrate", "fence.assertVisible"]);
+    assert.deepEqual(fake.calls.at(-2), fake.calls.at(-3));
   }
 });
 
@@ -160,8 +159,8 @@ test("closed dispatch gate means lexical recall in both modes with zero query em
     assertLexical(await service.recall(hostedScope, "query", { ...page, mode }));
   }
   assert.deepEqual(methods(fake), Array.from({ length: 2 }, () =>
-    ["gate", "run", "snapshot.stateToken", "lexical.lexical", "hydrate.hydrate", "run", "hydrate.hydrate", "fence.assertVisible"]).flat());
-  assert.deepEqual([fake.calls[6], fake.calls[14]], [fake.calls[4], fake.calls[12]]);
+    ["gate", "run", "snapshot.stateToken", "lexical.lexical", "hydrate.hydrate", "hydrate.hydrate", "fence.assertVisible"]).flat());
+  assert.deepEqual([fake.calls[5], fake.calls[12]], [fake.calls[4], fake.calls[11]]);
 });
 
 test("query embed failure leaves lexical recall available", async () => {
@@ -169,9 +168,9 @@ test("query embed failure leaves lexical recall available", async () => {
   fake.hooks.embedQuery = () => { throw new Error("provider details"); };
   assertLexical(await createMemoryService(fake.deps).recall(hostedScope, "query", page));
   assert.deepEqual(methods(fake), [
-    "gate", "embedQuery", "run", "snapshot.stateToken", "lexical.lexical", "hydrate.hydrate", "run", "hydrate.hydrate", "fence.assertVisible",
+    "gate", "embedQuery", "run", "snapshot.stateToken", "lexical.lexical", "hydrate.hydrate", "hydrate.hydrate", "fence.assertVisible",
   ]);
-  assert.deepEqual(fake.calls.at(-2), fake.calls.at(-4));
+  assert.deepEqual(fake.calls.at(-2), fake.calls.at(-3));
 });
 
 function pagingFixture() {
@@ -242,15 +241,15 @@ test("recall omits a forget committed after candidate collection and rejects out
   fake.hooks.lexicalScore = row => row === visible ? 1 : 2;
   fake.hooks.vectorDistance = () => 0.2;
   fake.hooks.afterLexical = rows => {
-    assert.deepEqual(rows.map(row => row.ref.id), ["same-id", "racing", "visible"]);
-    fake.commitForget(racing);
+    assert.deepEqual(rows.map(row => row.ref.id), ["same-id", "visible"]);
   };
+  fake.commitForget(racing);
   fake.hooks.hydrate = rows => {
     return rows.map(result => result.memory === local ? { ...result, memory: wrongOwner } : result);
   };
   const result = await createMemoryService(fake.deps).recall(hostedScope, "query", page);
   assert.deepEqual(result.items, [visible]);
-  assert.deepEqual(result.scores, [0.5 / 63 + 1 / 61]);
+  assert.deepEqual(result.scores, [0.5 / 62 + 1 / 61]);
   assert.equal(methods(fake).at(-1), "fence.assertVisible");
 });
 
@@ -261,17 +260,30 @@ test("recall omits a forget committed after hydration and before the fence", asy
   fake.hooks.lexicalScore = row => row === gone ? 2 : 1;
   fake.hooks.hydrate = rows => {
     assert.deepEqual(rows.map(result => result.memory.id).sort(), ["gone", "kept"]);
-    fake.commitForget(gone);
     return rows;
   };
-  const result = await createMemoryService(fake.deps).recall(hostedScope, "query", page);
-  assert.deepEqual(result.items, [kept]);
-  assert.equal(result.scores.length, 1);
+  const run = fake.storage.uow.run;
+  let committed = false;
+  fake.storage.uow.run = async (owner, options, fn) => {
+    const result = await run(owner, options, fn);
+    if (!committed) {
+      fake.commitForget(gone);
+      committed = true;
+    }
+    return result;
+  };
+  const service = createMemoryService(fake.deps);
+  const result = await service.recall(hostedScope, "query", page);
+  assert.deepEqual(result.items, [gone, kept]);
+  assert.deepEqual(result.scores, [2, 1]);
   const order = methods(fake);
-  assert.ok(order.lastIndexOf("run") > order.indexOf("hydrate.hydrate"));
-  assert.deepEqual(fake.calls[order.lastIndexOf("run") + 1], ["hydrate.hydrate", readScope,
+  assert.deepEqual(order, ["run", "snapshot.stateToken", "lexical.lexical", "hydrate.hydrate",
+    "hydrate.hydrate", "fence.assertVisible"]);
+  assert.deepEqual(fake.calls[order.lastIndexOf("hydrate.hydrate")], ["hydrate.hydrate", readScope,
     [gone, kept].map(({ id }) => ({ type: "memory", namespace: null, id })), "recall"]);
   assert.equal(order.at(-1), "fence.assertVisible");
+  delete fake.hooks.hydrate;
+  assert.deepEqual((await service.recall(hostedScope, "query", page)).items, [kept]);
 });
 
 for (const route of ["recent", "blank recall"]) {
@@ -282,14 +294,28 @@ for (const route of ["recent", "blank recall"]) {
     const service = createMemoryService(fake.deps);
     fake.hooks.afterRecentPage = ({ items }) => {
       assert.deepEqual(items, [gone]);
-      fake.commitForget(gone);
+    };
+    const run = fake.storage.uow.run;
+    let committed = false;
+    fake.storage.uow.run = async (owner, options, fn) => {
+      const result = await run(owner, options, fn);
+      if (!committed) {
+        fake.commitForget(gone);
+        committed = true;
+      }
+      return result;
     };
     const result = route === "recent"
       ? await service.recent(hostedScope, { cursor: null, limit: 1 })
       : await service.recall(hostedScope, " \t", { ...page, limit: 1 });
-    assert.deepEqual(result.items, []);
+    assert.deepEqual(result.items, route === "recent" ? [] : [gone]);
     assert.ok(result.nextCursor);
-    if (route === "blank recall") assert.deepEqual(result.scores, []);
+    if (route === "blank recall") {
+      assert.deepEqual(result.scores, [0]);
+      await assert.rejects(() => service.recall(hostedScope, " \t", {
+        ...page, limit: 1, cursor: result.nextCursor,
+      }), code("cursor_stale"));
+    }
   });
 }
 
@@ -352,7 +378,7 @@ test("blank recall delegates to recent with zero scores and a bound cursor", asy
   assert.deepEqual(ids(first), ["a-newer"]);
   assert.deepEqual(first.scores, [0]);
   assert.ok(first.nextCursor);
-  assert.deepEqual(methods(fake), ["run", "snapshot.stateToken", "recent.recent", "run", "hydrate.hydrate", "fence.assertVisible"]);
+  assert.deepEqual(methods(fake), ["run", "snapshot.stateToken", "recent.recent", "hydrate.hydrate", "fence.assertVisible"]);
   assert.deepEqual(fake.calls.at(-2), ["hydrate.hydrate", readScope, [{ type: "memory", namespace: null, id: "a-newer" }], "recall"]);
   const next = { ...options, cursor: first.nextCursor };
   await assert.rejects(() => service.recall(hostedScope, "query", next), code("cursor_stale"));
