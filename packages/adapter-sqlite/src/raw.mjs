@@ -26,24 +26,34 @@ function rawMessages(messages) {
   return copied;
 }
 
-/** @param {{withheld?: readonly number[]} | undefined} options @param {number} length */
-function withheldPositions(options, length) {
-  if (options === undefined) return new Set();
+/** @param {Parameters<NonNullable<RawCapture["importArchive"]>>[4]} options @param {number} length */
+function importPositions(options, length) {
+  if (options === undefined) return { withheld: new Set(), forgotten: new Set() };
   if (options === null || typeof options !== "object") invalidInput();
   const prototype = Object.getPrototypeOf(options);
   const keys = Reflect.ownKeys(options);
-  const slot = Object.getOwnPropertyDescriptor(options, "withheld");
-  if ((prototype !== Object.prototype && prototype !== null) || keys.length !== (slot ? 1 : 0) ||
-      (slot && (keys[0] !== "withheld" || !Object.hasOwn(slot, "value"))) ||
-      ("withheld" in options) !== (slot !== undefined) ||
-      !Object.is(slot?.value, Reflect.get(options, "withheld"))) invalidInput();
-  if (!slot) return new Set();
-  if (!Array.isArray(slot.value) || slot.value.length > length) invalidInput();
-  const positions = copyBatch(/** @type {readonly number[]} */ (slot.value));
-  const unique = new Set(positions);
-  if (unique.size !== positions.length ||
-      positions.some(position => !Number.isSafeInteger(position) || position < 0 || position >= length)) invalidInput();
-  return unique;
+  if ((prototype !== Object.prototype && prototype !== null) || keys.some(key => key !== "withheld" && key !== "forgotten")) {
+    invalidInput();
+  }
+  const withheld = readPositions(options, "withheld");
+  const forgotten = readPositions(options, "forgotten");
+  for (const position of forgotten) if (!withheld.has(position)) invalidInput();
+  return { withheld, forgotten };
+
+  /** @param {object} input @param {"withheld" | "forgotten"} field @returns {Set<number>} */
+  function readPositions(input, field) {
+    const slot = Object.getOwnPropertyDescriptor(input, field);
+    if (keys.includes(field) !== (slot !== undefined) || (field in input) !== (slot !== undefined) ||
+        (slot && !Object.hasOwn(slot, "value")) ||
+        ((slot || field === "withheld") && !Object.is(slot?.value, Reflect.get(input, field)))) invalidInput();
+    if (!slot) return new Set();
+    if (!Array.isArray(slot.value) || slot.value.length > length) invalidInput();
+    const positions = copyBatch(/** @type {readonly number[]} */ (slot.value));
+    const unique = new Set(positions);
+    if (unique.size !== positions.length ||
+        positions.some(position => !Number.isSafeInteger(position) || position < 0 || position >= length)) invalidInput();
+    return unique;
+  }
 }
 
 /** @param {Port} port @param {SessionHasher} hashSession @param {Lineage} lineage @param {IndexRevisions} index
@@ -128,7 +138,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
     async importArchive(tx, scope, input, messages, options) {
       const session = copySession(input);
       const batch = rawMessages(messages);
-      const withheld = withheldPositions(options, batch.length);
+      const { withheld, forgotten } = importPositions(options, batch.length);
       return port(tx, scope?.owner, write, db => {
         const selection = { owner: tx.owner, namespace: scope.namespace };
         const counts = { archived: 0, existing: 0, withheld: 0 };
@@ -159,13 +169,14 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         const insert = rawWriter(db, selection, storedSession);
         const forget = forgetTextFacts(facts);
         const forgetPolicy = forget.length ? rawFactPolicy(selection, storedSession, forget, hashSession) : undefined;
-        const denyForgotten = forgetPolicy && receiptSourceDenier(db, selection, true);
-        /** @type {Map<string, {message: CaptureMessage, callerWithheld: boolean}[]>} */
+        const denyForgotten = (forgetPolicy || forgotten.size) ? receiptSourceDenier(db, selection, true) : undefined;
+        /** @type {Map<string, {content: string, callerWithheld: boolean, callerForgotten: boolean}[]>} */
         const candidates = new Map();
         let conflict = false;
         for (const [position, item] of batch.entries()) {
           const callerWithheld = withheld.has(position);
-          if ((callerWithheld && !forgetPolicy) || hasSourceTombstone(legacy, session, item.id, policy.sessionKeyHash) ||
+          const callerForgotten = forgotten.has(position);
+          if ((callerWithheld && !forgetPolicy && !callerForgotten) || hasSourceTombstone(legacy, session, item.id, policy.sessionKeyHash) ||
               policy.refusesSource(item, true) ||
               migratedRaw?.blocksSpan(db, selection, session, item.id) ||
               migratedRaw?.reservesMessage(db, selection, session, item.id)) {
@@ -173,9 +184,9 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
             continue;
           }
           const refused = callerWithheld || importTextBlocked(facts, item.content, legacy);
-          if (forgetPolicy) {
+          if (forgetPolicy || callerForgotten) {
             const copies = candidates.get(item.id) ?? [];
-            if (refused) copies.push({ message: item, callerWithheld });
+            if (refused) copies.push({ content: item.content, callerWithheld, callerForgotten });
             candidates.set(item.id, copies);
           }
           if (refused) {
@@ -191,12 +202,12 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
           }
         }
         let denied = false;
-        if (forgetPolicy && denyForgotten) {
+        if (denyForgotten) {
           // Resolve duplicate IDs against the row retained by the whole batch.
           for (const [id, copies] of candidates) {
             const archived = readRawRow(db, selection, storedSession, id)?.message;
-            const hide = archived ? forgetPolicy.hides(archived) : copies.some(({ message, callerWithheld }) =>
-              (callerWithheld && forgetPolicy.hides(message)) || importTextBlocked(forget, message.content));
+            const hide = archived ? forgetPolicy?.hides(archived) : copies.some(({ content, callerWithheld, callerForgotten }) =>
+              callerForgotten || (!callerWithheld && importTextBlocked(forget, content)));
             if (hide) denied = denyForgotten(storedSession, id) || denied;
           }
         }

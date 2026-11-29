@@ -85,7 +85,7 @@ export async function forgottenSourceFixture(open, t, {
   const pendingIds = async () => (await read(tx => storage.placement.pending(tx, scope, { limit: 5 })))
     .map(({ memoryId }) => memoryId).sort();
   const removeRaw = () => write(tx => storage.raw.deleteConversation(tx, scope, event));
-  const importTurns = turns => write(tx => storage.raw.importArchive(tx, scope, event, turns));
+  const importTurns = (turns, options) => write(tx => storage.raw.importArchive(tx, scope, event, turns, options));
 
   async function record(fact, purge = false) {
     fact = { ...scope, actionId: "fixture-forget", ...fact };
@@ -363,6 +363,42 @@ export function forgottenSourceTests(test, open) {
     const { client, sessionId } = event;
     assert.deepEqual(await f.service.importRawMessages(f.scope, [{ client, sessionId, messages: [target, messages[1]] }]),
       { imported: 1, duplicate: 0, suppressed: 1, invalid: 0 });
+    assert.deepEqual(await f.rawIds(), ["control"]);
+    await f.visibility(f.control);
+  });
+
+  for (const warm of [false, true]) {
+    test(`service Raw import keeps the forget verdict when redaction removes a sentence boundary${warm ? " with a warm Context Read" : ""}`, async t => {
+      const f = await capture(t, { omittedArchiveIds: ["target"] });
+      await f.record({ kind: "text", origin: "forget", mode: "full",
+        text: { digests: [await hostedV1Digest(importText)], keyId: null } });
+      if (warm) await f.visibility(f.ids);
+      const target = { ...messages[0], content: `Before, password=sampleonly123. ${importText} After.` };
+      const { client, sessionId } = event;
+      assert.deepEqual(await f.service.importRawMessages(f.scope, [{ client, sessionId, messages: [target] }]),
+        { imported: 0, duplicate: 0, suppressed: 1, invalid: 0 });
+      assert.deepEqual(await f.rawIds(), ["control"]);
+      await f.visibility(f.control);
+    });
+  }
+
+  test("service Raw import keeps citing memories visible when an edit withholds an over-limit turn", async t => {
+    const f = await capture(t, { omittedArchiveIds: ["target"] });
+    const target = { ...messages[0], content: "Go. ".repeat(2001).trimEnd() };
+    await f.recordText(target.content, "edit");
+    await f.recordText(importText, "forget");
+    const { client, sessionId } = event;
+    assert.deepEqual(await f.service.importRawMessages(f.scope, [{ client, sessionId, messages: [target] }]),
+      { imported: 0, duplicate: 0, suppressed: 1, invalid: 0 });
+    assert.deepEqual(await f.rawIds(), ["control"]);
+    await f.visibility(f.ids);
+  });
+
+  test("direct Raw import validates and applies caller-forgotten positions", async t => {
+    const f = await capture(t, { omittedArchiveIds: ["target"] });
+    await assert.rejects(f.importTurns(messages, { withheld: [0], forgotten: [1] }), { code: "invalid_input" });
+    assert.deepEqual(await f.importTurns([messages[0]], { withheld: [0], forgotten: [0] }),
+      { archived: 0, existing: 0, withheld: 1 });
     assert.deepEqual(await f.rawIds(), ["control"]);
     await f.visibility(f.control);
   });

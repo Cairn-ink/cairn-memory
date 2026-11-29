@@ -1,7 +1,7 @@
 import { allDigests, cleanContent, compareUtf8, CoreError, coreDigest, factHidesRow, tokenizeT1, RAW_FIND_DEPTH,
   legacyExactMac, PRIVACY_REDACTION_VERSIONS, withholdsAnyPassage } from "@cairn-ink/core";
 import { fingerprintMemoryPassages, sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
-import { forgetPassageMatcher, legacyPassageMatcher } from "../../core/src/privacy/legacy-passages.mjs";
+import { forgetPassageMatcher } from "../../core/src/privacy/legacy-passages.mjs";
 import { requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
 import { redactDocumentText } from "../../core/src/routing/redaction.mjs";
 import { prepareMessageContent } from "../../core/src/service/capture.mjs";
@@ -78,26 +78,38 @@ function copyRawMessages(messages) {
   return copied;
 }
 
-/** @param {unknown} options @param {number} length @returns {Set<number>} */
-function copyWithheldPositions(options, length) {
-  if (options === undefined) return new Set();
+/** @param {unknown} options @param {number} length */
+function copyImportPositions(options, length) {
+  if (options === undefined) return { withheld: new Set(), forgotten: new Set() };
   try {
     if (options === null || typeof options !== "object") throw new CoreError("invalid_input");
     const prototype = Object.getPrototypeOf(options);
     const keys = Reflect.ownKeys(options);
-    const slot = Object.getOwnPropertyDescriptor(options, "withheld");
-    if ((prototype !== Object.prototype && prototype !== null) || keys.length !== (slot ? 1 : 0) ||
-        (slot && (keys[0] !== "withheld" || !Object.hasOwn(slot, "value"))) ||
-        ("withheld" in options) !== (slot !== undefined) ||
-        !Object.is(slot?.value, Reflect.get(options, "withheld"))) throw new CoreError("invalid_input");
-    if (!slot) return new Set();
-    const positions = snapshotArray(slot.value, { maxLength: length });
-    const withheld = new Set(positions);
-    if (withheld.size !== positions.length || positions.some((position) =>
-      !Number.isSafeInteger(position) || position < 0 || position >= length)) throw new CoreError("invalid_input");
-    return withheld;
+    if ((prototype !== Object.prototype && prototype !== null) || keys.some(key => key !== "withheld" && key !== "forgotten")) {
+      throw new CoreError("invalid_input");
+    }
+    const withheld = readPositions(options, keys, "withheld");
+    const forgotten = readPositions(options, keys, "forgotten");
+    for (const position of forgotten) if (!withheld.has(position)) throw new CoreError("invalid_input");
+    return { withheld, forgotten };
   } catch {
     throw new CoreError("invalid_input");
+  }
+
+  /** @param {object} input @param {PropertyKey[]} keys @param {"withheld" | "forgotten"} field @returns {Set<number>} */
+  function readPositions(input, keys, field) {
+    const slot = Object.getOwnPropertyDescriptor(input, field);
+    if (keys.includes(field) !== (slot !== undefined) || (field in input) !== (slot !== undefined) ||
+        (slot && !Object.hasOwn(slot, "value")) ||
+        ((slot || field === "withheld") && !Object.is(slot?.value, Reflect.get(input, field)))) {
+      throw new CoreError("invalid_input");
+    }
+    if (!slot) return new Set();
+    const positions = snapshotArray(slot.value, { maxLength: length });
+    const unique = new Set(positions);
+    if (unique.size !== positions.length || positions.some(position =>
+      !Number.isSafeInteger(position) || position < 0 || position >= length)) throw new CoreError("invalid_input");
+    return unique;
   }
 }
 
@@ -639,7 +651,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
         const selection = guarded.copyScope();
         const admission = copySession(session);
         const copied = copyRawMessages(messages);
-        const withheld = copyWithheldPositions(options, copied.length);
+        const { withheld, forgotten } = copyImportPositions(options, copied.length);
         return async (getState, _markDirty, run) => {
           const counts = { archived: 0, existing: 0, withheld: 0 };
           if (!copied.length) return counts;
@@ -657,14 +669,14 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
           const withholds = forget.length ? rawWithholds(selection, forget) : undefined;
           const forgetTexts = texts.filter(({ origin }) => origin === "forget");
           const forgetTextBlocked = importTextFilter(tx, forgetTexts);
-          const serviceTextBlocked = withheld.size ? legacyPassageMatcher(selection, forgetTexts) : undefined;
           const hash = spans.length ? await spanSessionHash(admission).catch(() => "") : "";
-          /** @type {Map<string, {content: string, callerWithheld: boolean}[]>} */
+          /** @type {Map<string, {content: string, callerWithheld: boolean, callerForgotten: boolean}[]>} */
           const candidates = new Map();
           counts.withheld = withheld.size;
           for (let position = 0; position < copied.length; position++) {
             const callerWithheld = withheld.has(position);
-            if (callerWithheld && !withholds) continue;
+            const callerForgotten = forgotten.has(position);
+            if (callerWithheld && !withholds && !callerForgotten) continue;
             const entry = rawEntry(selection, admission, copied[position]);
             const { id } = entry.ref;
             const candidate = evidence(entry, selection, hash);
@@ -673,9 +685,9 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
                   ...candidate, startUtf16: stored.fact.startUtf16, endUtf16: stored.fact.endUtf16,
                 }, policy) !== false);
             const refused = callerWithheld || nonTextBlocked || await textBlocked(entry.content);
-            if (withholds && !nonTextBlocked) {
+            if ((withholds || callerForgotten) && !nonTextBlocked) {
               const copies = candidates.get(entry.messageId) ?? [];
-              if (refused) copies.push({ content: entry.content, callerWithheld });
+              if (refused) copies.push({ content: entry.content, callerWithheld, callerForgotten });
               candidates.set(entry.messageId, copies);
             }
             if (refused) {
@@ -695,21 +707,19 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
             }
           }
           let denied = false;
-          if (withholds) {
-            // Resolve duplicate IDs against the row retained by the whole batch.
-            for (const [messageId, copies] of candidates) {
-              const archived = state.rawRows.get(rawId(selection, admission, messageId));
-              let hide = archived ? await withholds(archived) : false;
-              if (!archived) {
-                for (const { content, callerWithheld } of copies) {
-                  if ((callerWithheld && serviceTextBlocked?.(content)) || await forgetTextBlocked(content)) {
-                    hide = true;
-                    break;
-                  }
+          // Resolve duplicate IDs against the row retained by the whole batch.
+          for (const [messageId, copies] of candidates) {
+            const archived = state.rawRows.get(rawId(selection, admission, messageId));
+            let hide = archived ? await withholds?.(archived) : false;
+            if (!archived) {
+              for (const { content, callerWithheld, callerForgotten } of copies) {
+                if (callerForgotten || (!callerWithheld && await forgetTextBlocked(content))) {
+                  hide = true;
+                  break;
                 }
               }
-              if (hide) denied = denyForgottenSource(state, selection.namespace, { ...admission, messageId }) || denied;
             }
+            if (hide) denied = denyForgottenSource(state, selection.namespace, { ...admission, messageId }) || denied;
           }
           if (denied) advanceInspectEpoch(state, selection.namespace);
           if (counts.archived || denied) {
