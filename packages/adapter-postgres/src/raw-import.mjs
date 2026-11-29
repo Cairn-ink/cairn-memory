@@ -8,17 +8,21 @@ import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 /** @import { StoredFact } from "../../core/src/suppression-fact.mjs" */
 /** @import { RawOptions } from "./raw-options.d.mts" */
 
-/** @param {Parameters<NonNullable<RawCapture["importArchive"]>>[4]} options @param {number} length */
-export function copyWithheldPositions(options, length) {
-  if (options === undefined) return withForgotten(new Set(), new Set());
+/** @param {Parameters<NonNullable<RawCapture["importArchive"]>>[4]} options @param {number} length
+ * @param {boolean} [forgetOnly] */
+export function copyWithheldPositions(options, length, forgetOnly = false) {
+  if (!forgetOnly && options === undefined) return withForgotten(new Set(), new Set());
   if (!options || typeof options !== "object") throw new CoreError("invalid_input");
   const prototype = Object.getPrototypeOf(options);
   const keys = Reflect.ownKeys(options);
   if ((prototype !== Object.prototype && prototype !== null) ||
-      keys.some(key => key !== "withheld" && key !== "forgotten")) throw new CoreError("invalid_input");
-  const withheld = readPositions(options, "withheld");
+      keys.some(key => key !== "forgotten" && (forgetOnly || key !== "withheld")) ||
+      (forgetOnly && !keys.includes("forgotten"))) throw new CoreError("invalid_input");
+  const withheld = forgetOnly ? new Set() : readPositions(options, "withheld");
   const forgotten = readPositions(options, "forgotten");
-  for (const position of forgotten) if (!withheld.has(position)) throw new CoreError("invalid_input");
+  if (!forgetOnly) {
+    for (const position of forgotten) if (!withheld.has(position)) throw new CoreError("invalid_input");
+  }
   return withForgotten(withheld, forgotten);
 
   /** @param {object} input @param {"withheld" | "forgotten"} field @returns {Set<number>} */

@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
-import { capabilities, factIncarnationBody, hostedV1Digest, userFingerprintKey } from "@cairn-ink/core";
+import {
+  capabilities, coreDigest, coreFingerprintLabels, factBody, factIncarnationBody, hostedV1Digest, legacyExactMac,
+  userFingerprintKey,
+} from "@cairn-ink/core";
 import { forgottenSourceFixture } from "@cairn-ink/conformance/forgotten-source-memories";
 import {
   createPostgresCapturePorts, createPostgresMemoryCandidates, createPostgresMemoryReads, createPostgresMemoryStore,
   createPostgresPauseStore, createPostgresRawPorts, createPostgresRawReads, createPostgresSuppressionStore,
   createPostgresTopicStore, createPostgresUnitOfWork, HOSTED_FINGERPRINT_LABELS,
-  reconcilePostgresForgottenSources,
+  factSlot, reconcilePostgresForgottenSources,
 } from "../src/index.mjs";
 import { memoryReceiptSourcesSql, readReceipts } from "../src/memory-rows.mjs";
 import { copyWithheldPositions } from "../src/raw-import.mjs";
@@ -83,6 +86,7 @@ async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keye
   const { pool, source } = await migrationDatabase(t);
   const uow = createPostgresUnitOfWork(source);
   const actions = [];
+  let fingerprintKey = null;
   /** @type {Partial<{
    * capture: ReturnType<typeof createPostgresCapturePorts>,
    * raw: ReturnType<typeof createPostgresRawPorts>["raw"],
@@ -97,6 +101,7 @@ async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keye
     const hashSessionKey = (client, sessionId) => createHmac("sha256", secret)
       .update(JSON.stringify([client, sessionId])).digest("hex");
     const key = keyed ? await userFingerprintKey(randomUUID(), owner, HOSTED_FINGERPRINT_LABELS) : null;
+    fingerprintKey = key;
     const readOptions = { hashSessionKey, fingerprintKeys: async () => key ? [key] : [] };
     const rawOptions = { ...readOptions, lineageSecret: randomUUID() };
     const ports = createPostgresRawPorts({ ...rawOptions, fingerprintKeys: async owner =>
@@ -142,7 +147,59 @@ async function fixture(t, { sessionLineage = false, omittedArchiveIds = [], keye
   /** @returns {Promise<{core_namespace: string | null, created_at: string, client: string, session_id: string, message_id: string}[]>} */
   const denials = async () => (await pool.query(`SELECT core_namespace, created_at::text, client, session_id, message_id
     FROM public.core_forgotten_sources WHERE user_id = $1 ORDER BY client, session_id, message_id`, [f.scope.owner])).rows;
-  return { ...f, ...fixturePorts, pool, source, uow, denials, actions };
+  return { ...f, ...fixturePorts, pool, source, uow, denials, actions, fingerprintKey };
+}
+
+for (const archived of [true, false]) {
+  test(`legacy exact HMAC forget purges ${archived ? "archived Raw" : "outbox-only Raw"} and hides citing memories`, migrationDbTest, async t => {
+    const f = await fixture(t, { keyed: true, omittedArchiveIds: archived ? [] : ["target"] });
+    const key = f.fingerprintKey;
+    assert.ok(key);
+    const rows = await f.rawRows();
+    const control = rows.find(row => row.messageId === "control");
+    const ledger = async () => (await f.pool.query("SELECT raw_request FROM capture_events WHERE user_id = $1",
+      [f.scope.owner])).rows;
+    async function factFor(origin, content) {
+      return { kind: "text", origin, mode: "exact", text: { digests: [{
+        alg: "hmac", pipeline: "core", redactionVersion: 1, keyId: key.id,
+        value: await legacyExactMac(content, key, coreFingerprintLabels),
+      }] } };
+    }
+
+    assert.deepEqual(await f.record(await factFor("edit", control.content), true), { rawDeleted: 1, ledgerBlanked: 1 });
+    assert.deepEqual(await f.denials(), []);
+    await f.visibility(f.ids);
+
+    const content = `${sentence}\nInventory includes spare workshop supplies`;
+    const forget = await factFor("forget", content);
+    await f.record(forget);
+    assert.deepEqual(await f.denials(), []);
+    assert.deepEqual(await f.rawIds(), archived ? ["target"] : []);
+    assert.ok(JSON.stringify(await ledger()).includes(sentence));
+    assert.deepEqual(await f.record(forget, true), { rawDeleted: Number(archived), ledgerBlanked: 1 });
+    assert.deepEqual(await f.rawIds(), []);
+    assert.deepEqual((await f.denials()).map(({ message_id }) => message_id), ["target"]);
+    assert.ok(!JSON.stringify(await ledger()).includes(sentence));
+    await f.visibility(f.control);
+  });
+}
+
+for (const related of [true, false]) {
+  test(`a 2,001-sentence archived turn with ${related ? "a related" : "an unrelated"} HMAC-only forget hides its citing memories`, migrationDbTest, async t => {
+    const f = await fixture(t, { keyed: true });
+    const key = f.fingerprintKey;
+    assert.ok(key);
+    const content = `${"Go. ".repeat(1999)}${sentence} Go.`;
+    await f.pool.query("UPDATE raw_messages SET content = $2 WHERE user_id = $1 AND message_id = 'target'",
+      [f.scope.owner, content]);
+    await f.record({ kind: "text", origin: "forget", mode: "exact",
+      text: { digests: [await coreDigest(related ? sentence : "An unrelated turn.", key)] } });
+    assert.deepEqual(await f.rawIds(), ["control"]);
+    assert.deepEqual((await f.denials()).map(({ message_id }) => message_id), ["target"]);
+    const { rows } = await f.pool.query("SELECT content FROM raw_messages WHERE user_id = $1 AND message_id = 'target'", [f.scope.owner]);
+    assert.deepEqual(rows, [{ content }]);
+    await f.visibility(f.control);
+  });
 }
 
 test("a real receipt upsert leaves the denial set and the citing memories hidden", migrationDbTest, async t => {
@@ -328,6 +385,82 @@ async function importFixture(t) {
     VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp())`,
   [f.scope.owner, randomUUID(), session.client, session.sessionId, target.id, target.role]);
   return { ...f, session, target, controlTurn, storedTurns, storedIds, importMessages, tombstoneTarget };
+}
+
+async function seedImportWindows(f, count) {
+  const hash = text => createHash("sha256").update(text).digest("hex");
+  const windows = Array.from({ length: count }, (_, index) => {
+    const fact = { ...f.scope, actionId: "fixture-window", kind: "window", origin: "forget", client: f.session.client,
+      window: { startMs: index, endMs: index + 1 } };
+    const slot = factSlot(fact);
+    return { fact_id: `fixture-window-${index}`, slot, slot_hash: hash(slot),
+      incarnation: hash(factIncarnationBody(fact)), body: JSON.parse(factBody(fact)), ordinal: index + 1 };
+  });
+  await f.pool.query(`WITH seeded AS (
+    INSERT INTO core_suppression_facts (user_id, fact_id, slot, slot_hash, incarnation, action_id, epoch, origin, kind, body)
+    SELECT $1, p.fact_id, p.slot, p.slot_hash, p.incarnation, 'fixture-window',
+      s.fact_epoch + p.ordinal, 'forget', 'window', p.body
+    FROM core_owner_state s CROSS JOIN jsonb_to_recordset($2::jsonb)
+      AS p(fact_id text, slot text, slot_hash text, incarnation text, body jsonb, ordinal integer)
+    WHERE s.user_id = $1 RETURNING epoch
+  ) UPDATE core_owner_state SET fact_epoch = (SELECT max(epoch) FROM seeded) WHERE user_id = $1`,
+  [f.scope.owner, JSON.stringify(windows)]);
+}
+
+async function retainedImportState(f) {
+  const { rows: [state] } = await f.pool.query(`SELECT index_revision::text AS revision, to_jsonb(s) - 'index_revision' AS owner_state,
+    (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM raw_messages r WHERE r.user_id = $1) AS raw,
+    (SELECT jsonb_agg(to_jsonb(e) ORDER BY e.client, e.event_id) FROM capture_events e WHERE e.user_id = $1) AS outbox,
+    (SELECT jsonb_agg(to_jsonb(l) ORDER BY to_jsonb(l)) FROM capture_raw_lineage l WHERE l.user_id = $1) AS lineage,
+    (SELECT jsonb_agg(to_jsonb(b) ORDER BY to_jsonb(b)) FROM capture_raw_fences b WHERE b.user_id = $1) AS fences,
+    (SELECT jsonb_agg(to_jsonb(m) ORDER BY m.id) FROM memories m WHERE m.user_id = $1) AS memories,
+    (SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM core_memory_receipts r WHERE r.user_id = $1) AS receipts,
+    (SELECT jsonb_agg(to_jsonb(v) ORDER BY v.epoch) FROM core_suppression_facts v WHERE v.user_id = $1) AS facts,
+    (SELECT jsonb_agg(to_jsonb(l) ORDER BY l.id) FROM suppressions l WHERE l.user_id = $1) AS legacy_facts
+    FROM core_owner_state s WHERE s.user_id = $1`, [f.scope.owner]);
+  return state;
+}
+
+for (const [reason, windows, count, legacy] of [
+  ["comparison limit", 525, 500],
+  ["fact count limit", 4097, 1],
+  ["legacy fact count limit", 4097, 1, true],
+  ["session identifier limit", 0, 1],
+]) {
+  test(`refused service import commits only forget denials at the Postgres ${reason}`, migrationDbTest, async t => {
+    const f = await importFixture(t);
+    const session = windows ? f.session : { ...f.session, sessionId: "s".repeat(513) };
+    if (legacy) {
+      await f.pool.query("UPDATE core_owner_state SET legacy_writes_reconciled = false WHERE user_id = $1", [f.scope.owner]);
+      await f.pool.query(`INSERT INTO suppressions (id, user_id, kind, origin, client, window_start, window_end)
+        SELECT 'fixture-window-' || n, $1, 'window', 'forget', $2,
+          to_timestamp(n), to_timestamp(n + 1)
+        FROM generate_series(1, $3::integer) AS seed(n)`, [f.scope.owner, session.client, windows]);
+    } else if (windows) await seedImportWindows(f, windows);
+    else await f.pool.query("UPDATE core_memory_receipts SET session_id = $2 WHERE user_id = $1", [f.scope.owner, session.sessionId]);
+    await f.record({ kind: "text", origin: "forget", mode: "full",
+      text: { digests: [await hostedV1Digest(importSentence)] } });
+    await f.visibility(f.ids);
+    assert.deepEqual(await f.denials(), []);
+    const before = await retainedImportState(f);
+    const batch = Array.from({ length: count }, (_, i) => ({
+      ...f.target, id: i === 0 ? f.target.id : `ordinary-${i}`, content: "The hinges were replaced.",
+    }));
+    const refused = () => assert.rejects(f.service.importRawMessages(f.scope, [{ ...session, messages: batch }]),
+      { name: "CoreError", code: "ineligible", message: "ineligible" });
+
+    await refused();
+    assert.deepEqual(await f.denials(), []);
+    assert.deepEqual(await retainedImportState(f), before);
+    await f.visibility(f.ids);
+
+    batch[0].content = `Before. ${importSentence} After.`;
+    await refused();
+    assert.deepEqual((await f.denials()).map(({ client, session_id, message_id }) => [client, session_id, message_id]),
+      [[session.client, session.sessionId, f.target.id]]);
+    assert.deepEqual(await retainedImportState(f), { ...before, revision: String(BigInt(before.revision) + 1n) });
+    await f.visibility(f.control);
+  });
 }
 
 test("Raw import denies a newly archived turn containing a forgotten sentence", migrationDbTest, async t => {

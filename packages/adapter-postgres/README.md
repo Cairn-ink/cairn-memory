@@ -103,9 +103,14 @@ owner, namespace and message address in `core_forgotten_sources`. The fact
 writer, Raw archive and reconciliation job use the Raw reader's text verdict
 for forget-origin facts. A withheld or unavailable verdict denies the source.
 For a tuple with an archived Raw row, that row supplies the verdict. A retained
-outbox copy can supply it when the archived row is absent.
+outbox copy can supply it when the archived row is absent. A purge backed by
+forget text records the denial before deleting Raw or blanking an outbox copy.
 
-On hosted Cairn, if you have forgotten anything, a very long imported conversation turn (over 2,000 sentences) is kept hidden, and so are memories saved from that turn.
+When the scope has a forget-origin text fact, Postgres keeps turns over the
+2,000-sentence cap hidden, along with any memories that cite them. SHA-backed
+passage scans apply the cap to their normalized spellings. Without an eligible
+SHA digest, including for HMAC-only facts, the Raw verdict checks the turn's
+sentence and line boundaries directly.
 
 After applying migration 0028, run the reconciliation job from the adapter's
 checkout. Pass a host configuration module that exports `source` (the

@@ -157,9 +157,9 @@ function decodeFacts(rows, scope) {
   });
 }
 
-/** @param {Connection["query"]} query @param {Scope} scope */
-async function legacyFacts(query, scope) {
-  const facts = await readVisibilityFacts(query, scope.owner, { legacyOnly: true, limit: MAX_FACTS + 1 });
+/** @param {Connection["query"]} query @param {Scope} scope @param {boolean} [textOnly] */
+async function legacyFacts(query, scope, textOnly = false) {
+  const facts = await readVisibilityFacts(query, scope.owner, { legacyOnly: true, textOnly, limit: MAX_FACTS + 1 });
   if (facts.length > MAX_FACTS) ineligible();
   return scope.namespace === null ? facts : [];
 }
@@ -189,9 +189,10 @@ export function createSuppressionReads({ hashSessionKey, allowNonNullNamespace =
     const slotPrefix = JSON.stringify([scoped.namespace, "text", "exact"]).slice(0, -1) + ',[["sha256",';
     const session = client !== undefined && sessionId !== undefined ? { client, sessionId } : undefined;
     const messageSession = client === undefined ? undefined : { client, sessionId: sessionId ?? "" };
-    return runOperation(tx, async (query) => {
+    const result = await runOperation(tx, async (query, run) => {
       try {
-        const legacy = await legacyFacts(query, scoped);
+        // A text-only retry does not spend its fact budget on legacy windows or sessions.
+        const legacy = await legacyFacts(query, scoped, session === undefined && occurredAtMs.length === 0);
         const { rows } = await query(SNAPSHOT_FACTS, [
           scoped.owner, scoped.namespace, session !== undefined, occurredAtMs.length > 0,
           passages?.length !== 0, digestValues, slotPrefix,
@@ -217,9 +218,13 @@ export function createSuppressionReads({ hashSessionKey, allowNonNullNamespace =
             factBlocksIncoming(stored, { scope: scoped, passages }, capture) !== false);
         return { blockedSession, blockedMessages, passages: projected };
       } catch {
-        return ineligible();
+        // SQL errors still invalidate the transaction. Logical refusals leave
+        // it available for the import's text-only snapshot and denial write.
+        if (run.statementFailure) throw run.statementFailure;
+        return null;
       }
     });
+    return result ?? ineligible();
   }
 
   /** @type {NonNullable<SuppressionStore["receiptWithheld"]>} */

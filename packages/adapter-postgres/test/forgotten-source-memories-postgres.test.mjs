@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { capabilities } from "@cairn-ink/core";
-import { forgottenSourceTests } from "@cairn-ink/conformance/forgotten-source-memories";
+import { forgottenImportRefusalTests, forgottenSourceTests } from "@cairn-ink/conformance/forgotten-source-memories";
 import {
   createPostgresCapturePorts, createPostgresMemoryCandidates, createPostgresMemoryReads, createPostgresMemoryStore,
   createPostgresPauseStore, createPostgresRawPorts, createPostgresRawReads, createPostgresSuppressionStore,
@@ -15,7 +15,7 @@ const overLimitEditCase = "service Raw import keeps citing memories visible when
 // are hidden (Rule A). forgotten-source-denials-postgres.test.mjs asserts that hide instead.
 const sharedCases = [];
 
-forgottenSourceTests((name, fn) => sharedCases.push({ name, fn }), async t => {
+async function openPostgres(t) {
   const { pool, source } = await migrationDatabase(t);
   const uow = createPostgresUnitOfWork(source);
   const seededOwners = new Set();
@@ -51,17 +51,31 @@ forgottenSourceTests((name, fn) => sharedCases.push({ name, fn }), async t => {
     placement: createPostgresTopicStore(readOptions),
     raw: { ...raw, ...createPostgresRawReads(rawOptions) },
   };
-  // The blocker cases access ports directly. Their snapshot wrapper is SQLite-specific.
+  const state = async ({ owner }) => {
+    const { rows: [row] } = await pool.query(`SELECT index_revision::text AS revision,
+      (SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM raw_messages r WHERE r.user_id = $1) AS archive
+      FROM core_owner_state WHERE user_id = $1`, [owner]);
+    // The Postgres index revision invalidates both index and Raw reads.
+    return { archive: row.archive, epoch: Number(row.revision), revision: Number(row.revision) };
+  };
   return {
     ...storage,
     hashSessionKey: (_scope, client, sessionId) => hashSessionKey(client, sessionId),
     storage,
+    state,
     dimensions: 1536,
   };
-});
+}
+
+forgottenSourceTests((name, fn) => sharedCases.push({ name, fn }), openPostgres);
 
 assert.equal(sharedCases.filter(({ name }) => name === overLimitEditCase).length, 1,
   `Expected exactly one shared case named "${overLimitEditCase}"`);
 for (const { name, fn } of sharedCases) {
   if (name !== overLimitEditCase) test(name, migrationDbTest, fn);
 }
+
+// Postgres has no managed namespace capture binding and its snapshot does not
+// refuse spans. The shared span cases inject the refusal at the service boundary.
+forgottenImportRefusalTests((name, fn) => test(name, migrationDbTest, fn), openPostgres,
+  { captureControl: false, spanSnapshotRefuses: false });

@@ -27,7 +27,7 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
 /** @typedef {{client: string, sessionId: string}} Session */
 /** @typedef {{message_mac: string, content_mac: string | null}} Proof */
 /** @typedef {Connection["query"]} Query */
-/** @typedef {Omit<RawCapture, "archive"> & Required<Pick<RawCapture, "importArchive">> & RawStore & {
+/** @typedef {Omit<RawCapture, "archive"> & Required<Pick<RawCapture, "importArchive" | "recordForgottenImportSources">> & RawStore & {
  *   archive: (...args: Parameters<RawCapture["archive"]>) => Promise<{ archived: number, withheld?: number }>,
  * }} PostgresRaw */
 
@@ -154,6 +154,55 @@ async function archiveRecords(tx, query, run, { scope, client, sessionId }, reco
   return rows.length;
 }
 
+/** @param {readonly CaptureMessage[]} batch @param {Set<number>} forgotten
+ * @param {ReturnType<typeof forgottenSourceFilter>} denies */
+function importDenialCandidates(batch, forgotten, denies) {
+  /** @type {Map<string, number[]>} */
+  const candidates = new Map();
+  for (const [position, message] of batch.entries()) {
+    if (!denies && !forgotten.has(position)) continue;
+    const copies = candidates.get(message.id);
+    if (copies) copies.push(position);
+    else candidates.set(message.id, [position]);
+  }
+  return candidates;
+}
+
+/** @param {Query} query @param {{scope: Scope} & Session} source @param {string[]} ids */
+async function readImportedRows(query, { scope, client, sessionId }, ids) {
+  // The hosted Raw table only archives personal turns.
+  if (scope.namespace !== null) return new Map();
+  const { rows } = await query(`SELECT r.content, ${RAW_SOURCE_COLUMNS} FROM raw_messages r
+    WHERE r.user_id = $1 AND r.client = $2 AND r.session_id = $3 AND r.message_id = ANY($4::text[])`,
+  [scope.owner, client, sessionId, ids]);
+  return new Map(rows.map(row => [row.messageId, row]));
+}
+
+/** @param {Query} query @param {{scope: Scope} & Session} source @param {readonly CaptureMessage[]} batch
+ * @param {Set<number>} forgotten @param {ReturnType<typeof forgottenSourceFilter>} denies
+ * @param {Map<string, number[]>} candidates @param {Awaited<ReturnType<typeof readImportedRows>>} storedById */
+async function recordImportDenials(query, { scope, client, sessionId }, batch, forgotten, denies, candidates, storedById) {
+  const deniedSources = [];
+  for (const [messageId, copies] of candidates) {
+    const address = { client, sessionId, messageId };
+    const row = storedById.get(messageId);
+    // An archived row decides the address. Otherwise every submitted copy can supply evidence.
+    if (row) {
+      const { content, occurredAtMs } = row;
+      if (await denies?.({ ...address, content, occurredAtMs })) deniedSources.push(address);
+      continue;
+    }
+    for (const position of copies) {
+      const { content, occurredAtMs } = batch[position];
+      if (forgotten.has(position) || await denies?.({ ...address, content, occurredAtMs })) {
+        deniedSources.push(address);
+        break;
+      }
+    }
+  }
+  return denyForgottenSources(query, scope, deniedSources);
+}
+
 /** @param {RawOptions} options @returns {{ raw: PostgresRaw, sessionLineage: SessionLineageStore }} */
 export function createPostgresRawPorts(options) {
   const { lineageSecret, hashSessionKey, fingerprintKeys, purgeCards } = options ?? {};
@@ -257,15 +306,9 @@ export function createPostgresRawPorts(options) {
           const spanBlocked = rawSpanFilter(facts, source, hashSessionKey);
           const textBlocked = createImportTextFilter(facts, source.scope, fingerprintKeys);
           const denies = forgottenSourceFilter(source.scope, facts, { fingerprintKeys: readKeys });
-          /** @type {Map<string, number[]>} */
-          const candidates = new Map();
+          const candidates = importDenialCandidates(batch, forgotten, denies);
           const eligible = [];
           for (const [position, message] of batch.entries()) {
-            if (denies || forgotten.has(position)) {
-              const copies = candidates.get(message.id);
-              if (copies) copies.push(position);
-              else candidates.set(message.id, [position]);
-            }
             if (!proofs || !positions.has(position) || withheld.has(position) || tombstoned.has(message.id)) continue;
             const { content, occurredAtMs } = message;
             const occurredAt = occurredAtMs === null ? null : hostedTime(occurredAtMs);
@@ -275,32 +318,10 @@ export function createPostgresRawPorts(options) {
           }
           const archived = await archiveRecords(tx, query, run, source, eligible.map(({ row }) => row));
           if (!eligible.length && !candidates.size) return counts;
-          // For conflicting IDs, anchor the version that actually exists in Raw.
-          const { rows: stored } = await query(`SELECT r.content, ${RAW_SOURCE_COLUMNS} FROM raw_messages r
-            WHERE r.user_id = $1 AND r.client = $2 AND r.session_id = $3 AND r.message_id = ANY($4::text[])`,
-            [...params, denies ? [...candidates.keys()] :
-              [...candidates.keys(), ...eligible.map(({ row }) => row.message_id)]]);
-          const storedById = new Map(stored.map(row => [row.messageId, row]));
+          const storedById = await readImportedRows(query, source, denies ? [...candidates.keys()] :
+            [...candidates.keys(), ...eligible.map(({ row }) => row.message_id)]);
           if (candidates.size) {
-            const deniedSources = [];
-            for (const [messageId, copies] of candidates) {
-              const address = { client: source.client, sessionId: source.sessionId, messageId };
-              const row = storedById.get(messageId);
-              // An archived row decides the address. Otherwise every submitted copy can supply evidence.
-              if (row) {
-                const { content, occurredAtMs } = row;
-                if (await denies?.({ ...address, content, occurredAtMs })) deniedSources.push(address);
-                continue;
-              }
-              for (const position of copies) {
-                const { content, occurredAtMs } = batch[position];
-                if (forgotten.has(position) || await denies?.({ ...address, content, occurredAtMs })) {
-                  deniedSources.push(address);
-                  break;
-                }
-              }
-            }
-            const denied = await denyForgottenSources(query, source.scope, deniedSources);
+            const denied = await recordImportDenials(query, source, batch, forgotten, denies, candidates, storedById);
             if (denied && !archived) {
               await advanceIndex(query, source.scope.owner, run);
               await refreshFinishRevisions(tx, query);
@@ -309,6 +330,25 @@ export function createPostgresRawPorts(options) {
           await record(query, run, source.scope, source, eligible.flatMap(({ row, proof }) =>
             storedById.get(row.message_id)?.content === row.content ? [proof] : []), purgeCards);
           return { archived, existing: eligible.length - archived, withheld: batch.length - eligible.length };
+        };
+      });
+    },
+
+    recordForgottenImportSources(tx, scope, session, messages, options) {
+      return pauseLockedWrite(tx, () => {
+        const source = { scope: copyScope(tx, scope), ...copySession(session) };
+        const batch = copyArchiveMessages(messages);
+        const { forgotten } = copyWithheldPositions(options, batch.length, true);
+        return async (query, run) => {
+          if (!batch.length) return { denied: 0 };
+          const facts = await readVisibilityFacts(query, source.scope.owner, { textOnly: true });
+          const denies = forgottenSourceFilter(source.scope, facts, { fingerprintKeys: readKeys });
+          const candidates = importDenialCandidates(batch, forgotten, denies);
+          if (!candidates.size) return { denied: 0 };
+          const storedById = await readImportedRows(query, source, [...candidates.keys()]);
+          const denied = await recordImportDenials(query, source, batch, forgotten, denies, candidates, storedById);
+          for (let i = 0; i < denied; i++) await advanceIndex(query, source.scope.owner, run, { perCall: true });
+          return { denied };
         };
       });
     },

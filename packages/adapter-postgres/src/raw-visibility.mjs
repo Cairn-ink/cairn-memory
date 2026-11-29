@@ -2,7 +2,7 @@ import {
   allDigests, coreDigest, factHidesRow, legacyExactMac, passageShingles, PRIVACY_REDACTION_VERSIONS, redactV1,
 } from "../../core/src/index.mjs";
 import { normalizeForHash, prepareCoreText } from "../../core/src/privacy/text.mjs";
-import { forgetPassageMatcher } from "../../core/src/privacy/legacy-passages.mjs";
+import { forgetPassageMatcher, MAX_LEGACY_PASSAGE_SENTENCES } from "../../core/src/privacy/legacy-passages.mjs";
 import { createCaptureProofs, readLineageFence } from "./capture-source.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { inputText, invalid } from "./memory-input.mjs";
@@ -18,6 +18,27 @@ import { readVisibilityFacts } from "./memory-visibility.mjs";
  * }} RawReadOptions */
 
 const MAX_MESSAGE_UNITS = 20_000;
+const sentenceBreaks = /([.!?。！？．]+)(["'”’」』）)\]]*)|\r\n?|[\n\u2028\u2029]/gu;
+
+/** Count the source boundaries when core has no SHA digest to run its bounded scan.
+ * @param {string} content */
+function exceedsSentenceCap(content) {
+  // Preserve fullwidth periods and count closing quotes as separate slices,
+  // as the core passage scanner does when checking both forms of a sentence.
+  const text = content.split("．").map(part => part.normalize("NFKC")).join("．");
+  let start = 0;
+  let count = 0;
+  for (const match of text.matchAll(sentenceBreaks)) {
+    const boundary = match[0];
+    const end = match.index + boundary.length;
+    if (boundary === "." && /[A-Za-z0-9]/u.test(text.charAt(end))) continue;
+    const lineBreak = /^\s/u.test(boundary);
+    if (text.slice(start, lineBreak ? match.index : end).trim()) count += match[2] ? 2 : 1;
+    if (count > MAX_LEGACY_PASSAGE_SENTENCES) return true;
+    start = end;
+  }
+  return count + Number(Boolean(text.slice(start).trim())) > MAX_LEGACY_PASSAGE_SENTENCES;
+}
 
 /** @param {Scope} scope @param {readonly StoredFact[]} facts
  * @param {Pick<RawReadOptions, "fingerprintKeys" | "hashSessionKey">} options */
@@ -30,6 +51,8 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
   const hasHostedMac = textFacts.some(({ fact }) =>
     fact.kind === "text" && fact.text.digests.some(digest => digest.alg === "hmac" && digest.pipeline === "hosted-v1"));
   const passage = forgetPassageMatcher(scope, textFacts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []));
+  const needsSentenceCap = !passage && textFacts.some(({ fact }) =>
+    fact.origin === "forget" && fact.owner === owner && (fact.namespace ?? null) === scope.namespace);
   /** @type {Promise<readonly FingerprintKey[]> | undefined} */
   let keys;
 
@@ -88,7 +111,8 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
           if (match !== false) return match === true ? "withheld" : "unavailable";
         }
       }
-      return passage?.(content) ? "withheld" : "visible";
+      if (passage?.(content)) return "withheld";
+      return needsSentenceCap && exceedsSentenceCap(content) ? "unavailable" : "visible";
     } catch {
       return "unavailable";
     }
