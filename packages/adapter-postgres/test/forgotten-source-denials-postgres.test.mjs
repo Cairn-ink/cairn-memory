@@ -461,8 +461,9 @@ const importRefusal = { name: "CoreError", code: "ineligible", message: "ineligi
 for (const [legacy, oversized] of [[false, false], [true, false], [false, true]]) {
   const title = oversized ? "refused over-cap import hides citing memories for an unrelated 2,001-sentence copy without purging" :
     `refused public import hides citing memories after both snapshots exceed the Postgres ${legacy ? "legacy" : "core"} text fact cap`;
+  // Seeding thousands of facts takes about 15 s on a quiet local database, close to the default 20 s.
   test(title,
-    migrationDbTest, async t => {
+    { ...migrationDbTest, timeout: 120_000 }, async t => {
       // Thousands of facts make Context Read's wall-clock deadline machine-dependent.
       const f = await fixture(t, { omittedArchiveIds: ["target"], contextRead: true, monotonicMs: () => 0 });
       const cited = await f.service.read(f.scope, { type: "memory", id: f.ids[0] });
