@@ -232,9 +232,9 @@ for (const [label, wording, prepared, digest, forgottenWording = wording] of [
     const preparedForgotten = { ...forgotten, content: prepared };
     assert.deepEqual(calls.filter(([method]) => method === "suppressions.snapshot" || method === "raw.importArchive"), [
       ["suppressions.snapshot", scope, { ...target, occurredAtMs: [10] }],
-      ["raw.importArchive", scope, target, [preparedForgotten], { withheld: [0] }],
+      ["raw.importArchive", scope, target, [preparedForgotten], { withheld: [0], forgotten: [0] }],
       ["suppressions.snapshot", scope, { ...target, occurredAtMs: [20, 10] }],
-      ["raw.importArchive", scope, target, [visible, preparedForgotten], { withheld: [1] }],
+      ["raw.importArchive", scope, target, [visible, preparedForgotten], { withheld: [1], forgotten: [1] }],
     ]);
   });
 }

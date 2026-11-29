@@ -25,6 +25,7 @@ export function denyForgottenSource(state, namespace, source) {
   const key = receiptAddressKey(namespace, source);
   if (state.forgottenSources.has(key)) return false;
   state.forgottenSources.add(key);
+  state.contextEpochs.set(namespace, (state.contextEpochs.get(namespace) ?? 1) + 1);
   return true;
 }
 
