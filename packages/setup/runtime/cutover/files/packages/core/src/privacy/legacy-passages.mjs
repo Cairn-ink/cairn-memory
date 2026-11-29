@@ -1,4 +1,4 @@
-import { redactHostedCurrent, redactV1 } from "./redact.mjs";
+import { redactCore, redactHostedCurrent, redactV1 } from "./redact.mjs";
 import { StreamingSha256 } from "./streaming-sha256.mjs";
 import { cleanContent, normalizeForHash } from "./text.mjs";
 
@@ -104,25 +104,52 @@ function historicalSpellings(raw) {
 export function legacyPassageMatcher(scope, facts) {
   if (facts.length === 0) return undefined;
   const digests = new Set();
-  const prefixes = new Set();
   for (const fact of facts) {
     if (fact.owner !== scope.owner || (fact.namespace ?? null) !== scope.namespace || !hasLegacyPassageDigest(fact)) continue;
     for (const digest of fact.text.digests) {
       if (!isHostedSha(digest)) continue;
       digests.add(digest.value);
-      prefixes.add(Number.parseInt(digest.value.slice(0, 8), 16));
     }
   }
+  return passageMatcher(digests, historicalSpellings);
+}
+
+/** @param {Scope} scope @param {readonly TextFact[]} facts @param {{failClosed?: boolean}} [options] */
+export function forgetPassageMatcher(scope, facts, { failClosed = true } = {}) {
+  const core = new Set();
+  const hosted = new Set();
+  for (const fact of facts) {
+    if (fact.origin !== "forget" || fact.owner !== scope.owner || (fact.namespace ?? null) !== scope.namespace) continue;
+    for (const digest of fact.text.digests) {
+      if (isHostedSha(digest)) hosted.add(digest.value);
+      if (digest.alg === "sha256" && digest.keyId === null && digest.pipeline === "core") core.add(digest.value);
+    }
+  }
+  const coreMatch = passageMatcher(core, raw => ({
+    spellings: [redactCore(cleanContent(raw).normalize("NFKC"))], contextualSpelling: undefined,
+  }), failClosed);
+  const hostedMatch = passageMatcher(hosted, historicalSpellings, failClosed);
+  if (!coreMatch) return hostedMatch;
+  if (!hostedMatch) return coreMatch;
+  return raw => coreMatch(raw) || hostedMatch(raw);
+}
+
+/** @param {ReadonlySet<string>} digests
+ * @param {(raw: string) => {spellings: Iterable<string>, contextualSpelling?: string}} spellingsFor
+ * @param {boolean} [failClosed]
+ * @returns {((raw: string) => boolean) | undefined}
+ */
+function passageMatcher(digests, spellingsFor, failClosed = true) {
   if (digests.size === 0) return undefined;
+  const prefixes = new Set([...digests].map(value => Number.parseInt(value.slice(0, 8), 16)));
 
   return raw => {
-    if (raw.length > MAX_LEGACY_PASSAGE_TEXT_UNITS) return true;
-    // Match historical exact spellings, including capture's pre-redaction NFKC.
+    if (raw.length > MAX_LEGACY_PASSAGE_TEXT_UNITS) return failClosed;
     const stream = new StreamingSha256();
     const copy = new StreamingSha256();
     /** @param {ReturnType<typeof sentencesOf>} sentences */
     function matches(sentences) {
-      if (sentences === null) return true;
+      if (sentences === null) return failClosed;
       const starts = sentences.map(({ text }) => encoder.encode(text));
       const tails = sentences.map(({ text, spaceBefore }, i) => spaceBefore ? encoder.encode(" " + text) : starts[i]);
       for (let i = 0; i < starts.length; i++) {
@@ -138,7 +165,7 @@ export function legacyPassageMatcher(scope, facts) {
       }
       return false;
     }
-    const { spellings, contextualSpelling } = historicalSpellings(raw);
+    const { spellings, contextualSpelling } = spellingsFor(raw);
     for (const spelling of spellings) {
       if (matches(sentencesOf(spelling))) return true;
     }

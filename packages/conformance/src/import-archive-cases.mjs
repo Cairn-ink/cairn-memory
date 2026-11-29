@@ -56,7 +56,7 @@ async function checkTextImport(ctx, namespace, fact, matchingContent, withheldId
   const { put, scope } = fixture(ctx, namespace);
   check(put, "Text matching requires raw.importArchive");
   await ctx.harness.seedFact(ctx.owner, {
-    ...factBase(ctx, "text-import"), ...scope, kind: "text", ...fact,
+    ...factBase(ctx, "text-import"), origin: "edit", ...scope, kind: "text", ...fact,
   });
   const matching = message("matching", matchingContent);
   const unrelated = message("unrelated", "Copper conducts electricity.");
@@ -182,7 +182,7 @@ export const IMPORT_ARCHIVE_CASES = [
       const unrelated = await coreDigest("maple grove", key);
       // With a key, an exact miss still requires containment evidence in full mode.
       await ctx.harness.seedFact(ctx.owner, {
-        ...factBase(ctx, "incomparable"), kind: "text", mode: key ? "full" : "exact",
+        ...factBase(ctx, "incomparable"), origin: "edit", kind: "text", mode: key ? "full" : "exact",
         text: key ? { digests: [unrelated], keyId: key.id } : {
           digests: [{ ...unrelated, alg: "hmac", keyId: "test-key" }],
         },

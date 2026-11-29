@@ -54,7 +54,7 @@ export function createProceduralTagStore(port, matchFacts, receiptReadSafety) {
         const namespace = writeNamespace(scope);
         const state = getState();
         const entry = state.rows.get(namespace)?.get(id);
-        const policy = matchFacts(state.facts, { owner: tx.owner, namespace });
+        const policy = matchFacts(state.facts, { owner: tx.owner, namespace }, state.forgottenSources);
         const tag = entry?.proceduralTag;
         if (!entry || !tag || policy.hides(entry)) return null;
         for (const { receiptId, digest } of tag.anchors) {
