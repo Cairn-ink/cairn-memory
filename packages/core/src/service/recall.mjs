@@ -39,11 +39,19 @@ export function recallSearch(deps) {
   const prepare = prepareRecallSearch(deps);
   /** @type {(...args: Parameters<typeof prepare>) => Promise<{items: MemoryRow[], nextCursor: string | null, scores: number[]}>} */
   return async (scope, ...args) => {
-    const { deliver, nextCursor } = await prepare(scope, ...args);
-    const { items, scores } = deliver
-      ? await deps.storage.uow.run(scope.owner, { readOnly: true }, deliver)
-      : { items: [], scores: [] };
-    return { items, nextCursor, scores };
+    const rank = await prepare(scope, ...args);
+    /** @type {(() => void) | undefined} */
+    let report;
+    try {
+      return await deps.storage.uow.run(scope.owner, { readOnly: true }, async tx => {
+        const ranked = await rank(tx);
+        report = ranked.report;
+        const { items, scores } = ranked.deliver ? await ranked.deliver(tx) : { items: [], scores: [] };
+        return { items, nextCursor: ranked.nextCursor, scores };
+      });
+    } finally {
+      report?.();
+    }
   };
 }
 
@@ -51,7 +59,7 @@ export function recallSearch(deps) {
  * @param {boolean} [stablePaging] Use a fixed search order for Find continuations.
  */
 export function prepareRecallSearch({ storage, embedQuery, gate, diagnostics, clock }, stablePaging = false) {
-  const { uow, snapshot, lexical, vector, capabilities, hydrate, fence } = storage;
+  const { snapshot, lexical, vector, capabilities, hydrate, fence } = storage;
   /**
    * @param {import("../ports/common.d.ts").Scope} scope
    * @param {string} query Prepared by the service entry.
@@ -68,14 +76,18 @@ export function prepareRecallSearch({ storage, embedQuery, gate, diagnostics, cl
       const position = readCursor(cursor, binding, 1);
       const [inner] = position ?? [];
       if (position && (typeof inner !== "string" || !inner)) throw new CoreError("cursor_stale");
-      const result = await prepareRecentPage(storage, scope, { cursor: inner ?? null, limit }, filters);
-      return {
-        nextCursor: result.nextCursor === null ? null : encodeCursor([...binding, result.nextCursor]),
-        /** @param {Tx} tx */
-        async deliver(tx) {
-          const items = await result.deliver(tx);
-          return { items, scores: items.map(() => 0) };
-        },
+      /** @param {Tx} tx */
+      return async tx => {
+        const result = await prepareRecentPage(storage, scope, { cursor: inner ?? null, limit }, filters, tx);
+        return {
+          nextCursor: result.nextCursor === null ? null : encodeCursor([...binding, result.nextCursor]),
+          /** @param {Tx} tx */
+          async deliver(tx) {
+            const items = await result.deliver(tx);
+            return { items, scores: items.map(() => 0) };
+          },
+          report: undefined,
+        };
       };
     }
 
@@ -123,7 +135,8 @@ export function prepareRecallSearch({ storage, embedQuery, gate, diagnostics, cl
     /** @param {ItemRef} ref */
     const isScopedMemory = ref => ref.type === "memory" && ref.namespace === scope.namespace;
 
-    const { rows, nextCursor, memories, path } = await uow.run(scope.owner, { readOnly: true }, async tx => {
+    /** @param {Tx} tx */
+    return async tx => {
       const token = await readStateToken(snapshot, tx, readScope, positionToken);
       const words = stablePaging ? null : await lexical.lexical(tx, readScope, query, lexicalDepth, {});
       const semantic = embedding && vector
@@ -145,36 +158,33 @@ export function prepareRecallSearch({ storage, embedQuery, gate, diagnostics, cl
       const nextOffset = offset + limit;
       const nextCursor = nextOffset < total ? encodeCursor([...binding, token, nextOffset, path]) : null;
       const memories = await hydrateMemoryRows(hydrate, tx, readScope, rows.map(row => row.ref), "recall");
-      return { rows, nextCursor, memories, path };
-    });
-    // One content-free event per first page that ranks lexical-only. Continuations on a lexical cursor
-    // were already counted, and a hybrid continuation that loses semantics is cursor_stale instead.
-    if (positionPath === undefined && path === "lexical") {
-      emitDiagnostic(diagnostics, "recall", "core_retrieval", fallback ?? "coverage_incomplete");
-    }
+      // A lexical continuation was counted on its first page.
+      const report = positionPath === undefined && path === "lexical"
+        ? () => emitDiagnostic(diagnostics, "recall", "core_retrieval", fallback ?? "coverage_incomplete")
+        : undefined;
+      if (!rows.length) return { nextCursor, report };
 
-    if (!rows.length) return { nextCursor };
-    // Rehydrate beside the fence in the caller's delivery snapshot. A correction can keep the
-    // same ref visible while changing the content ranked by the previous run.
-    /** @param {Tx} tx */
-    async function deliver(tx) {
-      const refs = rows.map(row => row.ref);
-      const current = await hydrateMemoryRows(hydrate, tx, readScope, refs, "recall");
-      const visible = new Set((await fence.assertVisible(tx, readScope, refs)).map(canonicalKey));
-      /** @type {MemoryRow[]} */
-      const items = [];
-      /** @type {number[]} */
-      const scores = [];
-      for (const { ref, score } of rows) {
-        const key = canonicalKey(ref);
-        const memory = current.get(key);
-        if (memory && memory.revision === memories.get(key)?.revision && visible.has(key)) {
-          items.push(memory);
-          scores.push(score);
+      // Rehydrate beside the fence and check the revisions used for ranking.
+      /** @param {Tx} tx */
+      async function deliver(tx) {
+        const refs = rows.map(row => row.ref);
+        const current = await hydrateMemoryRows(hydrate, tx, readScope, refs, "recall");
+        const visible = new Set((await fence.assertVisible(tx, readScope, refs)).map(canonicalKey));
+        /** @type {MemoryRow[]} */
+        const items = [];
+        /** @type {number[]} */
+        const scores = [];
+        for (const { ref, score } of rows) {
+          const key = canonicalKey(ref);
+          const memory = current.get(key);
+          if (memory && memory.revision === memories.get(key)?.revision && visible.has(key)) {
+            items.push(memory);
+            scores.push(score);
+          }
         }
+        return { items, scores };
       }
-      return { items, scores };
-    }
-    return { nextCursor, deliver };
+      return { nextCursor, deliver, report };
+    };
   };
 }

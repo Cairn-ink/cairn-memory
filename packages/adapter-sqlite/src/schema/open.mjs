@@ -22,7 +22,7 @@ const layoutTables = [
 ];
 
 /** @param {Reader} db */
-function readSessionHashKey(db) {
+function readStoreIdentity(db) {
   const identities = db.prepare("SELECT singleton, store_id, session_hash_key FROM cairn_store LIMIT 2").all();
   const [identity] = identities;
   if (identities.length !== 1 || identity.singleton !== 1 ||
@@ -30,10 +30,10 @@ function readSessionHashKey(db) {
       typeof identity.session_hash_key !== "string" || !/^[0-9a-f]{64}$/u.test(identity.session_hash_key)) {
     throw new CoreError("storage_error");
   }
-  return identity.session_hash_key;
+  return { storeId: identity.store_id, sessionHashKey: identity.session_hash_key };
 }
 
-/** Return the session hash key for an attested store, or null for an empty store.
+/** Return the identity for an attested store, or null for an empty store.
  * @param {Reader} db
  */
 function classifyStore(db) {
@@ -61,7 +61,7 @@ function classifyStore(db) {
   const legacyRawHashing = migrated && db.prepare(
     "SELECT json_type(source_evidence, '$.legacyRawHashing') AS kind FROM cairn_migration").get()?.kind === "true";
   const controls = migrated ? readMigratedControls(db) : undefined;
-  return { sessionHashKey: readSessionHashKey(db), legacyRawHashing, controls };
+  return { ...readStoreIdentity(db), cursorSecret: identity[0].cursor_secret, legacyRawHashing, controls };
 }
 
 /** @param {string} filename */
@@ -103,16 +103,20 @@ export async function openStorage(filename) {
   try {
     const identity = await connection.uow.run(owner, {}, (tx) =>
       connection.port(tx, owner, { write: true }, (db) => {
-        const existingKey = classifyStore(db);
+        const existing = classifyStore(db);
         db.exec("PRAGMA secure_delete = ON");
-        if (existingKey === null) {
-          db.exec(STORAGE_SCHEMA + INITIALIZE_STORE);
-          installInspectSchema(db);
-          installContextReadSchema(db);
-        }
-        return existingKey ?? { sessionHashKey: readSessionHashKey(db), legacyRawHashing: false, controls: undefined };
+        if (existing !== null) return existing;
+        db.exec(STORAGE_SCHEMA + INITIALIZE_STORE);
+        const cursorSecret = installInspectSchema(db);
+        installContextReadSchema(db);
+        return { ...readStoreIdentity(db), cursorSecret, legacyRawHashing: false, controls: undefined };
       }));
-    return { ...connection, ...identity };
+    const { storeId, cursorSecret, ...store } = identity;
+    const cursorKey = new TextEncoder().encode(cursorSecret);
+    return {
+      ...connection, ...store,
+      async identityForFind() { return { storeId, cursorKey: cursorKey.slice() }; },
+    };
   } catch (error) {
     await connection.close();
     throw error;
