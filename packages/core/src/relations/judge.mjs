@@ -10,6 +10,8 @@ import { JUDGE_MEMORY_RELATIONS_PROMPT } from "./generated/prompt.mjs";
 /** @typedef {{ predecessorIndex: number; relation: "supersedes" | "contradicts" }} RelationVerdict */
 /** @typedef {Pick<MemoryRow, "text" | "kind">} RelationMemory */
 
+const statementKinds = ["lasting_single_value", "dated_record", "collection_member", "added_detail", "other"];
+const changeStates = ["stated", "not_stated"];
 const relations = ["supersedes", "contradicts", "reaffirms", "historical_context", "compatible", "unresolved"];
 const valueChanges = ["changed", "unchanged", "unknown"];
 const adoptions = ["explicit", "not_adopted", "uncertain"];
@@ -34,10 +36,12 @@ export function validateRelationVerdicts(output, { candidateCount, sourceIndices
     /** @type {RelationVerdict[]} */
     const verdicts = [];
     for (const transition of validateDenseArray(transitions, 0, RELATION_LIMIT)) {
-      const { replacementIndex, predecessorIndex, evidenceIndices, relation, valueChange, adoption } =
+      const { replacementIndex, predecessorIndex, evidenceIndices, statementKind, changeStated, relation, valueChange, adoption } =
         validateObject(transition, ["replacementIndex", "predecessorIndex", "evidenceIndices",
-          "relation", "valueChange", "adoption"]);
-      if (typeof relation !== "string" || !relations.includes(relation) ||
+          "statementKind", "changeStated", "relation", "valueChange", "adoption"]);
+      if (typeof statementKind !== "string" || !statementKinds.includes(statementKind) ||
+          typeof changeStated !== "string" || !changeStates.includes(changeStated) ||
+          typeof relation !== "string" || !relations.includes(relation) ||
           typeof valueChange !== "string" || !valueChanges.includes(valueChange) ||
           typeof adoption !== "string" || !adoptions.includes(adoption) ||
           (relation === "supersedes" && (valueChange !== "changed" || adoption !== "explicit")) ||
@@ -54,7 +58,10 @@ export function validateRelationVerdicts(output, { candidateCount, sourceIndices
       if (relation === "supersedes" && !selected.some(value => messages[/** @type {number} */ (value)].role === "user")) {
         throw new CoreError("invalid_model_output");
       }
-      if (relation === "supersedes" || relation === "contradicts") verdicts.push({ predecessorIndex, relation });
+      if (statementKind === "lasting_single_value" &&
+          (relation === "contradicts" || (relation === "supersedes" && changeStated === "stated"))) {
+        verdicts.push({ predecessorIndex, relation });
+      }
     }
     return verdicts;
   } catch {
@@ -82,6 +89,8 @@ function buildJudgeRequest(memory, candidates) {
         replacementIndex: index([0]),
         predecessorIndex: index(input.candidates.map(({ index }) => index)),
         evidenceIndices: { type: "array", items: index(sourceIndices), minItems: 1, maxItems: sourceIndices.length },
+        statementKind: { type: "string", enum: statementKinds },
+        changeStated: { type: "string", enum: changeStates },
         relation: { type: "string", enum: relations },
         valueChange: { type: "string", enum: valueChanges },
         adoption: { type: "string", enum: adoptions },

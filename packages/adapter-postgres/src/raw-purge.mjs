@@ -1,6 +1,6 @@
 import {
   allDigests, coreDigest, coreFingerprintLabels, CoreError, factHidesRow, fingerprintLegacyCapture,
-  normalizeForHash, PRIVACY_REDACTION_VERSIONS, redactHostedCurrent, redactV1,
+  normalizeForHash, prepareRowMatcher, prepareRowMatchFact, PRIVACY_REDACTION_VERSIONS, redactHostedCurrent, redactV1,
 } from "../../core/src/index.mjs";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { decodeRequest, hostedTime, jsonbSource, pgText } from "./capture-input.mjs";
@@ -9,11 +9,13 @@ import { conversationSessions } from "./raw-session.mjs";
 
 /** @import { Scope } from "../../core/src/ports/common.d.ts" */
 /** @import { PassageFingerprint, RawSourceTuple } from "../../core/src/ports/privacy.d.ts" */
+/** @import { PreparedRowMatchFact } from "../../core/src/privacy/fact-match.mjs" */
 /** @import { StoredFact, TextFact, TextDigest } from "../../core/src/suppression-fact.mjs" */
 /** @import { Connection } from "./driver.mjs" */
 /** @import { RawOptions } from "./raw-options.d.mts" */
 /** @import { Run } from "./uow.mjs" */
 /** @typedef {Connection["query"]} Query */
+/** @typedef {Awaited<ReturnType<NonNullable<RawOptions["fingerprintKeys"]>>>} FingerprintKeys */
 /** @typedef {{client: string, sessionId: string}} Session */
 /** @typedef {Session & {messageId?: string}} SourceAddress */
 /** @typedef {Session & {messageId: string}} MessageAddress */
@@ -21,8 +23,29 @@ import { conversationSessions } from "./raw-session.mjs";
  *   legacy_fingerprint?: {text_hmac: string, key_id: string, shingles: string[]}, document_ill_formed?: true}} LedgerMessage */
 
 const HOSTED_TIME = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u;
+export const RAW_PURGE_PAGE = 250;
+export const RAW_PURGE_PAGE_BYTES = 8 * 1024 * 1024;
+export const LEDGER_SCRUB_PAGE = 128;
+export const LEDGER_SCRUB_PAGE_BYTES = 16 * 1024 * 1024;
+const TEXT_MATCH_CACHE_ENTRIES = 4_096;
+const TEXT_MATCH_CACHE_UTF16 = 1_048_576;
 export const RAW_SOURCE_COLUMNS = `r.client, r.session_id AS "sessionId", r.message_id AS "messageId", r.role,
   (EXTRACT(EPOCH FROM r.occurred_at) * 1000)::double precision AS "occurredAtMs"`;
+
+/** @template {{payload_bytes: number}} T @param {T[]} rows @param {number} budget */
+function* chunksByBytes(rows, budget) {
+  let start = 0;
+  let bytes = 0;
+  for (const [index, row] of rows.entries()) {
+    if (index > start && bytes + row.payload_bytes > budget) {
+      yield rows.slice(start, index);
+      start = index;
+      bytes = 0;
+    }
+    bytes += row.payload_bytes;
+  }
+  if (start < rows.length) yield rows.slice(start);
+}
 
 /** @param {unknown} value */
 function validHostedTime(value) {
@@ -36,11 +59,8 @@ function validHostedTime(value) {
   return day <= days[month - 1] && Number.isFinite(ms) && hostedTime(ms) !== null;
 }
 
-/** @param {string} content @param {NonNullable<LedgerMessage["legacy_fingerprint"]> | undefined} legacy
- * @param {Awaited<ReturnType<NonNullable<RawOptions["fingerprintKeys"]>>>} keys
- * @param {readonly StoredFact<TextFact>[]} facts @param {Scope} scope */
-async function definitelyWithheld(content, legacy, keys, facts, scope) {
-  if (content === "") return false;
+/** @param {string} content @param {FingerprintKeys} keys */
+async function fingerprintPassages(content, keys) {
   /** @type {PassageFingerprint[]} */
   const passages = [];
   /** @type {TextDigest[]} */
@@ -62,13 +82,57 @@ async function definitelyWithheld(content, legacy, keys, facts, scope) {
       });
     }
   }
-  if (legacy) {
-    passages.push({
-      digests: [{ alg: "hmac", pipeline: "hosted-v1", value: legacy.text_hmac, keyId: legacy.key_id, redactionVersion }],
-      shingles: legacy.shingles, keyId: legacy.key_id,
-    });
+  return passages;
+}
+
+/** @param {NonNullable<LedgerMessage["legacy_fingerprint"]>} legacy @returns {PassageFingerprint} */
+function legacyPassage(legacy) {
+  return {
+    digests: [{ alg: "hmac", pipeline: "hosted-v1", value: legacy.text_hmac, keyId: legacy.key_id,
+      redactionVersion: PRIVACY_REDACTION_VERSIONS.v1 }],
+    shingles: legacy.shingles, keyId: legacy.key_id,
+  };
+}
+
+/** @param {Scope} scope @param {string} content @param {PassageFingerprint} passage */
+function rawTextRow(scope, content, passage) {
+  return { type: /** @type {const} */ ("raw"), scope, sessionKeyHash: "", messageKey: "",
+    startUtf16: 0, endUtf16: content.length, ...passage };
+}
+
+/** @param {string} content @param {LedgerMessage["legacy_fingerprint"]} legacy @param {FingerprintKeys} keys
+ * @param {readonly StoredFact<TextFact>[]} facts @param {Scope} scope */
+export async function rawTextDefinitelyWithheld(content, legacy, keys, facts, scope) {
+  if (content === "") return false;
+  const passages = await fingerprintPassages(content, keys);
+  if (legacy) passages.push(legacyPassage(legacy));
+  return facts.some(fact => passages.some(passage => factHidesRow(fact, rawTextRow(scope, content, passage)) === true));
+}
+
+/** @param {Scope} scope @param {FingerprintKeys} keys @param {readonly PreparedRowMatchFact[]} facts */
+export function prepareRawTextMatcher(scope, keys, facts) {
+  /** @type {Map<string, boolean>} */
+  const contentMatches = new Map();
+  let cachedLength = 0;
+  /** @param {string} content @param {PassageFingerprint} passage */
+  function matchesPassage(content, passage) {
+    const match = prepareRowMatcher(rawTextRow(scope, content, passage));
+    return facts.some(fact => match(fact) === true);
   }
-  return facts.some((fact) => passages.some((passage) => factHidesRow(fact, { type: "raw", scope, sessionKeyHash: "", messageKey: "", startUtf16: 0, endUtf16: content.length, ...passage }) === true));
+  return async (/** @type {string} */ content, /** @type {LedgerMessage["legacy_fingerprint"]} */ legacy) => {
+    if (content === "" || !facts.length) return false;
+    let matched = contentMatches.get(content);
+    if (matched === undefined) {
+      const passages = await fingerprintPassages(content, keys);
+      matched = passages.some(passage => matchesPassage(content, passage));
+      if (contentMatches.size < TEXT_MATCH_CACHE_ENTRIES && cachedLength + content.length <= TEXT_MATCH_CACHE_UTF16) {
+        contentMatches.set(content, matched);
+        cachedLength += content.length;
+      }
+    }
+    // A ledger message can carry different stored evidence from another copy of its content.
+    return matched || (!!legacy && matchesPassage(content, legacyPassage(legacy)));
+  };
 }
 
 /** @param {Query} query @param {Scope} scope @param {readonly SourceAddress[]} addresses
@@ -122,18 +186,23 @@ export async function dropSourceQuantities(query, scope, addresses) {
 export async function purgeRawText(query, scope, facts, fingerprintKeys, deletedSources, ledgerSources) {
   if (!facts.length) return { rawDeleted: 0, ledgerBlanked: 0, ledgerChanged: false };
   const keys = await fingerprintKeys?.(scope.owner) ?? [];
+  const matchText = prepareRawTextMatcher(scope, keys, facts.map(prepareRowMatchFact));
   /** @param {LedgerMessage} message */
-  const matches = ({ content, legacy_fingerprint }) => definitelyWithheld(content, legacy_fingerprint, keys, facts, scope);
+  const matches = ({ content, legacy_fingerprint }) => matchText(content, legacy_fingerprint);
   let rawDeleted = 0;
   /** @type {string | null} */
   let after = null;
   for (;;) {
-    const { rows } = await query(`SELECT id, content FROM raw_messages
+    const { rows } = await query(`SELECT id, octet_length(content) AS payload_bytes FROM raw_messages
       WHERE user_id = $1 AND ($2::text IS NULL OR id > $2)
-      ORDER BY id LIMIT 100`, [scope.owner, after]);
+      ORDER BY id LIMIT ${RAW_PURGE_PAGE}`, [scope.owner, after]);
     if (!rows.length) break;
     const ids = [];
-    for (const row of rows) if (await matches(row)) ids.push(row.id);
+    for (const chunk of chunksByBytes(rows, RAW_PURGE_PAGE_BYTES)) {
+      const { rows: payloads } = await query(`SELECT id, content FROM raw_messages
+        WHERE user_id = $1 AND id = ANY($2::text[]) ORDER BY id`, [scope.owner, chunk.map(row => row.id)]);
+      for (const row of payloads) if (await matches(row)) ids.push(row.id);
+    }
     if (ids.length) {
       const { rows: deleted } = await query(`DELETE FROM raw_messages${deletedSources ? " r" : ""}
         WHERE user_id = $1 AND id = ANY($2::text[])
@@ -195,66 +264,75 @@ export async function scrubLedger(query, scope, sessions, { matches, messageIds,
   /** @type {string | null} */
   let afterEvent = null;
   for (;;) {
-    const { rows } = await query(`SELECT client, session_id, event_id, raw_request, core_outbox_metadata FROM capture_events e
+    const { rows } = await query(`SELECT client, session_id, event_id,
+        octet_length(raw_request::text) + coalesce(octet_length(core_outbox_metadata::text), 0) AS payload_bytes
+      FROM capture_events e
       WHERE e.user_id = $1 AND e.core_namespace IS NULL
         AND ($2::text IS NULL OR (e.client, e.event_id) > ($2, $3))
         AND ($5::boolean OR EXISTS (
           SELECT 1 FROM jsonb_to_recordset($4::jsonb) AS target(client text, session_id text)
           WHERE (target.client, target.session_id) = (e.client, e.session_id)
         ))
-      ORDER BY e.client, e.event_id LIMIT 16 FOR UPDATE`,
+      ORDER BY e.client, e.event_id LIMIT ${LEDGER_SCRUB_PAGE} FOR UPDATE`,
     [scope.owner, afterClient, afterEvent, targets, matches !== undefined]);
     if (!rows.length) return { ledgerBlanked, ledgerChanged };
-    for (const { client, session_id, event_id, raw_request, core_outbox_metadata } of rows) {
-      const legacy = typeof raw_request === "string";
-      const request = /** @type {{messages: LedgerMessage[]}} */ (decodeRequest(raw_request));
-      const metadata = matches || messageIds ? decodeRequest(core_outbox_metadata) : null;
-      const ids = messageIds?.get(JSON.stringify([client, session_id]));
-      const removed = [];
-      let changed = false;
-      for (const [index, message] of request.messages.entries()) {
-        const messageId = metadata?.[index]?.id ?? message.id;
-        const selected = messageIds ? ids?.has(messageId) : !matches || await matches(message);
-        if (selected) {
-          if (message.content !== "") {
-            // Outbox IDs can escape characters that a ledger source's text column cannot store.
-            if (matches && pgText(messageId)) removed.push({ client, sessionId: session_id, messageId });
-            message.content = "";
-            ledgerBlanked++;
-            changed = true;
-          }
-          for (const field of /** @type {const} */ (["normalized_empty", "legacy_fingerprint", "document_ill_formed"])) {
-            if (Object.hasOwn(message, field)) {
-              delete message[field];
+    for (const chunk of chunksByBytes(rows, LEDGER_SCRUB_PAGE_BYTES)) {
+      const { rows: payloads } = await query(`SELECT e.client, e.session_id, e.event_id, e.raw_request, e.core_outbox_metadata
+        FROM capture_events e
+        JOIN unnest($2::text[], $3::text[]) AS wanted(client, event_id)
+          ON (e.client, e.event_id) = (wanted.client, wanted.event_id)
+        WHERE e.user_id = $1 AND e.core_namespace IS NULL
+        ORDER BY e.client, e.event_id`,
+      [scope.owner, chunk.map(row => row.client), chunk.map(row => row.event_id)]);
+      for (const { client, session_id, event_id, raw_request, core_outbox_metadata } of payloads) {
+        const legacy = typeof raw_request === "string";
+        const request = /** @type {{messages: LedgerMessage[]}} */ (decodeRequest(raw_request));
+        const metadata = matches || messageIds ? decodeRequest(core_outbox_metadata) : null;
+        const ids = messageIds?.get(JSON.stringify([client, session_id]));
+        const removed = [];
+        let changed = false;
+        for (const [index, message] of request.messages.entries()) {
+          const messageId = metadata?.[index]?.id ?? message.id;
+          const selected = messageIds ? ids?.has(messageId) : !matches || await matches(message);
+          if (selected) {
+            if (message.content !== "") {
+              // Outbox IDs can escape characters that a ledger source's text column cannot store.
+              if (matches && pgText(messageId)) removed.push({ client, sessionId: session_id, messageId });
+              message.content = "";
+              ledgerBlanked++;
               changed = true;
             }
+            for (const field of /** @type {const} */ (["normalized_empty", "legacy_fingerprint", "document_ill_formed"])) {
+              if (Object.hasOwn(message, field)) {
+                delete message[field];
+                changed = true;
+              }
+            }
+          }
+          if ((!messageIds || selected) && Object.hasOwn(message, "occurred_at") && !validHostedTime(message.occurred_at)) {
+            delete message.occurred_at;
+            changed = true;
           }
         }
-        if ((!messageIds || selected) && Object.hasOwn(message, "occurred_at") && !validHostedTime(message.occurred_at)) {
-          delete message.occurred_at;
-          changed = true;
+        if (changed) {
+          const patch = legacy ? JSON.stringify(JSON.stringify(request)) : jsonbSource(request);
+          await query(`UPDATE capture_events SET raw_request = $4::jsonb
+            WHERE user_id = $1 AND core_namespace IS NULL AND client = $2 AND event_id = $3`,
+          [scope.owner, client, event_id, patch]);
+          ledgerChanged = true;
         }
-      }
-      if (changed) {
-        const patch = legacy ? JSON.stringify(JSON.stringify(request)) : jsonbSource(request);
-        await query(`UPDATE capture_events SET raw_request = $4::jsonb
-          WHERE user_id = $1 AND core_namespace IS NULL AND client = $2 AND event_id = $3`,
-        [scope.owner, client, event_id, patch]);
-        ledgerChanged = true;
-      }
-      await dropSourceQuantities(query, scope, removed);
-      if (ledgerSources && removed.length) {
-        // A matching capture copy is erasure evidence only if no Raw row survived at that address.
-        const { rows } = await query(`SELECT p.client, p."sessionId", p."messageId"
-          FROM jsonb_to_recordset($2::jsonb) AS p(client text, "sessionId" text, "messageId" text)
-          WHERE NOT EXISTS (SELECT 1 FROM raw_messages r WHERE r.user_id = $1
-            AND (r.client, r.session_id, r.message_id) = (p.client, p."sessionId", p."messageId"))`,
-        [scope.owner, JSON.stringify(removed)]);
-        ledgerSources.push(...rows);
+        await dropSourceQuantities(query, scope, removed);
+        if (ledgerSources && removed.length) {
+          // A matching capture copy is erasure evidence only if no Raw row survived at that address.
+          const { rows } = await query(`SELECT p.client, p."sessionId", p."messageId"
+            FROM jsonb_to_recordset($2::jsonb) AS p(client text, "sessionId" text, "messageId" text)
+            WHERE NOT EXISTS (SELECT 1 FROM raw_messages r WHERE r.user_id = $1
+              AND (r.client, r.session_id, r.message_id) = (p.client, p."sessionId", p."messageId"))`,
+          [scope.owner, JSON.stringify(removed)]);
+          ledgerSources.push(...rows);
+        }
       }
     }
     ({ client: afterClient, event_id: afterEvent } = rows.at(-1));
   }
 }
-
-export { definitelyWithheld as rawTextDefinitelyWithheld };

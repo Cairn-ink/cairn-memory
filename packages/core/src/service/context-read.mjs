@@ -157,7 +157,8 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       candidate.types.includes("memory") && hasLedgerCue(candidate.query)
       ? { query: candidate.query, asOfMs: expectedRolling?.asOfMs ?? clock.nowMs(), calendarReading } : undefined;
     const evidence = await fetch(readSet, candidate, found.generations, items.map(item => item.ref), ledgerRequest, compact);
-    const prepared = evidence.rows.flatMap((row, i) => row ? [prepareItem(row, readSet, items[i].rank, candidate.intent)] : []);
+    const prepared = evidence.rows.flatMap((row, i) => row
+      ? [prepareItem(row, readSet, items[i].rank, candidate.intent, candidate.query)] : []);
     let rawCoverage = rawRead.coverage;
     let rawPacking = rawRead.turns.length > 0;
     const unavailable = items.length - prepared.length;

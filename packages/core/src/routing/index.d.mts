@@ -78,6 +78,7 @@ export declare const DOCUMENT_CARD_SEARCH_TEXT_VERSION: 1;
 
 /** Exact text for indexing and embedding. The stored title and body are already redacted. */
 export declare function documentCardSearchText(card: { title: string | null; body: string }): string;
+export declare function documentCardEmbeddingText(card: { title: string | null; body: string }): string;
 
 export interface DocumentCardFindItem {
   type: "card";

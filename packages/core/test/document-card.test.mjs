@@ -30,8 +30,8 @@ test("the title uses a UTF-16 limit and keeps complete code points", async () =>
 });
 
 test("the body size limit counts UTF-16, preserves exact fits and drops oversize cards", async () => {
-  assert.equal((await build("😀".repeat(2_000))).body.length, 4_000);
-  assert.deepEqual(await buildDocumentCard(message("😀".repeat(2_000) + "a"), session), {
+  assert.equal((await build("😀".repeat(10_000))).body.length, 20_000);
+  assert.deepEqual(await buildDocumentCard(message("😀".repeat(10_000) + "a"), session), {
     card: null, drops: { oversize: 1 },
   });
   assert.deepEqual(await buildDocumentCard(message(" \n\t"), session), {

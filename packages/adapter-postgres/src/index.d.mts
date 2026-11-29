@@ -1,11 +1,13 @@
-import type { CoreError, FactMatchPolicy, FingerprintKeyProvider, Tx, UnitOfWork } from "../../core/src/index.mjs";
+import type { CoreError, FactMatchIncoming, FactMatchPolicy, FingerprintKey, FingerprintKeyProvider, StoredFact, Tx, UnitOfWork } from "../../core/src/index.mjs";
 import type { SourceRef } from "../../core/src/ports/common.d.ts";
 import type {
-  ConflictEdgeStore, HydrateItems, InsertRow, LexicalCandidates, ListRawMessages, ListRecent, MemoryStore,
-  PauseStore, RawCandidates, ReadSnapshot, SupersessionStore, SuppressionStore, VectorCandidates, VisibilityFence,
+  ConflictEdgeStore, DuplicateQuery, HostedTopicReads, HydrateItems, InsertRow, LexicalCandidates, ListRawMessages,
+  ListRecent, MemoryRow, MemoryStore, PauseStore, RawCandidates, RawSegment, ReadSnapshot, Receipt, Scope, SupersessionStore,
+  SuppressionStore, VectorCandidates, VisibilityFence,
 } from "../../core/src/ports/index.d.ts";
 import type { SuppressionFact, TextDigest } from "../../core/src/suppression-fact.mjs";
-import type { ConnectionSource, QueryResult } from "./driver.mjs";
+import type { CaptureOptions } from "./capture.mjs";
+import type { Connection, ConnectionSource, QueryResult } from "./driver.mjs";
 
 export type { Connection, ConnectionSource, QueryResult } from "./driver.mjs";
 export { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
@@ -90,11 +92,64 @@ export function backfillPostgresHostedDigests(uow: UnitOfWork, owner: string, op
   redactionVersion: number;
   macForText: (text: string) => string | Promise<string>;
 }): Promise<number>;
-export type { RawReadOptions } from "./raw-visibility.mjs";
+export type RawReadOptions = Pick<CaptureOptions, "lineageSecret" | "hashSessionKey"> & {
+  onLineageOverflow?: (sessions: number) => void;
+  fingerprintKeys?: (owner: string) => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>;
+};
+/** Create a Raw evidence reader to call with the live query of the current operation. */
+export function createRawVisibility(options: RawReadOptions): (query: Connection["query"], owner: string, clients: string[] | null) => Promise<{
+  /** JSON-encoded array of withheld session addresses as { client, session_id } records. */
+  sessions: string;
+  withheldClients: string[];
+  /** Exclude withheld clients and session addresses before checking segment content. */
+  visibleBatch(segments: readonly RawSegment[]): Promise<RawSegment[]>;
+}>;
+
+interface MemoryEntry {
+  memory: MemoryRow;
+  digests: TextDigest[] | null;
+  sourceKind: string | undefined;
+  createdAtUs: bigint | "-Infinity" | "Infinity" | undefined;
+}
+
+type CandidateEntry = Omit<MemoryEntry, "memory"> & {
+  memory: Pick<MemoryRow, "id" | "scope" | "textHash" | "revision" | "createdAtMs" | "updatedAtMs" | "updatedAtUs"> & {
+    source: Pick<SourceRef, "client" | "sessionId">;
+    text: string | undefined;
+    embedding: { vector: number[] } | undefined;
+  };
+};
+
+interface MemoryVisibilityCheck {
+  candidateColumns(namespaces: readonly Scope["namespace"][], options?: {
+    exact?: boolean;
+    distance?: boolean;
+    skipEmbedding?: boolean;
+  }): string;
+  check<T extends MemoryEntry | CandidateEntry>(entries: readonly T[], includeReceipts?: boolean):
+    Promise<(T & { evidence: Receipt[]; hidden: boolean })[]>;
+}
+
+/** Load fresh suppression facts and their receipt reader using the live query of the current operation. */
+export function readVisibility(
+  query: Connection["query"], owner: string, hashSessionKey?: FactMatchPolicy["hashSessionKey"],
+): Promise<MemoryVisibilityCheck & {
+  blocks(scope: Scope, incoming: DuplicateQuery, mode: "hash" | "full", sourceMemory: FactMatchIncoming["sourceMemory"]): boolean;
+  blocksSession(scope: Scope, source: Pick<SourceRef, "client" | "sessionId">): boolean;
+  selectedFacts(namespaces: readonly Scope["namespace"][]): StoredFact[];
+  restrictTo(facts: ReadonlySet<StoredFact>): MemoryVisibilityCheck;
+}>;
+
+/**
+ * Read the exact memory row and stored evidence using the live query of the current operation.
+ * The public reader supports personal scope (null).
+ */
+export function selectMemory(query: Connection["query"], owner: string, namespace: null, id: string): Promise<MemoryEntry | null>;
+
 type MemoryReadOptions = SessionHashOptions & { allowNonNullNamespace?: boolean };
 export function createPostgresMemoryCandidates(options?: MemoryReadOptions): { lexical: LexicalCandidates; vector: VectorCandidates };
-export function createPostgresRawReads(options: import("./raw-visibility.mjs").RawReadOptions): RawCandidates & ListRawMessages;
-export function createPostgresMemoryReads(options?: MemoryReadOptions | (MemoryReadOptions & import("./raw-visibility.mjs").RawReadOptions)): {
+export function createPostgresRawReads(options: RawReadOptions): RawCandidates & ListRawMessages;
+export function createPostgresMemoryReads(options?: MemoryReadOptions | (MemoryReadOptions & RawReadOptions)): {
   recent: ListRecent;
   snapshot: ReadSnapshot;
   hydrate: HydrateItems;
@@ -104,7 +159,9 @@ export function createPostgresPauseStore(): PauseStore;
 export function createPostgresSupersessionStore(options?: SessionHashOptions & { allowNonNullNamespace?: boolean }): SupersessionStore;
 export function createPostgresConflictEdgeStore(options?: SessionHashOptions & { allowNonNullNamespace?: boolean }): ConflictEdgeStore;
 export { createPostgresQuantityLedgerStore } from "./quantity-ledger.mjs";
-export { createPostgresTopicStore } from "./topics.mjs";
+declare const postgresTopicStore: typeof import("./topics.mjs").createPostgresTopicStore;
+export function createPostgresTopicStore(...options: Parameters<typeof postgresTopicStore>):
+  ReturnType<typeof postgresTopicStore> & HostedTopicReads;
 export { createPostgresHostWriteHookPort } from "./host-write-hooks.mjs";
 export type { PostgresHostOperation } from "./host-write-hooks.mjs";
 export { createPostgresDocumentCardStore } from "./document-cards.mjs";

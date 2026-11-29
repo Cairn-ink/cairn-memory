@@ -301,15 +301,9 @@ export async function rowFactCandidate({ memory, digests, sourceKind, createdAtU
   return candidate;
 }
 
-/** @param {StoredFact} stored @param {FactMatchRow} row @param {readonly Pick<Receipt, "client" | "sessionId">[]} receipts
- * @param {FactMatchPolicy} policy @param {Pick<CandidateEntry["memory"], "source" | "createdAtMs" | "updatedAtMs" | "textHash">} legacySource */
-export function matchesRowFact(stored, row, receipts, policy, legacySource) {
-  return createRowFactCheck(row, receipts, policy, legacySource)(stored);
-}
-
 /** @param {FactMatchRow} row @param {readonly Pick<Receipt, "client" | "sessionId">[]} receipts
  * @param {FactMatchPolicy} policy @param {Pick<CandidateEntry["memory"], "source" | "createdAtMs" | "updatedAtMs" | "textHash">} legacySource */
-function createRowFactCheck(row, receipts, policy, legacySource) {
+export function createRowFactCheck(row, receipts, policy, legacySource) {
   const matches = prepareRowMatcher(row, policy);
   /** @type {ReturnType<typeof prepareRowMatcher>[]} */
   const sessionMatches = [];
@@ -456,5 +450,15 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey) {
       sessionBlocksIncoming(stored, scope, { client, sessionId }, capture)) ?? false;
   }
 
-  return { check, blocks, blocksSession, candidateColumns, selectedFacts };
+  /** @param {ReadonlySet<StoredFact>} facts @returns {{ candidateColumns: typeof candidateColumns, check: typeof check }} */
+  function restrictTo(facts) {
+    const selected = new Map([...byNamespace].map(([namespace, group]) => [namespace, {
+      ...group,
+      facts: group.facts.filter(fact => facts.has(fact)),
+      prepared: group.prepared.filter((_, index) => facts.has(group.facts[index])),
+    }]));
+    return visibilityForFacts(selected, loadReceipts, hashSessionKey);
+  }
+
+  return { check, blocks, blocksSession, candidateColumns, selectedFacts, restrictTo };
 }

@@ -1568,7 +1568,83 @@ The context guard throws synchronously from `run`. A detached continuation, such
 or an unawaited promise, that calls `run` without a hook record while a hook is active throws
 there, not as a hook failure. Hook callbacks must await all of their work.
 
-## Addendum 38 — Card vectors in the Context Read semantic channel
+## Addendum 38 — Long document cards
+
+A routed document is stored in one card with its full redacted body, up to the
+Raw message maximum of 20,000 UTF-16 units. If redaction expands the body past
+that maximum, card construction reports `oversize`.
+
+Lexical search uses the full body. Embedding text is the title, a blank line,
+and at most the first 4,000 UTF-16 units of the body. For longer bodies, the
+head ends at the last paragraph break past the window midpoint if possible,
+then prefers a line break, then a sentence end. A hard cut keeps surrogate
+pairs intact. Bodies up to 4,000 units retain the same embedding text and
+search text version.
+
+Context Read renders a document card body over 4,000 UTF-16 units as a
+query-selected excerpt. When the trimmed query occurs as a case-insensitive
+literal, the excerpt is a window of at most 350 UTF-16 units that starts at
+the first match's line (or at the match when the line is too long) and ends on
+a complete line when one ends inside the window. A match longer than the window
+is cut on a code point boundary. Without a literal match, the piece selector
+chooses an excerpt of at most 1,500 UTF-16 units. Linked memories remain eligible for their own items
+when the card is excerpted. Amendments and budgets apply to the excerpt.
+Reading a card by ID returns the full body.
+
+## Addendum 39 — Segmented extraction
+
+A capture whose extraction request fits the 6,000-token input budget uses the
+existing request and item limit. For larger captures, Core packs consecutive
+whole messages in source order. Packed and segmented requests use the same
+input budget with 1,024 tokens reserved for framing. When the model port
+provides a fit check, it also checks each planned request with its schema.
+A message that cannot fit alone is split into contiguous segments.
+Each segment is sent in a separate request
+with the original role. Cuts prefer Markdown headings, blank lines, line
+breaks and sentence ends, in that order. Hard cuts preserve surrogate pairs.
+For a segment whose text counts `tokens` model tokens, both the extraction
+schema and the output validator use `min(20, max(5, ceil(tokens / 250)))` as
+the item limit.
+
+A plan that would need more than 12 requests, or that cannot fit a segment,
+falls back to a single request. All requests share one source re-screen, one set
+of send gates and one extraction deadline. Requests run concurrently, with a
+deadline and cancellation check before each invocation. All outputs must
+pass validation before any memories are written. A request failure follows
+the existing capture failure handling, including Raw fallback when enabled.
+
+Core combines candidates in request order and keeps the first candidate for
+each combination of normalized content and original source set. Quantities
+stay with their candidate and every receipt cites the original message.
+Candidates are embedded sequentially in batches of at most 32 within the
+transport's byte limits. All batches must succeed before memories can be
+written. Eligible document cards are built
+from the whole message and link its captured memories through those receipts.
+
+## Addendum 40 — Explicit document captures
+
+`runCapture(scope, capture, { signal?, document?: boolean })` accepts a run-only
+option. A value other than a boolean or `undefined` is rejected with `invalid_input`.
+An explicit document run (`document: true`) requires an enabled document card
+store. If none is available, the run rejects with `capability_unavailable`
+before claiming or sending.
+
+An explicit document run selects every admitted message that reaches card
+building, bypassing the document router and its card limit. It also bypasses
+the minimum-length check for document embeddings. Card-building drops,
+ambiguity and embedding screens, withholding checks before embedding and
+writing, embedding withholding, visibility, pause, deadlines and Raw handling
+all still apply.
+
+An explicit document run that finishes with `done` and a result includes
+`result.cards`. The array has one `{ id, status }` entry per committed
+`inserted`, `replaced` or `unchanged` card put in admitted message order.
+It omits `tombstoned` refusals and is empty when no put writes or keeps a card.
+Replaying a completed event with `document: true` returns `duplicate` with no
+result. Runs with `document` omitted or `false` retain existing
+routing, embedding and replay behavior and omit `result.cards`.
+
+## Addendum 41 — Card vectors in the Context Read semantic channel
 
 Context Read stores may implement `cardVector`. Eligible cards are the read set's cards that pass the lexical card channel's visibility verdict.
 A stored vector is usable only for the requested model, the current card search text version, the card's current content hash and the query's dimension count.
