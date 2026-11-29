@@ -1698,3 +1698,26 @@ byte-identical, so `DOCUMENT_CARD_SEARCH_TEXT_VERSION` remains `1`.
 
 If the embedding provider rejects a card batch with `context_item_too_large`,
 Core stores the cards without vectors and completes the capture.
+
+## Addendum 46 — Forget denials for refused imports
+
+A Raw import can record a forget source denial even when its time-bearing
+suppression snapshot refuses the session. Core reads the scoped text facts
+without session, time or passage candidates and evaluates forget text against
+the original and prepared messages. It fails closed for forget-only facts
+whose legacy key is unavailable. Core records denials in the same transaction
+and returns the original refusal after commit. If recording fails, the
+transaction rolls back and the caller receives the original refusal.
+
+The optional Raw port `recordForgottenImportSources` applies the same
+per-address forget rule as `importArchive`. A retained Raw row decides by its
+own forget-only verdict. When the address has no retained row, any copy that
+matches forget text or occupies a caller-forgotten position denies that
+address. Each new denial invalidates the affected reads. Replays of an
+existing denial leave the epochs unchanged. A denial hides citing memories
+and preserves stored evidence. Raw admission rules and edit-origin facts
+have no bearing on the denial.
+
+The memory and SQLite adapters support the deny-only path. Postgres follows
+with its own forget-source change. An adapter without the optional port
+returns the original refusal without recording denials.
