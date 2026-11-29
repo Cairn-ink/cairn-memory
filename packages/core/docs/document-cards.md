@@ -38,6 +38,8 @@ The card ID uses the plain session ID by default. An adapter with a different
 canonical session key supplies its synchronous resolver as
 `documentCardSessionKey` when creating the service. Capture and visibility
 use the same resolver.
+When card capture is enabled and storage exposes a `hashSessionKey` function,
+`createMemoryService` rejects a missing `documentCardSessionKey` with `invalid_input`.
 
 At capture, bind a router card's `sourceMemories` to the memories that capture
 wrote or touched for its source message. On recapture, union the bindings by ID,

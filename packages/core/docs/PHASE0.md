@@ -1812,3 +1812,10 @@ dropped. Hosts should create a cache per request, scan or owner, not one
 shared for the life of a process. Only keys whose ID is 16 lowercase hex
 characters are cached; other keys take the ordinary fingerprint path. This
 narrows Addendum 45's caching and changes no verdict.
+
+## Addendum 51 — Card session key required with a hashed storage key
+
+When card capture is enabled and storage exposes a `hashSessionKey` function,
+`createMemoryService` requires `documentCardSessionKey` and refuses registration
+with `invalid_input` if it is missing. The resolver supplies the canonical
+session key used to derive card IDs at capture and verify them at read time.
