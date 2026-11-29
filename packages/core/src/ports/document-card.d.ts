@@ -177,8 +177,9 @@ export interface DocumentCardStore<Card extends StoredDocumentCardRecord = Docum
    * Read a bounded page in one snapshot using the Context Read card visibility
    * verdict. Emit only cards that lack a usable vector for the requested model,
    * dimensions, search-text version and content hash. Text is exactly
-   * documentCardSearchText(card). Count visible over-cap candidates skipped in
-   * this page. The limit bounds cards examined, so a page may be empty.
+   * documentCardEmbeddingText(card). Count and skip visible candidates whose
+   * embedding text exceeds 8,176 UTF-8 bytes. The limit bounds cards examined,
+   * so a page may be empty.
    * Order by namespace (null first), then by card ID, both in UTF-8 byte order.
    * Continue strictly after the last examined card with next until next is null.
    * Restart without after when the read set, model or dimensions change.

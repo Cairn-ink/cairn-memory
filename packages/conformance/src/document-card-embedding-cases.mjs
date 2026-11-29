@@ -1,8 +1,10 @@
-import { buildDocumentCard, documentCardSearchText } from "@cairn-ink/core/routing";
+import { buildDocumentCard, documentCardEmbeddingText, documentCardSearchText } from "@cairn-ink/core/routing";
+import { createMemoryService } from "@cairn-ink/core/service";
+import { assemblyClock } from "./context-assembly-cases.mjs";
 import { check, equal, rejects } from "./support.mjs";
 
 /** @import { ConformanceCase, CaseContext } from "./index.d.mts" */
-/** @import { ContextReadSet, DocumentCardEmbeddingCursor, DocumentCardEmbeddingRef, DocumentCardStore,
+/** @import { ContextReadSet, DocumentCardEmbeddingCursor, DocumentCardEmbeddingRef, DocumentCardSession, DocumentCardStore,
  * ReadContractStorage, Tx } from "@cairn-ink/core/ports" */
 
 const model = "sweep-model";
@@ -31,6 +33,7 @@ function fixture(ctx) {
   const write = work => uow.run(scope.owner, { pauseLock: true }, work);
   /** @template T @param {(tx: Tx) => Promise<T>} work */
   const read = work => uow.run(scope.owner, { readOnly: true }, work);
+  const list = () => read(tx => documentCards.list(tx, scope));
   /** @param {DocumentCardEmbeddingRef} ref @param {string} contentHash */
   const store = (ref, contentHash, embedding = { ...target, vector }) =>
     write(tx => putEmbedding(tx, ref.scope, ref, contentHash, embedding));
@@ -60,7 +63,7 @@ function fixture(ctx) {
     await write(tx => put(tx, scope, record));
     return record;
   }
-  return { scope, readSet, write, read, manual, router, backlog, store, cardVector, put, fenceSession, putEmbedding };
+  return { scope, readSet, write, read, list, manual, router, backlog, store, cardVector, put, fenceSession, putEmbedding };
 }
 
 /** @type {readonly ConformanceCase[]} */
@@ -73,19 +76,21 @@ export const DOCUMENT_CARD_EMBEDDING_CASES = [
       const f = fixture(ctx);
       const project = ctx.scope("project\0other");
       const set = { owner: f.scope.owner, namespaces: [project.namespace, null], accessGenerations: [1, 1] };
-      await f.manual("\u{10000}");
-      const exact = await f.manual("\uE000", { title: "é", body: "x".repeat(8172) });
-      await f.manual("oversized", { title: "é", body: "好".repeat(2725) });
+      const short = await f.manual("\u{10000}");
+      const atCap = "好".repeat(2086) + "x".repeat(1914);
+      const exact = await f.manual("\uE000", { title: "é", body: atCap });
+      await f.manual("oversized", { title: "é", body: atCap.slice(0, -1) + "é" });
       await f.manual("first", { scope: project });
       await f.manual("not-in-read-set", { scope: ctx.scope("other") });
       const first = await f.backlog({ limit: 1 }, set);
       equal(first.cards, [], "An over-cap row consumes its place in the sweep");
-      equal(first.skippedOverCap, 1, "Count the full title and body in UTF-8");
+      equal(first.skippedOverCap, 1, "Count an embedding text one UTF-8 byte over the cap");
       equal(first.next, { namespace: null, id: "oversized" }, "Advance past an over-cap row");
       const second = await f.backlog({ limit: 2, after: first.next }, set);
       equal(second.cards.map(({ ref }) => ref.id), ["\uE000", "\u{10000}"], "Use UTF-8 order within the personal scope");
       equal(second.cards[0], { ref: { scope: f.scope, id: exact.id, bodyRevision: 1 }, contentHash: exact.contentHash,
-        text: documentCardSearchText(exact) }, "Return exact search text at the byte cap");
+        text: documentCardSearchText(exact) }, "Keep the full text of a 4,000-unit body at the byte cap");
+      equal(second.cards[1].text, documentCardSearchText(short), "Keep the full text of a short card");
       equal(second.skippedOverCap, 0, "Skipped rows do not recur in later pages");
       const last = await f.backlog({ limit: 1, after: second.next }, set);
       equal(last.cards.map(({ ref }) => [ref.scope, ref.id]), [[project, "first"]], "Continue in the next visible namespace");
@@ -143,6 +148,55 @@ export const DOCUMENT_CARD_EMBEDDING_CASES = [
       equal((await f.backlog()).cards, [], "An active card with a forgotten source stays out of the backlog");
       equal((await f.read(tx => f.cardVector(tx, f.readSet, vector, model, 10, {}))).rows, [],
         "A forgotten source produces no vector hit");
+    },
+  },
+  {
+    id: "T-DOCUMENT-CARD-EMBEDDING-4",
+    title: "sweeps a long card with the same embedding text capture sends",
+    needs, requests,
+    async run(ctx) {
+      const f = fixture(ctx);
+      const selection = { client: "fixture", sessionId: "document", eventId: "save" };
+      const content = "Remember this field guide.\n" + "Look for tracks beside the stream.\n".repeat(260).trimEnd();
+      const messages = [{ id: "guide", role: /** @type {const} */ ("user"), content, occurredAtMs: 1 }];
+      /** @type {string[]} */
+      const sent = [];
+      const service = createMemoryService({
+        storage: { name: "conformance", ...ctx.adapter },
+        clock: assemblyClock(), config: { documentCards: { enabled: true } },
+        ...(ctx.harness.hashSessionKey && { documentCardSessionKey: (/** @type {DocumentCardSession} */ { client, sessionId }) =>
+          ctx.harness.hashSessionKey?.(client, sessionId) ?? null }),
+        model: null, gate: { async assertOpen() {} }, tokens: { countTokens: () => 1 },
+        embedder: { ...target, model: "capture-model", async embed(texts) {
+          sent.push(...texts);
+          return texts.map(() => vector);
+        } },
+      });
+      equal((await service.enqueueCapture(f.scope, { ...selection, messages })).status, "accepted", "Admit the long document");
+      equal((await service.runCapture(f.scope, selection)).status, "done", "Capture the long document");
+      const [card] = await f.list();
+      check(card, "Expected a card from capture");
+      equal(card.body, content, "Capture keeps the full body");
+      const embeddingText = documentCardEmbeddingText(card);
+      check(embeddingText.length < documentCardSearchText(card).length, "The embedding head is shorter than the search text");
+      const { cards, skippedOverCap } = await f.backlog();
+      equal(cards.map(({ ref, text }) => [ref.id, text]), [[card.id, embeddingText]], "Sweep the long card for the new model");
+      equal(skippedOverCap, 0, "Only the embedding head counts toward the byte cap");
+      equal(cards.map(({ text }) => text), sent, "Capture and sweep send the same text");
+    },
+  },
+  {
+    id: "T-DOCUMENT-CARD-EMBEDDING-5",
+    title: "counts and skips a long card whose embedding head exceeds the UTF-8 cap",
+    needs, requests,
+    async run(ctx) {
+      const f = fixture(ctx);
+      const card = await f.manual("wide-head", { body: "好".repeat(4_500) });
+      check(new TextEncoder().encode(documentCardEmbeddingText(card)).byteLength > 8_176,
+        "The embedding head itself exceeds the byte cap");
+      const { cards, skippedOverCap } = await f.backlog();
+      equal(cards, [], "An over-cap embedding head is never returned");
+      equal(skippedOverCap, 1, "Count the skipped embedding head");
     },
   },
 ];

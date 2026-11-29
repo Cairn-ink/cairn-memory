@@ -1663,8 +1663,8 @@ Memory rows keep the preset weights, so a card's maximum fused score equals a me
 The trace records `cardWeights`, and the semantic cursor's ranking configuration binds them. Fusion refuses `cardWeights` with the MOC preset.
 
 Document card stores may implement `embeddingBacklog` and `putEmbedding` for a background sweep.
-The backlog reads one snapshot with the Context Read card verdict. It returns only visible cards that lack a usable vector, with exactly `documentCardSearchText`, ordered by namespace and then card ID.
-A card whose search text exceeds 8,176 UTF-8 bytes is counted as skipped and is never returned for embedding.
+The backlog reads one snapshot with the Context Read card verdict. It returns only visible cards that lack a usable vector, with exactly `documentCardEmbeddingText(card)` as defined in Addendum 38, ordered by namespace and then card ID.
+A card whose embedding text exceeds 8,176 UTF-8 bytes is counted as skipped and is never returned for embedding.
 `putEmbedding` rechecks visibility, the content hash and the body revision in its write transaction before storing. Otherwise it returns `hidden` or `stale` and writes nothing. It makes no provider calls.
 Forgetting or deleting a card, or forgetting one of its sources, removes the card's vectors in the same transaction. A vector left on a card hidden for any other reason is never eligible.
 

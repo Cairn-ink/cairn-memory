@@ -1,7 +1,7 @@
 import { isWellFormedText } from "../capture/validate.mjs";
 import { CoreError } from "../errors.mjs";
 import { compareUtf8 } from "../utf8.mjs";
-import { documentCardSearchText } from "./card.mjs";
+import { documentCardEmbeddingText } from "./card.mjs";
 
 /** @import { ContextReadSet, DocumentCardEmbeddingCursor, DocumentCardStore, Scope } from "../ports/index.d.ts" */
 /** @typedef {Parameters<NonNullable<DocumentCardStore["embeddingBacklog"]>>[2]} BacklogOptions */
@@ -66,7 +66,7 @@ export async function collectCardEmbeddingBacklog({ owner, namespaces }, { model
       if (!remaining) return { cards, next: last, skippedOverCap };
       const examined = candidates.slice(0, count);
       for (const card of await missingVisible(scope, examined)) {
-        const text = documentCardSearchText(card);
+        const text = documentCardEmbeddingText(card);
         if (text.length > maxEmbeddingTextBytes || encoder.encode(text).length > maxEmbeddingTextBytes) {
           skippedOverCap++;
         } else {
