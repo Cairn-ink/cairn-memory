@@ -82,7 +82,7 @@ export interface DocumentCardVisibilityOptions {
 export declare function prepareDocumentCardVisibility(request: DocumentCardVisibilityRequest): PreparedDocumentCardVisibility;
 /** Creates an engine-owned cache of fingerprint passages. Defaults to 10,000 entries and 16 MiB of estimated retained heap.
  * A full cache keeps its earlier entries and admits no more; it never evicts. Create one per request, scan or owner,
- * not one shared for the life of a process. Keys whose ID is not 16 lowercase hex characters are never cached. */
+ * not one shared for a host's whole lifetime. Keys whose ID is not 16 lowercase hex characters are never cached. */
 export declare function createDocumentCardFingerprintCache(options?: { maxEntries?: number; maxBytes?: number }): DocumentCardFingerprintCache;
 export declare function documentCardVisible(input: DocumentCardVisibilityInput, options?: DocumentCardVisibilityOptions): Promise<DocumentCardVisibility>;
 export declare namespace documentCardVisible {
