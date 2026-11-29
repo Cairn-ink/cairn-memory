@@ -75,3 +75,19 @@ test('the in-process status line is translated', linux, async t => {
   assert.ok(zh.stdout.replace(/\s+/gu, '').includes('用這個環境啟動的MCP工具會在自己的程序裡服務（略過背景服務：daemon_node_injection）。'), zh.stdout);
   assert.doesNotMatch(zh.stdout, /MCP clients started with this environment/u);
 });
+
+test('config --local-capture refuses an unchanged v2 descriptor without a cutover, as the v1-only reread did', linux, async t => {
+  const f = await legacyFixture(t, { capture: true });
+  const descriptorPath = join(f.root, 'installation.json');
+  const v2 = JSON.parse(readFileSync(descriptorPath, 'utf8'));
+  v2.version = 'cairn-local-installation-v2';
+  delete v2.migration;
+  writeFileSync(descriptorPath, JSON.stringify(v2, null, 2) + '\n', { mode: 0o600 });
+  const before = readFileSync(descriptorPath);
+  const result = launch(f, installer, ['config', '--local-capture', 'off', '--lang', 'en']);
+  const output = result.stdout + result.stderr;
+  assert.equal(result.status, 2, output);
+  assert.match(output, /cannot be read safely/u, output);
+  assert.ok(output.includes(descriptorPath), 'the recovery advice names installation.json\n' + output);
+  assert.ok(readFileSync(descriptorPath).equals(before), 'the descriptor must stay unchanged');
+});
