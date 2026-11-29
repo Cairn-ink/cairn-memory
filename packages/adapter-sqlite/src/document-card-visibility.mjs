@@ -1,4 +1,4 @@
-import { documentCardVisible } from "@cairn-ink/core/routing";
+import { createUnkeyedTextWithholding, documentCardEmbeddingPayload, documentCardVisible } from "@cairn-ink/core/routing";
 import { exactReceiptTurn } from "./context-raw-read.mjs";
 import { receiptProjector } from "./inspect.mjs";
 import { decodeJson, readEntry, readReceipts } from "./memory-rows.mjs";
@@ -7,7 +7,7 @@ import { importTextBlocked, rawFactPolicy } from "./raw-facts.mjs";
 import { hasRawFence } from "./raw-lineage.mjs";
 import { decodeRawRow, readRawRow } from "./raw-rows.mjs";
 import { receiptAddressDenial } from "./receipt-identity.mjs";
-import { scopeKey } from "./storage-values.mjs";
+import { scopeKey, sha256 } from "./storage-values.mjs";
 import { memoryCorrectionEvidence, readFacts, scopedSuppression } from "./suppressions.mjs";
 
 /** @import { RawSpanFact, StoredFact, TextFact } from "@cairn-ink/core" */
@@ -141,6 +141,15 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
 
   return {
     fileable: fileableCard,
+    /** @param {Connection} db @param {Scope} scope */
+    vectorPayloadReader(db, scope) {
+      // An unprojected suppression snapshot returns exactly these scoped text facts.
+      // Legacy denial-table entries are separate from the legacy passage facts in that snapshot.
+      const facts = textFacts(readFacts(db, scope));
+      if (!facts.length) return () => false;
+      const withholds = createUnkeyedTextWithholding(scope, facts, sha256);
+      return (/** @type {Pick<CardWrite, "title" | "body" | "sentences">} */ card) => withholds(documentCardEmbeddingPayload(card));
+    },
     /** @param {Connection} db @param {Scope} scope */
     vectorSourceReader(db, scope) {
       const { withheld, memoryState } = sources(db, scope);

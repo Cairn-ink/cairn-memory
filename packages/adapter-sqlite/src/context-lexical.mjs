@@ -164,9 +164,9 @@ function documentWriter(db, key, state) {
 
 /** @template {{ ref: ItemRef }} T
  * @param {LoadCards} loadCards @param {Tx} tx @param {Scope} scope @param {readonly T[]} candidates
- * @param {() => boolean} stopped */
-export async function visibleSqliteCardRows(loadCards, tx, scope, candidates, stopped) {
-  const inputs = await loadCards(tx, scope, candidates.map(({ ref }) => ref), { stopped });
+ * @param {() => boolean} stopped @param {boolean} [forVectors] */
+export async function visibleSqliteCardRows(loadCards, tx, scope, candidates, stopped, forVectors = false) {
+  const inputs = await loadCards(tx, scope, candidates.map(({ ref }) => ref), { stopped, forVectors });
   const byId = new Map(candidates.map(({ ref }, i) => [ref.id, inputs[i]]));
   return visibleDocumentCardRows(candidates, ref => stopped() ? null : byId.get(ref.id) ?? null);
 }

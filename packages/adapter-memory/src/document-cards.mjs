@@ -1,5 +1,5 @@
 import { allDigests, coreDigest, CoreError, compareUtf8 } from "@cairn-ink/core";
-import { collectCardEmbeddingBacklog, DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardVisible,
+import { collectCardEmbeddingBacklog, createTextWithholding, DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardEmbeddingPayload, documentCardVisible,
   usableCardEmbedding, validateCardEmbeddingTarget } from "@cairn-ink/core/routing";
 import { hasReplacedCitation, memoryCorrectionEvidence } from "./privacy.mjs";
 import { dropCardMemberships, dropCardPlacement } from "./topics.mjs";
@@ -15,6 +15,7 @@ import { copyScope, readEmbedding, snapshotArray, validateCardId, validateTime, 
 /** @typedef {import("./unit-of-work.mjs").AmendmentEntry} AmendmentEntry */
 /** @typedef {import("./unit-of-work.mjs").State} State */
 /** @typedef {ReturnType<typeof import("./retrieval.mjs").createCardVisibilityInputs>} CardVisibilityInputs */
+/** @typedef {ReturnType<typeof createCardEmbeddingWithholding>} CardEmbeddingWithholding */
 /** @typedef {{ card: (card: CardWrite) => boolean,
  * amendment?: (amendment: DocumentCardAmendment) => boolean }} HideMatcher */
 
@@ -162,6 +163,42 @@ export function purgeDeletedDocumentSources(state, namespace, isDeleted) {
 }
 
 /** @param {ReturnType<typeof import("./fact-match.mjs").createFactMatcher>} matchFacts
+ * @param {import("@cairn-ink/core/ports").FingerprintKeyProvider} keys @param {boolean} fingerprintKeyEnabled */
+export function createCardEmbeddingWithholding(matchFacts, keys, fingerprintKeyEnabled) {
+  /** @param {Tx} tx @param {State} state @param {Scope} scope */
+  return async (tx, state, scope) => {
+    const { textFacts } = matchFacts(state.facts, scope);
+    if (!textFacts.length) return () => false;
+    const withholds = await createTextWithholding(scope, textFacts, async () => ({
+      fingerprintKey: fingerprintKeyEnabled
+        ? await (!tx.readOnly && keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(scope.owner)) : null,
+      digesters: await keys.retainedDigesters?.(scope.owner),
+    }), true);
+    return (/** @type {CardWrite} */ card) => withholds(documentCardEmbeddingPayload(card));
+  };
+}
+
+/** @param {CardEmbeddingWithholding} readWithholding */
+export function createCardEmbeddingEraser(readWithholding) {
+  /** @param {Tx} tx @param {Scope} scope @param {import("./unit-of-work.mjs").IssuedRun} run */
+  return async (tx, scope, run) => {
+    const entries = [...(run.state.documentCards.get(scope.namespace)?.values() ?? [])]
+      .filter(entry => entry.card && (entry.embedding || entry.embeddings?.size));
+    if (!entries.length) return;
+    const withholds = await readWithholding(tx, run.state, scope);
+    let erased = false;
+    for (const entry of entries) {
+      if (entry.card && await withholds(entry.card)) {
+        delete entry.embedding;
+        delete entry.embeddings;
+        erased = true;
+      }
+    }
+    if (erased) recordCardWrite(run, scope.namespace);
+  };
+}
+
+/** @param {ReturnType<typeof import("./fact-match.mjs").createFactMatcher>} matchFacts
  * @param {import("./privacy.mjs").RingKeys} ringKeys */
 export function createForgottenReceiptCheck(matchFacts, ringKeys) {
   /** @param {State} state @param {Scope} scope */
@@ -190,9 +227,11 @@ export function createForgottenReceiptCheck(matchFacts, ringKeys) {
  * @param {CardVisibilityInputs["cardVisibilityInput"]} buildVisibilityInput
  * @param {CardVisibilityInputs["amendmentWithheld"]} amendmentWithheld
  * @param {boolean} searchEnabled
+ * @param {CardEmbeddingWithholding} readWithholding
  * @param {ReturnType<typeof createForgottenReceiptCheck>} forgottenReceiptCheck
  * @returns {DocumentCardStore<StoredDocumentCardRecord>} */
-export function createDocumentCardStore(port, now, buildVisibilityInput, amendmentWithheld, searchEnabled, forgottenReceiptCheck) {
+export function createDocumentCardStore(port, now, buildVisibilityInput, amendmentWithheld, searchEnabled, readWithholding,
+  forgottenReceiptCheck) {
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {CardEntry | undefined} entry */
   async function readStoredCard(tx, state, scope, entry) {
     const card = entry?.card;
@@ -282,7 +321,12 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
           if (!candidates.length) return candidates;
           const inputs = await visibilityInputs(tx, scope,
             candidates.map(({ id }) => ({ type: "card", id, namespace: scope.namespace })));
-          const visible = await Promise.all(inputs.map(async input => input !== null && (await documentCardVisible(input)).visible));
+          const state = getState(), entries = state.documentCards.get(scope.namespace);
+          const withholds = await readWithholding(tx, state, scope);
+          const visible = await Promise.all(inputs.map(async (input, i) => {
+            const card = entries?.get(candidates[i].id)?.card;
+            return input !== null && card != null && (await documentCardVisible(input)).visible && !await withholds(card);
+          }));
           return candidates.filter((_, i) => visible[i]);
         }));
     },
@@ -303,6 +347,8 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
           // The write queue holds this slot through the last visibility check and the store.
           const [input] = await visibilityInputs(tx, requested, [{ type: "card", id, namespace: requested.namespace }]);
           if (!input || !(await documentCardVisible(input)).visible) return "hidden";
+          const withholds = await readWithholding(tx, getState(), requested);
+          if (await withholds(entry.card)) return "hidden";
           if (entry.bodyRevision !== bodyRevision || entry.card.contentHash !== contentHash) return "stale";
           const existing = cardEmbedding(entry, model);
           if (existing?.textVersion !== DOCUMENT_CARD_SEARCH_TEXT_VERSION || existing.contentHash !== contentHash ||
@@ -340,7 +386,7 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
           indexedEmbedding = { model: embedding.model, vector,
             textVersion: DOCUMENT_CARD_SEARCH_TEXT_VERSION, contentHash: copy.contentHash };
         }
-        return (getState, _markDirty, run) => {
+        return async (getState, _markDirty, run) => {
           const state = getState();
           const cards = state.documentCards.get(namespace) ?? new Map();
           const previous = cards.get(copy.id);
@@ -348,6 +394,7 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
           // A later correction cannot make a citation written before its text valid.
           if (hasFutureCitation(state, namespace, copy.sourceMemories)) throw new CoreError("invalid_input");
           if (previous?.card?.contentHash === copy.contentHash) return { status: "unchanged" };
+          if (indexedEmbedding && await (await readWithholding(tx, state, copy.scope))(copy)) indexedEmbedding = undefined;
           const bodyChanged = previous?.card?.body !== copy.body;
           const titleChanged = previous?.card?.title !== copy.title;
           if (previous?.card) {

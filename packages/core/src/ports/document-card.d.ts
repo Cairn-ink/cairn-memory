@@ -175,9 +175,10 @@ export interface DocumentCardStore<Card extends StoredDocumentCardRecord = Docum
   list(tx: Tx, scope: Scope): Promise<Card[]>;
   /**
    * Read a bounded page in one snapshot using the Context Read card visibility
-   * verdict. Emit only cards that lack a usable vector for the requested model,
+   * verdict and capture's all-origin embedding payload screen. Emit only cards
+   * that pass both checks and lack a usable vector for the requested model,
    * dimensions, search-text version and content hash. Text is exactly
-   * documentCardEmbeddingText(card). Count and skip visible candidates whose
+   * documentCardEmbeddingText(card). Count and skip remaining candidates whose
    * embedding text exceeds 8,176 UTF-8 bytes. The limit bounds cards examined,
    * so a page may be empty.
    * Order by namespace (null first), then by card ID, both in UTF-8 byte order.
@@ -196,9 +197,10 @@ export interface DocumentCardStore<Card extends StoredDocumentCardRecord = Docum
   }>;
   /**
    * Validate the model, dimensions and vector. In the same write transaction
-   * load the current card and recheck Context Read visibility and its final
-   * content hash and body revision before writing. Return hidden for a card or
-   * source that is no longer visible, and stale for a missing or changed card.
+   * load the current card and recheck Context Read visibility, capture's
+   * embedding payload screen, and the final content hash and body revision.
+   * Return hidden when visibility or payload withholding prevents storage.
+   * Return stale for a missing or changed card.
    * Neither outcome writes a vector. No provider calls are made.
    */
   putEmbedding?(tx: Tx, scope: Scope, ref: DocumentCardEmbeddingRef, contentHash: string,

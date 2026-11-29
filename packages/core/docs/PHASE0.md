@@ -1646,7 +1646,9 @@ routing, embedding and replay behavior and omit `result.cards`.
 
 ## Addendum 41 — Card vectors in the Context Read semantic channel
 
-Context Read stores may implement `cardVector`. Eligible cards are the read set's cards that pass the lexical card channel's visibility verdict.
+Context Read stores may implement `cardVector`. Eligible cards pass the lexical card channel's visibility verdict and capture's embedding payload screen.
+A card vector may be created, stored or used only when the composed embedding text, full body and card passages pass capture's text withholding check over all origins.
+Payload withholding leaves the lexical card visibility verdict unchanged.
 A stored vector is usable only for the requested model, the current card search text version, the card's current content hash and the query's dimension count.
 Coverage is complete when every eligible card has a usable vector.
 
@@ -1663,10 +1665,11 @@ Memory rows keep the preset weights, so a card's maximum fused score equals a me
 The trace records `cardWeights`, and the semantic cursor's ranking configuration binds them. Fusion refuses `cardWeights` with the MOC preset.
 
 Document card stores may implement `embeddingBacklog` and `putEmbedding` for a background sweep.
-The backlog reads one snapshot with the Context Read card verdict. It returns only visible cards that lack a usable vector, with exactly `documentCardEmbeddingText(card)` as defined in Addendum 38, ordered by namespace and then card ID.
-A card whose embedding text exceeds 8,176 UTF-8 bytes is counted as skipped and is never returned for embedding.
-`putEmbedding` rechecks visibility, the content hash and the body revision in its write transaction before storing. Otherwise it returns `hidden` or `stale` and writes nothing. It makes no provider calls.
-Forgetting or deleting a card, or forgetting one of its sources, removes the card's vectors in the same transaction. A vector left on a card hidden for any other reason is never eligible.
+The backlog applies the Context Read card verdict and the payload screen in one snapshot. It returns cards that pass both checks and lack a usable vector, with exactly `documentCardEmbeddingText(card)` as defined in Addendum 38, ordered by namespace and then card ID.
+After both checks pass, a candidate whose embedding text exceeds 8,176 UTF-8 bytes is counted as skipped and omitted.
+`putEmbedding` rechecks visibility, the payload screen, the content hash and the body revision in its write transaction before storing. A `hidden` or `stale` result writes nothing. It makes no provider calls.
+Forgetting or deleting a card, forgetting one of its sources, or recording a text forget that withholds its payload removes the card's vectors in the same transaction.
+The card-only `cardVectorsStored` probe checks for stored rows locally. Rows withheld by the payload screen can still trigger one unused query embedding.
 
 The SQLite adapter stores card vectors at physical version 10 and opens version 9 stores with card vectors disabled and their schema intact.
 `upgradeSqliteStore` upgrades a quiescent store after it writes and verifies a backup, and refuses with `sqlite_upgrade_*` codes otherwise.

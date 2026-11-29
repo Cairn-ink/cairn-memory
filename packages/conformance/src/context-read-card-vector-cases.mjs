@@ -1,4 +1,4 @@
-import { buildDocumentCard } from "@cairn-ink/core/routing";
+import { buildDocumentCard, cardPassageTexts, documentCardEmbeddingText } from "@cairn-ink/core/routing";
 import { createMemoryService } from "@cairn-ink/core/service";
 import { assemblyClock, fixtureCount, formatAssembly } from "./context-assembly-cases.mjs";
 import { check, equal, rejects, row } from "./support.mjs";
@@ -13,6 +13,13 @@ const query = "seabird wayfinding";
 /** @type {ConformanceCase["needs"]} */
 const needs = ["contextRead", "documentCards", "rawArchive", "semanticRetrieval"];
 const requests = { documentCardSearch: true };
+
+export const cardVectorPayloadSamples = [
+  { name: "the short embedding text", body, text: documentCardEmbeddingText },
+  { name: "the long embedding text", body: "好".repeat(4_500), text: documentCardEmbeddingText },
+  { name: "one card passage", body: "Watch the reeds. " + body, passageEnd: "Watch the reeds.".length,
+    text: (/** @type {Parameters<typeof cardPassageTexts>[0]} */ card) => cardPassageTexts(card)[0] },
+];
 
 /** @param {ReadContextResult} result */
 function assembledCardIds(result) {
@@ -379,4 +386,17 @@ export async function checkCardVectorDispatch(storage, scope, embedding, expecte
   equal(calls - cardCalls, 1, "The mixed read embeds once");
   equal(cardCalls, expectedCalls, "Card-only query embedding calls");
   if (expectedCalls === 0) equal(JSON.stringify(enabled), JSON.stringify(disabled), "The response matches the semantic-off bytes");
+}
+
+/** @param {Pick<ReadContractStorage, "uow" | "contextRead">} storage @param {Scope} scope
+ * @param {{ model: string, vector: Float32Array }} embedding */
+export async function checkWithheldCardVectorRow({ uow, contextRead }, scope, { model, vector }) {
+  const readSet = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [1] };
+  await uow.run(scope.owner, { readOnly: true }, async tx => {
+    check(contextRead?.cardVectorsStored && contextRead.cardVector, "Expected card vector ports");
+    equal(await contextRead.cardVectorsStored(tx, readSet, {}), true, "The injected row passes the storage-only probe");
+    const result = await contextRead.cardVector(tx, readSet, vector, model, 10, {});
+    equal(result.rows, [], "The read screens the injected vector row");
+    equal(result.coverage, { eligible: 0, embedded: 0, complete: true }, "A withheld payload does not enter semantic coverage");
+  });
 }

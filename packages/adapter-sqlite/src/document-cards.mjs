@@ -16,7 +16,7 @@ import { memoryCorrectionEvidence, readFacts } from "./suppressions.mjs";
 /** @typedef {ReturnType<typeof import("./document-card-visibility.mjs").createCardVisibility>} Visibility */
 /** @typedef {ReturnType<typeof import("./index-revisions.mjs").createIndexRevisions>} Index */
 /** @typedef {Parameters<NonNullable<DocumentCardStore<StoredDocumentCardRecord>["visibilityInputs"]>>[3] &
- * { stopped?: () => boolean }} VisibilityOptions */
+ * { stopped?: () => boolean, forVectors?: boolean }} VisibilityOptions */
 /** @typedef {{ cards: Set<string>, amendments: Map<string, Set<string>> }} Selection */
 
 const write = { write: true };
@@ -203,11 +203,12 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
   }
 
   /** @param {Tx} tx @param {Scope} callerScope @param {readonly ItemRef[]} refs @param {VisibilityOptions} [options] */
-  function visibilityInputs(tx, callerScope, refs, { newCard, stopped } = {}) {
+  function visibilityInputs(tx, callerScope, refs, { newCard, stopped, forVectors } = {}) {
     return access(tx, callerScope, {}, (db, scope) => {
       // Raw is always available on SQLite. Provider refreshes with
       // requireRaw: false still use the same live evidence for existing cards.
       const build = visibility.inputReader(db, scope);
+      const withholds = forVectors ? visibility.vectorPayloadReader(db, scope) : undefined;
       return Array.from({ length: refs.length }, (_, i) => {
         if (stopped?.()) return null;
         try {
@@ -217,7 +218,9 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
           const row = readCardRow(db, scope, ref.id);
           if (!row && newCard?.card.id === ref.id && newCard.card.scope.owner === scope.owner &&
               newCard.card.scope.namespace === scope.namespace) return structuredClone(newCard);
-          return row?.state === "active" ? build(decodeCard(db, scope, row)) : null;
+          if (row?.state !== "active") return null;
+          const card = decodeCard(db, scope, row);
+          return withholds?.(card) ? null : build(card);
         } catch {
           return null;
         }
@@ -242,7 +245,8 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
       async (scope, examined) => {
         const candidates = examined.filter(row => !row.hasVector);
         if (!candidates.length) return candidates;
-        const inputs = await visibilityInputs(tx, scope, candidates.map(({ id }) => ({ type: "card", id, namespace: scope.namespace })));
+        const inputs = await visibilityInputs(tx, scope, candidates.map(({ id }) => ({ type: "card", id, namespace: scope.namespace })),
+          { forVectors: true });
         const visible = await Promise.all(inputs.map(async input => input !== null && (await documentCardVisible(input)).visible));
         return candidates.filter((_, i) => visible[i]);
       });
@@ -264,7 +268,7 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
         });
         if (!current.row) return "stale";
         if (current.row.state !== "active") return "hidden";
-        const [input] = await visibilityInputs(tx, scope, [{ type: "card", id, namespace: scope.namespace }]);
+        const [input] = await visibilityInputs(tx, scope, [{ type: "card", id, namespace: scope.namespace }], { forVectors: true });
         if (!input || !(await documentCardVisible(input)).visible) return "hidden";
         const result = await access(tx, scope, write, db => {
           // Other port calls in this Tx can run while the visibility verdict awaits.
@@ -293,12 +297,16 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
             !Array.isArray(sentences) || !Array.isArray(stale)) invalidInput();
         const existing = readCardRow(db, scope, id);
         const vector = supportsCardVectors && embedding !== undefined ? encodeCardVector(embedding) : undefined;
+        const withholds = vector && visibility.vectorPayloadReader(db, scope);
         if (existing && existing.state !== "active") return { status: "tombstoned" };
         const incoming = unionCardLinks(input.sourceMemories);
         rejectFutureLinks(db, scope, incoming);
         if (existing?.content_hash === contentHash && existing.body === body && existing.title === title) {
-          if (vector && !visibility.vectorSourceReader(db, scope)(decodeCard(db, scope, existing)) &&
-              putCardVector(db, scope, id, contentHash, vector)) changed(db, tx, scope);
+          if (vector) {
+            const card = decodeCard(db, scope, existing);
+            if (!withholds?.(card) && !visibility.vectorSourceReader(db, scope)(card) &&
+                putCardVector(db, scope, id, contentHash, vector)) changed(db, tx, scope);
+          }
           return { status: "unchanged" };
         }
         const source = sourceMessage === null ? null : copyCardSource(sourceMessage);
@@ -329,7 +337,8 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
           if (supportsCardVectors) deleteCardVectors(db, scope, id);
           dropPlacement?.(db, scope, id);
         }
-        if (vector && !visibility.vectorSourceReader(db, scope)({ sourceMessage: source, sentences: bound,
+        if (vector && !withholds?.({ title, body, sentences: bound }) &&
+            !visibility.vectorSourceReader(db, scope)({ sourceMessage: source, sentences: bound,
           sourceMemories: links })) putCardVector(db, scope, id, contentHash, vector);
         changed(db, tx, scope);
         return { status: existing ? "replaced" : "inserted" };
@@ -505,26 +514,31 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
     hide(db, tx, scope, selection, "source_memory_forgotten", true);
   }
 
-  /** @param {Connection} db @param {string} owner */
-  function eraseWithheldSourceVectors(db, owner) {
+  /** @param {Connection} db @param {string} owner @param {Scope} [textScope] */
+  function eraseWithheldSourceVectors(db, owner, textScope) {
     // A forgotten Raw root can withhold a source in a different namespace.
+    const textNamespace = textScope ? scopeKey(textScope)[1] : null;
     const rows = db.prepare(`SELECT DISTINCT v.namespace_key, v.card_id AS id
       FROM cairn_document_card_vectors v WHERE v.owner_id = ? AND (
+      v.namespace_key = ? OR
       EXISTS (SELECT 1 FROM cairn_document_card_sources s WHERE
         (s.owner_id, s.namespace_key, s.card_id) = (v.owner_id, v.namespace_key, v.card_id)) OR
       EXISTS (SELECT 1 FROM cairn_document_card_memories m WHERE
         (m.owner_id, m.namespace_key, m.card_id) = (v.owner_id, v.namespace_key, v.card_id)))
-      ORDER BY v.namespace_key, v.card_id`).all(ownerKey(owner));
+      ORDER BY v.namespace_key, v.card_id`).all(ownerKey(owner), textNamespace);
     /** @type {{ key: import("node:sqlite").SQLOutputValue, scope: Scope,
-     * withheld: ReturnType<Visibility["vectorSourceReader"]> } | undefined} */
+     * withheld: ReturnType<Visibility["vectorSourceReader"]>,
+     * withholdsPayload?: ReturnType<Visibility["vectorPayloadReader"]> } | undefined} */
     let current;
     for (const { namespace_key, id } of rows) {
       if (!current || current.key !== namespace_key) {
         const scope = { owner, namespace: /** @type {Scope["namespace"]} */ (decodeJson(namespace_key)) };
-        current = { key: namespace_key, scope, withheld: visibility.vectorSourceReader(db, scope) };
+        current = { key: namespace_key, scope, withheld: visibility.vectorSourceReader(db, scope),
+          withholdsPayload: namespace_key === textNamespace ? visibility.vectorPayloadReader(db, scope) : undefined };
       }
       const row = readCardRow(db, current.scope, String(id));
-      if (row?.state !== "active" || current.withheld(decodeCard(db, current.scope, row))) {
+      const card = row?.state === "active" ? decodeCard(db, current.scope, row) : undefined;
+      if (!card || current.withheld(card) || current.withholdsPayload?.(card)) {
         deleteCardVectors(db, current.scope, String(id));
       }
     }

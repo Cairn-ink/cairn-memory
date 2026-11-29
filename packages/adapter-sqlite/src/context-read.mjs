@@ -267,7 +267,8 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
             return { candidates, lastId, scanned };
           });
           if (stopped()) return incompleteCardVectors();
-          const visible = page.candidates.length ? (await visibleSqliteCardRows(loadCards, tx, scope, page.candidates, stopped)).rows : [];
+          const visible = page.candidates.length
+            ? (await visibleSqliteCardRows(loadCards, tx, scope, page.candidates, stopped, true)).rows : [];
           if (stopped()) return incompleteCardVectors();
           eligible += visible.length;
           for (const { ref: { id }, contentHash, revision, bodyRevision, updatedAtUs, bytes } of visible) {

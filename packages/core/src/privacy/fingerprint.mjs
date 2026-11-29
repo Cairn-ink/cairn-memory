@@ -237,15 +237,31 @@ export async function allDigests(raw, key) {
  * @param {(text: string) => boolean} [allows] @returns {Promise<TextDigest[]>}
  */
 async function digestAliases(raw, key, allows = () => true) {
-  const engine = engineLegacyText(raw, 4_000, 20_000);
-  const core = coreDigestText(raw);
-  const hosted = hostedV1Text(raw);
-  const digests = await Promise.all([
-    ...(allows(core) ? [hashCore(core, key)] : []),
-    ...(allows(hosted) ? [hashHostedV1(hosted)] : []),
-  ]);
-  if (engine !== undefined && allows(engine)) digests.push(await hashEngineLegacy(engine));
+  const digests = await Promise.all(digestAliasInputs(raw).filter(input => allows(input.text)).map(input =>
+    key && input.pipeline === "core" ? hashCore(input.text, key) : shaDigest(input, sha256)));
+  return distinctDigests(digests);
+}
 
+/** @typedef {{text: string, pipeline: TextDigest["pipeline"], redactionVersion: number}} DigestInput */
+
+/** @param {string} raw @returns {DigestInput[]} */
+function digestAliasInputs(raw) {
+  const engine = engineLegacyText(raw, 4_000, 20_000);
+  const { core, v1 } = PRIVACY_REDACTION_VERSIONS;
+  return [
+    { text: coreDigestText(raw), pipeline: "core", redactionVersion: core },
+    { text: hostedV1Text(raw), pipeline: "hosted-v1", redactionVersion: v1 },
+    ...(engine === undefined ? [] : [{ text: engine, pipeline: "engine-legacy", redactionVersion: v1 }]),
+  ];
+}
+
+/** @param {DigestInput} input @param {(text: string) => Promise<string>} hash @returns {Promise<TextDigest>} */
+async function shaDigest({ text, pipeline, redactionVersion }, hash) {
+  return { alg: "sha256", value: await hash(text), pipeline, redactionVersion, keyId: null };
+}
+
+/** @param {readonly TextDigest[]} digests */
+function distinctDigests(digests) {
   const unique = new Map();
   for (const digest of digests) {
     const identity = `${digest.alg}:${digest.value}`;
@@ -288,18 +304,39 @@ function passageSpellings(raw, text) {
   return spellings;
 }
 
+/** @param {string} normalized @param {TextVariants[number]} spelling @returns {DigestInput} */
+function exactDigestInput(normalized, [, pipeline, redactionVersion]) {
+  // Aliases re-redact their input. Keep the exact variant for historical facts.
+  return { text: normalized, pipeline, redactionVersion };
+}
+
 /** @param {string} normalized @param {TextVariants[number]} variant
  * @param {FingerprintKey | null} key @param {(text: string) => Promise<string>} hash
  * @param {(text: string) => boolean} allows
  */
-async function passageDigests(normalized, [variant, pipeline, redactionVersion], key, hash, allows) {
+async function passageDigests(normalized, spelling, key, hash, allows) {
   const [digests, exact] = await Promise.all([
-    digestAliases(variant, key, allows),
-    allows(normalized) ? hash(normalized) : null,
+    digestAliases(spelling[0], key, allows),
+    allows(normalized) ? shaDigest(exactDigestInput(normalized, spelling), hash) : null,
   ]);
-  // The aliases re-redact their input. Keep the exact variant for historical facts.
-  if (exact !== null) addDigest(digests, { alg: "sha256", value: exact, pipeline, redactionVersion, keyId: null });
+  if (exact !== null) addDigest(digests, exact);
   return digests;
+}
+
+/** Builds the keyless memory fingerprints with a synchronous SHA-256 for synchronous storage ports.
+ * @param {string} raw @param {string} text @param {(text: string) => string} hash
+ * @returns {import("../ports/privacy.d.ts").PassageFingerprint[]}
+ */
+export function fingerprintUnkeyedMemoryPassages(raw, text, hash) {
+  return Array.from(passageSpellings(raw, text), ([normalized, variants]) => {
+    const spelling = variants[variants.length - 1];
+    /** @param {DigestInput} input @returns {TextDigest} */
+    const digest = ({ text, pipeline, redactionVersion }) =>
+      ({ alg: "sha256", value: hash(text), pipeline, redactionVersion, keyId: null });
+    const digests = distinctDigests(digestAliasInputs(spelling[0]).map(digest));
+    addDigest(digests, digest(exactDigestInput(normalized, spelling)));
+    return { digests, shingles: null, keyId: null };
+  });
 }
 
 /** Uses the same exact inputs as candidate fingerprinting, with a filter before hashing.

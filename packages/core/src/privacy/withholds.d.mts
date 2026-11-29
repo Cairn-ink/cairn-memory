@@ -1,5 +1,7 @@
-import type { PassageFingerprint, RetainedShingles } from "../ports/privacy.d.ts";
+import type { Scope } from "../ports/common.d.ts";
+import type { PassageFingerprint, RetainedDigester, RetainedShingles } from "../ports/privacy.d.ts";
 import type { TextDigest, TextFact } from "../suppression-fact.mjs";
+import type { FingerprintKey } from "./fingerprint.mjs";
 
 /** Matches historical aliases by algorithm and value. Labelled MACs require the same domain. Invalid lists also withhold. */
 export declare function exactDigestMatch(a: readonly TextDigest[], b: readonly TextDigest[]): boolean;
@@ -43,3 +45,8 @@ export declare function blocksMemoryPassage(
   passages: readonly PassageFingerprint[], facts: readonly TextFact[], key: { id: string } | null,
   threshold?: number, edit?: { id: string; createdAtMs: number },
 ): boolean;
+export declare function createTextWithholding(scope: Scope, facts: readonly TextFact[],
+  loadKeys: () => Promise<{ fingerprintKey: FingerprintKey | null, digesters?: readonly RetainedDigester[] }>,
+  allOrigins: boolean): Promise<(texts: readonly string[], legacyTexts?: readonly string[]) => Promise<boolean>>;
+export declare function createUnkeyedTextWithholding(scope: Scope, facts: readonly TextFact[],
+  hash: (text: string) => string): (texts: readonly string[]) => boolean;

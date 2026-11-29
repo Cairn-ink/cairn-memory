@@ -32,6 +32,20 @@ export function documentCardEmbeddingText({ title, body }) {
   return documentCardSearchText({ title, body: prefix });
 }
 
+/** @typedef {{title: string | null, body: string, sentences: readonly {start: number, end: number}[]}} CardText */
+
+/** @param {CardText} card */
+export function cardPassageTexts({ title, body, sentences }) {
+  const texts = sentences.map(({ start, end }) => body.slice(start, end));
+  if (title) texts.push(title);
+  return texts;
+}
+
+/** @param {CardText} card */
+export function documentCardEmbeddingPayload(card) {
+  return /** @type {[string, string, ...string[]]} */ ([documentCardEmbeddingText(card), card.body, ...cardPassageTexts(card)]);
+}
+
 /** @param {string} body @param {import("./index.mjs").DocumentMessageRef} source */
 function sentenceSources(body, source) {
   /** @type {import("./index.mjs").DocumentSentence[]} */

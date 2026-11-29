@@ -10,7 +10,7 @@ const factory = getScope => ({
   async open({ capabilities }) {
     const { path, remove } = scratch();
     try {
-      const adapter = await openSqliteAdapter(path, { capabilities });
+      const adapter = await openSqliteAdapter(path, { capabilities, monotonicMs: () => 0 });
       return { adapter, embeddingDimensions: null, sessionRefs: "hashed",
         harness: {
           hashSessionKey: (client, sessionId) => adapter.hashSessionKey(getScope(), client, sessionId),

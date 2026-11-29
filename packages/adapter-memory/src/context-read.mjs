@@ -100,10 +100,12 @@ function projectionKey(readSet, { types, intent }) {
 /** @param {ReturnType<typeof import("./unit-of-work.mjs").createUnitOfWork>} work
  * @param {ReturnType<typeof import("./fact-match.mjs").createFactMatcher>} matchFacts
  * @param {import("./privacy.mjs").RingKeys} ringKeys
+ * @param {import("./document-cards.mjs").CardEmbeddingWithholding} readWithholding
  * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>} [archive]
  * @param {DocumentCardStore<StoredDocumentCardRecord>} [documentCards]
  * @returns {ContextReadStore} */
-export function createContextReadStore({ port, uow, enableContextEpochs, readTokenIdentity }, matchFacts, ringKeys, archive, documentCards) {
+export function createContextReadStore({ port, uow, enableContextEpochs, readTokenIdentity }, matchFacts, ringKeys,
+  readWithholding, archive, documentCards) {
   enableContextEpochs();
   const { receiptReadSafety } = createReceiptReadSafety(ringKeys, archive?.receiptSourcesVisible);
   const loadCardInputs = documentCards?.visibilityInputs?.bind(documentCards);
@@ -127,8 +129,8 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
     return selections.get(key);
   }
 
-  /** @param {Tx} tx @param {State} state @param {ContextReadSet} readSet */
-  async function visibleCards(tx, state, readSet) {
+  /** @param {Tx} tx @param {State} state @param {ContextReadSet} readSet @param {boolean} [forVectors] */
+  async function visibleCards(tx, state, readSet, forVectors = false) {
     if (!loadCardInputs) return [];
     const documents = await Promise.all(readSet.namespaces.map(async namespace => {
       const scope = { owner: readSet.owner, namespace };
@@ -138,7 +140,11 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
       const inputs = await loadCardInputs(tx, scope, cards.map(({ ref }) => ref));
       const byId = new Map(cards.map(({ ref }, i) => [ref.id, inputs[i]]));
       const { rows } = await visibleDocumentCardRows(cards, ref => byId.get(ref.id) ?? null);
-      return rows;
+      if (!forVectors || !rows.length) return rows;
+      const withholds = await readWithholding(tx, state, scope);
+      const allowed = [];
+      for (const row of rows) if (!await withholds(row.card)) allowed.push(row);
+      return allowed;
     }));
     return documents.flat();
   }
@@ -254,7 +260,7 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
         if (typeof model !== "string" || !model) throw new CoreError("invalid_input");
         return port(tx, readSet, false, async state => {
           if (signal?.aborted) throw new CoreError("index_unavailable");
-          const visible = await visibleCards(tx, state, readSet);
+          const visible = await visibleCards(tx, state, readSet, true);
           if (signal?.aborted) throw new CoreError("index_unavailable");
           const rows = [];
           for (const { qualified: ref, card, entry } of visible) {

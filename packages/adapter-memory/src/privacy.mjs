@@ -215,8 +215,10 @@ function storeFact(getState, fact, incarnation, { newId = () => crypto.randomUUI
  * @param {Pick<Options, "newId" | "now" | "sessionRefs" | "hashSessionKey">} options
  * @param {ReturnType<typeof createFactMatcher>} [matchFacts]
  * @param {RingKeys} [ringKeys]
+ * @param {ReturnType<typeof import("./document-cards.mjs").createCardEmbeddingEraser>} [eraseCardEmbeddings]
  */
-export function createFactStore(port, runSeed, options, matchFacts = createFactMatcher(false, options.hashSessionKey), ringKeys) {
+export function createFactStore(port, runSeed, options, matchFacts = createFactMatcher(false, options.hashSessionKey),
+  ringKeys, eraseCardEmbeddings) {
   /** @param {SuppressionFact} fact @param {string} incarnation */
   function prepareFactWrite(fact, incarnation) {
     if (typeof incarnation !== "string" ||
@@ -232,7 +234,15 @@ export function createFactStore(port, runSeed, options, matchFacts = createFactM
     async writeFact(tx, fact, incarnation) {
       return port.write(tx, fact, true, () => {
         const copy = structuredClone(validateFact(fact));
-        return prepareFactWrite(copy, incarnation);
+        const write = prepareFactWrite(copy, incarnation);
+        return (getState, _markDirty, run) => {
+          const result = write(getState);
+          if (eraseCardEmbeddings && result.created && copy.kind === "text" && copy.origin === "forget") {
+            const scope = { owner: copy.owner, namespace: copy.namespace ?? null };
+            return eraseCardEmbeddings(tx, scope, run).then(() => result);
+          }
+          return result;
+        };
       });
     },
     async snapshot(tx, scope, candidates) {
@@ -267,7 +277,7 @@ export function createFactStore(port, runSeed, options, matchFacts = createFactM
       }
       const digest = await crypto.subtle.digest("SHA-256", encoder.encode(factIncarnationBody(copy)));
       const incarnation = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-      await port.write(tx, copy, true, () => prepareFactWrite(copy, incarnation));
+      await suppressions.writeFact(tx, copy, incarnation);
     });
   }
 

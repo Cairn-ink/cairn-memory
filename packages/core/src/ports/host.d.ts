@@ -582,9 +582,9 @@ export interface ContextReadStore extends ReadIdentityPort {
   >;
   /**
    * Optional card vectors for the semantic channel, read in this read snapshot.
-   * Eligible cards are the read set's cards that pass the same visibility verdict as
-   * the lexical card channel; a hidden, purged or tombstoned card, or one with a
-   * forgotten or withheld source, is neither eligible nor returned. A usable vector was
+   * Eligible cards are the read set's cards that pass the lexical card channel's
+   * visibility verdict and capture's all-origin embedding payload screen.
+   * Payload withholding affects eligibility only in the vector channel. A usable vector was
    * stored for `model` at the current card search text version and at the card's current
    * content hash, with the query's dimension count; any other stored vector is ignored.
    * Rows carry the card's qualified ref at its current revision and body revision, ordered
@@ -599,7 +599,9 @@ export interface ContextReadStore extends ReadIdentityPort {
     }>;
   /** Whether this snapshot holds a vector for an active card in the read set, for any model and dimension,
    * at the current card search text version and the card's current content hash.
-   * Core uses this check before a card-only query embedding. Visibility is checked by cardVector. */
+   * Core uses this local existence check before a card-only query embedding.
+   * cardVector checks visibility and payload withholding. A store with only withheld
+   * vectors can cause one unused query embedding. */
   cardVectorsStored?(tx: Tx, readSet: ContextReadSet, options: CallOptions): Promise<boolean>;
   readonly raw?: ContextRawReadStore;
 }

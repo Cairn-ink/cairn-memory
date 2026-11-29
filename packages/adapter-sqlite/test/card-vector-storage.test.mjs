@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runCase } from "@cairn-ink/conformance";
-import { checkCardVectorDispatch, contextReadCardVectorCursorCases } from "@cairn-ink/conformance/context-read-card-vector";
+import { cardVectorPayloadSamples, checkCardVectorDispatch, checkWithheldCardVectorRow, contextReadCardVectorCursorCases }
+  from "@cairn-ink/conformance/context-read-card-vector";
+import { coreDigest } from "@cairn-ink/core";
 import { DOCUMENT_CARD_SEARCH_TEXT_VERSION, buildDocumentCard } from "@cairn-ink/core/routing";
 import { createSqliteAdapter, openSqliteAdapter } from "../src/adapter.mjs";
 import { openStorage } from "../src/schema/open.mjs";
@@ -22,7 +24,7 @@ const factory = {
   async open({ capabilities }) {
     const { path, remove } = scratch();
     try {
-      const adapter = await openSqliteAdapter(path, { capabilities });
+      const adapter = await openSqliteAdapter(path, { capabilities, monotonicMs: () => 0 });
       return { adapter, nativeErrorMap: {}, busyNativeCodes: [], embeddingDimensions: null, sessionRefs: "hashed",
         harness: {}, async close() {
           try { await adapter.close(); }
@@ -95,6 +97,25 @@ async function expectErased({ path, storage, stored }) {
   assert.equal((await stored()).length, 0);
   await storage.close();
   assert.equal(readFileSync(path).includes(vectorBytes), false);
+}
+
+for (const sample of cardVectorPayloadSamples) {
+  test(`excludes an injected vector after forgetting ${sample.name}`, async t => {
+    const f = await fixture(t);
+    const raw = rawSource();
+    await archive(f, raw);
+    const record = card("notes", { body: sample.body,
+      sentences: sample.passageEnd === undefined ? [] : [{ start: 0, end: sample.passageEnd, source: raw.source }] });
+    await f.put(record, embedding);
+    const [row] = await f.stored();
+    assert.ok(row);
+    await seedFact(f.storage, { ...scope, kind: "text", mode: "exact", origin: "forget", actionId: "forget-payload",
+      text: { digests: [await coreDigest(sample.text(record))] } });
+    await f.access(db => db.prepare(`INSERT OR REPLACE INTO cairn_document_card_vectors
+      (owner_id, namespace_key, card_id, model, text_version, content_hash, dimensions, vector) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(...scopeKey(scope), row.card_id, row.model, row.text_version, row.content_hash, row.dimensions, row.vector), true);
+    await checkWithheldCardVectorRow(f.storage, scope, embedding);
+  });
 }
 
 test("the stored-vector probe is scoped to the read set and accepts any model", async t => {

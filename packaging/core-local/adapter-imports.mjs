@@ -9,7 +9,7 @@ export const adapterImports = {
   "context-raw-read.mjs": { crypto: "createCipheriv createDecipheriv createHmac randomBytes", core: "rankScores scoreBM25 termFrequencies tokenizeT1" },
   "context-read.mjs": { core: "CoreError" },
   "document-card-rows.mjs": { routing: "DOCUMENT_CARD_SEARCH_TEXT_VERSION" },
-  "document-card-visibility.mjs": { routing: "documentCardVisible" },
+  "document-card-visibility.mjs": { routing: "createUnkeyedTextWithholding documentCardEmbeddingPayload documentCardVisible" },
   "document-cards.mjs": { routing: "collectCardEmbeddingBacklog documentCardVisible usableCardEmbedding validateCardEmbeddingTarget" },
   "errors.mjs": { core: "CoreError toCoreError" },
   "index-revisions.mjs": { core: "CoreError" },

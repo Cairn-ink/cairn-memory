@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CASES, runCase } from "@cairn-ink/conformance";
-import { checkCardVectorDispatch, contextReadCardVectorCursorCases, contextReadCardVectorDispatchCase }
+import { cardVectorPayloadSamples, checkCardVectorDispatch, checkWithheldCardVectorRow, contextReadCardVectorCursorCases,
+  contextReadCardVectorDispatchCase }
   from "@cairn-ink/conformance/context-read-card-vector";
+import { coreDigest } from "@cairn-ink/core";
 import { createMemoryService } from "@cairn-ink/core/service";
 import { createContextReadStore } from "../src/context-read.mjs";
-import { createDocumentCardStore } from "../src/document-cards.mjs";
+import { createCardEmbeddingEraser, createCardEmbeddingWithholding, createDocumentCardStore } from "../src/document-cards.mjs";
 import { createFactMatcher } from "../src/fact-match.mjs";
 import { createMemoryAdapter } from "../src/index.mjs";
+import { createFactStore } from "../src/privacy.mjs";
 import { createCardVisibilityInputs, createRetrievalPorts } from "../src/retrieval.mjs";
 import { createUnitOfWork } from "../src/unit-of-work.mjs";
 
@@ -67,10 +70,33 @@ function cardStorage() {
   const now = () => 1;
   const work = createUnitOfWork({}, now, false);
   const matchFacts = createFactMatcher(false);
-  const { cardVisibilityInput, amendmentWithheld } = createCardVisibilityInputs(matchFacts, { async userKey() { return null; } });
-  const cards = createDocumentCardStore(work.port, now, cardVisibilityInput, amendmentWithheld, true);
-  const contextRead = createContextReadStore(work, matchFacts, async () => [], undefined, cards);
-  return { work, matchFacts, cards, contextRead };
+  const keys = { async userKey() { return null; } };
+  const { cardVisibilityInput, amendmentWithheld } = createCardVisibilityInputs(matchFacts, keys);
+  const readWithholding = createCardEmbeddingWithholding(matchFacts, keys, false);
+  const cards = createDocumentCardStore(work.port, now, cardVisibilityInput, amendmentWithheld, true, readWithholding);
+  const contextRead = createContextReadStore(work, matchFacts, async () => [], readWithholding, undefined, cards);
+  const { seedFact } = createFactStore(work.port, work.runSeed, { now }, matchFacts, undefined,
+    createCardEmbeddingEraser(readWithholding));
+  return { work, matchFacts, cards, contextRead, seedFact };
+}
+
+for (const sample of cardVectorPayloadSamples) {
+  test(`excludes an injected vector after forgetting ${sample.name}`, async () => {
+    const { work, cards, contextRead, seedFact } = cardStorage();
+    const source = { client: "fixture", sessionId: "source", messageId: "turn" };
+    const record = { ...card("notes"), body: sample.body,
+      sentences: sample.passageEnd === undefined ? [] : [{ start: 0, end: sample.passageEnd, source }] };
+    await work.uow.run(scope.owner, { pauseLock: true }, tx => cards.put(tx, scope, record, { model, vector }));
+    const entry = state => state.documentCards.get(scope.namespace).get(record.id);
+    const stored = await work.uow.run(scope.owner, { readOnly: true }, tx =>
+      work.port(tx, scope, false, state => structuredClone(entry(state).embedding)));
+    await seedFact(scope.owner, { ...scope, kind: "text", mode: "exact", origin: "forget", actionId: "forget-payload",
+      text: { digests: [await coreDigest(sample.text(record))] } });
+    await work.uow.run(scope.owner, {}, tx => work.port(tx, scope, true, state => {
+      entry(state).embedding = stored;
+    }));
+    await checkWithheldCardVectorRow({ uow: work.uow, contextRead }, scope, { model, vector });
+  });
 }
 
 test("when retained, an embedding with the wrong hash, text version, or dimensions is unusable", async () => {

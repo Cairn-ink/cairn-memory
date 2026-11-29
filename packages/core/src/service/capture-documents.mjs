@@ -5,13 +5,12 @@ import { plainExtractionSpec, validatePlainExtraction } from "../extraction/extr
 import { reconcileLedgerQuantities } from "../ledger/index.mjs";
 import { QUANTITY_TEXT_FIELDS } from "../ledger/quantities.mjs";
 import { readReceiptNumbers, roundReceiptNumber } from "../ledger/receipt-numbers.mjs";
-import { fingerprintMemoryPassages, sha256Hex } from "../privacy/fingerprint.mjs";
-import { legacyPassageMatcher } from "../privacy/legacy-passages.mjs";
-import { prepareCoreText, receiptExcerpt } from "../privacy/text.mjs";
-import { withholdsAnyPassage } from "../privacy/withholds.mjs";
+import { sha256Hex } from "../privacy/fingerprint.mjs";
+import { receiptExcerpt } from "../privacy/text.mjs";
+import { createTextWithholding } from "../privacy/withholds.mjs";
 import {
-  buildDocumentCard, buildVerifyRequest, checkChangeCandidates, detectCardAmendments, documentCardMemoryLinks,
-  documentCardEmbeddingText, documentCardVisible, routeDocumentMessages,
+  buildDocumentCard, buildVerifyRequest, cardPassageTexts, checkChangeCandidates, detectCardAmendments, documentCardMemoryLinks,
+  documentCardEmbeddingPayload, documentCardEmbeddingText, documentCardVisible, routeDocumentMessages,
 } from "../routing/index.mjs";
 import { redactDocumentText } from "../routing/redaction.mjs";
 import { pauseResult } from "./pause.mjs";
@@ -136,32 +135,15 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
    */
   async function readTextWithholding(tx, scope, allOrigins = false) {
     const textFacts = (await suppressions.snapshot(tx, scope, {})).passages.map(({ fact }) => fact);
-    if (textFacts.some(fact => fact?.owner !== scope.owner || (fact.namespace ?? null) !== scope.namespace)) {
-      throw new CoreError("internal_error");
-    }
-    const legacyWithholds = legacyPassageMatcher(scope, textFacts);
-    const facts = textFacts.filter(({ origin }) => allOrigins || origin === "forget");
-    const fingerprintKey = facts.length && capabilities.fingerprintKey
-      ? await (keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(scope.owner)) : null;
-    const digesters = facts.length ? await keys.retainedDigesters?.(scope.owner) : undefined;
-    return async (texts, legacyTexts = texts) => {
-      if (legacyWithholds && legacyTexts.some(legacyWithholds)) return true;
-      if (!facts.length) return false;
-      const passages = await Promise.all([...new Set(texts)].map(text =>
-        fingerprintMemoryPassages(text, prepareCoreText(text), fingerprintKey, undefined, digesters)));
-      return withholdsAnyPassage(passages.flat(), facts);
-    };
+    return createTextWithholding(scope, textFacts, async () => ({
+      fingerprintKey: capabilities.fingerprintKey
+        ? await (keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(scope.owner)) : null,
+      digesters: await keys.retainedDigesters?.(scope.owner),
+    }), allOrigins);
   }
 
   /** @param {{body: string, sentences: readonly {start: number, end: number}[]}} card */
   const sentenceTexts = ({ body, sentences }) => sentences.map(({ start, end }) => body.slice(start, end));
-
-  /** @param {import("../routing/index.mjs").DocumentCard} card */
-  function cardPassageTexts(card) {
-    const texts = sentenceTexts(card);
-    if (card.title) texts.push(card.title);
-    return texts;
-  }
 
   /**
    * @param {Tx} tx @param {CaptureKey} key @param {readonly CaptureMessage[]} messages
@@ -582,9 +564,8 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
           // A null get can mean either absent or withheld. The loader can confirm
           // absence and accept newCard, or supply the verdict for the stored card.
           if (!await visibleWithEvidence(tx, scope, target, stored ? undefined : newCard)) continue;
-          const text = documentCardEmbeddingText(card);
-          const payload = [text, card.body, ...cardPassageTexts(card)];
-          if (!await withholds(payload)) survivors.push({ message, text });
+          const payload = documentCardEmbeddingPayload(card);
+          if (!await withholds(payload)) survivors.push({ message, text: payload[0] });
         }
         return survivors;
       }));

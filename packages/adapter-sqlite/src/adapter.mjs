@@ -57,9 +57,9 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     embeddingRequiredOnInsert: false, receiptAttachAdvancesRevision: true, proceduralTags: true });
   if (flags.contextRawRead && !flags.contextRead) throw new CoreError("capability_unavailable");
   const hashSessionKey = sessionHasher(sessionHashKey, legacyRawHashing);
-  /** @type {((db: import("./storage-values.mjs").Connection, owner: string) => void) | undefined} */
-  const eraseWithheldSourceVectors = supportsCardVectors ? (db, owner) => {
-    cards.eraseWithheldSourceVectors(db, owner);
+  /** @type {typeof cards.eraseWithheldSourceVectors | undefined} */
+  const eraseWithheldSourceVectors = supportsCardVectors ? (db, owner, textScope) => {
+    cards.eraseWithheldSourceVectors(db, owner, textScope);
     cardVector?.clear();
   } : undefined;
   const migratedRaw = legacyRawHashing ?
