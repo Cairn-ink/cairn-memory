@@ -7,6 +7,8 @@ export const RAW_MESSAGE_MAX_UNITS = 20_000;
 const REVISION = 1;
 const BODY_LIMIT = RAW_MESSAGE_MAX_UNITS;
 const EMBEDDING_HEAD_LIMIT = 4_000;
+// Capture's per-input rule is 8,192 UTF-8 bytes less 16 bytes of request overhead (service/capture.mjs).
+const EMBEDDING_TEXT_MAX_BYTES = 8_176;
 const TITLE_LIMIT = 200;
 const encoder = new TextEncoder();
 
@@ -20,16 +22,32 @@ export function documentCardSearchText({ title, body }) {
 
 /** @param {{ title: string | null, body: string }} card */
 export function documentCardEmbeddingText({ title, body }) {
-  if (body.length <= EMBEDDING_HEAD_LIMIT) return documentCardSearchText({ title, body });
   const head = body.slice(0, EMBEDDING_HEAD_LIMIT);
-  const midpoint = EMBEDDING_HEAD_LIMIT / 2;
+  const unitBounded = documentCardSearchText({ title, body: body.length > EMBEDDING_HEAD_LIMIT ? atBoundary(head) : body });
+  if (encoder.encode(unitBounded).byteLength <= EMBEDDING_TEXT_MAX_BYTES) return unitBounded;
+
+  const titlePrefix = title ? `${title}\n\n` : "";
+  const budget = EMBEDDING_TEXT_MAX_BYTES - encoder.encode(titlePrefix).byteLength;
+  // Built cards have at most 200 title units, but callers can supply their own title.
+  if (budget < 0) return byteBoundedPrefix(titlePrefix, EMBEDDING_TEXT_MAX_BYTES);
+  return titlePrefix + atBoundary(byteBoundedPrefix(head, budget));
+}
+
+/** @param {string} text @param {number} budget */
+function byteBoundedPrefix(text, budget) {
+  const { read } = encoder.encodeInto(text, new Uint8Array(budget));
+  return text.slice(0, read);
+}
+
+/** @param {string} head */
+function atBoundary(head) {
+  const midpoint = head.length / 2;
   let end = head.lastIndexOf("\n\n");
   if (end <= midpoint) end = head.lastIndexOf("\n");
   if (end <= midpoint) {
     for (const match of head.matchAll(/[。！？!?]|\.(?=\s)/gu)) end = match.index + match[0].length;
   }
-  const prefix = end > midpoint ? head.slice(0, end) : head.replace(/[\uD800-\uDBFF]$/u, "");
-  return documentCardSearchText({ title, body: prefix });
+  return end > midpoint ? head.slice(0, end) : head.replace(/[\uD800-\uDBFF]$/u, "");
 }
 
 /** @param {string} body @param {import("./index.mjs").DocumentMessageRef} source */
