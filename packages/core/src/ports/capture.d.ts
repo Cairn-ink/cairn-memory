@@ -105,7 +105,11 @@ export interface RawCapture {
   }): Promise<{ archived: number; existing: number; withheld: number }>;
   /** Records new forget-only source denials without applying archive gates or changing capture or Raw state. A retained row decides for its address. Otherwise a matching copy, including any caller-forgotten position, denies its address. */
   recordForgottenImportSources?(tx: Tx, scope: Scope, session: Pick<CaptureKey, "client" | "sessionId">,
-    messages: readonly CaptureMessage[], options: { forgotten: readonly number[] }): Promise<{ denied: number }>;
+    messages: readonly CaptureMessage[], options: {
+      forgotten: readonly number[];
+      /** Original text in message order, for forget-only matching. Never retained. */
+      originals?: readonly string[];
+    }): Promise<{ denied: number }>;
 }
 
 /** Optional (capability stagedEvidence). */

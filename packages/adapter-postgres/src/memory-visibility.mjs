@@ -5,7 +5,7 @@ import {
 import { prepareRowMatcher, prepareRowMatchFact } from "../../core/src/privacy/fact-match.mjs";
 import { factBody } from "../../core/src/suppression-fact.mjs";
 import { factSlot, matchesFactSlot } from "./facts.mjs";
-import { CREATED_AT_US, CREATED_MS, MATCH_COLUMNS, readReceipts, storageHash, TEXT_HASH, WRITE_TIME_US } from "./memory-rows.mjs";
+import { CREATED_AT_US, CREATED_MS, deniedMemorySourcesSql, MATCH_COLUMNS, readReceipts, storageHash, TEXT_HASH, WRITE_TIME_US } from "./memory-rows.mjs";
 
 /** @import { FactMatchIncoming, FactMatchPolicy, FactMatchRow, StoredFact, SuppressionFact, TextDigest } from "../../core/src/index.mjs" */
 /** @import { IncomingFactMatchPolicy, PreparedRowMatchFact } from "../../core/src/privacy/fact-match.mjs" */
@@ -365,14 +365,20 @@ export async function readVisibility(query, owner, hashSessionKey, cache) {
       .then(({ rows }) => prepareVisibilityFacts(rows, owner));
     cache?.set(owner, facts);
   }
-  return visibilityForFacts(await facts, ids => readReceipts(query, owner, ids), hashSessionKey);
+  return visibilityForFacts(await facts, ids => readReceipts(query, owner, ids), hashSessionKey, async ids => {
+    if (!ids.length) return new Set();
+    const { rows } = await query(deniedMemorySourcesSql("$2::text[]"), [owner, ids]);
+    return new Set(rows.map(({ memory_id }) => memory_id));
+  });
 }
 
 /** @template {Pick<Receipt, "client" | "sessionId">} R
  * @param {any[]} rows @param {string} owner @param {(ids: string[]) => Promise<Map<string, R[]>>} loadReceipts
- * @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey] */
-export function createVisibility(rows, owner, loadReceipts, hashSessionKey) {
-  return visibilityForFacts(prepareVisibilityFacts(rows, owner), loadReceipts, hashSessionKey);
+ * @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey]
+ * @param {ReadonlySet<string>} [deniedMemoryIds] */
+export function createVisibility(rows, owner, loadReceipts, hashSessionKey, deniedMemoryIds) {
+  return visibilityForFacts(prepareVisibilityFacts(rows, owner), loadReceipts, hashSessionKey,
+    deniedMemoryIds && (async () => deniedMemoryIds));
 }
 
 /** @param {any[]} rows @param {string} owner */
@@ -396,8 +402,9 @@ function prepareVisibilityFacts(rows, owner) {
 /** @template {Pick<Receipt, "client" | "sessionId">} R
  * @param {Map<Scope["namespace"], NamespaceFacts>} byNamespace
  * @param {(ids: string[]) => Promise<Map<string, R[]>>} loadReceipts
- * @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey] */
-function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey) {
+ * @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey]
+ * @param {(ids: string[]) => Promise<ReadonlySet<string>>} [loadDeniedMemoryIds] */
+function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDeniedMemoryIds) {
   const policy = rowVisibilityPolicy(hashSessionKey);
   const capture = /** @type {const} */ ({ ...policy, mode: "capture" });
   const explicitSave = /** @type {const} */ ({ ...policy, mode: "explicitSave" });
@@ -430,14 +437,16 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey) {
     return facts.some((stored, index) => matches(stored, prepared[index]));
   }
 
-  /** @template {MemoryEntry | CandidateEntry} T @param {readonly T[]} entries @param {boolean} [includeReceipts] */
-  async function check(entries, includeReceipts = false) {
+  /** @template {MemoryEntry | CandidateEntry} T @param {readonly T[]} entries @param {boolean} [includeReceipts]
+   * @param {ReadonlySet<string>} [projectedDenials] */
+  async function check(entries, includeReceipts = false, projectedDenials) {
     const ids = entries.filter(({ memory }) => includeReceipts ||
       byNamespace.get(memory.scope.namespace)?.facts.some(usesSource)).map(({ memory }) => memory.id);
     const receipts = await loadReceipts(ids);
+    const denied = projectedDenials ?? await loadDeniedMemoryIds?.(entries.map(({ memory }) => memory.id));
     return Promise.all(entries.map(async (entry) => {
       const evidence = receipts.get(entry.memory.id) ?? [];
-      return { ...entry, evidence, hidden: await hides(entry, evidence) };
+      return { ...entry, evidence, hidden: denied?.has(entry.memory.id) === true || await hides(entry, evidence) };
     }));
   }
 

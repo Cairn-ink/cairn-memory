@@ -32,6 +32,7 @@ const tokens = { countTokens: text => Math.ceil(text.length / 4) };
 
 export async function forgottenSourceFixture(open, t, {
   mixed = false, verbatim = false, overflow = false, windowFence = false, forgottenBefore, omittedArchiveIds = [],
+  monotonicMs = clock.monotonicMs,
 } = {}) {
   const turns = overflow ? [
     { ...messages[0], content: sentence + " " + "Go. ".repeat(2001).trimEnd() },
@@ -40,8 +41,8 @@ export async function forgottenSourceFixture(open, t, {
   const items = singleSourceItems.map((item, index) => verbatim && index === 0 ? { ...item, content: sentence } : item);
   if (mixed) items.push(mixedSourceItem);
   const scope = { owner: randomUUID(), namespace: null };
-  const storage = await open(t);
-  const dimensions = 4;
+  const opened = await open(t, scope.owner);
+  const { storage, dimensions = 4 } = opened && Object.hasOwn(opened, "storage") ? opened : { storage: opened };
   const readSet = { owner: scope.owner, namespaces: [null] };
   const contextSet = { ...readSet, accessGenerations: [0] };
   const query = "archive";
@@ -53,7 +54,7 @@ export async function forgottenSourceFixture(open, t, {
     storage: omittedArchiveIds.length ? { ...storage, raw: { ...storage.raw,
       archive: (tx, key, batch) => storage.raw.archive(tx, key, batch.filter(({ id }) => !omittedArchiveIds.includes(id))),
     } } : storage,
-    clock, tokens, config: { explicitWindowFence: { enabled: windowFence } }, gate: { async assertOpen() {} },
+    clock: { ...clock, monotonicMs }, tokens, config: { explicitWindowFence: { enabled: windowFence } }, gate: { async assertOpen() {} },
     contextReadCounter: { count: tokens.countTokens },
     contextReadFormat: value => JSON.stringify(value),
     model: {

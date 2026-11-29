@@ -1577,6 +1577,12 @@ existing denial leave the epochs unchanged. A denial hides citing memories
 and preserves stored evidence. Raw admission rules and edit-origin facts
 have no bearing on the denial.
 
-The memory and SQLite adapters support the deny-only path. Postgres follows
-with its own forget-source change. An adapter without the optional port
+The memory, SQLite and Postgres adapters support the deny-only path. If the
+text-only snapshot also refuses with `ineligible` or `capture_disabled`, Core
+passes an empty forget-only position list and the adapter matches its own
+forget facts. A retained Raw row still decides its address. With no retained
+row, the original text can contribute a definite match alongside the prepared
+text. The original text is transient. The adapter preserves its normal
+namespace eligibility and authority checks. A denial write that encounters a
+revision conflict surfaces that conflict. An adapter without the optional port
 returns the original refusal without recording denials.

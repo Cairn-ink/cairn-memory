@@ -5,7 +5,9 @@ import {
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { decodeRequest, hostedTime, jsonbSource, pgText } from "./capture-input.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
+import { namespaceKey } from "./memory-input.mjs";
 import { conversationSessions } from "./raw-session.mjs";
+import { createRawFactVerdict } from "./raw-visibility.mjs";
 
 /** @import { Scope } from "../../core/src/ports/common.d.ts" */
 /** @import { PassageFingerprint, RawSourceTuple } from "../../core/src/ports/privacy.d.ts" */
@@ -229,4 +231,29 @@ export async function scrubLedger(query, scope, sessions, { matches, messageIds 
     }
     ({ client: afterClient, event_id: afterEvent } = rows.at(-1));
   }
+}
+
+/** @param {Query} query @param {Scope} scope @param {readonly MessageAddress[]} sources */
+export async function denyForgottenSources(query, scope, sources) {
+  if (!sources.length) return 0;
+  const { rows } = await query(`INSERT INTO public.core_forgotten_sources
+      (user_id, core_namespace, client, session_id, message_id)
+    SELECT $1, $3, p.client, p."sessionId", p."messageId"
+    FROM jsonb_to_recordset($2::jsonb) AS p(client text, "sessionId" text, "messageId" text)
+    ON CONFLICT DO NOTHING RETURNING 1`, [scope.owner, JSON.stringify(sources), namespaceKey(scope.namespace, true)]);
+  return rows.length;
+}
+
+/** @param {Scope} scope @param {readonly StoredFact[]} facts @param {Pick<import("./raw-visibility.mjs").RawReadOptions, "fingerprintKeys"> & {throwOnKeyFailure?: boolean}} keys */
+export function forgottenSourceFilter(scope, facts, keys) {
+  const forget = facts.filter(({ fact }) =>
+    fact.kind === "text" && fact.origin === "forget" && (fact.namespace ?? null) === scope.namespace);
+  if (!forget.length) return undefined;
+  const verdict = createRawFactVerdict(scope, forget, keys);
+  /** @param {MessageAddress & {content: string, occurredAtMs: number | null}} source @param {boolean} [positiveOnly] */
+  const denies = async (source, positiveOnly = false) => {
+    const result = await verdict(source, positiveOnly);
+    return positiveOnly ? result === "withheld" : result !== "visible";
+  };
+  return denies;
 }

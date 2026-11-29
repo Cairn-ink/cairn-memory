@@ -1,8 +1,8 @@
 import { allDigests, cleanContent, compareUtf8, CoreError, coreDigest, factHidesRow, tokenizeT1,
-  legacyExactMac, PRIVACY_REDACTION_VERSIONS, withholdsAnyPassage } from "@cairn-ink/core";
+  legacyExactMac, PRIVACY_REDACTION_VERSIONS } from "@cairn-ink/core";
 import { fingerprintMemoryPassages } from "../../core/src/privacy/fingerprint.mjs";
 import { forgetPassageMatcher } from "../../core/src/privacy/legacy-passages.mjs";
-import { requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
+import { passageWithholding, requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
 import { redactDocumentText } from "../../core/src/routing/redaction.mjs";
 import { prepareMessageContent } from "../../core/src/service/capture.mjs";
 import { decodePayload, encodePayload } from "./cursor.mjs";
@@ -80,34 +80,42 @@ function copyRawMessages(messages) {
 
 /** @param {unknown} options @param {number} length @param {boolean} forgetOnly */
 function copyImportPositions(options, length, forgetOnly = false) {
-  if (!forgetOnly && options === undefined) return { withheld: new Set(), forgotten: new Set() };
+  if (!forgetOnly && options === undefined) return { withheld: new Set(), forgotten: new Set(), originals: undefined };
   try {
     if (options === null || typeof options !== "object") throw new CoreError("invalid_input");
     const prototype = Object.getPrototypeOf(options);
     const keys = Reflect.ownKeys(options);
     if ((prototype !== Object.prototype && prototype !== null) ||
-        keys.some(key => key !== "forgotten" && (forgetOnly || key !== "withheld")) ||
+        keys.some(key => key !== "forgotten" && key !== (forgetOnly ? "originals" : "withheld")) ||
         (forgetOnly && !keys.includes("forgotten"))) {
       throw new CoreError("invalid_input");
     }
     const withheld = forgetOnly ? new Set() : readPositions(options, keys, "withheld");
     const forgotten = readPositions(options, keys, "forgotten");
     if (!forgetOnly) for (const position of forgotten) if (!withheld.has(position)) throw new CoreError("invalid_input");
-    return { withheld, forgotten };
+    const originals = forgetOnly ? readArray(options, keys, "originals") : undefined;
+    if (originals && (originals.length !== length || originals.some(value => typeof value !== "string"))) {
+      throw new CoreError("invalid_input");
+    }
+    return { withheld, forgotten, originals: /** @type {string[] | undefined} */ (originals) };
   } catch {
     throw new CoreError("invalid_input");
   }
 
-  /** @param {object} input @param {PropertyKey[]} keys @param {"withheld" | "forgotten"} field @returns {Set<number>} */
-  function readPositions(input, keys, field) {
+  /** @param {object} input @param {PropertyKey[]} keys @param {"withheld" | "forgotten" | "originals"} field */
+  function readArray(input, keys, field) {
     const slot = Object.getOwnPropertyDescriptor(input, field);
     if (keys.includes(field) !== (slot !== undefined) || (field in input) !== (slot !== undefined) ||
         (slot && !Object.hasOwn(slot, "value")) ||
         ((slot || field === "withheld") && !Object.is(slot?.value, Reflect.get(input, field)))) {
       throw new CoreError("invalid_input");
     }
-    if (!slot) return new Set();
-    const positions = snapshotArray(slot.value, { maxLength: length });
+    return slot && snapshotArray(slot.value, { maxLength: length });
+  }
+
+  /** @param {object} input @param {PropertyKey[]} keys @param {"withheld" | "forgotten"} field @returns {Set<number>} */
+  function readPositions(input, keys, field) {
+    const positions = readArray(input, keys, field) ?? [];
     const unique = new Set(positions);
     if (unique.size !== positions.length || positions.some(position =>
       !Number.isSafeInteger(position) || position < 0 || position >= length)) throw new CoreError("invalid_input");
@@ -286,36 +294,46 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     let key;
     /** @type {ReturnType<NonNullable<FingerprintKeyProvider["retainedDigesters"]>> | undefined} */
     let retained;
-    return async (/** @type {string} */ content) => {
+    /** @param {string} content @param {boolean} [failClosed] */
+    return async (content, failClosed = true) => {
       if (!facts.length) return false;
       try {
         const prepared = prepareMessageContent(cleanContent(content));
         const digesters = await (retained ??= keys.retainedDigesters?.(tx.owner));
-        if (!digesters?.length && (legacyKeyUnavailable || !prepared)) return legacyKeyUnavailable;
+        if (!digesters?.length && (legacyKeyUnavailable || !prepared)) return failClosed && legacyKeyUnavailable;
         const activeKey = await (key ??= keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(tx.owner));
         const evidence = await fingerprintMemoryPassages(content, prepared, activeKey, undefined, digesters);
-        return withholdsAnyPassage(evidence, facts);
+        const verdict = passageWithholding(evidence, facts);
+        return verdict === true || (failClosed && verdict === "ineligible");
       } catch {
-        return true;
+        return failClosed;
       }
     };
   }
 
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {Session} session
    * @param {readonly CaptureMessage[]} batch @param {ReadonlySet<number>} forgotten @param {StoredFact[]} facts
+   * @param {readonly string[]} [originals]
    */
-  async function recordImportDenials(tx, state, scope, session, batch, forgotten, facts) {
+  async function recordImportDenials(tx, state, scope, session, batch, forgotten, facts, originals) {
     const forget = facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
     if (!forget.length && !forgotten.size) return 0;
     const withholds = forget.length ? rawWithholds(scope, forget) : undefined;
-    const forgetTextBlocked = importTextFilter(tx, forget.map(({ fact }) => fact).filter(fact => fact.kind === "text"));
+    const texts = forget.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
+    const forgetTextBlocked = importTextFilter(tx, texts);
+    const passage = originals && forgetPassageMatcher(scope, texts, { failClosed: false });
+    /** @param {string} content */
+    const matchesCopy = async content => passage?.(content) || await forgetTextBlocked(content);
     const decided = new Set();
     let denied = 0;
     // A retained row decides for its address after the full batch.
     for (const [position, { id: messageId, content }] of batch.entries()) {
       if (decided.has(messageId)) continue;
       const archived = state.rawRows.get(rawId(scope, session, messageId));
-      const hide = archived ? await withholds?.(archived) : forgotten.has(position) || await forgetTextBlocked(content);
+      const original = originals?.[position];
+      const hide = archived ? await withholds?.(archived) : forgotten.has(position) ||
+        await matchesCopy(content) || (original !== undefined && original !== content &&
+          (passage?.(original) || await forgetTextBlocked(original, false)));
       if (archived || hide) decided.add(messageId);
       if (hide && denyForgottenSource(state, scope.namespace, { ...session, messageId })) denied++;
     }
@@ -730,11 +748,12 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
         const selection = guarded.copyScope();
         const admission = copySession(session);
         const batch = copyRawMessages(messages);
-        const { forgotten } = copyImportPositions(options, batch.length, true);
+        const { forgotten, originals } = copyImportPositions(options, batch.length, true);
         return async (getState, _markDirty, run) => {
           if (!batch.length) return { denied: 0 };
           const state = getState();
-          const denied = await recordImportDenials(tx, state, selection, admission, batch, forgotten, scopedFacts(state, selection));
+          const denied = await recordImportDenials(tx, state, selection, admission, batch, forgotten,
+            scopedFacts(state, selection), originals);
           for (let i = 0; i < denied; i++) {
             advanceInspectEpoch(state, selection.namespace);
             advanceRawInspectEpoch(state);
