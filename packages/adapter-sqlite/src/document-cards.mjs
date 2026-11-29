@@ -247,7 +247,9 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
         if (!candidates.length) return candidates;
         const inputs = await visibilityInputs(tx, scope, candidates.map(({ id }) => ({ type: "card", id, namespace: scope.namespace })),
           { forVectors: true });
-        const visible = await Promise.all(inputs.map(async input => input !== null && (await documentCardVisible(input)).visible));
+        const request = tx.readOnly ? inputs.find(input => input !== null) : undefined;
+        const check = request ? documentCardVisible.forRequest(request) : documentCardVisible;
+        const visible = await Promise.all(inputs.map(async input => input !== null && (await check(input)).visible));
         return candidates.filter((_, i) => visible[i]);
       });
     },
@@ -269,7 +271,7 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
         if (!current.row) return "stale";
         if (current.row.state !== "active") return "hidden";
         const [input] = await visibilityInputs(tx, scope, [{ type: "card", id, namespace: scope.namespace }], { forVectors: true });
-        if (!input || !(await documentCardVisible(input)).visible) return "hidden";
+        if (!input || !(await documentCardVisible.forRequest(input)(input)).visible) return "hidden";
         const result = await access(tx, scope, write, db => {
           // Other port calls in this Tx can run while the visibility verdict awaits.
           // The writer lock excludes other transactions. Retry after any local write.

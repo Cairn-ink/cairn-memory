@@ -356,9 +356,11 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
             candidates.map(({ id }) => ({ type: "card", id, namespace: scope.namespace })));
           const state = getState(), entries = state.documentCards.get(scope.namespace);
           const withholds = await readWithholding(tx, state, scope);
+          const request = tx.readOnly ? inputs.find(input => input !== null) : undefined;
+          const check = request ? documentCardVisible.forRequest(request) : documentCardVisible;
           const visible = await Promise.all(inputs.map(async (input, i) => {
             const card = entries?.get(candidates[i].id)?.card;
-            return input !== null && card != null && (await documentCardVisible(input)).visible && !await withholds(card);
+            return input !== null && card != null && (await check(input)).visible && !await withholds(card);
           }));
           return candidates.filter((_, i) => visible[i]);
         }));
@@ -379,7 +381,7 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
           if (!entry.card) return "hidden";
           // The write queue holds this slot through the last visibility check and the store.
           const [input] = await visibilityInputs(tx, requested, [{ type: "card", id, namespace: requested.namespace }]);
-          if (!input || !(await documentCardVisible(input)).visible) return "hidden";
+          if (!input || !(await documentCardVisible.forRequest(input)(input)).visible) return "hidden";
           const withholds = await readWithholding(tx, getState(), requested);
           if (await withholds(entry.card)) return "hidden";
           if (entry.bodyRevision !== bodyRevision || entry.card.contentHash !== contentHash) return "stale";

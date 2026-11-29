@@ -109,6 +109,32 @@ test("late lineage to an import-denied source erases an existing fork vector", a
   assert.deepEqual(ids(await read(findVector)), []);
 });
 
+test("a deny-only import erases a stored vector for an already linked fork in the same transaction", async () => {
+  const { adapter, write, storeCard, read, findVector } = fixture(false, true);
+  const root = { ...scope, namespace: "project" };
+  const session = { client: "fixture", sessionId: "root" };
+  const fork = { ...session, sessionId: "fork" };
+  const message = { id: "turn", role: "user", content: "Petrels patrol the coast.", occurredAtMs: 1 };
+  const key = { ...session, scope: root, eventId: "anchor", payloadDigest: "a".repeat(64) };
+  await write(async tx => {
+    await adapter.raw.recordLineage(tx, key, [message]);
+    await adapter.raw.archive(tx, { ...key, ...fork, scope }, [message]);
+  });
+  const card = await storeCard("fork", message.content, { sentences: [
+    { start: 0, end: message.content.length, source: { ...fork, messageId: message.id } },
+  ] });
+  const probe = tx => adapter.contextRead.cardVectorsStored(tx, readSet, {});
+  await write(async tx => {
+    assert.deepEqual(ids(await findVector(tx)), [card.id]);
+    assert.equal(await probe(tx), true);
+    assert.deepEqual(await adapter.raw.recordForgottenImportSources(tx, root, session, [message], { forgotten: [0] }),
+      { denied: 1 });
+    assert.equal(await probe(tx), false);
+    assert.deepEqual(ids(await findVector(tx)), []);
+  });
+  assert.equal(await read(probe), false);
+});
+
 test("linking a card to a memory with an import-denied source erases its vectors", async () => {
   const { adapter, write, storeCard, read } = fixture(false, true);
   const session = { client: "fixture", sessionId: "root" };

@@ -200,7 +200,6 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
           }
         }
         const denied = recordImportDenials(db, selection, storedSession, batch, forgotten, facts);
-        if (denied) eraseWithheldSourceVectors?.(db, selection.owner);
         migratedRaw?.recordRange(db, selection, session, batch);
         if (counts.archived || conflict || denied) index.advanceDerived(db, tx);
         return counts;
@@ -214,10 +213,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
             return refused;
           }
           const storedSession = migratedRaw?.storageSession(db, selection, session) ?? session;
-          if (recordImportDenials(db, selection, storedSession, batch, forgotten, facts)) {
-            eraseWithheldSourceVectors?.(db, selection.owner);
-            index.advanceDerived(db, tx);
-          }
+          if (recordImportDenials(db, selection, storedSession, batch, forgotten, facts)) index.advanceDerived(db, tx);
           return refused;
         }
       });
@@ -317,6 +313,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
       if (archived || hide) decided.add(id);
       if (hide && denyForgotten(session, id)) denied++;
     }
+    if (denied) eraseWithheldSourceVectors?.(db, scope.owner);
     return denied;
   }
 

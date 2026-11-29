@@ -489,14 +489,17 @@ async function authoredTextVisibility(input, definiteOnly, request, memo) {
  * @template {{ ref: ItemRef }} T
  * @param {readonly T[]} rows
  * @param {LoadDocumentCardVisibility} loadInput
+ * @param {boolean} [singleScopeSnapshot] The inputs share one scope and immutable request facts.
  */
-export async function visibleDocumentCardRows(rows, loadInput) {
+export async function visibleDocumentCardRows(rows, loadInput, singleScopeSnapshot = false) {
   /** @type {T[]} */
   const visible = [];
   /** @type {Partial<Record<DocumentCardRowDropReason, number>>} */
   const drops = {};
   /** @param {DocumentCardRowDropReason} reason */
   const drop = (reason) => { drops[reason] = (drops[reason] ?? 0) + 1; };
+  /** @type {ReturnType<typeof documentCardVisible.forRequest> | undefined} */
+  let check;
 
   for (const row of rows) {
     const { ref } = row;
@@ -515,7 +518,8 @@ export async function visibleDocumentCardRows(rows, loadInput) {
       drop("missing_input");
       continue;
     }
-    const verdict = await documentCardVisible(input);
+    if (singleScopeSnapshot) check ??= documentCardVisible.forRequest(input);
+    const verdict = await (check ?? documentCardVisible)(input);
     if (!verdict.visible) drop(verdict.reason);
     else if (input.card.id !== ref.id) drop("id_mismatch");
     else if (input.card.scope.namespace !== ref.namespace) drop("scope_mismatch");

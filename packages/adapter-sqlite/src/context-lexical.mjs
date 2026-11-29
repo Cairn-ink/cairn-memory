@@ -168,7 +168,7 @@ function documentWriter(db, key, state) {
 export async function visibleSqliteCardRows(loadCards, tx, scope, candidates, stopped, forVectors = false) {
   const inputs = await loadCards(tx, scope, candidates.map(({ ref }) => ref), { stopped, forVectors });
   const byId = new Map(candidates.map(({ ref }, i) => [ref.id, inputs[i]]));
-  return visibleDocumentCardRows(candidates, ref => stopped() ? null : byId.get(ref.id) ?? null);
+  return visibleDocumentCardRows(candidates, ref => stopped() ? null : byId.get(ref.id) ?? null, forVectors && tx.readOnly);
 }
 
 /** @param {Port} port @param {SessionHasher} hashSession @param {string} storeKey @param {() => number} monotonicMs

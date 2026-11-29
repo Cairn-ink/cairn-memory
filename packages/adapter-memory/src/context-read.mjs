@@ -139,7 +139,7 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
       }] : []);
       const inputs = await loadCardInputs(tx, scope, cards.map(({ ref }) => ref));
       const byId = new Map(cards.map(({ ref }, i) => [ref.id, inputs[i]]));
-      const { rows } = await visibleDocumentCardRows(cards, ref => byId.get(ref.id) ?? null);
+      const { rows } = await visibleDocumentCardRows(cards, ref => byId.get(ref.id) ?? null, forVectors && tx.readOnly);
       return forVectors ? screenCardEmbeddingRows(tx, state, scope, rows, readWithholding) : rows;
     }));
     return documents.flat();

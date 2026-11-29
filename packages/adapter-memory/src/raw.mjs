@@ -302,10 +302,11 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     };
   }
 
-  /** @param {Tx} tx @param {State} state @param {Scope} scope @param {Session} session
+  /** @param {Tx} tx @param {import("./unit-of-work.mjs").IssuedRun} run @param {Scope} scope @param {Session} session
    * @param {readonly CaptureMessage[]} batch @param {ReadonlySet<number>} forgotten @param {StoredFact[]} facts
    */
-  async function recordImportDenials(tx, state, scope, session, batch, forgotten, facts) {
+  async function recordImportDenials(tx, run, scope, session, batch, forgotten, facts) {
+    const { state } = run;
     const forget = facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
     if (!forget.length && !forgotten.size) return 0;
     const withholds = forget.length ? rawWithholds(scope, forget) : undefined;
@@ -320,6 +321,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
       if (archived || hide) decided.add(messageId);
       if (hide && denyForgottenSource(state, scope.namespace, { ...session, messageId })) denied++;
     }
+    if (denied) await eraseDeniedVectors?.(tx, scope, run);
     return denied;
   }
 
@@ -737,11 +739,8 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
               counts.archived++;
             }
           }
-          const denied = await recordImportDenials(tx, state, selection, admission, copied, forgotten, facts);
-          if (denied) {
-            await eraseDeniedVectors?.(tx, selection, run);
-            advanceInspectEpoch(state, selection.namespace);
-          }
+          const denied = await recordImportDenials(tx, run, selection, admission, copied, forgotten, facts);
+          if (denied) advanceInspectEpoch(state, selection.namespace);
           if (counts.archived || denied) {
             advanceRawInspectEpoch(state);
             advanceRevision(run);
@@ -760,7 +759,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
         return async (getState, _markDirty, run) => {
           if (!batch.length) return { denied: 0 };
           const state = getState();
-          const denied = await recordImportDenials(tx, state, selection, admission, batch, forgotten, scopedFacts(state, selection));
+          const denied = await recordImportDenials(tx, run, selection, admission, batch, forgotten, scopedFacts(state, selection));
           for (let i = 0; i < denied; i++) {
             advanceInspectEpoch(state, selection.namespace);
             advanceRawInspectEpoch(state);

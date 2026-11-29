@@ -98,6 +98,7 @@ export type LoadDocumentCardVisibility = (ref: ItemRef) =>
 export declare function visibleDocumentCardRows<T extends { ref: ItemRef }>(
   rows: readonly T[],
   loadInput: LoadDocumentCardVisibility,
+  singleScopeSnapshot?: boolean,
 ): Promise<{ rows: T[]; drops: Partial<Record<DocumentCardRowDropReason, number>> }>;
 
 export interface DocumentCardStalenessInput {

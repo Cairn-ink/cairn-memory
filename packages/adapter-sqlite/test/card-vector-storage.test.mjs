@@ -330,6 +330,29 @@ test("recording late Raw lineage removes vectors whose forgotten root becomes kn
   await expectErased(f);
 });
 
+test("a deny-only import erases a card vector citing the denied source in the same transaction", async t => {
+  const f = await fixture(t);
+  const { source, message } = rawSource();
+  const { raw, contextRead } = f.storage;
+  const { id, revision } = await putMemory(f, [
+    { ...source, role: message.role, occurredAtMs: message.occurredAtMs },
+  ]);
+  const record = card("linked", { sourceMemories: [{ id, revision }] });
+  await f.put(record, embedding);
+  const readSet = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [1] };
+  const vector = tx => contextRead.cardVector(tx, readSet, embedding.vector, model, 10, {});
+  assert.deepEqual((await f.readVector()).rows.map(({ ref }) => ref.id), [record.id]);
+  await f.write(async tx => {
+    assert.deepEqual((await vector(tx)).rows.map(({ ref }) => ref.id), [record.id]);
+    assert.deepEqual(await raw.recordForgottenImportSources(tx, scope, source, [message], { forgotten: [0] }),
+      { denied: 1 });
+    assert.equal(await contextRead.cardVectorsStored(tx, readSet, {}), false);
+    assert.deepEqual((await vector(tx)).rows, []);
+  });
+  assert.deepEqual((await f.readVector()).rows, []);
+  await expectErased(f);
+});
+
 test("coverage ignores hidden, withheld and forgotten-source cards, including unembedded cards", async t => {
   const f = await fixture(t);
   const { id, revision } = await putMemory(f);
