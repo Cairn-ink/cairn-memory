@@ -315,7 +315,8 @@ for (const keyed of [false, true]) {
       [[blank, control], moved, [blank, control, initialTurn]],
       [[blank, control, resent], [...moved, edited], [blank, control, initialTurn, resent]],
     ]) {
-      const event = { ...replay, sessionId: crypto.randomUUID() };
+      // Each variant is its own capture event, so its payload never conflicts with the previous one.
+      const event = { ...replay, sessionId: crypto.randomUUID(), eventId: crypto.randomUUID() };
       const key = { scope, ...event, payloadDigest: sha256Hex(JSON.stringify(messages)) };
       assert.deepEqual(await f.write(tx => f.capture.admit(tx, key, stored)), { status: "admitted" });
       await f.write(tx => f.raw.recordLineage(tx, key, messages));
