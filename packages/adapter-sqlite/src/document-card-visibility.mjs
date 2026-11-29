@@ -12,7 +12,7 @@ import { memoryCorrectionEvidence, readFacts, scopedSuppression } from "./suppre
 
 /** @import { RawSpanFact, StoredFact, TextFact } from "@cairn-ink/core" */
 /** @import { DocumentCardAmendment, DocumentCardSourceMessage, ItemRef, RetrievalScope, Scope, StoredDocumentCardRecord, Tx } from "@cairn-ink/core/ports" */
-/** @import { DocumentCardMemoryState, DocumentCardVisibilityInput } from "../../core/src/routing/visibility.mjs" */
+/** @import { DocumentCardMemoryState, DocumentCardVisibilityInput } from "@cairn-ink/core/routing" */
 /** @import { CardWrite } from "./document-card-rows.mjs" */
 /** @import { Connection } from "./storage-values.mjs" */
 /** @import { SessionHasher } from "./suppressions.mjs" */
@@ -140,7 +140,7 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
   }
 
   return {
-    fileable: fileableCard,
+    fileableBatch,
     /** @param {Connection} db @param {Scope} scope */
     inputReader(db, scope) {
       const { policy, withheld, memoryState } = sources(db, scope);
@@ -280,18 +280,30 @@ export async function visibleCardRefs(load, tx, selection, refs) {
     const selected = refs.filter(ref => ref.type === "card" && ref.namespace === namespace);
     if (!selected.length) continue;
     const inputs = await load(tx, { owner: selection.owner, namespace }, selected);
+    const request = inputs.find(evidence => evidence !== null);
+    if (!request) continue;
+    const check = documentCardVisible.forRequest(request);
     for (const [i, evidence] of inputs.entries()) {
-      if (evidence && (!selection.clients || (evidence.card.sourceMessage && selection.clients.includes(evidence.card.sourceMessage.client))) &&
-          (await documentCardVisible(evidence)).visible) visible.push(selected[i]);
+      if (!evidence) continue;
+      const { card, memoryStates, sourceWithheld } = evidence;
+      if ((!selection.clients || (card.sourceMessage && selection.clients.includes(card.sourceMessage.client))) &&
+          (await check({ card, memoryStates, sourceWithheld })).visible) visible.push(selected[i]);
     }
   }
   return visible;
 }
 
-/** @param {DocumentCardVisibilityInput | null} input @param {CardWrite} card */
-async function fileableCard(input, card) {
-  return input !== null && card.stale.length === 0 && card.sourceMemories.every(({ id, revision }) => {
-    const memory = input.memoryStates.get(id);
-    return memory?.status === "visible" && memory.revision === revision;
-  }) && (await documentCardVisible(input)).visible;
+function fileableBatch() {
+  /** @type {ReturnType<typeof documentCardVisible.forRequest> | undefined} */
+  let check;
+  /** @param {DocumentCardVisibilityInput | null} input @param {CardWrite} card */
+  return async (input, card) => {
+    if (!input || card.stale.length > 0 || !card.sourceMemories.every(({ id, revision }) => {
+      const memory = input.memoryStates.get(id);
+      return memory?.status === "visible" && memory.revision === revision;
+    })) return false;
+    // Each batch uses evidence from a single scoped input reader.
+    check ??= documentCardVisible.forRequest(input);
+    return (await check({ card: input.card, memoryStates: input.memoryStates, sourceWithheld: input.sourceWithheld })).visible;
+  };
 }

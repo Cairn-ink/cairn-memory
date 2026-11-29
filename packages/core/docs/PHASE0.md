@@ -1699,6 +1699,39 @@ byte-identical, so `DOCUMENT_CARD_SEARCH_TEXT_VERSION` remains `1`.
 If the embedding provider rejects a card batch with `context_item_too_large`,
 Core stores the cards without vectors and completes the capture.
 
+## Addendum 45 — Prepared document card visibility
+
+Hosts that check several cards against one read snapshot can call
+`prepareDocumentCardVisibility(request)` once and call
+`prepared.visible({ card, memoryStates, sourceWithheld }, { definiteOnly })`
+for each card. Core validates the text facts, snapshots their matching evidence
+and the request scope, and prepares containment checks for both modes. The
+verdict uses the facts as they were at preparation, including nested digests
+and shingles. A later forget requires a new preparation or an ordinary
+`documentCardVisible` call with the current facts. Core checks signing
+capability at evaluation time.
+
+`createDocumentCardFingerprintCache({ maxEntries })` creates an engine-owned
+LRU with a default capacity of 10,000 entries.
+Pass it as `{ fingerprints }`. Each entry binds the SHA-256 of the text's exact
+UTF-16 code units, the core or legacy fingerprint kind, the key ID and signing
+key identity (when keyed), the fingerprint labels, and the redaction versions.
+The key ID identifies a secret and label domain, while the derived signing key
+also depends on the owner. Core tracks the signing key with a WeakMap. The
+cache retains digests, shingles, and their key IDs and Core computes every
+fingerprint internally.
+
+Both options preserve the same visibility verdicts as an ordinary call,
+including fail-closed decisions and definite erasure evidence. The cache holds
+fingerprints across checks, so each request still supplies its current facts
+and can withhold a previously visible card. Core inserts only after successful
+fingerprinting. A hit requires the same key type, extractability, algorithm,
+hash, length, and sorted usages. Core hashes the input with the live crypto
+provider and probes signing capability on keyed hits. A failed hash or signing
+probe sends the check through ordinary fingerprinting. The
+adapters keep their caches local to a single visibility batch. The memory
+adapter reads facts separately for each card in a writable transaction.
+
 ## Addendum 46 — Forget denials for refused imports
 
 A Raw import can record a forget source denial even when its time-bearing
