@@ -849,6 +849,10 @@ for (const matches of [true, false]) {
         await assert.rejects(f.suppressions.snapshot(tx, f.scope, { client, sessionId, occurredAtMs: [occurredAtMs] }), importRefusal);
         await assert.rejects(f.suppressions.snapshot(tx, f.scope, {}), importRefusal);
       });
+      // Writing the keyed fact without its key hides the stored copies on the ordinary fail-closed path.
+      // Clear those denials so only the refused import's own deny-only write is observed.
+      assert.deepEqual((await f.denials()).map(row => row.message_id), ["control", "target"]);
+      await f.pool.query("DELETE FROM core_forgotten_sources WHERE user_id = $1", [f.scope.owner]);
       const before = await retainedImportState(f);
       assert.deepEqual(before.raw.map(row => row.message_id), ["control"]);
       assert.deepEqual(await f.denials(), []);
