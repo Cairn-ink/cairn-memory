@@ -268,8 +268,15 @@ Index the full `documentCardSearchText(card)` for lexical search. It is the
 stored title, two newlines, and the full redacted body, which may be up to
 20,000 UTF-16 units. A null or empty title yields the body alone.
 `documentCardEmbeddingText(card)` uses the same format with a body head of at
-most 4,000 UTF-16 units. Bodies of 4,000 units or fewer produce identical
-search and embedding text. `DOCUMENT_CARD_SEARCH_TEXT_VERSION` remains `1`.
+most 4,000 UTF-16 units and a total limit of 8,176 UTF-8 bytes including the
+title and separator. If the unit-bounded text exceeds the byte limit, Core
+clips the body head to the remaining byte budget on a code point boundary.
+Past the new head's midpoint it uses the last paragraph break, then the last
+line break, then the last sentence end, and otherwise keeps the hard cut.
+Embedding text that already fits stays byte-identical, so
+`DOCUMENT_CARD_SEARCH_TEXT_VERSION` remains `1`. If the embedding provider
+rejects a card batch with `context_item_too_large`, Core stores the cards
+without vectors and completes the capture.
 
 Context Read renders a document card body over 4,000 UTF-16 units as a
 query-selected excerpt. When the trimmed query occurs as a case-insensitive

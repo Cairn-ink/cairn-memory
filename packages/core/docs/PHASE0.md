@@ -1685,3 +1685,16 @@ sibling memories remain eligible under the existing session and receipt
 rules. If the erased memory quotes a line or sentence of its source
 verbatim, its forget text fact can withhold that passage and hide the
 other memories citing the message.
+
+## Addendum 42 — Byte-bounded card embedding text
+
+This amends the embedding rule in Addendum 38. Card embedding text is also
+limited to 8,176 UTF-8 bytes, including the title and its two-newline separator.
+If the unit-bounded text exceeds that limit, Core clips the body head to the
+remaining byte budget on a code point boundary. Past the new head's midpoint
+it uses the last paragraph break, then the last line break, then the last
+sentence end, and otherwise keeps the hard cut. Text that already fits stays
+byte-identical, so `DOCUMENT_CARD_SEARCH_TEXT_VERSION` remains `1`.
+
+If the embedding provider rejects a card batch with `context_item_too_large`,
+Core stores the cards without vectors and completes the capture.
