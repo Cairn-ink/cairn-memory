@@ -203,6 +203,7 @@ export interface ContextCandidateDiagnostics {
     tokenizer: "hr1-t1-v1";
     representation: "candidate-text-v1";
     cardWeights?: readonly [lexical: number, semantic: number];
+    cardWeightsRule?: "max-v1";
     timings: { maintenanceMs: number; lexicalMs: number; semanticPreflightMs: number; embeddingMs: number; fusionMs: number };
     maintenance?: Counters;
   };

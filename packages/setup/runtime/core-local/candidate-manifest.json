@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-bd60a22404b672fc86619241adefb133c62166566288517b105242163454dcda",
+  "engineId": "core-local-v1-5720fec5f55370e63438f10283b7c5d639203f68d5e26acf16d577eb5375b26f",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2956296,
-    "sha256": "c3b2b4dcd10731ceaecdfb388f108caab21c5976b540ca2545e19cfc8c7fd66c"
+    "bytes": 2956393,
+    "sha256": "193a30ea8bb49ff52d88699f3a1084cd5842dcba8f4cbdffd77dbd92d665874a"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -136,7 +136,7 @@
     "packages/core/src/relations/generated/prompt.mjs": "3a88e39807a32633c080a2908173afb4652bee04d4a43927c834e0add3740f04",
     "packages/core/src/relations/judge.mjs": "c57eabf19324c45c57800a571293f5b09180082a7b45435893a898dce8f62172",
     "packages/core/src/retrieval/bm25.mjs": "5f59680dafd3b7e6bdf4abd53239915fed7a9a5213b647680a49c8030d520e40",
-    "packages/core/src/retrieval/fusion.mjs": "d3a8e569089f53a258d7f45a17f7d25dfaa9512410ba932b9b19a32bf830ac3f",
+    "packages/core/src/retrieval/fusion.mjs": "4890db4b0aa67b20a304296357c8164210983b3d0ca35c154757c1c8e50c0be4",
     "packages/core/src/retrieval/hosted-paging.mjs": "b835276c5ef9b1045a1fc31a4e8c2f3414036c324a40caa66eee101457bb7d26",
     "packages/core/src/retrieval/session-start.mjs": "78160fc6a4d4ebba7414a3ac3f8f824812c435dc9b1d93ee78e4b0fb3549abb9",
     "packages/core/src/retrieval/tokenize.mjs": "e656d7eada5513921afbebb5d098237b6b0c89117cbce1e02c7368f47ef56d2b",
@@ -158,7 +158,7 @@
     "packages/core/src/service/context-read-assembly-evidence.mjs": "792b26ce6f4a0a1bfea2577e70c8f3018d0bed620eb909afc33867e3170e0f2c",
     "packages/core/src/service/context-read-evidence.mjs": "2c84a9c318513f5b2a7f5da9b760c19dc63a5eae6dc70cb52cb74bdc642d1d01",
     "packages/core/src/service/context-read-fetch.mjs": "b6c8e6777da1f1f393664df2c1a451e93a3dea4bbf479ce688c725c25cd618d0",
-    "packages/core/src/service/context-read-find.mjs": "1467a264e50cc848d8cc9331f48ae9dd6797b20cef3a278ed5c2d24f7a6f3a5e",
+    "packages/core/src/service/context-read-find.mjs": "1c150b11e1d96b6cdd15940b2dca5ff8d5781d6bc0ebbdef393c5d5773ab0e94",
     "packages/core/src/service/context-read-input.mjs": "8481d871bb4bcc31c95bae2d81e8f2260c06a6dcdc0b12ffb45d3759f38b6523",
     "packages/core/src/service/context-read-pack.mjs": "cb985e94d2ca3641e90fc503ddbef21a5218dada00a1dcf24757dac3ad93772d",
     "packages/core/src/service/context-read-projection.mjs": "7d05bad7495df50a8501c94729194ebd38f351f0972d9effabcc36fb6cac1bce",

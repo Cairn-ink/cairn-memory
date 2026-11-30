@@ -81,20 +81,25 @@ export function fuseCandidates(lexical, semantic, {
     rankChannel(semanticReady ? semantic : [], channelDepth),
     ...(withMoc ? [rankChannel(moc, channelDepth)] : []),
   ];
-  /** @type {Map<string, { row: L | S | M, score: number, channels: ChannelRanks }>} */
+  /** @type {Map<string, { row: L | S | M, score: number, cardScore?: number, channels: ChannelRanks }>} */
   const scores = new Map();
   channels.forEach((rows, c) => rows.forEach((row, index) => {
     const key = canonicalKey(row);
     let item = scores.get(key);
     if (!item) {
       item = { row, score: 0, channels: { lexical: null, semantic: null, ...(withMoc ? { moc: null } : {}) } };
+      if (cardWeights && ("ref" in row ? row.ref : row).type === "card") item.cardScore = 0;
       scores.set(key, item);
     }
-    const weights = cardWeights && ("ref" in row ? row.ref : row).type === "card" ? cardWeights : config.weights;
-    item.score += weights[c] * (1 / (config.k + index + 1));
+    const reciprocalRank = 1 / (config.k + index + 1);
+    item.score += config.weights[c] * reciprocalRank;
+    if (cardWeights && item.cardScore !== undefined) item.cardScore += cardWeights[c] * reciprocalRank;
     item.channels[channelNames[c]] = { rank: index + 1, rawScore: row.score };
   }));
-  const rows = [...scores.values()].map(({ row, score, channels }) => ({ ...row, score, channels, fusionScore: score }));
+  const rows = [...scores.values()].map(({ row, score, cardScore, channels }) => {
+    const fusionScore = cardScore === undefined ? score : Math.max(score, cardScore);
+    return { ...row, score: fusionScore, channels, fusionScore };
+  });
   return { mode: /** @type {const} */ ("hybrid"), preset, unionSize: Math.min(scores.size, unionMaximum),
     rows: rankScores(rows).slice(0, limit) };
 }

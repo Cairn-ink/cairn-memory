@@ -1916,3 +1916,12 @@ separate delivery read after replay. An identity read inside the shared read add
 no transaction. Gate and embedding run before the shared read, so this amends
 Addendum 47: their time no longer contributes to an enclosing layer and appears only in
 `gateMs` and `embedMs`.
+
+## Addendum 53 — Monotone card weighting
+
+This addendum amends the card weighting in Addendum 43.
+When card rows join, each card's fused score is the larger of its weighted sum under the preset weights and its weighted sum under `cardWeights`.
+Adding `cardWeights` therefore never gives a card a lower fused score than the preset weights alone.
+Memory rows keep the preset weights.
+The trace records `cardWeights` and `cardWeightsRule: "max-v1"`, and the semantic cursor's ranking configuration binds both.
+Fusion still refuses `cardWeights` with the MOC preset.
