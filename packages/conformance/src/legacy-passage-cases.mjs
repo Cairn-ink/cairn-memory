@@ -185,7 +185,11 @@ export const LEGACY_PASSAGE_CASES = [
       let puts = 0;
       let writeFactAtFinish = false;
       let misScopeDocumentFacts = false;
-      const f = fixture({ ...ctx, adapter: { ...ctx.adapter,
+      const hashSessionKey = Reflect.get(ctx.adapter, "hashSessionKey");
+      const harness = typeof hashSessionKey === "function" ? { ...ctx.harness,
+        hashSessionKey: (/** @type {string} */ client, /** @type {string} */ sessionId) =>
+          hashSessionKey(ctx.scope(null), client, sessionId) } : ctx.harness;
+      const f = fixture({ ...ctx, harness, adapter: { ...ctx.adapter,
         capture: { ...capture, async finish(tx, token, items) {
           const result = await capture.finish(tx, token, items);
           if (writeFactAtFinish) await suppressions.writeFact(tx, fact, incarnation);

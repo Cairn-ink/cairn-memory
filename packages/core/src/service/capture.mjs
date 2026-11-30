@@ -9,7 +9,7 @@ import { fingerprintMemoryPassages } from "../privacy/fingerprint.mjs";
 import { hasLegacyPassageDigest, legacyPassageMatcher } from "../privacy/legacy-passages.mjs";
 import { redactCore } from "../privacy/redact.mjs";
 import { cleanContent, normalizeForHash, prepareCoreText } from "../privacy/text.mjs";
-import { requiresLegacyMacDomain, withholdsAnyPassage } from "../privacy/withholds.mjs";
+import { passageWithholding, requiresLegacyMacDomain, withholdsAnyPassage } from "../privacy/withholds.mjs";
 import { RAW_MESSAGE_MAX_UNITS } from "../routing/card.mjs";
 import { captureDocumentSteps } from "./capture-documents.mjs";
 import { entry, entryError, scopeOf, isHostWriteHookFailure, writeHookResult } from "./entry.mjs";
@@ -73,17 +73,20 @@ function prepareMessage(raw) {
   return { message: { ...message, content: prepareMessageContent(cleanContent(originalContent)) }, originalContent };
 }
 
-/** @param {SuppressionSnapshot["passages"]} passages @param {Scope} [scope] */
-export function captureTextWithholding(passages, scope) {
+/** @param {SuppressionSnapshot["passages"]} passages @param {Scope} [scope]
+ * @param {{failClosed?: boolean}} [options] */
+export function captureTextWithholding(passages, scope, { failClosed = true } = {}) {
   const textFacts = passages.map(({ fact }) => fact);
   if (!scope && textFacts.some(hasLegacyPassageDigest)) throw new CoreError("internal_error");
   const legacyKeyUnavailable = textFacts.some(requiresLegacyMacDomain);
-  const legacyWithholds = scope && legacyPassageMatcher(scope, textFacts);
+  const legacyWithholds = scope && legacyPassageMatcher(scope, textFacts, { failClosed });
   // Historical aliases are used for suppression only.
   /** @param {string} originalContent @param {string} preparedContent @param {FingerprintKey | null} key */
-  const matches = async (originalContent, preparedContent, key) =>
-    legacyWithholds?.(originalContent) ||
-    withholdsAnyPassage(await fingerprintMemoryPassages(originalContent, preparedContent, key), textFacts);
+  const matches = async (originalContent, preparedContent, key) => {
+    if (legacyWithholds?.(originalContent)) return true;
+    const verdict = passageWithholding(await fingerprintMemoryPassages(originalContent, preparedContent, key), textFacts);
+    return verdict === true || (failClosed && verdict === "ineligible");
+  };
   return { legacyKeyUnavailable, legacyWithholds, matches: textFacts.length ? matches : null };
 }
 

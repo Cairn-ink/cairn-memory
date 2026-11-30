@@ -50,6 +50,8 @@ export const DOCUMENT_CARD_CORRECTION_PRIVACY_CASE = {
     });
     const service = createMemoryService({
       storage, config: { documentCards: { enabled: true } }, clock: assemblyClock(),
+      ...(ctx.harness.hashSessionKey && { documentCardSessionKey: (/** @type {import("@cairn-ink/core/ports").DocumentCardSession} */ { client, sessionId }) =>
+        ctx.harness.hashSessionKey?.(client, sessionId) ?? null }),
       model: { model: "unused", contextWindow: 32_768, countTokens: () => 1,
         async call() { throw new Error("Read used extraction"); } },
       embedder: { model: "test", dimensions: ctx.embeddingDimensions ?? 1,

@@ -61,11 +61,14 @@ async function runPendingBatch({ uow, scope, placement, memories, catalogLimit =
     return indexRevision !== basedOn.indexRevision ? 'topic_index_moved' : null;
   };
   let revisionsChanged = false;
+  const indexMovedErrors = new WeakSet();
   const validateFresh = async () => {
     const conflict = await uow.run(scope.owner, { readOnly: true }, snapshotConflict);
     if (conflict) {
       revisionsChanged ||= conflict === 'revision_conflict';
-      throw new CoreError(conflict);
+      const error = new CoreError(conflict);
+      if (conflict === 'topic_index_moved') indexMovedErrors.add(error);
+      throw error;
     }
   };
 
@@ -76,7 +79,7 @@ async function runPendingBatch({ uow, scope, placement, memories, catalogLimit =
   } catch (error) {
     if (!isCoreError(error)) throw error;
     const { code, kind, retryable } = error;
-    if (kind !== 'paused' && !revisionsChanged) {
+    if (kind !== 'paused' && !revisionsChanged && !indexMovedErrors.has(error)) {
       try {
         await uow.run(scope.owner, {}, async (tx) => {
           // Hold the write lock from the guard reads through the receipt write.

@@ -99,9 +99,61 @@ function fingerprintText(text, key, legacy) {
   return legacy ? legacyCardPassages(text, legacy) : fingerprintMemoryPassages(text, prepareCoreText(text), key ?? null);
 }
 
-/** @type {WeakMap<DocumentCardFingerprintCache, FingerprintText>} */
+/** @typedef {{ entries: number; estimatedBytes: number }} FingerprintCacheUsage */
+
+/** @type {WeakMap<DocumentCardFingerprintCache, FingerprintText & { usage: () => FingerprintCacheUsage }>} */
 const fingerprintCaches = new WeakMap();
 const fingerprintVersions = Object.values(PRIVACY_REDACTION_VERSIONS);
+const defaultFingerprintCacheBytes = 16 * 1024 * 1024;
+
+/** @internal Share equal shingle strings and estimate the retained entry.
+ * @param {string} identity @param {string | null} probeMac @param {PassageFingerprint[]} passages
+ */
+export function estimateDocumentCardFingerprintEntryBytes(identity, probeMac, passages) {
+  /** @param {string | null} value */
+  const stringBytes = value => value === null ? 0 : 64 + 2 * value.length;
+  // Reserve room for array headers, unused capacity and wide reference slots.
+  /** @param {readonly unknown[]} array */
+  const arrayBytes = array => 256 + 24 * array.length;
+  // The entry, Map and WeakMap slots, including spare capacity and signer bookkeeping.
+  let bytes = 512 + stringBytes(identity) + stringBytes(probeMac) + arrayBytes(passages);
+  const arrays = new Set();
+  /** @type {Map<string, string> | null} */
+  const shingleStrings = passages.length > 1 ? new Map() : null;
+  // The two card fingerprint paths never request retained-key evidence.
+  for (const { digests, shingles, keyId } of passages) {
+    bytes += 128 + stringBytes(keyId);
+    if (!arrays.has(digests)) {
+      arrays.add(digests);
+      bytes += arrayBytes(digests);
+      for (const digest of digests) bytes += 128 + stringBytes(digest.value) + stringBytes(digest.keyId);
+    }
+    if (shingles && !arrays.has(shingles)) {
+      arrays.add(shingles);
+      bytes += arrayBytes(shingles);
+      for (let index = 0; index < shingles.length; index++) {
+        const shingle = shingles[index];
+        if (shingleStrings) {
+          const shared = shingleStrings.get(shingle);
+          if (shared !== undefined) {
+            shingles[index] = shared;
+            continue;
+          }
+          shingleStrings.set(shingle, shingle);
+        }
+        bytes += stringBytes(shingle);
+      }
+    }
+  }
+  return bytes;
+}
+
+/** @internal Actual admission counters for the heap qualification.
+ * @param {DocumentCardFingerprintCache} cache
+ */
+export function inspectDocumentCardFingerprintCache(cache) {
+  return fingerprintCaches.get(cache)?.usage();
+}
 
 /** @param {string} text */
 function hashCardText(text) {
@@ -115,51 +167,49 @@ function hashCardText(text) {
   return sha256Hex(bytes);
 }
 
-/** @param {{ maxEntries?: number }} [options] @returns {DocumentCardFingerprintCache} */
-export function createDocumentCardFingerprintCache({ maxEntries = 10_000 } = {}) {
-  if (!Number.isSafeInteger(maxEntries) || maxEntries < 1) throw new CoreError("invalid_input");
+/** @param {{ maxEntries?: number; maxBytes?: number }} [options] @returns {DocumentCardFingerprintCache} */
+export function createDocumentCardFingerprintCache({ maxEntries = 10_000, maxBytes = defaultFingerprintCacheBytes } = {}) {
+  if (!Number.isSafeInteger(maxEntries) || maxEntries < 1 ||
+      !Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new CoreError("invalid_input");
+  const maxEntryBytes = Math.floor(maxBytes / 4);
   const cache = /** @type {DocumentCardFingerprintCache} */ (Object.freeze({}));
-  /** @type {Map<string, { passages: PassageFingerprint[]; probeMac: string | null }>} */
+  /** @type {Map<string, { passages: PassageFingerprint[]; probeMac: string | null; bytes: number }>} */
   const entries = new Map();
   /** @type {WeakMap<CryptoKey, number>} */
   const signingKeys = new WeakMap();
   let nextSigningKey = 0;
-  fingerprintCaches.set(cache, async (text, key, legacy) => {
+  let estimatedBytes = 0;
+  /** @type {FingerprintText} */
+  const memo = async (text, key, legacy) => {
     const active = legacy?.key ?? key;
     const labels = legacy?.labels ?? coreFingerprintLabels;
-    let identity;
+    let textHash;
     let id = null;
     let signingKey = null;
-    let signingIdentity = null;
     try {
-      const textHash = await hashCardText(text);
+      textHash = await hashCardText(text);
       if (active != null) {
         const { field } = snapshotReader();
         id = field(active, "id");
         signingKey = /** @type {CryptoKey} */ (field(active, "signingKey"));
         // Unusual keys still use the original fingerprint path.
-        if (typeof id !== "string" || !signingKey || typeof signingKey !== "object" ||
+        if (typeof id !== "string" || !/^[0-9a-f]{16}$/u.test(id) || !signingKey || typeof signingKey !== "object" ||
             active.id !== id || active.signingKey !== signingKey) return fingerprintText(text, key, legacy);
-        signingIdentity = signingKeys.get(signingKey);
-        if (signingIdentity === undefined) {
-          signingIdentity = ++nextSigningKey;
-          signingKeys.set(signingKey, signingIdentity);
-        }
       }
-      identity = JSON.stringify([legacy ? "legacy" : "core", id, signingIdentity,
-        labels.keyIdDomain, labels.legacyExactPrefix, labels.shingleKeyPrefix, fingerprintVersions, textHash]);
     } catch {
       return fingerprintText(text, key, legacy);
     }
+    /** @param {number | null} signer */
+    const identityFor = signer => JSON.stringify([legacy ? "legacy" : "core", id, signer,
+      labels.keyIdDomain, labels.legacyExactPrefix, labels.shingleKeyPrefix, fingerprintVersions, textHash]);
     const sameSigningKey = () => !signingKey || (active?.id === id && active.signingKey === signingKey);
     let probeMac;
     try {
       // The probe detects changes that affect the fixed input. A provider can still vary by payload.
       probeMac = signingKey ? await fingerprintSigningKeyProbe(signingKey) : null;
-      const cached = entries.get(identity);
+      const signer = signingKey ? signingKeys.get(signingKey) : null;
+      const cached = signer === undefined ? undefined : entries.get(identityFor(signer));
       if (cached && cached.probeMac === probeMac && sameSigningKey()) {
-        entries.delete(identity);
-        entries.set(identity, cached);
         return cached.passages;
       }
     } catch {
@@ -170,17 +220,33 @@ export function createDocumentCardFingerprintCache({ maxEntries = 10_000 } = {})
       // Only retain a computation bracketed by the same signing behavior.
       if (probeMac === undefined || (signingKey && await fingerprintSigningKeyProbe(signingKey) !== probeMac) ||
           !sameSigningKey()) return passages;
+      const signer = signingKey ? signingKeys.get(signingKey) : null;
+      const identity = identityFor(signer === undefined ? nextSigningKey + 1 : signer);
+      const previous = entries.get(identity);
+      if (!previous && entries.size >= maxEntries) return passages;
+      const bytes = estimateDocumentCardFingerprintEntryBytes(identity, probeMac, passages);
+      const otherBytes = estimatedBytes - (previous?.bytes ?? 0);
+      // Keep earlier admissions across sequential scans larger than either limit.
+      if (bytes > maxEntryBytes || bytes > maxBytes - otherBytes) return passages;
+      // Copy the short key ID so a caller's sliced string cannot retain a large parent.
+      const retainedId = id === null ? null : Array.from(id).join("");
+      for (const passage of passages) {
+        if (passage.keyId !== null && passage.keyId !== id) return passages;
+        if (passage.keyId !== null) passage.keyId = retainedId;
+        for (const digest of passage.digests) {
+          if (digest.keyId !== null && digest.keyId !== id) return passages;
+          if (digest.keyId !== null) digest.keyId = retainedId;
+        }
+      }
+      if (signingKey && signer === undefined) signingKeys.set(signingKey, ++nextSigningKey);
+      entries.set(identity, { passages, probeMac, bytes });
+      estimatedBytes = otherBytes + bytes;
     } catch {
-      return passages;
-    }
-    entries.delete(identity);
-    entries.set(identity, { passages, probeMac });
-    if (entries.size > maxEntries) {
-      const oldest = entries.keys().next();
-      if (!oldest.done) entries.delete(oldest.value);
+      // A cache-only failure leaves the ordinary fingerprint result usable.
     }
     return passages;
-  });
+  };
+  fingerprintCaches.set(cache, Object.assign(memo, { usage: () => ({ entries: entries.size, estimatedBytes }) }));
   return cache;
 }
 
@@ -474,14 +540,17 @@ async function authoredTextVisibility(input, definiteOnly, request, memo) {
  * @template {{ ref: ItemRef }} T
  * @param {readonly T[]} rows
  * @param {LoadDocumentCardVisibility} loadInput
+ * @param {boolean} [singleScopeSnapshot] The inputs share one scope and immutable request facts.
  */
-export async function visibleDocumentCardRows(rows, loadInput) {
+export async function visibleDocumentCardRows(rows, loadInput, singleScopeSnapshot = false) {
   /** @type {T[]} */
   const visible = [];
   /** @type {Partial<Record<DocumentCardRowDropReason, number>>} */
   const drops = {};
   /** @param {DocumentCardRowDropReason} reason */
   const drop = (reason) => { drops[reason] = (drops[reason] ?? 0) + 1; };
+  /** @type {ReturnType<typeof documentCardVisible.forRequest> | undefined} */
+  let check;
 
   for (const row of rows) {
     const { ref } = row;
@@ -500,7 +569,8 @@ export async function visibleDocumentCardRows(rows, loadInput) {
       drop("missing_input");
       continue;
     }
-    const verdict = await documentCardVisible(input);
+    if (singleScopeSnapshot) check ??= documentCardVisible.forRequest(input);
+    const verdict = await (check ?? documentCardVisible)(input);
     if (!verdict.visible) drop(verdict.reason);
     else if (input.card.id !== ref.id) drop("id_mismatch");
     else if (input.card.scope.namespace !== ref.namespace) drop("scope_mismatch");

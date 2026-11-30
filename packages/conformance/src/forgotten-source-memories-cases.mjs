@@ -32,6 +32,7 @@ const tokens = { countTokens: text => Math.ceil(text.length / 4) };
 
 export async function forgottenSourceFixture(open, t, {
   mixed = false, verbatim = false, overflow = false, windowFence = false, forgottenBefore, omittedArchiveIds = [],
+  monotonicMs = clock.monotonicMs,
 } = {}) {
   const turns = overflow ? [
     { ...messages[0], content: sentence + " " + "Go. ".repeat(2001).trimEnd() },
@@ -53,7 +54,7 @@ export async function forgottenSourceFixture(open, t, {
     storage: omittedArchiveIds.length ? { ...storage, raw: { ...storage.raw,
       archive: (tx, key, batch) => storage.raw.archive(tx, key, batch.filter(({ id }) => !omittedArchiveIds.includes(id))),
     } } : storage,
-    clock, tokens, config: { explicitWindowFence: { enabled: windowFence } }, gate: { async assertOpen() {} },
+    clock: { ...clock, monotonicMs }, tokens, config: { explicitWindowFence: { enabled: windowFence } }, gate: { async assertOpen() {} },
     contextReadCounter: { count: tokens.countTokens },
     contextReadFormat: value => JSON.stringify(value),
     model: {

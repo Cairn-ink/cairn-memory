@@ -47,10 +47,12 @@ function rankChannel(rows, depth) {
  * @template {ScoredRow} M
  * @param {readonly L[]} lexical
  * @param {readonly S[]} semantic
- * @param {{ preset?: string, depth?: number, limit?: number, semanticState?: string, coverageComplete?: boolean, moc?: readonly M[] }} [opts]
+ * @param {{ preset?: string, depth?: number, limit?: number, semanticState?: string, coverageComplete?: boolean,
+ *   moc?: readonly M[], cardWeights?: readonly [lexical: number, semantic: number] }} [opts]
  */
 export function fuseCandidates(lexical, semantic, {
   preset = "rrf-k60-d12", depth, limit = ENGINE_HORIZON, semanticState = "disabled", coverageComplete = false, moc = [],
+  cardWeights,
 } = {}) {
   const config = enginePresets[/** @type {keyof typeof enginePresets} */ (preset)];
   const horizon = Object.hasOwn(COMPACT_RRF_PRESETS, preset) ? config.depth : ENGINE_HORIZON;
@@ -59,6 +61,10 @@ export function fuseCandidates(lexical, semantic, {
   }
   const channelDepth = depth ?? config.depth;
   if (!Number.isSafeInteger(channelDepth) || channelDepth < config.depth || channelDepth > horizon) {
+    throw new TypeError("invalid_fusion");
+  }
+  if (cardWeights !== undefined && (config.weights.length > 2 || !Array.isArray(cardWeights) || cardWeights.length !== 2 ||
+      !Number.isFinite(cardWeights[0]) || cardWeights[0] < 0 || !Number.isFinite(cardWeights[1]) || cardWeights[1] < 0)) {
     throw new TypeError("invalid_fusion");
   }
   const unionMaximum = Math.max(config.unionMaximum, 2 * channelDepth);
@@ -84,7 +90,8 @@ export function fuseCandidates(lexical, semantic, {
       item = { row, score: 0, channels: { lexical: null, semantic: null, ...(withMoc ? { moc: null } : {}) } };
       scores.set(key, item);
     }
-    item.score += config.weights[c] * (1 / (config.k + index + 1));
+    const weights = cardWeights && ("ref" in row ? row.ref : row).type === "card" ? cardWeights : config.weights;
+    item.score += weights[c] * (1 / (config.k + index + 1));
     item.channels[channelNames[c]] = { rank: index + 1, rawScore: row.score };
   }));
   const rows = [...scores.values()].map(({ row, score, channels }) => ({ ...row, score, channels, fusionScore: score }));

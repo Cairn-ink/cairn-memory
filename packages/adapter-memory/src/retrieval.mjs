@@ -1,6 +1,7 @@
 import { allDigests, coreDigest, CoreError, compareUtf8, createBM25, rankScores, scoreBM25, termFrequencies,
   tokenizeT1 } from "@cairn-ink/core";
 import { DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardSearchText, documentCardVisible } from "@cairn-ink/core/routing";
+import { cardEmbedding, screenCardEmbeddingRows } from "./document-cards.mjs";
 import { fingerprintMemoryPassages } from "../../core/src/privacy/fingerprint.mjs";
 import { prepareCoreText } from "../../core/src/privacy/text.mjs";
 import { passageWithholding, requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
@@ -294,24 +295,29 @@ export function createCardVisibility(buildInput) {
 
 /** @param {Parameters<typeof createRetrievalPorts>[0]} port
  * @param {ReturnType<typeof createCardVisibility>} cardVisible
+ * @param {import("./document-cards.mjs").CardEmbeddingWithholding} readWithholding
  * @returns {NonNullable<StorageAdapter["documentCardCandidates"]>}
  */
-export function createDocumentCardCandidates(port, cardVisible) {
-  /** @param {Tx} tx @param {State} state @param {RetrievalScope} selection */
-  async function visibleCards(tx, state, { owner, namespaces, clients, window }) {
-    const rows = [];
+export function createDocumentCardCandidates(port, cardVisible, readWithholding) {
+  /** @param {Tx} tx @param {State} state @param {RetrievalScope} selection @param {boolean} [forVectors] */
+  async function visibleCards(tx, state, { owner, namespaces, clients, window }, forVectors = false) {
+    const documents = [];
     for (const namespace of namespaces) {
-      const visible = cardVisible.forScope(tx, state, { owner, namespace });
-      for (const [id, { card, embedding, createdAtMs, updatedAtUs }] of state.documentCards.get(namespace) ?? []) {
+      const scope = { owner, namespace };
+      const visible = cardVisible.forScope(tx, state, scope);
+      const rows = [];
+      for (const [id, entry] of state.documentCards.get(namespace) ?? []) {
+        const { card, createdAtMs, updatedAtUs } = entry;
         if (!card || !withinWindow(window, card.date) ||
             (clients && (!card.sourceMessage || !clients.includes(card.sourceMessage.client))) ||
             !await visible(card, true)) continue;
         /** @type {ItemRef} */
         const ref = { type: "card", id, namespace };
-        rows.push({ ref, card, embedding, updatedAtUs: updatedAtUs ?? BigInt(createdAtMs) * 1000n });
+        rows.push({ ref, card, entry, updatedAtUs: updatedAtUs ?? BigInt(createdAtMs) * 1000n });
       }
+      documents.push(forVectors ? await screenCardEmbeddingRows(tx, state, scope, rows, readWithholding) : rows);
     }
-    return rows;
+    return documents.flat();
   }
 
   /** @param {{ref: ItemRef, updatedAtUs: bigint}} a @param {{ref: ItemRef, updatedAtUs: bigint}} b */
@@ -350,10 +356,11 @@ export function createDocumentCardCandidates(port, cardVisible) {
         const queryVector = readEmbedding(query);
         if (typeof model !== "string" || !model) throw new CoreError("invalid_input");
 
-        const visible = await visibleCards(tx, getState(), selection);
+        const visible = await visibleCards(tx, getState(), selection, true);
         const rows = [];
-        for (const { ref, embedding, updatedAtUs } of visible) {
-          if (embedding?.model !== model || embedding.textVersion !== DOCUMENT_CARD_SEARCH_TEXT_VERSION ||
+        for (const { ref, entry, updatedAtUs } of visible) {
+          const embedding = cardEmbedding(entry, model);
+          if (embedding?.textVersion !== DOCUMENT_CARD_SEARCH_TEXT_VERSION ||
               embedding.vector.length !== queryVector.length) continue;
           const distance = cosineDistance(queryVector, embedding.vector) ?? 1;
           rows.push({ ref, distance, updatedAtUs });
