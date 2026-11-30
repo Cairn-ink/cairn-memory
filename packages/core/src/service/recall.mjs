@@ -12,6 +12,8 @@ import { hydrateMemoryRows, prepareRecentPage, readCursor, readSet, readStateTok
 /** @typedef {import("../ports/common.d.ts").ItemRef} ItemRef */
 /** @typedef {import("../ports/common.d.ts").MemoryRow} MemoryRow */
 /** @typedef {import("../ports/unit-of-work.d.ts").Tx} Tx */
+/** @typedef {{ countTx: () => void,
+ * measure: (field: "gateMs" | "embedMs") => (() => void) }} RecallTiming */
 
 /** @param {import("../ports/retrieval.d.ts").EmbedQuery} embedQuery
  * @param {string} owner @param {string} query @param {import("../ports/common.d.ts").CallOptions} [options] */
@@ -49,16 +51,18 @@ export function recallSearch(deps) {
 
 /** @param {import("./index.d.mts").MemoryServiceDeps} deps
  * @param {boolean} [stablePaging] Use a fixed search order for Find continuations.
+ * @param {boolean} [measureSharedEmbedding] Find measures the shared embedding directly.
  */
-export function prepareRecallSearch({ storage, embedQuery, gate, diagnostics, clock }, stablePaging = false) {
+export function prepareRecallSearch({ storage, embedQuery, gate, diagnostics, clock }, stablePaging = false, measureSharedEmbedding = false) {
   const { uow, snapshot, lexical, vector, capabilities, hydrate, fence } = storage;
   /**
    * @param {import("../ports/common.d.ts").Scope} scope
    * @param {string} query Prepared by the service entry.
    * @param {{ cursor: unknown; limit: number; mode: "search" | "plugin" }} options
    * @param {Pick<import("../ports/retrieval.d.ts").RetrievalScope, "clients" | "window">} [filters] Used by Find.
+   * @param {RecallTiming} [timing]
    */
-  return async (scope, query, { cursor, limit, mode }, filters) => {
+  return async (scope, query, { cursor, limit, mode }, filters, timing) => {
     // Refuse an unsupported search before any dependency call, as the other placeholders do.
     if (query && (!lexical || !hydrate)) throw new CoreError("capability_unavailable");
     const route = stablePaging && query ? "find-memory-v1" : "recall-v2";
@@ -68,7 +72,7 @@ export function prepareRecallSearch({ storage, embedQuery, gate, diagnostics, cl
       const position = readCursor(cursor, binding, 1);
       const [inner] = position ?? [];
       if (position && (typeof inner !== "string" || !inner)) throw new CoreError("cursor_stale");
-      const result = await prepareRecentPage(storage, scope, { cursor: inner ?? null, limit }, filters);
+      const result = await prepareRecentPage(storage, scope, { cursor: inner ?? null, limit }, filters, timing?.countTx);
       return {
         nextCursor: result.nextCursor === null ? null : encodeCursor([...binding, result.nextCursor]),
         /** @param {Tx} tx */
@@ -98,16 +102,22 @@ export function prepareRecallSearch({ storage, embedQuery, gate, diagnostics, cl
       } else {
         // Hosted search itself has no pause check (index.ts:65–83,119–133).
         // A closed send gate or failed query embed leaves lexical search available on the first page.
+        const finishGate = timing?.measure("gateMs");
         try {
           await gate.assertOpen(scope.owner, "dispatch");
         } catch {
           fallback = "dispatch_closed";
+        } finally {
+          finishGate?.();
         }
         if (!fallback) {
+          const finishEmbed = measureSharedEmbedding ? undefined : timing?.measure("embedMs");
           try {
             embedding = await embedRecallQuery(embedQuery, scope.owner, query);
           } catch {
             embedding = null;
+          } finally {
+            finishEmbed?.();
           }
           if (!embedding) fallback = "embed_failed";
         }
@@ -123,6 +133,7 @@ export function prepareRecallSearch({ storage, embedQuery, gate, diagnostics, cl
     /** @param {ItemRef} ref */
     const isScopedMemory = ref => ref.type === "memory" && ref.namespace === scope.namespace;
 
+    timing?.countTx();
     const { rows, nextCursor, memories, path } = await uow.run(scope.owner, { readOnly: true }, async tx => {
       const token = await readStateToken(snapshot, tx, readScope, positionToken);
       const words = stablePaging ? null : await lexical.lexical(tx, readScope, query, lexicalDepth, {});
