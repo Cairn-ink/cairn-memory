@@ -1227,7 +1227,7 @@
     "packages/adapter-sqlite/src/schema/document-cards.mjs": "9605fc9201072ff60c5984f1a5cacbcb088e8dd9ab0cca7c7b8da5a926b16612",
     "packages/adapter-sqlite/src/schema/inspect.mjs": "3975535f5508031feda2ece04af534e3507b216542002590bfc9bd404e9d485d",
     "packages/adapter-sqlite/src/schema/layout.mjs": "332d98890bed9ec81d3a6f591d73e169889b9e9c791643b3bd5d6bd9d6ef4ea1",
-    "packages/adapter-sqlite/src/schema/open.mjs": "b1b252e4143126a632fb2e40f64f1336bd1686d61c43474ba3dd71a7bb9576c6",
+    "packages/adapter-sqlite/src/schema/open.mjs": "6516066777d905e445822791c57bab7f7d79d21edc8494c9f9120c32728d28da",
     "packages/adapter-sqlite/src/schema/placement-relations.mjs": "3ed9d6a459992b2498b1822b70394788c63c0150329212b0ed496416c89ad24b",
     "packages/adapter-sqlite/src/schema/upgrade.mjs": "a2542c41007bffab38f0379977fb780ae2da1febc0de69168f2fbda5c53349fe",
     "packages/adapter-sqlite/src/storage-values.mjs": "c9f6f628e737ad6456b97bce1fbf2d5937963193f8b76112cca2aacfda307a2a",
