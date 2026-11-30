@@ -57,3 +57,7 @@ export declare function fingerprintMemoryPassages(
   raw: string, text: string, key: FingerprintKey | null, sha256Hex?: (text: string) => Promise<string>,
   digesters?: readonly RetainedDigester[],
 ): Promise<PassageFingerprint[]>;
+/** @internal Builds the same keyless fingerprints using a synchronous SHA-256 implementation. */
+export declare function fingerprintUnkeyedMemoryPassages(
+  raw: string, text: string, hash: (text: string) => string,
+): PassageFingerprint[];
