@@ -9,6 +9,7 @@ import { activeCutoverTarget, activeDaemonStopped, runActiveDaemon } from './loc
 import { maintenanceFor } from './local-cutover-reclaim.mjs';
 import { finishCaptureSetup } from './local-capture.mjs';
 import { repairActiveCapture } from './local-cutover-capture-repair.mjs';
+import { readActivation } from './local-cutover-retirement.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 
 const clients = ['claude', 'codex'];
@@ -35,6 +36,14 @@ export async function repairActiveLocal(options, selection, detection, context) 
     const intentText = await privateRead(intentPath, { missing: true });
     const old = migration.targetEngineId;
     const intent = intentText === undefined ? null : JSON.parse(intentText);
+    if (intent?.operation === 'sqlite-v9-to-v10') {
+      const { cutover } = migration;
+      const activation = await readActivation(maintenance, cutover);
+      const fence = { version: 1, activation: cutover.attemptId, storeId: cutover.source.storeId,
+        target: activation?.target, operation: 'sqlite-v9-to-v10' };
+      if (activation?.phase !== 'active' || intentText !== JSON.stringify(fence) + '\n') throw recovery();
+      throw new SetupError('local_sqlite_v10_resume', 2);
+    }
     if (intent && (Object.keys(intent).length !== 3 || intent.version !== 1 ||
         !coreLocalEngineIdPattern.test(intent.from) || !coreLocalEngineIdPattern.test(intent.to) ||
         (intent.from !== old && intent.to !== old))) throw recovery();

@@ -132,18 +132,32 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }) {
     const rawJournal = await privateRead(journalPath, { missing: true });
     let journal = readJournal(rawJournal, binding, backups, backupFor);
     const { inspectSqliteUpgradeStore, upgradeSqliteStore, verifySqliteUpgradeBackup } = await cutoverImport('upgrade');
-    const exclusion = localCutoverExclusion();
-    if (priorFence === undefined) await privateWrite(fencePath, fence);
 
     async function clearFence() {
       await assertAuthority();
-      if (await privateRead(fencePath) !== fence) throw busy('cutover_repair_changed');
+      const current = await privateRead(fencePath, { missing: true });
+      if (current === undefined) return;
+      if (current !== fence) throw busy('cutover_repair_changed');
       await privateRemove(fencePath);
-      await syncDirectory(maintenance);
     }
 
+    if (journal?.phase === 'complete') {
+      const version = inspectSqliteUpgradeStore({ path, expectedStoreId });
+      if (version !== 10) throw foreign();
+      if (priorFence === undefined) await assertAuthority();
+      else {
+        await clearFence();
+        // If the unlink is lost after a crash, the durable receipt lets the
+        // next rerun clear the same fence again.
+        await syncDirectory(maintenance).catch(() => {});
+      }
+      return { version, backupDirectory: journal.backupDirectory };
+    }
+
+    const exclusion = localCutoverExclusion();
     let result;
     try {
+      if (priorFence === undefined) await privateWrite(fencePath, fence);
       result = await withCaptureLocks(root, async () => {
         await drainDaemon(path);
         const before = companionFingerprint(path);
@@ -156,9 +170,9 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }) {
         const version = inspectSqliteUpgradeStore({ path, expectedStoreId });
         if (version === 10 && !journal) {
           await clearFence();
+          await syncDirectory(maintenance);
           return { version };
         }
-        if (version === 9 && journal?.phase === 'complete') throw foreign();
         if (journal) backupDirectory = journal.backupDirectory;
         const backupParent = await checkedPath(backups, { directory: true, missing: true });
         if (!backupParent && version === 10) throw refusal('sqlite_upgrade_backup_partial', backupDirectory);
@@ -188,15 +202,21 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }) {
         }
         verifySqliteUpgradeBackup({ backupDirectory, expectedStoreId });
         await assertAuthority();
-        if (journal.phase !== 'complete') await privateWrite(journalPath, text({ ...journal, phase: 'complete' }));
+        await privateWrite(journalPath, text({ ...journal, phase: 'complete' }));
         await clearFence();
+        await syncDirectory(maintenance);
         return { version: 10, backupDirectory };
       });
     } catch (error) {
       if (priorFence === undefined && !journal) {
         // A live capture can hold its lock during a pre-intent refusal, but it
         // cannot change binding authority. The installation lock is still held.
-        await clearFence();
+        try {
+          await clearFence();
+          await syncDirectory(maintenance);
+        } catch {
+          // Preserve the original refusal if cleanup also fails.
+        }
       }
       throw error;
     }

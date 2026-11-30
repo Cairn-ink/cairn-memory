@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync,
-  statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+  rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -12,6 +12,7 @@ import { stateLock } from '../../../integrations/client/state-lock.mjs';
 import { withStdio } from '../../../packaging/test/fixtures/local-host-wire-replay.mjs';
 import { verifySqliteUpgradeBackup } from '../../adapter-sqlite/src/schema/upgrade.mjs';
 import { upgradeLocalCardVectors } from '../lib/local-card-vector-upgrade.mjs';
+import { reclaimMaintenance } from '../lib/local-cutover-reclaim.mjs';
 import { readDescriptor, withLocalLock } from '../lib/local-descriptor.mjs';
 import { translator } from '../lib/messages.mjs';
 import { terminalWriter } from '../lib/output.mjs';
@@ -59,12 +60,27 @@ const descriptorURL = new URL('../lib/local-descriptor.mjs', import.meta.url).hr
 const upgradeURL = new URL('../lib/local-card-vector-upgrade.mjs', import.meta.url).href;
 const messagesURL = new URL('../lib/messages.mjs', import.meta.url).href;
 const driver = `
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { basename } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { readDescriptor, withLocalLock } from ${JSON.stringify(descriptorURL)};
 import { upgradeLocalCardVectors } from ${JSON.stringify(upgradeURL)};
 import { translator } from ${JSON.stringify(messagesURL)};
 const [root, fault] = process.argv.slice(1);
-if (fault) {
+if (fault === 'unlink-fence') {
+  const unlink = fs.unlink;
+  fs.unlink = path => basename(path) === 'repair.json'
+    ? Promise.reject(Object.assign(new Error('synthetic unlink fault'), { code: 'EACCES' }))
+    : unlink(path);
+  syncBuiltinESMExports();
+} else if (fault === 'probe') {
+  const prepare = DatabaseSync.prototype.prepare;
+  DatabaseSync.prototype.prepare = function (sql) {
+    if (sql === 'PRAGMA user_version') throw new Error('synthetic read I/O fault');
+    return prepare.call(this, sql);
+  };
+} else if (fault === 'commit') {
   const exec = DatabaseSync.prototype.exec;
   DatabaseSync.prototype.exec = function (sql) {
     if (sql === 'COMMIT') throw new Error('synthetic I/O fault');
@@ -97,6 +113,14 @@ function assertVerified(f, directory) {
   assert.equal(version(f.target), 10);
   assert.equal(existsSync(f.fence), false);
   assert.equal(readJSON(f.journal).phase, 'complete');
+}
+
+function assertInstalledServing(f) {
+  const { args: [entry, ...args] } = claude(f);
+  const mcp = launch(f, entry, args);
+  const raw = launch(f, entry, ['raw', 'list', ...args]);
+  assert.equal(mcp.status, 0, mcp.stdout + mcp.stderr);
+  assert.equal(raw.status, 0, raw.stdout + raw.stderr);
 }
 
 function withInstalledMcp(f, work, { keyed = false } = {}) {
@@ -182,10 +206,147 @@ test('Chinese backup output is literal and a rerun retains the original receipt,
   assertVerified(f, first.backupDirectory);
   const bytes = readFileSync(f.target), receipt = readFileSync(f.journal);
   assert.deepEqual(await directUpgrade(f, output, 'zh'), first);
-  assert.deepEqual(output, Array(2).fill('已驗證的 SQLite v9 備份：' + first.backupDirectory));
+  assert.deepEqual(output, ['已驗證的 SQLite v9 備份：' + first.backupDirectory]);
   assert.deepEqual(readFileSync(f.target), bytes);
   assert.deepEqual(readFileSync(f.journal), receipt);
   assert.deepEqual(readdirSync(dirname(first.backupDirectory)), [first.backupDirectory.split('/').at(-1)]);
+});
+
+test('a completed receipt is reused while a capture setup lock is held', supported, async t => {
+  const f = await installedV9(t, { capture: true });
+  const first = await directUpgrade(f);
+  assertInstalledServing(f);
+  const lock = join(f.root, 'capture', 'claude', '.setup.lock');
+  const rerun = await stateLock(lock, () => directUpgrade(f).catch(error => error));
+  assertInstalledServing(f);
+  assert.deepEqual(rerun, first);
+  assert.equal(existsSync(f.fence), false);
+});
+
+test('a completed receipt is reused while an installed MCP session has the store open', supported, async t => {
+  const f = await installedV9(t);
+  const first = await directUpgrade(f);
+  assertInstalledServing(f);
+  const rerun = await withInstalledMcp(f, async (_request, call) => {
+    await call('find_memory_candidates', query);
+    const result = await directUpgrade(f).catch(error => error);
+    await call('find_memory_candidates', query);
+    return result;
+  });
+  assertInstalledServing(f);
+  assert.deepEqual(rerun, first);
+  assert.equal(existsSync(f.fence), false);
+});
+
+test('a completed receipt is reused silently with a partial or deleted backup', supported, async t => {
+  const f = await installedV9(t);
+  const first = await directUpgrade(f);
+  const receipt = readFileSync(f.journal);
+  unlinkSync(join(first.backupDirectory, 'proof.json'));
+  const en = [], zh = [];
+  const observesNoFence = ({ path }) => assert.notEqual(path, f.fence, 'a completed rerun published a fence');
+  const partial = await withWriteObserver(observesNoFence, () => directUpgrade(f, en)).catch(error => error);
+  assertInstalledServing(f);
+  rmSync(first.backupDirectory, { recursive: true });
+  const deleted = await directUpgrade(f, zh).catch(error => error);
+  assertInstalledServing(f);
+  assert.deepEqual(partial, first);
+  assert.deepEqual(deleted, first);
+  assert.deepEqual([en, zh], [[], []]);
+  assert.deepEqual(readFileSync(f.journal), receipt);
+  assert.equal(existsSync(first.backupDirectory), false);
+  assert.equal(existsSync(f.fence), false);
+});
+
+test('a completed receipt is reused without stopping the running shared daemon', linux, async t => {
+  const f = await installedV9(t);
+  const first = await directUpgrade(f);
+  const { command: node, args: [entry, ...args] } = claude(f);
+  const reply = launch(f, entry, args, { node, input: tool('find_memory_candidates', query) });
+  assert.equal(reply.status, 0, reply.stderr);
+  assert.equal(JSON.parse(JSON.parse(reply.stdout).result.content[0].text).ok, true);
+  const { dev, ino } = statSync(f.target, { bigint: true });
+  const { path: runtime } = await runtimeDirectory();
+  const matching = readdirSync(runtime).filter(name => /^d-[a-f0-9]{32}\.json$/u.test(name))
+    .map(name => readJSON(join(runtime, name)))
+    .filter(row => row.identity.store.dev === String(dev) && row.identity.store.ino === String(ino));
+  assert.equal(matching.length, 1);
+  const { owner } = matching[0];
+  assert.equal(verifiedOwner(owner), true);
+  assert.deepEqual(await directUpgrade(f), first);
+  assert.equal(verifiedOwner(owner), true);
+});
+
+test('refusals after completion preserve both an absent fence and an existing fence', supported, async t => {
+  const f = await installedV9(t);
+  await directUpgrade(f);
+  const receipt = readFileSync(f.journal);
+  const { version, activation, storeId, target } = JSON.parse(receipt);
+  const fence = JSON.stringify({ version, activation, storeId, target, operation: 'sqlite-v9-to-v10' }) + '\n';
+  for (const prior of [undefined, fence]) {
+    if (prior) writeFileSync(f.fence, prior, { mode: 0o600 });
+    const checkFence = () => assert.equal(existsSync(f.fence) ? readFileSync(f.fence, 'utf8') : undefined, prior);
+    assertRefusal(f, 'io', 'io', 'probe');
+    checkFence();
+
+    const alias = join(f.parent, 'other.sqlite');
+    linkSync(f.target, alias);
+    try { assertRefusal(f, 'unsafe_path', 'unsafe_path'); }
+    finally { unlinkSync(alias); }
+    checkFence();
+
+    sqlite(f.target, db => db.exec("UPDATE cairn_store SET store_id = 'synthetic-foreign-store'"));
+    try { assertRefusal(f, 'store_refused', 'foreign_store'); }
+    finally { sqlite(f.target, db => db.prepare('UPDATE cairn_store SET store_id = ?').run(f.expectedStoreId)); }
+    checkFence();
+
+    writeFileSync(f.journal, JSON.stringify({ ...JSON.parse(receipt), backupDirectory: alias }) + '\n');
+    try { assertRefusal(f, 'backup_refused', 'backup_mismatch'); }
+    finally { writeFileSync(f.journal, receipt); }
+    checkFence();
+    if (prior) await directUpgrade(f); // Recover an interruption after receipt publication.
+    assert.equal(existsSync(f.fence), false);
+    assertInstalledServing(f);
+  }
+});
+
+test('active setup reads an upgrade fence and prints the resume command while keeping the fence', supported, async t => {
+  const f = await installedV9(t);
+  await assert.rejects(withWriteObserver(({ path }) => {
+    if (path === f.journal) throw new Error('synthetic interruption after intent');
+  }, () => directUpgrade(f)), { key: 'local_sqlite_v10_io', code: 2 });
+  const fence = readFileSync(f.fence);
+  const output = operator(f, setup, { code: 2 });
+  assert.match(output, /A local SQLite upgrade is pending\./u);
+  assert.match(output, /npx @cairn-ink\/memory setup --local/u);
+  assert.doesNotMatch(output, /Detach and purge/u);
+  assert.deepEqual(readFileSync(f.fence), fence);
+  assert.equal(version(f.target), 9);
+
+  writeFileSync(f.fence, JSON.stringify({ ...JSON.parse(fence), target: '0:0' }) + '\n');
+  assert.match(operator(f, setup, { code: 2 }), /Detach and purge/u);
+});
+
+test('an unlink failure during cleanup preserves the original busy refusal', supported, async t => {
+  const f = await installedV9(t, { capture: true });
+  const lock = join(f.root, 'capture', 'claude', '.setup.lock');
+  await stateLock(lock, async () => {
+    assert.equal(assertRefusal(f, 'busy', 'busy', 'unlink-fence').reason, 'state_busy');
+    assert.equal(existsSync(f.journal), false);
+    assert.equal(existsSync(f.fence), true);
+  });
+  await directUpgrade(f);
+  assertInstalledServing(f);
+});
+
+test('reclaim accepts a completed upgrade journal and its private temporary file', supported, async t => {
+  const f = await installedV9(t);
+  const { backupDirectory } = await directUpgrade(f);
+  const temporary = f.journal + '.tmp-123-00000000-0000-0000-0000-000000000000';
+  writeFileSync(temporary, readFileSync(f.journal), { mode: 0o600 });
+  await reclaimMaintenance(f.root, f.maintenance);
+  assert.equal(existsSync(f.maintenance), false);
+  assert.equal(existsSync(backupDirectory), true);
 });
 
 test('an interrupted intent stays fenced for MCP, Raw and capture, then resumes at the same directory', supported, async t => {
@@ -328,7 +489,7 @@ test('physical identity, SQLite store ID and unknown schema version each refuse'
   assert.equal(existsSync(f.journal), false);
 });
 
-test('I/O, incomplete backups and failed verification refuse with exit 2 and no backup announcement', supported, async t => {
+test('I/O, incomplete backups and failed verification of an unfinished upgrade refuse with exit 2', supported, async t => {
   const f = await installedV9(t);
   assertRefusal(f, 'io', 'io', 'commit');
   const { backupDirectory } = readJSON(f.journal);
@@ -337,12 +498,10 @@ test('I/O, incomplete backups and failed verification refuse with exit 2 and no 
   unlinkSync(proofPath);
   assert.equal(assertRefusal(f, 'backup_refused', 'backup_partial').path, backupDirectory);
   writeFileSync(proofPath, proof, { mode: 0o600 });
+  writeFileSync(proofPath, JSON.stringify({ ...JSON.parse(proof), byteDigest: '0'.repeat(64) }));
+  assert.equal(assertRefusal(f, 'backup_refused', 'backup_mismatch').path, backupDirectory);
+  assert.equal(existsSync(f.fence), true);
+  writeFileSync(proofPath, proof);
   const upgraded = await directUpgrade(f);
-  const newProof = join(upgraded.backupDirectory, 'proof.json');
-  const saved = readFileSync(newProof);
-  writeFileSync(newProof, JSON.stringify({ ...JSON.parse(saved), byteDigest: '0'.repeat(64) }));
-  const answer = assertRefusal(f, 'backup_refused', 'backup_mismatch');
-  assert.equal(answer.path, upgraded.backupDirectory);
-  assert.ok(existsSync(f.fence));
-  assert.equal(version(f.target), 10);
+  assertVerified(f, upgraded.backupDirectory);
 });

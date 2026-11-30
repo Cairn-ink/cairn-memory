@@ -1629,6 +1629,7 @@ Object.assign(messages, {
   "codex_lock_stale": {"zh": "找到已停止的 Codex 設定鎖檔，請先刪除它再試。", "en": "A stopped Codex setup left a lock file. Remove it before trying again."},
   "local_recovery_required": {"zh": "本機安裝紀錄無法安全讀取，請先解除連接並清除設定。", "en": "The local installation record cannot be read safely. Detach and purge it first."},
   "local_sqlite_v10_backup_path": {"en": "Verified SQLite v9 backup: {path}", "zh": "已驗證的 SQLite v9 備份：{path}"},
+  "local_sqlite_v10_resume": {"en": "A local SQLite upgrade is pending.", "zh": "本機 SQLite 升級尚未完成。"},
   "local_sqlite_v10_busy": {"en": "Close Cairn MCP sessions, capture jobs and other connections using this store, then rerun setup --local.", "zh": "請關閉使用這個資料庫的 Cairn MCP 工作階段、擷取工作和其他連線，再跑一次 setup --local。"},
   "local_sqlite_v10_unsafe_path": {"en": "SQLite upgrade refused an unsafe database or backup path. Check the path, permissions and hard links.", "zh": "SQLite 升級拒絕了不安全的資料庫或備份路徑。請檢查路徑、權限與硬連結。"},
   "local_sqlite_v10_store_refused": {"en": "SQLite store identity or schema does not match this installation.", "zh": "SQLite 資料庫的身分或版本與這套安裝不符。"},
