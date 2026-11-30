@@ -15,7 +15,8 @@ import { SetupError } from './errors.mjs';
 const { privateRead, privateWrite } = await cutoverImport('state');
 const { captureStoreIdentity } = await cutoverImport('binding');
 const { pinColdFile } = await cutoverImport('paths');
-const { documentCardsReady, localProviderProfile, localProviderConsentFile, localProviderConsentText } = await cutoverImport('provider');
+const { documentCardsReady, localProviderProfile, localProviderConsentFile,
+  localProviderConsentText, localProviderConsentVersion } = await cutoverImport('provider');
 
 export async function checkActivationClients({ root, descriptor, env, context, target, resume = false, rollback = false }) {
   const { runClaude, inspection, write, t } = context ?? {};
@@ -58,17 +59,21 @@ function providerConsentPath(root, descriptor) {
   return cutover && join(maintenanceFor(root, cutover.id), localProviderConsentFile);
 }
 
-export async function hasProviderConsent(root, descriptor) {
+export async function readProviderConsentVersion(root, descriptor) {
   const path = providerConsentPath(root, descriptor);
-  if (!path) return false;
+  if (!path) return 0;
   const text = await privateRead(path, { missing: true });
-  if (text === undefined) return false;
-  if (text !== localProviderConsentText(descriptor.ownerId, descriptor.projectId)) throw refuse('cutover_model_configured');
-  return true;
+  const version = localProviderConsentVersion(text, descriptor.ownerId, descriptor.projectId);
+  if (version === null) throw refuse('cutover_model_configured');
+  return version;
+}
+
+export async function hasProviderConsent(root, descriptor) {
+  return (await readProviderConsentVersion(root, descriptor)) > 0;
 }
 
 export async function recordProviderConsent(root, descriptor) {
-  await privateWrite(providerConsentPath(root, descriptor), localProviderConsentText(descriptor.ownerId, descriptor.projectId),
+  await privateWrite(providerConsentPath(root, descriptor), localProviderConsentText(descriptor.ownerId, descriptor.projectId, 1),
     { exclusive: true });
 }
 
