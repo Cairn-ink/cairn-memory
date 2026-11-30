@@ -71,6 +71,7 @@ export interface TopicStore {
   }>;
   /**
    * Replaces memberships atomically and records unfiled outcomes at the guarded revision.
+   * A stale index fails with topic_index_moved. A stale memory revision fails with revision_conflict.
    * Each new topic binds its title to every memory id and guarded revision in `basedOn.memoryRevisions`.
    */
   applyPlacement(tx: Tx, scope: Scope, basedOn: { memoryRevisions: MemoryGuard[]; indexRevision: number },
@@ -78,20 +79,22 @@ export interface TopicStore {
       placed: Array<{ memoryId: string; topicIds: string[] }>;
       createdTopics: Topic[];
     }>;
-  /** Stores only the failure code at each memory's current revision. Items stay pending without a receipt when the batch's own freshness check finds the index moved. */
+  /** Records the original failure code at each memory's current revision, even if the index has moved.
+   * The batch leaves items pending without a receipt when its freshness check or apply detects a moved index. */
   markFailed(tx: Tx, scope: Scope, memoryIds: readonly string[], code: ErrorCode): Promise<void>;
   /** Oldest unhidden, untombstoned cards in this exact scope, with no outcome at their content hash.
    * All linked source memories must be current at their recorded revisions.
    * A stale card is not placed until it is re-routed.
    * Uses the same retry policy as pending. Limit 1–5. Returns [] without documentCards. */
   pendingCards(tx: Tx, scope: Scope, query: { limit: number }): Promise<TopicCardGuard[]>;
-  /** Atomically replaces memberships at the guarded hashes. A stale index, invisible card,
-   * changed hash, or parent outside the scope's existing L1 topics fails with revision_conflict.
+  /** Atomically replaces memberships at the guarded hashes. A stale index fails with topic_index_moved.
+   * An invisible card, changed hash, or parent outside the scope's existing L1 topics fails with revision_conflict.
    * Reapplying identical memberships is idempotent. An unfiled outcome alone does not advance
    * the index. A membership change advances it once. */
   applyCardPlacement(tx: Tx, scope: Scope, basedOn: { cards: TopicCardGuard[]; indexRevision: number },
     proposal: CardPlacementProposal): Promise<{ placed: Array<{ cardId: string; topicIds: string[] }> }>;
-  /** Records the code at each card's current hash using the same retry semantics as markFailed. */
+  /** Records the original code at each card's current hash using the same index-move and retry rules as markFailed.
+   * When the receipt check excludes a source, source_excluded takes precedence for the excluded card. */
   markCardsFailed(tx: Tx, scope: Scope, cardIds: readonly string[], code: ErrorCode): Promise<void>;
   /** Returns memberships only while the card and its sources are visible at their recorded versions. */
   forCard(tx: Tx, scope: Scope, cardId: string): Promise<string[]>;

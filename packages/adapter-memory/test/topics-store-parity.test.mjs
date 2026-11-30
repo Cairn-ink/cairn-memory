@@ -11,7 +11,7 @@ const engineCodes = {
   invalid_ref: 'invalid_ref',
   moc_title_conflict: 'moc_title_conflict',
   moc_not_found: 'not_found',
-  index_revision_conflict: 'revision_conflict',
+  index_revision_conflict: 'topic_index_moved',
   memory_not_found: 'revision_conflict',
   revision_conflict: 'revision_conflict',
 };
