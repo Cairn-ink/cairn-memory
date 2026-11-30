@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-7a02b140c8b4d5730f775a9f2b824252ad919b18879fa1ad7ab803962748b42d",
+  "engineId": "core-local-v1-ebe5e1cd8ec4a3f6666b32206932c907159a0723d47b8e0f37430ed4ab99f829",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2957973,
-    "sha256": "1fbbb96a41b6aa0fa9024dccb545ddd950f2726dd844f57727cf36ecb4346c3c"
+    "bytes": 2958080,
+    "sha256": "02a617ea1e0fec84125a85e53b5e3a5e6ce2948c2db88e2398281d41693ff837"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -87,8 +87,8 @@
     "packages/adapter-sqlite/src/schema/placement-relations.mjs": "3ed9d6a459992b2498b1822b70394788c63c0150329212b0ed496416c89ad24b",
     "packages/adapter-sqlite/src/storage-values.mjs": "c9f6f628e737ad6456b97bce1fbf2d5937963193f8b76112cca2aacfda307a2a",
     "packages/adapter-sqlite/src/suppressions.mjs": "af4fda6eca2f2edd8d9d164dabfd0832970afa0ac8fdd06319e1fd38fb2e9550",
-    "packages/adapter-sqlite/src/topic-card-placement.mjs": "23aaa2edd1a1605a545c9e36610e9f9e26f350b538226669cde1cd0922ca5fc3",
-    "packages/adapter-sqlite/src/topics.mjs": "a18455aa1a4324037371e47ae1785c38a7ecb0dcbded9eed25dd52ad01eb7d3e",
+    "packages/adapter-sqlite/src/topic-card-placement.mjs": "c94da8df234c77985ba7ac2d1a6ac0816dc663e61b441aead913fbe93a0646f4",
+    "packages/adapter-sqlite/src/topics.mjs": "d8bb73246414949dcea34a0e98d04b08a6fac2cbfa23d08619787ed90d57bf0a",
     "packages/adapter-sqlite/src/uow.mjs": "1c4c49ca004e4d2feb7dd82c3126f7e14e74b2b5b4a8f061d15fefd34e6f4eee",
     "packages/core/package.json": "6c4003fb89631be2c61b2dfe26699ca9f653116ab59c1d062dd1979b914741b1",
     "packages/core/src/capabilities.mjs": "44837ac9b939d44f44bc4aeca7a8bb5c37a0bbeac52e4261625803c3015c52c6",
@@ -103,7 +103,7 @@
     "packages/core/src/capture/wire-schemas.mjs": "3a1e1c51d76d79f3aea1c7e4fe33f2321040c8f5c44548c185246add80aa44b2",
     "packages/core/src/capture/wire.mjs": "8900c3dd59d84a76521e094165655fe53c6f1a66513613ad05502e40c632ccc6",
     "packages/core/src/decisions.mjs": "3cea8d936a77de56baabeaf4319ede9b10e57b8b9878104f0ad8bbc498843397",
-    "packages/core/src/errors.mjs": "511c10bcdc48a7e87f999136f985683cd68b2f52ac9f9e8e6541c048dcda6c19",
+    "packages/core/src/errors.mjs": "8220fcdef59b0443745a2a0bcbbe49503d8ae6cd7adbb12ba637d0627330e4ba",
     "packages/core/src/extraction/extraction.mjs": "5b199195788aab1762de9074247f27772f8317a7f4d29557f2e3f0efcc1d85da",
     "packages/core/src/extraction/generated/extract-memories-prompt.mjs": "b29e0c76c2c073361ed6c6d6fc19e2096381a46f2a1cf1fc6df20702d092ce31",
     "packages/core/src/extraction/quantity-spec.mjs": "ffa85820958831d54833372c71ff2ad4201b4fe62d95a63069190f9c1251e3cd",
