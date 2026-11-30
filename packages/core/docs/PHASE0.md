@@ -1541,11 +1541,6 @@ A changed index returns `cursor_stale` on the affected layer while the other lay
 Pages follow one deterministic order per layer, with a stable ID tie-break.
 The page size remains at most 20. Hybrid memory uses fixed lexical and vector pools, lexical memory can page through all matches, cards use the existing hosted fusion pool, and Raw pages through up to 100 segments.
 
-Under two or more storage faults in one call, single-snapshot find may report more layers unavailable
-and withhold cursors compared with separate per-layer transactions. It never reports fewer unavailable
-layers, extra rows or extra cursors. A row whose forget commits during an in-flight read may still
-appear on that page and is always withheld on the next call.
-
 ## Addendum 36 — Context Read fusion depth
 
 For `representation-v2` and `representation-v2-dated`, a `maxItems` above the configured preset depth raises the fusion depth to `maxItems`, capped by the retrieval horizon.
@@ -1788,3 +1783,20 @@ have no bearing on the denial.
 The memory, SQLite and Postgres adapters support the deny-only path. An
 adapter without the optional port returns the original refusal without
 recording denials.
+
+## Addendum 52 — Single-snapshot find and recall
+
+This supersedes two sentences of Addendum 35: "Plain and paged Find check delivery
+visibility for all selected items in one fresh read after every layer has ranked." and
+"Delivered items are built from the rows that fresh read returns, never from the ranking reads."
+
+Find and recall resolve the dispatch gate and the query embedding first, outside any
+transaction. They then rank every requested layer, hydrate, apply the fences and visibility
+checks, and compute cursors and state tokens in one read-only snapshot (REPEATABLE READ on
+Postgres). Delivered items are built from that snapshot.
+
+Single storage faults match per-layer transactions exactly.
+Under two or more storage faults in one call, single-snapshot find may report more layers unavailable
+and withhold cursors compared with separate per-layer transactions. It never reports fewer unavailable
+layers, extra rows or extra cursors. A row whose forget commits during an in-flight read may still
+appear on that page and is always withheld on the next call.
