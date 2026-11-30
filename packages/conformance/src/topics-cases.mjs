@@ -171,7 +171,7 @@ export const topicCases = [
     await store.correct(second, "New revision of second memory");
     await unchanged(ctx, () => store.apply([first, second], plan), "revision_conflict");
     await unchanged(ctx, () => store.apply([first, { ...second, revision: second.revision + 1 }], plan, indexRevision),
-      "revision_conflict");
+      "topic_index_moved");
     await store.hide(second);
     await unchanged(ctx, () => store.apply([first, { ...second, revision: second.revision + 1 }], plan), "revision_conflict");
   }),
@@ -182,7 +182,7 @@ export const topicCases = [
     const { indexRevision } = await store.catalog();
     const plan = [item(target, [], topic("Created once"))];
     await store.apply([target], plan, indexRevision);
-    await unchanged(ctx, () => store.apply([target], plan, indexRevision), "revision_conflict");
+    await unchanged(ctx, () => store.apply([target], plan, indexRevision), "topic_index_moved");
   }),
 
   topicCase(7, "parent counts and levels are enforced atomically", async (ctx) => {
@@ -461,8 +461,8 @@ export const topicCases = [
         return { items: [item(pending)] };
       },
     });
-    equal(stale, { status: "failed", error: { code: "revision_conflict", retryable: false } }, "Apply must reject the old index revision");
-    equal(await store.pending(), [], "An index-only failure must start the retry cooldown");
+    equal(stale, { status: "failed", error: { code: "topic_index_moved", retryable: true } }, "Apply must reject the old index revision");
+    equal(await store.pending(), [pending], "An index-only failure leaves the memory immediately pending");
     await ctx.harness.advanceClock(3_600_000);
     equal(await store.pending(), [pending], "The unchanged revision must become eligible after cooldown");
 
@@ -480,7 +480,7 @@ export const topicCases = [
     equal(await store.pending(), [], "The current filing must consume the pending memory");
   }),
 
-  topicCase(20, "continuous index movement lets the sixth memory run and caps deterministic failures", async (ctx) => {
+  topicCase(20, "continuous index movement caps deterministic failures; an apply-time index move stays pending", async (ctx) => {
     if (!ctx.harness.advanceClock) return "needs a controllable clock to verify retries";
     const store = setup(ctx);
     const title = "Existing topic";
@@ -516,10 +516,12 @@ export const topicCases = [
 
     for (let attempt = 2; attempt <= 3; attempt++) {
       await ctx.harness.advanceClock(3_600_000);
-      equal(await store.pending(), queue.slice(0, 5), `The oldest five must be eligible for attempt ${attempt}`);
-      equal(await run(), deterministic, `The first memory must fail on attempt ${attempt}`);
+      equal(await store.pending(), [sixth], `Only the sixth memory must be eligible on attempt ${attempt}`);
+      equal(await run(), { status: "failed", error: { code: "topic_index_moved", retryable: true } },
+        `The sixth memory must see the index move on attempt ${attempt}`);
     }
-    equal(batches, [oldestIds, [sixth.memoryId], oldestIds, oldestIds], "The index must advance on every classification tick");
+    equal(batches, [oldestIds, [sixth.memoryId], [sixth.memoryId], [sixth.memoryId]],
+      "Only the sixth memory must reach classification after the final failure");
     await ctx.harness.advanceClock(3_600_000);
     equal(await store.pending(), [sixth], "The deterministic failure and its four batchmates must leave the queue at the cap");
   }),

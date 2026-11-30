@@ -387,7 +387,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
           items.map(({ memoryId }) => memoryId));
         return (getState, markDirty, run) => {
           const state = getState();
-          if (indexRevision !== state.indexRevision) throw new CoreError("revision_conflict");
+          if (indexRevision !== state.indexRevision) throw new CoreError("topic_index_moved");
           const revisions = new Map(guards.map(({ memoryId, revision }) => [memoryId, revision]));
           const { current, topic } = view(state, tx.owner, namespace);
           for (const { memoryId, revision } of guards) {
@@ -514,7 +514,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         const hashes = new Map(guards);
         return async (getState, markDirty, run) => {
           const state = getState();
-          if (indexRevision !== state.indexRevision) throw new CoreError("revision_conflict");
+          if (indexRevision !== state.indexRevision) throw new CoreError("topic_index_moved");
           const previous = state.topics.get(namespace);
           const { current } = view(state, tx.owner, namespace);
           const check = cardVisibilityForScope(tx, state, selection);

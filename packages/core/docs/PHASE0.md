@@ -1881,3 +1881,12 @@ Adding `cardWeights` therefore never gives a card a lower fused score than the p
 Memory rows keep the preset weights.
 The trace records `cardWeights` and `cardWeightsRule: "max-v1"`, and the semantic cursor's ranking configuration binds both.
 Fusion still refuses `cardWeights` with the MOC preset.
+
+## Addendum 54 — Capture admission digest keeps whitespace
+
+This addendum amends the capture admission contract in lines 112–113.
+Every new admission uses the v2 digest of the exact prepared content after normalization and redaction.
+Payloads that differ only in prepared whitespace conflict against v2 admissions for the same event.
+On `event_payload_conflict`, core retries once in a new transaction with the legacy digest if it differs from v2.
+The legacy retry can only replay. If it would create an admission, core rolls back and returns the original conflict.
+Identical payloads still replay legacy admissions in any namespace.

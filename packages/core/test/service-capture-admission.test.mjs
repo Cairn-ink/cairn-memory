@@ -27,8 +27,8 @@ test("admission prepares and hashes one snapshot before a single pause-locked wr
   });
   raw.messages[0].occurredAtMs = 1234;
   const prepared = { ...fixtureMessage, content: "  API_KEY=[REDACTED]\n  keep this  ", occurredAtMs: 1234 };
-  const payload = JSON.stringify([selection.client, selection.sessionId, selection.eventId,
-    [[prepared.id, prepared.role, "API_KEY=[REDACTED] keep this", prepared.occurredAtMs]]]);
+  const payload = JSON.stringify(["cairn.capture.admission.v2", selection.client, selection.sessionId, selection.eventId,
+    [[prepared.id, prepared.role, prepared.content, prepared.occurredAtMs]]]);
   const key = { scope, ...selection, payloadDigest: createHash("sha256").update(payload).digest("hex") };
 
   const clone = t.mock.method(globalThis, "structuredClone", structuredClone);
@@ -169,7 +169,7 @@ test("admission masks every hosted secret pattern before payload hashing and sto
     return hash(value);
   };
   assert.deepEqual(await service.enqueueCapture(scope, request({ messages })), { status: "accepted" });
-  assert.deepEqual(hashInputs.map(value => JSON.parse(value)), [[selection.client, selection.sessionId, selection.eventId,
+  assert.deepEqual(hashInputs.map(value => JSON.parse(value)), [["cairn.capture.admission.v2", selection.client, selection.sessionId, selection.eventId,
     expected.map(({ id, role, content, occurredAtMs }) => [id, role, content, occurredAtMs])]]);
   assert.deepEqual(mutations.map(({ method, args }) => [method, args[1]]), [
     ["capture.admit", expected],

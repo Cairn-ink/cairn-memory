@@ -126,7 +126,14 @@ async function runPendingCards({
 
   try {
     const proposal = await classify(snapshot, catalogView, { validateFresh }, basedOn.indexRevision, owner);
-    const result = await uow.run(owner, {}, (tx) => placement.applyCardPlacement(tx, scope, basedOn, proposal));
+    const result = await uow.run(owner, {}, async (tx) => {
+      try {
+        return await placement.applyCardPlacement(tx, scope, basedOn, proposal);
+      } catch (error) {
+        if (isCoreError(error) && error.code === 'topic_index_moved') indexMovedErrors.add(error);
+        throw error;
+      }
+    });
     return { status: 'applied', ...result };
   } catch (error) {
     if (!isCoreError(error)) throw error;
@@ -138,13 +145,12 @@ async function runPendingCards({
           await uow.run(owner, {}, async (tx) => {
             const cards = await readCards(tx, basedOn.cards);
             if (cards.length !== basedOn.cards.length) return;
-            const receiptCode = await indexIsStale(tx) ? 'topic_index_moved' : code;
             const visible = await visibleIds(tx, cards);
             const ids = cards.map(({ id }) => id);
             const excluded = ids.filter((id) => !visible.has(id));
             if (excluded.length) return placement.markCardsFailed(tx, scope, excluded, 'source_excluded');
             if (indexMovedErrors.has(error)) return;
-            await placement.markCardsFailed(tx, scope, ids, receiptCode);
+            await placement.markCardsFailed(tx, scope, ids, code);
           });
         }
       } catch {
