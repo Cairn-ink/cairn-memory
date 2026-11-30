@@ -18,7 +18,12 @@ export interface CaptureKey {
   sessionId: string;
   /** Idempotency key for the capture (hosted capture_id / engine event id). */
   eventId: string;
-  /** sha256 of the canonical payload; a different payload under the same eventId is a conflict. */
+  /**
+   * New admissions use the v2 digest of the exact prepared content, including whitespace.
+   * An `event_payload_conflict` allows one retry in a new transaction with the legacy digest.
+   * That retry can only replay. Identical payloads still replay legacy admissions in any namespace.
+   * Differences in prepared whitespace conflict against v2 admissions for the same event.
+   */
   payloadDigest: string;
 }
 
