@@ -2099,6 +2099,31 @@
     "source": "import { realpathSync } from 'node:fs'",
     "reason": "Canonical path resolution for the validated private parent directory uses filesystem metadata."
   },
+    {
+      "path": "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs",
+      "source": "import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from \"node:fs\"",
+      "reason": "Stages and publishes backups inside the private offline backup directory."
+    },
+    {
+      "path": "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs",
+      "source": "return { status: \"ready\", text: readFileSync(proofPath, \"utf8\") };",
+      "reason": "Reads the bounded, private JSON proof for verification."
+    },
+    {
+      "path": "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs",
+      "source": "writeFileSync(path, JSON.stringify(proof) + \"\\n\", { mode: 0o600, flag: \"wx\", flush: true });",
+      "reason": "Exclusively writes and flushes the private JSON proof in the backup stage."
+    },
+    {
+      "path": "packages/adapter-sqlite/src/schema/open.mjs",
+      "source": "import { chmodSync, realpathSync, statSync } from \"node:fs\"",
+      "reason": "Provides path and identity metadata and sets the mode of newly initialized stores."
+    },
+    {
+      "path": "packages/adapter-sqlite/src/schema/upgrade.mjs",
+      "source": "import { chmodSync, realpathSync } from \"node:fs\"",
+      "reason": "Resolves the source path and applies the private mode to the staging copy."
+    },
   {
     "path": "packages/adapter-sqlite/src/uow.mjs",
     "source": "import { realpathSync, statSync } from \"node:fs\"",

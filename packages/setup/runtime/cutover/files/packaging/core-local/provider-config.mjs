@@ -8,8 +8,16 @@ export const localProviderProfile = Object.freeze({
 
 export const localProviderConsentFile = 'provider-consent.json';
 
-export function localProviderConsentText(owner, project) {
-  return JSON.stringify({ version: 1, owner, project, profile: 'openai-baseline-v1' }) + '\n';
+export function localProviderConsentText(owner, project, version = 1) {
+  if (version !== 1 && version !== 2) throw new Error('provider_consent_version');
+  return JSON.stringify({ version, owner, project, profile: 'openai-baseline-v' + version }) + '\n';
+}
+
+export function localProviderConsentVersion(text, owner, project) {
+  if (text === undefined) return 0;
+  if (text === localProviderConsentText(owner, project, 1)) return 1;
+  if (text === localProviderConsentText(owner, project, 2)) return 2;
+  return null;
 }
 
 // The value is available only to callers that checked the installation's consent.

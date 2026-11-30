@@ -7,6 +7,7 @@ import { localAuthorityInput } from '../../core/local-authority-input.mjs';
 import { absolute, exact, fault } from './capture-input.mjs';
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
+const cutoverId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const hash = /^[a-f0-9]{64}$/u;
 const numeric = /^(0|[1-9][0-9]*)$/u;
 const providerKeyName = /^(?:OPENAI_API_KEY|CAIRN_[A-Z0-9_]{1,96}_API_KEY)$/u;
@@ -43,12 +44,15 @@ export async function withCaptureBinding(directory, executable, signal, work) {
     signal.throwIfAborted();
     const binding = trustedBinding(JSON.parse(await privateRead(join(directory, 'binding.json'))), directory);
     if (binding.phase !== 'armed' || binding.executable !== executable || await realpath(executable) !== executable) fail();
-    const descriptor = JSON.parse(await privateRead(join(dirname(dirname(legacy)), 'installation.json')));
+    const root = dirname(dirname(legacy));
+    const descriptor = JSON.parse(await privateRead(join(root, 'installation.json')));
     const migration = descriptor.migration;
     if (descriptor.version !== 'cairn-local-installation-v2' || ['pending', 'uninstalled'].includes(descriptor.state) ||
         migration?.state !== 'verified' ||
-        migration.cutover?.aborting !== false || migration.cutover.attemptId !== binding.attemptId ||
+        migration.cutover?.aborting !== false || !cutoverId.test(migration.cutover.id) ||
+        migration.cutover.attemptId !== binding.attemptId ||
         migration.cutover.result?.attestation !== binding.attestation || migration.cutover.source?.storeId !== binding.authority.storeId) fail();
+    if (await privateRead(join(root, '.cutover-' + migration.cutover.id, 'repair.json'), { missing: true }) !== undefined) fail();
     const old = await privateRead(join(legacy, 'installation.json'));
     if (createHash('sha256').update(old).digest('hex') !== binding.legacyDigest) fail();
     const { request, phase, storeId, targetId } = JSON.parse(old);
