@@ -217,17 +217,22 @@ export function findMethod(deps) {
 
     /** @type {Promise<FindTokens> | undefined} */
     let previewTokens;
+    let previewLoaded = false;
     const previewIdentity = identity?.identityForFind?.bind(identity);
+    /** @type {Set<Kind>} */
+    const tokenLayers = new Set();
     /** @param {Kind} kind */
     async function preparePosition(kind) {
       if (!paging) return { page: null, tokens: undefined };
       if (typeof identity?.identity !== "function") throw new CoreError("capability_unavailable");
+      tokenLayers.add(kind);
       if (firstPage) return { page: null, tokens: undefined };
       // Authenticate before deciding whether a continuation needs a gate or embed.
       // Older identity providers can still authenticate in their own read transaction.
       const tokens = await (previewTokens ??= previewIdentity
         ? previewIdentity().then(findTokens)
         : read(readTokens));
+      previewLoaded = true;
       const page = await tokens.read(cursors?.[kind], binding(kind), kind);
       return { page, tokens };
     }
@@ -447,28 +452,58 @@ export function findMethod(deps) {
     const memoryPlan = await prepareMemory();
     const rawPlan = await prepareRaw();
     const cardPlan = await prepareCard();
-    const preloadedTokens = previewTokens && !previewIdentity ? previewTokens : undefined;
+    const preloadedTokens = previewIdentity ? undefined : previewTokens;
+    // The base read the signer before any dependent rank, even if preparation later failed.
+    const needsTokenLoad = tokenLayers.size > 0 && (firstPage || (!!previewIdentity && previewLoaded));
+    const firstRank = "rank" in memoryPlan ? "memory" : "rank" in rawPlan ? "raw" : "rank" in cardPlan ? "card" : undefined;
 
     /** @type {Kind | undefined} */
     let failedRank;
+    let failedTokenLoad = false;
     /** @param {ReadRun} run @param {(report: () => void) => void} reportRank
-     * @param {{error: unknown}} [retry]
+     * @param {{error: unknown, kind: Kind | undefined}} [retry]
      */
     async function rankLayers(run, reportRank, retry) {
       /** @type {Promise<FindTokens> | undefined} */
-      let tokens = preloadedTokens;
+      let tokens = retry ? preloadedTokens : undefined;
+      const loadTokens = () => tokens ??= (async () => {
+        try {
+          return await run(readTokens);
+        } catch (error) {
+          if (!retry) failedTokenLoad = true;
+          throw error;
+        }
+      })();
+      if (!retry && needsTokenLoad) await loadTokens();
       /** @template T @param {Kind} kind @param {PreparedLayer<T>} plan @returns {Promise<RankedLayer<T>>} */
       async function ranked(kind, plan) {
         if (!("rank" in plan)) return plan;
-        if (retry && kind === failedRank) return { layer: unavailable(retry.error, paging) };
+        if (retry?.kind === kind) return { layer: unavailable(retry.error, paging) };
         try {
-          const signer = paging ? await (tokens ??= run(readTokens)) : undefined;
-          if (previewIdentity && signer && !firstPage) {
-            // Recheck the cursor against the identity observed in the ranking snapshot.
-            await signer.read(cursors?.[kind], binding(kind), kind);
+          const signer = paging ? await loadTokens() : undefined;
+          /** @type {ReadRun} */
+          let rankRead = run;
+          if (signer && !firstPage) {
+            /** @param {FindTokens} current */
+            const recheck = current => current.read(cursors?.[kind], binding(kind), kind);
+            if (previewIdentity) {
+              await recheck(signer);
+            } else if (retry) {
+              // The older port may see a different store in each replayed read.
+              rankRead = body => run(async tx => {
+                await recheck(await readTokens(tx));
+                return body(tx);
+              });
+            } else {
+              try {
+                await recheck(signer);
+              } catch (error) {
+                return { layer: unavailable(error, paging) };
+              }
+            }
           }
           try {
-            return await plan.rank(run, signer, reportRank);
+            return await plan.rank(rankRead, signer, reportRank);
           } catch (error) {
             if (!retry) failedRank = kind;
             throw error;
@@ -481,8 +516,6 @@ export function findMethod(deps) {
       const memory = await ranked("memory", memoryPlan);
       const raw = await ranked("raw", rawPlan);
       const card = await ranked("card", cardPlan);
-      // Observe the identity read even when none of the cursor plans could rank.
-      if (!retry && previewIdentity && previewTokens && !tokens) await run(readTokens);
       return { memory, raw, card };
     }
 
@@ -507,7 +540,7 @@ export function findMethod(deps) {
       return deliver({ memory: invalidate(memory), raw: invalidate(raw), card: invalidate(card) });
     }
 
-    if (!("rank" in memoryPlan || "rank" in rawPlan || "rank" in cardPlan) && !(previewIdentity && previewTokens)) {
+    if (!("rank" in memoryPlan || "rank" in rawPlan || "rank" in cardPlan) && !needsTokenLoad) {
       return deliver({ memory: memoryPlan, raw: rawPlan, card: cardPlan });
     }
 
@@ -515,8 +548,10 @@ export function findMethod(deps) {
     let ranked;
     /** @type {(() => void) | undefined} */
     let report;
+    let opened = false;
     try {
       const result = await read(async tx => {
+        opened = true;
         /** @type {ReadRun} */
         const inSnapshot = body => body(tx);
         ranked = await rankLayers(inSnapshot, event => { report = event; });
@@ -529,10 +564,16 @@ export function findMethod(deps) {
         report?.();
         return failedDelivery(ranked, error);
       }
-      // A failed ranking statement can abort the entire snapshot. Keep the failed
-      // layer's error and replay the other ranks using the existing embed outcome.
+      if (failedTokenLoad || (!opened && needsTokenLoad)) {
+        /** @template T @param {Kind} kind @param {PreparedLayer<T>} plan */
+        const invalidate = (kind, plan) => "rank" in plan || (needsTokenLoad && tokenLayers.has(kind))
+          ? { layer: unavailable(error, paging) } : plan;
+        return deliver({ memory: invalidate("memory", memoryPlan), raw: invalidate("raw", rawPlan), card: invalidate("card", cardPlan) });
+      }
+      // A failed rank can abort the snapshot. An open failure belongs to the
+      // first rank if the base already loaded tokens or the request was unpaged.
       if (failedRank === "memory") report?.();
-      const retried = await rankLayers(read, event => event(), { error });
+      const retried = await rankLayers(read, event => event(), { error, kind: opened ? failedRank : firstRank });
       if (!hasDelivery(retried)) return deliver(retried);
       try {
         return await read(tx => deliver(retried, tx));
