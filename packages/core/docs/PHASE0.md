@@ -1714,10 +1714,10 @@ Complete card coverage contributes even when memory vector coverage is incomplet
 Memory-only, history and `semantic: false` reads, and reads without a query embedder, make no card vector call, and their output is unchanged.
 `coverage.byType.card` reports the eligible, embedded and scanned counts and fractions.
 
-When card rows join, fusion applies `cardWeights` to card rows in the lexical and semantic channels.
+When card rows join, each card's fused score is the larger of its weighted sum under the preset weights and its weighted sum under `cardWeights`.
 The weights keep the preset's total channel weight and split it in the hosted lexical to vector ratio, which gives 0.3 and 0.6 for `rrf-k60-d12`.
 Memory rows keep the preset weights, so a card's maximum fused score equals a memory's.
-The trace records `cardWeights`, and the semantic cursor's ranking configuration binds them. Fusion refuses `cardWeights` with the MOC preset.
+The trace records `cardWeights` and `cardWeightsRule: "max-v1"`, and the semantic cursor's ranking configuration binds both. Fusion refuses `cardWeights` with the MOC preset.
 
 Document card stores may implement `embeddingBacklog` and `putEmbedding` for a background sweep.
 The backlog applies the Context Read card verdict and the payload screen in one snapshot. It returns cards that pass both checks and lack a usable vector, with exactly `documentCardEmbeddingText(card)` as defined in Addendum 38, ordered by namespace and then card ID.

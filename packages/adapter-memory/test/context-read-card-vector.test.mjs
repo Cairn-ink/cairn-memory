@@ -27,7 +27,7 @@ const factory = {
 };
 
 const cases = CASES.filter(({ id }) => id.startsWith("T-CONTEXT-CARD-VECTOR-"));
-assert.equal(cases.length, 4);
+assert.equal(cases.length, 5);
 for (const candidate of [...cases, contextReadCardVectorDispatchCase, ...contextReadCardVectorCursorCases]) {
   test(`${candidate.id} ${candidate.title}`, async () => {
     assert.equal(await runCase(factory, candidate), null);
