@@ -1,3 +1,4 @@
+import { RRF_PRESETS } from "@cairn-ink/core";
 import { buildDocumentCard, cardPassageTexts, documentCardEmbeddingText } from "@cairn-ink/core/routing";
 import { createMemoryService } from "@cairn-ink/core/service";
 import { assemblyClock, fixtureCount, formatAssembly } from "./context-assembly-cases.mjs";
@@ -286,6 +287,38 @@ export const contextReadCardVectorDispatchCase = {
 
 /** @type {readonly ConformanceCase[]} */
 export const contextReadCardVectorCursorCases = [
+  {
+    id: "T-CONTEXT-CARD-VECTOR-11",
+    title: "keeps a lexical-only card in the first page when card vectors join",
+    needs, requests,
+    async run(ctx) {
+      const f = fixture(ctx);
+      check(f && f.storage.documentCards?.putEmbedding, "Expected card vector reads and writes");
+      const { putEmbedding } = f.storage.documentCards;
+      const distant = ctx.vec(1);
+      const lexical = await f.manual("lexical", { model, vector: distant });
+      const unrelated = { ...lexical, id: "unrelated", title: "Coastal observations" };
+      await f.put(unrelated);
+      // Fill the fusion depth with nearer memories so both cards stay below the semantic cutoff.
+      const { depth } = RRF_PRESETS["rrf-k60-d12"];
+      for (let i = 0; i < depth; i++) {
+        const memory = await row(ctx, `A compass reading from station ${i}.`, 0);
+        await f.write(tx => f.storage.memories.insert(tx, f.scope, memory, [], 1));
+      }
+      const input = /** @type {const} */ ({ query: "migration", types: ["memory", "card"], limit: 1, deadlineMs: 5_000 });
+      const before = await f.find(input);
+      equal(before.trace.effective, "hybrid", "Memory vectors already contribute to fusion");
+      equal(before.trace.cardWeights, undefined, "Incomplete card coverage contributes no card vectors");
+      equal(before.items.map(({ ref, rank }) => [ref.id, rank]), [[lexical.id, 1]], "The lexical card starts in the pack");
+
+      equal(await f.write(tx => putEmbedding(tx, f.scope, { id: unrelated.id, scope: f.scope, bodyRevision: 1 },
+        unrelated.contentHash, { model, dimensions: distant.length, vector: distant })), "stored", "The unrelated card gains a vector");
+      const after = await f.find(input);
+      equal(after.trace.cardWeightsRule, "max-v1", "Complete card coverage activates the card fusion rule");
+      equal(after.items.map(({ ref, rank }) => [ref.id, rank]), [[lexical.id, 1]], "The lexical card keeps its place in the pack");
+      equal(after.items[0]?.channels.semantic, null, "The card is still lexical-only");
+    },
+  },
   ...[
     { id: "6", scenario: "a failed card probe", probeFails: true },
     { id: "8", scenario: "a successful card embedding" },

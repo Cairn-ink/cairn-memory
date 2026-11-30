@@ -1872,3 +1872,12 @@ When card capture is enabled and storage exposes a `hashSessionKey` function,
 `createMemoryService` requires `documentCardSessionKey` and refuses registration
 with `invalid_input` if it is missing. The resolver supplies the canonical
 session key used to derive card IDs at capture and verify them at read time.
+
+## Addendum 53 — Monotone card weighting
+
+This addendum amends the card weighting in Addendum 43.
+When card rows join, each card's fused score is the larger of its weighted sum under the preset weights and its weighted sum under `cardWeights`.
+Adding `cardWeights` therefore never gives a card a lower fused score than the preset weights alone.
+Memory rows keep the preset weights.
+The trace records `cardWeights` and `cardWeightsRule: "max-v1"`, and the semantic cursor's ranking configuration binds both.
+Fusion still refuses `cardWeights` with the MOC preset.
