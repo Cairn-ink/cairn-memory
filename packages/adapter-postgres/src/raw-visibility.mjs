@@ -1,5 +1,6 @@
 import {
-  allDigests, CoreError, coreDigest, factHidesRow, isCoreError, legacyExactMac, passageShingles, PRIVACY_REDACTION_VERSIONS, redactV1,
+  allDigests, CoreError, coreDigest, isCoreError, legacyExactMac, passageShingles, prepareRowMatcher, prepareRowMatchFact,
+  PRIVACY_REDACTION_VERSIONS, redactV1,
 } from "../../core/src/index.mjs";
 import { normalizeForHash, prepareCoreText } from "../../core/src/privacy/text.mjs";
 import { forgetPassageMatcher, MAX_LEGACY_PASSAGE_SENTENCES } from "../../core/src/privacy/legacy-passages.mjs";
@@ -47,6 +48,9 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
   const policy = { hashSessionKey };
   const textFacts = facts.filter(({ fact }) => fact.kind === "text");
   const otherFacts = facts.filter(({ fact }) => fact.kind !== "text");
+  // Validate each fact once per verdict; every row reuses the prepared handles.
+  const preparedOther = otherFacts.map(prepareRowMatchFact);
+  const preparedText = textFacts.map(prepareRowMatchFact);
   const spans = facts.some(({ fact }) => fact.kind === "rawSpan");
   const hasHostedMac = textFacts.some(({ fact }) =>
     fact.kind === "text" && fact.text.digests.some(digest => digest.alg === "hmac" && digest.pipeline === "hosted-v1"));
@@ -72,8 +76,9 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
     let readingKeys = false;
     try {
       if (spans) row.sessionKeyHash = hashSessionKey?.(client, sessionId) ?? "";
-      for (const fact of otherFacts) {
-        const match = factHidesRow(fact, row, policy);
+      const matchOther = preparedOther.length ? prepareRowMatcher(row, policy) : undefined;
+      for (const fact of preparedOther) {
+        const match = /** @type {NonNullable<typeof matchOther>} */ (matchOther)(fact);
         if (match !== false) return match === true ? "withheld" : "unavailable";
       }
       if (!textFacts.length) return "visible";
@@ -105,12 +110,16 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
         .map(text => [normalizeForHash(text), text]));
       /** @type {Map<string, string[][]>} */
       const shingles = new Map();
-      for (const stored of textFacts) {
+      /** @type {WeakMap<string[], ReturnType<typeof prepareRowMatcher>>} */
+      const shingleMatchers = new WeakMap();
+      const matchExact = prepareRowMatcher(row, { rowShingles: false });
+      for (const [index, stored] of textFacts.entries()) {
         const { fact } = stored;
+        const prepared = preparedText[index];
         if (fact.kind !== "text") continue;
         const rowShingles = fact.mode === "full" && fact.text.shingles != null;
         // Exact matches take precedence, and a store with no shingle evidence keeps its digest policy.
-        const exact = factHidesRow(stored, row, { rowShingles: false });
+        const exact = matchExact(prepared);
         if (exact === true) return "withheld";
         if (!recover && exact === "ineligible") return "unavailable";
         if (!rowShingles) continue;
@@ -129,7 +138,12 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
           shingles.set(key.id, values);
         }
         for (const shingles of values) {
-          const match = factHidesRow(stored, { ...row, keyId: key.id, shingles }, policy);
+          let matchShingles = shingleMatchers.get(shingles);
+          if (!matchShingles) {
+            matchShingles = prepareRowMatcher({ ...row, keyId: key.id, shingles }, policy);
+            shingleMatchers.set(shingles, matchShingles);
+          }
+          const match = matchShingles(prepared);
           if (match === true) return "withheld";
           if (!recover && match === "ineligible") return "unavailable";
         }
