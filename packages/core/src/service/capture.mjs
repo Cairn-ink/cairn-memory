@@ -43,6 +43,7 @@ const EMBED_BATCH_SIZE = 32;
 const EMBED_INPUT_BYTES = 8192;
 const EMBED_INPUT_OVERHEAD_BYTES = 16;
 const encoder = new TextEncoder();
+const rollbackLegacyAdmission = Object.freeze({});
 const RAW_FALLBACK_FAILURE_CODES = new Set([
   "model_timeout", "extraction_failed", "provider_error", "invalid_model_output",
   "token_count_unavailable", "context_budget_exceeded", "embedding_failed",
@@ -428,16 +429,14 @@ export function captureMethods(deps) {
       if (new Set(prepared.map(message => message.id)).size !== prepared.length) {
         throw new CoreError("invalid_input");
       }
-      // Keep the established digest canonicalization for redelivery of existing admissions.
-      const legacyDigest = await clock.sha256Hex(JSON.stringify([client, sessionId, eventId,
-        prepared.map(({ id, role, content, occurredAtMs }) => [id, role, content.replace(/\s+/gu, " ").trim(), occurredAtMs])]));
       const payloadDigest = await clock.sha256Hex(JSON.stringify(["cairn.capture.admission.v2", client, sessionId, eventId,
         prepared.map(({ id, role, content, occurredAtMs }) => [id, role, content, occurredAtMs])]));
       const selection = { scope, client, sessionId, eventId };
       const preparedKey = capabilities.fingerprintKey && !keys.userKeyForWrite ? await keys.userKey(scope.owner) : null;
       const digesters = await keys?.retainedDigesters?.(scope.owner);
       const preparedEvidence = await retainedSourceEvidence(incoming, preparedKey, digesters);
-      return uow.run(scope.owner, { pauseLock: true }, async tx => {
+      /** @type {(digest: string) => ReturnType<import("../ports/host.d.ts").MemoryService["enqueueCapture"]>} */
+      const runAdmission = digest => uow.run(scope.owner, { pauseLock: true }, async tx => {
         if (pauseResult(await pause.get(tx, scope.owner)).paused) return { status: "paused" };
         const session = { client, sessionId };
         const { blockedSession, passages } = await suppressions.snapshot(tx, scope, session);
@@ -449,8 +448,7 @@ export function captureMethods(deps) {
           if (fenced === true) return { status: "blocked" };
           if (fenced !== false) throw new CoreError("internal_error");
         }
-        const stored = typeof capture.load === "function" ? await capture.load(tx, selection) : null;
-        const key = { ...selection, payloadDigest: stored?.key.payloadDigest === legacyDigest ? legacyDigest : payloadDigest };
+        const key = { ...selection, payloadDigest: digest };
         const positions = await capture.eligible(tx, key, prepared);
         if (!Array.isArray(positions) ||
             positions.some(position => !Number.isInteger(position) || position < 0 || position >= prepared.length)) {
@@ -464,6 +462,7 @@ export function captureMethods(deps) {
           case "duplicate": case "processing": case "rawReplay":
             return { status: "duplicate" };
           case "admitted":
+            if (digest !== payloadDigest) throw rollbackLegacyAdmission;
             if (capabilities.rawArchive) {
               if (typeof raw?.recordLineage !== "function") throw new CoreError("capability_unavailable");
               await raw.recordLineage(tx, key, admitted);
@@ -473,6 +472,21 @@ export function captureMethods(deps) {
             throw new CoreError("internal_error");
         }
       });
+      try {
+        return await runAdmission(payloadDigest);
+      } catch (error) {
+        if (!(error instanceof CoreError) || error.code !== "event_payload_conflict") throw error;
+        const legacyDigest = await clock.sha256Hex(JSON.stringify([client, sessionId, eventId,
+          prepared.map(({ id, role, content, occurredAtMs }) => [id, role, content.replace(/\s+/gu, " ").trim(), occurredAtMs])]));
+        if (legacyDigest === payloadDigest) throw error;
+        // A failed admission poisons its transaction. Legacy digests may only replay.
+        try {
+          return await runAdmission(legacyDigest);
+        } catch (retryError) {
+          if (retryError === rollbackLegacyAdmission) throw error;
+          throw retryError;
+        }
+      }
     }),
     captureStatus: entry(async (inputScope, inputEvent, options) => {
       const scope = scopeOf(inputScope);
