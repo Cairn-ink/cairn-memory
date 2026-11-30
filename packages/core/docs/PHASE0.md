@@ -1541,6 +1541,11 @@ A changed index returns `cursor_stale` on the affected layer while the other lay
 Pages follow one deterministic order per layer, with a stable ID tie-break.
 The page size remains at most 20. Hybrid memory uses fixed lexical and vector pools, lexical memory can page through all matches, cards use the existing hosted fusion pool, and Raw pages through up to 100 segments.
 
+Under two or more storage faults in one call, single-snapshot find may report more layers unavailable
+and withhold cursors compared with separate per-layer transactions. It never reports fewer unavailable
+layers, extra rows or extra cursors. A row whose forget commits during an in-flight read may still
+appear on that page and is always withheld on the next call.
+
 ## Addendum 36 — Context Read fusion depth
 
 For `representation-v2` and `representation-v2-dated`, a `maxItems` above the configured preset depth raises the fusion depth to `maxItems`, capped by the retrieval horizon.

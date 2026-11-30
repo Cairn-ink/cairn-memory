@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
+import { inspect, isDeepStrictEqual } from "node:util";
 import { serialize } from "node:v8";
 import { CoreError } from "../src/index.mjs";
 import { findMethod } from "../src/service/find.mjs";
@@ -176,6 +177,83 @@ test("find matches the recorded base outputs for ordered fault pairs", async () 
     const message = sequence.join(" then ");
     assertParity(await findMethod(after.deps)(scope, query, firstPage), expected, message);
     assert.deepEqual(after.failures, failures, message);
+  }
+});
+
+test("find is never less conservative than the recorded base across storage faults", async t => {
+  const seed = findFixture();
+  const first = await legacyFind(seed.deps)(scope, query, firstPage);
+  const signed = takeCursors(first.layers);
+  assert.deepEqual(Object.keys(signed), kinds);
+  const unsigned = Object.fromEntries(Object.entries(signed).map(([kind, token]) => [kind, token.split(".")[0]]));
+  const requests = [
+    ["signed-first", firstPage],
+    ["unsigned-first", options],
+    ["paged-signed", { ...options, cursors: signed }],
+    ["paged-unsigned", { ...options, cursors: unsigned }],
+    ["paged-mixed", { ...options, cursors: { ...signed, card: unsigned.card } }],
+  ];
+  const singles = faultPoints.map(point => [point]);
+  const extend = sequences => sequences.flatMap(sequence => faultPoints.filter(point => !sequence.includes(point))
+    .map(point => [...sequence, point]));
+  const pairs = extend(singles);
+  const triples = extend(pairs);
+  const sequences = [...singles, ...pairs, ...triples];
+
+  const rowsByLayer = { memory: "memories", card: "cards", raw: "raw" };
+  function rowIdentity(kind, row) {
+    const ref = row.ref ?? { type: kind, id: row.id, namespace: (row.scope ?? scope).namespace };
+    return [ref, row.revision];
+  }
+
+  for (const [shape, request] of requests) {
+    const reference = [];
+    for (const sequence of sequences) {
+      const before = sequencedFaults(sequence, seed.identity);
+      const expected = await legacyFind(before.deps)(scope, query, request);
+      reference.push({ sequence, expected, failures: before.failures });
+    }
+
+    let moreConservative = 0;
+    for (const { sequence, expected, failures } of reference) {
+      const after = sequencedFaults(sequence, seed.identity);
+      const actual = await findMethod(after.deps)(scope, query, request);
+      const describe = () => inspect({ shape, scope, query, request, sequence,
+        baseFaults: failures, actualFaults: after.failures, base: expected, actual }, { depth: null });
+      if (failures.length < 2 && after.failures.length < 2) {
+        if (!isDeepStrictEqual(actual, expected) || !serialize(actual).equals(serialize(expected))) {
+          assertParity(actual, expected, describe());
+        }
+        continue;
+      }
+
+      let stricter = false;
+      for (const kind of kinds) {
+        const baseLayer = expected.layers[kind];
+        const layer = actual.layers[kind];
+        if (baseLayer.status === "unavailable" && layer.status !== "unavailable") {
+          assert.fail(`${kind} must remain unavailable\n${describe()}`);
+        }
+        if (layer.nextCursor && !baseLayer.nextCursor) {
+          assert.fail(`${kind} issued an extra cursor\n${describe()}`);
+        }
+        const baseRows = expected[rowsByLayer[kind]].map(row => rowIdentity(kind, row));
+        for (const row of actual[rowsByLayer[kind]]) {
+          const identity = rowIdentity(kind, row);
+          const index = baseRows.findIndex(baseRow => isDeepStrictEqual(baseRow, identity));
+          if (index === -1) assert.fail(`${kind} delivered an extra row\n${describe()}`);
+          baseRows.splice(index, 1);
+        }
+        if ((layer.status === "unavailable" && baseLayer.status !== "unavailable") ||
+            (!layer.nextCursor && baseLayer.nextCursor) || baseRows.length > 0) stricter = true;
+      }
+      if (stricter) moreConservative++;
+    }
+
+    const injectedPairs = reference.filter(({ sequence, failures }) => sequence.length === 2 && failures.length === 2).length;
+    const injectedTriples = reference.filter(({ failures }) => failures.length === 3).length;
+    t.diagnostic(`${shape}: ${reference.length} sequences (${triples.length} triples), ` +
+      `${injectedPairs} complete pairs, ${injectedTriples} complete triples, ${moreConservative} more conservative`);
   }
 });
 
