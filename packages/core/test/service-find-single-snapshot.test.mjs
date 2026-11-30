@@ -337,3 +337,39 @@ test("find authenticates an older host's continuation against the ranking snapsh
   assert.equal(calls.filter(([op]) => op === "run").length, 1);
   assert.equal(readIdentity.length, 1);
 });
+
+test("a failed commit of the shared read makes every requested layer unavailable", async () => {
+  for (const request of [options, firstPage]) {
+    async function run(find) {
+      const { deps, storage } = findFixture({ semantic: false });
+      const read = storage.uow.run.bind(storage.uow);
+      let failed = false;
+      storage.uow.run = async (...args) => {
+        const result = await read(...args);
+        if (!failed) {
+          failed = true;
+          throw new CoreError("commit_outcome_unknown");
+        }
+        return result;
+      };
+      const result = await find(deps)(scope, query, request);
+      assert.ok(failed);
+      return result;
+    }
+    const base = await run(legacyFind);
+    const actual = await run(findMethod);
+    for (const kind of kinds) {
+      assert.deepEqual(actual.layers[kind], request.cursors === undefined
+        ? { status: "unavailable", count: 0, code: "commit_outcome_unknown" }
+        : unavailable("commit_outcome_unknown"), kind);
+      // Never less conservative than separate per-layer reads under the same fault.
+      if (base.layers[kind].status === "unavailable") assert.equal(actual.layers[kind].status, "unavailable", kind);
+    }
+    assert.deepEqual([actual.memories, actual.cards, actual.raw], [[], [], []]);
+    if (request === options) {
+      // Separate reads lose only the layer whose own read failed to commit.
+      assert.equal(base.layers.memory.status, "unavailable");
+      assert.deepEqual([base.layers.raw.status, base.layers.card.status], ["ok", "ok"]);
+    }
+  }
+});

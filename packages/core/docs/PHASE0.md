@@ -1899,7 +1899,10 @@ transaction. They then rank every requested layer, hydrate, apply the fences and
 checks, and compute cursors and state tokens in one read-only snapshot (REPEATABLE READ on
 Postgres). Delivered items are built from that snapshot.
 
-Single storage faults match per-layer transactions exactly.
+A single storage fault matches per-layer transactions exactly, except a failed commit of the
+shared read. That makes every requested layer unavailable, with no rows and no cursors, where
+separate per-layer transactions would lose only the layer whose own read failed to commit. It is
+never less conservative.
 Under two or more storage faults in one call, single-snapshot find may report more layers unavailable
 and withhold cursors compared with separate per-layer transactions. It never reports fewer unavailable
 layers, extra rows or extra cursors. A row whose forget commits during an in-flight read may still
