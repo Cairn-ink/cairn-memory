@@ -373,3 +373,83 @@ test("a failed commit of the shared read makes every requested layer unavailable
     }
   }
 });
+
+function commitFailureFixture({ count, disconnected = false } = {}) {
+  const fixture = findFixture({ semantic: false, count });
+  const { storage } = fixture;
+  const read = storage.uow.run.bind(storage.uow);
+  const faults = [];
+  storage.uow.run = async (...args) => {
+    if (disconnected && faults.length) {
+      faults.push("read open");
+      throw new CoreError("storage_error");
+    }
+    const result = await read(...args);
+    if (!faults.length) {
+      faults.push("commit");
+      throw new CoreError("commit_outcome_unknown");
+    }
+    return result;
+  };
+  return { ...fixture, faults };
+}
+
+function assertFailedSharedCommit(actual, base, request) {
+  const expected = request.cursors === undefined
+    ? { status: "unavailable", count: 0, code: "commit_outcome_unknown" }
+    : unavailable("commit_outcome_unknown");
+  for (const kind of kinds) {
+    if (base.layers[kind].status === "unavailable") {
+      assert.equal(actual.layers[kind].status, "unavailable", `${kind} must remain unavailable`);
+    }
+    assert.deepEqual(actual.layers[kind], expected, kind);
+  }
+  assert.deepEqual([actual.memories, actual.cards, actual.raw], [[], [], []]);
+}
+
+for (const [page, request] of [["unpaged", options], ["signed first page", firstPage]]) {
+  for (const disconnected of [false, true]) {
+    const fault = disconnected ? "connection drop at commit" : "one-shot commit failure";
+    test(`find invalidates all empty layers after a ${fault} (${page})`, async () => {
+      const before = commitFailureFixture({ count: 0, disconnected });
+      const after = commitFailureFixture({ count: 0, disconnected });
+      const base = await legacyFind(before.deps)(scope, query, request);
+      const actual = await findMethod(after.deps)(scope, query, request);
+      assert.deepEqual(before.faults, disconnected && request === options
+        ? ["commit", "read open", "read open"] : ["commit"]);
+      const baseStatuses = disconnected || request === firstPage
+        ? ["unavailable", "unavailable", "unavailable"] : ["unavailable", "ok", "ok"];
+      assert.deepEqual(kinds.map(kind => base.layers[kind].status), baseStatuses);
+      assertFailedSharedCommit(actual, base, request);
+      assert.deepEqual(after.faults, ["commit"]);
+    });
+  }
+}
+
+test("find invalidates the empty memory layer when a commit failure precedes a raw fence failure", async () => {
+  function fixture() {
+    const result = commitFailureFixture();
+    const { storage, hooks, faults } = result;
+    hooks.lexicalScore = () => undefined;
+    const readVisibleRaw = storage.fence.readVisibleRaw;
+    storage.fence.readVisibleRaw = async (...args) => {
+      if (faults.length) {
+        faults.push("raw fence");
+        throw new CoreError("storage_busy");
+      }
+      return readVisibleRaw(...args);
+    };
+    return result;
+  }
+
+  const before = fixture();
+  const after = fixture();
+  const base = await legacyFind(before.deps)(scope, query, options);
+  const actual = await findMethod(after.deps)(scope, query, options);
+  assert.deepEqual(before.faults, ["commit", "raw fence"]);
+  assert.equal(base.layers.memory.code, "commit_outcome_unknown");
+  assert.equal(base.layers.raw.code, "storage_busy");
+  assert.ok(base.cards.length);
+  assertFailedSharedCommit(actual, base, options);
+  assert.deepEqual(after.faults, ["commit"]);
+});

@@ -627,12 +627,14 @@ export function findMethod(deps) {
     let ranked;
     /** @type {(() => void) | undefined} */
     let report;
+    const loadTokens = needsTokenLoad || (paging && firstRank !== undefined);
     let opened = false;
     let loadingTokens = false;
+    let delivered = false;
     try {
       const result = await deliveryRead(async tx => {
         opened = true;
-        if (needsTokenLoad || (paging && firstRank)) {
+        if (loadTokens) {
           loadingTokens = true;
           signer = await readTokens(tx);
           loadingTokens = false;
@@ -640,18 +642,22 @@ export function findMethod(deps) {
         /** @type {ReadRun} */
         const inSnapshot = body => body(tx);
         ranked = await rankLayers(inSnapshot, event => { report = event; });
-        return deliver(ranked, tx);
+        const result = await deliver(ranked, tx);
+        delivered = true;
+        return result;
       }, () => sharedRankMs);
       report?.();
       return result;
     } catch (error) {
-      if (ranked && hasDelivery(ranked)) {
+      if (!delivered && ranked && hasDelivery(ranked)) {
         report?.();
         return failedDelivery(ranked, error);
       }
-      if (loadingTokens || (needsTokenLoad && (!opened || (ranked && !lastRank)))) {
+      if (delivered || loadingTokens || (needsTokenLoad && (!opened || (ranked && !lastRank)))) {
+        if (delivered) report?.();
+        const invalidateTokens = delivered ? loadTokens : needsTokenLoad;
         /** @template T @param {Kind} kind @param {PreparedLayer<T>} plan */
-        const invalidate = (kind, plan) => "rank" in plan || (needsTokenLoad && tokenLayers.has(kind))
+        const invalidate = (kind, plan) => "rank" in plan || (invalidateTokens && tokenLayers.has(kind))
           ? { layer: unavailable(error, paging) } : plan;
         return deliver({ memory: invalidate("memory", memoryPlan), raw: invalidate("raw", rawPlan), card: invalidate("card", cardPlan) });
       }
