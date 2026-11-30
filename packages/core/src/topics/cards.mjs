@@ -126,11 +126,14 @@ async function runPendingCards({
 
   try {
     const proposal = await classify(snapshot, catalogView, { validateFresh }, basedOn.indexRevision, owner);
-    const result = await uow.run(owner, {}, (tx) => placement.applyCardPlacement(tx, scope, basedOn, proposal))
-      .catch((error) => {
+    const result = await uow.run(owner, {}, async (tx) => {
+      try {
+        return await placement.applyCardPlacement(tx, scope, basedOn, proposal);
+      } catch (error) {
         if (isCoreError(error) && error.code === 'topic_index_moved') indexMovedErrors.add(error);
         throw error;
-      });
+      }
+    });
     return { status: 'applied', ...result };
   } catch (error) {
     if (!isCoreError(error)) throw error;

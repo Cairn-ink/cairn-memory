@@ -100,6 +100,38 @@ for (const { kind, run, apply, failures, seed, proposal, outcome } of batchKinds
     assert.deepEqual(retry.placed, [outcome(id)]);
   });
 
+  test(`${kind}: an index error before the apply callback keeps its receipt code`, async () => {
+    const f = fixture();
+    const id = await seed(f);
+    const before = await f.index();
+    const { placement, uow } = f.options;
+    let rejectedApplyTransaction = false;
+    let applyCalls = 0;
+    assert.deepEqual(await run({
+      ...f.options,
+      classify: proposal,
+      uow: {
+        async run(owner, options, fn) {
+          if (!options.readOnly && !rejectedApplyTransaction) {
+            rejectedApplyTransaction = true;
+            throw new CoreError('topic_index_moved');
+          }
+          return uow.run(owner, options, fn);
+        },
+      },
+      placement: {
+        ...placement,
+        async [apply](...args) {
+          applyCalls++;
+          return placement[apply](...args);
+        },
+      },
+    }), failure('topic_index_moved', true));
+    assert.equal(applyCalls, 0);
+    assert.equal(await f.index(), before);
+    assert.deepEqual(await f.receipts(failures), [[id, 'topic_index_moved', 1]]);
+  });
+
   test(`${kind}: a provider failure keeps its receipt code when the index advances`, async () => {
     const f = fixture();
     const id = await seed(f);
