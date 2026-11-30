@@ -1910,4 +1910,6 @@ Each layer reports its rank time, including any replay, and counts only its sepa
 replay reads and any separate cursor identity read it initiates. Delivery reports the
 rest of the shared read, including opening, delivery checks and closing, plus any
 separate delivery read after replay. An identity read inside the shared read adds
-no transaction. Gate and embedding time are reported separately from ranking.
+no transaction. Gate and embedding run before the shared read, so this amends
+Addendum 47: their time no longer contributes to an enclosing layer and appears only in
+`gateMs` and `embedMs`.
