@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkedPath, privateRead } from '../../integrations/client/private-state.mjs';
 import { captureStoreIdentity } from './capture-binding.mjs';
-import { localProviderConsentFile, localProviderConsentText } from './provider-config.mjs';
+import { localProviderConsentFile, localProviderConsentVersion } from './provider-config.mjs';
 
 const packageRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const enginePattern = /^core-local-v1-([a-f0-9]{64})(?:-r(?:[2-9]|[1-9]\d+))?$/u;
@@ -49,8 +49,7 @@ export async function assertActiveAuthority(generation, options, { modelConsent 
   const store = { path: expected, dev: device, ino: inode };
   if (!modelConsent) return store;
   const consent = await privateRead(join(maintenance, localProviderConsentFile), { missing: true });
-  if (consent !== undefined && consent !== localProviderConsentText(options.owner, options.project ?? null)) {
-    throw refuse();
-  }
-  return { ...store, modelConsent: consent !== undefined };
+  const modelConsentVersion = localProviderConsentVersion(consent, options.owner, options.project ?? null);
+  if (modelConsentVersion === null) throw refuse();
+  return { ...store, modelConsentVersion };
 }

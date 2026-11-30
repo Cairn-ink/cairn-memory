@@ -14,6 +14,7 @@
     "packages/adapter-sqlite/src/legacy/migration-bootstrap.mjs",
     "packages/adapter-sqlite/src/legacy/paths.mjs",
     "packages/adapter-sqlite/src/migrate/index.mjs",
+    "packages/adapter-sqlite/src/schema/upgrade.mjs",
     "packaging/core-local/capture-binding.mjs",
     "packaging/core-local/provider-config.mjs"
   ],
@@ -646,9 +647,23 @@
       "core/raw-source-schema.mjs",
       "packages/adapter-sqlite/src/legacy/refusal.mjs"
     ],
+    "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs": [
+      "core/content-safety-migration.mjs",
+      "core/sqlite-journal-probe.mjs",
+      "node:fs",
+      "node:path",
+      "packages/adapter-sqlite/src/legacy/backup.mjs",
+      "packages/adapter-sqlite/src/legacy/paths.mjs",
+      "packages/adapter-sqlite/src/legacy/refusal.mjs"
+    ],
     "packages/adapter-sqlite/src/memory-rows.mjs": [
       "node:crypto",
       "packages/adapter-sqlite/src/receipt-identity.mjs",
+      "packages/adapter-sqlite/src/storage-values.mjs",
+      "packages/core/src/index.mjs"
+    ],
+    "packages/adapter-sqlite/src/migrate/capture-controls.mjs": [
+      "packages/adapter-sqlite/src/memory-rows.mjs",
       "packages/adapter-sqlite/src/storage-values.mjs",
       "packages/core/src/index.mjs"
     ],
@@ -771,7 +786,34 @@
       "packages/adapter-sqlite/src/schema/document-cards.mjs",
       "packages/adapter-sqlite/src/schema/placement-relations.mjs"
     ],
+    "packages/adapter-sqlite/src/schema/open.mjs": [
+      "node:fs",
+      "node:sqlite",
+      "packages/adapter-sqlite/src/errors.mjs",
+      "packages/adapter-sqlite/src/migrate/capture-controls.mjs",
+      "packages/adapter-sqlite/src/migrate/guard.mjs",
+      "packages/adapter-sqlite/src/schema/context-read.mjs",
+      "packages/adapter-sqlite/src/schema/document-cards.mjs",
+      "packages/adapter-sqlite/src/schema/inspect.mjs",
+      "packages/adapter-sqlite/src/schema/layout.mjs",
+      "packages/adapter-sqlite/src/schema/placement-relations.mjs",
+      "packages/adapter-sqlite/src/uow.mjs",
+      "packages/core/src/index.mjs"
+    ],
     "packages/adapter-sqlite/src/schema/placement-relations.mjs": [],
+    "packages/adapter-sqlite/src/schema/upgrade.mjs": [
+      "node:fs",
+      "node:path",
+      "node:sqlite",
+      "node:url",
+      "packages/adapter-sqlite/src/errors.mjs",
+      "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs",
+      "packages/adapter-sqlite/src/migrate/guard.mjs",
+      "packages/adapter-sqlite/src/schema/document-cards.mjs",
+      "packages/adapter-sqlite/src/schema/layout.mjs",
+      "packages/adapter-sqlite/src/schema/open.mjs",
+      "packages/adapter-sqlite/src/uow.mjs"
+    ],
     "packages/adapter-sqlite/src/storage-values.mjs": [
       "node:crypto",
       "packages/core/src/index.mjs"
@@ -1162,7 +1204,9 @@
     "packages/adapter-sqlite/src/legacy/paths.mjs": "49b8cc29ae12568f37596ca5e5fb1e688f711ab9eb1be7d0d84a2f2139fb8a36",
     "packages/adapter-sqlite/src/legacy/refusal.mjs": "0f57f17691041d238c34dd94f8928274ede60a14eb92696be48b5d5b66cb4f23",
     "packages/adapter-sqlite/src/legacy/schema.mjs": "38476e7ae5a41992f46c31d21fe3fe28742d1697842415ed29ba64f09c7023b9",
+    "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs": "36f481fe10d1522d1fa1067c059d3f19909d398f516779e17ca7a7d797162c9e",
     "packages/adapter-sqlite/src/memory-rows.mjs": "230a048760e7130a6e2e67299fe30da5fdd0f920ab8d94e8c35db7bc2bbeb18a",
+    "packages/adapter-sqlite/src/migrate/capture-controls.mjs": "b25f42e3044ef9a94dbea9b833340cf095e46d90fd4fdd60d3e94ffce2856e98",
     "packages/adapter-sqlite/src/migrate/guard.mjs": "144bfa268d0ec7d12da332bfd2a75fc5369f0f6d852755c4e31f1ceaafc7e597",
     "packages/adapter-sqlite/src/migrate/index.mjs": "e8abfcbe8a4d14d2cf2f34cd9ea39f9fb24169ffb8e27ef94a6f0474ffe56408",
     "packages/adapter-sqlite/src/migrate/layout.mjs": "c2c73c2be6ff49b18fcaa18478b75c8f6c36482c24f66ac1f7b2e02ef11b5000",
@@ -1183,7 +1227,9 @@
     "packages/adapter-sqlite/src/schema/document-cards.mjs": "9605fc9201072ff60c5984f1a5cacbcb088e8dd9ab0cca7c7b8da5a926b16612",
     "packages/adapter-sqlite/src/schema/inspect.mjs": "3975535f5508031feda2ece04af534e3507b216542002590bfc9bd404e9d485d",
     "packages/adapter-sqlite/src/schema/layout.mjs": "332d98890bed9ec81d3a6f591d73e169889b9e9c791643b3bd5d6bd9d6ef4ea1",
+    "packages/adapter-sqlite/src/schema/open.mjs": "b1b252e4143126a632fb2e40f64f1336bd1686d61c43474ba3dd71a7bb9576c6",
     "packages/adapter-sqlite/src/schema/placement-relations.mjs": "3ed9d6a459992b2498b1822b70394788c63c0150329212b0ed496416c89ad24b",
+    "packages/adapter-sqlite/src/schema/upgrade.mjs": "a2542c41007bffab38f0379977fb780ae2da1febc0de69168f2fbda5c53349fe",
     "packages/adapter-sqlite/src/storage-values.mjs": "c9f6f628e737ad6456b97bce1fbf2d5937963193f8b76112cca2aacfda307a2a",
     "packages/adapter-sqlite/src/suppressions.mjs": "af4fda6eca2f2edd8d9d164dabfd0832970afa0ac8fdd06319e1fd38fb2e9550",
     "packages/adapter-sqlite/src/uow.mjs": "1c4c49ca004e4d2feb7dd82c3126f7e14e74b2b5b4a8f061d15fefd34e6f4eee",
@@ -1243,10 +1289,10 @@
     "packages/core/src/topics/proposal.mjs": "493c7a9a26143b5ac8b006957f5f39d1f097bf67a3336d4084d526df0aa42bda",
     "packages/core/src/topics/wire.mjs": "cb39361bd3319927225a5bd31c030f7c4f4d2ae17951616728a00677c5fc0d7a",
     "packages/core/src/utf8.mjs": "fa464162e80801ea62e83dda9ebd60132cedec86004c8e7d2ee28d51c9e6e4e4",
-    "packaging/core-local/capture-binding.mjs": "7685bbde41405b87280cfcb08f3405a2b242d2e18dab14a90e52fca79291df72",
+    "packaging/core-local/capture-binding.mjs": "7de8e73119e91ed4eb135bf7f549270e40ad71040215f91e625d9f16f98bd5e8",
     "packaging/core-local/capture-input.mjs": "25ba8e79874da395a8cd2dadaa19939359adb9aebd226a0988c137f2a29308d7",
     "packaging/core-local/capture-lock.mjs": "3bb798d7cf56f49792a510136f982df675e7251fccbb24829125a6403386cba3",
-    "packaging/core-local/provider-config.mjs": "9febfb7c69f914659bafe15b4dba7d6ebf872d869e791a2aff3a0e02cd6cb03e",
+    "packaging/core-local/provider-config.mjs": "2948381dc2738cb256dc5c1e78c9dd4186f5115ce11ad4f48ec5700a124e2287",
     "plugins/cairn-memory/lib/redact.mjs": "55ea9bfb8fe49c328cd4782f06332b5647fb0756ee992539da6dc0874c22c3c5"
   }
 }
