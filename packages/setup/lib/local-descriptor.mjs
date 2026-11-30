@@ -328,9 +328,13 @@ export async function withLocalLock(root, work, { cutover = false } = {}) {
     catch (error) { throw localFilesystemError(error, 'local_root_invalid'); }
   }
 }
+export function requireLocalLock(root) {
+  if (!locks.has(root)) throw recovery(root);
+}
+
 export async function writeDescriptor(root, descriptor, { preserveUpdatedAt = false } = {}) {
   try {
-  if (!locks.has(root)) throw recovery(root);
+  requireLocalLock(root);
   if (!preserveUpdatedAt) descriptor.updatedAt = new Date().toISOString();
   validateDescriptor(descriptor, root);
   const contents = JSON.stringify(descriptor, null, 2) + '\n';

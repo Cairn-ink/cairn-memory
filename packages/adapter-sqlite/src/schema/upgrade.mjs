@@ -84,6 +84,24 @@ function sqliteReader(path) {
   }
 }
 
+/** Read the physical version and match the store ID within the upgrade boundary.
+ * @param {{ path: string, expectedStoreId: string }} input
+ */
+export function inspectSqliteUpgradeStore({ path, expectedStoreId }) {
+  try {
+    const db = sqliteReader(path);
+    try {
+      const { version, storeId } = storeIdentity(db);
+      if (storeId !== expectedStoreId) refuse("sqlite_upgrade_foreign_store");
+      return version;
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    return translate(error, "sqlite_upgrade_io");
+  }
+}
+
 /** @param {unknown} error @param {RefusalCode} fallback */
 function translate(error, fallback) {
   if (error instanceof SqliteUpgradeRefusal) throw error;

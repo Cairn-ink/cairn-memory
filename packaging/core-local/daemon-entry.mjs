@@ -105,7 +105,7 @@ async function serveDirect(options, readKey) {
   const store = await assertActiveAuthority(generation, options);
   const authorize = async () => {
     const current = await assertActiveAuthority(generation, options, { modelConsent: !!readKey });
-    if (current.dev !== store.dev || current.ino !== store.ino || (readKey && !current.modelConsent)) {
+    if (current.dev !== store.dev || current.ino !== store.ino || (readKey && !current.modelConsentVersion)) {
       throw refuse('daemon_active_store');
     }
   };
@@ -136,8 +136,8 @@ async function serveDirect(options, readKey) {
 
 export async function readManagedModelConsent(options) {
   try {
-    const { modelConsent } = await assertActiveAuthority(managedGeneration(), options, { modelConsent: true });
-    return modelConsent;
+    const { modelConsentVersion } = await assertActiveAuthority(managedGeneration(), options, { modelConsent: true });
+    return modelConsentVersion > 0;
   } catch {
     return false;
   }
@@ -162,10 +162,10 @@ export async function serveManaged(args, options) {
     const skipped = daemonSkipped();
     const environment = skipped ? undefined : selectedEnvironment(undefined, { providerKeys: false });
     const generation = managedGeneration();
-    const { modelConsent } = await assertActiveAuthority(generation, options, { modelConsent: true });
-    if (modelConsent && !documentCardsReady) throw refuse('daemon_configuration');
+    const { modelConsentVersion } = await assertActiveAuthority(generation, options, { modelConsent: true });
+    if (modelConsentVersion && !documentCardsReady) throw refuse('daemon_configuration');
     const readKey = () => localModelKey(process.env);
-    const keyed = modelConsent && !!readKey();
+    const keyed = modelConsentVersion > 0 && !!readKey();
     if (process.platform === 'darwin' || keyed) return await serveDirect(options, keyed ? readKey : undefined);
     if (skipped) {
       process.stderr.write('cairn_daemon_fallback:' + skipped + '\n');
