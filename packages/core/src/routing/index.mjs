@@ -1,5 +1,8 @@
 export { routeDocumentMessages } from "./decision.mjs";
-export { buildDocumentCard, documentCardEmbeddingText, documentCardSearchText, DOCUMENT_CARD_SEARCH_TEXT_VERSION } from "./card.mjs";
+export { buildDocumentCard, cardPassageTexts, documentCardEmbeddingPayload, documentCardEmbeddingText,
+  documentCardSearchText, DOCUMENT_CARD_SEARCH_TEXT_VERSION } from "./card.mjs";
+export { createTextWithholding, createUnkeyedTextWithholding } from "../privacy/withholds.mjs";
+export { collectCardEmbeddingBacklog, usableCardEmbedding, validateCardEmbeddingTarget } from "./card-embedding.mjs";
 export { selectDocumentPiece, documentCardFindItem } from "./piece.mjs";
 export { rankDocumentCards } from "./rank.mjs";
 export { createDocumentCardFingerprintCache, prepareDocumentCardVisibility, documentCardVisible, visibleDocumentCardRows, documentCardStaleness, resolveStaleReplacement, documentCardSourceWithheld } from "./visibility.mjs";

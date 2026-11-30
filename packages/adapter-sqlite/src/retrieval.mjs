@@ -417,7 +417,7 @@ export function createVectorCache(uow, port, hashSession, now) {
 }
 
 /** @template T @param {T[]} heap @param {T} item @param {number} depth @param {(a: T, b: T) => number} order */
-function keepBest(heap, item, depth, order) {
+export function keepBest(heap, item, depth, order) {
   // The worst retained candidate is at the root.
   if (heap.length < depth) {
     let index = heap.length;

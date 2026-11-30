@@ -61,9 +61,10 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
 
   /** @param {Pick<RawSegment, "client" | "sessionId" | "messageId" | "content" | "occurredAtMs">} segment
    * @param {boolean} [positiveOnly]
+   * @param {boolean} [recover]
    * @returns {Promise<"visible" | "withheld" | "unavailable">}
    */
-  return async function verdict({ client, sessionId, messageId, content, occurredAtMs }, positiveOnly = false) {
+  return async function verdict({ client, sessionId, messageId, content, occurredAtMs }, positiveOnly = false, recover = false) {
     /** @type {FactMatchRow} */
     const row = { type: "raw", scope, source: {
       client, sessionId, occurredAtMs: occurredAtMs === null ? null : Math.floor(occurredAtMs),
@@ -79,17 +80,23 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
       if (content.length > MAX_MESSAGE_UNITS) return "unavailable";
       const digests = await allDigests(content);
       readingKeys = true;
-      const activeKeys = await (keys ??= Promise.resolve(fingerprintKeys?.(owner) ?? []));
+      // Recovery may use the earlier read, including a rejected read, but cannot start one.
+      const activeKeys = recover ? await keys?.catch(() => []) ?? [] :
+        await (keys ??= Promise.resolve(fingerprintKeys?.(owner) ?? []));
       readingKeys = false;
       const legacyPassages = new Map([redactV1(content), redactV1(content.normalize("NFKC"))]
         .map(text => [normalizeForHash(text), text]));
       for (const key of activeKeys) {
-        digests.push(await coreDigest(content, key));
+        const core = coreDigest(content, key);
+        const digest = await (recover ? core.catch(() => null) : core);
+        if (digest) digests.push(digest);
         if (hasHostedMac) {
           for (const text of legacyPassages.values()) {
-            digests.push({ alg: "hmac", keyId: key.id, pipeline: "hosted-v1",
+            const sign = legacyExactMac(text, key, HOSTED_FINGERPRINT_LABELS);
+            const value = await (recover ? sign.catch(() => null) : sign);
+            if (value !== null) digests.push({ alg: "hmac", keyId: key.id, pipeline: "hosted-v1",
               redactionVersion: PRIVACY_REDACTION_VERSIONS.v1,
-              value: await legacyExactMac(text, key, HOSTED_FINGERPRINT_LABELS) });
+              value });
           }
         }
       }
@@ -104,21 +111,27 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
         const rowShingles = fact.mode === "full" && fact.text.shingles != null;
         // Exact matches take precedence, and a store with no shingle evidence keeps its digest policy.
         const exact = factHidesRow(stored, row, { rowShingles: false });
-        if (exact !== false) return exact === true ? "withheld" : "unavailable";
+        if (exact === true) return "withheld";
+        if (!recover && exact === "ineligible") return "unavailable";
         if (!rowShingles) continue;
         const key = activeKeys.find(({ id }) => id === fact.text.keyId);
         if (!key) {
+          if (recover) continue;
           if (throwOnKeyFailure && !positiveOnly) throw new CoreError("fingerprint_unavailable");
           return "unavailable";
         }
         let values = shingles.get(key.id);
         if (!values) {
-          values = await Promise.all([...passages.values()].map(text => passageShingles(text, key, HOSTED_FINGERPRINT_LABELS)));
+          values = (await Promise.all([...passages.values()].map(text => {
+            const sign = passageShingles(text, key, HOSTED_FINGERPRINT_LABELS);
+            return recover ? sign.catch(() => null) : sign;
+          }))).filter(value => value !== null);
           shingles.set(key.id, values);
         }
         for (const shingles of values) {
           const match = factHidesRow(stored, { ...row, keyId: key.id, shingles }, policy);
-          if (match !== false) return match === true ? "withheld" : "unavailable";
+          if (match === true) return "withheld";
+          if (!recover && match === "ineligible") return "unavailable";
         }
       }
       const matchPassage = positiveOnly && passage

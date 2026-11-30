@@ -311,17 +311,15 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
       }
     });
     const retained = row.historical && legacyHash === "sha256:" + historyHash ? historyHash : undefined;
-    const sourceDenied = hasForgottenSources && receipts.some(receipt =>
-      legacy.has(forgottenReceiptAddressDenial(receipt)) ||
-      legacy.has(migratedRawAddress(receipt)));
+    const sourceDenied = hasForgottenSources && receipts.some(withholdsForgottenSource);
     return { applicable, legacyDenied: sourceDenied || legacyText(aliases, retained) || blocksReceipts(receipts, true) };
   }
 
-  /** @param {Receipt} receipt */
-  function migratedRawAddress(receipt) {
-    return forgottenReceiptAddressDenial({
+  /** @param {Parameters<typeof forgottenReceiptAddressDenial>[0]} receipt */
+  function withholdsForgottenSource(receipt) {
+    return hasForgottenSources && (legacy.has(forgottenReceiptAddressDenial(receipt)) || legacy.has(forgottenReceiptAddressDenial({
       ...receipt, sessionId: "legacy-raw:" + hashSession(scope, receipt.client, receipt.sessionId),
-    });
+    })));
   }
   /** @param {SourceRef["client"] | undefined} client @param {SourceRef["sessionId"] | undefined} sessionId */
   function blocksSession(client, sessionId) {
@@ -357,6 +355,7 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
     facts,
     legacy,
     hasReceiptDenial,
+    withholdsForgottenSource,
 
     /** @param {Receipt} receipt @param {string} [key] @param {string} [legacyKey] */
     withholdsReceipt(receipt, key, legacyKey) {
@@ -428,9 +427,11 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
  * @param {MigratedRawPolicy} [migratedRaw] @param {MigratedCaptureControls} [controls]
  * @param {ReturnType<typeof import("./placement-visibility.mjs").createTitleScrubber>} [scrubTitles]
  * @param {(db: Connection, tx: Tx, scope: Scope, stored: StoredFact<RawSpanFact>) => void} [purgeForgottenSpan]
+ * @param {(db: Connection, owner: string, textScope?: Scope) => void} [eraseWithheldSourceVectors]
  * @returns {SuppressionStore}
  */
-export function createSuppressionStore(port, hashSession, markDirty, migratedRaw, controls, scrubTitles, purgeForgottenSpan) {
+export function createSuppressionStore(port, hashSession, markDirty, migratedRaw, controls, scrubTitles, purgeForgottenSpan,
+  eraseWithheldSourceVectors) {
   return {
     writeFact(tx, input, incarnation) {
       return port(tx, input?.owner, { write: true }, db => {
@@ -463,6 +464,7 @@ export function createSuppressionStore(port, hashSession, markDirty, migratedRaw
         if (fact.kind === "text" && fact.origin === "forget") {
           denyForgottenTextSources(db, scope, [{ fact, factId, epoch, incarnation, createdAtMs }], hashSession, !!migratedRaw);
         }
+        if (fact.origin === "forget") eraseWithheldSourceVectors?.(db, owner, fact.kind === "text" ? scope : undefined);
         scrubTitles?.(db, scope);
         markDirty?.(db, tx);
         return { factId, epoch, createdAtMs, created: true };

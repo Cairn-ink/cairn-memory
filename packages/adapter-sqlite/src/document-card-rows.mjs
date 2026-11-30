@@ -1,9 +1,10 @@
+import { DOCUMENT_CARD_SEARCH_TEXT_VERSION } from "@cairn-ink/core/routing";
 import { decodeJson } from "./memory-rows.mjs";
 import { exactScope } from "./placement-visibility.mjs";
 import { copySession } from "./raw-rows.mjs";
 import { invalidInput, scopeKey, validateId } from "./storage-values.mjs";
 
-/** @import { DocumentCardAmendment, DocumentCardStore, DocumentCardSourceMessage, Scope, StoredDocumentCardRecord } from "@cairn-ink/core/ports" */
+/** @import { DocumentCardAmendment, DocumentCardEmbedding, DocumentCardStore, DocumentCardSourceMessage, Scope, StoredDocumentCardRecord } from "@cairn-ink/core/ports" */
 /** @import { SQLOutputValue } from "node:sqlite" */
 /** @import { Connection } from "./storage-values.mjs" */
 /** @typedef {Record<string, SQLOutputValue>} Row */
@@ -111,4 +112,52 @@ export function readCardGeneration(db, scope) {
 export function advanceCardGeneration(db, scope) {
   db.prepare(`INSERT INTO cairn_document_card_generations VALUES (?, ?, 1)
     ON CONFLICT (owner_id, namespace_key) DO UPDATE SET generation = generation + 1`).run(...scopeKey(scope));
+}
+
+export { DOCUMENT_CARD_SEARCH_TEXT_VERSION };
+
+const littleEndian = new Uint8Array(new Float32Array([1]).buffer)[3] === 63;
+
+/** @param {DocumentCardEmbedding} embedding */
+export function encodeCardVector(embedding) {
+  if (!embedding || typeof embedding !== "object") invalidInput();
+  const { model, vector } = embedding;
+  if (typeof model !== "string" || !model || /[\u0000\uD800-\uDFFF]/u.test(model) ||
+      (!Array.isArray(vector) && !(vector instanceof Float32Array) && !(vector instanceof Float64Array))) invalidInput();
+  const dimensions = vector.length;
+  if (!dimensions) invalidInput();
+  const bytes = new Uint8Array(dimensions * 4);
+  const coordinates = new DataView(bytes.buffer);
+  for (let i = 0; i < dimensions; i++) {
+    const value = vector[i];
+    if (!Number.isFinite(value) || !Number.isFinite(Math.fround(value))) invalidInput();
+    coordinates.setFloat32(i * 4, value, true);
+  }
+  return { model, dimensions, bytes };
+}
+
+/** @param {Connection} db @param {Scope} scope @param {string} id */
+export function deleteCardVectors(db, scope, id) {
+  db.prepare(`DELETE FROM cairn_document_card_vectors WHERE ${cardWhere}`).run(...scopeKey(scope), id);
+}
+
+/** @param {Connection} db @param {Scope} scope @param {string} id @param {string} hash
+ * @param {ReturnType<typeof encodeCardVector>} embedding */
+export function putCardVector(db, scope, id, hash, { model, dimensions, bytes }) {
+  return db.prepare(`INSERT INTO cairn_document_card_vectors VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (owner_id, namespace_key, card_id, model) DO UPDATE SET
+    text_version = excluded.text_version, content_hash = excluded.content_hash,
+    dimensions = excluded.dimensions, vector = excluded.vector
+    WHERE text_version != excluded.text_version OR content_hash != excluded.content_hash OR
+      dimensions != excluded.dimensions OR vector != excluded.vector`)
+    .run(...scopeKey(scope), id, model, DOCUMENT_CARD_SEARCH_TEXT_VERSION, hash, dimensions, bytes).changes;
+}
+
+/** @param {import("node:sqlite").SQLOutputValue | undefined} bytes @param {number} dimensions */
+export function decodeCardVector(bytes, dimensions) {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength !== dimensions * 4) return;
+  const aligned = bytes.byteOffset % 4 === 0 ? bytes : new Uint8Array(bytes);
+  if (littleEndian) return new Float32Array(aligned.buffer, aligned.byteOffset, dimensions);
+  const coordinates = new DataView(aligned.buffer, aligned.byteOffset, aligned.byteLength);
+  return Float32Array.from({ length: dimensions }, (_, i) => coordinates.getFloat32(i * 4, true));
 }

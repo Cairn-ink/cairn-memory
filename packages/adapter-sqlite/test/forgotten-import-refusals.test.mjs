@@ -383,3 +383,118 @@ test("SQLite refused Raw import forwards a NUL-padded original without denying t
   assert.equal(await visible(), 2);
   assert.deepEqual(await state(importScope), before);
 });
+
+for (const matches of [true, false]) {
+  test(`SQLite refused import with a missing shingle key and ${matches ? "an original SHA match" : "no definite match"}`, async t => {
+    const { storage, state } = await open(t);
+    const sentence = "Keep the door shut!";
+    const fact = { ...importScope, kind: "text", origin: "forget", mode: "full" };
+    await seedFact(storage, { ...fact, actionId: "shingles",
+      text: { digests: [await hostedV1Digest("An unrelated sentence.")], keyId: "retired", shingles: ["0".repeat(64)] } });
+    await seedFact(storage, { ...fact, actionId: "digest", text: { digests: [await hostedV1Digest(sentence)] } });
+    const before = await state(importScope);
+    const api = service({ ...storage,
+      suppressions: { ...storage.suppressions, async snapshot() { throw new AdapterCoreError("ineligible"); } },
+    });
+    const content = matches ? `Before．${sentence} After.` : "An ordinary turn.";
+    await assert.rejects(api.importRawMessages(importScope, [{ ...importSession, messages: [{ ...importTarget, content }] }]),
+      { code: "ineligible", message: "ineligible" });
+    const after = await state(importScope);
+    assert.deepEqual(after.archive, before.archive);
+    assert.equal(after.denials.length, before.denials.length + 1);
+  });
+}
+
+for (const scenario of ["missing shingle key", "prepared sentence cap", "forwarded legacy Core exact HMAC"]) {
+  test(`SQLite deny-only stub checks ${scenario}`, async () => {
+    const { coreFingerprintLabels, factBody, legacyExactMac, userFingerprintKey } = await import("@cairn-ink/core");
+    const { importRawMethod } = await import("../../core/src/service/import.mjs");
+    const { createRawStore } = await import("../src/raw.mjs");
+    const scope = { owner: "fixture", namespace: null };
+    const session = { client: "capture", sessionId: "fixture" };
+    const key = scenario === "forwarded legacy Core exact HMAC"
+      ? await userFingerprintKey(crypto.randomUUID(), scope.owner, coreFingerprintLabels) : null;
+    const content = scenario === "prepared sentence cap" ? "Go. ".repeat(2001).trimEnd() : "An ordinary turn.";
+    const text = key ? { digests: [{ alg: "hmac", pipeline: "core", redactionVersion: 1, keyId: key.id,
+      value: await legacyExactMac(content, key, coreFingerprintLabels) }] } :
+      { digests: [await hostedV1Digest("An unrelated sentence.")] };
+    if (scenario === "missing shingle key") Object.assign(text, { keyId: "retired", shingles: ["0".repeat(64)] });
+    const fact = { ...scope, kind: "text", origin: "forget", mode: key ? "exact" : "full", actionId: "forget", text };
+    const rows = [{ fact_id: "forget", incarnation: "0".repeat(64), epoch: "1", created_at_ms: 0,
+      action_id: JSON.stringify(fact.actionId), body: factBody(fact) }];
+    const writes = [];
+    let revisions = 0;
+    const connection = { prepare(sql) {
+      if (sql.includes("FROM cairn_suppression_facts")) return { all: () => rows };
+      if (sql.includes("FROM cairn_raw_messages")) return { get: () => undefined };
+      if (sql.startsWith("INSERT INTO cairn_legacy_denials")) {
+        return { run: (...values) => { writes.push(values); return { changes: 1 }; } };
+      }
+      assert.fail("Unexpected SQLite statement in deny-only write");
+    } };
+    const { raw } = createRawStore((_tx, _owner, _options, action) => action(connection), () => "0".repeat(64), {},
+      { advanceDerived() { revisions++; } });
+    const importRaw = importRawMethod({ storage: {
+      capabilities: { rawArchive: true, fingerprintKey: key !== null }, keys: { userKey: async () => key },
+      uow: { run: (owner, _options, action) => action({ owner }) },
+      pause: { get: async () => ({ paused: false, generation: 0 }) },
+      suppressions: { async snapshot(_tx, _scope, candidates) {
+        if (candidates.occurredAtMs !== undefined || key === null) throw new ServiceCoreError("ineligible");
+        return { passages: [{ fact }] };
+      } },
+      raw,
+    } });
+    await assert.rejects(importRaw(scope, [{ ...session, messages: [{ id: "target", role: "user", content, occurredAtMs: 10 }] }]),
+      { code: "ineligible", message: "ineligible" });
+    // Without a text-only snapshot, a prepared sentence cap alone leaves the address visible.
+    const expected = Number(scenario !== "prepared sentence cap");
+    assert.equal(writes.length, expected);
+    assert.equal(revisions, expected);
+  });
+}
+
+for (const batch of [false, true]) {
+  test(`SQLite commits denials with a missing shingle key ${batch ? "for a mixed batch" : "for an unrelated turn"}`, async t => {
+    const { importRawMethod } = await import("../../core/src/service/import.mjs");
+    const { storage, state } = await open(t);
+    const outcomes = [];
+    let ownerKeys = 0;
+    const fact = { ...importScope, kind: "text", origin: "forget", mode: "full" };
+    await seedFact(storage, { ...fact, actionId: "shingles",
+      text: { digests: [await hostedV1Digest("An unrelated turn.")], keyId: "retired", shingles: ["0".repeat(64)] } });
+    const sentence = "Keep the door shut!";
+    if (batch) await seedFact(storage, { ...fact, actionId: "digest",
+      text: { digests: [await hostedV1Digest(sentence)] } });
+    const before = await state(importScope);
+    const importRaw = importRawMethod({ storage: {
+      ...storage, capabilities: { rawArchive: true, fingerprintKey: true },
+      keys: { async userKey() { ownerKeys++; return null; } },
+      uow: { async run(...args) {
+        try {
+          const result = await storage.uow.run(...args);
+          outcomes.push("COMMIT");
+          return result;
+        } catch (error) {
+          outcomes.push("ROLLBACK");
+          throw error;
+        }
+      } },
+      suppressions: { async snapshot() { throw new ServiceCoreError("ineligible"); } },
+    } });
+    const messages = [{ ...importTarget, content: "An ordinary turn." }];
+    if (batch) messages.push({ ...importTarget, id: "definite", content: sentence });
+    await assert.rejects(importRaw(importScope, [{ ...importSession, messages }]), { code: "ineligible" });
+    const after = await state(importScope);
+    const denials = after.denials.length - before.denials.length;
+    assert.equal(ownerKeys, 0);
+    assert.deepEqual(outcomes, ["COMMIT"]);
+    assert.deepEqual(after.archive, before.archive);
+    assert.equal(denials, messages.length);
+    if (batch) {
+      const target = { ...importSession, messages: [messages[1]] };
+      // Repeating just the definite address must find the original denial.
+      await assert.rejects(importRaw(importScope, [target]), { code: "ineligible" });
+      assert.deepEqual((await state(importScope)).denials, after.denials);
+    }
+  });
+}
