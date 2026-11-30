@@ -70,7 +70,7 @@ test("find replays healthy layers after a ranking statement aborts the shared Po
       const actual = await findMethod({ ...deps, storage: failed.storage })(scope, text, first);
       const expected = await legacyFind({ ...deps, storage: broken })(scope, text, first);
       assert.deepEqual(serialize(actual), serialize(expected));
-      assert.equal(failed.reads(), 5);
+      assert.equal(failed.reads(), 3);
       assert.equal(actual.layers.raw.status, "unavailable");
       assert.equal(actual.layers.memory.count, options.limit);
       assert.equal(actual.layers.card.count, options.limit);

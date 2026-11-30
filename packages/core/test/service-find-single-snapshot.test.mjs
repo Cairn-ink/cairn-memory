@@ -33,9 +33,9 @@ function faultFixture(point, signingIdentity) {
   return { ...fixture, failures: () => failures };
 }
 
-function assertParity(actual, expected) {
-  assert.deepEqual(actual, expected);
-  assert.ok(serialize(actual).equals(serialize(expected)), "result and cursor bytes match");
+function assertParity(actual, expected, message) {
+  assert.deepEqual(actual, expected, message);
+  assert.ok(serialize(actual).equals(serialize(expected)), message ?? "result and cursor bytes match");
 }
 
 async function compareFailure(point, request, configure = () => {}) {
@@ -85,6 +85,126 @@ test("find preserves a one-shot delivery read failure after successful ranks", a
   assert.equal(typeof actual.layers.memory.nextCursor, "string");
   assert.equal(typeof actual.layers.card.nextCursor, "string");
   assert.equal(after.calls.filter(([op]) => op === "run").length, 1);
+});
+
+const rankFaults = ["memory rank", "raw rank", "card rank"];
+const replayOpens = ["replay open 1", "replay open 2", "replay open 3"];
+const faultPoints = ["identity", "token load", "shared open", ...rankFaults, ...replayOpens, "delivery"];
+
+function sequencedFaults(sequence, signingIdentity) {
+  const fixture = findFixture({ identity: signingIdentity });
+  const { storage, hooks } = fixture;
+  const failures = [];
+  let reads = 0;
+  let rankFailureRead;
+  let identityReads = 0;
+  function failAt(point, code = "storage_busy") {
+    if (point === undefined || sequence[failures.length] !== point) return;
+    failures.push(point);
+    if (rankFaults.includes(point)) rankFailureRead ??= reads;
+    throw new CoreError(code);
+  }
+
+  hooks.beforeRun = () => {
+    reads++;
+    // The signed base path opens its signer read first. After a rank fails,
+    // both paths should open only the remaining rank reads and delivery.
+    if (reads === 1) failAt("shared open");
+    if (rankFailureRead) failAt(replayOpens[reads - rankFailureRead - 1]);
+  };
+  const identity = storage.contextRead.identity;
+  storage.contextRead.identity = async tx => {
+    identityReads++;
+    failAt("identity");
+    const record = await identity(tx);
+    return {
+      storeId: record.storeId,
+      get cursorKey() {
+        failAt("token load", "storage_error");
+        return record.cursorKey;
+      },
+    };
+  };
+  for (const [port, method, point] of [
+    [storage.lexical, "lexical", "memory rank"],
+    [storage.raw, "raw", "raw rank"],
+    [storage.documentCardCandidates, "lexical", "card rank"],
+    [storage.fence, "readVisibleRaw", "delivery"],
+  ]) {
+    const call = port[method].bind(port);
+    port[method] = (...args) => {
+      failAt(point, point === "delivery" ? "storage_error" : "storage_busy");
+      return call(...args);
+    };
+  }
+  return { ...fixture, failures, identityReads: () => identityReads };
+}
+
+test("signed find keeps the memory cursor when raw rank and the next read open fail", async () => {
+  const sequence = ["raw rank", "replay open 1"];
+  const before = sequencedFaults(sequence);
+  const after = sequencedFaults(sequence, before.identity);
+  const expected = await legacyFind(before.deps)(scope, query, firstPage);
+  assert.equal(expected.layers.memory.status, "ok");
+  assert.equal(typeof expected.layers.memory.nextCursor, "string");
+  assert.deepEqual(expected.layers.raw, unavailable("storage_busy"));
+  assert.deepEqual(expected.layers.card, unavailable("storage_busy"));
+  assert.deepEqual(before.failures, sequence);
+
+  assertParity(await findMethod(after.deps)(scope, query, firstPage), expected);
+  assert.deepEqual(after.failures, sequence);
+  assert.equal(after.identityReads(), 1);
+});
+
+test("find matches the recorded base outputs for ordered fault pairs", async () => {
+  const sequences = faultPoints.flatMap(first => faultPoints.filter(second => second !== first)
+    .map(second => [first, second]));
+  // A rank failure makes multiple replay opens reachable in the same call.
+  for (const [index, first] of replayOpens.entries()) {
+    for (const second of replayOpens.slice(index + 1)) sequences.push(["memory rank", first, second]);
+  }
+  const reference = [];
+  for (const sequence of sequences) {
+    const before = sequencedFaults(sequence);
+    const expected = await legacyFind(before.deps)(scope, query, firstPage);
+    reference.push({ sequence, expected, identity: before.identity, failures: before.failures });
+  }
+  assert.equal(reference.length, 93);
+  assert.equal(reference.filter(({ failures }) => failures.length > 1).length, 14);
+  for (const { sequence, expected, identity, failures } of reference) {
+    const after = sequencedFaults(sequence, identity);
+    const message = sequence.join(" then ");
+    assertParity(await findMethod(after.deps)(scope, query, firstPage), expected, message);
+    assert.deepEqual(after.failures, failures, message);
+  }
+});
+
+test("find reports an empty memory rank whose transaction rejects after the callback", async () => {
+  for (const request of [{ ...options, kinds: ["memory"] }, { ...firstPage, kinds: ["memory"] }]) {
+    async function run(find) {
+      const { deps, storage, hooks } = findFixture({ semantic: false, count: 0 });
+      const read = storage.uow.run.bind(storage.uow);
+      let ranked = false;
+      let failed = false;
+      hooks.afterLexical = () => { ranked = true; };
+      storage.uow.run = async (...args) => {
+        const result = await read(...args);
+        if (ranked && !failed) {
+          failed = true;
+          throw new CoreError("storage_busy");
+        }
+        return result;
+      };
+      const result = await find(deps)(scope, query, request);
+      assert.ok(failed);
+      return result;
+    }
+    const expected = await run(legacyFind);
+    assert.deepEqual(expected.layers.memory, request.cursors === undefined
+      ? { status: "unavailable", count: 0, code: "storage_busy" }
+      : unavailable("storage_busy"));
+    assertParity(await run(findMethod), expected);
+  }
 });
 
 test("find authenticates an older host's continuation against the ranking snapshot", async () => {

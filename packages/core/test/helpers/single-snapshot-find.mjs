@@ -196,12 +196,12 @@ export function testSingleSnapshotFind(open, label, { createMemoryService, Adapt
         assert.ok(!aborts.has(tx), "delivery uses a valid transaction");
         return storage.fence.assertVisible(tx, ...args);
       } } };
-      const readCount = storage.documentCardCandidates ? 5 : 4;
+      const readCount = storage.documentCardCandidates ? 3 : 2;
       const page = await compare(failed, vector, countReads(failed))("find", readCount, scope, query, options);
       assert.deepEqual(page.layers.raw, status("storage_busy"));
       assert.equal(page.layers.memory.count, 2);
       if (storage.documentCardCandidates) assert.equal(page.layers.card.count, 2);
-      const unpaged = await compare(failed, vector, countReads(failed))("find", readCount - 1, scope, query,
+      const unpaged = await compare(failed, vector, countReads(failed))("find", readCount, scope, query,
         { kinds, limit: 2 });
       assert.deepEqual(unpaged.layers.raw, { status: "unavailable", count: 0, code: "storage_busy" });
 
@@ -209,7 +209,7 @@ export function testSingleSnapshotFind(open, label, { createMemoryService, Adapt
         findMemory: { async stateToken() { throw new AdapterError("storage_error"); } },
       } };
       const combined = await compare(twoFailures, vector, countReads(twoFailures))("find",
-        storage.documentCardCandidates ? 5 : 3, scope, query, options);
+        storage.documentCardCandidates ? 4 : 2, scope, query, options);
       assert.deepEqual(combined.layers.memory, status("storage_error"));
       assert.deepEqual(combined.layers.raw, status("storage_busy"));
 
