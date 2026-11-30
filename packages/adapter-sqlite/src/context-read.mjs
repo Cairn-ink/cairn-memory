@@ -181,6 +181,13 @@ function cardVectorNorm(vector) {
   return Math.sqrt(sum);
 }
 
+/** @param {Parameters<typeof decodeCardVector>[0]} bytes @param {number} dimensions */
+function usableCardVector(bytes, dimensions) {
+  const vector = decodeCardVector(bytes, dimensions);
+  const norm = vector ? cardVectorNorm(vector) : 0;
+  return vector && norm && Number.isFinite(norm) ? { vector, norm } : undefined;
+}
+
 /** @param {Match} a @param {Match} b */
 function cardVectorOrder(a, b) {
   const timeOrder = a.updatedAtUs === b.updatedAtUs ? 0 : a.updatedAtUs < b.updatedAtUs ? 1 : -1;
@@ -273,16 +280,14 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
           eligible += visible.length;
           for (const { ref: { id }, contentHash, revision, bodyRevision, updatedAtUs, bytes } of visible) {
             if (stopped()) return incompleteCardVectors();
-            const vector = decodeCardVector(bytes, dimensions);
-            if (!vector) continue;
-            const vectorNorm = cardVectorNorm(vector);
-            if (!vectorNorm || !Number.isFinite(vectorNorm)) continue;
+            const usable = usableCardVector(bytes, dimensions);
+            if (!usable) continue;
             const row = { ref: { type: /** @type {const} */ ("card"), scope, id, revision, bodyRevision },
-              updatedAtUs, vector, norm: vectorNorm };
+              updatedAtUs, ...usable };
             score(row);
             if (vectors) {
               const vectorKey = JSON.stringify([namespace, id, contentHash, model]);
-              cacheBytes += vector.byteLength + vectorKey.length * 2 + 256;
+              cacheBytes += usable.vector.byteLength + vectorKey.length * 2 + 256;
               if (cacheBytes > maxCardVectorCacheBytes) vectors = undefined;
               else vectors.set(vectorKey, row);
             }
@@ -300,10 +305,44 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
     return stopped() ? incompleteCardVectors() : { rows, coverage: { eligible, embedded, complete: embedded === eligible } };
   }
 
+  /** @type {NonNullable<ContextReadStore["cardVectorsStored"]>} */
+  async function targetStored(tx, { owner, namespaces }, options) {
+    const stopped = contextDeadline(options, monotonicMs);
+    const { model, dimensions } = options.target ?? {};
+    if (!tx.readOnly || !model || !dimensions || stopped()) return false;
+    for (const namespace of namespaces) {
+      const scope = { owner, namespace };
+      let after = "";
+      while (!stopped()) {
+        const rows = await port(tx, owner, {}, db => db.prepare(`SELECT c.id, v.vector
+          FROM cairn_document_card_vectors v JOIN cairn_document_cards c
+            ON (c.owner_id, c.namespace_key, c.id) = (v.owner_id, v.namespace_key, v.card_id)
+          WHERE v.owner_id = ? AND v.namespace_key = ? AND v.card_id > ?
+            AND v.model = ? AND v.dimensions = ? AND v.text_version = ?
+            AND c.state = 'active' AND v.content_hash = c.content_hash
+          ORDER BY v.card_id LIMIT ?`).all(...scopeKey(scope), after, model, dimensions,
+          DOCUMENT_CARD_SEARCH_TEXT_VERSION, cardVectorPageSize));
+        for (const row of rows) {
+          if (stopped()) return false;
+          after = String(row.id);
+          if (!usableCardVector(row.vector, dimensions)) continue;
+          const ref = { type: /** @type {const} */ ("card"), namespace, id: after };
+          const visible = await visibleSqliteCardRows(loadCards, tx, scope, [{ ref }], stopped, true);
+          if (stopped()) return false;
+          if (visible.rows.length > 0) return true;
+        }
+        if (rows.length < cardVectorPageSize) break;
+      }
+    }
+    return false;
+  }
+
   return {
     cardVector,
     /** @type {NonNullable<ContextReadStore["cardVectorsStored"]>} */
-    async cardVectorsStored(tx, { owner, namespaces }, options) {
+    async cardVectorsStored(tx, readSet, options) {
+      if (options.target) return targetStored(tx, readSet, options);
+      const { owner, namespaces } = readSet;
       const stopped = contextDeadline(options, monotonicMs);
       if (stopped()) return false;
       return port(tx, owner, {}, db => {

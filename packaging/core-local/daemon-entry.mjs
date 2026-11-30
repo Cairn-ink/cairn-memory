@@ -1,6 +1,8 @@
 import { createConnection } from 'node:net';
 import { spawn } from 'node:child_process';
 import { randomInt } from 'node:crypto';
+import { join } from 'node:path';
+import { clearTimeout, setTimeout } from 'node:timers';
 import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
 import { once } from 'node:events';
@@ -9,8 +11,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { runForwarder } from '../../adapters/mcp/local-forwarder.mjs';
 import { assertStore, assertStoreLocation, canonical, createIdentity, selectedEnvironment } from '../../adapters/mcp/local-daemon-identity.mjs';
 import { checkedEntry, endpointPaths, identityKey, readPrivate, refuse, retryMetadata, runtimeDirectory } from '../../adapters/mcp/local-daemon-state.mjs';
-import { takeOver } from '../../adapters/mcp/local-daemon-liveness.mjs';
+import { localProcessIdentity, startAwareAlive, takeOver } from '../../adapters/mcp/local-daemon-liveness.mjs';
 import { authenticateClient, frameGuard, queuedBytes, requestLedger } from '../../adapters/mcp/local-daemon-wire.mjs';
+import { withFileLock } from '../../integrations/client/file-lock.mjs';
+import { checkedPath, privateRead, privateWrite } from '../../integrations/client/private-state.mjs';
 import { assertActiveAuthority, managedGeneration } from './daemon-authority.mjs';
 import { serveStdio } from './host.mjs';
 import { documentCardsReady, localModelKey } from './provider-config.mjs';
@@ -100,9 +104,45 @@ async function forwardStdio(args, connect) {
   }
 }
 
-async function serveDirect(options, readKey) {
+function sweepCallbacks(store, scope, { model, dimensions }) {
+  const name = join(store.maintenance, 'card-vectors-' + store.dev + '-' + store.ino);
+  const binding = JSON.stringify([scope.owner, scope.namespace, model, dimensions]);
+  return {
+    now: () => performance.now(), wallTime: () => Date.now(), jitter: () => Math.random(),
+    schedule(work, ms) {
+      const timer = setTimeout(work, ms);
+      timer.unref();
+      return () => clearTimeout(timer);
+    },
+    async withState({ deadline, signal }, work) {
+      const lock = name + '.lock', file = name + '.json';
+      const owner = process.platform === 'linux' ? localProcessIdentity() : undefined;
+      await checkedPath(store.maintenance, { directory: true });
+      return withFileLock(lock, async () => {
+        const raw = await privateRead(file, { missing: true });
+        const stored = raw === undefined ? null : JSON.parse(raw);
+        const reset = { after: null, failures: 0, nextAt: 0 };
+        const state = stored?.binding === binding ? stored : reset;
+        if (!Number.isSafeInteger(state.failures) || state.failures < 0 || state.failures > 7 ||
+            !Number.isSafeInteger(state.nextAt) || state.nextAt < 0 ||
+            (state.after !== null && (state.after?.namespace !== scope.namespace ||
+              typeof state.after.id !== 'string' || !state.after.id || state.after.id.includes('\0')))) {
+          throw new Error('card_vector_sweep_state');
+        }
+        await work(state, next => privateWrite(file, JSON.stringify({ binding, ...next }) + '\n'));
+      }, { deadlineMs: deadline, timeoutMs: 25, pollMs: 5, signal,
+        ...(owner && { context: owner, isAlive: (_pid, lockOwner) => startAwareAlive(lockOwner, owner),
+          validateOwner: lockOwner => { startAwareAlive(lockOwner, owner); } }),
+        validatePath: path => checkedPath(path, { missing: true }),
+        read: path => privateRead(path, { missing: true }),
+      });
+    },
+  };
+}
+
+async function serveDirect(options, readKey, v2 = false) {
   const generation = managedGeneration();
-  const store = await assertActiveAuthority(generation, options);
+  const store = await assertActiveAuthority(generation, options, { modelConsent: v2 });
   const authorize = async () => {
     const current = await assertActiveAuthority(generation, options, { modelConsent: !!readKey });
     if (current.dev !== store.dev || current.ino !== store.ino || (readKey && !current.modelConsentVersion)) {
@@ -110,6 +150,19 @@ async function serveDirect(options, readKey) {
     }
   };
   if (readKey) options.provider = { readKey, owner: options.owner, authorize, request: fetch };
+  if (readKey && v2 && store.modelConsentVersion === 2) {
+    const scope = { owner: options.owner,
+      namespace: options.project === undefined ? 'personal\0' : 'project\0' + options.project };
+    options.provider.authorizeV2 = async () => {
+      try {
+        const current = await assertActiveAuthority(generation, options, { modelConsent: true });
+        if (current.dev === store.dev && current.ino === store.ino && current.maintenance === store.maintenance &&
+            current.modelConsentVersion === 2 && readKey()) return;
+      } catch { /* Uncertain local authority cannot authorize a POST. */ }
+      throw refuse('card_vector_dispatch_refused');
+    };
+    options.provider.sweep = { scope, callbacks: target => sweepCallbacks(store, scope, target) };
+  }
   const controller = new AbortController();
   const stop = () => controller.abort();
   const shared = {
@@ -166,7 +219,7 @@ export async function serveManaged(args, options) {
     if (modelConsentVersion && !documentCardsReady) throw refuse('daemon_configuration');
     const readKey = () => localModelKey(process.env);
     const keyed = modelConsentVersion > 0 && !!readKey();
-    if (process.platform === 'darwin' || keyed) return await serveDirect(options, keyed ? readKey : undefined);
+    if (process.platform === 'darwin' || keyed) return await serveDirect(options, keyed ? readKey : undefined, keyed && modelConsentVersion === 2);
     if (skipped) {
       process.stderr.write('cairn_daemon_fallback:' + skipped + '\n');
       return await serveDirect(options);

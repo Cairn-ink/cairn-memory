@@ -36,6 +36,7 @@ export async function serveStdio(input, output, options, { shared, closed = () =
         continue;
       }
       if (request?.jsonrpc !== '2.0' || request.id === undefined) continue;
+      let toolReply = false;
       const reply = { jsonrpc: '2.0', id: request.id };
       switch (request.method) {
         case 'initialize': {
@@ -65,19 +66,23 @@ export async function serveStdio(input, output, options, { shared, closed = () =
           const error = toolInputError(tool, args);
           if (scope && !error) {
             try {
-              const release = await shared?.enter?.();
-              let result;
+              const finish = runtime?.sweep?.enter();
               try {
+                const release = await shared?.enter?.();
+                let result;
+                try {
+                  await shared?.authorize();
+                  if (closed()) break;
+                  runtime = shared ? await openLocalService(options, shared) : runtime ?? await openLocalService(options);
+                  if (closed()) break;
+                  result = await callTool(runtime.service, scope, handles, tool.name, args, shared?.checkpointForget, runtime.recall);
+                } finally {
+                  await release?.(result !== undefined && tool.name === 'forget_memory');
+                }
                 await shared?.authorize();
-                if (closed()) break;
-                runtime = shared ? await openLocalService(options, shared) : runtime ?? await openLocalService(options);
-                if (closed()) break;
-                result = await callTool(runtime.service, scope, handles, tool.name, args, shared?.checkpointForget, runtime.recall);
-              } finally {
-                await release?.(result !== undefined && tool.name === 'forget_memory');
-              }
-              await shared?.authorize();
-              reply.result = result;
+                reply.result = result;
+                toolReply = true;
+              } finally { finish?.(); }
             } catch {
               reply.error = rpcError(-32603, 'Internal error');
             }
@@ -90,6 +95,7 @@ export async function serveStdio(input, output, options, { shared, closed = () =
           reply.error = rpcError(-32601, 'Method not found');
       }
       send(reply);
+      if (toolReply && !closed()) runtime?.sweep?.afterReply();
     }
   } finally {
     handles.close();

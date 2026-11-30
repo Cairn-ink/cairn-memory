@@ -5,6 +5,7 @@ import { findCandidatesMethod } from '../../packages/core/src/service/context-re
 import { readContextMethod } from '../../packages/core/src/service/context-read.mjs';
 import { createMemoryService } from '../../packages/core/src/service/index.mjs';
 import { inspectRecallEvidence } from '../../packages/core/src/service/inspect.mjs';
+import { createCardVectorSweep } from './card-vector-sweep.mjs';
 import tokenizer from './vendor/tiktoken/tiktoken.cjs';
 import { createLocalProvider, localClock } from './local-provider.mjs';
 import { documentCardsReady } from './provider-config.mjs';
@@ -33,7 +34,7 @@ export async function openStorage(database, localAuthority, { model = null, embe
     };
     const { vector: _vector, ...lexicalStorage } = storage;
     const service = createMemoryService({
-      // Only recall adds query embedding dispatch to the installed tools.
+      // Use the baseline lexical service for every installed tool except the v2 pair.
       storage: provider ? { ...lexicalStorage, capabilities: { ...storage.capabilities, semanticRetrieval: false } } : storage,
       ...ports, config,
       ...(config.documentCards && { documentCardSessionKey: ({ client, sessionId }) =>
@@ -70,7 +71,35 @@ export async function openStorage(database, localAuthority, { model = null, embe
         inspect: inspectRecallEvidence.bind(null, storage),
       };
     }
-    return { service, storage, recall, async close() {
+    let sweep;
+    if (provider?.sweep && ports.embedV2 && storage.contextRead?.cardVectorsStored && storage.contextRead.cardVector &&
+        storage.documentCards?.embeddingBacklog && storage.documentCards.putEmbedding) {
+      const { owner, authorizeV2 } = provider;
+      const scope = provider.sweep.scope;
+      const { clock, gate, embedder: { model, dimensions } } = ports;
+      const target = { model, dimensions };
+      const checkPause = async ({ signal, deadlineAtMs }) => storage.uow.run(owner,
+        { readOnly: true, pauseLock: true }, async tx => {
+          signal.throwIfAborted();
+          if (clock.monotonicMs() >= deadlineAtMs) throw new CoreError('model_timeout');
+          if ((await storage.pause.get(tx, owner)).paused) throw new CoreError('capture_paused');
+        });
+      const embed = (texts, options) => ports.embedV2(texts, options, checkPause);
+      const embedQuery = { async embedQuery(requestOwner, query, options) {
+        await gate.assertOpen(requestOwner);
+        const [vector] = await embed([query], options);
+        return { vector, model };
+      } };
+      const { findCandidates, findForAssembly, startAssemblyEmbedding } =
+        findCandidatesMethod({ storage, clock, gate, embedQuery, cardQueryTarget: target });
+      service.findCandidates = findCandidates;
+      service.readContext = readContextMethod({ storage, clock, find: findForAssembly,
+        startEmbedding: startAssemblyEmbedding, fetch: fetchForAssembly(storage), counter: { count: countTokens }, format: formatBlock });
+      sweep = createCardVectorSweep({ ...provider.sweep.callbacks(target), scope, target, cards: storage.documentCards,
+        uow: storage.uow, pause: storage.pause, authorize: authorizeV2, embed });
+    }
+    return { service, storage, recall, sweep, async close() {
+      await sweep?.close();
       try { encoding.free(); } finally { await storage.close(); }
     } };
   } catch (error) {

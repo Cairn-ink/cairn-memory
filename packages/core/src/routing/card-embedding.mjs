@@ -43,9 +43,11 @@ function compareNamespace(a, b) {
  * @param {(scope: Scope, candidates: Card[]) => Promise<Card[]>} missingVisible
  * @returns {ReturnType<NonNullable<DocumentCardStore["embeddingBacklog"]>>}
  */
-export async function collectCardEmbeddingBacklog({ owner, namespaces }, { model, dimensions, limit, after }, page, missingVisible) {
+export async function collectCardEmbeddingBacklog({ owner, namespaces }, { model, dimensions, limit, after, onlyCardIds }, page, missingVisible) {
   validateCardEmbeddingTarget(model, dimensions);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit >= Number.MAX_SAFE_INTEGER ||
+      (onlyCardIds !== undefined && (!Array.isArray(onlyCardIds) || onlyCardIds.length > Math.min(8, limit) ||
+        onlyCardIds.some(id => !isWellFormedText(id) || !id || id.includes("\0")))) ||
       (after != null && (!namespaces.includes(after.namespace) || !isWellFormedText(after.id) ||
         !after.id || after.id.includes("\0")))) {
     throw new CoreError("invalid_input");

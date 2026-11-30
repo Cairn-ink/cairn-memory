@@ -339,13 +339,13 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
       if (receipt && action !== 'confirm-activation') throw refuse('cutover_activation_pending');
       if (releaseAction) {
         const { activationModelConfigured, assertSupportedLegacyContents, checkActivationClients,
-          recordProviderConsent } = await import('./local-cutover-release.mjs');
+          recordProviderConsent, showProviderDisclosure } = await import('./local-cutover-release.mjs');
         const model = await activationModelConfigured(root, descriptor, env, requestModel);
         assertSourceContents = path => assertSupportedLegacyContents(path, { keyless: !model.keyed });
         if (action === 'prepare-activation') {
           await checkActivationClients({ root, descriptor, env, context });
           if (model.recordConsent) {
-            context.write(context.t('local_privacy'));
+            showProviderDisclosure(context, true);
             consent = recordProviderConsent;
           }
         } else if (migration?.state !== 'verified') throw refuse('cutover_capture_not_verified');
@@ -385,7 +385,7 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
       }
       try {
         const result = await prepare(root, descriptor, maintenance, env, onCheckpoint, onMigrationCheckpoint, assertSourceContents);
-        await consent?.(root, descriptor);
+        await consent?.(root, descriptor, context);
         return result;
       } catch (error) {
         if (rejectedLegacyContents(error)) await abort(root, descriptor, maintenance, onCheckpoint);

@@ -231,18 +231,20 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
   /** @type {Pick<DocumentCardStore<StoredDocumentCardRecord>, "embeddingBacklog" | "putEmbedding">} */
   const embeddings = {
     embeddingBacklog(tx, readSet, options) {
-      const { model, dimensions } = options;
-      return collectCardEmbeddingBacklog(readSet, options, (scope, after, count) =>
-        access(tx, scope, {}, db => db.prepare(`SELECT c.id, c.title, c.body, c.content_hash, c.body_revision, v.vector
+      const { model, dimensions, onlyCardIds } = options;
+      const ids = onlyCardIds ?? [];
+      return collectCardEmbeddingBacklog(readSet, options, (scope, after, count) => {
+        const restrictIds = onlyCardIds !== undefined ? `AND c.id IN (${ids.map(() => "?").join(", ")})` : "";
+        return access(tx, scope, {}, db => db.prepare(`SELECT c.id, c.title, c.body, c.content_hash, c.body_revision, v.vector
           FROM cairn_document_cards c LEFT JOIN cairn_document_card_vectors v
             ON (v.owner_id, v.namespace_key, v.card_id) = (c.owner_id, c.namespace_key, c.id)
             AND v.model = ? AND v.text_version = ? AND v.content_hash = c.content_hash AND v.dimensions = ?
-          WHERE c.owner_id = ? AND c.namespace_key = ? AND c.state = 'active' AND c.id > ?
-          ORDER BY c.id LIMIT ?`).all(model, DOCUMENT_CARD_SEARCH_TEXT_VERSION, dimensions, ...scopeKey(scope), after, count)
+          WHERE c.owner_id = ? AND c.namespace_key = ? AND c.state = 'active' AND c.id > ? ${restrictIds}
+          ORDER BY c.id LIMIT ?`).all(model, DOCUMENT_CARD_SEARCH_TEXT_VERSION, dimensions, ...scopeKey(scope), after, ...ids, count)
           .map(row => ({ id: String(row.id), title: String(row.title), body: String(row.body),
             bodyRevision: Number(row.body_revision), contentHash: String(row.content_hash),
-            hasVector: usableCardEmbedding(decodeCardVector(row.vector, dimensions), dimensions) }))),
-      async (scope, examined) => {
+            hasVector: usableCardEmbedding(decodeCardVector(row.vector, dimensions), dimensions) })));
+      }, async (scope, examined) => {
         const candidates = examined.filter(row => !row.hasVector);
         if (!candidates.length) return candidates;
         const inputs = await visibilityInputs(tx, scope, candidates.map(({ id }) => ({ type: "card", id, namespace: scope.namespace })),

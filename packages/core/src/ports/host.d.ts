@@ -601,9 +601,12 @@ export interface ContextReadStore extends ReadIdentityPort {
   /** Whether this snapshot holds a vector for an active card in the read set, for any model and dimension,
    * at the current card search text version and the card's current content hash.
    * Core uses this local existence check before a card-only query embedding.
-   * cardVector checks visibility and payload withholding. A store with only withheld
-   * vectors can cause one unused query embedding. */
-  cardVectorsStored?(tx: Tx, readSet: ContextReadSet, options: CallOptions): Promise<boolean>;
+   * With a target, prove that at least one current vector for that model and
+   * dimension is usable, including vector decoding and payload visibility.
+   * Honor the call deadline and stop at the first usable vector. */
+  cardVectorsStored?(tx: Tx, readSet: ContextReadSet, options: CallOptions & {
+    target?: { model: string; dimensions: number };
+  }): Promise<boolean>;
   readonly raw?: ContextRawReadStore;
 }
 

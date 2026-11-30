@@ -101,9 +101,12 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }) {
     requireLocalLock(root);
     const { migration } = descriptor;
     const cutover = migration?.cutover;
-    if (descriptor.state !== 'installed' || descriptor.operation !== null || migration?.state !== 'verified' ||
-        cutover?.aborting !== false || cutover.reclaiming || !cutoverId(cutover.id) || !cutoverId(cutover.attemptId) ||
-        !Object.values(descriptor.clients).some(Boolean)) throw foreign();
+    const installed = descriptor.state === 'installed' && descriptor.operation === null &&
+      Object.values(descriptor.clients).some(Boolean);
+    const detached = descriptor.state === 'uninstalled' && descriptor.operation === null ||
+      descriptor.state === 'pending' && descriptor.operation?.kind === 'setup';
+    if ((!installed && !detached) || migration?.state !== 'verified' ||
+        cutover?.aborting !== false || cutover.reclaiming || !cutoverId(cutover.id) || !cutoverId(cutover.attemptId)) throw foreign();
     if (!validPath(root) || await canonicalPath(root) !== root) throw unsafe();
     const maintenance = maintenanceFor(root, cutover.id);
     if (!await ownedDirectory(maintenance, { missing: true, key: 'local_sqlite_v10_unsafe_path' }) ||
@@ -128,7 +131,6 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }) {
     const binding = { version: 1, activation: cutover.attemptId, storeId: expectedStoreId, target: receipt.target };
     const fence = text({ ...binding, operation: 'sqlite-v9-to-v10' });
     const priorFence = await privateRead(fencePath, { missing: true });
-    if (priorFence !== undefined && priorFence !== fence) throw busy('cutover_repair_in_progress');
     const rawJournal = await privateRead(journalPath, { missing: true });
     let journal = readJournal(rawJournal, binding, backups, backupFor);
     const { inspectSqliteUpgradeStore, upgradeSqliteStore, verifySqliteUpgradeBackup } = await cutoverImport('upgrade');
@@ -139,6 +141,13 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }) {
       if (current === undefined) return;
       if (current !== fence) throw busy('cutover_repair_changed');
       await privateRemove(fencePath);
+    }
+
+    if (priorFence !== undefined && priorFence !== fence) {
+      if ((!journal || journal.phase === 'complete') && inspectSqliteUpgradeStore({ path, expectedStoreId }) === 10) {
+        return { version: 10 };
+      }
+      throw busy('cutover_repair_in_progress');
     }
 
     if (journal?.phase === 'complete') {

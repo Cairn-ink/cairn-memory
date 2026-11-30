@@ -10,18 +10,19 @@ import { maintenanceFor } from './local-cutover-reclaim.mjs';
 import { finishCaptureSetup } from './local-capture.mjs';
 import { repairActiveCapture } from './local-cutover-capture-repair.mjs';
 import { readActivation } from './local-cutover-retirement.mjs';
+import { activationModelConfigured, recordProviderConsent, showProviderDisclosure } from './local-cutover-release.mjs';
+import { upgradeLocalCardVectors } from './local-card-vector-upgrade.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 
 const clients = ['claude', 'codex'];
 const label = client => client === 'claude' ? 'Claude Code' : 'Codex';
 const recovery = () => new SetupError('local_recovery_required', 2);
 
-export async function repairActiveLocal(options, selection, detection, context) {
+export async function repairActiveLocal(options, selection, detection, context, requestModel = false) {
   const { root, descriptor, destinations, states } = detection;
   const { env, runClaude, inspection, t, write, progress = {} } = context;
   const selected = clients.filter(client => descriptor.clients[client] && (!selection.client || selection.client === client));
-  write(t('local_privacy'));
-  if (!selected.length) { write(t('local_done')); return 0; }
+  if (!selected.length) { showProviderDisclosure(context, false); write(t('local_done')); return 0; }
   progress.localOperation = true;
   progress.localAction = 'setup';
   return withLocalLock(root, async onChild => {
@@ -33,8 +34,25 @@ export async function repairActiveLocal(options, selection, detection, context) 
     const maintenance = maintenanceFor(root, migration.cutover.id);
     const intentPath = join(maintenance, 'repair.json');
     const { privateRead, privateWrite, privateRemove } = await cutoverImport('state');
-    const intentText = await privateRead(intentPath, { missing: true });
     const old = migration.targetEngineId;
+    const manifest = await readBundledCoreLocal();
+    const install = async (preferred = old, references = [old]) => {
+      try {
+        return await installEngine({ root, node: process.execPath,
+          engineId: engineBaseId(preferred) === manifest.engineId ? preferred : manifest.engineId,
+          candidate: true, references, env, write, t,
+          onChild: ({ kind, pid }) => onChild(kind === 'npm' ? pid : null) });
+      } finally { await onChild(null); }
+    };
+    const { recordConsent } = await activationModelConfigured(root, current, env, requestModel);
+    showProviderDisclosure(context, recordConsent);
+    let installed;
+    if (recordConsent) {
+      installed = await install();
+      await upgradeLocalCardVectors(root, current, context);
+    }
+
+    const intentText = await privateRead(intentPath, { missing: true });
     const intent = intentText === undefined ? null : JSON.parse(intentText);
     if (intent?.operation === 'sqlite-v9-to-v10') {
       const { cutover } = migration;
@@ -48,13 +66,7 @@ export async function repairActiveLocal(options, selection, detection, context) 
         !coreLocalEngineIdPattern.test(intent.from) || !coreLocalEngineIdPattern.test(intent.to) ||
         (intent.from !== old && intent.to !== old))) throw recovery();
 
-    const manifest = await readBundledCoreLocal();
-    let installed;
-    try {
-      installed = await installEngine({ root, node: process.execPath, engineId: engineBaseId(intent?.to ?? old) === manifest.engineId ? (intent?.to ?? old) : manifest.engineId,
-        candidate: true, references: [old, ...(intent ? [intent.from, intent.to] : [])], env, write, t,
-        onChild: ({ kind, pid }) => onChild(kind === 'npm' ? pid : null) });
-    } finally { await onChild(null); }
+    if (!installed || intent) installed = await install(intent?.to, [old, ...(intent ? [intent.from, intent.to] : [])]);
     progress.local_engine = true;
     const next = installed.engineId;
     const switchGeneration = next !== old || intent !== null || current.node !== process.execPath;
@@ -85,7 +97,7 @@ export async function repairActiveLocal(options, selection, detection, context) 
     }
     if (switchGeneration && manual) return 1;
     const capture = await repairActiveCapture(root, maintenance, current, next, repairing, selected, options, { ...context, onChild });
-    if (switchGeneration && capture.some(outcome => outcome.failed)) return finishCaptureSetup(capture, context);
+    if ((switchGeneration || recordConsent) && capture.some(outcome => outcome.failed)) return finishCaptureSetup(capture, context);
     if (switchGeneration && current.engine?.id === old) {
       current.engine = { ...current.engine, id: next, sha256: installed.sha256 };
       for (const receipt of Object.values(current.clients)) if (receipt) {
@@ -94,6 +106,7 @@ export async function repairActiveLocal(options, selection, detection, context) 
     }
     current.node = process.execPath;
     migration.targetEngineId = next;
+    if (recordConsent && !manual) await recordProviderConsent(root, current, context);
     await writeDescriptor(root, current);
     if (switchGeneration) {
       await privateRemove(intentPath);

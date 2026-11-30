@@ -326,7 +326,7 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
   return {
     visibilityInputs,
     async embeddingBacklog(tx, readSet, options) {
-      const { model, dimensions } = options;
+      const { model, dimensions, onlyCardIds } = options;
       /** @type {Map<Scope["namespace"], string[]>} */
       const orderedIds = new Map();
       return port.read(tx, readSet, getState => collectCardEmbeddingBacklog(readSet, options,
@@ -335,7 +335,7 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
           if (!entries) return [];
           let ids = orderedIds.get(scope.namespace);
           if (!ids) {
-            ids = [...entries].filter(([, entry]) => entry.card).map(([id]) => id).sort(compareUtf8);
+            ids = [...new Set(onlyCardIds ?? entries.keys())].filter(id => entries.get(id)?.card).sort(compareUtf8);
             orderedIds.set(scope.namespace, ids);
           }
           const start = ids.findIndex(id => compareUtf8(id, after) > 0);

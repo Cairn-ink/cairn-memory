@@ -6,7 +6,7 @@ export const daemonImports = {
   },
   'packaging/core-local/daemon-entry.mjs': {
     builtins: { net: 'createConnection', child_process: 'spawn', crypto: 'randomInt', url: 'fileURLToPath',
-      events: 'once', perf_hooks: 'performance', 'timers/promises': 'setTimeout', stream: 'PassThrough' },
+      events: 'once', path: 'join', perf_hooks: 'performance', timers: 'clearTimeout setTimeout', 'timers/promises': 'setTimeout', stream: 'PassThrough' },
     globals: ['URL', 'fetch'], moduleURL: true,
     process: ['execPath', 'execArgv', 'stdin', 'stdout', 'stderr', 'exitCode', 'platform', 'once', 'off', 'env'],
   },

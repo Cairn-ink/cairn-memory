@@ -9,19 +9,20 @@ import { activeCutoverTarget } from './local-cutover-command.mjs';
 import { maintenanceFor } from './local-cutover-reclaim.mjs';
 import { assertTombstone } from './local-cutover-retirement.mjs';
 import { repairActiveCapture } from './local-cutover-capture-repair.mjs';
+import { activationModelConfigured, recordProviderConsent, showProviderDisclosure } from './local-cutover-release.mjs';
+import { upgradeLocalCardVectors } from './local-card-vector-upgrade.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 
 const clients = ['claude', 'codex'];
 const label = client => client === 'claude' ? 'Claude Code' : 'Codex';
 const recovery = () => new SetupError('local_recovery_required', 2);
 
-export async function reattachActiveLocal(options, selection, { root, descriptor, destinations, states }, context) {
+export async function reattachActiveLocal(options, selection, { root, descriptor, destinations, states }, context, requestModel = false) {
   const { write, t, interactive, prompt, env, runClaude, inspection, progress = {} } = context;
   const { documentCardsReady } = await cutoverImport('provider');
   if ((!documentCardsReady && Object.hasOwn(env, 'OPENAI_API_KEY')) || options.project !== undefined) {
     throw new SetupError('local_option_invalid', 2);
   }
-  write(t('local_privacy'));
   const selected = descriptor.operation?.clients ?? [];
   if (descriptor.operation) {
     if (descriptor.operation.kind !== 'setup' || (selection.client && selected.some(client => client !== selection.client)))
@@ -34,7 +35,7 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
     }
     selected.push(client);
   }
-  if (!selected.length) { write(t('local_done')); return 0; }
+  if (!selected.length) { showProviderDisclosure(context, false); write(t('local_done')); return 0; }
   for (const client of selected) {
     const checkpoint = descriptor.operation?.checkpoints[client];
     if (!states[client].available || states[client].localUnknown ||
@@ -52,6 +53,8 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
     await assertTombstone(database.path);
     const manifest = await readBundledCoreLocal();
     const old = migration.targetEngineId;
+    const { recordConsent } = await activationModelConfigured(root, current, env, requestModel);
+    showProviderDisclosure(context, recordConsent);
     let installed;
     try {
       installed = await installEngine({ root, node: process.execPath, candidate: true,
@@ -60,6 +63,7 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
     } finally { await onChild(null); }
     progress.local_engine = true;
     if (current.operation && (current.node !== process.execPath || installed.engineId !== old)) throw recovery();
+    if (recordConsent) await upgradeLocalCardVectors(root, current, context);
     // Only the setup checkpoint publishes intent. Both serving paths refuse
     // admission until the descriptor finishes reattachment.
     if (!current.operation) {
@@ -90,6 +94,7 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
     if (capture.some(outcome => outcome.failed)) return finishCaptureSetup(capture, context);
     if (await activeCutoverTarget(root, current) !== target) throw recovery();
     await assertTombstone(database.path);
+    if (recordConsent) await recordProviderConsent(root, current, context);
     current.state = 'installed';
     current.operation = null;
     current.installerVersion = context.installerVersion;
