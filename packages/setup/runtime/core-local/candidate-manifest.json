@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-d71ce60fc0ad73716cb4a5b6ba6bab868a9fcb32b18b0ad1433814bae477f4ab",
+  "engineId": "core-local-v1-4447bda9bf805507ca007d565a0483ac06ca2a57d6e3b9a693e926dea2ffcc98",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2956057,
-    "sha256": "35edf46555241ba81a434776537dcbfb90ac440d57abd30e6d06dc8c709b3746"
+    "bytes": 2956157,
+    "sha256": "9b624fc3c431d4bac2ce81b25ebd6f7f599d07708b913b59b4acddcd9f767bea"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -180,8 +180,8 @@
     "packages/core/src/service/signed-read-token.mjs": "33f3085097ffec7aa2795bef53fab2531e299da70980ff6f68fff65d61dcc075",
     "packages/core/src/service/writes.mjs": "3252abaa0b612aed7888ad309ba1759cabd844b3e74d463c3939f27c60398053",
     "packages/core/src/suppression-fact.mjs": "d45b707ba0430a37c016792a915d90962b337827b13694b0bb396003f77beb13",
-    "packages/core/src/topics/batch.mjs": "40ce06fe09e3011c6900fbb67b0de73f25a9a85683c5a82e62dfc2d8ac4973a5",
-    "packages/core/src/topics/cards.mjs": "23d9c201aaaa44a1516aecf880fcf2b4934d4b23fe3aba7f2935309f4f278ae5",
+    "packages/core/src/topics/batch.mjs": "28b2455580b06ad969cbf7af185c693f3ff660409e5ee80733fe98c2e9097542",
+    "packages/core/src/topics/cards.mjs": "7cd29bc83e7201f4489ecbe29abaa9110dd7d86958c0443d1ba711e26eccda10",
     "packages/core/src/topics/catalog.mjs": "17c6ae6be8b575fee1efbc3df38ef34da1c8daccf249640a8a6a8ab8efc7c586",
     "packages/core/src/topics/classify.mjs": "32de2f62d5e593aee9fcf01aa4576046ed31fbc8f148078eeff7ff9ff94e37c0",
     "packages/core/src/topics/generated/prompt.mjs": "ffbddf98b4d1f600eff1a48faa5ff5c088c4b025267793de73cacf17c2b616cf",
