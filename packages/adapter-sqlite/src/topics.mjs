@@ -259,8 +259,8 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
         const { guards, items, indexRevision } = placementInput(basedOn, proposal);
         const keys = scopeKey(scope);
         const visible = visibility(db, scope);
-        if (indexRevision !== index.start(db, tx) ||
-            guards.some(({ memoryId, revision }) => current(visible, memoryId)?.revision !== revision)) {
+        if (indexRevision !== index.start(db, tx)) throw new CoreError("topic_index_moved");
+        if (guards.some(({ memoryId, revision }) => current(visible, memoryId)?.revision !== revision)) {
           throw new CoreError("revision_conflict");
         }
 

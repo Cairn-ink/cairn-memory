@@ -74,7 +74,11 @@ async function runPendingBatch({ uow, scope, placement, memories, catalogLimit =
 
   try {
     const proposal = await classify(snapshot, catalogView, validateFresh);
-    const result = await uow.run(scope.owner, {}, (tx) => placement.applyPlacement(tx, scope, basedOn, proposal));
+    const result = await uow.run(scope.owner, {}, (tx) => placement.applyPlacement(tx, scope, basedOn, proposal))
+      .catch((error) => {
+        if (isCoreError(error) && error.code === 'topic_index_moved') indexMovedErrors.add(error);
+        throw error;
+      });
     return { status: 'applied', ...result };
   } catch (error) {
     if (!isCoreError(error)) throw error;
@@ -86,7 +90,7 @@ async function runPendingBatch({ uow, scope, placement, memories, catalogLimit =
           const conflict = await snapshotConflict(tx);
           if (conflict === 'revision_conflict') return;
           const ids = basedOn.memoryRevisions.map(({ memoryId }) => memoryId);
-          await placement.markFailed(tx, scope, ids, conflict ?? code);
+          await placement.markFailed(tx, scope, ids, code);
         });
       } catch {
         // A failed receipt write cannot replace the original error.

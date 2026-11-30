@@ -627,7 +627,7 @@ export function createPostgresTopicStore({
       const revisions = new Map(guards.map(({ memoryId, revision }) => [memoryId, revision]));
 
       return runOperation(tx, async (query, run) => {
-        if (await readIndexRevision(query, owner, run) !== indexRevision) throw new CoreError("revision_conflict");
+        if (await readIndexRevision(query, owner, run) !== indexRevision) throw new CoreError("topic_index_moved");
         const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
         const columns = visibility.candidateColumns([null]);
         const { rows: candidates } = await query(`
@@ -926,7 +926,7 @@ export function createPostgresTopicStore({
       const { indexRevision, items, hashes } = snapshotCardProposal(basedOn, proposal);
       const ids = [...hashes.keys()];
       return runOperation(tx, async (query, run) => {
-        if (await readIndexRevision(query, owner, run) !== indexRevision) throw new CoreError("revision_conflict");
+        if (await readIndexRevision(query, owner, run) !== indexRevision) throw new CoreError("topic_index_moved");
         await query(`SELECT c.id FROM document_cards c WHERE ${PERSONAL_CARD} AND c.id = ANY($2::text[])
           ORDER BY c.id COLLATE "C" FOR UPDATE OF c`, [owner, ids]);
         const visible = await readFileableCards(query, owner, ids);
