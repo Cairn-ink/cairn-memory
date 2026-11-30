@@ -11,6 +11,8 @@ import { readDescriptor, vectorArguments, withLocalLock, writeDescriptor } from 
 import { engineIdFor } from '../lib/local-engine.mjs';
 import { legacyFixture, linux, operator, setup } from './local-cutover-fix-support.mjs';
 
+const installerVersion = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version;
+
 async function unopenedInstall(t, version, relativePath) {
   const fixture = await legacyFixture(t);
   await unlink(fixture.database);
@@ -42,7 +44,7 @@ for (const [label, relativePath] of [['missing parent', 'external/store.sqlite']
     await stageEngineForReuse(fixture.root);
     assert.match(operator(fixture, [...setup, '--no-capture']), /Local memory setup complete/u);
     const descriptor = await readDescriptor(fixture.root);
-    assert.equal(descriptor.installerVersion, '0.7.0');
+    assert.equal(descriptor.installerVersion, installerVersion);
     assert.deepEqual({ ...descriptor.database }, { path: fixture.database, external: true });
     await assert.rejects(lstat(join(fixture.parent, 'external')), { code: 'ENOENT' });
 
@@ -99,7 +101,7 @@ async function reinstallWithoutCapture(fixture, options = []) {
 }
 
 async function installWithoutCaptureReceipt(t) {
-  const fixture = await unopenedInstall(t, '0.7.0');
+  const fixture = await unopenedInstall(t, installerVersion);
   await unlink(join(fixture.root, 'capture-settings.json'));
   return fixture;
 }
@@ -143,7 +145,7 @@ async function stageEngineForReuse(root) {
   const runtime = new URL('../runtime/engine/', import.meta.url);
   const manifestBytes = await readFile(new URL('manifest.json', runtime));
   const { package: engine } = JSON.parse(manifestBytes);
-  const id = engineIdFor('0.7.0', manifestBytes);
+  const id = engineIdFor(installerVersion, manifestBytes);
   const modules = join(root, 'engine', id, 'app', 'node_modules');
   await mkdir(modules, { recursive: true, mode: 0o700 });
   const archive = fileURLToPath(new URL(`${engine.name}-${engine.version}.tgz`, runtime));
@@ -197,7 +199,7 @@ for (const version of ['0.6.11', '0.6.12']) {
       assert.match(operator(fixture, setup), /Local memory setup complete/u);
       const descriptor = await readDescriptor(fixture.root);
       assert.equal(descriptor.state, 'installed');
-      assert.equal(descriptor.installerVersion, '0.7.0');
+      assert.equal(descriptor.installerVersion, installerVersion);
       assert.equal(descriptor.engine.id, engineId);
       assert.equal(descriptor.database.path, fixture.database);
       assert.equal((await captureSettings(fixture.root)).clients.claude.enabled, false);
