@@ -10,6 +10,7 @@ import { runtimeDirectory } from '../../../adapters/mcp/local-daemon-state.mjs';
 import { withWriteObserver } from '../../../integrations/client/private-state.mjs';
 import { stateLock } from '../../../integrations/client/state-lock.mjs';
 import { withStdio } from '../../../packaging/test/fixtures/local-host-wire-replay.mjs';
+import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
 import { verifySqliteUpgradeBackup } from '../../adapter-sqlite/src/schema/upgrade.mjs';
 import { upgradeLocalCardVectors } from '../lib/local-card-vector-upgrade.mjs';
 import { reclaimMaintenance } from '../lib/local-cutover-reclaim.mjs';
@@ -149,7 +150,18 @@ globalThis.fetch = () => {
 }
 
 test('packed setup upgrades an installed v9, verifies and prints the English backup, and preserves existing tools', supported, async t => {
-  const { withUpgradeInstallers } = await import('../../../tools/testing/local-cutover-upgrade.qualification.mjs');
+  // The qualification module creates its scratch under tmpdir() when first imported. On macOS that is a
+  // symlinked /var path, which the fixture-client guard refuses, so import it under a real-path workspace.
+  const workspace = createTestWorkspace(t);
+  const originalTmp = process.env.TMPDIR;
+  process.env.TMPDIR = workspace.path;
+  let withUpgradeInstallers;
+  try {
+    ({ withUpgradeInstallers } = await import('../../../tools/testing/local-cutover-upgrade.qualification.mjs'));
+  } finally {
+    if (originalTmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = originalTmp;
+  }
   await withUpgradeInstallers(async ({ baseline, candidate, testClients }) => {
     const f = testClients('v10-coordinator');
     unlinkSync(join(f.environment.PATH, 'codex'));
