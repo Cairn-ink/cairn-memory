@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { assemblyClock } from "@cairn-ink/conformance/context-assembly";
 import { FUSION_PRESETS, RRF_PRESETS } from "@cairn-ink/core";
 import { createMemoryService } from "@cairn-ink/core/service";
+import { readTokenSigner } from "../../core/src/service/context-read-tokens.mjs";
 import { createMemoryAdapter } from "../src/index.mjs";
 
 const scope = { owner: "owner", namespace: null };
@@ -74,7 +75,32 @@ test("with no card vectors the response matches the same request without the car
   assert.equal(probes, 1);
   assert.equal(actual.trace.effective, "hybrid");
   assert.equal(Object.hasOwn(actual.trace, "cardWeights"), false);
+  assert.equal(Object.hasOwn(actual.trace, "cardWeightsRule"), false);
   assert.equal(JSON.stringify(actual), JSON.stringify(baseline));
+});
+
+test("a semantic cursor with the previous card-weight binding is stale", async () => {
+  const { adapter, service, putCard, putMemory } = fixture();
+  await putCard("vector-match", "Seabird", queryEmbedding.vector);
+  await putMemory();
+  const { findCandidates } = service();
+  const input = { ...request, types: ["memory", "card"], limit: 1 };
+  const first = await findCandidates(readSet, input);
+  assert.ok(first.nextCursor);
+  assert.ok(first.trace.cardWeights);
+  assert.equal(first.trace.cardWeightsRule, "max-v1");
+
+  const identity = await adapter.uow.run(scope.owner, { readOnly: true }, tx => adapter.contextRead.identity(tx));
+  const signer = readTokenSigner(identity);
+  const token = await signer.decode("cursor", first.nextCursor);
+  const config = { family: first.trace.family, preset: first.trace.preset, embedder: null,
+    tokenizer: first.trace.tokenizer, representation: first.trace.representation };
+  const legacyBinding = await signer.bind("ranking-config",
+    [config, "hybrid", first.channels.semantic.state, first.trace.cardWeights]);
+  const legacyCursor = await signer.encode("cursor", { ...token, c: legacyBinding });
+
+  assert.equal((await findCandidates(readSet, { ...input, cursor: first.nextCursor })).items[0].rank, 2);
+  await assert.rejects(findCandidates(readSet, { ...input, cursor: legacyCursor }), { code: "cursor_stale" });
 });
 
 test("a cursor becomes stale when card weights drop out of an otherwise hybrid ranking", async () => {
