@@ -11,6 +11,8 @@ const retained = "linen valance";
 const rawMatches = RAW_PURGE_PAGE + 1;
 const ledgerMatches = LEDGER_SCRUB_PAGE + 1;
 const MiB = 1024 * 1024;
+// Each page case seeds more than 2,000 rows per table; slow shared runners need the margin.
+const pageTest = { ...migrationDbTest, timeout: 60_000 };
 
 async function seedPageRows(pool, owner) {
   // The first and last rows in each scan have unrelated text.
@@ -59,7 +61,7 @@ test("Postgres forget scan page sizes", () => {
   assert.equal(LEDGER_SCRUB_PAGE_BYTES, 16 * MiB);
 });
 
-test("Postgres text purge removes matches across Raw and ledger pages", migrationDbTest, async t => {
+test("Postgres text purge removes matches across Raw and ledger pages", pageTest, async t => {
   const f = await fixture(t);
   const before = await f.snapshot();
   assert.equal(before.raw.length, rawMatches + 2);
@@ -79,7 +81,7 @@ test("Postgres text purge removes matches across Raw and ledger pages", migratio
   })));
 });
 
-test("Postgres text purge rolls back earlier writes when a later ledger page times out", migrationDbTest, async t => {
+test("Postgres text purge rolls back earlier writes when a later ledger page times out", pageTest, async t => {
   const f = await fixture(t);
   const before = await f.snapshot();
   let ledgerPages = 0;

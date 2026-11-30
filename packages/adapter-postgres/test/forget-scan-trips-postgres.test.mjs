@@ -23,7 +23,8 @@ function counting(connection, counts) {
   };
 }
 
-test("one forget scans 2,000 Raw rows and 2,000 receipts in a fixed number of statements", migrationDbTest, async t => {
+test("one forget scans 2,000 Raw rows and 2,000 receipts in a fixed number of statements",
+  { ...migrationDbTest, timeout: 60_000 }, async t => {
   const { pool, source } = await migrationDatabase(t);
   const scope = { owner: randomUUID(), namespace: null };
   await pool.query("INSERT INTO users (id) VALUES ($1)", [scope.owner]);
