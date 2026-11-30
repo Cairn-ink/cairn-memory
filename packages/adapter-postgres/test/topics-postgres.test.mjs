@@ -303,7 +303,7 @@ test("Postgres title retirement and membership changes stale pages once; outcome
   const list = await store.read("list", one);
   assert.equal(catalog.indexRevision, initial + 2);
   assert.ok(catalog.nextCursor && list.nextCursor);
-  await assert.rejects(store.apply([z, source], plan, initial + 1), { code: "revision_conflict" });
+  await assert.rejects(store.apply([z, source], plan, initial + 1), { code: "topic_index_moved" });
   await assert.rejects(store.apply([a], [item(a, [], topic("ＡＬＰＨＡ"))]), { code: "moc_title_conflict" });
   await assert.rejects(store.apply([a, z], [item(a, [], topic("Transient")), item(z, ["absent"])]), { code: "not_found" });
 

@@ -149,7 +149,14 @@ export const TOPIC_CARD_CASES = [
     await ctx.harness.seedFact(ctx.owner, { ...store.scope, kind: "identity", origin: "forget",
       actionId: "forget-topic-source", memoryId: source.id });
     equal((await store.catalog()).items.find(({ id }) => id === child)?.title, null, "The existing L1 title changed");
-    await conflicts(ctx, () => store.apply([{ card, parentIds: [child] }], indexRevision));
+    await rejects(async () => {
+      const before = await readDump(ctx.harness);
+      try {
+        await store.apply([{ card, parentIds: [child] }], indexRevision);
+      } finally {
+        equal(await readDump(ctx.harness), before, "A rejected placement must leave the store unchanged");
+      }
+    }, "topic_index_moved");
   }),
   topicCardCase(4, "L2 and unknown parents both reject the whole batch", async (ctx) => {
     const store = setup(ctx);
@@ -352,8 +359,8 @@ export const TOPIC_CARD_CASES = [
         return { items: [{ cardId: card.id, parentIds: [] }] };
       },
     });
-    equal(stale, { status: "failed", error: { code: "revision_conflict", retryable: false } }, "Apply must reject the old index revision");
-    equal(await store.pending(), [], "An index-only failure must start the card retry cooldown");
+    equal(stale, { status: "failed", error: { code: "topic_index_moved", retryable: true } }, "Apply must reject the old index revision");
+    equal(await store.pending(), [guard(card)], "An index-only failure leaves the card immediately pending");
     await ctx.harness.advanceClock(3_600_000);
     equal(await store.pending(), [guard(card)], "The unchanged hash must become eligible after cooldown");
 

@@ -78,6 +78,6 @@ test("a Postgres owner write after the last freshness check writes the apply con
       await save("Concurrent memory");
       return abstain(snapshot);
     },
-  }), { status: "failed", error: { code: "revision_conflict", retryable: false } });
-  assert.deepEqual(await outcomes(), [{ status: "failed", code: "topic_index_moved" }]);
+  }), { status: "failed", error: { code: "topic_index_moved", retryable: true } });
+  assert.deepEqual(await outcomes(), []);
 });

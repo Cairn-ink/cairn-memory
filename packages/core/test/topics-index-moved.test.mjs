@@ -127,7 +127,7 @@ for (const [kind, batch] of [['memory', memoryBatch], ['card', cardBatch]]) {
       return proposalFor(snapshot);
     }), revisionConflict);
     assert.equal(h.applyCalls, 1);
-    assert.deepEqual(h.receipts, [{ ids: [h.id], code: 'topic_index_moved' }]);
+    assert.deepEqual(h.receipts, [{ ids: [h.id], code: 'revision_conflict' }]);
   });
 
   test(`${kind}: an external index error from the classifier writes a receipt with an unchanged index`, async () => {
@@ -161,7 +161,7 @@ for (const [kind, batch] of [['memory', memoryBatch], ['card', cardBatch]]) {
       h.moveIndex();
       throw new CoreError('provider_error');
     }), { status: 'failed', error: { code: 'provider_error', retryable: true } });
-    assert.deepEqual(h.receipts, [{ ids: [h.id], code: 'topic_index_moved' }]);
+    assert.deepEqual(h.receipts, [{ ids: [h.id], code: 'provider_error' }]);
 
     // Under the same index change, a freshness failure alone leaves no receipt.
     await assertStaleAttemptStaysPending(batch());
@@ -214,6 +214,6 @@ test('card: an invalid L2 parent followed by an index advance writes the legacy 
   const [state] = await harness.dump();
   const { cardFailures } = state.topics.find(({ namespace }) => namespace === scope.namespace);
   assert.deepEqual(cardFailures.map(([id, { code, attempts }]) => [id, code, attempts]), [
-    [card.id, 'topic_index_moved', 1],
+    [card.id, 'revision_conflict', 1],
   ]);
 });
