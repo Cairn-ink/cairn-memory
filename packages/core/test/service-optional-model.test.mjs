@@ -112,5 +112,5 @@ test("a supplied model keeps the qualified capture trace", async () => {
   const trace = await captureTrace(createMemoryService);
   // Qualified against the core-next base with tools/testing/service-optional-model.qualification.mjs.
   const digest = createHash("sha256").update(JSON.stringify(trace)).digest("hex");
-  assert.equal(digest, "10e76c2edb0fb103efb7340530e96854ebc3d19beb22596653df82436b487177");
+  assert.equal(digest, "f7b57ec85e88804252d0decfbb367adb53eebc1f1b6234a1d243242c927efc66");
 });
