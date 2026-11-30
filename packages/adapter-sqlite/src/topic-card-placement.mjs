@@ -1,4 +1,4 @@
-import { CoreError, ERROR_CODES, isErrorCode } from "@cairn-ink/core";
+import { CoreError, TOPIC_RETRYABLE_CODES, isErrorCode } from "@cairn-ink/core";
 import { contextEpochs } from "./context-read-state.mjs";
 import { cardWhere, decodeCard, readCardGeneration, readCardRow } from "./document-card-rows.mjs";
 import { placementArray, placementBatchLimit, validateLimit } from "./placement-input.mjs";
@@ -146,7 +146,7 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
               AND o.card_id = c.id AND o.content_hash = c.content_hash)
           ORDER BY c.created_at_ms, c.id`).all(...scopeKey(scope));
         return rows.flatMap(row => {
-          if (row.code !== null && (!isErrorCode(row.code) || ERROR_CODES[row.code] !== "retryable" ||
+          if (row.code !== null && (!isErrorCode(row.code) || !TOPIC_RETRYABLE_CODES.includes(row.code) ||
               Number(row.attempts) >= topicMaxAttempts || now() - Number(row.failed_at_ms) < topicRetryAfterMs)) return [];
           return load(row) ?? [];
         });

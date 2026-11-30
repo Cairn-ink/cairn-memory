@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   coalesceNewTopics, compareCatalogTopics, compareHostedTopicIds, compareHostedTopicMembers, compareHostedTopics,
-  compareSortKey, compareUnfiled, compareUtf8, CoreError, ERROR_CODES, hostedTopicListPage, hostedTopicMemberPage,
+  compareSortKey, compareUnfiled, compareUtf8, CoreError, TOPIC_RETRYABLE_CODES, hostedTopicListPage, hostedTopicMemberPage,
   isErrorCode, readUnfiledCursor, titleKey, unfiledDigestInput, unfiledPage, validHostedTopicId,
 } from "@cairn-ink/core";
 import { decodeJson } from "./memory-rows.mjs";
@@ -236,7 +236,7 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
           const memoryId = String(id);
           if (!visible(memoryId)) continue;
           const failure = failures.get(...keys, memoryId);
-          if (failure?.revision === revision && (!isErrorCode(failure.code) || ERROR_CODES[failure.code] !== "retryable" ||
+          if (failure?.revision === revision && (!isErrorCode(failure.code) || !TOPIC_RETRYABLE_CODES.includes(failure.code) ||
               Number(failure.attempts) >= topicMaxAttempts || (nowMs ??= now()) - Number(failure.failed_at_ms) < topicRetryAfterMs)) continue;
           result.push({ memoryId, revision: Number(revision) });
           if (result.length === limit) break;

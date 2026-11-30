@@ -27,6 +27,7 @@ export type ErrorCode =
   | "moc_title_conflict" | "topic_index_moved";
 
 export declare const ERROR_CODES: Readonly<Record<ErrorCode, ErrorKind>>;
+export declare const TOPIC_RETRYABLE_CODES: readonly ErrorCode[];
 
 /** The message is the code only. */
 export declare class CoreError extends Error {

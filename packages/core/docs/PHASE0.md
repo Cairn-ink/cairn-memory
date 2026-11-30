@@ -85,6 +85,10 @@ Each addendum is additive unless it says what it supersedes. Adapters written ag
 3. **TopicStore** replaces PlacementJournal under the `placement` capability. Titles read as null when any
    source is gone, forgotten, or off its recorded revision. A classified-unfiled outcome is excluded from
    pending work until the memory revision changes. The new error code is `moc_title_conflict` (kind `conflict`).
+   Failed receipts with `model_timeout` follow the same attempt cap and retry delay as codes of kind
+   `retryable`. The defaults are three failed attempts and a one-hour delay.
+   At `applyPlacement`, a changed index revision fails with `topic_index_moved`. A changed memory
+   revision fails with `revision_conflict`.
    For privacy, `applyPlacement` binds every new topic title to all memory ids and guarded revisions in `basedOn.memoryRevisions`.
 4. **`embeddingRequiredOnInsert`** (capability, default false). A store with this flag refuses an insert or content replacement with `embedding: null` as `invalid_input`.
    - The orchestrator never inserts a null embedding into a store with this flag. A missing vector is the retryable `embedding_failed`.
@@ -154,9 +158,10 @@ cards. Requests set `mapExhausted` to false and core discards any proposed new t
   The host uses `documentCardVisible` for the card and its sources, including the source-less
   import and manual rules. A card excluded by the fence gets a `source_excluded` receipt.
   Core rechecks hashes, visibility, and the catalog revision before and after the model call.
-- `applyCardPlacement` atomically replaces memberships. A changed index revision, missing
-  or invisible card, changed hash, noncurrent source memory, or parent outside the scope's
-  existing L1 topics fails with `revision_conflict` before any writes. An unchanged placement
+- `applyCardPlacement` atomically replaces memberships. A changed index revision fails with
+  `topic_index_moved` before any writes. A missing or invisible card, changed hash, noncurrent
+  source memory, or parent outside the scope's existing L1 topics fails with `revision_conflict`
+  before any writes. An unchanged placement
   is idempotent. An unfiled outcome alone leaves the index revision unchanged. A membership
   change advances the owner index once.
 - Topic membership applies only at the recorded card content hash. Replacement makes the
