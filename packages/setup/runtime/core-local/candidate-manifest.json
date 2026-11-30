@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-a59046d39a2982026c9f8e1680dd525c9d3db662d35e2a7abc9e930a0b65fd8f",
+  "engineId": "core-local-v1-2d02d7d325cf5aa7898eb74df55173264eb8d6e5de2f92fe6b373c57740cb706",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2947029,
-    "sha256": "dff1d11ce6e4d095c112e9709715610b6a623a52a9b90c95f5be54f1ae1f9079"
+    "bytes": 2947727,
+    "sha256": "1adbe32f318aed4984011a9ae09a67d82f5747d1624b92e8bb9e0ed0113b8d11"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -207,8 +207,8 @@
     "packaging/core-local/cli.mjs": "5911991c4661e8e4b7bb515bcdbc0d86c9673cdedc5fe41a4e9fbe5757333f9c",
     "packaging/core-local/continuations.mjs": "2b33a8c0f5a8826d4c06c0c05939c666dda25e2f75cafa3f798f57893e789a43",
     "packaging/core-local/daemon-authority.mjs": "b268b40591cf85c5fddec6873ba58aaddd157552dbbc6ad518faf18ceccaa3ca",
-    "packaging/core-local/daemon-entry.mjs": "350a3a4666e39262002233d309feed3ea8e6b59e56de1129b1ddf3e7fad6cf62",
-    "packaging/core-local/daemon-worker.mjs": "89b7b89107b040bf5505b6ee4babc3d4afeb1daff1eb98ef0b79361e2d7054ca",
+    "packaging/core-local/daemon-entry.mjs": "9f10a4aebe6feb0180ba90e6f626dc1c23d78818ab9bb2ed4a32d05269942c36",
+    "packaging/core-local/daemon-worker.mjs": "3d166aa330044259f50f423ce1b15478b494e328e44c8b27f2f165dabf4527b6",
     "packaging/core-local/host.mjs": "b6873740c8f6bbd4c9c19c8a2e7be62231b12c56d282aed2a9a45c76c9023a3d",
     "packaging/core-local/local-provider.mjs": "a0411163c65c682737445749a9f20823e92d00d1190e1e6e2a869413cf40e832",
     "packaging/core-local/profile.mjs": "d0d0b41e075263ae5b68356aa03de5e9f7ff36c20808036e725e392e359c07d3",
