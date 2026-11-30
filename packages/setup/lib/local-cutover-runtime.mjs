@@ -18,6 +18,7 @@ const entryPaths = {
   paths: 'packages/adapter-sqlite/src/legacy/paths.mjs',
   bootstraps: 'packages/adapter-sqlite/src/legacy/migration-bootstrap.mjs',
   migrate: 'packages/adapter-sqlite/src/migrate/index.mjs',
+  upgrade: 'packages/adapter-sqlite/src/schema/upgrade.mjs',
 };
 const packaged = new URL('../runtime/cutover/', import.meta.url);
 const checkout = new URL('../../../', import.meta.url);
