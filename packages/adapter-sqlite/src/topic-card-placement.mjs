@@ -98,9 +98,9 @@ function proposalInput({ indexRevision, cards }, proposal) {
 export function createTopicCardPlacement(port, index, visibility, now, { topicRetryAfterMs = 3_600_000, topicMaxAttempts = 3 }, catalog) {
   const access = placementPort(port);
 
-  /** @param {Connection} db @param {Tx} tx @param {Scope} scope */
-  function stamp(db, tx, scope) {
-    return JSON.stringify([index.current(db, tx), readCardGeneration(db, scope),
+  /** @param {Connection} db @param {Scope} scope */
+  function visibilityStamp(db, scope) {
+    return JSON.stringify([readCardGeneration(db, scope),
       contextEpochs(db, { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [0] })]);
   }
 
@@ -163,7 +163,7 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
     async applyCardPlacement(tx, callerScope, basedOn, proposal) {
       const snapshot = await access(tx, callerScope, write, (db, scope) => {
         const { indexRevision, guards, items } = proposalInput(basedOn, proposal);
-        if (indexRevision !== index.start(db, tx)) throw new CoreError("revision_conflict");
+        if (indexRevision !== index.start(db, tx)) throw new CoreError("topic_index_moved");
         const load = cardReader(db, scope, visibility);
         const parents = db.prepare(`SELECT level FROM cairn_topics WHERE ${exactScope} AND id = ?`);
         const keys = scopeKey(scope);
@@ -173,13 +173,14 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
               topicIds.some(id => parents.get(...keys, id)?.level !== "L1")) throw new CoreError("revision_conflict");
           return candidate;
         });
-        return { scope, items, evidence, version: stamp(db, tx, scope) };
+        return { scope, items, evidence, indexRevision: index.current(db, tx), version: visibilityStamp(db, scope) };
       });
-      const { scope, items, evidence, version } = snapshot;
+      const { scope, items, evidence, indexRevision, version } = snapshot;
       const fileable = visibility.fileableBatch();
       const verified = await Promise.all(evidence.map(({ input, card }) => fileable(input, card)));
       return access(tx, scope, write, (db, scope) => {
-        if (verified.includes(false) || version !== stamp(db, tx, scope)) throw new CoreError("revision_conflict");
+        if (indexRevision !== index.current(db, tx)) throw new CoreError("topic_index_moved");
+        if (verified.includes(false) || version !== visibilityStamp(db, scope)) throw new CoreError("revision_conflict");
         const keys = scopeKey(scope);
         const put = db.prepare(`INSERT INTO cairn_document_card_outcomes VALUES (?, ?, ?, ?)
           ON CONFLICT (owner_id, namespace_key, card_id) DO UPDATE SET content_hash = excluded.content_hash`);
