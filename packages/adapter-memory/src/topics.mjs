@@ -1,5 +1,5 @@
 import {
-  CoreError, ERROR_CODES, coalesceNewTopics, compareCatalogTopics, compareHostedTopicIds, compareHostedTopics,
+  CoreError, TOPIC_RETRYABLE_CODES, coalesceNewTopics, compareCatalogTopics, compareHostedTopicIds, compareHostedTopics,
   compareSortKey, compareUnfiled, compareUtf8, hostedTopicListPage, hostedTopicMemberPage, isErrorCode,
   memoryGuards, placementProposal, readUnfiledCursor, titleKey, unfiledDigestInput, unfiledPage, uniqueIds,
   validHostedTopicId,
@@ -182,7 +182,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
   /** @param {State} state @param {string} owner @param {Scope["namespace"]} namespace */
   const view = (state, owner, namespace) => visibility(state, { owner, namespace }, matchFacts);
   /** @param {Failure} failure @param {() => number} readNow */
-  const mayRetry = (failure, readNow) => ERROR_CODES[failure.code] === "retryable" &&
+  const mayRetry = (failure, readNow) => TOPIC_RETRYABLE_CODES.includes(failure.code) &&
     failure.attempts < topicMaxAttempts && readNow() - failure.failedAtMs >= topicRetryAfterMs;
 
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {string} cardId @param {string} contentHash
