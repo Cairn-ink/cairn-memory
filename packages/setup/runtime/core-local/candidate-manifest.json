@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-780aae1a9bfd974e4be5cfe8688b5a15d389e0d20a9f245850bdde6d3dbd5557",
+  "engineId": "core-local-v1-bd60a22404b672fc86619241adefb133c62166566288517b105242163454dcda",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2956128,
-    "sha256": "930fbf1d499ec24b83296f1755ff3b34e5a4fdd77b447ab51c86ab2bd11b8cd7"
+    "bytes": 2956296,
+    "sha256": "c3b2b4dcd10731ceaecdfb388f108caab21c5976b540ca2545e19cfc8c7fd66c"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -136,7 +136,7 @@
     "packages/core/src/relations/generated/prompt.mjs": "3a88e39807a32633c080a2908173afb4652bee04d4a43927c834e0add3740f04",
     "packages/core/src/relations/judge.mjs": "c57eabf19324c45c57800a571293f5b09180082a7b45435893a898dce8f62172",
     "packages/core/src/retrieval/bm25.mjs": "5f59680dafd3b7e6bdf4abd53239915fed7a9a5213b647680a49c8030d520e40",
-    "packages/core/src/retrieval/fusion.mjs": "4890db4b0aa67b20a304296357c8164210983b3d0ca35c154757c1c8e50c0be4",
+    "packages/core/src/retrieval/fusion.mjs": "d3a8e569089f53a258d7f45a17f7d25dfaa9512410ba932b9b19a32bf830ac3f",
     "packages/core/src/retrieval/hosted-paging.mjs": "b835276c5ef9b1045a1fc31a4e8c2f3414036c324a40caa66eee101457bb7d26",
     "packages/core/src/retrieval/session-start.mjs": "78160fc6a4d4ebba7414a3ac3f8f824812c435dc9b1d93ee78e4b0fb3549abb9",
     "packages/core/src/retrieval/tokenize.mjs": "e656d7eada5513921afbebb5d098237b6b0c89117cbce1e02c7368f47ef56d2b",
@@ -158,7 +158,7 @@
     "packages/core/src/service/context-read-assembly-evidence.mjs": "792b26ce6f4a0a1bfea2577e70c8f3018d0bed620eb909afc33867e3170e0f2c",
     "packages/core/src/service/context-read-evidence.mjs": "2c84a9c318513f5b2a7f5da9b760c19dc63a5eae6dc70cb52cb74bdc642d1d01",
     "packages/core/src/service/context-read-fetch.mjs": "b6c8e6777da1f1f393664df2c1a451e93a3dea4bbf479ce688c725c25cd618d0",
-    "packages/core/src/service/context-read-find.mjs": "1c150b11e1d96b6cdd15940b2dca5ff8d5781d6bc0ebbdef393c5d5773ab0e94",
+    "packages/core/src/service/context-read-find.mjs": "1467a264e50cc848d8cc9331f48ae9dd6797b20cef3a278ed5c2d24f7a6f3a5e",
     "packages/core/src/service/context-read-input.mjs": "8481d871bb4bcc31c95bae2d81e8f2260c06a6dcdc0b12ffb45d3759f38b6523",
     "packages/core/src/service/context-read-pack.mjs": "cb985e94d2ca3641e90fc503ddbef21a5218dada00a1dcf24757dac3ad93772d",
     "packages/core/src/service/context-read-projection.mjs": "7d05bad7495df50a8501c94729194ebd38f351f0972d9effabcc36fb6cac1bce",
@@ -169,7 +169,7 @@
     "packages/core/src/service/find.mjs": "ae8111e08762f84920e22d4ea06494492f6a986f49afed1f91f18040efc452c4",
     "packages/core/src/service/forget.mjs": "1c9fea86df736ca3e68f5f52d2f6db7f6ba65cce8b6b6d20818033dc7519708a",
     "packages/core/src/service/import.mjs": "19cd49e44821c095e612f5897b14503806abb34cb2b4e9053c6504bdb81c3c2f",
-    "packages/core/src/service/index.mjs": "886c06cf5185c39089111f747ac53de8adfa257f3d63f1413250d2584708e64b",
+    "packages/core/src/service/index.mjs": "960c3dc36505c6c35bcc6e790d39a13e9500f505399bcd49997ed17cc64a0e2f",
     "packages/core/src/service/inspect-cursor.mjs": "48eb7c4b2e261606d522b10b7fea98b3ed21de0c97ef8485d3a7db9d0403b19c",
     "packages/core/src/service/inspect.mjs": "fe7961eb1d6d9e08edcb4c6eecbb0cb438b6550605a4dce33f5f285b990d2719",
     "packages/core/src/service/pause.mjs": "772b3176027d6942cb0bdcd93c03f7e7c7d15061cd8c9ffe941def5c8547eb6c",
@@ -180,8 +180,8 @@
     "packages/core/src/service/signed-read-token.mjs": "33f3085097ffec7aa2795bef53fab2531e299da70980ff6f68fff65d61dcc075",
     "packages/core/src/service/writes.mjs": "3252abaa0b612aed7888ad309ba1759cabd844b3e74d463c3939f27c60398053",
     "packages/core/src/suppression-fact.mjs": "d45b707ba0430a37c016792a915d90962b337827b13694b0bb396003f77beb13",
-    "packages/core/src/topics/batch.mjs": "40ce06fe09e3011c6900fbb67b0de73f25a9a85683c5a82e62dfc2d8ac4973a5",
-    "packages/core/src/topics/cards.mjs": "23d9c201aaaa44a1516aecf880fcf2b4934d4b23fe3aba7f2935309f4f278ae5",
+    "packages/core/src/topics/batch.mjs": "28b2455580b06ad969cbf7af185c693f3ff660409e5ee80733fe98c2e9097542",
+    "packages/core/src/topics/cards.mjs": "7cd29bc83e7201f4489ecbe29abaa9110dd7d86958c0443d1ba711e26eccda10",
     "packages/core/src/topics/catalog.mjs": "17c6ae6be8b575fee1efbc3df38ef34da1c8daccf249640a8a6a8ab8efc7c586",
     "packages/core/src/topics/classify.mjs": "32de2f62d5e593aee9fcf01aa4576046ed31fbc8f148078eeff7ff9ff94e37c0",
     "packages/core/src/topics/generated/prompt.mjs": "ffbddf98b4d1f600eff1a48faa5ff5c088c4b025267793de73cacf17c2b616cf",

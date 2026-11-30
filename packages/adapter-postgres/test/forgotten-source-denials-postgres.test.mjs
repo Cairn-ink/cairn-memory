@@ -833,3 +833,82 @@ test("an archived turn decides even when the outbox copy has a different verdict
   assert.deepEqual(await reconcilePostgresForgottenSources(f.source), { owners: 1, factsScanned: 1, denialsAdded: 1 });
   assert.deepEqual((await f.denials()).map(row => row.message_id), ["control"]);
 });
+
+for (const matches of [true, false]) {
+  test(`refused public Postgres import with a missing shingle key and ${matches ? "an original SHA match" : "no definite match"}`,
+    { ...migrationDbTest, timeout: 120_000 }, async t => {
+      let adapterKeys = 0;
+      const f = await fixture(t, { omittedArchiveIds: ["target"],
+        rawFingerprintKeys() { adapterKeys++; return []; } });
+      const { receipts: [{ client, sessionId, messageId, role, occurredAtMs }] } =
+        await f.service.read(f.scope, { type: "memory", id: f.ids[0] });
+      await f.record({ kind: "text", origin: "forget", mode: "full",
+        text: { digests: [await hostedV1Digest("An unrelated sentence.")], keyId: "retired", shingles: ["0".repeat(64)] } });
+      await f.record({ kind: "text", origin: "forget", mode: "full",
+        text: { digests: [await hostedV1Digest(importSentence)] } });
+      await seedImportTextFacts(f, await hostedV1Digest("The hinges were replaced."), false, 4095);
+      await f.uow.run(f.scope.owner, { pauseLock: true }, async tx => {
+        await assert.rejects(f.suppressions.snapshot(tx, f.scope, { client, sessionId, occurredAtMs: [occurredAtMs] }), importRefusal);
+        await assert.rejects(f.suppressions.snapshot(tx, f.scope, {}), importRefusal);
+      });
+      // Writing the keyed fact without its key hides the stored copies on the ordinary fail-closed path.
+      // Clear those denials so only the refused import's own deny-only write is observed.
+      assert.deepEqual((await f.denials()).map(row => row.message_id), ["control", "target"]);
+      await f.pool.query("DELETE FROM core_forgotten_sources WHERE user_id = $1", [f.scope.owner]);
+      const before = await retainedImportState(f);
+      assert.deepEqual(before.raw.map(row => row.message_id), ["control"]);
+      assert.deepEqual(await f.denials(), []);
+      const content = matches ? `Before．${importSentence} After.` : "An ordinary turn.";
+      const messages = [{ id: messageId, role, occurredAtMs, content }];
+      adapterKeys = 0;
+      await assert.rejects(f.service.importRawMessages(f.scope, [{ client, sessionId, messages }]), importRefusal);
+      assert.equal(adapterKeys, 1);
+      assert.deepEqual((await f.denials()).map(row => row.message_id), matches ? [messageId] : []);
+      assert.deepEqual(await retainedImportState(f), { ...before, revision: String(BigInt(before.revision) + BigInt(matches)) });
+    });
+}
+
+for (const scenario of ["legacy Core exact HMAC", "prepared cap with an original-only shingle signing failure"]) {
+  test(`refused public Postgres import denies the ${scenario}`, migrationDbTest, async t => {
+    const { CoreError } = await import("../../core/src/index.mjs");
+    const { importRawMethod } = await import("../../core/src/service/import.mjs");
+    const f = await fixture(t, { omittedArchiveIds: ["target"], keyed: true });
+    const { receipts: [{ client, sessionId, messageId, role, occurredAtMs }] } =
+      await f.service.read(f.scope, { type: "memory", id: f.ids[0] });
+    const key = f.fingerprintKey;
+    const exact = scenario === "legacy Core exact HMAC";
+    const text = exact ? { digests: [{ alg: "hmac", keyId: key.id, pipeline: "core", redactionVersion: 1,
+      value: await legacyExactMac(importSentence, key, coreFingerprintLabels) }] } :
+      { digests: [await hostedV1Digest("An unrelated sentence.")], keyId: key.id, shingles: ["0".repeat(64)] };
+    await f.record({ kind: "text", origin: "forget", mode: exact ? "exact" : "full", text });
+    await f.pool.query("DELETE FROM core_forgotten_sources WHERE user_id = $1", [f.scope.owner]);
+    assert.deepEqual(await f.denials(), []);
+    const before = await retainedImportState(f);
+    assert.deepEqual(before.raw.map(row => row.message_id), ["control"]);
+    let retried = false;
+    const importRaw = importRawMethod({ storage: {
+      raw: f.raw, uow: f.uow, capabilities: { rawArchive: true, fingerprintKey: true },
+      pause: createPostgresPauseStore(), keys: { userKey: async () => key },
+      suppressions: { async snapshot(tx, scope, candidates) {
+        if (candidates.occurredAtMs !== undefined) throw new CoreError("ineligible");
+        const result = await f.suppressions.snapshot(tx, scope, candidates);
+        retried = true;
+        return result;
+      } },
+    } });
+    if (!exact) {
+      const sign = crypto.subtle.sign.bind(crypto.subtle);
+      t.mock.method(crypto.subtle, "sign", (algorithm, signingKey, bytes) => {
+        const text = new TextDecoder().decode(bytes);
+        if (text.length === 4 && text.includes("\0")) return Promise.reject(new CoreError("fingerprint_unavailable"));
+        return sign(algorithm, signingKey, bytes);
+      });
+    }
+    const content = exact ? importSentence : "\0" + "Go. ".repeat(2001).trimEnd();
+    await assert.rejects(importRaw(f.scope, [{ client, sessionId, messages: [{ id: messageId, role, occurredAtMs, content }] }]),
+      importRefusal);
+    assert.equal(retried, true);
+    assert.deepEqual((await f.denials()).map(row => row.message_id), [messageId]);
+    assert.deepEqual(await retainedImportState(f), { ...before, revision: String(BigInt(before.revision) + 1n) });
+  });
+}

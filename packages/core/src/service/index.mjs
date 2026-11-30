@@ -20,6 +20,8 @@ import { listRawMessagesMethod, readMethods } from "./reads.mjs";
 import { relationJudgeMethods } from "./relations-judge.mjs";
 import { writeMethods } from "./writes.mjs";
 
+const missingDocumentCardSessionKey = {};
+
 /** @param {unknown} value */
 function positiveInteger(value) {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
@@ -180,7 +182,12 @@ function freezeDeps(input) {
   assertHostWriteHookCapability(storage.capabilities, storage.hostWriteHookPort);
   const hooks = bindHostWriteHooks(deps.hostWriteHooks, storage.hostWriteHookPort);
   if (hooks) requireMethods(storage.memories, "committedIndexRevision", "readRevision");
-  return Object.freeze({ ...deps, model, embedder, config: freezeConfig(deps.config), hooks });
+  const config = freezeConfig(deps.config);
+  if (storage.capabilities.documentCards && config.documentCards?.enabled && storage.documentCards &&
+      deps.documentCardSessionKey === undefined && typeof Reflect.get(storage, "hashSessionKey") === "function") {
+    throw missingDocumentCardSessionKey;
+  }
+  return Object.freeze({ ...deps, model, embedder, config, hooks });
 }
 
 /** @param {import("./index.d.mts").KeylessMemoryServiceDeps["storage"] | import("./index.d.mts").MemoryServiceDeps["storage"]} storage
@@ -246,6 +253,10 @@ export function createMemoryService(input) {
       importRawMessages: importRawMethod(deps),
     };
   } catch (error) {
+    // Only this registration check can add detail to the sanitized error.
+    if (error === missingDocumentCardSessionKey) {
+      throw Object.assign(new CoreError("invalid_input"), { message: "invalid_input: documentCardSessionKey is required" });
+    }
     throw entryError(error);
   }
 }
