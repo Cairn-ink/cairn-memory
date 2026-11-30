@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.1 — 2026-11-30
+
+- **Forgetting reaches conversations imported later in two more cases.**
+  - A forgotten sentence that comes right after a hidden password or key now also hides memories that already cite that conversation.
+  - On import, a copy refused for another reason (window, span, receipt tombstone or fence) is now checked for forgotten text. Memories citing a forgotten turn inside it are hidden.
+- **If the background server cannot start, or refuses a session before the session attaches, that session is served in-process.** For example, this happens when the server does not start in time. The client keeps its Cairn tools. The engine prints `cairn_daemon_fallback:` and the reason to its error output. A store that another active background server already serves is still refused. A session that fails after it attached still ends, because a tool call may be in flight.
+- If you run `uninstall --local` or `config --local-capture off` while a local upgrade waits for confirmation or was interrupted, the command now stops without changing anything. It names the next commands: `local-cutover --confirm` or `--abort` for a waiting upgrade, and `setup --local` or `local-cutover --abort` for an interrupted one. It no longer suggests purging your configuration.
+- If `.legacy-cutover.json` was restored as a symbolic link, `uninstall --purge-config` now removes it. Before, setup kept recommending a purge that then refused.
+- The `status` line for sessions served in-process is now also shown in Traditional Chinese.
+- Known limits:
+  - Forgotten text is not matched when it is paraphrased. Text longer than eight sentences is caught only as a whole line or a whole turn.
+  - A legacy (pre-core) memory forget never hides the same text in another conversation; only its source session stays fenced.
+  - Hiding errs on the side of hiding more. If a message ID was refused as forgotten and different text is later archived under the same ID, the memories citing it stay hidden.
+  - Local installs whose capture was set up by hand to interpret conversations with a model (not through `npx @cairn-ink/memory setup`) stay on the previous local engine for now. Nothing is lost, and the previous engine keeps working.
+  - Known issue: if confirmation is interrupted just as it takes the Codex configuration lock, it can leave an empty Codex lock file, and later setup runs refuse until you remove it. Make sure no other Cairn setup is running, run the `rm` command that setup prints, then run `setup --local` again.
+
 ## 0.7.0 — 2026-11-29
 
 - **Local installs on Linux and macOS move to the new memory engine.** Rerunning `npx @cairn-ink/memory setup --local` on an install from 0.6.11 or 0.6.12 checks the store and migrates a copy. The existing store keeps serving until you confirm. `cairn-memory local-cutover --activate` runs the same check explicitly. `cairn-memory local-cutover --confirm` switches the registered clients, then removes the previous store, its migration backup and the old search indexes. Before you confirm, `cairn-memory local-cutover --abort` returns you to the previous engine. While an upgrade waits for confirmation, commands that need the new store say so and point to `--confirm` or `--abort`.
