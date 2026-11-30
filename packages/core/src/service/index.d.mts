@@ -78,7 +78,10 @@ export interface MemoryServiceDeps {
   readonly tokens: TokenCounter;
   readonly embedQuery?: EmbedQuery;
   readonly config: MemoryServiceConfig;
-  /** Resolve the card ID's session component when storage uses a non-plain canonical session key. */
+  /**
+   * Resolve the card ID's session component when storage uses a non-plain canonical session key.
+   * Required when card capture is enabled and storage exposes a hashSessionKey function.
+   */
   readonly documentCardSessionKey?: (session: DocumentCardSession) => string | null;
   readonly contextReadCounter?: ContextReadTokenCounter;
   readonly contextReadFormat?: ContextReadBlockFormatter;

@@ -1859,3 +1859,31 @@ dropped. Hosts should create a cache per request, scan or owner, not one
 shared for the life of a process. Only keys whose ID is 16 lowercase hex
 characters are cached; other keys take the ordinary fingerprint path. This
 narrows Addendum 45's caching and changes no verdict.
+
+## Addendum 49 — Refused-import denial evidence
+
+This amends Addendum 46.
+
+`recordForgottenImportSources` also accepts the optional `originals` field.
+Core supplies it as a non-enumerable array of original message texts in
+message order. Adapters use it only for forget-origin matching and never
+retain or log it.
+
+If a prepared copy's fingerprint work (a key check, a digest or a signature)
+fails and would roll back the Postgres deny-only write,
+Postgres checks every address without a retained row. Any submitted copy can
+supply a definite positive forget-origin match. Postgres uses the existing
+matchers and limits for each copy and the keys it already read. It checks the
+original with the purge matcher even when the original and prepared texts
+are equal. Forwarded positions and fail-closed verdicts alone supply no
+definite evidence. Postgres commits the denials for the definite matches, or
+rolls back if there are none. The caller still receives the original refusal.
+Retained rows follow the ordinary deny-only verdict and are excluded from
+recovery.
+
+## Addendum 51 — Card session key required with a hashed storage key
+
+When card capture is enabled and storage exposes a `hashSessionKey` function,
+`createMemoryService` requires `documentCardSessionKey` and refuses registration
+with `invalid_input` if it is missing. The resolver supplies the canonical
+session key used to derive card IDs at capture and verify them at read time.

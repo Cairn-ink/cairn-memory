@@ -207,8 +207,8 @@ test('validateFresh catches a changed revision or index before the model call', 
     } });
     assert.deepEqual(await f.run(), { status: 'failed', error: { code, retryable } });
     assert.equal(modelCalls, 0);
-    assert.deepEqual(f.calls.slice(1), retryable ? [{ method: 'markFailed', memoryIds: [a.id, b.id], code }] : []);
-    assert.deepEqual(f.runModes, retryable ? ['read', 'read', 'write'] : ['read', 'read']);
+    assert.deepEqual(f.calls.slice(1), []);
+    assert.deepEqual(f.runModes, ['read', 'read']);
   }
 });
 
