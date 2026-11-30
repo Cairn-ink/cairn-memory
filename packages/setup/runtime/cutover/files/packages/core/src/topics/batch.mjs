@@ -74,11 +74,14 @@ async function runPendingBatch({ uow, scope, placement, memories, catalogLimit =
 
   try {
     const proposal = await classify(snapshot, catalogView, validateFresh);
-    const result = await uow.run(scope.owner, {}, (tx) => placement.applyPlacement(tx, scope, basedOn, proposal))
-      .catch((error) => {
+    const result = await uow.run(scope.owner, {}, async (tx) => {
+      try {
+        return await placement.applyPlacement(tx, scope, basedOn, proposal);
+      } catch (error) {
         if (isCoreError(error) && error.code === 'topic_index_moved') indexMovedErrors.add(error);
         throw error;
-      });
+      }
+    });
     return { status: 'applied', ...result };
   } catch (error) {
     if (!isCoreError(error)) throw error;
