@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-bd60a22404b672fc86619241adefb133c62166566288517b105242163454dcda",
+  "engineId": "core-local-v1-4d4e7be6d0272dad9cf33ff5af0ce71f2be098c89e611fc9cefe1cb9d6f46f40",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2956296,
-    "sha256": "c3b2b4dcd10731ceaecdfb388f108caab21c5976b540ca2545e19cfc8c7fd66c"
+    "bytes": 2956352,
+    "sha256": "5123b28859ccbf5a170700e5248d12eaf6510e4906a16ae6c060842a25d36e0e"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -87,8 +87,8 @@
     "packages/adapter-sqlite/src/schema/placement-relations.mjs": "3ed9d6a459992b2498b1822b70394788c63c0150329212b0ed496416c89ad24b",
     "packages/adapter-sqlite/src/storage-values.mjs": "c9f6f628e737ad6456b97bce1fbf2d5937963193f8b76112cca2aacfda307a2a",
     "packages/adapter-sqlite/src/suppressions.mjs": "af4fda6eca2f2edd8d9d164dabfd0832970afa0ac8fdd06319e1fd38fb2e9550",
-    "packages/adapter-sqlite/src/topic-card-placement.mjs": "b2667a61e8a6f451137cf8d48eb4602fba8de3aec99630f68f55570bc8bd4f3b",
-    "packages/adapter-sqlite/src/topics.mjs": "86489bfde559b37e91ffee79c17d17f71ea175daaf2345b569fc4be83a1dcfff",
+    "packages/adapter-sqlite/src/topic-card-placement.mjs": "23aaa2edd1a1605a545c9e36610e9f9e26f350b538226669cde1cd0922ca5fc3",
+    "packages/adapter-sqlite/src/topics.mjs": "a18455aa1a4324037371e47ae1785c38a7ecb0dcbded9eed25dd52ad01eb7d3e",
     "packages/adapter-sqlite/src/uow.mjs": "1c4c49ca004e4d2feb7dd82c3126f7e14e74b2b5b4a8f061d15fefd34e6f4eee",
     "packages/core/package.json": "6c4003fb89631be2c61b2dfe26699ca9f653116ab59c1d062dd1979b914741b1",
     "packages/core/src/capabilities.mjs": "44837ac9b939d44f44bc4aeca7a8bb5c37a0bbeac52e4261625803c3015c52c6",
@@ -180,8 +180,8 @@
     "packages/core/src/service/signed-read-token.mjs": "33f3085097ffec7aa2795bef53fab2531e299da70980ff6f68fff65d61dcc075",
     "packages/core/src/service/writes.mjs": "3252abaa0b612aed7888ad309ba1759cabd844b3e74d463c3939f27c60398053",
     "packages/core/src/suppression-fact.mjs": "d45b707ba0430a37c016792a915d90962b337827b13694b0bb396003f77beb13",
-    "packages/core/src/topics/batch.mjs": "28b2455580b06ad969cbf7af185c693f3ff660409e5ee80733fe98c2e9097542",
-    "packages/core/src/topics/cards.mjs": "7cd29bc83e7201f4489ecbe29abaa9110dd7d86958c0443d1ba711e26eccda10",
+    "packages/core/src/topics/batch.mjs": "a997dfac6a970f4a0684f7201cf85228ada28017f19a22c7e5b0747bacd579f9",
+    "packages/core/src/topics/cards.mjs": "6221efcac811386a7b8594c69613fcb783e04ee71dcf5debdd718bc35f12cbbd",
     "packages/core/src/topics/catalog.mjs": "17c6ae6be8b575fee1efbc3df38ef34da1c8daccf249640a8a6a8ab8efc7c586",
     "packages/core/src/topics/classify.mjs": "32de2f62d5e593aee9fcf01aa4576046ed31fbc8f148078eeff7ff9ff94e37c0",
     "packages/core/src/topics/generated/prompt.mjs": "ffbddf98b4d1f600eff1a48faa5ff5c088c4b025267793de73cacf17c2b616cf",
