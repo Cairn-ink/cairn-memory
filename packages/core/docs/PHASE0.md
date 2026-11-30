@@ -1904,3 +1904,10 @@ Under two or more storage faults in one call, single-snapshot find may report mo
 and withhold cursors compared with separate per-layer transactions. It never reports fewer unavailable
 layers, extra rows or extra cursors. A row whose forget commits during an in-flight read may still
 appear on that page and is always withheld on the next call.
+
+Find timing attributes the shared read to delivery, including a read that rolls back.
+Each layer reports its rank time, including any replay, and counts only its separate
+replay reads and any separate cursor identity read it initiates. Delivery reports the
+rest of the shared read, including opening, delivery checks and closing, plus any
+separate delivery read after replay. An identity read inside the shared read adds
+no transaction. Gate and embedding time are reported separately from ranking.

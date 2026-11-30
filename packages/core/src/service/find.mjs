@@ -181,8 +181,8 @@ async function readVisibleCard(store, load, tx, scope, ref) {
   return verdict.visible ? { card: checkedCard, memoryStates: input.memoryStates, version: cardVersion(input, checkedCard) } : null;
 }
 
-/** @param {import("./index.d.mts").MemoryServiceDeps["clock"]} clock @param {StorageAdapter["uow"]} baseUow */
-function trackFind(clock, baseUow) {
+/** @param {import("./index.d.mts").MemoryServiceDeps["clock"]} clock */
+function trackFind(clock) {
   /** @type {FindTimingRecord} */
   const record = {
     version: 1, totalMs: 0, gateMs: 0, embedMs: null,
@@ -206,24 +206,6 @@ function trackFind(clock, baseUow) {
     return Number.isFinite(ms) && ms > 0 ? ms : 0;
   }
   const start = now();
-  let phaseStart = start;
-  /** @type {Kind | "delivery" | undefined} */
-  let phase;
-  function endPhase() {
-    if (phase === undefined) return;
-    record[phase].ms = elapsed(phaseStart);
-    phase = undefined;
-  }
-  function countTx() {
-    if (phase !== undefined) record[phase].tx++;
-  }
-  /** @type {StorageAdapter["uow"]} */
-  const uow = {
-    run(owner, options, fn) {
-      countTx();
-      return baseUow.run(owner, options, fn);
-    },
-  };
   /** @param {"gateMs" | "embedMs"} field */
   function measure(field) {
     const start = now();
@@ -232,14 +214,17 @@ function trackFind(clock, baseUow) {
     };
   }
   return {
-    record, uow, countTx, measure, endPhase,
-    /** @param {Kind | "delivery"} next */
-    startPhase(next) {
-      phase = next;
-      phaseStart = now();
+    record, measure,
+    /** @param {Kind | "delivery"} phase */
+    measurePhase(phase) {
+      const start = now();
+      return (excludeMs = 0) => {
+        const ms = Math.max(0, elapsed(start) - excludeMs);
+        record[phase].ms += ms;
+        return ms;
+      };
     },
     finish() {
-      endPhase();
       record.totalMs = elapsed(start);
     },
   };
@@ -276,7 +261,6 @@ export function findMethod(deps) {
     const query = prepareCoreText(rawQuery ?? "");
     const readScope = readSet(scope, filters);
     const clients = filters.clients?.slice().sort() ?? null;
-    const uow = timing?.uow ?? baseUow;
     /** @param {Kind} kind */
     const selected = kind => firstPage ? requested.includes(kind) : cursors?.[kind] !== undefined;
     /** @param {Kind} kind */
@@ -286,7 +270,22 @@ export function findMethod(deps) {
 
     const identity = contextRead ?? inspect;
     /** @type {ReadRun} */
-    const read = body => uow.run(scope.owner, { readOnly: true }, body);
+    const read = body => baseUow.run(scope.owner, { readOnly: true }, body);
+    /** @template T @param {Kind | "delivery"} phase @param {(tx: Tx) => Promise<T>} body */
+    function countedRead(phase, body) {
+      if (timing) timing.record[phase].tx++;
+      return read(body);
+    }
+    /** @template T @param {(tx: Tx) => Promise<T>} body @param {() => number} [rankMs] */
+    async function timedDeliveryRead(body, rankMs) {
+      const finish = timing?.measurePhase("delivery");
+      try {
+        return await countedRead("delivery", body);
+      } finally {
+        finish?.(rankMs?.());
+      }
+    }
+    const deliveryRead = timing ? timedDeliveryRead : read;
     /** @param {Tx} tx */
     async function readTokens(tx) {
       if (typeof identity?.identity !== "function") throw new CoreError("capability_unavailable");
@@ -309,7 +308,7 @@ export function findMethod(deps) {
       // Older identity providers can still authenticate in their own read transaction.
       const tokens = await (previewTokens ??= previewIdentity
         ? previewIdentity().then(findTokens)
-        : read(readTokens));
+        : countedRead(kind, readTokens));
       previewLoaded = true;
       const page = await tokens.read(cursors?.[kind], binding(kind), kind);
       return { page, tokens };
@@ -360,7 +359,6 @@ export function findMethod(deps) {
     /** @returns {Promise<PreparedLayer<MemoryRow>>} */
     async function prepareMemory() {
       if (!selected("memory")) return { layer: notSearched() };
-      timing?.startPhase("memory");
       let wrongModel = false;
       try {
         const { page, tokens: preview } = await preparePosition("memory");
@@ -415,8 +413,6 @@ export function findMethod(deps) {
         } };
       } catch (error) {
         return { layer: unavailable(wrongModel ? new CoreError("invalid_cursor") : error, paging) };
-      } finally {
-        timing?.endPhase();
       }
     }
 
@@ -424,7 +420,6 @@ export function findMethod(deps) {
     async function prepareRaw() {
       const layer = notSearched(rawRequested && !rawAvailable);
       if (!searchRaw && cursors?.raw === undefined) return { layer };
-      timing?.startPhase("raw");
       try {
         const { page, tokens: preview } = await preparePosition("raw");
         if (!searchRaw) {
@@ -473,8 +468,6 @@ export function findMethod(deps) {
         } };
       } catch (error) {
         return { layer: unavailable(error, paging) };
-      } finally {
-        timing?.endPhase();
       }
     }
 
@@ -482,7 +475,6 @@ export function findMethod(deps) {
     async function prepareCard() {
       const layer = notSearched(cardRequested && query.length > 0 && !cardAvailable);
       if (!searchCards && cursors?.card === undefined) return { layer };
-      timing?.startPhase("card");
       try {
         const { page, tokens: preview } = await preparePosition("card");
         if (!searchCards || !documentCards || !documentCardCandidates || !loadCardVisibility) {
@@ -552,8 +544,6 @@ export function findMethod(deps) {
         } };
       } catch (error) {
         return { layer: unavailable(error, paging) };
-      } finally {
-        timing?.endPhase();
       }
     }
 
@@ -569,6 +559,7 @@ export function findMethod(deps) {
     const completed = {};
     /** @type {Kind | undefined} */
     let lastRank;
+    let sharedRankMs = 0;
     /** @param {ReadRun} run @param {(report: () => void) => void} reportRank
      * @param {{error: unknown, kind: Kind | undefined}} [retry]
      */
@@ -588,11 +579,17 @@ export function findMethod(deps) {
           }
         }
         if (!retry) lastRank = kind;
+        /** @type {ReadRun} */
+        const rankRead = retry ? body => countedRead(kind, body) : run;
+        const finishRank = timing?.measurePhase(kind);
         try {
-          return await plan.rank(run, signer, reportRank);
+          return await plan.rank(rankRead, signer, reportRank);
         } catch (error) {
           if (!retry) throw error;
           return { layer: unavailable(error, paging) };
+        } finally {
+          const ms = finishRank?.();
+          if (!retry && ms !== undefined) sharedRankMs += ms;
         }
       }
       const memory = completed.memory = await rankLayer("memory", memoryPlan, completed.memory);
@@ -633,7 +630,7 @@ export function findMethod(deps) {
     let opened = false;
     let loadingTokens = false;
     try {
-      const result = await read(async tx => {
+      const result = await deliveryRead(async tx => {
         opened = true;
         if (needsTokenLoad || (paging && firstRank)) {
           loadingTokens = true;
@@ -644,7 +641,7 @@ export function findMethod(deps) {
         const inSnapshot = body => body(tx);
         ranked = await rankLayers(inSnapshot, event => { report = event; });
         return deliver(ranked, tx);
-      });
+      }, () => sharedRankMs);
       report?.();
       return result;
     } catch (error) {
@@ -664,7 +661,7 @@ export function findMethod(deps) {
       const retried = await rankLayers(read, event => event(), { error, kind: opened ? lastRank : firstRank });
       if (!hasDelivery(retried)) return deliver(retried);
       try {
-        return await read(tx => deliver(retried, tx));
+        return await deliveryRead(tx => deliver(retried, tx));
       } catch (deliveryError) {
         return failedDelivery(retried, deliveryError);
       }
@@ -675,7 +672,7 @@ export function findMethod(deps) {
   if (typeof findTiming !== "function") return /** @type {MemoryService["find"]} */ (find);
   /** @type {typeof find} */
   const timedFind = async (...args) => {
-    const timing = trackFind(deps.clock, baseUow);
+    const timing = trackFind(deps.clock);
     try {
       const result = await entry(runFind.bind(null, timing))(...args);
       for (const kind of kindsForFind) {
