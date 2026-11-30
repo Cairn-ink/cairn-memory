@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-5720fec5f55370e63438f10283b7c5d639203f68d5e26acf16d577eb5375b26f",
+  "engineId": "core-local-v1-ae296bf955689885b591fac9803c8916e0eae231a65638e759fc9a953281d056",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2956393,
-    "sha256": "193a30ea8bb49ff52d88699f3a1084cd5842dcba8f4cbdffd77dbd92d665874a"
+    "bytes": 2956594,
+    "sha256": "52b80c1855195f32e6dd0b5dab48abc54e21c40ed91f1ec8d7aa834fbc469aff"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -154,7 +154,7 @@
     "packages/core/src/routing/text.mjs": "c59b4c9281121a3f6c9a2da49b3d597fe92fd48707337f9de68c30098e45843a",
     "packages/core/src/routing/visibility.mjs": "88eb72802c8f43a12b4f02b39e912671eb54b6ac9042c5c20b9228af98934563",
     "packages/core/src/service/capture-documents.mjs": "2fa04669daec0b2952426489a6ce6ffd8735f22b3191b38c14eb06087e5d905a",
-    "packages/core/src/service/capture.mjs": "b2a3059a604e2b68a30df49a34363e457c772f726eee679c375be358dc108272",
+    "packages/core/src/service/capture.mjs": "9bf223fdce2899fae6467daa0a985ce4a60c28b4f6271c018fb41c8dd0d781d2",
     "packages/core/src/service/context-read-assembly-evidence.mjs": "792b26ce6f4a0a1bfea2577e70c8f3018d0bed620eb909afc33867e3170e0f2c",
     "packages/core/src/service/context-read-evidence.mjs": "2c84a9c318513f5b2a7f5da9b760c19dc63a5eae6dc70cb52cb74bdc642d1d01",
     "packages/core/src/service/context-read-fetch.mjs": "b6c8e6777da1f1f393664df2c1a451e93a3dea4bbf479ce688c725c25cd618d0",
