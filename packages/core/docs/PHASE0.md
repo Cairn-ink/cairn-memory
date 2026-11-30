@@ -1865,3 +1865,10 @@ definite evidence. Postgres commits the denials for the definite matches, or
 rolls back if there are none. The caller still receives the original refusal.
 Retained rows follow the ordinary deny-only verdict and are excluded from
 recovery.
+
+## Addendum 51 — Card session key required with a hashed storage key
+
+When card capture is enabled and storage exposes a `hashSessionKey` function,
+`createMemoryService` requires `documentCardSessionKey` and refuses registration
+with `invalid_input` if it is missing. The resolver supplies the canonical
+session key used to derive card IDs at capture and verify them at read time.
