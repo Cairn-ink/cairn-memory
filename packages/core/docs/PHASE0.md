@@ -1816,6 +1816,21 @@ The memory, SQLite and Postgres adapters support the deny-only path. An
 adapter without the optional port returns the original refusal without
 recording denials.
 
+## Addendum 47 — Find phase timing
+
+Pass `findTiming` to `createMemoryService` to receive one content-free
+`FindTimingRecord` on a later task after each `find` call settles. The record uses
+the service's monotonic clock and reports total, dispatch gate, query
+embedding, per-layer and delivery milliseconds. An unattempted embedding has
+`embedMs: null`. Gate and embedding time also contribute to their enclosing
+layer. Each layer and delivery report attempted transactions. The first layer
+that loads the shared cursor identity counts that read. Layer states are
+`searched`, `skipped` or `unavailable`, and `paging` reflects whether valid
+options supplied a cursor map. The callback receives no query, identifiers
+or item counts. Find ignores callback errors and does not await the callback.
+A host on a request-scoped runtime that logs afterwards should keep the request
+alive, for example with its own wait mechanism.
+
 ## Addendum 48 — Byte-bounded document card fingerprint cache
 
 This amends Addendum 45's cache capacity and admission policy.
