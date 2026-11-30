@@ -1,6 +1,9 @@
 import { canonicalKey, COMPACT_RRF_PRESETS, compareUtf8, CoreError, createBM25, rankScores } from "@cairn-ink/core";
-import { documentCardSearchText, visibleDocumentCardRows } from "@cairn-ink/core/routing";
+import { DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardSearchText, visibleDocumentCardRows } from "@cairn-ink/core/routing";
+import { cardEmbedding, screenCardEmbeddingRows } from "./document-cards.mjs";
+import { cosineDistance } from "./cosine.mjs";
 import { createReceiptReadSafety } from "./receipt-read-safety.mjs";
+import { readEmbedding, validateLimit } from "./validation.mjs";
 
 /** @import { ContextEvidenceRow, ContextIndexObservation, ContextReadSelection, ContextReadSet, ContextReadStore,
   ContextCardRef, ContextMemoryRef, Counters, DocumentCardStore, InspectReceipt, ItemRef, Scope, StoredDocumentCardRecord, Tx } from "@cairn-ink/core/ports" */
@@ -97,10 +100,12 @@ function projectionKey(readSet, { types, intent }) {
 /** @param {ReturnType<typeof import("./unit-of-work.mjs").createUnitOfWork>} work
  * @param {ReturnType<typeof import("./fact-match.mjs").createFactMatcher>} matchFacts
  * @param {import("./privacy.mjs").RingKeys} ringKeys
+ * @param {import("./document-cards.mjs").CardEmbeddingWithholding} readWithholding
  * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>} [archive]
  * @param {DocumentCardStore<StoredDocumentCardRecord>} [documentCards]
  * @returns {ContextReadStore} */
-export function createContextReadStore({ port, uow, enableContextEpochs, readTokenIdentity }, matchFacts, ringKeys, archive, documentCards) {
+export function createContextReadStore({ port, uow, enableContextEpochs, readTokenIdentity }, matchFacts, ringKeys,
+  readWithholding, archive, documentCards) {
   enableContextEpochs();
   const { receiptReadSafety } = createReceiptReadSafety(ringKeys, archive?.receiptSourcesVisible);
   const loadCardInputs = documentCards?.visibilityInputs?.bind(documentCards);
@@ -124,19 +129,18 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
     return selections.get(key);
   }
 
-  /** @param {Tx} tx @param {State} state @param {ContextReadSet} readSet
-   * @returns {Promise<Document[]>} */
-  async function cardDocuments(tx, state, readSet) {
+  /** @param {Tx} tx @param {State} state @param {ContextReadSet} readSet @param {boolean} [forVectors] */
+  async function visibleCards(tx, state, readSet, forVectors = false) {
     if (!loadCardInputs) return [];
     const documents = await Promise.all(readSet.namespaces.map(async namespace => {
       const scope = { owner: readSet.owner, namespace };
       const cards = [...(state.documentCards.get(namespace) ?? [])].flatMap(([id, entry]) => entry.card ? [{
-        ref: { type: /** @type {const} */ ("card"), namespace, id }, qualified: cardRef(scope, id, entry), card: entry.card,
+        ref: { type: /** @type {const} */ ("card"), namespace, id }, qualified: cardRef(scope, id, entry), card: entry.card, entry,
       }] : []);
       const inputs = await loadCardInputs(tx, scope, cards.map(({ ref }) => ref));
       const byId = new Map(cards.map(({ ref }, i) => [ref.id, inputs[i]]));
-      const { rows } = await visibleDocumentCardRows(cards, ref => byId.get(ref.id) ?? null);
-      return rows.map(({ ref, qualified, card }) => ({ ref, qualified, text: documentCardSearchText(card) }));
+      const { rows } = await visibleDocumentCardRows(cards, ref => byId.get(ref.id) ?? null, forVectors && tx.readOnly);
+      return forVectors ? screenCardEmbeddingRows(tx, state, scope, rows, readWithholding) : rows;
     }));
     return documents.flat();
   }
@@ -174,7 +178,9 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
         if (prior?.binding === binding) return idle;
 
         const memories = documentsFor(state, readSet, selection, matchFacts);
-        const cards = readsCards(selection) ? await cardDocuments(tx, state, readSet) : [];
+        const cards = readsCards(selection) ? (await visibleCards(tx, state, readSet)).map(({ ref, qualified, card }) => ({
+          ref, qualified, text: documentCardSearchText(card),
+        })) : [];
         if (signal?.aborted) throw new CoreError("index_unavailable");
         const documents = [...memories, ...cards];
         const byType = Object.fromEntries(selection.types.map(type => {
@@ -225,6 +231,51 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
           matched: memories.matched + (cards?.matched ?? 0) });
       });
     },
+    ...(loadCardInputs && {
+      /** @type {NonNullable<ContextReadStore["cardVectorsStored"]>} */
+      async cardVectorsStored(tx, readSet, { signal }) {
+        return port(tx, readSet, false, state => {
+          for (const namespace of readSet.namespaces) {
+            for (const { card, embedding, embeddings } of state.documentCards.get(namespace)?.values() ?? []) {
+              if (signal?.aborted) return false;
+              if (!card) continue;
+              if (embedding?.textVersion === DOCUMENT_CARD_SEARCH_TEXT_VERSION && embedding.contentHash === card.contentHash) return true;
+              for (const vector of embeddings?.values() ?? []) {
+                if (signal?.aborted) return false;
+                if (vector.textVersion === DOCUMENT_CARD_SEARCH_TEXT_VERSION && vector.contentHash === card.contentHash) return true;
+              }
+            }
+          }
+          return false;
+        });
+      },
+      /** @type {NonNullable<ContextReadStore["cardVector"]>} */
+      async cardVector(tx, readSet, query, model, depth, { signal }) {
+        validateLimit(depth);
+        const queryVector = readEmbedding(query);
+        if (typeof model !== "string" || !model) throw new CoreError("invalid_input");
+        return port(tx, readSet, false, async state => {
+          if (signal?.aborted) throw new CoreError("index_unavailable");
+          const visible = await visibleCards(tx, state, readSet, true);
+          if (signal?.aborted) throw new CoreError("index_unavailable");
+          const rows = [];
+          for (const { qualified: ref, card, entry } of visible) {
+            const embedding = cardEmbedding(entry, model);
+            const { updatedAtUs, createdAtMs } = entry;
+            if (embedding?.textVersion !== DOCUMENT_CARD_SEARCH_TEXT_VERSION ||
+                embedding.contentHash !== card.contentHash || embedding.vector.length !== queryVector.length) continue;
+            rows.push({ ref, distance: cosineDistance(queryVector, embedding.vector) ?? 1,
+              updatedAtUs: updatedAtUs ?? BigInt(createdAtMs) * 1000n });
+          }
+          rows.sort((a, b) => a.distance - b.distance ||
+            (a.updatedAtUs === b.updatedAtUs ? compareUtf8(b.ref.id, a.ref.id) : a.updatedAtUs > b.updatedAtUs ? -1 : 1));
+          const eligible = visible.length;
+          const embedded = rows.length;
+          return { rows: rows.slice(0, depth).map(({ ref, distance }) => ({ ref, distance })),
+            coverage: { eligible, embedded, complete: embedded === eligible } };
+        });
+      },
+    }),
     async snapshotState(tx, readSet, types) {
       return port(tx, readSet, false, state => readSet.namespaces.map(namespace => ({
         memory: state.contextEpochs.get(namespace) ?? 1,

@@ -202,6 +202,7 @@ export interface ContextCandidateDiagnostics {
     embedder: string | null;
     tokenizer: "hr1-t1-v1";
     representation: "candidate-text-v1";
+    cardWeights?: readonly [lexical: number, semantic: number];
     timings: { maintenanceMs: number; lexicalMs: number; semanticPreflightMs: number; embeddingMs: number; fusionMs: number };
     maintenance?: Counters;
   };
@@ -579,6 +580,29 @@ export interface ContextReadStore extends ReadIdentityPort {
     amendment: Pick<DocumentCardAmendment, "sourceMessage" | "quote">): Promise<
     Pick<Parameters<typeof documentCardAmendmentVisible>[0], "source" | "sourceIdentity"> | null
   >;
+  /**
+   * Optional card vectors for the semantic channel, read in this read snapshot.
+   * Eligible cards are the read set's cards that pass the lexical card channel's
+   * visibility verdict and capture's all-origin embedding payload screen.
+   * Payload withholding affects eligibility only in the vector channel. A usable vector was
+   * stored for `model` at the current card search text version and at the card's current
+   * content hash, with the query's dimension count; any other stored vector is ignored.
+   * Rows carry the card's qualified ref at its current revision and body revision, ordered
+   * by distance ascending, then updatedAtUs descending, then id descending by UTF-8 bytes,
+   * at most `depth` rows. `complete` is `embedded === eligible`; Core uses the rows only
+   * when it is true.
+   */
+  cardVector?(tx: Tx, readSet: ContextReadSet, query: Float32Array, model: string, depth: number,
+    options: CallOptions): Promise<{
+      rows: readonly { ref: ContextCardRef; distance: number }[];
+      coverage: { eligible: number; embedded: number; complete: boolean };
+    }>;
+  /** Whether this snapshot holds a vector for an active card in the read set, for any model and dimension,
+   * at the current card search text version and the card's current content hash.
+   * Core uses this local existence check before a card-only query embedding.
+   * cardVector checks visibility and payload withholding. A store with only withheld
+   * vectors can cause one unused query embedding. */
+  cardVectorsStored?(tx: Tx, readSet: ContextReadSet, options: CallOptions): Promise<boolean>;
   readonly raw?: ContextRawReadStore;
 }
 

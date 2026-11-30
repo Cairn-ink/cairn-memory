@@ -1,6 +1,7 @@
 import { toCoreError } from "@cairn-ink/core";
 import { captureCases } from "./capture-cases.mjs";
 import { captureFinishCases } from "./capture-finish-cases.mjs";
+import { contextReadCardVectorCases } from "./context-read-card-vector-cases.mjs";
 import { memoryCases } from "./memory-cases.mjs";
 import { retrievalCases } from "./retrieval-cases.mjs";
 import { bounded, check, DEFAULT_TIMEOUT_MS, isFixtureEmbeddingExhaustion, referenceVector } from "./support.mjs";
@@ -52,7 +53,7 @@ export { PROCEDURAL_TAG_CASES, RECEIPT_ID_CASES } from "./procedural-tag-cases.m
 export const CAPTURE_CASES = [...captureCases, ...captureFinishCases];
 
 /** @type {readonly import("./index.d.mts").ConformanceCase[]} */
-export const CASES = [...unitOfWorkCases, ...memoryCases, ...retrievalCases];
+export const CASES = [...unitOfWorkCases, ...memoryCases, ...retrievalCases, ...contextReadCardVectorCases];
 
 const encoder = new TextEncoder();
 

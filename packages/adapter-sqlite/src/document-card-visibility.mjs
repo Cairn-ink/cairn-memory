@@ -1,4 +1,4 @@
-import { documentCardVisible } from "@cairn-ink/core/routing";
+import { createUnkeyedTextWithholding, documentCardEmbeddingPayload, documentCardVisible } from "@cairn-ink/core/routing";
 import { exactReceiptTurn } from "./context-raw-read.mjs";
 import { receiptProjector } from "./inspect.mjs";
 import { decodeJson, readEntry, readReceipts } from "./memory-rows.mjs";
@@ -7,7 +7,7 @@ import { importTextBlocked, rawFactPolicy } from "./raw-facts.mjs";
 import { hasRawFence } from "./raw-lineage.mjs";
 import { decodeRawRow, readRawRow } from "./raw-rows.mjs";
 import { receiptAddressDenial } from "./receipt-identity.mjs";
-import { scopeKey } from "./storage-values.mjs";
+import { scopeKey, sha256 } from "./storage-values.mjs";
 import { memoryCorrectionEvidence, readFacts, scopedSuppression } from "./suppressions.mjs";
 
 /** @import { RawSpanFact, StoredFact, TextFact } from "@cairn-ink/core" */
@@ -48,8 +48,8 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
     return readRawRow(db, scope, migratedRaw?.storageSession(db, scope, source) ?? source, source.messageId);
   }
 
-  /** @param {Connection} db @param {Scope} scope */
-  function sources(db, scope) {
+  /** @param {Connection} db @param {Scope} scope @param {boolean} [forVectors] */
+  function sources(db, scope, forVectors = false) {
     const policy = scopedSuppression(db, scope, hashSession);
     const project = receiptProjector(db, scope, policy, receiptReadSafety);
     const visibleMemory = memoryVisibility(db, scope, policy);
@@ -74,7 +74,9 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
           migratedRaw?.reservesMessage(db, scope, source, source.messageId)) return true;
       const address = { ...source, role: row?.message.role ?? /** @type {const} */ ("user"),
         occurredAtMs: row?.message.occurredAtMs ?? null };
-      if (!receiptReadSafety(db, scope, policy, address, undefined, undefined)) return true;
+      const addressVisible = forVectors ? receiptReadSafety.cardVectorSourceVisible(db, scope, policy, address)
+        : receiptReadSafety(db, scope, policy, address, undefined, undefined);
+      if (!addressVisible) return true;
       const withdrawn = policy.legacy.has(cardReceiptWithdrawalKey(source));
       if (!row) return withdrawn ? true : null;
       const sourceKey = JSON.stringify([source.client, source.sessionId, source.messageId]);
@@ -142,8 +144,28 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
   return {
     fileableBatch,
     /** @param {Connection} db @param {Scope} scope */
-    inputReader(db, scope) {
-      const { policy, withheld, memoryState } = sources(db, scope);
+    vectorPayloadReader(db, scope) {
+      // An unprojected suppression snapshot returns exactly these scoped text facts.
+      // Legacy denial-table entries are separate from the legacy passage facts in that snapshot.
+      const facts = textFacts(readFacts(db, scope));
+      if (!facts.length) return () => false;
+      const withholds = createUnkeyedTextWithholding(scope, facts, sha256);
+      return (/** @type {Pick<CardWrite, "title" | "body" | "sentences">} */ card) => withholds(documentCardEmbeddingPayload(card));
+    },
+    /** @param {Connection} db @param {Scope} scope */
+    vectorSourceReader(db, scope) {
+      const { withheld, memoryState } = sources(db, scope, true);
+      return (/** @type {Pick<CardWrite, "sourceMessage" | "sentences" | "sourceMemories">} */ card) =>
+        (card.sourceMessage !== null && withheld(card.sourceMessage) === true) ||
+        card.sentences.some(({ source }) => withheld(source) === true) ||
+        card.sourceMemories.some(link => {
+          const { status } = memoryState(link);
+          return status === "forgotten" || status === "suppressed";
+        });
+    },
+    /** @param {Connection} db @param {Scope} scope @param {boolean} [forVectors] */
+    inputReader(db, scope, forVectors) {
+      const { policy, withheld, memoryState } = sources(db, scope, forVectors);
       const facts = textFacts(policy.facts);
       /** @param {CardWrite} card */
       return card => {

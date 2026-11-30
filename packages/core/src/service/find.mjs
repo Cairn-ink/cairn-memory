@@ -472,7 +472,7 @@ export function findMethod(deps) {
               return input && ref.namespace === scope.namespace ? { ...input, requestedScope: scope } : null;
             };
             const { rows: cardLexical } = await visibleDocumentCardRows(words.rows, load);
-            const cardVector = vectorRows && (await visibleDocumentCardRows(vectorRows, load)).rows;
+            const cardVector = vectorRows && (await visibleDocumentCardRows(vectorRows, load, tx.readOnly)).rows;
             const { rows } = fuseHostedWithCards(
               { memoryLexical: [], memoryVector: [], cardLexical, cardVector },
               { offset: 0, limit: paging ? 2 * pool : limit, floor: false },
