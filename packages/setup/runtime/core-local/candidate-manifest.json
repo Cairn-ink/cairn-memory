@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-5720fec5f55370e63438f10283b7c5d639203f68d5e26acf16d577eb5375b26f",
+  "engineId": "core-local-v1-2f6495b55521b7f6f1b0fafc545bf18cac180ef22a6797b2d0f3b85e5ce44017",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2956393,
-    "sha256": "193a30ea8bb49ff52d88699f3a1084cd5842dcba8f4cbdffd77dbd92d665874a"
+    "bytes": 2957717,
+    "sha256": "99a726716842a8830d5922e21fda9ac7b9f453fac8235dbee4e7a403d94c45aa"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -166,15 +166,15 @@
     "packages/core/src/service/context-read-tokens.mjs": "0ec21f4889e5f93e40fd59a4dd493edfdb02e4c85595307eec7106605472662e",
     "packages/core/src/service/context-read.mjs": "b978b12b3797e91cf321de090b80a4477f70abbef40bd68ea28839e58632149d",
     "packages/core/src/service/entry.mjs": "55cecfc6216cfddc02d4157358d75a5018c4e35c1e09066c5862005d6e78b21f",
-    "packages/core/src/service/find.mjs": "ae8111e08762f84920e22d4ea06494492f6a986f49afed1f91f18040efc452c4",
+    "packages/core/src/service/find.mjs": "a5eb4c57d0bf1053ffb700f35e8e84904c9e0df2f8d63fd3b99a892d4b4cbcb5",
     "packages/core/src/service/forget.mjs": "1c9fea86df736ca3e68f5f52d2f6db7f6ba65cce8b6b6d20818033dc7519708a",
     "packages/core/src/service/import.mjs": "19cd49e44821c095e612f5897b14503806abb34cb2b4e9053c6504bdb81c3c2f",
     "packages/core/src/service/index.mjs": "960c3dc36505c6c35bcc6e790d39a13e9500f505399bcd49997ed17cc64a0e2f",
     "packages/core/src/service/inspect-cursor.mjs": "48eb7c4b2e261606d522b10b7fea98b3ed21de0c97ef8485d3a7db9d0403b19c",
     "packages/core/src/service/inspect.mjs": "fe7961eb1d6d9e08edcb4c6eecbb0cb438b6550605a4dce33f5f285b990d2719",
     "packages/core/src/service/pause.mjs": "772b3176027d6942cb0bdcd93c03f7e7c7d15061cd8c9ffe941def5c8547eb6c",
-    "packages/core/src/service/reads.mjs": "907bbbb24674b50b9a0a7c81adc76b7b04b27d2a53350482cd385139c00e807b",
-    "packages/core/src/service/recall.mjs": "50108c4e81c27190760b608d9b3854d62b80f83e66e13b96a5a51ecea8811b6f",
+    "packages/core/src/service/reads.mjs": "e3596c1be269e2565b23dff7eb15a411b84b5a1f7e4aaf8383a7656b7221fe56",
+    "packages/core/src/service/recall.mjs": "2f3e85538da0559166a2fdabf2740615960cd44a9e89a7a6fa28016f090811e9",
     "packages/core/src/service/relations-judge.mjs": "dab8961c5fc7b3bd456303e8b4c04a2f3459a83bff0e66208b948ad807da1d16",
     "packages/core/src/service/session-wire.mjs": "10713363562a3f4f34953f34aaea407eac9edf7ce50be6210e5e5a67342eb38f",
     "packages/core/src/service/signed-read-token.mjs": "33f3085097ffec7aa2795bef53fab2531e299da70980ff6f68fff65d61dcc075",
