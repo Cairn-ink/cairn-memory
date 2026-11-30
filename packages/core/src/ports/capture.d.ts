@@ -18,7 +18,11 @@ export interface CaptureKey {
   sessionId: string;
   /** Idempotency key for the capture (hosted capture_id / engine event id). */
   eventId: string;
-  /** sha256 of the canonical payload; a different payload under the same eventId is a conflict. */
+  /**
+   * Admission hashes the exact prepared content, including whitespace.
+   * Identical payloads replay stored legacy-digest admissions when the row is loadable.
+   * A different digest under the same eventId is a conflict.
+   */
   payloadDigest: string;
 }
 

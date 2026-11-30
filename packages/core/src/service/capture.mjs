@@ -429,9 +429,11 @@ export function captureMethods(deps) {
         throw new CoreError("invalid_input");
       }
       // Keep the established digest canonicalization for redelivery of existing admissions.
-      const payloadDigest = await clock.sha256Hex(JSON.stringify([client, sessionId, eventId,
+      const legacyDigest = await clock.sha256Hex(JSON.stringify([client, sessionId, eventId,
         prepared.map(({ id, role, content, occurredAtMs }) => [id, role, content.replace(/\s+/gu, " ").trim(), occurredAtMs])]));
-      const key = { scope, client, sessionId, eventId, payloadDigest };
+      const payloadDigest = await clock.sha256Hex(JSON.stringify(["cairn.capture.admission.v2", client, sessionId, eventId,
+        prepared.map(({ id, role, content, occurredAtMs }) => [id, role, content, occurredAtMs])]));
+      const selection = { scope, client, sessionId, eventId };
       const preparedKey = capabilities.fingerprintKey && !keys.userKeyForWrite ? await keys.userKey(scope.owner) : null;
       const digesters = await keys?.retainedDigesters?.(scope.owner);
       const preparedEvidence = await retainedSourceEvidence(incoming, preparedKey, digesters);
@@ -447,6 +449,8 @@ export function captureMethods(deps) {
           if (fenced === true) return { status: "blocked" };
           if (fenced !== false) throw new CoreError("internal_error");
         }
+        const stored = typeof capture.load === "function" ? await capture.load(tx, selection) : null;
+        const key = { ...selection, payloadDigest: stored?.key.payloadDigest === legacyDigest ? legacyDigest : payloadDigest };
         const positions = await capture.eligible(tx, key, prepared);
         if (!Array.isArray(positions) ||
             positions.some(position => !Number.isInteger(position) || position < 0 || position >= prepared.length)) {
