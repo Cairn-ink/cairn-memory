@@ -219,7 +219,7 @@ export function legacyResponse(label, item) {
   }
   if (label === 'read context cards disabled') {
     const reply = structuredClone(response);
-    const progress = reply.result._meta['ink.cairn/context-read-diagnostics'].candidates.coverage.maintenance.progress;
+    const progress = reply.result._meta[diagnosticsKey].candidates.coverage.maintenance.progress;
     assert.equal(progress.phase, 1, 'golden card phase');
     progress.phase = legacyCardPhase;
     return reply;
@@ -252,8 +252,16 @@ export async function compareWire(request, notify, count, { legacy = false } = {
         lastIndex = index;
       }
       const normalizedReply = normaliseResponse(actual, reply, count, label);
+      const expectedReply = expected(expectedResponse, '');
+      // The installed daemon can finish Raw upkeep before either of these reads.
+      if (legacy && ['read context cards disabled', 'read context populated'].includes(label) &&
+          reply.result?._meta?.[diagnosticsKey]?.coverage?.raw === 'included') {
+        const coverage = expectedReply.result._meta[diagnosticsKey].coverage;
+        assert.equal(coverage.raw, 'partial', 'golden Raw coverage');
+        coverage.raw = 'included';
+      }
       const errors = [...diff(expected(item.params, ''), actual(params, ''), 'request'),
-        ...diff(expected(expectedResponse, ''), normalizedReply)];
+        ...diff(expectedReply, normalizedReply)];
       if (errors.length) differences.push(...errors.map(error => label + ' ' + error));
       else matched++;
     } catch (error) {

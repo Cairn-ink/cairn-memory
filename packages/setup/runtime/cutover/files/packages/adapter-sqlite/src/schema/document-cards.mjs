@@ -1,7 +1,25 @@
+export const DOCUMENT_CARD_VECTOR_TABLE = "cairn_document_card_vectors";
+
+export const DOCUMENT_CARD_VECTOR_SCHEMA = `
+  CREATE TABLE ${DOCUMENT_CARD_VECTOR_TABLE} (
+    owner_id TEXT NOT NULL,
+    namespace_key TEXT NOT NULL,
+    card_id TEXT NOT NULL,
+    model TEXT NOT NULL CHECK (model != ''),
+    text_version INTEGER NOT NULL CHECK (text_version > 0),
+    content_hash TEXT NOT NULL,
+    dimensions INTEGER NOT NULL CHECK (dimensions > 0),
+    vector BLOB NOT NULL CHECK (length(vector) = dimensions * 4),
+    PRIMARY KEY (owner_id, namespace_key, card_id, model),
+    FOREIGN KEY (owner_id, namespace_key, card_id) REFERENCES cairn_document_cards ON DELETE CASCADE
+  ) STRICT, WITHOUT ROWID;
+`;
+
 export const DOCUMENT_CARD_TABLES = Object.freeze([
   "cairn_document_cards", "cairn_document_card_sources", "cairn_document_card_memories",
   "cairn_document_card_amendments", "cairn_document_card_generations",
   "cairn_document_card_outcomes", "cairn_document_card_memberships", "cairn_document_card_failures",
+  DOCUMENT_CARD_VECTOR_TABLE,
 ]);
 
 export const DOCUMENT_CARD_SCHEMA = `
@@ -26,6 +44,8 @@ export const DOCUMENT_CARD_SCHEMA = `
     CHECK ((state = 'purged' AND title IS NULL AND body IS NULL AND content_hash IS NULL AND stale IS NULL) OR
       (state != 'purged' AND title IS NOT NULL AND body IS NOT NULL AND content_hash IS NOT NULL AND stale IS NOT NULL))
   ) STRICT, WITHOUT ROWID;
+
+  ${DOCUMENT_CARD_VECTOR_SCHEMA}
 
   CREATE TABLE cairn_document_card_sources (
     owner_id TEXT NOT NULL,

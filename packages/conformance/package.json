@@ -13,6 +13,7 @@
     },
     "./inspect": { "types": "./src/inspect-cases.d.mts", "default": "./src/inspect-cases.mjs" },
     "./context-read": { "default": "./src/context-read-cases.mjs" },
+    "./context-read-card-vector": "./src/context-read-card-vector-cases.mjs",
     "./context-read-semantic": {
       "types": "./src/context-read-semantic-cases.d.mts",
       "default": "./src/context-read-semantic-cases.mjs"
@@ -30,6 +31,7 @@
       "types": "./src/document-card-visibility-input-cases.d.mts",
       "default": "./src/document-card-visibility-input-cases.mjs"
     },
+    "./document-card-embedding": "./src/document-card-embedding-cases.mjs",
     "./capture-documents-support": "./src/capture-documents-support.mjs",
     "./forgotten-source-memories": "./src/forgotten-source-memories-cases.mjs",
     "./host-forget-raw": "./src/host-forget-raw.mjs",

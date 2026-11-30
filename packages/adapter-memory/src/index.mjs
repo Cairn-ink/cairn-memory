@@ -3,7 +3,8 @@ import { CoreError, assertAdapterCapabilities, capabilities, receiptExcerpt, toC
 import { createCapturePorts } from "./capture.mjs";
 import { createCardRawSourceChecks, withContextRawRead } from "./context-raw-read.mjs";
 import { createContextReadStore } from "./context-read.mjs";
-import { createDocumentCardStore, createForgottenReceiptCheck } from "./document-cards.mjs";
+import { createCardEmbeddingEraser, createCardEmbeddingWithholding, createDocumentCardStore,
+  createForgottenReceiptCheck } from "./document-cards.mjs";
 import { createFactMatcher } from "./fact-match.mjs";
 import { createInspectStore } from "./inspect.mjs";
 import { createRelationStores } from "./memory-relations.mjs";
@@ -48,25 +49,34 @@ export function createMemoryAdapter(options = {}) {
   const work = createUnitOfWork(nativeErrorMap, now, flags.placement);
   const { uow, port, dump, runSeed, setWriteTime, rowsMissingKeyedDigest } = work;
   const matchFacts = createFactMatcher(flags.vectorSuppression, options.hashSessionKey, sessionRefs);
-  const { keys, ringKeys, labels, setFingerprintSecret, setRetainedDigestFixture } =
+  const { keys, ringKeys, labels, retainedDigestersForFacts, setFingerprintSecret, setRetainedDigestFixture } =
     createFingerprintProvider(flags.fingerprintKey, options.fingerprint, work);
-  const rawPorts = createRawPorts(work, keys, ringKeys, labels, options.hashSessionKey, flags.rationaleEdges, flags.documentCards);
+  /** @type {ReturnType<typeof createCardEmbeddingEraser>} */
+  const eraseDeniedVectors = (tx, scope, run) => eraseCardEmbeddings(tx, scope, run, false);
+  const rawPorts = createRawPorts(work, keys, ringKeys, labels, options.hashSessionKey, flags.rationaleEdges, flags.documentCards,
+    flags.documentCards ? eraseDeniedVectors : undefined);
   const archive = flags.rawArchive ? rawPorts : undefined;
   const hooks = flags.hostWriteHooks ? createMemoryHostWriteHooks(work, archive) : undefined;
   const { receiptReadSafety, receiptWithheld } = createReceiptReadSafety(ringKeys, archive?.receiptSourcesVisible);
   const store = createMemoryStore(port, flags, newId, matchFacts, ringKeys);
   const { supersession, conflicts } = createRelationStores(port, matchFacts);
+  const readCardEmbeddingWithholding = createCardEmbeddingWithholding(matchFacts, keys, flags.fingerprintKey,
+    retainedDigestersForFacts, rawPorts.cardSourceForgotten);
+  const eraseCardEmbeddings = createCardEmbeddingEraser(readCardEmbeddingWithholding);
   const { suppressions, seedFact } = createFactStore(port, runSeed, { sessionRefs, newId, now }, matchFacts,
-    flags.fingerprintKey ? ringKeys : undefined, rawPorts.denyForgottenTextSources);
+    flags.fingerprintKey ? ringKeys : undefined, flags.documentCards ? eraseCardEmbeddings : undefined,
+    rawPorts.denyForgottenTextSources);
   const cardRawSources = archive && createCardRawSourceChecks(archive, matchFacts, receiptReadSafety);
   const forgottenReceiptCheck = createForgottenReceiptCheck(matchFacts, ringKeys);
   const { cardVisibilityInput, amendmentWithheld } = createCardVisibilityInputs(matchFacts, keys, cardRawSources?.sourceVisible,
     archive?.sourceWithholding, forgottenReceiptCheck);
   const cardVisible = createCardVisibility(cardVisibilityInput);
   const documentCards = flags.documentCards ? handleWriteRejections(
-    createDocumentCardStore(port, now, cardVisibilityInput, amendmentWithheld, flags.documentCardSearch, forgottenReceiptCheck),
-    ["put", "linkMemories", "amend", "hideAmendment", "hide", "hideWhere", "purgeById", "markStale"]) : undefined;
-  const contextRead = flags.contextRead ? createContextReadStore(work, matchFacts, ringKeys, archive, documentCards) : undefined;
+    createDocumentCardStore(port, now, cardVisibilityInput, amendmentWithheld, flags.documentCardSearch,
+      readCardEmbeddingWithholding, forgottenReceiptCheck),
+    ["put", "putEmbedding", "linkMemories", "amend", "hideAmendment", "hide", "hideWhere", "purgeById", "markStale"]) : undefined;
+  const contextRead = flags.contextRead
+    ? createContextReadStore(work, matchFacts, ringKeys, readCardEmbeddingWithholding, archive, documentCards) : undefined;
   const rationale = flags.rationaleEdges ? createRationaleStore(port, matchFacts, ringKeys, archive?.findVisibleSource) : undefined;
   const placement = flags.placement ? handleWriteRejections(
     createTopicStore(port, flags, newId, now, matchFacts, options, cardVisible),
@@ -117,7 +127,7 @@ export function createMemoryAdapter(options = {}) {
     ...(placement && { placement }),
     ...(inspect && { inspect: inspect.inspect }),
     ...(documentCards && { documentCards }),
-    ...(flags.documentCardSearch && { documentCardCandidates: createDocumentCardCandidates(port, cardVisible) }),
+    ...(flags.documentCardSearch && { documentCardCandidates: createDocumentCardCandidates(port, cardVisible, readCardEmbeddingWithholding) }),
     nativeErrorMap,
     harness: {
       ...(hooks && { createHostHookTable: hooks.createTable }),

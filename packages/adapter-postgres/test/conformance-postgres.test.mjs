@@ -496,6 +496,9 @@ const selected = new Set([
 
 // Each entry names a missing port, method, capability, or profile behavior.
 const notApplicable = {
+  "contextRead.cardVector": [
+    "T-CONTEXT-CARD-VECTOR-1", "T-CONTEXT-CARD-VECTOR-2", "T-CONTEXT-CARD-VECTOR-3", "T-CONTEXT-CARD-VECTOR-4",
+  ],
   proceduralTags: ["K-PROC-1", "K-PROC-2", "K-PROC-3", "K-PROC-4", "K-PROC-5", "K-PROC-6",
     "K-PROC-7", "K-PROC-8", "K-PROC-9", "K-PROC-10", "K-PROC-11", "K-PROC-12"],
   "memories.insert and touchDuplicate return no stored receipt IDs": ["K-RID-1", "K-RID-2"],

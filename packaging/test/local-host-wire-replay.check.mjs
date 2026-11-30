@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -9,6 +11,28 @@ import { compareWire, diagnosticsKey, golden, legacyResponse, scopeArgs, withStd
 
 const cli = fileURLToPath(new URL('../core-local/cli.mjs', import.meta.url));
 const require = createRequire(import.meta.url);
+
+test('the legacy tools/list matches the pinned source bytes', () => {
+  // SHA-256 of toolsList in source commit 26992ac1d7eeb2942c8a3d3f43e4a9cb2270d798.
+  const replay = readFileSync(new URL('./fixtures/installed-local-0.6.11-wire.json', import.meta.url), 'utf8');
+  const [, legacyList] = /^  "legacyToolsList": (\[\n[\s\S]*?^  \]),$/mu.exec(replay);
+  assert.equal(createHash('sha256').update(legacyList).digest('hex'),
+    'bc36b45039b4f2c5375f3cded60f14af17740b383803159253a24495c3389c99');
+});
+
+test('tools/list comparison selects the expected list for each installer', async () => {
+  async function differences(tools, options) {
+    const comparison = await compareWire(async method => {
+      if (method === 'tools/list') return { result: { tools } };
+      throw new Error('tools/list selector probe');
+    }, () => {}, undefined, options);
+    return comparison.differences.filter(difference => difference.startsWith('tools/list '));
+  }
+  assert.deepEqual(await differences(golden.legacyToolsList, { legacy: true }), []);
+  assert.deepEqual(await differences(golden.toolsList), []);
+  assert.ok((await differences(golden.legacyToolsList)).length > 0);
+  assert.ok((await differences(golden.toolsList, { legacy: true })).length > 0);
+});
 
 test('compact diagnostics expose both values of an invalid fence pair', async t => {
   const { path } = createTestWorkspace(t);

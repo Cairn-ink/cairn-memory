@@ -8,7 +8,7 @@ import { scopeKey, sha256 } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
 
 /** @import { ContextIndexObservation, ContextReadRef, ContextReadSelection, ContextReadSet, ContextReadStore,
- * DocumentCardStore, ItemRef, Scope, StoredDocumentCardRecord, Tx } from "@cairn-ink/core/ports" */
+ * ItemRef, Scope, Tx } from "@cairn-ink/core/ports" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @import { SessionHasher } from "./suppressions.mjs" */
 /** @typedef {ReturnType<typeof contextEpochs>} Epochs */
@@ -17,7 +17,7 @@ import { scopedSuppression } from "./suppressions.mjs";
  * pendingRemovals: number }} Generation */
 /** @typedef {{ ref: ItemRef, qualified: ContextReadRef,
  * length: number, frequencies: Map<string, number> }} Match */
-/** @typedef {NonNullable<DocumentCardStore<StoredDocumentCardRecord>["visibilityInputs"]>} LoadCards */
+/** @typedef {ReturnType<typeof import("./document-cards.mjs").createDocumentCards>["visibilityInputs"]} LoadCards */
 /** @typedef {{canonicalRows: number, sidecarRows: number, textRows: number, textUnits: number,
  * transformed: number, removed: number}} Metrics */
 /** @typedef {{ref: ItemRef, revision: number, text: string}} CardDocument */
@@ -162,6 +162,15 @@ function documentWriter(db, key, state) {
   };
 }
 
+/** @template {{ ref: ItemRef }} T
+ * @param {LoadCards} loadCards @param {Tx} tx @param {Scope} scope @param {readonly T[]} candidates
+ * @param {() => boolean} stopped @param {boolean} [forVectors] */
+export async function visibleSqliteCardRows(loadCards, tx, scope, candidates, stopped, forVectors = false) {
+  const inputs = await loadCards(tx, scope, candidates.map(({ ref }) => ref), { stopped, forVectors });
+  const byId = new Map(candidates.map(({ ref }, i) => [ref.id, inputs[i]]));
+  return visibleDocumentCardRows(candidates, ref => stopped() ? null : byId.get(ref.id) ?? null, forVectors && tx.readOnly);
+}
+
 /** @param {Port} port @param {SessionHasher} hashSession @param {string} storeKey @param {() => number} monotonicMs
  * @param {LoadCards} [loadCards] */
 export function createContextLexical(port, hashSession, storeKey, monotonicMs, loadCards) {
@@ -303,9 +312,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
     for (const page of pages) {
       if (stopped()) return metrics;
       const { scope, rows: candidates } = page;
-      const inputs = await loadCards(tx, scope, candidates.map(({ ref }) => ref));
-      const byId = new Map(candidates.map(({ ref }, i) => [ref.id, inputs[i]]));
-      const { rows } = await visibleDocumentCardRows(candidates, ref => stopped() ? null : byId.get(ref.id) ?? null);
+      const { rows } = await visibleSqliteCardRows(loadCards, tx, scope, candidates, stopped);
       page.rows = rows;
     }
     if (stopped()) return metrics;
