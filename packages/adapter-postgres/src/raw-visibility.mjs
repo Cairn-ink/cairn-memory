@@ -19,6 +19,8 @@ import { readVisibilityFacts } from "./memory-visibility.mjs";
  * }} RawReadOptions */
 
 const MAX_MESSAGE_UNITS = 20_000;
+const TEXT_VERDICT_ENTRIES = 4_096;
+const TEXT_VERDICT_UTF16 = 1_048_576;
 const sentenceBreaks = /([.!?。！？．]+)(["'”’」』）)\]]*)|\r\n?|[\n\u2028\u2029]/gu;
 
 /** Count the source boundaries when core has no SHA digest to run its bounded scan.
@@ -62,6 +64,9 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
     fact.origin === "forget" && fact.owner === owner && (fact.namespace ?? null) === scope.namespace);
   /** @type {Promise<readonly FingerprintKey[]> | undefined} */
   let keys;
+  /** @type {Map<string, "visible" | "withheld" | "unavailable">} */
+  const textVerdicts = new Map();
+  let memoLength = 0;
 
   /** @param {Pick<RawSegment, "client" | "sessionId" | "messageId" | "content" | "occurredAtMs">} segment
    * @param {boolean} [positiveOnly]
@@ -83,75 +88,87 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
       }
       if (!textFacts.length) return "visible";
       if (content.length > MAX_MESSAGE_UNITS) return "unavailable";
-      const digests = await allDigests(content);
-      readingKeys = true;
-      // Recovery may use the earlier read, including a rejected read, but cannot start one.
-      const activeKeys = recover ? await keys?.catch(() => []) ?? [] :
-        await (keys ??= Promise.resolve(fingerprintKeys?.(owner) ?? []));
-      readingKeys = false;
-      const legacyPassages = new Map([redactV1(content), redactV1(content.normalize("NFKC"))]
-        .map(text => [normalizeForHash(text), text]));
-      for (const key of activeKeys) {
-        const core = coreDigest(content, key);
-        const digest = await (recover ? core.catch(() => null) : core);
-        if (digest) digests.push(digest);
-        if (hasHostedMac) {
-          for (const text of legacyPassages.values()) {
-            const sign = legacyExactMac(text, key, HOSTED_FINGERPRINT_LABELS);
-            const value = await (recover ? sign.catch(() => null) : sign);
-            if (value !== null) digests.push({ alg: "hmac", keyId: key.id, pipeline: "hosted-v1",
-              redactionVersion: PRIVACY_REDACTION_VERSIONS.v1,
-              value });
+      // The text checks depend only on the content for a Raw row, so equal copies share one verdict.
+      const memoKey = recover ? undefined : (positiveOnly ? "positive:" : "any:") + content;
+      const remembered = memoKey === undefined ? undefined : textVerdicts.get(memoKey);
+      if (remembered !== undefined) return remembered;
+      const result = await (async () => {
+        const digests = await allDigests(content);
+        readingKeys = true;
+        // Recovery may use the earlier read, including a rejected read, but cannot start one.
+        const activeKeys = recover ? await keys?.catch(() => []) ?? [] :
+          await (keys ??= Promise.resolve(fingerprintKeys?.(owner) ?? []));
+        readingKeys = false;
+        const legacyPassages = new Map([redactV1(content), redactV1(content.normalize("NFKC"))]
+          .map(text => [normalizeForHash(text), text]));
+        for (const key of activeKeys) {
+          const core = coreDigest(content, key);
+          const digest = await (recover ? core.catch(() => null) : core);
+          if (digest) digests.push(digest);
+          if (hasHostedMac) {
+            for (const text of legacyPassages.values()) {
+              const sign = legacyExactMac(text, key, HOSTED_FINGERPRINT_LABELS);
+              const value = await (recover ? sign.catch(() => null) : sign);
+              if (value !== null) digests.push({ alg: "hmac", keyId: key.id, pipeline: "hosted-v1",
+                redactionVersion: PRIVACY_REDACTION_VERSIONS.v1,
+                value });
+            }
           }
         }
-      }
-      row.digests = digests;
-      const passages = new Map([content, ...legacyPassages.values(), prepareCoreText(content)]
-        .map(text => [normalizeForHash(text), text]));
-      /** @type {Map<string, string[][]>} */
-      const shingles = new Map();
-      /** @type {WeakMap<string[], ReturnType<typeof prepareRowMatcher>>} */
-      const shingleMatchers = new WeakMap();
-      const matchExact = prepareRowMatcher(row, { rowShingles: false });
-      for (const [index, stored] of textFacts.entries()) {
-        const { fact } = stored;
-        const prepared = preparedText[index];
-        if (fact.kind !== "text") continue;
-        const rowShingles = fact.mode === "full" && fact.text.shingles != null;
-        // Exact matches take precedence, and a store with no shingle evidence keeps its digest policy.
-        const exact = matchExact(prepared);
-        if (exact === true) return "withheld";
-        if (!recover && exact === "ineligible") return "unavailable";
-        if (!rowShingles) continue;
-        const key = activeKeys.find(({ id }) => id === fact.text.keyId);
-        if (!key) {
-          if (recover) continue;
-          if (throwOnKeyFailure && !positiveOnly) throw new CoreError("fingerprint_unavailable");
-          return "unavailable";
-        }
-        let values = shingles.get(key.id);
-        if (!values) {
-          values = (await Promise.all([...passages.values()].map(text => {
-            const sign = passageShingles(text, key, HOSTED_FINGERPRINT_LABELS);
-            return recover ? sign.catch(() => null) : sign;
-          }))).filter(value => value !== null);
-          shingles.set(key.id, values);
-        }
-        for (const shingles of values) {
-          let matchShingles = shingleMatchers.get(shingles);
-          if (!matchShingles) {
-            matchShingles = prepareRowMatcher({ ...row, keyId: key.id, shingles }, policy);
-            shingleMatchers.set(shingles, matchShingles);
+        row.digests = digests;
+        const passages = new Map([content, ...legacyPassages.values(), prepareCoreText(content)]
+          .map(text => [normalizeForHash(text), text]));
+        /** @type {Map<string, string[][]>} */
+        const shingles = new Map();
+        /** @type {WeakMap<string[], ReturnType<typeof prepareRowMatcher>>} */
+        const shingleMatchers = new WeakMap();
+        const matchExact = prepareRowMatcher(row, { rowShingles: false });
+        for (const [index, stored] of textFacts.entries()) {
+          const { fact } = stored;
+          const prepared = preparedText[index];
+          if (fact.kind !== "text") continue;
+          const rowShingles = fact.mode === "full" && fact.text.shingles != null;
+          // Exact matches take precedence, and a store with no shingle evidence keeps its digest policy.
+          const exact = matchExact(prepared);
+          if (exact === true) return "withheld";
+          if (!recover && exact === "ineligible") return "unavailable";
+          if (!rowShingles) continue;
+          const key = activeKeys.find(({ id }) => id === fact.text.keyId);
+          if (!key) {
+            if (recover) continue;
+            if (throwOnKeyFailure && !positiveOnly) throw new CoreError("fingerprint_unavailable");
+            return "unavailable";
           }
-          const match = matchShingles(prepared);
-          if (match === true) return "withheld";
-          if (!recover && match === "ineligible") return "unavailable";
+          let values = shingles.get(key.id);
+          if (!values) {
+            values = (await Promise.all([...passages.values()].map(text => {
+              const sign = passageShingles(text, key, HOSTED_FINGERPRINT_LABELS);
+              return recover ? sign.catch(() => null) : sign;
+            }))).filter(value => value !== null);
+            shingles.set(key.id, values);
+          }
+          for (const shingles of values) {
+            let matchShingles = shingleMatchers.get(shingles);
+            if (!matchShingles) {
+              matchShingles = prepareRowMatcher({ ...row, keyId: key.id, shingles }, policy);
+              shingleMatchers.set(shingles, matchShingles);
+            }
+            const match = matchShingles(prepared);
+            if (match === true) return "withheld";
+            if (!recover && match === "ineligible") return "unavailable";
+          }
         }
+        const matchPassage = positiveOnly && passage
+          ? (positivePassage ??= forgetPassageMatcher(scope, texts, { failClosed: false })) : passage;
+        if (matchPassage?.(content)) return "withheld";
+        return needsSentenceCap && exceedsSentenceCap(content) ? "unavailable" : "visible";
+      })();
+      if (memoKey !== undefined && textVerdicts.size < TEXT_VERDICT_ENTRIES &&
+          memoLength + content.length <= TEXT_VERDICT_UTF16) {
+        textVerdicts.set(memoKey, result);
+        memoLength += content.length;
       }
-      const matchPassage = positiveOnly && passage
-        ? (positivePassage ??= forgetPassageMatcher(scope, texts, { failClosed: false })) : passage;
-      if (matchPassage?.(content)) return "withheld";
-      return needsSentenceCap && exceedsSentenceCap(content) ? "unavailable" : "visible";
+      return result;
     } catch (error) {
       if (throwOnKeyFailure && !positiveOnly &&
           (readingKeys || (isCoreError(error) && error.code === "fingerprint_unavailable"))) throw error;
