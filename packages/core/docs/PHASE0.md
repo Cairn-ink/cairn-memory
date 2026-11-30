@@ -1872,3 +1872,21 @@ When card capture is enabled and storage exposes a `hashSessionKey` function,
 `createMemoryService` requires `documentCardSessionKey` and refuses registration
 with `invalid_input` if it is missing. The resolver supplies the canonical
 session key used to derive card IDs at capture and verify them at read time.
+
+## Addendum 53 — Monotone card weighting
+
+This addendum amends the card weighting in Addendum 43.
+When card rows join, each card's fused score is the larger of its weighted sum under the preset weights and its weighted sum under `cardWeights`.
+Adding `cardWeights` therefore never gives a card a lower fused score than the preset weights alone.
+Memory rows keep the preset weights.
+The trace records `cardWeights` and `cardWeightsRule: "max-v1"`, and the semantic cursor's ranking configuration binds both.
+Fusion still refuses `cardWeights` with the MOC preset.
+
+## Addendum 54 — Capture admission digest keeps whitespace
+
+This addendum amends the capture admission contract in lines 112–113.
+Every new admission uses the v2 digest of the exact prepared content after normalization and redaction.
+Payloads that differ only in prepared whitespace conflict against v2 admissions for the same event.
+On `event_payload_conflict`, core retries once in a new transaction with the legacy digest if it differs from v2.
+The legacy retry can only replay. If it would create an admission, core rolls back and returns the original conflict.
+Identical payloads still replay legacy admissions in any namespace.

@@ -337,6 +337,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
         const total = weights[0] + weights[1];
         const hostedTotal = lexicalWeight + vectorWeight;
         diagnostics.trace.cardWeights = [total * lexicalWeight / hostedTotal, total * vectorWeight / hostedTotal];
+        diagnostics.trace.cardWeightsRule = "max-v1";
       }
       if (rows.length) diagnostics.channels.semantic = { state: "ready", causes: [] };
       return { rows, memory: memory?.coverage, card: card?.coverage };
@@ -376,9 +377,9 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
       const access = await signer.bind("access", readSet.accessGenerations);
       const semanticRequest = () => signer.bind("ranking-request", [...semanticArgs, diagnostics.trace.embedder]);
       const semanticConfig = () => {
-        const { cardWeights } = diagnostics.trace;
+        const { cardWeights, cardWeightsRule } = diagnostics.trace;
         return signer.bind("ranking-config", [config, "hybrid", diagnostics.channels.semantic.state,
-          ...(cardWeights ? [cardWeights] : [])]);
+          ...(cardWeights ? [cardWeights, cardWeightsRule] : [])]);
       };
       if (cursor !== undefined) {
         const token = cursorPayload(await signer.decode("cursor", cursor));
