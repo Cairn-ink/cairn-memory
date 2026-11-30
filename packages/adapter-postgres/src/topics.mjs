@@ -1,5 +1,5 @@
 import {
-  CoreError, ERROR_CODES, coalesceNewTopics, compareUtf8, hostedTopicListPage, hostedTopicMemberPage,
+  CoreError, TOPIC_RETRYABLE_CODES, coalesceNewTopics, compareUtf8, hostedTopicListPage, hostedTopicMemberPage,
   isErrorCode, memoryGuards, placementProposal, titleKey, validHostedTopicId,
 } from "../../core/src/index.mjs";
 import { decodeCursor, encodeCursor, readUnfiledCursor, unfiledPage } from "../../core/src/retrieval/hosted-paging.mjs";
@@ -18,8 +18,6 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
 /** @typedef {TopicStore & MemoryPlacement} Placement */
 
 const BATCH_LIMIT = 5;
-const RETRYABLE_CODES = Object.keys(ERROR_CODES).filter((code) =>
-  isErrorCode(code) && ERROR_CODES[code] === "retryable");
 
 const currentPlacementJoin = `
   LEFT JOIN memory_placements p ON p.user_id = m.user_id AND p.memory_id = m.id
@@ -596,7 +594,7 @@ export function createPostgresTopicStore({
               AND p.attempts < $3 AND p.placed_at <= $4))
             AND ($5::timestamptz IS NULL OR (m.created_at, m.id COLLATE "C") > ($5, $6::text))
           ORDER BY m.created_at, m.id COLLATE "C" LIMIT $7`,
-        [owner, RETRYABLE_CODES, topicMaxAttempts, cutoff, after?.created_at_key ?? null, after?.id ?? null, size]), limit);
+        [owner, TOPIC_RETRYABLE_CODES, topicMaxAttempts, cutoff, after?.created_at_key ?? null, after?.id ?? null, size]), limit);
         return rows.map(({ id, revision }) => ({ memoryId: id, revision }));
       });
     },
@@ -915,7 +913,7 @@ export function createPostgresTopicStore({
               AND p.attempts < $3 AND p.placed_at <= $4))
             AND ($5::timestamptz IS NULL OR (c.created_at, c.id COLLATE "C") > ($5, $6::text))
           ORDER BY c.created_at, c.id COLLATE "C" LIMIT $7`,
-        [owner, RETRYABLE_CODES, topicMaxAttempts, cutoff, after?.created_at_key ?? null, after?.id ?? null, size]),
+        [owner, TOPIC_RETRYABLE_CODES, topicMaxAttempts, cutoff, after?.created_at_key ?? null, after?.id ?? null, size]),
         rows => visibleCardRows(query, owner, rows), limit);
         return rows.map(({ id, content_hash }) => ({ cardId: id, contentHash: content_hash }));
       });

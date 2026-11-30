@@ -98,6 +98,12 @@ export function isErrorCode(code) {
   return typeof code === "string" && Object.hasOwn(ERROR_CODES, code);
 }
 
+/** Failure codes eligible for topic placement retry under the adapter's attempt cap and delay. */
+export const TOPIC_RETRYABLE_CODES = Object.freeze(
+  Object.keys(ERROR_CODES).filter(isErrorCode).filter(code =>
+    ERROR_CODES[code] === "retryable" || code === "model_timeout"),
+);
+
 const RETRYABLE_KINDS = new Set(["retryable"]);
 
 export class CoreError extends Error {

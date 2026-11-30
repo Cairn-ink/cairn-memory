@@ -60,7 +60,9 @@ export interface TopicStore {
    * then descending UTF-8 id. A change to the index revision or visible set throws cursor_stale.
    * Malformed cursors or cursors for another owner or view throw invalid_cursor. */
   unfiled?(tx: Tx, scope: Scope, query: TopicPage): Promise<UnfiledTopicPage>;
-  /** Oldest current memories at their revision with no placement outcome and either no failure or a retryable failure eligible under host config. The memory store defaults to a 1-hour retry window and 3 failed attempts. Limit 1–5. */
+  /** Oldest current memories at their revision with no placement outcome and either no failure or
+   * an eligible failure. Codes of kind retryable and model_timeout share the host's retry delay
+   * and attempt cap. The defaults are a 1-hour delay and 3 failed attempts. Limit 1–5. */
   pending(tx: Tx, scope: Scope, query: { limit: number }): Promise<MemoryGuard[]>;
   /** Includes empty topics. A change to the owner's index revision invalidates earlier cursors. */
   catalog(tx: Tx, scope: Scope, query: TopicPage): Promise<{
