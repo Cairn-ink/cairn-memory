@@ -165,9 +165,11 @@ export function touchDuplicate(db, scope, id, receipts, merge, nowMs, checkRepla
  * @param {ReturnType<typeof import("./placement-visibility.mjs").createTitleScrubber>} [scrubTitles]
  * @param {ReturnType<typeof import("./document-cards.mjs").createDocumentCards>["purgeErasedMemory"]} [purgeCardSources]
  * @param {ReturnType<typeof import("./document-card-visibility.mjs").createCardVisibility>["recordReceiptWithdrawals"]} [recordReceiptWithdrawals]
+ * @param {(db: Connection, owner: string) => void} [eraseWithheldSourceVectors]
  * @returns {MemoryStore}
  */
-export function createMemoryStore(port, hashSession, index, scrubTitles, purgeCardSources, recordReceiptWithdrawals) {
+export function createMemoryStore(port, hashSession, index, scrubTitles, purgeCardSources, recordReceiptWithdrawals,
+  eraseWithheldSourceVectors) {
   /** @param {Tx} tx @param {Scope} scope @param {string} id */
   function liveRow(tx, scope, id) {
     return port(tx, scope?.owner, {}, db => {
@@ -278,6 +280,7 @@ export function createMemoryStore(port, hashSession, index, scrubTitles, purgeCa
         scrubTitles?.(db, scope);
         deleteProceduralTag(db, scope, id);
         clearReceipts(db, scope, id);
+        eraseWithheldSourceVectors?.(db, scope.owner);
         index.markDirty(db, tx);
         return true;
       });

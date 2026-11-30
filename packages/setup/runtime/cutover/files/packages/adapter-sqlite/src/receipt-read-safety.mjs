@@ -25,7 +25,8 @@ import { scopedSuppression } from "./suppressions.mjs";
  * @param {MigratedRawPolicy} [migratedRaw]
  */
 export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
-  /** @param {Connection} db @param {Scope} scope @param {Policy} policy @param {Receipt} receipt
+  /** @param {boolean} withholdForgottenSource
+   * @param {Connection} db @param {Scope} scope @param {Policy} policy @param {Receipt} receipt
    * @param {string | undefined} key @param {string | undefined} legacyKey
    * @param {LegacyAttestation} [stored]
    * @param {string} [memoryId]
@@ -33,7 +34,8 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
    * @param {(row: RawRow) => void} [onVisibleArchive]
    * @param {RawRow} [visibleSource] A Raw search row that already passed the direct and lineage checks in this scope and transaction.
    */
-  function checkReceipt(db, scope, policy, receipt, key, legacyKey, stored, memoryId, correctionFacts, onVisibleArchive, visibleSource) {
+  function checkReceipt(withholdForgottenSource, db, scope, policy, receipt, key, legacyKey, stored, memoryId,
+    correctionFacts, onVisibleArchive, visibleSource) {
     const { client, sessionId, messageId, role, excerpt, occurredAtMs } = receipt;
     const textFacts = correctionFacts ? policy.facts.filter(stored => !correctionFacts.has(stored)) : policy.facts;
     if (!client || !sessionId || !messageId || (role !== "user" && role !== "assistant")) return false;
@@ -44,7 +46,8 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
       ? readEntry(db, scope, memoryId) : undefined;
     const retirement = historical?.row.historical && historical.row.text === excerpt &&
       historical.legacyHash === "sha256:" + historical.historyHash ? historical.historyHash : undefined;
-    if (policy.withholdsReceipt(receipt, key, legacyKey) || (excerpt !== undefined &&
+    if ((withholdForgottenSource && policy.withholdsForgottenSource(receipt)) ||
+        policy.withholdsReceipt(receipt, key, legacyKey) || (excerpt !== undefined &&
         ((excerpt.length >= 799 && policy.legacy.has(receiptExcerptDenial(excerpt))) ||
         importTextBlocked(textFacts, excerpt, policy.legacy, retirement)))) return false;
     if (hasRawFence(db, scope, hashSession(scope, client, sessionId))) return false;
@@ -77,8 +80,9 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
       const { message } = row;
       if (!message.content || message.role !== role) return false;
       const rawPolicy = rawFactPolicy(target, row, facts === policy ? textFacts : facts.facts, hashSession);
+      const address = { ...row, messageId, role, occurredAtMs: message.occurredAtMs };
       return !hasRawFence(db, target, rawPolicy.sessionKeyHash) &&
-        !facts.withholdsReceipt({ ...row, messageId, role, occurredAtMs: message.occurredAtMs }) &&
+        !(withholdForgottenSource && facts.withholdsForgottenSource(address)) && !facts.withholdsReceipt(address) &&
         !rawPolicy.hides(message) && !importTextBlocked([], message.content, facts.legacy) &&
         !migratedRaw?.blocks(db, target, row, [message]);
     }
@@ -92,17 +96,21 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
 
   /** @param {ReceiptCheck} args */
   function receiptReadSafety(...args) {
-    return checkReceipt(...args);
+    return checkReceipt(false, ...args);
   }
+
+  /** @param {Connection} db @param {Scope} scope @param {Policy} policy @param {Receipt} address */
+  receiptReadSafety.cardVectorSourceVisible = (db, scope, policy, address) =>
+    checkReceipt(true, db, scope, policy, address, undefined, undefined);
 
   /** @param {[Connection, Scope, Policy, Receipt, string | undefined, string | undefined,
    * LegacyAttestation | undefined, string | undefined, (stored: StoredFact) => boolean]} args */
   receiptReadSafety.withholdReason = (...args) => {
     const [db, scope, policy, receipt, key, legacyKey, stored, memoryId, isCorrection] = args;
-    if (checkReceipt(db, scope, policy, receipt, key, legacyKey, stored, memoryId)) return null;
+    if (checkReceipt(false, db, scope, policy, receipt, key, legacyKey, stored, memoryId)) return null;
     // If any independent check still withholds, the receipt stays ineligible.
     const corrections = new Set(policy.facts.filter(isCorrection));
-    return corrections.size && checkReceipt(db, scope, policy, receipt, key, legacyKey, stored, memoryId, corrections)
+    return corrections.size && checkReceipt(false, db, scope, policy, receipt, key, legacyKey, stored, memoryId, corrections)
       ? "correction" : "withheld";
   };
   return receiptReadSafety;

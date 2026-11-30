@@ -1699,6 +1699,38 @@ byte-identical, so `DOCUMENT_CARD_SEARCH_TEXT_VERSION` remains `1`.
 If the embedding provider rejects a card batch with `context_item_too_large`,
 Core stores the cards without vectors and completes the capture.
 
+## Addendum 43 — Card vectors in the Context Read semantic channel
+
+Context Read stores may implement `cardVector`. Eligible cards pass the lexical card channel's visibility verdict and capture's embedding payload screen.
+A card vector may be created, stored or used only when the composed embedding text, full body and card passages pass capture's text withholding check over all origins.
+Payload withholding leaves the lexical card visibility verdict unchanged.
+A stored vector is usable only for the requested model, the current card search text version, the card's current content hash and the query's dimension count.
+Coverage is complete when every eligible card has a usable vector.
+
+Core reads card vectors for current reads that select cards, unless `semantic` is false, when the `semanticRetrieval` capability, the port and a query embedder are present.
+The query is embedded once per call, as in Addendum 29. Core uses the rows only when card coverage is complete, and checks each row against the card visibility verdict in the same read transaction before fusion.
+Qualified card rows join the semantic channel with any qualified memory rows. They are ordered by distance, then namespace (null first), type and ID in UTF-8 byte order.
+Complete card coverage contributes even when memory vector coverage is incomplete. Memory rows are then withheld, as in Addendum 25.
+Memory-only, history and `semantic: false` reads, and reads without a query embedder, make no card vector call, and their output is unchanged.
+`coverage.byType.card` reports the eligible, embedded and scanned counts and fractions.
+
+When card rows join, fusion applies `cardWeights` to card rows in the lexical and semantic channels.
+The weights keep the preset's total channel weight and split it in the hosted lexical to vector ratio, which gives 0.3 and 0.6 for `rrf-k60-d12`.
+Memory rows keep the preset weights, so a card's maximum fused score equals a memory's.
+The trace records `cardWeights`, and the semantic cursor's ranking configuration binds them. Fusion refuses `cardWeights` with the MOC preset.
+
+Document card stores may implement `embeddingBacklog` and `putEmbedding` for a background sweep.
+The backlog applies the Context Read card verdict and the payload screen in one snapshot. It returns cards that pass both checks and lack a usable vector, with exactly `documentCardEmbeddingText(card)` as defined in Addendum 38, ordered by namespace and then card ID.
+After both checks pass, a candidate whose embedding text exceeds 8,176 UTF-8 bytes is counted as skipped and omitted.
+`putEmbedding` rechecks visibility, the payload screen, the content hash and the body revision in its write transaction before storing. A `hidden` or `stale` result writes nothing. It makes no provider calls.
+Forgetting or deleting a card, forgetting one of its sources, or recording a text forget that withholds its payload removes the card's vectors in the same transaction.
+The card-only `cardVectorsStored` probe checks for stored rows locally. Rows withheld by the payload screen can still trigger one unused query embedding.
+
+The SQLite adapter stores card vectors at physical version 10 and opens version 9 stores with card vectors disabled and their schema intact.
+`upgradeSqliteStore` upgrades a quiescent store after it writes and verifies a backup, and refuses with `sqlite_upgrade_*` codes otherwise.
+It resumes a version 10 store whose backup proof verifies.
+The Postgres adapter has no card vector port, so its cards stay in the lexical channel.
+
 ## Addendum 44 — Postgres memory source denials
 
 Addendum 41's memory source denials also apply to the Postgres adapter.
@@ -1812,6 +1844,27 @@ dropped. Hosts should create a cache per request, scan or owner, not one
 shared for the life of a process. Only keys whose ID is 16 lowercase hex
 characters are cached; other keys take the ordinary fingerprint path. This
 narrows Addendum 45's caching and changes no verdict.
+
+## Addendum 49 — Refused-import denial evidence
+
+This amends Addendum 46.
+
+`recordForgottenImportSources` also accepts the optional `originals` field.
+Core supplies it as a non-enumerable array of original message texts in
+message order. Adapters use it only for forget-origin matching and never
+retain or log it.
+
+If a prepared copy's fingerprint work (a key check, a digest or a signature)
+fails and would roll back the Postgres deny-only write,
+Postgres checks every address without a retained row. Any submitted copy can
+supply a definite positive forget-origin match. Postgres uses the existing
+matchers and limits for each copy and the keys it already read. It checks the
+original with the purge matcher even when the original and prepared texts
+are equal. Forwarded positions and fail-closed verdicts alone supply no
+definite evidence. Postgres commits the denials for the definite matches, or
+rolls back if there are none. The caller still receives the original refusal.
+Retained rows follow the ordinary deny-only verdict and are excluded from
+recovery.
 
 ## Addendum 51 — Card session key required with a hashed storage key
 

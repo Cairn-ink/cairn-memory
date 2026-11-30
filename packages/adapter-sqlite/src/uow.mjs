@@ -55,6 +55,11 @@ function reserveFile(identity) {
   }
 }
 
+/** @param {string} path */
+export function reserveSqliteFile(path) {
+  return reserveFile(fileIdentity(path));
+}
+
 /** @param {unknown} value */
 function hasThenableResult(value) {
   if (value === null || (typeof value !== "object" && typeof value !== "function")) return false;
@@ -106,6 +111,7 @@ function openUnitOfWork(filename, migration) {
   let openingReader;
   /** @type {DatabaseSync | undefined} */
   let reservation;
+  let migratedRaw = false;
   try {
     if (!migration) assertServingFilename(filename);
     const path = realpathSync(filename);
@@ -117,11 +123,13 @@ function openUnitOfWork(filename, migration) {
     openingWriter = new DatabaseSync(uri.href);
     if (migration) openingWriter.exec("PRAGMA main.secure_delete = ON");
     if (!migration) assertMigrationComplete(openingWriter);
-    const journalMode = openingWriter.prepare("PRAGMA main.journal_mode = WAL").get()?.journal_mode;
-    if (journalMode !== "wal") throw new CoreError("storage_error");
+    if (openingWriter.prepare("PRAGMA main.journal_mode = WAL").get()?.journal_mode !== "wal") {
+      throw new CoreError("storage_error");
+    }
     openingReader = new DatabaseSync(path, { readOnly: true });
     openingReader.exec("PRAGMA query_only = ON");
     if (fileIdentity(path) !== identity) throw new CoreError("storage_error");
+    migratedRaw = Boolean(openingWriter.prepare("SELECT 1 FROM sqlite_schema WHERE name='cairn_migration'").get());
   } catch (error) {
     try {
       closeConnections(openingReader, openingWriter, reservation);
@@ -132,7 +140,6 @@ function openUnitOfWork(filename, migration) {
   }
   const writer = openingWriter;
   const reader = openingReader;
-  const migratedRaw = Boolean(writer.prepare("SELECT 1 FROM sqlite_schema WHERE name='cairn_migration'").get());
   const writerLock = new Mutex();
   const readerLock = new Mutex();
   /** @type {Map<OwnerId, { lock: Mutex, users: number }>} */

@@ -15,7 +15,8 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
 /** @import { Query } from "./memory-rows.mjs" */
 /** @import { Run } from "./uow.mjs" */
 /** @import { CardPurge } from "./raw-options.d.mts" */
-/** @typedef {Required<DocumentCardStore<StoredDocumentCardRecord>>} Store */
+// Postgres has no card vector port, so the embedding sweep methods stay absent.
+/** @typedef {Required<Omit<DocumentCardStore<StoredDocumentCardRecord>, "embeddingBacklog" | "putEmbedding">>} Store */
 /** @typedef {ReturnType<ReturnType<typeof createCardVisibility>>} Reader */
 /** @typedef {ReturnType<typeof copySelector>} Selector */
 /** @typedef {Awaited<ReturnType<typeof resolvePurgeAddresses>>} PurgeAddresses */

@@ -6,7 +6,7 @@ import { assertMigrationComplete, assertServingFilename } from "../migrate/guard
 import { readMigratedControls } from "../migrate/capture-controls.mjs";
 import { openAdapterUnitOfWork } from "../uow.mjs";
 import { CONTEXT_READ_TABLES, installContextReadSchema } from "./context-read.mjs";
-import { DOCUMENT_CARD_TABLES } from "./document-cards.mjs";
+import { DOCUMENT_CARD_TABLES, DOCUMENT_CARD_VECTOR_TABLE } from "./document-cards.mjs";
 import { INSPECT_TABLES, installInspectSchema } from "./inspect.mjs";
 import { INITIALIZE_STORE, SQLITE_APPLICATION_ID, SQLITE_PHYSICAL_VERSION, STORAGE_SCHEMA } from "./layout.mjs";
 import { PLACEMENT_RELATION_TABLES } from "./placement-relations.mjs";
@@ -20,6 +20,7 @@ const layoutTables = [
   "cairn_raw_messages", "cairn_raw_fences", "cairn_raw_anchors",
   "cairn_migrated_raw_privacy", "cairn_migrated_safety", "cairn_migrated_raw_maps",
 ];
+export const previousVersion = 9;
 
 /** @param {Reader} db */
 function readSessionHashKey(db) {
@@ -36,18 +37,18 @@ function readSessionHashKey(db) {
 /** Return the session hash key for an attested store, or null for an empty store.
  * @param {Reader} db
  */
-function classifyStore(db) {
+export function classifyStore(db) {
   const app = db.prepare("PRAGMA application_id").get()?.application_id;
   const version = db.prepare("PRAGMA user_version").get()?.user_version;
   if (db.prepare("PRAGMA encoding").get()?.encoding !== "UTF-8") throw new CoreError("storage_error");
   if (app === 0 && version === 0 && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) return null;
-  if (app !== SQLITE_APPLICATION_ID || version !== SQLITE_PHYSICAL_VERSION) {
+  if (app !== SQLITE_APPLICATION_ID || (version !== SQLITE_PHYSICAL_VERSION && version !== previousVersion)) {
     throw new CoreError("storage_error");
   }
   const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
   const migrated = tables.some(table => table.name === "cairn_migration");
   const expected = [...layoutTables, ...INSPECT_TABLES, ...CONTEXT_READ_TABLES, ...PLACEMENT_RELATION_TABLES,
-    ...DOCUMENT_CARD_TABLES,
+    ...DOCUMENT_CARD_TABLES.filter(name => version !== previousVersion || name !== DOCUMENT_CARD_VECTOR_TABLE),
     ...(migrated ? ["cairn_migration"] : [])];
   if (tables.length !== expected.length || !expected.every(name => tables.some(table => table.name === name))) {
     throw new CoreError("storage_error");
@@ -61,11 +62,11 @@ function classifyStore(db) {
   const legacyRawHashing = migrated && db.prepare(
     "SELECT json_type(source_evidence, '$.legacyRawHashing') AS kind FROM cairn_migration").get()?.kind === "true";
   const controls = migrated ? readMigratedControls(db) : undefined;
-  return { sessionHashKey: readSessionHashKey(db), legacyRawHashing, controls };
+  return { version, sessionHashKey: readSessionHashKey(db), legacyRawHashing, controls };
 }
 
 /** @param {string} filename */
-function preflight(filename) {
+export function preflight(filename) {
   if (typeof filename !== "string" || !filename || filename === ":memory:" ||
       filename.startsWith("file:") || filename.includes("\0")) throw new CoreError("invalid_input");
   assertServingFilename(filename);
@@ -74,24 +75,23 @@ function preflight(filename) {
     assertServingFilename(realpathSync(filename));
   } catch (error) {
     if (/** @type {NodeJS.ErrnoException} */ (error)?.code !== "ENOENT") throw error;
-    return false;
+    return undefined;
   }
   // Classify the header, tables and identity in one read snapshot before the
   // writer can change journal mode.
   const db = new DatabaseSync(filename, { readOnly: true });
   try {
     db.exec("BEGIN");
-    classifyStore(db);
+    return classifyStore(db)?.version ?? null;
   } finally {
     db.close();
   }
-  return true;
 }
 
 /** @param {string} filename */
 export async function openStorage(filename) {
   try {
-    if (!preflight(filename)) {
+    if (preflight(filename) === undefined) {
       new DatabaseSync(filename).close();
       chmodSync(filename, 0o600);
     }
@@ -103,14 +103,16 @@ export async function openStorage(filename) {
   try {
     const identity = await connection.uow.run(owner, {}, (tx) =>
       connection.port(tx, owner, { write: true }, (db) => {
-        const existingKey = classifyStore(db);
+        const existing = classifyStore(db);
         db.exec("PRAGMA secure_delete = ON");
-        if (existingKey === null) {
-          db.exec(STORAGE_SCHEMA + INITIALIZE_STORE);
-          installInspectSchema(db);
-          installContextReadSchema(db);
+        if (existing) {
+          const { version, ...identity } = existing;
+          return { ...identity, supportsCardVectors: version === SQLITE_PHYSICAL_VERSION };
         }
-        return existingKey ?? { sessionHashKey: readSessionHashKey(db), legacyRawHashing: false, controls: undefined };
+        db.exec(STORAGE_SCHEMA + INITIALIZE_STORE);
+        installInspectSchema(db);
+        installContextReadSchema(db);
+        return { sessionHashKey: readSessionHashKey(db), legacyRawHashing: false, controls: undefined, supportsCardVectors: true };
       }));
     return { ...connection, ...identity };
   } catch (error) {
