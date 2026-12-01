@@ -29,8 +29,11 @@ export async function verifyForgetGrams(facts, keys, texts) {
       /** @type {Set<string>} */
       const grams = new Set();
       const spellings = new Set(textVariants(text, prepareCoreText(text)).map(([spelling]) => normalizeForHash(spelling)));
+      // Rows build grams from well-formed text, so lone surrogates become U+FFFD on both sides.
       for (const spelling of spellings) {
-        for (const gram of shingleGrams(spelling)) grams.add(gram);
+        for (const gram of shingleGrams(/** @type {string & {toWellFormed(): string}} */ (spelling).toWellFormed())) {
+          grams.add(gram);
+        }
       }
       const unsigned = [...grams].filter(gram => !macByGram.has(gram));
       const signed = await signShingleGrams(unsigned, key, coreFingerprintLabels);

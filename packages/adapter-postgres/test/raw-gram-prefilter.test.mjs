@@ -111,6 +111,20 @@ test("filtered containment preserves the UTF-8 replacement used for legacy ledge
   assert.deepEqual(await judge([fact], [key], grams)(legacyRow), [true, true]);
 });
 
+test("a forget text with a lone surrogate verifies grams that match the row's replacement character", async () => {
+  const key = await keyFor();
+  const text = "ice\uD800storm";
+  const fact = await storedFact(key, "lone-surrogate", text);
+  const grams = await verifyForgetGrams([fact], [key], new Map([[fact.factId, text]]));
+  assert.ok(grams);
+  assert.ok(grams.has("e\uFFFDst"));
+  assert.ok(![...grams].some(gram => /[\uD800-\uDFFF]/u.test(gram)));
+  for (const row of ["An ice\uFFFDstorm arrived", "An ice\uD800storm arrived"]) {
+    assert.deepEqual(await judge([fact], [key])(row), [true, true]);
+    assert.deepEqual(await judge([fact], [key], grams)(row), [true, true]);
+  }
+});
+
 test("a verified scan keeps hosted exact MACs and message-specific stored ledger evidence", async () => {
   const key = await keyFor();
   const exact = "Cedar writing desk";
