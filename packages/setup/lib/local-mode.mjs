@@ -353,7 +353,7 @@ export async function routeLocalMode(options, selection, context) {
     }
     if (options.local && !options.noCapture && !selection.client && await executableNode(descriptor.node) &&
         Object.values(descriptor.clients).every(client => !client || client.vector.node === descriptor.node) &&
-        !(descriptor.clients.codex && await codexCaptureNeedsQualification(detection.root, context))) {
+        !(descriptor.clients.codex && await codexCaptureNeedsQualification(detection.root, context).catch(() => true))) {
       const { runInstalledCutover } = await import('./local-cutover-command.mjs');
       return { handled: true, code: await runInstalledCutover('prepare-activation', context, { requestModel }) };
     }

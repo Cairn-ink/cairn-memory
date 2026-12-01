@@ -315,7 +315,7 @@ function assertRepairAndUninstallMessages(legacy, candidate) {
       return header + output.slice(prefix.length);
     });
   };
-  assert.deepEqual(compare(candidate, message('en', 'local_privacy'), 'candidate'),
+  assert.deepEqual(compare(candidate, message('en', 'local_core_privacy'), 'candidate'),
     compare(legacy, published0611Disclosure, 'published 0.6.11'));
 }
 

@@ -14,5 +14,10 @@ for (const lang of ['en', 'zh']) test(`daily server embedding allowance in setup
     assert.ok(lines.every(line => columns(line) <= 80));
     assert.ok(snapshot.includes(lines.join('\n')), key + ' must match the committed screen snapshot');
   }
+  for (const key of ['local_privacy', 'local_core_privacy']) {
+    const text = message(lang, key);
+    assert.ok(text.includes(unit));
+    assert.ok(text.split('\n').flatMap(wrapLine).every(line => columns(line) <= 80));
+  }
   assert.doesNotMatch(snapshot, /per server run|每次 server|執行的預估費用上限/);
 });

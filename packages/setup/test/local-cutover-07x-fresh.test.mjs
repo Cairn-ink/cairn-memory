@@ -9,7 +9,7 @@ import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
 import { captureSettings } from '../lib/local-capture.mjs';
 import { readDescriptor, withLocalLock, writeDescriptor } from '../lib/local-descriptor.mjs';
 import { fixtureBinaryGuard } from './fixture-clients.mjs';
-import { claude, codex, confirm, installer, launch, linux, operator, providerFixture, readJSON, setup, tool } from './local-cutover-fix-support.mjs';
+import { claude, codex, confirm, installer, launch, linux, operator, prepare, providerFixture, readJSON, setup, tool } from './local-cutover-fix-support.mjs';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const currentVersion = readJSON(new URL('../package.json', import.meta.url)).version;
@@ -267,6 +267,66 @@ ${readFileSync(new URL('./fake-codex.mjs', import.meta.url), 'utf8')}`, { mode: 
   assert.match(operator(f, setup, { preload: f.preload }), verified);
 });
 
+function fakeCodex(f) {
+  mkdirSync(f.env.CODEX_HOME, { mode: 0o700 });
+  const state = join(f.parent, 'codex-state.json');
+  writeFileSync(state, '{}');
+  writeFileSync(join(f.bin, 'codex'), `#!${process.execPath}
+${fixtureBinaryGuard(f.parent)}
+process.env.FAKE_STATE = ${JSON.stringify(state)};
+process.env.FAKE_CALLS = ${JSON.stringify(join(f.parent, 'codex-calls.jsonl'))};
+${readFileSync(new URL('./fake-codex.mjs', import.meta.url), 'utf8')}`, { mode: 0o700 });
+}
+
+for (const [failure, injection] of [
+  ['child', `
+const launch = cp.spawn;
+cp.spawn = (program, args, options) => {
+  if (args[0] === '--input-type=module' && args[1] === '-e' &&
+      args[2]?.includes('let needsRepair = false;')) {
+    appendFileSync(fault, 'child');
+    args = [...args.slice(0, 2), 'console.log(JSON.stringify({status:"unchanged"})); process.exitCode = 1;'];
+  }
+  return launch(program, args, options);
+};
+`],
+  ['reader', `
+import fs from 'node:fs/promises';
+const readdir = fs.readdir;
+fs.readdir = async (path, ...args) => {
+  if (path === cache) {
+    appendFileSync(fault, 'reader');
+    throw Object.assign(new Error('fixture read failure'), { code: 'EIO' });
+  }
+  return readdir(path, ...args);
+};
+`],
+]) {
+  test(`failed read-only Codex ${failure} takes the legacy route`, linux, async t => {
+    const f = await freshHome(t, currentVersion);
+    fakeCodex(f);
+    assert.match(operator(f, [...setup, '--client', 'codex'], { preload: f.preload }), /Codex connected to local memory/u);
+    assert.equal((await captureSettings(f.root)).clients.codex.enabled, true);
+    const legacy = claude(f);
+    const trace = join(f.parent, 'codex-check-fault');
+    const preload = join(f.parent, 'fail-codex-check.mjs');
+    writeFileSync(preload, readFileSync(f.preload, 'utf8') + `
+const fault = ${JSON.stringify(trace)};
+const cache = ${JSON.stringify(join(f.root, 'capture-support/codex/qualification'))};
+${injection}
+syncBuiltinESMExports();
+`);
+    const result = launch(f, installer, [...setup, '--lang', 'en'], { preload });
+    assert.equal(readFileSync(trace, 'utf8'), failure);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /Next: reopen Claude Code and Codex/u);
+    assert.equal((await readDescriptor(f.root)).version, 'cairn-local-installation-v1');
+    assert.deepEqual(claude(f), legacy);
+    assert.equal(schemaVersion(f.database), 29);
+    assert.match(operator(f, setup, { preload: f.preload }), verified);
+  });
+}
+
 test('no-capture option disables capture on a published 0.7.1 legacy store', linux, async t => {
   const f = await freshHome(t, '0.7.1', { published: true });
   assert.equal((await captureSettings(f.root)).clients.claude.enabled, true);
@@ -304,3 +364,67 @@ test('unsafe data on a published 0.7.1 home is explained and leaves the legacy i
   assert.equal(schemaVersion(f.database), 29);
   clientCall(f, 'remember_memory', { content: phrase });
 });
+
+const languages = ['en', 'zh'];
+const abort = ['local-cutover', '--abort'];
+const abortHint = [/local-cutover --abort to return to legacy setup/u, /local-cutover --abort 回到舊版安裝流程/u];
+const plain = output => output.replace(/\s+/gu, ' ');
+
+function localizedRefusal(f, args, lang, env) {
+  const result = launch(f, installer, [...args, '--lang', lang], { preload: f.preload, env });
+  assert.equal(result.status, 2, result.stdout + result.stderr);
+  return plain(result.stdout);
+}
+
+test('changed cutover candidate gives a working abort and restart command in en and zh', linux, async t => {
+  const f = await freshHome(t, currentVersion);
+  const legacy = claude(f);
+  assert.match(operator(f, setup, { preload: f.preload }), verified);
+  const descriptor = await readDescriptor(f.root, { allowV2: true });
+  descriptor.migration.targetEngineId = descriptor.migration.targetEngineId.replace(/[a-f0-9]$/u, digit => digit === '0' ? '1' : '0');
+  await withLocalLock(f.root, () => writeDescriptor(f.root, descriptor));
+  const outputs = languages.map(lang => localizedRefusal(f, prepare, lang));
+  assert.match(outputs[0], /local-cutover --abort, then setup --local/u);
+  assert.match(outputs[1], /local-cutover --abort，再執行 setup --local/u);
+  assert.match(operator(f, abort), /Local cutover aborted/u);
+  assert.equal((await readDescriptor(f.root)).version, 'cairn-local-installation-v1');
+  assert.deepEqual(claude(f), legacy);
+  assert.equal(schemaVersion(f.database), 29);
+  assert.match(operator(f, setup, { preload: f.preload }), verified);
+});
+
+test('cutover with a missing installation root does not blame an option in en and zh', linux, async t => {
+  const { path: home } = createTestWorkspace(t, { prefix: 'setup-07x-arguments-' });
+  const f = { parent: home, env: { HOME: home, PATH: home, TMPDIR: home } };
+  const outputs = languages.map(lang => localizedRefusal(f, prepare, lang));
+  assert.match(outputs[0], /An unexpected error interrupted preparation/u);
+  assert.match(outputs[1], /準備切換時發生未預期的錯誤/u);
+});
+
+for (const [index, lang] of languages.entries()) {
+  test(`late and resumed paused-recovery refusals name abort in ${lang}`, linux, async t => {
+    const f = await freshHome(t, currentVersion);
+    const legacy = claude(f);
+    const db = new DatabaseSync(f.database, { readOnly: true });
+    let late;
+    try {
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version, 29);
+      late = localizedRefusal(f, setup, lang);
+    } finally { db.close(); }
+    assert.equal((await readDescriptor(f.root, { allowV2: true })).migration.state, 'paused-recovery');
+    chmodSync(f.database, 0o644);
+    let resumed;
+    try { resumed = localizedRefusal(f, setup, lang); }
+    finally { chmodSync(f.database, 0o600); }
+    assert.deepEqual([late, resumed].map(output => abortHint[index].test(output)), [true, true],
+      `Late refusal: ${late}\nResumed refusal: ${resumed}`);
+    const retried = launch(f, installer, [...setup, '--lang', lang], { preload: f.preload });
+    assert.equal(retried.status, 0, retried.stdout + retried.stderr);
+    assert.match(plain(retried.stdout), abortHint[index]);
+    assert.equal((await readDescriptor(f.root, { allowV2: true })).migration.state, 'verified');
+    assert.match(operator(f, abort), /Local cutover aborted/u);
+    assert.equal((await readDescriptor(f.root)).version, 'cairn-local-installation-v1');
+    assert.deepEqual(claude(f), legacy);
+    assert.equal(schemaVersion(f.database), 29);
+  });
+}

@@ -1650,6 +1650,14 @@ Object.assign(messages, {
   "local_cutover_installation_required": {"en": "Local cutover paused. An installed local engine is required.", "zh": "本機切換已暫停。必須先安裝本機引擎。"},
   "local_cutover_platform": {"en": "Local cutover is available on supported Linux and macOS hosts.", "zh": "本機切換適用於受支援的 Linux 和 macOS 主機。"},
   "local_cutover_prepare_failed": {"en": "Local cutover paused. An unexpected error interrupted preparation.", "zh": "本機切換已暫停。準備切換時發生未預期的錯誤。"},
+  "local_cutover_candidate_changed": {
+    "en": "The saved cutover targets a different local engine. To return to legacy setup and retry the cutover, run local-cutover --abort, then setup --local.",
+    "zh": "先前準備的切換使用了不同的本機引擎。要回到舊版安裝流程並重試切換，請先執行 local-cutover --abort，再執行 setup --local。"
+  },
+  "local_cutover_paused_recovery": {
+    "en": "Run local-cutover --abort to return to legacy setup.",
+    "zh": "執行 local-cutover --abort 回到舊版安裝流程。"
+  },
   "local_cutover_pending": {"en": "A local upgrade is waiting for confirmation. Run local-cutover --confirm to finish it, or local-cutover --abort to go back, then run this command again.", "zh": "本機升級正在等你確認。執行 local-cutover --confirm 完成升級，或執行 local-cutover --abort 回到原本的版本，然後再執行一次這個指令。"},
   "local_cutover_interrupted": {"en": "A local upgrade was interrupted. Run setup --local to continue it, or local-cutover --abort to go back, then run this command again.", "zh": "本機升級中途中斷了。執行 setup --local 繼續升級，或執行 local-cutover --abort 回到原本的版本，然後再執行一次這個指令。"},
   "local_mcp_in_process": {"en": "MCP clients started with this environment are served in-process (daemon skipped: daemon_node_injection).", "zh": "用這個環境啟動的 MCP 工具會在自己的程序裡服務（略過背景服務：daemon_node_injection）。"},

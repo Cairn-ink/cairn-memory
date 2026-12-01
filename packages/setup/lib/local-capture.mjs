@@ -133,7 +133,10 @@ export async function codexCaptureNeedsQualification(root, context) {
   const qualification = pathToFileURL(join(packageRoot, 'integrations/codex/qualification.mjs')).href;
   const status = pathToFileURL(join(packageRoot, 'integrations/client/raw/local-codex-qualification.mjs')).href;
   const support = join(root, 'capture-support/codex');
-  const verdicts = (await readdir(join(support, 'qualification')).catch(() => []))
+  const verdicts = (await readdir(join(support, 'qualification')).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }))
     .filter(name => /^[a-f0-9]{64}\.json$/u.test(name)).map(name => name.slice(0, -5));
   // Keep cutover available while a first qualification is pending. A cached
   // successful verdict and a newer pending or failed observation call for repair.
@@ -151,7 +154,7 @@ export async function codexCaptureNeedsQualification(root, context) {
     }
     console.log(JSON.stringify({ status: needsRepair ? 'requalify' : 'unchanged' }));`;
   const result = await engineChild(receipt.node, ['--input-type=module', '-e', script], { ...context, timeout: 10000 });
-  return result.status === 'requalify';
+  return result.exitCode !== 0 || result.status !== 'unchanged';
 }
 async function qualification(root, receipt, context) {
   const module = pathToFileURL(join(engineRoot(root, receipt), 'integrations/codex/qualification.mjs')).href;

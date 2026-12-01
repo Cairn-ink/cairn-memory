@@ -22,12 +22,12 @@ const prepareRefusals = {
   cutover_activation_confirmed: 'cutover_activation_confirmed',
   cutover_activation_pending: 'local_cutover_pending',
   cutover_platform: 'local_cutover_platform',
-  cutover_arguments: 'local_option_invalid',
+  cutover_arguments: 'local_cutover_prepare_failed',
   cutover_installation_required: 'local_cutover_installation_required',
   cutover_journal_required: 'local_recovery_required',
   cutover_client_unavailable: 'local_cutover_client_unavailable',
   cutover_client_changed: 'local_cutover_client_changed',
-  cutover_candidate_changed: 'local_engine_verification_failed',
+  cutover_candidate_changed: 'local_cutover_candidate_changed',
   setup_migration_bundle_invalid: 'engine_bundle_invalid',
   state_busy: 'local_cutover_state_busy',
   cutover_daemon_busy: 'local_cutover_daemon_busy',
@@ -86,13 +86,20 @@ function writePrepareRefusal(error, { write, t }) {
     if (error.key === 'local_lock_stale' || error.key === 'codex_lock_stale') {
       write.literal('rm -- ' + shellArgument(error.params.path));
     } else if (error.key === 'lock_retry') write.literal(shellArgument(error.params.path));
-    return;
+    return error.key;
   }
   const cause = error.cause ?? error;
   const reason = cause.code ?? cause.message;
   const key = Object.hasOwn(prepareRefusals, reason) ? prepareRefusals[reason] : 'local_cutover_prepare_failed';
   if (Object.hasOwn(lines, key)) write.literal(t(key));
   else write(t(key));
+  return key;
+}
+
+function writePausedRecovery(descriptor, { write, t }) {
+  if (descriptor?.migration?.cutover && descriptor.migration.state === 'paused-recovery') {
+    write(t('local_cutover_paused_recovery'));
+  }
 }
 
 export const cutoverActions = Object.freeze({
@@ -232,13 +239,19 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
   try { current = await installedCutoverState(root, descriptor); }
   catch {
     write.literal(lines.paused);
+    writePausedRecovery(descriptor, context);
     return 2;
   }
   if (!current) return 2;
   if (retryPrepare && current.canResumeConfirm) return runInstalledCutover('confirm-activation', context);
-  if (retryPrepare && current.canResumePrepare) return runInstalledCutover('prepare-activation', context, { requestModel });
+  if (retryPrepare && current.canResumePrepare) {
+    const code = await runInstalledCutover('prepare-activation', context, { requestModel });
+    if (code === 0) writePausedRecovery(descriptor, context);
+    return code;
+  }
   if (retryPrepare && current.state === 'verified' && !await checkSetupProvider(root, descriptor, context, requestModel)) return 2;
   write.literal(lines[current.state]);
+  if (current.state === 'paused') writePausedRecovery(descriptor, context);
   if (current.state !== 'active') return current.state === 'paused' ? 2 : 0;
   // The engine serves MCP in-process when injected Node or loader settings
   // would otherwise reach the shared daemon (daemon-entry.mjs daemonSkipped).
@@ -272,8 +285,9 @@ export async function runInstalledCutover(action, context, { requestModel = fals
     else write.literal(lines.paused);
     return 2;
   }
+  let root;
   try {
-    const root = await localRoot(env);
+    root = await localRoot(env);
     const manifest = action === 'abort' ? undefined : await readBundledCoreLocal();
     const { runLocalCutover } = await import('./local-cutover.mjs');
     const result = await runLocalCutover({ root, manifest, action, env, platform, context, requestModel,
@@ -292,22 +306,23 @@ export async function runInstalledCutover(action, context, { requestModel = fals
     write.literal(lines[result.state]);
     return 0;
   } catch (error) {
+    let key;
     if (error.key === 'cutover_timeless_raw') {
       writeTimelessRawNotice(context, error.params.timeless);
-      return 2;
-    }
-    if (error.key === 'codex_lock_empty') {
+    } else if (error.key === 'codex_lock_empty') {
       write(context.t('codex_lock_empty'));
       write.literal('rm -- ' + shellArgument(error.params.path));
-      return 2;
+    } else if (action === 'prepare-activation') {
+      key = writePrepareRefusal(error, context);
+    } else {
+      const refusal = error.params?.code ?? error.code;
+      const status = Object.hasOwn(lines, refusal) ? refusal : 'paused';
+      write.literal(lines[status]);
     }
-    if (action === 'prepare-activation') {
-      writePrepareRefusal(error, context);
-      return 2;
+    if (root && key !== 'local_cutover_candidate_changed') {
+      const descriptor = await readDescriptor(root, { allowV2: true }).catch(() => null);
+      writePausedRecovery(descriptor, context);
     }
-    const refusal = error.params?.code ?? error.code;
-    const status = Object.hasOwn(lines, refusal) ? refusal : 'paused';
-    write.literal(lines[status]);
     return 2;
   }
 }
