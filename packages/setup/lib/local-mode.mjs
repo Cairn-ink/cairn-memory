@@ -210,6 +210,9 @@ export async function routeLocalMode(options, selection, context) {
     validateLocalOptions(options, selection, descriptor);
   context.beforeRouting?.();
   const requestModel = action === 'setup' && options.local && !flags.includes('--dry-run');
+  if (options.agreeCardEmbeddings && !Object.hasOwn(context.env, 'OPENAI_API_KEY')) {
+    write.literal(t('local_provider_agree_needs_key'));
+  }
   if (descriptor && !detection.descriptorError && (action === 'status' || action === 'setup' && options.local)) {
     const { showKeylessProviderNotice, showLegacyCutoverLimit } = await import('./local-cutover-command.mjs');
     if (!requestModel) await showKeylessProviderNotice(detection.root, descriptor, context);

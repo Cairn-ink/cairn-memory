@@ -9,8 +9,8 @@ import { activeCutoverTarget } from './local-cutover-command.mjs';
 import { maintenanceFor } from './local-cutover-reclaim.mjs';
 import { assertTombstone } from './local-cutover-retirement.mjs';
 import { repairActiveCapture } from './local-cutover-capture-repair.mjs';
-import { activationModelConfigured, recordProviderConsent, showProviderDisclosure } from './local-cutover-release.mjs';
-import { upgradeLocalCardVectors } from './local-card-vector-upgrade.mjs';
+import { chooseProviderConsent, recordProviderConsent, showProviderDisclosure } from './local-cutover-release.mjs';
+import { readLocalRepair, upgradeLocalCardVectors } from './local-card-vector-upgrade.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 
 const clients = ['claude', 'codex'];
@@ -42,19 +42,30 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
         (checkpoint && checkpoint.destination !== destinations[client])) throw recovery();
   }
   if (selected.includes('codex')) await checkCodexLock(dirname(destinations.codex));
+  let repair = await readLocalRepair(root, descriptor);
+  async function readCurrent() {
+    const current = await readDescriptor(root, { allowV2: true });
+    if (JSON.stringify(current) !== JSON.stringify(descriptor)) throw recovery();
+    const observed = await readLocalRepair(root, current);
+    if (observed.fence !== repair.fence || observed.journal !== repair.journal || observed.engineSwitch) throw recovery();
+    return current;
+  }
+  if (repair.upgradeFence && !repair.pendingUpgrade) {
+    await withLocalLock(root, async () => upgradeLocalCardVectors(root, await readCurrent(), context, { resumeOnly: true }));
+    repair = await readLocalRepair(root, descriptor);
+  }
+  const consent = repair.pendingUpgrade ? 0 : await chooseProviderConsent(root, descriptor, context, requestModel);
+  if (!consent) showProviderDisclosure(context, false);
   progress.localOperation = true;
   progress.localAction = 'setup';
   return withLocalLock(root, async onChild => {
-    const current = await readDescriptor(root, { allowV2: true });
-    if (JSON.stringify(current) !== JSON.stringify(descriptor)) throw recovery();
+    const current = await readCurrent();
     const { migration, database } = current;
     const target = await activeCutoverTarget(root, current);
     if (!target) throw recovery();
     await assertTombstone(database.path);
     const manifest = await readBundledCoreLocal();
     const old = migration.targetEngineId;
-    const { recordConsent } = await activationModelConfigured(root, current, env, requestModel);
-    showProviderDisclosure(context, recordConsent);
     let installed;
     try {
       installed = await installEngine({ root, node: process.execPath, candidate: true,
@@ -63,7 +74,9 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
     } finally { await onChild(null); }
     progress.local_engine = true;
     if (current.operation && (current.node !== process.execPath || installed.engineId !== old)) throw recovery();
-    if (recordConsent) await upgradeLocalCardVectors(root, current, context);
+    if (repair.pendingUpgrade || consent === 2) {
+      await upgradeLocalCardVectors(root, current, context, { resumeOnly: repair.pendingUpgrade });
+    }
     // Only the setup checkpoint publishes intent. Both serving paths refuse
     // admission until the descriptor finishes reattachment.
     if (!current.operation) {
@@ -94,7 +107,7 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
     if (capture.some(outcome => outcome.failed)) return finishCaptureSetup(capture, context);
     if (await activeCutoverTarget(root, current) !== target) throw recovery();
     await assertTombstone(database.path);
-    if (recordConsent) await recordProviderConsent(root, current, context);
+    if (consent) await recordProviderConsent(root, current, context, consent);
     current.state = 'installed';
     current.operation = null;
     current.installerVersion = context.installerVersion;

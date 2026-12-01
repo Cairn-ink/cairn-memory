@@ -76,18 +76,32 @@ export function showProviderDisclosure({ write, t }, recordConsent) {
   write(t('local_privacy') + (recordConsent ? '\n' + t('local_provider_consent_v2') : ''));
 }
 
-export async function recordProviderConsent(root, descriptor, { write, t }) {
+export async function chooseProviderConsent(root, descriptor, context, requestModel) {
+  const { recordConsent } = await activationModelConfigured(root, descriptor, context.env, requestModel);
+  if (!recordConsent) return 0;
+  const { write, t, prompt, interactive, agreeCardEmbeddings } = context;
+  showProviderDisclosure(context, true);
+  if (agreeCardEmbeddings) return 2;
+  if (!interactive) {
+    (write.literal ?? write)(t('local_provider_agree_hint'));
+    return 1;
+  }
+  const answer = await prompt(t('local_provider_agree_prompt'), { eof: '' });
+  return /^(?:y|yes)$/iu.test((answer ?? '').trim()) ? 2 : 1;
+}
+
+export async function recordProviderConsent(root, descriptor, { write, t }, requestedVersion = 2) {
   requireLocalLock(root);
   const path = providerConsentPath(root, descriptor);
   const version = await readProviderConsentVersion(root, descriptor);
-  if (version === 2) return;
-  const text = localProviderConsentText(descriptor.ownerId, descriptor.projectId, 2);
+  if (version >= requestedVersion) return;
+  const text = localProviderConsentText(descriptor.ownerId, descriptor.projectId, requestedVersion);
   await privateWrite(path, text, { exclusive: version === 0, async checkpoint(phase) {
     if (phase === 'temporary-written' && await readProviderConsentVersion(root, descriptor) !== version) {
       throw refuse('cutover_model_configured');
     }
   } });
-  if (await readProviderConsentVersion(root, descriptor) !== 2) throw refuse('cutover_model_configured');
+  if (await readProviderConsentVersion(root, descriptor) !== requestedVersion) throw refuse('cutover_model_configured');
   write(t('local_provider_restart'));
 }
 

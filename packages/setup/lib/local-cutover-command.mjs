@@ -128,10 +128,16 @@ export async function showLegacyCutoverLimit(root, descriptor, context) {
 }
 
 export async function checkSetupProvider(root, descriptor, context, requestModel, { pending = false } = {}) {
-  const { activationModelConfigured, recordProviderConsent, showProviderDisclosure } = await import('./local-cutover-release.mjs');
+  const { activationModelConfigured, chooseProviderConsent, recordProviderConsent } = await import('./local-cutover-release.mjs');
   try {
     const model = await activationModelConfigured(root, descriptor, context.env, requestModel);
     if (pending && model.recordConsent) {
+      if ((await installedCutoverState(root, descriptor))?.state !== 'verified' ||
+          descriptor.migration.targetEngineId !== (await readBundledCoreLocal()).engineId) {
+        throw new SetupError('local_recovery_required', 2);
+      }
+      const consent = await chooseProviderConsent(root, descriptor, context, requestModel);
+      if (!consent) return true;
       await withLocalLock(root, async () => {
         const current = await readDescriptor(root, { allowV2: true });
         if (JSON.stringify(current) !== JSON.stringify(descriptor)) throw new SetupError('local_recovery_required', 2);
@@ -139,8 +145,7 @@ export async function checkSetupProvider(root, descriptor, context, requestModel
             current.migration.targetEngineId !== (await readBundledCoreLocal()).engineId) {
           throw new SetupError('local_recovery_required', 2);
         }
-        showProviderDisclosure(context, true);
-        await recordProviderConsent(root, current, context);
+        await recordProviderConsent(root, current, context, consent);
       });
     }
     return true;

@@ -93,9 +93,20 @@ function readJournal(raw, binding, backups, backupFor) {
   return journal;
 }
 
+export async function readLocalRepair(root, descriptor) {
+  const maintenance = maintenanceFor(root, descriptor.migration.cutover.id);
+  const fence = await privateRead(join(maintenance, 'repair.json'), { missing: true });
+  const journal = await privateRead(join(maintenance, 'sqlite-v9-to-v10.json'), { missing: true });
+  const intent = fence === undefined ? null : JSON.parse(fence);
+  if (fence !== undefined && (!intent || typeof intent !== 'object')) throw new SetupError('local_recovery_required', 2);
+  const upgradeFence = intent?.operation === 'sqlite-v9-to-v10';
+  const pendingUpgrade = journal !== undefined && (upgradeFence || JSON.parse(journal)?.phase !== 'complete');
+  return { fence, journal, engineSwitch: upgradeFence ? null : intent, upgradeFence, pendingUpgrade };
+}
+
 // The caller holds the installation lock across the upgrade and any subsequent
 // consent or generation publication. An interrupted upgrade keeps its fence.
-export async function upgradeLocalCardVectors(root, descriptor, { write, t }) {
+export async function upgradeLocalCardVectors(root, descriptor, { write, t }, { resumeOnly = false } = {}) {
   let backupDirectory;
   try {
     requireLocalLock(root);
@@ -148,6 +159,13 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }) {
         return { version: 10 };
       }
       throw busy('cutover_repair_in_progress');
+    }
+
+    if (resumeOnly && !journal) {
+      // A crash before recordIntent can leave the admission fence alone.
+      await clearFence();
+      await syncDirectory(maintenance);
+      return;
     }
 
     if (journal?.phase === 'complete') {

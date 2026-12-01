@@ -41,7 +41,7 @@ export function supportedNode(version) {
 
 // readline owns raw mode while active; every exit closes it and restores the TTY.
 // Suppress ALL readline writes for a secret, including pasted text and redraws.
-export async function ask(question, { secret = false, input = process.stdin, output = process.stdout, signal } = {}) {
+export async function ask(question, { secret = false, input = process.stdin, output = process.stdout, signal, eof } = {}) {
   const visible = output;
   const hidden = new Writable({ write(_chunk, _encoding, done) { done(); } });
   const rl = createInterface({ input, output: secret ? hidden : output, terminal: Boolean(input.isTTY) });
@@ -55,7 +55,15 @@ export async function ask(question, { secret = false, input = process.stdin, out
         reject(new SetupError('input_cancelled', code));
       };
       rl.once('SIGINT', () => { fail(130); rl.close(); });
-      rl.once('close', () => fail());
+      rl.once('close', () => {
+        if (eof === undefined) return fail();
+        // EOF can follow a complete answer in the same input chunk.
+        queueMicrotask(() => {
+          if (settled) return;
+          settled = true;
+          resolve(eof);
+        });
+      });
       rl.question(secret ? '' : question, { signal }).then(value => { settled = true; resolve(value); }, () => fail());
     });
   } finally {
@@ -239,6 +247,7 @@ export async function main(argv, {
     if (!coordinated && !disableLocalMode) {
       const runLocalClaude = args => run(args, undefined, { env: localClientEnvironment(env) });
       const routed = await routeLocalMode(options, selection, { write, prompt, interactive, env, t, verbose,
+        agreeCardEmbeddings: options.agreeCardEmbeddings,
         runClaude: runLocalClaude, nodeVersion, supportedNode, installerVersion: localInstallerVersion, platform, progress, beforeRouting, inspection });
       localDetection = routed.detection; localStatusCode = routed.statusCode ?? 0;
       if (routed.handled) return routed.code;
