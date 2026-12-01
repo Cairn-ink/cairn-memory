@@ -8,18 +8,20 @@ import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 
 const withheld = "cedar writing desk";
 const retained = "linen valance";
-const rawMatches = 251;
-const ledgerMatches = 129;
+const rawMatches = RAW_PURGE_PAGE + 1;
+const ledgerMatches = LEDGER_SCRUB_PAGE + 1;
 const MiB = 1024 * 1024;
+// Each page case seeds more than 2,000 rows per table; slow shared runners need the margin.
+const pageTest = { ...migrationDbTest, timeout: 60_000 };
 
 async function seedPageRows(pool, owner) {
   // The first and last rows in each scan have unrelated text.
   await pool.query(`INSERT INTO raw_messages (id, user_id, client, session_id, message_id, role, content)
-    SELECT lpad(n::text, 3, '0'), $1, 'fixture', 'thread', n::text, 'user',
+    SELECT lpad(n::text, 4, '0'), $1, 'fixture', 'thread', n::text, 'user',
       CASE WHEN n BETWEEN 1 AND $2::int THEN $3 ELSE $4 END
     FROM generate_series(0, $2::int + 1) AS seed(n)`, [owner, rawMatches, withheld, retained]);
   await pool.query(`INSERT INTO capture_events (user_id, client, session_id, event_id, received_at, raw_request)
-    SELECT $1, 'fixture', 'thread', lpad(n::text, 3, '0'), now(),
+    SELECT $1, 'fixture', 'thread', lpad(n::text, 4, '0'), now(),
       jsonb_build_object('messages', jsonb_build_array(jsonb_build_object(
         'id', n::text, 'role', 'user', 'content', CASE WHEN n BETWEEN 1 AND $2::int THEN $3::text ELSE $4::text END)))
     FROM generate_series(0, $2::int + 1) AS seed(n)`, [owner, ledgerMatches, withheld, retained]);
@@ -53,13 +55,13 @@ async function fixture(t, seed = seedPageRows) {
 }
 
 test("Postgres forget scan page sizes", () => {
-  assert.equal(RAW_PURGE_PAGE, 250);
+  assert.equal(RAW_PURGE_PAGE, 2000);
   assert.equal(RAW_PURGE_PAGE_BYTES, 8 * MiB);
-  assert.equal(LEDGER_SCRUB_PAGE, 128);
+  assert.equal(LEDGER_SCRUB_PAGE, 2000);
   assert.equal(LEDGER_SCRUB_PAGE_BYTES, 16 * MiB);
 });
 
-test("Postgres text purge removes matches across Raw and ledger pages", migrationDbTest, async t => {
+test("Postgres text purge removes matches across Raw and ledger pages", pageTest, async t => {
   const f = await fixture(t);
   const before = await f.snapshot();
   assert.equal(before.raw.length, rawMatches + 2);
@@ -79,7 +81,7 @@ test("Postgres text purge removes matches across Raw and ledger pages", migratio
   })));
 });
 
-test("Postgres text purge rolls back earlier writes when a later ledger page times out", migrationDbTest, async t => {
+test("Postgres text purge rolls back earlier writes when a later ledger page times out", pageTest, async t => {
   const f = await fixture(t);
   const before = await f.snapshot();
   let ledgerPages = 0;

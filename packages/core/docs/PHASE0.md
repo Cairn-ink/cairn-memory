@@ -1893,6 +1893,35 @@ When card capture is enabled and storage exposes a `hashSessionKey` function,
 with `invalid_input` if it is missing. The resolver supplies the canonical
 session key used to derive card IDs at capture and verify them at read time.
 
+## Addendum 52 — Single-snapshot find and recall
+
+This supersedes two sentences of Addendum 35: "Plain and paged Find check delivery
+visibility for all selected items in one fresh read after every layer has ranked." and
+"Delivered items are built from the rows that fresh read returns, never from the ranking reads."
+
+Find and recall resolve the dispatch gate and the query embedding first, outside any
+transaction. They then rank every requested layer, hydrate, apply the fences and visibility
+checks, and compute cursors and state tokens in one read-only snapshot (REPEATABLE READ on
+Postgres). Delivered items are built from that snapshot.
+
+A single storage fault matches per-layer transactions exactly, except a failed commit of the
+shared read. That makes every requested layer unavailable, with no rows and no cursors, where
+separate per-layer transactions would lose only the layer whose own read failed to commit. It is
+never less conservative.
+Under two or more storage faults in one call, single-snapshot find may report more layers unavailable
+and withhold cursors compared with separate per-layer transactions. It never reports fewer unavailable
+layers, extra rows or extra cursors. A row whose forget commits during an in-flight read may still
+appear on that page and is always withheld on the next call.
+
+Find timing attributes the shared read to delivery, including a read that rolls back.
+Each layer reports its rank time, including any replay, and counts only its separate
+replay reads and any separate cursor identity read it initiates. Delivery reports the
+rest of the shared read, including opening, delivery checks and closing, plus any
+separate delivery read after replay. An identity read inside the shared read adds
+no transaction. Gate and embedding run before the shared read, so this amends
+Addendum 47: their time no longer contributes to an enclosing layer and appears only in
+`gateMs` and `embedMs`.
+
 ## Addendum 53 — Monotone card weighting
 
 This addendum amends the card weighting in Addendum 43.
@@ -1910,3 +1939,15 @@ Payloads that differ only in prepared whitespace conflict against v2 admissions 
 On `event_payload_conflict`, core retries once in a new transaction with the legacy digest if it differs from v2.
 The legacy retry can only replay. If it would create an admission, core rolls back and returns the original conflict.
 Identical payloads still replay legacy admissions in any namespace.
+
+## Addendum 55 — Compact Context Read with linked Document Cards
+
+`context-compact-v2` is an engine API representation for `intent: "current"`, explicit `raw: false`, and `types: ["memory"]` or both `"memory"` and `"card"` in either order. It uses Addendum 33's memory-only ranking, 64-item horizon, token budget, packing, date order, and memory details.
+
+When cards are requested, card work starts only after the memories are packed, and only while the deadline has not passed and the call is not aborted. One read-only transaction looks up the packed memory IDs with the optional `DocumentCardStore.cardsForMemories` port. Each lookup is scoped and takes up to 64 IDs. The port reports direct `sourceMemories` links from live cards. A card must pass Context Read visibility (or its legacy fallback) and `documentCardStaleness` in the requested scope. If the deadline passes or the call is aborted during card work, no card is delivered, and the response is the no-card response described below. The existing delivery transaction rechecks selected cards with the memories.
+
+After packing the memories, walk them in rank order and consider each linked card once, breaking ties by card ID. Deliver up to two cards. Each card follows its best linked packed memory; two cards that share that memory follow it in rank order. A card renders as `{ date, body }`, using its projected minute date or null and the existing title and body projection, including the Addendum 38 excerpt above 4,000 UTF-16 units. Card details contain `ref` with `bodyRevision`, `linkedFrom`, `excerpted`, `body.tokens`, `fence`, and empty `sources`. Opt-in item ranks go only in details. The representation carries no amendments.
+
+Cards have a separate 3,000-token slice for their rendered bodies. Skip cards that do not fit and continue in rank order. The 65,536-byte response cap and compact snapshot room apply to the combined response. When no card qualifies, the port is absent, or card work stops, the items and details match `memory-compact-v1`, and a returned snapshot has the same refs but binds `context-compact-v2`. Because that representation value is longer, the v2 snapshot token is longer, so near the 65,536-byte response cap, the 16,384-character snapshot token limit, or the 65,536-byte evidence fetch response cap, v2 can return `snapshot: null` where `memory-compact-v1` returns a snapshot.
+
+Snapshots bind `context-compact-v2`, with up to 64 memory four-tuples and two card five-tuples. Card snapshots bind card and lineage generations, using an empty lineage value when the store supplies no separate lineage generation. Fetch rechecks visibility, staleness, revision, and body revision. A snapshot fetch can require either compact representation explicitly. A mismatch or a card ref in a v1 snapshot returns `snapshot_stale`.

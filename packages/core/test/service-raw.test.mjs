@@ -157,7 +157,7 @@ test("raw find forwards filters and fences in a later snapshot without reorderin
   assert.deepEqual({
     fenceRun: transactions[0].tx.runId,
     runs: calls.filter(([name]) => name === "run"),
-  }, { fenceRun: tx.runId + 1, runs: Array(2).fill(["run", scope.owner, { readOnly: true }]) });
+  }, { fenceRun: tx.runId, runs: [["run", scope.owner, { readOnly: true }]] });
 });
 
 test("raw find skips null and blank queries", async () => {

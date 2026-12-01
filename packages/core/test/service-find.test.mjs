@@ -127,11 +127,22 @@ test("find fences in a fresh run after a forget commits during hydration", async
   const row = memory("forgotten-during-search");
   const fake = serviceFake({ rows: [row], recall: true });
   fake.hooks.lexicalScore = () => 1;
-  fake.hooks.hydrate = () => { fake.commitForget(row); };
-  const result = await createMemoryService(fake.deps).find(scope, "query", {});
-  assert.deepEqual(result.memories, []);
-  assert.deepEqual(result.layers.memory, { status: "ok", count: 0 });
+  const run = fake.storage.uow.run;
+  let committed = false;
+  fake.storage.uow.run = async (owner, options, fn) => {
+    const result = await run(owner, options, fn);
+    if (!committed) {
+      fake.commitForget(row);
+      committed = true;
+    }
+    return result;
+  };
+  const service = createMemoryService(fake.deps);
+  const result = await service.find(scope, "query", {});
+  assert.deepEqual(result.memories, [row]);
+  assert.deepEqual(result.layers.memory, { status: "ok", count: 1 });
   assert.deepEqual(fake.calls.map(([method]) => method), [
-    "run", "snapshot.stateToken", "lexical.lexical", "hydrate.hydrate", "run", "hydrate.hydrate", "fence.assertVisible",
+    "run", "snapshot.stateToken", "lexical.lexical", "hydrate.hydrate", "hydrate.hydrate", "fence.assertVisible",
   ]);
+  assert.deepEqual((await service.find(scope, "query", {})).memories, []);
 });

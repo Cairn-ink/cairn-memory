@@ -131,18 +131,21 @@ export type FetchEvidenceInput = {
   /** Aligned compact-ref prefixes. Null entries came from qualified refs. */
   fences?: readonly (string | null)[];
   snapshot?: never;
+  representation?: never;
   responseByteLimit?: number;
 } | {
   snapshot: string;
   refs?: never;
   intent?: never;
   fences?: never;
+  /** Require the snapshot to bind this compact representation. */
+  representation?: ContextCompactRepresentation;
   responseByteLimit?: number;
 };
 
 export type ContextAssemblyPolicy = "rank-first-whole-v1" | "coverage-first-v1" | "rank-first-first-source-v1";
 export type ContextAssemblyRepresentation = "representation-v2-dated" | "representation-v2";
-export type ContextCompactRepresentation = "memory-compact-v1";
+export type ContextCompactRepresentation = "memory-compact-v1" | "context-compact-v2";
 export interface ReadContextInput extends ContextReadQuery {
   budget?: { maxTokens?: number; maxItems?: number };
   policy?: { id: ContextAssemblyPolicy };
@@ -155,8 +158,14 @@ export interface ReadContextInput extends ContextReadQuery {
 export interface ReadCompactContextInput extends Omit<ReadContextInput, "intent" | "types" | "representation" | "raw"> {
   intent: "current";
   types: readonly ["memory"];
-  representation: ContextCompactRepresentation;
+  representation: "memory-compact-v1";
   raw: false;
+}
+
+/** Engine API opt-in with optional linked documents. */
+export interface ReadCompactContextV2Input extends Omit<ReadCompactContextInput, "types" | "representation"> {
+  types: readonly ["memory"] | readonly ["memory", "card"] | readonly ["card", "memory"];
+  representation: "context-compact-v2";
 }
 
 export interface ContextReadChannel {
@@ -437,27 +446,42 @@ export interface ContextLedgerDiagnostics {
   ledger_digest_error?: Partial<Record<ContextLedgerErrorStage, number>>;
 }
 
-export interface ContextAssemblyDiagnostics {
+export interface ContextAssemblyItemDetails {
+  ref: ContextReadRef;
+  /** Candidate rank when the compact reader opts in to item ranks. */
+  rank?: number;
+  metadata: ContextMemoryMetadata | ContextReadFields;
+  body?: { tokens: number };
+  sourceAccess?: "available" | "unavailable-for-noncurrent-memory" | "unsupported";
+  sourcesComplete?: boolean;
+  fence?: string;
+  f?: string;
+  sources?: readonly ({
+    index: number;
+    kind: "sameAsBody" | "concrete";
+    tokens: number;
+  } | { index: number; kind: "sameAs"; item: number; source: number })[];
+}
+
+export interface ContextCompactV2CardDetails {
+  ref: ContextCardRef;
+  linkedFrom: ContextMemoryRef;
+  /** Rank of the linking memory when the reader opts in to item ranks. */
+  rank?: number;
+  excerpted: boolean;
+  body: { tokens: number };
+  fence: string;
+  sources: readonly [];
+}
+
+export type ContextCompactV2ItemDetails = ContextAssemblyItemDetails | ContextCompactV2CardDetails;
+
+export interface ContextAssemblyDiagnostics<ItemDetails extends ContextCompactV2ItemDetails = ContextAssemblyItemDetails> {
   version: "context-read-v1";
   policy: { id: ContextAssemblyPolicy };
   representation: ContextAssemblyRepresentation | ContextCompactRepresentation;
   counter: { id: "tiktoken-o200k_base" };
-  items: readonly {
-    ref: ContextReadRef;
-    /** Candidate rank when the compact reader opts in to item ranks. */
-    rank?: number;
-    metadata: ContextMemoryMetadata | ContextReadFields;
-    body?: { tokens: number };
-    sourceAccess?: "available" | "unavailable-for-noncurrent-memory" | "unsupported";
-    sourcesComplete?: boolean;
-    fence?: string;
-    f?: string;
-    sources?: readonly ({
-      index: number;
-      kind: "sameAsBody" | "concrete";
-      tokens: number;
-    } | { index: number; kind: "sameAs"; item: number; source: number })[];
-  }[];
+  items: readonly ItemDetails[];
   budget: { maxTokens: number; maxItems: number; used: number };
   omitted: { items: number; bodies: number; sources: number; unavailable: number; oversized: number };
   dedup: { sources: number; body: number };
@@ -472,9 +496,10 @@ export interface ContextAssemblyDiagnostics {
   ledger?: ContextLedgerDiagnostics;
 }
 
-export interface ReadContextResult<Item extends ContextAssemblyItem | ContextCompactAssemblyItem = ContextAssemblyItem> {
+export interface ReadContextResult<Item extends ContextAssemblyItem | ContextCompactAssemblyItem = ContextAssemblyItem,
+  ItemDetails extends ContextCompactV2ItemDetails = ContextAssemblyItemDetails> {
   assembly: ContextAssemblyValue<Item>;
-  diagnostics: ContextAssemblyDiagnostics;
+  diagnostics: ContextAssemblyDiagnostics<ItemDetails>;
   snapshot: string | null;
 }
 
@@ -507,6 +532,8 @@ export interface ReadTokenIdentity {
 
 interface ReadIdentityPort {
   identity(tx: Tx): Promise<ReadTokenIdentity>;
+  /** The same immutable identity, available without storage I/O to authenticate a Find cursor before embedding. */
+  identityForFind?(): Promise<ReadTokenIdentity>;
 }
 
 export interface ContextIndexObservation {
@@ -679,6 +706,8 @@ export interface MemoryService {
   findCandidates?(readSet: ContextReadSet, input: FindCandidatesInput, options?: CallOptions): Promise<FindCandidatesResult>;
   fetchEvidence?(readSet: ContextReadSet, input: FetchEvidenceInput, options?: CallOptions): Promise<FetchEvidenceResult>;
   readContext?(readSet: ContextReadSet, input: ReadCompactContextInput, options?: CallOptions): Promise<ReadContextResult<ContextCompactAssemblyItem>>;
+  readContext?(readSet: ContextReadSet, input: ReadCompactContextV2Input, options?: CallOptions):
+    Promise<ReadContextResult<ContextCompactAssemblyItem, ContextCompactV2ItemDetails>>;
   readContext?(readSet: ContextReadSet, input: ReadContextInput, options?: CallOptions): Promise<ReadContextResult>;
   inspect?(scope: Scope, input: InspectListInput | InspectItemInput, options?: CallOptions): Promise<InspectListResult | InspectItemResult>;
   enqueueCapture(scope: Scope, capture: { client: string; sessionId: string; eventId: string; messages: CaptureMessage[] }): Promise<{ status: "accepted" | "duplicate" | "paused" | "blocked" }>;

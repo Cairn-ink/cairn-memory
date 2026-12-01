@@ -29,6 +29,10 @@ import { isReadMac, signedReadToken } from "./signed-read-token.mjs";
 /** @typedef {{ position: string | number, state: string | null, model: string | null }} FindPosition */
 /** @typedef {Awaited<ReturnType<NonNullable<import("./index.d.mts").MemoryServiceDeps["embedQuery"]>["embedQuery"]>>} Embedding */
 /** @template T @typedef {{ layer: Layer, deliver?: (tx: Tx) => Promise<T[]> }} RankedLayer */
+/** @typedef {<T>(body: (tx: Tx) => Promise<T>) => Promise<T>} ReadRun */
+/** @typedef {ReturnType<typeof findTokens>} FindTokens */
+/** @template T @typedef {(run: ReadRun, tokens: FindTokens | undefined, reportRank: (report: () => void) => void) => Promise<RankedLayer<T>>} RankLayer */
+/** @template T @typedef {{ layer: Layer } | { rank: RankLayer<T> }} PreparedLayer */
 
 const kindsForFind = /** @type {const} */ (["memory", "card", "raw"]);
 const FIND_CURSOR_LIMIT = 8192;
@@ -177,8 +181,8 @@ async function readVisibleCard(store, load, tx, scope, ref) {
   return verdict.visible ? { card: checkedCard, memoryStates: input.memoryStates, version: cardVersion(input, checkedCard) } : null;
 }
 
-/** @param {import("./index.d.mts").MemoryServiceDeps["clock"]} clock @param {StorageAdapter["uow"]} baseUow */
-function trackFind(clock, baseUow) {
+/** @param {import("./index.d.mts").MemoryServiceDeps["clock"]} clock */
+function trackFind(clock) {
   /** @type {FindTimingRecord} */
   const record = {
     version: 1, totalMs: 0, gateMs: 0, embedMs: null,
@@ -202,24 +206,6 @@ function trackFind(clock, baseUow) {
     return Number.isFinite(ms) && ms > 0 ? ms : 0;
   }
   const start = now();
-  let phaseStart = start;
-  /** @type {Kind | "delivery" | undefined} */
-  let phase;
-  function endPhase() {
-    if (phase === undefined) return;
-    record[phase].ms = elapsed(phaseStart);
-    phase = undefined;
-  }
-  function countTx() {
-    if (phase !== undefined) record[phase].tx++;
-  }
-  /** @type {StorageAdapter["uow"]} */
-  const uow = {
-    run(owner, options, fn) {
-      countTx();
-      return baseUow.run(owner, options, fn);
-    },
-  };
   /** @param {"gateMs" | "embedMs"} field */
   function measure(field) {
     const start = now();
@@ -228,14 +214,17 @@ function trackFind(clock, baseUow) {
     };
   }
   return {
-    record, uow, countTx, measure, endPhase,
-    /** @param {Kind | "delivery"} next */
-    startPhase(next) {
-      phase = next;
-      phaseStart = now();
+    record, measure,
+    /** @param {Kind | "delivery"} phase */
+    measurePhase(phase) {
+      const start = now();
+      return (excludeMs = 0) => {
+        const ms = Math.max(0, elapsed(start) - excludeMs);
+        record[phase].ms += ms;
+        return ms;
+      };
     },
     finish() {
-      endPhase();
       record.totalMs = elapsed(start);
     },
   };
@@ -272,7 +261,6 @@ export function findMethod(deps) {
     const query = prepareCoreText(rawQuery ?? "");
     const readScope = readSet(scope, filters);
     const clients = filters.clients?.slice().sort() ?? null;
-    const uow = timing?.uow ?? baseUow;
     /** @param {Kind} kind */
     const selected = kind => firstPage ? requested.includes(kind) : cursors?.[kind] !== undefined;
     /** @param {Kind} kind */
@@ -280,13 +268,50 @@ export function findMethod(deps) {
       filters.window?.sinceMs ?? null, filters.window?.untilMs ?? null, limit,
       kind === "card" ? ["card-scope-v1", null] : null];
 
-    /** @type {Promise<ReturnType<typeof findTokens>> | undefined} */
-    let tokensForRequest;
-    function loadTokens() {
-      const store = contextRead ?? inspect;
-      if (typeof store?.identity !== "function") throw new CoreError("capability_unavailable");
-      return tokensForRequest ??= uow.run(scope.owner, { readOnly: true }, async tx =>
-        findTokens(await store.identity(tx)));
+    const identity = contextRead ?? inspect;
+    /** @type {ReadRun} */
+    const read = body => baseUow.run(scope.owner, { readOnly: true }, body);
+    /** @template T @param {Kind | "delivery"} phase @param {(tx: Tx) => Promise<T>} body */
+    function countedRead(phase, body) {
+      if (timing) timing.record[phase].tx++;
+      return read(body);
+    }
+    /** @template T @param {(tx: Tx) => Promise<T>} body @param {() => number} [rankMs] */
+    async function timedDeliveryRead(body, rankMs) {
+      const finish = timing?.measurePhase("delivery");
+      try {
+        return await countedRead("delivery", body);
+      } finally {
+        finish?.(rankMs?.());
+      }
+    }
+    const deliveryRead = timing ? timedDeliveryRead : read;
+    /** @param {Tx} tx */
+    async function readTokens(tx) {
+      if (typeof identity?.identity !== "function") throw new CoreError("capability_unavailable");
+      return findTokens(await identity.identity(tx));
+    }
+
+    /** @type {Promise<FindTokens> | undefined} */
+    let previewTokens;
+    let previewLoaded = false;
+    const previewIdentity = identity?.identityForFind?.bind(identity);
+    /** @type {Set<Kind>} */
+    const tokenLayers = new Set();
+    /** @param {Kind} kind */
+    async function preparePosition(kind) {
+      if (!paging) return { page: null, tokens: undefined };
+      if (typeof identity?.identity !== "function") throw new CoreError("capability_unavailable");
+      tokenLayers.add(kind);
+      if (firstPage) return { page: null, tokens: undefined };
+      // Authenticate before deciding whether a continuation needs a gate or embed.
+      // Older identity providers can still authenticate in their own read transaction.
+      const tokens = await (previewTokens ??= previewIdentity
+        ? previewIdentity().then(findTokens)
+        : countedRead(kind, readTokens));
+      previewLoaded = true;
+      const page = await tokens.read(cursors?.[kind], binding(kind), kind);
+      return { page, tokens };
     }
     const rawRequested = selected("raw");
     const rawAvailable = capabilities.rawArchive && raw;
@@ -331,15 +356,12 @@ export function findMethod(deps) {
       throw new CoreError("cursor_stale");
     }
 
-    /** @type {RankedLayer<MemoryRow>} */
-    let memory = { layer: notSearched() };
-    if (selected("memory")) {
-      timing?.startPhase("memory");
+    /** @returns {Promise<PreparedLayer<MemoryRow>>} */
+    async function prepareMemory() {
+      if (!selected("memory")) return { layer: notSearched() };
       let wrongModel = false;
       try {
-        const tokens = paging ? await loadTokens() : undefined;
-        const request = binding("memory");
-        const page = tokens ? await tokens.read(cursors?.memory, request, "memory") : null;
+        const { page, tokens: preview } = await preparePosition("memory");
         if (page?.model && (!embedQuery || !capabilities.semanticRetrieval || !storage.vector)) {
           throw new CoreError("invalid_cursor");
         }
@@ -361,7 +383,7 @@ export function findMethod(deps) {
                 finishEmbed?.();
               }
               firstEmbedding = embedding;
-              if (page?.model && page.model !== await tokens?.mac(embedding.model)) {
+              if (page?.model && page.model !== await preview?.mac(embedding.model)) {
                 wrongModel = true;
                 throw new CoreError("invalid_cursor");
               }
@@ -369,40 +391,45 @@ export function findMethod(deps) {
             },
           },
         }, paging, true);
-        const result = await search(scope, query, { cursor: page?.position ?? null, limit, mode: "search" }, filters, timing);
-        const inner = result.nextCursor;
-        let nextCursor = null;
-        if (tokens && inner !== null) {
-          // Lexical fallback and recent use no embedding on later pages.
-          const position = /** @type {unknown[]} */ (decodeCursor(inner));
-          nextCursor = await tokens.write({
-            position: inner, state: null, model: query && position.at(-1) === "hybrid" && firstEmbedding
-              ? await tokens.mac(firstEmbedding.model) : null,
-          }, request);
-        }
-        const deliver = result.deliver;
-        memory = {
-          layer: { status: "ok", count: 0, ...(paging && { nextCursor }) },
-          ...(deliver && { deliver: async tx => (await deliver(tx)).items }),
-        };
+        const rank = await search(scope, query, { cursor: page?.position ?? null, limit, mode: "search" }, filters, timing);
+        return { async rank(run, tokens, reportRank) {
+          const result = await run(rank);
+          if (result.report) reportRank(result.report);
+          const inner = result.nextCursor;
+          let nextCursor = null;
+          if (tokens && inner !== null) {
+            // Lexical fallback and recent use no embedding on later pages.
+            const position = /** @type {unknown[]} */ (decodeCursor(inner));
+            nextCursor = await tokens.write({
+              position: inner, state: null, model: query && position.at(-1) === "hybrid" && firstEmbedding
+                ? await tokens.mac(firstEmbedding.model) : null,
+            }, binding("memory"));
+          }
+          const deliver = result.deliver;
+          return {
+            layer: { status: "ok", count: 0, ...(paging && { nextCursor }) },
+            ...(deliver && { deliver: async tx => (await deliver(tx)).items }),
+          };
+        } };
       } catch (error) {
-        memory = { layer: unavailable(wrongModel ? new CoreError("invalid_cursor") : error, paging) };
+        return { layer: unavailable(wrongModel ? new CoreError("invalid_cursor") : error, paging) };
       }
-      timing?.endPhase();
     }
 
-    /** @type {RankedLayer<RawSegment>} */
-    let rawLayer = { layer: notSearched(rawRequested && !rawAvailable) };
-    if (searchRaw || cursors?.raw !== undefined) {
-      timing?.startPhase("raw");
+    /** @returns {Promise<PreparedLayer<RawSegment>>} */
+    async function prepareRaw() {
+      const layer = notSearched(rawRequested && !rawAvailable);
+      if (!searchRaw && cursors?.raw === undefined) return { layer };
       try {
-        const tokens = paging ? await loadTokens() : undefined;
-        const request = binding("raw");
-        const page = tokens ? await tokens.read(cursors?.raw, request, "raw") : null;
-        if (searchRaw) {
-          const embedding = page ? await rankingEmbedding(page, tokens) : firstEmbedding;
+        const { page, tokens: preview } = await preparePosition("raw");
+        if (!searchRaw) {
+          if (page) throw new CoreError("cursor_stale");
+          return { layer };
+        }
+        const embedding = page ? await rankingEmbedding(page, preview) : firstEmbedding;
+        return { async rank(run, tokens) {
           const offset = Number(page?.position ?? 0);
-          const { ranked, layer } = await uow.run(scope.owner, { readOnly: true }, async tx => {
+          const { ranked, layer } = await run(async tx => {
             const result = await searchRaw.raw(tx, readScope, query, "search",
               { limit, ...(paging && { offset }), ...(embedding?.vector && { queryVector: embedding.vector }) });
             const state = tokens && result.page
@@ -410,7 +437,7 @@ export function findMethod(deps) {
             if (page && state !== page.state) throw new CoreError("cursor_stale");
             const nextCursor = tokens && state && result.page?.hasMore ? await tokens.write({
               position: offset + limit, state, model: embedding?.vector ? await tokens.mac(embedding.model) : null,
-            }, request) : null;
+            }, binding("raw")) : null;
             /** @type {Layer} */
             const layer = { status: "ok", count: 0, ...(paging && { nextCursor }) };
             if (result.coverage.complete === false) layer.code = "index_unavailable";
@@ -419,7 +446,7 @@ export function findMethod(deps) {
             }));
             return { ranked, layer };
           });
-          rawLayer = {
+          return {
             layer,
             async deliver(tx) {
               if (!ranked.length) return [];
@@ -438,26 +465,27 @@ export function findMethod(deps) {
               return items;
             },
           };
-        } else if (page) throw new CoreError("cursor_stale");
+        } };
       } catch (error) {
-        rawLayer = { layer: unavailable(error, paging) };
+        return { layer: unavailable(error, paging) };
       }
-      timing?.endPhase();
     }
 
-    /** @type {RankedLayer<DocumentCardFindItem>} */
-    let card = { layer: notSearched(cardRequested && query.length > 0 && !cardAvailable) };
-    if (searchCards || cursors?.card !== undefined) {
-      timing?.startPhase("card");
+    /** @returns {Promise<PreparedLayer<DocumentCardFindItem>>} */
+    async function prepareCard() {
+      const layer = notSearched(cardRequested && query.length > 0 && !cardAvailable);
+      if (!searchCards && cursors?.card === undefined) return { layer };
       try {
-        const tokens = paging ? await loadTokens() : undefined;
-        const request = binding("card");
-        const page = tokens ? await tokens.read(cursors?.card, request, "card") : null;
-        if (searchCards && documentCards && documentCardCandidates && loadCardVisibility) {
-          const pool = FUSION_PRESETS.hosted.pool;
-          const embedding = page ? await rankingEmbedding(page, tokens) : firstEmbedding;
+        const { page, tokens: preview } = await preparePosition("card");
+        if (!searchCards || !documentCards || !documentCardCandidates || !loadCardVisibility) {
+          if (page) throw new CoreError("cursor_stale");
+          return { layer };
+        }
+        const pool = FUSION_PRESETS.hosted.pool;
+        const embedding = page ? await rankingEmbedding(page, preview) : firstEmbedding;
+        return { async rank(run, tokens) {
           const offset = Number(page?.position ?? 0);
-          const { pageCards, nextCursor } = await uow.run(scope.owner, { readOnly: true }, async tx => {
+          const { pageCards, nextCursor } = await run(async tx => {
             const words = await documentCardCandidates.lexical(tx, readScope, query, pool, {});
             const semantic = embedding?.vector && embedding.model
               ? await documentCardCandidates.vector(tx, readScope, embedding.vector, embedding.model, pool)
@@ -489,7 +517,7 @@ export function findMethod(deps) {
             }
             const nextCursor = tokens && hasMore ? await tokens.write({
               position: offset + limit, state, model: semantic && embedding ? await tokens.mac(embedding.model) : null,
-            }, request) : null;
+            }, binding("card")) : null;
             const pageCards = [];
             for (const { ref } of rows.slice(offset, offset + limit)) {
               const input = byRef.get(ref);
@@ -500,7 +528,7 @@ export function findMethod(deps) {
             }
             return { pageCards, nextCursor };
           });
-          card = {
+          return {
             layer: { status: "ok", count: 0, ...(paging && { nextCursor }) },
             ...(pageCards.length && { async deliver(tx) {
               const items = [];
@@ -513,35 +541,136 @@ export function findMethod(deps) {
               return items;
             } }),
           };
-        } else if (page) throw new CoreError("cursor_stale");
+        } };
       } catch (error) {
-        card = { layer: unavailable(error, paging) };
+        return { layer: unavailable(error, paging) };
       }
-      timing?.endPhase();
     }
-    /** @param {Tx} [tx] */
-    async function deliver(tx) {
+
+    const memoryPlan = await prepareMemory();
+    const rawPlan = await prepareRaw();
+    const cardPlan = await prepareCard();
+    // The base read the signer before any dependent rank, even if preparation later failed.
+    const needsTokenLoad = tokenLayers.size > 0 && (firstPage || (!!previewIdentity && previewLoaded));
+    const firstRank = "rank" in memoryPlan ? "memory" : "rank" in rawPlan ? "raw" : "rank" in cardPlan ? "card" : undefined;
+
+    let signer = previewLoaded && !previewIdentity ? await previewTokens : undefined;
+    /** @type {{memory?: RankedLayer<MemoryRow>, raw?: RankedLayer<RawSegment>, card?: RankedLayer<DocumentCardFindItem>}} */
+    const completed = {};
+    /** @type {Kind | undefined} */
+    let lastRank;
+    let sharedRankMs = 0;
+    /** @param {ReadRun} run @param {(report: () => void) => void} reportRank
+     * @param {{error: unknown, kind: Kind | undefined}} [retry]
+     */
+    async function rankLayers(run, reportRank, retry) {
+      /** @template T @param {Kind} kind @param {PreparedLayer<T>} plan
+       * @param {RankedLayer<T>} [prior] @returns {Promise<RankedLayer<T>>}
+       */
+      async function rankLayer(kind, plan, prior) {
+        if (retry?.kind === kind) return { layer: unavailable(retry.error, paging) };
+        if (prior) return prior;
+        if (!("rank" in plan)) return plan;
+        if (signer && !firstPage) {
+          try {
+            await signer.read(cursors?.[kind], binding(kind), kind);
+          } catch (error) {
+            return { layer: unavailable(error, paging) };
+          }
+        }
+        if (!retry) lastRank = kind;
+        /** @type {ReadRun} */
+        const rankRead = retry ? body => countedRead(kind, body) : run;
+        const finishRank = timing?.measurePhase(kind);
+        try {
+          return await plan.rank(rankRead, signer, reportRank);
+        } catch (error) {
+          if (!retry) throw error;
+          return { layer: unavailable(error, paging) };
+        } finally {
+          const ms = finishRank?.();
+          if (!retry && ms !== undefined) sharedRankMs += ms;
+        }
+      }
+      const memory = completed.memory = await rankLayer("memory", memoryPlan, completed.memory);
+      const raw = completed.raw = await rankLayer("raw", rawPlan, completed.raw);
+      const card = completed.card = await rankLayer("card", cardPlan, completed.card);
+      return { memory, raw, card };
+    }
+
+    /** @param {Awaited<ReturnType<typeof rankLayers>>} ranked @param {Tx} [tx] */
+    async function deliver({ memory, raw, card }, tx) {
       const memories = await deliverLayer(memory, paging, tx);
       const cards = await deliverLayer(card, paging, tx);
-      const segments = await deliverLayer(rawLayer, paging, tx);
+      const segments = await deliverLayer(raw, paging, tx);
       return {
         memories: memories.items, cards: cards.items, raw: segments.items,
         layers: { memory: memories.layer, card: cards.layer, raw: segments.layer },
       };
     }
-    timing?.startPhase("delivery");
-    if (!memory.deliver && !card.deliver && !rawLayer.deliver) return deliver();
+    /** @param {Awaited<ReturnType<typeof rankLayers>>} ranked */
+    function hasDelivery({ memory, raw, card }) {
+      return memory.deliver !== undefined || raw.deliver !== undefined || card.deliver !== undefined;
+    }
+    /** @param {Awaited<ReturnType<typeof rankLayers>>} ranked @param {unknown} error */
+    function failedDelivery({ memory, raw, card }, error) {
+      /** @template T @param {RankedLayer<T>} layer */
+      const invalidate = layer => layer.deliver ? { layer: unavailable(error, paging) } : layer;
+      return deliver({ memory: invalidate(memory), raw: invalidate(raw), card: invalidate(card) });
+    }
 
-    // All delivery checks observe the same snapshot, opened after every
-    // searched layer has finished ranking.
+    if (!("rank" in memoryPlan || "rank" in rawPlan || "rank" in cardPlan) && !needsTokenLoad) {
+      return deliver({ memory: memoryPlan, raw: rawPlan, card: cardPlan });
+    }
+
+    /** @type {Awaited<ReturnType<typeof rankLayers>> | undefined} */
+    let ranked;
+    /** @type {(() => void) | undefined} */
+    let report;
+    const loadTokens = needsTokenLoad || (paging && firstRank !== undefined);
+    let opened = false;
+    let loadingTokens = false;
+    let delivered = false;
     try {
-      return await uow.run(scope.owner, { readOnly: true }, deliver);
+      const result = await deliveryRead(async tx => {
+        opened = true;
+        if (loadTokens) {
+          loadingTokens = true;
+          signer = await readTokens(tx);
+          loadingTokens = false;
+        }
+        /** @type {ReadRun} */
+        const inSnapshot = body => body(tx);
+        ranked = await rankLayers(inSnapshot, event => { report = event; });
+        const result = await deliver(ranked, tx);
+        delivered = true;
+        return result;
+      }, () => sharedRankMs);
+      report?.();
+      return result;
     } catch (error) {
-      // A transaction failure invalidates all layers that depended on it.
-      if (memory.deliver) memory = { layer: unavailable(error, paging) };
-      if (card.deliver) card = { layer: unavailable(error, paging) };
-      if (rawLayer.deliver) rawLayer = { layer: unavailable(error, paging) };
-      return deliver();
+      if (!delivered && ranked && hasDelivery(ranked)) {
+        report?.();
+        return failedDelivery(ranked, error);
+      }
+      if (delivered || loadingTokens || (needsTokenLoad && (!opened || (ranked && !lastRank)))) {
+        if (delivered) report?.();
+        const invalidateTokens = delivered ? loadTokens : needsTokenLoad;
+        /** @template T @param {Kind} kind @param {PreparedLayer<T>} plan */
+        const invalidate = (kind, plan) => "rank" in plan || (invalidateTokens && tokenLayers.has(kind))
+          ? { layer: unavailable(error, paging) } : plan;
+        return deliver({ memory: invalidate("memory", memoryPlan), raw: invalidate("raw", rawPlan), card: invalidate("card", cardPlan) });
+      }
+      // Preserve completed ranks and resume at the next base-path read. If
+      // there was no delivery, a read rejection belongs to the last rank.
+      report?.();
+      const retried = await rankLayers(read, event => event(), { error, kind: opened ? lastRank : firstRank });
+      if (!hasDelivery(retried)) return deliver(retried);
+      try {
+        return await deliveryRead(tx => deliver(retried, tx));
+      } catch (deliveryError) {
+        return failedDelivery(retried, deliveryError);
+      }
     }
   };
   // A null query leaves both the raw and card arrays empty.
@@ -549,7 +678,7 @@ export function findMethod(deps) {
   if (typeof findTiming !== "function") return /** @type {MemoryService["find"]} */ (find);
   /** @type {typeof find} */
   const timedFind = async (...args) => {
-    const timing = trackFind(deps.clock, baseUow);
+    const timing = trackFind(deps.clock);
     try {
       const result = await entry(runFind.bind(null, timing))(...args);
       for (const kind of kindsForFind) {

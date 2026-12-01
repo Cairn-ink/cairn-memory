@@ -6,6 +6,7 @@ import { advanceCardGeneration, cardColumns, cardWhere, copyCardSource, decodeCa
 import { decodeJson, readEntry } from "./memory-rows.mjs";
 import { opaqueSessionHash } from "./migrate/raw-privacy.mjs";
 import { exactScope, placementPort } from "./placement-visibility.mjs";
+import { placementArray } from "./placement-input.mjs";
 import { copySession } from "./raw-rows.mjs";
 import { invalidInput, ownerKey, scopeKey, validateId, writeTime } from "./storage-values.mjs";
 import { memoryCorrectionEvidence, readFacts } from "./suppressions.mjs";
@@ -482,6 +483,19 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
     },
 
     visibilityInputs,
+    cardsForMemories(tx, callerScope, memoryIds) {
+      return access(tx, callerScope, {}, (db, scope) => {
+        const ids = [...new Set(placementArray(memoryIds, 64))];
+        ids.forEach(validateId);
+        if (!ids.length) return [];
+        return db.prepare(`SELECT m.memory_id AS memoryId, m.card_id AS cardId
+          FROM cairn_document_card_memories AS m INDEXED BY cairn_document_card_memory_binding
+          JOIN cairn_document_cards AS c ON c.owner_id = m.owner_id AND c.namespace_key = m.namespace_key AND c.id = m.card_id
+          WHERE m.owner_id = ? AND m.namespace_key = ? AND m.memory_id IN (${ids.map(() => "?").join(", ")})
+            AND c.state = 'active'`).all(...scopeKey(scope), ...ids)
+          .map(({ memoryId, cardId }) => ({ memoryId: String(memoryId), cardId: String(cardId) }));
+      });
+    },
   };
 
   /** @param {Connection} db @param {Tx} tx @param {Scope} scope

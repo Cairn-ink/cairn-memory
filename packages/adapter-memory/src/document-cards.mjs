@@ -325,6 +325,21 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
 
   return {
     visibilityInputs,
+    async cardsForMemories(tx, scope, memoryIds) {
+      const ids = new Set(snapshotArray(memoryIds, { maxLength: 64 }).map(validateCardId));
+      return port.read(tx, scope, getState => {
+        const { owner, namespace } = copyScope(scope);
+        const entries = getState().documentCards.get(namespace);
+        const links = [];
+        for (const { card } of entries?.values() ?? []) {
+          if (!card || card.scope.owner !== owner || card.scope.namespace !== namespace) continue;
+          for (const { id: memoryId } of card.sourceMemories) {
+            if (ids.has(memoryId)) links.push({ memoryId, cardId: card.id });
+          }
+        }
+        return links;
+      });
+    },
     async embeddingBacklog(tx, readSet, options) {
       const { model, dimensions, onlyCardIds } = options;
       /** @type {Map<Scope["namespace"], string[]>} */

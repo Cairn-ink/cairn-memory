@@ -123,7 +123,8 @@ function legacyTimeUs(date) {
  */
 export function installInspectSchema(db, source, projectEvidence) {
   db.exec(schema);
-  db.prepare("INSERT INTO cairn_inspect_identity VALUES (1, ?)").run(source?.cursorSecret ?? randomBytes(32).toString("hex"));
+  const cursorSecret = source?.cursorSecret ?? randomBytes(32).toString("hex");
+  db.prepare("INSERT INTO cairn_inspect_identity VALUES (1, ?)").run(cursorSecret);
 
   const legacyReceipts = db.prepare(`SELECT owner_id, namespace_key, memory_id, ordinal, body, legacy_receipt_key
     FROM cairn_receipts
@@ -169,4 +170,5 @@ export function installInspectSchema(db, source, projectEvidence) {
     for (const { scope, value } of source.epochs) epoch.run(...scopeKey(scope), value);
   }
   db.exec(triggers + rawTriggers);
+  return cursorSecret;
 }

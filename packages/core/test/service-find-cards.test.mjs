@@ -84,7 +84,7 @@ test("card-only find is lexical, applies the read set and uses one snapshot", as
   assert.deepEqual(transactions[1].args, [scope, [lexical(item, 2).ref]]);
   assert.deepEqual(
     { cardRuns: transactions.map(({ tx }) => tx.runId), runs: calls },
-    { cardRuns: [1, 1, 2, 2], runs: Array(2).fill(["run", scope.owner, { readOnly: true }]) },
+    { cardRuns: [1, 1, 1, 1], runs: [["run", scope.owner, { readOnly: true }]] },
   );
 });
 
@@ -131,7 +131,7 @@ test("hybrid cards reuse the memory embedding and leave memory and Raw delivery 
   assert.deepEqual({
     cardRuns: transactions.map(({ tx }) => tx.runId - transactions[0].tx.runId),
     runs: calls.filter(([method]) => method === "run").length,
-  }, { cardRuns: [0, 0, 0, 1, 1, 1, 1], runs: 4 });
+  }, { cardRuns: [0, 0, 0, 0, 0, 0, 0], runs: 1 });
   const [batch, ...fresh] = transactions.filter(({ method }) => method === "visibilityInputs");
   assert.deepEqual(batch.args[1].map(({ id }) => id), [weak.id, strong.id, strong.id, weak.id]);
   assert.deepEqual(fresh.map(({ args }) => args[1].map(({ id }) => id)), [[strong.id], [weak.id]]);
@@ -186,7 +186,7 @@ test("delivery checks a fresh visibility input after get in the candidate snapsh
   assert.deepEqual(result.cards, []);
   assert.deepEqual(result.layers.card, { status: "ok", count: 0 });
   assert.equal(visibilityReads, 2);
-  assert.deepEqual(transactions.map(({ tx }) => tx.runId), [1, 1, 2, 2]);
+  assert.deepEqual(transactions.map(({ tx }) => tx.runId), [1, 1, 1, 1]);
 });
 
 test("find skips cards for blank queries and reports missing card capabilities", async () => {

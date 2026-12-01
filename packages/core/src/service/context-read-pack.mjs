@@ -1,19 +1,21 @@
 import { isWellFormedText } from "../capture/validate.mjs";
 import { renderCardAmendments } from "../routing/amendment-read.mjs";
 import { CoreError } from "../errors.mjs";
-import { COMPACT_MEMORY_REPRESENTATION } from "./context-read-input.mjs";
-import { canReplaceCitedMemory, cardHits, citesMemory, compareDates, FRAMING, sourceDate, wireItem } from "./context-read-projection.mjs";
+import { assemblyRefKey, COMPACT_CONTEXT_MAX_CARDS, COMPACT_MEMORY_REPRESENTATION } from "./context-read-input.mjs";
+import { canReplaceCitedMemory, cardHits, citesMemory, compareDates, FRAMING, prepareItem, sourceDate, wireItem } from "./context-read-projection.mjs";
 
 /** @import { ContextAssemblyDiagnostics, ContextAssemblyItem, ContextAssemblyPolicy,
-  ContextAssemblySource, ContextAssemblyValue, ContextCompactAssemblyItem, ContextLedgerDiagnostics, ContextLedgerDigest } from "../ports/index.d.ts" */
-/** @import { LedgerReading } from "./context-read-assembly-evidence.mjs" */
+  ContextAssemblySource, ContextAssemblyValue, ContextCompactAssemblyItem, ContextCompactV2ItemDetails, ContextLedgerDiagnostics, ContextLedgerDigest,
+  ContextReadSet } from "../ports/index.d.ts" */
+/** @import { LedgerReading, LinkedCards } from "./context-read-assembly-evidence.mjs" */
 /** @import { LedgerLine } from "../ledger/digest.mjs" */
 /** @import { PreparedItem, Source } from "./context-read-projection.mjs" */
-/** @typedef {Pick<ContextAssemblyDiagnostics, "items" | "omitted" | "dedup" | "stops" | "trace">} PackDiagnostics */
+/** @typedef {ContextAssemblyDiagnostics<ContextCompactV2ItemDetails>} AssemblyDiagnostics */
+/** @typedef {Pick<AssemblyDiagnostics, "items" | "omitted" | "dedup" | "stops" | "trace">} PackDiagnostics */
 /** @typedef {{ maxTokens: number, maxItems: number }} Budget */
 /** @typedef {ContextAssemblyValue<ContextAssemblyItem | ContextCompactAssemblyItem>} AssemblyValue */
 /** @typedef {{ value: AssemblyValue, details: PackDiagnostics["items"], selected: PreparedItem[], amendmentSourceCount?: number }} Projection */
-/** @typedef {{ budget: Budget, policy: ContextAssemblyPolicy, representation: ContextAssemblyDiagnostics["representation"],
+/** @typedef {{ budget: Budget, policy: ContextAssemblyPolicy, representation: Exclude<ContextAssemblyDiagnostics["representation"], "context-compact-v2">,
  * now: () => number, deadline: number, ledger?: ContextLedgerDigest, includeCompactItemRank?: boolean,
  * format: (value: AssemblyValue) => string, count: (text: string) => number,
  * fitsBytes: (value: AssemblyValue, text: string, details: PackDiagnostics, selected: PreparedItem[], used: number) => boolean }} PackOptions */
@@ -23,6 +25,69 @@ import { canReplaceCitedMemory, cardHits, citesMemory, compareDates, FRAMING, so
 const LEDGER_OTHER_SHARE = 0.30;
 const LEDGER_ANSWER_CEILING = 0.60;
 const ledgerDropOrder = { subtotal: 0, category: 1, group: 2, measure: 2, goal: 3 };
+const LINKED_CARD_TOKENS = 3000;
+
+/** @param {Projection & { used: number, diagnostics: PackDiagnostics }} packed
+ * @param {LinkedCards} linkedCards @param {ContextReadSet} readSet @param {string} query
+ * @param {PackOptions} options @param {ReturnType<typeof meter>} metering @param {() => void} active */
+export function packLinkedCards(packed, linkedCards, readSet, query, { fitsBytes, includeCompactItemRank }, metering, active) {
+  const { block, tokens, trace } = metering;
+  /** @type {Map<string, { card: PreparedItem, detail: PackDiagnostics["items"][number] }[]>} */
+  const attached = new Map();
+  const seen = new Set();
+  let remaining = LINKED_CARD_TOKENS, accepted = 0;
+  let result = packed;
+  // The selected evidence retains rank order. The rendered items and details follow date order.
+  memories: for (const memory of packed.selected) {
+    const linkedFrom = memory.evidence.item.ref;
+    if (linkedFrom.type !== "memory") continue;
+    const key = assemblyRefKey(linkedFrom);
+    for (const evidence of linkedCards.get(key) ?? []) {
+      if (accepted === COMPACT_CONTEXT_MAX_CARDS) break memories;
+      active();
+      const ref = evidence.item.ref;
+      if (ref.type !== "card") continue;
+      const cardKey = assemblyRefKey(ref);
+      if (seen.has(cardKey)) continue;
+      seen.add(cardKey);
+      const card = prepareItem(evidence, readSet, memory.rank, "current", query);
+      active();
+      const cost = tokens(card.body);
+      active();
+      if (cost > remaining) continue;
+      /** @type {PackDiagnostics["items"][number]} */
+      const detail = { ref, linkedFrom, excerpted: card.excerpted, body: { tokens: cost }, fence: evidence.fence, sources: [],
+        ...(includeCompactItemRank && { rank: memory.rank }) };
+      const previous = attached.get(key) ?? [];
+      attached.set(key, [...previous, { card, detail }]);
+      const details = packed.details.flatMap(detail =>
+        [detail, ...(attached.get(assemblyRefKey(detail.ref)) ?? []).map(entry => entry.detail)]);
+      const value = { ...packed.value, items: packed.value.items.flatMap((item, i) =>
+        [item, ...(attached.get(assemblyRefKey(packed.details[i].ref)) ?? []).map(({ card }) => ({ date: card.date ?? null, body: card.body }))]) };
+      const selected = packed.selected.flatMap(item =>
+        [item, ...(attached.get(assemblyRefKey(item.evidence.item.ref)) ?? []).map(entry => entry.card)]);
+      const diagnostics = { ...packed.diagnostics, items: details, trace: trace() };
+      active();
+      const formatted = block(value);
+      active();
+      if (!fitsBytes(value, formatted, diagnostics, selected, packed.used)) {
+        attached.set(key, previous);
+        continue;
+      }
+      result = { ...packed, value, details, selected, diagnostics };
+      remaining -= cost;
+      accepted++;
+    }
+  }
+  if (accepted) {
+    const cardTrace = trace();
+    result.diagnostics.trace = {
+      timings: { assemblyMs: packed.diagnostics.trace.timings.assemblyMs + cardTrace.timings.assemblyMs },
+      counterCalls: packed.diagnostics.trace.counterCalls + cardTrace.counterCalls,
+    };
+  }
+  return result;
+}
 
 /** @template T
  * @param {PreparedItem} item @param {number} bareTokens @param {Budget} budget

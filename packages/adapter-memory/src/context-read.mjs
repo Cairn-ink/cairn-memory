@@ -104,7 +104,7 @@ function projectionKey(readSet, { types, intent }) {
  * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>} [archive]
  * @param {DocumentCardStore<StoredDocumentCardRecord>} [documentCards]
  * @returns {ContextReadStore} */
-export function createContextReadStore({ port, uow, enableContextEpochs, readTokenIdentity }, matchFacts, ringKeys,
+export function createContextReadStore({ port, uow, enableContextEpochs, readTokenIdentity, identityForFind }, matchFacts, ringKeys,
   readWithholding, archive, documentCards) {
   enableContextEpochs();
   const { receiptReadSafety } = createReceiptReadSafety(ringKeys, archive?.receiptSourcesVisible);
@@ -167,6 +167,7 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
   return {
     maintenanceAvailable: true,
     identity: readTokenIdentity,
+    identityForFind,
     async prepareLexical(readSet, selection, { signal }) {
       return uow.run(readSet.owner, { readOnly: true }, tx => port(tx, readSet, false, async state => {
         if (signal?.aborted) throw new CoreError("index_unavailable");
