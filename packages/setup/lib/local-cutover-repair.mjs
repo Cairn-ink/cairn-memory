@@ -1,4 +1,4 @@
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { SetupError } from './errors.mjs';
 import { observedVector, registerClaude } from './local-claude.mjs';
 import { registerCodex } from './local-codex.mjs';
@@ -9,52 +9,64 @@ import { activeCutoverTarget, activeDaemonStopped, runActiveDaemon } from './loc
 import { maintenanceFor } from './local-cutover-reclaim.mjs';
 import { finishCaptureSetup } from './local-capture.mjs';
 import { repairActiveCapture } from './local-cutover-capture-repair.mjs';
-import { readActivation } from './local-cutover-retirement.mjs';
+import { chooseProviderConsent, recordProviderConsent, showProviderAgreementAfterUpgrade, showProviderDisclosure } from './local-cutover-release.mjs';
+import { readLocalRepair, upgradeLocalCardVectors } from './local-card-vector-upgrade.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 
 const clients = ['claude', 'codex'];
 const label = client => client === 'claude' ? 'Claude Code' : 'Codex';
 const recovery = () => new SetupError('local_recovery_required', 2);
 
-export async function repairActiveLocal(options, selection, detection, context) {
+export async function repairActiveLocal(options, selection, detection, context, requestModel = false) {
   const { root, descriptor, destinations, states } = detection;
   const { env, runClaude, inspection, t, write, progress = {} } = context;
   const selected = clients.filter(client => descriptor.clients[client] && (!selection.client || selection.client === client));
-  write(t('local_privacy'));
-  if (!selected.length) { write(t('local_done')); return 0; }
+  if (!selected.length) { showProviderDisclosure(context, false); write(t('local_done')); return 0; }
   progress.localOperation = true;
   progress.localAction = 'setup';
-  return withLocalLock(root, async onChild => {
-    const current = await readDescriptor(root, { allowV2: true });
-    if (JSON.stringify(current) !== JSON.stringify(descriptor)) throw recovery();
+  let repair = await readLocalRepair(root, descriptor);
+  async function withCurrent(expected, work) {
+    return withLocalLock(root, async onChild => {
+      const current = await readDescriptor(root, { allowV2: true });
+      if (JSON.stringify(current) !== JSON.stringify(expected)) throw recovery();
+      const observed = await readLocalRepair(root, current);
+      if (observed.fence !== repair.fence || observed.journal !== repair.journal) throw recovery();
+      return work(current, onChild);
+    });
+  }
+  if (repair.upgradeFence && !repair.pendingUpgrade) {
+    await withCurrent(descriptor, current => upgradeLocalCardVectors(root, current, context, { resumeOnly: true }));
+    repair = await readLocalRepair(root, descriptor);
+  }
+  const { engineSwitch: intent, pendingUpgrade } = repair;
+  const consent = intent || pendingUpgrade ? 0 : await chooseProviderConsent(root, descriptor, context, requestModel);
+  if (!consent && !intent) showProviderDisclosure(context, false);
+  const result = await withCurrent(descriptor, async (current, onChild) => {
     const target = await activeCutoverTarget(root, current);
     if (!target || !current.node) throw recovery();
     const { migration } = current;
     const maintenance = maintenanceFor(root, migration.cutover.id);
     const intentPath = join(maintenance, 'repair.json');
-    const { privateRead, privateWrite, privateRemove } = await cutoverImport('state');
-    const intentText = await privateRead(intentPath, { missing: true });
+    const { privateWrite, privateRemove, syncDirectory } = await cutoverImport('state');
     const old = migration.targetEngineId;
-    const intent = intentText === undefined ? null : JSON.parse(intentText);
-    if (intent?.operation === 'sqlite-v9-to-v10') {
-      const { cutover } = migration;
-      const activation = await readActivation(maintenance, cutover);
-      const fence = { version: 1, activation: cutover.attemptId, storeId: cutover.source.storeId,
-        target: activation?.target, operation: 'sqlite-v9-to-v10' };
-      if (activation?.phase !== 'active' || intentText !== JSON.stringify(fence) + '\n') throw recovery();
-      throw new SetupError('local_sqlite_v10_resume', 2);
-    }
-    if (intent && (Object.keys(intent).length !== 3 || intent.version !== 1 ||
+    const manifest = await readBundledCoreLocal();
+    const install = async (preferred = old, references = [old]) => {
+      try {
+        return await installEngine({ root, node: process.execPath,
+          engineId: engineBaseId(preferred) === manifest.engineId ? preferred : manifest.engineId,
+          candidate: true, references, env, write, t,
+          onChild: ({ kind, pid }) => onChild(kind === 'npm' ? pid : null) });
+      } finally { await onChild(null); }
+    };
+    if (intent && (pendingUpgrade || Object.keys(intent).length !== 3 || intent.version !== 1 ||
         !coreLocalEngineIdPattern.test(intent.from) || !coreLocalEngineIdPattern.test(intent.to) ||
         (intent.from !== old && intent.to !== old))) throw recovery();
 
-    const manifest = await readBundledCoreLocal();
-    let installed;
-    try {
-      installed = await installEngine({ root, node: process.execPath, engineId: engineBaseId(intent?.to ?? old) === manifest.engineId ? (intent?.to ?? old) : manifest.engineId,
-        candidate: true, references: [old, ...(intent ? [intent.from, intent.to] : [])], env, write, t,
-        onChild: ({ kind, pid }) => onChild(kind === 'npm' ? pid : null) });
-    } finally { await onChild(null); }
+    const installed = await install(intent?.to, [old, ...(intent ? [intent.from, intent.to] : [])]);
+    if (pendingUpgrade || consent === 2) {
+      await upgradeLocalCardVectors(root, current, context, { resumeOnly: pendingUpgrade });
+      if (pendingUpgrade) await showProviderAgreementAfterUpgrade(root, current, context, requestModel);
+    }
     progress.local_engine = true;
     const next = installed.engineId;
     const switchGeneration = next !== old || intent !== null || current.node !== process.execPath;
@@ -85,22 +97,37 @@ export async function repairActiveLocal(options, selection, detection, context) 
     }
     if (switchGeneration && manual) return 1;
     const capture = await repairActiveCapture(root, maintenance, current, next, repairing, selected, options, { ...context, onChild });
-    if (switchGeneration && capture.some(outcome => outcome.failed)) return finishCaptureSetup(capture, context);
-    if (switchGeneration && current.engine?.id === old) {
-      current.engine = { ...current.engine, id: next, sha256: installed.sha256 };
-      for (const receipt of Object.values(current.clients)) if (receipt) {
-        receipt.vector = { ...receipt.vector, node: process.execPath, engineId: next };
+    if ((switchGeneration || consent === 2) && capture.some(outcome => outcome.failed)) return finishCaptureSetup(capture, context);
+    if (switchGeneration) {
+      const attached = current.engine?.id === old;
+      if (attached) current.engine = { ...current.engine, id: next, sha256: installed.sha256 };
+      for (const receipt of Object.values(current.clients)) {
+        if (receipt && (attached || coreLocalEngineIdPattern.test(receipt.vector.engineId))) {
+          receipt.vector = { ...receipt.vector, node: process.execPath, engineId: next, databasePath: target };
+        }
       }
     }
     current.node = process.execPath;
     migration.targetEngineId = next;
+    if (consent && !manual) await recordProviderConsent(root, current, context, consent);
     await writeDescriptor(root, current);
     if (switchGeneration) {
       await privateRemove(intentPath);
-      const { syncDirectory } = await cutoverImport('state');
       await syncDirectory(maintenance);
     }
 
-    return finishCaptureSetup(capture, context) || (manual ? 1 : 0);
+    return intent ? { descriptor: current, capture } : finishCaptureSetup(capture, context) || (manual ? 1 : 0);
   });
+  if (typeof result === 'number') return result;
+  // An existing switch owns admission until registration completes. Ask only
+  // after its descriptor is published and its fence and setup lock are gone.
+  repair = await readLocalRepair(root, result.descriptor);
+  if (repair.fence !== undefined || repair.pendingUpgrade) throw recovery();
+  const choice = await chooseProviderConsent(root, result.descriptor, context, requestModel);
+  if (!choice) showProviderDisclosure(context, false);
+  if (choice) await withCurrent(result.descriptor, async current => {
+    if (choice === 2) await upgradeLocalCardVectors(root, current, context);
+    await recordProviderConsent(root, current, context, choice);
+  });
+  return finishCaptureSetup(result.capture, context);
 }

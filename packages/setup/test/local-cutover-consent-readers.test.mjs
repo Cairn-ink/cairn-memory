@@ -79,7 +79,7 @@ globalThis.fetch = () => process.exit(92);
         assert.equal(await readProviderConsentVersion(f.root, descriptor), version);
         assert.equal(await hasProviderConsent(f.root, descriptor), version > 0);
         assert.deepEqual(await activationModelConfigured(f.root, descriptor, key, true),
-          { keyed: true, recordConsent: version === 0 });
+          { keyed: true, recordConsent: version < 2 });
         if (version) assert.equal(localProviderConsentText(owner, project, version), bytes);
       }
 
@@ -99,12 +99,14 @@ globalThis.fetch = () => process.exit(92);
     });
   }
 
-  await t.test('exclusive writer keeps exact v1 bytes and preserves an existing v2', async () => {
+  await t.test('writer creates exact v2 bytes, upgrades v1, and preserves an existing v2', async () => {
     rmSync(consentPath);
-    const record = () => withLocalLock(f.root, () => recordProviderConsent(f.root, descriptor));
+    const record = () => withLocalLock(f.root, () => recordProviderConsent(f.root, descriptor, { write() {}, t: key => key }));
     await record();
-    assert.equal(readFileSync(consentPath, 'utf8'), v1);
-    writeFileSync(consentPath, v2, { mode: 0o600 });
+    assert.equal(readFileSync(consentPath, 'utf8'), v2);
+    writeFileSync(consentPath, v1, { mode: 0o600 });
+    await record();
+    assert.equal(readFileSync(consentPath, 'utf8'), v2);
     await record();
     assert.equal(readFileSync(consentPath, 'utf8'), v2);
   });

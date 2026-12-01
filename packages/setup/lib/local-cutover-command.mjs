@@ -127,16 +127,25 @@ export async function showLegacyCutoverLimit(root, descriptor, context) {
   if (count > 0) writeTimelessRawNotice(context, count);
 }
 
-export async function checkSetupProvider(root, descriptor, context, requestModel) {
-  const { activationModelConfigured, recordProviderConsent } = await import('./local-cutover-release.mjs');
+export async function checkSetupProvider(root, descriptor, context, requestModel, { pending = false } = {}) {
+  const { activationModelConfigured, chooseProviderConsent, recordProviderConsent } = await import('./local-cutover-release.mjs');
   try {
     const model = await activationModelConfigured(root, descriptor, context.env, requestModel);
-    if (model.recordConsent) {
+    if (pending && model.recordConsent) {
+      if ((await installedCutoverState(root, descriptor))?.state !== 'verified' ||
+          descriptor.migration.targetEngineId !== (await readBundledCoreLocal()).engineId) {
+        throw new SetupError('local_recovery_required', 2);
+      }
+      const consent = await chooseProviderConsent(root, descriptor, context, requestModel);
+      if (!consent) return true;
       await withLocalLock(root, async () => {
         const current = await readDescriptor(root, { allowV2: true });
         if (JSON.stringify(current) !== JSON.stringify(descriptor)) throw new SetupError('local_recovery_required', 2);
-        context.write(context.t('local_privacy'));
-        await recordProviderConsent(root, current);
+        if ((await installedCutoverState(root, current))?.state !== 'verified' ||
+            current.migration.targetEngineId !== (await readBundledCoreLocal()).engineId) {
+          throw new SetupError('local_recovery_required', 2);
+        }
+        await recordProviderConsent(root, current, context, consent);
       });
     }
     return true;
@@ -158,7 +167,7 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
   if (!current) return 2;
   if (retryPrepare && current.canResumeConfirm) return runInstalledCutover('confirm-activation', context);
   if (retryPrepare && current.canResumePrepare) return runInstalledCutover('prepare-activation', context, { requestModel });
-  if (retryPrepare && current.state === 'verified' && !await checkSetupProvider(root, descriptor, context, requestModel)) return 2;
+  if (retryPrepare && current.state === 'verified' && !await checkSetupProvider(root, descriptor, context, requestModel, { pending: true })) return 2;
   write.literal(lines[current.state]);
   if (current.state !== 'active') return current.state === 'paused' ? 2 : 0;
   // The engine serves MCP in-process when injected Node or loader settings

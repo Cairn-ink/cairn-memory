@@ -51,5 +51,5 @@ export async function assertActiveAuthority(generation, options, { modelConsent 
   const consent = await privateRead(join(maintenance, localProviderConsentFile), { missing: true });
   const modelConsentVersion = localProviderConsentVersion(consent, options.owner, options.project ?? null);
   if (modelConsentVersion === null) throw refuse();
-  return { ...store, modelConsentVersion };
+  return { ...store, maintenance, modelConsentVersion };
 }

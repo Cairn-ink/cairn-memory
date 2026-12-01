@@ -113,7 +113,7 @@ export async function legacyKeyedFixture(installers, label, { seed = true, timel
   return { f, source, legacy: registration(f) };
 }
 
-export async function setupInstalledConsent(installers, f, key) {
+export async function setupInstalledConsent(installers, f, key, expectedVersion = 1) {
   const { candidate } = installers;
   const { main } = await import(pathToFileURL(join(candidate, 'lib/setup.mjs')));
   const path = process.env.PATH;
@@ -123,7 +123,7 @@ export async function setupInstalledConsent(installers, f, key) {
   const lines = [];
   try {
     process.env.PATH = f.environment.PATH;
-    const result = await main(['setup', '--local', '--lang', 'en'], {
+    const result = await main(['setup', '--local', '--lang', 'en', ...(expectedVersion === 2 ? ['--agree-card-embeddings'] : [])], {
       env,
       interactive: false, write: line => lines.push(line),
       inspection: { fallbackParent: f.parent, managedPaths: [] },
@@ -133,7 +133,7 @@ export async function setupInstalledConsent(installers, f, key) {
   assert.ok(lines.some(line => line.includes('Local cutover verified')), 'installed setup did not verify');
   const { migration } = descriptor(f);
   const consent = json(join(f.root, '.cutover-' + migration.cutover.id, 'provider-consent.json'));
-  assert.deepEqual(consent, { version: 1, owner: ownerId, project: projectId, profile: 'openai-baseline-v1' });
+  assert.deepEqual(consent, { version: expectedVersion, owner: ownerId, project: projectId, profile: 'openai-baseline-v' + expectedVersion });
 }
 
 export function confirmInstalledUpgrade(installers, f, source, legacy) {

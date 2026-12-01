@@ -122,6 +122,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     inspect,
     ...(contextRead && { contextRead: { ...contextRead, identityForFind,
       cardVectorsStored: cardVector?.cardVectorsStored ?? (async () => false),
+      ...(cardVector && { cardVectorsStoredForTarget: cardVector.cardVectorsStoredForTarget }),
       ...(cardVector && { cardVector: cardVector.cardVector }) } }),
     ...(rawContext && {
       /** Advance the full-inventory checkpoint by one bounded upkeep pass.

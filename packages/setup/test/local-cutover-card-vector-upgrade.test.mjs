@@ -322,21 +322,37 @@ test('refusals after completion preserve both an absent fence and an existing fe
   }
 });
 
-test('active setup reads an upgrade fence and prints the resume command while keeping the fence', supported, async t => {
+test('keyless setup resumes the journaled upgrade, keeps consent and refuses a foreign fence', supported, async t => {
   const f = await installedV9(t);
+  const consent = join(f.maintenance, 'provider-consent.json');
+  const v1 = JSON.stringify({ version: 1, owner: f.descriptor.ownerId, project: f.descriptor.projectId,
+    profile: 'openai-baseline-v1' }) + '\n';
+  writeFileSync(consent, v1, { mode: 0o600 });
   await assert.rejects(withWriteObserver(({ path }) => {
     if (path === f.journal) throw new Error('synthetic interruption after intent');
   }, () => directUpgrade(f)), { key: 'local_sqlite_v10_io', code: 2 });
   const fence = readFileSync(f.fence);
-  const output = operator(f, setup, { code: 2 });
-  assert.match(output, /A local SQLite upgrade is pending\./u);
-  assert.match(output, /npx @cairn-ink\/memory setup --local/u);
-  assert.doesNotMatch(output, /Detach and purge/u);
-  assert.deepEqual(readFileSync(f.fence), fence);
+  assert.equal(readJSON(f.journal).phase, 'intent');
   assert.equal(version(f.target), 9);
 
-  writeFileSync(f.fence, JSON.stringify({ ...JSON.parse(fence), target: '0:0' }) + '\n');
-  assert.match(operator(f, setup, { code: 2 }), /Detach and purge/u);
+  const output = operator(f, setup);
+  assert.doesNotMatch(output, /Detach and purge/u);
+  assert.equal(readJSON(f.journal).phase, 'complete');
+  assert.equal(existsSync(f.fence), false);
+  assert.equal(version(f.target), 10);
+  assert.equal(readFileSync(consent, 'utf8'), v1);
+
+  const foreign = JSON.stringify({ ...JSON.parse(fence), target: '0:0' }) + '\n';
+  writeFileSync(f.fence, foreign, { mode: 0o600 });
+  const refusal = operator(f, setup, { code: 2 });
+  assert.ok(refusal.includes(
+    'This SQLite upgrade is blocked by an unrecognized repair file. ' +
+    'It is safe to remove this file only when no Cairn MCP server is running. Then rerun setup --local.\n' +
+    f.fence + '\n'), refusal);
+  assert.equal(readFileSync(f.fence, 'utf8'), foreign);
+  assert.equal(readJSON(f.journal).phase, 'complete');
+  assert.equal(version(f.target), 10);
+  assert.equal(readFileSync(consent, 'utf8'), v1);
 });
 
 test('an unlink failure during cleanup preserves the original busy refusal', supported, async t => {

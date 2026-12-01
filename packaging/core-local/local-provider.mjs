@@ -81,21 +81,25 @@ function orderedVectors(response, count) {
   return vectors;
 }
 
-export function createLocalProvider({ key, readKey = () => key, owner, countTokens, request, authorize, clock = localClock }) {
+export function createLocalProvider({ key, readKey = () => key, owner, countTokens, request, authorize, authorizeV2, clock = localClock }) {
   const tokens = { countTokens };
   const gate = { async assertOpen(requestOwner) {
     if (requestOwner !== owner) throw new CoreError('authority_required');
     await authorize();
   } };
-  async function post(path, body, maximum, options = {}) {
+  async function post(path, body, maximum, options = {}, beforePost, charge) {
     const timeout = AbortSignal.timeout(30_000);
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
     await gate.assertOpen(owner);
     signal.throwIfAborted();
+    await beforePost?.(options);
+    signal.throwIfAborted();
     let value;
     try {
+      if (beforePost && clock.monotonicMs() >= options.deadlineAtMs) throw new CoreError('model_timeout');
       const credential = readKey();
       if (!credential) throw new CoreError('provider_error');
+      charge?.();
       const response = await request(localProviderProfile.endpoint + path, {
         method: 'POST', redirect: 'error', signal, body: JSON.stringify(body),
         headers: { Authorization: 'Bearer ' + credential, 'Content-Type': 'application/json' },
@@ -138,33 +142,39 @@ export function createLocalProvider({ key, readKey = () => key, owner, countToke
     verifyChange(input, options) { return model.call('verifyChange', input, options); },
   };
   let budgetDay = -1, remaining = 0;
-  const embedder = {
-    model: embeddingModel, dimensions,
-    async embed(texts, options) {
-      const sizes = texts.map(text => encoder.encode(text).byteLength + 16);
-      const total = sizes.reduce((sum, length) => sum + length, 0);
-      if (!sizes.length || sizes.length > 64 || sizes.some(size => size > 8192) || total > 300_000) {
-        throw new CoreError('context_item_too_large');
-      }
-      await gate.assertOpen(owner);
-      const day = Math.floor(clock.nowMs() / 86_400_000);
-      if (day > budgetDay) { budgetDay = day; remaining = maxEmbeddingTokens; }
-      if (total > remaining) throw new CoreError('embedding_failed');
-      remaining -= total;
-      try {
-        const response = await post('embeddings', { model: embeddingModel, input: texts, dimensions,
-          encoding_format: 'float' }, texts.length * dimensions * 32 + 65_536, options);
-        return orderedVectors(response, texts.length);
-      } catch (error) {
-        if (['authority_required', 'capture_paused'].includes(error.code)) throw error;
-        throw new CoreError('embedding_failed');
-      }
-    },
-  };
+  function chargeEmbedding(total) {
+    const day = Math.floor(clock.nowMs() / 86_400_000);
+    if (day > budgetDay) { budgetDay = day; remaining = maxEmbeddingTokens; }
+    if (total > remaining) throw new CoreError('embedding_failed');
+    remaining -= total;
+  }
+  async function embed(texts, options, beforePost) {
+    const sizes = texts.map(text => encoder.encode(text).byteLength + 16);
+    const total = sizes.reduce((sum, length) => sum + length, 0);
+    if (!sizes.length || sizes.length > 64 || sizes.some(size => size > 8192) || total > 300_000) {
+      throw new CoreError('context_item_too_large');
+    }
+    await gate.assertOpen(owner);
+    if (!beforePost) chargeEmbedding(total);
+    try {
+      const response = await post('embeddings', { model: embeddingModel, input: texts, dimensions,
+        encoding_format: 'float' }, texts.length * dimensions * 32 + 65_536, options, beforePost,
+        beforePost && (() => chargeEmbedding(total)));
+      return orderedVectors(response, texts.length);
+    } catch (error) {
+      if (['authority_required', 'capture_paused', 'card_vector_dispatch_refused'].includes(error.code)) throw error;
+      throw new CoreError('embedding_failed');
+    }
+  }
+  const embedder = { model: embeddingModel, dimensions, embed: (texts, options) => embed(texts, options) };
+  const embedV2 = authorizeV2 && ((texts, options, beforePost) => embed(texts, options, async call => {
+    await beforePost(call);
+    await authorizeV2();
+  }));
   const embedQuery = { async embedQuery(requestOwner, query, options) {
     await gate.assertOpen(requestOwner);
     const [vector] = await embedder.embed([query], options);
     return { vector, model: embeddingModel };
   } };
-  return { model, embedder, gate, clock, tokens, embedQuery };
+  return { model, embedder, gate, clock, tokens, embedQuery, embedV2 };
 }

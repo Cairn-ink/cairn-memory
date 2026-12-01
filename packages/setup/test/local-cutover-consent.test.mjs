@@ -104,9 +104,11 @@ test('a stray key keeps MCP keyless until explicit local setup records consent',
 
   const active = claude(f);
   for (const args of [['status'], [...setup, '--dry-run'], setup]) {
-    const output = operator(f, args, { env });
-    assert.equal(output.split('\n').filter(line => warning.test(line) && /Run setup --local/u.test(line)).length, 1);
+    const output = operator(f, args === setup ? [...args, '--agree-card-embeddings'] : args, { env });
+    assert.equal(output.split('\n').filter(line => warning.test(line) && /Run setup --local/u.test(line)).length, args === setup ? 0 : 1);
     if (args === setup) {
+      assert.equal(output.replace(/\s+/gu, ' ').split('If you agree, Cairn may send card text').length, 2);
+      assert.equal(output.split('Memory stays on this computer.').length, 2);
       const repaired = claude(f);
       assert.deepEqual(repaired.args, active.args);
       assert.equal(repaired.command, realpathSync(active.command));
@@ -116,7 +118,7 @@ test('a stray key keeps MCP keyless until explicit local setup records consent',
     }
   }
   const { ownerId, projectId } = readJSON(join(f.root, 'installation.json'));
-  assert.deepEqual(readJSON(consentPath(f)), { version: 1, owner: ownerId, project: projectId, profile: 'openai-baseline-v1' });
+  assert.deepEqual(readJSON(consentPath(f)), { version: 2, owner: ownerId, project: projectId, profile: 'openai-baseline-v2' });
   assert.equal(serve(f, probe, tool('remember_memory', { content: 'Synthetic consented jasper.' }))[0].ok, true);
   assert.equal(probe.read().filter(row => row.fetch).length, 1);
   assert.ok(probe.read().some(row => row.read === 'OPENAI_API_KEY'));
@@ -127,12 +129,12 @@ test('explicit setup records consent on an already verified cutover', linux, asy
   const f = await legacyFixture(t);
   operator(f, prepare);
   const legacy = claude(f);
-  const verified = operator(f, setup, { env });
+  const verified = operator(f, [...setup, '--agree-card-embeddings'], { env });
   assert.match(verified, /Local cutover verified/u);
   assert.doesNotMatch(verified, warning);
   assert.deepEqual(claude(f), legacy);
   const { ownerId, projectId } = readJSON(join(f.root, 'installation.json'));
-  assert.deepEqual(readJSON(consentPath(f)), { version: 1, owner: ownerId, project: projectId, profile: 'openai-baseline-v1' });
+  assert.deepEqual(readJSON(consentPath(f)), { version: 2, owner: ownerId, project: projectId, profile: 'openai-baseline-v2' });
   operator(f, confirm);
   assert.notDeepEqual(claude(f), legacy);
 });
@@ -141,9 +143,9 @@ test('explicit setup records and reuses consent without reading a provider key v
   const f = await legacyFixture(t);
   const probe = observer(f);
   const disclosure = /Memory stays on this computer/u;
-  assert.match(operator(f, setup, { env, preload: probe.preload }), disclosure);
+  assert.match(operator(f, [...setup, '--agree-card-embeddings'], { env, preload: probe.preload }), disclosure);
   assert.deepEqual(probe.read(), []);
-  assert.equal(readJSON(consentPath(f)).profile, 'openai-baseline-v1');
+  assert.equal(readJSON(consentPath(f)).profile, 'openai-baseline-v2');
   assert.doesNotMatch(operator(f, setup, { env, preload: probe.preload }), disclosure);
   assert.deepEqual(probe.read(), []);
 });

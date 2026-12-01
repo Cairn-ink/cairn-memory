@@ -210,9 +210,12 @@ export async function routeLocalMode(options, selection, context) {
     validateLocalOptions(options, selection, descriptor);
   context.beforeRouting?.();
   const requestModel = action === 'setup' && options.local && !flags.includes('--dry-run');
+  if (options.agreeCardEmbeddings && !Object.hasOwn(context.env, 'OPENAI_API_KEY')) {
+    write.literal(t('local_provider_agree_needs_key'));
+  }
   if (descriptor && !detection.descriptorError && (action === 'status' || action === 'setup' && options.local)) {
     const { showKeylessProviderNotice, showLegacyCutoverLimit } = await import('./local-cutover-command.mjs');
-    await showKeylessProviderNotice(detection.root, descriptor, context);
+    if (!requestModel) await showKeylessProviderNotice(detection.root, descriptor, context);
     if (action === 'status' && descriptor.state === 'installed' && isLegacyCutoverInstaller(descriptor.installerVersion) &&
         !descriptor.migration?.cutover && ['linux', 'darwin'].includes(context.platform ?? process.platform)) {
       await showLegacyCutoverLimit(detection.root, descriptor, context);
@@ -228,7 +231,7 @@ export async function routeLocalMode(options, selection, context) {
       if (flags.includes('--dry-run')) return { handled: true, code: await localDryRun(options, selection, detection, context) };
       if (!await checkSetupProvider(detection.root, descriptor, context, requestModel)) return { handled: true, code: 2 };
       const { reattachActiveLocal } = await import('./local-cutover-reattach.mjs');
-      return { handled: true, code: await reattachActiveLocal(options, selection, detection, context) };
+      return { handled: true, code: await reattachActiveLocal(options, selection, detection, context, requestModel) };
     }
     if (action === 'setup' && descriptor.state === 'installed') {
       const target = await activeCutoverTarget(detection.root, descriptor).catch(() => undefined);
@@ -239,7 +242,7 @@ export async function routeLocalMode(options, selection, context) {
         if (flags.includes('--dry-run')) return { handled: true, code: await localDryRun(options, selection, detection, context) };
         if (!await checkSetupProvider(detection.root, descriptor, context, requestModel)) return { handled: true, code: 2 };
         const { repairActiveLocal } = await import('./local-cutover-repair.mjs');
-        return { handled: true, code: await repairActiveLocal(options, selection, detection, context) };
+        return { handled: true, code: await repairActiveLocal(options, selection, detection, context, requestModel) };
       }
     }
     if (action === 'uninstall' && options.local) {
@@ -682,6 +685,10 @@ async function uninstallLocal(options, selection, detection, context) {
     } else {
       write(t('local_uninstall_retained')); write.literal(shellArgument(join(root, 'engine')));
       write.literal('rm -rf -- ' + shellArgument(join(root, 'engine')));
+    }
+    if (options.purgeConfig && active) {
+      const { purgeProviderConsent } = await import('./local-cutover-release.mjs');
+      await purgeProviderConsent(root, descriptor);
     }
     if (options.purgeConfig) for (const name of [legacyProvenanceFile, 'installation.json', '.npmrc']) {
       const path = await deletionPath(root, name, { purge: true, databasePath: activeTarget ?? descriptor?.database.path });

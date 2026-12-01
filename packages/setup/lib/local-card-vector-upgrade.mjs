@@ -28,6 +28,7 @@ const refusalKeys = {
   sqlite_upgrade_backup_exists: 'local_sqlite_v10_backup_refused',
   sqlite_upgrade_backup_partial: 'local_sqlite_v10_backup_refused',
   sqlite_upgrade_backup_mismatch: 'local_sqlite_v10_backup_refused',
+  sqlite_upgrade_foreign_fence: 'local_sqlite_v10_foreign_fence',
   sqlite_upgrade_io: 'local_sqlite_v10_io',
 };
 const text = value => JSON.stringify(value) + '\n';
@@ -93,17 +94,31 @@ function readJournal(raw, binding, backups, backupFor) {
   return journal;
 }
 
+export async function readLocalRepair(root, descriptor) {
+  const maintenance = maintenanceFor(root, descriptor.migration.cutover.id);
+  const fence = await privateRead(join(maintenance, 'repair.json'), { missing: true });
+  const journal = await privateRead(join(maintenance, 'sqlite-v9-to-v10.json'), { missing: true });
+  const intent = fence === undefined ? null : JSON.parse(fence);
+  if (fence !== undefined && (!intent || typeof intent !== 'object')) throw new SetupError('local_recovery_required', 2);
+  const upgradeFence = intent?.operation === 'sqlite-v9-to-v10';
+  const pendingUpgrade = journal !== undefined && (upgradeFence || JSON.parse(journal)?.phase !== 'complete');
+  return { fence, journal, engineSwitch: upgradeFence ? null : intent, upgradeFence, pendingUpgrade };
+}
+
 // The caller holds the installation lock across the upgrade and any subsequent
 // consent or generation publication. An interrupted upgrade keeps its fence.
-export async function upgradeLocalCardVectors(root, descriptor, { write, t }) {
+export async function upgradeLocalCardVectors(root, descriptor, { write, t }, { resumeOnly = false } = {}) {
   let backupDirectory;
   try {
     requireLocalLock(root);
     const { migration } = descriptor;
     const cutover = migration?.cutover;
-    if (descriptor.state !== 'installed' || descriptor.operation !== null || migration?.state !== 'verified' ||
-        cutover?.aborting !== false || cutover.reclaiming || !cutoverId(cutover.id) || !cutoverId(cutover.attemptId) ||
-        !Object.values(descriptor.clients).some(Boolean)) throw foreign();
+    const installed = descriptor.state === 'installed' && descriptor.operation === null &&
+      Object.values(descriptor.clients).some(Boolean);
+    const detached = descriptor.state === 'uninstalled' && descriptor.operation === null ||
+      descriptor.state === 'pending' && descriptor.operation?.kind === 'setup';
+    if ((!installed && !detached) || migration?.state !== 'verified' ||
+        cutover?.aborting !== false || cutover.reclaiming || !cutoverId(cutover.id) || !cutoverId(cutover.attemptId)) throw foreign();
     if (!validPath(root) || await canonicalPath(root) !== root) throw unsafe();
     const maintenance = maintenanceFor(root, cutover.id);
     if (!await ownedDirectory(maintenance, { missing: true, key: 'local_sqlite_v10_unsafe_path' }) ||
@@ -128,7 +143,9 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }) {
     const binding = { version: 1, activation: cutover.attemptId, storeId: expectedStoreId, target: receipt.target };
     const fence = text({ ...binding, operation: 'sqlite-v9-to-v10' });
     const priorFence = await privateRead(fencePath, { missing: true });
-    if (priorFence !== undefined && priorFence !== fence) throw busy('cutover_repair_in_progress');
+    if (priorFence !== undefined && priorFence !== fence && JSON.parse(priorFence)?.operation === 'sqlite-v9-to-v10') {
+      throw new SetupError(refusalKeys.sqlite_upgrade_foreign_fence, 2, { fencePath });
+    }
     const rawJournal = await privateRead(journalPath, { missing: true });
     let journal = readJournal(rawJournal, binding, backups, backupFor);
     const { inspectSqliteUpgradeStore, upgradeSqliteStore, verifySqliteUpgradeBackup } = await cutoverImport('upgrade');
@@ -139,6 +156,20 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }) {
       if (current === undefined) return;
       if (current !== fence) throw busy('cutover_repair_changed');
       await privateRemove(fencePath);
+    }
+
+    if (priorFence !== undefined && priorFence !== fence) {
+      if ((!journal || journal.phase === 'complete') && inspectSqliteUpgradeStore({ path, expectedStoreId }) === 10) {
+        return { version: 10 };
+      }
+      throw busy('cutover_repair_in_progress');
+    }
+
+    if (resumeOnly && !journal) {
+      // A crash before recordIntent can leave the admission fence alone.
+      await clearFence();
+      await syncDirectory(maintenance);
+      return;
     }
 
     if (journal?.phase === 'complete') {

@@ -104,12 +104,13 @@ function applyCoverage(diagnostics, types, observed, matched, horizon) {
 
 /** @param {EmbedQuery} embedQuery @param {ModelGate | undefined} gate @param {string} owner @param {string} query
  * @param {() => number} now @param {CallOptions & {deadlineAtMs: number}} options
+ * @param {(options: CallOptions) => Promise<boolean>} [preflight]
  * @returns {Promise<EmbeddingAttempt>} */
-async function attemptEmbedding(embedQuery, gate, owner, query, now, options) {
+async function attemptEmbedding(embedQuery, gate, owner, query, now, options, preflight) {
   const started = now();
   // Reserve time for vector retrieval, lexical fallback and assembly.
   const allowance = (options.deadlineAtMs - started) / 2;
-  if (allowance < 1 || options.signal?.aborted) return { cause: "timeout", elapsed: 0 };
+  if (allowance < (preflight ? 10 : 1) || options.signal?.aborted) return { cause: "timeout", elapsed: 0 };
   const timeout = AbortSignal.timeout(Math.ceil(allowance));
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   const deadlineAtMs = started + allowance;
@@ -120,6 +121,7 @@ async function attemptEmbedding(embedQuery, gate, owner, query, now, options) {
     else signal.addEventListener("abort", onAbort, { once: true });
   });
   async function request() {
+    if (preflight && !await preflight({ signal, deadlineAtMs })) return;
     await gate?.assertOpen(owner, "dispatch");
     if (signal.aborted || now() >= deadlineAtMs) return;
     return embedRecallQuery(embedQuery, owner, prepareCoreText(query), { signal, deadlineAtMs });
@@ -179,12 +181,14 @@ async function page({ items, diagnostics, token }, position, limit, signer) {
   throw new CoreError("context_item_too_large");
 }
 
-/** @param {{storage: Storage, clock: ClockAndHash, embedQuery?: EmbedQuery, gate?: ModelGate}} deps
+/** @param {{storage: Storage, clock: ClockAndHash, embedQuery?: EmbedQuery, gate?: ModelGate,
+ * cardQueryTarget?: {model: string, dimensions: number}}} deps
  */
-export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
+export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQueryTarget }) {
   const { contextRead: store, fence, uow, documentCards } = storage;
   const cardsEnabled = hasContextCardLoader(documentCards);
   const documentCardsOnly = storage.capabilities.documentCards && !storage.capabilities.cards;
+  const cardProbe = cardQueryTarget ? store?.cardVectorsStoredForTarget : store?.cardVectorsStored;
   const now = () => clock.monotonicMs();
   /** @param {FindCandidatesInput} input */
   function semanticSelection({ semantic, intent, types }) {
@@ -193,14 +197,15 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
     const memoryVector = semanticRequested && hasVector && intent === "current" && types.includes("memory");
     const cardVector = semantic !== false && intent === "current" && types.includes("card") &&
       storage.capabilities.semanticRetrieval === true && !!store?.cardVector;
-    const queryEmbedder = memoryVector || (cardVector && store?.cardVectorsStored) ? embedQuery : undefined;
+    const queryEmbedder = memoryVector || (cardVector && cardProbe) ? embedQuery : undefined;
     return { semanticRequested, memoryVector, cardVector, queryEmbedder };
   }
 
   /** @param {QueryEmbedding} memo @param {EmbedQuery} queryEmbedder @param {string} owner
-   * @param {string} query @param {CallOptions & {deadlineAtMs: number}} options */
-  function startEmbedding(memo, queryEmbedder, owner, query, options) {
-    return memo.result ??= attemptEmbedding(queryEmbedder, gate, owner, query, now, options)
+   * @param {string} query @param {CallOptions & {deadlineAtMs: number}} options
+   * @param {(options: CallOptions) => Promise<boolean>} [preflight] */
+  function startEmbedding(memo, queryEmbedder, owner, query, options, preflight) {
+    return memo.result ??= attemptEmbedding(queryEmbedder, gate, owner, query, now, options, preflight)
       .then(attempt => { memo.attempt = attempt; return attempt; });
   }
 
@@ -208,6 +213,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
    * @param {CallOptions & {deadlineAtMs: number}} options */
   function startAssemblyEmbedding(readSet, input, options) {
     if (!store || storage.capabilities.contextRead !== true) return;
+    if (cardQueryTarget) return {};
     const { memoryVector, queryEmbedder } = semanticSelection(input);
     if (!memoryVector || !queryEmbedder) return;
     /** @type {QueryEmbedding} */
@@ -272,7 +278,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
     const { depth: presetDepth, weights } = compact ? COMPACT_RRF_PRESETS[compactPreset] : RRF_PRESETS[config.preset];
     const fusionDepth = Math.max(presetDepth, Math.min(horizon, maxItems ?? presetDepth));
     const diagnostics = preflight(types, semanticRequested, store.maintenanceAvailable, preset);
-    let hybridRequested = semanticRequested;
+    let hybridRequested = semanticRequested && !cardQueryTarget;
     const unavailable = () => {
       if (stopped()) {
         diagnostics.channels.lexical = { state: "timeout", causes: ["timeout"] };
@@ -292,9 +298,23 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
       }
     }
 
+    /** @param {CallOptions} call */
+    async function qualifiedPreflight(call) {
+      const active = () => !call.signal?.aborted && now() < (call.deadlineAtMs ?? Infinity);
+      if (!cardQueryTarget) return false;
+      const target = cardQueryTarget;
+      try {
+        return await uow.run(readSet.owner, { readOnly: true }, async tx =>
+          active() && await store?.cardVectorsStoredForTarget?.(tx, readSet, { ...call, target }) === true && active());
+      } catch {
+        return false;
+      }
+    }
+
     async function prepareSemantic() {
       if (!queryEmbedder) return;
-      const attempt = await startEmbedding(memo, queryEmbedder, readSet.owner, query, portOptions);
+      const attempt = await startEmbedding(memo, queryEmbedder, readSet.owner, query, portOptions,
+        cardQueryTarget ? qualifiedPreflight : undefined);
       // A card-only probe changes the trace only after finding usable vectors.
       if (memoryVector) recordEmbedding(attempt);
     }
@@ -319,7 +339,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
       }
       if (cardVector) {
         card = await semanticCardCandidates(tx, readSet, attempt.embedding, horizon, portOptions).catch(() => undefined);
-        if (card) {
+        if (card && !cardQueryTarget) {
           hybridRequested = true;
           diagnostics.trace.requested = "hybrid";
           if (!memoryVector) {
@@ -327,6 +347,10 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
             recordEmbedding(attempt);
           }
         }
+      }
+      if (cardQueryTarget) {
+        recordEmbedding(attempt);
+        if (stopped() || (memoryVector && !memory?.coverage.complete) || (cardVector && !card?.coverage.complete)) return;
       }
       const memoryRows = memory?.coverage.complete ? memory.rows : [];
       // Sort by increasing distance through 1 - distance. Ties use namespace (null first), type, then id in UTF-8 order.
@@ -339,7 +363,10 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
         diagnostics.trace.cardWeights = [total * lexicalWeight / hostedTotal, total * vectorWeight / hostedTotal];
         diagnostics.trace.cardWeightsRule = "max-v1";
       }
-      if (rows.length) diagnostics.channels.semantic = { state: "ready", causes: [] };
+      if (rows.length) {
+        diagnostics.channels.semantic = { state: "ready", causes: [] };
+        if (cardQueryTarget) hybridRequested = true;
+      }
       return { rows, memory: memory?.coverage, card: card?.coverage };
     }
 
@@ -359,10 +386,19 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
       return true;
     };
 
-    if (cursor === undefined) {
+    /** @type {{ index: string, generations: string, lexical: Awaited<ReturnType<ContextReadStore["lexical"]>> } | undefined} */
+    let pendingLexical;
+    let reuseEmbedding = true;
+    const optional = cardQueryTarget ? new AbortController() : undefined;
+    const optionalSignal = optional && (options.signal ? AbortSignal.any([options.signal, optional.signal]) : optional.signal);
+    async function prepareFirstPage() {
       if (semanticRequested && !embedQuery) return { diagnostics, code: /** @type {const} */ ("invalid_input") };
-      if (!await prepareLexical()) return unavailable();
-      if (queryEmbedder && (!forAssembly || !memo.result) &&
+      const prepared = prepareLexical();
+      if (cardQueryTarget && queryEmbedder) {
+        void startEmbedding(memo, queryEmbedder, readSet.owner, query, { ...portOptions, signal: optionalSignal }, qualifiedPreflight);
+      }
+      if (!await prepared) return unavailable();
+      if (!cardQueryTarget && queryEmbedder && (!forAssembly || !memo.result) &&
           (memoryVector || await uow.run(readSet.owner, { readOnly: true }, hasStoredCardVectors).catch(() => false))) {
         await prepareSemantic();
       }
@@ -372,8 +408,9 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
       const signer = readTokenSigner(await store.identity(tx));
       const requestArgs = [readSetBinding(readSet), query, types, intent];
       const semanticArgs = [...requestArgs, semantic ?? "auto"];
-      const request = await signer.bind("ranking-request", semanticRequested ? semanticArgs : [...requestArgs, false]);
-      const configuration = await signer.bind("ranking-config", [config, diagnostics.trace.requested, diagnostics.trace.effective]);
+      const lexicalRequest = () => signer.bind("ranking-request", [...requestArgs, cardQueryTarget ? semantic ?? "auto" : false]);
+      const request = semanticRequested ? await signer.bind("ranking-request", semanticArgs) : await lexicalRequest();
+      const configuration = await signer.bind("ranking-config", [config, cardQueryTarget ? "lexical" : diagnostics.trace.requested, diagnostics.trace.effective]);
       const access = await signer.bind("access", readSet.accessGenerations);
       const semanticRequest = () => signer.bind("ranking-request", [...semanticArgs, diagnostics.trace.embedder]);
       const semanticConfig = () => {
@@ -384,7 +421,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
       if (cursor !== undefined) {
         const token = cursorPayload(await signer.decode("cursor", cursor));
         if (token.q === undefined) {
-          if (semanticRequested || token.b !== request || token.c !== configuration) throw new CoreError("invalid_cursor");
+          if ((!cardQueryTarget && semanticRequested) || token.b !== await lexicalRequest() || token.c !== configuration) throw new CoreError("invalid_cursor");
         } else if (token.q !== (semanticRequested ? request : await signer.bind("ranking-request", semanticArgs))) {
           throw new CoreError("invalid_cursor");
         }
@@ -400,7 +437,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
           // transaction that qualifies the channel and delivers the page.
           // Without a recorded card embedding, the binding matches the unset model.
           if (queryEmbedder && !memo.result &&
-              (memoryVector || (token.b !== await semanticRequest() && await hasStoredCardVectors(tx)))) return { embed: true };
+              (cardQueryTarget || memoryVector || (token.b !== await semanticRequest() && await hasStoredCardVectors(tx)))) return { embed: true };
           await readSemantic(tx);
           if (!hybridRequested || token.b !== await semanticRequest() || token.c !== await semanticConfig()) throw new CoreError("cursor_stale");
         }
@@ -419,23 +456,37 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
       if (!observed.ready || stopped()) return unavailable();
       const started = clock.monotonicMs();
       let lexical;
-      try {
-        lexical = await store.lexical(tx, readSet, selection, query, horizon, portOptions);
-      } catch (error) {
-        if (error instanceof CoreError && error.code === "index_unavailable") return unavailable();
-        throw error;
-      } finally {
-        diagnostics.trace.timings.lexicalMs = clock.monotonicMs() - started;
+      const lexicalWitness = cardQueryTarget && (pendingLexical || memo.result && !memo.attempt) ? {
+        index: JSON.stringify(observed.indexState),
+        generations: JSON.stringify(await store.snapshotState(tx, readSet, ["memory", "card"])),
+      } : undefined;
+      const sameSnapshot = pendingLexical && pendingLexical.index === lexicalWitness?.index &&
+        pendingLexical.generations === lexicalWitness?.generations;
+      if (sameSnapshot && pendingLexical) lexical = pendingLexical.lexical;
+      else {
+        try {
+          lexical = await store.lexical(tx, readSet, selection, query, horizon, portOptions);
+        } catch (error) {
+          if (error instanceof CoreError && error.code === "index_unavailable") return unavailable();
+          throw error;
+        } finally {
+          diagnostics.trace.timings.lexicalMs += clock.monotonicMs() - started;
+        }
       }
       if (stopped()) return unavailable();
 
-      if (forAssembly && memo.result) {
+      if (lexicalWitness && !memo.attempt) {
+        pendingLexical = { ...lexicalWitness, lexical };
+        return { embed: true };
+      }
+      if (cardQueryTarget && memo.attempt && "cause" in memo.attempt) recordEmbedding(memo.attempt);
+      if (!cardQueryTarget && forAssembly && memo.result) {
         // Release the read transaction before waiting on the model. If the
         // attempt is pending, repeat lexical and vector in a shared snapshot.
         if (!memo.attempt) return { embed: true };
         if (memoryVector) recordEmbedding(memo.attempt);
       }
-      const semanticResult = await readSemantic(tx);
+      const semanticResult = !reuseEmbedding || pendingLexical && !sameSnapshot ? undefined : await readSemantic(tx);
       const fusionStarted = clock.monotonicMs();
       const lexicalRows = lexical.rows.map(({ ref, score }) => {
         if (namespaceSlot(readSet, ref.scope) < 0 || !types.includes(ref.type)) throw new CoreError("index_unavailable");
@@ -486,7 +537,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
       }
 
       const ranking = structuredClone(/** @type {Ranking} */ ({
-        items, diagnostics, token: { v: 1, r: newRankingId(), b: hybridRequested ? await semanticRequest() : request,
+        items, diagnostics, token: { v: 1, r: newRankingId(), b: hybridRequested ? await semanticRequest() : cardQueryTarget ? await lexicalRequest() : request,
           c: hybridRequested ? await semanticConfig() : configuration,
           ...(hybridRequested && { q: semanticRequested ? request : await signer.bind("ranking-request", semanticArgs) }), a: access,
           g: await signer.bind("index", observed.indexState), e: clock.nowMs() + RANKING_TTL_MS, p: 0 },
@@ -501,13 +552,28 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate }) {
       }
       return { result };
     });
-    const ranked = await rank();
-    if (!("embed" in ranked)) return ranked;
-    await prepareSemantic();
-    if (forAssembly && !await prepareLexical()) return unavailable();
-    const continued = await rank();
-    if ("embed" in continued) throw new CoreError("internal_error");
-    return continued;
+    try {
+      if (cursor === undefined) {
+        const refused = await prepareFirstPage();
+        if (refused) return refused;
+      }
+      const ranked = await rank();
+      if (!("embed" in ranked)) return ranked;
+      await prepareSemantic();
+      if (!cardQueryTarget && forAssembly && !await prepareLexical()) return unavailable();
+      let continued = await rank();
+      if (pendingLexical && "code" in continued && !stopped()) {
+        // A concurrent write can invalidate lexical maintenance while the
+        // snapshot is released. Rebuild only when that witness is lost.
+        pendingLexical = undefined;
+        reuseEmbedding = false;
+        if (await prepareLexical()) continued = await rank();
+      }
+      if ("embed" in continued) throw new CoreError("internal_error");
+      return continued;
+    } finally {
+      optional?.abort();
+    }
   }, undefined, ([readSet, input, options, forAssembly, memo, compact, maxItems]) => {
     const [set, request, call] = snapshotContextCall([readSet, input, options]);
     return /** @type {[ContextReadSet, FindCandidatesInput, CallOptions, boolean, QueryEmbedding, boolean, number | undefined]} */ (

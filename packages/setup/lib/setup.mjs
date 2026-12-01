@@ -41,7 +41,7 @@ export function supportedNode(version) {
 
 // readline owns raw mode while active; every exit closes it and restores the TTY.
 // Suppress ALL readline writes for a secret, including pasted text and redraws.
-export async function ask(question, { secret = false, input = process.stdin, output = process.stdout, signal } = {}) {
+export async function ask(question, { secret = false, input = process.stdin, output = process.stdout, signal, eof } = {}) {
   const visible = output;
   const hidden = new Writable({ write(_chunk, _encoding, done) { done(); } });
   const rl = createInterface({ input, output: secret ? hidden : output, terminal: Boolean(input.isTTY) });
@@ -55,7 +55,15 @@ export async function ask(question, { secret = false, input = process.stdin, out
         reject(new SetupError('input_cancelled', code));
       };
       rl.once('SIGINT', () => { fail(130); rl.close(); });
-      rl.once('close', () => fail());
+      rl.once('close', () => {
+        if (eof === undefined) return fail();
+        // EOF can follow a complete answer in the same input chunk.
+        queueMicrotask(() => {
+          if (settled) return;
+          settled = true;
+          resolve(eof);
+        });
+      });
       rl.question(secret ? '' : question, { signal }).then(value => { settled = true; resolve(value); }, () => fail());
     });
   } finally {
@@ -239,6 +247,7 @@ export async function main(argv, {
     if (!coordinated && !disableLocalMode) {
       const runLocalClaude = args => run(args, undefined, { env: localClientEnvironment(env) });
       const routed = await routeLocalMode(options, selection, { write, prompt, interactive, env, t, verbose,
+        agreeCardEmbeddings: options.agreeCardEmbeddings,
         runClaude: runLocalClaude, nodeVersion, supportedNode, installerVersion: localInstallerVersion, platform, progress, beforeRouting, inspection });
       localDetection = routed.detection; localStatusCode = routed.statusCode ?? 0;
       if (routed.handled) return routed.code;
@@ -439,7 +448,8 @@ export async function main(argv, {
     // Unexpected exceptions may embed secret-bearing child data: do not log them.
     if (error.language) t = translator(error.language);
     if (signal.aborted) error = new AuthError('interrupted');
-    write(error instanceof SetupError ? t(error.key, {...error.params,
+    const writeError = error.key === 'local_sqlite_v10_foreign_fence' ? write.literal : write;
+    writeError(error instanceof SetupError ? t(error.key, {...error.params,
       client:error.params.client === 'claude'?'Claude Code':error.params.client === 'codex'?'Codex':error.params.client}) : t('setup_failed'));
     if (progress.localOperation || (error instanceof SetupError && (/^(?:local_|claude_mcp_|codex_mcp_|lock_retry$)/u.test(error.key) || error.params.local))) {
       const params = error.params ?? {};
@@ -451,7 +461,7 @@ export async function main(argv, {
       if (error.key === 'local_cutover_pending') write.literal('npx @cairn-ink/memory local-cutover --confirm');
       if (error.key === 'local_cutover_interrupted') write.literal('npx @cairn-ink/memory setup --local');
       if (['local_cutover_pending', 'local_cutover_interrupted'].includes(error.key)) write.literal('npx @cairn-ink/memory local-cutover --abort');
-      const recoveryOnly = ['local_lock_stale', 'lock_retry', 'codex_lock', 'codex_lock_stale', 'codex_lock_empty', 'local_recovery_required', 'local_cutover_pending', 'local_cutover_interrupted', 'local_root_invalid', 'local_option_invalid'];
+      const recoveryOnly = ['local_lock_stale', 'lock_retry', 'codex_lock', 'codex_lock_stale', 'codex_lock_empty', 'local_recovery_required', 'local_cutover_pending', 'local_cutover_interrupted', 'local_root_invalid', 'local_option_invalid', 'local_sqlite_v10_foreign_fence'];
       if (progress.localAction === 'uninstall') {
         write(t('local_data_kept')); write.literal(progress.localUninstallCommand);
       } else if (/mcp_/u.test(error.key ?? '') || (progress.localOperation && !recoveryOnly.includes(error.key))) writeLocalResume(write, t);

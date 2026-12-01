@@ -8,15 +8,15 @@ import { captureTargetFor } from './local-cutover-journal.mjs';
 import { cutoverRefusal as refuse, withColdStoreLease } from './local-cutover-lease.mjs';
 import { maintenanceFor, removeActivationBackup } from './local-cutover-reclaim.mjs';
 import { beginActivation, retireLegacy } from './local-cutover-retirement.mjs';
-import { canonicalPath, parseStrictJSON, sameVector } from './local-descriptor.mjs';
+import { canonicalPath, parseStrictJSON, requireLocalLock, sameVector } from './local-descriptor.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 import { SetupError } from './errors.mjs';
 
-const { privateRead, privateWrite } = await cutoverImport('state');
+const { privateRead, privateRemove, privateWrite } = await cutoverImport('state');
 const { captureStoreIdentity } = await cutoverImport('binding');
 const { pinColdFile } = await cutoverImport('paths');
-const { documentCardsReady, localProviderProfile, localProviderConsentFile,
-  localProviderConsentText, localProviderConsentVersion } = await cutoverImport('provider');
+const { documentCardsReady, localProviderConsentFile,
+  localModelKey, localProviderConsentText, localProviderConsentVersion } = await cutoverImport('provider');
 
 export async function checkActivationClients({ root, descriptor, env, context, target, resume = false, rollback = false }) {
   const { runClaude, inspection, write, t } = context ?? {};
@@ -72,9 +72,50 @@ export async function hasProviderConsent(root, descriptor) {
   return (await readProviderConsentVersion(root, descriptor)) > 0;
 }
 
-export async function recordProviderConsent(root, descriptor) {
-  await privateWrite(providerConsentPath(root, descriptor), localProviderConsentText(descriptor.ownerId, descriptor.projectId, 1),
-    { exclusive: true });
+export function showProviderDisclosure({ write, t }, recordConsent) {
+  write(t('local_privacy') + (recordConsent ? '\n' + t('local_provider_consent_v2') : ''));
+}
+
+export async function chooseProviderConsent(root, descriptor, context, requestModel) {
+  const { recordConsent } = await activationModelConfigured(root, descriptor, context.env, requestModel);
+  if (!recordConsent) return 0;
+  const { write, t, prompt, interactive, agreeCardEmbeddings } = context;
+  showProviderDisclosure(context, true);
+  if (agreeCardEmbeddings) return 2;
+  if (!interactive) {
+    (write.literal ?? write)(t('local_provider_agree_hint'));
+    return 1;
+  }
+  const answer = await prompt(t('local_provider_agree_prompt'), { eof: '' });
+  return /^(?:y|yes)$/iu.test((answer ?? '').trim()) ? 2 : 1;
+}
+
+export async function showProviderAgreementAfterUpgrade(root, descriptor, context, requestModel) {
+  const { agreeCardEmbeddings, env, write, t } = context;
+  if (requestModel && agreeCardEmbeddings && localModelKey(env, 'presence') &&
+      await readProviderConsentVersion(root, descriptor) === 1) {
+    (write.literal ?? write)(t('local_provider_agree_after_upgrade'));
+  }
+}
+
+export async function recordProviderConsent(root, descriptor, { write, t }, requestedVersion = 2) {
+  requireLocalLock(root);
+  const path = providerConsentPath(root, descriptor);
+  const version = await readProviderConsentVersion(root, descriptor);
+  if (version >= requestedVersion) return;
+  const text = localProviderConsentText(descriptor.ownerId, descriptor.projectId, requestedVersion);
+  await privateWrite(path, text, { exclusive: version === 0, async checkpoint(phase) {
+    if (phase === 'temporary-written' && await readProviderConsentVersion(root, descriptor) !== version) {
+      throw refuse('cutover_model_configured');
+    }
+  } });
+  if (await readProviderConsentVersion(root, descriptor) !== requestedVersion) throw refuse('cutover_model_configured');
+  write(t('local_provider_restart'));
+}
+
+export async function purgeProviderConsent(root, descriptor) {
+  requireLocalLock(root);
+  if (await readProviderConsentVersion(root, descriptor)) await privateRemove(providerConsentPath(root, descriptor));
 }
 
 export async function hasLegacyProviderConfiguration(root) {
@@ -88,12 +129,13 @@ export async function hasLegacyProviderConfiguration(root) {
 }
 
 export async function activationModelConfigured(root, descriptor, env, requestModel = false) {
-  const offered = requestModel && Object.hasOwn(env, localProviderProfile.providerApiKeyEnv);
-  const consented = await hasProviderConsent(root, descriptor);
+  const offered = requestModel && localModelKey(env, 'presence');
+  const version = await readProviderConsentVersion(root, descriptor);
+  const consented = version > 0;
   if (((consented || offered) && !documentCardsReady) || await hasLegacyProviderConfiguration(root)) {
     throw refuse('cutover_model_configured');
   }
-  return { keyed: consented || offered, recordConsent: offered && !consented };
+  return { keyed: consented || offered, recordConsent: offered && version < 2 };
 }
 
 export async function assertSupportedLegacyContents(path, { keyless = true } = {}) {

@@ -190,6 +190,8 @@ export interface DocumentCardStore<Card extends StoredDocumentCardRecord = Docum
     dimensions: number;
     limit: number;
     after?: DocumentCardEmbeddingCursor | null;
+    /** Recheck at most one sweep page of previously selected IDs. */
+    onlyCardIds?: readonly string[];
   }): Promise<{
     cards: Array<{ ref: DocumentCardEmbeddingRef; contentHash: string; text: string }>;
     next: DocumentCardEmbeddingCursor | null;

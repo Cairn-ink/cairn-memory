@@ -123,12 +123,14 @@ test('the shipped installer records consent and reaches the synthetic provider t
   { skip: process.platform !== 'linux', timeout: 120_000 }, async t => {
     const fixture = await prepareFixture(t);
     const invoke = args => run(join(repo, 'packages/setup/bin/memory.mjs'), [...args, '--lang', 'en'], fixture.env);
-    const prepare = invoke(['setup', '--local']);
+    const prepare = invoke(['setup', '--local', '--agree-card-embeddings']);
     assert.equal(prepare.code, 0, prepare.stdout + prepare.stderr);
     assert.ok(prepare.stdout.replace(/\s+/gu, ' ').includes(
       'The upgraded local engine sends memory text to OpenAI for embeddings when saving, correcting or importing memories. ' +
       'Semantic recall sends the recall query for embeddings. These requests require recorded consent ' +
       'and an OpenAI key in the Cairn MCP server’s environment.'));
+    assert.equal(prepare.stdout.replace(/\s+/gu, ' ').split(
+      'If you agree, Cairn may send card text and the queries you enter in find_memory_candidates and read_memory_context to OpenAI to create embeddings.').length, 2);
     assert.match(prepare.stdout, /Local cutover verified/u);
     const confirm = invoke(['local-cutover', '--confirm']);
     assert.equal(confirm.code, 0, confirm.stdout + confirm.stderr);

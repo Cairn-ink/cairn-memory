@@ -315,11 +315,21 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
   localCutoverExclusion(platform);
   if (!['prepare', 'abort', 'activate-capture', 'prepare-activation', 'confirm-activation'].includes(action) ||
       !entry(root) || await canonicalPath(root) !== root) throw refuse('cutover_arguments');
+  let offeredDescriptor, consent = 0;
+  if (action === 'prepare-activation' && requestModel) {
+    offeredDescriptor = await readDescriptor(root, { allowV2: true });
+    if (offeredDescriptor?.state !== 'installed') throw refuse('cutover_installation_required');
+    if (!offeredDescriptor.migration?.cutover?.aborting) {
+      const { chooseProviderConsent } = await import('./local-cutover-release.mjs');
+      consent = await chooseProviderConsent(root, offeredDescriptor, { ...context, env }, requestModel);
+    }
+  }
   return stateLock(join(root, '.cutover.lock'), async () => {
     await recoverCutoverLock(root);
     return withLocalLock(root, async updateChild => {
       const descriptor = await readDescriptor(root, { allowV2: true });
       if (descriptor?.state !== 'installed') throw refuse('cutover_installation_required');
+      if (offeredDescriptor && JSON.stringify(descriptor) !== JSON.stringify(offeredDescriptor)) throw refuse('cutover_busy');
       let migration = descriptor.migration;
       if (descriptor.version === 'cairn-local-installation-v2' && !migration?.cutover) throw refuse('cutover_journal_required');
       if (migration?.cutover.aborting || action === 'abort') {
@@ -335,7 +345,7 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
       if (basename(path).startsWith('.cairn-cutover-')) throw refuse('cutover_unsafe_path');
       assertPrivateCutoverSource(path, migration?.cutover, receipt);
       let assertSourceContents;
-      let consent;
+      let publishConsent;
       if (receipt && action !== 'confirm-activation') throw refuse('cutover_activation_pending');
       if (releaseAction) {
         const { activationModelConfigured, assertSupportedLegacyContents, checkActivationClients,
@@ -344,10 +354,7 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
         assertSourceContents = path => assertSupportedLegacyContents(path, { keyless: !model.keyed });
         if (action === 'prepare-activation') {
           await checkActivationClients({ root, descriptor, env, context });
-          if (model.recordConsent) {
-            context.write(context.t('local_privacy'));
-            consent = recordProviderConsent;
-          }
+          if (consent && model.recordConsent) publishConsent = recordProviderConsent;
         } else if (migration?.state !== 'verified') throw refuse('cutover_capture_not_verified');
       }
       if (action === 'activate-capture' && migration?.state !== 'verified') throw refuse('cutover_capture_not_verified');
@@ -385,7 +392,7 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
       }
       try {
         const result = await prepare(root, descriptor, maintenance, env, onCheckpoint, onMigrationCheckpoint, assertSourceContents);
-        await consent?.(root, descriptor);
+        await publishConsent?.(root, descriptor, context, consent);
         return result;
       } catch (error) {
         if (rejectedLegacyContents(error)) await abort(root, descriptor, maintenance, onCheckpoint);

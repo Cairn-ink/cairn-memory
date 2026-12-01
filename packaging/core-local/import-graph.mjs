@@ -22,6 +22,7 @@ const walCheckpoint = 'packaging/core-local/wal-checkpoint.mjs';
 const deferredCliEntries = new Set([daemonEntry, rawEntry]);
 const daemonCaptureEdges = new Map([
   ['packaging/core-local/daemon-authority.mjs', new Set(['packaging/core-local/capture-binding.mjs', 'integrations/client/private-state.mjs'])],
+  [daemonEntry, new Set(['integrations/client/file-lock.mjs', 'integrations/client/private-state.mjs'])],
   [daemonWorker, new Set(['integrations/client/file-lock.mjs'])],
   ['adapters/mcp/local-daemon-liveness.mjs', new Set(['integrations/client/file-lock.mjs'])],
 ]);
