@@ -3,6 +3,8 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { confirmInstalledUpgrade, documentTopics, legacyKeyedFixture, scalar, setupInstalledConsent,
   withInstalledMcp, withUpgradeInstallers } from '../../tools/testing/local-cutover-keyed-fixture.mjs';
@@ -15,6 +17,7 @@ const query = documentTopics[0].toLowerCase();
 const savedBody = `the ${query} inventory is stored in a blue cabinet.`;
 const replacementBody = `the ${query} inventory is stored in a red cabinet.`;
 const importedBody = `the ${query} map has a silver frame.`;
+const searchTypes = [['memory'], ['card'], ['memory', 'card']];
 
 // Each entry is [request count, exact input strings per request].
 const expectationsByConsentVersion = {
@@ -40,6 +43,19 @@ const expectationsByConsentVersion = {
   },
 };
 
+function v2Expectations(exactStoredCardProjectionInputs) {
+  return {
+    ...expectationsByConsentVersion[1],
+    'card-vector sweep': [1, exactStoredCardProjectionInputs],
+    'read_memory_context memory after indexing': [1, [query]],
+    'read_memory_context card after indexing': [1, [query]],
+    'read_memory_context memory+card after indexing': [1, [query]],
+    'find_memory_candidates memory after indexing': [1, [query]],
+    'find_memory_candidates card after indexing': [1, [query]],
+    'find_memory_candidates memory+card after indexing': [1, [query]],
+  };
+}
+
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 
 function observeFetch(f) {
@@ -59,6 +75,21 @@ import { fileURLToPath } from 'node:url';
 // Expose the real import service to this fixture under the installed MCP scope.
 registerHooks({ load(url, context, next) {
   const result = next(url, context);
+  if (url.endsWith('/packaging/core-local/daemon-entry.mjs')) {
+    const source = result.source.toString();
+    const anchor = 'const timer = setTimeout(work, ms);';
+    assert.ok(source.includes(anchor));
+    return { ...result, source: "import { readFileSync } from 'node:fs';\\n" + source.replace(anchor, \`
+      const sweep = [1000, 15000, 60000].includes(ms);
+      const timer = setTimeout(() => {
+        if (sweep && readFileSync(${JSON.stringify(operationFile)}, 'utf8') !== 'card-vector sweep') {
+          timer.refresh();
+          return;
+        }
+        work();
+      }, sweep ? 20 : ms);
+    \`) };
+  }
   if (url.endsWith('/packaging/core-local/profile.mjs')) {
     return { ...result, source: result.source.toString() + \`
 tools.push({
@@ -171,28 +202,42 @@ async function buildCards(f, entry, cutoverState, observer) {
     });
     writeFileSync(transcript, '', { mode: 0o600 });
     await hook('SessionStart');
-    const text = `${topic} workshop checklist
-- The ${topic} crew keeps a brass compass in the cabinet beside the clock.
-- Before opening, check the side door latch and test the emergency bell.
-- On Friday, copy the route map to the green binder and return the cabinet key.`;
     writeFileSync(transcript, JSON.stringify({ type: 'user', uuid: randomUUID(), promptSource: 'typed',
       timestamp: new Date(Date.UTC(2025, 1, 2 + index)).toISOString(),
-      message: { content: [{ type: 'text', text }] },
+      message: { content: [{ type: 'text', text: cardBody(topic) }] },
     }) + '\n');
     await hook('Stop');
   }
 }
 
-test('consented installed engine sends only the approved embedding inputs for each operation',
-  { skip: process.platform !== 'linux', timeout: 120_000 }, async t => {
-    await withUpgradeInstallers(async installers => {
-      const { f, source, legacy } = await legacyKeyedFixture(installers, 'embedding-sources', { seed: false });
-      await setupInstalledConsent(installers, f, key);
+function cardBody(topic) {
+  return `${topic} workshop checklist
+- The ${topic} crew keeps a brass compass in the cabinet beside the clock.
+- Before opening, check the side door latch and test the emergency bell.
+- On Friday, copy the route map to the green binder and return the cabinet key.`;
+}
+
+function checkedCardProjections(database) {
+  const expected = new Map(documentTopics.map(topic => [topic + ' workshop checklist', cardBody(topic)]));
+  const db = new DatabaseSync(database, { readOnly: true });
+  try {
+    const rows = db.prepare('SELECT title, body FROM cairn_document_cards ORDER BY namespace_key, id').all();
+    assert.deepEqual(new Map(rows.map(({ title, body }) => [title, body])), expected);
+    return rows.map(({ title, body }) => title + '\n\n' + body);
+  } finally { db.close(); }
+}
+
+const linux = { skip: process.platform !== 'linux', timeout: 120_000 };
+test('consented installed engine sends only the approved embedding inputs for each operation', linux, async t => {
+  await withUpgradeInstallers(async installers => {
+    for (const expectedVersion of [1, 2]) await t.test('consent v' + expectedVersion, async t => {
+      const { f, source, legacy } = await legacyKeyedFixture(installers, 'embedding-sources-v' + expectedVersion, { seed: false });
+      if (expectedVersion === 1) await setupInstalledConsent(installers, f, key, 1);
+      else await setupInstalledConsent(installers, f, key, 2);
       const { migration: { cutover } } = json(join(f.root, 'installation.json'));
       const cutoverState = join(f.root, '.cutover-' + cutover.id);
       const { version } = json(join(cutoverState, 'provider-consent.json'));
-      const expectations = expectationsByConsentVersion[version];
-      assert.ok(expectations, 'missing expectations for the installed consent version');
+      assert.equal(version, expectedVersion);
       const { database, entry } = confirmInstalledUpgrade(installers, f, source, legacy);
       const observer = observeFetch(f);
       const stopDaemon = () => {
@@ -201,6 +246,7 @@ test('consented installed engine sends only the approved embedding inputs for ea
       };
       const countCardVectors = () => scalar(database, 'SELECT count(*) FROM cairn_document_card_vectors');
 
+      let expectations = expectationsByConsentVersion[1];
       let storedCards, cardVectorRowsBefore, contextCards, findCards;
       try {
         await buildCards(f, entry, cutoverState, observer);
@@ -229,7 +275,7 @@ test('consented installed engine sends only the approved embedding inputs for ea
           const evidence = await call('recall source-evidence', 'recall_memory', { query, contextMode: 'source-evidence' });
           assert.ok(evidence.memories.some(({ receipts }) => receipts.some(({ excerpt }) => excerpt === replacementBody)));
 
-          for (const types of [['memory'], ['card'], ['memory', 'card']]) {
+          for (const types of searchTypes) {
             const search = { query, types, intent: 'current' };
             const label = types.join('+');
             const context = await call('read_memory_context ' + label, 'read_memory_context', search);
@@ -246,6 +292,25 @@ test('consented installed engine sends only the approved embedding inputs for ea
           }
           const inspected = await call('inspect', 'inspect_memory', { memoryId: memory.id });
           assert.equal(inspected.memory.content, replacementBody);
+
+          if (version === 2) {
+            assert.equal(countCardVectors(), 0);
+            const exactStoredCardProjectionInputs = checkedCardProjections(database);
+            expectations = v2Expectations(exactStoredCardProjectionInputs);
+            await observer.during('card-vector sweep', async () => {
+              const deadline = performance.now() + 5_000;
+              while (countCardVectors() !== 3) {
+                assert.ok(performance.now() < deadline, 'waiting for the Card vector sweep timed out');
+                await delay(20);
+              }
+            });
+            for (const types of searchTypes) {
+              const search = { query, types, intent: 'current' };
+              const label = types.join('+') + ' after indexing';
+              await call('read_memory_context ' + label, 'read_memory_context', search);
+              await call('find_memory_candidates ' + label, 'find_memory_candidates', search);
+            }
+          }
         }, { key, preload: observer.preload });
       } finally {
         stopDaemon();
@@ -254,6 +319,11 @@ test('consented installed engine sends only the approved embedding inputs for ea
       const cardVectorRowsAfter = countCardVectors();
       t.diagnostic(JSON.stringify({ storedCards, contextCards, findCards, cardVectorRowsBefore, cardVectorRowsAfter }));
       verifyRequests(observer, expectations, t);
-      assert.equal(cardVectorRowsAfter, 0, 'the exercised tools must leave the Card vector table empty');
+      if (version === 2) {
+        assert.equal(cardVectorRowsAfter, 3, 'the sweep indexes exactly three fixture Cards');
+      } else {
+        assert.equal(cardVectorRowsAfter, 0, 'the exercised tools must leave the Card vector table empty');
+      }
     });
   });
+});

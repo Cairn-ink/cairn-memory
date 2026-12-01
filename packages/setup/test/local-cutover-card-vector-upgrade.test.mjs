@@ -322,21 +322,23 @@ test('refusals after completion preserve both an absent fence and an existing fe
   }
 });
 
-test('active setup reads an upgrade fence and prints the resume command while keeping the fence', supported, async t => {
+test('keyless setup clears its pre-intent fence, keeps v9 and refuses a foreign fence', supported, async t => {
   const f = await installedV9(t);
   await assert.rejects(withWriteObserver(({ path }) => {
     if (path === f.journal) throw new Error('synthetic interruption after intent');
   }, () => directUpgrade(f)), { key: 'local_sqlite_v10_io', code: 2 });
   const fence = readFileSync(f.fence);
-  const output = operator(f, setup, { code: 2 });
-  assert.match(output, /A local SQLite upgrade is pending\./u);
-  assert.match(output, /npx @cairn-ink\/memory setup --local/u);
-  assert.doesNotMatch(output, /Detach and purge/u);
-  assert.deepEqual(readFileSync(f.fence), fence);
+  assert.equal(existsSync(f.journal), false);
+  const output = operator(f, setup);
+  assert.doesNotMatch(output, /A local SQLite upgrade is pending\./u);
+  assert.equal(existsSync(f.fence), false);
   assert.equal(version(f.target), 9);
 
-  writeFileSync(f.fence, JSON.stringify({ ...JSON.parse(fence), target: '0:0' }) + '\n');
-  assert.match(operator(f, setup, { code: 2 }), /Detach and purge/u);
+  const foreign = JSON.stringify({ ...JSON.parse(fence), target: '0:0' }) + '\n';
+  writeFileSync(f.fence, foreign, { mode: 0o600 });
+  assert.match(operator(f, setup, { code: 2 }), /Close Cairn MCP sessions/u);
+  assert.equal(readFileSync(f.fence, 'utf8'), foreign);
+  assert.equal(version(f.target), 9);
 });
 
 test('an unlink failure during cleanup preserves the original busy refusal', supported, async t => {

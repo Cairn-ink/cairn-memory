@@ -351,7 +351,7 @@ async function sourceMatrix(installers, t) {
   for (const stage of ['keyless', 'v1', before]) {
     const { f, source, legacy } = await legacyKeyedFixture(installers, 'driver-' + stage.replaceAll(' ', '-'), { seed: false });
     if (stage === before) f.environment.OPENAI_API_KEY = key;
-    f.run(installers.candidate, stage === before ? ['setup', '--local'] : ['local-cutover', '--activate']);
+    f.run(installers.candidate, stage === before ? ['setup', '--local', '--agree-card-embeddings'] : ['local-cutover', '--activate']);
     const { ownerId: owner, projectId: project, migration: { cutover } } = json(join(f.root, 'installation.json'));
     const maintenance = join(f.root, '.cutover-' + cutover.id);
     const consent = join(maintenance, 'provider-consent.json');

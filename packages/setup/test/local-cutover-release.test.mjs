@@ -229,11 +229,11 @@ test('a legacy change after verification refuses early, and a late writer blocks
 test('explicit setup records consent from key presence even when MCP would reject the value', linux, async t => {
   const f = await fixture(t);
   const result = await runLocalCutover({ ...f.options, env: { ...f.env, OPENAI_API_KEY: 'synthetic\ninvalid' },
-    action: 'prepare-activation', requestModel: true });
+    action: 'prepare-activation', requestModel: true, context: { ...f.options.context, agreeCardEmbeddings: true } });
   assert.equal(result.state, 'verified');
   const { migration } = await readDescriptor(f.root, { allowV2: true });
   const consent = join(f.root, '.cutover-' + migration.cutover.id, 'provider-consent.json');
-  assert.equal(JSON.parse(await readFile(consent, 'utf8')).profile, 'openai-baseline-v1');
+  assert.equal(JSON.parse(await readFile(consent, 'utf8')).profile, 'openai-baseline-v2');
   assert.equal((await readClaudeServers(f.home))['cairn-local'].args[2], f.database);
   assert.deepEqual(await readFile(f.database), f.initial);
 });

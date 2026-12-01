@@ -10,8 +10,8 @@ import { claude, confirm, installer, launch, legacyFixture, operator, prepare,
 const supported = { skip: !['linux', 'darwin'].includes(process.platform), timeout: 120_000 };
 const env = { OPENAI_API_KEY: providerFixture };
 const sentences = {
-  en: 'By running setup --local with OPENAI_API_KEY, you agree that Cairn may send card text and the queries you enter in find_memory_candidates and read_memory_context to OpenAI to create embeddings.',
-  zh: '在有設定 OPENAI_API_KEY 的環境執行 setup --local，即表示你同意 Cairn 將卡片文字，以及你在 find_memory_candidates 和 read_memory_context 輸入的查詢，傳給 OpenAI 產生 embeddings。',
+  en: 'If you agree, Cairn may send card text and the queries you enter in find_memory_candidates and read_memory_context to OpenAI to create embeddings.',
+  zh: '如果你同意，Cairn 會將卡片文字，以及你在 find_memory_candidates 和 read_memory_context 輸入的查詢，傳給 OpenAI 產生 embeddings。',
 };
 const version = path => {
   const db = new DatabaseSync(path, { readOnly: true });
@@ -74,7 +74,7 @@ fs.rename = async (from, to) => {
 syncBuiltinESMExports();
 globalThis.fetch = () => { throw Error('setup must not POST'); };
 `, { mode: 0o600 });
-    const result = launch(f, installer, [...setup, '--lang', lang], { env, preload });
+    const result = launch(f, installer, [...setup, '--lang', lang, '--agree-card-embeddings'], { env, preload });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const disclosure = result.stdout.replace(/\s+/gu, ' ');
     assert.equal(disclosure.split(sentences[lang]).length, 2);
@@ -84,14 +84,14 @@ globalThis.fetch = () => { throw Error('setup must not POST'); };
     const { backupDirectory } = readJSON(receipt);
     assert.ok(result.stdout.includes(backupDirectory));
     assert.equal(verifySqliteUpgradeBackup({ backupDirectory, expectedStoreId: cutover.source.storeId }).from, 9);
-    const repeated = launch(f, installer, [...setup, '--lang', lang], { env, preload });
+    const repeated = launch(f, installer, [...setup, '--lang', lang, '--agree-card-embeddings'], { env, preload });
     assert.equal(repeated.status, 0, repeated.stdout + repeated.stderr);
     assert.ok(!repeated.stdout.replace(/\s+/gu, ' ').includes(sentences[lang]));
     assert.ok(!repeated.stdout.includes(backupDirectory));
     if (lang === 'en') {
       // Retry after the schema and its receipt committed, with consent still v1.
       writeFileSync(consent, text(1));
-      const resumed = launch(f, installer, [...setup, '--lang', lang], { env, preload });
+      const resumed = launch(f, installer, [...setup, '--lang', lang, '--agree-card-embeddings'], { env, preload });
       assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr);
       assert.equal(readFileSync(consent, 'utf8'), text(2));
       assert.ok(!resumed.stdout.includes(backupDirectory));
@@ -125,7 +125,7 @@ for (const [label, args, extras] of [
 
 test('fresh keyed prepare records canonical v2 and confirm activates a v10 target', supported, async t => {
   const f = await legacyFixture(t);
-  const output = operator(f, setup, { env });
+  const output = operator(f, [...setup, '--agree-card-embeddings'], { env });
   assert.ok(output.replace(/\s+/gu, ' ').includes(sentences.en));
   const { consent, text, receipt } = records(f);
   assert.equal(readFileSync(consent, 'utf8'), text(2));
@@ -139,7 +139,7 @@ test('reattach upgrades v9 and records v2, and last-client purge keeps the backu
   operator(f, ['uninstall', '--local', '--yes']);
   assert.equal(readFileSync(consent, 'utf8'), text(1));
   assert.equal(version(target), 9);
-  assert.ok(operator(f, setup, { env }).replace(/\s+/gu, ' ').includes(sentences.en));
+  assert.ok(operator(f, [...setup, '--agree-card-embeddings'], { env }).replace(/\s+/gu, ' ').includes(sentences.en));
   assert.equal(readFileSync(consent, 'utf8'), text(2));
   assert.equal(version(target), 10);
   const { backupDirectory } = readJSON(receipt);

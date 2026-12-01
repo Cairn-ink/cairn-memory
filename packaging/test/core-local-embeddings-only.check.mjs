@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { openStorage } from '../core-local/adapter-slot.mjs';
 import { confirmInstalledUpgrade, legacyKeyedFixture, setupInstalledConsent, withInstalledMcp,
   withUpgradeInstallers } from '../../tools/testing/local-cutover-keyed-fixture.mjs';
 
@@ -88,23 +89,44 @@ function verifyEndpoints(requests, operation, t) {
   return count.embeddings;
 }
 
+async function commitTargetCardVector(f, database) {
+  const { ownerId: owner, projectId } = JSON.parse(readFileSync(join(f.root, 'installation.json'), 'utf8'));
+  const scope = { owner, namespace: 'project\0' + projectId };
+  const target = { model: 'text-embedding-3-small', dimensions: 1536 };
+  const vector = new Float32Array(target.dimensions);
+  vector[0] = 1;
+  const runtime = await openStorage(database);
+  try {
+    const { documentCards, uow, contextRead } = runtime.storage;
+    await uow.run(owner, { pauseLock: true }, tx => documentCards.put(tx, scope, {
+      scope, id: 'embeddings-only-card', origin: 'manual', title: 'Synthetic topaz Card',
+      body: 'The synthetic topaz Card qualifies for the local vector target.', contentHash: 'embeddings-only-card-hash',
+      date: null, sourceMessage: null, sourceMemories: [], sentences: [], stale: [],
+    }, { ...target, vector }));
+    const readSet = { owner, namespaces: [scope.namespace], accessGenerations: [0] };
+    assert.equal(await uow.run(owner, { readOnly: true }, tx =>
+      contextRead.cardVectorsStoredForTarget(tx, readSet, { target })), true);
+  } finally { await runtime.close(); }
+}
+
 test('consented keyed installed MCP sends requests only to the embeddings endpoint',
   { skip: process.platform !== 'linux', timeout: 120_000 }, async t => {
     await withUpgradeInstallers(async installers => {
       const { f, source, legacy } = await legacyKeyedFixture(installers, 'embeddings-only', { seed: false });
-      await setupInstalledConsent(installers, f, key);
-      confirmInstalledUpgrade(installers, f, source, legacy);
+      await setupInstalledConsent(installers, f, key, 2);
+      const { database } = confirmInstalledUpgrade(installers, f, source, legacy);
       const { preload, requests } = observeFetch(f);
       const correctedText = 'The synthetic topaz ledger is stored in a red cabinet.';
       const importText = 'The synthetic topaz map has a silver frame.';
       try {
         await withInstalledMcp(f, async tool => {
-          const call = async (operation, name, args, usesEmbeddings = false) => {
+          const call = async (operation, name, args, expectedPosts = false) => {
             const before = requests().length;
             const reply = await tool(name, args);
             const count = verifyEndpoints(requests().slice(before), operation, t);
             assert.equal(reply.ok, true, operation + ': ' + JSON.stringify(reply));
-            if (usesEmbeddings) assert.ok(count > 0, operation + ' must exercise the embeddings stub');
+            if (expectedPosts === true) assert.ok(count > 0, operation + ' must exercise the embeddings stub');
+            if (typeof expectedPosts === 'number') assert.equal(count, expectedPosts, operation);
             return reply.value;
           };
           const saved = await call('save', 'remember_memory',
@@ -123,12 +145,16 @@ test('consented keyed installed MCP sends requests only to the embeddings endpoi
           assert.ok(evidence.memories.some(({ receipts }) => receipts.some(({ excerpt }) => excerpt === correctedText)));
 
           const search = { query, types: ['memory'], intent: 'current' };
-          const context = await call('read_memory_context', 'read_memory_context', search);
+          const context = await call('read_memory_context', 'read_memory_context', search, 0);
           assert.ok(context.items.length > 0);
-          const found = await call('find_memory_candidates', 'find_memory_candidates', search);
+          const found = await call('find_memory_candidates', 'find_memory_candidates', search, 0);
           assert.ok(found.items.length > 0);
           const inspected = await call('inspect_memory', 'inspect_memory', { memoryId: memory.id });
           assert.equal(inspected.memory.content, correctedText);
+
+          await commitTargetCardVector(f, database);
+          await call('read_memory_context after indexing', 'read_memory_context', search, 1);
+          await call('find_memory_candidates after indexing', 'find_memory_candidates', search, 1);
         }, { key, preload });
         verifyEndpoints(requests(), 'all requests', t);
       } finally {
