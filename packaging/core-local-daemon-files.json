@@ -7,6 +7,7 @@
   "packaging/core-local/daemon-authority.mjs",
   "packaging/core-local/daemon-entry.mjs",
   "packaging/core-local/daemon-worker.mjs",
+  "packaging/core-local/provider-status.mjs",
   "packaging/core-local/raw-cli.mjs",
   "packaging/core-local/wal-checkpoint.mjs"
 ]

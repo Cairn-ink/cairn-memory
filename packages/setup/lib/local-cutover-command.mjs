@@ -80,13 +80,19 @@ export function activeDaemonStopped(result) {
   catch { return false; }
 }
 
-export async function runActiveDaemon(action, root, descriptor) {
+export async function runActiveDaemon(action, root, descriptor, providerCallLabels) {
   const target = await activeCutoverTarget(root, descriptor).catch(() => undefined);
   if (!target) throw new SetupError(await pendingCutover(root, descriptor) ?? 'local_recovery_required', 2);
   try {
     const { runDaemonCommand } = await cutoverImport('liveness');
     let stdout = '';
     const code = await runDaemonCommand([action, '--db', target], { write: text => { stdout += text; } });
+    if (code === 0 && process.platform === 'linux' && providerCallLabels) {
+      const { readProviderStatus } = await cutoverImport('providerStatus');
+      const calls = await readProviderStatus(target);
+      if (calls.length) stdout = JSON.stringify({ ...JSON.parse(stdout), provider_calls: calls,
+        provider_call_labels: providerCallLabels }) + '\n';
+    }
     return { code, stdout };
   } catch {
     // The legacy subprocess suppresses internal daemon diagnostics.

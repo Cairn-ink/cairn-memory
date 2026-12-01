@@ -41,13 +41,20 @@ export async function openStorage(database, localAuthority, { model = null, embe
         storage.hashSessionKey(localAuthority.scope, client, sessionId) }),
       contextReadCounter: { count: countTokens }, contextReadFormat: formatBlock,
     });
+    const withSource = provider?.withEmbeddingSource ?? ((_source, work) => work());
+    if (provider?.withEmbeddingSource) {
+      for (const [method, source] of [['save', 'save'], ['correct', 'correct'], ['importMemories', 'import']]) {
+        const call = service[method];
+        service[method] = (...args) => withSource(source, () => call(...args));
+      }
+    }
     let recall;
     if (provider) {
       const { clock, gate, embedQuery } = ports;
       const { findForAssembly, startAssemblyEmbedding } = findCandidatesMethod({ storage, clock, gate, embedQuery });
       const fetch = fetchForAssembly(storage);
       recall = {
-        async readContext(readSet, input) {
+        readContext: (readSet, input) => withSource('recall', async () => {
           let embedding, deadlineAtMs;
           const read = readContextMethod({ storage, clock, find: findForAssembly, fetch,
             counter: { count: countTokens }, format: formatBlock, includeCompactItemRank: true,
@@ -67,7 +74,7 @@ export async function openStorage(database, localAuthority, { model = null, embe
             }
           }
           throw new CoreError('evidence_unavailable');
-        },
+        }),
         inspect: inspectRecallEvidence.bind(null, storage),
       };
     }
@@ -92,11 +99,13 @@ export async function openStorage(database, localAuthority, { model = null, embe
       } };
       const { findCandidates, findForAssembly, startAssemblyEmbedding } =
         findCandidatesMethod({ storage, clock, gate, embedQuery, cardQueryTarget: target });
-      service.findCandidates = findCandidates;
-      service.readContext = readContextMethod({ storage, clock, find: findForAssembly,
+      const readContext = readContextMethod({ storage, clock, find: findForAssembly,
         startEmbedding: startAssemblyEmbedding, fetch: fetchForAssembly(storage), counter: { count: countTokens }, format: formatBlock });
+      service.findCandidates = (...args) => withSource('find_memory_candidates', () => findCandidates(...args));
+      service.readContext = (...args) => withSource('read_memory_context', () => readContext(...args));
       sweep = createCardVectorSweep({ ...provider.sweep.callbacks(target), scope, target, cards: storage.documentCards,
-        uow: storage.uow, pause: storage.pause, authorize: authorizeV2, embed });
+        uow: storage.uow, pause: storage.pause, authorize: authorizeV2,
+        embed: (texts, options) => withSource('sweep', () => embed(texts, options)) });
     }
     return { service, storage, recall, sweep, async close() {
       await sweep?.close();
