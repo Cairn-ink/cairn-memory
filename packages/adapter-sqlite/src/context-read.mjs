@@ -305,10 +305,11 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
     return stopped() ? incompleteCardVectors() : { rows, coverage: { eligible, embedded, complete: embedded === eligible } };
   }
 
-  /** @type {NonNullable<ContextReadStore["cardVectorsStored"]>} */
+  /** @type {NonNullable<ContextReadStore["cardVectorsStoredForTarget"]>} */
   async function targetStored(tx, { owner, namespaces }, options) {
+    if (!options?.target) throw new CoreError("invalid_input");
     const stopped = contextDeadline(options, monotonicMs);
-    const { model, dimensions } = options.target ?? {};
+    const { model, dimensions } = options.target;
     if (!tx.readOnly || !model || !dimensions || stopped()) return false;
     for (const namespace of namespaces) {
       const scope = { owner, namespace };
@@ -339,6 +340,7 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
 
   return {
     cardVector,
+    cardVectorsStoredForTarget: targetStored,
     /** @type {NonNullable<ContextReadStore["cardVectorsStored"]>} */
     async cardVectorsStored(tx, readSet, options) {
       if (options.target) return targetStored(tx, readSet, options);

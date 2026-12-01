@@ -188,6 +188,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
   const { contextRead: store, fence, uow, documentCards } = storage;
   const cardsEnabled = hasContextCardLoader(documentCards);
   const documentCardsOnly = storage.capabilities.documentCards && !storage.capabilities.cards;
+  const cardProbe = cardQueryTarget ? store?.cardVectorsStoredForTarget : store?.cardVectorsStored;
   const now = () => clock.monotonicMs();
   /** @param {FindCandidatesInput} input */
   function semanticSelection({ semantic, intent, types }) {
@@ -196,7 +197,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
     const memoryVector = semanticRequested && hasVector && intent === "current" && types.includes("memory");
     const cardVector = semantic !== false && intent === "current" && types.includes("card") &&
       storage.capabilities.semanticRetrieval === true && !!store?.cardVector;
-    const queryEmbedder = memoryVector || (cardVector && store?.cardVectorsStored) ? embedQuery : undefined;
+    const queryEmbedder = memoryVector || (cardVector && cardProbe) ? embedQuery : undefined;
     return { semanticRequested, memoryVector, cardVector, queryEmbedder };
   }
 
@@ -300,9 +301,11 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
     /** @param {CallOptions} call */
     async function qualifiedPreflight(call) {
       const active = () => !call.signal?.aborted && now() < (call.deadlineAtMs ?? Infinity);
+      if (!cardQueryTarget) return false;
+      const target = cardQueryTarget;
       try {
         return await uow.run(readSet.owner, { readOnly: true }, async tx =>
-          active() && await store?.cardVectorsStored?.(tx, readSet, { ...call, target: cardQueryTarget }) === true && active());
+          active() && await store?.cardVectorsStoredForTarget?.(tx, readSet, { ...call, target }) === true && active());
       } catch {
         return false;
       }

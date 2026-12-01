@@ -72,7 +72,7 @@ export async function openStorage(database, localAuthority, { model = null, embe
       };
     }
     let sweep;
-    if (provider?.sweep && ports.embedV2 && storage.contextRead?.cardVectorsStored && storage.contextRead.cardVector &&
+    if (provider?.sweep && ports.embedV2 && storage.contextRead?.cardVectorsStoredForTarget && storage.contextRead.cardVector &&
         storage.documentCards?.embeddingBacklog && storage.documentCards.putEmbedding) {
       const { owner, authorizeV2 } = provider;
       const scope = provider.sweep.scope;

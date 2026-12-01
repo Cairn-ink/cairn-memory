@@ -120,16 +120,20 @@ function sweepCallbacks(store, scope, { model, dimensions }) {
       await checkedPath(store.maintenance, { directory: true });
       return withFileLock(lock, async () => {
         const raw = await privateRead(file, { missing: true });
-        const stored = raw === undefined ? null : JSON.parse(raw);
-        const reset = { after: null, failures: 0, nextAt: 0 };
-        const state = stored?.binding === binding ? stored : reset;
-        if (!Number.isSafeInteger(state.failures) || state.failures < 0 || state.failures > 7 ||
-            !Number.isSafeInteger(state.nextAt) || state.nextAt < 0 ||
-            (state.after !== null && (state.after?.namespace !== scope.namespace ||
-              typeof state.after.id !== 'string' || !state.after.id || state.after.id.includes('\0')))) {
-          throw new Error('card_vector_sweep_state');
+        let stored;
+        if (raw !== undefined) {
+          try { stored = JSON.parse(raw); }
+          catch { /* Unparseable private sweep state is reset under this lock. */ }
         }
-        await work(state, next => privateWrite(file, JSON.stringify({ binding, ...next }) + '\n'));
+        const reset = { after: null, failures: 0, nextAt: 0 };
+        const save = next => privateWrite(file, JSON.stringify({ binding, ...next }) + '\n');
+        const valid = stored?.binding === binding &&
+          Number.isSafeInteger(stored.failures) && stored.failures >= 0 && stored.failures <= 7 &&
+          Number.isSafeInteger(stored.nextAt) && stored.nextAt >= 0 &&
+          (stored.after === null || (stored.after?.namespace === scope.namespace &&
+            typeof stored.after.id === 'string' && stored.after.id && !stored.after.id.includes('\0')));
+        if (!valid && raw !== undefined) await save(reset);
+        await work(valid ? stored : reset, save);
       }, { deadlineMs: deadline, timeoutMs: 25, pollMs: 5, signal,
         ...(owner && { context: owner, isAlive: (_pid, lockOwner) => startAwareAlive(lockOwner, owner),
           validateOwner: lockOwner => { startAwareAlive(lockOwner, owner); } }),

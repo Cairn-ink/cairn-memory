@@ -87,7 +87,7 @@ export function createLocalProvider({ key, readKey = () => key, owner, countToke
     if (requestOwner !== owner) throw new CoreError('authority_required');
     await authorize();
   } };
-  async function post(path, body, maximum, options = {}, beforePost) {
+  async function post(path, body, maximum, options = {}, beforePost, charge) {
     const timeout = AbortSignal.timeout(30_000);
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
     await gate.assertOpen(owner);
@@ -99,6 +99,7 @@ export function createLocalProvider({ key, readKey = () => key, owner, countToke
       if (beforePost && clock.monotonicMs() >= options.deadlineAtMs) throw new CoreError('model_timeout');
       const credential = readKey();
       if (!credential) throw new CoreError('provider_error');
+      charge?.();
       const response = await request(localProviderProfile.endpoint + path, {
         method: 'POST', redirect: 'error', signal, body: JSON.stringify(body),
         headers: { Authorization: 'Bearer ' + credential, 'Content-Type': 'application/json' },
@@ -141,6 +142,12 @@ export function createLocalProvider({ key, readKey = () => key, owner, countToke
     verifyChange(input, options) { return model.call('verifyChange', input, options); },
   };
   let budgetDay = -1, remaining = 0;
+  function chargeEmbedding(total) {
+    const day = Math.floor(clock.nowMs() / 86_400_000);
+    if (day > budgetDay) { budgetDay = day; remaining = maxEmbeddingTokens; }
+    if (total > remaining) throw new CoreError('embedding_failed');
+    remaining -= total;
+  }
   async function embed(texts, options, beforePost) {
     const sizes = texts.map(text => encoder.encode(text).byteLength + 16);
     const total = sizes.reduce((sum, length) => sum + length, 0);
@@ -148,13 +155,11 @@ export function createLocalProvider({ key, readKey = () => key, owner, countToke
       throw new CoreError('context_item_too_large');
     }
     await gate.assertOpen(owner);
-    const day = Math.floor(clock.nowMs() / 86_400_000);
-    if (day > budgetDay) { budgetDay = day; remaining = maxEmbeddingTokens; }
-    if (total > remaining) throw new CoreError('embedding_failed');
-    remaining -= total;
+    if (!beforePost) chargeEmbedding(total);
     try {
       const response = await post('embeddings', { model: embeddingModel, input: texts, dimensions,
-        encoding_format: 'float' }, texts.length * dimensions * 32 + 65_536, options, beforePost);
+        encoding_format: 'float' }, texts.length * dimensions * 32 + 65_536, options, beforePost,
+        beforePost && (() => chargeEmbedding(total)));
       return orderedVectors(response, texts.length);
     } catch (error) {
       if (['authority_required', 'capture_paused', 'card_vector_dispatch_refused'].includes(error.code)) throw error;

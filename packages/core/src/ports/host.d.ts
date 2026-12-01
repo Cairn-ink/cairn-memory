@@ -634,6 +634,10 @@ export interface ContextReadStore extends ReadIdentityPort {
   cardVectorsStored?(tx: Tx, readSet: ContextReadSet, options: CallOptions & {
     target?: { model: string; dimensions: number };
   }): Promise<boolean>;
+  /** Required target proof for local v2 query dispatch. Missing targets refuse. */
+  cardVectorsStoredForTarget?(tx: Tx, readSet: ContextReadSet, options: CallOptions & {
+    target: { model: string; dimensions: number };
+  }): Promise<boolean>;
   readonly raw?: ContextRawReadStore;
 }
 
