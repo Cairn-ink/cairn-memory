@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.2 — 2026-12-01
+
+- **Local installs first set up with installer 0.7.0 or 0.7.1 now move to the new memory engine.** Before, these installs stayed on the previous engine even after you ran `setup --local` again. Now a second plain `npx @cairn-ink/memory setup --local` checks the store and migrates a copy, as it already did for installs from 0.6.11 and 0.6.12. The existing store keeps serving until you run `cairn-memory local-cutover --confirm`. Installs first set up with this version follow the same path.
+- **A plain `setup --local` starts the upgrade only when the existing install is healthy.** "Healthy" means its recorded Node still runs and every connected client uses it. In every other case, setup repairs or changes the existing install on the previous engine, as before, and the next plain `setup --local` offers the upgrade. That covers:
+  - Node has moved;
+  - you add a client with `--client`;
+  - you turn capture off with `--no-capture`;
+  - Codex needs requalifying;
+  - the Codex check fails.
+- **When setup cannot start the upgrade, it now says why**, in English and Traditional Chinese. Before, it said only "Local cutover paused. Close local Cairn sessions, then retry." An unsafe data directory is still reported as unsafe. When an upgrade is left paused, the message names `cairn-memory local-cutover --abort` to return to the previous engine.
+- The privacy notice from a fresh local setup now describes the installed engine first. It then describes what the new engine sends once you confirm the upgrade. What each engine sends is unchanged.
+- Known limits:
+  - If setup refuses the upgrade after it has already stopped the previous engine's background server, that server stays stopped until the next client connection starts it again. Your data and client registrations are unchanged.
+  - While an upgrade is paused, `uninstall --local`, `config --local-capture` and the capture controls refuse with a message to detach and purge. You don't need to purge: run `cairn-memory local-cutover --abort` first, then run the command again.
+
 ## 0.7.1 — 2026-11-30
 
 - **Forgetting reaches conversations imported later in two more cases.**

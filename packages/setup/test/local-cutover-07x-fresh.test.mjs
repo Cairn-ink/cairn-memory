@@ -335,7 +335,10 @@ test('no-capture option disables capture on a published 0.7.1 legacy store', lin
   assert.equal((await captureSettings(f.root)).clients.claude.enabled, false);
   assert.match(operator(f, ['status']), /Claude Code local capture: off/u);
   assert.equal((await readDescriptor(f.root)).version, 'cairn-local-installation-v1');
-  assert.deepEqual(claude(f), legacy);
+  // A newer installer installs its own legacy engine generation beside the published one.
+  const after = claude(f);
+  assert.deepEqual({ ...after, args: after.args.slice(1) }, { ...legacy, args: legacy.args.slice(1) });
+  assert.match(after.args[0], /\/engine\/[^/]+\/app\/node_modules\/cairn-memory-local-preview\/bin\/cairn-memory\.mjs$/u);
   assert.equal(schemaVersion(f.database), 29);
   assert.match(operator(f, setup, { preload: f.preload }), verified);
 });
