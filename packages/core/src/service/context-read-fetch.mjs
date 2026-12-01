@@ -1,8 +1,8 @@
 import { validateDenseArray, validateObject } from "../capture/validate.mjs";
 import { CoreError } from "../errors.mjs";
 import { entry } from "./entry.mjs";
-import { assertContextVisible, contextCardVerdict, hasContextCardLoader, legacyContextCard, legacyEvidence, qualifyEvidence, responseBytes, snapshotContextCall } from "./context-read-evidence.mjs";
-import { COMPACT_MEMORY_MAX_ITEMS, COMPACT_MEMORY_REPRESENTATION,
+import { assertContextVisible, contextCardVerdict, hasContextCardLoader, legacyContextCard, legacyEvidence, linkedContextCard, qualifyEvidence, responseBytes, snapshotContextCall } from "./context-read-evidence.mjs";
+import { COMPACT_CONTEXT_MAX_CARDS, COMPACT_CONTEXT_REPRESENTATION, COMPACT_MEMORY_MAX_ITEMS, COMPACT_MEMORY_REPRESENTATION,
   contextReadSet, CONTEXT_HORIZON, fetchEvidenceInput, intentOf, readSetBinding, namespaceSlot,
   qualifiedRefs } from "./context-read-input.mjs";
 import { isReadMac, readTokenSigner } from "./context-read-tokens.mjs";
@@ -24,37 +24,44 @@ export function snapshotRefs(readSet, refs) {
 function snapshotPayload(readSet, value, scope) {
   try {
     const data = validateObject(value, [...snapshotFields, "representation"]);
-    const compact = data.representation === COMPACT_MEMORY_REPRESENTATION;
+    const { representation } = data;
+    const linked = representation === COMPACT_CONTEXT_REPRESENTATION;
+    const compact = linked || representation === COMPACT_MEMORY_REPRESENTATION;
     if (Object.keys(data).length !== snapshotFields.length + Number(compact) ||
         Object.hasOwn(data, "representation") !== compact || !snapshotFields.every(key => Object.hasOwn(data, key)) ||
         data.v !== 1 || data.scope !== scope ||
         JSON.stringify(data.access) !== JSON.stringify(readSet.accessGenerations)) throw new CoreError("snapshot_stale");
     const intent = intentOf(data.intent);
     if (compact && intent !== "current") throw new CoreError("snapshot_stale");
-    const maximum = compact ? COMPACT_MEMORY_MAX_ITEMS : CONTEXT_HORIZON;
+    const maximum = linked ? COMPACT_MEMORY_MAX_ITEMS + COMPACT_CONTEXT_MAX_CARDS : compact ? COMPACT_MEMORY_MAX_ITEMS : CONTEXT_HORIZON;
     const tuples = validateDenseArray(data.refs, 1, maximum);
     const refs = qualifiedRefs(tuples.map(tuple => {
       const values = validateDenseArray(tuple, 4, 5);
       const [slot, type, id, revision, bodyRevision] = values;
       if (typeof slot !== "number" || !Number.isInteger(slot) || slot < 0 || slot >= readSet.namespaces.length ||
-          values.length !== (type === "card" ? 5 : 4) || (compact && type !== "memory")) throw new CoreError("snapshot_stale");
+          values.length !== (type === "card" ? 5 : 4) ||
+          (representation === COMPACT_MEMORY_REPRESENTATION && type !== "memory")) throw new CoreError("snapshot_stale");
       return { scope: { owner: readSet.owner, namespace: readSet.namespaces[slot] }, type, id, revision,
         ...(type === "card" && { bodyRevision }) };
     }), readSet, maximum);
+    const cardCount = refs.filter(ref => ref.type === "card").length;
+    if (linked && (cardCount > COMPACT_CONTEXT_MAX_CARDS || refs.length - cardCount > COMPACT_MEMORY_MAX_ITEMS)) {
+      throw new CoreError("snapshot_stale");
+    }
     const fences = validateDenseArray(data.fences, refs.length, refs.length);
     if (!fences.every(isReadMac)) throw new CoreError("snapshot_stale");
-    return { intent, refs, fences, generations: data.generations, compact };
+    return { intent, refs, fences, generations: data.generations, representation: compact ? representation : undefined };
   } catch {
     throw new CoreError("snapshot_stale");
   }
 }
 
-/** @param {Generations} state @param {boolean} cards */
-export function canonicalGenerations(state, cards) {
+/** @param {Generations} state @param {boolean} cards @param {boolean} [includeLineage] */
+export function canonicalGenerations(state, cards, includeLineage = false) {
   return state.map(({ memory, card, lineage }) => {
     if (!Number.isSafeInteger(memory) || memory < 0 ||
         (cards && (card === undefined || !Number.isSafeInteger(card) || card < 0))) throw new CoreError("internal_error");
-    return { memory, ...(cards && { card, ...(lineage !== undefined && { lineage }) }) };
+    return { memory, ...(cards && { card, ...(includeLineage ? { lineage: lineage ?? "" } : lineage !== undefined && { lineage }) }) };
   });
 }
 
@@ -101,17 +108,27 @@ export function fetchEvidenceMethod({ contextRead: store, capabilities, uow, fen
       const scope = await signer.bind("snapshot-scope", readSetBinding(readSet));
       const previous = input.snapshot !== undefined ?
         snapshotPayload(readSet, await signer.decode("snapshot", input.snapshot), scope) : null;
+      if (input.representation !== undefined && input.representation !== previous?.representation) throw new CoreError("snapshot_stale");
       const { intent, refs } = previous ?? input;
       if (!refs || !intent) throw new CoreError("internal_error");
 
       const types = [...new Set(refs.map(ref => ref.type))];
-      const generations = canonicalGenerations(await store.snapshotState(tx, readSet, types), types.includes("card"));
+      const hasCards = types.includes("card");
+      const linked = previous?.representation === COMPACT_CONTEXT_REPRESENTATION;
+      const current = await store.snapshotState(tx, readSet, types);
+      const generations = canonicalGenerations(current, hasCards, linked);
       if (generations.length !== readSet.namespaces.length) throw new CoreError("internal_error");
       if (previous && JSON.stringify(previous.generations) !== JSON.stringify(generations)) throw new CoreError("snapshot_stale");
 
       const rows = structuredClone(await store.evidence(tx, readSet, refs, intent));
       const failures = await Promise.all(refs.map(async (ref, i) => {
         const row = rows[i];
+        if (linked && row?.type === "card") {
+          const failure = checkRow(ref, row);
+          if (failure) return failure;
+          return await linkedContextCard(documentCards, store, fence, tx, readSet, row,
+            current[namespaceSlot(readSet, ref.scope)].lineage !== undefined) ? undefined : "evidence_unavailable";
+        }
         const legacy = !cardsEnabled && row &&
           legacyContextCard(row, generations[namespaceSlot(readSet, ref.scope)].lineage !== undefined);
         if (row?.type === "card" && !legacy && !await contextCardVerdict(documentCards, tx, ref, row.item)) {
@@ -130,7 +147,7 @@ export function fetchEvidenceMethod({ contextRead: store, capabilities, uow, fen
       const selected = /** @type {readonly ContextEvidenceRow[]} */ (rows.slice(0, refs.length));
       const items = await Promise.all(selected.map(row => qualifyEvidence(row, signer)));
       const fences = await Promise.all(items.map((item, i) => evidenceFence(signer, item, selected[i],
-        generations[namespaceSlot(readSet, item.ref.scope)].lineage !== undefined)));
+        hasCards && current[namespaceSlot(readSet, item.ref.scope)].lineage !== undefined)));
       if (fences.some((full, i) => (previous && previous.fences[i] !== full) ||
           (input.fences?.[i] != null && input.fences[i] !== full.slice(0, 8)))) {
         await assertContextVisible(fence, tx, readSet, fenceRefs, intent, unavailable);
@@ -138,7 +155,7 @@ export function fetchEvidenceMethod({ contextRead: store, capabilities, uow, fen
       }
       const snapshot = await signer.encode("snapshot", {
         v: 1, scope, intent, refs: snapshotRefs(readSet, refs), generations, access: readSet.accessGenerations, fences,
-        ...(previous?.compact && { representation: COMPACT_MEMORY_REPRESENTATION }),
+        ...(previous?.representation && { representation: previous.representation }),
       });
       const tooLarge = fetchResponseBytes(items, snapshot) > input.responseByteLimit;
       if (options.signal?.aborted) throw new CoreError(unavailable);

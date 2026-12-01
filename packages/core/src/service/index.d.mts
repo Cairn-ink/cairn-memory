@@ -8,14 +8,14 @@ import type {
 export type * from "../ports/host-write-hooks.d.ts";
 export type { DiagnosticEvent } from "../ports/common.d.ts";
 export type {
-  ContextAssemblyDiagnostics, ContextAssemblyItem, ContextAssemblyPolicy, ContextAssemblyRepresentation,
+  ContextAssemblyDiagnostics, ContextAssemblyItem, ContextAssemblyItemDetails, ContextAssemblyPolicy, ContextAssemblyRepresentation,
   ContextAssemblyValue, ContextCandidateDiagnostics, ContextCardEvidence, ContextCompactAssemblyItem,
-  ContextCompactRepresentation, ContextLedgerDiagnostics, ContextLedgerDigest,
+  ContextCompactRepresentation, ContextCompactV2CardDetails, ContextCompactV2ItemDetails, ContextLedgerDiagnostics, ContextLedgerDigest,
   ContextLedgerErrorStage, ContextMemoryEvidence,
   ContextReadBlockFormatter, ContextReadError, ContextReadErrorCode, ContextReadRef, ContextReadSet, ContextReadTokenCounter,
   FetchEvidenceInput, FetchEvidenceResult, FindCandidatesInput, FindCandidatesResult, LexicalFindCandidatesResult,
   InspectItemInput, InspectItemResult, InspectListInput, InspectListResult, InspectMemoryMetadata,
-  InspectReceipt, InspectState, ReadCompactContextInput, ReadContextInput, ReadContextResult,
+  InspectReceipt, InspectState, ReadCompactContextInput, ReadCompactContextV2Input, ReadContextInput, ReadContextResult,
 } from "../ports/host.d.ts";
 
 export interface MemoryServiceConfig {

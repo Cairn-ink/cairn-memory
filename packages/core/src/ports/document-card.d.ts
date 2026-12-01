@@ -224,6 +224,8 @@ export interface DocumentCardStore<Card extends StoredDocumentCardRecord = Docum
       /** Stored card and body revisions from this snapshot, when available. */
       version?: { revision: Revision; bodyRevision: Revision };
     }) | null>>;
+  /** Direct sourceMemories links for up to 64 memory IDs in the exact scope. Excludes hidden and tombstoned cards. */
+  cardsForMemories?(tx: Tx, scope: Scope, memoryIds: readonly string[]): Promise<{ memoryId: string; cardId: string }[]>;
 }
 
 /**

@@ -1,11 +1,12 @@
 import { CoreError } from "../errors.mjs";
-import { documentCardVisible } from "../routing/visibility.mjs";
+import { documentCardStaleness, documentCardVisible } from "../routing/visibility.mjs";
 import { detach } from "../capture/validate.mjs";
 import { itemRef, legacyNamespace } from "./context-read-input.mjs";
 
 /** @import { CallOptions, DocumentCardStore, StoredDocumentCardRecord, Tx, VisibilityFence } from "../ports/index.d.ts" */
+/** @import { DocumentCardMemoryState } from "../routing/visibility.mjs" */
 /** @import { ContextCardEvidence, ContextEvidenceRow, ContextMemoryEvidence, ContextReadIntent,
-  ContextReadRef, ContextReadSet } from "../ports/host.d.ts" */
+  ContextReadRef, ContextReadSet, ContextReadStore } from "../ports/host.d.ts" */
 /** @typedef {ReturnType<typeof import("./context-read-tokens.mjs").readTokenSigner>} Signer */
 /** @typedef {ContextMemoryEvidence | ContextCardEvidence} Evidence */
 
@@ -15,8 +16,8 @@ import { itemRef, legacyNamespace } from "./context-read-input.mjs";
 export const hasContextCardLoader = store => typeof store?.visibilityInputs === "function";
 
 /** @param {CardStore | undefined} store @param {Tx} tx @param {ContextReadRef} ref
- * @param {ContextCardEvidence} [item] */
-export async function contextCardVerdict(store, tx, ref, item) {
+ * @param {ContextCardEvidence} [item] @param {StoredDocumentCardRecord} [linked] */
+export async function contextCardVerdict(store, tx, ref, item, linked) {
   if (ref.type !== "card") return null;
   try {
     if (!hasContextCardLoader(store) || !store?.visibilityInputs) return null;
@@ -29,7 +30,9 @@ export async function contextCardVerdict(store, tx, ref, item) {
         (body !== undefined && body !== item.body))) return null;
     const card = item ? { ...input.card, title: item.title, body: item.body } : input.card;
     const verdict = await documentCardVisible({ ...input, requestedScope: ref.scope, card });
-    return verdict.visible ? verdict : null;
+    if (!verdict.visible || (linked && (documentCardStaleness({ card: linked, memoryStates: input.memoryStates }) ||
+        (input.version && (input.version.revision !== ref.revision || input.version.bodyRevision !== ref.bodyRevision))))) return null;
+    return verdict;
   } catch {
     return null;
   }
@@ -38,6 +41,42 @@ export async function contextCardVerdict(store, tx, ref, item) {
 /** @param {ContextEvidenceRow} row @param {boolean} [lineageEnabled] */
 export function legacyContextCard(row, lineageEnabled = false) {
   return row.type === "card" && (row.item.origin === "engine" || (lineageEnabled && row.lineageStamp != null));
+}
+
+/** @param {CardStore | undefined} cards @param {ContextReadStore} store @param {VisibilityFence} fence
+ * @param {Tx} tx @param {ContextReadSet} readSet @param {Extract<ContextEvidenceRow, {type: "card"}>} row
+ * @param {boolean} lineageEnabled */
+export async function linkedContextCard(cards, store, fence, tx, readSet, row, lineageEnabled) {
+  const { ref } = row.item;
+  // The record supplies the links, explicit staleness markers and projection date.
+  const card = await cards?.get(tx, ref.scope, ref.id);
+  if (card?.id !== ref.id || card.scope.owner !== ref.scope.owner || card.scope.namespace !== ref.scope.namespace ||
+      !card.sourceMemories.length) return null;
+  if (hasContextCardLoader(cards)) {
+    if (card.title !== row.item.title || card.body !== row.item.body) return null;
+    return await contextCardVerdict(cards, tx, ref, row.item, card) ? card : null;
+  }
+  if (!legacyContextCard(row, lineageEnabled)) return null;
+
+  const refs = card.sourceMemories.map(({ id, revision }) => ({ type: /** @type {const} */ ("memory"), scope: ref.scope, id, revision }));
+  const rows = await store.evidence(tx, readSet, refs, "current");
+  /** @type {Map<string, DocumentCardMemoryState>} */
+  const memoryStates = new Map();
+  for (const [i, ref] of refs.entries()) {
+    const row = rows[i];
+    if (row?.type === "memory" && row.ref.id === ref.id && row.ref.scope.owner === ref.scope.owner &&
+        row.ref.scope.namespace === ref.scope.namespace && row.metadata.state === "active") {
+      memoryStates.set(ref.id, { status: "visible", revision: row.ref.revision, correctedRevisions: [] });
+    }
+  }
+  if (documentCardStaleness({ card, memoryStates })) return null;
+  try {
+    await assertContextVisible(fence, tx, readSet, [ref, ...refs], "current", "snapshot_stale");
+  } catch (error) {
+    if (error instanceof CoreError && error.code === "snapshot_stale") return null;
+    throw error;
+  }
+  return card;
 }
 
 const encoder = new TextEncoder();

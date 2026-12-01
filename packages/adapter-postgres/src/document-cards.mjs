@@ -417,6 +417,25 @@ export function createPostgresDocumentCardStore(options = {}) {
 
     list: readCards,
 
+    async cardsForMemories(tx, scope, memoryIds) {
+      const owner = personalOwner(tx, scope);
+      if (!Array.isArray(memoryIds) || memoryIds.length > 64) invalid();
+      const ids = [...new Set(copyArray(memoryIds).map(nonempty))];
+      return runOperation(tx, async query => {
+        if (!ids.length) return [];
+        // Keep the lateral lookup parameterized so each memory can probe the GIN index.
+        const { rows } = await query(`SELECT m.id AS "memoryId", card.id AS "cardId"
+          FROM unnest($2::text[]) AS m(id)
+          JOIN LATERAL (
+            SELECT c.id FROM document_cards AS c
+            WHERE ${PERSONAL_CARD} AND ${LIVE_CARD}
+              AND c.source_memories @> jsonb_build_array(jsonb_build_object('id', m.id))
+            OFFSET 0
+          ) AS card ON true`, [owner, ids]);
+        return rows.map(({ memoryId, cardId }) => ({ memoryId, cardId }));
+      });
+    },
+
     async visibilityInputs(tx, scope, refs, { requireRaw = true, newCard } = {}) {
       const owner = personalOwner(tx, scope);
       const requestedScope = { owner, namespace: null };

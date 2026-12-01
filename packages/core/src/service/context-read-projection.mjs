@@ -95,8 +95,9 @@ export function prepareItem(evidence, readSet, rank, intent, query = "") {
     return { index, role, excerpt, ...(dates.length === 1 ? { date: dates[0] } : dates.length ? { dates } : {}) };
   });
   const sortDate = earliest === undefined ? receiptDate : minute(earliest);
+  const cardDate = evidence.cardDate != null && isDateTime(evidence.cardDate) ? minute(evidence.cardDate) : undefined;
   return {
-    evidence, rank, compact, body, metadata, engine, cited, excerpted, receiptDate, sortDate, date: receiptDate ?? sortDate,
+    evidence, rank, compact, body, metadata, engine, cited, excerpted, receiptDate, sortDate, date: receiptDate ?? sortDate ?? cardDate,
     sourceAccess: item.type === "memory" ? item.provenance.sourceAccess : /** @type {const} */ ("unsupported"),
     sourcesComplete: item.type === "memory" && item.provenance.sourceAccess === "available" &&
       item.provenance.coverage.status === "complete",
