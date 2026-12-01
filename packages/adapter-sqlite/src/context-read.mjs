@@ -343,7 +343,7 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
     cardVectorsStoredForTarget: targetStored,
     /** @type {NonNullable<ContextReadStore["cardVectorsStored"]>} */
     async cardVectorsStored(tx, readSet, options) {
-      if (options.target) return targetStored(tx, readSet, options);
+      if (options.target) return targetStored(tx, readSet, { ...options, target: options.target });
       const { owner, namespaces } = readSet;
       const stopped = contextDeadline(options, monotonicMs);
       if (stopped()) return false;
