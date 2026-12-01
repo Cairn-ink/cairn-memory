@@ -172,6 +172,29 @@ test("missing text, failed coverage, and mixed keys disable the filter for the w
   }
 });
 
+test("key guards stop verification before signing a fact under another key or a shared signer ID", async t => {
+  const key = await keyFor();
+  const otherKey = await keyFor();
+  const first = await storedFact(key, "first", reference);
+  const secondText = "topographic relief";
+  const rotated = await storedFact(otherKey, "rotated", secondText);
+  const texts = new Map([[first.factId, reference], [rotated.factId, secondText]]);
+  const counts = countSigns(t);
+
+  let start = counts.calls;
+  assert.ok(await verifyForgetGrams([first], [key], texts));
+  const firstOnly = counts.calls - start;
+  assert.ok(firstOnly > 0);
+  start = counts.calls;
+  assert.equal(await verifyForgetGrams([first, rotated], [key, otherKey], texts), undefined);
+  assert.equal(counts.calls - start, firstOnly);
+
+  const impostor = { ...key, signingKey: otherKey.signingKey };
+  start = counts.calls;
+  assert.equal(await verifyForgetGrams([first], [key, impostor], texts), undefined);
+  assert.equal(counts.calls - start, 0);
+});
+
 test("the verified scan signs each needed gram once per row spelling across both consumers", async t => {
   const rowCount = 8;
   const bytesPerRow = 1024;
