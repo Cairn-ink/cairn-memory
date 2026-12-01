@@ -9,7 +9,7 @@ import { activeCutoverTarget, activeDaemonStopped, runActiveDaemon } from './loc
 import { maintenanceFor } from './local-cutover-reclaim.mjs';
 import { finishCaptureSetup } from './local-capture.mjs';
 import { repairActiveCapture } from './local-cutover-capture-repair.mjs';
-import { chooseProviderConsent, recordProviderConsent, showProviderDisclosure } from './local-cutover-release.mjs';
+import { chooseProviderConsent, recordProviderConsent, showProviderAgreementAfterUpgrade, showProviderDisclosure } from './local-cutover-release.mjs';
 import { readLocalRepair, upgradeLocalCardVectors } from './local-card-vector-upgrade.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 
@@ -65,6 +65,7 @@ export async function repairActiveLocal(options, selection, detection, context, 
     const installed = await install(intent?.to, [old, ...(intent ? [intent.from, intent.to] : [])]);
     if (pendingUpgrade || consent === 2) {
       await upgradeLocalCardVectors(root, current, context, { resumeOnly: pendingUpgrade });
+      if (pendingUpgrade) await showProviderAgreementAfterUpgrade(root, current, context, requestModel);
     }
     progress.local_engine = true;
     const next = installed.engineId;

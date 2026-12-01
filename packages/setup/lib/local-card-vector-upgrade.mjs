@@ -28,6 +28,7 @@ const refusalKeys = {
   sqlite_upgrade_backup_exists: 'local_sqlite_v10_backup_refused',
   sqlite_upgrade_backup_partial: 'local_sqlite_v10_backup_refused',
   sqlite_upgrade_backup_mismatch: 'local_sqlite_v10_backup_refused',
+  sqlite_upgrade_foreign_fence: 'local_sqlite_v10_foreign_fence',
   sqlite_upgrade_io: 'local_sqlite_v10_io',
 };
 const text = value => JSON.stringify(value) + '\n';
@@ -142,6 +143,9 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }, { 
     const binding = { version: 1, activation: cutover.attemptId, storeId: expectedStoreId, target: receipt.target };
     const fence = text({ ...binding, operation: 'sqlite-v9-to-v10' });
     const priorFence = await privateRead(fencePath, { missing: true });
+    if (priorFence !== undefined && priorFence !== fence && JSON.parse(priorFence)?.operation === 'sqlite-v9-to-v10') {
+      throw new SetupError(refusalKeys.sqlite_upgrade_foreign_fence, 2, { fencePath });
+    }
     const rawJournal = await privateRead(journalPath, { missing: true });
     let journal = readJournal(rawJournal, binding, backups, backupFor);
     const { inspectSqliteUpgradeStore, upgradeSqliteStore, verifySqliteUpgradeBackup } = await cutoverImport('upgrade');

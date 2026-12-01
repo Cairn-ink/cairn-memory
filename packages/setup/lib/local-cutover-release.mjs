@@ -90,6 +90,14 @@ export async function chooseProviderConsent(root, descriptor, context, requestMo
   return /^(?:y|yes)$/iu.test((answer ?? '').trim()) ? 2 : 1;
 }
 
+export async function showProviderAgreementAfterUpgrade(root, descriptor, context, requestModel) {
+  const { agreeCardEmbeddings, env, write, t } = context;
+  if (requestModel && agreeCardEmbeddings && localModelKey(env, 'presence') &&
+      await readProviderConsentVersion(root, descriptor) === 1) {
+    (write.literal ?? write)(t('local_provider_agree_after_upgrade'));
+  }
+}
+
 export async function recordProviderConsent(root, descriptor, { write, t }, requestedVersion = 2) {
   requireLocalLock(root);
   const path = providerConsentPath(root, descriptor);
