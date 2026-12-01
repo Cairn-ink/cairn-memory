@@ -201,6 +201,19 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
     return { semanticRequested, memoryVector, cardVector, queryEmbedder };
   }
 
+  /** @param {ContextReadSet} readSet @param {NonNullable<typeof cardQueryTarget>} target
+   * @param {boolean} memoryVector */
+  function targetPreflight(readSet, target, memoryVector) {
+    return (/** @type {CallOptions} */ call) => {
+      const active = () => !call.signal?.aborted && now() < (call.deadlineAtMs ?? Infinity);
+      const options = { ...call, target };
+      return uow.run(readSet.owner, { readOnly: true }, async tx => {
+        if (active() && memoryVector && await store?.memoryVectorsStoredForTarget?.(tx, readSet, options) === true) return active();
+        return active() && await store?.cardVectorsStoredForTarget?.(tx, readSet, options) === true && active();
+      }).catch(() => false);
+    };
+  }
+
   /** @param {QueryEmbedding} memo @param {EmbedQuery} queryEmbedder @param {string} owner
    * @param {string} query @param {CallOptions & {deadlineAtMs: number}} options
    * @param {(options: CallOptions) => Promise<boolean>} [preflight] */
@@ -213,13 +226,13 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
    * @param {CallOptions & {deadlineAtMs: number}} options */
   function startAssemblyEmbedding(readSet, input, options) {
     if (!store || storage.capabilities.contextRead !== true) return;
-    if (cardQueryTarget) return {};
     const { memoryVector, queryEmbedder } = semanticSelection(input);
-    if (!memoryVector || !queryEmbedder) return;
+    if (!memoryVector || !queryEmbedder) return cardQueryTarget ? {} : undefined;
     /** @type {QueryEmbedding} */
     const memo = {};
     // Lexical preflight can fail before find needs to join the embedding.
-    void startEmbedding(memo, queryEmbedder, readSet.owner, input.query, options).catch(() => {});
+    void startEmbedding(memo, queryEmbedder, readSet.owner, input.query, options,
+      cardQueryTarget && targetPreflight(readSet, cardQueryTarget, memoryVector)).catch(() => {});
     return memo;
   }
 
@@ -287,6 +300,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       return { diagnostics, code: /** @type {const} */ ("index_unavailable") };
     };
     const portOptions = { signal: options.signal, deadlineAtMs };
+    const qualifiedPreflight = cardQueryTarget && targetPreflight(readSet, cardQueryTarget, memoryVector);
 
     /** @param {Tx} tx */
     async function hasStoredCardVectors(tx) {
@@ -298,23 +312,9 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       }
     }
 
-    /** @param {CallOptions} call */
-    async function qualifiedPreflight(call) {
-      const active = () => !call.signal?.aborted && now() < (call.deadlineAtMs ?? Infinity);
-      if (!cardQueryTarget) return false;
-      const target = cardQueryTarget;
-      try {
-        return await uow.run(readSet.owner, { readOnly: true }, async tx =>
-          active() && await store?.cardVectorsStoredForTarget?.(tx, readSet, { ...call, target }) === true && active());
-      } catch {
-        return false;
-      }
-    }
-
     async function prepareSemantic() {
       if (!queryEmbedder) return;
-      const attempt = await startEmbedding(memo, queryEmbedder, readSet.owner, query, portOptions,
-        cardQueryTarget ? qualifiedPreflight : undefined);
+      const attempt = await startEmbedding(memo, queryEmbedder, readSet.owner, query, portOptions, qualifiedPreflight);
       // A card-only probe changes the trace only after finding usable vectors.
       if (memoryVector) recordEmbedding(attempt);
     }
@@ -337,7 +337,8 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       } catch {
         diagnostics.channels.semantic = { state: "unavailable", causes: ["unavailable"] };
       }
-      if (cardVector) {
+      if (cardVector && (!cardQueryTarget ||
+          await store?.cardVectorsStoredForTarget?.(tx, readSet, { ...portOptions, target: cardQueryTarget }).catch(() => false) === true)) {
         card = await semanticCardCandidates(tx, readSet, attempt.embedding, horizon, portOptions).catch(() => undefined);
         if (card && !cardQueryTarget) {
           hybridRequested = true;
@@ -350,7 +351,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       }
       if (cardQueryTarget) {
         recordEmbedding(attempt);
-        if (stopped() || (memoryVector && !memory?.coverage.complete) || (cardVector && !card?.coverage.complete)) return;
+        if (stopped() || (memoryVector && !memory?.coverage.complete)) return;
       }
       const memoryRows = memory?.coverage.complete ? memory.rows : [];
       // Sort by increasing distance through 1 - distance. Ties use namespace (null first), type, then id in UTF-8 order.
@@ -486,7 +487,8 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
         if (!memo.attempt) return { embed: true };
         if (memoryVector) recordEmbedding(memo.attempt);
       }
-      const semanticResult = !reuseEmbedding || pendingLexical && !sameSnapshot ? undefined : await readSemantic(tx);
+      // A changed snapshot can still rank memories using the query vector and fresh rows.
+      const semanticResult = !memoryVector && (!reuseEmbedding || pendingLexical && !sameSnapshot) ? undefined : await readSemantic(tx);
       const fusionStarted = clock.monotonicMs();
       const lexicalRows = lexical.rows.map(({ ref, score }) => {
         if (namespaceSlot(readSet, ref.scope) < 0 || !types.includes(ref.type)) throw new CoreError("index_unavailable");
