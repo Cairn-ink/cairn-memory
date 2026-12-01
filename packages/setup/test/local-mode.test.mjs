@@ -588,7 +588,7 @@ test('L23 literal shell, TOML and argv serializers preserve unusual characters',
 for (const lang of ['zh', 'en']) test('L01/L04 fresh local, exact argv, durable descriptor and snapshot (' + lang + ')', async t => {
   if (!needCache(t)) return;
   const f = await localFixture(t); await f.config('# keep\nmodel = "test"\n');
-  const result = await f.run(['setup', '--lang', lang], { interactive: true, answers: ['1', '', 'y'] });
+  const result = await f.run(['setup', '--lang', lang], { interactive: true, answers: ['1', '', 'y'], installerVersion: '0.6.10' });
   assert.equal(result.code, 0, result.display); const d = await f.descriptor(); assert.equal(d.state, 'installed');
   assert.equal(d.operation, null); assert.equal(d.clients.claude.home, f.home); assert.equal(d.clients.codex.configPath, join(f.codexHome, 'config.toml'));
   assert.deepEqual((await f.calls('claude')).filter(c => c.args[1] === 'add' && !c.args.includes('--help')).map(c => c.args), [claudeAddArguments(f.root, d.clients.claude.vector)]);
@@ -601,7 +601,7 @@ for (const lang of ['zh', 'en']) test('L01/L04 fresh local, exact argv, durable 
   const snapshot = new URL(`./snapshots/local-setup-${lang}.txt`, import.meta.url);
   if (process.env.UPDATE_SETUP_SNAPSHOTS === '1') await writeFile(snapshot, screen);
   assert.equal(screen, await readFile(snapshot, 'utf8'));
-  const repeat = await f.run(['setup']); assert.equal(repeat.code, 0, repeat.display); assert.equal(repeat.prompts.length, 0);
+  const repeat = await f.run(['setup'], { installerVersion: '0.6.10' }); assert.equal(repeat.code, 0, repeat.display); assert.equal(repeat.prompts.length, 0);
   const owner = (await f.descriptor()).ownerId; assert.equal(owner, d.ownerId);
 });
 test('L19 missing Claude capability yields manual receipt and registers Codex', async t => {
@@ -1122,17 +1122,19 @@ test('L10 manifest-digest upgrade installs beside the published generation', asy
   const changedBytes = Buffer.from(JSON.stringify(manifest, null, 4) + '\n');
   assert.notDeepEqual(changedBytes, manifestBytes); assert.deepEqual(JSON.parse(changedBytes), manifest);
   await writeFile(join(copy, 'runtime/engine/manifest.json'), changedBytes);
-  const nextId = engineIdFor(version, changedBytes); assert.notEqual(nextId, engineId);
+  const legacy = { installerVersion: '0.6.10' };
+  const nextId = engineIdFor(legacy.installerVersion, changedBytes);
+  assert.notEqual(nextId, engineIdFor(legacy.installerVersion, manifestBytes));
   const copyVersion = JSON.parse(await readFile(join(copy, 'package.json'))).version; assert.equal(copyVersion, version);
   await t.test('both registrations move to the changed manifest generation', async child => {
     if (!needCache(child)) return;
     // Switch the package bytes while preserving the same fixture and client homes.
-    const f = await localFixture(t); const first = await f.run(); assert.equal(first.code, 0, first.display);
+    const f = await localFixture(t); const first = await f.run(['setup', '--local'], legacy); assert.equal(first.code, 0, first.display);
     const old = await f.descriptor(), oldTree = await files(join(f.root, 'engine', old.engine.id));
     const harness = join(f.ws, 'harness.mjs'), original = await readFile(harness, 'utf8');
     await writeFile(harness, original.split(pathToFileURL(join(packageRoot, 'lib')).href).join(pathToFileURL(join(copy, 'lib')).href));
-    const result = await f.run(['setup']); assert.equal(result.code, 0, result.display);
-    const current = await f.descriptor(); assert.equal(current.installerVersion, version); assert.equal(current.engine.id, nextId);
+    const result = await f.run(['setup'], legacy); assert.equal(result.code, 0, result.display);
+    const current = await f.descriptor(); assert.equal(current.installerVersion, legacy.installerVersion); assert.equal(current.engine.id, nextId);
     assert.equal(current.ownerId, old.ownerId); assert.deepEqual(await files(join(f.root, 'engine', old.engine.id)), oldTree);
     const generations = await readdir(join(f.root, 'engine')); assert.ok(generations.includes(old.engine.id)); assert.ok(generations.includes(nextId));
     for (const client of ['claude', 'codex']) assert.equal(current.clients[client].vector.engineId, nextId);
@@ -1144,7 +1146,8 @@ test('L10 manifest-digest upgrade installs beside the published generation', asy
 });
 test('L10 installer-version upgrade installs beside the published generation', async t => {
   if (!needCache(t)) return;
-  const f = await localFixture(t); assert.equal((await f.run()).code, 0);
+  const f = await localFixture(t);
+  assert.equal((await f.run(['setup', '--local'], { installerVersion: '0.6.10' })).code, 0);
   const previous = await f.descriptor(), path = executableFor(f.root, previous.engine.id), bytes = await readFile(path);
   const nextVersion = '99.0.1', result = await f.run(['setup'], { installerVersion: nextVersion });
   assert.equal(result.code, 0, result.display); const current = await f.descriptor();
@@ -1156,7 +1159,8 @@ test('L10 installer-version upgrade installs beside the published generation', a
 for (const boundary of ['claude-add', 'after-claude-done', 'after-codex-add'])
 test('L10/L11/L12 actual SIGKILL, stale-lock recovery and resume: ' + boundary, async t => {
   if (!needCache(t)) return;
-  const f = await localFixture(t); assert.equal((await f.run()).code, 0);
+  const f = await localFixture(t), legacy = { installerVersion: '0.6.10' };
+  assert.equal((await f.run(['setup', '--local'], legacy)).code, 0);
   const d = await f.descriptor(), owner = d.ownerId;
   if (boundary === 'claude-add') {
     const desired = { ...d.clients.claude.vector, node: process.execPath };
@@ -1170,18 +1174,18 @@ test('L10/L11/L12 actual SIGKILL, stale-lock recovery and resume: ' + boundary, 
     // durable done checkpoint and is intercepted before changing Codex config.
     await f.setState('codex', { killBefore: codexAddArguments(f.root, d.clients.codex.vector).join(' ') });
   } else await f.setState('codex', { killAfterAdd: true });
-  const killed = await f.run(['setup']); assert.equal(killed.signal, 'SIGKILL');
+  const killed = await f.run(['setup'], legacy); assert.equal(killed.signal, 'SIGKILL');
   const saved = await f.descriptor(); assert.equal(saved.state, 'pending');
   if (boundary !== 'claude-add') assert.equal(saved.operation.checkpoints.claude.state, 'done');
   assert.equal((await json(join(f.root, '.setup.lock'))).child, null);
   if (boundary === 'after-codex-add') {
-    const before = await f.inventory(), moved = await f.run(['setup'], { env: { CODEX_HOME: join(f.home, 'alternate') } });
+    const before = await f.inventory(), moved = await f.run(['setup'], { ...legacy, env: { CODEX_HOME: join(f.home, 'alternate') } });
     assert.equal(moved.code, 2); assert.match(moved.display, /configuration home changed/); assert.deepEqual(await f.inventory(), before);
     assert.match(await readFile(join(f.codexHome, 'config.toml'), 'utf8'), /cairn-local/);
   }
   // Codex recovery can precede the root-lock step because both are preflight.
   for (let step = 0; step < 3; step++) {
-    const result = await f.run(['setup']);
+    const result = await f.run(['setup'], legacy);
     if (result.code === 0) { assert.equal(result.prompts.length, 0); break; }
     assert.equal(result.code, 2, result.display);
     const command = result.literals.find(line => line.startsWith('rm -- ')); assert.ok(command, result.display);

@@ -353,7 +353,7 @@ async function qualifyArmedRepairAndReattach(baseline, candidate, testClients) {
       return header + output.slice(prefix.length);
     });
   };
-  assert.deepEqual(withoutDisclosure(results[1], message('en', 'local_privacy'), 'candidate'),
+  assert.deepEqual(withoutDisclosure(results[1], message('en', 'local_core_privacy'), 'candidate'),
     withoutDisclosure(results[0], published0611Disclosure, 'published 0.6.11'));
   console.log('Published and upgraded armed repair match output and exits for dry run, healthy repair, Codex format change, missing hooks and a damaged generation. Native commands, unrelated settings, and bindings were verified for both clients.');
   console.log('After complete detach, installed setup reattached both clients to the same inode and activation receipt. Capture archived a new turn and the daemon served the retained Memory. The retired source stayed a tombstone.');

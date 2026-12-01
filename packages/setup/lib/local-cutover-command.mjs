@@ -16,6 +16,92 @@ const lines = {
   cutover_legacy_content_unrepresentable: 'Local cutover cannot migrate all data in this installation. Legacy service remains active.',
 };
 
+const prepareRefusals = {
+  cutover_model_configured: 'cutover_model_configured',
+  cutover_legacy_content_unrepresentable: 'cutover_legacy_content_unrepresentable',
+  cutover_activation_confirmed: 'cutover_activation_confirmed',
+  cutover_activation_pending: 'local_cutover_pending',
+  cutover_platform: 'local_cutover_platform',
+  cutover_arguments: 'local_cutover_prepare_failed',
+  cutover_installation_required: 'local_cutover_installation_required',
+  cutover_journal_required: 'local_recovery_required',
+  cutover_client_unavailable: 'local_cutover_client_unavailable',
+  cutover_client_changed: 'local_cutover_client_changed',
+  cutover_candidate_changed: 'local_cutover_candidate_changed',
+  setup_migration_bundle_invalid: 'engine_bundle_invalid',
+  state_busy: 'local_cutover_state_busy',
+  cutover_daemon_busy: 'local_cutover_daemon_busy',
+  cutover_daemon_unavailable: 'local_cutover_daemon_unavailable',
+  cutover_busy: 'local_cutover_store_busy',
+  cutover_store_busy: 'local_cutover_store_busy',
+  legacy_busy: 'local_cutover_store_busy',
+  cutover_exclusion_unavailable: 'local_cutover_exclusion_unavailable',
+  cutover_lease_unavailable: 'local_cutover_exclusion_unavailable',
+  pid_namespace_unverified: 'local_cutover_exclusion_unavailable',
+  legacy_quiescence_required: 'local_cutover_exclusion_unavailable',
+  cutover_lease_lost: 'local_cutover_store_changed',
+  legacy_missing_file: 'local_cutover_store_missing',
+  legacy_unsafe_path: 'local_cutover_unsafe_store',
+  cutover_unsafe_path: 'local_cutover_unsafe_state',
+  cutover_unsafe_artifact: 'local_cutover_unsafe_state',
+  invalid_state_path: 'local_cutover_unsafe_state',
+  invalid_state_type: 'local_cutover_unsafe_state',
+  state_symlink: 'local_cutover_unsafe_state',
+  state_owner: 'local_cutover_unsafe_state',
+  state_permissions: 'local_cutover_unsafe_state',
+  state_path_changed: 'local_cutover_unsafe_state',
+  state_changed: 'local_cutover_unsafe_state',
+  state_too_large: 'local_cutover_unsafe_state',
+  cutover_activation_changed: 'local_cutover_unsafe_state',
+  cutover_maintenance_changed: 'local_cutover_unsafe_state',
+  cutover_capture_changed: 'local_cutover_capture_unverified',
+  cutover_capture_pending: 'local_cutover_capture_unverified',
+  cutover_capture_active: 'local_cutover_capture_unverified',
+  cutover_capture_journal_required: 'local_cutover_capture_unverified',
+  cutover_capture_evidence_incomplete: 'local_cutover_capture_unverified',
+  cutover_raw_evidence_incomplete: 'local_cutover_capture_unverified',
+  cutover_target_changed: 'local_cutover_target_unverified',
+  legacy_backup_archival_only: 'local_cutover_backup_unverified',
+  legacy_backup_exists: 'local_cutover_backup_unverified',
+  legacy_backup_io: 'local_cutover_backup_unverified',
+  legacy_backup_no_authority: 'local_cutover_backup_unverified',
+  legacy_backup_stale: 'local_cutover_backup_unverified',
+  legacy_backup_unpublished: 'local_cutover_backup_unverified',
+  legacy_cross_version: 'local_cutover_unsupported_store',
+  legacy_downgrade: 'local_cutover_unsupported_store',
+  legacy_unknown_layout: 'local_cutover_unsupported_store',
+  legacy_foreign_store: 'local_cutover_invalid_store',
+  legacy_incomplete: 'local_cutover_invalid_store',
+  legacy_integrity_mismatch: 'local_cutover_invalid_store',
+  legacy_invalid_input: 'local_cutover_invalid_store',
+  legacy_raw_format_unrepresentable: 'cutover_legacy_content_unrepresentable',
+  legacy_raw_privacy_unrepresentable: 'cutover_legacy_content_unrepresentable',
+  legacy_receipt_marker_unrepresentable: 'cutover_legacy_content_unrepresentable',
+  legacy_safety_unrepresentable: 'cutover_legacy_content_unrepresentable',
+};
+
+function writePrepareRefusal(error, { write, t }) {
+  if (error instanceof SetupError && !error.cause) {
+    write(t(error.key, error.params));
+    if (error.key === 'local_lock_stale' || error.key === 'codex_lock_stale') {
+      write.literal('rm -- ' + shellArgument(error.params.path));
+    } else if (error.key === 'lock_retry') write.literal(shellArgument(error.params.path));
+    return error.key;
+  }
+  const cause = error.cause ?? error;
+  const reason = cause.code ?? cause.message;
+  const key = Object.hasOwn(prepareRefusals, reason) ? prepareRefusals[reason] : 'local_cutover_prepare_failed';
+  if (Object.hasOwn(lines, key)) write.literal(t(key));
+  else write(t(key));
+  return key;
+}
+
+function writePausedRecovery(descriptor, { write, t }) {
+  if (descriptor?.migration?.cutover && descriptor.migration.state === 'paused-recovery') {
+    write(t('local_cutover_paused_recovery'));
+  }
+}
+
 export const cutoverActions = Object.freeze({
   '--activate': 'prepare-activation',
   '--confirm': 'confirm-activation',
@@ -127,7 +213,7 @@ export async function showLegacyCutoverLimit(root, descriptor, context) {
   if (count > 0) writeTimelessRawNotice(context, count);
 }
 
-export async function checkSetupProvider(root, descriptor, context, requestModel) {
+export async function checkSetupProvider(root, descriptor, context, requestModel, { disclosureKey = 'local_privacy' } = {}) {
   const { activationModelConfigured, recordProviderConsent } = await import('./local-cutover-release.mjs');
   try {
     const model = await activationModelConfigured(root, descriptor, context.env, requestModel);
@@ -135,14 +221,14 @@ export async function checkSetupProvider(root, descriptor, context, requestModel
       await withLocalLock(root, async () => {
         const current = await readDescriptor(root, { allowV2: true });
         if (JSON.stringify(current) !== JSON.stringify(descriptor)) throw new SetupError('local_recovery_required', 2);
-        context.write(context.t('local_privacy'));
+        context.write(context.t(disclosureKey));
         await recordProviderConsent(root, current);
       });
     }
     return true;
   } catch (error) {
     if (error.code !== 'cutover_model_configured') throw error;
-    context.write.literal(lines.cutover_model_configured);
+    context.write.literal(context.t('cutover_model_configured'));
     return false;
   }
 }
@@ -153,13 +239,19 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
   try { current = await installedCutoverState(root, descriptor); }
   catch {
     write.literal(lines.paused);
+    writePausedRecovery(descriptor, context);
     return 2;
   }
   if (!current) return 2;
   if (retryPrepare && current.canResumeConfirm) return runInstalledCutover('confirm-activation', context);
-  if (retryPrepare && current.canResumePrepare) return runInstalledCutover('prepare-activation', context, { requestModel });
+  if (retryPrepare && current.canResumePrepare) {
+    const code = await runInstalledCutover('prepare-activation', context, { requestModel });
+    if (code === 0) writePausedRecovery(descriptor, context);
+    return code;
+  }
   if (retryPrepare && current.state === 'verified' && !await checkSetupProvider(root, descriptor, context, requestModel)) return 2;
   write.literal(lines[current.state]);
+  if (current.state === 'paused') writePausedRecovery(descriptor, context);
   if (current.state !== 'active') return current.state === 'paused' ? 2 : 0;
   // The engine serves MCP in-process when injected Node or loader settings
   // would otherwise reach the shared daemon (daemon-entry.mjs daemonSkipped).
@@ -187,13 +279,15 @@ async function optionalJSON(path) {
 }
 
 export async function runInstalledCutover(action, context, { requestModel = false } = {}) {
-  const { env, platform, write } = context;
+  const { env, platform, write, t } = context;
   if (action !== 'abort' && !['linux', 'darwin'].includes(platform ?? process.platform)) {
-    write.literal(lines.paused);
+    if (action === 'prepare-activation') write(t('local_cutover_platform'));
+    else write.literal(lines.paused);
     return 2;
   }
+  let root;
   try {
-    const root = await localRoot(env);
+    root = await localRoot(env);
     const manifest = action === 'abort' ? undefined : await readBundledCoreLocal();
     const { runLocalCutover } = await import('./local-cutover.mjs');
     const result = await runLocalCutover({ root, manifest, action, env, platform, context, requestModel,
@@ -212,18 +306,23 @@ export async function runInstalledCutover(action, context, { requestModel = fals
     write.literal(lines[result.state]);
     return 0;
   } catch (error) {
+    let key;
     if (error.key === 'cutover_timeless_raw') {
       writeTimelessRawNotice(context, error.params.timeless);
-      return 2;
-    }
-    if (error.key === 'codex_lock_empty') {
+    } else if (error.key === 'codex_lock_empty') {
       write(context.t('codex_lock_empty'));
       write.literal('rm -- ' + shellArgument(error.params.path));
-      return 2;
+    } else if (action === 'prepare-activation') {
+      key = writePrepareRefusal(error, context);
+    } else {
+      const refusal = error.params?.code ?? error.code;
+      const status = Object.hasOwn(lines, refusal) ? refusal : 'paused';
+      write.literal(lines[status]);
     }
-    const refusal = error.params?.code ?? error.code;
-    const status = Object.hasOwn(lines, refusal) ? refusal : 'paused';
-    write.literal(lines[status]);
+    if (root && key !== 'local_cutover_candidate_changed') {
+      const descriptor = await readDescriptor(root, { allowV2: true }).catch(() => null);
+      writePausedRecovery(descriptor, context);
+    }
     return 2;
   }
 }

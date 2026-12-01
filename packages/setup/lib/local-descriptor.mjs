@@ -323,7 +323,10 @@ export async function withLocalLock(root, work, { cutover = false } = {}) {
       catch (error) { throw localFilesystemError(error, 'local_root_invalid'); }
     };
     await updateChild(null); locks.set(root, file); return await work(updateChild);
-  } catch (error) { throw localFilesystemError(error, 'local_root_invalid');
+  } catch (error) {
+    const refusal = localFilesystemError(error, 'local_root_invalid');
+    if (cutover && refusal !== error) refusal.cause = error;
+    throw refusal;
   } finally {
     locks.delete(root);
     try { await file.close(); await rm(await deletionPath(root, '.setup.lock')); }

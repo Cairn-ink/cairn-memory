@@ -389,6 +389,11 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
         return result;
       } catch (error) {
         if (rejectedLegacyContents(error)) await abort(root, descriptor, maintenance, onCheckpoint);
+        else if (action === 'prepare-activation') {
+          // A live refusal releases the legacy hooks as well as the store lease.
+          // The saved capture records remain available for retry or abort.
+          await withCutoverCapture(root, maintenance, path, true, async () => {});
+        }
         throw error;
       }
     }, { cutover: true });

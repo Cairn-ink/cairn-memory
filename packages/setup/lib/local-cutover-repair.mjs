@@ -19,7 +19,7 @@ export async function repairActiveLocal(options, selection, detection, context) 
   const { root, descriptor, destinations, states } = detection;
   const { env, runClaude, inspection, t, write, progress = {} } = context;
   const selected = clients.filter(client => descriptor.clients[client] && (!selection.client || selection.client === client));
-  write(t('local_privacy'));
+  write(t('local_core_privacy'));
   if (!selected.length) { write(t('local_done')); return 0; }
   progress.localOperation = true;
   progress.localAction = 'setup';

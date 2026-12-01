@@ -116,8 +116,12 @@ for (const [label, bytes, mode] of [['invalid JSON', '{', 0o600], ['unsafe mode'
     operator(fixture, ['uninstall', '--local', '--yes', '--purge-config']);
 
     await reinstallWithoutCapture(fixture);
-    assert.match(operator(fixture, setup), /Local memory setup complete/u);
     await assert.rejects(lstat(sidecar), { code: 'ENOENT' });
+    assert.match(operator(fixture, setup), /Local memory setup complete/u);
+    const { createdAt, ownerId, database } = await readDescriptor(fixture.root);
+    assert.deepEqual(JSON.parse(await readFile(sidecar, 'utf8')), {
+      installerVersion, createdAt, ownerId, databasePath: database.path,
+    });
   });
 }
 
@@ -132,6 +136,11 @@ test('purge removes a foreign sidecar and an older leftover does not route repai
   await assert.rejects(lstat(sidecar), { code: 'ENOENT' });
 
   await reinstallWithoutCapture(fixture, ['--db', database.path]);
+  await withLocalLock(fixture.root, async () => {
+    const descriptor = await readDescriptor(fixture.root);
+    descriptor.installerVersion = '0.6.10';
+    await writeDescriptor(fixture.root, descriptor);
+  });
   // Simulate a valid foreign marker that survived an older purge.
   await writeFile(sidecar, foreign, { mode: 0o600 });
   const core = openMemoryCore({ path: database.path, raw: false });

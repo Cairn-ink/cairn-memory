@@ -122,6 +122,40 @@ const cli = (root, receipt) => join(engineRoot(root, receipt), 'integrations/cli
 async function invoke(root, receipt, args, context) {
   return engineChild(receipt.node, [cli(root, receipt), ...args], context);
 }
+async function captureObservation(root, client, receipt, context) {
+  return invoke(root, receipt, ['status', '--installation', join(root, 'capture', client)], { ...context, timeout: 10000 });
+}
+export async function codexCaptureNeedsQualification(root, context) {
+  if ((context.platform ?? process.platform) !== 'linux') return false;
+  const receipt = (await captureSettings(root)).clients.codex;
+  if (!receipt?.enabled) return false;
+  const packageRoot = engineRoot(root, receipt);
+  const qualification = pathToFileURL(join(packageRoot, 'integrations/codex/qualification.mjs')).href;
+  const status = pathToFileURL(join(packageRoot, 'integrations/client/raw/local-codex-qualification.mjs')).href;
+  const support = join(root, 'capture-support/codex');
+  const verdicts = (await readdir(join(support, 'qualification')).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }))
+    .filter(name => /^[a-f0-9]{64}\.json$/u.test(name)).map(name => name.slice(0, -5));
+  // Keep cutover available while a first qualification is pending. A cached
+  // successful verdict and a newer pending or failed observation call for repair.
+  const script = `const config = ${JSON.stringify(join(support, 'installation.json'))};
+    const { localCodexQualificationStatus } = await import(${JSON.stringify(status)});
+    const q = await import(${JSON.stringify(qualification)});
+    const current = await localCodexQualificationStatus(config);
+    const [host] = await q.observedHosts(config);
+    let needsRepair = false;
+    if (host && ['pending', 'failed'].includes(current.status)) {
+      for (const identity of ${JSON.stringify(verdicts)}) {
+        const verdict = await q.cachedQualification(config, { ...host, identity });
+        if (verdict.status === 'qualified') { needsRepair = true; break; }
+      }
+    }
+    console.log(JSON.stringify({ status: needsRepair ? 'requalify' : 'unchanged' }));`;
+  const result = await engineChild(receipt.node, ['--input-type=module', '-e', script], { ...context, timeout: 10000 });
+  return result.exitCode !== 0 || result.status !== 'unchanged';
+}
 async function qualification(root, receipt, context) {
   const module = pathToFileURL(join(engineRoot(root, receipt), 'integrations/codex/qualification.mjs')).href;
   const config = join(root, 'capture-support/codex/installation.json');
@@ -233,7 +267,7 @@ export async function configureCapture(root, descriptor, selected, context, { en
     // Read the same cache-only observation as status, including after a failed
     // action. Never report capture from an intermediate action result.
     if (!uninstall && receipt.enabled) {
-      outcome = await invoke(root, receipt, ['status', '--installation', installation], { ...context, timeout: 10000 });
+      outcome = await captureObservation(root, client, receipt, context);
     }
     const summary = showCapture(client, outcome, context);
     outcomes.push({ client, requested: !uninstall && receipt.enabled, ...summary });
@@ -318,7 +352,7 @@ export async function captureStatus(root, client, context) {
     else context.write(context.t('local_capture_disable_interrupted', { client: client === 'claude' ? 'Claude Code' : 'Codex' }));
     return;
   }
-  const outcome = await invoke(root, receipt, ['status', '--installation', join(root, 'capture', client)], { ...context, timeout: 10000 });
+  const outcome = await captureObservation(root, client, receipt, context);
   showCapture(client, outcome, context);
 }
 export async function retainedCapture(root) { return Object.keys((await captureSettings(root)).clients).length > 0; }
