@@ -31,9 +31,9 @@ import { createRawFactVerdict } from "./raw-visibility.mjs";
 /** @typedef {(sources: readonly MessageAddress[]) => Promise<number>} RecordDenials */
 
 const HOSTED_TIME = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u;
-export const RAW_PURGE_PAGE = 250;
+export const RAW_PURGE_PAGE = 2000;
 export const RAW_PURGE_PAGE_BYTES = 8 * 1024 * 1024;
-export const LEDGER_SCRUB_PAGE = 128;
+export const LEDGER_SCRUB_PAGE = 2000;
 export const LEDGER_SCRUB_PAGE_BYTES = 16 * 1024 * 1024;
 const TEXT_MATCH_CACHE_ENTRIES = 4_096;
 const TEXT_MATCH_CACHE_UTF16 = 1_048_576;
