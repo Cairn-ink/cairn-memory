@@ -628,13 +628,15 @@ export interface ContextReadStore extends ReadIdentityPort {
   /** Whether this snapshot holds a vector for an active card in the read set, for any model and dimension,
    * at the current card search text version and the card's current content hash.
    * Core uses this local existence check before a card-only query embedding.
-   * With a target, prove that at least one current vector for that model and
-   * dimension is usable, including vector decoding and payload visibility.
-   * Honor the call deadline and stop at the first usable vector. */
+   * Adapters that support a target use the coverage proof of `cardVectorsStoredForTarget`.
+   * Honor the call deadline. */
   cardVectorsStored?(tx: Tx, readSet: ContextReadSet, options: CallOptions & {
     target?: { model: string; dimensions: number };
   }): Promise<boolean>;
-  /** Required target proof for local v2 query dispatch. Missing targets refuse. */
+  /** Required target proof for local v2 query dispatch. True only in a live read snapshot with
+   * at least one eligible card and a usable vector for the target on every eligible card.
+   * Use the same eligibility and vector usability rules as `cardVector`.
+   * Return false when stopped. Missing targets refuse. */
   cardVectorsStoredForTarget?(tx: Tx, readSet: ContextReadSet, options: CallOptions & {
     target: { model: string; dimensions: number };
   }): Promise<boolean>;
