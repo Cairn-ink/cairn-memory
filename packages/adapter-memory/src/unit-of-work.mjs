@@ -272,16 +272,19 @@ export function createUnitOfWork(nativeErrorMap, now = Date.now, includeTopics =
     return readPort(tx, scope, (getState) => body(getState()), pauseLock);
   }
 
-  /** @param {Tx} tx @returns {Promise<import("@cairn-ink/core/ports").ReadTokenIdentity>} */
+  /** @returns {Promise<import("@cairn-ink/core/ports").ReadTokenIdentity>} */
+  async function identityForFind() {
+    readIdentity ??= {
+      storeId: crypto.randomUUID(),
+      cursorKey: crypto.subtle.importKey("raw", crypto.getRandomValues(new Uint8Array(32)),
+        { name: "HMAC", hash: "SHA-256" }, false, ["sign"]),
+    };
+    return { storeId: readIdentity.storeId, cursorKey: await readIdentity.cursorKey };
+  }
+
+  /** @param {Tx} tx */
   async function readTokenIdentity(tx) {
-    return port(tx, { owner: tx?.owner }, false, async () => {
-      readIdentity ??= {
-        storeId: crypto.randomUUID(),
-        cursorKey: crypto.subtle.importKey("raw", crypto.getRandomValues(new Uint8Array(32)),
-          { name: "HMAC", hash: "SHA-256" }, false, ["sign"]),
-      };
-      return { storeId: readIdentity.storeId, cursorKey: await readIdentity.cursorKey };
-    });
+    return port(tx, { owner: tx?.owner }, false, identityForFind);
   }
 
   /** @template T
@@ -609,6 +612,6 @@ export function createUnitOfWork(nativeErrorMap, now = Date.now, includeTopics =
   }
 
   return { uow, port, dump, hostRead: accessPort, hostWrite: enqueueWrite, appendFact, runSeed, setWriteTime, rotateRowDigests, keyedDomains, rowsMissingKeyedDigest, writeOwner,
-    readTokenIdentity,
+    readTokenIdentity, identityForFind,
     enableContextEpochs() { trackContextEpochs = true; } };
 }

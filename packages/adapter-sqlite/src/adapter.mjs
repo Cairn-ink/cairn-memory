@@ -47,7 +47,7 @@ export async function openSqliteAdapter(filename, options) {
 
 /** @param {Awaited<ReturnType<typeof openStorage>>} storage @param {Options} [options] */
 export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRawHashing, controls,
-  preserveArrivalRefusal, watchVectorChanges, supportsCardVectors },
+  preserveArrivalRefusal, watchVectorChanges, supportsCardVectors, identityForFind },
   { now, localAuthority, monotonicMs = () => performance.now(), capabilities: requested, legacyInspectPlacements, ...topicOptions } = {}) {
   const flags = capabilities({ rawArchive: true, rawSpans: true, rawWindowHide: true, spanLineage: true, inspect: true,
     contextRead: requested?.contextRead ?? false, contextRawRead: requested?.contextRawRead ?? false,
@@ -94,7 +94,8 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
   // enabled the optional placement and relation mutation ports.
   const inspectFlags = legacyInspectPlacements || controls?.evidence.placementConversion === true
     ? { placement: true, supersession: true, conflictEdges: true } : flags;
-  const inspect = createInspectStore(port, hashSessionKey, receiptReadSafety, visibility, inspectFlags, legacyInspectPlacements);
+  const inspect = { ...createInspectStore(port, hashSessionKey, receiptReadSafety, visibility, inspectFlags, legacyInspectPlacements),
+    identityForFind };
   const proceduralTags = createProceduralTagStore(port, hashSessionKey, (db, scope, policy, id, anchors) =>
     anchorsVisible(db, scope, id, receiptProjector(db, scope, policy, receiptReadSafety), anchors), index.markDirty);
   const contextSources = flags.contextRawRead || (flags.contextRead && loadCards)
@@ -119,7 +120,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     ...(documentCards && { documentCards }),
     proceduralTags,
     inspect,
-    ...(contextRead && { contextRead: { ...contextRead,
+    ...(contextRead && { contextRead: { ...contextRead, identityForFind,
       cardVectorsStored: cardVector?.cardVectorsStored ?? (async () => false),
       ...(cardVector && { cardVector: cardVector.cardVector }) } }),
     ...(rawContext && {

@@ -14,7 +14,7 @@ const encoder = new TextEncoder();
  * @param {ReturnType<typeof import("./fact-match.mjs").createFactMatcher>} matchFacts
  * @param {ReturnType<typeof import("./receipt-read-safety.mjs").createReceiptReadSafety>["receiptReadSafety"]} receiptReadSafety
  */
-export function createInspectStore(related, { port, runSeed, readTokenIdentity }, matchFacts, receiptReadSafety) {
+export function createInspectStore(related, { port, runSeed, readTokenIdentity, identityForFind }, matchFacts, receiptReadSafety) {
   /** @param {State} state @param {Scope} scope @param {number} [expectedEpoch] */
   function epochOf(state, scope, expectedEpoch) {
     const epoch = (state.inspectEpochs.get(scope.namespace) ?? 1) + state.rawInspectEpoch;
@@ -66,6 +66,7 @@ export function createInspectStore(related, { port, runSeed, readTokenIdentity }
   /** @type {InspectStore} */
   const inspect = {
     identity: readTokenIdentity,
+    identityForFind,
 
     async list(tx, scope, { states, limit, after, expectedEpoch }) {
       return port(tx, scope, false, async state => {

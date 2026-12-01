@@ -1893,6 +1893,35 @@ When card capture is enabled and storage exposes a `hashSessionKey` function,
 with `invalid_input` if it is missing. The resolver supplies the canonical
 session key used to derive card IDs at capture and verify them at read time.
 
+## Addendum 52 — Single-snapshot find and recall
+
+This supersedes two sentences of Addendum 35: "Plain and paged Find check delivery
+visibility for all selected items in one fresh read after every layer has ranked." and
+"Delivered items are built from the rows that fresh read returns, never from the ranking reads."
+
+Find and recall resolve the dispatch gate and the query embedding first, outside any
+transaction. They then rank every requested layer, hydrate, apply the fences and visibility
+checks, and compute cursors and state tokens in one read-only snapshot (REPEATABLE READ on
+Postgres). Delivered items are built from that snapshot.
+
+A single storage fault matches per-layer transactions exactly, except a failed commit of the
+shared read. That makes every requested layer unavailable, with no rows and no cursors, where
+separate per-layer transactions would lose only the layer whose own read failed to commit. It is
+never less conservative.
+Under two or more storage faults in one call, single-snapshot find may report more layers unavailable
+and withhold cursors compared with separate per-layer transactions. It never reports fewer unavailable
+layers, extra rows or extra cursors. A row whose forget commits during an in-flight read may still
+appear on that page and is always withheld on the next call.
+
+Find timing attributes the shared read to delivery, including a read that rolls back.
+Each layer reports its rank time, including any replay, and counts only its separate
+replay reads and any separate cursor identity read it initiates. Delivery reports the
+rest of the shared read, including opening, delivery checks and closing, plus any
+separate delivery read after replay. An identity read inside the shared read adds
+no transaction. Gate and embedding run before the shared read, so this amends
+Addendum 47: their time no longer contributes to an enclosing layer and appears only in
+`gateMs` and `embedMs`.
+
 ## Addendum 53 — Monotone card weighting
 
 This addendum amends the card weighting in Addendum 43.

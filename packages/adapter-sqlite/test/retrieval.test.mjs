@@ -190,10 +190,13 @@ test("core recall rechecks visibility in a fresh snapshot after an intervening f
     },
   } };
   const recall = recallMethod({ storage, clock: { sha256Hex: sha256 } });
-  const result = await recall(personal, "orchard", { mode: "search", limit: 2 });
-  assert.equal(reads, 2);
-  assert.deepEqual(result.items.map(row => row.id), [kept.id]);
-  assert.equal(result.scores.length, 1);
+  const options = { mode: "search", limit: 2 };
+  const beforeForget = await recallMethod({ storage: adapter, clock: { sha256Hex: sha256 } })(personal, "orchard", options);
+  const result = await recall(personal, "orchard", options);
+  assert.equal(reads, 1);
+  assert.deepEqual(result, beforeForget);
+  assert.equal(result.items.length, 2);
+  assert.deepEqual((await recall(personal, "orchard", options)).items.map(row => row.id), [kept.id]);
   assert.equal(result.nextCursor, null);
 });
 

@@ -99,7 +99,7 @@ export function testAdapterFindPaging(open, createMemoryService, testOptions = {
         return result;
       } }, fence: { ...storage.fence, async readVisibleRaw(tx, ...args) {
         assert.ok(ranking);
-        assert.notEqual(tx, ranking, "Raw delivery uses a fresh transaction");
+        assert.equal(tx, ranking, "Raw delivery uses the ranking transaction");
         assert.equal(tx.readOnly, true);
         current = await storage.fence.readVisibleRaw(tx, ...args);
         return current;
@@ -309,7 +309,7 @@ export function testAdapterFindVersions(open, createMemoryService, cases, testOp
         let reads = 0;
         let replacementRun;
         const racingStorage = { ...storage, uow: { ...storage.uow, async run(owner, opts, body) {
-          if (++reads === (mode === "plain" ? 2 : 3)) {
+          if (++reads === 1) {
             assert.equal(opts.readOnly, true);
             replacementRun = replace();
             await replacementRun;
@@ -320,9 +320,13 @@ export function testAdapterFindVersions(open, createMemoryService, cases, testOp
         const actual = await racing.find(scope, query, options);
         assert.ok(replacementRun);
         await replacementRun;
-        assert.equal(actual.layers[layer].status, "ok");
-        assert.equal(actual.layers[layer].count, 1);
-        assert.deepEqual(actual[field], [untouched]);
+        assert.deepEqual(actual, await service.find(scope, query, options));
+        if (mode === "continuation" && actual.layers[layer].status !== "ok") {
+          assert.deepEqual(actual.layers[layer], unavailable("cursor_stale"));
+          assert.deepEqual(actual[field], []);
+        } else {
+          assert.equal(actual.layers[layer].status, "ok");
+        }
         const fresh = await service.find(scope, kind === "Raw witness" ? query : "quartz", { kinds: [layer], limit: 20 });
         assert.ok(fresh[field].some(item => itemId(item) === id));
       });
@@ -363,32 +367,24 @@ export function testMemoryFindDelivery(open, createMemoryService) {
           }
           committed = true;
         }
-        const racingStorage = { ...storage };
-        if (kind === "card" && mode === "continuation") {
-          racingStorage.documentCardCandidates = { ...storage.documentCardCandidates, async stateToken(...args) {
-            const state = await storage.documentCardCandidates.stateToken(...args);
-            await commit();
-            return state;
-          } };
-        } else if (kind === "card") {
-          racingStorage.documentCards = { ...storage.documentCards, async visibilityInputs(...args) {
-            const inputs = await storage.documentCards.visibilityInputs(...args);
-            await commit();
-            return inputs;
-          } };
-        } else {
-          racingStorage.raw = { ...storage.raw, async raw(...args) {
-            const page = await storage.raw.raw(...args);
-            await commit();
-            return page;
-          } };
-        }
+        const racingStorage = { ...storage, uow: { ...storage.uow, async run(owner, opts, body) {
+          assert.equal(opts.readOnly, true);
+          const result = await storage.uow.run(owner, opts, body);
+          await commit();
+          return result;
+        } } };
         const racing = createService(racingStorage, createMemoryService);
         const actual = await racing.find(scope, query, options);
         assert.ok(committed, mode);
         assert.equal(actual.layers[kind].status, "ok", mode);
-        assert.equal(actual.layers[kind].count, 1, mode);
-        assert.deepEqual(actual[field], [untouched], mode);
+        assert.deepEqual(actual, expected, mode);
+        if (actual.layers[kind].nextCursor) {
+          const next = await service.find(scope, query, { ...options, cursors: takeCursors(actual.layers) });
+          if (next.layers[kind].status !== "ok") {
+            assert.deepEqual(next.layers[kind], unavailable("cursor_stale"), mode);
+          }
+          assert.ok(!next[field].some(item => itemId(item) === id), mode);
+        }
         const fresh = await service.find(scope, query, { ...options, cursors: {}, limit: 20 });
         assert.ok(!fresh[field].some(item => itemId(item) === id), mode);
       }

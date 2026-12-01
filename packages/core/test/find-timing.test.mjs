@@ -65,8 +65,7 @@ async function fixture({ rawFails = false, storagePorts = value => value, onGate
   const mark = (tx, phase) => {
     assert.ok(indices.has(tx), "port call belongs to a counted transaction");
     const index = indices.get(tx);
-    assert.ok(transactions[index] === null || transactions[index] === phase);
-    transactions[index] = phase;
+    transactions[index] = [...new Set([...(transactions[index]?.split("+") ?? []), phase])].join("+");
   };
   const trace = (port, method, phase) => (tx, ...args) => {
     mark(tx, phase);
@@ -151,7 +150,7 @@ function checkTransactions(record, actual, expected, identityLayer = expected.fi
   assert.deepEqual(actual, expected);
   checkShape(record);
   for (const phase of [...kinds, "delivery"]) {
-    assert.equal(record[phase].tx, actual.filter(label => label === phase ||
+    assert.equal(record[phase].tx, actual.filter(label => (label.includes("+") ? "delivery" : label) === phase ||
       (label === "identity" && phase === identityLayer)).length, phase);
   }
 }
@@ -164,13 +163,13 @@ test("keyed find emits only phase timings and counts all transactions in the ori
   assert.equal(records.length, 1);
   assert.equal(embeds(), 1);
   const [record] = records;
-  const order = ["memory", "raw", "card", "delivery"];
+  const order = ["memory+raw+card+delivery"];
   checkTransactions(record, transactions.splice(0), order);
   assert.deepEqual(record, {
-    version: 1, totalMs: 60, gateMs: 7, embedMs: 41,
-    memory: { status: "searched", ms: 51, tx: 1 },
-    raw: { status: "searched", ms: 3, tx: 1 },
-    card: { status: "searched", ms: 3, tx: 1 },
+    version: 1, totalMs: 51, gateMs: 7, embedMs: 41,
+    memory: { status: "searched", ms: 0, tx: 0 },
+    raw: { status: "searched", ms: 0, tx: 0 },
+    card: { status: "searched", ms: 0, tx: 0 },
     delivery: { ms: 3, tx: 1 }, paging: false,
   });
   assert.deepEqual(await service().find(scope, query, options), result);
@@ -184,7 +183,7 @@ test("queryless find measures the recent read and skips raw and card", async () 
   await delay(0);
   assert.equal(records.length, 1);
   const [record] = records;
-  checkTransactions(record, transactions, ["memory", "delivery"]);
+  checkTransactions(record, transactions, ["memory+delivery"]);
   assert.equal(record.memory.status, "searched");
   assert.deepEqual(record.raw, skipped);
   assert.deepEqual(record.card, skipped);
@@ -199,7 +198,7 @@ test("find with one requested kind skips the other layers", async () => {
   await delay(0);
   assert.equal(records.length, 1);
   const [record] = records;
-  checkTransactions(record, transactions, ["raw", "delivery"]);
+  checkTransactions(record, transactions, ["raw+delivery"]);
   assert.deepEqual(record.memory, skipped);
   assert.deepEqual(record.card, skipped);
   assert.equal(record.raw.status, "searched");
@@ -212,7 +211,7 @@ test("paging attributes shared cursor reads and continuation embedding to the ac
   const first = await observed.find(scope, query, { ...options, cursors: {} });
   await delay(0);
   assert.equal(records.length, 1);
-  checkTransactions(records[0], transactions.splice(0), ["identity", "memory", "raw", "card", "delivery"]);
+  checkTransactions(records[0], transactions.splice(0), ["identity+memory+raw+card+delivery"]);
   assert.equal(records[0].paging, true);
   const raw = first.layers.raw.nextCursor;
   assert.equal(typeof raw, "string");
@@ -221,7 +220,7 @@ test("paging attributes shared cursor reads and continuation embedding to the ac
   await delay(0);
   assert.equal(records.length, 2);
   const record = records[1];
-  checkTransactions(record, transactions.splice(0), ["identity", "raw", "delivery"]);
+  checkTransactions(record, transactions.splice(0), ["identity+raw+delivery"]);
   assert.ok(page.raw.length > 0);
   assert.equal(record.paging, true);
   assert.equal(record.raw.status, "searched");
@@ -238,8 +237,8 @@ test("failed layers count attempted transactions and rejected calls emit a recor
   assert.equal(result.layers.raw.status, "unavailable");
   await delay(0);
   assert.equal(records.length, 1);
-  checkTransactions(records[0], transactions.splice(0), ["memory", "raw", "card", "delivery"]);
-  assert.deepEqual(records[0].raw, { status: "unavailable", ms: 3, tx: 1 });
+  checkTransactions(records[0], transactions.splice(0), ["memory+raw", "card", "delivery"]);
+  assert.deepEqual(records[0].raw, { status: "unavailable", ms: 0, tx: 0 });
   await assert.rejects(observed.find(scope, query, { ...options, limit: 0 }), { code: "invalid_input" });
   await delay(0);
   assert.equal(records.length, 2);

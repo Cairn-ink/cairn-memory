@@ -507,6 +507,8 @@ export interface ReadTokenIdentity {
 
 interface ReadIdentityPort {
   identity(tx: Tx): Promise<ReadTokenIdentity>;
+  /** The same immutable identity, available without storage I/O to authenticate a Find cursor before embedding. */
+  identityForFind?(): Promise<ReadTokenIdentity>;
 }
 
 export interface ContextIndexObservation {
