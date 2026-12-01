@@ -8,15 +8,22 @@ import { createCaptureProofs, readLineageFence } from "./capture-source.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { inputText, invalid } from "./memory-input.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
+import { signFilteredShingles } from "./raw-text-fingerprints.mjs";
 
 /** @import { FactMatchRow, FingerprintKey, StoredFact } from "../../core/src/index.mjs" */
 /** @import { RawSegment, Scope } from "../../core/src/ports/index.d.ts" */
 /** @import { CaptureOptions } from "./capture.d.mts" */
 /** @import { Query } from "./memory-rows.mjs" */
+/** @import { RawScanFingerprints } from "./raw-text-fingerprints.mjs" */
 /** @typedef {Pick<CaptureOptions, "lineageSecret" | "hashSessionKey"> & {
  *   onLineageOverflow?: (sessions: number) => void;
  *   fingerprintKeys?: (owner: string) => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>
  * }} RawReadOptions */
+/** @typedef {Pick<RawReadOptions, "fingerprintKeys" | "hashSessionKey"> & {
+ *   throwOnKeyFailure?: boolean,
+ *   scanFingerprints?: RawScanFingerprints,
+ *   verifyGrams?: (keys: readonly FingerprintKey[]) => Promise<ReadonlySet<string> | undefined>,
+ * }} RawFactVerdictOptions */
 
 const MAX_MESSAGE_UNITS = 20_000;
 const TEXT_VERDICT_ENTRIES = 4_096;
@@ -43,9 +50,9 @@ function exceedsSentenceCap(content) {
   return count + Number(Boolean(text.slice(start).trim())) > MAX_LEGACY_PASSAGE_SENTENCES;
 }
 
-/** @param {Scope} scope @param {readonly StoredFact[]} facts
- * @param {Pick<RawReadOptions, "fingerprintKeys" | "hashSessionKey"> & {throwOnKeyFailure?: boolean}} options */
-export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOnKeyFailure }) {
+/** @param {Scope} scope @param {readonly StoredFact[]} facts @param {RawFactVerdictOptions} options */
+export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOnKeyFailure,
+  scanFingerprints, verifyGrams }) {
   const { owner } = scope;
   const policy = { hashSessionKey };
   const textFacts = facts.filter(({ fact }) => fact.kind === "text");
@@ -64,6 +71,8 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
     fact.origin === "forget" && fact.owner === owner && (fact.namespace ?? null) === scope.namespace);
   /** @type {Promise<readonly FingerprintKey[]> | undefined} */
   let keys;
+  /** @type {ReturnType<NonNullable<RawFactVerdictOptions["verifyGrams"]>> | undefined} */
+  let verifiedGrams;
   /** @type {Map<string, "visible" | "withheld" | "unavailable">} */
   const textVerdicts = new Map();
   let memoLength = 0;
@@ -93,7 +102,8 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
       const remembered = memoKey === undefined ? undefined : textVerdicts.get(memoKey);
       if (remembered !== undefined) return remembered;
       const result = await (async () => {
-        const digests = await allDigests(content);
+        const shared = scanFingerprints?.(content);
+        const digests = shared ? [...await shared.aliases()] : await allDigests(content);
         readingKeys = true;
         // Recovery may use the earlier read, including a rejected read, but cannot start one.
         const activeKeys = recover ? await keys?.catch(() => []) ?? [] :
@@ -102,12 +112,13 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
         const legacyPassages = new Map([redactV1(content), redactV1(content.normalize("NFKC"))]
           .map(text => [normalizeForHash(text), text]));
         for (const key of activeKeys) {
-          const core = coreDigest(content, key);
+          const core = shared ? shared.core(key) : coreDigest(content, key);
           const digest = await (recover ? core.catch(() => null) : core);
           if (digest) digests.push(digest);
           if (hasHostedMac) {
             for (const text of legacyPassages.values()) {
-              const sign = legacyExactMac(text, key, HOSTED_FINGERPRINT_LABELS);
+              const sign = shared ? shared.legacyExact(text, key, HOSTED_FINGERPRINT_LABELS) :
+                legacyExactMac(text, key, HOSTED_FINGERPRINT_LABELS);
               const value = await (recover ? sign.catch(() => null) : sign);
               if (value !== null) digests.push({ alg: "hmac", keyId: key.id, pipeline: "hosted-v1",
                 redactionVersion: PRIVACY_REDACTION_VERSIONS.v1,
@@ -141,8 +152,11 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
           }
           let values = shingles.get(key.id);
           if (!values) {
-            values = (await Promise.all([...passages.values()].map(text => {
-              const sign = passageShingles(text, key, HOSTED_FINGERPRINT_LABELS);
+            const grams = verifyGrams ? await (verifiedGrams ??= verifyGrams(activeKeys)) : undefined;
+            values = (await Promise.all([...passages].map(([normalized, text]) => {
+              const sign = shared ? shared.shingles(normalized, key, HOSTED_FINGERPRINT_LABELS) : grams ?
+                signFilteredShingles(normalized, key, HOSTED_FINGERPRINT_LABELS, grams) :
+                passageShingles(text, key, HOSTED_FINGERPRINT_LABELS);
               return recover ? sign.catch(() => null) : sign;
             }))).filter(value => value !== null);
             shingles.set(key.id, values);

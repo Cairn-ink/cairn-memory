@@ -438,7 +438,9 @@ export function createPostgresRawPorts(options) {
       });
     },
 
-    purgeWithheld(tx, scope, facts, { includeDeletedSources } = {}) {
+    acceptsForgetTexts: true,
+
+    purgeWithheld(tx, scope, facts, { includeDeletedSources, forgetTexts } = {}) {
       return pauseLockedWrite(tx, () => {
         const target = rawScope(copyScope(tx, scope));
         const selected = copyArray(facts).flatMap((stored) => {
@@ -446,7 +448,7 @@ export function createPostgresRawPorts(options) {
           if (fact.kind !== "text" || fact.owner !== target.owner || (fact.namespace ?? null) !== target.namespace) return [];
           const snap = validateSuppressionFact(JSON.parse(JSON.stringify(fact)));
           return snap.kind === "text" && snap.owner === target.owner && (snap.namespace ?? null) === target.namespace
-            ? [/** @type {StoredFact<TextFact>} */ ({ fact: snap })] : [];
+            ? [/** @type {StoredFact<TextFact>} */ ({ fact: snap, ...(forgetTexts && { factId: stored.factId }) })] : [];
         });
         return async (query, run) => {
           /** @type {RawSourceTuple[] | undefined} */
@@ -454,7 +456,7 @@ export function createPostgresRawPorts(options) {
           /** @type {import("./raw-purge.mjs").MessageAddress[] | undefined} */
           const ledgerSources = purgeCards ? [] : undefined;
           const { rawDeleted, ledgerBlanked, ledgerChanged, denied } = await purgeRawText(query, target, selected,
-            { fingerprintKeys },
+            { fingerprintKeys, forgetTexts },
             deletedSources, ledgerSources);
           if (purgeCards && deletedSources && ledgerSources) {
             await purgeCards(query, run, target, [...deletedSources, ...ledgerSources]);
