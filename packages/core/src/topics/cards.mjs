@@ -1,10 +1,12 @@
 import { CoreError, isCoreError } from '../errors.mjs';
 import { visibleDocumentCardRows } from '../routing/visibility.mjs';
+import { compareUtf8 } from '../utf8.mjs';
 import { CLASSIFICATION_CATALOG_LIMIT, isClassificationCatalogLimit, readClassificationCatalog } from './catalog.mjs';
 import { classifyPlacement } from './classify.mjs';
 
 /** @import { ErrorCode } from '../errors.mjs' */
 /** @import { ItemRef, Scope, StoredDocumentCardRecord, TopicCardGuard, Tx } from '../ports/index.d.ts' */
+/** @import { DocumentCardMemoryStates } from '../routing/visibility.mjs' */
 /** @import { PlacePendingCardsBatchOptions, PlacePendingCardsOptions, PlacePendingCardsResult } from './cards.mjs' */
 
 /** @param {PlacePendingCardsBatchOptions} options @returns {Promise<PlacePendingCardsResult>} */
@@ -17,13 +19,15 @@ export async function placePendingCards({ model, gate, deadline, signal, onDiagn
   if (typeof gate?.assertOpen !== 'function') throw new CoreError('invalid_input');
   return runPendingCards(options, async ({ cards }, catalog, { validateFresh }, indexRevision, owner) => {
     // Classification uses batch-local IDs, so card IDs have no effect on validation or token sizing.
-    const memories = cards.map(({ content }, index) =>
-      ({ id: String(index), revision: 1, kind: /** @type {const} */ ('context'), content }));
+    const memories = cards.map(({ content, topicHints }, index) => ({
+      id: String(index), revision: 1, kind: /** @type {const} */ ('context'), content,
+      ...(topicHints && { topicHints }),
+    }));
     const { proposal } = await classifyPlacement({
-      model, snapshot: { memories, indexRevision }, catalog, allowNewTopics: false,
+      model, snapshot: { memories, indexRevision }, catalog,
       validateFresh, gate, deadline, owner, signal, onDiagnostic,
     });
-    return { items: proposal.items.map(({ memoryId, parentIds }) => ({ cardId: cards[Number(memoryId)].cardId, parentIds })) };
+    return { items: proposal.items.map(({ memoryId, ...item }) => ({ cardId: cards[Number(memoryId)].cardId, ...item })) };
   });
 }
 
@@ -49,13 +53,14 @@ async function runPendingCards({
     return cards;
   }
 
-  /** @param {Tx} tx @param {readonly StoredDocumentCardRecord[]} cards */
-  async function visibleIds(tx, cards) {
-    if (!cards.length) return new Set();
+  /** @param {Tx} tx @param {readonly StoredDocumentCardRecord[]} cards
+   * @returns {Promise<Map<string, DocumentCardMemoryStates | undefined>>} */
+  async function visibleSources(tx, cards) {
+    if (!cards.length) return new Map();
     const refs = cards.map(({ id }) => /** @type {ItemRef} */ ({ type: 'card', id, namespace }));
     const visible = await fence.assertVisible(tx, { owner, namespaces: [namespace] }, refs);
     const shown = new Set(visible.filter((ref) => ref.type === 'card' && ref.namespace === namespace).map(({ id }) => id));
-    if (!documentCards.visibilityInputs || !shown.size) return new Set();
+    if (!documentCards.visibilityInputs || !shown.size) return new Map();
     const candidates = refs.filter(({ id }) => shown.has(id));
     const evidence = await documentCards.visibilityInputs(tx, scope, candidates, { requireRaw: false });
     const inputs = new Map(candidates.map((ref, index) => [ref, evidence?.[index]]));
@@ -63,7 +68,7 @@ async function runPendingCards({
       const input = inputs.get(ref);
       return input ? { ...input, requestedScope: scope } : null;
     });
-    return new Set(rows.map(({ ref }) => ref.id));
+    return new Map(rows.map(({ ref }) => [ref.id, inputs.get(ref)?.memoryStates]));
   }
 
   /** @param {readonly TopicCardGuard[]} guards @param {ErrorCode} code */
@@ -79,16 +84,40 @@ async function runPendingCards({
     if (!pending.length) return null;
     const { indexRevision, catalogView } = await readClassificationCatalog(placement, tx, scope, catalogLimit);
     const cards = await readCards(tx, pending);
-    const visible = await visibleIds(tx, cards);
+    const visible = await visibleSources(tx, cards);
+    const shownL1 = new Set(catalogView.map.filter(({ moc }) => moc.level === 'L1').map(({ moc }) => moc.id));
+    /** @type {Map<string, string[]>} */
+    const topicsByMemory = new Map();
     /** @type {Parameters<PlacePendingCardsBatchOptions['classify']>[0]} */
     const snapshot = { cards: [] };
     /** @type {TopicCardGuard[]} */
     const hidden = [];
-    for (const { id: cardId, contentHash, title, body } of cards) {
-      if (visible.has(cardId)) snapshot.cards.push({ cardId, contentHash, content: title + '\n\n' + body });
-      else hidden.push({ cardId, contentHash });
+    for (const { id: cardId, contentHash, title, body, sourceMemories } of cards) {
+      if (!visible.has(cardId)) {
+        hidden.push({ cardId, contentHash });
+        continue;
+      }
+      const memoryStates = visible.get(cardId);
+      /** @type {Map<string, number>} */
+      const counts = new Map();
+      const counted = new Set();
+      for (const { id, revision } of sourceMemories) {
+        const source = memoryStates?.get(id);
+        if (source?.status !== 'visible' || source.revision !== revision || counted.has(id)) continue;
+        counted.add(id);
+        let topics = topicsByMemory.get(id);
+        if (topics === undefined) {
+          topics = [...new Set(await placement.forMemory(tx, scope, id))].filter((id) => shownL1.has(id));
+          topicsByMemory.set(id, topics);
+        }
+        for (const topicId of topics) counts.set(topicId, (counts.get(topicId) ?? 0) + 1);
+      }
+      const topicHints = [...counts].sort(([a, aCount], [b, bCount]) => bCount - aCount || compareUtf8(a, b))
+        .slice(0, 3).map(([id]) => id);
+      snapshot.cards.push({ cardId, contentHash, content: title + '\n\n' + body,
+        ...(topicHints.length && { topicHints }) });
     }
-    return { snapshot, catalogView: { ...catalogView, mapExhausted: false }, hidden,
+    return { snapshot, catalogView, hidden,
       basedOn: { indexRevision, cards: snapshot.cards.map(({ cardId, contentHash }) => ({ cardId, contentHash })) } };
   });
   if (!batch) return { status: 'idle' };
@@ -111,7 +140,7 @@ async function runPendingCards({
     const conflict = await uow.run(owner, { readOnly: true }, async (tx) => {
       const cards = await readCards(tx, basedOn.cards);
       hashesChanged ||= cards.length !== basedOn.cards.length;
-      const visible = await visibleIds(tx, cards);
+      const visible = await visibleSources(tx, cards);
       newlyExcluded = cards.filter(({ id }) => !visible.has(id))
         .map(({ id: cardId, contentHash }) => ({ cardId, contentHash }));
       if (cards.length !== basedOn.cards.length || newlyExcluded.length) return 'revision_conflict';
@@ -145,7 +174,7 @@ async function runPendingCards({
           await uow.run(owner, {}, async (tx) => {
             const cards = await readCards(tx, basedOn.cards);
             if (cards.length !== basedOn.cards.length) return;
-            const visible = await visibleIds(tx, cards);
+            const visible = await visibleSources(tx, cards);
             const ids = cards.map(({ id }) => id);
             const excluded = ids.filter((id) => !visible.has(id));
             if (excluded.length) return placement.markCardsFailed(tx, scope, excluded, 'source_excluded');

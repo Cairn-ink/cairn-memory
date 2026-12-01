@@ -19,6 +19,7 @@ export interface PlacementProposal {
 export function uniqueIds(input: unknown, max: number, min?: number): string[];
 export function memoryGuards(input: unknown, ids: readonly string[]): { memoryId: string; revision: number }[];
 export function placementTitle(input: unknown): string;
+export function placementTopic(input: unknown): NewPlacementTopic;
 export function placementProposal(input: unknown, requestedIds?: readonly string[], limit?: number): PlacementProposal;
 export function checkProposalAgainstCatalog(
   proposal: PlacementProposal, shownMap: readonly ClassificationCatalogItem[], mapExhausted: boolean,

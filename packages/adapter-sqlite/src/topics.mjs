@@ -10,12 +10,15 @@ import { exactScope, placementPort } from "./placement-visibility.mjs";
 import { invalidInput, scopeKey, sha256, writeTime } from "./storage-values.mjs";
 import { cardTopicMembers, createTopicCardPlacement, visibleCardTopicMembers } from "./topic-card-placement.mjs";
 
-/** @import { HostedTopicMemberPage, HostedTopicPage, Scope, Topic, TopicMemberPage, TopicPage, TopicStore, Tx } from "@cairn-ink/core/ports" */
+/** @import { PlacementItem } from "@cairn-ink/core" */
+
+/** @import { CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, Scope, Topic, TopicMemberPage, TopicPage, TopicStore, Tx } from "@cairn-ink/core/ports" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @import { PlacementVisibility, ScopedVisibility } from "./placement-visibility.mjs" */
 /** @typedef {ReturnType<typeof import("./index-revisions.mjs").createIndexRevisions>} IndexRevisions */
 /** @import { TopicOptions } from "./topics.d.mts" */
 /** @typedef {{ id: string, placedAtUs: bigint }} Member */
+/** @typedef {PlacementItem | CardPlacementProposal["items"][number]} Item */
 
 const write = { write: true };
 const currentPersonalMemory = "m.owner_id = ? AND m.namespace_key = ? AND m.deleted = 0 AND m.historical = 0";
@@ -119,6 +122,80 @@ function retireSource(db, scope, id) {
     )`).run(...keys, id, ...keys, ...keys, id, ...keys, id);
   return db.prepare(`UPDATE cairn_topic_sources SET revision = 0
     WHERE ${exactScope} AND memory_id = ? AND revision != 0`).run(...keys, id).changes;
+}
+
+/** @param {Connection} db @param {Scope} scope @param {Item[]} items */
+function checkTopicParents(db, scope, items) {
+  const keys = scopeKey(scope);
+  const find = db.prepare(`SELECT level FROM cairn_topics WHERE ${exactScope} AND id = ?`);
+  /** @param {string} id @param {Topic["level"]} level @param {"revision_conflict"} [code] */
+  function assertParent(id, level, code) {
+    const row = find.get(...keys, id);
+    if (!row) throw new CoreError(code ?? "not_found");
+    if (row.level !== level) throw new CoreError(code ?? "invalid_ref");
+  }
+  for (const item of items) {
+    const code = "cardId" in item ? "revision_conflict" : undefined;
+    for (const id of item.parentIds) assertParent(id, "L1", code);
+    for (const id of item.newL1?.parentL2Ids ?? []) assertParent(id, "L2");
+  }
+}
+
+/** @param {Connection} db @param {Scope} scope @param {Item[]} items
+ * @param {Array<{ memoryId: string, revision: number }>} sources */
+function createTopics(db, scope, items, sources) {
+  const keys = scopeKey(scope);
+  const { newL1, newL2 } = coalesceNewTopics(items);
+  /** @type {Map<string, Topic>} */
+  const l1s = new Map();
+  /** @type {Topic[]} */
+  const createdTopics = [];
+  if (newL1.size) {
+    const findTitle = db.prepare(`SELECT 1 FROM cairn_topics WHERE ${exactScope} AND level = ? AND title_hash = ?`);
+    const add = db.prepare("INSERT INTO cairn_topics VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)");
+    const addSource = db.prepare("INSERT INTO cairn_topic_sources VALUES (?, ?, ?, ?, ?)");
+    const ordered = db.prepare(`SELECT title, wire_order FROM cairn_topics WHERE ${exactScope} ORDER BY wire_order`);
+    const shift = db.prepare(`UPDATE cairn_topics SET wire_order = wire_order + 1 WHERE ${exactScope} AND wire_order >= ?`);
+    /** @param {Topic["level"]} level @param {string} key @param {string} title @param {string[]} parentIds @returns {Topic} */
+    function insert(level, key, title, parentIds) {
+      const titleHash = sha256(key);
+      if (findTitle.get(...keys, level, titleHash)) throw new CoreError("moc_title_conflict");
+      const id = randomUUID();
+      const rows = ordered.all(...keys);
+      const following = rows.find(row => typeof row.title === "string" && compareUtf8(titleKey(row.title), key) > 0);
+      const order = following?.wire_order ?? Number(rows.at(-1)?.wire_order ?? 0) + 1;
+      shift.run(...keys, order);
+      add.run(...keys, id, level, title, titleHash, order, JSON.stringify(parentIds));
+      for (const { memoryId, revision } of sources) addSource.run(...keys, id, memoryId, revision);
+      const topic = { id, level, title, parentIds };
+      createdTopics.push(topic);
+      return topic;
+    }
+    const l2s = new Map([...newL2].map(([key, { title }]) => [key, insert("L2", key, title, [])]));
+    for (const [key, { title, parentL2Ids, newParentKeys }] of newL1) {
+      const parentIds = [...parentL2Ids, ...[...newParentKeys].map(parent => /** @type {Topic} */ (l2s.get(parent)).id)];
+      l1s.set(key, insert("L1", key, title, parentIds));
+    }
+  }
+  return {
+    createdTopics,
+    /** @param {Pick<Item, "parentIds" | "newL1">} item */
+    topicIds({ parentIds, newL1 }) {
+      return newL1 ? [...parentIds, /** @type {Topic} */ (l1s.get(titleKey(newL1.title))).id] : parentIds;
+    },
+  };
+}
+
+/** @param {Connection} db @param {Scope} scope @param {Topic[]} createdTopics
+ * @param {Set<string>} affected @param {Set<string>} [retiredTitles] */
+function bumpTopics(db, scope, createdTopics, affected, retiredTitles = new Set()) {
+  const keys = scopeKey(scope);
+  const created = new Set(createdTopics.map(({ id }) => id));
+  for (const { parentIds } of createdTopics) for (const id of parentIds) affected.add(id);
+  if (!affected.size) return;
+  const bump = db.prepare(`UPDATE cairn_topics SET revision = revision + 1, title = CASE WHEN ? THEN NULL ELSE title END
+    WHERE ${exactScope} AND id = ?`);
+  for (const id of affected) if (!created.has(id)) bump.run(Number(retiredTitles.has(id)), ...keys, id);
 }
 
 /** @type {typeof import("./topics.d.mts").createTopicStore} */
@@ -264,24 +341,8 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
           throw new CoreError("revision_conflict");
         }
 
-        const findParent = db.prepare(`SELECT level FROM cairn_topics WHERE ${exactScope} AND id = ?`);
-        const findTitle = db.prepare(`SELECT 1 FROM cairn_topics WHERE ${exactScope} AND level = ? AND title_hash = ?`);
-        /** @param {string} id @param {Topic["level"]} level */
-        function assertParent(id, level) {
-          const row = findParent.get(...keys, id);
-          if (!row) throw new CoreError("not_found");
-          if (row.level !== level) throw new CoreError("invalid_ref");
-        }
-        for (const { parentIds, newL1 } of items) {
-          for (const id of parentIds) assertParent(id, "L1");
-          for (const id of newL1?.parentL2Ids ?? []) assertParent(id, "L2");
-        }
-        const { newL1, newL2 } = coalesceNewTopics(items);
-        const addTopic = db.prepare("INSERT INTO cairn_topics VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)");
-        const ordered = db.prepare(`SELECT title, wire_order FROM cairn_topics WHERE ${exactScope} ORDER BY wire_order`);
-        const shift = db.prepare(`UPDATE cairn_topics SET wire_order = wire_order + 1 WHERE ${exactScope} AND wire_order >= ?`);
+        checkTopicParents(db, scope, items);
         const affected = new Set();
-        const created = new Set();
         const retiredTitles = new Set();
         const outcome = db.prepare(`SELECT revision FROM cairn_topic_outcomes WHERE ${exactScope} AND memory_id = ?`);
         const memberships = db.prepare(`SELECT topic_id, CAST(placed_at_us AS TEXT) AS time FROM cairn_topic_memberships
@@ -307,31 +368,9 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
           }
           return [memoryId, { revision: revision + Number(filingChanged), sameRevision, previous, filingChanged }];
         }));
-        const addSource = db.prepare("INSERT INTO cairn_topic_sources VALUES (?, ?, ?, ?, ?)");
-        /** @param {Topic["level"]} level @param {string} title @param {string[]} parentIds @returns {Topic} */
-        function create(level, title, parentIds) {
-          const titleHash = sha256(titleKey(title));
-          if (findTitle.get(...keys, level, titleHash)) throw new CoreError("moc_title_conflict");
-          const id = randomUUID();
-          const canonical = titleKey(title);
-          const rows = ordered.all(...keys);
-          const following = rows.find(row => typeof row.title === "string" && compareUtf8(titleKey(row.title), canonical) > 0);
-          const order = following?.wire_order ?? Number(rows.at(-1)?.wire_order ?? 0) + 1;
-          shift.run(...keys, order);
-          addTopic.run(...keys, id, level, title, titleHash, order, JSON.stringify(parentIds));
-          created.add(id);
-          for (const parentId of parentIds) affected.add(parentId);
-          for (const guard of guards) addSource.run(...keys, id, guard.memoryId, plans.get(guard.memoryId)?.revision ?? guard.revision);
-          return { id, level, title, parentIds };
-        }
-        const l2s = new Map([...newL2].map(([key, plan]) => [key, create("L2", plan.title, [])]));
-        const l1s = new Map([...newL1].map(([key, plan]) => [key, create("L1", plan.title, [
-          ...plan.parentL2Ids, ...[...plan.newParentKeys].map(parent => /** @type {Topic} */ (l2s.get(parent)).id),
-        ])]));
-        const createdTopics = [...l2s.values(), ...l1s.values()];
-        const placed = items.map(({ memoryId, parentIds, newL1 }) => ({
-          memoryId, topicIds: newL1 ? [...parentIds, /** @type {Topic} */ (l1s.get(titleKey(newL1.title))).id] : parentIds,
-        }));
+        const titleSources = guards.map(({ memoryId, revision }) => ({ memoryId, revision: plans.get(memoryId)?.revision ?? revision }));
+        const { createdTopics, topicIds } = createTopics(db, scope, items, titleSources);
+        const placed = items.map(item => ({ memoryId: item.memoryId, topicIds: topicIds(item) }));
 
         const putOutcome = db.prepare(`INSERT INTO cairn_topic_outcomes VALUES (?, ?, ?, ?)
           ON CONFLICT (owner_id, namespace_key, memory_id) DO UPDATE SET revision = excluded.revision`);
@@ -360,9 +399,7 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
           }
           if (topicIds.length || previous.size) changed = true;
         }
-        const bump = db.prepare(`UPDATE cairn_topics SET revision = revision + 1, title = CASE WHEN ? THEN NULL ELSE title END
-          WHERE ${exactScope} AND id = ?`);
-        for (const id of affected) if (!created.has(id)) bump.run(Number(retiredTitles.has(id)), ...keys, id);
+        bumpTopics(db, scope, createdTopics, affected, retiredTitles);
         if (changed) index.markDirty(db, tx);
         return { placed, createdTopics };
       });
@@ -468,8 +505,15 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
     dropCard(tx, callerScope) {
       return access(tx, callerScope, write, unavailableCardPlacement);
     },
-    ...(cardVisibility && createTopicCardPlacement(port, index, cardVisibility, now, options,
-      (db, scope) => catalogTopics(db, scope, visibility(db, scope)))),
+    ...(cardVisibility && createTopicCardPlacement(port, index, cardVisibility, now, options, {
+      catalog: (db, scope) => catalogTopics(db, scope, visibility(db, scope)),
+      create(db, scope, items) {
+        checkTopicParents(db, scope, items);
+        const result = createTopics(db, scope, items, []);
+        bumpTopics(db, scope, result.createdTopics, new Set());
+        return result;
+      },
+    })),
   };
 }
 

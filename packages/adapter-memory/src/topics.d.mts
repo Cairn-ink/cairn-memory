@@ -6,7 +6,11 @@ import type { State, createUnitOfWork } from "./unit-of-work.mjs";
 
 export type StoredTopic = Topic & { title: string; sources: Array<{ memoryId: string; revision: Revision }> };
 export type Outcome = { revision: Revision; memberships: Map<string, bigint> };
-export type CardOutcome = { contentHash: string; memberships: Map<string, bigint> };
+export type CardOutcome = {
+  contentHash: string;
+  memberships: Map<string, bigint>;
+  unfiled?: { attempts: number; placedAtMs: number };
+};
 export type Failure = { code: ErrorCode; attempts: number; failedAtMs: number };
 export type TopicState = {
   topics: Map<string, StoredTopic>;

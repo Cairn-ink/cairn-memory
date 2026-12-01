@@ -1,4 +1,6 @@
-import type { PlacementItem } from './proposal.mjs';
+import type { NewPlacementTopic } from './proposal.mjs';
+
+export type TopicCreationItem = { newL1?: NewPlacementTopic } & ({ memoryId: string } | { cardId: string });
 
 interface TopicSources {
   title: string;
@@ -11,5 +13,5 @@ export interface CoalescedTopics {
 }
 
 export function titleKey(title: string): string;
-export function coalesceNewTopics(items: readonly PlacementItem[]): CoalescedTopics;
+export function coalesceNewTopics(items: readonly TopicCreationItem[]): CoalescedTopics;
 export function filingRevision(currentRevision: number, wasFiled: boolean, willBeFiled: boolean): number;

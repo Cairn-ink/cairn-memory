@@ -34,10 +34,23 @@ export function packClassification(model, system, input, deadline) {
   if (fits(input)) return { input, memoriesShortened: 0, catalogItemsOmitted: 0, overflow: false };
   const lengths = input.memories.map((memory) => [...memory.content].length);
   /** @param {number} points @param {number} size */
-  const view = (points, size) => ({ ...input,
-    memories: input.memories.map((memory, index) => lengths[index] <= points ? memory
-      : { ...memory, content: [...memory.content].slice(0, points).join(''), contentShortened: true }),
-    map: input.map.slice(0, size), mapExhausted: input.mapExhausted && size === input.map.length });
+  const view = (points, size) => {
+    const map = input.map.slice(0, size);
+    const shown = size < input.map.length && input.memories.some(({ topicHints }) => topicHints?.length)
+      ? new Set(map.filter((item) => item.type === 'moc').map(({ moc }) => moc.id)) : null;
+    const memories = input.memories.map((memory, index) => {
+      if (lengths[index] > points) {
+        memory = { ...memory, content: [...memory.content].slice(0, points).join(''), contentShortened: true };
+      }
+      if (shown && memory.topicHints) {
+        const { topicHints, ...item } = memory;
+        const retained = topicHints.filter((id) => shown.has(id));
+        return retained.length ? { ...item, topicHints: retained } : item;
+      }
+      return memory;
+    });
+    return { ...input, memories, map, mapExhausted: input.mapExhausted && size === input.map.length };
+  };
   let size = input.map.length;
   if (!fits(view(TEXT_FLOOR, size))) {
     if (!fits(view(TEXT_FLOOR, 0))) {

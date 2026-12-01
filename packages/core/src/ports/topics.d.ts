@@ -1,5 +1,5 @@
 import type { ErrorCode } from "../errors.mjs";
-import type { PlacementProposal } from "../topics/proposal.mjs";
+import type { NewPlacementTopic, PlacementProposal } from "../topics/proposal.mjs";
 import type { Revision, Scope } from "./common.d.ts";
 import type { Tx } from "./unit-of-work.d.ts";
 
@@ -23,9 +23,9 @@ export interface TopicCardGuard {
   contentHash: string;
 }
 
-/** A batch of up to five cards, each with up to three distinct existing L1 parents. */
+/** A batch of up to five cards, each with up to three distinct existing L1 parents and an optional new L1. */
 export interface CardPlacementProposal {
-  items: Array<{ cardId: string; parentIds: string[] }>;
+  items: Array<{ cardId: string; parentIds: string[]; newL1?: NewPlacementTopic }>;
 }
 
 export interface TopicPage {
@@ -84,17 +84,19 @@ export interface TopicStore {
   /** Records the original failure code at each memory's current revision, even if the index has moved.
    * The batch leaves items pending without a receipt when its freshness check or apply detects a moved index. */
   markFailed(tx: Tx, scope: Scope, memoryIds: readonly string[], code: ErrorCode): Promise<void>;
-  /** Oldest unhidden, untombstoned cards in this exact scope, with no outcome at their content hash.
+  /** Oldest unhidden, untombstoned cards in this exact scope with no outcome at their content hash.
    * All linked source memories must be current at their recorded revisions.
    * A stale card is not placed until it is re-routed.
-   * Uses the same retry policy as pending. Limit 1–5. Returns [] without documentCards. */
+   * Uses the same retry delay and cap as pending. Eligible unfiled retries follow new and failed cards.
+   * Limit 1–5. Returns [] without documentCards. */
   pendingCards(tx: Tx, scope: Scope, query: { limit: number }): Promise<TopicCardGuard[]>;
-  /** Atomically replaces memberships at the guarded hashes. A stale index fails with topic_index_moved.
+  /** Atomically creates proposed topics and replaces memberships at the guarded hashes.
+   * A stale index fails with topic_index_moved.
    * An invisible card, changed hash, or parent outside the scope's existing L1 topics fails with revision_conflict.
-   * Reapplying identical memberships is idempotent. An unfiled outcome alone does not advance
-   * the index. A membership change advances it once. */
+   * Reapplying identical filed memberships is idempotent. An unfiled outcome alone does not advance
+   * the index. Topic creation and membership changes advance it once. */
   applyCardPlacement(tx: Tx, scope: Scope, basedOn: { cards: TopicCardGuard[]; indexRevision: number },
-    proposal: CardPlacementProposal): Promise<{ placed: Array<{ cardId: string; topicIds: string[] }> }>;
+    proposal: CardPlacementProposal): Promise<{ placed: Array<{ cardId: string; topicIds: string[] }>; createdTopics: Topic[] }>;
   /** Records the original code at each card's current hash using the same index-move and retry rules as markFailed.
    * When the receipt check excludes a source, source_excluded takes precedence for the excluded card. */
   markCardsFailed(tx: Tx, scope: Scope, cardIds: readonly string[], code: ErrorCode): Promise<void>;

@@ -1,11 +1,11 @@
 import { CoreError, TOPIC_RETRYABLE_CODES, isErrorCode } from "@cairn-ink/core";
 import { contextEpochs } from "./context-read-state.mjs";
 import { cardWhere, decodeCard, readCardGeneration, readCardRow } from "./document-card-rows.mjs";
-import { placementArray, placementBatchLimit, validateLimit } from "./placement-input.mjs";
-import { exactScope, placementPort } from "./placement-visibility.mjs";
+import { cardPlacementInput, placementArray, placementBatchLimit, validateLimit } from "./placement-input.mjs";
+import { placementPort } from "./placement-visibility.mjs";
 import { invalidInput, scopeKey, validateId, writeTime } from "./storage-values.mjs";
 
-/** @import { Scope, Topic, TopicStore, Tx } from "@cairn-ink/core/ports" */
+/** @import { CardPlacementProposal, Scope, Topic, TopicStore, Tx } from "@cairn-ink/core/ports" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @import { CardWrite, Row } from "./document-card-rows.mjs" */
 /** @import { TopicOptions } from "./topics.mjs" */
@@ -15,6 +15,8 @@ import { invalidInput, scopeKey, validateId, writeTime } from "./storage-values.
 /** @typedef {{ id: string, placedAtUs: bigint }} CardMember */
 
 const write = { write: true };
+// An outcome plus this retry row records an unfiled result in the existing tables.
+const unfiledCode = "unfiled";
 
 /** @param {Connection} db @param {Scope} scope @param {string} id */
 export function clearCardPlacement(db, scope, id) {
@@ -71,31 +73,14 @@ export async function visibleCardTopicMembers(rows, visibility) {
   return groups;
 }
 
-/** @param {Parameters<TopicStore["applyCardPlacement"]>[2]} basedOn
- * @param {Parameters<TopicStore["applyCardPlacement"]>[3]} proposal
- */
-function proposalInput({ indexRevision, cards }, proposal) {
-  if (!Number.isSafeInteger(indexRevision) || indexRevision < 0) invalidInput();
-  const guards = new Map(placementArray(cards, placementBatchLimit).map(({ cardId, contentHash }) => {
-    validateId(cardId);
-    if (typeof contentHash !== "string" || !contentHash) invalidInput();
-    return [cardId, contentHash];
-  }));
-  const items = placementArray(proposal.items, placementBatchLimit).map(({ cardId, parentIds }) => {
-    const parents = placementArray(parentIds, 3);
-    for (const id of parents) validateId(id);
-    if (!guards.has(cardId) || new Set(parents).size !== parents.length) invalidInput();
-    return { cardId, topicIds: parents };
-  });
-  if (items.length === 0 || cards.length !== guards.size || guards.size !== items.length ||
-      new Set(items.map(({ cardId }) => cardId)).size !== items.length) invalidInput();
-  return { indexRevision, guards, items };
-}
-
 /** @param {Port} port @param {Index} index @param {CardVisibility} visibility @param {() => number} now
- * @param {TopicOptions} options @param {(db: Connection, scope: Scope) => Topic[]} catalog @returns {CardPlacement}
+ * @param {TopicOptions} options
+ * @param {{catalog(db: Connection, scope: Scope): Topic[],
+ *   create(db: Connection, scope: Scope, items: CardPlacementProposal["items"]): {
+ *     createdTopics: Topic[], topicIds(item: CardPlacementProposal["items"][number]): string[],
+ *   }}} topics @returns {CardPlacement}
  */
-export function createTopicCardPlacement(port, index, visibility, now, { topicRetryAfterMs = 3_600_000, topicMaxAttempts = 3 }, catalog) {
+export function createTopicCardPlacement(port, index, visibility, now, { topicRetryAfterMs = 3_600_000, topicMaxAttempts = 3 }, { catalog, create }) {
   const access = placementPort(port);
 
   /** @param {Connection} db @param {Scope} scope */
@@ -141,13 +126,15 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
             f.code, f.attempts, f.failed_at_ms FROM cairn_document_cards c
           LEFT JOIN cairn_document_card_failures f ON f.owner_id = c.owner_id AND f.namespace_key = c.namespace_key
             AND f.card_id = c.id AND f.content_hash = c.content_hash
-          WHERE c.owner_id = ? AND c.namespace_key = ? AND c.state = 'active' AND NOT EXISTS (
-            SELECT 1 FROM cairn_document_card_outcomes o WHERE o.owner_id = c.owner_id AND o.namespace_key = c.namespace_key
-              AND o.card_id = c.id AND o.content_hash = c.content_hash)
-          ORDER BY c.created_at_ms, c.id`).all(...scopeKey(scope));
+          LEFT JOIN cairn_document_card_outcomes o ON o.owner_id = c.owner_id AND o.namespace_key = c.namespace_key
+            AND o.card_id = c.id AND o.content_hash = c.content_hash
+          WHERE c.owner_id = ? AND c.namespace_key = ? AND c.state = 'active'
+            AND (o.card_id IS NULL OR f.code = ?)
+          ORDER BY o.card_id IS NOT NULL, c.created_at_ms, c.id`).all(...scopeKey(scope), unfiledCode);
+        let nowMs;
         return rows.flatMap(row => {
-          if (row.code !== null && (!isErrorCode(row.code) || !TOPIC_RETRYABLE_CODES.includes(row.code) ||
-              Number(row.attempts) >= topicMaxAttempts || now() - Number(row.failed_at_ms) < topicRetryAfterMs)) return [];
+          if (row.code !== null && ((row.code !== unfiledCode && (!isErrorCode(row.code) || !TOPIC_RETRYABLE_CODES.includes(row.code))) ||
+              Number(row.attempts) >= topicMaxAttempts || (nowMs ??= now()) - Number(row.failed_at_ms) < topicRetryAfterMs)) return [];
           return load(row) ?? [];
         });
       });
@@ -162,15 +149,12 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
 
     async applyCardPlacement(tx, callerScope, basedOn, proposal) {
       const snapshot = await access(tx, callerScope, write, (db, scope) => {
-        const { indexRevision, guards, items } = proposalInput(basedOn, proposal);
+        const { indexRevision, guards, items } = cardPlacementInput(basedOn, proposal);
         if (indexRevision !== index.start(db, tx)) throw new CoreError("topic_index_moved");
         const load = cardReader(db, scope, visibility);
-        const parents = db.prepare(`SELECT level FROM cairn_topics WHERE ${exactScope} AND id = ?`);
-        const keys = scopeKey(scope);
-        const evidence = items.map(({ cardId, topicIds }) => {
+        const evidence = items.map(({ cardId }) => {
           const candidate = load(readCardRow(db, scope, cardId));
-          if (!candidate || candidate.card.contentHash !== guards.get(cardId) ||
-              topicIds.some(id => parents.get(...keys, id)?.level !== "L1")) throw new CoreError("revision_conflict");
+          if (!candidate || candidate.card.contentHash !== guards.get(cardId)) throw new CoreError("revision_conflict");
           return candidate;
         });
         return { scope, items, evidence, indexRevision: index.current(db, tx), version: visibilityStamp(db, scope) };
@@ -182,24 +166,35 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
         if (indexRevision !== index.current(db, tx)) throw new CoreError("topic_index_moved");
         if (verified.includes(false) || version !== visibilityStamp(db, scope)) throw new CoreError("revision_conflict");
         const keys = scopeKey(scope);
+        const { createdTopics, topicIds } = create(db, scope, items);
+        const placed = items.map(item => ({ cardId: item.cardId, topicIds: topicIds(item) }));
         const put = db.prepare(`INSERT INTO cairn_document_card_outcomes VALUES (?, ?, ?, ?)
           ON CONFLICT (owner_id, namespace_key, card_id) DO UPDATE SET content_hash = excluded.content_hash`);
+        const unfiled = db.prepare(`INSERT INTO cairn_document_card_failures VALUES (?, ?, ?, ?, ?, 1, ?)
+          ON CONFLICT (owner_id, namespace_key, card_id) DO UPDATE SET
+            attempts = CASE WHEN content_hash = excluded.content_hash AND code = excluded.code
+              THEN min(attempts + 1, ?) ELSE 1 END,
+            content_hash = excluded.content_hash, code = excluded.code, failed_at_ms = excluded.failed_at_ms`);
+        const clearRetry = db.prepare(`DELETE FROM cairn_document_card_failures WHERE ${cardWhere}`);
         const memberships = db.prepare(`SELECT topic_id, CAST(placed_at_us AS TEXT) AS time
           FROM cairn_document_card_memberships WHERE ${cardWhere}`);
         const remove = db.prepare(`DELETE FROM cairn_document_card_memberships WHERE ${cardWhere}`);
         const add = db.prepare("INSERT INTO cairn_document_card_memberships VALUES (?, ?, ?, ?, ?)");
-        let changed = false, placedAtUs;
-        for (const [i, { cardId, topicIds }] of items.entries()) {
+        let changed = createdTopics.length > 0, time;
+        for (const [i, { cardId, topicIds }] of placed.entries()) {
           const previous = new Map(memberships.all(...keys, cardId)
             .map(({ topic_id, time }) => [String(topic_id), BigInt(String(time))]));
-          put.run(...keys, cardId, evidence[i].card.contentHash);
+          const { contentHash } = evidence[i].card;
+          put.run(...keys, cardId, contentHash);
+          if (topicIds.length) clearRetry.run(...keys, cardId);
+          else unfiled.run(...keys, cardId, contentHash, unfiledCode, (time ??= writeTime(now())).updatedAtMs, topicMaxAttempts);
           if (topicIds.length === previous.size && topicIds.every(id => previous.has(id))) continue;
           remove.run(...keys, cardId);
-          for (const id of topicIds) add.run(...keys, cardId, id, previous.get(id) ?? (placedAtUs ??= writeTime(now()).updatedAtUs));
+          for (const id of topicIds) add.run(...keys, cardId, id, previous.get(id) ?? (time ??= writeTime(now())).updatedAtUs);
           changed = true;
         }
         if (changed) index.advanceDerived(db, tx);
-        return { placed: items };
+        return { placed, createdTopics };
       });
     },
 
@@ -212,11 +207,12 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
         const put = db.prepare(`INSERT INTO cairn_document_card_failures VALUES (?, ?, ?, ?, ?, 1, ?)
           ON CONFLICT (owner_id, namespace_key, card_id) DO UPDATE SET
             attempts = CASE WHEN content_hash = excluded.content_hash THEN attempts + 1 ELSE 1 END,
-            content_hash = excluded.content_hash, code = excluded.code, failed_at_ms = excluded.failed_at_ms`);
+            content_hash = excluded.content_hash, code = excluded.code, failed_at_ms = excluded.failed_at_ms
+          WHERE content_hash <> excluded.content_hash OR code <> ?`);
         let failedAtMs;
         for (const id of new Set(batch)) {
           const row = readCardRow(db, scope, id);
-          if (row?.state === "active") put.run(...keys, id, row.content_hash, code, failedAtMs ??= now());
+          if (row?.state === "active") put.run(...keys, id, row.content_hash, code, failedAtMs ??= now(), unfiledCode);
         }
       });
     },
