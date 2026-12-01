@@ -125,14 +125,20 @@ function signLegacyExact(text, key, prefix) {
   return sign(key.signingKey, prefix + text).then(toHex);
 }
 
-/** @param {string} text @param {(text: string) => Promise<string>} mac */
-async function signShingles(text, mac) {
-  const points = Array.from(text);
+/** @param {string} text @param {ReadonlySet<string>} [allowed] */
+export function shingleGrams(text, allowed) {
+  // Legacy JSON can contain lone surrogates. Match the replacement used by TextEncoder.
+  const points = Array.from(allowed ? /** @type {string & {toWellFormed(): string}} */ (text).toWellFormed() : text);
   const grams = new Set();
   for (let index = 0; index + 4 <= points.length; index++) {
-    grams.add(points.slice(index, index + 4).join(""));
+    const gram = points.slice(index, index + 4).join("");
+    if (!allowed || allowed.has(gram)) grams.add(gram);
   }
+  return grams;
+}
 
+/** @param {Iterable<string>} grams @param {(text: string) => Promise<string>} mac */
+async function signGrams(grams, mac) {
   const unique = [...grams];
   const shingles = [];
   for (let start = 0; start < unique.length; start += 128) {
@@ -142,11 +148,26 @@ async function signShingles(text, mac) {
   return shingles;
 }
 
+/** @param {string} text @param {(text: string) => Promise<string>} mac */
+function signShingles(text, mac) {
+  return signGrams(shingleGrams(text), mac);
+}
+
 /** @param {string} text @param {FingerprintKey} key @param {FingerprintLabels} labels */
 export async function legacyExactMac(text, key, labels) {
   const { legacyExactPrefix } = validateFingerprintLabels(labels);
   try {
     return await signLegacyExact(normalizeForHash(text), key, legacyExactPrefix);
+  } catch {
+    throw new CoreError("fingerprint_unavailable");
+  }
+}
+
+/** @param {Iterable<string>} grams @param {FingerprintKey} key @param {FingerprintLabels} labels */
+export async function signShingleGrams(grams, key, labels) {
+  validateFingerprintLabels(labels);
+  try {
+    return await signGrams(grams, gram => sign(key.signingKey, gram).then(toHex));
   } catch {
     throw new CoreError("fingerprint_unavailable");
   }

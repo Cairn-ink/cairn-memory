@@ -29,6 +29,10 @@ export declare function userFingerprintKey(secret: string | null, userId: string
 export declare function legacyExactMac(text: string, key: FingerprintKey, labels: FingerprintLabels): Promise<string>;
 /** Signs raw shingles with the key derived using the supplied labels. */
 export declare function passageShingles(text: string, key: FingerprintKey, labels: FingerprintLabels): Promise<string[]>;
+/** @internal Extracts unique four-code-point grams from a normalized spelling. */
+export declare function shingleGrams(text: string, allowed?: ReadonlySet<string>): Set<string>;
+/** @internal Signs already extracted grams without normalizing them again. */
+export declare function signShingleGrams(grams: Iterable<string>, key: FingerprintKey, labels: FingerprintLabels): Promise<string[]>;
 export declare function fingerprintLegacyCapture(text: string, key: FingerprintKey, labels: FingerprintLabels): Promise<LegacyCaptureFingerprint>;
 
 /** @internal Hashes the supplied bytes or UTF-8 text without normalization. */

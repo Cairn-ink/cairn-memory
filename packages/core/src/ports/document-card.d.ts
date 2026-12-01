@@ -1,5 +1,6 @@
 import type { DocumentSentence, DocumentVector } from "../routing/index.mjs";
 import type { DocumentCardVisibilityInput } from "../routing/visibility.mjs";
+import type { ForgetFactTexts } from "./privacy.d.ts";
 import type { ItemRef, Revision, Scope } from "./common.d.ts";
 import type { ContextReadSet } from "./host.d.ts";
 import type { LexicalCandidates, RetrievalScope, VectorCandidates } from "./retrieval.d.ts";
@@ -158,7 +159,7 @@ export interface DocumentCardStore<Card extends StoredDocumentCardRecord = Docum
    * returned by the action's writes, including replays of an existing incarnation.
    */
   listForPurge?(tx: Tx, scope: Scope, selectors?: readonly DocumentCardHideSelector[],
-    action?: { actionId: string; factIds: readonly string[] }): Promise<Array<{
+    action?: { actionId: string; factIds: readonly string[]; forgetTexts?: ForgetFactTexts }): Promise<Array<{
     cardId: string;
     /** Null when a selector matched only an amendment. */
     input: DocumentCardVisibilityInput | null;

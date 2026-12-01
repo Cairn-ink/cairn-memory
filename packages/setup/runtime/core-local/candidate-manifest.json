@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-cd478dc235870b2db489472b869620a2f940753eb40635e75a94b05f8939f907",
+  "engineId": "core-local-v1-fcddad0b2c0416377ad8e2ceaa6fafba8224d4d0f8b6576e7308854190128a2c",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2967241,
-    "sha256": "27f7aca7e533d5da339fc3c014053eb049aed4a57601abe7d7db7cb712de1dcf"
+    "bytes": 2967618,
+    "sha256": "1432e848983e2b843b5606f83cc5581801e7d249280268e2ef97779b805384be"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -118,7 +118,7 @@
     "packages/core/src/memory-policy/index.mjs": "6569497958bd1780be5f76774c3c6e62af148653a42540da63c88b8c8e3cb069",
     "packages/core/src/memory-policy/relation-limits.mjs": "152d392195ba92bd24808333a89d61aaaf9dec1a27066db6cad8b16bf20af3b7",
     "packages/core/src/privacy/fact-match.mjs": "583c02cee1361445cd00dd3e48fc5cbcb24c46ff19491bca387e0a8829e08523",
-    "packages/core/src/privacy/fingerprint.mjs": "e602848ae3f8456ec8a581730b8b8fc695ee4173dc0e1282c1b71aecf1f94961",
+    "packages/core/src/privacy/fingerprint.mjs": "495836c3eee04e0b531137c21b9fc7b86dd6f57ff3295deb843a25b12f15fc07",
     "packages/core/src/privacy/forget-steps.mjs": "404cb33d80def660424d7ae312f548eca76ebefd6cb73eeb14ab75a40776db3f",
     "packages/core/src/privacy/legacy-passages.mjs": "79e5f75bdc0e33e14d782ce97e133d7f2aa8ba3b2ce2a89a96d2153cca86d22f",
     "packages/core/src/privacy/pause.mjs": "02b0f7615a67fda1f80ef499c490726f61ef050d3854c390526a71dcb6b3c830",
@@ -167,7 +167,7 @@
     "packages/core/src/service/context-read.mjs": "8aa6471f569078c344ad83af49ab688d005d5ae31a3f46481bef18378f9c4a22",
     "packages/core/src/service/entry.mjs": "55cecfc6216cfddc02d4157358d75a5018c4e35c1e09066c5862005d6e78b21f",
     "packages/core/src/service/find.mjs": "096d154a47a0529868c395d7b755a6aca5afa8d77c06ef03dcf96ce1785753ed",
-    "packages/core/src/service/forget.mjs": "1c9fea86df736ca3e68f5f52d2f6db7f6ba65cce8b6b6d20818033dc7519708a",
+    "packages/core/src/service/forget.mjs": "2ee7112e64c820c965c2921759089a23d0c6c6540f6f9eb4fcf67abc56495c02",
     "packages/core/src/service/import.mjs": "19cd49e44821c095e612f5897b14503806abb34cb2b4e9053c6504bdb81c3c2f",
     "packages/core/src/service/index.mjs": "960c3dc36505c6c35bcc6e790d39a13e9500f505399bcd49997ed17cc64a0e2f",
     "packages/core/src/service/inspect-cursor.mjs": "48eb7c4b2e261606d522b10b7fea98b3ed21de0c97ef8485d3a7db9d0403b19c",

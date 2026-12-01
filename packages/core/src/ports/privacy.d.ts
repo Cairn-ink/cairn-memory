@@ -25,6 +25,9 @@ export interface SuppressionSnapshot {
   passages: Array<StoredFact<Extract<SuppressionFact, { kind: "text" }>>>;
 }
 
+/** Transient source text for facts written by the current forget, keyed by fact ID. */
+export type ForgetFactTexts = ReadonlyMap<string, string>;
+
 export interface SuppressionStore {
   /**
    * Writes a fact into its slot (the store's natural key for the fact's target + kind + mode).
@@ -32,7 +35,10 @@ export interface SuppressionStore {
    * created:false. Different incarnation in the slot → throws fact_conflict (tx rolls back).
    * A new fact advances the owner epoch by exactly 1.
    */
-  writeFact(tx: Tx, fact: SuppressionFact, incarnation: string): Promise<{ factId: string; epoch: bigint; createdAtMs: number; created: boolean }>;
+  writeFact(tx: Tx, fact: SuppressionFact, incarnation: string, options?: {
+    /** In-memory source of a newly built keyed forget fact. Use only for the write's scan. */
+    forgetText?: string;
+  }): Promise<{ factId: string; epoch: bigint; createdAtMs: number; created: boolean }>;
   /**
    * For capture, returns live text facts with their shingle evidence, in `passages`,
    * filtered only by owner/namespace and by a definite false from core's own capture matcher.
@@ -100,6 +106,7 @@ export interface RawStore {
   eraseSessions(tx: Tx, scope: Scope, closure: ProvenClosure, options?: RawPurgeOptions): Promise<RawPurgeResult>;
   /** Deletes withheld Raw rows, blanks withheld ledger messages, and tombstones bound card and amendment payloads. */
   purgeWithheld(tx: Tx, scope: Scope, facts: ReadonlyArray<StoredFact>, options?: RawPurgeOptions & {
+    forgetTexts?: ForgetFactTexts;
     /** Report the source binding of each deleted Raw row inside the write. */
     onDelete?: (source: import("./document-card.d.ts").DocumentCardSourceMessage) => void;
   }): Promise<RawPurgeResult>;

@@ -375,7 +375,8 @@ export function createPostgresDocumentCardStore(options = {}) {
     async listForPurge(tx, scope, selectors, action) {
       const owner = personalOwner(tx, scope);
       const selection = selectors === undefined ? undefined : copyArray(selectors).map(copySelector);
-      const evidence = { actionId: action?.actionId ?? "", factIds: action?.factIds.slice() ?? [] };
+      const evidence = { actionId: action?.actionId ?? "", factIds: action?.factIds.slice() ?? [],
+        forgetTexts: action?.forgetTexts };
       return runOperation(tx, async query => {
         const affected = await selectAffected(query, owner, selection, { purge: true });
         const reader = visibility(query, { owner, namespace: null }, evidence);
