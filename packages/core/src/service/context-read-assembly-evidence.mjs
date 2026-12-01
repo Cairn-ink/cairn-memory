@@ -4,13 +4,14 @@ import { ledgerRowDeliverable, ledgerRowInRange, ledgerRowKey, parseWindow, read
 import { weekStart, yearStart } from "../ledger/window.mjs";
 import { documentCardAmendmentVisible, selectVisibleAmendmentsForRead } from "../routing/amendment-read.mjs";
 import { compareUtf8 } from "../utf8.mjs";
-import { assertContextVisible, contextCardVerdict, hasContextCardLoader, legacyContextCard, qualifyEvidence } from "./context-read-evidence.mjs";
+import { assertContextVisible, contextCardVerdict, hasContextCardLoader, legacyContextCard, linkedContextCard, qualifyEvidence } from "./context-read-evidence.mjs";
 import { canonicalGenerations, checkRow, evidenceFence, fetchResponseBytes, snapshotRefs } from "./context-read-fetch.mjs";
-import { COMPACT_MEMORY_REPRESENTATION, FETCH_RESPONSE_MAX_BYTES, itemRef, namespaceSlot, readSetBinding } from "./context-read-input.mjs";
+import { assemblyRefKey, COMPACT_CONTEXT_REPRESENTATION, FETCH_RESPONSE_MAX_BYTES, itemRef, namespaceSlot, readSetBinding } from "./context-read-input.mjs";
 import { readTokenSigner } from "./context-read-tokens.mjs";
 
-/** @import { ContextEvidenceRow, ContextLedgerDigest, ContextLedgerErrorStage, ContextMemoryRef, ContextRawTurn, ContextReadRef,
-  ContextReadSelection, ContextReadSet, ContextReadStore, DocumentCardAmendment, MemoryStore, QuantityLedgerRow,
+/** @import { ContextCompactRepresentation, ContextEvidenceRow, ContextLedgerDigest, ContextLedgerErrorStage,
+  ContextMemoryRef, ContextRawTurn, ContextReadRef, ContextReadSelection, ContextReadSet, ContextReadStore,
+  DocumentCardAmendment, DocumentCardStore, MemoryStore, QuantityLedgerRow,
   QuantityLedgerStore, ReadContractStorage, StoredDocumentCardRecord, Tx, VisibilityFence } from "../ports/index.d.ts" */
 /** @import { LedgerMemoryState, LedgerReadState } from "../ledger/index.mjs" */
 /** @import { LedgerLine, LedgerPlan } from "../ledger/digest.mjs" */
@@ -163,8 +164,8 @@ async function readLedgerDigest(store, memories, ledger, fence, tx, signer, read
 }
 
 /** @param {ContextEvidenceRow} row @param {Signer} signer @param {boolean} lineageEnabled
- * @param {readonly ReadAmendment[]} amendments @param {boolean} documentCard */
-async function qualifyForAssembly(row, signer, lineageEnabled, amendments, documentCard) {
+ * @param {readonly ReadAmendment[]} amendments @param {boolean} documentCard @param {number | null} [cardDate] */
+async function qualifyForAssembly(row, signer, lineageEnabled, amendments, documentCard, cardDate) {
   const item = await qualifyEvidence(row, signer);
   const receipts = row.type === "memory" && item.type === "memory" && item.provenance.sourceAccess === "available"
     ? item.provenance.sources.map(source => row.receipts.find(receipt => receipt.id === source.receiptId))
@@ -172,19 +173,78 @@ async function qualifyForAssembly(row, signer, lineageEnabled, amendments, docum
   const sources = receipts.flatMap(receipt => receipt ? [receipt] : []);
   // Keep the public fetch fence replayable. The assembly-only witness also
   // protects the event times and lineage carried by those qualified receipts.
-  return { item, sources, amendments, documentCard, fence: await evidenceFence(signer, item, row, lineageEnabled),
+  return { item, sources, amendments, documentCard, cardDate, fence: await evidenceFence(signer, item, row, lineageEnabled),
     witness: JSON.stringify(sources.map(({ id, occurredAtMs, sourceTimesMs, rawTurns }) =>
-      [id, occurredAtMs, sourceTimesMs, rawTurns])) + JSON.stringify(amendments) };
+      [id, occurredAtMs, sourceTimesMs, rawTurns])) + JSON.stringify(amendments) + (cardDate === undefined ? "" : JSON.stringify(cardDate)) };
 }
 
 /** @typedef {Awaited<ReturnType<typeof qualifyForAssembly>>} AssemblyEvidence */
+/** @typedef {Map<string, AssemblyEvidence[]>} LinkedCards */
+const linkedTypes = /** @type {const} */ (["memory", "card"]);
+
+/** @param {DocumentCardStore<StoredDocumentCardRecord>} cards @param {ContextReadStore} store @param {VisibilityFence} fence
+ * @param {Tx} tx @param {Signer} signer @param {ContextReadSet} readSet @param {readonly ContextReadRef[]} refs
+ * @param {() => void} active */
+async function hydrateLinkedCards(cards, store, fence, tx, signer, readSet, refs, active) {
+  /** @type {LinkedCards} */
+  const linkedCards = new Map();
+  /** @type {Generations | undefined} */
+  let cardState;
+  for (const [slot, namespace] of readSet.namespaces.entries()) {
+    active();
+    const scope = { owner: readSet.owner, namespace };
+    const memories = new Map(refs.filter(ref => ref.type === "memory" && namespaceSlot(readSet, ref.scope) === slot)
+      .map(ref => [ref.id, ref]));
+    if (!memories.size || typeof cards.cardsForMemories !== "function") continue;
+    const links = await cards.cardsForMemories(tx, scope, [...memories.keys()]);
+    active();
+    /** @type {Map<string, Set<string>>} */
+    const byCard = new Map();
+    for (const { memoryId, cardId } of links) {
+      if (!memories.has(memoryId)) continue;
+      const ids = byCard.get(cardId) ?? new Set();
+      ids.add(memoryId);
+      byCard.set(cardId, ids);
+    }
+    // Evidence resolves the current qualified revisions for these IDs.
+    const requested = [...byCard.keys()].sort(compareUtf8).map(id =>
+      ({ type: /** @type {const} */ ("card"), scope, id, revision: 1, bodyRevision: 1 }));
+    if (!requested.length) continue;
+    active();
+    const rows = structuredClone(await store.evidence(tx, readSet, requested, "current"));
+    for (const [i, { id }] of requested.entries()) {
+      active();
+      const row = rows[i];
+      if (row?.type !== "card" || row.item.ref.id !== id || namespaceSlot(readSet, row.item.ref.scope) !== slot) continue;
+      cardState ??= await store.snapshotState(tx, readSet, linkedTypes);
+      active();
+      const lineage = cardState[slot]?.lineage !== undefined;
+      const card = await linkedContextCard(cards, store, fence, tx, readSet, row, lineage, active);
+      active();
+      if (!card) continue;
+      const evidence = await qualifyForAssembly(row, signer, lineage, [], true, card.date);
+      active();
+      for (const source of card.sourceMemories) {
+        const memory = memories.get(source.id);
+        if (!memory || memory.revision !== source.revision || !byCard.get(id)?.has(source.id)) continue;
+        const key = assemblyRefKey(memory);
+        const linked = linkedCards.get(key) ?? [];
+        linked.push(evidence);
+        linkedCards.set(key, linked);
+      }
+    }
+  }
+  return { linkedCards, cardState };
+}
+
 /** @param {Pick<ReadContractStorage<StoredDocumentCardRecord>, "contextRead" | "uow" | "fence" | "documentCards" |
  * "quantityLedger"> & { memories?: Pick<MemoryStore, "readRevision"> }} storage */
 export function fetchForAssembly({ contextRead: store, uow, fence, documentCards, memories, quantityLedger }) {
   const cardsEnabled = hasContextCardLoader(documentCards);
   /** @param {ContextReadSet} readSet @param {ContextReadSelection} selection @param {Generations} observed
-   * @param {readonly ContextReadRef[]} refs @param {LedgerRequest} [ledgerRequest] @param {boolean} [compact] */
-  return async (readSet, { intent, types }, observed, refs, ledgerRequest, compact = false) => {
+   * @param {readonly ContextReadRef[]} refs @param {LedgerRequest} [ledgerRequest]
+   * @param {ContextCompactRepresentation} [representation] */
+  return async (readSet, { intent, types }, observed, refs, ledgerRequest, representation) => {
     if (!store) throw new CoreError("capability_unavailable");
     const readStore = store;
     /** @param {Tx} tx @param {Signer} signer @param {LedgerAttempt} attempt
@@ -192,6 +252,8 @@ export function fetchForAssembly({ contextRead: store, uow, fence, documentCards
     const ledgerFor = (tx, signer, attempt, includeCalendar, check) => ledgerRequest && quantityLedger && memories
       ? readLedgerDigest(readStore, memories, quantityLedger, fence, tx, signer, readSet, ledgerRequest, attempt, includeCalendar, check) : null;
     const cards = types.includes("card");
+    const compact = representation !== undefined;
+    const linked = representation === COMPACT_CONTEXT_REPRESENTATION;
     const expected = canonicalGenerations(observed, cards);
     /** @param {Tx} tx */
     async function checkState(tx) {
@@ -200,15 +262,19 @@ export function fetchForAssembly({ contextRead: store, uow, fence, documentCards
         throw new CoreError("snapshot_stale");
       }
     }
-    /** @param {Tx} tx @param {Signer} signer @param {readonly ContextReadRef[]} requested */
-    async function evidence(tx, signer, requested) {
+    /** @param {Tx} tx @param {Signer} signer @param {readonly ContextReadRef[]} requested @param {Generations} [generations] */
+    async function evidence(tx, signer, requested, generations = expected) {
       const rows = requested.length ? structuredClone(await readStore.evidence(tx, readSet, requested, intent)) : [];
       return Promise.all(requested.map(async (ref, i) => {
         const row = rows[i];
         if (!row || checkRow(ref, row)) return null;
         /** @type {ReadAmendment[]} */
         const amendments = [];
-        const lineage = expected[namespaceSlot(readSet, ref.scope)].lineage !== undefined;
+        const lineage = generations[namespaceSlot(readSet, ref.scope)].lineage !== undefined;
+        if (linked && row.type === "card") {
+          const card = await linkedContextCard(documentCards, readStore, fence, tx, readSet, row, lineage);
+          return card ? qualifyForAssembly(row, signer, lineage, [], true, card.date) : null;
+        }
         const legacy = !cardsEnabled && legacyContextCard(row, lineage);
         const documentCard = row.type === "card" && !legacy;
         if (documentCard) {
@@ -240,21 +306,29 @@ export function fetchForAssembly({ contextRead: store, uow, fence, documentCards
       const fenceRefs = cardsEnabled ? refs.filter(ref => ref.type !== "card") : refs;
       const visible = fenceRefs.length ? await fence.assertVisible(tx, selection, fenceRefs.map(itemRef),
         intent === "history" ? "read" : undefined) : [];
-      return { scope, rows: rows.map((row, i) => row?.documentCard || visible.some(({ id, type, namespace }) =>
+      return { scope, signer, rows: rows.map((row, i) => row?.documentCard || visible.some(({ id, type, namespace }) =>
         id === refs[i].id && type === refs[i].type && namespace === refs[i].scope.namespace) ? row : null) };
     });
+    /** @type {Generations | undefined} */
+    let linkedCardState;
     /** @param {readonly AssemblyEvidence[]} selected */
-    const payload = selected => ({
-      v: 1, scope: prepared.scope, intent, refs: snapshotRefs(readSet, selected.map(({ item }) => item.ref)),
-      generations: canonicalGenerations(expected, selected.some(({ item }) => item.type === "card")),
-      access: readSet.accessGenerations, fences: selected.map(row => row.fence),
-      ...(compact && { representation: COMPACT_MEMORY_REPRESENTATION }),
-    });
+    const payload = selected => {
+      const hasCards = selected.some(({ item }) => item.type === "card");
+      return { v: 1, scope: prepared.scope, intent, refs: snapshotRefs(readSet, selected.map(({ item }) => item.ref)),
+        generations: canonicalGenerations(hasCards ? linkedCardState ?? expected : expected, hasCards, linked),
+        access: readSet.accessGenerations, fences: selected.map(row => row.fence),
+        ...(compact && { representation }),
+      };
+    };
     /** @param {Tx} tx @param {Signer} signer @param {readonly AssemblyEvidence[]} selected
      * @param {readonly ContextRawTurn[]} rawTurns */
     async function checkDelivery(tx, signer, selected, rawTurns) {
       const delivered = selected.map(({ item }) => item.ref);
-      const current = await evidence(tx, signer, delivered);
+      const cardState = linked && delivered.some(ref => ref.type === "card")
+        ? await readStore.snapshotState(tx, readSet, linkedTypes) : undefined;
+      if (cardState && (!linkedCardState || JSON.stringify(canonicalGenerations(cardState, true, true)) !==
+          JSON.stringify(canonicalGenerations(linkedCardState, true, true)))) throw new CoreError("snapshot_stale");
+      const current = await evidence(tx, signer, delivered, cardState);
       if (selected.some((row, i) => row.fence !== current[i]?.fence || row.witness !== current[i]?.witness)) {
         throw new CoreError("snapshot_stale");
       }
@@ -278,6 +352,14 @@ export function fetchForAssembly({ contextRead: store, uow, fence, documentCards
     return {
       rows: prepared.rows,
       payload,
+      /** @param {readonly ContextReadRef[]} packedRefs @param {() => void} active */
+      async prepareLinkedCards(packedRefs, active) {
+        if (!linked || typeof documentCards?.cardsForMemories !== "function") return;
+        const { linkedCards, cardState } = await uow.run(readSet.owner, { readOnly: true }, tx =>
+          hydrateLinkedCards(documentCards, readStore, fence, tx, prepared.signer, readSet, packedRefs, active));
+        linkedCardState = cardState;
+        return linkedCards;
+      },
       /** @param {LedgerAttempt} attempt @param {boolean} includeCalendar */
       prepareLedger(attempt, includeCalendar) {
         const { active, ordinary } = attempt;

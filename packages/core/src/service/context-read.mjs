@@ -3,18 +3,18 @@ import { CoreError } from "../errors.mjs";
 import { hasLedgerCue } from "../ledger/terms.mjs";
 import { staleLedger } from "./context-read-assembly-evidence.mjs";
 import { legacyRef, responseBytes, snapshotContextCall } from "./context-read-evidence.mjs";
-import { COMPACT_MEMORY_MAX_ITEMS, COMPACT_MEMORY_REPRESENTATION,
+import { COMPACT_CONTEXT_REPRESENTATION, COMPACT_MEMORY_MAX_ITEMS, COMPACT_MEMORY_REPRESENTATION,
   contextReadSet, CONTEXT_HORIZON, findCandidatesInput } from "./context-read-input.mjs";
-import { fitLedgerDigest, meter, packContext } from "./context-read-pack.mjs";
+import { fitLedgerDigest, meter, packContext, packLinkedCards } from "./context-read-pack.mjs";
 import { prepareItem } from "./context-read-projection.mjs";
 import { packRawContext, readRawChannel } from "./context-read-raw.mjs";
 import { CONTEXT_VERSION } from "./context-read-tokens.mjs";
 import { entry } from "./entry.mjs";
 
-/** @import { CallOptions, ClockAndHash, ContextAssemblyDiagnostics,
+/** @import { CallOptions, ClockAndHash,
   ContextLedgerDiagnostics, ContextLedgerErrorStage, ContextReadError, ContextReadSet,
-  MemoryService, ReadCompactContextInput, ReadContextInput, ReadContractStorage } from "../ports/index.d.ts" */
-/** @import { PackOptions, Projection } from "./context-read-pack.mjs" */
+  MemoryService, ReadCompactContextInput, ReadCompactContextV2Input, ReadContextInput, ReadContractStorage } from "../ports/index.d.ts" */
+/** @import { AssemblyDiagnostics, PackOptions, Projection } from "./context-read-pack.mjs" */
 /** @import { LedgerCheck, LedgerReading, LedgerSelection } from "./context-read-assembly-evidence.mjs" */
 /** @import { KeylessMemoryServiceDeps } from "./index.d.mts" */
 /** @typedef {KeylessMemoryServiceDeps["storage"] & Partial<Pick<ReadContractStorage, "quantityLedger" | "memories">>} KeylessStorage */
@@ -30,6 +30,7 @@ const policies = /** @type {const} */ (["rank-first-whole-v1", "coverage-first-v
 const representations = /** @type {const} */ (["representation-v2-dated", "representation-v2"]);
 const encoder = new TextEncoder();
 const refreshAssembly = new Error("refresh context assembly");
+const stopLinkedCards = new Error("linked card work stopped");
 /** @param {string} text */
 const bytes = text => encoder.encode(text).length;
 // Legacy context-read-assembly.mjs:36–48. Subtract the exact transport
@@ -62,13 +63,16 @@ function readInput(value) {
   if ((policy !== undefined && selectedPolicy === undefined) || (raw !== undefined && typeof raw !== "boolean")) {
     throw new CoreError("invalid_input");
   }
-  const compact = representation === COMPACT_MEMORY_REPRESENTATION;
-  if (compact && (candidate.intent !== "current" || candidate.types.length !== 1 || candidate.types[0] !== "memory" || raw !== false)) {
+  const linked = representation === COMPACT_CONTEXT_REPRESENTATION;
+  const compact = representation === COMPACT_MEMORY_REPRESENTATION || linked;
+  if (compact && (candidate.intent !== "current" || candidate.types[0] !== "memory" ||
+      (!linked && candidate.types.length !== 1) || raw !== false)) {
     throw new CoreError("invalid_input");
   }
   const maxItems = compact ? COMPACT_MEMORY_MAX_ITEMS : CONTEXT_HORIZON;
   return {
-    candidate,
+    candidate: linked ? { ...candidate, types: /** @type {const} */ (["memory"]) } : candidate,
+    includeLinkedCards: linked && candidate.types.includes("card"),
     policy: select(selectedPolicy, policies), representation: compact ? representation : select(representation, representations),
     budget: { maxTokens: integer(limits.maxTokens, 6000, 64, 6000), maxItems: integer(limits.maxItems, maxItems, 1, maxItems) },
     raw: raw ?? true, lexicalOnly: semantic === false,
@@ -122,8 +126,10 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
    * @param {Parameters<typeof find>[3]} embedding @param {OverlappingRaw | undefined} overlappingRaw
    * @param {RollingWitness & { asOfMs: number, candidates: AssemblyCandidates }} [expectedRolling] */
   async function assemble(readSet, input, options, deadline, includeLedger, embedding, overlappingRaw, expectedRolling) {
-    const { candidate, budget, policy, representation, raw, lexicalOnly } = input;
-    const compact = representation === COMPACT_MEMORY_REPRESENTATION;
+    const { candidate, budget, policy, representation, raw, lexicalOnly, includeLinkedCards } = input;
+    const compactRepresentation = representation === COMPACT_MEMORY_REPRESENTATION || representation === COMPACT_CONTEXT_REPRESENTATION
+      ? representation : undefined;
+    const compact = compactRepresentation !== undefined;
     const readRaw = () => readRawChannel(raw ? storage.contextRead?.raw : undefined,
       storage.uow, readSet, candidate.query, lexicalOnly, options, now, deadline, overlappingRaw?.started);
     const pendingRaw = overlappingRaw && (overlappingRaw.result ??= readRaw());
@@ -156,7 +162,8 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
     const ledgerRequest = !compact && includeLedger && storage.capabilities.quantityLedger === true && storage.quantityLedger && storage.memories &&
       candidate.types.includes("memory") && hasLedgerCue(candidate.query)
       ? { query: candidate.query, asOfMs: expectedRolling?.asOfMs ?? clock.nowMs(), calendarReading } : undefined;
-    const evidence = await fetch(readSet, candidate, found.generations, items.map(item => item.ref), ledgerRequest, compact);
+    const evidence = await fetch(readSet, candidate, found.generations, items.map(item => item.ref), ledgerRequest,
+      compactRepresentation);
     const prepared = evidence.rows.flatMap((row, i) => row
       ? [prepareItem(row, readSet, items[i].rank, candidate.intent, candidate.query)] : []);
     let rawCoverage = rawRead.coverage;
@@ -171,7 +178,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
     let compactSnapshotRoom = 0;
 
     /** @param {import("./context-read-pack.mjs").PackDiagnostics} details @param {number} used
-     * @returns {ContextAssemblyDiagnostics} */
+     * @returns {AssemblyDiagnostics} */
     const diagnostics = (details, used) => ({
       version: CONTEXT_VERSION, policy: { id: policy }, representation, counter: COUNTER, items: details.items,
       budget: { ...budget, used }, omitted: { ...details.omitted, unavailable }, dedup: details.dedup,
@@ -179,28 +186,33 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       ...(ledgerDetails && Object.keys(ledgerDetails).length && { ledger: ledgerDetails }),
     });
     /** @type {PackOptions} */
-    const packing = { budget, policy, representation, includeCompactItemRank, now, deadline,
+    const packing = { budget, policy,
+      representation: representation === COMPACT_CONTEXT_REPRESENTATION ? COMPACT_MEMORY_REPRESENTATION : representation,
+      includeCompactItemRank, now, deadline,
       format, count: text => counter.count(text),
       fitsBytes(assembly, text, details, selected) {
         // Bound the mutable diagnostic scalars, including the final clock
         // reading. The snapshot is measured without signing a trial token.
         const bounded = diagnostics(details, budget.maxTokens);
+        const hasLinkedCards = compactRepresentation === COMPACT_CONTEXT_REPRESENTATION && selected.some(item => item.compact.type === "card");
+        // Use the original byte allowance while fixing the memory pack.
+        if (compact && !hasLinkedCards) bounded.representation = COMPACT_MEMORY_REPRESENTATION;
         bounded.omitted.oversized = unitCount;
         bounded.stops = { budget: false, items: false, deadline: false };
         bounded.trace = { timings: { assemblyMs: -0.0000010000000000000002 },
-          counterCalls: rawPacking || packing.ledger ? Number.MAX_SAFE_INTEGER : 2 + 3 * unitCount + 7 * amendmentTrials };
+          counterCalls: rawPacking || packing.ledger || hasLinkedCards ? Number.MAX_SAFE_INTEGER : 2 + 3 * unitCount + 7 * amendmentTrials };
         const snapshotSize = !compact && selected.length
           ? Math.ceil(4 * bytes(JSON.stringify(evidence.payload(selected.map(item => item.evidence)))) / 3) + 44
           : 0;
         const full = responseBytes({ metered: null, diagnostics: { ...bounded, items: bounded.items.map(item => ({ ...item, ref: legacyRef(item.ref) })) }, snapshot: null }) - 8 +
           Math.max(bytes(JSON.stringify(assembly)), bytes(text) - blockOverhead) + (snapshotSize ? snapshotSize + 2 : 4);
         // The final metering check measures the accepted pack with a null snapshot.
-        if (compact) compactSnapshotRoom = MAX_BYTES - full;
+        if (compact && full <= MAX_BYTES) compactSnapshotRoom = MAX_BYTES - full - (representation.length - bounded.representation.length);
         return snapshotSize <= SNAPSHOT_LIMIT && full <= MAX_BYTES;
       } };
-    /** @param {Projection} pack @param {LedgerCheck} [ledgerCheck] */
-    function deliver(pack, ledgerCheck) {
-      return evidence.deliver(pack.selected.map(item => item.evidence), rawPacking ? rawRead.turns : [], options.signal, ledgerCheck);
+    /** @param {Projection} pack @param {AbortSignal | undefined} signal @param {LedgerCheck} [ledgerCheck] */
+    function deliver(pack, signal, ledgerCheck) {
+      return evidence.deliver(pack.selected.map(item => item.evidence), rawPacking ? rawRead.turns : [], signal, ledgerCheck);
     }
     function packEvidence() {
       let packed = rawPacking ? packRawContext(prepared, rawRead, readSet, candidate.query, packing, meter(packing)) : null;
@@ -218,12 +230,33 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
     }
     async function finishOrdinary() {
       let packed = packEvidence();
-      let snapshot = await deliver(packed);
+      let signal = options.signal;
+      if (includeLinkedCards && packed.selected.length && now() < deadline && !signal?.aborted) {
+        const memorySnapshotRoom = compactSnapshotRoom;
+        const active = () => {
+          if (now() >= deadline || signal?.aborted) throw stopLinkedCards;
+        };
+        try {
+          const linkedCards = await evidence.prepareLinkedCards(packed.selected.map(item => item.evidence.item.ref), active);
+          active();
+          if (linkedCards?.size) {
+            const withCards = packLinkedCards(packed, linkedCards, readSet, candidate.query, packing, meter(packing), active);
+            active();
+            packed = withCards;
+          }
+        } catch (error) {
+          if (error !== stopLinkedCards && now() < deadline && !signal?.aborted) throw error;
+          compactSnapshotRoom = memorySnapshotRoom;
+          // Cancellation of optional card work leaves the fixed memory delivery in place.
+          if (signal?.aborted) signal = undefined;
+        }
+      }
+      let snapshot = await deliver(packed, signal);
       if (snapshot === undefined) {
         rawCoverage = "partial";
         rawPacking = false;
         packed = packEvidence();
-        snapshot = await deliver(packed);
+        snapshot = await deliver(packed, signal);
       }
       // A quoted snapshot replaces the four bytes of the null placeholder.
       return { packed, snapshot: typeof snapshot === "string" &&
@@ -315,7 +348,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
         if (!fitted) return;
         const { packed, witness, selection } = fitted;
         packed.diagnostics.trace.counterCalls = counterCalls;
-        const snapshot = await deliver(packed, { witness, selection, calendar, ...attempt }).catch(error => {
+        const snapshot = await deliver(packed, options.signal, { witness, selection, calendar, ...attempt }).catch(error => {
           if (staleSnapshot(error)) {
             if (expectedRolling) throw error;
             refreshRolling = calendar
@@ -344,7 +377,8 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
     }
     return enriched ?? fallback(scannedLedger ? { ledger_digest_omitted: 1 } : {}, {});
   }
-  const run = entry(async (/** @type {ContextReadSet} */ value, /** @type {ReadContextInput | ReadCompactContextInput} */ request,
+  const run = entry(async (/** @type {ContextReadSet} */ value,
+    /** @type {ReadContextInput | ReadCompactContextInput | ReadCompactContextV2Input} */ request,
     /** @type {CallOptions} */ options) => {
     const readSet = contextReadSet(value);
     const input = readInput(request);
@@ -357,7 +391,8 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       const earlyEmbedding = !signal.aborted && started < deadline
         ? startEmbedding?.(readSet, input.candidate, call) : undefined;
       const embedding = earlyEmbedding ?? {};
-      const overlappingRaw = earlyEmbedding && input.representation !== COMPACT_MEMORY_REPRESENTATION ? { started } : undefined;
+      const overlappingRaw = earlyEmbedding && input.representation !== COMPACT_MEMORY_REPRESENTATION &&
+        input.representation !== COMPACT_CONTEXT_REPRESENTATION ? { started } : undefined;
       return await assemble(readSet, input, call, deadline, true, embedding, overlappingRaw).catch(error => {
         if (error !== refreshAssembly) throw error;
         return assemble(readSet, input, call, deadline, false, embedding, overlappingRaw);
@@ -366,7 +401,8 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       controller.abort();
     }
   }, undefined, snapshotContextCall);
-  /** @param {ContextReadSet} readSet @param {ReadContextInput | ReadCompactContextInput} request @param {CallOptions} options */
+  /** @param {ContextReadSet} readSet @param {ReadContextInput | ReadCompactContextInput | ReadCompactContextV2Input} request
+   * @param {CallOptions} options */
   async function readContext(readSet, request, options = {}) {
     const result = await run(readSet, request, options);
     if ("refused" in result) throw result.refused;
@@ -376,7 +412,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
 }
 
 /**
- * @param {{ assembly: Projection["value"], diagnostics: ContextAssemblyDiagnostics, snapshot: string | null }} result
+ * @param {{ assembly: Projection["value"], diagnostics: AssemblyDiagnostics, snapshot: string | null }} result
  * @param {ContextLedgerDiagnostics} counts
  * @param {NonNullable<ContextLedgerDiagnostics["ledger_digest_error"]>} errors
  */
