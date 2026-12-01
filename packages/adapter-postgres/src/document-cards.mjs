@@ -372,6 +372,8 @@ export function createPostgresDocumentCardStore(options = {}) {
       await hideCards(tx, scope, reason, { id: nonempty(id), purge: true });
     },
 
+    acceptsForgetTexts: true,
+
     async listForPurge(tx, scope, selectors, action) {
       const owner = personalOwner(tx, scope);
       const selection = selectors === undefined ? undefined : copyArray(selectors).map(copySelector);

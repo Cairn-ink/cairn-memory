@@ -223,9 +223,13 @@ export function forgetMethod({ storage, clock, config, hooks }) {
       const { fact, incarnation } = await predecessorFact(scope, row, key, clock, "forget");
       const forgetText = fact.kind === "text" && fact.mode === "full" && fact.text.keyId != null && fact.text.shingles != null
         ? row.text : undefined;
-      const { factId, epoch, createdAtMs, created } = await suppressions.writeFact(tx, fact, incarnation,
-        forgetText === undefined ? undefined : { forgetText });
+      // Pass the source text only to ports that use it; other adapters keep their call shape.
+      const { factId, epoch, createdAtMs, created } = forgetText !== undefined && suppressions.acceptsForgetText === true
+        ? await suppressions.writeFact(tx, fact, incarnation, { forgetText })
+        : await suppressions.writeFact(tx, fact, incarnation);
       const forgetTexts = created && forgetText !== undefined ? new Map([[factId, forgetText]]) : undefined;
+      const rawForgetTexts = raw?.acceptsForgetTexts === true ? forgetTexts : undefined;
+      const cardForgetTexts = documentCards?.acceptsForgetTexts === true ? forgetTexts : undefined;
       hookFacts?.push(factReference(fact.kind, { factId, epoch, createdAtMs }));
       const factIds = new Set([factId]);
       if (config?.explicitWindowFence?.enabled === true) {
@@ -263,8 +267,8 @@ export function forgetMethod({ storage, clock, config, hooks }) {
             candidate.incarnation === incarnation && candidate.fact.kind === "text" &&
             candidate.fact.owner === owner && (candidate.fact.namespace ?? null) === namespace);
           if (!stored) throw new CoreError("ineligible");
-          const purgeOptions = assessCardPurge || forgetTexts ? {
-            ...purgeSourceOptions, ...(forgetTexts && { forgetTexts }),
+          const purgeOptions = assessCardPurge || rawForgetTexts ? {
+            ...purgeSourceOptions, ...(rawForgetTexts && { forgetTexts: rawForgetTexts }),
             ...(assessCardPurge && {
               onDelete: (/** @type {DocumentCardSourceMessage} */ source) => { deletedSources.add(sourceBinding(source)); },
             }),
@@ -311,7 +315,7 @@ export function forgetMethod({ storage, clock, config, hooks }) {
         }
         if (assessCardPurge) {
           await purgeWithheldCards(documentCards, tx, scope, deletedSources,
-            { actionId: fact.actionId, factIds: [...factIds], ...(forgetTexts && { forgetTexts }) },
+            { actionId: fact.actionId, factIds: [...factIds], ...(cardForgetTexts && { forgetTexts: cardForgetTexts }) },
             fact.kind === "text" ? undefined : selectors);
         }
       }

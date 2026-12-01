@@ -29,6 +29,8 @@ export interface SuppressionSnapshot {
 export type ForgetFactTexts = ReadonlyMap<string, string>;
 
 export interface SuppressionStore {
+  /** True when writeFact uses the in-memory `forgetText` option. Forget passes the option only then. */
+  readonly acceptsForgetText?: boolean;
   /**
    * Writes a fact into its slot (the store's natural key for the fact's target + kind + mode).
    * Same incarnation already present → returns the original {factId, epoch, createdAtMs},
@@ -101,6 +103,8 @@ type RawPurgeOptions = { includeDeletedSources?: boolean };
 type RawPurgeResult = { rawDeleted: number; ledgerBlanked: number; deletedSources?: readonly RawSourceTuple[] };
 
 export interface RawStore {
+  /** True when purgeWithheld uses the in-memory `forgetTexts` option. Forget passes the option only then. */
+  readonly acceptsForgetTexts?: boolean;
   fenceSession(tx: Tx, scope: Scope, session: { client: string; sessionId: string }): Promise<void>;
   /** Deletes Raw rows and blanks ledger text for a PROVEN closure only, tombstoning bound card and amendment payloads. */
   eraseSessions(tx: Tx, scope: Scope, closure: ProvenClosure, options?: RawPurgeOptions): Promise<RawPurgeResult>;

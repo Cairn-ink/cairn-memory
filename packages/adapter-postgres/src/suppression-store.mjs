@@ -109,6 +109,7 @@ async function epoch(tx, owner) {
 /** @param {SuppressionOptions} [options] @returns {SuppressionStore} */
 export function createPostgresSuppressionStore(options = {}) {
   return {
+    acceptsForgetText: true,
     writeFact: (tx, fact, incarnation, { forgetText } = {}) => writeFact(tx, fact, incarnation, options, forgetText),
     epoch,
     ...createSuppressionReads(options),

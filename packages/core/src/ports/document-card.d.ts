@@ -158,6 +158,8 @@ export interface DocumentCardStore<Card extends StoredDocumentCardRecord = Docum
    * Use only scoped forget facts identified by the supplied fact IDs. These IDs are
    * returned by the action's writes, including replays of an existing incarnation.
    */
+  /** True when listForPurge uses the in-memory `forgetTexts` action field. Forget passes the field only then. */
+  readonly acceptsForgetTexts?: boolean;
   listForPurge?(tx: Tx, scope: Scope, selectors?: readonly DocumentCardHideSelector[],
     action?: { actionId: string; factIds: readonly string[]; forgetTexts?: ForgetFactTexts }): Promise<Array<{
     cardId: string;

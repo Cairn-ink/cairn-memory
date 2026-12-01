@@ -438,6 +438,8 @@ export function createPostgresRawPorts(options) {
       });
     },
 
+    acceptsForgetTexts: true,
+
     purgeWithheld(tx, scope, facts, { includeDeletedSources, forgetTexts } = {}) {
       return pauseLockedWrite(tx, () => {
         const target = rawScope(copyScope(tx, scope));
