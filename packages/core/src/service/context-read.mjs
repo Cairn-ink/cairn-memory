@@ -30,6 +30,7 @@ const policies = /** @type {const} */ (["rank-first-whole-v1", "coverage-first-v
 const representations = /** @type {const} */ (["representation-v2-dated", "representation-v2"]);
 const encoder = new TextEncoder();
 const refreshAssembly = new Error("refresh context assembly");
+const stopLinkedCards = new Error("linked card work stopped");
 /** @param {string} text */
 const bytes = text => encoder.encode(text).length;
 // Legacy context-read-assembly.mjs:36–48. Subtract the exact transport
@@ -162,7 +163,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       candidate.types.includes("memory") && hasLedgerCue(candidate.query)
       ? { query: candidate.query, asOfMs: expectedRolling?.asOfMs ?? clock.nowMs(), calendarReading } : undefined;
     const evidence = await fetch(readSet, candidate, found.generations, items.map(item => item.ref), ledgerRequest,
-      compactRepresentation, includeLinkedCards);
+      compactRepresentation);
     const prepared = evidence.rows.flatMap((row, i) => row
       ? [prepareItem(row, readSet, items[i].rank, candidate.intent, candidate.query)] : []);
     let rawCoverage = rawRead.coverage;
@@ -209,18 +210,16 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
         if (compact && full <= MAX_BYTES) compactSnapshotRoom = MAX_BYTES - full - (representation.length - bounded.representation.length);
         return snapshotSize <= SNAPSHOT_LIMIT && full <= MAX_BYTES;
       } };
-    /** @param {Projection} pack @param {LedgerCheck} [ledgerCheck] */
-    function deliver(pack, ledgerCheck) {
-      return evidence.deliver(pack.selected.map(item => item.evidence), rawPacking ? rawRead.turns : [], options.signal, ledgerCheck);
+    /** @param {Projection} pack @param {AbortSignal | undefined} signal @param {LedgerCheck} [ledgerCheck] */
+    function deliver(pack, signal, ledgerCheck) {
+      return evidence.deliver(pack.selected.map(item => item.evidence), rawPacking ? rawRead.turns : [], signal, ledgerCheck);
     }
     function packEvidence() {
       let packed = rawPacking ? packRawContext(prepared, rawRead, readSet, candidate.query, packing, meter(packing)) : null;
       if (!packed) {
         if (rawPacking) rawCoverage = "partial";
         rawPacking = false;
-        const metering = meter(packing);
-        packed = packContext(prepared, packing, metering);
-        if (evidence.linkedCards?.size) packed = packLinkedCards(packed, evidence.linkedCards, readSet, candidate.query, packing, metering);
+        packed = packContext(prepared, packing, meter(packing));
       }
       packed.diagnostics.stops.deadline ||= now() >= deadline;
       return packed;
@@ -231,12 +230,33 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
     }
     async function finishOrdinary() {
       let packed = packEvidence();
-      let snapshot = await deliver(packed);
+      let signal = options.signal;
+      if (includeLinkedCards && packed.selected.length && now() < deadline && !signal?.aborted) {
+        const memorySnapshotRoom = compactSnapshotRoom;
+        const active = () => {
+          if (now() >= deadline || signal?.aborted) throw stopLinkedCards;
+        };
+        try {
+          const linkedCards = await evidence.prepareLinkedCards(packed.selected.map(item => item.evidence.item.ref), active);
+          active();
+          if (linkedCards?.size) {
+            const withCards = packLinkedCards(packed, linkedCards, readSet, candidate.query, packing, meter(packing), active);
+            active();
+            packed = withCards;
+          }
+        } catch (error) {
+          if (error !== stopLinkedCards && now() < deadline && !signal?.aborted) throw error;
+          compactSnapshotRoom = memorySnapshotRoom;
+          // Cancellation of optional card work leaves the fixed memory delivery in place.
+          if (signal?.aborted) signal = undefined;
+        }
+      }
+      let snapshot = await deliver(packed, signal);
       if (snapshot === undefined) {
         rawCoverage = "partial";
         rawPacking = false;
         packed = packEvidence();
-        snapshot = await deliver(packed);
+        snapshot = await deliver(packed, signal);
       }
       // A quoted snapshot replaces the four bytes of the null placeholder.
       return { packed, snapshot: typeof snapshot === "string" &&
@@ -328,7 +348,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
         if (!fitted) return;
         const { packed, witness, selection } = fitted;
         packed.diagnostics.trace.counterCalls = counterCalls;
-        const snapshot = await deliver(packed, { witness, selection, calendar, ...attempt }).catch(error => {
+        const snapshot = await deliver(packed, options.signal, { witness, selection, calendar, ...attempt }).catch(error => {
           if (staleSnapshot(error)) {
             if (expectedRolling) throw error;
             refreshRolling = calendar

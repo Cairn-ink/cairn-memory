@@ -29,9 +29,9 @@ const LINKED_CARD_TOKENS = 3000;
 
 /** @param {Projection & { used: number, diagnostics: PackDiagnostics }} packed
  * @param {LinkedCards} linkedCards @param {ContextReadSet} readSet @param {string} query
- * @param {PackOptions} options @param {ReturnType<typeof meter>} metering */
-export function packLinkedCards(packed, linkedCards, readSet, query, { fitsBytes, includeCompactItemRank }, metering) {
-  const { block, expired, tokens, trace } = metering;
+ * @param {PackOptions} options @param {ReturnType<typeof meter>} metering @param {() => void} active */
+export function packLinkedCards(packed, linkedCards, readSet, query, { fitsBytes, includeCompactItemRank }, metering, active) {
+  const { block, tokens, trace } = metering;
   /** @type {Map<string, { card: PreparedItem, detail: PackDiagnostics["items"][number] }[]>} */
   const attached = new Map();
   const seen = new Set();
@@ -43,15 +43,18 @@ export function packLinkedCards(packed, linkedCards, readSet, query, { fitsBytes
     if (linkedFrom.type !== "memory") continue;
     const key = assemblyRefKey(linkedFrom);
     for (const evidence of linkedCards.get(key) ?? []) {
-      if (expired() || accepted === COMPACT_CONTEXT_MAX_CARDS) break memories;
+      if (accepted === COMPACT_CONTEXT_MAX_CARDS) break memories;
+      active();
       const ref = evidence.item.ref;
       if (ref.type !== "card") continue;
       const cardKey = assemblyRefKey(ref);
       if (seen.has(cardKey)) continue;
       seen.add(cardKey);
       const card = prepareItem(evidence, readSet, memory.rank, "current", query);
+      active();
       const cost = tokens(card.body);
-      if (cost > remaining || expired()) continue;
+      active();
+      if (cost > remaining) continue;
       /** @type {PackDiagnostics["items"][number]} */
       const detail = { ref, linkedFrom, excerpted: card.excerpted, body: { tokens: cost }, fence: evidence.fence, sources: [],
         ...(includeCompactItemRank && { rank: memory.rank }) };
@@ -64,8 +67,10 @@ export function packLinkedCards(packed, linkedCards, readSet, query, { fitsBytes
       const selected = packed.selected.flatMap(item =>
         [item, ...(attached.get(assemblyRefKey(item.evidence.item.ref)) ?? []).map(entry => entry.card)]);
       const diagnostics = { ...packed.diagnostics, items: details, trace: trace() };
+      active();
       const formatted = block(value);
-      if (expired() || !fitsBytes(value, formatted, diagnostics, selected, packed.used)) {
+      active();
+      if (!fitsBytes(value, formatted, diagnostics, selected, packed.used)) {
         attached.set(key, previous);
         continue;
       }
@@ -74,7 +79,13 @@ export function packLinkedCards(packed, linkedCards, readSet, query, { fitsBytes
       accepted++;
     }
   }
-  if (accepted) result.diagnostics.trace = trace();
+  if (accepted) {
+    const cardTrace = trace();
+    result.diagnostics.trace = {
+      timings: { assemblyMs: packed.diagnostics.trace.timings.assemblyMs + cardTrace.timings.assemblyMs },
+      counterCalls: packed.diagnostics.trace.counterCalls + cardTrace.counterCalls,
+    };
+  }
   return result;
 }
 

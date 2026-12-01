@@ -16,12 +16,13 @@ import { itemRef, legacyNamespace } from "./context-read-input.mjs";
 export const hasContextCardLoader = store => typeof store?.visibilityInputs === "function";
 
 /** @param {CardStore | undefined} store @param {Tx} tx @param {ContextReadRef} ref
- * @param {ContextCardEvidence} [item] @param {StoredDocumentCardRecord} [linked] */
-export async function contextCardVerdict(store, tx, ref, item, linked) {
+ * @param {ContextCardEvidence} [item] @param {StoredDocumentCardRecord} [linked] @param {() => void} [active] */
+export async function contextCardVerdict(store, tx, ref, item, linked, active) {
   if (ref.type !== "card") return null;
   try {
     if (!hasContextCardLoader(store) || !store?.visibilityInputs) return null;
     const [input] = await store.visibilityInputs(tx, ref.scope, [itemRef(ref)]);
+    active?.();
     if (!input || input.card.id !== ref.id || input.card.scope.owner !== ref.scope.owner ||
         input.card.scope.namespace !== ref.scope.namespace) return null;
     const { origin, title, body } = input.card;
@@ -30,6 +31,7 @@ export async function contextCardVerdict(store, tx, ref, item, linked) {
         (body !== undefined && body !== item.body))) return null;
     const card = item ? { ...input.card, title: item.title, body: item.body } : input.card;
     const verdict = await documentCardVisible({ ...input, requestedScope: ref.scope, card });
+    active?.();
     if (!verdict.visible || (linked && (documentCardStaleness({ card: linked, memoryStates: input.memoryStates }) ||
         (input.version && (input.version.revision !== ref.revision || input.version.bodyRevision !== ref.bodyRevision))))) return null;
     return verdict;
@@ -45,21 +47,23 @@ export function legacyContextCard(row, lineageEnabled = false) {
 
 /** @param {CardStore | undefined} cards @param {ContextReadStore} store @param {VisibilityFence} fence
  * @param {Tx} tx @param {ContextReadSet} readSet @param {Extract<ContextEvidenceRow, {type: "card"}>} row
- * @param {boolean} lineageEnabled */
-export async function linkedContextCard(cards, store, fence, tx, readSet, row, lineageEnabled) {
+ * @param {boolean} lineageEnabled @param {() => void} [active] */
+export async function linkedContextCard(cards, store, fence, tx, readSet, row, lineageEnabled, active) {
   const { ref } = row.item;
   // The record supplies the links, explicit staleness markers and projection date.
   const card = await cards?.get(tx, ref.scope, ref.id);
+  active?.();
   if (card?.id !== ref.id || card.scope.owner !== ref.scope.owner || card.scope.namespace !== ref.scope.namespace ||
       !card.sourceMemories.length) return null;
   if (hasContextCardLoader(cards)) {
     if (card.title !== row.item.title || card.body !== row.item.body) return null;
-    return await contextCardVerdict(cards, tx, ref, row.item, card) ? card : null;
+    return await contextCardVerdict(cards, tx, ref, row.item, card, active) ? card : null;
   }
   if (!legacyContextCard(row, lineageEnabled)) return null;
 
   const refs = card.sourceMemories.map(({ id, revision }) => ({ type: /** @type {const} */ ("memory"), scope: ref.scope, id, revision }));
   const rows = await store.evidence(tx, readSet, refs, "current");
+  active?.();
   /** @type {Map<string, DocumentCardMemoryState>} */
   const memoryStates = new Map();
   for (const [i, ref] of refs.entries()) {

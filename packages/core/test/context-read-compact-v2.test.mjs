@@ -19,6 +19,7 @@ const identity = { storeId: "fixture", cursorKey: new TextEncoder().encode("fixt
 
 function setup(corpus = [...golden.corpus, unmatched], {
   count = tokenCount, render = format, rank = false, port = true, legacy = false, withReceipts = true,
+  monotonicMs = () => 0, onLookup, onCardEvidence,
 } = {}) {
   const entries = corpus.map(({ body, occurredAt }, i) => {
     const row = memory("observation-" + i, { text: body });
@@ -29,7 +30,7 @@ function setup(corpus = [...golden.corpus, unmatched], {
   });
   const byId = new Map(entries.map(entry => [entry.row.id, entry]));
   const { storage, calls, commitForget } = serviceFake({ rows: entries.map(entry => entry.row) });
-  const clock = { nowMs: () => 0, monotonicMs: () => 0 };
+  const clock = { nowMs: () => 0, monotonicMs };
   const cards = new Map(), memoryStates = new Map(), lookups = [], hydrations = [];
   const evidence = (tx, refs) => refs.map(ref => {
     if (ref.type === "card") {
@@ -69,6 +70,7 @@ function setup(corpus = [...golden.corpus, unmatched], {
     async snapshotState(_tx, _set, types) { return [{ memory: 1, ...(types.includes("card") && { card: 2, lineage: "current" }) }]; },
     async evidence(tx, _set, refs) {
       hydrations.push({ tx, types: refs.map(({ type }) => type) });
+      if (refs.some(({ type }) => type === "card")) onCardEvidence?.();
       return evidence(tx, refs);
     },
     async documentCardAmendmentSource() { assert.fail("compact read loaded amendments"); },
@@ -83,6 +85,7 @@ function setup(corpus = [...golden.corpus, unmatched], {
       assert.ok(tx.options.readOnly);
       assert.deepEqual(target, scope);
       lookups.push({ tx, ids });
+      onLookup?.();
       return [...cards.values()].flatMap(({ id: cardId, sourceMemories, extraLinks = [] }) =>
         [...sourceMemories, ...extraLinks].flatMap(({ id: memoryId }) => ids.includes(memoryId) ? [{ memoryId, cardId }] : []));
     } }),
@@ -113,7 +116,7 @@ function setup(corpus = [...golden.corpus, unmatched], {
     ref: i => entries[i].ref, forget: i => commitForget(entries[i].row),
     state: (i, state) => memoryStates.set(entries[i].ref.id, state),
     lookups, hydrations, calls,
-    read: overrides => readContext(readSet, { ...v2, ...overrides }),
+    read: (overrides, options) => readContext(readSet, { ...v2, ...overrides }, options),
     v1: overrides => readContext(readSet, { ...input, ...overrides }),
     fetch: args => fetchEvidence(readSet, args),
   };
@@ -158,6 +161,63 @@ test("compact v2 no-card results match v1 on the compact parity fixture", async 
   const f = setup();
   f.addCard("unmatched", [4]);
   assertMemoryParity(await f.read(), await f.v1());
+});
+
+function assertNoCardParity(actual, expected) {
+  assert.equal(expected.assembly.items.length, 4);
+  assert.ok(expected.snapshot);
+  assert.deepEqual(actual.assembly, expected.assembly);
+  assert.deepEqual(actual.diagnostics, { ...expected.diagnostics, representation });
+  assert.ok(actual.snapshot);
+  assert.deepEqual(decodeSnapshot(actual.snapshot), { ...decodeSnapshot(expected.snapshot), representation });
+}
+
+test("compact v2 keeps the v1 memory pack when an empty card lookup crosses the deadline", async () => {
+  let elapsed = 0;
+  const f = setup(undefined, { monotonicMs: () => elapsed, onLookup: () => { elapsed += 11; } });
+  const request = { deadlineMs: 10 };
+  const expected = await f.v1(request);
+  const actual = await f.read(request);
+  assert.equal(f.lookups.length, 1);
+  assert.equal(elapsed, 11);
+  assertNoCardParity(actual, expected);
+});
+
+test("compact v2 keeps the v1 memory pack when linked card hydration crosses the deadline", async () => {
+  let elapsed = 0;
+  const f = setup(undefined, { monotonicMs: () => elapsed, onCardEvidence: () => { elapsed += 11; } });
+  f.addCard("notes", [0]);
+  const request = { deadlineMs: 10 };
+  const expected = await f.v1(request);
+  const actual = await f.read(request);
+  assert.equal(elapsed, 11);
+  assertNoCardParity(actual, expected);
+});
+
+test("compact v2 skips card hydration when the lookup aborts and still signs the memory snapshot", async () => {
+  const controller = new AbortController();
+  const f = setup(undefined, { onLookup: () => controller.abort() });
+  f.addCard("notes", [0]);
+  const expected = await f.v1();
+  const actual = await f.read({}, { signal: controller.signal });
+  assert.equal(f.lookups.length, 1);
+  assert.ok(f.hydrations.every(({ types }) => types.every(type => type === "memory")));
+  assertNoCardParity(actual, expected);
+});
+
+test("compact v2 drops all fitted cards when formatting crosses the deadline", async () => {
+  let elapsed = 0;
+  const f = setup(undefined, { monotonicMs: () => elapsed, render(value) {
+    if (value.items.some(({ body }) => body.startsWith("Second\n"))) elapsed += 11;
+    return format(value);
+  } });
+  f.addCard("first", [0]);
+  f.addCard("second", [0], { title: "Second" });
+  const request = { deadlineMs: 10 };
+  const expected = await f.v1(request);
+  const actual = await f.read(request);
+  assert.equal(elapsed, 11);
+  assertNoCardParity(actual, expected);
 });
 
 test("compact v2 keeps v1 memory parity when eligible cards compete for the largest memory pack", async () => {
@@ -205,10 +265,12 @@ test("compact v2 caps cards at two and attaches each once to its best memory in 
   }
   assert.deepEqual(decodeSnapshot(result.snapshot).refs.filter(([, type]) => type === "card").map(tuple => tuple[2]),
     ["duplicate-link", "earlier-date"]);
-  assert.equal(f.calls.filter(([method]) => method === "run").length, 3);
+  assert.equal(f.calls.filter(([method]) => method === "run").length, 4);
   assert.equal(f.lookups.length, 1);
   assert.equal(f.lookups[0].ids.length, 4);
-  assert.equal(f.hydrations.filter(({ tx }) => tx === f.lookups[0].tx).length, 2);
+  assert.deepEqual(f.hydrations.filter(({ tx }) => tx === f.lookups[0].tx).map(({ types }) => types),
+    [["card", "card", "card"]]);
+  assert.deepEqual(f.hydrations.at(-1).types.toSorted(), ["card", "card", "memory", "memory", "memory", "memory"]);
 });
 
 test("compact v2 skips outside-pack, reverse-only and out-of-scope card links", async () => {
@@ -217,6 +279,7 @@ test("compact v2 skips outside-pack, reverse-only and out-of-scope card links", 
   f.addCard("reverse", [4], { extraLinks: [{ id: f.ref(0).id }] });
   f.addCard("foreign", [0], { scope: { ...scope, namespace: "project\0other" } });
   assertMemoryParity(await f.read({ budget: { maxItems: 1 } }), await f.v1({ budget: { maxItems: 1 } }));
+  assert.deepEqual(f.lookups[0].ids, [f.ref(0).id]);
   assert.deepEqual(cardDetails(await f.read({ budget: { maxItems: 1 } })), []);
 });
 
