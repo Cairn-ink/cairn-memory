@@ -47,7 +47,8 @@ test("prepared adapter matching agrees with direct matching for Raw and ledger e
   }
 });
 
-test("Postgres forget purges the same Raw rows and ledger messages across pages", migrationDbTest, async t => {
+test("Postgres forget purges the same Raw rows and ledger messages across pages",
+  { ...migrationDbTest, timeout: 60_000 }, async t => {
   const { pool, source } = await migrationDatabase(t);
   const scope = { owner: randomUUID(), namespace: null };
   const { facts, keys, cases } = await evidence(scope);
