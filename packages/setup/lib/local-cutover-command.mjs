@@ -127,7 +127,7 @@ export async function showLegacyCutoverLimit(root, descriptor, context) {
   if (count > 0) writeTimelessRawNotice(context, count);
 }
 
-export async function checkSetupProvider(root, descriptor, context, requestModel) {
+export async function checkSetupProvider(root, descriptor, context, requestModel, { disclosureKey = 'local_privacy' } = {}) {
   const { activationModelConfigured, recordProviderConsent } = await import('./local-cutover-release.mjs');
   try {
     const model = await activationModelConfigured(root, descriptor, context.env, requestModel);
@@ -135,7 +135,7 @@ export async function checkSetupProvider(root, descriptor, context, requestModel
       await withLocalLock(root, async () => {
         const current = await readDescriptor(root, { allowV2: true });
         if (JSON.stringify(current) !== JSON.stringify(descriptor)) throw new SetupError('local_recovery_required', 2);
-        context.write(context.t('local_privacy'));
+        context.write(context.t(disclosureKey));
         await recordProviderConsent(root, current);
       });
     }

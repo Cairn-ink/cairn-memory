@@ -21,7 +21,7 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
   if ((!documentCardsReady && Object.hasOwn(env, 'OPENAI_API_KEY')) || options.project !== undefined) {
     throw new SetupError('local_option_invalid', 2);
   }
-  write(t('local_privacy'));
+  write(t('local_core_privacy'));
   const selected = descriptor.operation?.clients ?? [];
   if (descriptor.operation) {
     if (descriptor.operation.kind !== 'setup' || (selection.client && selected.some(client => client !== selection.client)))
