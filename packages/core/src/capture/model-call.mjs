@@ -272,13 +272,15 @@ async function call(model, method, request, options, capture) {
   runDispatchHook(beforeDispatch);
 
   const refresh = capture ? undefined : options.refresh;
-  if (refresh) {
+  async function refreshInputs() {
+    if (!refresh) return;
     checkAbort();
     try { await untilAborted(signal, refresh()); }
     catch (error) { checkAbort(); throw modelError(error); }
     checkAbort();
     checkDispatch();
   }
+  if (refresh) await refreshInputs();
 
   let output;
   let providerError;
@@ -288,10 +290,15 @@ async function call(model, method, request, options, capture) {
   if (gate) {
     try { await gate.assertOpen(gateOwner, 'dispatch'); }
     catch (error) { throw modelError(error, failureCode); }
-    // The gate await is the only await after the engine's last pre-dispatch deadline read, so a
-    // deadline that expired during it must stop the send. Synchronous: nothing may await between
-    // this check and the provider invocation. Without a gate the engine's read sequence is kept.
+    // Authorization can wait while the input snapshot is withdrawn. Recheck it without
+    // repeating the beforeDispatch hook, which can transition capture state.
     checkDispatch();
+    if (refresh) await refreshInputs();
+    if (validateFresh) {
+      checkAbort();
+      runDispatchHook(validateFresh);
+      checkDispatch();
+    }
   }
   checkAbort();
   try {

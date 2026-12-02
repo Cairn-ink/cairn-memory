@@ -9,7 +9,6 @@ const sources = [
   { id: "lantern", role: "user", content: "Store the lantern under the stairs.", occurredAtMs: 10 },
   { id: "orchids", role: "user", content: "Water the orchids on Mondays.", occurredAtMs: 20 },
 ];
-const contents = sources.map(({ content }) => content);
 
 export const deletionTimings = {
   "after-generation": "after the send-generation check",
@@ -86,32 +85,18 @@ export async function assertDeletedCapture(storage, timing, readStored) {
     assert.deepEqual(current.messages.map(({ content }) => content), ["", ""]);
   });
 
-  const late = timing === "during-dispatch";
-  assert.deepEqual(providerRequests, late ? [contents] : [], "Requests reaching the extraction provider");
+  assert.deepEqual(providerRequests, [], "Requests reaching the extraction provider");
   const stored = await readStored();
   assert.deepEqual(stored.raw, [], "Deleted Raw rows were re-inserted");
   assert.deepEqual(stored.memories, [], "Deleted sources produced stored memories");
-  if (late) {
-    assert.equal(result.status, "done");
-    assert.deepEqual(result.result.memories, []);
-    assert.deepEqual(status, { status: "done" });
-  } else {
-    assert.deepEqual(result, { status: "failed", code: "ingest_inputs_changed" });
-    assert.deepEqual(status, { status: "pending" });
-  }
+  assert.deepEqual(result, { status: "failed", code: "ingest_inputs_changed" });
+  assert.deepEqual(status, { status: "pending" });
 }
 
 export async function assertChangedCapture(storage, timing, change, readStored) {
   const { result, providerRequests, status } = await runCaptureWithChange(storage, timing, change);
-  if (timing === "during-dispatch") {
-    assert.deepEqual(providerRequests, [contents]);
-    assert.equal(result.status, "done");
-    assert.equal(result.result.memories.length, 1);
-    assert.deepEqual(await readStored(), { memories: [contents[1]], raw: [contents[1]] });
-  } else {
-    assert.deepEqual(providerRequests, []);
-    assert.deepEqual(result, { status: "failed", code: "ingest_inputs_changed" });
-    assert.deepEqual(status, { status: "pending" });
-    assert.deepEqual(await readStored(), { memories: [], raw: [] });
-  }
+  assert.deepEqual(providerRequests, []);
+  assert.deepEqual(result, { status: "failed", code: "ingest_inputs_changed" });
+  assert.deepEqual(status, { status: "pending" });
+  assert.deepEqual(await readStored(), { memories: [], raw: [] });
 }

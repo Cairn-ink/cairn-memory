@@ -53,7 +53,7 @@ for (const pause of [false, true]) {
       if (pause) await assert.rejects(result, { code: 'capture_paused' });
       else assert.equal(await result, 'tea');
       assert.deepEqual(f.trace, [...beforeRefresh, 'refresh', 'refreshed', 'dispatch',
-        ...(pause ? [] : ['provider', 'post-send', 'validateFresh', 'validateFresh'])]);
+        ...(pause ? [] : ['refresh', 'refreshed', 'validateFresh', 'provider', 'post-send', 'validateFresh', 'validateFresh'])]);
     });
 }
 
