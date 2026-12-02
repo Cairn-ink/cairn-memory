@@ -1,7 +1,8 @@
 import {
-  allDigests, CoreError, coreDigest, isCoreError, legacyExactMac, passageShingles, prepareRowMatcher, prepareRowMatchFact,
+  allDigests, CoreError, coreDigest, isCoreError, legacyExactMac, passageShingles, prepareRowMatchFact,
   PRIVACY_REDACTION_VERSIONS, redactV1,
 } from "../../core/src/index.mjs";
+import { prepareTrustedRowMatcher } from "../../core/src/privacy/fact-match.mjs";
 import { normalizeForHash, prepareCoreText } from "../../core/src/privacy/text.mjs";
 import { forgetPassageMatcher, MAX_LEGACY_PASSAGE_SENTENCES } from "../../core/src/privacy/legacy-passages.mjs";
 import { createCaptureProofs, readLineageFence } from "./capture-source.mjs";
@@ -90,7 +91,7 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
     let readingKeys = false;
     try {
       if (spans) row.sessionKeyHash = hashSessionKey?.(client, sessionId) ?? "";
-      const matchOther = preparedOther.length ? prepareRowMatcher(row, policy) : undefined;
+      const matchOther = preparedOther.length ? prepareTrustedRowMatcher(row, policy) : undefined;
       for (const fact of preparedOther) {
         const match = /** @type {NonNullable<typeof matchOther>} */ (matchOther)(fact);
         if (match !== false) return match === true ? "withheld" : "unavailable";
@@ -131,9 +132,9 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
           .map(text => [normalizeForHash(text), text]));
         /** @type {Map<string, string[][]>} */
         const shingles = new Map();
-        /** @type {WeakMap<string[], ReturnType<typeof prepareRowMatcher>>} */
+        /** @type {WeakMap<string[], ReturnType<typeof prepareTrustedRowMatcher>>} */
         const shingleMatchers = new WeakMap();
-        const matchExact = prepareRowMatcher(row, { rowShingles: false });
+        const matchExact = prepareTrustedRowMatcher(row, { rowShingles: false });
         for (const [index, stored] of textFacts.entries()) {
           const { fact } = stored;
           const prepared = preparedText[index];
@@ -154,7 +155,7 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
           if (!values) {
             const grams = verifyGrams ? await (verifiedGrams ??= verifyGrams(activeKeys)) : undefined;
             values = (await Promise.all([...passages].map(([normalized, text]) => {
-              const sign = shared ? shared.shingles(normalized, key, HOSTED_FINGERPRINT_LABELS) : grams ?
+              const sign = shared ? shared.shingles(normalized, key, HOSTED_FINGERPRINT_LABELS, grams) : grams ?
                 signFilteredShingles(normalized, key, HOSTED_FINGERPRINT_LABELS, grams) :
                 passageShingles(text, key, HOSTED_FINGERPRINT_LABELS);
               return recover ? sign.catch(() => null) : sign;
@@ -164,7 +165,7 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
           for (const shingles of values) {
             let matchShingles = shingleMatchers.get(shingles);
             if (!matchShingles) {
-              matchShingles = prepareRowMatcher({ ...row, keyId: key.id, shingles }, policy);
+              matchShingles = prepareTrustedRowMatcher({ ...row, keyId: key.id, shingles }, policy);
               shingleMatchers.set(shingles, matchShingles);
             }
             const match = matchShingles(prepared);

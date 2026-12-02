@@ -94,6 +94,11 @@ export declare function prepareRowMatcher(
   row: FactMatchRow, policy?: FactMatchPolicy,
 ): (storedFact: StoredFact | PreparedRowMatchFact) => FactMatchResult;
 
+/** Match prepared facts against stable, adapter-owned row evidence. */
+export declare function prepareTrustedRowMatcher(
+  row: FactMatchRow, policy?: FactMatchPolicy,
+): (fact: PreparedRowMatchFact) => FactMatchResult;
+
 /** An ineligible comparison provides no permission to admit the input. */
 export declare function factBlocksIncoming(
   storedFact: StoredFact, incoming: FactMatchIncoming, policy: IncomingFactMatchPolicy,
