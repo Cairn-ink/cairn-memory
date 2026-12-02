@@ -7,10 +7,11 @@ import { LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT, LOCK_TIMEOUT, READ_BEGIN, 
 /** @import { OwnerId, Tx, UnitOfWork, UnitOfWorkOptions } from "../../core/src/index.mjs" */
 /** @import { Connection, ConnectionSource } from "./driver.mjs" */
 /** @import { VisibilityFactsCache } from "./memory-visibility.mjs" */
+/** @import { RawFingerprintMemo } from "./raw-text-fingerprints.mjs" */
 /** @typedef {{ connection: Connection, pending: Set<Promise<unknown>>, operationTail?: Promise<unknown>,
  * failure?: CoreError, statementFailure?: CoreError, refusedImportDenialFailure?: CoreError,
  * importDenialIneligibleNamespaces?: Set<string | null>, pauseLock: boolean, indexStart?: bigint,
- * visibilityFacts?: VisibilityFactsCache }} Run */
+ * visibilityFacts?: VisibilityFactsCache, forgetFingerprints?: RawFingerprintMemo }} Run */
 
 // Match the hosted service so both implementations serialize on the same locks.
 const PAUSE_LOCK_KEY = "hashtextextended('cairn:memory-pause:' || $1, 0)";

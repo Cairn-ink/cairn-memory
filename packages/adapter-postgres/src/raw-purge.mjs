@@ -1,7 +1,8 @@
 import {
   allDigests, coreDigest, coreFingerprintLabels, CoreError, factHidesRow, fingerprintLegacyCapture, legacyExactMac,
-  normalizeForHash, passageShingles, prepareRowMatcher, prepareRowMatchFact, PRIVACY_REDACTION_VERSIONS, redactHostedCurrent, redactV1,
+  normalizeForHash, passageShingles, prepareRowMatchFact, PRIVACY_REDACTION_VERSIONS, redactHostedCurrent, redactV1,
 } from "../../core/src/index.mjs";
+import { prepareTrustedRowMatcher } from "../../core/src/privacy/fact-match.mjs";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { forgetPassageMatcher } from "../../core/src/privacy/legacy-passages.mjs";
 import { decodeRequest, hostedTime, jsonbSource, pgText } from "./capture-input.mjs";
@@ -25,7 +26,8 @@ import { createRawFactVerdict } from "./raw-visibility.mjs";
 /** @typedef {{client: string, sessionId: string}} Session */
 /** @typedef {Session & {messageId?: string}} SourceAddress */
 /** @typedef {Session & {messageId: string}} MessageAddress */
-/** @typedef {Pick<RawOptions, "fingerprintKeys"> & {forgetTexts?: ForgetFactTexts}} FactOptions */
+/** @typedef {Pick<RawOptions, "fingerprintKeys"> & {forgetTexts?: ForgetFactTexts,
+ *   scanFingerprints?: RawScanFingerprints}} FactOptions */
 /** @typedef {Pick<import("./raw-visibility.mjs").RawReadOptions, "fingerprintKeys">} ReadKeys */
 /** @typedef {{id: string, content: string, occurred_at?: string, normalized_empty?: true,
  *   legacy_fingerprint?: {text_hmac: string, key_id: string, shingles: string[]}, document_ill_formed?: true}} LedgerMessage */
@@ -72,8 +74,8 @@ function validHostedTime(value) {
 }
 
 /** @param {string} content @param {FingerprintKeys} keys @param {boolean} [ignoreKeyFailure]
- * @param {RawScanFingerprints} [scanFingerprints] */
-async function fingerprintPassages(content, keys, ignoreKeyFailure = false, scanFingerprints) {
+ * @param {RawScanFingerprints} [scanFingerprints] @param {ReadonlySet<string>} [grams] */
+async function fingerprintPassages(content, keys, ignoreKeyFailure = false, scanFingerprints, grams) {
   /** @type {PassageFingerprint[]} */
   const passages = [];
   const shared = scanFingerprints?.(content);
@@ -82,13 +84,14 @@ async function fingerprintPassages(content, keys, ignoreKeyFailure = false, scan
   const { v1: redactionVersion } = PRIVACY_REDACTION_VERSIONS;
   for (const variant of new Set([content, redactV1(content), redactHostedCurrent(content)].map(normalizeForHash))) {
     const digests = [...aliases, /** @type {const} */ ({
-      alg: "sha256", pipeline: "hosted-v1", value: await sha256Hex(variant), keyId: null, redactionVersion,
+      alg: "sha256", pipeline: "hosted-v1", value: await (shared ? shared.hostedSha(variant) : sha256Hex(variant)),
+      keyId: null, redactionVersion,
     })];
     passages.push({ digests, shingles: null, keyId: null });
     for (const { key, pipeline } of keys) {
       const labels = pipeline === "core" ? coreFingerprintLabels : HOSTED_FINGERPRINT_LABELS;
       const [exact, shingles] = shared ? await Promise.all([
-        shared.legacyExact(variant, key, labels), shared.shingles(normalizeForHash(variant), key, labels),
+        shared.legacyExact(variant, key, labels), shared.shingles(normalizeForHash(variant), key, labels, grams),
       ]) : ignoreKeyFailure
         ? await Promise.all([
           legacyExactMac(variant, key, labels).catch(() => null),
@@ -134,21 +137,21 @@ export async function rawTextDefinitelyWithheld(content, legacy, keys, facts, sc
 }
 
 /** @param {Scope} scope @param {FingerprintKeys} keys @param {readonly PreparedRowMatchFact[]} facts
- * @param {RawScanFingerprints} [scanFingerprints] */
-export function prepareRawTextMatcher(scope, keys, facts, scanFingerprints) {
+ * @param {RawScanFingerprints} [scanFingerprints] @param {ReadonlySet<string>} [grams] */
+export function prepareRawTextMatcher(scope, keys, facts, scanFingerprints, grams) {
   /** @type {Map<string, boolean>} */
   const contentMatches = new Map();
   let cachedLength = 0;
   /** @param {string} content @param {PassageFingerprint} passage */
   function matchesPassage(content, passage) {
-    const match = prepareRowMatcher(rawTextRow(scope, content, passage));
+    const match = prepareTrustedRowMatcher(rawTextRow(scope, content, passage));
     return facts.some(fact => match(fact) === true);
   }
   return async (/** @type {string} */ content, /** @type {LedgerMessage["legacy_fingerprint"]} */ legacy) => {
     if (content === "" || !facts.length) return false;
     let matched = contentMatches.get(content);
     if (matched === undefined) {
-      const passages = await fingerprintPassages(content, keys, false, scanFingerprints);
+      const passages = await fingerprintPassages(content, keys, false, scanFingerprints, grams);
       matched = passages.some(passage => matchesPassage(content, passage));
       if (contentMatches.size < TEXT_MATCH_CACHE_ENTRIES && cachedLength + content.length <= TEXT_MATCH_CACHE_UTF16) {
         contentMatches.set(content, matched);
@@ -270,11 +273,11 @@ export function refusedImportSourceFilter(scope, facts, fingerprintKeys) {
 }
 
 /** @param {Query} query @param {Scope} scope @param {readonly StoredFact[]} facts @param {ReadKeys} keys
- * @param {RecordDenials} [record] @param {ForgetFactTexts} [forgetTexts] */
-export async function denyWithheldRawText(query, scope, facts, keys, record, forgetTexts) {
-  const denies = forgottenSourceFilter(scope, facts, forgetTexts ? {
-    ...keys, verifyGrams: signers => verifyForgetGrams(facts, signers, forgetTexts),
-  } : keys);
+ * @param {RecordDenials} [record] @param {ForgetFactTexts} [forgetTexts] @param {RawScanFingerprints} [scanFingerprints] */
+export async function denyWithheldRawText(query, scope, facts, keys, record, forgetTexts, scanFingerprints) {
+  const denies = forgottenSourceFilter(scope, facts, {
+    ...keys, scanFingerprints, verifyGrams: forgetTexts && (signers => verifyForgetGrams(facts, signers, forgetTexts)),
+  });
   if (!denies) return 0;
   const raw = await scanRawText(query, scope, { denies, record });
   const ledger = await scrubLedger(query, scope, [], { denies, record });
@@ -289,16 +292,17 @@ export async function purgeRawText(query, scope, facts, options, deletedSources,
   const keys = await options.fingerprintKeys?.(scope.owner) ?? [];
   const signers = () => keys.map(({ key }) => key);
   const grams = options.forgetTexts && await verifyForgetGrams(facts, signers(), options.forgetTexts);
-  const scanFingerprints = grams && createRawScanFingerprints(grams);
+  const scanFingerprints = options.scanFingerprints ?? (grams && createRawScanFingerprints(grams));
   const forget = facts.filter(({ fact }) => fact.origin === "forget");
-  const matchText = prepareRawTextMatcher(scope, keys, facts.map(prepareRowMatchFact), scanFingerprints);
+  const matchText = prepareRawTextMatcher(scope, keys, facts.map(prepareRowMatchFact), scanFingerprints, grams);
   const matchForget = !forget.length ? undefined : forget.length === facts.length ? matchText :
-    prepareRawTextMatcher(scope, keys, forget.map(prepareRowMatchFact));
+    prepareRawTextMatcher(scope, keys, forget.map(prepareRowMatchFact), scanFingerprints, grams);
   /** @param {LedgerMessage} message */
   const matches = ({ content, legacy_fingerprint }) => matchText(content, legacy_fingerprint);
   /** @type {LedgerMatch | undefined} */
   const matchesForget = matchForget && (({ content, legacy_fingerprint }) => matchForget(content, legacy_fingerprint));
-  const denies = forgottenSourceFilter(scope, facts, { fingerprintKeys: signers, scanFingerprints });
+  const denies = forgottenSourceFilter(scope, facts, { fingerprintKeys: signers, scanFingerprints,
+    verifyGrams: grams && (() => Promise.resolve(grams)) });
   // Preserve an archived visible verdict if physical erasure removes the row before the ledger scan.
   /** @type {Set<string>} */
   const visibleBeforePurge = new Set();

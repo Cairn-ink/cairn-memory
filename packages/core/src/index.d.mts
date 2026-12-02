@@ -11,7 +11,10 @@ export {
   allDigests, coreDigest, coreFingerprintLabels, engineLegacyDigest, fingerprintLegacyCapture, hostedV1Digest,
   legacyExactMac, passageShingles, userFingerprintKey, validateFingerprintLabels,
 } from "./privacy/fingerprint.mjs";
-export * from "./privacy/fact-match.mjs";
+export { factBlocksIncoming, factHidesRow, placeholderReceipt, prepareRowMatcher, prepareRowMatchFact,
+  SUPPRESSION_DISTANCE_TOLERANCE } from "./privacy/fact-match.mjs";
+export type { FactMatchEmbedding, FactMatchIncoming, FactMatchPolicy, FactMatchResult, FactMatchRow, FactMatchSource,
+  IncomingFactMatchPolicy, PreparedRowMatchFact } from "./privacy/fact-match.mjs";
 export { forgetPassageMatcher, hasLegacyPassageDigest } from "./privacy/legacy-passages.mjs";
 export { exactDigestMatch, passageWithholding, withholdsPassage, withholdsAnyPassage, blocksMemoryPassage } from "./privacy/withholds.mjs";
 export * from "./privacy/forget-steps.mjs";
