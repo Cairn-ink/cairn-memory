@@ -218,7 +218,7 @@ function checksExplicitPassages(fact, edit, passages) {
  */
 function matchPassages(passages, fact, policy, explicit, edit, skipVector = false) {
   const threshold = policy.containmentThreshold === undefined ? CONTAINMENT_THRESHOLD : policy.containmentThreshold;
-  if (!Array.isArray(passages) || !isValidFingerprint(fact.text) || !isValidThreshold(threshold)) return "ineligible";
+  if (!Array.isArray(passages) || !isValidThreshold(threshold)) return "ineligible";
   if (explicit && ((explicit.key != null && !nonempty(explicit.key.id)) ||
       (edit != null && (typeof edit !== "object" || !nonempty(edit.id) || !integer(edit.createdAtMs))))) return "ineligible";
 
@@ -417,6 +417,16 @@ export function prepareRowMatchFact(storedFact) {
 }
 
 /**
+ * Adapter-internal preparation for a validated, immutable storage fact.
+ * @param {StoredFact} storedFact @returns {PreparedRowMatchFact}
+ */
+export function prepareTrustedRowMatchFact(storedFact) {
+  const handle = /** @type {PreparedRowMatchFact} */ (Object.freeze({}));
+  preparedRowFacts.set(handle, storedFact.fact);
+  return handle;
+}
+
+/**
  * Snapshot an adapter-owned candidate at most once for each projection used by
  * a prepared fact. The projected evidence stays private to this row matcher.
  * @param {FactMatchRow} row @param {FactMatchPolicy} [policy]
@@ -461,6 +471,23 @@ export function prepareTrustedRowMatcher(row, policy = {}) {
     if (!fact) return "ineligible";
     try {
       return isValidPolicy(policy) ? hidesRow(fact, row, policy) : "ineligible";
+    } catch {
+      return "ineligible";
+    }
+  };
+}
+
+/**
+ * Adapter-internal matcher for prepared facts and stable incoming evidence.
+ * @param {FactMatchIncoming} incoming @param {IncomingFactMatchPolicy} policy
+ * @returns {(fact: PreparedRowMatchFact) => FactMatchResult}
+ */
+export function prepareTrustedIncomingMatcher(incoming, policy) {
+  return handle => {
+    const fact = preparedRowFacts.get(handle);
+    if (!fact) return "ineligible";
+    try {
+      return isValidPolicy(policy) ? blocksIncoming(fact, incoming, policy) : "ineligible";
     } catch {
       return "ineligible";
     }

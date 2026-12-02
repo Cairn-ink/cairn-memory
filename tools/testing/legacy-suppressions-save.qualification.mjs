@@ -3,13 +3,16 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 // Run explicitly with CORE_PG_TEST_URL pointing to a local Postgres maintenance database.
-// Use --counters for a separate run with call instrumentation and no CPU profiling.
+// Use --counters for an instrumented run without CPU profiling.
+// --engine-root can point at a separate source tree for a baseline comparison.
 const { values: args } = parseArgs({
   options: { memories: { type: "string", default: "5000" }, saves: { type: "string", default: "7" },
-    counters: { type: "boolean" } },
+    counters: { type: "boolean" }, "engine-root": { type: "string" }, "assert-memo": { type: "boolean" } },
 });
 const memoryCount = Number(args.memories);
 const saveCount = Number(args.saves);
@@ -25,107 +28,92 @@ const scope = { owner: "synthetic-owner", namespace: null };
 const sourceRef = { kind: "mcp", client: null, sessionId: null };
 const model = "synthetic";
 const sha = input => createHash("sha256").update(input).digest("hex");
-const coreRoot = new URL("../../packages/core/src/", import.meta.url);
-const postgresRoot = new URL("../../packages/adapter-postgres/src/", import.meta.url);
+const engine = args["engine-root"] ? pathToFileURL(resolve(args["engine-root"]) + "/") : new URL("../../", import.meta.url);
+const coreRoot = new URL("packages/core/src/", engine);
+const postgresRoot = new URL("packages/adapter-postgres/src/", engine);
+assert.ok(!args["assert-memo"] || args.counters, "--assert-memo requires --counters");
 
-// Exact source anchors keep the counter run from silently reporting partial observations after refactors.
-// The normal timing and profiling run does not install this hook.
-function countLegacyCalls() {
-  const identity = new WeakMap();
-  let counts;
-  let stage = "service";
-  let active;
-  function tally(event, id = active) {
-    if (id === undefined || counts === undefined) return;
-    const sample = counts.get(id) ?? {};
-    counts.set(id, sample);
-    const name = stage + "." + event;
-    sample[name] = (sample[name] ?? 0) + 1;
-  }
-  function run(event, id, action) {
-    tally(event, id);
-    const previous = active;
-    active = id;
-    try { return action(); } finally { active = previous; }
-  }
+// Instrument both implementations at the actual decoder and preparation boundaries.
+function countFactCalls() {
+  let sample;
+  let stage;
+  let transaction;
   const tracer = {
-    tally, run,
-    id: fact => identity.get(fact),
-    remember(input, copy) {
-      const id = identity.get(input);
-      if (id !== undefined) identity.set(copy, id);
-      return copy;
+    add(event, id) {
+      if (!sample || !transaction) return;
+      const events = sample[transaction].facts.get(id) ?? { decode: 0, prepare: 0 };
+      events[event]++;
+      sample[transaction].facts.set(id, events);
     },
-    decode(id, action) {
-      const fact = run("decode", id, action);
-      identity.set(fact, id);
-      return fact;
+    start() {
+      sample = { write: { facts: new Map(), selects: {} }, delivery: { facts: new Map(), selects: {} } };
     },
-    start: () => { counts = new Map(); },
-    end: () => { const sample = counts; counts = undefined; return sample; },
+    end() {
+      const finished = sample;
+      sample = undefined;
+      return finished;
+    },
     port(port, method, name) {
-      return { ...port, async [method](...params) {
-        const previous = stage;
+      return { ...port, async [method](tx, ...params) {
+        const previous = [stage, transaction];
         stage = name;
-        try { return await port[method](...params); } finally { stage = previous; }
+        transaction = tx.readOnly ? "delivery" : "write";
+        try {
+          return await port[method](tx, ...params);
+        } finally {
+          [stage, transaction] = previous;
+        }
+      } };
+    },
+    source(source) {
+      return { async connect() {
+        const connection = await source.connect();
+        return {
+          ...connection,
+          query(sql, values) {
+            if (sample && transaction && (sql.startsWith("WITH hits AS") ||
+                (sql.startsWith("WITH owner_state AS") && sql.includes("FROM suppressions")))) {
+              const selects = sample[transaction].selects;
+              selects[stage] = (selects[stage] ?? 0) + 1;
+            }
+            return connection.query(sql, values);
+          },
+        };
       } };
     },
   };
-  globalThis.legacySaveQualificationTracer = tracer;
-  const edits = new Map([
-    [new URL("memory-visibility.mjs", postgresRoot).href, [
-      ["fact: legacySuppressionToFact({ ...row.body, created_at_us: row.created_at_us }, owner)",
-        "fact: trace.decode(row.fact_id, () => legacySuppressionToFact({ ...row.body, created_at_us: row.created_at_us }, owner))"],
-      ["matches(stored, prepared[index])",
-        'trace.run("rowMatch", trace.id(stored.fact), () => matches(stored, prepared[index]))'],
-      ['factBlocksIncoming(stored, { scope, passages, sourceMemory }, mode === "hash" ? explicitSave : capture)',
-        'trace.run("incomingMatch", trace.id(stored.fact), () => factBlocksIncoming(stored, { scope, passages, sourceMemory }, mode === "hash" ? explicitSave : capture))'],
-    ]],
-    [new URL("suppression-read.mjs", postgresRoot).href, [
-      ["factBlocksIncoming(stored, { scope: scoped, passages }, capture)",
-        'trace.run("incomingMatch", trace.id(stored.fact), () => factBlocksIncoming(stored, { scope: scoped, passages }, capture))'],
-    ]],
-    [new URL("suppression-fact.mjs", coreRoot).href, [
-      ["export function validateSuppressionFact(fact) {",
-        'export function validateSuppressionFact(fact) { trace.tally("validate");'],
-    ]],
-    [new URL("privacy/fact-match.mjs", coreRoot).href, [
-      ["fact = validateSuppressionFact(matchReader().fact(storedFact));",
-        'fact = trace.run("prepare", trace.id(storedFact.fact), () => validateSuppressionFact(matchReader().fact(storedFact)));'],
-      ["function matchPassages(passages, fact, policy, explicit, edit, skipVector = false) {",
-        'function matchPassages(passages, fact, policy, explicit, edit, skipVector = false) { trace.tally("matchPassages");'],
-      ["const distance = cosineDistance(fact.text.embedding, passage.embedding);",
-        'trace.tally("cosineDistance"); const distance = cosineDistance(fact.text.embedding, passage.embedding);'],
-    ]],
-    [new URL("privacy/withholds.mjs", coreRoot).href, [
-      ["const stored = snapshot.list(facts, snapshot.fact);\n    const activeKeyId",
-        "const stored = snapshot.list(facts, fact => trace.remember(fact, snapshot.fact(fact)));\n    const activeKeyId"],
-      ["!stored.every(isValidFact) || !isValidThreshold(cutoff) ||",
-        '!stored.every(fact => trace.run("withholdingValidate", trace.id(fact), () => isValidFact(fact))) || !isValidThreshold(cutoff) ||'],
-      ["comparePassage(passage, fact, cutoff, checkContainment, containmentKeyUnavailable) !== false",
-        'trace.run("withholdingMatch", trace.id(fact), () => comparePassage(passage, fact, cutoff, checkContainment, containmentKeyUnavailable)) !== false'],
-    ]],
-    [new URL("privacy/legacy-passages.mjs", coreRoot).href, [
-      ["if (!isHostedSha(digest)) continue;\n      digests.add(digest.value);",
-        'if (!isHostedSha(digest)) continue;\n      trace.tally("historicalShaIndexed", trace.id(fact));\n      digests.add(digest.value);'],
-    ]],
-  ]);
+  globalThis.saveQualificationTracer = tracer;
+  const modules = {
+    visibility: new URL("memory-visibility.mjs", postgresRoot).href,
+    matching: new URL("privacy/fact-match.mjs", coreRoot).href,
+  };
   const loaded = new Set();
   const hook = registerHooks({ load(url, context, next) {
     const result = next(url, context);
-    if (!edits.has(url)) return result;
+    if (url !== modules.visibility && url !== modules.matching) return result;
     let code = typeof result.source === "string" ? result.source : Buffer.from(result.source).toString("utf8");
-    for (const [before, after] of edits.get(url)) {
-      assert.equal(code.split(before).length, 2, `Expected one counter anchor in ${new URL(url).pathname.split("/").at(-1)}: ${before}`);
+    const replace = (before, after) => {
+      assert.equal(code.split(before).length, 2, `Expected one counter anchor: ${before}`);
       code = code.replace(before, after);
+    };
+    if (url === modules.visibility) {
+      replace("export function decodeCoreFact(row, owner) {",
+        'export function decodeCoreFact(row, owner) { trace.add("decode", row.fact_id);');
+      replace("fact: legacySuppressionToFact({ ...row.body, created_at_us: row.created_at_us }, owner)",
+        'fact: (trace.add("decode", row.fact_id), legacySuppressionToFact({ ...row.body, created_at_us: row.created_at_us }, owner))');
+    } else {
+      const name = code.includes("export function prepareTrustedRowMatchFact(")
+        ? "prepareTrustedRowMatchFact" : "prepareRowMatchFact";
+      const anchor = `export function ${name}(storedFact) {`;
+      replace(anchor, anchor + ' trace.add("prepare", storedFact.factId);');
     }
     loaded.add(url);
-    return { ...result, source: "const trace = globalThis.legacySaveQualificationTracer;\n" + code };
+    return { ...result, source: "const trace = globalThis.saveQualificationTracer;\n" + code };
   } });
-  return { tracer, finishLoading() { hook.deregister(); assert.equal(loaded.size, edits.size); } };
+  return { tracer, finishLoading() { hook.deregister(); assert.equal(loaded.size, 2); } };
 }
 
-const instrumentation = args.counters && countLegacyCalls();
+const instrumentation = args.counters && countFactCalls();
 const { capabilities, coreDigest, factIncarnationBody, hostedV1Digest } = await import(new URL("index.mjs", coreRoot));
 const { fingerprintUnkeyedMemoryPassages, shingleGrams } = await import(new URL("privacy/fingerprint.mjs", coreRoot));
 const { createMemoryService } = await import(new URL("service/index.mjs", coreRoot));
@@ -229,16 +217,37 @@ function loadAverage() {
   return match.slice(1).map(Number);
 }
 
-function summarizeCounts(counts, expectedFacts) {
-  assert.equal(counts.size, expectedFacts);
-  return Object.fromEntries(["full", "edit"].map(kind => {
-    const samples = [...counts].filter(([id]) => editRow(Number(id)) === (kind === "edit")).map(([, sample]) => sample);
-    const events = [...new Set(samples.flatMap(sample => Object.keys(sample)))].sort();
-    return [kind, { facts: samples.length, eventsPerFact: Object.fromEntries(events.map(event => {
-      const values = samples.map(sample => sample[event] ?? 0);
-      return [event, [Math.min(...values), Math.max(...values)]];
-    })) }];
-  }));
+function summarizeCounts(sample, legacyCount, kind) {
+  const ids = new Set([...sample.write.facts.keys(), ...sample.delivery.facts.keys()]);
+  const perSave = new Map();
+  for (const id of ids) {
+    const write = sample.write.facts.get(id) ?? { decode: 0, prepare: 0 };
+    const delivery = sample.delivery.facts.get(id) ?? { decode: 0, prepare: 0 };
+    perSave.set(id, { decode: write.decode + delivery.decode, prepare: write.prepare + delivery.prepare });
+  }
+  for (const phase of [sample.write, sample.delivery]) assert.equal(phase.facts.size, legacyCount + 2);
+  assert.deepEqual(sample.write.selects, { admission: 2, policy: 1, ...(kind === "duplicate" && { fence: 1 }) });
+  assert.deepEqual(sample.delivery.selects, { fence: 1 });
+  if (args["assert-memo"]) {
+    for (const { facts } of [sample.write, sample.delivery]) {
+      for (const calls of facts.values()) assert.deepEqual(calls, { decode: 1, prepare: 1 });
+    }
+    for (const calls of perSave.values()) assert.deepEqual(calls, { decode: 2, prepare: 2 });
+  }
+  function summarize(counts) {
+    return Object.fromEntries(["full", "edit", "core"].map(type => {
+      const rows = [...counts].filter(([id]) => {
+        const rowType = /^\d+$/u.test(id) ? (editRow(Number(id)) ? "edit" : "full") : "core";
+        return type === rowType;
+      }).map(([, calls]) => calls);
+      return [type, { facts: rows.length, ...Object.fromEntries(["decode", "prepare"].map(event => {
+        const values = rows.map(row => row[event]);
+        return [event, values.length ? [Math.min(...values), Math.max(...values)] : [0, 0]];
+      })) }];
+    }));
+  }
+  return { write: { selects: sample.write.selects, facts: summarize(sample.write.facts) },
+    delivery: { selects: sample.delivery.selects, facts: summarize(sample.delivery.facts) }, perSave: summarize(perSave) };
 }
 
 function summarizeProfile(profile) {
@@ -290,7 +299,7 @@ const results = [];
 try {
   const { pool, source } = await migrationDatabase({ after: fn => cleanup.push(fn) });
   await seedMemories(pool);
-  const uow = createPostgresUnitOfWork(source);
+  const uow = createPostgresUnitOfWork(tracer?.source(source) ?? source);
   const reads = createPostgresMemoryReads();
   const suppressions = createPostgresSuppressionStore();
   const memories = createPostgresMemoryStore();
@@ -298,9 +307,9 @@ try {
   const service = createMemoryService({
     storage: {
       name: "postgres", uow, ...reads, pause: createPostgresPauseStore(),
-      suppressions: tracer?.port(suppressions, "snapshot", "snapshot") ?? suppressions,
+      suppressions: tracer?.port(suppressions, "snapshot", "admission") ?? suppressions,
       memories: tracer?.port(memories, "readWritePolicy", "policy") ?? memories,
-      fence: tracer?.port(reads.fence, "assertVisible", "delivery") ?? reads.fence,
+      fence: tracer?.port(reads.fence, "assertVisible", "fence") ?? reads.fence,
       capabilities: capabilities({ embeddingRequiredOnInsert: true, nearDuplicate: true, vectorSuppression: true }),
     },
     config: {}, model: null,
@@ -316,6 +325,12 @@ try {
     text: { digests: [await coreDigest("A velvet curtain covers the piano")] } };
   await uow.run(scope.owner, {}, tx => suppressions.writeFact(tx, control, sha(factIncarnationBody(control))));
 
+  if (tracer) {
+    // Include a full Core fact so admission and row visibility both read Core evidence.
+    const full = { ...control, mode: "full", origin: "forget", actionId: "synthetic-full-control",
+      text: { digests: [await coreDigest("A wool scarf hangs behind the door")], embedding: JSON.parse(farVector) } };
+    await uow.run(scope.owner, {}, tx => suppressions.writeFact(tx, full, sha(factIncarnationBody(full))));
+  }
   const inserted = [];
   async function save(kind, index) {
     const result = await service.save(scope, kind === "duplicate" ? duplicateText : freshText(index), sourceRef);
@@ -340,7 +355,7 @@ try {
         await save(kind, i);
         const wallMs = performance.now() - start;
         const used = process.cpuUsage(cpu);
-        samples.push(tracer ? summarizeCounts(tracer.end(), count) : { load, wallMs, cpuMs: (used.user + used.system) / 1000 });
+        samples.push(tracer ? summarizeCounts(tracer.end(), count, kind) : { load, wallMs, cpuMs: (used.user + used.system) / 1000 });
       }
       if (kind === "fresh") await resetFresh();
       const result = { legacyFacts: count, kind };

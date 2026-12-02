@@ -8,7 +8,7 @@ import {
   storageHash, TEXT_HASH, timestampParts, timestampUs,
 } from "./memory-rows.mjs";
 import { duplicateMatches, exactCandidates } from "./memory-duplicates.mjs";
-import { readVisibility } from "./memory-visibility.mjs";
+import { readVisibility, visibilityFactReader } from "./memory-visibility.mjs";
 import { memoryPage } from "./memory-read.mjs";
 import { eraseReceiptRaw } from "./raw-purge.mjs";
 import { runOperation } from "./uow.mjs";
@@ -222,7 +222,7 @@ export function createPostgresMemoryStore({ nearDuplicate = true, allowNonNullNa
       if (!Number.isFinite(nearDistance) || nearDistance < 0) invalid();
       const excluded = excludeId === undefined ? undefined : inputText(excludeId);
       return runOperation(tx, async (query, run) => {
-        const visibility = await readVisibility(query, tx.owner, hashSessionKey, run.visibilityFacts);
+        const visibility = await readVisibility(query, tx.owner, hashSessionKey, run.visibilityFacts, visibilityFactReader(tx, run));
         const { matches, visible } = await duplicateMatches(query, selection, ns, visibility, queries, nearDuplicate, nearDistance,
           excluded, approximateNear);
         return matches.map(group => group.filter(match => match.kind === "prior" || visible.has(match.id)));
@@ -240,7 +240,7 @@ export function createPostgresMemoryStore({ nearDuplicate = true, allowNonNullNa
       const excluded = editId === undefined ? undefined : inputText(editId);
       const approximateNear = options?.approximateNear === true;
       return runOperation(tx, async (query, run) => {
-        const visibility = await readVisibility(query, tx.owner, hashSessionKey, run.visibilityFacts);
+        const visibility = await readVisibility(query, tx.owner, hashSessionKey, run.visibilityFacts, visibilityFactReader(tx, run));
         const edit = excluded === undefined ? null : await selectMemory(query, tx.owner, ns, excluded);
         const sourceMemory = edit && { id: edit.memory.id, createdAtMs: edit.memory.createdAtMs };
         const blockedSession = visibility.blocksSession(selection, incoming);
