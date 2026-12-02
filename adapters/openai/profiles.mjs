@@ -34,8 +34,14 @@ export function episodeProfile(model) {
   return rationaleProfile(model);
 }
 
+function recallProfile(model = DEFAULT_MODEL) {
+  if (model === DEFAULT_MODEL) return baseline;
+  if (model === EXPERIMENTAL_EXTRACTION_MODEL) return experimental;
+  throw new Error('invalid_openai_configuration');
+}
+
 export function modelProfile(extractionModel = DEFAULT_MODEL, rationaleModel = DEFAULT_MODEL,
-  basisModel = DEFAULT_MODEL) {
+  basisModel = DEFAULT_MODEL, { selectModel, rankModel, classifyModel } = {}) {
   if (extractionModel !== DEFAULT_MODEL && extractionModel !== EXPERIMENTAL_EXTRACTION_MODEL &&
       extractionModel !== LUNA_EXTRACTION_MODEL) {
     throw new Error('invalid_openai_configuration');
@@ -45,5 +51,6 @@ export function modelProfile(extractionModel = DEFAULT_MODEL, rationaleModel = D
     extractionModel === EXPERIMENTAL_EXTRACTION_MODEL ? experimental : luna,
     qualify: baseline, qualifyCandidates: baseline,
     relate, reviewBasis,
-    classify: baseline, select: baseline, rank: baseline, reconcile: baseline });
+    classify: recallProfile(classifyModel), select: recallProfile(selectModel), rank: recallProfile(rankModel),
+    reconcile: baseline });
 }

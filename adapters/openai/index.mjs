@@ -229,9 +229,9 @@ function parseOutput(response, contextWindow, model, diagnose, maxOutputTokens =
 
 export function createOpenAIModel({ apiKey, fetchImpl = globalThis.fetch,
   extractionModel = DEFAULT_MODEL, rationaleModel = DEFAULT_MODEL, basisModel = DEFAULT_MODEL,
-  qualificationInputMode = 'inline', episodeModel, onDiagnostic, ...unknown } = {}) {
+  selectModel, rankModel, classifyModel, qualificationInputMode = 'inline', episodeModel, onDiagnostic, ...unknown } = {}) {
   const episode = episodeProfile(episodeModel);
-  const profile = { ...modelProfile(extractionModel, rationaleModel, basisModel),
+  const profile = { ...modelProfile(extractionModel, rationaleModel, basisModel, { selectModel, rankModel, classifyModel }),
     ...(episode ? { interpretEpisode: episode } : {}) };
   const contextWindow = Math.min(...Object.values(profile).map((entry) => entry.contextWindow));
   if (typeof apiKey !== 'string' || !apiKey.trim() || /[\r\n]/.test(apiKey) ||

@@ -23,8 +23,9 @@ const size = (path) => ['', '-wal', '-shm'].reduce((total, suffix) => {
 }, 0);
 
 export async function runEvaluation({ apiKey, budgetUsd, fetchImpl = globalThis.fetch,
-  onProgress, extractionModel = LIVE_MODEL } = {}) {
-  const profile = modelProfile(extractionModel);
+  onProgress, extractionModel = LIVE_MODEL, recallModel = LIVE_MODEL } = {}) {
+  const slots = { selectModel: recallModel, rankModel: recallModel, classifyModel: recallModel };
+  const profile = modelProfile(extractionModel, undefined, undefined, slots);
   if (typeof apiKey !== 'string' || !apiKey.trim() || /[\r\n]/.test(apiKey) ||
     !Number.isFinite(budgetUsd) || budgetUsd <= 0 || budgetUsd > 4.80 || typeof fetchImpl !== 'function') {
     throw new Error('invalid_evaluation_configuration');
@@ -42,8 +43,8 @@ export async function runEvaluation({ apiKey, budgetUsd, fetchImpl = globalThis.
       const firstMethod = fixture.mode === 'capture' ? 'extract' : fixture.organize ? 'classify' : 'select';
       if (exhausted || budgetUnits - reservedUnits < profile[firstMethod].reservationUnits) { exhausted = true; continue; }
       const guard = createBudgetedFetch({ budgetUsd: (budgetUnits - reservedUnits) / 1e6,
-        maxRequests: 40, fetchImpl, extractionModel });
-      const model = createOpenAIModel({ apiKey, fetchImpl: guard.fetchImpl, extractionModel });
+        maxRequests: 40, fetchImpl, extractionModel, ...slots });
+      const model = createOpenAIModel({ apiKey, fetchImpl: guard.fetchImpl, extractionModel, ...slots });
       const started = performance.now();
       let core;
       const ids = new Map();
@@ -164,7 +165,7 @@ export async function runEvaluation({ apiKey, budgetUsd, fetchImpl = globalThis.
       }
     }
   }
-  const report = { fixtureVersion, model: extractionModel === LIVE_MODEL ? LIVE_MODEL : 'mixed',
+  const report = { fixtureVersion, model: extractionModel === LIVE_MODEL && recallModel === LIVE_MODEL ? LIVE_MODEL : 'mixed',
     models: Object.fromEntries(Object.entries(profile).map(([method, entry]) => [method,
       { model: entry.model, ...(entry.reasoning ? { reasoning: entry.reasoning } : {}) }])),
     runtime: process.version, budgetUsd,
