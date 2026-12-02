@@ -99,9 +99,17 @@ for (const kind of ['memory', 'card']) {
     assert.deepEqual(result.placed, [{ [kind === 'memory' ? 'memoryId' : 'cardId']: f.id, topicIds: [] }]);
     assert.equal(f.calls, 2);
     assert.deepEqual((await f.state()).outcomes, [{ id: f.id, memberships: [] }]);
-    f.advance(retryAfterMs + 1);
-    assert.deepEqual(await f.run(), idle);
-    assert.equal(f.calls, 2);
+    if (kind === 'memory') {
+      f.advance(retryAfterMs + 1);
+      assert.deepEqual(await f.run(), idle);
+      assert.equal(f.calls, 2);
+    } else {
+      const next = await f.run();
+      assert.deepEqual(next, idle);
+      f.advance(retryAfterMs + 1);
+      assert.equal((await f.run()).status, 'applied');
+      assert.equal(f.calls, 3);
+    }
   });
 
   test(`${kind} batch stops dispatching after the timeout attempt cap`, async () => {
