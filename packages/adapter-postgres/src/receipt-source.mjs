@@ -8,6 +8,7 @@ import { conversationSessions } from "./raw-session.mjs";
 /** @import { Receipt, Scope } from "../../core/src/ports/common.d.ts" */
 /** @import { CaptureOptions } from "./capture.d.mts" */
 /** @import { Proof, Signer } from "./capture-source.mjs" */
+/** @import { VisibilityFactReader } from "./memory-visibility.mjs" */
 /** @typedef {import("./driver.mjs").Connection["query"]} Query */
 
 /**
@@ -15,8 +16,9 @@ import { conversationSessions } from "./raw-session.mjs";
  * @param {Signer | undefined} signer @param {CaptureOptions["hashSessionKey"]} hashSessionKey
  * @param {readonly CaptureMessage[]} [admitted]
  * @param {{times: (number | null)[], proofs: Proof[]}} [lease]
+ * @param {VisibilityFactReader} [readFact]
  */
-export async function assertReceiptSource(query, scope, receipt, signer, hashSessionKey, admitted = [], lease) {
+export async function assertReceiptSource(query, scope, receipt, signer, hashSessionKey, admitted = [], lease, readFact) {
   const { client, sessionId, messageId, role } = receipt;
   const source = { scope, client, sessionId };
   if (await hasRawFence(query, source)) throw new CoreError("lineage_fenced");
@@ -47,5 +49,5 @@ export async function assertReceiptSource(query, scope, receipt, signer, hashSes
   if (!times.length) throw new CoreError("suppressed");
   const proofs = signer ? await signer(source, messages) : [];
   await filterSources(query, source, times, proofs && [...proofs, ...(lease?.proofs ?? [])],
-    "assert", signer, hashSessionKey, false, messages);
+    "assert", signer, hashSessionKey, false, messages, readFact);
 }

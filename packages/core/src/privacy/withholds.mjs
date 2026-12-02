@@ -7,7 +7,9 @@ import { prepareCoreText } from "./text.mjs";
 
 /** @import { Scope } from "../ports/common.d.ts" */
 /** @import { RetainedDigester } from "../ports/privacy.d.ts" */
+/** @import { Tx } from "../ports/unit-of-work.d.ts" */
 /** @import { FingerprintKey } from "./fingerprint.mjs" */
+/** @import { SuppressionFact } from "../suppression-fact.mjs" */
 /** @typedef {import("../suppression-fact.mjs").TextDigest} TextDigest */
 /** @typedef {import("../suppression-fact.mjs").TextFact} TextFact */
 /** @typedef {import("../ports/privacy.d.ts").PassageFingerprint} PassageFingerprint */
@@ -436,14 +438,70 @@ export function preparePassageWithholding(facts, threshold = CONTAINMENT_THRESHO
  * @param {{ id: string, createdAtMs: number }} [edit]
  */
 export function blocksMemoryPassage(passages, facts, key, threshold = CONTAINMENT_THRESHOLD, edit) {
+  return blocksPassages(passages, facts, key, threshold, edit, false);
+}
+
+/** @typedef {{ keyId: string | null, trustedFacts: WeakSet<SuppressionFact> }} SaveVisibilityContext */
+/** @typedef {{ current?: SaveVisibilityContext | undefined }} SaveVisibilitySlot */
+// A host can load the service and the adapter from separate copies of Core.
+const saveVisibility = "__cairnSaveVisibility";
+
+/** @template {Tx} T @param {T} tx @returns {T} */
+export function attachSaveVisibility(tx) {
+  return Object.defineProperty(tx, saveVisibility, { value: {} });
+}
+
+/** @param {Tx} tx @returns {SaveVisibilitySlot | undefined} */
+function saveVisibilitySlot(tx) {
+  return Object.getOwnPropertyDescriptor(tx, saveVisibility)?.value;
+}
+
+/** @param {Tx} tx */
+export function saveVisibilityContext(tx) {
+  return saveVisibilitySlot(tx)?.current;
+}
+
+/** @template T @param {{ id: string } | null} key @param {(tx: Tx) => Promise<T>} body */
+export function withSaveVisibility(key, body) {
+  return async (/** @type {Tx} */ tx) => {
+    const slot = saveVisibilitySlot(tx);
+    if (!slot) return body(tx);
+    const previous = slot.current;
+    slot.current = { keyId: key?.id ?? null, trustedFacts: new WeakSet() };
+    try {
+      return await body(tx);
+    } finally {
+      slot.current = previous;
+    }
+  };
+}
+
+/**
+ * Adapter-decoded facts registered on this transaction are validated and immutable.
+ * @param {Tx} tx @param {readonly PassageFingerprint[]} passages
+ * @param {readonly TextFact[]} facts @param {{ id: string } | null} key
+ * @param {TextFact["sourceMemory"]} [edit]
+ */
+export function blocksSavePassages(tx, passages, facts, key, edit) {
+  const trusted = saveVisibilityContext(tx)?.trustedFacts;
+  return blocksPassages(passages, facts, key, CONTAINMENT_THRESHOLD, edit ?? undefined,
+    trusted !== undefined && facts.every(fact => trusted.has(fact)));
+}
+
+/**
+ * @param {readonly PassageFingerprint[]} passages @param {readonly TextFact[]} facts
+ * @param {{ id: string } | null} key @param {number} threshold
+ * @param {{ id: string, createdAtMs: number } | undefined} edit @param {boolean} trustedFacts
+ */
+function blocksPassages(passages, facts, key, threshold, edit, trustedFacts) {
   try {
     const snapshot = snapshotReader();
     const candidates = snapshot.list(passages, snapshot.fingerprint);
-    const stored = snapshot.list(facts, snapshot.fact);
+    const stored = trustedFacts ? facts : snapshot.list(facts, snapshot.fact);
     const activeKeyId = snapshot.keyId(key);
     const cutoff = finiteNumber(threshold);
     const edited = edit === undefined ? undefined : snapshot.source(edit);
-    if (!candidates.every(isValidFingerprint) || !stored.every(isValidFact) || !isValidThreshold(cutoff) ||
+    if (!candidates.every(isValidFingerprint) || (!trustedFacts && !stored.every(isValidFact)) || !isValidThreshold(cutoff) ||
         (activeKeyId !== null && !isKeyId(activeKeyId)) || (edited && !isValidSource(edited))) return true;
 
     return stored.some((fact) => {
