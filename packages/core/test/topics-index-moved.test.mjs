@@ -119,7 +119,8 @@ for (const [kind, batch] of [['memory', memoryBatch], ['card', cardBatch]]) {
     await assertStaleAttemptStaysPending(batch());
   });
 
-  test(`${kind}: an apply conflict with a moved index writes the legacy receipt`, async () => {
+  const applyConflictOutcome = kind === 'card' ? 'leaves the card pending' : 'writes the legacy receipt';
+  test(`${kind}: an apply conflict with a moved index ${applyConflictOutcome}`, async () => {
     const { h, run, proposalFor } = batch();
     assert.deepEqual(await run(async (snapshot, _catalog, { validateFresh }) => {
       await validateFresh();
@@ -127,7 +128,11 @@ for (const [kind, batch] of [['memory', memoryBatch], ['card', cardBatch]]) {
       return proposalFor(snapshot);
     }), revisionConflict);
     assert.equal(h.applyCalls, 1);
-    assert.deepEqual(h.receipts, [{ ids: [h.id], code: 'revision_conflict' }]);
+    assert.deepEqual(h.receipts, kind === 'card' ? [] : [{ ids: [h.id], code: 'revision_conflict' }]);
+    if (kind === 'card') {
+      const retry = await run(async snapshot => proposalFor(snapshot));
+      assert.equal(retry.status, 'applied');
+    }
   });
 
   test(`${kind}: an external index error from the classifier writes a receipt with an unchanged index`, async () => {
@@ -168,7 +173,7 @@ for (const [kind, batch] of [['memory', memoryBatch], ['card', cardBatch]]) {
   });
 }
 
-test('card: an invalid L2 parent followed by an index advance writes the legacy receipt', async () => {
+test('card: an invalid L2 parent followed by an index advance leaves the card pending', async () => {
   const { uow, placement, documentCards, fence, memories, harness } = createMemoryAdapter({
     capabilities: { placement: true, documentCards: true }, now: () => 1,
   });
@@ -213,7 +218,7 @@ test('card: an invalid L2 parent followed by an index advance writes the legacy 
   assert.deepEqual(result, revisionConflict);
   const [state] = await harness.dump();
   const { cardFailures } = state.topics.find(({ namespace }) => namespace === scope.namespace);
-  assert.deepEqual(cardFailures.map(([id, { code, attempts }]) => [id, code, attempts]), [
-    [card.id, 'revision_conflict', 1],
-  ]);
+  assert.deepEqual(cardFailures, []);
+  const pending = await uow.run(scope.owner, { readOnly: true }, tx => placement.pendingCards(tx, scope, { limit: 5 }));
+  assert.ok(pending.some(({ cardId, contentHash }) => cardId === card.id && contentHash === card.contentHash));
 });

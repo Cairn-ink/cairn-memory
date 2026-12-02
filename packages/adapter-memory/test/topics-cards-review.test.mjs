@@ -147,7 +147,7 @@ test('a router card with a historical source is skipped so a healthy import can 
   });
   assert.deepEqual({ pending, batched, result }, {
     pending: [guard(healthy)], batched: [guard(healthy)],
-    result: { status: 'applied', placed: [{ cardId: healthy.id, topicIds: [topicId] }] },
+    result: { status: 'applied', createdTopics: [], placed: [{ cardId: healthy.id, topicIds: [topicId] }] },
   });
   assert.deepEqual(await f.pendingCards(), []);
 });
@@ -202,7 +202,7 @@ test('a 201-character import id works from pending through model aliases, member
     return { items: [{ memoryId: 'm0', parentIds: ['c0'] }] };
   });
   assert.deepEqual(await placePendingCards({ ...f, model }), {
-    status: 'applied', placed: [{ cardId: card.id, topicIds: [topicId] }],
+    status: 'applied', createdTopics: [], placed: [{ cardId: card.id, topicIds: [topicId] }],
   });
   assert.equal(requests.length, 1);
   assert.deepEqual(requests[0].memories.map(({ id }) => id), ['m0']);

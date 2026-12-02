@@ -3,7 +3,7 @@ import type { ClassificationCatalogItem } from './catalog.mjs';
 import type { PlacementProposal } from './proposal.mjs';
 
 export interface ClassificationSnapshot {
-  memories: Array<{ id: string; revision: Revision; kind: MemoryKind; content: string }>;
+  memories: Array<{ id: string; revision: Revision; kind: MemoryKind; content: string; topicHints?: string[] }>;
   indexRevision: Revision;
 }
 

@@ -5,6 +5,7 @@ export interface ClassificationMemory {
   id: string;
   content: string;
   contentShortened?: boolean;
+  topicHints?: string[];
 }
 
 export interface ClassificationInput {

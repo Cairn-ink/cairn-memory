@@ -266,7 +266,7 @@ export const HOSTED_TOPIC_CASES = [
         { id: "parent", level: "L2", title: "Parent", parentIds: [], memberCount: 1, newestMemberIds: ["mixed-source"] },
       ], nextCursor: null,
     }, "Memory-only list rows must omit cardCount and card-only or empty topics");
-    for (const [id, title] of [["card-only", "Card only"], ["empty", "Empty"]]) {
+    for (const [id, title] of /** @type {const} */ ([["card-only", "Card only"], ["empty", null]])) {
       equal(await store.members(id), {
         topic: { id, level: "L1", title }, items: [], nextCursor: null,
       }, "Known topics with no memories must still have headers");
@@ -292,6 +292,7 @@ export const HOSTED_TOPIC_CASES = [
         nextCursor: null,
       }, "The default list must return the namespaced topic");
       equal(await store.membersDefault(topicId), {
+        topic: { id: topicId, level: "L1", title: "Team" },
         items: [{ kind: "memory", id: "team-member", placedAtUs: 1000n }], nextCursor: null,
       }, "The default member page must return the namespaced member");
     }

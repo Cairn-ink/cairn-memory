@@ -15,6 +15,7 @@ import { migratedCaptureControls } from "./migrate/capture-controls.mjs";
 import { createMigratedRawPolicy } from "./migrate/raw-privacy.mjs";
 import { createPlacementVisibility, createTitleScrubber } from "./placement-visibility.mjs";
 import { createPauseStore } from "./pause.mjs";
+import { validateLimit } from "./placement-input.mjs";
 import { createProceduralTagStore } from "./procedural-tags.mjs";
 import { createRawStore } from "./raw.mjs";
 import { createRawLineage, createSpanLineage } from "./raw-lineage.mjs";
@@ -49,6 +50,8 @@ export async function openSqliteAdapter(filename, options) {
 export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRawHashing, controls,
   preserveArrivalRefusal, watchVectorChanges, supportsCardVectors, identityForFind },
   { now, localAuthority, monotonicMs = () => performance.now(), capabilities: requested, legacyInspectPlacements, ...topicOptions } = {}) {
+  const { topicMaxAttempts = 3 } = topicOptions;
+  validateLimit(topicMaxAttempts, 3);
   const flags = capabilities({ rawArchive: true, rawSpans: true, rawWindowHide: true, spanLineage: true, inspect: true,
     contextRead: requested?.contextRead ?? false, contextRawRead: requested?.contextRawRead ?? false,
     documentCards: requested?.documentCards ?? false,

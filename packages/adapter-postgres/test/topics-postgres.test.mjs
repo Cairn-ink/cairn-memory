@@ -100,6 +100,7 @@ test("Postgres placement pages topics and distinct L2 members in core order", mi
   assert.deepEqual(first.items, [{ kind: "memory", id: a.memoryId, placedAtUs: 200_007n }]);
   assert.ok(first.nextCursor);
   assert.deepEqual(await store.read("members", parent.id, { cursor: first.nextCursor, limit: 3 }), {
+    topic: { id: parent.id, level: "L2", title: parent.title },
     items: [
       { kind: "memory", id: c.memoryId, placedAtUs: 200_000n },
       { kind: "memory", id: b.memoryId, placedAtUs: 100_000n },

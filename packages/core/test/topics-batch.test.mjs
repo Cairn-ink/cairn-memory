@@ -212,16 +212,16 @@ test('validateFresh catches a changed revision or index before the model call', 
   }
 });
 
-test('catalog paging stops at 100 and distinguishes truncation from exact exhaustion', async () => {
+test('catalog paging exhausts the map at the configured page size', async () => {
   for (const length of [99, 100, 101]) {
     const topics = Array.from({ length }, (_, i) => topic(`Topic ${i}`));
     const f = fixture({ topics, pageSize: 37, classify: abstain });
     assert.equal((await f.run()).status, 'applied');
     const { map, mapExhausted } = f.calls[0].catalog;
-    assert.deepEqual(map.map(({ moc }) => moc.id), topics.slice(0, 100).map(({ id }) => id));
-    assert.equal(mapExhausted, length <= 100);
+    assert.deepEqual(map.map(({ moc }) => moc.id), topics.map(({ id }) => id));
+    assert.equal(mapExhausted, true);
     assert.deepEqual(f.catalogRequests, [
-      { cursor: null, limit: 100 }, { cursor: '37', limit: 63 }, { cursor: '74', limit: 26 },
+      { cursor: null, limit: 100 }, { cursor: '37', limit: 100 }, { cursor: '74', limit: 100 },
     ]);
   }
 });
