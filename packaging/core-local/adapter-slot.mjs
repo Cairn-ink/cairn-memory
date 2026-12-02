@@ -30,7 +30,9 @@ export async function openStorage(database, localAuthority, { model = null, embe
       ...(ports.model ? { rawCapture: { onModelFailure: true } }
         : localAuthority && storage.capabilities.fingerprintKey !== true ? { rawCapture: { enabled: true } } : {}),
       explicitWindowFence: { enabled: true },
-      ...(documentCardsReady && localAuthority && { documentCards: { enabled: true, amendments: !!ports.model } }),
+      // Local Cards never send conversation text to a model. Turning amendments
+      // on is a new data flow that needs its own notice and consent.
+      ...(documentCardsReady && localAuthority && { documentCards: { enabled: true, amendments: false } }),
     };
     const { vector: _vector, ...lexicalStorage } = storage;
     const service = createMemoryService({
