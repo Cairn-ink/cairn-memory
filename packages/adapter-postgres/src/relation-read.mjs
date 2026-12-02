@@ -2,6 +2,7 @@ import { deniedMemorySourcesSql, memoryReceiptSourcesSql, readCandidate } from "
 import { createVisibility, endpointEvidenceSql, scopedEvidenceSql, visibilityFactsSql } from "./memory-visibility.mjs";
 
 /** @import {Query} from "./memory-rows.mjs" */
+/** @import {VisibilityFactReader} from "./memory-visibility.mjs" */
 /** @import {FactMatchPolicy} from "../../core/src/index.mjs" */
 /** @import {Receipt} from "../../core/src/ports/index.d.ts" */
 
@@ -11,9 +12,9 @@ const BATCH_SIZE = 500;
  * The edge query uses left_id and right_id for its endpoint columns.
  * @param {Query} query @param {string} owner @param {string | null} namespace
  * @param {string[]} ids @param {string} edgeSql @param {boolean} currentness
- * @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey]
+ * @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey] @param {VisibilityFactReader} [readFact]
  */
-export async function* readRelationBatches(query, owner, namespace, ids, edgeSql, currentness, hashSessionKey) {
+export async function* readRelationBatches(query, owner, namespace, ids, edgeSql, currentness, hashSessionKey, readFact) {
   // Each batch uses one statement snapshot for its edges, endpoints, facts, and receipt sources.
   const sql = `WITH edges AS (${edgeSql}), edge_ids AS (
     SELECT left_id AS id FROM edges UNION SELECT right_id FROM edges
@@ -56,7 +57,7 @@ export async function* readRelationBatches(query, owner, namespace, ids, edgeSql
         }
       }
     }
-    const visibility = createVisibility(facts, owner, async () => receipts, hashSessionKey, deniedMemoryIds);
+    const visibility = createVisibility(facts, owner, async () => receipts, hashSessionKey, deniedMemoryIds, readFact);
     const checked = await visibility.check(endpoints);
     const visible = new Map(checked.flatMap(({ memory, historical, hidden }) =>
       hidden ? [] : [[memory.id, { revision: memory.revision, historical }]]));

@@ -1,11 +1,12 @@
-import { CoreError, factBlocksIncoming, prepareRowMatchFact, validateSuppressionFact } from "../../core/src/index.mjs";
+import { CoreError, validateSuppressionFact } from "../../core/src/index.mjs";
+import { prepareTrustedIncomingMatcher } from "../../core/src/privacy/fact-match.mjs";
 import { finishedReceiptMessages } from "./capture-finish.mjs";
 import { copyMessages } from "./capture-input.mjs";
 import { createCaptureProofs } from "./capture-source.mjs";
 import { copyReceipts, inputText } from "./memory-input.mjs";
 import { readReceipts, selectMemory } from "./memory-rows.mjs";
 import {
-  createRowFactCheck, decodeCoreFact, readVisibilityFacts, rowFactCandidate, rowVisibilityPolicy, sessionBlocksIncoming, usesSource,
+  createRowFactCheck, readPreparedVisibilityFacts, rowFactCandidate, rowVisibilityPolicy, usesSource, visibilityFactReader,
 } from "./memory-visibility.mjs";
 import { assertReceiptSource } from "./receipt-source.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
@@ -14,6 +15,7 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
 /** @import { Scope, Tx } from "../../core/src/ports/index.d.ts" */
 /** @import { PassageFingerprint, SuppressionStore } from "../../core/src/ports/privacy.d.ts" */
 /** @import { Connection } from "./driver.mjs" */
+/** @import { VisibilityFactReader } from "./memory-visibility.mjs" */
 
 const MAX_FACTS = 4096;
 const MAX_POSITIONS = 16384;
@@ -153,19 +155,19 @@ function readScope(tx, scope, allowNonNullNamespace, snapshot = false) {
   return { owner: tx.owner, namespace };
 }
 
-/** @param {any[]} rows @param {Scope} scope @returns {StoredFact[]} */
-function decodeFacts(rows, scope) {
+/** @param {any[]} rows @param {Scope} scope @param {VisibilityFactReader} readFact */
+function decodeFacts(rows, scope, readFact) {
   if (rows.length > MAX_FACTS) throw overFactCap;
   return rows.map((row) => {
-    const stored = decodeCoreFact(row, scope.owner);
-    if ((stored.fact.namespace ?? null) !== scope.namespace) ineligible();
-    return stored;
+    const entry = readFact(row, scope.owner);
+    if ((entry.stored.fact.namespace ?? null) !== scope.namespace) ineligible();
+    return entry;
   });
 }
 
-/** @param {Connection["query"]} query @param {Scope} scope @param {boolean} [textOnly] */
-async function legacyFacts(query, scope, textOnly = false) {
-  const facts = await readVisibilityFacts(query, scope.owner, { legacyOnly: true, textOnly, limit: MAX_FACTS + 1 });
+/** @param {Connection["query"]} query @param {Scope} scope @param {VisibilityFactReader} readFact @param {boolean} [textOnly] */
+async function legacyFacts(query, scope, readFact, textOnly = false) {
+  const facts = await readPreparedVisibilityFacts(query, scope.owner, { legacyOnly: true, textOnly, limit: MAX_FACTS + 1 }, readFact);
   if (facts.length > MAX_FACTS) throw overFactCap;
   return scope.namespace === null ? facts : [];
 }
@@ -200,31 +202,35 @@ export function createSuppressionReads({ hashSessionKey, allowNonNullNamespace =
     const result = await runOperation(tx, async (query, run) => {
       try {
         // A text-only retry does not spend its fact budget on legacy windows or sessions.
-        const legacy = await legacyFacts(query, scoped, textOnly);
+        const readFact = visibilityFactReader(tx, run);
+        const legacy = await legacyFacts(query, scoped, readFact, textOnly);
         const { rows } = await query(SNAPSHOT_FACTS, [
           scoped.owner, scoped.namespace, session !== undefined, occurredAtMs.length > 0,
           passages?.length !== 0, digestValues, slotPrefix,
         ]);
-        const facts = [...decodeFacts(rows, scoped), ...legacy];
+        const facts = [...decodeFacts(rows, scoped, readFact), ...legacy];
         if (facts.length > MAX_FACTS) throw overFactCap;
-        const windows = facts.filter(({ fact }) => fact.kind === "window");
-        const texts = /** @type {StoredFact<TextFact>[]} */ (facts.filter(({ fact }) => fact.kind === "text"));
+        const windows = facts.filter(({ stored }) => stored.fact.kind === "window");
+        const texts = facts.filter(({ stored }) => stored.fact.kind === "text");
         if (windows.length * occurredAtMs.length + texts.length * (passages?.length ?? 0) > MAX_COMPARISONS) return null;
-        const blockedSession = session !== undefined && facts.some(stored =>
-          sessionBlocksIncoming(stored, scoped, session, capture));
+        const matchesSession = prepareTrustedIncomingMatcher({ scope: scoped, passages: [], session }, capture);
+        const blockedSession = session !== undefined && facts.some(({ stored, prepared }) =>
+          stored.fact.kind === "session" && matchesSession(prepared) !== false);
         const blockedMessages = [];
         for (const [position, time] of occurredAtMs.entries()) {
-          if (windows.some((stored) => factBlocksIncoming(stored,
-            { scope: scoped, passages: [], session: messageSession, occurredAtMs: time }, capture) !== false)) {
+          const matchesTime = prepareTrustedIncomingMatcher(
+            { scope: scoped, passages: [], session: messageSession, occurredAtMs: time }, capture);
+          if (windows.some(({ prepared }) => matchesTime(prepared) !== false)) {
             blockedMessages.push(position);
           }
         }
         // Core decides containment at capture and write time. Keep the full evidence
         // for every scoped full fact, including facts decoded from hosted rows.
+        const matchesText = prepareTrustedIncomingMatcher({ scope: scoped, passages: passages ?? [] }, capture);
         const projected = passages === undefined ? texts : passages.length === 0 ? [] :
-          texts.filter((stored) => stored.fact.mode === "full" ||
-            factBlocksIncoming(stored, { scope: scoped, passages }, capture) !== false);
-        return { blockedSession, blockedMessages, passages: projected };
+          texts.filter(({ stored, prepared }) => (stored.fact.kind === "text" && stored.fact.mode === "full") ||
+            matchesText(prepared) !== false);
+        return { blockedSession, blockedMessages, passages: /** @type {StoredFact<TextFact>[]} */ (projected.map(({ stored }) => stored)) };
       } catch (error) {
         // SQL errors still invalidate the transaction. Logical refusals leave
         // it available for the import's text-only snapshot and denial write.
@@ -247,11 +253,12 @@ export function createSuppressionReads({ hashSessionKey, allowNonNullNamespace =
     if (supplied?.some(message => message.id !== receipt.messageId || message.role !== receipt.role || !message.content)) {
       return true;
     }
-    return runOperation(tx, async (query) => {
+    return runOperation(tx, async (query, run) => {
       try {
         // The transaction-local outbox can supply proof only while Raw would accept it.
         const messages = supplied ?? await finishedReceiptMessages(query, tx, scoped, receipt, excerpt);
-        await assertReceiptSource(query, scoped, receipt, captureProofs, hashSessionKey, messages);
+        await assertReceiptSource(query, scoped, receipt, captureProofs, hashSessionKey, messages,
+          undefined, visibilityFactReader(tx, run));
         return false;
       } catch (error) {
         if (error instanceof CoreError &&
@@ -275,17 +282,19 @@ export function createSuppressionReads({ hashSessionKey, allowNonNullNamespace =
       return "ineligible";
     }
     if (!validString(memoryId)) return "ineligible";
-    return runOperation(tx, async (query) => {
+    return runOperation(tx, async (query, run) => {
       // PostgreSQL statement failures poison the transaction via runOperation.
       // Classification errors return the port's ineligible result.
       try {
-        const legacy = await legacyFacts(query, scoped);
+        const readFact = visibilityFactReader(tx, run);
+        const legacy = await legacyFacts(query, scoped, readFact);
         const namespace = scoped.namespace === null ? null : JSON.stringify(scoped.namespace);
         const entry = await selectMemory(query, scoped.owner, namespace, memoryId);
         const { rows } = await query(TARGET_FACTS, [scoped.owner, scoped.namespace, memoryId, entry !== null]);
-        const facts = decodeFacts(rows, scoped);
+        const entries = decodeFacts(rows, scoped, readFact);
+        if (entry) entries.push(...legacy);
+        const facts = entries.map(({ stored }) => stored);
         if (!entry) return facts;
-        facts.push(...legacy);
         if (facts.length > MAX_FACTS) ineligible();
         if (!facts.length) return facts;
         const row = await rowFactCandidate(entry, facts);
@@ -294,7 +303,7 @@ export function createSuppressionReads({ hashSessionKey, allowNonNullNamespace =
           : [];
         if (receipts.length > MAX_POSITIONS || receipts.length * facts.length > MAX_COMPARISONS) ineligible();
         const matches = createRowFactCheck(row, receipts, policy, entry.memory);
-        return facts.filter(stored => matches(stored, prepareRowMatchFact(stored)));
+        return entries.filter(({ stored, prepared }) => matches(stored, prepared)).map(({ stored }) => stored);
       } catch {
         return "ineligible";
       }
