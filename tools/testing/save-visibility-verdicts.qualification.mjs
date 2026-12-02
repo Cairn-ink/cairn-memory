@@ -18,12 +18,12 @@ const far = [0, 1, ...Array(1534).fill(0)];
 const sha = value => createHash("sha256").update(value).digest("hex");
 const unused = () => assert.fail("Unexpected dependency call");
 
-async function verdicts(root) {
+async function verdicts(root, baseline) {
   const { capabilities, coreDigest, coreFingerprintLabels, factIncarnationBody, hostedV1Digest, SUPPRESSION_DISTANCE,
     SUPPRESSION_DISTANCE_TOLERANCE, userFingerprintKey } = await import(new URL("packages/core/src/index.mjs", root));
   const { createMemoryService } = await import(new URL("packages/core/src/service/index.mjs", root));
   const { createPostgresConflictEdgeStore, createPostgresMemoryReads, createPostgresMemoryStore, createPostgresPauseStore,
-    createPostgresSuppressionStore,
+    createPostgresRawPorts, createPostgresSuppressionStore,
     createPostgresUnitOfWork } = await import(new URL("packages/adapter-postgres/src/index.mjs", root));
   const cleanup = [];
   try {
@@ -39,12 +39,15 @@ async function verdicts(root) {
       },
     });
     const reads = createPostgresMemoryReads();
-    const suppressions = createPostgresSuppressionStore();
+    const lineageOptions = { lineageSecret: "synthetic" };
+    const { raw } = createPostgresRawPorts(lineageOptions);
+    const suppressions = createPostgresSuppressionStore(lineageOptions);
     const memories = createPostgresMemoryStore();
+    const conflicts = createPostgresConflictEdgeStore();
     const keys = new Map();
     const service = createMemoryService({
       storage: { name: "postgres", uow, ...reads, suppressions, memories, pause: createPostgresPauseStore(),
-        conflicts: createPostgresConflictEdgeStore(),
+        conflicts,
         keys: { userKey: async owner => keys.get(owner) ?? null },
         capabilities: capabilities({ embeddingRequiredOnInsert: true, vectorSuppression: true, conflictEdges: true }) },
       config: {}, model: null,
@@ -55,9 +58,11 @@ async function verdicts(root) {
       gate: { async assertOpen() {} }, tokens: { countTokens: unused },
     });
 
+    function writeFact(fact) {
+      return uow.run(fact.owner, {}, tx => suppressions.writeFact(tx, fact, sha(factIncarnationBody(fact))));
+    }
     async function writeCore(scope, digests, actionId) {
-      const fact = { ...scope, actionId, origin: "edit", mode: "exact", kind: "text", text: { digests } };
-      return uow.run(scope.owner, {}, tx => suppressions.writeFact(tx, fact, sha(factIncarnationBody(fact))));
+      return writeFact({ ...scope, actionId, origin: "edit", mode: "exact", kind: "text", text: { digests } });
     }
     async function owner(name, ready = true) {
       const scope = { owner: name, namespace: null };
@@ -96,9 +101,12 @@ async function verdicts(root) {
     });
     const rows = [];
     async function record(scenario, fn, expected) {
-      const verdict = await fn();
-      assert.equal(verdict, expected, scenario);
-      rows.push({ scenario, verdict });
+      const row = { scenario, verdict: await fn() };
+      if (baseline) {
+        assert.deepEqual(row, baseline[rows.length], `${scenario}: branch verdict differs from base`);
+        assert.deepEqual(row.verdict, expected, scenario);
+      }
+      rows.push(row);
     }
 
     const clean = await owner("clean");
@@ -176,6 +184,56 @@ async function verdicts(root) {
     await record("exact admission under the first key", () => save(rotated), "suppressed");
     keys.set(rotated.owner, await userFingerprintKey("synthetic-second", rotated.owner, coreFingerprintLabels));
     await record("exact admission after rotation with a comparable SHA miss", () => save(rotated), "saved");
+
+    const session = { client: "fixture", sessionId: sha(content) };
+    const inside = Date.UTC(2025, 0, 1, 0, 10);
+    const outside = Date.UTC(2025, 0, 1, 0, 40);
+    const window = { kind: "window", client: session.client,
+      window: { startMs: Date.UTC(2025, 0, 1), endMs: Date.UTC(2025, 0, 1, 0, 30) } };
+    async function receiptSave(name, occurredAtMs, fact) {
+      const scope = await owner(name);
+      const message = { id: "message", role: "user", occurredAtMs, content };
+      const archived = await uow.run(scope.owner, { pauseLock: true }, tx => raw.importArchive(tx, scope, session, [message]));
+      assert.deepEqual(archived, { archived: 1, existing: 0, withheld: 0 });
+      if (fact) await writeFact({ ...scope, ...fact, actionId: "receipt-source", origin: "forget" });
+      return save(scope, content, { receipt: { ...session, messageId: message.id, role: message.role, occurredAtMs } });
+    }
+    await record("receipt source under a session fact",
+      () => receiptSave("receipt-session", inside, { kind: "session", session }), "suppressed");
+    await record("same receipt source without a session fact", () => receiptSave("receipt-session-control", inside), "saved");
+    await record("receipt message time inside a window fact",
+      () => receiptSave("receipt-window", inside, window), "suppressed");
+    await record("receipt message time outside the same window fact",
+      () => receiptSave("receipt-window-control", outside, window), "saved");
+
+    async function conflictSave(name, hideTarget) {
+      const scope = await owner(name);
+      const target = await service.save(scope, other, source);
+      assert.equal(target.status, "saved");
+      const { id, revision: expectedRevision } = target.item;
+      const options = { relations: { contradicts: [{ id, expectedRevision }] } };
+      const linked = await service.save(scope, content, source, "fact", options);
+      assert.equal(linked.status, "saved");
+      assert.deepEqual(linked.relations?.contradicts, [id]);
+      if (hideTarget) await writeFact({ ...scope, actionId: "conflict-target", origin: "forget", kind: "text",
+        mode: "exact", text: { digests: [await coreDigest(other)] } });
+
+      return result(async () => {
+        const saved = await service.save(scope, content, source, "fact", options);
+        const edges = await uow.run(scope.owner, { readOnly: true }, async tx => {
+          const refs = [{ type: "memory", namespace: scope.namespace, id: linked.item.id }];
+          assert.deepEqual(await reads.fence.assertVisible(tx, { owner: scope.owner, namespaces: [scope.namespace] }, refs), refs);
+          return conflicts.list(tx, scope, linked.item.id);
+        });
+        return { status: saved.status, hintEndpointReturned: saved.relations?.contradicts.includes(id) ?? false,
+          edgeEndpointReturned: edges.some(edge => edge.memoryId === id) };
+      });
+    }
+    await record("conflict hint to a memory hidden by a text forget", () => conflictSave("hidden-conflict", true),
+      { status: "not_found", hintEndpointReturned: false, edgeEndpointReturned: false });
+    await record("conflict hint to a visible memory", () => conflictSave("visible-conflict", false),
+      { status: "duplicate", hintEndpointReturned: true, edgeEndpointReturned: true });
+
     return { rows, statements };
   } finally {
     for (const close of cleanup.reverse()) await close();
@@ -183,7 +241,7 @@ async function verdicts(root) {
 }
 
 const base = await verdicts(pathToFileURL(resolve(values["base-root"]) + "/"));
-const current = await verdicts(new URL("../../", import.meta.url));
+const current = await verdicts(new URL("../../", import.meta.url), base.rows);
 assert.deepEqual(current.rows, base.rows);
 assert.deepEqual(current.statements, base.statements, "Executed statements must be byte-identical");
 console.log(JSON.stringify({ rows: base.rows.map(({ scenario, verdict }, i) => ({
