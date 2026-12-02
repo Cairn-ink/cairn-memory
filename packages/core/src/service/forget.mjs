@@ -11,6 +11,7 @@ import { predecessorFact, scopedRow, sourceOf, sourceWindowFacts } from "./write
 /** @import {Capability, Capabilities} from "../capabilities.mjs" */
 /** @import {ForgetStep} from "../privacy/forget-steps.mjs" */
 /** @import {DocumentCardHideSelector, DocumentCardSession, DocumentCardSourceMessage, MemoryRow, MemoryService, ProvenClosure, RawSourceTuple, Revision, Scope, StorageAdapter, Tx} from "../ports/index.d.ts" */
+/** @import {ForgetFactTexts} from "../ports/privacy.d.ts" */
 /** @import {RawSpanFact} from "../suppression-fact.mjs" */
 
 /** @typedef {MemoryService["forget"]} Forget */
@@ -110,7 +111,7 @@ function sourceBinding({ client, sessionId, messageId }) {
 }
 
 /** @param {NonNullable<import("./index.d.mts").MemoryServiceDeps["storage"]["documentCards"]>} cards @param {Tx} tx @param {Scope} scope
- * @param {Set<string>} deletedSources @param {{actionId: string, factIds: readonly string[]}} action
+ * @param {Set<string>} deletedSources @param {{actionId: string, factIds: readonly string[], forgetTexts?: ForgetFactTexts}} action
  * @param {readonly DocumentCardHideSelector[]} [selectors] */
 async function purgeWithheldCards(cards, tx, scope, deletedSources, action, selectors) {
   if (typeof cards.purgeById !== "function" || typeof cards.listForPurge !== "function") return;
@@ -220,7 +221,15 @@ export function forgetMethod({ storage, clock, config, hooks }) {
       const hookFacts = hooks ? [] : undefined;
       // suppression.write
       const { fact, incarnation } = await predecessorFact(scope, row, key, clock, "forget");
-      const { factId, epoch, createdAtMs, created } = await suppressions.writeFact(tx, fact, incarnation);
+      const forgetText = fact.kind === "text" && fact.mode === "full" && fact.text.keyId != null && fact.text.shingles != null
+        ? row.text : undefined;
+      // Pass the source text only to ports that use it; other adapters keep their call shape.
+      const { factId, epoch, createdAtMs, created } = forgetText !== undefined && suppressions.acceptsForgetText === true
+        ? await suppressions.writeFact(tx, fact, incarnation, { forgetText })
+        : await suppressions.writeFact(tx, fact, incarnation);
+      const forgetTexts = created && forgetText !== undefined ? new Map([[factId, forgetText]]) : undefined;
+      const rawForgetTexts = raw?.acceptsForgetTexts === true ? forgetTexts : undefined;
+      const cardForgetTexts = documentCards?.acceptsForgetTexts === true ? forgetTexts : undefined;
       hookFacts?.push(factReference(fact.kind, { factId, epoch, createdAtMs }));
       const factIds = new Set([factId]);
       if (config?.explicitWindowFence?.enabled === true) {
@@ -258,8 +267,11 @@ export function forgetMethod({ storage, clock, config, hooks }) {
             candidate.incarnation === incarnation && candidate.fact.kind === "text" &&
             candidate.fact.owner === owner && (candidate.fact.namespace ?? null) === namespace);
           if (!stored) throw new CoreError("ineligible");
-          const purgeOptions = assessCardPurge ? {
-            ...purgeSourceOptions, onDelete: (/** @type {DocumentCardSourceMessage} */ source) => { deletedSources.add(sourceBinding(source)); },
+          const purgeOptions = assessCardPurge || rawForgetTexts ? {
+            ...purgeSourceOptions, ...(rawForgetTexts && { forgetTexts: rawForgetTexts }),
+            ...(assessCardPurge && {
+              onDelete: (/** @type {DocumentCardSourceMessage} */ source) => { deletedSources.add(sourceBinding(source)); },
+            }),
           } : purgeSourceOptions;
           const purged = await raw.purgeWithheld(tx, scope, [stored], purgeOptions);
           if (hooks) collectPurgedMessages(purged.deletedSources);
@@ -302,7 +314,8 @@ export function forgetMethod({ storage, clock, config, hooks }) {
           }
         }
         if (assessCardPurge) {
-          await purgeWithheldCards(documentCards, tx, scope, deletedSources, { actionId: fact.actionId, factIds: [...factIds] },
+          await purgeWithheldCards(documentCards, tx, scope, deletedSources,
+            { actionId: fact.actionId, factIds: [...factIds], ...(cardForgetTexts && { forgetTexts: cardForgetTexts }) },
             fact.kind === "text" ? undefined : selectors);
         }
       }

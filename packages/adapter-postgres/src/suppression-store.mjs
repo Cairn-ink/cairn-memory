@@ -30,9 +30,9 @@ const INSERT_DIGESTS = `INSERT INTO core_fact_digests (user_id, fact_id, alg, va
 
 /** @param {Parameters<SuppressionStore["writeFact"]>[0]} tx
  * @param {Parameters<SuppressionStore["writeFact"]>[1]} fact
- * @param {string} incarnation @param {SuppressionOptions} options
+ * @param {string} incarnation @param {SuppressionOptions} options @param {string} [forgetText]
  */
-async function writeFact(tx, fact, incarnation, options) {
+async function writeFact(tx, fact, incarnation, options, forgetText) {
   requireLiveRun(tx, true);
   try {
     if (fact?.owner !== tx.owner) throw new CoreError("internal_error");
@@ -86,8 +86,9 @@ async function writeFact(tx, fact, incarnation, options) {
         digests.map((d) => d.label ?? d.pipeline)]);
     }
     if (stored.fact.kind === "text" && stored.fact.origin === "forget") {
+      const forgetTexts = forgetText === undefined ? undefined : new Map([[factId, forgetText]]);
       await denyWithheldRawText(query, { owner, namespace: stored.fact.namespace ?? null },
-        [{ fact: stored.fact, factId, incarnation, epoch, createdAtMs }], options);
+        [{ fact: stored.fact, factId, incarnation, epoch, createdAtMs }], options, undefined, forgetTexts);
     }
     return { factId, epoch, createdAtMs, created: true };
   });
@@ -108,7 +109,8 @@ async function epoch(tx, owner) {
 /** @param {SuppressionOptions} [options] @returns {SuppressionStore} */
 export function createPostgresSuppressionStore(options = {}) {
   return {
-    writeFact: (tx, fact, incarnation) => writeFact(tx, fact, incarnation, options),
+    acceptsForgetText: true,
+    writeFact: (tx, fact, incarnation, { forgetText } = {}) => writeFact(tx, fact, incarnation, options, forgetText),
     epoch,
     ...createSuppressionReads(options),
   };

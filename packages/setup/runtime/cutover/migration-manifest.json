@@ -1252,7 +1252,7 @@
     "packages/core/src/memory-policy/index.mjs": "6569497958bd1780be5f76774c3c6e62af148653a42540da63c88b8c8e3cb069",
     "packages/core/src/memory-policy/relation-limits.mjs": "152d392195ba92bd24808333a89d61aaaf9dec1a27066db6cad8b16bf20af3b7",
     "packages/core/src/privacy/fact-match.mjs": "583c02cee1361445cd00dd3e48fc5cbcb24c46ff19491bca387e0a8829e08523",
-    "packages/core/src/privacy/fingerprint.mjs": "e602848ae3f8456ec8a581730b8b8fc695ee4173dc0e1282c1b71aecf1f94961",
+    "packages/core/src/privacy/fingerprint.mjs": "495836c3eee04e0b531137c21b9fc7b86dd6f57ff3295deb843a25b12f15fc07",
     "packages/core/src/privacy/forget-steps.mjs": "404cb33d80def660424d7ae312f548eca76ebefd6cb73eeb14ab75a40776db3f",
     "packages/core/src/privacy/legacy-passages.mjs": "79e5f75bdc0e33e14d782ce97e133d7f2aa8ba3b2ce2a89a96d2153cca86d22f",
     "packages/core/src/privacy/pause.mjs": "02b0f7615a67fda1f80ef499c490726f61ef050d3854c390526a71dcb6b3c830",

@@ -8,11 +8,13 @@ import { rawSpanFilter } from "./raw-import.mjs";
 import { RAW_READ_COLUMNS, RAW_READ_FILTER, decodeRawSegment } from "./raw-read.mjs";
 import { prepareRawTextMatcher, rawTextDefinitelyWithheld } from "./raw-purge.mjs";
 import { conversationSessions, rawSession } from "./raw-session.mjs";
+import { createRawScanFingerprints, verifyForgetGrams } from "./raw-text-fingerprints.mjs";
 import { createRawVisibility } from "./raw-visibility.mjs";
 
 /** @import { FingerprintKey, StoredFact, TextFact } from "../../core/src/index.mjs" */
 /** @import { FactMatchRow, PreparedRowMatchFact } from "../../core/src/index.mjs" */
 /** @import { DocumentCardSourceMessage, Receipt, Scope } from "../../core/src/ports/index.d.ts" */
+/** @import { ForgetFactTexts } from "../../core/src/ports/privacy.d.ts" */
 /** @import { DocumentCardMemoryState, DocumentCardVisibilityInput } from "../../core/src/routing/visibility.mjs" */
 /** @import { CardWrite, Links } from "./document-card-rows.mjs" */
 /** @import { MemoryEntry, Query } from "./memory-rows.mjs" */
@@ -85,7 +87,8 @@ export function createCardVisibility({
     lineageSecret, hashSessionKey, onLineageOverflow, fingerprintKeys: async owner => (await readKeys(owner)).keys,
   });
 
-  /** @param {Query} query @param {Scope} scope @param {{actionId: string, factIds: readonly string[]}} [action] */
+  /** @param {Query} query @param {Scope} scope
+   * @param {{actionId: string, factIds: readonly string[], forgetTexts?: ForgetFactTexts}} [action] */
   function reader(query, scope, action) {
     const owner = scope.owner;
     const actionIds = new Set(action?.factIds);
@@ -195,14 +198,18 @@ export function createCardVisibility({
       return verdict === MISSING_RAW ? null : verdict;
     }
 
-    /** @param {PreparedRowMatchFact[]} prepared */
-    function preparedTextMatcher(prepared) {
+    /** @param {PreparedRowMatchFact[]} prepared @param {StoredFact[]} [forgetFacts] */
+    function preparedTextMatcher(prepared, forgetFacts) {
       /** @type {Promise<ReturnType<typeof prepareRawTextMatcher>> | undefined} */
       let match;
       return async (/** @type {string} */ content) => {
         if (!prepared.length) return false;
-        match ??= (keys ??= readKeys(owner)).then(({ keys: available }) => prepareRawTextMatcher(scope,
-          available.flatMap(key => [{ key, pipeline: "core" }, { key, pipeline: "hosted-v1" }]), prepared));
+        match ??= (keys ??= readKeys(owner)).then(async ({ keys: available }) => {
+          const grams = forgetFacts && action?.forgetTexts && await verifyForgetGrams(forgetFacts, available, action.forgetTexts);
+          return prepareRawTextMatcher(scope,
+            available.flatMap(key => [{ key, pipeline: "core" }, { key, pipeline: "hosted-v1" }]), prepared,
+            grams && createRawScanFingerprints(grams));
+        });
         return (await match)(content, undefined);
       };
     }
@@ -211,8 +218,10 @@ export function createCardVisibility({
     let actionText;
     /** @param {string} content */
     async function actionTextWithheld(content) {
-      actionText ??= selectedMatches().then(matches => preparedTextMatcher(matches.flatMap(({ stored, prepared }) =>
-        stored.fact.kind === "text" ? [prepared] : [])));
+      actionText ??= selectedMatches().then(matches => {
+        const text = matches.filter(({ stored }) => stored.fact.kind === "text");
+        return preparedTextMatcher(text.map(({ prepared }) => prepared), text.map(({ stored }) => stored));
+      });
       return (await actionText)(content);
     }
 
