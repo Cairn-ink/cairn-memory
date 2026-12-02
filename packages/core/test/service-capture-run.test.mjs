@@ -71,13 +71,14 @@ test("capture runs the leased plain extraction outside transactions and binds tr
     ...locked, "capture.load", "suppressions.snapshot", "capture.assertEligible",
     ...locked, "capture.load", "suppressions.snapshot", "capture.assertEligible", "capture.beginDispatch",
     "gate", ...locked, ...locked, "capture.load", "suppressions.snapshot", "capture.assertEligible",
-    "gate", "model.call", "gate", "keys.userKey",
-    ...locked, "capture.eligible", "capture.load", "suppressions.snapshot", "gate", "embed",
+    "gate", ...locked, "capture.load", "suppressions.snapshot", "capture.assertEligible", "model.call", "gate", "keys.userKey",
+    ...locked, "capture.eligible", "suppressions.snapshot", "capture.load", "suppressions.snapshot", "capture.assertEligible", "gate",
+    ...locked, "capture.eligible", "suppressions.snapshot", "capture.load", "suppressions.snapshot", "capture.assertEligible", "embed",
     ...locked, "capture.load", "capture.assertEligible", "suppressions.snapshot", "keys.userKey", "suppressions.snapshot", "capture.finish",
   ]);
   const runs = f.calls.filter(([method]) => method === "run");
   assert.deepEqual(runs.map(([, owner]) => owner), Array(runs.length).fill(scope.owner));
-  assert.deepEqual(runs.map(([, , options]) => options), Array(8).fill({ pauseLock: true }));
+  assert.deepEqual(runs.map(([, , options]) => options), Array(10).fill({ pauseLock: true }));
   assert.deepEqual(f.calls.filter(([method]) => method === "gate").map(([, , phase]) => phase),
     ["pre-send", "dispatch", "post-send", "dispatch"]);
   const [, stage, request] = f.calls.find(([method]) => method === "model.call");

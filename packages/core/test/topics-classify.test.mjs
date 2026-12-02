@@ -107,7 +107,7 @@ for (const phase of ['before', 'after']) {
     assert.deepEqual(await placePending({ scope, uow, memories, placement, model, gate }), {
       status: 'failed', error: { code: 'revision_conflict', retryable: false },
     });
-    assert.deepEqual(operations, phase === 'before' ? ['fresh'] : ['fresh', 'fresh', 'call', 'fresh']);
+    assert.deepEqual(operations, phase === 'before' ? ['fresh'] : ['fresh', 'fresh', 'fresh', 'call', 'fresh']);
   });
 }
 

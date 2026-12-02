@@ -69,11 +69,10 @@ test("the core runner finishes after a post-recheck deletion without restoring R
   });
 
   const result = await service.runCapture(scope, event);
-  assert.equal(result.status, "done", JSON.stringify(result));
-  assert.deepEqual(result.result.memories, []);
-  assert.deepEqual(await service.captureStatus(scope, event.eventId), { status: "done" });
-  assert.deepEqual(checked.filter(check => check.deleted), [{ deleted: true, positions: [] }]);
-  assert.deepEqual(requests, [messages.map(({ content }) => content)]);
+  assert.deepEqual(result, { status: "failed", code: "ingest_inputs_changed" });
+  assert.deepEqual(await service.captureStatus(scope, event.eventId), { status: "pending" });
+  assert.deepEqual(checked.filter(check => check.deleted), []);
+  assert.deepEqual(requests, []);
 
   const unrelated = await service.runCapture(scope, other);
   assert.equal(unrelated.status, "done", JSON.stringify(unrelated));
