@@ -9,8 +9,8 @@ import { sha256Hex } from "../privacy/fingerprint.mjs";
 import { receiptExcerpt } from "../privacy/text.mjs";
 import { createTextWithholding } from "../privacy/withholds.mjs";
 import {
-  buildDocumentCard, buildVerifyRequest, cardPassageTexts, checkChangeCandidates, detectCardAmendments, documentCardMemoryLinks,
-  documentCardEmbeddingPayload, documentCardEmbeddingText, documentCardVisible, routeDocumentMessages,
+  buildDocumentCard, buildVerifyRequest, cardPassageTexts, checkChangeCandidates, detectCardAmendments, detectCardExcerpts,
+  documentCardEmbeddingPayload, documentCardEmbeddingText, documentCardMemoryLinks, documentCardVisible, routeDocumentMessages,
 } from "../routing/index.mjs";
 import { redactDocumentText } from "../routing/redaction.mjs";
 import { pauseResult } from "./pause.mjs";
@@ -295,9 +295,9 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
   /**
    * @param {CaptureKey} key @param {readonly CaptureMessage[]} messages @param {number} generation
    * @param {() => Promise<void>} assertSendGeneration @param {AbortSignal | undefined} caller
-   * @param {(tx: Tx, message: CaptureMessage, checkUnchanged?: boolean) => Promise<boolean>} sourceStillEligible
+   * @param {(tx: Tx, sources: readonly CaptureMessage[]) => Promise<boolean>} sourcesStillEligible
    */
-  async function amend(key, messages, generation, assertSendGeneration, caller, sourceStillEligible) {
+  async function amend(key, messages, generation, assertSendGeneration, caller, sourcesStillEligible) {
     if (!cards || !config.documentCards?.amendments || !model || !messages.some(({ role }) => role === "user")) return;
     try {
       const { detectChanges, verifyChange } = model;
@@ -307,42 +307,67 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       const timeoutMs = config.deadlines?.extract ?? 30_000;
       const dates = messages.map(({ occurredAtMs }) => utcDate(occurredAtMs)).filter(date => date !== null).sort();
       if (!dates.length) return;
-      const earlier = await uow.run(owner, { readOnly: true }, async tx => {
+      // A write-scoped key lookup must share the transaction that reads the withholding facts.
+      const readOnly = !capabilities.fingerprintKey || !keys.userKeyForWrite;
+      const earlier = await uow.run(owner, { readOnly }, async tx => {
         const eligible = [];
+        /** @type {ReturnType<typeof readTextWithholding> | undefined} */
+        let textWithholding;
         for (const card of await cards.list(tx, scope)) {
           const source = card.sourceMessage;
           if (!source || (source.client === client && source.sessionId === sessionId)) continue;
           const date = utcDate(card.date);
           if (date === null || date > dates[0] || !await visible(tx, scope, card.id)) continue;
+          const withholds = await (textWithholding ??= readTextWithholding(tx, scope, true));
+          if (await withholds([card.body, ...sentenceTexts(card), ...detectCardExcerpts(card)])) continue;
           eligible.push({ ...card, date });
         }
         return eligible;
       });
       const byCard = new Map(earlier.map(card => [card.id, card]));
       const byMessage = new Map(messages.map(message => [message.id, message]));
+      /** @type {CaptureMessage[]} */
+      let sentMessages = [];
+      /** @type {Parameters<typeof checkChangeCandidates>[0]["listedCards"]} */
+      let listedCards = [];
+      let detectionInvalidated = false;
 
-      /** @param {Tx} tx @param {CaptureMessage} message @param {boolean} [checkUnchanged] */
-      async function correctionEligible(tx, message, checkUnchanged) {
-        return await sourceStillEligible(tx, message, checkUnchanged) &&
-          (!capabilities.rawArchive || await raw?.archiveAllowed(tx, key) === true);
+      /** @param {Tx} tx */
+      async function detectionEligible(tx) {
+        if (detectionInvalidated || !sentMessages.length || !listedCards.length) return false;
+        if (!await sourcesStillEligible(tx, sentMessages) ||
+            (capabilities.rawArchive && await raw?.archiveAllowed(tx, key) !== true) ||
+            (await screenReceipts(tx, key, sentMessages)).length !== sentMessages.length) {
+          detectionInvalidated = true;
+          return false;
+        }
+        const withholds = await readTextWithholding(tx, scope, true);
+        for (const { id, date, sourceMessage } of listedCards) {
+          const card = await cards?.get(tx, scope, id);
+          if (!card?.sourceMessage || card.contentHash !== byCard.get(id)?.contentHash || utcDate(card.date) !== date ||
+              card.sourceMessage.client !== sourceMessage.client || card.sourceMessage.sessionId !== sourceMessage.sessionId ||
+              card.sourceMessage.messageId !== sourceMessage.messageId ||
+              !await visible(tx, scope, id) ||
+              await withholds([card.body, ...sentenceTexts(card), ...detectCardExcerpts(card)])) {
+            detectionInvalidated = true;
+            return false;
+          }
+        }
+        return true;
       }
 
-      /** @param {Tx} tx @param {string} cardId */
-      async function cardStillEligible(tx, cardId) {
-        const card = await cards?.get(tx, scope, cardId);
-        return !!card?.sourceMessage && card.contentHash === byCard.get(cardId)?.contentHash && await visible(tx, scope, cardId);
-      }
-
-      /** @param {Tx} tx @param {string} cardId @param {CaptureMessage} message */
-      async function canAmend(tx, cardId, message) {
-        return (await screenReceipts(tx, key, [message])).length > 0 && await cardStillEligible(tx, cardId);
+      /** @param {Tx} tx */
+      async function refreshDetection(tx) {
+        const state = pauseResult(await pause.get(tx, owner));
+        if (state.paused || state.generation !== generation) throw new CoreError("capture_paused");
+        return detectionEligible(tx);
       }
 
       /**
        * @template T
        * @param {AbortSignal | undefined} deadline
        * @param {(signal: AbortSignal) => Promise<T>} send
-       * @param {{eligible: () => Promise<boolean>, skip: () => T, afterDispatch?: boolean}} refresh
+       * @param {{eligible: () => Promise<boolean>, skip: () => T}} refresh
        */
       async function guarded(deadline, send, refresh) {
         const signal = AbortSignal.any([...(caller ? [caller] : []), ...(deadline ? [deadline] : [])]);
@@ -363,15 +388,17 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
         signal.throwIfAborted();
         if (!await stillEligible()) return refresh.skip();
         await gate.assertOpen(owner, "dispatch");
+        let result;
         try {
           signal.throwIfAborted();
           // A deletion can commit while the dispatch gate is pending.
-          if (refresh.afterDispatch && !await stillEligible()) return refresh.skip();
+          if (!await stillEligible()) return refresh.skip();
           signal.throwIfAborted();
-          return await untilAborted(signal, send(signal));
+          result = await untilAborted(signal, send(signal));
         } finally {
           await gate.assertOpen(owner, "post-send");
         }
+        return await stillEligible() ? result : refresh.skip();
       }
 
       const capture = { scope, client, sessionId, date: dates[0], messages };
@@ -384,10 +411,14 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       const { amendments, counters } = await detectCardAmendments({
         capture, cards: earlier,
         limits: { timeoutMs },
+        onDetectInputs(turns, listed) {
+          const included = new Set(turns.map(({ id }) => id));
+          sentMessages = messages.filter(({ id }) => included.has(id));
+          listedCards = listed;
+        },
         async canVerify(id, source) {
           const message = byMessage.get(source.messageId);
-          if (!message || !await uow.run(owner, { pauseLock: true }, tx => correctionEligible(tx, message))) return false;
-          if (!await uow.run(owner, { readOnly: true }, tx => canAmend(tx, id, message))) return false;
+          if (!message) return false;
           target = { cardId: id, message };
           return true;
         },
@@ -395,11 +426,11 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
           countTokens: model.countTokens.bind(model),
           detectChanges: async (request, options) => {
             const result = await guarded(options?.signal, signal => detectChanges.call(model, request, { signal }), {
-              eligible: () => uow.run(owner, { readOnly: true }, async tx => {
-                for (const { id } of earlier) if (!await cardStillEligible(tx, id)) return false;
-                return true;
-              }),
-              skip: () => ({ changes: [] }),
+              eligible: () => uow.run(owner, { pauseLock: true }, refreshDetection),
+              skip: () => {
+                emitDiagnostic(diagnostics, "amendment", "core_call", "verify_skipped_ineligible");
+                return { changes: [] };
+              },
             });
             if (Array.isArray(result?.changes)) changes = result.changes;
             return result;
@@ -410,21 +441,15 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
             const card = selected && byCard.get(selected.cardId);
             // Match the validated fields to the wire request so multiline text needs no parsing.
             candidates ??= checkChangeCandidates({
-              changes, listedCards: earlier, captureMessages: messages, captureSession: capture,
+              changes, listedCards, captureMessages: messages, captureSession: capture,
             }).candidates;
             const texts = candidates.filter(candidate => candidate.card.id === selected?.cardId &&
               candidate.sourceMessage.messageId === selected.message.id &&
               buildVerifyRequest({ ...candidate, sessionDate: capture.date }).input === request.input)
               .flatMap(({ quote, newValue }) => [quote, newValue]);
             return guarded(options?.signal, signal => verifyChange.call(model, request, { signal }), {
-              afterDispatch: true,
               eligible: () => uow.run(owner, { pauseLock: true }, async tx => {
-                const state = pauseResult(await pause.get(tx, owner));
-                if (state.paused || state.generation !== generation) throw new CoreError("capture_paused");
-                // canAmend checks the earlier card and its source through the visibility fence.
-                if (!card || !selected || !texts.length ||
-                    !await correctionEligible(tx, selected.message, true) ||
-                    !await canAmend(tx, selected.cardId, selected.message)) return false;
+                if (!card || !texts.length || !await refreshDetection(tx)) return false;
                 const withholds = await readTextWithholding(tx, scope, true);
                 return !await withholds([card.body, ...sentenceTexts(card), ...texts]);
               }),
@@ -441,17 +466,21 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
           emitDiagnostic(diagnostics, "amendment", "core_call", reason);
         }
       }
-      for (const { cardId, amendment } of amendments) {
+      if (amendments.length) {
         try {
           await uow.run(owner, { pauseLock: true }, async tx => {
             const state = pauseResult(await pause.get(tx, owner));
             if (state.paused || state.generation !== generation || caller?.aborted) return;
-            const message = byMessage.get(amendment.sourceMessage.messageId);
-            if (message && await correctionEligible(tx, message) && await canAmend(tx, cardId, message)) {
-              const withholds = await readTextWithholding(tx, scope);
-              if (await withholds([amendment.quote, amendment.sentence])) {
+            if (!await detectionEligible(tx)) {
+              emitDiagnostic(diagnostics, "amendment", "core_finish", "verify_skipped_ineligible");
+              return;
+            }
+            const withholds = await readTextWithholding(tx, scope, true);
+            for (const { cardId, amendment } of amendments) {
+              const card = byCard.get(cardId);
+              if (!card || await withholds([card.body, ...sentenceTexts(card), amendment.quote, amendment.sentence])) {
                 emitDiagnostic(diagnostics, "amendment", "core_finish", "amendment_text_withheld");
-                return;
+                continue;
               }
               await cards.amend(tx, scope, cardId, amendment);
             }
@@ -608,11 +637,12 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
 
     async function afterCommit() {
       if (!finishedMessages?.length) return;
-      await amend(key, finishedMessages, generation, assertSendGeneration, signal, async (tx, message, checkUnchanged) => {
-        const position = messages.indexOf(message);
-        if (!(await readEligible(tx, key, messages)).includes(position)) return false;
-        if (checkUnchanged && !(await unchangedPositions(tx, [position])).length) return false;
-        return (await currentSources(tx, [position]))?.length === 1;
+      await amend(key, finishedMessages, generation, assertSendGeneration, signal, async (tx, sources) => {
+        const positions = sources.map(message => messages.indexOf(message));
+        const eligible = new Set(await readEligible(tx, key, messages));
+        return positions.every(position => eligible.has(position)) &&
+          (await unchangedPositions(tx, positions)).length === positions.length &&
+          (await currentSources(tx, positions))?.length === positions.length;
       });
     }
 
