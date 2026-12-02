@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-ef65b5a1a5000a5117bd41f9389b05f809e9280cbd02c40c9841b8ad389f4d68",
+  "engineId": "core-local-v1-7001a03090902c0090a96f93fa40de9463f180e2fed662b791eb82f4860ad7dc",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2976302,
-    "sha256": "a1aa8b5ffa20dbfc6a34e483c449c8745365b517b6e6a1b706cd1635c78f4fc0"
+    "bytes": 2976782,
+    "sha256": "dca20bc6f712c7ef1dad0779f246ebeac1f6d8d29004ba172b09c6d9492ecf30"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -45,7 +45,7 @@
     "licenses/tiktoken-LICENSE": "1432b164b5be63a7fe11b89a5b5ca87a26153d0db1d6855cd89ef27c728f433b",
     "package.json": "63eb637df9fb624158c6fbc16137232f9f992437672774b3a634fc94cd74b411",
     "packages/adapter-sqlite/src/adapter.mjs": "96be4deee01085e5e815fbebdb672fcb221a2873eb348d6ea93869173e01b89f",
-    "packages/adapter-sqlite/src/capture-finish.mjs": "e99b03f12d5a20fb92940304f2267ccf9d11ab9cc723d2296f302865ffb6faf8",
+    "packages/adapter-sqlite/src/capture-finish.mjs": "77a94077e2cc6957c582787d57dae9b595affe62318edcd7c63a26f33b1d66df",
     "packages/adapter-sqlite/src/capture.mjs": "2c1dc512d62cf648c13639fe47bae292260fdb764da4515b210ba812d29a42af",
     "packages/adapter-sqlite/src/context-lexical.mjs": "4f84b19b182fe9ed6bf75758e91d7b16e018ad39d105d6b3011bbedce5a69fda",
     "packages/adapter-sqlite/src/context-raw-read.mjs": "2137585f657014c36d42f065de928c7f9ea215f9d96585f21cb303579949b3a3",
@@ -57,9 +57,9 @@
     "packages/adapter-sqlite/src/errors.mjs": "866315659aa59eeacf4d13cbfdacc4741d56a8fcdaca3d512e33638d11578dc9",
     "packages/adapter-sqlite/src/index-revisions.mjs": "9548268ca7747b17bf0270a525037b55e78d591a6b2083a28d3fd08d5fb24b94",
     "packages/adapter-sqlite/src/inspect.mjs": "08e128195593c5f4d6bf895e9b436c01ead23ab105f89e3ed1860e656100b727",
-    "packages/adapter-sqlite/src/memories.mjs": "046943e4d37fa22b0cf47132a7403fe52f1863873294ebadc650295836a1a5ab",
+    "packages/adapter-sqlite/src/memories.mjs": "e10297d299493fc3994c81641a3366be4eb91b53f71215c2bd2ba5b5df12f629",
     "packages/adapter-sqlite/src/memory-relations.mjs": "9dea2250ea462335b455cb499f6ba939e3de1ef3a5ad031ca009397a60f0f1a6",
-    "packages/adapter-sqlite/src/memory-rows.mjs": "230a048760e7130a6e2e67299fe30da5fdd0f920ab8d94e8c35db7bc2bbeb18a",
+    "packages/adapter-sqlite/src/memory-rows.mjs": "d285e4bb8e160ff21bab700d7502e75d772d2c1ea12af4a1609a5d879a67a522",
     "packages/adapter-sqlite/src/migrate/capture-controls.mjs": "b25f42e3044ef9a94dbea9b833340cf095e46d90fd4fdd60d3e94ffce2856e98",
     "packages/adapter-sqlite/src/migrate/guard.mjs": "144bfa268d0ec7d12da332bfd2a75fc5369f0f6d852755c4e31f1ceaafc7e597",
     "packages/adapter-sqlite/src/migrate/layout.mjs": "c2c73c2be6ff49b18fcaa18478b75c8f6c36482c24f66ac1f7b2e02ef11b5000",
@@ -154,7 +154,7 @@
     "packages/core/src/routing/text.mjs": "c59b4c9281121a3f6c9a2da49b3d597fe92fd48707337f9de68c30098e45843a",
     "packages/core/src/routing/visibility.mjs": "88eb72802c8f43a12b4f02b39e912671eb54b6ac9042c5c20b9228af98934563",
     "packages/core/src/service/capture-documents.mjs": "4a838edb664cade9b5a6a6293246e2ef4857cb8ffcec10535b1a5c17cb906a20",
-    "packages/core/src/service/capture.mjs": "eced5bef321bb9548ed446f1990edaaaa6ded7fbca9e0741d83c36620326b47f",
+    "packages/core/src/service/capture.mjs": "60028eb72fe7996e5a3ef7aa50d63e892a93c8c05b78290527109af4c5f851c9",
     "packages/core/src/service/context-read-assembly-evidence.mjs": "98f17c32306db8b4b008a5476ef3c57de84a2f065d89f076462fed4e774b998d",
     "packages/core/src/service/context-read-evidence.mjs": "5d856e6d4958af513eb752ab8f48d4daa998ecf4101545985379d6a24985d62d",
     "packages/core/src/service/context-read-fetch.mjs": "194b31ca0de4299c61c3ecacff3725626a600b9eb2c1a1931e7b013f5cb6f165",
@@ -175,7 +175,7 @@
     "packages/core/src/service/pause.mjs": "772b3176027d6942cb0bdcd93c03f7e7c7d15061cd8c9ffe941def5c8547eb6c",
     "packages/core/src/service/reads.mjs": "cffddf8d5241340cd74fe8556155ebd230664a08687f041b7a445cdda172ff07",
     "packages/core/src/service/recall.mjs": "f37aacc85794bddfa4e6a6a09ffae55b8df19c2f97e5e623dd37b44e911c07a2",
-    "packages/core/src/service/relations-judge.mjs": "24ef79a1c50895a61ed7db34cb267ddc052e17053ceab33ef35e1f1d0bbccd75",
+    "packages/core/src/service/relations-judge.mjs": "1cb7b04f836929a2198a8eebb22e69d3aebb3221df4ad1106a62ac6a1e29ff0e",
     "packages/core/src/service/session-wire.mjs": "10713363562a3f4f34953f34aaea407eac9edf7ce50be6210e5e5a67342eb38f",
     "packages/core/src/service/signed-read-token.mjs": "33f3085097ffec7aa2795bef53fab2531e299da70980ff6f68fff65d61dcc075",
     "packages/core/src/service/undo-import.mjs": "07712cebd0987f85187d719478c2039ecfd68f21b9c4c07eef185e287bb91e83",

@@ -1218,7 +1218,7 @@
     "packages/adapter-sqlite/src/legacy/refusal.mjs": "0f57f17691041d238c34dd94f8928274ede60a14eb92696be48b5d5b66cb4f23",
     "packages/adapter-sqlite/src/legacy/schema.mjs": "38476e7ae5a41992f46c31d21fe3fe28742d1697842415ed29ba64f09c7023b9",
     "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs": "36f481fe10d1522d1fa1067c059d3f19909d398f516779e17ca7a7d797162c9e",
-    "packages/adapter-sqlite/src/memory-rows.mjs": "230a048760e7130a6e2e67299fe30da5fdd0f920ab8d94e8c35db7bc2bbeb18a",
+    "packages/adapter-sqlite/src/memory-rows.mjs": "d285e4bb8e160ff21bab700d7502e75d772d2c1ea12af4a1609a5d879a67a522",
     "packages/adapter-sqlite/src/migrate/capture-controls.mjs": "b25f42e3044ef9a94dbea9b833340cf095e46d90fd4fdd60d3e94ffce2856e98",
     "packages/adapter-sqlite/src/migrate/guard.mjs": "144bfa268d0ec7d12da332bfd2a75fc5369f0f6d852755c4e31f1ceaafc7e597",
     "packages/adapter-sqlite/src/migrate/index.mjs": "e8abfcbe8a4d14d2cf2f34cd9ea39f9fb24169ffb8e27ef94a6f0474ffe56408",

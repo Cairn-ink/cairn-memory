@@ -146,7 +146,12 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
           const incoming = copyReceipts(receipts, fromFinish);
           validateTime(nowMs);
           const suppliedCreationTime = row.createdAtMs;
-          const createdAtMs = suppliedCreationTime === undefined ? nowMs : suppliedCreationTime;
+          const { sourceTimeMs } = row;
+          if (sourceTimeMs !== undefined && (!Number.isSafeInteger(sourceTimeMs) || suppliedCreationTime !== undefined)) {
+            throw new CoreError("invalid_input");
+          }
+          const updatedAtMs = sourceTimeMs === undefined ? nowMs : Math.min(Math.max(sourceTimeMs, 0), nowMs);
+          const createdAtMs = suppliedCreationTime === undefined ? updatedAtMs : suppliedCreationTime;
           if (!Number.isSafeInteger(createdAtMs) || createdAtMs > nowMs) throw new CoreError("invalid_input");
           const namespace = writeNamespace(scope);
           return async (getState, markDirty) => {
@@ -158,7 +163,7 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
             let entries = rows.get(namespace);
             if (entries?.has(id)) throw new CoreError("internal_error");
             if (!entries) rows.set(namespace, entries = new Map());
-            const created = { id, revision: 1, createdAtMs, ...writeTime(nowMs) };
+            const created = { id, revision: 1, createdAtMs, ...writeTime(updatedAtMs) };
             /** @type {Entry} */
             const entry = {
               row: { ...content, digests, ...created, scope: { owner: tx.owner, namespace }, historical: false },
@@ -174,11 +179,14 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
         });
       },
 
-      async touchDuplicate(tx, scope, id, receipts, merge, nowMs) {
+      async touchDuplicate(tx, scope, id, receipts, merge, nowMs, captureTime) {
         return write(tx, scope, () => {
           const copy = copyMerge(merge);
           validateMemoryId(id);
           validateTime(nowMs);
+          const { sourceTimeMs } = captureTime ?? {};
+          if (sourceTimeMs !== undefined && !Number.isSafeInteger(sourceTimeMs)) throw new CoreError("invalid_input");
+          const time = sourceTimeMs === undefined ? writeTime(nowMs) : writeTime(Math.min(Math.max(sourceTimeMs, 0), nowMs));
           const incoming = copyReceipts(receipts, fromFinish);
           const namespace = writeNamespace(scope);
           return async (getState, markDirty) => {
@@ -197,7 +205,7 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
               Object.assign(row, { confidence, kind, origin });
             }
             if (changed) row.revision++;
-            Object.assign(row, writeTime(nowMs));
+            if (!captureTime || (sourceTimeMs !== undefined && time.updatedAtUs > row.updatedAtUs)) Object.assign(row, time);
             if (changed || incoming.length) invalidateRationale(state, namespace, id);
             advanceInspectEpoch(state, namespace);
             markDirty();
@@ -399,7 +407,8 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
   };
 
   // Finish snapshots its inputs before assigning the internal capture event ID.
-  const finishWrites = memoryWrites(port.writeFromFinish, (/** @type {CopiedContent} */ row) => row, true);
+  const finishWrites = memoryWrites(port.writeFromFinish,
+    (/** @type {CopiedContent & Pick<InsertRow, "sourceTimeMs">} */ { sourceTimeMs: _sourceTimeMs, ...row }) => row, true);
   /** @param {Tx} tx @param {Scope} scope @param {readonly CanonicalQuery[]} batch
    * @param {SourceRef} source @param {"hash" | "full"} mode */
   function readWritePolicy(tx, scope, batch, source, mode) {

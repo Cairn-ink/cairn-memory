@@ -64,11 +64,18 @@ export function readEntry(db, scope, id) {
   return record && decodeEntry(scope, record);
 }
 
-/** @param {Connection} db @param {Scope} scope @param {ReturnType<typeof import("./storage-values.mjs").encodeContent>} content
- * @param {readonly Receipt[]} receipts @param {number} nowMs @param {number} [createdAtMs]
+/** @param {Connection} db @param {Scope} scope
+ * @param {ReturnType<typeof import("./storage-values.mjs").encodeContent> &
+ *   Pick<import("@cairn-ink/core/ports").InsertRow, "createdAtMs" | "sourceTimeMs">} content
+ * @param {readonly Receipt[]} receipts @param {number} nowMs
  */
-export function insertMemory(db, scope, { body, textHash, legacyHash }, receipts, nowMs, createdAtMs = nowMs) {
-  const time = writeTime(nowMs);
+export function insertMemory(db, scope, { body, textHash, legacyHash, sourceTimeMs, createdAtMs }, receipts, nowMs) {
+  let time = writeTime(nowMs);
+  if (sourceTimeMs !== undefined) {
+    if (!Number.isSafeInteger(sourceTimeMs) || createdAtMs !== undefined) invalidInput();
+    time = writeTime(Math.min(Math.max(sourceTimeMs, 0), nowMs));
+  }
+  if (createdAtMs === undefined) createdAtMs = time.updatedAtMs;
   if (!Number.isSafeInteger(createdAtMs) || createdAtMs > nowMs) invalidInput();
   const textVersions = [{ revision: 1, factEpoch: String(readSuppressionEpoch(db, scope.owner) ?? 0n) }];
   const id = randomUUID();

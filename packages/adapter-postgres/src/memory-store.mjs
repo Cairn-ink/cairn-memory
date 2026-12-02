@@ -50,9 +50,15 @@ export function createPostgresMemoryStore({ nearDuplicate = true, allowNonNullNa
       const ns = namespaceKey(scope.namespace, allowNonNullNamespace);
       const content = copyContent(row);
       const evidence = copyReceipts(receipts);
-      const updatedAtUs = writeTime(nowMs);
-      const suppliedTime = row.createdAtMs;
-      const createdAtMs = suppliedTime === undefined ? nowMs : suppliedTime;
+      let updatedAtUs = writeTime(nowMs);
+      const { sourceTimeMs, createdAtMs: suppliedTime } = row;
+      let updatedAtMs = nowMs;
+      if (sourceTimeMs !== undefined) {
+        if (!Number.isSafeInteger(sourceTimeMs) || suppliedTime !== undefined) invalid();
+        updatedAtMs = Math.min(Math.max(sourceTimeMs, 0), nowMs);
+        updatedAtUs = writeTime(updatedAtMs);
+      }
+      const createdAtMs = suppliedTime === undefined ? updatedAtMs : suppliedTime;
       if (!Number.isSafeInteger(createdAtMs) || createdAtMs > nowMs) invalid();
       const created = timestampParts(createdAtMs);
 
@@ -69,22 +75,26 @@ export function createPostgresMemoryStore({ nearDuplicate = true, allowNonNullNa
         if (!rows.length) throw new CoreError("memory_conflict");
         await attachReceipts(query, owner, id, evidence);
         await advanceIndex(query, owner, run);
-        return { id, revision: 1, createdAtMs, updatedAtMs: nowMs, updatedAtUs };
+        return { id, revision: 1, createdAtMs, updatedAtMs, updatedAtUs };
       });
     },
 
-    async touchDuplicate(tx, scope, id, receipts, merge, nowMs) {
+    async touchDuplicate(tx, scope, id, receipts, merge, nowMs, captureTime) {
       guardOwner(tx, scope, true);
       const ns = namespaceKey(scope.namespace, allowNonNullNamespace);
       const key = inputText(id);
       const incoming = copyReceipts(receipts);
       const values = copyMerge(merge);
-      const us = writeTime(nowMs);
+      const writeTimeUs = writeTime(nowMs);
+      const { sourceTimeMs } = captureTime ?? {};
+      if (sourceTimeMs !== undefined && !Number.isSafeInteger(sourceTimeMs)) invalid();
+      const sourceKey = sourceTimeMs === undefined ? 0n : writeTime(Math.min(Math.max(sourceTimeMs, 0), nowMs));
       return runOperation(tx, async (query, run) => {
         const owner = tx.owner;
         const entry = await selectMemory(query, owner, ns, key);
         if (!entry) throw new CoreError("memory_not_found");
         const { memory } = entry;
+        const us = captureTime ? (sourceKey > memory.updatedAtUs ? sourceKey : memory.updatedAtUs) : writeTimeUs;
         const { kind = memory.kind, origin = memory.origin, confidence } = values;
         const changed = !memory.historical &&
           (kind !== memory.kind || origin !== memory.origin || confidence !== memory.confidence);
