@@ -573,39 +573,51 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       const { owner } = scope;
       await gate.assertOpen(owner, "pre-send");
       await assertSendGeneration();
-      const refreshed = await awaitRefresh(transport, () => runAtGeneration(async tx => {
-        const eligible = await screenEmbeddingSources(tx, positions);
-        if ("status" in eligible) return eligible;
-        const allowed = new Set(eligible);
-        if (!allowed.size) return [];
-        const withholds = await readTextWithholding(tx, scope, true);
-        const survivors = [];
-        for (const { message, card } of candidates) {
-          if (!allowed.has(message)) continue;
-          const target = ref(scope, "card", card.id);
-          /** @type {DocumentCardVisibilityInput} */
-          const newCard = {
-            card: { id: card.id, scope, title: card.title, body: card.body, canonicalSessionKey,
-              sourceMessage: { client, sessionId, messageId: message.id }, sourceMemories: [] },
-            requestedScope: scope, memoryStates: new Map(), sourceWithheld: false,
-          };
-          const stored = await cards.get(tx, scope, card.id);
-          // A null get can mean either absent or withheld. The loader can confirm
-          // absence and accept newCard, or supply the verdict for the stored card.
-          if (!await visibleWithEvidence(tx, scope, target, stored ? undefined : newCard)) continue;
-          const payload = documentCardEmbeddingPayload(card);
-          if (!await withholds(payload)) survivors.push({ message, text: payload[0] });
-        }
-        return survivors;
-      }));
-      if (refreshed === null) return /** @type {const} */ ({ status: "paused" });
+      /** @param {typeof candidates} batch
+       * @returns {Promise<{survivors: typeof candidates, texts: string[]} | {status: "paused"} | KeyMismatch>}
+       */
+      const refreshEmbeddings = async (batch) => {
+        const survivors = await awaitRefresh(transport, () => runAtGeneration(async tx => {
+          const eligible = await screenEmbeddingSources(tx, positions);
+          if ("status" in eligible) return eligible;
+          const allowed = new Set(eligible);
+          if (!allowed.size) return [];
+          const withholds = await readTextWithholding(tx, scope, true);
+          const survivors = [];
+          for (const { message, card } of batch) {
+            if (!allowed.has(message)) continue;
+            const target = ref(scope, "card", card.id);
+            /** @type {DocumentCardVisibilityInput} */
+            const newCard = {
+              card: { id: card.id, scope, title: card.title, body: card.body, canonicalSessionKey,
+                sourceMessage: { client, sessionId, messageId: message.id }, sourceMemories: [] },
+              requestedScope: scope, memoryStates: new Map(), sourceWithheld: false,
+            };
+            const stored = await cards.get(tx, scope, card.id);
+            // A null get can mean either absent or withheld. The loader can confirm
+            // absence and accept newCard, or supply the verdict for the stored card.
+            if (!await visibleWithEvidence(tx, scope, target, stored ? undefined : newCard)) continue;
+            const payload = documentCardEmbeddingPayload(card);
+            if (!await withholds(payload)) survivors.push({ message, card, text: payload[0] });
+          }
+          return survivors;
+        }));
+        if (survivors === null) return /** @type {const} */ ({ status: "paused" });
+        if ("status" in survivors) return survivors;
+        const sent = new Set(survivors.map(({ message }) => message));
+        withheldEmbeddings = new Set(candidates.filter(({ message }) => !sent.has(message)).map(({ message }) => message.id));
+        return { survivors, texts: [...new Set(survivors.map(({ text }) => text))] };
+      };
+
+      const refreshed = await refreshEmbeddings(candidates);
       if ("status" in refreshed) return refreshed;
-      const sentIds = new Set(refreshed.map(({ message }) => message.id));
-      withheldEmbeddings = new Set(candidates.map(({ message }) => message.id).filter(id => !sentIds.has(id)));
-      if (!refreshed.length) return;
-      const texts = [...new Set(refreshed.map(({ text }) => text))];
+      if (!refreshed.texts.length) return;
 
       await gate.assertOpen(owner, "dispatch");
+      const current = await refreshEmbeddings(refreshed.survivors);
+      if ("status" in current) return current;
+      const { texts } = current;
+      if (!texts.length) return;
       let embedded;
       try {
         transport.check();

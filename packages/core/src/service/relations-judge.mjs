@@ -121,7 +121,7 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
     try {
       verdicts = await judgeMemoryRelations(model, memory, candidates, {
         gate, owner, deadline, signal: options.signal, onDiagnostic: options.onDiagnostic ?? diagnostics,
-        // The window after refresh is the host gate's dispatch await plus a synchronous section.
+        // The model wrapper checks these same revisions on both sides of dispatch authorization.
         async refresh() {
           const blocked = await recheckBeforeSend(generation, candidates);
           if (blocked?.status === "paused") throw pausedBeforeSend;
