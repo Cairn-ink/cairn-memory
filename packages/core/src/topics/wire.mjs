@@ -107,7 +107,10 @@ export function classificationWire(input) {
   const catalog = roleMap(input.map.filter((item) => item?.type === 'moc').map((item) => item.moc.id), 'c');
   const wireInput = {
     ...input,
-    memories: input.memories.map((memory) => ({ ...memory, id: memories.encode(memory.id) })),
+    memories: input.memories.map(({ topicHints, ...memory }) => {
+      const aliases = topicHints?.map((id) => catalog.encode(id)).filter((id) => id !== undefined);
+      return { ...memory, id: memories.encode(memory.id), ...(aliases?.length && { topicHints: aliases }) };
+    }),
     map: input.map.map((item) => item?.type === 'moc'
       ? { ...item, moc: { ...item.moc, id: catalog.encode(item.moc.id) } }
       : item),

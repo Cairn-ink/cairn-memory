@@ -1,5 +1,6 @@
-import { compareUtf8 } from "../../core/src/index.mjs";
+import { compareSortKey, compareUtf8 } from "../../core/src/index.mjs";
 import { readCandidate, storageHash } from "./memory-rows.mjs";
+import { DISABLE_SORT, HNSW_ITERATIVE_SCAN, READ_SORT, RESTORE_SORT } from "./statement-batches.mjs";
 
 /** @import { DuplicateQuery, MemoryMatch, Scope } from "../../core/src/ports/index.d.ts" */
 /** @import { CandidateEntry, Query } from "./memory-rows.mjs" */
@@ -9,6 +10,11 @@ import { readCandidate, storageHash } from "./memory-rows.mjs";
 
 // Bound transfer and privacy checks per incoming vector.
 const NEAR_CANDIDATE_LIMIT = 32;
+// Overfetch 4× so relaxed scans can recover the closest rows and resolve ties before the final limit.
+const NEAR_INDEX_LIMIT = 4 * NEAR_CANDIDATE_LIMIT;
+
+const NEAR_FILTER = `AND ($4::text IS NULL OR id <> $4) AND text_hash <> ALL($5::text[])
+          AND currentness IS DISTINCT FROM 'historical'`;
 
 /** @param {DuplicateQuery} query */
 export function exactHashes({ textHash, legacyHash }) {
@@ -31,9 +37,22 @@ function nearVector(embedding) {
   return vector.every(Number.isFinite) && vector.some(value => value !== 0) ? JSON.stringify(vector) : null;
 }
 
+/** @param {Query} query */
+async function setupNearIndexScan(query) {
+  // Parsing the vector literal loads pgvector on a fresh connection. Older versions omit this setting.
+  const { rows: [iterative] } = await query(`SELECT setting FROM pg_settings
+    WHERE name = 'hnsw.iterative_scan' AND '[1]'::vector IS NOT NULL`);
+  if (iterative && iterative.setting !== "relaxed_order") await query(HNSW_ITERATIVE_SCAN);
+  const { rows: [settings] } = await query(READ_SORT);
+  const sortWasOn = settings?.enable_sort === "on";
+  if (sortWasOn) await query(DISABLE_SORT);
+  return sortWasOn;
+}
+
 /** @param {Query} query @param {Scope} scope @param {string | null} ns @param {Visibility} visibility
- * @param {DuplicateQuery[]} batch @param {boolean} near @param {number} threshold @param {string | undefined} excluded */
-export async function duplicateMatches(query, scope, ns, visibility, batch, near, threshold, excluded) {
+ * @param {DuplicateQuery[]} batch @param {boolean} near @param {number} threshold @param {string | undefined} excluded
+ * @param {boolean} [approximateNear] */
+export async function duplicateMatches(query, scope, ns, visibility, batch, near, threshold, excluded, approximateNear = false) {
   const hashes = batch.map(exactHashes);
   const exactRows = await exactCandidates(query, scope.owner,
     visibility.candidateColumns([scope.namespace], { exact: true, distance: batch.some(item => item.embedding?.length === 1536) }),
@@ -52,6 +71,8 @@ export async function duplicateMatches(query, scope, ns, visibility, batch, near
 
   /** @type {MemoryMatch[][]} */
   const matches = [];
+  /** @type {boolean | undefined} */
+  let restoreSort;
   for (const [i, item] of batch.entries()) {
     const key = hashes[i];
     const result = [...new Set(key)].flatMap(hash => {
@@ -61,17 +82,25 @@ export async function duplicateMatches(query, scope, ns, visibility, batch, near
 
     const vector = near ? nearVector(item.embedding) : null;
     if (vector !== null) {
-      const { rows } = await query(`SELECT ${nearColumns},
+      if (approximateNear && restoreSort === undefined) restoreSort = await setupNearIndexScan(query);
+      const params = [scope.owner, ns, vector, excluded ?? null, key];
+      // The explicit null branch lets the planner estimate the namespace using column statistics.
+      const { rows } = approximateNear
+        ? await query(`SELECT ${nearColumns}, embedding <=> $3::vector AS distance FROM memories
+        WHERE user_id = $1 AND (($2::text IS NULL AND core_namespace IS NULL) OR core_namespace = $2)
+          ${NEAR_FILTER}
+        ORDER BY embedding <=> $3::vector LIMIT $6`, [...params, NEAR_INDEX_LIMIT])
+        : await query(`SELECT ${nearColumns},
         embedding <=> $3::vector AS distance FROM memories
         WHERE user_id = $1 AND core_namespace IS NOT DISTINCT FROM $2
-          AND ($4::text IS NULL OR id <> $4) AND text_hash <> ALL($5::text[])
-          AND currentness IS DISTINCT FROM 'historical'
-        ORDER BY embedding <=> $3::vector, updated_at DESC, id COLLATE "C" DESC LIMIT $6`,
-      [scope.owner, ns, vector, excluded ?? null, key, NEAR_CANDIDATE_LIMIT]);
-      for (const row of rows) {
-        if (Number.isFinite(row.distance) && row.distance <= threshold) {
-          result.push(stored(entries.get(row.id) ?? readCandidate(row, scope.owner), "near", row.distance));
-        }
+          ${NEAR_FILTER}
+        ORDER BY embedding <=> $3::vector, updated_at DESC, id COLLATE "C" DESC LIMIT $6`, [...params, NEAR_CANDIDATE_LIMIT]);
+      const withinThreshold = rows.filter(row => Number.isFinite(row.distance) && row.distance <= threshold);
+      const ranked = approximateNear ? withinThreshold.sort((a, b) => a.distance - b.distance ||
+        compareSortKey(BigInt(b.updated_us), BigInt(a.updated_us)) || compareUtf8(b.id, a.id)).slice(0, NEAR_CANDIDATE_LIMIT)
+        : withinThreshold;
+      for (const row of ranked) {
+        result.push(stored(entries.get(row.id) ?? readCandidate(row, scope.owner), "near", row.distance));
       }
     }
     for (let j = 0; j < i; j++) {
@@ -84,6 +113,8 @@ export async function duplicateMatches(query, scope, ns, visibility, batch, near
     }
     matches.push(result.sort(matchOrder));
   }
+  // Restore sorting before visibility reads. The relaxed scan setting lasts until the transaction ends.
+  if (restoreSort) await query(RESTORE_SORT);
   const scoped = [...entries.values()].filter(({ memory }) => memory.scope.namespace === scope.namespace);
   const visible = new Set((await visibility.check(scoped)).filter(entry => !entry.hidden).map(({ memory }) => memory.id));
   return { matches, visible };

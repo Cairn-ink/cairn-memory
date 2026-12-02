@@ -5,6 +5,8 @@ import { contextReadCardVectorCases } from "./context-read-card-vector-cases.mjs
 import { memoryCases } from "./memory-cases.mjs";
 import { retrievalCases } from "./retrieval-cases.mjs";
 import { bounded, check, DEFAULT_TIMEOUT_MS, isFixtureEmbeddingExhaustion, referenceVector } from "./support.mjs";
+import { TOPIC_CARD_CREATION_CASES } from "./topics-card-creation-cases.mjs";
+import { TOPIC_CARD_CASES as topicCardCases } from "./topics-cards-cases.mjs";
 import { unitOfWorkCases } from "./unit-of-work-cases.mjs";
 
 export { privacyCases as PRIVACY_CASES } from "./privacy-cases.mjs";
@@ -33,7 +35,7 @@ export { PROVEN_FORK_CASES } from "./proven-fork-cases.mjs";
 export { relationCases as RELATION_CASES } from "./relation-cases.mjs";
 export { relationHintCases as RELATION_HINT_CASES } from "./relation-hint-cases.mjs";
 export { relationJudgeCases as RELATION_JUDGE_CASES } from "./relation-judge-cases.mjs";
-export { TOPIC_CARD_CASES } from "./topics-cards-cases.mjs";
+export const TOPIC_CARD_CASES = [...topicCardCases, ...TOPIC_CARD_CREATION_CASES];
 export { DOCUMENT_CARD_AMENDMENT_CASES } from "./document-card-amendment-cases.mjs";
 export { DOCUMENT_CARD_LINK_CASES } from "./document-card-link-cases.mjs";
 export { DOCUMENT_CARD_FOR_MEMORIES_CASES } from "./document-card-for-memories-cases.mjs";

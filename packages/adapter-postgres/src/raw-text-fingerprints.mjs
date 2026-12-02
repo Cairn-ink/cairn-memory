@@ -1,13 +1,16 @@
 import { allDigests, coreDigest, coreFingerprintLabels, legacyExactMac } from "../../core/src/index.mjs";
-import { shingleGrams, signShingleGrams, textVariants } from "../../core/src/privacy/fingerprint.mjs";
+import { sha256Hex, shingleGrams, signShingleGrams, textVariants } from "../../core/src/privacy/fingerprint.mjs";
 import { normalizeForHash, prepareCoreText } from "../../core/src/privacy/text.mjs";
 
 /** @import { FingerprintKey, FingerprintLabels, StoredFact, TextDigest } from "../../core/src/index.mjs" */
 /** @import { ForgetFactTexts } from "../../core/src/ports/privacy.d.ts" */
 /** @typedef {ReturnType<typeof createRawScanFingerprints>} RawScanFingerprints */
+/** @typedef {ReturnType<typeof createRawFingerprintMemo>} RawFingerprintMemo */
+/** @typedef {Promise<TextDigest | TextDigest[] | string | string[]>} FingerprintResult */
 
 const MAX_FINGERPRINT_ENTRIES = 4_096;
 const MAX_FINGERPRINT_UTF16 = 1_048_576;
+const MAX_SCAN_FINGERPRINT_UTF16 = 12 * MAX_FINGERPRINT_UTF16;
 
 /** @param {readonly StoredFact[]} facts @param {readonly FingerprintKey[]} keys
  * @param {ForgetFactTexts} texts */
@@ -47,44 +50,64 @@ export async function verifyForgetGrams(facts, keys, texts) {
   return new Set(macByGram.keys());
 }
 
-/** @param {string} content @param {ReadonlySet<string>} grams */
-function rowFingerprints(content, grams) {
-  /** @type {Promise<TextDigest[]> | undefined} */
-  let aliases;
-  /** @type {Map<FingerprintKey, Map<string, Promise<TextDigest | string | string[]>>>} */
+/** @param {string} content @param {(grams?: ReadonlySet<string>) => number} gramDomain
+ * @param {(units: number) => boolean} [reserve] @param {ReadonlySet<string>} [defaultGrams] */
+function rowFingerprints(content, gramDomain, reserve, defaultGrams) {
+  /** @type {Map<string, FingerprintResult>} */
+  const unkeyed = new Map();
+  /** @type {Map<CryptoKey, Map<string, FingerprintResult>>} */
   const byKey = new Map();
   let entries = 0;
   let units = content.length;
 
-  /** @template {TextDigest | string | string[]} T
-   * @param {FingerprintKey} key @param {string} input @param {number} resultUnits @param {() => Promise<T>} compute */
-  function remember(key, input, resultUnits, compute) {
-    let keyed = byKey.get(key);
-    const cached = keyed?.get(input);
+  /** @template {TextDigest | TextDigest[] | string | string[]} T
+   * @param {Map<string, FingerprintResult>} cache @param {string} input
+   * @param {() => {result: Promise<T>, resultUnits: number}} compute */
+  function remember(cache, input, compute) {
+    const cached = cache.get(input);
     if (cached) return /** @type {Promise<T>} */ (cached);
-    const result = compute();
-    const cost = input.length + resultUnits;
-    if (entries < MAX_FINGERPRINT_ENTRIES && units + cost <= MAX_FINGERPRINT_UTF16) {
-      if (!keyed) byKey.set(key, keyed = new Map());
-      keyed.set(input, result);
+    const { result, resultUnits } = compute();
+    const cost = input.length + resultUnits + 64;
+    if (entries < MAX_FINGERPRINT_ENTRIES && units + cost <= MAX_FINGERPRINT_UTF16 && (reserve?.(cost) ?? true)) {
+      // The denial scan can leave other spellings in flight when one fails.
+      void result.then(() => cache.set(input, result), () => {});
       entries++;
       units += cost;
     }
     return result;
   }
 
+  /** @param {FingerprintKey} key */
+  function forKey(key) {
+    const signer = key.signingKey;
+    let cache = byKey.get(signer);
+    if (!cache) {
+      cache = new Map();
+      if (byKey.size < MAX_FINGERPRINT_ENTRIES && units + 64 <= MAX_FINGERPRINT_UTF16 && (reserve?.(64) ?? true)) {
+        byKey.set(signer, cache);
+        units += 64;
+      }
+    }
+    return cache;
+  }
+
   return {
-    aliases: () => aliases ??= allDigests(content),
+    aliases: () => remember(unkeyed, "aliases", () => ({ result: allDigests(content), resultUnits: 384 })),
+    /** @param {string} variant */
+    hostedSha: variant => remember(unkeyed, `hosted:${variant}`, () => ({ result: sha256Hex(variant), resultUnits: 64 })),
     /** @param {FingerprintKey} key */
-    core: key => remember(key, "core", 64, () => coreDigest(content, key)),
+    core: key => remember(forKey(key), `core:${key.id}`, () => ({ result: coreDigest(content, key), resultUnits: 128 })),
     /** @param {string} text @param {FingerprintKey} key @param {FingerprintLabels} labels */
-    legacyExact: (text, key, labels) => remember(key, `exact:${labels.legacyExactPrefix}${normalizeForHash(text)}`,
-      64, () => legacyExactMac(text, key, labels)),
-    /** @param {string} normalized @param {FingerprintKey} key @param {FingerprintLabels} labels */
-    shingles(normalized, key, labels) {
+    legacyExact: (text, key, labels) => remember(forKey(key), `exact:${labels.legacyExactPrefix}${normalizeForHash(text)}`,
+      () => ({ result: legacyExactMac(text, key, labels), resultUnits: 64 })),
+    /** @param {string} normalized @param {FingerprintKey} key @param {FingerprintLabels} labels
+     * @param {ReadonlySet<string>} [grams] */
+    shingles(normalized, key, labels, grams = defaultGrams) {
       // Shingle MACs use the signing key directly. Only the legacy exact MAC uses a label prefix.
-      return remember(key, `shingles:${normalized}`, 64 * Math.min(grams.size, normalized.length),
-        () => signFilteredShingles(normalized, key, labels, grams));
+      return remember(forKey(key), `shingles:${gramDomain(grams)}:${normalized}`, () => {
+        const selected = shingleGrams(normalized, grams);
+        return { result: signShingleGrams(selected, key, labels), resultUnits: 64 * selected.size };
+      });
     },
   };
 }
@@ -95,15 +118,58 @@ export function signFilteredShingles(normalized, key, labels, grams) {
   return signShingleGrams(shingleGrams(normalized, grams), key, labels);
 }
 
-/** @param {ReadonlySet<string>} grams */
+/** Give independently verified filters the same domain when they cover the same grams. */
+function gramDomains() {
+  /** @type {WeakMap<ReadonlySet<string>, number>} */
+  const domains = new WeakMap();
+  /** @type {ReadonlySet<string> | undefined} */
+  let first;
+  let next = 1;
+  return (/** @type {ReadonlySet<string> | undefined} */ grams) => {
+    if (!grams) return 0;
+    const known = domains.get(grams);
+    if (known !== undefined) return known;
+    first ??= grams;
+    const id = first === grams || (first.size === grams.size && [...grams].every(gram => first?.has(gram))) ? 1 : ++next;
+    domains.set(grams, id);
+    return id;
+  };
+}
+
+export function createRawFingerprintMemo() {
+  /** @type {Map<string, ReturnType<typeof rowFingerprints>>} */
+  const rows = new Map();
+  const domain = gramDomains();
+  let reserved = 0;
+  /** @param {number} cost */
+  const reserve = cost => {
+    if (reserved + cost > MAX_SCAN_FINGERPRINT_UTF16) return false;
+    reserved += cost;
+    return true;
+  };
+  // Large scans keep making progress with the same one-row budget used by a standalone purge.
+  const oneRow = createRawScanFingerprints();
+  return (/** @type {string} */ content) => {
+    const known = rows.get(content);
+    if (known) return known;
+    if (rows.size >= MAX_FINGERPRINT_ENTRIES || content.length > MAX_FINGERPRINT_UTF16 ||
+        !reserve(content.length + 128)) return oneRow(content);
+    const row = rowFingerprints(content, domain, reserve);
+    rows.set(content, row);
+    return row;
+  };
+}
+
+/** @param {ReadonlySet<string>} [grams] */
 export function createRawScanFingerprints(grams) {
+  const domain = gramDomains();
   /** @type {string | undefined} */
   let lastContent;
   /** @type {ReturnType<typeof rowFingerprints> | undefined} */
   let last;
   return (/** @type {string} */ content) => {
     if (last && content === lastContent) return last;
-    const fingerprints = rowFingerprints(content, grams);
+    const fingerprints = rowFingerprints(content, domain, undefined, grams);
     // The match and denial checks are consecutive. Keep at most one row's evidence.
     lastContent = content.length <= MAX_FINGERPRINT_UTF16 ? content : undefined;
     last = lastContent === undefined ? undefined : fingerprints;

@@ -153,38 +153,41 @@ test("card failure writes use a snapshot of the caller's array", async () => {
   });
 });
 
-test("placement sends five oldest cards without mixing in pending memories or creating topics", async () => {
+test("placement sends five oldest cards without mixing in pending memories and coalesces their new topic", async () => {
   let now = 1;
   const { uow, placement, documentCards, fence, memories } = createMemoryAdapter({
     capabilities: { placement: true, documentCards: true }, now: () => now,
   });
-  await uow.run(scope.owner, { pauseLock: true }, (tx) => memories.insert(tx, scope, {
+  const { id: memoryId, revision } = await uow.run(scope.owner, { pauseLock: true }, (tx) => memories.insert(tx, scope, {
     kind: "fact", origin: "explicit", text: "Pending memory", textHash: "sha256:" + "a".repeat(64),
     confidence: 1, embedding: null, source: { kind: "mcp", client: null, sessionId: null },
   }, [], now));
   for (const id of ["f", "e", "d", "c", "b", "a"]) {
     now++;
-    await uow.run(scope.owner, {}, (tx) => documentCards.put(tx, scope, { ...imported(id), title: id }));
+    await uow.run(scope.owner, {}, (tx) => documentCards.put(tx, scope, { ...imported(id), title: id, sourceMemories: [{ id: memoryId, revision }] }));
   }
   const model = {
     contextWindow: 8192, countTokens: () => 1,
     async call(_stage, { input }) {
-      assert.equal(input.mapExhausted, false);
+      assert.equal(input.mapExhausted, true);
       assert.deepEqual(input.memories.map(({ content }) => content), ["f", "e", "d", "c", "b"]
         .map((id) => id + "\n\nImported content"));
       return { items: input.memories.map(({ id: memoryId }) => ({
-        memoryId, parentIds: [], newL1: { title: "Never created", parentL2Ids: [] },
+        memoryId, parentIds: [], newL1: { title: "Imported notes", parentL2Ids: [] },
       })) };
     },
   };
-  const { status, placed } = await placePendingCards({
+  const { status, placed, createdTopics } = await placePendingCards({
     uow, scope, placement, documentCards, fence, model, gate: { async assertOpen() {} },
   });
   assert.equal(status, "applied");
-  assert.deepEqual(placed, ["f", "e", "d", "c", "b"].map((cardId) => ({ cardId, topicIds: [] })));
+  assert.equal(createdTopics.length, 1);
+  const [topic] = createdTopics;
+  assert.equal(topic.title, "Imported notes");
+  assert.deepEqual(placed, ["f", "e", "d", "c", "b"].map((cardId) => ({ cardId, topicIds: [topic.id] })));
   await uow.run(scope.owner, { readOnly: true }, async (tx) => {
     assert.deepEqual((await placement.pendingCards(tx, scope, { limit: 5 })).map(({ cardId }) => cardId), ["a"]);
     assert.equal((await placement.pending(tx, scope, { limit: 5 })).length, 1);
-    assert.deepEqual((await placement.catalog(tx, scope, page)).items, []);
+    assert.deepEqual((await placement.catalog(tx, scope, page)).items, createdTopics);
   });
 });

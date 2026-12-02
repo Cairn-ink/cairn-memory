@@ -12,7 +12,7 @@ function fixture(size) {
   }));
   const card = {
     id: 'card', scope, origin: 'import', title: 'Travel', body: 'Travel notes',
-    contentHash: 'hash', sourceMessage: null, sourceMemories: [],
+    contentHash: 'hash', sourceMessage: null, sourceMemories: [{ id: memory.id, revision: memory.revision }],
   };
   const options = {
     scope, gate,
@@ -23,7 +23,10 @@ function fixture(size) {
     },
     documentCards: {
       async get() { return card; },
-      async visibilityInputs() { return [{ card, textFacts: [] }]; },
+      async visibilityInputs() {
+        const memoryStates = new Map([[memory.id, { status: 'visible', revision: memory.revision, correctedRevisions: [] }]]);
+        return [{ card, textFacts: [], memoryStates }];
+      },
     },
     fence: { async assertVisible(_tx, _scope, refs) { return refs; } },
     placement: {
@@ -36,8 +39,9 @@ function fixture(size) {
         const exhausted = end === topics.length;
         return { items, nextCursor: exhausted ? null : String(end), exhausted, indexRevision: 7 };
       },
+      async forMemory() { return []; },
       async applyPlacement() { return { placed: [], createdTopics: [] }; },
-      async applyCardPlacement() { return { placed: [] }; },
+      async applyCardPlacement() { return { placed: [], createdTopics: [] }; },
     },
   };
   return { topics, options };
@@ -49,17 +53,17 @@ function assertCatalog(input, topics, count, exhausted) {
   assert.equal(input.mapExhausted, exhausted);
 }
 
-test('the model receives all 150 short titles with a cap of 200 and stops at the cap for 250', async () => {
+test('the model receives the whole short-title catalog across pages', async () => {
   for (const [size, limit, count, exhausted] of [
-    [150, {}, 100, false],
+    [150, {}, 150, true],
     [150, { catalogLimit: 200 }, 150, true],
-    [250, { catalogLimit: 200 }, 200, false],
+    [250, { catalogLimit: 200 }, 250, true],
   ]) {
     const { topics, options } = fixture(size);
     const inputs = [];
     const model = {
       model: 'scripted', contextWindow: 8192,
-      countTokens: (text) => Math.ceil(Buffer.byteLength(text) / 3),
+      countTokens: (text) => Math.ceil(Buffer.byteLength(text) / 4),
       async call(_stage, { input }) {
         inputs.push(input);
         return { items: input.memories.map(({ id }) => ({ memoryId: id, parentIds: [] })) };
@@ -71,13 +75,13 @@ test('the model receives all 150 short titles with a cap of 200 and stops at the
   }
 });
 
-test('a batch caps an unfinished catalog at 200 and accepts the minimum of 1', async () => {
+test('a batch exhausts the catalog at page sizes of 200 and 1', async () => {
   const { topics, options } = fixture(250);
   for (const catalogLimit of [200, 1]) {
     const result = await placePendingBatch({
       ...options, catalogLimit,
       async classify({ memories }, catalog) {
-        assertCatalog(catalog, topics, catalogLimit, false);
+        assertCatalog(catalog, topics, topics.length, true);
         return { items: memories.map(({ id }) => ({ memoryId: id, parentIds: [] })) };
       },
     });
@@ -85,12 +89,12 @@ test('a batch caps an unfinished catalog at 200 and accepts the minimum of 1', a
   }
 });
 
-test('both card entry points honor the larger cap and disable topic creation', async () => {
+test('both card entry points report a complete catalog', async () => {
   const { topics, options } = fixture(150);
   const batch = await placePendingCardsBatch({
     ...options, catalogLimit: 200,
     async classify({ cards }, catalog) {
-      assertCatalog(catalog, topics, 150, false);
+      assertCatalog(catalog, topics, 150, true);
       return { items: cards.map(({ cardId }) => ({ cardId, parentIds: [] })) };
     },
   });
@@ -106,7 +110,7 @@ test('both card entry points honor the larger cap and disable topic creation', a
   };
   assert.equal((await placePendingCards({ ...options, catalogLimit: 200, model })).status, 'applied');
   assert.equal(inputs.length, 1);
-  assertCatalog(inputs[0], topics, 150, false);
+  assertCatalog(inputs[0], topics, 150, true);
 });
 
 test('invalid limits fail before touching storage or calling classification', async () => {

@@ -159,7 +159,7 @@ test('memory: classification_failed stays final if the index advances before the
   assert.notEqual(pending[0].memoryId, id);
 });
 
-test('card: an invalid parent keeps its receipt code when the index moves after apply', async () => {
+test('card: an apply revision conflict stays pending when the index also moves', async () => {
   const f = fixture();
   const { documentCards, uow } = f.options;
   await f.write(tx => documentCards.put(tx, scope, card));
@@ -183,5 +183,8 @@ test('card: an invalid parent keeps its receipt code when the index moves after 
       return { items: [{ cardId: card.id, parentIds: ['missing-parent'] }] };
     },
   }), failure('revision_conflict', false));
-  assert.deepEqual(await f.receipts('cardFailures'), [[card.id, 'revision_conflict', 1]]);
+  assert.deepEqual(await f.receipts('cardFailures'), []);
+  const pending = await uow.run(scope.owner, { readOnly: true }, tx =>
+    f.options.placement.pendingCards(tx, scope, { limit: 5 }));
+  assert.deepEqual(pending, [{ cardId: card.id, contentHash: card.contentHash }]);
 });

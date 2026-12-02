@@ -781,7 +781,9 @@ test("Postgres keyed topic cards withhold an HMAC-only forgotten source without 
       [{ id: topicId, memberCount: 0, cardCount: 1 }]);
     assert.deepEqual(await placement.forCard(tx, scope, forgotten.id), []);
     assert.deepEqual(await placement.forCard(tx, scope, visible.id), [topicId]);
-    assert.deepEqual(await placement.members(tx, scope, cardOnlyTopic, firstTopicPage), noTopicItems);
+    assert.deepEqual(await placement.members(tx, scope, cardOnlyTopic, firstTopicPage), {
+      ...noTopicItems, topic: { id: cardOnlyTopic, level: "L1", title: null },
+    });
     const members = await placement.members(tx, scope, topicId, firstTopicPage);
     assert.deepEqual(members.items.map(({ kind, id }) => ({ kind, id })), [{ kind: "card", id: visible.id }]);
     assert.equal(members.nextCursor, null);
@@ -828,8 +830,11 @@ test("Postgres memory-only topic placement ignores stored cards", options, async
     assert.deepEqual(await placement.list(tx, scope, firstTopicPage), { items: [{
       id: topicId, level: "L1", title: null, parentIds: [], memberCount: 1, newestMemberIds: [memory.memoryId],
     }], nextCursor: null });
-    assert.deepEqual(await placement.members(tx, scope, cardOnlyTopic, firstTopicPage), noTopicItems);
+    assert.deepEqual(await placement.members(tx, scope, cardOnlyTopic, firstTopicPage), {
+      ...noTopicItems, topic: { id: cardOnlyTopic, level: "L1", title: null },
+    });
     assert.deepEqual(await placement.members(tx, scope, topicId, firstTopicPage), {
+      topic: { id: topicId, level: "L1", title: null },
       items: [{ kind: "memory", id: memory.memoryId, placedAtUs: 1_000_000n }], nextCursor: null,
     });
   });
@@ -856,7 +861,9 @@ test("Postgres personal topic card methods exclude same-owner team rows", option
   await read(async tx => {
     assert.deepEqual(await placement.forCard(tx, scope, card.id), []);
     assert.deepEqual(await placement.list(tx, scope, firstTopicPage), noTopicItems);
-    assert.deepEqual(await placement.members(tx, scope, topicId, firstTopicPage), noTopicItems);
+    assert.deepEqual(await placement.members(tx, scope, topicId, firstTopicPage), {
+      ...noTopicItems, topic: { id: topicId, level: "L1", title: null },
+    });
   });
   assert.deepEqual(await write(tx => placement.dropCard(tx, scope, card.id)), { dropped: 0 });
   assert.equal((await pool.query("SELECT 1 FROM card_topics WHERE user_id = $1 AND card_id = $2",
