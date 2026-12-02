@@ -81,13 +81,14 @@ function orderedVectors(response, count) {
   return vectors;
 }
 
-export function createLocalProvider({ key, readKey = () => key, owner, countTokens, request, authorize, authorizeV2, clock = localClock }) {
+export function createLocalProvider({ key, readKey = () => key, owner, countTokens, request, authorize, authorizeV2,
+  recordEmbeddingCall, clock = localClock }) {
   const tokens = { countTokens };
   const gate = { async assertOpen(requestOwner) {
     if (requestOwner !== owner) throw new CoreError('authority_required');
     await authorize();
   } };
-  async function post(path, body, maximum, options = {}, beforePost, charge) {
+  async function post(path, body, maximum, options = {}, beforePost, charge, attempt) {
     const timeout = AbortSignal.timeout(30_000);
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
     await gate.assertOpen(owner);
@@ -100,15 +101,21 @@ export function createLocalProvider({ key, readKey = () => key, owner, countToke
       const credential = readKey();
       if (!credential) throw new CoreError('provider_error');
       charge?.();
-      const response = await request(localProviderProfile.endpoint + path, {
+      const init = {
         method: 'POST', redirect: 'error', signal, body: JSON.stringify(body),
         headers: { Authorization: 'Bearer ' + credential, 'Content-Type': 'application/json' },
-      });
+      };
+      if (attempt) {
+        attempt.sent = true;
+        recordEmbeddingCall('sent');
+      }
+      const response = await request(localProviderProfile.endpoint + path, init);
       if (!response.ok) {
         await response.body?.cancel();
         throw new CoreError(response.status === 429 ? 'rate_limited' : 'provider_error');
       }
       value = await readJSON(response, maximum);
+      if (attempt) attempt.received = true;
     } catch (error) {
       if (timeout.aborted) throw new CoreError('model_timeout');
       if (options.signal?.aborted) throw new CoreError('model_cancelled');
@@ -116,6 +123,7 @@ export function createLocalProvider({ key, readKey = () => key, owner, countToke
       throw new CoreError('provider_error');
     }
     await gate.assertOpen(owner);
+    if (attempt) attempt.aborted = signal.aborted;
     signal.throwIfAborted();
     return value;
   }
@@ -154,16 +162,24 @@ export function createLocalProvider({ key, readKey = () => key, owner, countToke
     if (!sizes.length || sizes.length > 64 || sizes.some(size => size > 8192) || total > 300_000) {
       throw new CoreError('context_item_too_large');
     }
-    await gate.assertOpen(owner);
-    if (!beforePost) chargeEmbedding(total);
+    const attempt = recordEmbeddingCall && { sent: false, received: false, validating: false };
     try {
-      const response = await post('embeddings', { model: embeddingModel, input: texts, dimensions,
-        encoding_format: 'float' }, texts.length * dimensions * 32 + 65_536, options, beforePost,
-        beforePost && (() => chargeEmbedding(total)));
-      return orderedVectors(response, texts.length);
+      await gate.assertOpen(owner);
+      if (!beforePost) chargeEmbedding(total);
+      try {
+        const response = await post('embeddings', { model: embeddingModel, input: texts, dimensions,
+          encoding_format: 'float' }, texts.length * dimensions * 32 + 65_536, options, beforePost,
+          beforePost && (() => chargeEmbedding(total)), attempt);
+        if (attempt) attempt.validating = true;
+        return orderedVectors(response, texts.length);
+      } catch (error) {
+        if (['authority_required', 'capture_paused', 'card_vector_dispatch_refused'].includes(error.code)) throw error;
+        throw new CoreError('embedding_failed');
+      }
     } catch (error) {
-      if (['authority_required', 'capture_paused', 'card_vector_dispatch_refused'].includes(error.code)) throw error;
-      throw new CoreError('embedding_failed');
+      if (attempt && !attempt.sent) recordEmbeddingCall('refused');
+      if (attempt?.sent && (!attempt.received || attempt.validating || attempt.aborted)) recordEmbeddingCall('failed');
+      throw error;
     }
   }
   const embedder = { model: embeddingModel, dimensions, embed: (texts, options) => embed(texts, options) };

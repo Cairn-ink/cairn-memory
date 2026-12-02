@@ -11,7 +11,8 @@ import { keepBest } from "./retrieval.mjs";
 import { invalidInput, scopeKey } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
 
-/** @import { ContextCardRef, ContextEvidenceRow, ContextReadFields, ContextReadStore, ContextReadIntent, Scope, UnitOfWork } from "@cairn-ink/core/ports" */
+/** @import { ContextCardRef, ContextEvidenceRow, ContextReadFields, ContextReadIntent, ContextReadSet, ContextReadStore,
+ * Scope, Tx, UnitOfWork } from "@cairn-ink/core/ports" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @import { SessionHasher } from "./suppressions.mjs" */
 /** @import { ReceiptProjector, ReceiptReadSafety } from "./inspect.mjs" */
@@ -203,6 +204,38 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
   let cache;
   let cacheRevision = 0;
 
+  /** @param {Tx} tx @param {Scope} scope @param {string} after @param {string} model
+   * @param {number} dimensions @param {() => boolean} stopped */
+  async function visibleVectorPage(tx, scope, after, model, dimensions, stopped) {
+    const { candidates, lastId, scanned } = await port(tx, scope.owner, {}, db => {
+      const rows = db.prepare(`SELECT c.id, c.state, c.content_hash, c.revision, c.body_revision,
+          CAST(c.updated_at_us AS TEXT) AS sort_key, v.vector
+        FROM cairn_document_cards c LEFT JOIN cairn_document_card_vectors v
+          ON (v.owner_id, v.namespace_key, v.card_id) = (c.owner_id, c.namespace_key, c.id)
+          AND v.model = ? AND v.text_version = ? AND v.content_hash = c.content_hash AND v.dimensions = ?
+          AND c.state = 'active'
+        WHERE c.owner_id = ? AND c.namespace_key = ? AND c.id > ?
+        ORDER BY c.id LIMIT ?`);
+      const candidates = [];
+      let lastId = after, scanned = 0;
+      for (const row of rows.iterate(model, DOCUMENT_CARD_SEARCH_TEXT_VERSION, dimensions, ...scopeKey(scope), after, cardVectorPageSize)) {
+        if (stopped()) break;
+        const id = String(row.id);
+        lastId = id;
+        scanned++;
+        if (row.state !== "active") continue;
+        candidates.push({ ref: { type: /** @type {const} */ ("card"), namespace: scope.namespace, id },
+          contentHash: String(row.content_hash),
+          revision: Number(row.revision), bodyRevision: Number(row.body_revision),
+          updatedAtUs: BigInt(String(row.sort_key)), bytes: row.vector });
+      }
+      return { candidates, lastId, scanned };
+    });
+    const rows = candidates.length && !stopped()
+      ? (await visibleSqliteCardRows(loadCards, tx, scope, candidates, stopped, true)).rows : [];
+    return { rows, lastId, scanned };
+  }
+
   /** @type {NonNullable<ContextReadStore["cardVector"]>} */
   async function cardVector(tx, readSet, query, model, depth, options) {
     const stopped = contextDeadline(options, monotonicMs);
@@ -249,33 +282,7 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
         const scope = { owner, namespace };
         let after = "";
         while (!stopped()) {
-          const page = await port(tx, owner, {}, db => {
-            const rows = db.prepare(`SELECT c.id, c.state, c.content_hash, c.revision, c.body_revision,
-                CAST(c.updated_at_us AS TEXT) AS sort_key, v.vector
-              FROM cairn_document_cards c LEFT JOIN cairn_document_card_vectors v
-                ON (v.owner_id, v.namespace_key, v.card_id) = (c.owner_id, c.namespace_key, c.id)
-                AND v.model = ? AND v.text_version = ? AND v.content_hash = c.content_hash AND v.dimensions = ?
-                AND c.state = 'active'
-              WHERE c.owner_id = ? AND c.namespace_key = ? AND c.id > ?
-              ORDER BY c.id LIMIT ?`);
-            const candidates = [];
-            let lastId = after, scanned = 0;
-            for (const row of rows.iterate(model, DOCUMENT_CARD_SEARCH_TEXT_VERSION, dimensions, ...scopeKey(scope), after, cardVectorPageSize)) {
-              if (stopped()) break;
-              const id = String(row.id);
-              lastId = id;
-              scanned++;
-              if (row.state !== "active") continue;
-              candidates.push({ ref: { type: /** @type {const} */ ("card"), namespace, id },
-                contentHash: String(row.content_hash),
-                revision: Number(row.revision), bodyRevision: Number(row.body_revision),
-                updatedAtUs: BigInt(String(row.sort_key)), bytes: row.vector });
-            }
-            return { candidates, lastId, scanned };
-          });
-          if (stopped()) return incompleteCardVectors();
-          const visible = page.candidates.length
-            ? (await visibleSqliteCardRows(loadCards, tx, scope, page.candidates, stopped, true)).rows : [];
+          const { rows: visible, lastId, scanned } = await visibleVectorPage(tx, scope, after, model, dimensions, stopped);
           if (stopped()) return incompleteCardVectors();
           eligible += visible.length;
           for (const { ref: { id }, contentHash, revision, bodyRevision, updatedAtUs, bytes } of visible) {
@@ -292,8 +299,8 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
               else vectors.set(vectorKey, row);
             }
           }
-          after = page.lastId;
-          if (page.scanned < cardVectorPageSize) break;
+          after = lastId;
+          if (scanned < cardVectorPageSize) break;
           if (options.signal) await Promise.resolve();
         }
         if (stopped()) return incompleteCardVectors();
@@ -305,45 +312,43 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
     return stopped() ? incompleteCardVectors() : { rows, coverage: { eligible, embedded, complete: embedded === eligible } };
   }
 
-  /** @type {NonNullable<ContextReadStore["cardVectorsStoredForTarget"]>} */
-  async function targetStored(tx, { owner, namespaces }, options) {
+  /** @param {Tx} tx @param {ContextReadSet} readSet
+   * @param {Parameters<NonNullable<ContextReadStore["cardVectorsStoredForTarget"]>>[2]} options
+   * @param {boolean} requireComplete */
+  async function probeTarget(tx, { owner, namespaces }, options, requireComplete) {
     if (!options?.target) throw new CoreError("invalid_input");
     const stopped = contextDeadline(options, monotonicMs);
     const { model, dimensions } = options.target;
     if (!tx.readOnly || !model || !dimensions || stopped()) return false;
+    let hasEligible = false;
     for (const namespace of namespaces) {
       const scope = { owner, namespace };
       let after = "";
       while (!stopped()) {
-        const rows = await port(tx, owner, {}, db => db.prepare(`SELECT c.id, v.vector
-          FROM cairn_document_card_vectors v JOIN cairn_document_cards c
-            ON (c.owner_id, c.namespace_key, c.id) = (v.owner_id, v.namespace_key, v.card_id)
-          WHERE v.owner_id = ? AND v.namespace_key = ? AND v.card_id > ?
-            AND v.model = ? AND v.dimensions = ? AND v.text_version = ?
-            AND c.state = 'active' AND v.content_hash = c.content_hash
-          ORDER BY v.card_id LIMIT ?`).all(...scopeKey(scope), after, model, dimensions,
-          DOCUMENT_CARD_SEARCH_TEXT_VERSION, cardVectorPageSize));
-        for (const row of rows) {
+        const { rows, lastId, scanned } = await visibleVectorPage(tx, scope, after, model, dimensions, stopped);
+        if (stopped()) return false;
+        for (const { bytes } of rows) {
           if (stopped()) return false;
-          after = String(row.id);
-          if (!usableCardVector(row.vector, dimensions)) continue;
-          const ref = { type: /** @type {const} */ ("card"), namespace, id: after };
-          const visible = await visibleSqliteCardRows(loadCards, tx, scope, [{ ref }], stopped, true);
-          if (stopped()) return false;
-          if (visible.rows.length > 0) return true;
+          if (usableCardVector(bytes, dimensions)) {
+            if (!requireComplete) return !stopped();
+            hasEligible = true;
+          } else if (requireComplete) return false;
         }
-        if (rows.length < cardVectorPageSize) break;
+        after = lastId;
+        if (scanned < cardVectorPageSize) break;
+        if (options.signal) await Promise.resolve();
       }
     }
-    return false;
+    return hasEligible && !stopped();
   }
 
   return {
     cardVector,
-    cardVectorsStoredForTarget: targetStored,
+    /** @type {NonNullable<ContextReadStore["cardVectorsStoredForTarget"]>} */
+    cardVectorsStoredForTarget: (tx, readSet, options) => probeTarget(tx, readSet, options, true),
     /** @type {NonNullable<ContextReadStore["cardVectorsStored"]>} */
     async cardVectorsStored(tx, readSet, options) {
-      if (options.target) return targetStored(tx, readSet, { ...options, target: options.target });
+      if (options.target) return probeTarget(tx, readSet, { ...options, target: options.target }, false);
       const { owner, namespaces } = readSet;
       const stopped = contextDeadline(options, monotonicMs);
       if (stopped()) return false;

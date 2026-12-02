@@ -579,7 +579,10 @@ async function daemonLocal(action, { env, write, t }) {
     if (descriptor?.state !== 'installed') return notInstalled();
     if (descriptor.migration?.cutover) {
       const { runActiveDaemon } = await import('./local-cutover-command.mjs');
-      const result = await runActiveDaemon(action, root, descriptor);
+      const result = await runActiveDaemon(action, root, descriptor, action === 'status' ? {
+        started_at: t('local_provider_calls_started_at'),
+        counts: t('local_provider_calls_counts'),
+      } : undefined);
       if (result.stdout) write.literal(result.stdout.trimEnd());
       return result.code;
     }

@@ -625,6 +625,14 @@ export interface ContextReadStore extends ReadIdentityPort {
       rows: readonly { ref: ContextCardRef; distance: number }[];
       coverage: { eligible: number; embedded: number; complete: boolean };
     }>;
+  /** True only in a read snapshot with at least one eligible memory and usable vectors
+   * for the target on every eligible memory, within the vector channel's coverage bounds.
+   * Use the same eligibility and vector usability rules as the memory vector channel.
+   * Return false when stopped. Missing targets refuse. */
+  memoryVectorsStoredForTarget?(tx: Tx, readSet: ContextReadSet, options: CallOptions & {
+    target: { model: string; dimensions: number };
+    depth: number;
+  }): Promise<boolean>;
   /** Whether this snapshot holds a vector for an active card in the read set, for any model and dimension,
    * at the current card search text version and the card's current content hash.
    * Core uses this local existence check before a card-only query embedding.
@@ -634,7 +642,10 @@ export interface ContextReadStore extends ReadIdentityPort {
   cardVectorsStored?(tx: Tx, readSet: ContextReadSet, options: CallOptions & {
     target?: { model: string; dimensions: number };
   }): Promise<boolean>;
-  /** Required target proof for local v2 query dispatch. Missing targets refuse. */
+  /** Target proof for the local v2 card channel and for query dispatch without a qualifying memory vector.
+   * True only in a live read snapshot with at least one eligible card and a usable vector for the target on every eligible card.
+   * Use the same eligibility and vector usability rules as `cardVector`.
+   * Return false when stopped. Missing targets refuse. */
   cardVectorsStoredForTarget?(tx: Tx, readSet: ContextReadSet, options: CallOptions & {
     target: { model: string; dimensions: number };
   }): Promise<boolean>;

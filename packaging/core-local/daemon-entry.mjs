@@ -1,4 +1,5 @@
 import { createConnection } from 'node:net';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
 import { randomInt } from 'node:crypto';
 import { join } from 'node:path';
@@ -11,13 +12,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { runForwarder } from '../../adapters/mcp/local-forwarder.mjs';
 import { assertStore, assertStoreLocation, canonical, createIdentity, selectedEnvironment } from '../../adapters/mcp/local-daemon-identity.mjs';
 import { checkedEntry, endpointPaths, identityKey, readPrivate, refuse, retryMetadata, runtimeDirectory } from '../../adapters/mcp/local-daemon-state.mjs';
-import { localProcessIdentity, startAwareAlive, takeOver } from '../../adapters/mcp/local-daemon-liveness.mjs';
+import { daemonStoreKey, localProcessIdentity, startAwareAlive, takeOver } from '../../adapters/mcp/local-daemon-liveness.mjs';
 import { authenticateClient, frameGuard, queuedBytes, requestLedger } from '../../adapters/mcp/local-daemon-wire.mjs';
 import { withFileLock } from '../../integrations/client/file-lock.mjs';
 import { checkedPath, privateRead, privateWrite } from '../../integrations/client/private-state.mjs';
 import { assertActiveAuthority, managedGeneration } from './daemon-authority.mjs';
 import { serveStdio } from './host.mjs';
 import { documentCardsReady, localModelKey } from './provider-config.mjs';
+import { listenProviderStatus, providerCallStatus } from './provider-status.mjs';
 import { truncateWal } from './wal-checkpoint.mjs';
 
 function start(args, environment) {
@@ -154,7 +156,13 @@ async function serveDirect(options, readKey, v2 = false) {
     }
   };
   if (readKey) options.provider = { readKey, owner: options.owner, authorize, request: fetch };
+  const status = readKey && providerCallStatus('in_process');
   if (readKey && v2 && store.modelConsentVersion === 2) {
+    if (status && process.platform === 'linux') {
+      const source = new AsyncLocalStorage();
+      options.provider.withEmbeddingSource = (name, work) => source.run(name, work);
+      options.provider.recordEmbeddingCall = outcome => status.record(source.getStore(), outcome);
+    }
     const scope = { owner: options.owner,
       namespace: options.project === undefined ? 'personal\0' : 'project\0' + options.project };
     options.provider.authorizeV2 = async () => {
@@ -180,14 +188,21 @@ async function serveDirect(options, readKey, v2 = false) {
   };
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
+  let closeStatus;
   try {
+    if (status) {
+      // Diagnostics may be unavailable when the private daemon directory is unusable.
+      closeStatus = await runtimeDirectory().then(directory =>
+        listenProviderStatus(directory, daemonStoreKey(store), status.snapshot)).catch(() => {});
+    }
     await serveStdio(process.stdin, process.stdout, options,
       { shared, closed: () => controller.signal.aborted, signal: controller.signal });
   } finally {
     process.off('SIGTERM', stop);
     process.off('SIGINT', stop);
     if (controller.signal.aborted) process.stdin.destroy();
-    await (await shared.runtime?.catch(() => {}))?.close();
+    try { await closeStatus?.(); }
+    finally { await (await shared.runtime?.catch(() => {}))?.close(); }
   }
 }
 

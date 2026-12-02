@@ -6,7 +6,8 @@ export const daemonImports = {
   },
   'packaging/core-local/daemon-entry.mjs': {
     builtins: { net: 'createConnection', child_process: 'spawn', crypto: 'randomInt', url: 'fileURLToPath',
-      events: 'once', path: 'join', perf_hooks: 'performance', timers: 'clearTimeout setTimeout', 'timers/promises': 'setTimeout', stream: 'PassThrough' },
+      events: 'once', path: 'join', perf_hooks: 'performance', timers: 'clearTimeout setTimeout', 'timers/promises': 'setTimeout',
+      stream: 'PassThrough', async_hooks: 'AsyncLocalStorage' },
     globals: ['URL', 'fetch'], moduleURL: true,
     process: ['execPath', 'execArgv', 'stdin', 'stdout', 'stderr', 'exitCode', 'platform', 'once', 'off', 'env'],
   },
@@ -42,6 +43,11 @@ export const daemonImports = {
   'adapters/mcp/local-daemon-wire.mjs': {
     builtins: { crypto: 'randomBytes createHmac timingSafeEqual', stream: 'Transform' },
     globals: ['Buffer', 'performance', 'setTimeout', 'clearTimeout'],
+  },
+  'packaging/core-local/provider-status.mjs': {
+    builtins: { crypto: 'randomBytes', 'fs/promises': 'chmod readdir', net: 'createConnection createServer',
+      path: 'join', perf_hooks: 'performance' },
+    globals: ['Buffer'],
   },
   'adapters/mcp/local-forwarder.mjs': {
     builtins: { net: 'createConnection', child_process: 'spawn', crypto: 'randomInt', url: 'fileURLToPath',

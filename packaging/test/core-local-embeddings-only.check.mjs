@@ -145,9 +145,9 @@ test('consented keyed installed MCP sends requests only to the embeddings endpoi
           assert.ok(evidence.memories.some(({ receipts }) => receipts.some(({ excerpt }) => excerpt === correctedText)));
 
           const search = { query, types: ['memory'], intent: 'current' };
-          const context = await call('read_memory_context', 'read_memory_context', search, 0);
+          const context = await call('read_memory_context', 'read_memory_context', search, 1);
           assert.ok(context.items.length > 0);
-          const found = await call('find_memory_candidates', 'find_memory_candidates', search, 0);
+          const found = await call('find_memory_candidates', 'find_memory_candidates', search, 1);
           assert.ok(found.items.length > 0);
           const inspected = await call('inspect_memory', 'inspect_memory', { memoryId: memory.id });
           assert.equal(inspected.memory.content, correctedText);

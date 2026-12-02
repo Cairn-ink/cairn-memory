@@ -13,6 +13,7 @@ const entryPaths = {
   settings: 'integrations/client/raw/local-settings-lock.mjs',
   binding: 'packaging/core-local/capture-binding.mjs',
   provider: 'packaging/core-local/provider-config.mjs',
+  providerStatus: 'packaging/core-local/provider-status.mjs',
   backup: 'packages/adapter-sqlite/src/legacy/backup.mjs',
   inventory: 'packages/adapter-sqlite/src/legacy/inventory.mjs',
   paths: 'packages/adapter-sqlite/src/legacy/paths.mjs',

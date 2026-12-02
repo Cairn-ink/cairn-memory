@@ -46,6 +46,10 @@ const expectationsByConsentVersion = {
 function v2Expectations(exactStoredCardProjectionInputs) {
   return {
     ...expectationsByConsentVersion[1],
+    'read_memory_context memory': [1, [query]],
+    'read_memory_context memory+card': [1, [query]],
+    'find_memory_candidates memory': [1, [query]],
+    'find_memory_candidates memory+card': [1, [query]],
     'card-vector sweep': [1, exactStoredCardProjectionInputs],
     'read_memory_context memory after indexing': [1, [query]],
     'read_memory_context card after indexing': [1, [query]],
@@ -305,7 +309,7 @@ test('consented installed engine sends only the approved embedding inputs for ea
               }
             });
             for (const types of searchTypes) {
-              const search = { query, types, intent: 'current' };
+              const search = { query, types, intent: 'current', deadlineMs: 5_000 };
               const label = types.join('+') + ' after indexing';
               await call('read_memory_context ' + label, 'read_memory_context', search);
               await call('find_memory_candidates ' + label, 'find_memory_candidates', search);
