@@ -287,10 +287,13 @@ test('installed v2 keeps memory semantic while card coverage changes',
           await putCard('d', 'Copper drawer', 'The copper drawer holds a spare key.');
           await stage('partial memories and incomplete cards', 0, ['a', 'withheld']);
           await sweep(4);
-          const dbWithoutCardVectors = new DatabaseSync(database);
-          try { dbWithoutCardVectors.exec('DELETE FROM cairn_document_card_vectors'); }
-          finally { dbWithoutCardVectors.close(); }
-          await stage('partial memories and no card vectors', 0, ['a', 'withheld']);
+          await write(async tx => {
+            for (const id of ['a', 'b', 'c', 'd', 'withheld']) {
+              await storage.documentCards.purgeById(tx, scope, id, 'forgotten');
+            }
+          });
+          assert.equal(activeCount(), 0);
+          await stage('partial memories and no cards', 0, []);
         }, { key, preload: observer.preload });
         stop();
         await t.test('v2 consent without a key', t =>
