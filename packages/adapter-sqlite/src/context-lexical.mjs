@@ -270,11 +270,12 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
     const metrics = maintenanceMetrics();
     const key = projectionKey(readSet, selection), captured = fence(epochs, readSet, selection);
     const prior = generation(db, key);
-    if (published(prior, captured) || stopped()) return metrics;
+    if (published(prior, captured) || stopped()) return { metrics, progressed: false };
 
     // Match the legacy generation lifecycle. A resumed scan keeps its
     // sequence. A new fence starts a generation from the last publication.
     const state = startGeneration(prior, captured);
+    const { phase, last_id: lastId } = state;
     state.checkpoint++;
     saveGeneration(db, key, state);
     const documents = documentWriter(db, key, state);
@@ -313,22 +314,24 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
     }
     if (state.phase === streams.length && !stopped()) sweep(documents, state, metrics);
     saveGeneration(db, key, state);
-    return metrics;
+    const progressed = state.phase !== phase || state.last_id !== lastId || state.published === 1 || metrics.removed > 0;
+    return { metrics, progressed };
   }
 
   /** @param {Tx} tx @param {ContextReadSet} readSet @param {ContextReadSelection} selection
    * @param {() => boolean} stopped @param {boolean} bounded */
   async function reconcileCards(tx, readSet, selection, stopped, bounded) {
     const metrics = maintenanceMetrics();
-    if (!loadCards || stopped()) return metrics;
+    if (!loadCards || stopped()) return { metrics, progressed: false };
     const key = cardProjectionKey(readSet, selection);
     const textLimit = bounded ? MIXED_CARD_TEXT_UNITS : MAX_TEXT_UNITS;
     const state = await port(tx, readSet.owner, {}, db => {
       const captured = cardFence(db, readSet, contextEpochs(db, readSet)), prior = generation(db, key);
       return published(prior, captured) ? null : startGeneration(prior, captured);
     });
-    if (!state) return metrics;
+    if (!state) return { metrics, progressed: false };
 
+    const { phase, last_id: lastId } = state;
     const budget = bounded ? { remaining: CARD_POSTING_BUDGET, stopped } : undefined;
     let textUnits = 0, checkpoint = false;
     /** @param {Connection} db */
@@ -411,7 +414,11 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
         saveGeneration(db, key, state);
       });
     }
-    return metrics;
+    // Posting batches can advance a staged document before its cursor moves.
+    const postingsChanged = budget !== undefined && budget.remaining < CARD_POSTING_BUDGET;
+    const progressed = state.phase !== phase || state.last_id !== lastId || state.published === 1 ||
+      metrics.removed > 0 || postingsChanged;
+    return { metrics, progressed };
   }
 
   /** @type {ContextReadStore["observeIndex"]} */

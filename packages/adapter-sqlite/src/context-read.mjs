@@ -88,25 +88,31 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
     identity,
     ...(raw && { raw }),
     ...(documentCardAmendmentSource && { documentCardAmendmentSource }),
+    /** @param {CallOptions & { background?: boolean }} options */
     async prepareLexical(readSet, selection, options) {
+      const stopped = contextDeadline(options, monotonicMs);
+      if (options.background && stopped()) return { progressed: 0 };
       return uow.run(readSet.owner, {}, async tx => {
-        const stopped = contextDeadline(options, monotonicMs);
-        const metrics = await port(tx, readSet.owner, { write: true }, db => {
+        const { metrics, progressed } = await port(tx, readSet.owner, { write: true }, db => {
           const epochs = contextEpochs(db, readSet);
-          const metrics = index.reconcile(db, readSet, selection, epochs, stopped);
+          const result = index.reconcile(db, readSet, selection, epochs, stopped);
           if (raw) reconcileRawInventory(db, readSet, epochs, storeKey, stopped);
-          return metrics;
+          return result;
         });
-        if (!cards || !selection.types.includes("card")) return metrics;
+        if (!cards || !selection.types.includes("card")) {
+          return { ...metrics, ...(options.background && { progressed: Number(progressed) }) };
+        }
         const deadline = options.deadlineAtMs ?? Infinity;
         const remaining = Math.max(0, deadline - monotonicMs());
-        const bounded = Number.isFinite(deadline) && selection.types.includes("memory");
+        const bounded = Number.isFinite(deadline) && (options.background || selection.types.includes("memory"));
         // Reserve time for the shared transaction to commit and for memory
         // search and delivery after the maintenance step.
-        const deadlineAtMs = bounded ? deadline - remaining + Math.min(250, remaining / 5)
+        const deadlineAtMs = options.background ? deadline
+          : bounded ? deadline - remaining + Math.min(250, remaining / 5)
           : deadline - Math.min(250, remaining / 2);
         const cardStopped = contextDeadline({ ...options, deadlineAtMs }, monotonicMs);
-        const cardMetrics = await index.reconcileCards(tx, readSet, selection, cardStopped, bounded);
+        const card = await index.reconcileCards(tx, readSet, selection, cardStopped, bounded);
+        const cardMetrics = card.metrics;
         return {
           canonicalRows: metrics.canonicalRows + cardMetrics.canonicalRows,
           sidecarRows: metrics.sidecarRows + cardMetrics.sidecarRows,
@@ -114,6 +120,7 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
           textUnits: metrics.textUnits + cardMetrics.textUnits,
           transformed: metrics.transformed + cardMetrics.transformed,
           removed: metrics.removed + cardMetrics.removed,
+          ...(options.background && { progressed: Number(progressed || card.progressed) }),
         };
       });
     },

@@ -7,6 +7,8 @@ const idleDelay = 60_000;
 const maximumBackoff = 900_000;
 const warmStepMs = 250;
 const warmDelay = 25;
+const warmWriteMs = 75;
+const warmWriteGap = 250;
 
 // Both context tools require intent and types. Core normalizes mixed types
 // to this order before choosing the persistent lexical projection.
@@ -25,8 +27,9 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
   let running;
   const warmEnabled = typeof schedule === 'function' && typeof warmNow === 'function' &&
     typeof contextRead?.prepareLexical === 'function' && typeof contextRead?.observeIndex === 'function' &&
-    typeof contextRead?.cardVector === 'function';
+    typeof contextRead?.snapshotState === 'function' && typeof contextRead?.cardVector === 'function';
   let warmSelection = 0;
+  let warmWriteAfter = -Infinity;
   let cancelWarm;
   let warmController;
   let warming;
@@ -34,25 +37,50 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
 
   async function warmStep(signal) {
     const deadlineAtMs = warmNow() + warmStepMs;
+    const writeDeadlineAtMs = warmNow() + warmWriteMs;
     const options = { signal, deadlineAtMs };
     const active = () => !signal.aborted && warmNow() < deadlineAtMs;
     const read = work => uow.run(owner, { readOnly: true }, work);
-    while (warmSelection < selections.length && active()) {
-      const selection = selections[warmSelection];
-      const observe = () => read(tx => contextRead.observeIndex(tx, readSet, selection));
-      let index = await observe();
-      if ((!index.ready || index.cardPending) && active()) {
-        await contextRead.prepareLexical(readSet, selection, options);
-        if (active()) index = await observe();
-      }
-      if (signal.aborted || !index.ready || index.cardPending) return;
-      warmSelection++;
+    const generations = await read(tx => contextRead.snapshotState(tx, readSet, ['card']));
+    if (signal.aborted) return;
+    // A namespace that has never stored a card has no card data to warm.
+    if (generations.every(({ card }) => card === 0)) {
+      warmSelection = selections.length + 1;
+      return;
     }
-    if (!active()) return;
-    const result = await read(tx => contextRead.cardVector(tx, readSet, unusedQuery, target.model, 0, options));
-    // A finished scan can prove that some vectors are missing. The next
-    // tick checks whether the snapshot has changed. A timed-out scan resumes.
-    if (!signal.aborted && (result.coverage.complete || active())) warmSelection++;
+    let prepared = false;
+    try {
+      while (warmSelection < selections.length && active()) {
+        const selection = selections[warmSelection];
+        const observe = () => read(tx => contextRead.observeIndex(tx, readSet, selection));
+        let index = await observe();
+        if (signal.aborted) return;
+        if (!index.ready || index.cardPending) {
+          const now = warmNow();
+          if (now < warmWriteAfter || now >= writeDeadlineAtMs) return;
+          prepared = true;
+          const { progressed } = await contextRead.prepareLexical(readSet, selection,
+            { signal, deadlineAtMs: writeDeadlineAtMs, background: true });
+          if (signal.aborted) return;
+          index = await observe();
+          if (signal.aborted) return;
+          if (!index.ready || index.cardPending) {
+            // The next sweep rechecks a checkpoint that could not advance.
+            if (!progressed) warmSelection = selections.length + 1;
+            return;
+          }
+        }
+        warmSelection++;
+      }
+      if (!active()) return;
+      const result = await read(tx => contextRead.cardVector(tx, readSet, unusedQuery, target.model, 0, options));
+      // A finished scan can prove that some vectors are missing. The next
+      // tick checks whether the snapshot has changed. A timed-out scan resumes.
+      if (!signal.aborted && (result.coverage.complete || active())) warmSelection++;
+    } finally {
+      // Leave time between warm write slices for other local writers.
+      if (prepared) warmWriteAfter = warmNow() + warmWriteGap;
+    }
   }
 
   function warmOnce() {
@@ -71,7 +99,7 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
       cancelWarm = undefined;
       if (shutdown.signal.aborted || foreground || running) return;
       return warmOnce().then(armWarm);
-    }, delay);
+    }, Math.max(delay, warmWriteAfter - warmNow()));
   }
 
   async function tick() {
