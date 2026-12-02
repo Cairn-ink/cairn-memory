@@ -46,6 +46,10 @@ const expectationsByConsentVersion = {
 function v2Expectations(exactStoredCardProjectionInputs) {
   return {
     ...expectationsByConsentVersion[1],
+    'read_memory_context memory': [1, [query]],
+    'read_memory_context memory+card': [1, [query]],
+    'find_memory_candidates memory': [1, [query]],
+    'find_memory_candidates memory+card': [1, [query]],
     'card-vector sweep': [1, exactStoredCardProjectionInputs],
     'read_memory_context memory after indexing': [1, [query]],
     'read_memory_context card after indexing': [1, [query]],

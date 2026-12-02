@@ -288,7 +288,7 @@ function assertOK(reply, label) {
   return reply.value;
 }
 
-async function sourceCalls(tool, operation, { keyed, suffix = '', queries = 0 }) {
+async function sourceCalls(tool, operation, { keyed, suffix = '', queries = 0, memoryQueries = queries }) {
   const call = (name, title, args, count = 0, input = []) =>
     operation(title, count, input, async () => assertOK(await tool(name, args), title));
   const count = Number(keyed);
@@ -309,11 +309,12 @@ async function sourceCalls(tool, operation, { keyed, suffix = '', queries = 0 })
   }
 
   for (const types of kinds) {
+    const expected = types.includes('memory') ? memoryQueries : queries;
     for (const method of methods) {
       const result = await call(method, method + ' ' + types.join('+'), { query, types, intent: 'current' },
-        queries, queries ? [query] : []);
+        expected, expected ? [query] : []);
       assert.ok(result.items.length, method + ' should return the synthetic match');
-      if (queries && types.length === 1 && types[0] === 'card') {
+      if (expected && types.length === 1 && types[0] === 'card') {
         if (method === methods[0]) assert.ok(result.items.some(item => item.channels.semantic !== null));
         else assert.ok(result.items.some(item => item.ref.type === 'card'));
       }
@@ -373,7 +374,7 @@ async function sourceMatrix(installers, t) {
       assert.equal(count(), 0);
       await withInstalledMcp(f, async (tool, pid) => {
         // Give the keyless process a stray synthetic key to show that it cannot authorize POSTs.
-        await sourceCalls(tool, first.operation, { keyed: stage !== 'keyless' });
+        await sourceCalls(tool, first.operation, { keyed: stage !== 'keyless', memoryQueries: Number(stage === before) });
         if (stage !== before) return;
         const exactInputs = exactCardInputs(database);
         await withInstalledMcp(f, async (contender, contenderPid) => {
@@ -764,7 +765,7 @@ for (const change of ['forget', 'edit', 'remove key', 'pause', 'shutdown']) {
 
 for (const method of ['findCandidates', 'readContext']) {
   for (const types of [['memory'], ['memory', 'card']]) {
-    test('07 ' + method + ' ' + types.join('+') + ' sends only after one card is indexed', async t => {
+    test('07 ' + method + ' ' + types.join('+') + ' uses memory semantic before card indexing', async t => {
       const workspace = createTestWorkspace(t);
       const scope = { owner: 'synthetic-owner', namespace: null };
       const readSet = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [0] };
@@ -790,14 +791,15 @@ for (const method of ['findCandidates', 'readContext']) {
         assert.deepEqual(sent.splice(0), [[savedBody]]);
         await write(tx => cards.put(tx, scope, card));
         const args = { query, types, intent: 'current' };
-        const lexical = await service[method](readSet, { ...args, semantic: false });
-        const empty = await service[method](readSet, args);
-        assert.deepEqual(sent, [], 'zero usable card vectors must prevent every query POST');
+        await service[method](readSet, { ...args, semantic: false });
+        assert.deepEqual(sent, [], 'explicit lexical mode sends no query POST');
+        const beforeIndexing = await service[method](readSet, args);
+        assert.deepEqual(sent.splice(0), [[query]], 'exactly one memory query POST before card indexing');
         if (method === 'findCandidates') {
-          assert.deepEqual(empty.items, lexical.items);
-          assert.ok(empty.items.some(item => item.ref.type === 'memory'));
+          assert.deepEqual(beforeIndexing.items.filter(item => item.channels.semantic).map(item => item.ref.type), ['memory']);
         } else {
-          assert.deepEqual(empty.assembly, lexical.assembly);
+          assert.equal(beforeIndexing.diagnostics.candidates.channels.semantic.state, 'ready');
+          if (types.includes('card')) assert.equal(beforeIndexing.diagnostics.candidates.coverage.byType.card.embedded, null);
         }
         await write(tx => cards.putEmbedding(tx, scope, { scope, id: card.id, bodyRevision: 1 }, card.contentHash, {
           model: 'text-embedding-3-small', dimensions: 1536, vector: Float32Array.from([1, ...Array(1535).fill(0)]),
