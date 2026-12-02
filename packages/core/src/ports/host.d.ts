@@ -594,7 +594,13 @@ export interface ContextReadStore extends ReadIdentityPort {
   prepareLexical?(readSet: ContextReadSet, selection: ContextReadSelection, options: CallOptions): Promise<Counters>;
   observeIndex(tx: Tx, readSet: ContextReadSet, selection: ContextReadSelection): Promise<ContextIndexObservation>;
   lexical(tx: Tx, readSet: ContextReadSet, selection: ContextReadSelection, query: string, depth: number,
-    options: CallOptions): Promise<{ rows: readonly { ref: ContextReadRef; score: number }[]; matched: number | null }>;
+    options: CallOptions): Promise<{
+      rows: readonly { ref: ContextReadRef; score: number }[];
+      matched: number | null;
+      /** Mixed reads may retain the memory horizon for a late card visibility timeout. */
+      memoryRows?: readonly { ref: ContextReadRef; score: number }[];
+      cardTimedOut?: boolean;
+    }>;
   /** Namespace generations in read-set order. Coverage of Card state is required when requested. */
   snapshotState(tx: Tx, readSet: ContextReadSet, types: readonly ContextReadType[]): Promise<
     readonly { memory: number; card?: number; lineage?: string }[]

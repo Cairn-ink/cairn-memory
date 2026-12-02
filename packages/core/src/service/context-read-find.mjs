@@ -190,6 +190,15 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
   const documentCardsOnly = storage.capabilities.documentCards && !storage.capabilities.cards;
   const cardProbe = cardQueryTarget ? store?.cardVectorsStoredForTarget : store?.cardVectorsStored;
   const now = () => clock.monotonicMs();
+
+  /** @param {CallOptions} options */
+  function cardWorkOptions(options) {
+    const started = now();
+    return { ...options, deadlineAtMs: started + Math.min(250, Math.max(0, (options.deadlineAtMs ?? Infinity) - started) / 3) };
+  }
+
+  /** @param {CallOptions} options */
+  const expired = options => options.signal?.aborted || now() >= (options.deadlineAtMs ?? Infinity);
   /** @param {FindCandidatesInput} input */
   function semanticSelection({ semantic, intent, types }) {
     const hasVector = storage.capabilities.semanticRetrieval === true && !!storage.vector;
@@ -210,7 +219,10 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       return uow.run(readSet.owner, { readOnly: true }, async tx => {
         if (active() && memoryVector &&
             await store?.memoryVectorsStoredForTarget?.(tx, readSet, { ...options, depth }).catch(() => false) === true) return active();
-        return active() && cardVector && await store?.cardVectorsStoredForTarget?.(tx, readSet, options) === true && active();
+        if (!active() || !cardVector) return false;
+        const cardOptions = cardWorkOptions(options);
+        return !expired(cardOptions) &&
+          await store?.cardVectorsStoredForTarget?.(tx, readSet, { ...cardOptions, target }) === true && !expired(cardOptions);
       }).catch(() => false);
     };
   }
@@ -259,13 +271,14 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
     /** @type {{ ref: ItemRef, score: number, qualified: CardVectorResult["rows"][number]["ref"] }[]} */
     const rows = [];
     for (const { ref: qualified, distance } of candidates) {
+      if (expired(options)) return;
       const ref = itemRef(qualified);
       const key = canonicalKey(ref);
       if (seen.has(key) || !await visibleCard(tx, readSet, qualified, "current", generations)) continue;
       seen.add(key);
       rows.push({ ref, score: 1 - distance, qualified });
     }
-    return { rows, coverage: result.coverage };
+    if (!expired(options)) return { rows, coverage: result.coverage };
   }
 
   /** @param {Items} items */
@@ -284,6 +297,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
     if (!store || storage.capabilities.contextRead !== true) throw new CoreError("capability_unavailable");
     const { query, types, intent, semantic, cursor, limit } = input;
     const selection = { types, intent };
+    const mixed = types.includes("memory") && types.includes("card");
     const { semanticRequested, memoryVector, cardVector, queryEmbedder } = semanticSelection(input);
     const deadlineAtMs = Math.min(clock.monotonicMs() + input.deadlineMs, options.deadlineAtMs ?? Infinity);
     const stopped = () => options.signal?.aborted || clock.monotonicMs() >= deadlineAtMs;
@@ -327,8 +341,9 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       else diagnostics.trace.embedder = attempt.embedding.model;
     }
 
-    /** @param {Tx} tx */
-    async function readSemantic(tx) {
+    let cardSemanticTimedOut = false;
+    /** @param {Tx} tx @param {boolean} [allowCards] */
+    async function readSemantic(tx, allowCards = true) {
       const attempt = memo.attempt;
       if (!attempt || "cause" in attempt) return;
       let memory;
@@ -338,17 +353,22 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       } catch {
         diagnostics.channels.semantic = { state: "unavailable", causes: ["unavailable"] };
       }
-      if (cardVector && (!cardQueryTarget ||
-          await store?.cardVectorsStoredForTarget?.(tx, readSet, { ...portOptions, target: cardQueryTarget }).catch(() => false) === true)) {
-        card = await semanticCardCandidates(tx, readSet, attempt.embedding, horizon, portOptions).catch(() => undefined);
-        if (card && !cardQueryTarget) {
-          hybridRequested = true;
-          diagnostics.trace.requested = "hybrid";
-          if (!memoryVector) {
-            diagnostics.channels.semantic = { state: "absent", causes: ["absent"] };
-            recordEmbedding(attempt);
+      if (cardVector && allowCards) {
+        const cardOptions = mixed ? cardWorkOptions(portOptions) : portOptions;
+        if (!cardQueryTarget ||
+            await store?.cardVectorsStoredForTarget?.(tx, readSet, { ...cardOptions, target: cardQueryTarget }).catch(() => false) === true) {
+          card = await semanticCardCandidates(tx, readSet, attempt.embedding, horizon, cardOptions).catch(() => undefined);
+          if (card && !cardQueryTarget) {
+            hybridRequested = true;
+            diagnostics.trace.requested = "hybrid";
+            if (!memoryVector) {
+              diagnostics.channels.semantic = { state: "absent", causes: ["absent"] };
+              recordEmbedding(attempt);
+            }
           }
         }
+        cardSemanticTimedOut = mixed && expired(cardOptions) === true;
+        if (cardSemanticTimedOut) card = undefined;
       }
       if (cardQueryTarget) {
         recordEmbedding(attempt);
@@ -489,19 +509,32 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
         if (!memo.attempt) return { embed: true };
         if (memoryVector) recordEmbedding(memo.attempt);
       }
-      // A changed snapshot can still rank memories using the query vector and fresh rows.
-      const semanticResult = !memoryVector && (!reuseEmbedding || pendingLexical && !sameSnapshot) ? undefined : await readSemantic(tx);
-      const fusionStarted = clock.monotonicMs();
-      const lexicalRows = lexical.rows.map(({ ref, score }) => {
+      /** @param {(typeof lexical.rows)[number]} row */
+      const qualify = ({ ref, score }) => {
         if (namespaceSlot(readSet, ref.scope) < 0 || !types.includes(ref.type)) throw new CoreError("index_unavailable");
         return { ref: itemRef(ref), qualified: ref, score };
-      });
+      };
+      const lexicalRows = lexical.rows.map(qualify);
       const hasCardHits = lexicalRows.some(({ ref }) => ref.type === "card");
       const generations = forAssembly || (!cardsEnabled && hasCardHits) ? await store.snapshotState(tx, readSet, types) : undefined;
-      const accepted = hasCardHits ?
-        (await Promise.all(lexicalRows.map(async row =>
-          row.ref.type !== "card" || await visibleCard(tx, readSet, row.qualified, intent, generations) ? row : null
-        ))).filter(row => row !== null) : lexicalRows;
+      let accepted = lexicalRows;
+      let cardLexicalTimedOut = lexical.cardTimedOut === true;
+      if (hasCardHits) {
+        const cardOptions = mixed ? cardWorkOptions(portOptions) : portOptions;
+        accepted = [];
+        for (const row of lexicalRows) {
+          if (mixed && expired(cardOptions)) break;
+          if (row.ref.type !== "card" || await visibleCard(tx, readSet, row.qualified, intent, generations)) accepted.push(row);
+        }
+        if (mixed && expired(cardOptions)) {
+          cardLexicalTimedOut = true;
+          accepted = (lexical.memoryRows ?? lexical.rows.filter(({ ref }) => ref.type === "memory")).map(qualify);
+        }
+      }
+      // A changed snapshot can still rank memories using the query vector and fresh rows.
+      const semanticResult = !memoryVector && (!reuseEmbedding || pendingLexical && !sameSnapshot)
+        ? undefined : await readSemantic(tx, !cardLexicalTimedOut);
+      const fusionStarted = clock.monotonicMs();
       const semanticState = diagnostics.channels.semantic.state;
       const { cardWeights } = diagnostics.trace;
       const fused = fuseCandidates(accepted, semanticResult?.rows ?? [], {
@@ -511,9 +544,15 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       diagnostics.trace.effective = fused.mode;
       const items = fused.rows.map(({ qualified: ref, fusionScore, channels }, i) => ({ ref, rank: i + 1, fusionScore, channels }));
       diagnostics.trace.timings.fusionMs = clock.monotonicMs() - fusionStarted;
-      const coverage = types.includes("card") && !cardsEnabled && documentCardsOnly && !accepted.some(({ ref }) => ref.type === "card")
-        ? { ...observed, byType: { ...observed.byType, card: { eligible: 0, indexed: 0 } } } : observed;
+      const coverage = cardLexicalTimedOut ? { ...observed, cardPending: /** @type {const} */ (true) } :
+        types.includes("card") && !cardsEnabled && documentCardsOnly && !accepted.some(({ ref }) => ref.type === "card")
+          ? { ...observed, byType: { ...observed.byType, card: { eligible: 0, indexed: 0 } } } : observed;
       applyCoverage(diagnostics, types, coverage, accepted.length === lexical.rows.length ? lexical.matched : null, horizon);
+      if (cardLexicalTimedOut) diagnostics.channels.lexical = { state: "ready", causes: ["timeout"] };
+      if (cardSemanticTimedOut) {
+        diagnostics.coverage.status = "partial";
+        diagnostics.channels.semantic = { state: semanticState === "ready" ? "ready" : "timeout", causes: ["timeout"] };
+      }
       if (compact) diagnostics.coverage.omitted.horizon = fused.unionSize - items.length;
       if (semanticResult?.memory || semanticResult?.card) {
         const depth = semanticState === "ready" ? Math.min(semanticResult.rows.length, fusionDepth) : 0;

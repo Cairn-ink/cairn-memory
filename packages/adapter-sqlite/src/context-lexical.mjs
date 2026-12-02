@@ -17,15 +17,19 @@ import { scopedSuppression } from "./suppressions.mjs";
  * pendingRemovals: number }} Generation */
 /** @typedef {{ ref: ItemRef, qualified: ContextReadRef,
  * length: number, frequencies: Map<string, number> }} Match */
+/** @typedef {{ ref: ItemRef, qualified: ContextReadRef, score: number }} MatchResult */
 /** @typedef {ReturnType<typeof import("./document-cards.mjs").createDocumentCards>["visibilityInputs"]} LoadCards */
 /** @typedef {{canonicalRows: number, sidecarRows: number, textRows: number, textUnits: number,
  * transformed: number, removed: number}} Metrics */
 /** @typedef {{ref: ItemRef, revision: number, text: string}} CardDocument */
+/** @typedef {{ remaining: number, stopped: () => boolean }} PostingBudget */
 
 const MAX_ROWS = 1024;
 const MAX_TEXT_UNITS = 2_000_000;
 // Bound the posting work left for a foreground mixed read and its commit.
 const MIXED_CARD_TEXT_UNITS = 64_000;
+const CARD_POSTING_BUDGET = 4096;
+const CARD_POSTING_BATCH = 256;
 const CARD_STATES = ["draft", "confirmed", "cancelled", "deleted"];
 // Canonical UUIDs and imported IDs cannot start with this control character.
 const CHECKPOINT_PREFIX = "\x1f";
@@ -128,6 +132,24 @@ function documentWriter(db, key, state) {
   const terms = db.prepare(`INSERT INTO cairn_context_terms (projection, namespace_key, id, term, frequency)
     SELECT ?, ?, ?, key, value FROM json_each(?)`);
   const remove = db.prepare("DELETE FROM cairn_context_documents WHERE projection = ? AND namespace_key = ? AND id = ?");
+  const address = "projection = ? AND namespace_key = ? AND id = ?";
+
+  /** @param {string} ns @param {string} id @param {PostingBudget} budget */
+  function discardCard(ns, id, budget) {
+    // If the fence changes mid-delete, the next generation must rebuild these
+    // postings even when the canonical revision still matches the old row.
+    db.prepare(`UPDATE cairn_context_documents SET revision = 0 WHERE ${address} AND revision != 0`).run(key, ns, id);
+    const deleteTerms = db.prepare(`DELETE FROM cairn_context_terms WHERE ${address} AND term IN
+      (SELECT term FROM cairn_context_terms WHERE ${address} LIMIT ?)`);
+    while (budget.remaining > 0 && !budget.stopped()) {
+      const limit = Math.min(budget.remaining, CARD_POSTING_BATCH);
+      const removed = Number(deleteTerms.run(key, ns, id, key, ns, id, limit).changes);
+      budget.remaining -= removed;
+      if (removed < limit) return Number(remove.run(key, ns, id).changes);
+    }
+    return null;
+  }
+
   return {
     /** @param {string} ns @param {string} id @param {number} revision @param {number} length @param {string} postings */
     put(ns, id, revision, length, postings) {
@@ -136,18 +158,54 @@ function documentWriter(db, key, state) {
       terms.run(key, ns, id, postings);
       return replaced;
     },
-    /** @param {number} limit @param {{ used: number, stopped: () => boolean }} [budget] */
+    /** @param {string} ns @param {string} id @param {number} revision @param {number} length
+     * @param {Map<string, number>} frequencies @param {(term: string) => string} termKey @param {PostingBudget} budget
+     * @param {Metrics} metrics */
+    putCard(ns, id, revision, length, frequencies, termKey, budget, metrics) {
+      const prior = db.prepare(`SELECT revision, sequence FROM cairn_context_documents WHERE ${address}`).get(key, ns, id);
+      let offset = 0;
+      if (prior?.revision === -revision && prior.sequence === state.sequence) {
+        offset = Number(db.prepare(`SELECT COUNT(*) AS count FROM cairn_context_terms WHERE ${address}`)
+          .get(key, ns, id)?.count);
+      } else {
+        if (prior) {
+          const removed = discardCard(ns, id, budget);
+          if (removed === null) return false;
+          metrics.sidecarRows += removed;
+        }
+        if (budget.stopped() || budget.remaining === 0) return false;
+        // A staged row is never carried as a finished document.
+        insert.run(key, ns, id, -revision, state.sequence, length);
+      }
+      const entries = frequencies.entries();
+      for (let i = 0; i < offset; i++) entries.next();
+      while (offset < frequencies.size && budget.remaining > 0 && !budget.stopped()) {
+        const count = Math.min(frequencies.size - offset, budget.remaining, CARD_POSTING_BATCH);
+        const postings = Object.fromEntries(Array.from({ length: count }, () => {
+          const [term, frequency] = /** @type {[string, number]} */ (entries.next().value);
+          return [termKey(term), frequency];
+        }));
+        if (budget.stopped()) return false;
+        terms.run(key, ns, id, JSON.stringify(postings));
+        offset += count;
+        budget.remaining -= count;
+      }
+      if (offset !== frequencies.size) return false;
+      db.prepare(`UPDATE cairn_context_documents SET revision = ? WHERE ${address}`).run(revision, key, ns, id);
+      return true;
+    },
+    /** @param {number} limit @param {PostingBudget} [budget] */
     sweep(limit, budget) {
       if (budget) {
-        const old = db.prepare(`SELECT namespace_key, id, token_length
+        const old = db.prepare(`SELECT namespace_key, id
           FROM cairn_context_documents WHERE projection = ? AND sequence < ? LIMIT ?`)
           .all(key, state.sequence, limit);
-        let { used } = budget, removed = 0;
+        let removed = 0;
         for (const row of old) {
-          const cost = 1 + Number(row.token_length);
-          if (budget.stopped() || (used > 0 && used + cost > MIXED_CARD_TEXT_UNITS)) break;
-          removed += Number(remove.run(key, String(row.namespace_key), String(row.id)).changes);
-          used += cost;
+          if (budget.stopped() || budget.remaining === 0) break;
+          const result = discardCard(String(row.namespace_key), String(row.id), budget);
+          if (result === null) break;
+          removed += result;
         }
         return removed;
       }
@@ -195,7 +253,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
   }
 
   /** @param {ReturnType<typeof documentWriter>} documents @param {Generation} state @param {Metrics} metrics
-   * @param {{ used: number, stopped: () => boolean }} [cardBudget] */
+   * @param {PostingBudget} [cardBudget] */
   function sweep(documents, state, metrics, cardBudget) {
     const budget = MAX_ROWS - metrics.canonicalRows - metrics.removed;
     const removed = documents.sweep(budget, cardBudget);
@@ -265,90 +323,92 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
     if (!loadCards || stopped()) return metrics;
     const key = cardProjectionKey(readSet, selection);
     const textLimit = bounded ? MIXED_CARD_TEXT_UNITS : MAX_TEXT_UNITS;
-    const batch = await port(tx, readSet.owner, {}, db => {
+    const state = await port(tx, readSet.owner, {}, db => {
       const captured = cardFence(db, readSet, contextEpochs(db, readSet)), prior = generation(db, key);
-      if (published(prior, captured)) return null;
-      const state = startGeneration(prior, captured);
-      const rows = db.prepare(`SELECT id, revision, title, body FROM cairn_document_cards
-        WHERE ${exactScope} AND state = 'active' AND id > ? ORDER BY id LIMIT ?`);
-      /** @type {{scope: Scope, phase: number, afterId: string, rows: CardDocument[]}[]} */
-      const pages = [];
-      let textUnits = 0;
-      while (state.phase < readSet.namespaces.length && !stopped() && textUnits < textLimit) {
-        const limit = MAX_ROWS - metrics.canonicalRows - metrics.removed;
-        if (limit === 0) break;
-        const namespace = readSet.namespaces[state.phase], scope = { owner: readSet.owner, namespace };
-        const afterId = state.last_id;
-        const candidates = [];
-        let examined = 0, ended = true;
-        for (const row of rows.iterate(...scopeKey(scope), afterId, limit)) {
-          examined++;
-          metrics.canonicalRows++;
-          if (stopped() || textUnits >= textLimit) {
-            ended = false;
-            break;
-          }
-          const id = String(row.id);
-          const text = documentCardSearchText({ title: String(row.title), body: String(row.body) });
-          // A single oversized card can still advance the checkpoint.
-          if (bounded && textUnits > 0 && textUnits + text.length > textLimit) {
-            ended = false;
-            break;
-          }
-          candidates.push({ ref: { type: /** @type {const} */ ("card"), namespace, id },
-            revision: Number(row.revision), text });
-          state.last_id = id;
-          textUnits += text.length;
-        }
-        if (candidates.length) pages.push({ scope, phase: state.phase, afterId, rows: candidates });
-        if (!ended || examined === limit) break;
-        state.phase++;
-        state.last_id = "";
-      }
-      return { state, pages, textUnits };
+      return published(prior, captured) ? null : startGeneration(prior, captured);
     });
-    if (!batch) return metrics;
-    const { state, pages, textUnits } = batch;
-    for (const page of pages) {
-      if (stopped()) return metrics;
-      const { scope, rows: candidates } = page;
-      const { rows } = await visibleSqliteCardRows(loadCards, tx, scope, candidates, stopped);
-      page.rows = rows;
-    }
-    if (stopped()) return metrics;
-    // The same write transaction pins both the scan and the visibility inputs.
-    await port(tx, readSet.owner, { write: true }, db => {
+    if (!state) return metrics;
+
+    const budget = bounded ? { remaining: CARD_POSTING_BUDGET, stopped } : undefined;
+    let textUnits = 0, checkpoint = false;
+    /** @param {Connection} db */
+    function beginCheckpoint(db) {
+      if (checkpoint || !state) return;
+      checkpoint = true;
       state.checkpoint++;
       saveGeneration(db, key, state);
-      const documents = documentWriter(db, key, state);
-      // Visibility has been rechecked in this transaction. The same revision
-      // has the same text, so its postings can be carried into the new generation.
-      const carry = bounded ? db.prepare(`UPDATE cairn_context_documents SET sequence = ?
-        WHERE projection = ? AND namespace_key = ? AND id = ? AND revision = ? RETURNING token_length`) : null;
-      for (const { scope, phase, afterId, rows } of pages) {
-        const [, ns] = scopeKey(scope);
-        let lastId = afterId;
+    }
+
+    // Checkpoint complete visibility pages and completed documents independently
+    // of the rest of the scan. A deadline cannot turn unchecked cards into misses.
+    while (state.phase < readSet.namespaces.length && !stopped() && textUnits < textLimit && budget?.remaining !== 0) {
+      const limit = Math.min(bounded ? 8 : 32, MAX_ROWS - metrics.canonicalRows);
+      if (!limit) break;
+      const namespace = readSet.namespaces[state.phase], scope = { owner: readSet.owner, namespace };
+      const [, ns] = scopeKey(scope);
+      const { candidates, lastId, ended } = await port(tx, readSet.owner, {}, db => {
+        const rows = db.prepare(`SELECT id, revision, title, body FROM cairn_document_cards
+          WHERE ${exactScope} AND state = 'active' AND id > ? ORDER BY id LIMIT ?`);
+        /** @type {CardDocument[]} */
+        const candidates = [];
+        let lastId = state.last_id, ended = true;
+        for (const row of rows.iterate(...scopeKey(scope), lastId, limit)) {
+          metrics.canonicalRows++;
+          if (stopped()) { ended = false; break; }
+          const id = String(row.id);
+          const text = documentCardSearchText({ title: String(row.title), body: String(row.body) });
+          if (textUnits > 0 && textUnits + text.length > textLimit) { ended = false; break; }
+          candidates.push({ ref: { type: "card", namespace, id }, revision: Number(row.revision), text });
+          lastId = id;
+          textUnits += text.length;
+        }
+        return { candidates, lastId, ended: ended && candidates.length < limit };
+      });
+      if (stopped()) break;
+      const { rows } = candidates.length ? await visibleSqliteCardRows(loadCards, tx, scope, candidates, stopped) : { rows: [] };
+      if (stopped()) break;
+      const written = await port(tx, readSet.owner, { write: true }, db => {
+        beginCheckpoint(db);
+        const documents = documentWriter(db, key, state);
+        const carry = bounded ? db.prepare(`UPDATE cairn_context_documents SET sequence = ?
+          WHERE projection = ? AND namespace_key = ? AND id = ? AND revision = ? RETURNING token_length`) : null;
         for (const { ref, revision, text } of rows) {
-          if (stopped()) {
-            state.phase = phase;
-            state.last_id = lastId;
-            saveGeneration(db, key, state);
-            return;
-          }
+          if (stopped()) return false;
           const carried = carry?.get(state.sequence, key, ns, ref.id, revision);
           if (carried) {
             metrics.sidecarRows++;
             state.eligible++;
             state.total_length += Number(carried.token_length);
+          } else if (budget) {
+            if (budget.remaining === 0) return false;
+            metrics.textRows++;
+            metrics.textUnits += text.length;
+            const { length, frequencies } = termFrequencies(text);
+            if (stopped() || !documents.putCard(ns, ref.id, revision, length, frequencies, termKey, budget, metrics)) return false;
+            metrics.transformed++;
+            state.eligible++;
+            state.total_length += length;
           } else indexText(documents, state, metrics, ns, ref.id, revision, text);
-          lastId = ref.id;
+          state.last_id = ref.id;
         }
-      }
-      if (state.phase === readSet.namespaces.length && !stopped()) {
-        sweep(documents, state, metrics, bounded ? { used: textUnits, stopped } : undefined);
-      }
-      saveGeneration(db, key, state);
-    });
+        return true;
+      });
+      if (!written) break;
+      state.last_id = lastId;
+      if (ended) {
+        state.phase++;
+        state.last_id = "";
+      } else if (candidates.length < limit) break;
+    }
+
+    const scanned = state.phase === readSet.namespaces.length && !stopped();
+    if (checkpoint || scanned) {
+      await port(tx, readSet.owner, { write: true }, db => {
+        beginCheckpoint(db);
+        if (scanned) sweep(documentWriter(db, key, state), state, metrics, budget);
+        saveGeneration(db, key, state);
+      });
+    }
     return metrics;
   }
 
@@ -445,17 +505,29 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
       }
       const terms = [...new Set(tokenizeT1(query))].map(termKey);
       const memory = search(db, readSet.owner, key, current, terms, depth, stopped, false);
+      /** @param {MatchResult[]} rows */
+      const resultRows = rows => rows.map(({ qualified: ref, score }) => ({ ref, score }));
       if (readsCards(selection)) {
         const cardKey = cardProjectionKey(readSet, selection), card = generation(db, cardKey);
         if (published(card, cardFence(db, readSet, epochs))) {
-          const cards = search(db, readSet.owner, cardKey, card, terms, depth, stopped, true);
-          memory.ranked.push(...cards.ranked);
-          memory.ranked.sort((a, b) => b.score - a.score || compareCanonical(a, b));
-          if (memory.ranked.length > depth) memory.ranked.length = depth;
-          memory.matched += cards.matched;
+          const mixed = selection.types.includes("memory");
+          const now = monotonicMs();
+          const cardStopped = mixed ? contextDeadline({ ...options,
+            deadlineAtMs: now + Math.min(250, ((options.deadlineAtMs ?? Infinity) - now) / 3) }, monotonicMs) : stopped;
+          let cards;
+          try {
+            if (cardStopped()) throw new CoreError("index_unavailable");
+            cards = search(db, readSet.owner, cardKey, card, terms, depth, cardStopped, true);
+          } catch (error) {
+            if (!mixed || !(error instanceof CoreError) || error.code !== "index_unavailable" || !cardStopped()) throw error;
+            return { rows: resultRows(memory.ranked), matched: null, cardTimedOut: true };
+          }
+          const ranked = [...memory.ranked, ...cards.ranked].sort((a, b) => b.score - a.score || compareCanonical(a, b));
+          return { rows: resultRows(ranked.slice(0, depth)), matched: memory.matched + cards.matched,
+            ...(mixed && cards.ranked.length && { memoryRows: resultRows(memory.ranked) }) };
         }
       }
-      return { rows: memory.ranked.map(({ qualified: ref, score }) => ({ ref, score })), matched: memory.matched };
+      return { rows: resultRows(memory.ranked), matched: memory.matched };
     });
   }
   return { reconcile, reconcileCards, observeIndex, lexical };
