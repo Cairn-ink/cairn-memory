@@ -103,11 +103,14 @@ export async function deleteImportCards(query, owner, sessions, memoryIds) {
   const { card, amendment } = sourceSelectorsSql(sessions, args);
   const links = `jsonb_array_elements(CASE WHEN jsonb_typeof(c.source_memories) = 'array'
     THEN c.source_memories ELSE '[]'::jsonb END)`;
+  const linked = `EXISTS (SELECT 1 FROM ${links} AS source WHERE source->>'id' = ANY($2::text[]))`;
   const removable = "NOT c.tombstoned AND c.hidden_reason IS DISTINCT FROM 'forget'";
-  const { rows } = await query(`SELECT c.id, ${removable} AS removable FROM document_cards c
-    WHERE ${PERSONAL_CARD} AND (${card} OR EXISTS (
-      SELECT 1 FROM ${links} AS source WHERE source->>'id' = ANY($2::text[])
-    )) ORDER BY c.id COLLATE "C" FOR UPDATE OF c`, args);
+  const { rows } = await query(`SELECT c.id, c.origin, ${removable} AS removable,
+      ${card} AS source_match, ${linked} AS linked
+    FROM document_cards c WHERE ${PERSONAL_CARD}
+      AND (${card} OR ${linked} OR (c.origin = 'manual' AND EXISTS (
+        SELECT 1 FROM ${AMENDMENTS} a WHERE ${AMENDMENT_PARENT} AND NOT a.purged AND (${amendment})
+      ))) ORDER BY c.id COLLATE "C" FOR UPDATE OF c`, args);
   // Placement records the union of live links across the batch on each new topic.
   // A shared memory ID is enough to retire the whole title, even if the link is stale now.
   if (rows.length) {
@@ -122,11 +125,20 @@ export async function deleteImportCards(query, owner, sessions, memoryIds) {
           WHERE ${PERSONAL_CARD} AND c.id = ANY($2::text[]) AND t.created_at >= c.created_at
         )`, [owner, rows.map(({ id }) => id)]);
   }
-  const ids = rows.filter(row => row.removable).map(({ id }) => id);
+  const ids = rows.filter(row => row.removable && (row.source_match || (row.origin !== "manual" && row.linked)))
+    .map(({ id }) => id);
   const amendments = await query(`DELETE FROM ${AMENDMENTS} a USING document_cards c
     WHERE ${PERSONAL_CARD} AND ${AMENDMENT_PARENT} AND ${removable}
       AND (c.id = ANY($2::text[]) OR (NOT a.purged AND (${amendment})))
     RETURNING 1`, [owner, ids, ...args.slice(2)]);
+  const keptManualIds = rows.filter(row => row.origin === "manual" && row.linked && !row.source_match).map(({ id }) => id);
+  if (keptManualIds.length) {
+    await query(`UPDATE document_cards c SET source_memories = COALESCE((
+        SELECT jsonb_agg(link ORDER BY position) FROM ${links} WITH ORDINALITY AS source(link, position)
+        WHERE (link->>'id' = ANY($2::text[])) IS NOT TRUE
+      ), '[]'::jsonb)
+      WHERE ${PERSONAL_CARD} AND c.id = ANY($3::text[])`, [owner, memoryIds, keptManualIds]);
+  }
   if (!ids.length) return { cardsDeleted: 0, amendmentsDeleted: amendments.rows.length };
   await dropMemberships(query, owner, ids);
   const cards = await query(`DELETE FROM document_cards c WHERE ${PERSONAL_CARD} AND c.id = ANY($2::text[])

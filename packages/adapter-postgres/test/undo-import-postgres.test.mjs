@@ -263,7 +263,6 @@ test("undo removes import outputs and active schema references with one index ad
   });
   assert.deepEqual(await state(), { index_revision: before.index_revision + 2, fact_epoch: before.fact_epoch });
   assert.deepEqual(await forgetState(), beforeForget);
-  assert.deepEqual(await census(), Object.fromEntries(Object.keys(beforeReferences).map(table => [table, 0])));
   assert.deepEqual(await countsIn(f.pool, ["card_placements", "card_topics", "memory_conflicts"]), {
     card_placements: 0, card_topics: 0, memory_conflicts: 0,
   });
@@ -272,6 +271,7 @@ test("undo removes import outputs and active schema references with one index ad
     [memory.id])).rows, [{ memory_revision: 0 }]);
   assert.equal((await undo(f.service, "first")).chunks, 0);
   assert.deepEqual(await state(), { index_revision: before.index_revision + 2, fact_epoch: before.fact_epoch });
+  assert.deepEqual(await census(), Object.fromEntries(Object.keys(beforeReferences).map(table => [table, 0])));
 });
 
 test("undo repoints a surviving memory to its oldest remaining receipt", undoDbTest, async t => {
@@ -505,11 +505,11 @@ for (const rotate of [false, true]) {
     const topicViews = await topicTitles(f, topic);
     assert.equal(topicViews.catalog, null);
     assert.ok(Object.values(topicViews).every(title => !title?.includes(secret)));
-    await assertSentenceAbsentFromStorage(f, secret);
     // After rotation and blanking, unforgotten messages may return. The checks above still require the forgotten text to be absent.
     if (!rotate) {
       assert.ok(raw.every(item => item.sessionId !== replayEvent.sessionId));
     }
+    await assertSentenceAbsentFromStorage(f, secret);
   });
 }
 
@@ -574,8 +574,6 @@ for (const sessionRefs of ["plain", "hashed"]) {
     const rotated = f.rotated();
     const replay = await rotated.capture(importEvent("second", "workshop"), [message], [[message.content, message.content]]);
     assert.ok(["done", "suppressed"].includes(replay.status), JSON.stringify(replay));
-    await assertSentenceAbsentFromStorage(f, message.content);
-    assert.deepEqual(await memoryRead(rotated, survivor.id), hidden);
     assert.equal(await f.read(tx => f.memories.get(tx, scope, memory.id)), null);
     assert.equal(result.eventsDeleted, sessionRefs === "plain" ? 1 : 0);
     const { rows } = await f.pool.query(`SELECT event_id, raw_request, "window", raw_window_messages FROM capture_events
@@ -585,6 +583,8 @@ for (const sessionRefs of ["plain", "hashed"]) {
       [event_id, raw_request.messages.map(({ id, content }) => [id, content]), window, raw_window_messages]),
     kept.map(([event, item]) => [event.eventId, [[item.id, ""]], null, null]));
     await captureMemory(rotated, importEvent("second", "garden"), [control]);
+    assert.deepEqual(await memoryRead(rotated, survivor.id), hidden);
+    await assertSentenceAbsentFromStorage(f, message.content);
   });
 }
 
@@ -622,13 +622,13 @@ test("undo preserves the forgotten-source denial of a surviving memory and its t
   assert.ok(beforeReceipts.every(receipt => receipt.forgotten_at === null));
 
   const result = await undo(f.service, "first");
-  assert.deepEqual(await memoryRead(f, memory.id), hidden);
   assert.deepEqual(await receipts(), beforeReceipts);
-  assert.deepEqual(await topicTitles(f, topic), title);
   const { source } = await f.read(tx => f.memories.get(tx, scope, memory.id));
   assert.deepEqual([source.client, source.sessionId], [native.client, native.sessionId]);
   assert.equal(result.eventsDeleted, 1);
   assert.equal(result.receiptsDeleted, 0);
+  assert.deepEqual(await memoryRead(f, memory.id), hidden);
+  assert.deepEqual(await topicTitles(f, topic), title);
 });
 
 for (const purge of [false, true]) {
@@ -731,28 +731,108 @@ test("undo restores a predecessor when its superseder is hard-deleted", undoDbTe
   assert.deepEqual(await countsIn(f.pool, ["memory_supersessions"]), { memory_supersessions: 0 });
 });
 
-test("undo hard-deletes external cards that cite the removed memory or its Raw messages", undoDbTest, async t => {
+test("undo keeps a manual card and removes its import memory link and amendment", undoDbTest, async t => {
   const f = await fixture(t);
   const imported = importEvent("first", "workshop");
   const message = turn("bench", "The bench is made of oak.");
   const memory = await captureMemory(f, imported, [message]);
-  const external = await f.putCard(f.card("reference", "Woodworking notes", null, [memory]));
-  const topic = await f.placeCard(external, "Oak equipment");
-  const excerpt = await f.putCard({ ...f.card("excerpt", message.content, null),
-    sentences: [{ start: 0, end: message.content.length, source: address(imported, message) }] });
-  const hidden = await f.putCard(f.card("hidden", "Earlier draft of the workshop notes", null, [memory]));
+  const native = await captureMemory(f, pluginEvent("native"), [turn("note", "The inventory is on a clipboard.")]);
+  const card = await f.putCard(f.card("reference", "Woodworking notes", null, [memory, native]));
+  const title = "Workshop equipment";
+  const topic = await f.placeCard(card, title);
+  const change = { amendmentId: "update", date: "2025-01-02", sentence: message.content, quote: message.content,
+    sourceMessage: address(imported, message) };
+  assert.equal((await f.write(tx => f.documentCards.amend(tx, scope, card.id, change))).status, "inserted");
+  const before = await f.read(tx => f.documentCards.get(tx, scope, card.id));
+  const nativeLink = { id: native.id, revision: native.revision };
+  assert.deepEqual(before.sourceMemories, [{ id: memory.id, revision: memory.revision }, nativeLink]);
+  assert.deepEqual(before.amendments, [change]);
+  assert.deepEqual(await topicTitles(f, topic), { members: title, list: title, catalog: title });
+
+  const result = await undo(f.service, "first");
+  assert.deepEqual(await f.read(tx => f.documentCards.get(tx, scope, card.id)), {
+    ...before, sourceMemories: [nativeLink], amendments: [],
+  });
+  assert.deepEqual([result.cardsDeleted, result.amendmentsDeleted], [0, 1]);
+  assert.deepEqual(await f.read(tx => f.placement.forCard(tx, scope, card.id)), [topic]);
+  assert.deepEqual(await topicTitles(f, topic), { members: null, list: null, catalog: null });
+  assert.deepEqual((await f.pool.query("SELECT memory_revision FROM topic_title_sources WHERE topic_id = $1", [topic])).rows,
+    [{ memory_revision: 0 }, { memory_revision: 0 }]);
+  await assertSentenceAbsentFromStorage(f, message.content);
+});
+
+test("undo retires a title opened by a manual card whose only import tie is an amendment", undoDbTest, async t => {
+  const f = await fixture(t);
+  const native = await captureMemory(f, pluginEvent("native"), [turn("note", "The inventory is on a clipboard.")]);
+  const card = await f.putCard(f.card("reference", "Woodworking notes", null, [native]));
+  const imported = importEvent("first", "workshop");
+  const update = turn("update", "The bench is made of oak.");
+  assert.equal((await f.capture(imported, [update])).status, "done");
+  const before = await f.read(tx => f.documentCards.get(tx, scope, card.id));
+  assert.equal((await f.write(tx => f.documentCards.amend(tx, scope, card.id, {
+    amendmentId: "update", date: "2025-01-02", sentence: update.content, quote: update.content,
+    sourceMessage: address(imported, update),
+  }))).status, "inserted");
+  const topic = await f.placeCard(card, "Workshop equipment");
+  assert.equal((await topicTitles(f, topic)).catalog, "Workshop equipment");
+
+  const result = await undo(f.service, "first");
+  assert.deepEqual([result.cardsDeleted, result.amendmentsDeleted], [0, 1]);
+  assert.deepEqual(await f.read(tx => f.documentCards.get(tx, scope, card.id)), before);
+  assert.deepEqual(await topicTitles(f, topic), { members: null, list: null, catalog: null });
+  await assertSentenceAbsentFromStorage(f, update.content);
+});
+
+test("undo hard-deletes a manual card with an import-attributed sentence span", undoDbTest, async t => {
+  const f = await fixture(t);
+  const imported = importEvent("first", "workshop");
+  const message = turn("bench", "The bench is made of oak.");
+  assert.equal((await f.capture(imported, [message])).status, "done");
+  const ownText = "Woodworking notes. ";
+  const body = ownText + message.content;
+  const excerpt = await f.putCard({ ...f.card("excerpt", body, null), title: "Woodworking notes",
+    sentences: [{ start: ownText.length, end: body.length, source: address(imported, message) }] });
+  assert.equal((await f.read(tx => f.documentCards.get(tx, scope, excerpt.id))).body, body);
+
+  assert.equal((await undo(f.service, "first")).cardsDeleted, 1);
+  assert.equal(await f.read(tx => f.documentCards.get(tx, scope, excerpt.id)), null);
+  await assertSentenceAbsentFromStorage(f, message.content);
+});
+
+test("undo hard-deletes capture cards from other sessions that cite a removed memory", undoDbTest, async t => {
+  const f = await fixture(t);
+  const memory = await captureMemory(f, importEvent("first", "workshop"), [turn("bench", "The bench is made of oak.")]);
+  const outside = pluginEvent("outside");
+  const note = turn("note", "Woodworking notes");
+  const draft = turn("draft", "Earlier draft of the workshop notes");
+  assert.equal((await f.capture(outside, [note, draft])).status, "done");
+  const card = await f.importCard(outside, note, [memory]);
+  const topic = await f.placeCard(card, "Oak equipment");
+  const hidden = await f.importCard(outside, draft, [memory]);
   await f.write(tx => f.documentCards.hide(tx, scope, hidden.id, "archived"));
   assert.ok((await topicTitles(f, topic)).catalog);
 
-  const result = await undo(f.service, "first");
-  assert.equal(result.cardsDeleted, 3);
+  assert.equal((await undo(f.service, "first")).cardsDeleted, 2);
   assert.deepEqual(await countsIn(f.pool, ["document_cards", "card_placements", "card_topics"]), {
     document_cards: 0, card_placements: 0, card_topics: 0,
   });
   assert.equal((await topicTitles(f, topic)).catalog, null);
   assert.deepEqual((await f.pool.query("SELECT memory_revision FROM topic_title_sources WHERE topic_id = $1",
     [topic])).rows, [{ memory_revision: 0 }]);
-  assert.equal(await f.read(tx => f.documentCards.get(tx, scope, excerpt.id)), null);
+});
+
+test("undo deletes an import memory matched by an explicit save without a receipt", undoDbTest, async t => {
+  const f = await fixture(t);
+  const message = turn("bench", "The bench is made of oak.");
+  const memory = await captureMemory(f, importEvent("first", "workshop"), [message]);
+  const saved = await f.service.save(scope, message.content, { kind: "mcp", client: null, sessionId: null });
+  assert.equal(saved.status, "duplicate");
+  assert.equal(saved.item.id, memory.id);
+  assert.deepEqual(await countsIn(f.pool, ["core_memory_receipts"]), { core_memory_receipts: 1 });
+
+  assert.equal((await undo(f.service, "first")).memoriesDeleted, 1);
+  assert.equal((await memoryRead(f, memory.id)).status, "not_found");
+  await assertSentenceAbsentFromStorage(f, message.content);
 });
 
 test("undo validates IDs and treats SQL wildcard characters as literal", undoDbTest, async t => {

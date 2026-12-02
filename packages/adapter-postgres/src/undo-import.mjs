@@ -4,6 +4,7 @@ import { pauseLockedWrite } from "./capture-lock.mjs";
 import { personalOwner } from "./document-card-rows.mjs";
 import { deleteImportCards } from "./document-cards.mjs";
 import { advanceIndex } from "./memory-rows.mjs";
+import { FENCES, LINEAGE_SESSION_FACTS } from "./raw-lineage-query.mjs";
 import { scrubLedger } from "./raw-purge.mjs";
 
 /** @import { ImportStore, Scope } from "../../core/src/ports/index.d.ts" */
@@ -95,16 +96,15 @@ async function removeMemoryDependents(query, owner, ids) {
 /** @param {Query} query @param {string} owner @param {string} client @param {string[]} ids */
 async function keptImportSessions(query, owner, client, ids) {
   // Hashed session facts have no address to compare. Legacy lineage may need any event for the client.
-  const { rows: retained } = await query(`SELECT session_id FROM unnest($3::text[]) AS target(session_id)
-    WHERE EXISTS (SELECT 1 FROM capture_raw_fences f
-      WHERE f.user_id = $1 AND f.client = $2 AND f.session_id = target.session_id)
-    OR EXISTS (SELECT 1 FROM suppressions s
-      WHERE s.user_id = $1 AND s.client = $2 AND s.session_id = target.session_id AND s.kind = 'session')
+  const factFences = `SELECT target.session_id, NULL::text, false FROM targets target
+    WHERE EXISTS (SELECT 1 ${LINEAGE_SESSION_FACTS}
+      AND (body #>> '{session,sessionId}' = target.session_id OR (body -> 'session') ? 'sessionKeyHash'))`;
+  const { rows: retained } = await query(`WITH targets AS (SELECT session_id FROM unnest($3::text[]) AS target(session_id)),
+    fences AS (${FENCES(factFences)})
+    SELECT target.session_id FROM targets target
+    WHERE EXISTS (SELECT 1 FROM fences f WHERE f.session_id = target.session_id)
     OR EXISTS (SELECT 1 FROM core_memory_receipts r
-      WHERE r.user_id = $1 AND r.client = $2 AND r.session_id = target.session_id AND r.forgotten_at IS NOT NULL)
-    OR EXISTS (SELECT 1 FROM core_suppression_facts f
-      WHERE f.user_id = $1 AND f.kind = 'session' AND f.body #>> '{session,client}' = $2
-        AND (f.body #>> '{session,sessionId}' = target.session_id OR (f.body -> 'session') ? 'sessionKeyHash'))`,
+      WHERE r.user_id = $1 AND r.client = $2 AND r.session_id = target.session_id AND r.forgotten_at IS NOT NULL)`,
   [owner, client, ids]);
   return retained.map(({ session_id }) => session_id);
 }
