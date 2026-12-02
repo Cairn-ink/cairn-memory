@@ -11,3 +11,8 @@ export declare function normalizeForHash(text: string): string;
 /** New-content pipeline: clean, NFKC, mask, collapse whitespace, then trim. */
 export declare function prepareCoreText(raw: string): string;
 export declare function receiptExcerpt(text: string): string;
+
+/** Mask contacts and secrets without changing other text. */
+export declare function maskMemoryText(text: string): string;
+export declare function normalizeMemoryText(raw: string): string;
+export declare function prepareMemoryText(raw: string): string;
