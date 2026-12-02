@@ -97,6 +97,7 @@ test("capture runs the leased plain extraction outside transactions and binds tr
     textHash: "sha256:" + sha("i prefer black tea."),
     digests: await allDigests("I prefer BLACK tea.", key),
     embedding: { model: "embedder", vector: Float32Array.of(1) },
+    createdAtMs: 101,
     receipts: [messages[2], messages[0]].map(({ id, role, occurredAtMs }) => ({
       client: selection.client, sessionId: selection.sessionId, messageId: id, role, occurredAtMs,
     })),

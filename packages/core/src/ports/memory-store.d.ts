@@ -61,7 +61,10 @@ export interface InsertRow {
   digests?: TextDigest[];
   confidence: number;
   source: SourceRef;
+  /** Optional import creation time. The update time remains the write time. */
   createdAtMs?: number;
+  /** Capture-only creation and update time, clamped to [0, nowMs]. */
+  sourceTimeMs?: number;
   /** null when not embedded at write time (engine pump, or a store without an embedder). */
   embedding: { model: string; vector: Float32Array | number[] } | null;
 }
@@ -103,8 +106,11 @@ export interface MemoryStore {
    * A newly attached receipt counts as a change when receiptAttachAdvancesRevision is true
    * (PHASE0 addendum 18). When returned, receiptIds are the stored IDs of the attached
    * receipts in input order.
+   * For a row inserted earlier in the same capture finish, captureTime advances the
+   * update time only to a later clamped source time. Receipts still use nowMs.
    */
-  touchDuplicate(tx: Tx, scope: Scope, id: string, receipts: readonly Receipt[], merge: DuplicateMerge, nowMs: number): Promise<{
+  touchDuplicate(tx: Tx, scope: Scope, id: string, receipts: readonly Receipt[], merge: DuplicateMerge, nowMs: number,
+    captureTime?: { sourceTimeMs?: number }): Promise<{
     outcome: "touched" | "changed"; revision: Revision; receiptIds?: readonly string[];
   }>;
   /** Returns the run's start revision for this owner, stable across writes in the run. */

@@ -155,6 +155,12 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
             continue;
           }
           if (relation === "supersedes") {
+            // Every verdict is relative to the judged row as the replacement. Reversing
+            // one would retire that row while other verdicts still use it as current.
+            if (replacement.createdAtMs < candidate.createdAtMs) {
+              skipped++;
+              continue;
+            }
             const incoming = await supersession.incomingCount(tx, scope, id);
             try {
               planSupersede(candidate, candidate.revision, replacement.textHash, incoming);
