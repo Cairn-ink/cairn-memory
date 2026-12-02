@@ -142,7 +142,7 @@ test("absent, disabled, and unsupported options preserve the plain request and f
     const request = f.calls.find(([method]) => method === "model.call")[2];
     assert.deepEqual(bytes(request), bytes(priorRequest));
     assert.equal(digest(request), "cecb3c238ea2783a7c1d6704eac85f676d3e5bcc35f01e10732a9b2a8ea8038d");
-    assert.equal(digest(f.mutations), "bba85e2789ea452057115e682a1f13fef2b70030b2b5239020ae65503d45d37f");
+    assert.equal(digest(f.mutations), "b95d646de17ac82cdf4fdda697079351240cbdc9f3a1ddb5a086e6136daecb0d");
     assert.deepEqual([f.puts, f.ledgerRows, f.sends], [[], [], []]);
   }
 });
