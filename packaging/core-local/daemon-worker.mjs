@@ -6,10 +6,11 @@ import { clearInterval, clearTimeout, setInterval, setTimeout } from 'node:timer
 import { withFileLock } from '../../integrations/client/file-lock.mjs';
 import { assertStoreLocation, assertStoreSync, canonical, createIdentity, daemonVector, DAEMON_PROTOCOL, selectedEnvironment } from '../../adapters/mcp/local-daemon-identity.mjs';
 import { checkedEntry, endpointPaths, identityKey, logCode, readPrivate, refuse, removePrivate, runtimeDirectory, writePrivate } from '../../adapters/mcp/local-daemon-state.mjs';
-import { daemonMonotonicMs, localProcessIdentity, startAwareAlive } from '../../adapters/mcp/local-daemon-liveness.mjs';
+import { daemonMonotonicMs, daemonStoreKey, localProcessIdentity, startAwareAlive } from '../../adapters/mcp/local-daemon-liveness.mjs';
 import { authenticateServer, DAEMON_LIVENESS_FRAME, DAEMON_LIVENESS_MS, frameGuard, queuedBytes, QUEUE_BYTES, requestLedger } from '../../adapters/mcp/local-daemon-wire.mjs';
 import { assertActiveAuthority, managedGeneration } from './daemon-authority.mjs';
 import { serveStdio } from './host.mjs';
+import { listenProviderStatus, providerCallStatus } from './provider-status.mjs';
 import { truncateWal } from './wal-checkpoint.mjs';
 
 async function reap(directory, paths, live, predecessor) {
@@ -132,7 +133,7 @@ async function serve(directory, paths, identity, owner, options, authorize) {
     incarnation: randomBytes(32).toString('hex'), capability: randomBytes(32).toString('hex'), socket: null };
   const connections = new Map(), tasks = new Set(), shared = sharedStorage(authorize, options.database);
   const codes = [];
-  let idle, ticks, closing, drained, reject, startup, tail = Promise.resolve();
+  let idle, ticks, closing, drained, reject, startup, closeStatus, tail = Promise.resolve();
   const done = new Promise((resolve, fail) => { drained = resolve; reject = fail; });
   // Publication can fail before the startup promise joins the shutdown path.
   void done.catch(() => {});
@@ -205,6 +206,7 @@ async function serve(directory, paths, identity, owner, options, authorize) {
       const watchdog = setTimeout(() => process.exit(1), 5000);
       for (const socket of connections.keys()) socket.destroy();
       await startup.catch(() => {});
+      await closeStatus?.();
       if (server.listening) await new Promise(resolve => server.close(resolve));
       await Promise.allSettled([...tasks]);
       await shared.close();
@@ -239,6 +241,9 @@ async function serve(directory, paths, identity, owner, options, authorize) {
     descriptor.socket = { dev: String(info.dev), ino: String(info.ino) };
     if (closing) return;
     await authorize();
+    if (closing) return;
+    closeStatus = await listenProviderStatus(directory, daemonStoreKey(identity.store),
+      providerCallStatus('daemon').snapshot).catch(() => {});
     if (closing) return;
     await log('daemon_ready');
     await stamp();

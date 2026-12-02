@@ -1,11 +1,12 @@
 import { compareSortKey, compareUtf8, CoreError, createBM25, rankScores, scoreBM25, termFrequencies, tokenizeT1 } from "@cairn-ink/core";
+import { contextDeadline } from "./context-read-state.mjs";
 import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS, readEntry, receiptSourceAddresses } from "./memory-rows.mjs";
 import { compareNamespaces, compareStrings, createSnapshotToken, validateSnapshotToken, vectorCacheEpoch } from "./retrieval-snapshot.mjs";
 import { invalidInput, ownerKey, scopeKey } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
 import { scheduleVectorWarmup } from "./uow.mjs";
 
-/** @import { HydratedItem, ItemRef, MemoryRow, Namespace, RetrievalScope, StorageAdapter, UnitOfWork, VectorCandidates, VectorRow } from "@cairn-ink/core/ports" */
+/** @import { ContextReadStore, HydratedItem, ItemRef, MemoryRow, Namespace, RetrievalScope, StorageAdapter, UnitOfWork, VectorCandidates, VectorRow } from "@cairn-ink/core/ports" */
 /** @import { Entry } from "./memory-rows.mjs" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @import { SessionHasher } from "./suppressions.mjs" */
@@ -34,6 +35,59 @@ const smallCommitBytes = 128 * 1024;
 const vectorJsonColumns = "body -> '$.embedding.model' AS model, CAST(body -> '$.embedding.vector' AS BLOB) AS coordinates";
 
 const incompleteVector = () => ({ rows: [], coverage: { eligible: 0, embedded: 0, complete: false } });
+
+/** @param {number} eligible @param {number} embedded @param {number} depth */
+function vectorCoverage(eligible, embedded, depth) {
+  return { eligible, embedded, complete: embedded === eligible && Math.min(depth, embedded) <= vectorPoolSize };
+}
+
+/** @param {CacheGeneration} generation @param {number} slot
+ * @param {number | undefined} modelId @param {number} dimensions */
+function matchesVectorTarget(generation, slot, modelId, dimensions) {
+  return generation.modelIds[slot] === modelId && generation.lengths[slot] === dimensions;
+}
+
+/** @param {Connection} db @param {RetrievalScope} selection @param {CacheGeneration} generation
+ * @param {() => boolean} stopped
+ * @param {(id: string, namespace: Namespace, slot: number) => boolean | void} consider */
+function scanVectorSlots(db, selection, generation, stopped, consider) {
+  const clients = selection.clients === undefined ? null : new Set(selection.clients);
+  if (clients?.size === 0) return true;
+  const { sinceMs, untilMs } = selection.window ?? {};
+  // JSON text preserves client strings containing NUL or escaped surrogates.
+  const clientColumn = clients ? ", body -> '$.source.client' AS client" : "";
+  const metadata = clients || sinceMs !== undefined || untilMs !== undefined
+    ? db.prepare(`SELECT id, revision, created_at_ms${clientColumn}
+        FROM cairn_memories WHERE ${LIVE_SCOPE} AND historical = 0`)
+    : null;
+  let examined = 0;
+  for (const namespace of selection.namespaces) {
+    if (stopped()) return false;
+    if (namespace === "") continue;
+    const keys = scopeKey({ owner: selection.owner, namespace });
+    const entries = generation.scopes.get(JSON.stringify(keys));
+    if (!entries) continue;
+    // The epoch certifies that these eligible keys still match this
+    // transaction. A filter additionally needs canonical row metadata.
+    if (!metadata) {
+      for (const [id, slot] of entries) {
+        if ((++examined % 32 === 0 && stopped()) || consider(id, namespace, slot) === false) return false;
+      }
+      continue;
+    }
+    for (const record of metadata.iterate(...keys)) {
+      if (++examined % 32 === 0 && stopped()) return false;
+      const createdAtMs = Number(record.created_at_ms);
+      if ((sinceMs !== undefined && createdAtMs < sinceMs) || (untilMs !== undefined && createdAtMs >= untilMs) ||
+          (clients && (typeof record.client !== "string" || !clients.has(decodeJson(record.client))))) continue;
+      const id = String(record.id);
+      const slot = entries.get(id);
+      if (slot === undefined) continue;
+      if (generation.revisions[slot] !== record.revision || consider(id, namespace, slot) === false) return false;
+    }
+  }
+  return true;
+}
 
 /** @template T @param {readonly T[]} values @returns {T[]} */
 function copyArray(values) {
@@ -416,6 +470,30 @@ export function createVectorCache(uow, port, hashSession, now) {
   };
 }
 
+/** @param {Port} port @param {ReturnType<typeof createVectorCache> | undefined} cache
+ * @param {() => number} monotonicMs @returns {NonNullable<ContextReadStore["memoryVectorsStoredForTarget"]>} */
+export function createMemoryVectorProbe(port, cache, monotonicMs) {
+  return async (tx, { owner, namespaces }, options) => {
+    if (!options?.target) throw new CoreError("invalid_input");
+    const stopped = contextDeadline(options, monotonicMs);
+    const { target: { model, dimensions }, depth } = options;
+    if (!tx.readOnly || stopped()) return false;
+    return port(tx, owner, {}, db => {
+      const selection = readSet(tx.owner, { owner, namespaces });
+      validateLimit(depth);
+      const generation = cache?.read(db, tx.readOnly);
+      const modelId = generation?.models.get(model);
+      if (!generation || modelId === undefined) return false;
+      let eligible = 0;
+      const covered = scanVectorSlots(db, selection, generation, stopped, (_id, _namespace, slot) => {
+        eligible++;
+        return matchesVectorTarget(generation, slot, modelId, dimensions);
+      });
+      return covered && eligible > 0 && vectorCoverage(eligible, eligible, depth).complete && !stopped();
+    });
+  };
+}
+
 /** @template T @param {T[]} heap @param {T} item @param {number} depth @param {(a: T, b: T) => number} order */
 export function keepBest(heap, item, depth, order) {
   // The worst retained candidate is at the root.
@@ -554,58 +632,22 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
           compareSortKey(b.updatedAtUs ?? sortTime(b), a.updatedAtUs ?? sortTime(a)) || tieOrder(a, b);
         /** @type {VectorCandidate[]} */
         const heap = [];
-        const clients = selection.clients === undefined ? null : new Set(selection.clients);
-        if (clients?.size === 0) return { rows: [], coverage: { eligible: 0, embedded: 0, complete: true } };
-        const { sinceMs, untilMs } = selection.window ?? {};
-        // JSON text preserves client strings containing NUL or escaped surrogates.
-        const clientColumn = clients ? ", body -> '$.source.client' AS client" : "";
-        const metadata = clients || sinceMs !== undefined || untilMs !== undefined
-          ? db.prepare(`SELECT id, revision, created_at_ms${clientColumn}
-              FROM cairn_memories WHERE ${LIVE_SCOPE} AND historical = 0`)
-          : null;
         const timeLookup = db.prepare(`SELECT CAST(updated_at_us AS TEXT) AS sort_key
           FROM cairn_memories WHERE ${LIVE_SCOPE} AND id = ?`);
-        let examined = 0;
         let eligible = 0;
         let embedded = 0;
 
         /** @param {string} id @param {Namespace} namespace @param {number} slot */
         function consider(id, namespace, slot) {
           eligible++;
-          if (!norm || generation.modelIds[slot] !== modelId || generation.lengths[slot] !== scaled.length) return;
+          if (!norm || !matchesVectorTarget(generation, slot, modelId, scaled.length)) return;
           embedded++;
           const distance = approximateDistance(scaled, inverseNorm, generation, slot);
           if (heap.length === vectorPoolSize && distance > heap[0].distance) return;
           keepBest(heap, { ref: { type: "memory", id, namespace }, distance, revision: generation.revisions[slot] }, vectorPoolSize, approxOrder);
         }
 
-        for (const namespace of selection.namespaces) {
-          if (now() >= stopAt) return incompleteVector();
-          if (namespace === "") continue;
-          const keys = scopeKey({ owner: selection.owner, namespace });
-          const entries = generation.scopes.get(JSON.stringify(keys));
-          if (!entries) continue;
-          // The epoch certifies that these eligible keys still match this
-          // transaction. A filter additionally needs canonical row metadata.
-          if (!metadata) {
-            for (const [id, slot] of entries) {
-              if (++examined % 32 === 0 && now() >= stopAt) return incompleteVector();
-              consider(id, namespace, slot);
-            }
-            continue;
-          }
-          for (const record of metadata.iterate(...keys)) {
-            if (++examined % 32 === 0 && now() >= stopAt) return incompleteVector();
-            const createdAtMs = Number(record.created_at_ms);
-            if ((sinceMs !== undefined && createdAtMs < sinceMs) || (untilMs !== undefined && createdAtMs >= untilMs) ||
-                (clients && (typeof record.client !== "string" || !clients.has(decodeJson(record.client))))) continue;
-            const id = String(record.id);
-            const slot = entries.get(id);
-            if (slot === undefined) continue;
-            if (generation.revisions[slot] !== record.revision) return incompleteVector();
-            consider(id, namespace, slot);
-          }
-        }
+        if (!scanVectorSlots(db, selection, generation, () => now() >= stopAt, consider)) return incompleteVector();
         const livePoolRow = `FROM cairn_memories WHERE ${LIVE_SCOPE} AND historical = 0 AND id = ?`;
         const poolRows = db.prepare(`SELECT ${MEMORY_COLUMNS} ${livePoolRow}`);
         const poolVectors = db.prepare(`SELECT revision, CAST(updated_at_us AS TEXT) AS sort_key, ${vectorJsonColumns} ${livePoolRow}`);
@@ -639,8 +681,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
         rows.sort((a, b) => a.distance - b.distance || compareSortKey(b.updatedAtUs, a.updatedAtUs) ||
           compareUtf8(b.ref.id, a.ref.id) ||
           (namespaceOrder.get(a.ref.namespace) ?? 0) - (namespaceOrder.get(b.ref.namespace) ?? 0));
-        return { rows: rows.slice(0, depth),
-          coverage: { eligible, embedded, complete: embedded === eligible && Math.min(depth, embedded) <= vectorPoolSize } };
+        return { rows: rows.slice(0, depth), coverage: vectorCoverage(eligible, embedded, depth) };
       });
     },
   };
