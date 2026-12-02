@@ -1,6 +1,6 @@
 import { CoreError, factBlocksIncoming } from "../../core/src/index.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
-import { CHECK_LINEAGE, LEGACY_EVENTS } from "./raw-lineage-query.mjs";
+import { CHECK_LINEAGE, LEGACY_EVENTS, LINEAGE_SESSION_FACTS } from "./raw-lineage-query.mjs";
 import { conversationSessions } from "./raw-session.mjs";
 
 /** @import { CaptureKey, CaptureMessage } from "../../core/src/ports/capture.d.ts" */
@@ -10,8 +10,7 @@ import { conversationSessions } from "./raw-session.mjs";
 /** @import { Connection } from "./driver.mjs" */
 /** @typedef {{message_mac: string, content_mac: string | null}} Proof */
 
-const ANCESTOR_SESSION_FACTS = `SELECT kind, body, action_id, false AS stored_fence FROM core_suppression_facts
-  WHERE user_id = $1 AND kind = 'session' AND body #>> '{session,client}' = $2
+const ANCESTOR_SESSION_FACTS = `SELECT kind, body, action_id, false AS stored_fence ${LINEAGE_SESSION_FACTS}
   UNION ALL
   SELECT NULL, NULL, NULL, true WHERE
     EXISTS (SELECT 1 FROM capture_raw_fences WHERE user_id = $1 AND client = $2)
