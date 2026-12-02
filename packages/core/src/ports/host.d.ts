@@ -625,10 +625,13 @@ export interface ContextReadStore extends ReadIdentityPort {
       rows: readonly { ref: ContextCardRef; distance: number }[];
       coverage: { eligible: number; embedded: number; complete: boolean };
     }>;
-  /** True when this read snapshot holds a current, visible memory vector for the target.
-   * Honor the call deadline. */
+  /** True only in a read snapshot with at least one eligible memory and usable vectors
+   * for the target on every eligible memory, within the vector channel's coverage bounds.
+   * Use the same eligibility and vector usability rules as the memory vector channel.
+   * Return false when stopped. Missing targets refuse. */
   memoryVectorsStoredForTarget?(tx: Tx, readSet: ContextReadSet, options: CallOptions & {
     target: { model: string; dimensions: number };
+    depth: number;
   }): Promise<boolean>;
   /** Whether this snapshot holds a vector for an active card in the read set, for any model and dimension,
    * at the current card search text version and the card's current content hash.

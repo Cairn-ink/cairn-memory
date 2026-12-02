@@ -20,7 +20,7 @@ import { createRawStore } from "./raw.mjs";
 import { createRawLineage, createSpanLineage } from "./raw-lineage.mjs";
 import { createRawReads } from "./raw-read.mjs";
 import { createReceiptReadSafety } from "./receipt-read-safety.mjs";
-import { createRetrievalPorts, createVectorCache } from "./retrieval.mjs";
+import { createMemoryVectorProbe, createRetrievalPorts, createVectorCache } from "./retrieval.mjs";
 import { openStorage } from "./schema/open.mjs";
 import { createSuppressionStore, sessionHasher } from "./suppressions.mjs";
 import { clearCardPlacement } from "./topic-card-placement.mjs";
@@ -121,6 +121,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     proceduralTags,
     inspect,
     ...(contextRead && { contextRead: { ...contextRead, identityForFind,
+      memoryVectorsStoredForTarget: createMemoryVectorProbe(port, vectorCache, monotonicMs),
       cardVectorsStored: cardVector?.cardVectorsStored ?? (async () => false),
       ...(cardVector && { cardVectorsStoredForTarget: cardVector.cardVectorsStoredForTarget }),
       ...(cardVector && { cardVector: cardVector.cardVector }) } }),

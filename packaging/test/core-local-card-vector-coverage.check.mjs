@@ -19,7 +19,7 @@ const query = 'opal ledger';
 const memoryBody = 'the silver cabinet stores a folded map.';
 const correctedBody = 'the silver cabinet stores a rolled map.';
 const target = { model: 'text-embedding-3-small', dimensions: 1536 };
-const search = { query, types: ['memory', 'card'], intent: 'current' };
+const search = { query, types: ['memory', 'card'], intent: 'current', deadlineMs: 5000 };
 const find = 'find_memory_candidates';
 const read = 'read_memory_context';
 const sources = ['sweep', find, read, 'save', 'correct', 'import', 'recall', 'other'];
@@ -133,7 +133,7 @@ test('installed v2 keeps memory semantic while card coverage changes',
       const { ownerId: owner, projectId } = json(join(f.root, 'installation.json'));
       const scope = { owner, namespace: 'project\0' + projectId };
       const observer = countingProvider(f);
-      const { storage, close } = await openStorage(database);
+      const { storage, service: keyless, close } = await openStorage(database);
       const write = work => storage.uow.run(owner, { pauseLock: true }, work);
       const vectorCount = () => scalar(database, 'SELECT count(*) FROM cairn_document_card_vectors');
       const activeCount = () => scalar(database, "SELECT count(*) FROM cairn_document_cards WHERE state = 'active'");
@@ -272,9 +272,25 @@ test('installed v2 keeps memory semantic while card coverage changes',
           assert.equal((await lookup('forget_memory', { memoryId: corrected.id, expectedRevision: corrected.revision })).forgotten, true);
           assert.equal(memoryVectorCount(), 0);
           await stage('complete cards without memories', 1, ['a', 'withheld'], [], ['a', 'b', 'c']);
+
+          assert.equal((await keyless.save(scope, 'The attic contains a wicker basket.',
+            { kind: 'mcp', client: null, sessionId: null })).status, 'saved');
+          assert.equal(memoryVectorCount(), 0);
+          const memoryOnly = { ...search, types: ['memory'] };
+          await stage('unembedded memories and complete cards, memory-only', 0, [], [], [], memoryOnly);
+          await stage('unembedded memories and complete cards, mixed', 1, ['a', 'withheld'], [], ['a', 'b', 'c']);
+
+          await lookup('remember_memory', { content: 'A stool rests by the window.' }, 'save');
+          assert.equal(memoryVectorCount(), 1);
+          await stage('partial memories and complete cards, memory-only', 0, [], [], [], memoryOnly);
+          await stage('partial memories and complete cards, mixed', 1, ['a', 'withheld'], [], ['a', 'b', 'c']);
           await putCard('d', 'Copper drawer', 'The copper drawer holds a spare key.');
-          await stage('incomplete cards without memory vectors', 0, ['a', 'withheld']);
+          await stage('partial memories and incomplete cards', 0, ['a', 'withheld']);
           await sweep(4);
+          const dbWithoutCardVectors = new DatabaseSync(database);
+          try { dbWithoutCardVectors.exec('DELETE FROM cairn_document_card_vectors'); }
+          finally { dbWithoutCardVectors.close(); }
+          await stage('partial memories and no card vectors', 0, ['a', 'withheld']);
         }, { key, preload: observer.preload });
         stop();
         await t.test('v2 consent without a key', t =>
@@ -327,6 +343,18 @@ test('assembly starts the memory embedding before find and reuses its POST', asy
     assert.equal((await service.save(scope, memoryBody, { kind: 'mcp', client: null, sessionId: null })).status, 'saved');
     assert.deepEqual(posts.splice(0), [[memoryBody]]);
     const { embedder: { model, dimensions }, embedV2, gate } = createLocalProvider({ ...provider, countTokens: () => 1 });
+    const { memoryVectorsStoredForTarget } = storage.contextRead;
+    const probe = options => storage.uow.run(scope.owner, { readOnly: true }, tx =>
+      memoryVectorsStoredForTarget(tx, readSet, options));
+    await t.test('missing memory target refuses with invalid_input', async () => {
+      await assert.rejects(probe({ depth: 24 }), { code: 'invalid_input' });
+    });
+    await t.test('memory proof requires a usable target and available time', async () => {
+      const target = { model, dimensions };
+      assert.equal(await probe({ target, depth: 24 }), true);
+      assert.equal(await probe({ target: { model, dimensions: dimensions - 1 }, depth: 24 }), false);
+      assert.equal(await probe({ target, depth: 24, deadlineAtMs: 0 }), false);
+    });
     const { lexical, cardVectorsStoredForTarget } = storage.contextRead;
     let lexicalTx, cardProbeTx;
     storage.contextRead.lexical = (tx, ...args) => {

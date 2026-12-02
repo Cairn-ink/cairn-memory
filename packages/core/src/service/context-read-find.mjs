@@ -202,14 +202,15 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
   }
 
   /** @param {ContextReadSet} readSet @param {NonNullable<typeof cardQueryTarget>} target
-   * @param {boolean} memoryVector */
-  function targetPreflight(readSet, target, memoryVector) {
+   * @param {boolean} memoryVector @param {boolean} cardVector @param {number} depth */
+  function targetPreflight(readSet, target, memoryVector, cardVector, depth) {
     return (/** @type {CallOptions} */ call) => {
       const active = () => !call.signal?.aborted && now() < (call.deadlineAtMs ?? Infinity);
       const options = { ...call, target };
       return uow.run(readSet.owner, { readOnly: true }, async tx => {
-        if (active() && memoryVector && await store?.memoryVectorsStoredForTarget?.(tx, readSet, options) === true) return active();
-        return active() && await store?.cardVectorsStoredForTarget?.(tx, readSet, options) === true && active();
+        if (active() && memoryVector &&
+            await store?.memoryVectorsStoredForTarget?.(tx, readSet, { ...options, depth }).catch(() => false) === true) return active();
+        return active() && cardVector && await store?.cardVectorsStoredForTarget?.(tx, readSet, options) === true && active();
       }).catch(() => false);
     };
   }
@@ -226,13 +227,13 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
    * @param {CallOptions & {deadlineAtMs: number}} options */
   function startAssemblyEmbedding(readSet, input, options) {
     if (!store || storage.capabilities.contextRead !== true) return;
-    const { memoryVector, queryEmbedder } = semanticSelection(input);
+    const { memoryVector, cardVector, queryEmbedder } = semanticSelection(input);
     if (!memoryVector || !queryEmbedder) return cardQueryTarget ? {} : undefined;
     /** @type {QueryEmbedding} */
     const memo = {};
     // Lexical preflight can fail before find needs to join the embedding.
     void startEmbedding(memo, queryEmbedder, readSet.owner, input.query, options,
-      cardQueryTarget && targetPreflight(readSet, cardQueryTarget, memoryVector)).catch(() => {});
+      cardQueryTarget && targetPreflight(readSet, cardQueryTarget, memoryVector, cardVector, COMPACT_MEMORY_MAX_ITEMS)).catch(() => {});
     return memo;
   }
 
@@ -300,7 +301,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       return { diagnostics, code: /** @type {const} */ ("index_unavailable") };
     };
     const portOptions = { signal: options.signal, deadlineAtMs };
-    const qualifiedPreflight = cardQueryTarget && targetPreflight(readSet, cardQueryTarget, memoryVector);
+    const qualifiedPreflight = cardQueryTarget && targetPreflight(readSet, cardQueryTarget, memoryVector, cardVector, horizon);
 
     /** @param {Tx} tx */
     async function hasStoredCardVectors(tx) {
@@ -351,7 +352,8 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       }
       if (cardQueryTarget) {
         recordEmbedding(attempt);
-        if (stopped() || (memoryVector && !memory?.coverage.complete)) return;
+        if (stopped()) return;
+        if (!memory?.coverage.complete) memory = undefined;
       }
       const memoryRows = memory?.coverage.complete ? memory.rows : [];
       // Sort by increasing distance through 1 - distance. Ties use namespace (null first), type, then id in UTF-8 order.

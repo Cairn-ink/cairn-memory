@@ -4,7 +4,7 @@ import { contextDeadline, contextEpochs, namespaceCardGenerations, namespaceEpoc
 import { addressReceipt, exactReceiptTurn, reconcileRawInventory, withRawEvidence } from "./context-raw-read.mjs";
 import { decodeCardVector, DOCUMENT_CARD_SEARCH_TEXT_VERSION, readCardLinks, readCardRow } from "./document-card-rows.mjs";
 import { anchorsVisible, receiptProjector, storedEvidence } from "./inspect.mjs";
-import { decodeJson, LIVE_SCOPE, readEntry } from "./memory-rows.mjs";
+import { decodeJson, readEntry } from "./memory-rows.mjs";
 import { readRawRow } from "./raw-rows.mjs";
 import { compareNamespaces, compareStrings } from "./retrieval-snapshot.mjs";
 import { keepBest } from "./retrieval.mjs";
@@ -88,31 +88,6 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
     identity,
     ...(raw && { raw }),
     ...(documentCardAmendmentSource && { documentCardAmendmentSource }),
-    async memoryVectorsStoredForTarget(tx, { owner, namespaces }, options) {
-      const stopped = contextDeadline(options, monotonicMs);
-      const { model, dimensions } = options.target;
-      if (!tx.readOnly || stopped()) return false;
-      return port(tx, owner, {}, db => {
-        const rows = db.prepare(`SELECT id, json_extract(body, '$.embedding.model') = ?
-          AND json_array_length(body, '$.embedding.vector') = ? AS matches_target
-          FROM cairn_memories WHERE ${LIVE_SCOPE} AND historical = 0`);
-        for (const namespace of namespaces) {
-          if (stopped()) return false;
-          const scope = { owner, namespace };
-          const policy = scopedSuppression(db, scope, hashSession);
-          for (const { id, matches_target } of rows.iterate(model, dimensions, ...scopeKey(scope))) {
-            if (stopped()) return false;
-            if (matches_target !== 1) continue;
-            if (policy.facts.length || policy.legacy.size) {
-              const entry = readEntry(db, scope, String(id));
-              if (!entry || policy.hides(entry)) continue;
-            }
-            return !stopped();
-          }
-        }
-        return false;
-      });
-    },
     async prepareLexical(readSet, selection, options) {
       return uow.run(readSet.owner, {}, async tx => {
         const stopped = contextDeadline(options, monotonicMs);
