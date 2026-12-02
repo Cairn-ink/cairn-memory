@@ -13,6 +13,7 @@ import { findMethod, readCardMethod, readMethod } from "./find.mjs";
 import { bindHostWriteHooks, entryError } from "./entry.mjs";
 import { forgetMethod } from "./forget.mjs";
 import { importMethod, importRawMethod } from "./import.mjs";
+import { undoImportMethod } from "./undo-import.mjs";
 import { inspectMethod } from "./inspect.mjs";
 import { pauseMethods } from "./pause.mjs";
 import { recallMethod } from "./recall.mjs";
@@ -251,6 +252,7 @@ export function createMemoryService(input) {
       listRawMessages: listRawMessagesMethod(deps.storage),
       importMemories: importMethod(deps),
       importRawMessages: importRawMethod(deps),
+      undoImport: undoImportMethod(deps.storage),
     };
   } catch (error) {
     // Only this registration check can add detail to the sanitized error.
