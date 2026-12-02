@@ -374,9 +374,21 @@ export async function amendmentBoundary(storage, phase, purge, inspectStore) {
   }
 }
 
-export async function amendmentExcerptBoundary(storage, phase, inspectStore) {
-  const forgottenText = "The spare brushes are in the green cupboard.";
-  const guide = turn("brushes", `${forgottenText}\n\nClean the brushes after each session.`);
+export const amendmentExcerptCases = [
+  { phase: "dispatch gate" },
+  { phase: "before capture" },
+  { phase: "during detection" },
+  { phase: "before capture", excerpt: "first line" },
+  { phase: "before capture", excerpt: "beginning" },
+  { phase: "dispatch gate", excerpt: "first line" },
+];
+
+export async function amendmentExcerptBoundary(storage, { phase, excerpt }, inspectStore) {
+  const opening = excerpt
+    ? "The spare brushes are beside the 🪵 cabinet, " +
+      "with labeled trays for clean brushes and spare handles, ".repeat(6) + "until the next inventory."
+    : "The spare brushes are in the green cupboard.";
+  const guide = turn("brushes", `${opening}\n\nClean the brushes after each session.`);
   const otherGuide = turn("hours", "Workshop hours\n\nThe workshop opens at 8 on weekdays.");
   const update = turn("update", "The workshop now opens at noon.", day + 86_400_000);
   const correction = event("correction");
@@ -386,6 +398,13 @@ export async function amendmentExcerptBoundary(storage, phase, inspectStore) {
   const { card: forgottenCard } = await buildDocumentCard(guide, {
     scope, client: plan.client, canonicalSessionKey: cardSessionKey(storage, plan),
   });
+  const excerptLength = excerpt === "first line" ? 120 : 300;
+  const forgottenText = excerpt ? Array.from(opening).slice(0, excerptLength).join("") : opening;
+  if (excerpt) {
+    const { start, end } = forgottenCard.sentences[0];
+    assert.equal(forgottenCard.body.slice(start, end), opening);
+    assert.ok(Array.from(opening).length > excerptLength);
+  }
   let otherCard;
   let lost;
   let committed = false;

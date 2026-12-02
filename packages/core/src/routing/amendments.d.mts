@@ -35,6 +35,8 @@ export type AmendmentCounter =
 
 export type AmendmentCounters = Partial<Record<AmendmentCounter | ChangeCandidateDropReason, number>>;
 
+export declare function detectCardExcerpts(card: Pick<AmendmentDetectCard, "body">): [firstLine: string, beginning: string];
+
 export declare function buildDetectRequest(input: {
   conversation: AmendmentConversation;
   cards: readonly AmendmentDetectCard[];

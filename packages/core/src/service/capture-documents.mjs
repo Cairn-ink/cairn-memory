@@ -9,8 +9,8 @@ import { sha256Hex } from "../privacy/fingerprint.mjs";
 import { receiptExcerpt } from "../privacy/text.mjs";
 import { createTextWithholding } from "../privacy/withholds.mjs";
 import {
-  buildDocumentCard, buildVerifyRequest, cardPassageTexts, checkChangeCandidates, detectCardAmendments, documentCardMemoryLinks,
-  documentCardEmbeddingPayload, documentCardEmbeddingText, documentCardVisible, routeDocumentMessages,
+  buildDocumentCard, buildVerifyRequest, cardPassageTexts, checkChangeCandidates, detectCardAmendments, detectCardExcerpts,
+  documentCardEmbeddingPayload, documentCardEmbeddingText, documentCardMemoryLinks, documentCardVisible, routeDocumentMessages,
 } from "../routing/index.mjs";
 import { redactDocumentText } from "../routing/redaction.mjs";
 import { pauseResult } from "./pause.mjs";
@@ -319,7 +319,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
           const date = utcDate(card.date);
           if (date === null || date > dates[0] || !await visible(tx, scope, card.id)) continue;
           const withholds = await (textWithholding ??= readTextWithholding(tx, scope, true));
-          if (await withholds([card.body, ...sentenceTexts(card)])) continue;
+          if (await withholds([card.body, ...sentenceTexts(card), ...detectCardExcerpts(card)])) continue;
           eligible.push({ ...card, date });
         }
         return eligible;
@@ -347,7 +347,8 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
           if (!card?.sourceMessage || card.contentHash !== byCard.get(id)?.contentHash || utcDate(card.date) !== date ||
               card.sourceMessage.client !== sourceMessage.client || card.sourceMessage.sessionId !== sourceMessage.sessionId ||
               card.sourceMessage.messageId !== sourceMessage.messageId ||
-              !await visible(tx, scope, id) || await withholds([card.body, ...sentenceTexts(card)])) {
+              !await visible(tx, scope, id) ||
+              await withholds([card.body, ...sentenceTexts(card), ...detectCardExcerpts(card)])) {
             detectionInvalidated = true;
             return false;
           }

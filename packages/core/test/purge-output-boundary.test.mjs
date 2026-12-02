@@ -3,7 +3,8 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { ledgerDropSelector, ledgerRowKey } from "../src/ledger/index.mjs";
 import {
-  amendmentBoundary, amendmentExcerptBoundary, captureBoundary, cardBoundary, judgeBoundary, rationaleBoundary, scope,
+  amendmentBoundary, amendmentExcerptBoundary, amendmentExcerptCases,
+  captureBoundary, cardBoundary, judgeBoundary, rationaleBoundary, scope,
 } from "./helpers/purge-output-boundary.mjs";
 
 // Core tests can load the sibling adapter without an adapter dependency install.
@@ -143,9 +144,10 @@ for (const phase of ["detection", "detection with two sources", "dispatch before
   });
 }
 
-for (const phase of ["dispatch gate", "before capture", "during detection"]) {
-  test(`amendment excerpt withholding: ${phase}`, async () => {
-    await amendmentExcerptBoundary(amendmentStorage(), phase, storedAmendments);
+for (const scenario of amendmentExcerptCases) {
+  const { phase, excerpt } = scenario;
+  test(`amendment excerpt withholding: ${phase}${excerpt ? `, ${excerpt} cut` : ""}`, async () => {
+    await amendmentExcerptBoundary(amendmentStorage(), scenario, storedAmendments);
   });
 }
 

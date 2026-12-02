@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import {
-  amendmentBoundary, amendmentExcerptBoundary, captureBoundary, cardBoundary, judgeBoundary, scope,
+  amendmentBoundary, amendmentExcerptBoundary, amendmentExcerptCases, captureBoundary, cardBoundary, judgeBoundary, scope,
 } from "../../core/test/helpers/purge-output-boundary.mjs";
 
 const imports = new Map([
@@ -102,10 +102,11 @@ for (const phase of ["detection", "verification", "detection with two sources", 
   });
 }
 
-for (const phase of ["dispatch gate", "before capture", "during detection"]) {
-  test(`amendment excerpt withholding: ${phase}`, async t => {
+for (const scenario of amendmentExcerptCases) {
+  const { phase, excerpt } = scenario;
+  test(`amendment excerpt withholding: ${phase}${excerpt ? `, ${excerpt} cut` : ""}`, async t => {
     const { adapter, stored } = await amendmentFixture(t);
-    await amendmentExcerptBoundary(adapter, phase, stored);
+    await amendmentExcerptBoundary(adapter, scenario, stored);
   });
 }
 

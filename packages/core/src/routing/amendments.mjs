@@ -74,6 +74,12 @@ export function buildDetectRequest({ conversation, cards, countTokens, inputLimi
   });
 }
 
+/** @type {typeof import("./amendments.mjs").detectCardExcerpts} */
+export function detectCardExcerpts({ body }) {
+  const firstLine = body.replace(EDGE_WHITESPACE, "").split("\n", 1)[0];
+  return [prefix(firstLine, 120), prefix(body, 300)];
+}
+
 /** @type {typeof buildDetectRequest} */
 function buildDetectRequestFromCapture({ conversation, cards, countTokens, inputLimit = MODEL_INPUT_TOKENS }) {
   /** @param {keyof AmendmentCounters} reason */
@@ -106,9 +112,9 @@ function buildDetectRequestFromCapture({ conversation, cards, countTokens, input
   let start = earlier.length;
   try {
     while (start > 0) {
-      const { id, date, body } = earlier[start - 1];
-      const firstLine = body.replace(EDGE_WHITESPACE, "").split("\n", 1)[0];
-      const block = `[${id}] date ${date}\nfirst line: ${prefix(firstLine, 120)}\nbeginning: ${prefix(body, 300)}`;
+      const card = earlier[start - 1];
+      const [firstLine, beginning] = detectCardExcerpts(card);
+      const block = `[${card.id}] date ${card.date}\nfirst line: ${firstLine}\nbeginning: ${beginning}`;
       const next = blocks ? `${block}\n\n${blocks}` : block;
       const input = header + next;
       if (!requestFits({ ...request, input }, countTokens, inputLimit)) break;
