@@ -49,7 +49,7 @@ async function seed(path) {
   } finally { await storage.close(); }
 }
 
-async function exercise(path, { version = 2, key = 'synthetic', charge = 16, run }) {
+async function exercise(path, { version = 2, key = 'synthetic', charge = 16, seedMemory = true, cardRankMs = 0, run }) {
   const file = scratch();
   let close;
   try {
@@ -80,7 +80,15 @@ async function exercise(path, { version = 2, key = 'synthetic', charge = 16, run
     close = storage.close;
     // A small memory commit publishes its vector cache synchronously. Card
     // indexes remain cold, and the test does not depend on a background timer.
-    await storage.uow.run(scope.owner, {}, tx => insertMemory(storage, tx, 12));
+    if (seedMemory) await storage.uow.run(scope.owner, {}, tx => insertMemory(storage, tx, 12));
+    if (cardRankMs) {
+      const { cardVector } = storage.contextRead;
+      storage.contextRead.cardVector = async (...args) => {
+        const result = await cardVector(...args);
+        if (args[4] > 0) time += cardRankMs;
+        return result;
+      };
+    }
     const posts = [];
     const ports = createLocalProvider({ owner: scope.owner, key, clock, countTokens: count,
       authorize() {}, authorizeV2() {},
@@ -191,5 +199,45 @@ test('a warm card coverage proof never scans the card inventory', async () => {
       }
       assert.deepEqual(posts, [[query], [query]]);
     } });
+  } finally { fixture.remove(); }
+});
+
+test('a card-vector timeout restores the memory shortlist for both context tools', async t => {
+  const fixture = scratch();
+  try {
+    const storage = await openSqliteAdapter(fixture.path, { capabilities });
+    try {
+      const text = 'A petrel dives for fish.';
+      await storage.uow.run(scope.owner, { pauseLock: true }, async tx => {
+        await storage.memories.insert(tx, scope, { text, textHash: 'sha256:' + sha256(text.toLowerCase()),
+          kind: 'fact', origin: 'explicit', confidence: 1, source, embedding: null }, [], 1);
+        for (let i = 0; i < 48; i++) {
+          const title = i < 24 ? 'Petrel' : 'Weather';
+          const body = `${title} observations. `.repeat(20);
+          await storage.documentCards.put(tx, scope, { id: `card-${i}`, scope, origin: 'manual', title,
+            body, contentHash: sha256(body), date: null, sourceMessage: null, sourceMemories: [], sentences: [], stale: [] }, embedding);
+        }
+      });
+    } finally { await storage.close(); }
+
+    for (const name of [find, read]) {
+      await t.test(name, () => exercise(fixture.path, { seedMemory: false, charge: 0, cardRankMs: 250,
+        async run({ storage, call, posts }) {
+          await storage.contextRead.prepareLexical(readSet, selection, {});
+          const lexical = await call(find, { ...selection, semantic: false });
+          assert.equal(lexical.diagnostics.coverage.byType.card.indexed, 48);
+          assert.ok(lexical.items.length && lexical.items.every(({ ref }) => ref.type === 'card'));
+
+          const result = await call(name);
+          assert.equal(result.result.ok, true, JSON.stringify(result.result.error));
+          assert.deepEqual(posts, [[query]]);
+          assert.equal(result.diagnostics.coverage.status, 'partial');
+          assert.deepEqual(result.diagnostics.channels.semantic, { state: 'timeout', causes: ['timeout'] });
+          assert.deepEqual(result.items.map(({ ref }) => ref.type), ['memory']);
+          assert.equal(result.diagnostics.coverage.byType.card.indexed, null);
+          assert.equal(result.diagnostics.coverage.byType.card.embedded, null);
+        },
+      }));
+    }
   } finally { fixture.remove(); }
 });

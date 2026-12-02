@@ -83,11 +83,12 @@ function preflight(types, semantic, available, preset) {
 }
 
 /** @param {ContextCandidateDiagnostics} diagnostics @param {readonly ContextReadType[]} types
- * @param {ContextIndexObservation} observed @param {number | null} matched @param {number} horizon */
-function applyCoverage(diagnostics, types, observed, matched, horizon) {
+ * @param {ContextIndexObservation} observed @param {number | null} matched @param {number} horizon
+ * @param {boolean} cardTimedOut */
+function applyCoverage(diagnostics, types, observed, matched, horizon, cardTimedOut) {
   const { coverage, channels } = diagnostics;
-  const { cardPending } = observed;
-  channels.lexical = { state: "ready", causes: cardPending ? ["card_index_rebuilding"] : [] };
+  const cardPending = observed.cardPending || cardTimedOut;
+  channels.lexical = { state: "ready", causes: observed.cardPending ? ["card_index_rebuilding"] : [] };
   coverage.status = cardPending ? "partial" : "complete";
   coverage.freshness = "current";
   for (const type of types) {
@@ -526,14 +527,15 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
           if (mixed && expired(cardOptions)) break;
           if (row.ref.type !== "card" || await visibleCard(tx, readSet, row.qualified, intent, generations)) accepted.push(row);
         }
-        if (mixed && expired(cardOptions)) {
-          cardLexicalTimedOut = true;
-          accepted = (lexical.memoryRows ?? lexical.rows.filter(({ ref }) => ref.type === "memory")).map(qualify);
-        }
+        if (mixed && expired(cardOptions)) cardLexicalTimedOut = true;
       }
       // A changed snapshot can still rank memories using the query vector and fresh rows.
       const semanticResult = !memoryVector && (!reuseEmbedding || pendingLexical && !sameSnapshot)
         ? undefined : await readSemantic(tx, !cardLexicalTimedOut);
+      const cardTimedOut = cardLexicalTimedOut || cardSemanticTimedOut;
+      if (cardTimedOut) {
+        accepted = (lexical.memoryRows ?? lexical.rows.filter(({ ref }) => ref.type === "memory")).map(qualify);
+      }
       const fusionStarted = clock.monotonicMs();
       const semanticState = diagnostics.channels.semantic.state;
       const { cardWeights } = diagnostics.trace;
@@ -544,13 +546,11 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       diagnostics.trace.effective = fused.mode;
       const items = fused.rows.map(({ qualified: ref, fusionScore, channels }, i) => ({ ref, rank: i + 1, fusionScore, channels }));
       diagnostics.trace.timings.fusionMs = clock.monotonicMs() - fusionStarted;
-      const coverage = cardLexicalTimedOut ? { ...observed, cardPending: /** @type {const} */ (true) } :
-        types.includes("card") && !cardsEnabled && documentCardsOnly && !accepted.some(({ ref }) => ref.type === "card")
+      const coverage = types.includes("card") && !cardsEnabled && documentCardsOnly && !accepted.some(({ ref }) => ref.type === "card")
           ? { ...observed, byType: { ...observed.byType, card: { eligible: 0, indexed: 0 } } } : observed;
-      applyCoverage(diagnostics, types, coverage, accepted.length === lexical.rows.length ? lexical.matched : null, horizon);
+      applyCoverage(diagnostics, types, coverage, accepted.length === lexical.rows.length ? lexical.matched : null, horizon, cardTimedOut);
       if (cardLexicalTimedOut) diagnostics.channels.lexical = { state: "ready", causes: ["timeout"] };
       if (cardSemanticTimedOut) {
-        diagnostics.coverage.status = "partial";
         diagnostics.channels.semantic = { state: semanticState === "ready" ? "ready" : "timeout", causes: ["timeout"] };
       }
       if (compact) diagnostics.coverage.omitted.horizon = fused.unionSize - items.length;
