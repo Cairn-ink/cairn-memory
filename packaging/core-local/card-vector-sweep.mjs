@@ -37,21 +37,34 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
     const options = { signal, deadlineAtMs };
     const active = () => !signal.aborted && warmNow() < deadlineAtMs;
     const read = work => uow.run(owner, { readOnly: true }, work);
-    const selection = selections[warmSelection];
-    if (selection) {
+    while (warmSelection < selections.length && active()) {
+      const selection = selections[warmSelection];
       const observe = () => read(tx => contextRead.observeIndex(tx, readSet, selection));
       let index = await observe();
       if ((!index.ready || index.cardPending) && active()) {
         await contextRead.prepareLexical(readSet, selection, options);
         if (active()) index = await observe();
       }
-      if (!signal.aborted && index.ready && !index.cardPending) warmSelection++;
-      return;
+      if (signal.aborted || !index.ready || index.cardPending) return;
+      warmSelection++;
     }
+    if (!active()) return;
     const result = await read(tx => contextRead.cardVector(tx, readSet, unusedQuery, target.model, 0, options));
     // A finished scan can prove that some vectors are missing. The next
-    // storing tick reopens it. A timed-out scan keeps its page checkpoint.
+    // tick checks whether the snapshot has changed. A timed-out scan resumes.
     if (!signal.aborted && (result.coverage.complete || active())) warmSelection++;
+  }
+
+  async function warmOnce() {
+    warmController = new AbortController();
+    try {
+      await warmStep(warmController.signal);
+      return warmDelay;
+    } catch {
+      return warmStepMs;
+    } finally {
+      warmController = undefined;
+    }
   }
 
   function armWarm(delay = warmDelay) {
@@ -60,9 +73,7 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
     cancelWarm = schedule(() => {
       cancelWarm = undefined;
       if (shutdown.signal.aborted || foreground || running) return;
-      warmController = new AbortController();
-      warming = warmStep(warmController.signal).then(() => warmDelay, () => warmStepMs).then(next => {
-        warmController = undefined;
+      warming = warmOnce().then(next => {
         warming = undefined;
         armWarm(next);
       });
@@ -131,20 +142,16 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
               }
               await authorize();
               admit();
-              const stored = await uow.run(owner, { pauseLock: true }, async tx => {
+              await uow.run(owner, { pauseLock: true }, async tx => {
                 admit();
                 if ((await pause.get(tx, owner)).paused) throw new Error('capture_paused');
                 await authorize();
-                let stored = false;
                 for (const [i, card] of payloads.entries()) {
                   admit();
-                  const result = await cards.putEmbedding(tx, scope, card.ref, card.contentHash, { ...target, vector: vectors[i] });
-                  if (result === 'stored') stored = true;
+                  await cards.putEmbedding(tx, scope, card.ref, card.contentHash, { ...target, vector: vectors[i] });
                 }
                 admit();
-                return stored;
               });
-              if (stored) warmSelection = 0;
             }
             // Retry a changed page so newly eligible cards are seen before advancing.
             if (payloads.length !== page.cards.length) return;
@@ -173,13 +180,19 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
     cancelTimer = schedule(() => {
       cancelTimer = undefined;
       if (shutdown.signal.aborted) return;
+      warmSelection = 0;
       if (foreground) { arm(pendingDelay); return; }
+      cancelWarm?.();
+      cancelWarm = undefined;
       warmController?.abort();
-      running = tick().then(delay => {
+      running = tick().then(async delay => {
+        await warming;
+        const next = warmEnabled && !shutdown.signal.aborted && !foreground ? await warmOnce() : warmDelay;
         running = undefined;
         arm(delay);
-        armWarm();
+        armWarm(next);
       });
+      return running;
     }, delay);
   }
 

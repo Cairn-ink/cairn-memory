@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import test from 'node:test';
 import { openSqliteAdapter } from '../../packages/adapter-sqlite/src/adapter.mjs';
@@ -18,7 +19,7 @@ const coordinates = [1, ...Array(dimensions - 1).fill(0)];
 const embedding = { model, vector: Float32Array.from(coordinates, (_, i) => Number(i === 1)) };
 
 function timers() {
-  let time = 0;
+  let time = 0, workTime = 0;
   const tasks = new Set();
   const peek = () => [...tasks].sort((a, b) => a.at - b.at)[0];
   async function step() {
@@ -30,7 +31,9 @@ function timers() {
     await nextTurn();
   }
   return {
-    now: () => time,
+    now: () => time + workTime,
+    wallTime: () => time,
+    charge(ms) { workTime += ms; },
     schedule(work, delay) {
       const task = { work, at: time + delay, delay };
       tasks.add(task);
@@ -78,7 +81,7 @@ async function fixture(run) {
       owner: scope.owner, key: 'synthetic', clock: { ...localClock, monotonicMs: timer.now },
       authorize() {}, authorizeV2() {},
       sweep: { scope, callbacks: () => ({
-        now: timer.now, wallTime: timer.now, schedule: timer.schedule, jitter: () => 0,
+        now: timer.now, wallTime: timer.wallTime, schedule: timer.schedule, jitter: () => 0,
         withState: async (_options, work) => work(state, async next => { state = next; }),
       }) },
       async request(url, options) {
@@ -188,11 +191,70 @@ test('host warms both card projections before the first tool and again after a s
     assert.ok(state().nextAt > timer.now());
     const expected = [[query], [query], [title + '\n\n' + body]];
     assert.deepEqual(posts, expected);
-    assert.ok(await timer.runWarmSteps() > 0, 'a storing tick must schedule warm-up');
+    await timer.runWarmSteps();
     assert.deepEqual(posts, expected, 'post-tick warm-up is local');
     assert.deepEqual(snapshots.at(-1), complete(cardCount + 1));
     assertComplete(await call('find_memory_candidates'), cardCount + 1);
     assert.deepEqual(posts, [...expected, [query]]);
+  }));
+
+test('the first default-deadline read after a storing tick is hybrid', t =>
+  fixture(async ({ storage, sweep, timer, posts, call }) => {
+    const prepare = DatabaseSync.prototype.prepare;
+    let scanned = 0;
+    t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+      const statement = prepare.call(this, sql);
+      if (!sql.includes('SELECT c.id, c.state, c.revision, c.body_revision,')) return statement;
+      return { *iterate(...args) {
+        for (const row of statement.iterate(...args)) {
+          scanned++;
+          timer.charge(1);
+          yield row;
+        }
+      } };
+    });
+    await timer.runWarmSteps();
+    assert.equal(scanned, cardCount);
+
+    const title = 'Petrel direction', body = 'A new note.';
+    await storage.uow.run(scope.owner, { pauseLock: true }, tx => put(storage, tx, 'a-new-card', title, body));
+    sweep.afterReply();
+    await timer.step();
+    assert.deepEqual(posts, [[title + '\n\n' + body]]);
+    assert.equal(scanned, 2 * cardCount + 1);
+
+    const result = await call('read_memory_context');
+    assertComplete(result, cardCount + 1);
+    assert.equal(result.candidates.channels.lexical.state, 'ready');
+    assert.deepEqual(result.candidates.channels.lexical.causes, []);
+    assert.equal(result.candidates.channels.semantic.state, 'ready');
+    assert.equal(result.candidates.trace.effective, 'hybrid');
+    assert.deepEqual(posts.slice(1), [[query]]);
+    assert.equal(scanned, 2 * cardCount + 1);
+  }));
+
+test('the next idle tick warms indexes invalidated by a capture with no card change', () =>
+  fixture(async ({ storage, sweep, timer, posts, call, state }) => {
+    await timer.runWarmSteps();
+    assert.equal((await observe(storage)).byType.card.indexed, cardCount);
+    const { prepareLexical } = storage.contextRead;
+    let preparations = 0;
+    storage.contextRead.prepareLexical = (...args) => { preparations++; return prepareLexical(...args); };
+    sweep.afterReply();
+    await timer.step();
+    for (let ticks = 1; state().after !== null && ticks <= cardCount; ticks++) await timer.step();
+    assert.equal(state().nextAt - timer.wallTime(), 60_000);
+    assert.equal(preparations, 0, 'a ready tick only checks readiness');
+    assert.equal(timer.pending(), 1, 'a ready tick schedules only the next sweep');
+
+    await captureWithoutCardChanges(storage);
+    assert.equal((await observe(storage)).ready, false);
+    await timer.step();
+    await timer.runWarmSteps();
+    assert.ok(preparations > 0, 'the idle tick must warm the invalidated indexes');
+    assert.deepEqual(posts, []);
+    assertComplete(await call('find_memory_candidates'), cardCount, 2);
+    assert.deepEqual(posts, [[query]]);
   }));
 
 test('foreground reads take priority between warm-up steps, and close cancels further steps', () =>
