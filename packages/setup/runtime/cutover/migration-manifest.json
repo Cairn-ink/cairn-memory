@@ -1305,7 +1305,7 @@
     "packaging/core-local/capture-binding.mjs": "7de8e73119e91ed4eb135bf7f549270e40ad71040215f91e625d9f16f98bd5e8",
     "packaging/core-local/capture-input.mjs": "25ba8e79874da395a8cd2dadaa19939359adb9aebd226a0988c137f2a29308d7",
     "packaging/core-local/capture-lock.mjs": "3bb798d7cf56f49792a510136f982df675e7251fccbb24829125a6403386cba3",
-    "packaging/core-local/provider-config.mjs": "5a258db93f07d0de328dd70130bd58dc12451bb9cef9052ae9f96208ad695fc5",
+    "packaging/core-local/provider-config.mjs": "2948381dc2738cb256dc5c1e78c9dd4186f5115ce11ad4f48ec5700a124e2287",
     "packaging/core-local/provider-status.mjs": "85095c6f2d91580ca9e4fe5241d1f31def6bc1e6c121fd61719caf1695837df0",
     "plugins/cairn-memory/lib/redact.mjs": "55ea9bfb8fe49c328cd4782f06332b5647fb0756ee992539da6dc0874c22c3c5"
   }

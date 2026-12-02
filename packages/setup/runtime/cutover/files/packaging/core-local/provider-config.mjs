@@ -1,6 +1,5 @@
 export const documentCardsReady = true;
 export const recallModel = 'gpt-4.1-mini-2025-04-14';
-export const placementModel = 'gpt-5.4-mini-2026-03-17';
 // The installed setup consent selects the OpenAI baseline, with no URL override.
 export const localProviderProfile = Object.freeze({
   providerApiKeyEnv: 'OPENAI_API_KEY',

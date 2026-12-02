@@ -1,7 +1,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { CoreError } from '../../packages/core/src/index.mjs';
-import { localProviderProfile, placementModel, recallModel } from './provider-config.mjs';
+import { localProviderProfile, recallModel } from './provider-config.mjs';
 
 const contextWindow = 1_047_576;
 const modelInputLimit = 6_000;
@@ -41,15 +41,15 @@ async function readJSON(response, maximum) {
   }
 }
 
-function modelBody(stage, { system, input, schema, schemaName }) {
-  return { model: stage === 'classify' ? placementModel : recallModel, instructions: system,
+function modelBody({ system, input, schema, schemaName }) {
+  return { model: recallModel, instructions: system,
     input: [{ role: 'user', content: [{ type: 'input_text', text: JSON.stringify(input) }] }],
     ...(schema && { text: { format: { type: 'json_schema', name: schemaName, strict: true, schema } } }),
     truncation: 'disabled' };
 }
 
-function modelOutput(response, model, countTokens, maximum) {
-  if (response?.object !== 'response' || response.model !== model || response.status !== 'completed' ||
+function modelOutput(response, countTokens, maximum) {
+  if (response?.object !== 'response' || response.model !== recallModel || response.status !== 'completed' ||
       !Array.isArray(response.output)) throw new CoreError('invalid_model_output');
   let text = '';
   for (const message of response.output) {
@@ -129,9 +129,9 @@ export function createLocalProvider({ key, readKey = () => key, owner, countToke
   }
   const model = {
     model: recallModel, contextWindow, countTokens,
-    fits(stage, input) { return countTokens(JSON.stringify(modelBody(stage, input))) <= modelInputLimit; },
+    fits(_stage, input) { return countTokens(JSON.stringify(modelBody(input))) <= modelInputLimit; },
     async call(stage, input, options) {
-      const body = modelBody(stage, input);
+      const body = modelBody(input);
       if (!model.fits(stage, input)) throw new CoreError('context_budget_exceeded');
       const usage = await post('responses/input_tokens', body, 65_536, options);
       const counted = usage?.input_tokens;
@@ -144,7 +144,7 @@ export function createLocalProvider({ key, readKey = () => key, owner, countToke
       const response = await post('responses', {
         ...body, max_output_tokens: input.maxOutputTokens, store: false, stream: false,
       }, 262_144, options);
-      return modelOutput(response, body.model, countTokens, input.maxOutputTokens);
+      return modelOutput(response, countTokens, input.maxOutputTokens);
     },
     detectChanges(input, options) { return model.call('detectChanges', input, options); },
     verifyChange(input, options) { return model.call('verifyChange', input, options); },

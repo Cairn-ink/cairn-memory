@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-017b0c919d6620c37b0a336b82bff943205712a3b2f50d6a0651f93fcdf6a17c",
+  "engineId": "core-local-v1-a641c92a6858b9f7128c2a7b7d65fefa53b018ca01ccc468740baeb855749a51",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2977475,
-    "sha256": "cd45cec4d0b4ba1c857d5795cd266fb03c75975965aae99da20e5dce176cf123"
+    "bytes": 2977425,
+    "sha256": "9aec7509fc0303053e79e3a00af98eb74f70abc1cdad4a980fce40b56fc186f6"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -213,10 +213,10 @@
     "packaging/core-local/daemon-entry.mjs": "31f6ebb603936d08b81f80934031617a6b2b63862d85e0f5a69ab7bda0d11df5",
     "packaging/core-local/daemon-worker.mjs": "ea7c4af2a25890afe7f4ba86fe513872937468db71b1b6972ec79a8ede068b67",
     "packaging/core-local/host.mjs": "c62f5784ec3baade49c058677d66e3bd22e8c9b45df1463ccbfca95f7f0e0214",
-    "packaging/core-local/local-provider.mjs": "b60e8c4b0dfa19f3b4a84e54f0abcddeebb5dfbfe7e0f387edc95f8d0d347da4",
+    "packaging/core-local/local-provider.mjs": "cd1131f51c11f02bd7c44fd4b101daf2123a2131ff6e4e3ce3af02c99907e51f",
     "packaging/core-local/profile.mjs": "d0d0b41e075263ae5b68356aa03de5e9f7ff36c20808036e725e392e359c07d3",
     "packaging/core-local/provider-check.mjs": "1a991faf5dd73e3bd02fbf423a4319f66183c14b2c12d9fcbe41d70b6b420aea",
-    "packaging/core-local/provider-config.mjs": "5a258db93f07d0de328dd70130bd58dc12451bb9cef9052ae9f96208ad695fc5",
+    "packaging/core-local/provider-config.mjs": "2948381dc2738cb256dc5c1e78c9dd4186f5115ce11ad4f48ec5700a124e2287",
     "packaging/core-local/provider-status.mjs": "85095c6f2d91580ca9e4fe5241d1f31def6bc1e6c121fd61719caf1695837df0",
     "packaging/core-local/raw-cli.mjs": "7fefea3dab4c59c11586cc859de87cfd29faa7afc33239d26e1045c200850ca1",
     "packaging/core-local/tool-input.mjs": "1c0f13d8a1c439794cd427211c0bfd590fcbb5a93a10705e892a752279e76578",
