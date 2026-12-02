@@ -83,10 +83,8 @@ for (const boundary of ["message during extraction", "session during extraction"
   });
 }
 
-for (const phase of ["detection", "verification", "detection with two sources"]) {
-  const options = phase === "detection with two sources"
-    ? { todo: "Detection can retain a fact from a forgotten message through a surviving quote" } : {};
-  test(`SQLite stores no amendment when its source is forgotten during ${phase}`, options, async t => {
+for (const phase of ["detection", "verification", "detection with two sources", "dispatch before detection", "verification with two sources"]) {
+  test(`SQLite stores no amendment when its source is forgotten during ${phase}`, async t => {
     for (const purge of [false, true]) {
       const f = await fixture(t, { documentCards: true, contextRead: true });
       await amendmentBoundary(f.adapter, phase, purge, (_adapter, cardId) => testAccess(f, scope, {}, db =>

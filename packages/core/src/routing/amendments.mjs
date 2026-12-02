@@ -335,6 +335,7 @@ export async function detectCardAmendments(options) {
     Object.assign(counters, planning);
     if (!request) return { amendments, counters };
 
+    options.onDetectInputs?.(conversation.messages, listedCards);
     const detected = await call("detect", signal => detect.call(model, request, { signal }));
     if (!detected.ok) return { amendments: [], counters };
     const output = detected.output;

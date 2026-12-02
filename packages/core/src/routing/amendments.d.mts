@@ -92,6 +92,8 @@ export declare function detectCardAmendments(input: {
   model?: Pick<ModelPort, "countTokens" | "detectChanges" | "verifyChange"> | null;
   capture: AmendmentConversation;
   cards: readonly AmendmentDetectCard[];
+  /** Receives the redacted turns and cards included in the planned detection request. */
+  onDetectInputs?: (messages: AmendmentConversation["messages"], cards: readonly AmendmentRequestCard[]) => void;
   /** Checks the selected document and correction source immediately before verification. */
   canVerify?: (cardId: string, source: DocumentCardSourceMessage) => Promise<boolean>;
   limits?: {

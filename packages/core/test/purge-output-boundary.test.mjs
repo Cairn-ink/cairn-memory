@@ -124,10 +124,8 @@ for (const boundary of ["message during extraction", "session during extraction"
   });
 }
 
-for (const phase of ["detection", "detection with two sources"]) {
-  const options = phase === "detection with two sources"
-    ? { todo: "Detection can retain a fact from a forgotten message through a surviving quote" } : {};
-  test(`capture withholds an amendment when its source is forgotten during ${phase}`, options, async () => {
+for (const phase of ["detection", "detection with two sources", "dispatch before detection", "verification with two sources"]) {
+  test(`capture withholds an amendment when its source is forgotten during ${phase}`, async () => {
     const adapter = () => createMemoryAdapter({
       capabilities: { rawArchive: true, documentCards: true, contextRead: true },
     });

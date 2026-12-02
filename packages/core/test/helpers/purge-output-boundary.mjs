@@ -25,9 +25,9 @@ const ref = ({ id }) => ({ type: "memory", id });
 const cardSessionKey = (storage, { client, sessionId }) => storage.hashSessionKey?.(scope, client, sessionId) ?? sessionId;
 const candidate = (content, ...sourceIndices) => ({ kind: "fact", content, confidence: 0.9, sourceIndices });
 
-function api(storage, { call, amendments, embed, config = {} } = {}) {
+function api(storage, { call, amendments, embed, config = {}, modelGate = gate } = {}) {
   return createMemoryService({
-    storage, clock, gate, config, tokens: { countTokens },
+    storage, clock, gate: modelGate, config, tokens: { countTokens },
     model: { ...modelWith(call ?? (() => assert.fail("Unexpected model call"))), ...amendments },
     embedder: {
       model: modelName, dimensions: 2,
@@ -295,11 +295,14 @@ export async function amendmentBoundary(storage, phase, purge, inspectStore) {
   const guide = turn("plan", "Workshop hours\n\nThe workshop opens at 8 on weekdays.");
   const update = turn("update", "The workshop now opens at noon.", day + 86_400_000);
   const supplemental = turn("detail", "It also closes at five.", update.occurredAtMs);
-  const indirect = phase === "detection with two sources";
+  const beforeDetect = phase === "dispatch before detection";
+  const duringVerify = phase.startsWith("verification");
+  const indirect = beforeDetect || phase.endsWith("with two sources");
   const sentence = indirect ? "The workshop now opens at noon and closes at 5 p.m." : update.content;
+  const correction = event("correction");
   let cardId;
   let lost;
-  let detections = 0;
+  const detections = [];
   let verifications = 0;
   let committed = false;
   async function commit() {
@@ -309,18 +312,23 @@ export async function amendmentBoundary(storage, phase, purge, inspectStore) {
   const service = api(storage, {
     config: { documentCards: { enabled: true, amendments: true } },
     async call() { return { items: [] }; },
+    modelGate: { async assertOpen(_owner, gatePhase) {
+      if (purge && beforeDetect && !committed && gatePhase === "dispatch" &&
+          (await service.captureStatus(scope, correction.eventId, { client: correction.client })).status === "done") {
+        await commit();
+      }
+    } },
     amendments: {
       async detectChanges({ input }) {
+        detections.push(input);
         assert.ok(input.includes(update.content));
-        if (indirect) assert.ok(input.includes(supplemental.content));
-        if (purge && phase !== "verification") await commit();
-        detections++;
+        if (purge && !duringVerify && !beforeDetect) await commit();
         return { changes: [{ card_id: cardId, quote: update.content, new_value: sentence }] };
       },
       async verifyChange({ input }) {
         assert.ok(input.includes(guide.content));
         assert.ok(input.includes(sentence));
-        if (purge && phase === "verification") await commit();
+        if (purge && duringVerify) await commit();
         verifications++;
         return { applies: true, line: update.content };
       },
@@ -336,18 +344,21 @@ export async function amendmentBoundary(storage, phase, purge, inspectStore) {
     assert.equal(saved.status, "saved");
     lost = saved.item;
   }
-  const correction = event("correction");
   await enqueue(service, correction, indirect ? [update, supplemental] : [update]);
   const result = await service.runCapture(scope, correction);
   assert.equal(result.status, "done", result.code);
-  assert.equal(detections, 1);
   assert.equal(committed, purge);
-  if (!purge || phase === "verification") assert.equal(verifications, 1);
-
+  if (purge && beforeDetect) {
+    assert.ok(detections.every(input => !input.includes(supplemental.content)), "A forgotten message reached detection");
+  } else {
+    assert.equal(detections.length, 1);
+    if (indirect) assert.ok(detections[0].includes(supplemental.content));
+  }
   const context = await service.readContext({ owner: scope.owner, namespaces: [null], accessGenerations: [1] },
     { types: ["card"], intent: "current", query: "Workshop hours" });
   assert.equal(context.assembly.items.length, 1);
   const presented = context.assembly.items[0].body.includes(sentence);
   const stored = await inspectStore(storage, cardId);
   assert.deepEqual({ presented, stored }, purge ? { presented: false, stored: [] } : { presented: true, stored: [sentence] });
+  assert.equal(verifications, !purge || duringVerify ? 1 : 0);
 }
