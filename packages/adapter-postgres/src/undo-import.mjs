@@ -12,6 +12,41 @@ import { scrubLedger } from "./raw-purge.mjs";
 const SESSION_CHUNK = 50;
 const sessionsMatch = "user_id = $1 AND client = $2 AND session_id = ANY($3::text[])";
 
+/** @param {Query} query @param {string} owner @param {string} client @param {string[]} ids
+ * @param {string[]} keptSessions @param {string} prefix */
+async function removeImportReceipts(query, owner, client, ids, keptSessions, prefix) {
+  // Decide survival using receipts outside the entire import, even when undo spans several chunks.
+  const { rows: [result] } = await query(`WITH targets AS MATERIALIZED (
+    SELECT r.memory_id, r.session_id, r.message_id FROM core_memory_receipts r
+    WHERE ${sessionsMatch} AND r.forgotten_at IS NULL AND NOT EXISTS (SELECT 1 FROM memories m
+      WHERE m.user_id = r.user_id AND m.id = r.memory_id AND m.core_namespace IS NOT NULL)
+  ), removed AS (
+    DELETE FROM core_memory_receipts r USING targets t
+    WHERE r.user_id = $1 AND r.client = $2
+      AND (r.memory_id, r.session_id, r.message_id) = (t.memory_id, t.session_id, t.message_id)
+      AND NOT (
+        (r.session_id = ANY($4::text[]) OR EXISTS (
+          SELECT 1 FROM core_forgotten_sources denied WHERE denied.core_namespace IS NULL
+            AND (denied.user_id, denied.client, denied.session_id, denied.message_id) =
+              (r.user_id, r.client, r.session_id, r.message_id)
+        )) AND EXISTS (
+          SELECT 1 FROM memories m WHERE m.user_id = r.user_id AND m.id = r.memory_id
+            AND m.core_namespace IS NULL
+            AND ((m.source_client = $2 AND starts_with(m.source_session_id, $5)) IS NOT TRUE OR EXISTS (
+              SELECT 1 FROM core_memory_receipts surviving
+              WHERE surviving.user_id = r.user_id AND surviving.memory_id = r.memory_id
+                AND surviving.forgotten_at IS NULL
+                AND NOT (surviving.client = $2 AND starts_with(surviving.session_id, $5))
+            ))
+        )
+      )
+    RETURNING 1
+  )
+  SELECT ARRAY(SELECT DISTINCT memory_id FROM targets) AS affected,
+    (SELECT count(*)::int FROM removed) AS deleted`, [owner, client, ids, keptSessions, prefix]);
+  return result;
+}
+
 /** @param {Query} query @param {string} owner @param {string[]} affected
  * @param {string} client @param {string} prefix */
 async function removeImportMemories(query, owner, affected, client, prefix) {
@@ -22,15 +57,17 @@ async function removeImportMemories(query, owner, affected, client, prefix) {
         WHERE r.user_id = m.user_id AND r.memory_id = m.id AND r.forgotten_at IS NULL)
     RETURNING m.id`, [owner, affected, client, prefix]);
   const { rows: repointed } = await query(`WITH oldest AS (
-    SELECT DISTINCT ON (memory_id) memory_id, client, session_id
+    SELECT DISTINCT ON (memory_id) memory_id, client, session_id,
+      (client = $3 AND starts_with(session_id, $4)) AS from_import
     FROM core_memory_receipts WHERE user_id = $1 AND memory_id = ANY($2::text[]) AND forgotten_at IS NULL
-    ORDER BY memory_id, COALESCE(core_occurred_at_ms, extract(epoch FROM occurred_at) * 1000) NULLS LAST,
+    ORDER BY memory_id, from_import, COALESCE(core_occurred_at_ms, extract(epoch FROM occurred_at) * 1000) NULLS LAST,
       client COLLATE "C", session_id COLLATE "C", message_id COLLATE "C"
   )
   UPDATE memories m SET source_client = oldest.client, source_session_id = oldest.session_id
     FROM oldest WHERE m.user_id = $1 AND m.core_namespace IS NULL AND m.id = oldest.memory_id
+      AND (NOT oldest.from_import OR (m.source_client = $3 AND starts_with(m.source_session_id, $4)))
       AND (m.source_client, m.source_session_id) IS DISTINCT FROM (oldest.client, oldest.session_id)
-    RETURNING m.id`, [owner, affected]);
+    RETURNING m.id`, [owner, affected, client, prefix]);
   return { deletedMemoryIds: deleted.map(({ id }) => id), memoriesRepointed: repointed.length };
 }
 
@@ -55,27 +92,36 @@ async function removeMemoryDependents(query, owner, ids) {
   [owner, rows.map(({ previous_memory_id }) => previous_memory_id)]);
 }
 
-/** @param {Query} query @param {Scope} scope @param {string} client @param {string[]} ids */
-async function removeImportEvents(query, scope, client, ids) {
+/** @param {Query} query @param {string} owner @param {string} client @param {string[]} ids */
+async function keptImportSessions(query, owner, client, ids) {
+  // Hashed session facts have no address to compare. Legacy lineage may need any event for the client.
   const { rows: retained } = await query(`SELECT session_id FROM unnest($3::text[]) AS target(session_id)
     WHERE EXISTS (SELECT 1 FROM capture_raw_fences f
       WHERE f.user_id = $1 AND f.client = $2 AND f.session_id = target.session_id)
     OR EXISTS (SELECT 1 FROM suppressions s
       WHERE s.user_id = $1 AND s.client = $2 AND s.session_id = target.session_id AND s.kind = 'session')
     OR EXISTS (SELECT 1 FROM core_memory_receipts r
-      WHERE r.user_id = $1 AND r.client = $2 AND r.session_id = target.session_id AND r.forgotten_at IS NOT NULL)`,
-  [scope.owner, client, ids]);
-  const keep = new Set(retained.map(({ session_id }) => session_id));
+      WHERE r.user_id = $1 AND r.client = $2 AND r.session_id = target.session_id AND r.forgotten_at IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM core_suppression_facts f
+      WHERE f.user_id = $1 AND f.kind = 'session' AND f.body #>> '{session,client}' = $2
+        AND (f.body #>> '{session,sessionId}' = target.session_id OR (f.body -> 'session') ? 'sessionKeyHash'))`,
+  [owner, client, ids]);
+  return retained.map(({ session_id }) => session_id);
+}
+
+/** @param {Query} query @param {Scope} scope @param {string} client @param {string[]} ids @param {string[]} keptSessions */
+async function removeImportEvents(query, scope, client, ids, keptSessions) {
+  const keep = new Set(keptSessions);
   const { rows: deleted } = await query(`DELETE FROM capture_events
     WHERE ${sessionsMatch} AND core_namespace IS NULL RETURNING 1`,
   [scope.owner, client, ids.filter(id => !keep.has(id))]);
   let eventMessagesBlanked = 0;
-  if (keep.size) {
-    const result = await scrubLedger(query, scope, [...keep].map(sessionId => ({ client, sessionId })));
+  if (keptSessions.length) {
+    const result = await scrubLedger(query, scope, keptSessions.map(sessionId => ({ client, sessionId })));
     eventMessagesBlanked = result.ledgerBlanked;
     await query(`UPDATE capture_events SET "window" = NULL, raw_window_messages = NULL
       WHERE ${sessionsMatch} AND core_namespace IS NULL AND ("window" IS NOT NULL OR raw_window_messages IS NOT NULL)`,
-    [scope.owner, client, [...keep]]);
+    [scope.owner, client, keptSessions]);
   }
   return { eventsDeleted: deleted.length, eventMessagesBlanked };
 }
@@ -105,18 +151,15 @@ export function createPostgresImportStore() {
           const { rows: raw } = await query(`DELETE FROM raw_messages WHERE ${sessionsMatch} RETURNING 1`, [owner, client, ids]);
           await query(`DELETE FROM core_quantity_ledger WHERE user_id = $1 AND core_namespace IS NULL
             AND source_client = $2 AND source_session_id = ANY($3::text[])`, [owner, client, ids]);
-          const { rows: receipts } = await query(`DELETE FROM core_memory_receipts r
-            WHERE ${sessionsMatch} AND forgotten_at IS NULL AND NOT EXISTS (SELECT 1 FROM memories m
-              WHERE m.user_id = r.user_id AND m.id = r.memory_id AND m.core_namespace IS NOT NULL)
-            RETURNING memory_id`, [owner, client, ids]);
-          const affected = [...new Set(receipts.map(({ memory_id }) => memory_id))];
+          const keptSessions = await keptImportSessions(query, owner, client, ids);
+          const { affected, deleted: receiptsDeleted } = await removeImportReceipts(query, owner, client, ids, keptSessions, prefix);
           const { deletedMemoryIds, memoriesRepointed } = await removeImportMemories(query, owner, affected, client, prefix);
           if (deletedMemoryIds.length) await removeMemoryDependents(query, owner, deletedMemoryIds);
           const cards = await deleteImportCards(query, owner, ids.map(sessionId => ({ client, sessionId })), deletedMemoryIds);
-          const events = await removeImportEvents(query, scope, client, ids);
+          const events = await removeImportEvents(query, scope, client, ids, keptSessions);
           await advanceIndex(query, owner, run);
           return {
-            sessions: ids.length, rawDeleted: raw.length, receiptsDeleted: receipts.length,
+            sessions: ids.length, rawDeleted: raw.length, receiptsDeleted,
             memoriesDeleted: deletedMemoryIds.length, memoriesRepointed, ...cards, ...events,
             next: rows.length > SESSION_CHUNK ? ids.at(-1) : null, deletedMemoryIds,
           };

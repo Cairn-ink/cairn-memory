@@ -103,29 +103,32 @@ export async function deleteImportCards(query, owner, sessions, memoryIds) {
   const { card, amendment } = sourceSelectorsSql(sessions, args);
   const links = `jsonb_array_elements(CASE WHEN jsonb_typeof(c.source_memories) = 'array'
     THEN c.source_memories ELSE '[]'::jsonb END)`;
-  const { rows } = await query(`SELECT c.id FROM document_cards c
-    WHERE ${PERSONAL_CARD} AND NOT c.tombstoned AND c.hidden_reason IS DISTINCT FROM 'forget' AND (
-      (${card}) OR EXISTS (SELECT 1 FROM ${AMENDMENTS} a WHERE ${AMENDMENT_PARENT} AND (${amendment}))
-      OR EXISTS (SELECT 1 FROM ${links} AS source
-        WHERE source->>'id' = ANY($2::text[]))
-    ) ORDER BY c.id COLLATE "C" FOR UPDATE OF c`, args);
-  const ids = rows.map(({ id }) => id);
-  if (!ids.length) return { cardsDeleted: 0, amendmentsDeleted: 0 };
+  const removable = "NOT c.tombstoned AND c.hidden_reason IS DISTINCT FROM 'forget'";
+  const { rows } = await query(`SELECT c.id, ${removable} AS removable FROM document_cards c
+    WHERE ${PERSONAL_CARD} AND (${card} OR EXISTS (
+      SELECT 1 FROM ${links} AS source WHERE source->>'id' = ANY($2::text[])
+    )) ORDER BY c.id COLLATE "C" FOR UPDATE OF c`, args);
   // Placement records the union of live links across the batch on each new topic.
   // A shared memory ID is enough to retire the whole title, even if the link is stale now.
-  await query(`UPDATE topic_title_sources title_source SET memory_revision = 0
-    FROM topics t WHERE title_source.user_id = $1 AND t.user_id = $1
-      AND title_source.topic_id = t.id AND title_source.memory_revision <> 0
-      AND EXISTS (
-        SELECT 1 FROM document_cards c
-        CROSS JOIN LATERAL ${links} AS link
-        JOIN topic_title_sources shared ON shared.user_id = t.user_id AND shared.topic_id = t.id
-          AND shared.memory_id = link->>'id'
-        WHERE ${PERSONAL_CARD} AND c.id = ANY($2::text[]) AND t.created_at >= c.created_at
-      )`, [owner, ids]);
+  if (rows.length) {
+    await query(`UPDATE topic_title_sources title_source SET memory_revision = 0
+      FROM topics t WHERE title_source.user_id = $1 AND t.user_id = $1
+        AND title_source.topic_id = t.id AND title_source.memory_revision <> 0
+        AND EXISTS (
+          SELECT 1 FROM document_cards c
+          CROSS JOIN LATERAL ${links} AS link
+          JOIN topic_title_sources shared ON shared.user_id = t.user_id AND shared.topic_id = t.id
+            AND shared.memory_id = link->>'id'
+          WHERE ${PERSONAL_CARD} AND c.id = ANY($2::text[]) AND t.created_at >= c.created_at
+        )`, [owner, rows.map(({ id }) => id)]);
+  }
+  const ids = rows.filter(row => row.removable).map(({ id }) => id);
+  const amendments = await query(`DELETE FROM ${AMENDMENTS} a USING document_cards c
+    WHERE ${PERSONAL_CARD} AND ${AMENDMENT_PARENT} AND ${removable}
+      AND (c.id = ANY($2::text[]) OR (NOT a.purged AND (${amendment})))
+    RETURNING 1`, [owner, ids, ...args.slice(2)]);
+  if (!ids.length) return { cardsDeleted: 0, amendmentsDeleted: amendments.rows.length };
   await dropMemberships(query, owner, ids);
-  const amendments = await query(`DELETE FROM ${AMENDMENTS} WHERE user_id = $1 AND card_id = ANY($2::text[])
-    RETURNING 1`, [owner, ids]);
   const cards = await query(`DELETE FROM document_cards c WHERE ${PERSONAL_CARD} AND c.id = ANY($2::text[])
     RETURNING 1`, [owner, ids]);
   return { cardsDeleted: cards.rows.length, amendmentsDeleted: amendments.rows.length };

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import test from "node:test";
-import { capabilities } from "../../core/src/index.mjs";
+import { capabilities, factIncarnationBody } from "../../core/src/index.mjs";
 import { buildDocumentCard } from "../../core/src/routing/index.mjs";
 import { createMemoryService } from "../../core/src/service/index.mjs";
 import {
@@ -25,8 +25,9 @@ const address = ({ client, sessionId }, { id: messageId }) => ({ client, session
 const page = { cursor: null, limit: 25 };
 const undo = (service, importId) => service.undoImport(scope, { client, importId });
 const sessionKey = ({ client, sessionId }) => JSON.stringify([client, sessionId]);
+const hashSessionKey = (client, sessionId) => sha256Hex(sessionKey({ client, sessionId }));
 
-async function fixture(t, { captureCards = false } = {}) {
+async function fixture(t, { captureCards = false, sessionRefs = "plain" } = {}) {
   const { pool, source } = await migrationDatabase(t);
   await pool.query("INSERT INTO users (id) VALUES ($1)", [scope.owner]);
   await pool.query("INSERT INTO core_owner_state (user_id, legacy_facts_ready) VALUES ($1, true)", [scope.owner]);
@@ -38,7 +39,8 @@ async function fixture(t, { captureCards = false } = {}) {
   let outputs = new Map();
 
   function adapters(lineageSecret, importStore = imports) {
-    const options = { lineageSecret, nearDuplicate: false };
+    const options = { lineageSecret, hashSessionKey, nearDuplicate: false };
+    const suppressions = createPostgresSuppressionStore({ ...options, sessionRefs });
     const documentCards = createPostgresDocumentCardStore(options);
     const { raw, sessionLineage } = createPostgresRawPorts({ ...options, purgeCards: documentCards.purgeCards });
     const memories = createPostgresMemoryStore({ ...options, purgeCards: documentCards.purgeCards });
@@ -52,7 +54,7 @@ async function fixture(t, { captureCards = false } = {}) {
         ...createPostgresMemoryReads(options), ...createPostgresMemoryCandidates(options),
         capture: createPostgresCapturePorts({ ...options, now: () => now }),
         pause: createPostgresPauseStore(),
-        suppressions: createPostgresSuppressionStore(options),
+        suppressions,
         capabilities: capabilities({ rawArchive: true, sessionLineage: true, quantityLedger: true,
           embeddingRequiredOnInsert: true, documentCards: true, placement: true, nearDuplicate: false }),
       },
@@ -78,7 +80,7 @@ async function fixture(t, { captureCards = false } = {}) {
       if (admitted.status !== "accepted") return admitted;
       return service.runCapture(scope, event);
     }
-    return { service, memories, documentCards, placement, capture };
+    return { service, memories, documentCards, placement, capture, suppressions };
   }
   const initial = adapters("fixture-lineage-initial");
   const card = (id, body, sourceMessage, sourceMemories = []) => ({
@@ -103,7 +105,7 @@ async function fixture(t, { captureCards = false } = {}) {
   };
   const importCard = async (event, message, links) => {
     const { card: canonical } = await buildDocumentCard(message,
-      { scope, client, canonicalSessionKey: sessionKey(event) });
+      { scope, client: event.client, canonicalSessionKey: sessionKey(event) });
     return putCard(card(canonical.id, message.content, address(event, message), links));
   };
   const attach = (id, event, message) => write(tx => initial.memories.touchDuplicate(tx, scope, id,
@@ -130,6 +132,16 @@ async function topicTitles(f, topic) {
     catalog: (await f.placement.catalog(tx, scope, page)).items.find(item => item.id === topic)?.title,
   }));
 }
+
+function forgetSession(f, event, sessionRefs) {
+  const session = sessionRefs === "hashed"
+    ? { client: event.client, sessionKeyHash: hashSessionKey(event.client, event.sessionId) }
+    : { client: event.client, sessionId: event.sessionId };
+  const fact = { ...scope, kind: "session", origin: "forget", actionId: "forget-session", session };
+  return f.write(tx => f.suppressions.writeFact(tx, fact, sha256Hex(factIncarnationBody(fact))));
+}
+
+const memoryRead = (f, id) => f.service.read(scope, { type: "memory", id });
 
 async function assertSentenceAbsentFromStorage(f, sentence) {
   const { rows: [counts] } = await f.pool.query(`SELECT
@@ -490,17 +502,193 @@ for (const rotate of [false, true]) {
     assert.ok(memories.every(item => !item.text.includes(secret)));
     assert.ok(cards.every(item => !item.body.includes(secret) && !item.title.includes(secret)));
     assert.ok(titles.items.every(item => !item.title?.includes(secret)));
-    assert.equal(titles.items.find(item => item.id === topic)?.title, null);
+    const topicViews = await topicTitles(f, topic);
+    assert.equal(topicViews.catalog, null);
+    assert.ok(Object.values(topicViews).every(title => !title?.includes(secret)));
     await assertSentenceAbsentFromStorage(f, secret);
-    const neighborReturned = raw.some(item => item.sessionId === replayEvent.sessionId && item.content === neighbor.content);
-    if (rotate) {
-      t.diagnostic(`Unforgotten neighboring message returned after rotation: ${neighborReturned}`);
-    } else {
-      assert.equal(neighborReturned, false);
+    // After rotation and blanking, unforgotten messages may return. The checks above still require the forgotten text to be absent.
+    if (!rotate) {
       assert.ok(raw.every(item => item.sessionId !== replayEvent.sessionId));
     }
   });
 }
+
+test("undo removes only the import amendment from a native card", undoDbTest, async t => {
+  const f = await fixture(t);
+  const native = pluginEvent("native");
+  const note = turn("note", "The seed trays stay on the top shelf.");
+  const memory = await captureMemory(f, native, [note]);
+  const card = await f.importCard(native, note, [memory]);
+  const topic = await f.placeCard(card, "Seed trays");
+  const imported = importEvent("first", "garden");
+  const update = turn("update", "The trays now have clear lids.");
+  assert.equal((await f.capture(imported, [update])).status, "done");
+  const addAmendment = (event, message) => f.write(tx => f.documentCards.amend(tx, scope, card.id, {
+    amendmentId: message.id, date: "2025-01-02", sentence: message.content, quote: message.content,
+    sourceMessage: address(event, message),
+  }));
+  const cardRow = async () => (await f.pool.query("SELECT * FROM document_cards WHERE id = $1", [card.id])).rows;
+  const amendments = async () => (await f.pool.query(
+    "SELECT * FROM core_document_card_amendments WHERE card_id = $1 ORDER BY insertion_sequence", [card.id])).rows;
+
+  assert.equal((await addAmendment(native, note)).status, "inserted");
+  const before = await f.read(tx => f.documentCards.get(tx, scope, card.id));
+  const storedCard = await cardRow();
+  const storedAmendments = await amendments();
+  assert.deepEqual(await f.read(tx => f.placement.forCard(tx, scope, card.id)), [topic]);
+  assert.equal((await addAmendment(imported, update)).status, "inserted");
+  assert.equal((await amendments()).length, 2);
+
+  const result = await undo(f.service, "first");
+  assert.deepEqual(await cardRow(), storedCard);
+  assert.deepEqual(await f.read(tx => f.documentCards.get(tx, scope, card.id)), before);
+  assert.deepEqual(await amendments(), storedAmendments);
+  assert.deepEqual(await f.read(tx => f.placement.forCard(tx, scope, card.id)), [topic]);
+  assert.deepEqual(await topicTitles(f, topic), { members: "Seed trays", list: "Seed trays", catalog: "Seed trays" });
+  assert.deepEqual([result.cardsDeleted, result.amendmentsDeleted], [0, 1]);
+});
+
+for (const sessionRefs of ["plain", "hashed"]) {
+  test(`undo preserves ${sessionRefs} core session forget across lineage rotation`, undoDbTest, async t => {
+    const f = await fixture(t, { sessionRefs });
+    const imported = importEvent("first", "workshop");
+    const other = importEvent("first", "garden");
+    const message = turn("bench", "The bench is made of oak.");
+    const control = turn("barrels", "The garden has two rain barrels.");
+    const memory = await captureMemory(f, imported, [message]);
+    await captureMemory(f, other, [control]);
+    const native = pluginEvent("native");
+    const note = turn("note", "The inventory sheet is on a clipboard.");
+    const survivor = await captureMemory(f, native, [note]);
+    await f.attach(survivor.id, imported, message);
+    assert.equal((await memoryRead(f, survivor.id)).status, "found");
+    await forgetSession(f, imported, sessionRefs);
+    const hidden = await memoryRead(f, survivor.id);
+    assert.deepEqual(hidden, { status: "not_found" });
+    assert.deepEqual(await countsIn(f.pool, ["core_suppression_facts", "capture_raw_fences", "suppressions"]), {
+      core_suppression_facts: 1, capture_raw_fences: 0, suppressions: 0,
+    });
+    assert.ok((await f.service.listRawMessages(scope, page)).items.every(row => row.sessionId !== imported.sessionId));
+
+    const result = await undo(f.service, "first");
+    const rotated = f.rotated();
+    const replay = await rotated.capture(importEvent("second", "workshop"), [message], [[message.content, message.content]]);
+    assert.ok(["done", "suppressed"].includes(replay.status), JSON.stringify(replay));
+    await assertSentenceAbsentFromStorage(f, message.content);
+    assert.deepEqual(await memoryRead(rotated, survivor.id), hidden);
+    assert.equal(await f.read(tx => f.memories.get(tx, scope, memory.id)), null);
+    assert.equal(result.eventsDeleted, sessionRefs === "plain" ? 1 : 0);
+    const { rows } = await f.pool.query(`SELECT event_id, raw_request, "window", raw_window_messages FROM capture_events
+      WHERE client = $1 AND starts_with(session_id, 'first:') ORDER BY event_id`, [client]);
+    const kept = sessionRefs === "plain" ? [[imported, message]] : [[other, control], [imported, message]];
+    assert.deepEqual(rows.map(({ event_id, raw_request, window, raw_window_messages }) =>
+      [event_id, raw_request.messages.map(({ id, content }) => [id, content]), window, raw_window_messages]),
+    kept.map(([event, item]) => [event.eventId, [[item.id, ""]], null, null]));
+    await captureMemory(rotated, importEvent("second", "garden"), [control]);
+  });
+}
+
+test("undo preserves the forgotten-source denial of a surviving memory and its topic title", undoDbTest, async t => {
+  const f = await fixture(t);
+  const imported = importEvent("first", "workshop");
+  const native = pluginEvent("native");
+  const text = "The hatch opens at eight each morning.";
+  const message = turn("hatch", text);
+  const note = turn("note", "The maintenance log is on the clipboard.");
+  const memory = await captureMemory(f, native, [note]);
+  assert.equal((await f.capture(imported, [message])).status, "done");
+  await f.attach(memory.id, imported, message);
+  const card = await f.importCard(imported, message, [memory]);
+  const topic = await f.placeCard(card, text);
+  const control = await f.putCard(f.card("control", "Workshop inventory", null));
+  await f.placeCards([control], [{ cardId: control.id, parentIds: [topic] }]);
+  assert.equal((await memoryRead(f, memory.id)).status, "found");
+  assert.equal((await topicTitles(f, topic)).catalog, text);
+
+  const forgotten = await captureMemory(f, pluginEvent("forgotten"), [turn("redact", text)]);
+  await f.forget(forgotten.id);
+  const hidden = await memoryRead(f, memory.id);
+  assert.deepEqual(hidden, { status: "not_found" });
+  const title = { members: null, list: null, catalog: null };
+  assert.deepEqual(await topicTitles(f, topic), title);
+  assert.deepEqual((await f.pool.query("SELECT tombstoned FROM document_cards WHERE id = $1", [card.id])).rows,
+    [{ tombstoned: true }]);
+  assert.deepEqual((await f.pool.query(`SELECT message_id FROM core_forgotten_sources
+    WHERE client = $1 AND session_id = $2`, [client, imported.sessionId])).rows, [{ message_id: message.id }]);
+  const receipts = async () => (await f.pool.query(`SELECT session_id, message_id, forgotten_at FROM core_memory_receipts
+    WHERE memory_id = $1 ORDER BY session_id`, [memory.id])).rows;
+  const beforeReceipts = await receipts();
+  assert.equal(beforeReceipts.length, 2);
+  assert.ok(beforeReceipts.every(receipt => receipt.forgotten_at === null));
+
+  const result = await undo(f.service, "first");
+  assert.deepEqual(await memoryRead(f, memory.id), hidden);
+  assert.deepEqual(await receipts(), beforeReceipts);
+  assert.deepEqual(await topicTitles(f, topic), title);
+  const { source } = await f.read(tx => f.memories.get(tx, scope, memory.id));
+  assert.deepEqual([source.client, source.sessionId], [native.client, native.sessionId]);
+  assert.equal(result.eventsDeleted, 1);
+  assert.equal(result.receiptsDeleted, 0);
+});
+
+for (const purge of [false, true]) {
+  test(`undo retires the title opened by a ${purge ? "tombstoned" : "forget-hidden"} import card`, undoDbTest, async t => {
+    const f = await fixture(t);
+    const imported = importEvent("first", "workshop");
+    const message = turn("bench", "The bench is made of oak.");
+    const memory = await captureMemory(f, pluginEvent("native"), [turn("note", "The inventory is on a clipboard.")]);
+    assert.equal((await f.capture(imported, [message])).status, "done");
+    const card = await f.importCard(imported, message, [memory]);
+    const title = "Oak workbench";
+    const topic = await f.placeCard(card, title);
+    const control = await f.putCard(f.card("control", "Workshop inventory", null, [memory]));
+    await f.placeCards([control], [{ cardId: control.id, parentIds: [topic] }]);
+    await forgetSession(f, imported, "plain");
+    await f.write(tx => f.documentCards.hideWhere(tx, scope, { session: imported }, "forget",
+      purge ? { purge: true } : { retainText: true }));
+    const storedCard = async () => (await f.pool.query("SELECT * FROM document_cards WHERE id = $1", [card.id])).rows;
+    const before = await storedCard();
+    assert.equal(before[0].hidden_reason, "forget");
+    assert.equal(before[0].tombstoned, purge);
+    assert.deepEqual(await topicTitles(f, topic), { members: title, list: title, catalog: title });
+
+    assert.equal((await undo(f.service, "first")).cardsDeleted, 0);
+    assert.deepEqual(await storedCard(), before);
+    assert.deepEqual(await topicTitles(f, topic), { members: null, list: null, catalog: null });
+  });
+}
+
+test("undo keeps a text forget made before the import", undoDbTest, async t => {
+  const f = await fixture(t, { captureCards: true });
+  const text = "The hatch opens at eight each morning.";
+  const original = await captureMemory(f, pluginEvent("native"), [turn("hatch", text)]);
+  await f.forget(original.id);
+  const state = async tables => Object.fromEntries(await Promise.all(tables.map(async table => {
+    const { rows } = await f.pool.query(`SELECT to_jsonb(t) AS state FROM ${quoteIdentifier(table)} t ORDER BY state`);
+    return [table, rows];
+  })));
+  const beforeImport = await state(forgetTables);
+  const imported = importEvent("first", "workshop");
+  const message = turn("imported-hatch", text);
+  const control = turn("control", "A separate inventory lists six clamps.");
+  const result = await f.capture(imported, [message, control], [[text, text], [control.content, control.content]]);
+  assert.equal(result.status, "done", result.code);
+  assert.deepEqual((await f.service.listRawMessages(scope, page)).items.map(({ content }) => content), [control.content]);
+  assert.deepEqual((await f.pool.query("SELECT text FROM memories")).rows, [{ text: control.content }]);
+  await assertSentenceAbsentFromStorage(f, text);
+  assert.deepEqual(await state(forgetTables), beforeImport);
+  const undoState = () => state([...forgetTables, "capture_raw_lineage"]);
+  const beforeUndo = await undoState();
+  const tombstones = async () => (await f.pool.query("SELECT * FROM core_memory_receipts WHERE forgotten_at IS NOT NULL")).rows;
+  const beforeTombstones = await tombstones();
+  assert.equal(beforeTombstones.length, 1);
+
+  assert.equal((await undo(f.service, "first")).rawDeleted, 1);
+  assert.deepEqual(await undoState(), beforeUndo);
+  assert.deepEqual(await tombstones(), beforeTombstones);
+  assert.deepEqual((await f.service.listRawMessages(scope, page)).items, []);
+  await assertSentenceAbsentFromStorage(f, text);
+});
 
 test("undo leaves another import of the same conversation intact", undoDbTest, async t => {
   const f = await fixture(t);
@@ -583,6 +771,20 @@ test("undo validates IDs and treats SQL wildcard characters as literal", undoDbT
   assert.equal((await undo(f.service, "literal_")).sessions, 1);
   const { rows } = await f.pool.query("SELECT client, session_id FROM capture_events ORDER BY client, session_id COLLATE \"C\"");
   assert.deepEqual(rows, [events[3], events[2], wrongClient].map(({ client, sessionId }) => ({ client, session_id: sessionId })));
+});
+
+test("undo matches only sessions with the import ID followed by a colon", undoDbTest, async t => {
+  const f = await fixture(t);
+  const expected = [importEvent("ab", "x"), { client, sessionId: "a", eventId: "a" }];
+  for (const event of [importEvent("a", "x"), ...expected]) {
+    assert.equal((await f.capture(event, [turn("note", "The inventory is on a clipboard.")])).status, "done");
+  }
+  const result = await undo(f.service, "a");
+  assert.deepEqual([result.sessions, result.rawDeleted, result.eventsDeleted], [1, 1, 1]);
+  for (const table of ["capture_events", "raw_messages"]) {
+    const { rows } = await f.pool.query(`SELECT session_id FROM ${quoteIdentifier(table)} ORDER BY session_id COLLATE "C"`);
+    assert.deepEqual(rows.map(({ session_id }) => session_id), expected.map(({ sessionId }) => sessionId).sort());
+  }
 });
 
 test("re-capturing a changed message in an import session changes the card body", undoDbTest, async t => {
