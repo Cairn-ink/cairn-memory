@@ -4,6 +4,8 @@ import { boundedText } from '../privacy/text.mjs';
 /** @import { NewPlacementTopic, PlacementItem, PlacementProposal } from './proposal.mjs' */
 /** @import { ClassificationCatalogItem } from './catalog.mjs' */
 
+export const REOFFERS = 1;
+
 /** @param {unknown} input @param {number} max @param {number} [min] */
 export function uniqueIds(input, max, min = 0) {
   if (!Array.isArray(input) || input.length < min || input.length > max) fail('invalid_input');

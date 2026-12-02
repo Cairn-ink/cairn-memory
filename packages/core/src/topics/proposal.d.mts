@@ -16,6 +16,7 @@ export interface PlacementProposal {
   items: PlacementItem[];
 }
 
+export const REOFFERS: 1;
 export function uniqueIds(input: unknown, max: number, min?: number): string[];
 export function memoryGuards(input: unknown, ids: readonly string[]): { memoryId: string; revision: number }[];
 export function placementTitle(input: unknown): string;

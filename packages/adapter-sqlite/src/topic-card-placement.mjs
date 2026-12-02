@@ -1,4 +1,4 @@
-import { CoreError, TOPIC_RETRYABLE_CODES, isErrorCode } from "@cairn-ink/core";
+import { CoreError, REOFFERS, TOPIC_RETRYABLE_CODES, isErrorCode } from "@cairn-ink/core";
 import { contextEpochs } from "./context-read-state.mjs";
 import { cardWhere, decodeCard, readCardGeneration, readCardRow } from "./document-card-rows.mjs";
 import { cardPlacementInput, placementArray, placementBatchLimit, validateLimit } from "./placement-input.mjs";
@@ -175,10 +175,13 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
         return rows.flatMap(row => {
           if (row.code !== null) {
             const [, failures, code] = String(row.code).split(":");
-            const eligible = isUnfiledRetry(row.code)
-              ? Number(row.attempts) < topicMaxAttempts && (code === undefined || retryable(code, Number(failures)))
-              : retryable(row.code, Number(row.attempts));
-            if (!eligible || (nowMs ??= now()) - Number(row.failed_at_ms) < topicRetryAfterMs) return [];
+            const unfiled = isUnfiledRetry(row.code);
+            const attempts = Number(row.attempts);
+            const eligible = unfiled
+              ? attempts < topicMaxAttempts && (code === undefined || retryable(code, Number(failures)))
+              : retryable(row.code, attempts);
+            const reopen = unfiled && code === undefined && attempts <= REOFFERS;
+            if (!eligible || (!reopen && (nowMs ??= now()) - Number(row.failed_at_ms) < topicRetryAfterMs)) return [];
           }
           return load(row) ?? [];
         });

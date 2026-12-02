@@ -1,5 +1,5 @@
 import {
-  CoreError, TOPIC_RETRYABLE_CODES, coalesceNewTopics, compareUtf8, hostedTopicListPage, hostedTopicMemberPage,
+  CoreError, REOFFERS, TOPIC_RETRYABLE_CODES, coalesceNewTopics, compareUtf8, hostedTopicListPage, hostedTopicMemberPage,
   isErrorCode, memoryGuards, placementProposal, placementTopic, titleKey, validHostedTopicId,
 } from "../../core/src/index.mjs";
 import { decodeCursor, encodeCursor, readUnfiledCursor, unfiledPage } from "../../core/src/retrieval/hosted-paging.mjs";
@@ -35,11 +35,16 @@ const currentCardMemberJoin = `JOIN card_placements p ON
   JOIN document_cards c ON (c.user_id, c.id, c.content_hash) = (ct.user_id, ct.card_id, ct.content_hash)
     AND c.scope_id = c.user_id AND ${LIVE_CARD}`;
 
-// Unfiled rows keep their outcome count in attempts. A failed retry uses code
-// for its independent count and error, and placed_at for its cooldown.
+// Card rows count completed unfiled attempts. Tagged memory rows count
+// remaining offers. A provider failure keeps its own count and error in code,
+// and its cooldown in placed_at.
 /** @param {string} alias */
-const unfiledFailureAttempts = alias => `CASE split_part(${alias}.code, ':', 1)
+const unfiledFailureAttempts = (alias, part = 1) => `CASE split_part(${alias}.code, ':', ${part})
   WHEN '1' THEN 1 WHEN '2' THEN 2 WHEN '3' THEN 3 ELSE 0 END`;
+const memoryReofferCode = "unfiled";
+/** @param {string} alias */
+const hasMemoryReoffer = alias => `(${alias}.status = 'unfiled' AND ${alias}.attempts > 0
+  AND split_part(${alias}.code, ':', 1) = '${memoryReofferCode}')`;
 
 // Restrict SQL to current personal rows. Suppression is evaluated by MemoryStore's matcher.
 /** @param {string} alias */
@@ -391,14 +396,22 @@ async function createTopics(query, owner, items, sources) {
 
 /**
  * @param {Query} query @param {string} owner @param {string} id @param {number} revision
- * @param {string[]} topicIds @param {string[]} retained @param {() => Date} placementTime
+ * @param {string[]} topicIds @param {string[]} retained @param {number} reoffers @param {() => Date} placementTime
  */
-async function replaceMemberships(query, owner, id, revision, topicIds, retained, placementTime) {
+async function replaceMemberships(query, owner, id, revision, topicIds, retained, reoffers, placementTime) {
   await query(`
-    INSERT INTO memory_placements (user_id, memory_id, memory_revision, status) VALUES ($1, $2, $3, $4)
+    INSERT INTO memory_placements (user_id, memory_id, memory_revision, status, attempts, code)
+    VALUES ($1, $2, $3, $4, $5, $6)
     ON CONFLICT (user_id, memory_id) DO UPDATE SET memory_revision = EXCLUDED.memory_revision,
-      status = EXCLUDED.status, code = NULL, attempts = 0, placed_at = EXCLUDED.placed_at`,
-  [owner, id, revision, topicIds.length ? "filed" : "unfiled"]);
+      status = EXCLUDED.status, attempts = EXCLUDED.attempts,
+      code = CASE WHEN EXCLUDED.attempts > 0 AND memory_placements.memory_revision = EXCLUDED.memory_revision
+        THEN CASE WHEN memory_placements.status = 'failed' AND memory_placements.code IS NOT NULL
+          THEN EXCLUDED.code || ':' || memory_placements.attempts::text || ':' || memory_placements.code
+          WHEN ${hasMemoryReoffer("memory_placements")} THEN memory_placements.code ELSE EXCLUDED.code END
+        ELSE EXCLUDED.code END,
+      placed_at = CASE WHEN EXCLUDED.attempts > 0 AND memory_placements.memory_revision = EXCLUDED.memory_revision
+        THEN memory_placements.placed_at ELSE EXCLUDED.placed_at END`,
+  [owner, id, revision, topicIds.length ? "filed" : "unfiled", reoffers, reoffers ? memoryReofferCode : null]);
   await query(`DELETE FROM memory_topics WHERE user_id = $1 AND memory_id = $2
     AND (memory_revision <> $3 OR NOT (topic_id = ANY($4::text[])))`, [owner, id, revision, topicIds]);
   const added = topicIds.filter((topicId) => !retained.includes(topicId));
@@ -614,7 +627,8 @@ export function createPostgresTopicStore({
         const facts = await hostedTopicFactParams(query, owner, visibility, false);
         const { rows: [row] } = await query(`WITH ${hostedTopicFactCtes}
           SELECT count(*) AS memory_count,
-            count(*) FILTER (WHERE p.memory_id IS NULL OR (p.status = 'failed' AND p.attempts < $5)) AS pending
+            count(*) FILTER (WHERE p.memory_id IS NULL OR (p.status = 'failed' AND p.attempts < $5)
+              OR (${hasMemoryReoffer("p")} AND (${unfiledFailureAttempts("p", 2)}) < $5)) AS pending
             FROM memories m ${hostedTopicReceiptJoin} ${currentPlacementJoin}
             WHERE m.user_id = $1 AND ${currentMemory("m")} AND ${passesHostedTopicFacts}`, [...facts, topicMaxAttempts]);
         return { memoryCount: Number(row.memory_count), pending: Number(row.pending) };
@@ -666,7 +680,9 @@ export function createPostgresTopicStore({
           FROM memories m ${currentPlacementJoin}
           WHERE m.user_id = $1 AND ${currentMemory("m")}
             AND (p.memory_id IS NULL OR (p.status = 'failed' AND p.code = ANY($2::text[])
-              AND p.attempts < $3 AND p.placed_at <= $4))
+              AND p.attempts < $3 AND p.placed_at <= $4)
+              OR (${hasMemoryReoffer("p")} AND (p.code = '${memoryReofferCode}' OR
+                (split_part(p.code, ':', 3) = ANY($2::text[]) AND (${unfiledFailureAttempts("p", 2)}) < $3 AND p.placed_at <= $4))))
             AND ($5::timestamptz IS NULL OR (m.created_at, m.id COLLATE "C") > ($5, $6::text))
           ORDER BY m.created_at, m.id COLLATE "C" LIMIT $7`,
         [owner, TOPIC_RETRYABLE_CODES, topicMaxAttempts, cutoff, after?.created_at_key ?? null, after?.id ?? null, size]), limit);
@@ -704,7 +720,7 @@ export function createPostgresTopicStore({
         const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
         const columns = visibility.candidateColumns([null]);
         const { rows: candidates } = await query(`
-          SELECT ${columns}, p.status, ARRAY(
+          SELECT ${columns}, p.status, CASE WHEN ${hasMemoryReoffer("p")} THEN p.attempts ELSE 0 END AS reoffers, ARRAY(
             SELECT mt.topic_id FROM memory_topics mt
             WHERE mt.user_id = m.user_id AND mt.memory_id = m.id AND mt.memory_revision = m.revision
           ) AS topic_ids
@@ -725,10 +741,12 @@ export function createPostgresTopicStore({
         for (const { memoryId, topicIds } of placed) {
           const before = existing.get(memoryId);
           const hasOutcome = before.status === "filed" || before.status === "unfiled";
+          const remaining = before.reoffers;
           const retained = before.status === "filed" ? before.topic_ids : [];
-          if (hasOutcome && retained.length === topicIds.length && topicIds.every((id) => retained.includes(id))) continue;
+          if (hasOutcome && !remaining && retained.length === topicIds.length && topicIds.every((id) => retained.includes(id))) continue;
+          const reoffers = topicIds.length ? 0 : hasOutcome ? Math.max(0, remaining - 1) : REOFFERS;
           if (retained.length || topicIds.length) changed = true;
-          await replaceMemberships(query, owner, memoryId, before.revision, topicIds, retained, () => placedAt ??= new Date(now()));
+          await replaceMemberships(query, owner, memoryId, before.revision, topicIds, retained, reoffers, () => placedAt ??= new Date(now()));
         }
         if (changed) await advanceIndex(query, owner, run);
         return { placed, createdTopics };
@@ -751,11 +769,17 @@ export function createPostgresTopicStore({
           SELECT m.user_id, m.id, m.revision, 'failed', $3, 1, $4
           FROM memories m WHERE m.user_id = $1 AND m.id = ANY($2::text[])
           ON CONFLICT (user_id, memory_id) DO UPDATE SET
-            memory_revision = EXCLUDED.memory_revision, code = EXCLUDED.code, placed_at = EXCLUDED.placed_at,
-            attempts = CASE WHEN memory_placements.memory_revision = EXCLUDED.memory_revision
-              THEN least(memory_placements.attempts + 1, 3) ELSE 1 END,
-            status = EXCLUDED.status
-          WHERE memory_placements.memory_revision <> EXCLUDED.memory_revision OR memory_placements.status = 'failed'`,
+            memory_revision = EXCLUDED.memory_revision, placed_at = EXCLUDED.placed_at,
+            status = CASE WHEN memory_placements.memory_revision = EXCLUDED.memory_revision AND ${hasMemoryReoffer("memory_placements")}
+              THEN 'unfiled' ELSE EXCLUDED.status END,
+            code = CASE WHEN memory_placements.memory_revision = EXCLUDED.memory_revision AND ${hasMemoryReoffer("memory_placements")}
+              THEN '${memoryReofferCode}:' || least((${unfiledFailureAttempts("memory_placements", 2)}) + 1, 3)::text || ':' || EXCLUDED.code
+              ELSE EXCLUDED.code END,
+            attempts = CASE WHEN memory_placements.memory_revision <> EXCLUDED.memory_revision THEN 1
+              WHEN ${hasMemoryReoffer("memory_placements")} THEN memory_placements.attempts
+              ELSE least(memory_placements.attempts + 1, 3) END
+          WHERE memory_placements.memory_revision <> EXCLUDED.memory_revision OR memory_placements.status = 'failed'
+            OR ${hasMemoryReoffer("memory_placements")}`,
         [owner, visibleIds, code, new Date(now())]);
       });
     },
@@ -967,14 +991,15 @@ export function createPostgresTopicStore({
           FROM document_cards c ${currentCardPlacementJoin}
           WHERE ${PERSONAL_CARD} AND ${LIVE_CARD}
             AND ($9::text[] IS NULL OR c.id = ANY($9::text[]))
-            AND (p.card_id IS NULL OR (p.attempts < $3 AND p.placed_at <= $4 AND (
+            AND (p.card_id IS NULL OR (p.attempts < $3 AND
+              (p.placed_at <= $4 OR (p.status = 'unfiled' AND p.code IS NULL AND p.attempts <= $10)) AND (
               (p.status = 'failed' AND p.code = ANY($2::text[])) OR
               (p.status = 'unfiled' AND (p.code IS NULL OR
                 (split_part(p.code, ':', 2) = ANY($2::text[]) AND (${unfiledFailureAttempts("p")}) < $3)))
             )))
             AND ($5::timestamptz IS NULL OR (COALESCE(p.status = 'unfiled', false), c.created_at, c.id COLLATE "C") > ($6::boolean, $5, $7::text))
           ORDER BY unfiled, c.created_at, c.id COLLATE "C" LIMIT $8`,
-        [owner, TOPIC_RETRYABLE_CODES, topicMaxAttempts, cutoff, after?.created_at_key ?? null, after?.unfiled ?? null, after?.id ?? null, size, ids]),
+        [owner, TOPIC_RETRYABLE_CODES, topicMaxAttempts, cutoff, after?.created_at_key ?? null, after?.unfiled ?? null, after?.id ?? null, size, ids, REOFFERS]),
         rows => visibleCardRows(query, owner, rows, "id", sources), limit);
         return rows.map(({ id, content_hash }) => ({ cardId: id, contentHash: content_hash,
           ...(sources && { titleSources: sources.get(id) ?? [] }) }));

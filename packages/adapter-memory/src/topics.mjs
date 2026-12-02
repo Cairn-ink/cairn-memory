@@ -1,5 +1,5 @@
 import {
-  CoreError, TOPIC_RETRYABLE_CODES, coalesceNewTopics, compareCatalogTopics, compareHostedTopicIds, compareHostedTopics,
+  CoreError, REOFFERS, TOPIC_RETRYABLE_CODES, coalesceNewTopics, compareCatalogTopics, compareHostedTopicIds, compareHostedTopics,
   compareSortKey, compareUnfiled, compareUtf8, hostedTopicListPage, hostedTopicMemberPage, isErrorCode,
   memoryGuards, placementProposal, placementTopic, readUnfiledCursor, titleKey, unfiledDigestInput, unfiledPage, uniqueIds,
   validHostedTopicId,
@@ -336,7 +336,8 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
           const row = current(id);
           if (!row) continue;
           memoryCount++;
-          if (scoped?.outcomes.get(id)?.revision === row.revision) continue;
+          const outcome = scoped?.outcomes.get(id);
+          if (outcome?.revision === row.revision && !outcome.reoffers) continue;
           const failure = scoped?.failures.get(id);
           if (failure?.revision !== row.revision || failure.attempts < topicMaxAttempts) pending++;
         }
@@ -380,7 +381,8 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         return [...(state.rows.get(namespace)?.values() ?? [])]
           .map(({ row }) => row)
           .filter(({ id, revision }) => {
-            if (!current(id) || scoped?.outcomes.get(id)?.revision === revision) return false;
+            const outcome = scoped?.outcomes.get(id);
+            if (!current(id) || (outcome?.revision === revision && !outcome.reoffers)) return false;
             const failure = scoped?.failures.get(id);
             return failure?.revision !== revision || mayRetry(failure, () => nowMs ??= now());
           })
@@ -412,8 +414,9 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
             const outcome = scoped?.cardOutcomes.get(card.id);
             if (outcome?.contentHash === card.contentHash) {
               const { unfiled } = outcome;
-              return cardOutcomeStatus(outcome) === "unfiled" && (unfiled?.attempts ?? 0) < topicMaxAttempts &&
-                (nowMs ??= now()) - (unfiled?.placedAtMs ?? createdAtMs) >= topicRetryAfterMs
+              const attempts = unfiled?.attempts ?? 0;
+              return cardOutcomeStatus(outcome) === "unfiled" && attempts < topicMaxAttempts &&
+                (attempts <= REOFFERS || (nowMs ??= now()) - (unfiled?.placedAtMs ?? createdAtMs) >= topicRetryAfterMs)
                 ? [{ card, createdAtMs, retry: 1 }] : [];
             }
             return [{ card, createdAtMs, retry: 0 }];
@@ -480,7 +483,9 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
           for (const { memoryId, topicIds } of placed) {
             const revision = /** @type {number} */ (revisions.get(memoryId));
             const before = previous?.outcomes.get(memoryId);
-            if (before?.revision === revision && before.memberships.size === topicIds.length &&
+            const sameRevision = before?.revision === revision;
+            const remaining = sameRevision ? before.reoffers ?? 0 : 0;
+            if (sameRevision && !remaining && before.memberships.size === topicIds.length &&
                 topicIds.every((id) => before.memberships.has(id))) continue;
 
             const memberships = new Map();
@@ -489,7 +494,8 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
               memberships.set(id, previousTime ?? readPlacementTime());
             }
             if (topicIds.length || (before?.revision === revision && before.memberships.size)) changed = true;
-            updates.set(memoryId, { revision, memberships });
+            const reoffers = topicIds.length ? 0 : sameRevision ? Math.max(0, remaining - 1) : REOFFERS;
+            updates.set(memoryId, { revision, memberships, ...(reoffers > 0 && { reoffers }) });
           }
 
           if (changed || updates.size) {
