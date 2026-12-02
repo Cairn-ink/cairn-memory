@@ -514,14 +514,24 @@ export function createPostgresTopicStore({
       if (!sqlText(topicId)) return { items: [], nextCursor: null };
       const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
       const columns = visibility.candidateColumns([null]);
-      if ("finish" in page || !readFileableCards) {
-        const rows = await visiblePage(visibility, owner, (after, size) => query(`
-          WITH child_topics AS (
+      const childTopics = `child_topics AS (
             SELECT t.id FROM topics t WHERE t.user_id = $1 AND t.id = $2 AND t.level = 1
             UNION ALL
             SELECT e.child_id FROM topics t JOIN topic_edges e ON e.user_id = t.user_id AND e.parent_id = t.id
             WHERE t.user_id = $1 AND t.id = $2 AND t.level = 2
-          ), current_members AS (
+          )`;
+      /** @param {boolean} hasMembers @returns {Promise<TopicMemberPage["topic"]>} */
+      async function header(hasMembers) {
+        const sources = hasMembers ? await visibleTitleSources(query, owner, visibility, [topicId]) : [];
+        const { rows: [row] } = await query(`
+          SELECT t.id, t.level, ${hasMembers ? visibleTopicTitle("$3") : "NULL"} AS title FROM topics t
+          WHERE t.user_id = $1 AND t.id = $2`, hasMembers ? [owner, topicId, sources] : [owner, topicId]);
+        return row && { id: row.id, level: row.level === 1 ? "L1" : "L2", title: row.title };
+      }
+      if ("finish" in page || !readFileableCards) {
+        /** @type {Parameters<typeof filteredPage>[0]} */
+        const loadMemories = (after, size) => query(`
+          WITH ${childTopics}, current_members AS (
             SELECT mt.memory_id, max(mt.placed_at) AS placed_at
             FROM child_topics c JOIN memory_topics mt ON mt.topic_id = c.id ${currentMemberJoin}
             WHERE mt.user_id = $1 AND ${currentMemory("m")} GROUP BY mt.memory_id
@@ -532,30 +542,37 @@ export function createPostgresTopicStore({
             ? "(extract(epoch FROM c.placed_at) * 1000000, c.memory_id) < ($3::bigint, $4::text)"
             : `(c.placed_at, c.memory_id COLLATE "C") < (${timestampUs("$3")}, $4::text)`})
           ORDER BY ${hosted ? hostedNewestFirst : newestFirst} LIMIT $5`,
-        [owner, topicId, after?.placed_at_us ?? null, after?.memory_id ?? null, size]), limit + 1, "offset" in page ? page.offset : 0,
+        [owner, topicId, after?.placed_at_us ?? null, after?.memory_id ?? null, size]);
+        const rows = await visiblePage(visibility, owner, loadMemories, limit + 1, "offset" in page ? page.offset : 0,
         after && { placed_at_us: after.placedAtUs.toString(), memory_id: after.id });
+        let hasMembers = rows.length > 0 || (cursor !== null &&
+          (await visiblePage(visibility, owner, loadMemories, 1)).length > 0);
         if ("finish" in page) {
-          const sources = await visibleTitleSources(query, owner, visibility, [topicId]);
-          const { rows: [header] } = await query(`
-            SELECT t.id, t.level, ${visibleTopicTitle("$3")} AS title FROM topics t
-            WHERE t.user_id = $1 AND t.id = $2`, [owner, topicId, sources]);
-          /** @type {HostedTopicMemberPage["topic"]} */
-          const topic = { id: header.id, level: header.level === 1 ? "L1" : "L2", title: header.title };
+          if (!hasMembers && readFileableCards) {
+            const cards = await filteredPage((after, size) => query(`
+              WITH ${childTopics}
+              SELECT ct.card_id AS id, ct.content_hash
+              FROM child_topics child JOIN card_topics ct ON ct.topic_id = child.id ${currentCardMemberJoin}
+              WHERE ct.user_id = $1 AND ($3::text IS NULL OR ct.card_id COLLATE "C" > $3)
+              GROUP BY ct.card_id, ct.content_hash ORDER BY ct.card_id COLLATE "C" LIMIT $4`,
+            [owner, topicId, after?.id ?? null, size]), rows => visibleCardRows(query, owner, rows), 1);
+            hasMembers = cards.length > 0;
+          }
+          const topic = await header(hasMembers);
+          if (!topic) throw new CoreError("not_found");
           const { items, nextCursor } = page.finish(rows.map(row => ({
             id: row.memory_id, placedAtUs: BigInt(row.placed_at_us),
           })));
           return { topic, items: items.map(member => ({ kind: "memory", ...member })), nextCursor };
         }
         const { items, nextCursor } = page.slice(rows);
-        return { items: items.map((row) => ({ kind: "memory", id: row.memory_id, placedAtUs: BigInt(row.placed_at_us) })), nextCursor };
+        const topic = await header(hasMembers);
+        return { ...(topic && { topic }),
+          items: items.map((row) => ({ kind: "memory", id: row.memory_id, placedAtUs: BigInt(row.placed_at_us) })), nextCursor };
       }
-      const rows = await filteredPage((after, size) => query(`
-        WITH child_topics AS (
-          SELECT t.id FROM topics t WHERE t.user_id = $1 AND t.id = $2 AND t.level = 1
-          UNION ALL
-          SELECT e.child_id FROM topics t JOIN topic_edges e ON e.user_id = t.user_id AND e.parent_id = t.id
-          WHERE t.user_id = $1 AND t.id = $2 AND t.level = 2
-        ), current_members AS (
+      /** @type {Parameters<typeof filteredPage>[0]} */
+      const loadMembers = (after, size) => query(`
+        WITH ${childTopics}, current_members AS (
           SELECT mt.memory_id AS member_id, max(mt.placed_at) AS placed_at, 'memory' AS member_kind, NULL::text AS content_hash
           FROM child_topics c JOIN memory_topics mt ON mt.topic_id = c.id ${currentMemberJoin}
           WHERE mt.user_id = $1 AND ${currentMemory("m")} GROUP BY mt.memory_id
@@ -570,14 +587,20 @@ export function createPostgresTopicStore({
         WHERE ($3::bigint IS NULL OR (c.placed_at, c.member_id COLLATE "C", c.member_kind COLLATE "C") <
           (${timestampUs("$3")}, $4::text, $5::text))
         ORDER BY ${mixedNewestFirst} LIMIT $6`,
-      [owner, topicId, after?.placed_at_us ?? null, after?.member_id ?? null, after?.member_kind ?? null, size]), async rows => {
+      [owner, topicId, after?.placed_at_us ?? null, after?.member_id ?? null, after?.member_kind ?? null, size]);
+      /** @type {Parameters<typeof filteredPage>[1]} */
+      const filterMembers = async rows => {
         const memories = await visibleRows(visibility, owner, rows.filter(row => row.member_kind === "memory"));
         const cards = await visibleCardRows(query, owner, rows.filter(row => row.member_kind === "card"), "member_id");
         const visible = new Set([...memories, ...cards]);
         return rows.filter(row => visible.has(row));
-      }, limit + 1, page.offset);
+      };
+      const rows = await filteredPage(loadMembers, filterMembers, limit + 1, page.offset);
       const { items, nextCursor } = page.slice(rows);
-      return { items: items.map(row => ({ kind: row.member_kind, id: row.member_id, placedAtUs: BigInt(row.placed_at_us) })), nextCursor };
+      const topic = await header(rows.length > 0 ||
+        (page.offset > 0 && (await filteredPage(loadMembers, filterMembers, 1)).length > 0));
+      return { ...(topic && { topic }),
+        items: items.map(row => ({ kind: row.member_kind, id: row.member_id, placedAtUs: BigInt(row.placed_at_us) })), nextCursor };
     });
   }
 
@@ -973,15 +996,17 @@ export function createPostgresTopicStore({
             for (const { id: memoryId, revision } of live) sources.set(memoryId, revision);
           }
         }
-        const { createdTopics, topicIds } = await createTopics(query, owner, items, sources);
-        const placed = items.map(item => ({ cardId: item.cardId, topicIds: topicIds(item) }));
-
         const { rows } = await query(`
           SELECT p.card_id, p.content_hash, p.status, p.code, p.attempts, ARRAY(
             SELECT ct.topic_id FROM card_topics ct
             WHERE (ct.user_id, ct.card_id, ct.content_hash) = (p.user_id, p.card_id, p.content_hash)
           ) AS topic_ids
           FROM card_placements p WHERE p.user_id = $1 AND p.card_id = ANY($2::text[])`, [owner, ids]);
+        if (rows.some(row => row.code === "dropped" && row.content_hash === hashes.get(row.card_id))) {
+          throw new CoreError("revision_conflict");
+        }
+        const { createdTopics, topicIds } = await createTopics(query, owner, items, sources);
+        const placed = items.map(item => ({ cardId: item.cardId, topicIds: topicIds(item) }));
         const current = new Map(rows.map(row => [row.card_id, row]));
         let changed = createdTopics.length > 0;
         /** @type {Date | undefined} */
@@ -992,7 +1017,7 @@ export function createPostgresTopicStore({
           const before = prior?.content_hash === hash ? prior : undefined;
           const status = topicIds.length ? "filed" : "unfiled";
           const attempts = before && before.status !== "failed" ? before.attempts : 0;
-          if (status === "unfiled" && (attempts >= topicMaxAttempts || before?.code === "dropped")) {
+          if (status === "unfiled" && attempts >= topicMaxAttempts) {
             throw new CoreError("revision_conflict");
           }
           const retained = before?.status === "filed" ? before.topic_ids : [];

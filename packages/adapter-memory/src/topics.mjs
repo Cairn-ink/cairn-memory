@@ -284,35 +284,37 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
       const state = getState();
       const scoped = state.topics.get(namespace);
       const topic = scoped?.topics.get(topicId);
+      const selection = { owner: tx.owner, namespace };
+      const { current, topic: visibleTopic } = view(state, tx.owner, namespace);
+      const children = scoped && topic ? memberTopics(scoped, topic) : [];
+      /** @param {string} id @param {Outcome} outcome */
+      const memoryVisible = (id, outcome) => current(id)?.revision === outcome.revision;
+      async function cardRows() {
+        if (!flags.documentCards || !scoped || !children.length) return [];
+        const cards = await visibleFiledCards(tx, state, selection, scoped);
+        return visibleMembers(scoped.cardOutcomes, children, id => cards.has(id));
+      }
       if (hosted) {
         if (!validHostedTopicId(topicId) || !scoped || !topic) throw new CoreError("not_found");
-        const page = hostedTopicMemberPage(query, { owner: tx.owner, namespace }, topicId, state.indexRevision);
-        const { current, topic: visibleTopic } = view(state, tx.owner, namespace);
-        const children = memberTopics(scoped, topic);
-        const rows = visibleMembers(scoped.outcomes, children,
-          (id, outcome) => current(id)?.revision === outcome.revision, hostedNewestFirst)
+        const page = hostedTopicMemberPage(query, selection, topicId, state.indexRevision);
+        const rows = visibleMembers(scoped.outcomes, children, memoryVisible, hostedNewestFirst)
           .map(({ id, updatedAtUs }) => ({ id, placedAtUs: updatedAtUs }));
         const { id, level, title } = visibleTopic(topic);
         const { items, nextCursor } = page.seek(rows);
-        return { topic: { id, level, title }, items: items.map(member => ({ kind: "memory", ...member })), nextCursor };
+        const hasMembers = rows.length > 0 || (title !== null && (await cardRows()).length > 0);
+        return { topic: { id, level, title: hasMembers ? title : null },
+          items: items.map(member => ({ kind: "memory", ...member })), nextCursor };
       }
-      /** @type {Array<Member & {kind: "memory" | "card"}>} */
-      const rows = [];
-      if (scoped && topic) {
-        const { current } = view(state, tx.owner, namespace);
-        const children = memberTopics(scoped, topic);
-        const memories = visibleMembers(scoped.outcomes, children, (id, outcome) => current(id)?.revision === outcome.revision);
-        for (const memory of memories) rows.push({ ...memory, kind: "memory" });
-        if (flags.documentCards) {
-          const cards = await visibleFiledCards(tx, state, { owner: tx.owner, namespace }, scoped);
-          for (const card of visibleMembers(scoped.cardOutcomes, children, (id) => cards.has(id))) {
-            rows.push({ ...card, kind: "card" });
-          }
-          rows.sort((a, b) => newestFirst(a, b) || compareUtf8(b.kind, a.kind));
-        }
-      }
-      const result = page(rows, query, { owner: tx.owner, namespace }, "members", topicId, state.indexRevision);
-      return { ...result, items: result.items.map(({ kind, id, updatedAtUs }) => ({ kind, id, placedAtUs: updatedAtUs })) };
+      const memories = scoped && topic
+        ? visibleMembers(scoped.outcomes, children, memoryVisible) : [];
+      const cards = await cardRows();
+      const rows = [...memories.map(memory => ({ ...memory, kind: /** @type {const} */ ("memory") })),
+        ...cards.map(card => ({ ...card, kind: /** @type {const} */ ("card") }))];
+      if (cards.length) rows.sort((a, b) => newestFirst(a, b) || compareUtf8(b.kind, a.kind));
+      const result = page(rows, query, selection, "members", topicId, state.indexRevision);
+      const header = topic ? { id: topic.id, level: topic.level, title: rows.length ? visibleTopic(topic).title : null } : undefined;
+      return { ...result, ...(header && { topic: header }),
+        items: result.items.map(({ kind, id, updatedAtUs }) => ({ kind, id, placedAtUs: updatedAtUs })) };
     });
   }
 
@@ -551,6 +553,8 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
           /** @type {Map<string, StoredTopic["sources"][number]>} */
           const sources = new Map();
           for (const [id, hash] of hashes) {
+            const outcome = previous?.cardOutcomes.get(id);
+            if (outcome?.contentHash === hash && outcome.status === "dropped") throw new CoreError("revision_conflict");
             const card = await visibleCardAt(tx, state, selection, id, hash, current, check);
             if (!card) throw new CoreError("revision_conflict");
             if (!opensTopics) continue;
@@ -580,7 +584,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
             const existing = before?.memberships;
             if (topicIds.length && existing?.size === topicIds.length && topicIds.every((id) => existing.has(id))) continue;
             const attempts = before?.unfiled?.attempts ?? 0;
-            if (!topicIds.length && (attempts >= topicMaxAttempts || before?.status === "dropped")) {
+            if (!topicIds.length && attempts >= topicMaxAttempts) {
               throw new CoreError("revision_conflict");
             }
             const memberships = new Map(topicIds.map((id) => [id, existing?.get(id) ?? (placedAtUs ??= writeTime(readClock()).updatedAtUs)]));

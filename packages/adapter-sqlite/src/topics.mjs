@@ -216,38 +216,36 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
    * @param {TopicPage & {projection?: "hosted"}} query */
   async function members(tx, callerScope, topicId, query) {
     const snapshot = await access(tx, callerScope, {}, (db, scope) => {
-      if (query.projection === "hosted") {
+      const hosted = query.projection === "hosted";
+      if (hosted) {
         if (scope.namespace !== null) throw new CoreError("capability_unavailable");
         if (!validHostedTopicId(topicId) || !db.prepare(`SELECT 1 FROM cairn_topics WHERE ${exactScope} AND id = ?`)
           .get(...scopeKey(scope), topicId)) throw new CoreError("not_found");
-        const page = hostedTopicMemberPage(query, scope, topicId, index.start(db, tx));
-        const visible = visibility(db, scope);
-        const catalog = catalogTopics(db, scope, visible);
-        const topic = catalog.find(({ id }) => id === topicId);
-        if (!topic) throw new CoreError("internal_error");
-        const { id, level, title } = topic;
-        const rows = topicMembers(topic, catalog, membersByTopic(db, scope, visible), true);
-        const { items, nextCursor } = page.seek(rows);
-        return { hostedPage: { topic: { id, level, title }, items: items.map(member => ({
-          kind: /** @type {const} */ ("memory"), ...member,
-        })), nextCursor } };
       }
+      const revision = index.start(db, tx);
+      const seek = hosted ? hostedTopicMemberPage(query, scope, topicId, revision) : null;
       const visible = visibility(db, scope);
       const catalog = catalogTopics(db, scope, visible);
       const topic = catalog.find(({ id }) => id === topicId);
-      const memories = topic ? topicMembers(topic, catalog, membersByTopic(db, scope, visible)) : [];
-      return { catalog, topic, memories, cards: topic && cardVisibility && cardTopicMembers(db, scope, cardVisibility),
-        scope, revision: index.start(db, tx) };
+      const memories = topic ? topicMembers(topic, catalog, membersByTopic(db, scope, visible), hosted) : [];
+      const cards = topic && cardVisibility && (!hosted || (!memories.length && topic.title !== null))
+        ? cardTopicMembers(db, scope, cardVisibility) : undefined;
+      return { catalog, topic, memories, cards, seek, scope, revision };
     });
-    if (snapshot.hostedPage) return snapshot.hostedPage;
-    const { catalog, topic, memories, cards, scope, revision } = snapshot;
+    const { catalog, topic, memories, cards, seek, scope, revision } = snapshot;
     const cardMembers = cards && topic && cardVisibility
       ? topicMembers(topic, catalog, await visibleCardTopicMembers(cards, cardVisibility)) : [];
+    const header = topic && { id: topic.id, level: topic.level, title: memories.length || cardMembers.length ? topic.title : null };
+    if (seek) {
+      if (!header) throw new CoreError("internal_error");
+      const { items, nextCursor } = seek.seek(memories);
+      return { topic: header, items: items.map(member => ({ kind: /** @type {const} */ ("memory"), ...member })), nextCursor };
+    }
     const members = [...memories.map(member => ({ kind: /** @type {const} */ ("memory"), ...member })),
       ...cardMembers.map(member => ({ kind: /** @type {const} */ ("card"), ...member }))];
     if (cardMembers.length) members.sort((a, b) => compareSortKey(b.placedAtUs, a.placedAtUs) ||
       compareUtf8(b.id, a.id) || compareUtf8(b.kind, a.kind));
-    return topicPage(members, query, scope, "members", topicId, revision);
+    return { ...topicPage(members, query, scope, "members", topicId, revision), ...(header && { topic: header }) };
   }
 
   return {
@@ -508,7 +506,6 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
     ...(cardVisibility && createTopicCardPlacement(port, index, cardVisibility, now, options, {
       catalog: (db, scope) => catalogTopics(db, scope, visibility(db, scope)),
       create(db, scope, items, cards) {
-        checkTopicParents(db, scope, items);
         /** @type {Map<string, {memoryId: string, revision: number}>} */
         const sources = new Map();
         if (items.some(({ newL1 }) => newL1)) {
@@ -519,6 +516,7 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
             for (const { id: memoryId, revision } of live) sources.set(memoryId, { memoryId, revision });
           }
         }
+        checkTopicParents(db, scope, items);
         const result = createTopics(db, scope, items, [...sources.values()]);
         bumpTopics(db, scope, result.createdTopics, new Set());
         return result;

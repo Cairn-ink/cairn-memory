@@ -1,10 +1,11 @@
-import { placePendingCards } from "@cairn-ink/core";
+import { placePendingCards, placePendingCardsBatch } from "@cairn-ink/core";
 import { check, equal, rejects, row } from "./support.mjs";
 
 /** @import { CardPlacementProposal, SourceLessDocumentCardRecord, TopicCardGuard, Tx } from "@cairn-ink/core/ports" */
 /** @import { CaseContext, ConformanceCase } from "./index.d.mts" */
 
 const page = { cursor: null, limit: 100 };
+const hostedPage = /** @type {const} */ ({ ...page, projection: "hosted" });
 const hour = 3_600_000;
 
 /** @param {CaseContext} ctx */
@@ -32,6 +33,8 @@ function fixture(ctx) {
     topicsFor: id => read(tx => placement.forCard(tx, scope, id)),
     /** @param {string} id */
     members: id => read(tx => placement.members(tx, scope, id, page)),
+    /** @param {string} id */
+    hostedMembers: id => read(tx => placement.members(tx, scope, id, hostedPage)),
     /** @param {string} id @param {string} [body] @param {SourceLessDocumentCardRecord["sourceMemories"]} [sourceMemories] */
     async card(id, body = "Document " + id, sourceMemories = []) {
       const contentHash = await ctx.hash(body);
@@ -217,6 +220,7 @@ export const TOPIC_CARD_CREATION_CASES = [
       item(other.cardId),
     ]);
     await store.apply([observer], [{ cardId: observer.cardId, parentIds: [child.id] }]);
+    equal((await store.hostedMembers(child.id)).topic.title, child.title, "A visible card preserves the hosted header title");
     const before = (await store.catalog()).indexRevision;
     await store.forget(removed.id);
     const catalog = await store.catalog();
@@ -225,6 +229,7 @@ export const TOPIC_CARD_CREATION_CASES = [
       equal(items.map(({ id, title }) => [id, title]), [[child.id, null], [parent.id, null]], "Both titles must be hidden");
     }
     equal(await store.topicsFor(observer.cardId), [child.id], "An unrelated card's membership is retained");
+    equal((await store.hostedMembers(child.id)).topic.title, null, "A forgotten source masks the hosted title despite a visible card");
     const annotations = await read(tx => placement.forCards?.(tx, scope, [observer.cardId]) ?? Promise.resolve(undefined));
     if (annotations) equal(annotations, [{ cardId: observer.cardId, topics: [{ id: child.id, title: null }] }],
       "Card annotations use the same title masking");
@@ -342,6 +347,16 @@ export const TOPIC_CARD_CREATION_CASES = [
     ]), "invalid_ref");
     equal(await store.catalog(), before, "The mixed batch leaves the catalog unchanged");
   }),
+  cardCase(38, "a source-less card fails its guard before an absent L2 is checked", async ctx => {
+    const store = fixture(ctx);
+    const card = await store.card("source-less");
+    const before = await store.catalog();
+    await rejects(() => store.apply([card], [
+      item(card.cardId, { title: "Unproven guide", parentL2Ids: ["absent-topic"] }),
+    ]), "revision_conflict");
+    equal(await store.catalog(), before, "The rejected proposal does not open a topic");
+    equal(await store.pending(), [card], "The card is still pending");
+  }),
   .../** @type {const} */ (["hide", "revise"]).map((change, index) =>
     cardCase(36 + index, `a card-opened title retires when its memory source is subject to ${change}`, async ctx => {
       const store = fixture(ctx);
@@ -361,4 +376,94 @@ export const TOPIC_CARD_CREATION_CASES = [
       equal(after.items, [{ ...child, title: null }], "The noncurrent title is masked");
       check(after.indexRevision > before.indexRevision, "The index advances when title visibility changes");
     })),
+  cardCase(39, "member headers mask empty topics after card deletion or memory forget", async ctx => {
+    const store = fixture(ctx);
+    const { scope, read, write, placement } = store;
+    const { documentCards, memories } = ctx.adapter;
+    check(documentCards?.purgeById, "Card deletion is required");
+    const purgeById = documentCards.purgeById.bind(documentCards);
+    const source = await store.memory("Source survives card deletion");
+    const card = await store.card("sole-member", undefined, [source]);
+    const { createdTopics: [opened] } = await store.apply([card], [item(card.cardId, { title: "Guide", parentL2Ids: [] })]);
+    const topic = { id: opened.id, level: opened.level, title: opened.title };
+    equal(await store.hostedMembers(opened.id), { topic, items: [], nextCursor: null },
+      "A card-only topic has a visible title in the memory-only projection");
+    await write(tx => purgeById(tx, scope, card.cardId, "forget"));
+    equal(await read(tx => documentCards.get(tx, scope, card.cardId)), null, "The opening card was deleted");
+    equal((await read(tx => memories.get(tx, scope, source.id)))?.revision, source.revision, "The source remains current");
+    equal(await read(tx => placement.forMemory(tx, scope, source.id)), [], "The source was never filed");
+    equal((await store.catalog()).items.find(({ id }) => id === opened.id), opened,
+      "The surviving source still authorizes the catalog title");
+    for (const members of [store.hostedMembers, store.members]) {
+      equal(await members(opened.id), { topic: { ...topic, title: null }, items: [], nextCursor: null },
+        "The deleted card leaves an empty header with no title");
+    }
+
+    const memory = await store.memory("The sole memory member");
+    const { indexRevision } = await store.catalog();
+    const { createdTopics: [control] } = await write(tx => placement.applyPlacement(tx, scope, {
+      indexRevision, memoryRevisions: [{ memoryId: memory.id, revision: memory.revision }],
+    }, { items: [{ memoryId: memory.id, parentIds: [], newL1: { title: "Memory topic", parentL2Ids: [] } }] }));
+    await store.forget(memory.id);
+    for (const members of [store.hostedMembers, store.members]) {
+      equal(await members(control.id), {
+        topic: { id: control.id, level: control.level, title: null }, items: [], nextCursor: null,
+      }, "The same rule covers a memory-opened topic after its last member is forgotten");
+    }
+  }),
+  cardCase(40, "an apply based on a pending card cannot undo a same-hash drop", async ctx => {
+    const { advanceClock } = ctx.harness;
+    check(advanceClock, "A controllable clock is required");
+    const store = fixture(ctx);
+    const { scope, placement, write } = store;
+    const card = await store.sourcedCard("dropped");
+    const before = await store.catalog();
+    const guard = { indexRevision: before.indexRevision, cards: await store.pending() };
+    equal(guard.cards, [card], "The worker held the pending guard before the drop");
+    equal(await store.drop(card.cardId), { dropped: 0 }, "Dropping a pending card records the drop without memberships");
+    await rejects(() => write(tx => placement.applyCardPlacement(tx, scope, guard, {
+      items: [item(card.cardId, { title: "Must stay closed", parentL2Ids: [] })],
+    })), "revision_conflict");
+    equal(await store.catalog(), before, "No topic opened or index revision advanced");
+    equal(await store.topicsFor(card.cardId), [], "No membership was written");
+    await rejects(() => store.apply([card], [item(card.cardId)]), "revision_conflict");
+    await advanceClock(hour);
+    equal(await store.pending(), [], "The drop marker still keeps the hash closed");
+  }),
+  cardCase(41, "an apply conflict leaves the losing worker's healthy batchmate due", async ctx => {
+    const { advanceClock } = ctx.harness;
+    const { documentCards } = ctx.adapter;
+    check(advanceClock && documentCards, "A controllable clock and cards are required");
+    const store = fixture(ctx);
+    const a = await store.card("a");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await store.apply([a], [item(a.cardId)]);
+      await advanceClock(hour);
+    }
+    const b = await store.card("b");
+    const options = { ...ctx.adapter, scope: store.scope, placement: store.placement, documentCards };
+    const place = ctx.harness.placePendingCardsBatch ?? placePendingCardsBatch;
+    /** @param {Parameters<Parameters<typeof placePendingCardsBatch>[0]["classify"]>[0]} snapshot */
+    async function unfiled({ cards }) {
+      equal(cards.map(({ cardId, contentHash }) => ({ cardId, contentHash })), [b, a],
+        "Both workers classify the same two cards");
+      return { items: cards.map(({ cardId }) => item(cardId)) };
+    }
+    const loser = await place({ ...options, async classify(snapshot) {
+      const proposal = await unfiled(snapshot);
+      const winner = await place({ ...options, classify: unfiled });
+      equal(winner, { status: "applied", placed: [{ cardId: b.cardId, topicIds: [] }, { cardId: a.cardId, topicIds: [] }],
+        createdTopics: [] }, "The winner uses A's last slot and B's first");
+      return proposal;
+    } });
+    check(loser.status === "failed" && loser.error.code === "revision_conflict", "The loser encounters A's cap at apply");
+    equal(await store.pending(), [], "B still observes the winner's retry delay");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await advanceClock(hour);
+      equal(await store.pending(), [b], "B is due with its remaining budget and A stays capped");
+      await store.apply([b], [item(b.cardId)]);
+    }
+    await advanceClock(hour);
+    equal(await store.pending(), [], "B exhausts its budget after exactly two more outcomes");
+  }),
 ];

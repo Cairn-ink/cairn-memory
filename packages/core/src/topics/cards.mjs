@@ -144,7 +144,7 @@ async function runPendingCards({
   let hashesChanged = false;
   /** @type {TopicCardGuard[]} */
   let newlyExcluded = [];
-  const indexMovedErrors = new WeakSet();
+  const staleBatchErrors = new WeakSet();
   const validateFresh = async () => {
     const conflict = await uow.run(owner, { readOnly: true }, async (tx) => {
       const cards = await readCards(tx, basedOn.cards);
@@ -157,7 +157,7 @@ async function runPendingCards({
     });
     if (conflict) {
       const error = new CoreError(conflict);
-      if (conflict === 'topic_index_moved') indexMovedErrors.add(error);
+      if (conflict === 'topic_index_moved') staleBatchErrors.add(error);
       throw error;
     }
   };
@@ -168,7 +168,9 @@ async function runPendingCards({
       try {
         return await placement.applyCardPlacement(tx, scope, basedOn, proposal);
       } catch (error) {
-        if (isCoreError(error) && error.code === 'topic_index_moved') indexMovedErrors.add(error);
+        if (isCoreError(error) && (error.code === 'topic_index_moved' || error.code === 'revision_conflict')) {
+          staleBatchErrors.add(error);
+        }
         throw error;
       }
     });
@@ -187,7 +189,7 @@ async function runPendingCards({
             const ids = cards.map(({ id }) => id);
             const excluded = ids.filter((id) => !visible.has(id));
             if (excluded.length) return placement.markCardsFailed(tx, scope, excluded, 'source_excluded');
-            if (indexMovedErrors.has(error)) return;
+            if (staleBatchErrors.has(error)) return;
             await placement.markCardsFailed(tx, scope, ids, code);
           });
         }

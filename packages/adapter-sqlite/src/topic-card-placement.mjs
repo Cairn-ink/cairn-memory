@@ -204,10 +204,12 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
         if (indexRevision !== index.current(db, tx)) throw new CoreError("topic_index_moved");
         if (verified.includes(false) || version !== visibilityStamp(db, scope)) throw new CoreError("revision_conflict");
         const keys = scopeKey(scope);
+        const retry = retryRows(db);
+        const priorRetries = evidence.map(({ card }) => retry.read.get(...keys, card.id, card.contentHash));
+        if (priorRetries.some(row => row?.code === droppedCode)) throw new CoreError("revision_conflict");
         const { createdTopics, topicIds } = create(db, scope, items, evidence.map(({ card }) => card));
         const placed = items.map(item => ({ cardId: item.cardId, topicIds: topicIds(item) }));
         const put = putOutcome(db);
-        const retry = retryRows(db);
         const clearRetry = db.prepare(`DELETE FROM cairn_document_card_failures WHERE ${cardWhere}`);
         const memberships = db.prepare(`SELECT topic_id, CAST(placed_at_us AS TEXT) AS time
           FROM cairn_document_card_memberships WHERE ${cardWhere}`);
@@ -218,9 +220,9 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
           const previous = new Map(memberships.all(...keys, cardId)
             .map(({ topic_id, time }) => [String(topic_id), BigInt(String(time))]));
           const { contentHash } = evidence[i].card;
-          const before = retry.read.get(...keys, cardId, contentHash);
+          const before = priorRetries[i];
           const attempts = unfiledAttempts(before);
-          if (!topicIds.length && (attempts >= topicMaxAttempts || before?.code === droppedCode)) {
+          if (!topicIds.length && attempts >= topicMaxAttempts) {
             throw new CoreError("revision_conflict");
           }
           put.run(...keys, cardId, contentHash);

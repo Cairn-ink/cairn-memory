@@ -41,6 +41,8 @@ export interface HostedTopicPage extends TopicPage {
 export type HostedTopicListItem = Topic & { memberCount: number; newestMemberIds: string[] };
 
 export interface TopicMemberPage {
+  /** Present for a known topic. The title is null when no visible member remains. */
+  topic?: Pick<Topic, "id" | "level" | "title">;
   items: Array<{ kind: "memory" | "card"; id: string; placedAtUs: bigint }>;
   nextCursor: string | null;
 }
