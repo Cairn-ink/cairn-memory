@@ -507,9 +507,19 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
     },
     ...(cardVisibility && createTopicCardPlacement(port, index, cardVisibility, now, options, {
       catalog: (db, scope) => catalogTopics(db, scope, visibility(db, scope)),
-      create(db, scope, items) {
+      create(db, scope, items, cards) {
         checkTopicParents(db, scope, items);
-        const result = createTopics(db, scope, items, []);
+        /** @type {Map<string, {memoryId: string, revision: number}>} */
+        const sources = new Map();
+        if (items.some(({ newL1 }) => newL1)) {
+          const visible = visibility(db, scope);
+          for (const { sourceMemories } of cards) {
+            const live = sourceMemories.filter(({ id, revision }) => current(visible, id)?.revision === revision);
+            if (!live.length) throw new CoreError("revision_conflict");
+            for (const { id: memoryId, revision } of live) sources.set(memoryId, { memoryId, revision });
+          }
+        }
+        const result = createTopics(db, scope, items, [...sources.values()]);
         bumpTopics(db, scope, result.createdTopics, new Set());
         return result;
       },

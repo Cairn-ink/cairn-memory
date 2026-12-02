@@ -1,3 +1,4 @@
+import { placePendingCards } from "@cairn-ink/core";
 import { check, equal, rejects, row } from "./support.mjs";
 
 /** @import { CardPlacementProposal, SourceLessDocumentCardRecord, TopicCardGuard, Tx } from "@cairn-ink/core/ports" */
@@ -16,21 +17,34 @@ function fixture(ctx) {
   /** @template T @param {(tx: Tx) => Promise<T>} fn */
   const write = fn => uow.run(scope.owner, {}, fn);
   const catalog = () => read(tx => placement.catalog(tx, scope, page));
+  /** @param {string} text */
+  async function memory(text) {
+    const input = await row(ctx, text);
+    const { id, revision } = await uow.run(scope.owner, { pauseLock: true },
+      tx => memories.insert(tx, scope, input, [], 1));
+    return { id, revision };
+  }
   return {
-    catalog,
+    catalog, memory, read, write, placement, scope,
+    list: () => read(tx => placement.list(tx, scope, page)),
     pending: () => read(tx => placement.pendingCards(tx, scope, { limit: 5 })),
     /** @param {string} id */
     topicsFor: id => read(tx => placement.forCard(tx, scope, id)),
     /** @param {string} id */
     members: id => read(tx => placement.members(tx, scope, id, page)),
-    /** @param {string} id @param {string} [body] */
-    async card(id, body = "Document " + id) {
+    /** @param {string} id @param {string} [body] @param {SourceLessDocumentCardRecord["sourceMemories"]} [sourceMemories] */
+    async card(id, body = "Document " + id, sourceMemories = []) {
       const contentHash = await ctx.hash(body);
       /** @type {SourceLessDocumentCardRecord} */
       const record = { id, scope, origin: "import", title: id, body, contentHash,
-        date: null, sourceMessage: null, sourceMemories: [], sentences: [], stale: [] };
+        date: null, sourceMessage: null, sourceMemories, sentences: [], stale: [] };
       await write(tx => documentCards.put(tx, scope, record));
       return { cardId: id, contentHash };
+    },
+    /** @param {string} id */
+    async sourcedCard(id) {
+      const source = await memory("Source for " + id);
+      return this.card(id, undefined, [source]);
     },
     /** @param {TopicCardGuard[]} cards @param {CardPlacementProposal["items"]} items */
     async apply(cards, items) {
@@ -39,9 +53,18 @@ function fixture(ctx) {
     },
     /** @param {string} cardId */
     fail: cardId => write(tx => placement.markCardsFailed(tx, scope, [cardId], "model_timeout")),
+    /** @param {string} cardId */
+    drop: cardId => write(tx => placement.dropCard(tx, scope, cardId)),
+    /** @param {string} memoryId */
+    forget: memoryId => uow.run(scope.owner, { pauseLock: true }, tx => memories.erase(tx, scope, memoryId)),
+    /** @param {{id: string, revision: number}} source */
+    async revise({ id, revision }) {
+      const input = await row(ctx, "Updated source text");
+      return uow.run(scope.owner, { pauseLock: true },
+        tx => memories.replaceContent(tx, scope, id, revision, input, null, 2));
+    },
     async seedTopics() {
-      const input = await row(ctx, "Seed for an existing topic");
-      const { id: memoryId, revision } = await uow.run(scope.owner, { pauseLock: true }, tx => memories.insert(tx, scope, input, [], 1));
+      const { id: memoryId, revision } = await memory("Seed for an existing topic");
       const { indexRevision } = await catalog();
       const { createdTopics: [, child] } = await write(tx => placement.applyPlacement(tx, scope, {
         indexRevision, memoryRevisions: [{ memoryId, revision }],
@@ -60,7 +83,7 @@ const item = (cardId, newL1) => ({ cardId, parentIds: [], ...(newL1 && { newL1 }
 export const TOPIC_CARD_CREATION_CASES = [
   cardCase(20, "a card opens a new L1", async ctx => {
     const store = fixture(ctx);
-    const card = await store.card("guide");
+    const card = await store.sourcedCard("guide");
     const { createdTopics, placed } = await store.apply([card], [item(card.cardId, { title: "Guide", parentL2Ids: [] })]);
     const [topic] = createdTopics;
     equal(createdTopics, [{ id: topic.id, title: "Guide", level: "L1", parentIds: [] }], "Creates one catalog topic");
@@ -69,8 +92,8 @@ export const TOPIC_CARD_CREATION_CASES = [
   }),
   cardCase(21, "a card opens a new L1 under a new and an existing L2", async ctx => {
     const store = fixture(ctx);
-    const first = await store.card("first");
-    const second = await store.card("second");
+    const first = await store.sourcedCard("first");
+    const second = await store.sourcedCard("second");
     const { createdTopics: [parent, child] } = await store.apply([first], [item(first.cardId, {
       title: "Guide", parentL2Ids: [], newL2Title: "Reference",
     })]);
@@ -84,8 +107,8 @@ export const TOPIC_CARD_CREATION_CASES = [
   }),
   cardCase(22, "same-title topics coalesce within one card batch", async ctx => {
     const store = fixture(ctx);
-    const first = await store.card("first");
-    const second = await store.card("second");
+    const first = await store.sourcedCard("first");
+    const second = await store.sourcedCard("second");
     const { createdTopics, placed } = await store.apply([first, second], [
       item(first.cardId, { title: "Shared", parentL2Ids: [], newL2Title: "Reference" }),
       item(second.cardId, { title: "shared", parentL2Ids: [], newL2Title: "reference" }),
@@ -97,9 +120,9 @@ export const TOPIC_CARD_CREATION_CASES = [
   }),
   cardCase(23, "an existing title rejects a card batch atomically", async ctx => {
     const store = fixture(ctx);
-    const first = await store.card("first");
-    const second = await store.card("second");
-    const third = await store.card("third");
+    const first = await store.sourcedCard("first");
+    const second = await store.sourcedCard("second");
+    const third = await store.sourcedCard("third");
     await store.seedTopics();
     const before = await store.catalog();
     for (const collision of [{ title: "existing", parentL2Ids: [] }, { title: "New child", parentL2Ids: [], newL2Title: "overview" }]) {
@@ -113,7 +136,7 @@ export const TOPIC_CARD_CREATION_CASES = [
   }),
   cardCase(24, "opening topics and filing a card advances the index once", async ctx => {
     const store = fixture(ctx);
-    const card = await store.card("indexed");
+    const card = await store.sourcedCard("indexed");
     const before = (await store.catalog()).indexRevision;
     const { placed } = await store.apply([card], [item(card.cardId, { title: "Indexed", parentL2Ids: [], newL2Title: "Parent" })]);
     equal((await store.catalog()).indexRevision, before + 1, "One atomic index advance");
@@ -144,7 +167,7 @@ export const TOPIC_CARD_CREATION_CASES = [
     await store.apply([next], [{ cardId: next.cardId, parentIds: [topic.id] }]);
     await store.apply([next], [item(next.cardId)]);
     await advanceClock(hour);
-    equal(await store.pending(), [next], "Filing also resets the unfiled attempt budget");
+    equal(await store.pending(), [], "Filing preserves the unfiled attempt budget at the same hash");
   }),
   cardCase(26, "eligible unfiled retries follow new cards and failed retries", async ctx => {
     const { advanceClock } = ctx.harness;
@@ -170,4 +193,172 @@ export const TOPIC_CARD_CREATION_CASES = [
     await advanceClock(4 * hour);
     equal(await store.pending(), [], "A filed outcome stays out of the queue");
   }),
+  cardCase(28, "card-opened L1 and L2 titles are visible while their memory sources are live", async ctx => {
+    const store = fixture(ctx);
+    const card = await store.sourcedCard("live");
+    const { createdTopics: [parent, child] } = await store.apply([card], [item(card.cardId, {
+      title: "Live guide", parentL2Ids: [], newL2Title: "Live reference",
+    })]);
+    for (const { items } of [await store.catalog(), await store.list()]) {
+      equal(items.map(({ id, title }) => [id, title]), [[child.id, child.title], [parent.id, parent.title]],
+        "Both persisted title projections must show the titles");
+    }
+  }),
+  cardCase(29, "forgetting a source of any card hides both titles in the map and the model catalog", async ctx => {
+    const store = fixture(ctx);
+    const { scope, placement, read } = store;
+    const source = await store.memory("A source shared by both cards");
+    const removed = await store.memory("A source of the card that did not open a title");
+    const opener = await store.card("opener", undefined, [source]);
+    const other = await store.card("other", undefined, [source, removed]);
+    const observer = await store.card("observer");
+    const { createdTopics: [parent, child] } = await store.apply([opener, other], [
+      item(opener.cardId, { title: "Opened guide", parentL2Ids: [], newL2Title: "Opened reference" }),
+      item(other.cardId),
+    ]);
+    await store.apply([observer], [{ cardId: observer.cardId, parentIds: [child.id] }]);
+    const before = (await store.catalog()).indexRevision;
+    await store.forget(removed.id);
+    const catalog = await store.catalog();
+    check(catalog.indexRevision > before, "Forgetting a title source must advance the index");
+    for (const { items } of [catalog, await store.list()]) {
+      equal(items.map(({ id, title }) => [id, title]), [[child.id, null], [parent.id, null]], "Both titles must be hidden");
+    }
+    equal(await store.topicsFor(observer.cardId), [child.id], "An unrelated card's membership is retained");
+    const annotations = await read(tx => placement.forCards?.(tx, scope, [observer.cardId]) ?? Promise.resolve(undefined));
+    if (annotations) equal(annotations, [{ cardId: observer.cardId, topics: [{ id: child.id, title: null }] }],
+      "Card annotations use the same title masking");
+
+    const documentCards = ctx.adapter.documentCards;
+    check(documentCards, "Document cards are required");
+    const candidate = await store.sourcedCard("pending");
+    const result = await placePendingCards({
+      ...ctx.adapter, scope, placement, documentCards, gate: { async assertOpen() {} },
+      model: { model: "scripted", contextWindow: 8192, countTokens: () => 1, async call(_stage, { input }) {
+        const request = /** @type {import("@cairn-ink/core").ClassificationInput} */ (input);
+        equal(request.map.map(({ moc }) => moc.title), [null, null], "The model only sees masked titles");
+        return { items: request.memories.map(({ id }) => ({ memoryId: id, parentIds: [] })) };
+      } },
+    });
+    check(result.status === "applied" && result.placed.some(({ cardId }) => cardId === candidate.cardId),
+      "The subsequent classification must complete");
+  }),
+  cardCase(30, "one source-less card prevents topic creation for the whole batch", async ctx => {
+    const store = fixture(ctx);
+    const sourced = await store.sourcedCard("sourced");
+    const sourceLess = await store.card("source-less");
+    const before = await store.catalog();
+    await rejects(() => store.apply([sourced, sourceLess], [
+      item(sourced.cardId, { title: "Unproven guide", parentL2Ids: [] }), item(sourceLess.cardId),
+    ]), "revision_conflict");
+    equal(await store.catalog(), before, "A rejected batch makes no topic or index changes");
+    equal((await store.pending()).length, 2, "Both cards stay pending");
+  }),
+  cardCase(31, "failed retries of unfiled cards cool down and exhaust separately from unfiled outcomes", async ctx => {
+    const { advanceClock } = ctx.harness;
+    check(advanceClock, "A controllable clock is required");
+    const store = fixture(ctx);
+    const card = await store.card("unfiled-failure");
+    await store.apply([card], [item(card.cardId)]);
+    await advanceClock(hour);
+    await store.apply([card], [item(card.cardId)]);
+    await advanceClock(hour);
+    await store.fail(card.cardId);
+    equal(await store.pending(), [], "Failure starts its own cooldown");
+    await advanceClock(hour);
+    equal(await store.pending(), [card], "A failure does not exhaust or overwrite the unfiled budget");
+    await store.apply([card], [item(card.cardId)]);
+    await advanceClock(hour);
+    equal(await store.pending(), [], "The successful retry uses the third unfiled outcome");
+
+    const next = await store.card("unfiled-exhaustion");
+    await store.apply([next], [item(next.cardId)]);
+    await advanceClock(hour);
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await store.fail(next.cardId);
+      equal(await store.pending(), [], "Every failure starts a cooldown");
+      await advanceClock(hour);
+      equal(await store.pending(), attempt < 3 ? [next] : [], "Only the first two failures retry after the delay");
+    }
+  }),
+  cardCase(32, "overlapping workers can apply only the last unfiled outcome", async ctx => {
+    const { advanceClock } = ctx.harness;
+    check(advanceClock, "A controllable clock is required");
+    const store = fixture(ctx);
+    const { scope, placement, write } = store;
+    const card = await store.card("overlap");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await store.apply([card], [item(card.cardId)]);
+      await advanceClock(hour);
+    }
+    const { indexRevision } = await store.catalog();
+    const results = await Promise.allSettled(Array.from({ length: 4 }, () => write(tx =>
+      placement.applyCardPlacement(tx, scope, { indexRevision, cards: [card] }, { items: [item(card.cardId)] }))));
+    equal(results.map(result => result.status === "fulfilled" ? "applied" : result.reason.code).sort(),
+      ["applied", "revision_conflict", "revision_conflict", "revision_conflict"], "Only one worker can consume the remaining outcome");
+  }),
+  cardCase(33, "unfiled writes retry and explicit drops close the current hash", async ctx => {
+    const { advanceClock } = ctx.harness;
+    check(advanceClock, "A controllable clock is required");
+    const store = fixture(ctx);
+    const dropped = await store.card("dropped");
+    const unfiled = await store.card("unfiled");
+    const topic = await store.seedTopics();
+    await store.apply([dropped], [{ cardId: dropped.cardId, parentIds: [topic.id] }]);
+    equal(await store.drop(dropped.cardId), { dropped: 1 }, "Drop removes the membership");
+    await store.apply([unfiled], [item(unfiled.cardId)]);
+    await advanceClock(hour);
+    equal(await store.pending(), [unfiled], "Only the unfiled marker retries");
+    equal(await store.drop(unfiled.cardId), { dropped: 0 }, "Drop records intent even when no memberships remain");
+    await advanceClock(hour);
+    equal(await store.pending(), [], "Dropping an unfiled outcome closes it");
+    const edited = await store.card(dropped.cardId, "Edited card");
+    equal(await store.pending(), [edited], "New content is eligible");
+  }),
+  cardCase(34, "two card applies opening topics in one transaction share one index advance", async ctx => {
+    const store = fixture(ctx);
+    const { scope, placement, write } = store;
+    const cards = [await store.sourcedCard("first"), await store.sourcedCard("second")];
+    const { indexRevision } = await store.catalog();
+    await write(async tx => {
+      for (const card of cards) {
+        const result = await placement.applyCardPlacement(tx, scope, { indexRevision, cards: [card] }, {
+          items: [item(card.cardId, { title: card.cardId, parentL2Ids: [] })],
+        });
+        equal(result.createdTopics.length, 1, "Each apply creates a topic");
+      }
+    });
+    equal((await store.catalog()).indexRevision, indexRevision + 1, "Both writes share one index revision");
+  }),
+  cardCase(35, "card parent errors follow proposal order across levels", async ctx => {
+    const store = fixture(ctx);
+    const first = await store.sourcedCard("first");
+    const second = await store.sourcedCard("second");
+    const existing = await store.seedTopics();
+    const before = await store.catalog();
+    await rejects(() => store.apply([first, second], [
+      item(first.cardId, { title: "Invalid guide", parentL2Ids: [existing.id] }),
+      { cardId: second.cardId, parentIds: ["absent-topic"] },
+    ]), "invalid_ref");
+    equal(await store.catalog(), before, "The mixed batch leaves the catalog unchanged");
+  }),
+  .../** @type {const} */ (["hide", "revise"]).map((change, index) =>
+    cardCase(36 + index, `a card-opened title retires when its memory source is subject to ${change}`, async ctx => {
+      const store = fixture(ctx);
+      const source = await store.memory("A source for title visibility");
+      const card = await store.card("title-visibility", undefined, [source]);
+      const { createdTopics: [child] } = await store.apply([card], [item(card.cardId, {
+        title: "Card guide", parentL2Ids: [],
+      })]);
+      const before = await store.catalog();
+      equal(before.items, [child], "The source is current and visible");
+      if (change === "hide") {
+        await ctx.harness.seedFact(store.scope.owner, {
+          ...store.scope, kind: "identity", origin: "forget", actionId: "hide-title-source", memoryId: source.id,
+        });
+      } else await store.revise(source);
+      const after = await store.catalog();
+      equal(after.items, [{ ...child, title: null }], "The noncurrent title is masked");
+      check(after.indexRevision > before.indexRevision, "The index advances when title visibility changes");
+    })),
 ];

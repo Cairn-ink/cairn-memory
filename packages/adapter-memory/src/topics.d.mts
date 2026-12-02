@@ -9,6 +9,7 @@ export type Outcome = { revision: Revision; memberships: Map<string, bigint> };
 export type CardOutcome = {
   contentHash: string;
   memberships: Map<string, bigint>;
+  status?: "filed" | "unfiled" | "dropped";
   unfiled?: { attempts: number; placedAtMs: number };
 };
 export type Failure = { code: ErrorCode; attempts: number; failedAtMs: number };

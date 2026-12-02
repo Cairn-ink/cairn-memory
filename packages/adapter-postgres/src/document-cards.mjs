@@ -476,8 +476,9 @@ export function createPostgresDocumentCardStore(options = {}) {
 
   // Called on the topic operation's connection so candidate reads, visibility,
   // and any subsequent placement write stay in the same serialized operation.
-  /** @param {Query} query @param {string} owner @param {readonly string[]} ids */
-  async function readFileableCards(query, owner, ids) {
+  /** @param {Query} query @param {string} owner @param {readonly string[]} ids
+   * @param {Map<string, Links>} [sources] */
+  async function readFileableCards(query, owner, ids, sources) {
     const hashes = new Map();
     if (!ids.length) return hashes;
     const rows = await visibilityRows(query, owner, ids);
@@ -487,7 +488,13 @@ export function createPostgresDocumentCardStore(options = {}) {
       if (!card) continue;
       const input = await visibilityInput(reader, card, false);
       if (input && !documentCardStaleness({ card, memoryStates: input.memoryStates }) &&
-          (await reader.check(input)).visible) hashes.set(id, card.contentHash);
+          (await reader.check(input)).visible) {
+        hashes.set(id, card.contentHash);
+        if (sources) sources.set(id, card.sourceMemories.filter(({ id, revision }) => {
+          const memory = input.memoryStates?.get(id);
+          return memory?.status === "visible" && memory.revision === revision;
+        }));
+      }
     }
     return hashes;
   }

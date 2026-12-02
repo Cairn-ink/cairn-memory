@@ -22,6 +22,22 @@ test("legacy unfiled card outcomes with zero attempts are eligible", migrationDb
     VALUES ($1, $2, $3, 'unfiled', 0, $4)`, [scope.owner, card.id, card.contentHash, new Date(now)]);
   const pending = () => run(scope.owner, { readOnly: true }, tx => placement.pendingCards(tx, scope, { limit: 5 }));
   assert.deepEqual(await pending(), []);
-  now += 3_600_000;
-  assert.deepEqual(await pending(), [{ cardId: card.id, contentHash: card.contentHash }]);
+  now += 3_599_999;
+  assert.deepEqual(await pending(), []);
+  now++;
+  const guard = { cardId: card.id, contentHash: card.contentHash };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    assert.deepEqual(await pending(), [guard]);
+    await run(scope.owner, {}, async tx => {
+      const { indexRevision } = await placement.catalog(tx, scope, { cursor: null, limit: 1 });
+      await placement.applyCardPlacement(tx, scope, { indexRevision, cards: [guard] },
+        { items: [{ cardId: card.id, parentIds: [] }] });
+    });
+    now += 3_600_000;
+  }
+  assert.deepEqual(await pending(), []);
+});
+
+test("Postgres rejects a topic attempt budget above three", () => {
+  assert.throws(() => createPostgresTopicStore({ topicMaxAttempts: 4 }), { code: "invalid_input" });
 });

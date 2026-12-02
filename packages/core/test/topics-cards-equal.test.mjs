@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MODEL_INPUT_TOKENS } from '../src/capture/request-size.mjs';
 import { buildDocumentCard } from '../src/routing/index.mjs';
-import { placePending, placePendingCards } from '../src/topics/index.mjs';
+import { placePending, placePendingCards, placePendingCardsBatch } from '../src/topics/index.mjs';
 
 const scope = { owner: 'owner', namespace: 'notes' };
 const memory = { id: 'memory', revision: 1, kind: 'fact', text: 'Notes on a footbridge.' };
+const source = { id: memory.id, revision: memory.revision };
+const liveSource = new Map([[source.id, { status: 'visible', revision: source.revision, correctedRevisions: [] }]]);
 const card = {
   id: 'card', scope, origin: 'import', title: 'Footbridges', body: 'A survey of footbridges.',
   contentHash: 'hash', sourceMessage: null, sourceMemories: [], sentences: [], stale: [],
@@ -81,7 +83,7 @@ for (const [kind, run, expectedId] of [['memory', placePending, memory.id], ['ca
   for (const trimmed of [false, true]) {
     test(`${kind} placement reads past 200 and ${trimmed ? 'rejects creation after trimming' : 'opens a topic on a complete map'}`, async () => {
       const topics = Array.from({ length: 205 }, (_, index) => topic(String(index)));
-      const { options, pages, writes } = fixture({ topics });
+      const { options, pages, writes } = fixture({ topics, cards: [{ ...card, sourceMemories: [source] }], states: liveSource });
       const newL1 = { title: 'Footbridges', parentL2Ids: [], newL2Title: 'Infrastructure' };
       let request;
       const model = scripted(async (_stage, seen) => {
@@ -105,6 +107,30 @@ for (const [kind, run, expectedId] of [['memory', placePending, memory.id], ['ca
     });
   }
 }
+
+test('a source-less card disables creation for the entire batch while allowing reuse', async () => {
+  const { options, writes } = fixture({
+    topics: [topic('existing')], cards: [{ ...card, sourceMemories: [source] }, { ...card, id: 'source-less' }],
+    states: liveSource,
+  });
+  const newL1 = { title: 'Unavailable', parentL2Ids: [] };
+  const model = scripted(async (_stage, { input }) => {
+    assert.equal(input.mapExhausted, false);
+    return { items: input.memories.map(({ id }) => ({ memoryId: id, parentIds: [input.map[0].moc.id], newL1 })) };
+  });
+  const expected = { items: ['card', 'source-less'].map(cardId => ({ cardId, parentIds: ['existing'] })) };
+  assert.equal((await placePendingCards({ ...options, model })).status, 'applied');
+  assert.deepEqual(writes, [expected]);
+
+  const batch = await placePendingCardsBatch({
+    ...options, async classify({ cards }, catalog) {
+      assert.equal(catalog.mapExhausted, false);
+      return { items: cards.map(({ cardId }) => ({ cardId, parentIds: ['existing'], newL1 })) };
+    },
+  });
+  assert.equal(batch.status, 'applied');
+  assert.deepEqual(writes, [expected, expected]);
+});
 
 for (const selected of ['chosen', null]) {
   test(`card hints allow ${selected ? 'a non-hint choice' : 'an unfiled choice'}`, async () => {
@@ -155,7 +181,7 @@ test('card hints rank current in-scope sources and omit out-of-map and packed-aw
   assert.deepEqual(receipts, [{ ids: ['excluded'], code: 'source_excluded' }]);
   assert.equal(input.memories.length, 1);
   const ids = new Map(input.map.map(({ moc: { id, title } }) => [title, id]));
-  assert.deepEqual(input.memories[0].topicHints, [ids.get('Topic d'), ids.get('Topic a')]);
+  assert.deepEqual(input.memories[0].topicHints, [ids.get('Topic d'), ids.get('Topic a'), ids.get('Topic b')]);
 });
 
 test('memory placement omits the topicHints field', async () => {

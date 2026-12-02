@@ -107,6 +107,11 @@ function checkParent(topics, id, level, code) {
   if (parent.level !== level) throw new CoreError(code ?? "invalid_ref");
 }
 
+/** @param {CardOutcome} outcome */
+function cardOutcomeStatus(outcome) {
+  return outcome.status ?? (outcome.memberships.size ? "filed" : "unfiled");
+}
+
 /** @param {TopicState} scoped @param {CardOutcome} outcome */
 function cardTopics(scoped, outcome) {
   return [...outcome.memberships.keys()].sort(compareUtf8)
@@ -236,9 +241,9 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
    * @param {ReturnType<typeof cardVisible.forScope>} [check] */
   async function visibleCardAt(tx, state, scope, cardId, contentHash, current, check) {
     const card = state.documentCards.get(scope.namespace)?.get(cardId)?.card;
-    return card?.contentHash === contentHash &&
+    if (card?.contentHash === contentHash &&
       !cardIsStale(card, current, state) &&
-      (check ? await check(card) : await cardVisible(tx, state, scope, card));
+      (check ? await check(card) : await cardVisible(tx, state, scope, card))) return card;
   }
 
   /** @param {Tx} tx @param {State} state @param {Scope} scope */
@@ -394,15 +399,16 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         const candidates = [...(state.documentCards.get(namespace)?.values() ?? [])]
           .flatMap(({ card, createdAtMs }) => {
             if (!card || cardIsStale(card, current, state)) return [];
+            const failure = scoped?.cardFailures.get(card.id);
+            if (failure?.contentHash === card.contentHash && !mayRetry(failure, () => nowMs ??= now())) return [];
             const outcome = scoped?.cardOutcomes.get(card.id);
             if (outcome?.contentHash === card.contentHash) {
               const { unfiled } = outcome;
-              return unfiled && unfiled.attempts < topicMaxAttempts &&
-                (nowMs ??= now()) - unfiled.placedAtMs >= topicRetryAfterMs ? [{ card, createdAtMs, retry: 1 }] : [];
+              return cardOutcomeStatus(outcome) === "unfiled" && (unfiled?.attempts ?? 0) < topicMaxAttempts &&
+                (nowMs ??= now()) - (unfiled?.placedAtMs ?? createdAtMs) >= topicRetryAfterMs
+                ? [{ card, createdAtMs, retry: 1 }] : [];
             }
-            const failure = scoped?.cardFailures.get(card.id);
-            return failure?.contentHash !== card.contentHash || mayRetry(failure, () => nowMs ??= now())
-              ? [{ card, createdAtMs, retry: 0 }] : [];
+            return [{ card, createdAtMs, retry: 0 }];
           })
           .sort((a, b) => a.retry - b.retry || a.createdAtMs - b.createdAtMs || compareUtf8(a.card.id, b.card.id));
         const pending = [];
@@ -541,10 +547,18 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
           const previous = state.topics.get(namespace);
           const { current, topic } = view(state, tx.owner, namespace);
           const check = cardVisibilityForScope(tx, state, selection);
+          const opensTopics = items.some(({ newL1 }) => newL1);
+          /** @type {Map<string, StoredTopic["sources"][number]>} */
+          const sources = new Map();
           for (const [id, hash] of hashes) {
-            if (!await visibleCardAt(tx, state, selection, id, hash, current, check)) throw new CoreError("revision_conflict");
+            const card = await visibleCardAt(tx, state, selection, id, hash, current, check);
+            if (!card) throw new CoreError("revision_conflict");
+            if (!opensTopics) continue;
+            const live = card.sourceMemories.filter(({ id, revision }) => current(id)?.revision === revision);
+            if (!live.length) throw new CoreError("revision_conflict");
+            for (const { id: memoryId, revision } of live) sources.set(memoryId, { memoryId, revision });
           }
-          const { created, topicIds } = planTopics(state, namespace, items, []);
+          const { created, topicIds } = planTopics(state, namespace, items, [...sources.values()]);
           const placed = items.map((item) => ({ cardId: item.cardId, topicIds: topicIds(item) }));
 
           /** @type {Map<string, CardOutcome>} */
@@ -565,17 +579,23 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
             const before = outcome?.contentHash === contentHash ? outcome : undefined;
             const existing = before?.memberships;
             if (topicIds.length && existing?.size === topicIds.length && topicIds.every((id) => existing.has(id))) continue;
+            const attempts = before?.unfiled?.attempts ?? 0;
+            if (!topicIds.length && (attempts >= topicMaxAttempts || before?.status === "dropped")) {
+              throw new CoreError("revision_conflict");
+            }
             const memberships = new Map(topicIds.map((id) => [id, existing?.get(id) ?? (placedAtUs ??= writeTime(readClock()).updatedAtUs)]));
             if (topicIds.length || existing?.size) changed = true;
-            const unfiled = topicIds.length ? undefined : {
-              attempts: Math.min((before?.unfiled?.attempts ?? 0) + 1, topicMaxAttempts), placedAtMs: readClock(),
-            };
-            updates.set(cardId, { contentHash, memberships, ...(unfiled && { unfiled }) });
+            const status = topicIds.length ? "filed" : "unfiled";
+            const unfiled = status === "filed" ? before?.unfiled : { attempts: attempts + 1, placedAtMs: readClock() };
+            updates.set(cardId, { contentHash, memberships, status, ...(unfiled && { unfiled }) });
           }
           if (updates.size) {
-            const { topics, cardOutcomes } = ensureTopicState(state, namespace);
+            const { topics, cardOutcomes, cardFailures } = ensureTopicState(state, namespace);
             for (const row of created) topics.set(row.id, row);
-            for (const [id, outcome] of updates) cardOutcomes.set(id, outcome);
+            for (const [id, outcome] of updates) {
+              cardOutcomes.set(id, outcome);
+              cardFailures.delete(id);
+            }
             if (changed) markDirty();
             else run.stateWritten = true;
           }
@@ -597,7 +617,9 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
             const card = cards?.get(id)?.card;
             if (!card) continue;
             const { contentHash } = card;
-            const { cardFailures } = ensureTopicState(state, namespace);
+            const { cardOutcomes, cardFailures } = ensureTopicState(state, namespace);
+            const outcome = cardOutcomes.get(id);
+            if (outcome?.contentHash === contentHash && cardOutcomeStatus(outcome) !== "unfiled") continue;
             const previous = cardFailures.get(id);
             const attempts = previous?.contentHash === contentHash ? previous.attempts + 1 : 1;
             cardFailures.set(id, { contentHash, code, attempts, failedAtMs: failedAtMs ??= now() });
@@ -687,8 +709,21 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
       return port.write(tx, scope, "conditional", () => {
         const namespace = writeNamespace(scope);
         validateCardId(cardId);
-        return (getState, markDirty) => {
-          const dropped = dropCardMemberships(getState(), namespace, cardId);
+        return (getState, markDirty, run) => {
+          const state = getState();
+          const card = state.documentCards.get(namespace)?.get(cardId)?.card;
+          const dropped = dropCardMemberships(state, namespace, cardId);
+          if (card) {
+            const { cardOutcomes, cardFailures } = ensureTopicState(state, namespace);
+            const before = cardOutcomes.get(cardId);
+            if (before?.contentHash !== card.contentHash || before.status !== "dropped") {
+              const unfiled = before?.contentHash === card.contentHash ? before.unfiled : undefined;
+              cardOutcomes.set(cardId, { contentHash: card.contentHash, memberships: new Map(),
+                status: "dropped", ...(unfiled && { unfiled }) });
+              cardFailures.delete(cardId);
+              run.stateWritten = true;
+            }
+          }
           if (dropped) markDirty();
           return { dropped };
         };

@@ -30,6 +30,10 @@ const nativeErrorMap = Object.freeze({});
  * @returns {import("./index.d.mts").MemoryAdapter}
  */
 export function createMemoryAdapter(options = {}) {
+  const { topicMaxAttempts = 3 } = options;
+  if (!Number.isSafeInteger(topicMaxAttempts) || topicMaxAttempts < 1 || topicMaxAttempts > 3) {
+    throw new CoreError("invalid_input");
+  }
   const flags = capabilities({ ...options.capabilities,
     ...(options.hostWriteHooks !== undefined && { hostWriteHooks: options.hostWriteHooks }),
     ...(options.receiptAttachAdvancesRevision === true && { receiptAttachAdvancesRevision: true }),
