@@ -100,12 +100,11 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
         if (!cards || !selection.types.includes("card")) return metrics;
         const deadline = options.deadlineAtMs ?? Infinity;
         const remaining = Math.max(0, deadline - monotonicMs());
-        const bounded = Number.isFinite(deadline);
-        const mixed = selection.types.includes("memory");
+        const bounded = Number.isFinite(deadline) && selection.types.includes("memory");
         // Reserve time for the shared transaction to commit and for memory
         // search and delivery after the maintenance step.
-        const allowance = Math.min(250, remaining / (mixed ? 5 : 2));
-        const deadlineAtMs = bounded ? deadline - remaining + allowance : deadline;
+        const deadlineAtMs = bounded ? deadline - remaining + Math.min(250, remaining / 5)
+          : deadline - Math.min(250, remaining / 2);
         const cardStopped = contextDeadline({ ...options, deadlineAtMs }, monotonicMs);
         const cardMetrics = await index.reconcileCards(tx, readSet, selection, cardStopped, bounded);
         return {

@@ -61,6 +61,28 @@ test("vector writes preserve a published card index while content and visibility
   }
 });
 
+test("the first card-only read finishes the rebuild while time remains", async () => {
+  const file = scratch();
+  let store;
+  try {
+    store = await open(file.path);
+    const body = Array.from({ length: 875 }, (_, i) => (i + 100).toString(36).padStart(3, "0")).join(" ");
+    for (let i = 0; i < 8; i++) {
+      const row = card(`card-${i}`);
+      await put(store, { ...row, title: i === 7 ? "Petrel" : "Weather", body });
+    }
+    const service = createMemoryService({ profile: "keyless-local", storage: store, clock: assemblyClock(() => 0),
+      contextReadCounter: { count: fixtureCount }, contextReadFormat: formatAssembly });
+    const result = await service.findCandidates(readSet, { types: ["card"], intent: "current", query: "petrel" });
+    assert.deepEqual(result.items.map(({ ref }) => ref.id), ["card-7"]);
+    assert.equal(result.coverage.status, "complete");
+    assert.equal(result.coverage.byType.card.indexed, 8);
+  } finally {
+    try { await store?.close(); }
+    finally { file.remove(); }
+  }
+});
+
 test("another SQLite instance sees a stored vector after caching incomplete coverage", async () => {
   const file = scratch();
   let reader;
