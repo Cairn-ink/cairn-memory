@@ -266,7 +266,8 @@ export function createPostgresCapturePorts(options) {
       });
     },
 
-    async finish(tx, token, items) {
+    async finish(tx, token, items, options) {
+      const approximateNear = options?.approximateNear === true;
       const { scope, source, batch, lease, nowMs, current, bound, checkReceipts } = await pauseLockedWrite(tx, () => {
         const lease = readToken(token);
         const batch = copyFinishItems(items);
@@ -355,7 +356,7 @@ export function createPostgresCapturePorts(options) {
           await checkReceipts(query);
         });
       }
-      const { result, saved } = await finishMemories(tx, scope, source, batch, nowMs, memories);
+      const { result, saved } = await finishMemories(tx, scope, source, batch, nowMs, memories, approximateNear);
       return runOperation(tx, async (query) => {
         // An assertEligible queued after the binding check replaces or clears the selection, even for the
         // same positions. Refusing here fails the transaction, so the writeback above rolls back too.

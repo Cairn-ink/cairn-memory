@@ -69,9 +69,8 @@ function rowFingerprints(content, gramDomain, reserve, defaultGrams) {
     const { result, resultUnits } = compute();
     const cost = input.length + resultUnits + 64;
     if (entries < MAX_FINGERPRINT_ENTRIES && units + cost <= MAX_FINGERPRINT_UTF16 && (reserve?.(cost) ?? true)) {
-      cache.set(input, result);
-      // A failed attempt in the denial scan must not determine a later purge.
-      void result.catch(() => cache.delete(input));
+      // The denial scan can leave other spellings in flight when one fails.
+      void result.then(() => cache.set(input, result), () => {});
       entries++;
       units += cost;
     }

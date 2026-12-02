@@ -83,15 +83,17 @@ export async function readIndexRevision(query, owner) {
 
 /** @param {Tx} tx @param {Scope} scope @param {SourceRef} source
  * @param {ReturnType<typeof copyFinishItems>} items @param {number} nowMs
- * @param {MemoryStore} memories */
-export async function finishMemories(tx, scope, source, items, nowMs, memories) {
+ * @param {MemoryStore} memories @param {boolean} approximateNear */
+export async function finishMemories(tx, scope, source, items, nowMs, memories, approximateNear) {
   /** @type {FinishResult} */
   const result = { indexRevision: 0, memories: [], suppressedCount: 0, duplicateCount: 0, counters: { nearSkippedUnembedded: 0 } };
   let saved = 0;
   if (!items.length) return { result, saved };
 
   const candidates = items.map(({ row }) => ({ textHash: row.textHash, digests: row.digests, embedding: row.embedding?.vector }));
-  const policy = await memories.readWritePolicy(tx, scope, candidates, source, "full");
+  const policy = approximateNear
+    ? await memories.readWritePolicy(tx, scope, candidates, source, "full", undefined, { approximateNear: true })
+    : await memories.readWritePolicy(tx, scope, candidates, source, "full");
 
   const writeTimeUs = writeTime(nowMs);
   const progress = { inserted: new Map(), writeTimes: new Map() };
