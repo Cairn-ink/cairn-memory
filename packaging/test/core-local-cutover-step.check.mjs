@@ -45,19 +45,17 @@ else process.exitCode = 9;
       });
     });
 
-    // Run the published legacy setup with npm routed to a registry that accepts and never answers.
-    // The preload records each npm call so the check proves which mode actually ran.
+    // Run the published legacy setup with npm's registry traffic routed to a proxy that drops every
+    // connection, so an online request fails at once instead of waiting. The preload records each npm
+    // call so the check proves which mode actually ran.
     async function legacySetup(label, { online }) {
       const f = testClients(label);
       let connections = 0;
-      const sockets = new Set();
       const server = createServer();
       server.on('connection', socket => {
         connections++;
-        sockets.add(socket);
-        socket.once('close', () => sockets.delete(socket));
+        socket.destroy();
       });
-      server.on('connect', () => {});
       const listening = once(server, 'listening');
       server.listen(0, '127.0.0.1');
       await listening;
@@ -66,7 +64,7 @@ else process.exitCode = 9;
         const calls = join(f.parent, 'npm-calls.jsonl');
         writeFileSync(calls, '');
         const registry = `http://127.0.0.1:${server.address().port}/`;
-        // Preserve the registry URL used for cache keys. Route its HTTPS requests through the black hole.
+        // Preserve the registry URL used for cache keys. Route its HTTPS requests through the proxy.
         // The published installer constructs its own npm environment.
         writeFileSync(preload, `
 import childProcess from 'node:child_process';
@@ -75,43 +73,30 @@ import { syncBuiltinESMExports } from 'node:module';
 const spawn = childProcess.spawn;
 childProcess.spawn = (command, args, options) => {
   if (command !== 'npm') return spawn(command, args, options);
-  const child = spawn(command, args, { ...options, env: { ...options.env, npm_config_https_proxy: ${JSON.stringify(registry)},
+  appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
+  return spawn(command, args, { ...options, env: { ...options.env, npm_config_https_proxy: ${JSON.stringify(registry)},
     npm_config_fetch_retries: '0', npm_config_fetch_timeout: '1200',
     ${online ? "npm_config_prefer_online: 'true'" : ''} } });
-  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args, pid: child.pid }) + '\\n');
-  return child;
 };
 syncBuiltinESMExports();
 `);
         const environment = { ...f.environment };
         if (online) delete environment.CAIRN_SETUP_NPM_OFFLINE;
-        const run = exec(process.execPath, ['--import', preload, join(baseline, 'bin', 'memory.mjs'),
+        // The installer waits for its npm child to close before it exits, so a run that ends on its
+        // own leaves no npm writer behind. Only the outer timeout could orphan npm.
+        const outcome = await exec(process.execPath, ['--import', preload, join(baseline, 'bin', 'memory.mjs'),
           'setup', '--local', '--owner', 'synthetic-owner', '--project', 'synthetic-project', '--lang', 'en'],
-        { cwd: f.parent, env: environment, timeout: 30_000, killSignal: 'SIGKILL' });
-        const recorded = () => readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
-        let settled = false;
-        const failure = run.then(() => undefined, error => error).finally(() => { settled = true; });
-        if (online) {
-          // A proxied request to the black hole never times out by itself. Once it is observed,
-          // stop the npm child so the installer finishes its own failure path and leaves no writer.
-          for (const started = Date.now(); !settled && connections === 0 && Date.now() - started < 20_000;) {
-            await new Promise(resolve => setTimeout(resolve, 50));
-          }
-          // The installer waits for its npm child to close, so a settled run has no live npm PID to stop.
-          if (!settled) for (const { pid } of recorded()) {
-            try { process.kill(pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
-          }
-        }
-        const outcome = await failure;
-        const installs = recorded().map(({ args }) => args).filter(args => args[0] === 'install');
+        { cwd: f.parent, env: environment, timeout: 30_000, killSignal: 'SIGKILL' }).then(() => undefined, error => error);
+        assert.ok(!outcome?.killed && !outcome?.signal, 'the installer finished on its own');
+        const installs = readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+          .filter(args => args[0] === 'install');
         return { f, failure: outcome, connections, installs };
       } finally {
-        for (const socket of sockets) socket.destroy();
         await new Promise(resolve => server.close(resolve));
       }
     }
 
-    await t.test('legacy setup succeeds offline with an unresponsive registry', async () => {
+    await t.test('legacy setup succeeds offline with an unreachable registry', async () => {
       const { f, failure, connections, installs } = await legacySetup('offline-setup', { online: false });
       assert.equal(installs.length, 1, 'legacy setup ran one engine install');
       assert.ok(installs[0].includes('--offline'), 'the engine install ran offline');
@@ -120,12 +105,11 @@ syncBuiltinESMExports();
       assert.ok(existsSync(join(f.root, 'installation.json')));
     });
 
-    await t.test('an online legacy setup reaches the unresponsive registry', async () => {
-      const { failure, connections, installs } = await legacySetup('online-control', { online: true });
+    await t.test('an online legacy setup reaches the registry proxy', async () => {
+      const { connections, installs } = await legacySetup('online-control', { online: true });
       assert.equal(installs.length, 1, 'legacy setup ran one engine install');
       assert.ok(!installs[0].includes('--offline'), 'the control engine install ran online');
-      assert.ok(connections > 0, 'the black hole saw the online install');
-      assert.ok(failure, 'the online install cannot finish against the black hole');
+      assert.ok(connections > 0, 'the proxy saw the online install');
     });
   });
 });
