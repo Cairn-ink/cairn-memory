@@ -36,7 +36,7 @@ test('gate fences request sizing, dispatch and output use in order', async () =>
   assert.deepEqual(output, { items: [] });
   assert.equal(outbound(), 1);
   assert.equal(inspections(), 1);
-  assert.deepEqual(trace, ['pre-send', 'fresh', 'count', 'fresh', 'before dispatch', 'dispatch', 'call',
+  assert.deepEqual(trace, ['pre-send', 'fresh', 'count', 'fresh', 'before dispatch', 'dispatch', 'fresh', 'call',
     'post-send', 'fresh', 'count', 'fresh']);
 });
 

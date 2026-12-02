@@ -339,7 +339,7 @@ export function serviceFake({ rows = [], leakForgotten = false, writes = false, 
     fake.deps.embedder.embed = async (texts, options) => {
       calls.push(["embed", [...texts]]);
       assert.equal(active.size, 0, "embed outside the UoW");
-      assert.ok(dispatchReady, "embed starts in the dispatch continuation");
+      assert.equal(calls.findLast(([method]) => method === "gate")?.[2], "dispatch", "embed starts after dispatch authorization");
       if (hooks.embedBatch) return hooks.embedBatch(texts);
       const result = await hooks.embed?.(texts, options);
       if (capture && Array.isArray(result)) return result;
@@ -644,7 +644,7 @@ export function serviceFake({ rows = [], leakForgotten = false, writes = false, 
     fake.deps.model.call = async (stage, request, options) => {
       calls.push(["model.call", stage, request]);
       assert.equal(active.size, 0, "model call outside the UoW");
-      assert.ok(dispatchReady, "model call starts in the dispatch continuation");
+      assert.equal(calls.findLast(([method]) => method === "gate")?.[2], "dispatch", "model call starts after dispatch authorization");
       return await hooks.model?.(stage, request, options) ?? { items: [] };
     };
     fake.deps.clock.monotonicMs = () => hooks.monotonicMs?.() ?? performance.now();
