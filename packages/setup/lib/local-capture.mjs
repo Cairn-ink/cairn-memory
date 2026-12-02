@@ -235,7 +235,7 @@ export async function configureCapture(root, descriptor, selected, context, { en
     if (!uninstall && receipt.enabled) {
       outcome = await invoke(root, receipt, ['status', '--installation', installation], { ...context, timeout: 10000 });
     }
-    const summary = showCapture(client, outcome, context);
+    const summary = showCapture(client, outcome, context, await captureSkippedOverLimitRecords(root, client));
     outcomes.push({ client, requested: !uninstall && receipt.enabled, ...summary });
     // A disable refusal must stop uninstall before engine/MCP detachment.
     if ((uninstall || !receipt.enabled) && outcome.status !== 'disabled') fail();
@@ -251,7 +251,34 @@ export function finishCaptureSetup(outcomes, { write, t }) {
   })).join(' '));
   return inactive.some(value => !value.temporary) ? 2 : 0;
 }
-export function showCapture(client, outcome, { write, t, platform = process.platform }) {
+export async function captureSkippedOverLimitRecords(root, client) {
+  const directory = join(root, 'capture', client, 'state', 'sessions');
+  let names;
+  try {
+    if (!await ownedDirectory(directory, { missing: true }) || await canonicalPath(directory) !== directory) return 0;
+    names = await readdir(directory);
+  } catch { return 0; }
+  let total = 0;
+  for (const name of names) {
+    const session = /^([a-f0-9]{64})\.record-limit\.json$/u.exec(name)?.[1];
+    if (!session) continue;
+    try {
+      const sidecar = await boundedJSON(join(directory, name), 1024, { privateFile: true });
+      const { skippedOverLimitRecords, throughOffset, sourceIdentity, rearmRevision } = sidecar ?? {};
+      if (!Number.isSafeInteger(skippedOverLimitRecords) || skippedOverLimitRecords < 1 ||
+          !Number.isSafeInteger(throughOffset) || throughOffset < 1 || typeof sourceIdentity !== 'string' ||
+          !/^[a-f0-9]{64}$/u.test(sourceIdentity) || !Number.isSafeInteger(rearmRevision) || rearmRevision < 0) continue;
+      const cursor = await boundedJSON(join(directory, session + '.json'), 65536, { privateFile: true });
+      if (cursor?.version !== 'local-raw-cursor-v1' || cursor.sessionKey !== session || cursor.source?.identity !== sourceIdentity ||
+          (cursor.rearmRevision ?? 0) !== rearmRevision || !Number.isSafeInteger(cursor.offset) || cursor.offset < 0) continue;
+      // The sidecar can be one increment ahead of the durable cursor.
+      total += skippedOverLimitRecords - Number(throughOffset > cursor.offset);
+    } catch { /* An unreadable session diagnostic contributes no count. */ }
+  }
+  return Math.min(total, Number.MAX_SAFE_INTEGER);
+}
+
+export function showCapture(client, outcome, { write, t, platform = process.platform }, skippedOverLimitRecords = 0) {
   const macCodex = client === 'codex' && platform === 'darwin' && outcome.status !== 'disabled';
   if (macCodex && ['active', 'prepared'].includes(outcome.status)) outcome = { status:'blocked', reason:'qualification_required' };
   // A retained older runtime may omit the DTO. Keep capture status waiting
@@ -263,7 +290,8 @@ export function showCapture(client, outcome, { write, t, platform = process.plat
   const allowedReasons = new Set(['not_installed','prepared','rearm_required','recovery_required','configuration_conflict','configuration_changed',
     'invalid_input','declined','source_refused','event_refused','unsafe_path','store_invalid','authority_bound','authority_changed','qualification_required','runtime_unavailable','busy','cancelled','child_unavailable','unexpected_failure']);
   const reason = waiting ? 'qualification_required' : state === 'blocked' ? (allowedReasons.has(outcome.reason) ? outcome.reason : outcome.status === 'prepared' ? 'prepared' : outcome.status === 'busy' ? 'busy' : outcome.status === 'declined' ? 'declined' : 'not_installed') : state;
-  write(t('local_capture_status', { client: client === 'claude' ? 'Claude Code' : 'Codex', state, reason }));
+  const suffix = skippedOverLimitRecords > 0 ? ' ' + t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords }) : '';
+  write(t('local_capture_status', { client: client === 'claude' ? 'Claude Code' : 'Codex', state, reason }) + suffix);
   if (client === 'codex' && state !== 'off') {
     if (macCodex) write(t('local_capture_codex_macos'));
     write(t('local_capture_codex_approval'));
@@ -313,12 +341,13 @@ async function captureDisabled(root, client, context) {
 export async function captureStatus(root, client, context) {
   const receipt = (await captureSettings(root)).clients[client];
   if (!receipt) return; // 0.6.5 descriptors retain their established status shape.
+  const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
   if (!receipt.enabled) {
-    if (await captureDisabled(root, client, context)) showCapture(client, { status: 'disabled' }, context);
+    if (await captureDisabled(root, client, context)) showCapture(client, { status: 'disabled' }, context, skippedOverLimitRecords);
     else context.write(context.t('local_capture_disable_interrupted', { client: client === 'claude' ? 'Claude Code' : 'Codex' }));
     return;
   }
   const outcome = await invoke(root, receipt, ['status', '--installation', join(root, 'capture', client)], { ...context, timeout: 10000 });
-  showCapture(client, outcome, context);
+  showCapture(client, outcome, context, skippedOverLimitRecords);
 }
 export async function retainedCapture(root) { return Object.keys((await captureSettings(root)).clients).length > 0; }

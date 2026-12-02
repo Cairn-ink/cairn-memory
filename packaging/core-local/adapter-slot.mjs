@@ -11,7 +11,7 @@ import { createLocalProvider, localClock } from './local-provider.mjs';
 import { documentCardsReady } from './provider-config.mjs';
 import { formatBlock } from './wire-tools.mjs';
 
-export async function openStorage(database, localAuthority, { model = null, embedder = null, provider } = {}) {
+export async function openStorage(database, localAuthority, { model = null, embedder = null, provider, captureMessageMaxUnits } = {}) {
   if (provider && !documentCardsReady) throw new Error('cutover_model_configured');
   const storage = await openSqliteAdapter(database, {
     capabilities: { contextRead: true, contextRawRead: true, documentCards: documentCardsReady,
@@ -38,7 +38,7 @@ export async function openStorage(database, localAuthority, { model = null, embe
     const service = createMemoryService({
       // Use the baseline lexical service for every installed tool except the v2 pair.
       storage: provider ? { ...lexicalStorage, capabilities: { ...storage.capabilities, semanticRetrieval: false } } : storage,
-      ...ports, config,
+      ...ports, config, captureMessageMaxUnits,
       ...(config.documentCards && { documentCardSessionKey: ({ client, sessionId }) =>
         storage.hashSessionKey(localAuthority.scope, client, sessionId) }),
       contextReadCounter: { count: countTokens }, contextReadFormat: formatBlock,

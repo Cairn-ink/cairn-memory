@@ -2,8 +2,9 @@ import { verifyRawRecordSource } from '../../integrations/client/raw/message.mjs
 import { planRawBatch, restoreRawBatch } from '../../integrations/client/raw/planner.mjs';
 import { scanRawRecordRanges } from '../../integrations/client/raw/bounds.mjs';
 import { fault } from './capture-input.mjs';
-import { noteRecordLimitSkip, validateCursor, writeCursor } from './capture-state.mjs';
-import { RECORD_LIMIT, openWorkerSource, producerInput, producerOptions, prepareCaptureRecord, sourceSize, verifyCursorSource, anchor, sourceReason }
+import { markRecordLimitBlock, noteRecordLimitSkip, validateCursor, writeCursor } from './capture-state.mjs';
+import { RECORD_LIMIT, exceedsCaptureMessageLimit, openWorkerSource, producerInput, producerOptions, prepareCaptureRecord,
+  sourceSize, verifyCursorSource, anchor, sourceReason }
   from './capture-source.mjs';
 
 function selectionAfter(client, cursor, selected) {
@@ -12,7 +13,8 @@ function selectionAfter(client, cursor, selected) {
   return { ownSkillTurn, awaitingUserBoundary: cursor.selection.awaitingUserBoundary && ownSkillTurn };
 }
 
-async function captureMessage(message) {
+async function captureMessage(message, selectedUnitBound) {
+  if (exceedsCaptureMessageLimit(selectedUnitBound)) fault('record_limit');
   const { id, role, occurredAt, totalUnits } = message.metadata;
   // One admission keeps the producer's message identity intact for legacy
   // UUID fences, including an ancestor captured in a different namespace.
@@ -97,7 +99,7 @@ export async function advanceCapture({ options, identity, context, opened, curso
         continue;
       }
       const { message } = selected;
-      const input = await captureMessage(message);
+      const input = await captureMessage(message, selected.selectedUnitBound);
       const batch = pending ? await restoreRawBatch({ message, projectId, pending: { ...pending.projection,
         sessionId: context.sessionId, messageId: message.metadata.id, projectId, occurredAt: message.metadata.occurredAt } })
         : await planRawBatch({ message, projectId, position: { index: 0, start: 0 } });
@@ -138,6 +140,7 @@ export async function advanceCapture({ options, identity, context, opened, curso
       await save({ ...cursor, pending: { ...cursor.pending, state: 'uncertain', nextEligibleAt } });
     }
     if (['partial_record', 'cancelled', 'work_limit'].includes(reason)) return { status: 'waiting', reason };
+    if (reason === 'record_limit') await markRecordLimitBlock(identity, cursor);
     if (reasonsForCursor.has(reason)) await save({ ...cursor, blockedReason: reason, pending: cursor.pending &&
       { ...cursor.pending, state: cursor.pending.attempts ? 'blocked' : 'prepared' } });
     return { status: 'blocked', reason };

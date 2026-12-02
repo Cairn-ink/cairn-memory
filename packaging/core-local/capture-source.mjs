@@ -5,7 +5,6 @@ import { claudePolicy, selectClaude } from '../../integrations/client/raw/claude
 import { budget, refuse, settings, sourceReader } from '../../integrations/client/raw/bounds.mjs';
 import { parseRecord } from '../../integrations/client/raw/json-stream.mjs';
 import { keyed as rawKeyed, prepareRawRecord } from '../../integrations/client/raw/message.mjs';
-import { redact } from '../../integrations/client/raw/redact.mjs';
 import { SCRATCH_BUFFER_BYTES } from '../../integrations/client/raw/scratch.mjs';
 import { selection } from '../../integrations/client/raw/selection.mjs';
 import { keyed } from './capture-state.mjs';
@@ -13,6 +12,10 @@ import { fault } from './capture-input.mjs';
 
 export const RECORD_LIMIT = 33554432, READ_LIMIT = 134217728;
 const MESSAGE_LIMIT = 20_000;
+const REDACTION_GROWTH_FACTOR = 1.25;
+export const MAX_REDACTED_MESSAGE_UNITS = Math.floor(MESSAGE_LIMIT * REDACTION_GROWTH_FACTOR);
+export const exceedsCaptureMessageLimit = units => units > MESSAGE_LIMIT;
+
 export function sourceBudget(operation) {
   let consumed = 0, exhausted = false;
   return { get consumed() { return consumed; }, get remaining() { return READ_LIMIT-consumed; }, get exhausted() { return exhausted; },
@@ -47,8 +50,8 @@ export function producerInput(options, identity, context, source, range, ordinal
     formatAuthority:context.formatAuthority };
 }
 
-// The raw selector and redactor use positional UTF-16LE scratch. A record that
-// might be skipped uses the same pipeline with bounded in-memory buffers.
+// The raw selector uses positional UTF-16LE scratch. Keep records that might
+// be skipped in bounded in-memory buffers.
 function memoryScratch(state) {
   const files = new Set();
   let total = 0;
@@ -107,9 +110,12 @@ function memoryScratch(state) {
 export async function prepareCaptureRecord(input, options) {
   const { source, range, ...rest } = input;
   const length = range.end - range.start;
-  // JSON bytes bound the selected UTF-16 units including block separators.
-  // Redaction's only expansion is an 8-unit assignment value becoming 10 units.
-  if (length * 5 <= MESSAGE_LIMIT * 4) return prepareRawRecord(input, options);
+  // Keep the short-record fast path. JSON bytes bound the selected UTF-16
+  // units including block separators, so these records always fit.
+  if (!exceedsCaptureMessageLimit(length * REDACTION_GROWTH_FACTOR)) {
+    const selected = await prepareRawRecord(input, options);
+    return { ...selected, selectedUnitBound: length };
+  }
 
   const claude = input.client === 'claude-code', overBytes = length > RECORD_LIMIT;
   const binding = { range: { start: range.start, end: range.end }, ...rest };
@@ -154,7 +160,8 @@ export async function prepareCaptureRecord(input, options) {
       result = { nextSelectionState: claude ? { ownSkillTurn: input.selectionState.ownSkillTurn } : {} };
     }
 
-    const overUnits = !overBytes && !result.reason && (await redact(view.file, owner, state)).units > MESSAGE_LIMIT;
+    const selectedUnits = view?.file.units;
+    const overUnits = !overBytes && !result.reason && exceedsCaptureMessageLimit(selectedUnits);
     if (overBytes || overUnits || result.reason) {
       // Use the producer's canonical source commitment for the fresh-file proof.
       const sourceIdentity = rawKeyed(options.identityKey, 'source', binding).update(raw).digest('hex');
@@ -170,7 +177,8 @@ export async function prepareCaptureRecord(input, options) {
       const start = position - range.start;
       return { bytesRead: raw.copy(buffer, offset, start, start + size) };
     } };
-    return await prepareRawRecord({ ...input, source: snapshot }, options);
+    const selected = await prepareRawRecord({ ...input, source: snapshot }, options);
+    return { ...selected, selectedUnitBound: selectedUnits };
   } finally {
     raw.fill(0);
     await owner.close();

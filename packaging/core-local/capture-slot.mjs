@@ -6,6 +6,7 @@ import { allowsRawSession } from '../../packages/adapter-sqlite/src/raw-lineage.
 import { sessionHasher } from '../../packages/adapter-sqlite/src/suppressions.mjs';
 import { readPause } from '../../packages/adapter-sqlite/src/pause.mjs';
 import { captureStoreIdentity } from './capture-binding.mjs';
+import { MAX_REDACTED_MESSAGE_UNITS } from './capture-source.mjs';
 import { openStorage } from './adapter-slot.mjs';
 
 // Capture uses a read-only permission probe before opening the transcript.
@@ -44,7 +45,7 @@ export function captureAdapter(binding) {
     const identity = await captureStoreIdentity(database);
     if (identity.device !== binding.device || identity.inode !== binding.inode) throw new CoreError('revision_conflict');
     check(sessionId);
-    const runtime = await openStorage(database, localAuthority);
+    const runtime = await openStorage(database, localAuthority, { captureMessageMaxUnits: MAX_REDACTED_MESSAGE_UNITS });
     try {
       const actual = await captureStoreIdentity(database);
       if (actual.device !== binding.device || actual.inode !== binding.inode) throw new CoreError('revision_conflict');

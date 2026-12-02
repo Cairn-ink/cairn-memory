@@ -5,6 +5,7 @@ import { captureTargetFor } from './local-cutover-journal.mjs';
 import { SetupError } from './errors.mjs';
 import { shellArgument } from './output.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
+import { captureSkippedOverLimitRecords } from './local-capture.mjs';
 
 const lines = {
   verified: 'Local cutover verified. Confirm to switch clients and remove the legacy store and migration backup.',
@@ -185,6 +186,10 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
     const journal = await optionalJSON(join(current.maintenance, `capture-${client}.json`));
     if (journal?.attempt !== current.cutover.attemptId ||
         !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(journal.generation ?? '')) continue;
+    const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
+    if (skippedOverLimitRecords > 0) {
+      write(`${label} ${context.t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords })}`);
+    }
     const failure = await optionalJSON(join(root, 'capture', client, 'core-' + journal.generation, 'last-model-failure.json'));
     if (/^[a-z_]{1,64}$/u.test(failure?.code ?? '')) {
       write(`${label} capture archived Raw without saving memories for a chunk (${failure.code}).`);

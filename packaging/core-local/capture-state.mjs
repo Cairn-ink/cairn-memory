@@ -102,6 +102,15 @@ export function validateCursor(value, identity, client) {
   }
   return cursor;
 }
+const recordLimitBlockPath = identity => join(identity.directory, identity.sessionKey + '.record-limit-block');
+const recordLimitPosition = (identity, cursor) => keyed(identity.key, 'record-limit-block',
+  [cursor.source.identity, cursor.source.anchor.commitment, cursor.offset, cursor.rearmRevision ?? 0]).digest('hex');
+
+export async function markRecordLimitBlock(identity, cursor) {
+  // Publish this before the block so future readers know this worker checked it.
+  await privateWrite(recordLimitBlockPath(identity), recordLimitPosition(identity, cursor));
+}
+
 export async function readSession(identity, client, rearming = false) {
   try {
     const claimText = await privateRead(identity.claimPath,{ missing:true }), cursorText = await privateRead(identity.cursorPath,{ missing:true });
@@ -115,7 +124,8 @@ export async function readSession(identity, client, rearming = false) {
       await assertSessionRearm(identity,cursor);
       // Old workers store any attempted dispatch as a blocked pending entry.
       // A prepared entry has no recorded dispatch to reconcile.
-      if (cursor.blockedReason === 'record_limit' && (!cursor.pending || cursor.pending.state === 'prepared')) {
+      if (cursor.blockedReason === 'record_limit' && (!cursor.pending || cursor.pending.state === 'prepared') &&
+          await privateRead(recordLimitBlockPath(identity), { missing: true }) !== recordLimitPosition(identity, cursor)) {
         cursor.blockedReason = null;
         await writeCursor(identity,cursor);
       }
@@ -130,7 +140,14 @@ export async function writeCursor(identity, cursor) {
 }
 export async function noteRecordLimitSkip(identity, cursor, end) {
   const path = join(identity.directory, identity.sessionKey + '.record-limit.json');
-  const previous = JSON.parse(await privateRead(path, { missing: true }) ?? 'null');
+  const text = await privateRead(path, { missing: true }).catch(error => {
+    if (error.message !== 'state_too_large') throw error;
+  });
+  let previous;
+  if (text !== undefined) {
+    try { previous = JSON.parse(text); }
+    catch { /* A corrupt diagnostic starts this session's count over. */ }
+  }
   const sourceIdentity = cursor.source.identity, rearmRevision = cursor.rearmRevision ?? 0;
   const sameSource = previous?.sourceIdentity === sourceIdentity && previous.rearmRevision === rearmRevision;
   const count = sameSource && integer(previous.skippedOverLimitRecords, 1) && integer(previous.throughOffset, 1)
