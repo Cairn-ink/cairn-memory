@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
-import { amendmentBoundary, captureBoundary, cardBoundary, judgeBoundary, scope } from "../../core/test/helpers/purge-output-boundary.mjs";
+import {
+  amendmentBoundary, amendmentExcerptBoundary, captureBoundary, cardBoundary, judgeBoundary, scope,
+} from "../../core/test/helpers/purge-output-boundary.mjs";
 
 const imports = new Map([
   ["@cairn-ink/core", new URL("../../core/src/index.mjs", import.meta.url).href],
@@ -83,13 +85,33 @@ for (const boundary of ["message during extraction", "session during extraction"
   });
 }
 
+async function amendmentFixture(t) {
+  const f = await fixture(t, { documentCards: true, contextRead: true });
+  const stored = (_adapter, cardId) => testAccess(f, scope, {}, db =>
+    db.prepare("SELECT sentence FROM cairn_document_card_amendments WHERE card_id = ? AND sentence IS NOT NULL")
+      .all(cardId).map(({ sentence }) => sentence));
+  return { adapter: f.adapter, stored };
+}
+
 for (const phase of ["detection", "verification", "detection with two sources", "dispatch before detection", "verification with two sources"]) {
   test(`SQLite stores no amendment when its source is forgotten during ${phase}`, async t => {
     for (const purge of [false, true]) {
-      const f = await fixture(t, { documentCards: true, contextRead: true });
-      await amendmentBoundary(f.adapter, phase, purge, (_adapter, cardId) => testAccess(f, scope, {}, db =>
-        db.prepare("SELECT sentence FROM cairn_document_card_amendments WHERE card_id = ? AND sentence IS NOT NULL")
-          .all(cardId).map(({ sentence }) => sentence)));
+      const { adapter, stored } = await amendmentFixture(t);
+      await amendmentBoundary(adapter, phase, purge, stored);
     }
   });
 }
+
+for (const phase of ["dispatch gate", "before capture", "during detection"]) {
+  test(`amendment excerpt withholding: ${phase}`, async t => {
+    const { adapter, stored } = await amendmentFixture(t);
+    await amendmentExcerptBoundary(adapter, phase, stored);
+  });
+}
+
+test("amendments-on gate: forgetting a second source removes its restated sentence", {
+  todo: "amendments-on gate: amendment lineage records only the quoted message",
+}, async t => {
+  const { adapter, stored } = await amendmentFixture(t);
+  await amendmentBoundary(adapter, "after write with two sources", true, stored);
+});

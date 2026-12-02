@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { ledgerDropSelector, ledgerRowKey } from "../src/ledger/index.mjs";
-import { amendmentBoundary, captureBoundary, cardBoundary, judgeBoundary, rationaleBoundary, scope } from "./helpers/purge-output-boundary.mjs";
+import {
+  amendmentBoundary, amendmentExcerptBoundary, captureBoundary, cardBoundary, judgeBoundary, rationaleBoundary, scope,
+} from "./helpers/purge-output-boundary.mjs";
 
 // Core tests can load the sibling adapter without an adapter dependency install.
 const adapterImports = new Map([
@@ -124,17 +126,38 @@ for (const boundary of ["message during extraction", "session during extraction"
   });
 }
 
+const amendmentStorage = () => createMemoryAdapter({
+  capabilities: { rawArchive: true, documentCards: true, contextRead: true },
+});
+
+async function storedAmendments(adapter, cardId) {
+  const [dump] = await adapter.harness.dump();
+  const entry = dump.documentCards.flatMap(({ cards }) => cards).find(([id]) => id === cardId)?.[1];
+  return (entry?.amendments ?? []).flatMap(([, amendment]) => amendment ? [amendment.sentence] : []);
+}
+
 for (const phase of ["detection", "detection with two sources", "dispatch before detection", "verification with two sources"]) {
   test(`capture withholds an amendment when its source is forgotten during ${phase}`, async () => {
-    const adapter = () => createMemoryAdapter({
-      capabilities: { rawArchive: true, documentCards: true, contextRead: true },
-    });
-    async function stored(adapter, cardId) {
-      const [dump] = await adapter.harness.dump();
-      const entry = dump.documentCards.flatMap(({ cards }) => cards).find(([id]) => id === cardId)?.[1];
-      return (entry?.amendments ?? []).flatMap(([, amendment]) => amendment ? [amendment.sentence] : []);
-    }
-    await amendmentBoundary(adapter(), phase, false, stored);
-    await amendmentBoundary(adapter(), phase, true, stored);
+    await amendmentBoundary(amendmentStorage(), phase, false, storedAmendments);
+    await amendmentBoundary(amendmentStorage(), phase, true, storedAmendments);
   });
 }
+
+for (const phase of ["dispatch gate", "before capture", "during detection"]) {
+  test(`amendment excerpt withholding: ${phase}`, async () => {
+    await amendmentExcerptBoundary(amendmentStorage(), phase, storedAmendments);
+  });
+}
+
+test("amendment planning can screen cards after an unrelated keyed forget", async () => {
+  const adapter = createMemoryAdapter({
+    capabilities: { rawArchive: true, documentCards: true, contextRead: true, fingerprintKey: true, shingleSuppression: true },
+  });
+  await amendmentBoundary(adapter, "after unrelated forget", false, storedAmendments);
+});
+
+test("amendments-on gate: forgetting a second source removes its restated sentence", {
+  todo: "amendments-on gate: amendment lineage records only the quoted message",
+}, async () => {
+  await amendmentBoundary(amendmentStorage(), "after write with two sources", true, storedAmendments);
+});

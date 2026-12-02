@@ -307,13 +307,19 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       const timeoutMs = config.deadlines?.extract ?? 30_000;
       const dates = messages.map(({ occurredAtMs }) => utcDate(occurredAtMs)).filter(date => date !== null).sort();
       if (!dates.length) return;
-      const earlier = await uow.run(owner, { readOnly: true }, async tx => {
+      // A write-scoped key lookup must share the transaction that reads the withholding facts.
+      const readOnly = !capabilities.fingerprintKey || !keys.userKeyForWrite;
+      const earlier = await uow.run(owner, { readOnly }, async tx => {
         const eligible = [];
+        /** @type {ReturnType<typeof readTextWithholding> | undefined} */
+        let textWithholding;
         for (const card of await cards.list(tx, scope)) {
           const source = card.sourceMessage;
           if (!source || (source.client === client && source.sessionId === sessionId)) continue;
           const date = utcDate(card.date);
           if (date === null || date > dates[0] || !await visible(tx, scope, card.id)) continue;
+          const withholds = await (textWithholding ??= readTextWithholding(tx, scope, true));
+          if (await withholds([card.body, ...sentenceTexts(card)])) continue;
           eligible.push({ ...card, date });
         }
         return eligible;
@@ -335,12 +341,13 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
           detectionInvalidated = true;
           return false;
         }
+        const withholds = await readTextWithholding(tx, scope, true);
         for (const { id, date, sourceMessage } of listedCards) {
           const card = await cards?.get(tx, scope, id);
           if (!card?.sourceMessage || card.contentHash !== byCard.get(id)?.contentHash || utcDate(card.date) !== date ||
               card.sourceMessage.client !== sourceMessage.client || card.sourceMessage.sessionId !== sourceMessage.sessionId ||
               card.sourceMessage.messageId !== sourceMessage.messageId ||
-              !await visible(tx, scope, id)) {
+              !await visible(tx, scope, id) || await withholds([card.body, ...sentenceTexts(card)])) {
             detectionInvalidated = true;
             return false;
           }

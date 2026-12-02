@@ -297,6 +297,7 @@ export async function amendmentBoundary(storage, phase, purge, inspectStore) {
   const supplemental = turn("detail", "It also closes at five.", update.occurredAtMs);
   const beforeDetect = phase === "dispatch before detection";
   const duringVerify = phase.startsWith("verification");
+  const afterWrite = phase === "after write with two sources";
   const indirect = beforeDetect || phase.endsWith("with two sources");
   const sentence = indirect ? "The workshop now opens at noon and closes at 5 p.m." : update.content;
   const correction = event("correction");
@@ -322,7 +323,7 @@ export async function amendmentBoundary(storage, phase, purge, inspectStore) {
       async detectChanges({ input }) {
         detections.push(input);
         assert.ok(input.includes(update.content));
-        if (purge && !duringVerify && !beforeDetect) await commit();
+        if (purge && !duringVerify && !beforeDetect && !afterWrite) await commit();
         return { changes: [{ card_id: cardId, quote: update.content, new_value: sentence }] };
       },
       async verifyChange({ input }) {
@@ -344,21 +345,121 @@ export async function amendmentBoundary(storage, phase, purge, inspectStore) {
     assert.equal(saved.status, "saved");
     lost = saved.item;
   }
+  if (phase === "after unrelated forget") {
+    const saved = await service.save(scope, "The library lends umbrellas.", editor);
+    assert.equal(saved.status, "saved");
+    await forget(service, saved.item);
+  }
   await enqueue(service, correction, indirect ? [update, supplemental] : [update]);
   const result = await service.runCapture(scope, correction);
   assert.equal(result.status, "done", result.code);
-  assert.equal(committed, purge);
+  assert.equal(committed, purge && !afterWrite);
   if (purge && beforeDetect) {
     assert.ok(detections.every(input => !input.includes(supplemental.content)), "A forgotten message reached detection");
   } else {
     assert.equal(detections.length, 1);
     if (indirect) assert.ok(detections[0].includes(supplemental.content));
   }
+  async function amendmentState() {
+    const context = await service.readContext({ owner: scope.owner, namespaces: [null], accessGenerations: [1] },
+      { types: ["card"], intent: "current", query: "Workshop hours" });
+    assert.equal(context.assembly.items.length, 1);
+    return { presented: context.assembly.items[0].body.includes(sentence), stored: await inspectStore(storage, cardId) };
+  }
+  assert.equal(verifications, !purge || duringVerify || afterWrite ? 1 : 0);
+  assert.deepEqual(await amendmentState(), committed ? { presented: false, stored: [] } : { presented: true, stored: [sentence] });
+  if (afterWrite) {
+    await commit();
+    assert.deepEqual(await amendmentState(), { presented: false, stored: [] });
+  }
+}
+
+export async function amendmentExcerptBoundary(storage, phase, inspectStore) {
+  const forgottenText = "The spare brushes are in the green cupboard.";
+  const guide = turn("brushes", `${forgottenText}\n\nClean the brushes after each session.`);
+  const otherGuide = turn("hours", "Workshop hours\n\nThe workshop opens at 8 on weekdays.");
+  const update = turn("update", "The workshop now opens at noon.", day + 86_400_000);
+  const correction = event("correction");
+  const detections = [];
+  let verifications = 0;
+  const plan = event("brush-plan");
+  const { card: forgottenCard } = await buildDocumentCard(guide, {
+    scope, client: plan.client, canonicalSessionKey: cardSessionKey(storage, plan),
+  });
+  let otherCard;
+  let lost;
+  let committed = false;
+  async function commit() {
+    await forget(service, lost);
+    assert.equal((await service.readCard(scope, forgottenCard.id)).status, "found");
+    committed = true;
+  }
+
+  const service = api(storage, {
+    config: { documentCards: { enabled: true, amendments: true } },
+    async call() { return { items: [] }; },
+    modelGate: { async assertOpen(_owner, gatePhase) {
+      if (phase === "dispatch gate" && !committed && gatePhase === "dispatch" &&
+          (await service.captureStatus(scope, correction.eventId, { client: correction.client })).status === "done") {
+        await commit();
+      }
+    } },
+    amendments: {
+      async detectChanges({ input }) {
+        detections.push(input);
+        if (phase === "before capture") return { changes: [] };
+        if (phase === "during detection") await commit();
+        // Target the other listed card so withholding the selected card at verification is insufficient.
+        return { changes: [{ card_id: otherCard.id, quote: update.content, new_value: update.content }] };
+      },
+      async verifyChange() {
+        verifications++;
+        return { applies: true, line: update.content };
+      },
+    },
+  });
+  const otherPlan = event("hours-plan");
+  await enqueue(service, otherPlan, [otherGuide]);
+  const captured = await service.runCapture(scope, otherPlan, { document: true });
+  assert.equal(captured.status, "done", captured.code);
+  [otherCard] = captured.result.cards;
+  const sourceMessage = { client: plan.client, sessionId: plan.sessionId, messageId: guide.id };
+  // Seed a retained card projection whose title and raw source differ from its first line.
+  const rawGuide = { ...guide, content: "Brush care notes from the workshop." };
+  await write(storage, async tx => {
+    await storage.raw.archive(tx, { scope, ...plan, payloadDigest: clock.sha256Hex(rawGuide.content) }, [rawGuide]);
+    const stored = await storage.documentCards.put(tx, scope, {
+      id: forgottenCard.id, scope, origin: "router", title: "Brush care notes", body: forgottenCard.body,
+      contentHash: "sha256:" + clock.sha256Hex(forgottenCard.body), date: forgottenCard.date,
+      sourceMessage, sourceMemories: [], stale: [],
+      sentences: forgottenCard.sentences.map(({ start, end }) => ({ start, end, source: sourceMessage })),
+    });
+    assert.equal(stored.status, "inserted");
+  });
+  assert.equal((await service.readCard(scope, forgottenCard.id)).status, "found");
+  const saved = await service.save(scope, forgottenText, editor);
+  assert.equal(saved.status, "saved");
+  lost = saved.item;
+  if (phase === "before capture") await commit();
+
+  await enqueue(service, correction, [update]);
+  const result = await service.runCapture(scope, correction);
+  assert.equal(result.status, "done", result.code);
+  assert.equal(committed, true);
+  assert.equal(detections.length, phase === "dispatch gate" ? 0 : 1);
+  if (phase === "before capture") {
+    assert.ok(detections[0].includes(`[${otherCard.id}]`));
+    assert.ok(!detections[0].includes(`[${forgottenCard.id}]`));
+    assert.ok(!detections[0].includes(forgottenText));
+  }
+  if (phase === "during detection") {
+    assert.ok(detections[0].includes(`first line: ${forgottenText}`));
+    assert.ok(detections[0].includes(`[${otherCard.id}]`));
+  }
   const context = await service.readContext({ owner: scope.owner, namespaces: [null], accessGenerations: [1] },
     { types: ["card"], intent: "current", query: "Workshop hours" });
-  assert.equal(context.assembly.items.length, 1);
-  const presented = context.assembly.items[0].body.includes(sentence);
-  const stored = await inspectStore(storage, cardId);
-  assert.deepEqual({ presented, stored }, purge ? { presented: false, stored: [] } : { presented: true, stored: [sentence] });
-  assert.equal(verifications, !purge || duringVerify ? 1 : 0);
+  assert.ok(context.assembly.items.some(({ body }) => body.includes(otherGuide.content)));
+  const presented = context.assembly.items.some(({ body }) => body.includes(update.content));
+  const stored = [...await inspectStore(storage, forgottenCard.id), ...await inspectStore(storage, otherCard.id)];
+  assert.deepEqual({ presented, stored, verifications }, { presented: false, stored: [], verifications: 0 });
 }
