@@ -52,17 +52,19 @@ async function seedCard(runtime, scope, id = 'headland-card', body = 'A syntheti
 
 async function withhold(runtime, card) {
   return seedFact(runtime.storage, { ...card.scope, kind: 'text', mode: 'exact', origin: 'forget',
-    actionId: 'withhold-headland-card', text: { digests: [await coreDigest(card.title + '\n\n' + card.body)] } });
+    actionId: 'withhold-' + card.id, text: { digests: [await coreDigest(card.title + '\n\n' + card.body)] } });
 }
 
-function fixtureVector(database, card, changes = {}) {
+function fixtureVector(database, card, changes = {}, second) {
   const db = new DatabaseSync(database);
   try {
     db.exec('PRAGMA ignore_check_constraints = ON; DELETE FROM cairn_document_card_vectors');
-    if (card) db.prepare('INSERT INTO cairn_document_card_vectors VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(...scopeKey(card.scope), card.id, changes.model ?? model,
-        changes.version ?? DOCUMENT_CARD_SEARCH_TEXT_VERSION, changes.hash ?? card.contentHash,
-        changes.dimensions ?? dimensions, changes.bytes ?? bytes);
+    const insert = db.prepare('INSERT INTO cairn_document_card_vectors VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    if (card) insert.run(...scopeKey(card.scope), card.id, changes.model ?? model,
+      changes.version ?? DOCUMENT_CARD_SEARCH_TEXT_VERSION, changes.hash ?? card.contentHash,
+      changes.dimensions ?? dimensions, changes.bytes ?? bytes);
+    if (second) insert.run(...scopeKey(second.scope), second.id, model, DOCUMENT_CARD_SEARCH_TEXT_VERSION,
+      second.contentHash, dimensions, bytes);
   } finally { db.close(); }
 }
 
@@ -347,20 +349,20 @@ test('installed negative matrix, live consent revocation and locked sweep-state 
       }
     }
     const runtime = await openStorage(database, undefined);
-    let card, foreign;
+    let card, second, foreign;
     try {
       card = await seedCard(runtime, scope);
-      await seedCard(runtime, scope, 'headland-card-two', 'A second synthetic headland card.');
-      foreign = await seedCard(runtime, { ...scope, namespace: 'project\0foreign' }, 'foreign-headland');
+      second = await seedCard(runtime, scope, 'headland-card-two', 'A second synthetic headland card.');
+      foreign = await seedCard(runtime, { ...scope, namespace: 'project\0foreign' }, card.id);
     } finally { await runtime.close(); }
     await start(async tool => {
       assert.equal((await tool('remember_memory', { content: memory })).ok, true);
       assert.deepEqual(observer.requests().at(-1).inputs, [memory]);
       await t.test('empty card vector store with a usable memory vector', async () =>
         verify(tool, memoryQuery, queryKinds));
-      fixtureVector(database, card);
+      fixtureVector(database, card, {}, second);
       await t.test('positive control and no-send modes', async () => {
-        await verify(tool, memoryQuery, queryKinds);
+        await verify(tool, 1, queryKinds);
         await verify(tool, 0, kinds, { semantic: false });
         await verify(tool, 0, kinds, { intent: 'history' });
         const lexical = await tool(wireMethods[0], { ...args(['memory']), semantic: false });
@@ -373,16 +375,16 @@ test('installed negative matrix, live consent revocation and locked sweep-state 
       });
       for (const [label, changes] of invalidVectors) {
         await t.test(label, async () => {
-          fixtureVector(database, card, changes);
+          fixtureVector(database, card, changes, second);
           await verify(tool, memoryQuery, queryKinds);
         });
       }
       await t.test('foreign scope', async () => {
-        fixtureVector(database, foreign);
+        fixtureVector(database, foreign, {}, second);
         await verify(tool, memoryQuery, queryKinds);
       });
       await t.test('live v2 to v1 revocation', async () => {
-        fixtureVector(database, card);
+        fixtureVector(database, card, {}, second);
         writeFileSync(consent, v2.replace('"version":2', '"version":1').replace('baseline-v2', 'baseline-v1'));
         try { await verify(tool, 0); }
         finally { writeFileSync(consent, v2); }
@@ -435,20 +437,27 @@ test('installed negative matrix, live consent revocation and locked sweep-state 
       await latency(t, start, consent, v2, observer);
     }
 
-    await t.test('withheld payload', async () => {
-      const runtime = await openStorage(database, undefined);
-      try { await withhold(runtime, card); }
-      finally { await runtime.close(); }
-      fixtureVector(database, card);
-      await start(tool => verify(tool, memoryQuery, queryKinds));
-    });
     await t.test('no record or no key', async () => {
-      const control = { ...card, id: 'headland-card-two', contentHash: 'headland-card-two-hash' };
-      fixtureVector(database, control);
+      fixtureVector(database, card, {}, second);
       await start(tool => verify(tool, 0), {});
       unlinkSync(consent);
       try { await start(tool => verify(tool, 0)); }
       finally { writeFileSync(consent, v2, { mode: 0o600 }); }
+    });
+    await t.test('withheld payload', async () => {
+      const runtime = await openStorage(database, undefined);
+      try {
+        await withhold(runtime, second);
+        fixtureVector(database, card, {}, second);
+        await start(tool => verify(tool, 1, [['card']]));
+        await withhold(runtime, card);
+      } finally { await runtime.close(); }
+      fixtureVector(database, card, {}, second);
+      await start(async tool => {
+        // Publish the memory cache in this serving process before the census.
+        assert.equal((await tool('remember_memory', { content: 'A second synthetic memory.' })).ok, true);
+        await verify(tool, memoryQuery, queryKinds);
+      });
     });
     await t.test('physical v9 with v2', async () => {
       const db = new DatabaseSync(database);
