@@ -55,16 +55,13 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
     if (!signal.aborted && (result.coverage.complete || active())) warmSelection++;
   }
 
-  async function warmOnce() {
+  function warmOnce() {
     warmController = new AbortController();
-    try {
-      await warmStep(warmController.signal);
-      return warmDelay;
-    } catch {
-      return warmStepMs;
-    } finally {
+    warming = warmStep(warmController.signal).then(() => warmDelay, () => warmStepMs).finally(() => {
       warmController = undefined;
-    }
+      warming = undefined;
+    });
+    return warming;
   }
 
   function armWarm(delay = warmDelay) {
@@ -73,11 +70,7 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
     cancelWarm = schedule(() => {
       cancelWarm = undefined;
       if (shutdown.signal.aborted || foreground || running) return;
-      warming = warmOnce().then(next => {
-        warming = undefined;
-        armWarm(next);
-      });
-      return warming;
+      return warmOnce().then(armWarm);
     }, delay);
   }
 
@@ -203,6 +196,7 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
       warmController?.abort();
       return () => { foreground--; armWarm(); };
     },
+    waitForWarmup() { return warming; },
     afterReply() { arm(initialDelay); },
     async close() {
       shutdown.abort();

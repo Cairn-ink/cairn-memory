@@ -37,6 +37,7 @@ export async function serveStdio(input, output, options, { shared, closed = () =
       }
       if (request?.jsonrpc !== '2.0' || request.id === undefined) continue;
       let toolReply = false;
+      let finishForeground;
       const reply = { jsonrpc: '2.0', id: request.id };
       switch (request.method) {
         case 'initialize': {
@@ -66,23 +67,27 @@ export async function serveStdio(input, output, options, { shared, closed = () =
           const error = toolInputError(tool, args);
           if (scope && !error) {
             try {
-              const finish = runtime?.sweep?.enter();
+              const previous = runtime;
+              finishForeground = previous?.sweep?.enter();
+              const release = await shared?.enter?.();
+              let result;
               try {
-                const release = await shared?.enter?.();
-                let result;
-                try {
-                  await shared?.authorize();
-                  if (closed()) break;
-                  runtime = shared ? await openLocalService(options, shared) : runtime ?? await openLocalService(options);
-                  if (closed()) break;
-                  result = await callTool(runtime.service, scope, handles, tool.name, args, shared?.checkpointForget, runtime.recall);
-                } finally {
-                  await release?.(result !== undefined && tool.name === 'forget_memory');
-                }
                 await shared?.authorize();
-                reply.result = result;
-                toolReply = true;
-              } finally { finish?.(); }
+                if (closed()) break;
+                runtime = shared ? await openLocalService(options, shared) : runtime ?? await openLocalService(options);
+                if (runtime !== previous) {
+                  finishForeground?.();
+                  finishForeground = runtime.sweep?.enter();
+                }
+                if (runtime.sweep) await runtime.sweep.waitForWarmup();
+                if (closed()) break;
+                result = await callTool(runtime.service, scope, handles, tool.name, args, shared?.checkpointForget, runtime.recall);
+              } finally {
+                await release?.(result !== undefined && tool.name === 'forget_memory');
+              }
+              await shared?.authorize();
+              reply.result = result;
+              toolReply = true;
             } catch {
               reply.error = rpcError(-32603, 'Internal error');
             }
@@ -94,7 +99,8 @@ export async function serveStdio(input, output, options, { shared, closed = () =
         default:
           reply.error = rpcError(-32601, 'Method not found');
       }
-      send(reply);
+      try { send(reply); }
+      finally { finishForeground?.(); }
       if (toolReply && !closed()) runtime?.sweep?.afterReply();
     }
   } finally {

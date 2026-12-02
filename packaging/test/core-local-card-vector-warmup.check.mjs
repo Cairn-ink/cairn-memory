@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
+import { PassThrough } from 'node:stream';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import test from 'node:test';
 import { openSqliteAdapter } from '../../packages/adapter-sqlite/src/adapter.mjs';
 import { scratch, sha256 } from '../../packages/adapter-sqlite/test/storage-fixtures.mjs';
 import { openStorage } from '../core-local/adapter-slot.mjs';
+import { serveStdio } from '../core-local/host.mjs';
 import { createLocalProvider, localClock } from '../core-local/local-provider.mjs';
 import { localProviderProfile } from '../core-local/provider-config.mjs';
 import { callTool } from '../core-local/wire-tools.mjs';
@@ -282,3 +285,75 @@ test('foreground reads take priority between warm-up steps, and close cancels fu
     assert.equal(preparations, before);
     assert.deepEqual(posts, [[query]]);
   }));
+
+test('stdio keeps warm-up idle through the first tool reply', async () => {
+  const file = scratch();
+  const input = new PassThrough(), output = new PassThrough();
+  const lines = createInterface({ input: output });
+  const replies = lines[Symbol.asyncIterator]();
+  const shared = { authorize() {}, async enter() { return () => {}; } };
+  let serving;
+  try {
+    const seed = await openSqliteAdapter(file.path, { capabilities: { documentCards: true } });
+    try {
+      await seed.uow.run(scope.owner, {}, tx => put(seed, tx, 'card', 'Petrel', 'A petrel dives.', embedding));
+    } finally { await seed.close(); }
+    const timer = timers(), events = [];
+    output.on('data', line => {
+      if (JSON.parse(line).id === 3) events.push('reply');
+    });
+    serving = serveStdio(input, output, { owner: scope.owner, database: file.path, provider: {
+      owner: scope.owner, key: 'synthetic', clock: { ...localClock, monotonicMs: timer.now },
+      authorize() {}, authorizeV2() {},
+      sweep: { scope, callbacks: () => {
+        events.push('open');
+        return { now: timer.now, wallTime: timer.wallTime, jitter: () => 0,
+          schedule(work, delay) {
+            if (delay === 25) events.push('resumed');
+            return timer.schedule(work, delay);
+          },
+          withState() { assert.fail('sweep should not dispatch'); } };
+      } },
+      async request() {
+        const { storage } = await shared.runtime;
+        const { prepareLexical } = storage.contextRead;
+        storage.contextRead.prepareLexical = (...args) => {
+          if (args[1].types.includes('memory')) events.push('warm');
+          return prepareLexical(...args);
+        };
+        events.push('read started');
+        await timer.step();
+        events.push('read ended');
+        return Response.json({ object: 'list', model, data: [{ index: 0, embedding: coordinates }] });
+      },
+    } }, { shared });
+    let id = 0;
+    const request = async (method, params) => {
+      input.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) + '\n');
+      const { value } = await replies.next();
+      const reply = JSON.parse(value);
+      assert.equal(reply.id, id);
+      assert.ok(reply.result, JSON.stringify(reply.error));
+      return reply.result;
+    };
+    await request('initialize');
+    await request('tools/list');
+    assert.deepEqual(events, []);
+    const reply = await request('tools/call', { name: 'find_memory_candidates',
+      arguments: { query, types: ['card'], intent: 'current' } });
+    const result = JSON.parse(reply.content[0].text);
+    assert.equal(result.ok, true, JSON.stringify(result.error));
+    assert.deepEqual(events, ['open', 'read started', 'read ended', 'reply', 'resumed']);
+    await timer.step();
+    assert.ok(events.includes('warm'), 'warm-up resumes after the reply');
+  } finally {
+    input.end();
+    try { await serving; }
+    finally {
+      lines.close();
+      output.end();
+      try { await (await shared.runtime)?.close(); }
+      finally { file.remove(); }
+    }
+  }
+});
