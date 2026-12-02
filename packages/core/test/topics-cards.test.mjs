@@ -47,6 +47,12 @@ function fixture({ cards = [record], memoryStates = new Map(), excluded = [], be
         assert.equal(limit, 5);
         return pending.filter(({ cardId }) => !receipts.some(({ ids }) => ids.includes(cardId)));
       },
+      async forMemory(tx, actualScope) {
+        assert.equal(tx, activeTx);
+        assert.equal(tx.readOnly, true);
+        assert.deepEqual(actualScope, scope);
+        return [];
+      },
       async catalog(tx) {
         assert.equal(tx, activeTx);
         return { items: [topic], exhausted: true, indexRevision: 4 };
@@ -60,7 +66,14 @@ function fixture({ cards = [record], memoryStates = new Map(), excluded = [], be
           if (records.get(cardId)?.contentHash !== contentHash) throw new CoreError('revision_conflict');
         }
         writes.push({ basedOn, proposal });
-        return { placed: proposal.items.map(({ cardId, parentIds }) => ({ cardId, topicIds: parentIds })) };
+        const createdTopics = [];
+        const placed = proposal.items.map(({ cardId, parentIds, newL1 }) => {
+          if (!newL1) return { cardId, topicIds: parentIds };
+          const id = 'new-' + cardId;
+          createdTopics.push({ id, title: newL1.title, level: 'L1', parentIds: newL1.parentL2Ids });
+          return { cardId, topicIds: [...parentIds, id] };
+        });
+        return { placed, createdTopics };
       },
       async markCardsFailed(tx, actualScope, ids, code) {
         assert.equal(tx, activeTx);
@@ -104,19 +117,24 @@ function fixture({ cards = [record], memoryStates = new Map(), excluded = [], be
   return { options, records, writes, receipts, inRun: () => activeTx !== undefined };
 }
 
-test('an unexpected newL1 from the model becomes unfiled without creating a topic', async () => {
-  const { options, writes, inRun } = fixture();
+test('a newL1 from the model reaches card placement', async () => {
+  const source = { id: 'source', revision: 1 };
+  const { options, writes, inRun } = fixture({
+    cards: [{ ...record, sourceMemories: [source] }],
+    memoryStates: new Map([[source.id, { status: 'visible', revision: source.revision, correctedRevisions: [] }]]),
+  });
   const model = modelWith(async (_stage, request) => {
     assert.equal(inRun(), false);
     assert.deepEqual(request.input.memories.map(({ content }) => content), [content]);
-    return { items: [{ ...reply([]).items[0], newL1: { title: 'Do not create', parentL2Ids: [] } }] };
+    return { items: [{ ...reply([]).items[0], newL1: { title: 'Diagrams and maps', parentL2Ids: [] } }] };
   });
   assert.deepEqual(await placePendingCards({ ...options, model }), {
-    status: 'applied', placed: [{ cardId: record.id, topicIds: [] }],
+    status: 'applied', placed: [{ cardId: record.id, topicIds: ['new-card'] }],
+    createdTopics: [{ id: 'new-card', title: 'Diagrams and maps', level: 'L1', parentIds: [] }],
   });
   assert.deepEqual(writes, [{
     basedOn: { indexRevision: 4, cards: [{ cardId: record.id, contentHash: record.contentHash }] },
-    proposal: { items: [{ cardId: record.id, parentIds: [] }] },
+    proposal: { items: [{ cardId: record.id, parentIds: [], newL1: { title: 'Diagrams and maps', parentL2Ids: [] } }] },
   }]);
 });
 

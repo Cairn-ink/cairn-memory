@@ -133,7 +133,7 @@ export async function assertPlacementDelivery(exclusion, create) {
   assert.deepEqual(fenceCalls[0], offered.map(({ id }) => id), "Both cards must reach the core fence");
   assert.deepEqual(classified, [[{ ...guard(control), content: `${control.title}\n\n${control.body}` }]],
     "Only the visible card must reach the classifier");
-  assert.deepEqual(result, { status: "applied", placed: [{ cardId: control.id, topicIds: [] }] });
+  assert.deepEqual(result, { status: "applied", createdTopics: [], placed: [{ cardId: control.id, topicIds: [] }] });
 }
 
 export async function assertRootDelivery(readContext, fenceCalls, rootRef) {

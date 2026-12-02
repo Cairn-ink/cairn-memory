@@ -219,12 +219,15 @@ for (const entry of golden.P7.filter(({ orderInput }) => orderInput)) {
     });
 
     if (entry.classification) {
-      const { speculativeCreation, reused, created } = entry.classification;
+      const { reused, created } = entry.classification;
+      const expectedCatalog = entry.orderInput.toSorted(by(({ title }) => title));
       const result = await f.batch(async ({ memories: [memory] }, { map, mapExhausted }, { validateFresh }) => {
-        assert.equal(mapExhausted, page.exhausted);
-        assert.deepEqual(map.map(({ moc }) => project(moc)), expected);
-        assert.throws(() => checkProposalAgainstCatalog({ items: [item(memory.id, [], topic('Speculative title'))] },
-          map, mapExhausted), { code: speculativeCreation });
+        assert.equal(mapExhausted, true);
+        const actualCatalog = map.map(({ moc }) => project(moc));
+        assert.deepEqual(actualCatalog[100], { id: 'Topic 99', level: 'L1', title: 'Topic 99' });
+        assert.deepEqual(actualCatalog, expectedCatalog);
+        assert.doesNotThrow(() => checkProposalAgainstCatalog({ items: [item(memory.id, [], topic('New title'))] },
+          map, mapExhausted));
         const proposal = { items: [item(memory.id, [map[0].moc.id])] };
         await validateFresh();
         return proposal;

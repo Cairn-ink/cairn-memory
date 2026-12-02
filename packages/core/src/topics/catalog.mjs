@@ -1,3 +1,4 @@
+import { CoreError } from '../errors.mjs';
 import { compareUtf8 } from '../utf8.mjs';
 
 /** @import { CatalogTopic } from './catalog.mjs' */
@@ -20,17 +21,17 @@ export function isClassificationCatalogLimit(limit) {
 export async function readClassificationCatalog(placement, tx, scope, limit) {
   /** @type {ClassificationCatalogItem[]} */
   const map = [];
-  // Keep individual store requests within the original page size.
-  let page = await placement.catalog(tx, scope, { cursor: null, limit: Math.min(limit, CLASSIFICATION_CATALOG_LIMIT) });
+  let page = await placement.catalog(tx, scope, { cursor: null, limit });
   const { indexRevision } = page;
+  const cursors = new Set();
   while (true) {
     for (const { id, level, title } of page.items) map.push({ type: 'moc', moc: { id, level, title } });
-    if (page.exhausted || map.length === limit) break;
-    page = await placement.catalog(tx, scope, {
-      cursor: page.nextCursor, limit: Math.min(limit - map.length, CLASSIFICATION_CATALOG_LIMIT),
-    });
+    if (page.exhausted) break;
+    if (!page.nextCursor || cursors.has(page.nextCursor)) throw new CoreError('internal_error');
+    cursors.add(page.nextCursor);
+    page = await placement.catalog(tx, scope, { cursor: page.nextCursor, limit });
   }
-  return { indexRevision, catalogView: { map, mapExhausted: page.exhausted } };
+  return { indexRevision, catalogView: { map, mapExhausted: true } };
 }
 
 /** @param {CatalogTopic} a @param {CatalogTopic} b */

@@ -1,7 +1,7 @@
 import { fail, identifier, revision, validateObject } from '../capture/validate.mjs';
 import { boundedText } from '../privacy/text.mjs';
 
-/** @import { PlacementItem, PlacementProposal } from './proposal.mjs' */
+/** @import { NewPlacementTopic, PlacementItem, PlacementProposal } from './proposal.mjs' */
 /** @import { ClassificationCatalogItem } from './catalog.mjs' */
 
 /** @param {unknown} input @param {number} max @param {number} [min] */
@@ -33,6 +33,13 @@ export function placementTitle(input) {
   return clean;
 }
 
+/** @param {unknown} input @returns {NewPlacementTopic} */
+export function placementTopic(input) {
+  const topic = validateObject(input, ['title', 'parentL2Ids', 'newL2Title']);
+  const result = { title: placementTitle(topic.title), parentL2Ids: uniqueIds(topic.parentL2Ids, 3) };
+  return topic.newL2Title === undefined ? result : { ...result, newL2Title: placementTitle(topic.newL2Title) };
+}
+
 /** @param {unknown} input @param {readonly string[]} [requestedIds] @param {number} [limit] */
 export function placementProposal(input, requestedIds, limit = 5) {
   const proposal = validateObject(input, ['items']);
@@ -42,11 +49,7 @@ export function placementProposal(input, requestedIds, limit = 5) {
     const fields = validateObject(item, ['memoryId', 'parentIds', 'newL1']);
     /** @type {PlacementItem} */
     const result = { memoryId: identifier(fields.memoryId), parentIds: uniqueIds(fields.parentIds, 3) };
-    if (fields.newL1 !== undefined) {
-      const topic = validateObject(fields.newL1, ['title', 'parentL2Ids', 'newL2Title']);
-      result.newL1 = { title: placementTitle(topic.title), parentL2Ids: uniqueIds(topic.parentL2Ids, 3) };
-      if (topic.newL2Title !== undefined) result.newL1.newL2Title = placementTitle(topic.newL2Title);
-    }
+    if (fields.newL1 !== undefined) result.newL1 = placementTopic(fields.newL1);
     return result;
   });
   const ids = uniqueIds(items.map((item) => item.memoryId), limit, 1);

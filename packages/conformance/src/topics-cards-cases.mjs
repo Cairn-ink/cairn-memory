@@ -309,7 +309,7 @@ export const TOPIC_CARD_CASES = [
         return { items: cards.map(({ cardId }) => ({ cardId, parentIds: [child] })) };
       },
     });
-    equal(next, { status: "applied", placed: expected.map(({ cardId }) => ({ cardId, topicIds: [child] })) },
+    equal(next, { status: "applied", createdTopics: [], placed: expected.map(({ cardId }) => ({ cardId, topicIds: [child] })) },
       "The next batch must file both cards");
     equal(await store.pending(), [], "Current filings must consume both card hashes");
   }),
@@ -430,7 +430,7 @@ export const TOPIC_CARD_CASES = [
         return { items: [{ cardId: healthy.id, parentIds: [child] }] };
       },
     });
-    equal(next, { status: "applied", placed: [{ cardId: healthy.id, topicIds: [child] }] }, "The next batch must file the healthy card");
+    equal(next, { status: "applied", createdTopics: [], placed: [{ cardId: healthy.id, topicIds: [child] }] }, "The next batch must file the healthy card");
     equal(await store.pending(), [], "The excluded card must stay out of the queue");
   }),
   topicCardCase(15, "a visibility change after freshness leaves the healthy card pending for the next batch", async (ctx) => {
@@ -516,7 +516,7 @@ export const TOPIC_CARD_CASES = [
     equal(receipts, [{ ids: [excluded.id], code: "source_excluded" }], "Only the newly excluded card may receive a receipt");
     equal(await store.pending(), [guard(healthy)], "The healthy batchmate must remain pending");
     equal(await run([guard(healthy)], false),
-      { status: "applied", placed: [{ cardId: healthy.id, topicIds: [child] }] }, "The next batch must file the healthy card");
+      { status: "applied", createdTopics: [], placed: [{ cardId: healthy.id, topicIds: [child] }] }, "The next batch must file the healthy card");
     equal(await store.pending(), [], "The excluded card must stay out of the queue");
   }, "rawArchive"),
 ];

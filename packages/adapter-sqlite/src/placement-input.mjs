@@ -1,6 +1,7 @@
-import { CoreError, decodeCursor, encodeCursor, memoryGuards, placementProposal } from "@cairn-ink/core";
-import { invalidInput } from "./storage-values.mjs";
+import { CoreError, decodeCursor, encodeCursor, memoryGuards, placementProposal, placementTopic } from "@cairn-ink/core";
+import { invalidInput, validateId } from "./storage-values.mjs";
 
+/** @import { NewPlacementTopic } from "@cairn-ink/core" */
 /** @import { Scope, TopicStore } from "@cairn-ink/core/ports" */
 
 export const placementBatchLimit = 5;
@@ -36,6 +37,12 @@ function fields(value, allowed) {
   return value;
 }
 
+/** @param {NewPlacementTopic} input */
+function snapshotNewTopic(input) {
+  const { title, parentL2Ids, newL2Title } = fields(input, ["title", "parentL2Ids", "newL2Title"]);
+  return { title, parentL2Ids: placementArray(parentL2Ids, 3), newL2Title };
+}
+
 /** @param {Parameters<TopicStore["applyPlacement"]>[2]} basedOn
  * @param {Parameters<TopicStore["applyPlacement"]>[3]} proposal
  */
@@ -44,14 +51,34 @@ export function placementInput(basedOn, proposal) {
     const { memoryId, parentIds, newL1 } = fields(item, ["memoryId", "parentIds", "newL1"]);
     const parents = placementArray(parentIds, 3);
     if (newL1 === undefined) return { memoryId, parentIds: parents };
-    const { title, parentL2Ids, newL2Title } = fields(newL1, ["title", "parentL2Ids", "newL2Title"]);
-    return { memoryId, parentIds: parents, newL1: { title, parentL2Ids: placementArray(parentL2Ids, 3), newL2Title } };
+    return { memoryId, parentIds: parents, newL1: snapshotNewTopic(newL1) };
   });
   const { items } = placementProposal({ items: snapshot }, undefined, placementBatchLimit);
   const indexRevision = basedOn?.indexRevision;
   if (!Number.isSafeInteger(indexRevision) || indexRevision < 0) invalidInput();
   const guards = memoryGuards(placementArray(basedOn.memoryRevisions, items.length), items.map(item => item.memoryId));
   return { items, guards, indexRevision };
+}
+
+/** @param {Parameters<TopicStore["applyCardPlacement"]>[2]} basedOn
+ * @param {Parameters<TopicStore["applyCardPlacement"]>[3]} proposal */
+export function cardPlacementInput({ indexRevision, cards }, proposal) {
+  if (!Number.isSafeInteger(indexRevision) || indexRevision < 0) invalidInput();
+  const guards = new Map(placementArray(cards, placementBatchLimit).map(({ cardId, contentHash }) => {
+    validateId(cardId);
+    if (typeof contentHash !== "string" || !contentHash) invalidInput();
+    return [cardId, contentHash];
+  }));
+  const items = placementArray(fields(proposal, ["items"]).items, placementBatchLimit).map(item => {
+    const { cardId, parentIds, newL1 } = fields(item, ["cardId", "parentIds", "newL1"]);
+    const parents = placementArray(parentIds, 3);
+    for (const id of parents) validateId(id);
+    if (!guards.has(cardId) || new Set(parents).size !== parents.length) invalidInput();
+    return { cardId, parentIds: parents, ...(newL1 !== undefined && { newL1: placementTopic(snapshotNewTopic(newL1)) }) };
+  });
+  if (items.length === 0 || cards.length !== guards.size || guards.size !== items.length ||
+      new Set(items.map(({ cardId }) => cardId)).size !== items.length) invalidInput();
+  return { indexRevision, guards, items };
 }
 
 /** @template T @param {T[]} rows @param {{cursor: string | null, limit: number}} query
