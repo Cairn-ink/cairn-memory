@@ -5,6 +5,7 @@ import { segmentText } from "../capture/segments.mjs";
 import { detach, identifier, isWellFormedText, validateDenseArray, validateObject } from "../capture/validate.mjs";
 import { CoreError, isErrorCode } from "../errors.mjs";
 import { plainExtractionSpec, validatePlainCandidates } from "../extraction/extraction.mjs";
+import { decideWrite } from "../memory-policy/index.mjs";
 import { fingerprintMemoryPassages } from "../privacy/fingerprint.mjs";
 import { hasLegacyPassageDigest, legacyPassageMatcher } from "../privacy/legacy-passages.mjs";
 import { redactCore } from "../privacy/redact.mjs";
@@ -980,8 +981,8 @@ export function captureMethods(deps) {
             const policy = await storage.memories.readWritePolicy(tx, scope,
               originals.map(({ query }) => query), source, "full");
             if (policy.blockedSession) throw new CoreError("suppressed");
-            for (const position of policy.blockedPositions) {
-              const { candidate } = originals[position];
+            for (const [position, { candidate }] of originals.entries()) {
+              if (decideWrite(policy, position).status !== "suppressed") continue;
               denied.add(candidate);
               for (const { messageId } of candidate.item.receipts) excludedSources.add(messageId);
             }

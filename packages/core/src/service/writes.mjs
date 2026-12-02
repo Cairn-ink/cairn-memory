@@ -113,11 +113,6 @@ export async function prepareMaskedWrite(raw, text, key, sha256Hex, digesters) {
   return { query: masked.query, before: before.query, passages: [...before.passages, ...masked.passages] };
 }
 
-/** @param {WritePolicy} policy */
-function writePolicyBlocks(policy) {
-  return policy.blockedSession || policy.blockedPositions.length > 0;
-}
-
 /** @param {TextDigest[]} digests @param {MemoryRow} row */
 function addStoredExactDigest(digests, row) {
   if (/^sha256:[0-9a-f]{64}$/u.test(row.textHash)) {
@@ -532,7 +527,10 @@ export function writeMethods(deps) {
         }
         if ((receipts.length && await withheldReceipt(tx, scope, receipts[0])) ||
             await withheld(suppressions, tx, scope, source, raw, text, passages, key)) return suppressed(tx);
-        if (before && writePolicyBlocks(await memories.readWritePolicy(tx, scope, [before], source, mode))) return suppressed(tx);
+        if (before) {
+          const beforePolicy = await memories.readWritePolicy(tx, scope, [before], source, mode);
+          if (decide(beforePolicy, false).status === "suppressed") return suppressed(tx);
+        }
         const policy = targets.length
           ? await memories.readWritePolicy(tx, scope, [query], source, mode)
           : await memories.readWritePolicy(tx, scope, [query], source, mode, undefined, { approximateNear: true });
@@ -694,8 +692,10 @@ export function writeMethods(deps) {
               await withheld(suppressions, tx, scope, source, raw, text, passages, key, { id, createdAtMs: current.createdAtMs })) {
             return /** @type {const} */ ({ status: "suppressed" });
           }
-          if (before && writePolicyBlocks(await memories.readWritePolicy(tx, scope, [before], source, "full", id))) {
-            return /** @type {const} */ ({ status: "suppressed" });
+          if (before) {
+            const beforePolicy = await memories.readWritePolicy(tx, scope, [before], source, "full", id);
+            const beforeDecision = decide(beforePolicy, false, id);
+            if (beforeDecision.status === "suppressed") return beforeDecision;
           }
           const policy = await memories.readWritePolicy(tx, scope, [query], source, "full", id);
           const decision = decide(policy, false, id);
