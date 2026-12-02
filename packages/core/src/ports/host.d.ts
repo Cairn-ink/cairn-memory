@@ -8,6 +8,7 @@ import type { Tx } from "./unit-of-work.d.ts";
 import type { StorageAdapter } from "./index.d.ts";
 import type { documentCardAmendmentVisible } from "../routing/amendments.mjs";
 import type { DocumentCardFindItem } from "../routing/index.mjs";
+import type { UndoImportInput, UndoImportResult } from "./imports.d.ts";
 
 export interface SessionStartGroup {
   /** Hosted v1: commitments is disabled, the other groups are enabled. */
@@ -767,6 +768,8 @@ export interface MemoryService {
   importMemories(scope: Scope, items: readonly ImportMemory[], source: SourceRef): Promise<ImportResult | ({ status: "paused" } & ImportResult)>;
   /** Raw import goes through the full capture suppression (session, window, lineage, text) and pause. */
   importRawMessages(scope: Scope, sessions: readonly ImportRawSession[]): Promise<ImportResult | { status: "paused" }>;
+  /** Stop this import's capture queue and drain in-flight captures before calling. */
+  undoImport(scope: Scope, input: UndoImportInput): Promise<UndoImportResult>;
   /** Judge relations for a committed memory revision. The host schedules this after save. */
   judgeRelations?(scope: Scope, memory: { id: string; revision: Revision }, options?: CallOptions): Promise<
     { status: "judged"; superseded: string[]; contradicts: string[]; skipped: number; indexRevision?: number } |

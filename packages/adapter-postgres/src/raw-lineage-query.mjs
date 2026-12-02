@@ -41,16 +41,22 @@ export const LATE_PROVEN_CLOSURE = `WITH RECURSIVE erased AS MATERIALIZED (
       THEN ARRAY(SELECT session_id FROM bounded WHERE session_id IS NOT NULL) END AS session_ids,
     ${EXCEEDED} AS exceeded`;
 
-const FENCES = (/** @type {string} */ facts) => `SELECT f.session_id, NULL::text AS namespace, false AS wildcard FROM capture_raw_fences f
+export const LINEAGE_SESSION_FACTS = `FROM core_suppression_facts
+  WHERE user_id = $1 AND kind = 'session' AND body #>> '{session,client}' = $2`;
+
+export const FENCES = (/** @type {string} */ factRows) => `SELECT f.session_id, NULL::text AS namespace, false AS wildcard FROM capture_raw_fences f
     WHERE f.user_id = $1 AND f.client = $2
   UNION
   SELECT session_id, NULL::text, false FROM suppressions WHERE user_id = $1 AND client = $2 AND kind = 'session'
   UNION
-  SELECT * FROM jsonb_to_recordset(${facts}::jsonb) AS fact(session_id text, namespace text, wildcard boolean)`;
+  ${factRows}`;
+
+const fenceRecords = (/** @type {string} */ facts) =>
+  `SELECT * FROM jsonb_to_recordset(${facts}::jsonb) AS fact(session_id text, namespace text, wildcard boolean)`;
 
 // Hosted anchors encode only owner, client and session. Compare ancestor facts
 // in their own scopes. Explicit ledger evidence carries its recorded namespace.
-export const CHECK_LINEAGE = `WITH RECURSIVE fences AS MATERIALIZED (${FENCES("$6")}),
+export const CHECK_LINEAGE = `WITH RECURSIVE fences AS MATERIALIZED (${FENCES(fenceRecords("$6"))}),
   incoming AS (
     SELECT * FROM jsonb_to_recordset($5::jsonb) AS proof(message_mac text, content_mac text)
   ), roots(session_id, message_mac, content_mac) AS (
@@ -108,7 +114,7 @@ export const CHECK_LINEAGE = `WITH RECURSIVE fences AS MATERIALIZED (${FENCES("$
         AND anchor.content_mac IS NOT NULL
     )) AS weak_roots`;
 
-export const LEGACY_EVENTS = `WITH fences AS MATERIALIZED (${FENCES("$7")})
+export const LEGACY_EVENTS = `WITH fences AS MATERIALIZED (${FENCES(fenceRecords("$7"))})
   SELECT e.session_id, e.core_namespace, e.core_payload_digest IS NULL AS untagged,
     e.raw_request, e.arrival_order::text
   FROM capture_events e

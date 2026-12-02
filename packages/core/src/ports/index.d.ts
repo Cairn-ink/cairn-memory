@@ -11,6 +11,7 @@ export type * from "./privacy.d.ts";
 export type * from "./host.d.ts";
 export type * from "./topics.d.ts";
 export type * from "./rationale.d.ts";
+export type * from "./imports.d.ts";
 
 import type { Capabilities } from "../capabilities.mjs";
 import type { CaptureClaim, CaptureFinish, CausalStream, RawCapture, SourceFilter, StagedEvidence } from "./capture.d.ts";
@@ -40,6 +41,7 @@ export interface StorageAdapter<Card extends StoredDocumentCardRecord = Document
   readonly uow: UnitOfWork;
   readonly hostWriteHookPort?: import("./host-write-hooks.d.ts").HostWriteHookPort;
   readonly capture: CaptureClaim & CaptureFinish & SourceFilter;
+  readonly imports?: import("./imports.d.ts").ImportStore;
   readonly memories: MemoryStore;
   readonly suppressions: SuppressionStore;
   readonly pause: PauseStore;
