@@ -477,10 +477,11 @@ export function createPostgresTopicStore({
   if (!Number.isSafeInteger(topicRetryAfterMs) || topicRetryAfterMs < 0) throw new CoreError("invalid_input");
   const readFileableCards = documentCards?.readFileableCards;
 
-  /** @param {Query} query @param {string} owner @param {any[]} rows @param {string} [idField] */
-  async function visibleCardRows(query, owner, rows, idField = "id") {
+  /** @param {Query} query @param {string} owner @param {any[]} rows @param {string} [idField]
+   * @param {Map<string, Links>} [sources] */
+  async function visibleCardRows(query, owner, rows, idField = "id", sources) {
     if (!readFileableCards || !rows.length) return [];
-    const hashes = await readFileableCards(query, owner, rows.map(row => row[idField]));
+    const hashes = await readFileableCards(query, owner, rows.map(row => row[idField]), sources);
     return rows.filter(row => hashes.get(row[idField]) === row.content_hash);
   }
 
@@ -953,15 +954,19 @@ export function createPostgresTopicStore({
   if (!readFileableCards) return Object.assign(new WithoutDocumentCards(), placement);
   /** @type {Pick<TopicStore, "pendingCards" | "applyCardPlacement" | "markCardsFailed" | "forCard" | "dropCard">} */
   const cardPlacement = {
-    async pendingCards(tx, scope, { limit }) {
+    async pendingCards(tx, scope, { limit, cardIds, includeTitleSources }) {
       const owner = personalOwner(tx, scope);
       validateLimit(limit, BATCH_LIMIT);
+      const ids = cardIds === undefined ? null : snapshotArray(cardIds, BATCH_LIMIT).map(nonempty);
       return runOperation(tx, async query => {
         const cutoff = new Date(now() - topicRetryAfterMs);
+        /** @type {Map<string, Links> | undefined} */
+        const sources = includeTitleSources ? new Map() : undefined;
         const rows = await filteredPage((after, size) => query(`
           SELECT c.id, c.content_hash, c.created_at::text AS created_at_key, COALESCE(p.status = 'unfiled', false) AS unfiled
           FROM document_cards c ${currentCardPlacementJoin}
           WHERE ${PERSONAL_CARD} AND ${LIVE_CARD}
+            AND ($9::text[] IS NULL OR c.id = ANY($9::text[]))
             AND (p.card_id IS NULL OR (p.attempts < $3 AND p.placed_at <= $4 AND (
               (p.status = 'failed' AND p.code = ANY($2::text[])) OR
               (p.status = 'unfiled' AND (p.code IS NULL OR
@@ -969,9 +974,10 @@ export function createPostgresTopicStore({
             )))
             AND ($5::timestamptz IS NULL OR (COALESCE(p.status = 'unfiled', false), c.created_at, c.id COLLATE "C") > ($6::boolean, $5, $7::text))
           ORDER BY unfiled, c.created_at, c.id COLLATE "C" LIMIT $8`,
-        [owner, TOPIC_RETRYABLE_CODES, topicMaxAttempts, cutoff, after?.created_at_key ?? null, after?.unfiled ?? null, after?.id ?? null, size]),
-        rows => visibleCardRows(query, owner, rows), limit);
-        return rows.map(({ id, content_hash }) => ({ cardId: id, contentHash: content_hash }));
+        [owner, TOPIC_RETRYABLE_CODES, topicMaxAttempts, cutoff, after?.created_at_key ?? null, after?.unfiled ?? null, after?.id ?? null, size, ids]),
+        rows => visibleCardRows(query, owner, rows, "id", sources), limit);
+        return rows.map(({ id, content_hash }) => ({ cardId: id, contentHash: content_hash,
+          ...(sources && { titleSources: sources.get(id) ?? [] }) }));
       });
     },
 

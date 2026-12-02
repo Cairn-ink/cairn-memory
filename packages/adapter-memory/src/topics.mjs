@@ -150,6 +150,11 @@ function cardIsStale(card, current, state) {
   return documentCardStaleness({ card, memoryStates });
 }
 
+/** @param {StoredDocumentCardRecord} card @param {ReturnType<typeof visibility>["current"]} current */
+function cardTitleSources(card, current) {
+  return card.sourceMemories.filter(({ id, revision }) => current(id)?.revision === revision);
+}
+
 /** @param {readonly string[]} callerIds @param {import("@cairn-ink/core").ErrorCode} code */
 function failureIds(callerIds, code) {
   if (!isErrorCode(code)) throw new CoreError("invalid_input");
@@ -388,10 +393,11 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
     async pendingCards(tx, scope, query) {
       return port.read(tx, scope, async (getState) => {
         const namespace = writeNamespace(scope);
-        const { limit } = query;
+        const { limit, cardIds, includeTitleSources } = query;
         validateLimit(limit);
         if (limit > placementBatchLimit) throw new CoreError("invalid_input");
         if (!flags.documentCards) return [];
+        const selected = cardIds && new Set(snapshotArray(cardIds, { maxLength: placementBatchLimit }).map(validateCardId));
         const selection = { owner: tx.owner, namespace };
         const state = getState();
         const scoped = state.topics.get(namespace);
@@ -400,7 +406,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         let nowMs;
         const candidates = [...(state.documentCards.get(namespace)?.values() ?? [])]
           .flatMap(({ card, createdAtMs }) => {
-            if (!card || cardIsStale(card, current, state)) return [];
+            if (!card || (selected && !selected.has(card.id)) || cardIsStale(card, current, state)) return [];
             const failure = scoped?.cardFailures.get(card.id);
             if (failure?.contentHash === card.contentHash && !mayRetry(failure, () => nowMs ??= now())) return [];
             const outcome = scoped?.cardOutcomes.get(card.id);
@@ -418,7 +424,8 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         for (const { card } of candidates) {
           if (pending.length >= limit) break;
           if (hasReplacedCitation(state, card) && !await check(card)) continue;
-          pending.push({ cardId: card.id, contentHash: card.contentHash });
+          pending.push({ cardId: card.id, contentHash: card.contentHash,
+            ...(includeTitleSources && { titleSources: cardTitleSources(card, current) }) });
         }
         return pending;
       });
@@ -558,7 +565,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
             const card = await visibleCardAt(tx, state, selection, id, hash, current, check);
             if (!card) throw new CoreError("revision_conflict");
             if (!opensTopics) continue;
-            const live = card.sourceMemories.filter(({ id, revision }) => current(id)?.revision === revision);
+            const live = cardTitleSources(card, current);
             if (!live.length) throw new CoreError("revision_conflict");
             for (const { id: memoryId, revision } of live) sources.set(memoryId, { memoryId, revision });
           }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { CoreError } from '../src/errors.mjs';
 import { MODEL_INPUT_TOKENS } from '../src/capture/request-size.mjs';
 import { buildDocumentCard } from '../src/routing/index.mjs';
 import { placePending, placePendingCards, placePendingCardsBatch } from '../src/topics/index.mjs';
@@ -15,7 +16,7 @@ const card = {
 const gate = { async assertOpen() {} };
 const topic = (id) => ({ id, level: 'L1', title: 'Topic ' + id });
 
-function fixture({ topics, cards = [card], states = new Map(), memberships = new Map() }) {
+function fixture({ topics, cards = [card], states = new Map(), memberships = new Map(), checkReceipt = false }) {
   const pages = [];
   const reads = [];
   const writes = [];
@@ -47,7 +48,7 @@ function fixture({ topics, cards = [card], states = new Map(), memberships = new
       async pending() { return [{ memoryId: memory.id, revision: memory.revision }]; },
       async pendingCards() { return cards.map(({ id: cardId, contentHash }) => ({ cardId, contentHash })); },
       async catalog(tx, actualScope, { cursor, limit }) {
-        verify(tx, actualScope, true);
+        verify(tx, actualScope, checkReceipt ? tx.readOnly : true);
         pages.push({ cursor, limit });
         const offset = Number(cursor);
         const items = topics.slice(offset, offset + limit);
@@ -191,4 +192,30 @@ test('memory placement omits the topicHints field', async () => {
     return proposal(input.memories[0].id, []);
   });
   assert.equal((await placePending({ ...options, model })).status, 'applied');
+});
+
+test('an unchanged apply conflict records a terminal batch receipt and reaches the sixth card', async () => {
+  const cards = Array.from({ length: 6 }, (_, index) => ({
+    ...card, id: 'card-' + index, contentHash: 'hash-' + index,
+  }));
+  const { options, receipts } = fixture({ topics: [], cards, checkReceipt: true });
+  const batches = [];
+  options.placement.pendingCards = async (_tx, _scope, { limit, cardIds }) => {
+    const terminal = new Set(receipts.flatMap(({ ids }) => ids));
+    return cards.filter(({ id }) => !terminal.has(id) && (!cardIds || cardIds.includes(id)))
+      .slice(0, limit).map(({ id: cardId, contentHash }) => ({ cardId, contentHash }));
+  };
+  options.placement.applyCardPlacement = async (_tx, _scope, _basedOn, { items }) => {
+    if (items.some(({ cardId }) => cardId !== cards[5].id)) throw new CoreError('revision_conflict');
+    return { placed: [{ cardId: cards[5].id, topicIds: [] }], createdTopics: [] };
+  };
+  const run = () => placePendingCardsBatch({ ...options, async classify({ cards }) {
+    batches.push(cards.map(({ cardId }) => cardId));
+    return { items: cards.map(({ cardId }) => ({ cardId, parentIds: [] })) };
+  } });
+  assert.deepEqual(await run(), { status: 'failed', error: { code: 'revision_conflict', retryable: false } });
+  const next = await run();
+  assert.deepEqual(batches, [cards.slice(0, 5).map(({ id }) => id), [cards[5].id]]);
+  assert.deepEqual(receipts, [{ ids: batches[0], code: 'revision_conflict' }]);
+  assert.deepEqual(next, { status: 'applied', placed: [{ cardId: cards[5].id, topicIds: [] }], createdTopics: [] });
 });

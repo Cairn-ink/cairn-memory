@@ -31,6 +31,12 @@ function current(visible, id) {
   return row?.historical ? undefined : row;
 }
 
+/** @param {import("@cairn-ink/core/ports").StoredDocumentCardRecord["sourceMemories"]} links
+ * @param {ScopedVisibility} visible */
+function cardTitleSources(links, visible) {
+  return links.filter(({ id, revision }) => current(visible, id)?.revision === revision);
+}
+
 /** @param {Connection} db @param {Scope} scope @param {ScopedVisibility} visible */
 export function topicMembershipReader(db, scope, visible) {
   const keys = scopeKey(scope);
@@ -505,13 +511,17 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
     },
     ...(cardVisibility && createTopicCardPlacement(port, index, cardVisibility, now, options, {
       catalog: (db, scope) => catalogTopics(db, scope, visibility(db, scope)),
+      titleSourceReader(db, scope) {
+        const visible = visibility(db, scope);
+        return links => cardTitleSources(links, visible);
+      },
       create(db, scope, items, cards) {
         /** @type {Map<string, {memoryId: string, revision: number}>} */
         const sources = new Map();
         if (items.some(({ newL1 }) => newL1)) {
           const visible = visibility(db, scope);
           for (const { sourceMemories } of cards) {
-            const live = sourceMemories.filter(({ id, revision }) => current(visible, id)?.revision === revision);
+            const live = cardTitleSources(sourceMemories, visible);
             if (!live.length) throw new CoreError("revision_conflict");
             for (const { id: memoryId, revision } of live) sources.set(memoryId, { memoryId, revision });
           }

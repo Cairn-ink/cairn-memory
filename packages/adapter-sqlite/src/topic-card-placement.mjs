@@ -5,13 +5,14 @@ import { cardPlacementInput, placementArray, placementBatchLimit, validateLimit 
 import { placementPort } from "./placement-visibility.mjs";
 import { invalidInput, scopeKey, validateId, writeTime } from "./storage-values.mjs";
 
-/** @import { CardPlacementProposal, Scope, Topic, TopicStore, Tx } from "@cairn-ink/core/ports" */
+/** @import { CardPlacementProposal, Scope, StoredDocumentCardRecord, Topic, TopicStore, Tx } from "@cairn-ink/core/ports" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @import { CardWrite, Row } from "./document-card-rows.mjs" */
 /** @import { TopicOptions } from "./topics.mjs" */
 /** @typedef {ReturnType<typeof import("./document-card-visibility.mjs").createCardVisibility>} CardVisibility */
 /** @typedef {ReturnType<typeof import("./index-revisions.mjs").createIndexRevisions>} Index */
 /** @typedef {Pick<TopicStore, "applyCardPlacement" | "dropCard" | "forCard" | "forCards" | "markCardsFailed" | "pendingCards">} CardPlacement */
+/** @typedef {StoredDocumentCardRecord["sourceMemories"]} CardSources */
 /** @typedef {{ id: string, placedAtUs: bigint }} CardMember */
 
 const write = { write: true };
@@ -106,11 +107,12 @@ export async function visibleCardTopicMembers(rows, visibility) {
 /** @param {Port} port @param {Index} index @param {CardVisibility} visibility @param {() => number} now
  * @param {TopicOptions} options
  * @param {{catalog(db: Connection, scope: Scope): Topic[],
+ *   titleSourceReader(db: Connection, scope: Scope): (links: CardSources) => CardSources,
  *   create(db: Connection, scope: Scope, items: CardPlacementProposal["items"], cards: CardWrite[]): {
  *     createdTopics: Topic[], topicIds(item: CardPlacementProposal["items"][number]): string[],
  *   }}} topics @returns {CardPlacement}
  */
-export function createTopicCardPlacement(port, index, visibility, now, { topicRetryAfterMs = 3_600_000, topicMaxAttempts = 3 }, { catalog, create }) {
+export function createTopicCardPlacement(port, index, visibility, now, { topicRetryAfterMs = 3_600_000, topicMaxAttempts = 3 }, { catalog, titleSourceReader, create }) {
   const access = placementPort(port);
 
   /** @param {unknown} code @param {number} attempts */
@@ -151,9 +153,12 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
   }
 
   return {
-    async pendingCards(tx, callerScope, { limit }) {
+    async pendingCards(tx, callerScope, { limit, cardIds, includeTitleSources }) {
       const candidates = await access(tx, callerScope, {}, (db, scope) => {
         validateLimit(limit, placementBatchLimit);
+        const selected = cardIds === undefined ? null : placementArray(cardIds, placementBatchLimit);
+        selected?.forEach(validateId);
+        const ids = selected === null ? null : JSON.stringify(selected);
         const load = cardReader(db, scope, visibility);
         const rows = db.prepare(`SELECT c.id, c.origin, c.title, c.body, c.content_hash, c.source_at_ms, c.stale, c.state,
             f.code, f.attempts, f.failed_at_ms FROM cairn_document_cards c
@@ -163,7 +168,9 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
             AND o.card_id = c.id AND o.content_hash = c.content_hash
           WHERE c.owner_id = ? AND c.namespace_key = ? AND c.state = 'active'
             AND (o.card_id IS NULL OR f.code = ? OR f.code LIKE ?)
-          ORDER BY o.card_id IS NOT NULL, c.created_at_ms, c.id`).all(...scopeKey(scope), unfiledCode, unfiledCode + ":%");
+            AND (? IS NULL OR c.id IN (SELECT value FROM json_each(?)))
+          ORDER BY o.card_id IS NOT NULL, c.created_at_ms, c.id`)
+          .all(...scopeKey(scope), unfiledCode, unfiledCode + ":%", ids, ids);
         let nowMs;
         return rows.flatMap(row => {
           if (row.code !== null) {
@@ -176,13 +183,19 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
           return load(row) ?? [];
         });
       });
+      /** @type {CardWrite[]} */
       const result = [];
       const fileable = visibility.fileableBatch();
       for (const { card, input } of candidates) {
-        if (await fileable(input, card)) result.push({ cardId: card.id, contentHash: card.contentHash });
+        if (await fileable(input, card)) result.push(card);
         if (result.length === limit) break;
       }
-      return result;
+      const guards = result.map(({ id: cardId, contentHash }) => ({ cardId, contentHash }));
+      if (!includeTitleSources || !result.length) return guards;
+      return access(tx, callerScope, {}, (db, scope) => {
+        const titleSources = titleSourceReader(db, scope);
+        return guards.map((guard, i) => ({ ...guard, titleSources: titleSources(result[i].sourceMemories) }));
+      });
     },
 
     async applyCardPlacement(tx, callerScope, basedOn, proposal) {

@@ -23,6 +23,11 @@ export interface TopicCardGuard {
   contentHash: string;
 }
 
+interface PendingTopicCard extends TopicCardGuard {
+  /** The card's current title sources, using the same predicate as apply. */
+  titleSources?: ReadonlyArray<{ id: string; revision: Revision }>;
+}
+
 /** A batch of up to five cards, each with up to three distinct existing L1 parents and an optional new L1. */
 export interface CardPlacementProposal {
   items: Array<{ cardId: string; parentIds: string[]; newL1?: NewPlacementTopic }>;
@@ -90,8 +95,11 @@ export interface TopicStore {
    * All linked source memories must be current at their recorded revisions.
    * A stale card is not placed until it is re-routed.
    * Uses the same retry delay and cap as pending. Eligible unfiled retries follow new and failed cards.
-   * Limit 1–5. Returns [] without documentCards. */
-  pendingCards(tx: Tx, scope: Scope, query: { limit: number }): Promise<TopicCardGuard[]>;
+   * Limit 1–5. Returns [] without documentCards. Restrict to cardIds before applying the limit
+   * when rechecking a batch. Include title-source evidence only when requested. */
+  pendingCards(tx: Tx, scope: Scope, query: {
+    limit: number; cardIds?: readonly string[]; includeTitleSources?: boolean;
+  }): Promise<PendingTopicCard[]>;
   /** Atomically creates proposed topics and replaces memberships at the guarded hashes.
    * A stale index fails with topic_index_moved.
    * An invisible card, changed hash, or parent outside the scope's existing L1 topics fails with revision_conflict.

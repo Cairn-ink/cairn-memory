@@ -1,4 +1,4 @@
-import { placePendingCards, placePendingCardsBatch } from "@cairn-ink/core";
+import { coreDigest, factIncarnationBody, placePendingCards, placePendingCardsBatch } from "@cairn-ink/core";
 import { check, equal, rejects, row } from "./support.mjs";
 
 /** @import { CardPlacementProposal, SourceLessDocumentCardRecord, TopicCardGuard, Tx } from "@cairn-ink/core/ports" */
@@ -466,4 +466,68 @@ export const TOPIC_CARD_CREATION_CASES = [
     await advanceClock(hour);
     equal(await store.pending(), [], "B exhausts its budget after exactly two more outcomes");
   }),
+  {
+    ...cardCase(42, "regenerated cards with a corrected source receipt do not block the queue", async ctx => {
+      const store = fixture(ctx);
+      const { scope, placement } = store;
+      const { documentCards, memories, raw, suppressions, uow } = ctx.adapter;
+      check(documentCards, "Card placement requires a card store");
+      const existing = await store.seedTopics();
+      const original = "The gate uses brass fasteners.";
+      const receipt = { client: "fixture", sessionId: "inspection", messageId: "fasteners",
+        role: /** @type {const} */ ("user"), occurredAtMs: 1, excerpt: original };
+      const input = await row(ctx, original);
+      const source = await uow.run(scope.owner, { pauseLock: true }, async tx => {
+        if (raw) {
+          const { client, sessionId, messageId, role, occurredAtMs } = receipt;
+          await raw.archive(tx, { scope, client, sessionId, eventId: messageId, payloadDigest: "a".repeat(64) },
+            [{ id: messageId, role, occurredAtMs, content: original }]);
+        }
+        return memories.insert(tx, scope, input, [receipt], 1);
+      });
+      const ids = ["a", "b", "c", "d", "e"];
+      for (const id of ids) await store.card(id, undefined, [{ id: source.id, revision: source.revision }]);
+      /** @type {import("@cairn-ink/core").TextFact} */
+      const fact = { ...scope, kind: "text", mode: "exact", origin: "edit", actionId: "fixture-edit",
+        sourceMemory: { id: source.id, createdAtMs: source.createdAtMs },
+        text: { digests: [await coreDigest(original)], keyId: null } };
+      const incarnation = (await ctx.hash(factIncarnationBody(fact))).slice("sha256:".length);
+      const replacement = await row(ctx, "The gate uses polymer rivets.");
+      const { revision } = await uow.run(scope.owner, { pauseLock: true }, async tx => {
+        await suppressions.writeFact(tx, fact, incarnation);
+        return memories.replaceContent(tx, scope, source.id, source.revision, replacement, null, 2);
+      });
+      const regenerated = [];
+      for (const id of ids) {
+        regenerated.push(await store.card(id, "Regenerated document " + id, [{ id: source.id, revision }]));
+      }
+      const sixth = await store.sourcedCard("sixth");
+      equal(await store.pending(), regenerated, "The five regenerated hashes are visible and ahead of the healthy card");
+
+      /** @type {string[][]} */
+      const batches = [];
+      /** @type {Awaited<ReturnType<typeof placePendingCards>>[]} */
+      const results = [];
+      for (let run = 0; run < 2; run++) {
+        results.push(await placePendingCards({
+          ...ctx.adapter, scope, placement, documentCards, gate: { async assertOpen() {} },
+          model: { model: "scripted", contextWindow: 8192, countTokens: () => 1, async call(_stage, { input }) {
+            const request = /** @type {import("@cairn-ink/core").ClassificationInput} */ (input);
+            const wireParent = request.map.find(({ moc }) => moc.title === existing.title)?.moc.id;
+            check(wireParent, "Existing-topic filing is available to the classifier");
+            const titles = request.memories.map(({ content }) => content.split("\n\n", 1)[0]);
+            batches.push(titles);
+            return { items: request.memories.map(({ id: memoryId }, i) => titles[i] === sixth.cardId
+              ? { memoryId, parentIds: [] }
+              : { memoryId, parentIds: [wireParent], newL1: { title: "Card inspection", parentL2Ids: [] } }) };
+          } },
+        }));
+      }
+      equal(batches, [ids, [sixth.cardId]], "The second run must reach the healthy card");
+      equal(results.map(result => result.status === "failed" ? result.error.code : result.status),
+        ["applied", "applied"], "No title-source refusal at apply");
+      for (const id of ids) check((await store.topicsFor(id)).includes(existing.id), "Existing-topic filing stays available");
+    }),
+    requests: { rawArchive: true },
+  },
 ];
