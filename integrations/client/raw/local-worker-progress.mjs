@@ -62,7 +62,7 @@ export async function runProgress({ options,identity,context,opened,cursor,opera
     } finally { await fresh?.close(); }
   };
   const proofOverhead = (options.authority.client === 'codex' ? 65537 : 0)+8192;
-  const availableProof = (passes = 1) => bytes.remaining >= passes*(range.end-range.start)+proofOverhead;
+  const availableProof = () => bytes.remaining >= range.end-range.start+proofOverhead;
   const advanceExcluded = async (sourceAnchor, selection) => {
     const next = clone(cursor);
     next.offset = range.end; next.source.anchor = sourceAnchor; next.selection = selection;
@@ -73,6 +73,7 @@ export async function runProgress({ options,identity,context,opened,cursor,opera
     if ((await sourceSnapshot(identity,opened)).revision !== scanSnapshot.revision) return waitForBudget();
     operation.check(); return await block('record_limit');
   };
+  // A fresh hook at the initial offset would repeat the same preflight reads.
   const outOfBudget = () => cursor.offset === initialOffset ? blockAtRecordLimit() : waitForBudget();
   try {
     if (cursor.blockedReason) return finish('blocked',cursor.blockedReason,true);
@@ -115,15 +116,19 @@ export async function runProgress({ options,identity,context,opened,cursor,opera
           if (range.start !== cursor.offset) fault('source_changed');
           binding = producerInput(options,identity,context,opened.source,range,cursor.issuedOrdinal+1,cursor.selection);
           if (range.end-range.start > RECORD_LIMIT) {
-            // Reserve a whole-record commitment and the usual fresh-source proof.
-            if (!availableProof(2)) return await outOfBudget();
-            const expected = await rawRecordSourceIdentity(binding,producerOptions(identity,operation));
-            const sourceAnchor = await prove(expected,range.end,true);
-            const count = await noteRecordLimitSkip(identity,cursor,range.end,counts.skippedOverLimitRecords);
+            const next = clone(cursor);
+            next.offset = range.end;
             // An opaque row may have started a Cairn skill turn.
-            const selection = options.authority.client === 'claude-code' ? { ownSkillTurn:true,awaitingUserBoundary:true } : {};
-            await advanceExcluded(sourceAnchor,selection);
-            counts.skippedOverLimitRecords = count;
+            next.selection = options.authority.client === 'claude-code' ? { ownSkillTurn:true,awaitingUserBoundary:true } : {};
+            try {
+              const expected = await rawRecordSourceIdentity(binding,producerOptions(identity,operation));
+              next.source.anchor = await prove(expected,range.end,true);
+            } catch (error) {
+              if (!bytes.exhausted) throw error;
+              return await outOfBudget();
+            }
+            await persist(next); counts.completedRecords++;
+            counts.skippedOverLimitRecords = await noteRecordLimitSkip(identity,cursor,counts.skippedOverLimitRecords);
             continue;
           }
           selected = await prepareRawRecord(binding,producerOptions(identity,operation));

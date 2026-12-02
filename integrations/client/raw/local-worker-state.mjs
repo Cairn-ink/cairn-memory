@@ -147,15 +147,16 @@ export async function readRecordLimitCount(identity, cursor) {
     const previous = JSON.parse(text);
     if (previous?.sourceIdentity !== cursor.source.identity || previous.rearmRevision !== (cursor.rearmRevision ?? 0) ||
         !integer(previous.skippedOverLimitRecords,1) || !integer(previous.throughOffset,1)) return 0;
-    // A diagnostic published ahead of the cursor is replayed with that skip.
-    return previous.skippedOverLimitRecords-Number(previous.throughOffset > cursor.offset);
+    // Older workers could count a skip before publishing its cursor.
+    const { skippedOverLimitRecords,throughOffset } = previous;
+    return throughOffset > cursor.offset ? skippedOverLimitRecords-1 : skippedOverLimitRecords;
   } catch { return 0; }
 }
 
-export async function noteRecordLimitSkip(identity, cursor, end, count) {
+export async function noteRecordLimitSkip(identity, cursor, count) {
   const skippedOverLimitRecords = Math.min(count+1,Number.MAX_SAFE_INTEGER);
   try {
-    await privateWrite(recordLimitCountPath(identity),JSON.stringify({ skippedOverLimitRecords,throughOffset:end,
+    await privateWrite(recordLimitCountPath(identity),JSON.stringify({ skippedOverLimitRecords,throughOffset:cursor.offset,
       sourceIdentity:cursor.source.identity,rearmRevision:cursor.rearmRevision ?? 0 })+'\n');
     return skippedOverLimitRecords;
   } catch { return count; }

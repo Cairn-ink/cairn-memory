@@ -448,3 +448,74 @@ test('(n) keeps an old record_limit block with an attempted dispatch',{ timeout:
   assert.deepEqual(f.cursor(),cursor);
   assert.equal(existsSync(f.statePath('.record-limit-block')),false);
 });
+
+// The second record adds 159 bytes across delimiting and both proof reads,
+// leaving 4093 bytes for the final 4096-byte anchor read.
+for (const [label,length,readsAtDecision,fits] of [
+  ['(o1) skips a delimited record that fits the actual read budget at offset zero',44_737_800,134_217_572,true],
+  ['(o2) marks a fresh block when the final proof anchor exceeds the read budget',44_737_853,134_213_635,false],
+]) test(label,{ timeout:90000 },async t => {
+  const f = fixture(t), messages = captureRequests(), runs = [];
+  await initialize(f);
+  const end = appendLargeRecord(f,length), following = 'boundary B';
+  appendRow(f,{ type:'user',message:{ content:[{ type:'text',text:following }] } });
+  assert.equal(statSync(f.sourcePath).size-end,76);
+
+  let readBytes = 0, publishedAt;
+  observeSourceOpens((path,file) => {
+    if (path !== f.sourcePath) return;
+    const read = file.read.bind(file);
+    file.read = async (...args) => {
+      const result = await read(...args);
+      readBytes += result.bytesRead;
+      return result;
+    };
+  });
+  t.after(() => observeSourceOpens(undefined));
+  const cursorPath = f.cursorPath();
+  const first = await withWriteObserver(({ path }) => {
+    if (path === cursorPath) publishedAt ??= readBytes;
+  },() => run(f,runs));
+  observeSourceOpens(undefined);
+  const cursor = f.cursor();
+  t.diagnostic(`source bytes read at cursor publication: ${publishedAt} of ${READ_LIMIT}`);
+  assert.equal(publishedAt,readsAtDecision);
+
+  if (fits) {
+    assert.equal(cursor.offset,end);
+    await settle(f,runs);
+    await assertSettled(f,runs,messages,[following],{ skips:1,records:2 });
+    assertSkipCount(f,end);
+  } else {
+    assert.equal(first.status,'blocked');
+    assert.equal(first.reason,'record_limit');
+    assert.equal(cursor.offset,0);
+    assert.equal(messages.size,0);
+    assert.equal(existsSync(f.statePath('.record-limit.json')),false);
+    await assertCoreCursor(f,cursor,true);
+    assert.equal((await run(f,runs)).reason,'record_limit');
+    assert.deepEqual(f.cursor(),cursor);
+  }
+});
+
+test('(p) a rewrite at the count write preserves a user row inserted at the durable cursor',{ timeout:90000 },async t => {
+  const f = fixture(t), messages = captureRequests(), runs = [];
+  await initialize(f);
+  const end = appendLargeRecord(f,RECORD_LIMIT+1), inode = statSync(f.sourcePath).ino;
+  appendLargeRecord(f,8192,{ value:{ type:'progress' } });
+  appendRow(f,row(f.client,'B',after));
+
+  const countPath = f.statePath('.record-limit.json');
+  let offsetAtCount;
+  await withWriteObserver(({ path }) => {
+    if (path !== countPath) return;
+    offsetAtCount = f.cursor().offset;
+    rewriteRecordPrefix(f,offsetAtCount);
+  },() => run(f,runs));
+
+  t.diagnostic(`cursor offset at count write: ${offsetAtCount}, skipped record ends at: ${end}`);
+  await assertSettled(f,runs,messages,[inserted,after],{ skips:1,records:4 });
+  assert.equal(offsetAtCount,end);
+  assert.equal(statSync(f.sourcePath).ino,inode);
+  assertSkipCount(f,end);
+});
