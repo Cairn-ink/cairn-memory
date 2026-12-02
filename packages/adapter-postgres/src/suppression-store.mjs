@@ -3,6 +3,7 @@ import { toPostgresError } from "./errors.mjs";
 import { buildFactStorage, canonicalDigests, matchesFactSlot } from "./facts.mjs";
 import { decodeCoreFact, readCreatedAtMs, readEpoch } from "./memory-visibility.mjs";
 import { denyWithheldRawText } from "./raw-purge.mjs";
+import { createRawFingerprintMemo } from "./raw-text-fingerprints.mjs";
 import { createSuppressionReads } from "./suppression-read.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
 
@@ -87,8 +88,10 @@ async function writeFact(tx, fact, incarnation, options, forgetText) {
     }
     if (stored.fact.kind === "text" && stored.fact.origin === "forget") {
       const forgetTexts = forgetText === undefined ? undefined : new Map([[factId, forgetText]]);
+      // Purge reads current rows after fencing, so only content-derived evidence is reusable.
+      const fingerprints = run.forgetFingerprints = createRawFingerprintMemo();
       await denyWithheldRawText(query, { owner, namespace: stored.fact.namespace ?? null },
-        [{ fact: stored.fact, factId, incarnation, epoch, createdAtMs }], options, undefined, forgetTexts);
+        [{ fact: stored.fact, factId, incarnation, epoch, createdAtMs }], options, undefined, forgetTexts, fingerprints);
     }
     return { factId, epoch, createdAtMs, created: true };
   });

@@ -161,7 +161,8 @@ function scopeMatches(fact, scope) {
  * @param {FactMatchEmbedding} a @param {FactMatchEmbedding} b
  */
 function cosineDistance(a, b) {
-  if (!Array.isArray(b) || a.length === 0 || a.length !== b.length) return NaN;
+  if ((!Array.isArray(b) && !(b instanceof Float32Array) && !(b instanceof Float64Array)) ||
+      a.length === 0 || a.length !== b.length) return NaN;
   let dot = 0;
   let normA = 0;
   let normB = 0;
@@ -442,6 +443,24 @@ export function prepareRowMatcher(row, policy = {}) {
       const rules = snapshot.policy(policy);
       if (!isValidPolicy(rules)) return "ineligible";
       return hidesRow(fact, candidate, rules);
+    } catch {
+      return "ineligible";
+    }
+  };
+}
+
+/**
+ * Adapter-internal matcher for stable, plain data from a storage read.
+ * Keep the candidate evidence by reference for the synchronous comparison.
+ * @param {FactMatchRow} row @param {FactMatchPolicy} [policy]
+ * @returns {(fact: PreparedRowMatchFact) => FactMatchResult}
+ */
+export function prepareTrustedRowMatcher(row, policy = {}) {
+  return handle => {
+    const fact = preparedRowFacts.get(handle);
+    if (!fact) return "ineligible";
+    try {
+      return isValidPolicy(policy) ? hidesRow(fact, row, policy) : "ineligible";
     } catch {
       return "ineligible";
     }

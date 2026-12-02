@@ -2,7 +2,7 @@ import {
   allDigests, compareUtf8, CoreError, factBlocksIncoming, PRIVACY_REDACTION_VERSIONS,
   validateSuppressionFact,
 } from "../../core/src/index.mjs";
-import { prepareRowMatcher, prepareRowMatchFact } from "../../core/src/privacy/fact-match.mjs";
+import { prepareRowMatchFact, prepareTrustedRowMatcher } from "../../core/src/privacy/fact-match.mjs";
 import { factBody } from "../../core/src/suppression-fact.mjs";
 import { factSlot, matchesFactSlot } from "./facts.mjs";
 import { CREATED_AT_US, CREATED_MS, deniedMemorySourcesSql, MATCH_COLUMNS, readReceipts, storageHash, TEXT_HASH, WRITE_TIME_US } from "./memory-rows.mjs";
@@ -305,14 +305,14 @@ export async function rowFactCandidate({ memory, digests, sourceKind, createdAtU
 /** @param {FactMatchRow} row @param {readonly Pick<Receipt, "client" | "sessionId">[]} receipts
  * @param {FactMatchPolicy} policy @param {Pick<CandidateEntry["memory"], "source" | "createdAtMs" | "updatedAtMs" | "textHash">} legacySource */
 export function createRowFactCheck(row, receipts, policy, legacySource) {
-  const matches = prepareRowMatcher(row, policy);
-  /** @type {ReturnType<typeof prepareRowMatcher>[]} */
+  const matches = prepareTrustedRowMatcher(row, policy);
+  /** @type {ReturnType<typeof prepareTrustedRowMatcher>[]} */
   const sessionMatches = [];
-  /** @type {ReturnType<typeof prepareRowMatcher>[]} */
+  /** @type {ReturnType<typeof prepareTrustedRowMatcher>[]} */
   const windowMatches = [];
 
-  /** @param {StoredFact} stored @param {PreparedRowMatchFact | StoredFact} matchFact */
-  return function matchesRowFact(stored, matchFact = stored) {
+  /** @param {StoredFact} stored @param {PreparedRowMatchFact} matchFact */
+  return function matchesRowFact(stored, matchFact) {
     const { fact } = stored;
     if (fact.kind === "text" && fact.legacyTextHash !== undefined) {
       if (fact.owner !== row.scope.owner || (fact.namespace ?? null) !== row.scope.namespace) return false;
@@ -324,7 +324,7 @@ export function createRowFactCheck(row, receipts, policy, legacySource) {
       const { client, sessionId } = legacySource.source;
       const sources = receipts.length || client == null || sessionId == null ? receipts : [{ client, sessionId }];
       return sources.some(({ client, sessionId }, index) => {
-        const match = sessionMatches[index] ??= prepareRowMatcher({ ...row, source: { client, sessionId } }, policy);
+        const match = sessionMatches[index] ??= prepareTrustedRowMatcher({ ...row, source: { client, sessionId } }, policy);
         return match(matchFact) !== false;
       });
     }
@@ -334,7 +334,7 @@ export function createRowFactCheck(row, receipts, policy, legacySource) {
     const { source: { client, sessionId }, createdAtMs, updatedAtMs } = legacySource;
     return [createdAtMs, updatedAtMs].some((occurredAtMs, index) => {
       const match = windowMatches[index] ??=
-        prepareRowMatcher({ ...row, source: { client: client ?? "", sessionId, occurredAtMs } }, policy);
+        prepareTrustedRowMatcher({ ...row, source: { client: client ?? "", sessionId, occurredAtMs } }, policy);
       return match(matchFact) !== false;
     });
   };

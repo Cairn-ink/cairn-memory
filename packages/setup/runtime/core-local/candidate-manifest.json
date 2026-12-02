@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-56c842a59ec1c61c8adeda62ff76980087a1d335db007b2e74e072433c496313",
+  "engineId": "core-local-v1-776846b91cb5871d252155b763b84cc4d3622915f93061e7571774f1eee9bc62",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2967750,
-    "sha256": "681f01f6f2b18f12fbeb01f7fddebfa459765cba9a94b180922f62b264228c04"
+    "bytes": 2967946,
+    "sha256": "620e7da7fea8f7308d387cbdfb5b6b0ed7bf6fd34312758e6bc93ad0283fa0c3"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -108,7 +108,7 @@
     "packages/core/src/extraction/generated/extract-memories-prompt.mjs": "b29e0c76c2c073361ed6c6d6fc19e2096381a46f2a1cf1fc6df20702d092ce31",
     "packages/core/src/extraction/quantity-spec.mjs": "ffa85820958831d54833372c71ff2ad4201b4fe62d95a63069190f9c1251e3cd",
     "packages/core/src/extraction/redact.mjs": "7c17e79f0440d937e3db722761e64b1e95e7a9ed80907067ab60adcb97e53247",
-    "packages/core/src/index.mjs": "5cd7886e0a50c94290c1fa820067cbc5e5d72699529472e4fa1e607dbcc7d021",
+    "packages/core/src/index.mjs": "8072e56ce4bae4927fa454561c480585924e4a44ffdaf3c3661be59a84337e1b",
     "packages/core/src/ledger/digest.mjs": "3a430cf54bdd3645338fe991ba39243245342b527fd7de9d369881fd4cae939e",
     "packages/core/src/ledger/index.mjs": "e46b8d4a4007c0a7ab535c84c3531aca018115c2c24e06f5146b593d92f18766",
     "packages/core/src/ledger/quantities.mjs": "92d22ec33d667a538848f21e7c675043ccfc2ab47333e5d898a2fe2d33d7dfd7",
@@ -117,7 +117,7 @@
     "packages/core/src/ledger/window.mjs": "4af43fff6ce3950197e61d0589a78927767e01badd419f2d7a255ca46c087d92",
     "packages/core/src/memory-policy/index.mjs": "6569497958bd1780be5f76774c3c6e62af148653a42540da63c88b8c8e3cb069",
     "packages/core/src/memory-policy/relation-limits.mjs": "152d392195ba92bd24808333a89d61aaaf9dec1a27066db6cad8b16bf20af3b7",
-    "packages/core/src/privacy/fact-match.mjs": "583c02cee1361445cd00dd3e48fc5cbcb24c46ff19491bca387e0a8829e08523",
+    "packages/core/src/privacy/fact-match.mjs": "35a1ee646747d1a33b48e2104fa51aee696d4aba2fb1493cfb1207c15466a7a3",
     "packages/core/src/privacy/fingerprint.mjs": "495836c3eee04e0b531137c21b9fc7b86dd6f57ff3295deb843a25b12f15fc07",
     "packages/core/src/privacy/forget-steps.mjs": "404cb33d80def660424d7ae312f548eca76ebefd6cb73eeb14ab75a40776db3f",
     "packages/core/src/privacy/legacy-passages.mjs": "79e5f75bdc0e33e14d782ce97e133d7f2aa8ba3b2ce2a89a96d2153cca86d22f",
