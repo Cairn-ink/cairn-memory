@@ -12,7 +12,7 @@ import { CoreError, compareUtf8, factBody, validateSuppressionFact } from "../..
 const encoder = new TextEncoder();
 const MAX_FLOAT4 = 3.4028234663852886e38;
 
-/** @typedef {(value: unknown) => unknown} SnapshotField */
+/** @typedef {(value: unknown, trusted?: boolean) => unknown} SnapshotField */
 
 /** @returns {never} */
 function invalidInput() {
@@ -33,12 +33,12 @@ function copyNumber(value) {
 
 /** @param {SnapshotField} copy @returns {SnapshotField} */
 function optional(copy) {
-  return (value) => value === undefined ? undefined : copy(value);
+  return (value, trusted) => value === undefined ? undefined : copy(value, trusted);
 }
 
 /** @param {SnapshotField} copy @returns {SnapshotField} */
 function nullable(copy) {
-  return (value) => value === null ? null : copy(value);
+  return (value, trusted) => value === null ? null : copy(value, trusted);
 }
 
 /** @param {unknown} value @returns {asserts value is object} */
@@ -59,29 +59,35 @@ function readField(value, key) {
 /**
  * @param {object} value
  * @param {Record<string, SnapshotField>} fields
- * @param {Record<string, unknown>} snapshot
+ * @param {Record<string, unknown> | undefined} snapshot
  */
 function copyFields(value, fields, snapshot) {
   const keys = Reflect.ownKeys(value);
   if (keys.some((key) => !Object.hasOwn(fields, key))) invalidInput();
   for (const key of keys) {
-    if (typeof key === "string" && !Object.hasOwn(snapshot, key)) {
-      snapshot[key] = fields[key](readField(value, key));
+    if (typeof key === "string") {
+      if (snapshot === undefined) fields[key](readField(value, key), true);
+      else if (!Object.hasOwn(snapshot, key)) snapshot[key] = fields[key](readField(value, key));
     }
   }
   return snapshot;
 }
 
-/** @param {unknown} value @param {Record<string, SnapshotField>} fields */
-function copyObject(value, fields) {
+/** @param {unknown} value @param {Record<string, SnapshotField>} fields @param {boolean} [trusted] */
+function copyObject(value, fields, trusted) {
   assertPlainObject(value);
-  return copyFields(value, fields, Object.create(null));
+  return copyFields(value, fields, trusted ? undefined : Object.create(null));
 }
 
 /** @param {SnapshotField} copy @returns {SnapshotField} */
 function arrayOf(copy) {
-  return (value) => {
+  return (value, trusted) => {
     if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) invalidInput();
+    // Driver JSON arrays are dense data properties. Validate their elements in place.
+    if (trusted) {
+      for (const item of value) copy(item, true);
+      return value;
+    }
     const lengthField = Object.getOwnPropertyDescriptor(value, "length");
     if (!lengthField || !Object.hasOwn(lengthField, "value")) invalidInput();
     const length = lengthField.value;
@@ -108,7 +114,7 @@ const digestFields = {
   label: optional(copyString),
 };
 const textFields = {
-  digests: arrayOf((value) => copyObject(value, digestFields)),
+  digests: arrayOf((value, trusted) => copyObject(value, digestFields, trusted)),
   shingles: optional(nullable(arrayOf(copyString))),
   embedding: optional(nullable(arrayOf(copyNumber))),
   keyId: optional(nullable(copyString)),
@@ -134,16 +140,16 @@ const factFields = {
     ...baseFields, mode: copyString,
     legacyTextHash: optional(copyString),
     explicitSaveExemptAfterUs: optional(copyString),
-    text: (/** @type {unknown} */ value) => copyObject(value, textFields),
-    sourceMemory: optional(nullable((value) => copyObject(value, sourceMemoryFields))),
+    text: (/** @type {unknown} */ value, /** @type {boolean | undefined} */ trusted) => copyObject(value, textFields, trusted),
+    sourceMemory: optional(nullable((value, trusted) => copyObject(value, sourceMemoryFields, trusted))),
   },
   session: {
     ...baseFields,
-    session: (/** @type {unknown} */ value) => copyObject(value, sessionFields),
+    session: (/** @type {unknown} */ value, /** @type {boolean | undefined} */ trusted) => copyObject(value, sessionFields, trusted),
   },
   window: {
     ...baseFields, client: nullable(copyString),
-    window: (/** @type {unknown} */ value) => copyObject(value, windowFields),
+    window: (/** @type {unknown} */ value, /** @type {boolean | undefined} */ trusted) => copyObject(value, windowFields, trusted),
     unknownTime: optional((value) => {
       if (value !== true) invalidInput();
       return value;
@@ -232,7 +238,7 @@ function assertStorableValues(value) {
   if (typeof value === "string" && /[\u0000\uD800-\uDFFF]/u.test(value)) invalidInput();
   if (typeof value === "number" && !Number.isFinite(value)) invalidInput();
   if (value !== null && typeof value === "object") {
-    for (const field of Object.values(value)) assertStorableValues(field);
+    for (const field of Array.isArray(value) ? value : Object.values(value)) assertStorableValues(field);
   }
 }
 
@@ -278,9 +284,21 @@ export function factSlot(fact) {
 /** @param {SuppressionFact} fact @param {string} slot */
 export function matchesFactSlot(fact, slot) {
   const snapshot = validateSuppressionFact(snapshotFact(fact));
-  assertStorableFact(snapshot);
+  return matchesDecodedFactSlotValue(snapshot, slot);
+}
+
+/** @param {SuppressionFact} fact Validated, adapter-owned JSON data. @param {string} slot */
+export function matchesDecodedFactSlot(fact, slot) {
+  const kind = fact.kind;
+  copyFields(fact, factFields[kind], undefined);
+  return matchesDecodedFactSlotValue(fact, slot);
+}
+
+/** @param {SuppressionFact} fact @param {string} slot */
+function matchesDecodedFactSlotValue(fact, slot) {
+  assertStorableFact(fact);
   return typeof slot === "string" && encoder.encode(slot).byteLength <= 8192 &&
-    (encodeSlot(withFactDigestLabels(snapshot)) === slot || encodeSlot(snapshot, true) === slot);
+    (encodeSlot(withFactDigestLabels(fact)) === slot || encodeSlot(fact, true) === slot);
 }
 
 /** @param {unknown} candidate */

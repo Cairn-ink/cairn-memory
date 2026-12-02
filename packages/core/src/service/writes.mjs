@@ -6,7 +6,7 @@ import { addDigest, allDigests, coreDigest, coreFingerprintLabels, fingerprintMe
 import { legacyPassageMatcher } from "../privacy/legacy-passages.mjs";
 import { collectRedactedSecretValues, PRIVACY_REDACTION_VERSIONS, redactCore, redactHostedCurrent, redactV1 } from "../privacy/redact.mjs";
 import { cleanContent, normalizeForHash, prepareCoreText, receiptExcerpt } from "../privacy/text.mjs";
-import { blocksMemoryPassage, withholdsAnyPassage } from "../privacy/withholds.mjs";
+import { blocksSavePassages, withholdsAnyPassage, withSaveVisibility } from "../privacy/withholds.mjs";
 import { redactAmendmentText } from "../routing/redaction.mjs";
 import { factIncarnationBody, validateSuppressionFact } from "../suppression-fact.mjs";
 import { entry, entryError, scopeOf, correctRequestDecision, factReference, hostAttachments, hostRequestOf, predecessorOf, saveRequestDecision, spanReference, writeHookResult } from "./entry.mjs";
@@ -309,7 +309,7 @@ async function withheld(suppressions, tx, scope, source, raw, passages, key, edi
   const facts = scopedPassageFacts(scope, passagesInSnapshot);
   // The explicit-save shingle exemption does not apply to legacy SHA passages.
   return facts === null || legacyPassageMatcher(scope, passagesInSnapshot)?.(raw) ||
-    blocksMemoryPassage(passages, facts, key, undefined, edit ?? undefined);
+    blocksSavePassages(tx, passages, facts, key, edit);
 }
 
 /** @param {SuppressionStore} suppressions @param {Tx} tx @param {Scope} scope @param {SourceRef} source
@@ -358,13 +358,13 @@ export function writeMethods(deps) {
     return refs.some(ref => ref.type === "memory" && ref.id === id && ref.namespace === scope.namespace);
   }
 
-  /** @param {Scope} scope @param {string} id @param {number} revision */
-  function deliver(scope, id, revision) {
-    return uow.run(scope.owner, { readOnly: true }, async tx => {
+  /** @param {Scope} scope @param {string} id @param {number} revision @param {FingerprintKey | null} key */
+  function deliver(scope, id, revision, key) {
+    return uow.run(scope.owner, { readOnly: true }, withSaveVisibility(key, async tx => {
       const row = await scopedRow(memories, scope, id, tx);
       if (row === null || row.revision !== revision || !await visible(scope, id, tx)) return null;
       return { ...row, text: prepareCoreText(row.text) };
-    });
+    }));
   }
 
   return {
@@ -448,9 +448,9 @@ export function writeMethods(deps) {
         }
       }
       /** @param {{status: "saved" | "duplicate", id: string, revision: number, indexRevision?: number,
-       * relations?: { replaced: string | null, contradicts: string[] }}} result */
-      async function deliverSave(result) {
-        const item = await deliver(scope, result.id, result.revision);
+       * relations?: { replaced: string | null, contradicts: string[] }}} result @param {FingerprintKey | null} [key] */
+      async function deliverSave(result, key = null) {
+        const item = await deliver(scope, result.id, result.revision, key);
         const index = reportedIndex(result.indexRevision);
         return item ? { status: result.status, item, ...index, ...(result.relations && { relations: result.relations }) }
           : /** @type {const} */ ({ status: "suppressed", ...index });
@@ -481,7 +481,7 @@ export function writeMethods(deps) {
       class InvalidRelation extends CoreError {
         constructor() { super("invalid_input"); }
       }
-      const result = await uow.run(owner, { pauseLock: true }, async tx => {
+      const result = await uow.run(owner, { pauseLock: true }, withSaveVisibility(key, async tx => {
         const state = pauseResult(await pause.get(tx, owner));
         if (state.paused || state.generation !== preflight.generation) return paused(tx);
         if (saveHooks) {
@@ -600,13 +600,13 @@ export function writeMethods(deps) {
         if (indexRevision === undefined) throw new CoreError("internal_error");
         if (request) await saveHooks.port.finalizeSave(tx, saved, indexRevision);
         return { status: decision.status, id, revision: written.revision, indexRevision, ...linked };
-      }).catch(error => {
+      })).catch(error => {
         if (receipts.length && !(error instanceof InvalidRelation) && entryError(error).code === "invalid_input") return invalid();
         throw error;
       });
 
       if (!("id" in result)) return result;
-      return deliverSave(result);
+      return deliverSave(result, key);
     }, invalid),
 
     correct: entry(async (input, inputId, inputRevision, raw, inputSource, options) => {
@@ -656,7 +656,7 @@ export function writeMethods(deps) {
       let result, start;
       if (!unchanged) await gate.assertOpen(owner, "post-send");
       try {
-        result = await uow.run(owner, { pauseLock: true }, async tx => {
+        result = await uow.run(owner, { pauseLock: true }, withSaveVisibility(key, async tx => {
           start = await memories.indexRevision?.(tx);
           const state = pauseResult(await pause.get(tx, owner));
           if (state.paused || state.generation !== initialState.generation) return /** @type {const} */ ({ status: "paused" });
@@ -714,7 +714,7 @@ export function writeMethods(deps) {
           }
           return /** @type {const} */ ({ status: "saved", revision: replaced.revision,
             ...reportedIndex(await memories.committedIndexRevision?.(tx)) });
-        });
+        }));
       } catch (error) {
         const failure = entryError(error);
         const status = ["revision_conflict", "memory_conflict", "memory_historical"].includes(failure.code) ? "conflict"
@@ -725,7 +725,7 @@ export function writeMethods(deps) {
 
       const index = reportedIndex(result.status === "saved" ? result.indexRevision : start);
       if (result.status !== "saved" && result.status !== "unchanged") return { ...result, ...index };
-      const item = await deliver(scope, id, result.revision);
+      const item = await deliver(scope, id, result.revision, key);
       return item ? { status: result.status, item, ...index } : { status: "not_found", ...index };
     }),
   };

@@ -1,5 +1,6 @@
 import { CoreError, factBlocksIncoming } from "../../core/src/index.mjs";
-import { readVisibilityFacts } from "./memory-visibility.mjs";
+import { prepareTrustedIncomingMatcher } from "../../core/src/privacy/fact-match.mjs";
+import { readPreparedVisibilityFacts, readVisibilityFacts } from "./memory-visibility.mjs";
 import { CHECK_LINEAGE, LEGACY_EVENTS, LINEAGE_SESSION_FACTS } from "./raw-lineage-query.mjs";
 import { conversationSessions } from "./raw-session.mjs";
 
@@ -8,6 +9,7 @@ import { conversationSessions } from "./raw-session.mjs";
 /** @import { Scope } from "../../core/src/ports/common.d.ts" */
 /** @import { CaptureOptions } from "./capture.d.mts" */
 /** @import { Connection } from "./driver.mjs" */
+/** @import { VisibilityFactReader } from "./memory-visibility.mjs" */
 /** @typedef {{message_mac: string, content_mac: string | null}} Proof */
 
 const ANCESTOR_SESSION_FACTS = `SELECT kind, body, action_id, false AS stored_fence ${LINEAGE_SESSION_FACTS}
@@ -114,16 +116,17 @@ async function legacyProofs(query, { scope, client, sessionId }, signer, fences,
  * @param {{incoming: StoredFact[], ancestors?: Awaited<ReturnType<typeof readAncestorFacts>>}} facts
  * @param {Signer | undefined} signer @param {CaptureOptions["hashSessionKey"]} hashSessionKey
  * @param {boolean} raw @param {boolean} [allowEdited] @param {boolean} [allowExactFence]
+ * @param {typeof factBlocksIncoming} [matchesIncoming]
  * @returns {Promise<"allowed" | "suppressed" | "proven" | "id-only" | "unknown" | "session-unknown">}
  */
 async function lineageVerdict(query, source, proofs, { incoming, ancestors }, signer, hashSessionKey,
-  raw, allowEdited = false, allowExactFence = false) {
+  raw, allowEdited = false, allowExactFence = false, matchesIncoming = factBlocksIncoming) {
   if (proofs === null && !allowExactFence) return "unknown";
   const { scope, client, sessionId } = source;
   const policy = /** @type {const} */ ({ mode: "capture", hashSessionKey });
   for (const stored of incoming) {
     if (stored.fact.kind !== "session") continue;
-    const applies = factBlocksIncoming(stored, { scope, passages: [], session: { client, sessionId } }, policy);
+    const applies = matchesIncoming(stored, { scope, passages: [], session: { client, sessionId } }, policy);
     if (applies === true) return "suppressed";
     if (applies !== false) return "session-unknown";
   }
@@ -197,8 +200,9 @@ async function lineageVerdict(query, source, proofs, { incoming, ancestors }, si
  * @param {readonly (number | null)[]} times @param {Proof[] | null} proofs @param {"read" | "assert" | "raw" | "import"} mode
  * @param {Signer | undefined} signer @param {CaptureOptions["hashSessionKey"]} hashSessionKey @param {boolean} [allowExactFence]
  * @param {readonly Pick<CaptureMessage, "id" | "content">[]} [messages]
+ * @param {VisibilityFactReader} [readFact]
  */
-export async function filterSources(query, source, times, proofs, mode, signer, hashSessionKey, allowExactFence = false, messages) {
+export async function filterSources(query, source, times, proofs, mode, signer, hashSessionKey, allowExactFence = false, messages, readFact) {
   const { scope } = source;
   const sessions = await conversationSessions(query, scope, source);
   const cleanup = allowExactFence && await hasRawFence(query, source);
@@ -206,18 +210,26 @@ export async function filterSources(query, source, times, proofs, mode, signer, 
   let positions = Array.from(times.keys());
   for (const session of sessions) {
     const address = { scope, ...session };
-    const facts = await readVisibilityFacts(query, scope.owner, { source: address });
+    const options = { source: address };
+    const prepared = readFact && await readPreparedVisibilityFacts(query, scope.owner, options, readFact);
+    const facts = prepared ? prepared.map(({ stored }) => stored) : await readVisibilityFacts(query, scope.owner, options);
+    const handles = prepared && new Map(prepared.map(({ stored, prepared }) => [stored, prepared]));
+    /** @type {typeof factBlocksIncoming} */
+    const matches = (stored, incoming, policy) => {
+      const handle = handles?.get(stored);
+      return handle ? prepareTrustedIncomingMatcher(incoming, policy)(handle) : factBlocksIncoming(stored, incoming, policy);
+    };
     const candidate = { scope, passages: [], session };
     const windows = facts.filter(({ fact }) => fact.kind === "window");
     positions = positions.filter(position => !windows.some(stored =>
-      factBlocksIncoming(stored, { ...candidate, occurredAtMs: times[position] }, policy) !== false));
+      matches(stored, { ...candidate, occurredAtMs: times[position] }, policy) !== false));
     if (mode === "assert" && positions.length !== times.length) throw new CoreError("suppressed");
 
     // Content proofs are client-bound. Re-sign when text is available at the other address.
     const addressProofs = source.client === session.client ? proofs : signer && messages ? await signer(address, messages) : [];
     // Import supplies fresh proofs. A comparable proof for edited content can rule out an ID match.
     const verdict = await lineageVerdict(query, address, addressProofs, { incoming: facts }, signer, hashSessionKey,
-      mode === "raw" || mode === "import", mode === "import", cleanup);
+      mode === "raw" || mode === "import", mode === "import", cleanup, matches);
     if (verdict === "allowed") continue;
     if (mode === "assert") throw new CoreError(verdict === "suppressed" || verdict === "session-unknown" ? "suppressed" : "lineage_fenced");
     return [];

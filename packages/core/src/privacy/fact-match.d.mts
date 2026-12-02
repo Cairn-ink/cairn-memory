@@ -98,6 +98,12 @@ export declare function prepareRowMatcher(
 export declare function prepareTrustedRowMatcher(
   row: FactMatchRow, policy?: FactMatchPolicy,
 ): (fact: PreparedRowMatchFact) => FactMatchResult;
+/** @internal Prepare an already validated, immutable storage fact by reference. */
+export declare function prepareTrustedRowMatchFact(storedFact: StoredFact): PreparedRowMatchFact;
+/** @internal Match prepared facts against stable, adapter-owned incoming evidence. */
+export declare function prepareTrustedIncomingMatcher(
+  incoming: FactMatchIncoming, policy: IncomingFactMatchPolicy,
+): (fact: PreparedRowMatchFact) => FactMatchResult;
 
 /** An ineligible comparison provides no permission to admit the input. */
 export declare function factBlocksIncoming(
