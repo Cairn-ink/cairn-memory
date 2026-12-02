@@ -4,7 +4,7 @@ import { cleanContent, CoreError, decideWrite, planDuplicateMerge, receiptExcerp
 import { receiptAddressKey } from "./receipt-read-safety.mjs";
 import { indexRevisionAfterRun } from "./unit-of-work.mjs";
 import { admissionScope, copyCaptureFailure, copyCaptureMessages, copyCaptureSelection,
-  copyFinishItems, copyReceipts, snapshotArray, validateTime, writeNamespace } from "./validation.mjs";
+  copyFinishItems, copyReceipts, snapshotArray, validateTime, writeNamespace, writeTime } from "./validation.mjs";
 
 /** @import { CaptureMessage } from "@cairn-ink/core/ports" */
 /** @typedef {import("@cairn-ink/core/ports").CaptureKey} CaptureKey */
@@ -163,7 +163,7 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
         return async (getState, run) => {
           const nowMs = now();
           validateTime(nowMs);
-          const writeTimeUs = BigInt(nowMs) * 1000n;
+          const { updatedAtUs: writeTimeUs } = writeTime(nowMs);
           const state = getState();
           const { identity, claim } = liveClaim(state, token, nowMs);
           const { scope, client, sessionId, eventId } = claim.key;
@@ -187,6 +187,7 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
           }));
           const policy = await readWritePolicy(tx, scope, queries, source, "full");
           const progress = { inserted: new Map(), writeTimes: new Map() };
+          const insertedIds = new Set();
           const effects = hostCaptureEffects.get(tx);
           /** @param {string} id */
           const activeReceipts = id => (state.rows.get(scope.namespace)?.get(id)?.receipts ?? []).map(hostReceipt);
@@ -199,7 +200,7 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
           const sources = retainReceipts || retainCardLineage
             ? new Map(claim.messages?.map(message => [message.id, message])) : undefined;
 
-          for (const [position, { row, receipts: sourceRefs }] of batch.entries()) {
+          for (const [position, { row, receipts: sourceRefs, createdAtMs }] of batch.entries()) {
             const receipts = sources ? sourceRefs.map(receipt => {
               const { client: sourceClient, sessionId: sourceSession, messageId, role, occurredAtMs } = receipt;
               const retained = sources.get(messageId);
@@ -220,9 +221,11 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
                 suppressedItems.push(position);
                 break;
               case "saved": {
-                const { id, revision, updatedAtUs } = await finishWrites.insert(tx, scope, { ...row, source }, receipts, nowMs);
+                const next = { ...row, source, sourceTimeMs: createdAtMs };
+                const { id, revision } = await finishWrites.insert(tx, scope, next, receipts, nowMs);
                 progress.inserted.set(position, id);
-                progress.writeTimes.set(id, updatedAtUs);
+                insertedIds.add(id);
+                progress.writeTimes.set(id, writeTimeUs);
                 written.push({ id, revision, outcome: "inserted" });
                 if (effects) effects.push({ itemPosition: position, memory: { id, revision }, outcome: "inserted",
                   receipts: hostAttachments([], activeReceipts(id), receipts) });
@@ -234,7 +237,8 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
                 if (!existing) throw new CoreError("internal_error");
                 const { merge } = planDuplicateMerge(existing, row);
                 const prior = effects ? activeReceipts(id) : [];
-                const { outcome, revision } = await finishWrites.touchDuplicate(tx, scope, id, receipts, merge, nowMs);
+                const captureTime = insertedIds.has(id) ? { sourceTimeMs: createdAtMs } : undefined;
+                const { outcome, revision } = await finishWrites.touchDuplicate(tx, scope, id, receipts, merge, nowMs, captureTime);
                 progress.writeTimes.set(id, writeTimeUs);
                 written.push({ id, revision, outcome });
                 if (effects) effects.push({ itemPosition: position, memory: { id, revision }, outcome,

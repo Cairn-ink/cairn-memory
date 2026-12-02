@@ -66,6 +66,8 @@ export interface FinishItem {
   /** null when not embedded at write time (rule 10). */
   embedding: { model: string; vector: Float32Array } | null;
   receipts: Receipt[];
+  /** Latest known occurrence time among the receipts, clamped to the core clock. */
+  createdAtMs?: number;
 }
 
 export interface FinishResult {

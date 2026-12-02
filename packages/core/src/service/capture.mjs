@@ -332,7 +332,9 @@ function prepareCaptureCandidates(candidates, messages, { client, sessionId }, f
       const { id: messageId, role, occurredAtMs } = messages[index];
       return { client, sessionId, messageId, role, occurredAtMs };
     });
-    return { item: { content, kind, confidence, textHash, ...(digests && { digests }), receipts }, raw, passages };
+    const times = receipts.map(receipt => receipt.occurredAtMs).filter(time => time !== null);
+    const sourceTime = times.length ? { createdAtMs: Math.min(Math.max(0, ...times), clock.nowMs()) } : {};
+    return { item: { content, kind, confidence, textHash, ...(digests && { digests }), receipts, ...sourceTime }, raw, passages };
   }));
 }
 

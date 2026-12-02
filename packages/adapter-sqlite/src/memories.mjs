@@ -137,15 +137,22 @@ export function readWritePolicy(db, scope, input, source, mode, hashSession, edi
 
 /** @param {Connection} db @param {Scope} scope @param {string} id @param {readonly Receipt[]} receipts
  * @param {DuplicateMerge} merge @param {number} nowMs @param {boolean} [checkReplay]
+ * @param {Parameters<MemoryStore["touchDuplicate"]>[6]} [captureTime]
  */
-export function touchDuplicate(db, scope, id, receipts, merge, nowMs, checkReplay = false) {
+export function touchDuplicate(db, scope, id, receipts, merge, nowMs, checkReplay = false, captureTime) {
   validateId(id);
   validateMerge(merge);
   const evidence = copyReceipts(receipts);
-  const { updatedAtUs } = writeTime(nowMs);
+  let { updatedAtUs } = writeTime(nowMs);
   const entry = readEntry(db, scope, id);
   if (!entry) throw new CoreError("memory_not_found");
   const { row } = entry;
+  if (captureTime) {
+    const { sourceTimeMs } = captureTime;
+    if (sourceTimeMs !== undefined && !Number.isSafeInteger(sourceTimeMs)) invalidInput();
+    const sourceKey = sourceTimeMs === undefined ? 0n : writeTime(Math.min(Math.max(sourceTimeMs, 0), nowMs)).updatedAtUs;
+    updatedAtUs = sourceKey > row.updatedAtUs ? sourceKey : row.updatedAtUs;
+  }
   const confidence = row.historical ? row.confidence : merge.confidence;
   const kind = row.historical ? row.kind : merge.kind ?? row.kind;
   const origin = row.historical ? row.origin : merge.origin ?? row.origin;
@@ -202,15 +209,16 @@ export function createMemoryStore(port, hashSession, index, scrubTitles, purgeCa
         if (evidence.length && scopedSuppression(db, scope, hashSession).blocksReceipts(evidence)) {
           throw new CoreError("suppressed");
         }
-        const inserted = insertMemory(db, scope, content, evidence, nowMs, row.createdAtMs ?? nowMs);
+        const inserted = insertMemory(db, scope, { ...content, createdAtMs: row.createdAtMs ?? undefined,
+          sourceTimeMs: row.sourceTimeMs }, evidence, nowMs);
         index.markDirty(db, tx);
         return inserted;
       });
     },
 
-    touchDuplicate(tx, scope, id, receipts, merge, nowMs) {
+    touchDuplicate(tx, scope, id, receipts, merge, nowMs, captureTime) {
       return port(tx, scope?.owner, { write: true }, db => {
-        const result = touchDuplicate(db, scope, id, receipts, merge, nowMs, true);
+        const result = touchDuplicate(db, scope, id, receipts, merge, nowMs, true, captureTime);
         index.markDirty(db, tx);
         return result;
       });
