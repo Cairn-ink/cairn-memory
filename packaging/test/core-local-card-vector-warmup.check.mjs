@@ -1,0 +1,185 @@
+import assert from 'node:assert/strict';
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import test from 'node:test';
+import { openSqliteAdapter } from '../../packages/adapter-sqlite/src/adapter.mjs';
+import { scratch, sha256 } from '../../packages/adapter-sqlite/test/storage-fixtures.mjs';
+import { openStorage } from '../core-local/adapter-slot.mjs';
+import { createLocalProvider, localClock } from '../core-local/local-provider.mjs';
+import { localProviderProfile } from '../core-local/provider-config.mjs';
+import { callTool } from '../core-local/wire-tools.mjs';
+
+const scope = { owner: 'owner', namespace: 'personal\0' };
+const readSet = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [0] };
+const selection = { types: ['memory', 'card'], intent: 'current' };
+const query = 'petrel';
+const cardCount = 215;
+const { embedder: { model, dimensions } } = createLocalProvider({});
+const coordinates = [1, ...Array(dimensions - 1).fill(0)];
+const embedding = { model, vector: Float32Array.from(coordinates, (_, i) => Number(i === 1)) };
+
+function timers() {
+  let time = 0;
+  const tasks = new Set();
+  const peek = () => [...tasks].sort((a, b) => a.at - b.at)[0];
+  async function step() {
+    const task = peek();
+    assert.ok(task, 'expected a scheduled step');
+    tasks.delete(task);
+    time = task.at;
+    await task.work();
+    await nextTurn();
+  }
+  return {
+    now: () => time,
+    schedule(work, delay) {
+      const task = { work, at: time + delay, delay };
+      tasks.add(task);
+      return () => tasks.delete(task);
+    },
+    step,
+    pending: () => tasks.size,
+    async runWarmSteps() {
+      let steps = 0;
+      while (peek()?.delay < 1000) {
+        assert.ok(++steps <= 100, 'warm-up did not finish');
+        await step();
+      }
+      return steps;
+    },
+  };
+}
+
+function put(storage, tx, id, title, body, vector) {
+  return storage.documentCards.put(tx, scope, { id, scope, origin: 'manual', title, body,
+    contentHash: sha256(body), date: null, sourceMessage: null, sourceMemories: [], sentences: [], stale: [] }, vector);
+}
+
+async function fixture(run) {
+  const file = scratch();
+  let engine;
+  const close = async () => {
+    const current = engine;
+    engine = undefined;
+    await current?.close();
+  };
+  try {
+    const seed = await openSqliteAdapter(file.path, { capabilities: { documentCards: true } });
+    try {
+      await seed.uow.run(scope.owner, { pauseLock: true }, async tx => {
+        for (let i = 0; i < cardCount; i++) {
+          await put(seed, tx, `card-${i}`, i === 0 ? 'Petrel notes' : 'Weather', 'Ocean current. '.repeat(80), embedding);
+        }
+      });
+    } finally { await seed.close(); }
+
+    const timer = timers(), posts = [];
+    let state = { after: null, failures: 0, nextAt: 0 };
+    engine = await openStorage(file.path, undefined, { provider: {
+      owner: scope.owner, key: 'synthetic', clock: { ...localClock, monotonicMs: timer.now },
+      authorize() {}, authorizeV2() {},
+      sweep: { scope, callbacks: () => ({
+        now: timer.now, wallTime: timer.now, schedule: timer.schedule, jitter: () => 0,
+        withState: async (_options, work) => work(state, async next => { state = next; }),
+      }) },
+      async request(url, options) {
+        assert.equal(url, localProviderProfile.endpoint + 'embeddings');
+        assert.equal(options.method, 'POST');
+        const { input } = JSON.parse(options.body);
+        posts.push(input);
+        return Response.json({ object: 'list', model, data: input.map((_, index) => ({ index, embedding: coordinates })) });
+      },
+    } });
+    const { storage, service, sweep } = engine;
+    const text = 'A petrel dives for fish.';
+    await storage.uow.run(scope.owner, {}, tx => storage.memories.insert(tx, scope, {
+      text, textHash: 'sha256:' + sha256(text.toLowerCase()), kind: 'fact', origin: 'explicit', confidence: 1,
+      source: { kind: 'import', client: null, sessionId: null }, embedding: { model, vector: coordinates },
+    }, [], 1));
+    const call = async name => {
+      const leave = sweep.enter();
+      try {
+        const output = await callTool(service, scope, { issue: () => null }, name, { ...selection, query });
+        const result = JSON.parse(output.content[0].text);
+        assert.equal(result.ok, true, JSON.stringify(result.error));
+        const diagnostics = Object.values(output._meta ?? {}).find(value => value?.candidates);
+        return { candidates: diagnostics?.candidates ?? result.value, items: diagnostics?.items ?? result.value.items };
+      } finally { leave(); }
+    };
+    await run({ storage, sweep, timer, posts, call, state: () => state, close });
+  } finally {
+    try { await close(); }
+    finally { file.remove(); }
+  }
+}
+
+function assertComplete({ candidates, items }, expectedCards) {
+  assert.equal(candidates.coverage.status, 'complete');
+  assert.equal(candidates.coverage.byType.memory.embedded, 1);
+  assert.equal(candidates.coverage.byType.card.indexed, expectedCards);
+  assert.equal(candidates.coverage.byType.card.embedded, expectedCards);
+  assert.equal(candidates.trace.maintenance.canonicalRows, 0);
+  assert.ok(items.some(({ ref }) => ref.type === 'memory'));
+  assert.ok(items.some(({ ref }) => ref.type === 'card'));
+}
+
+test('host warms both card projections before the first tool and again after a storing tick', () =>
+  fixture(async ({ storage, sweep, timer, posts, call, state }) => {
+    const { cardVector } = storage.contextRead;
+    const snapshots = [];
+    storage.contextRead.cardVector = async (...args) => {
+      const result = await cardVector(...args);
+      if (args[4] === 0) {
+        assert.equal(args[5].deadlineAtMs - timer.now(), 250);
+        snapshots.push(result.coverage);
+      }
+      return result;
+    };
+    const complete = count => ({ eligible: count, embedded: count, complete: true });
+    assert.ok(await timer.runWarmSteps() > 1, 'creation must schedule bounded warm-up steps');
+    assert.deepEqual(posts, [], 'startup warm-up is local');
+    assert.deepEqual(snapshots.at(-1), complete(cardCount));
+    assertComplete(await call('find_memory_candidates'), cardCount);
+    assert.deepEqual(posts, [[query]]);
+    assertComplete(await call('read_memory_context'), cardCount);
+    assert.deepEqual(posts, [[query], [query]]);
+
+    const title = 'Petrel direction', body = 'A new note.';
+    await storage.uow.run(scope.owner, { pauseLock: true }, tx => put(storage, tx, 'a-new-card', title, body));
+    sweep.afterReply();
+    await timer.step();
+    for (let turns = 0; state().nextAt === 0 && turns < 30; turns++) await nextTurn();
+    assert.ok(state().nextAt > timer.now());
+    const expected = [[query], [query], [title + '\n\n' + body]];
+    assert.deepEqual(posts, expected);
+    assert.ok(await timer.runWarmSteps() > 0, 'a storing tick must schedule warm-up');
+    assert.deepEqual(posts, expected, 'post-tick warm-up is local');
+    assert.deepEqual(snapshots.at(-1), complete(cardCount + 1));
+    assertComplete(await call('find_memory_candidates'), cardCount + 1);
+    assert.deepEqual(posts, [...expected, [query]]);
+  }));
+
+test('foreground reads take priority between warm-up steps, and close cancels further steps', () =>
+  fixture(async ({ storage, sweep, timer, posts, call, close }) => {
+    const { prepareLexical, observeIndex } = storage.contextRead;
+    let preparations = 0;
+    storage.contextRead.prepareLexical = (...args) => { preparations++; return prepareLexical(...args); };
+    await timer.step();
+    const leave = sweep.enter();
+    try {
+      const before = preparations;
+      await timer.step();
+      assert.equal(preparations, before, 'the scheduled warm-up yields to foreground');
+      assert.ok((await call('find_memory_candidates')).items.some(({ ref }) => ref.type === 'memory'));
+      assert.equal(preparations, before + 1);
+    } finally { leave(); }
+    await timer.step();
+    assert.ok(preparations >= 3, 'warm-up resumes when foreground exits');
+    const observed = await storage.uow.run(scope.owner, { readOnly: true }, tx => observeIndex(tx, readSet, selection));
+    assert.equal(observed.ready, true);
+    assert.ok(timer.pending() > 0);
+    const before = preparations;
+    await close();
+    assert.equal(timer.pending(), 0);
+    assert.equal(preparations, before);
+    assert.deepEqual(posts, [[query]]);
+  }));

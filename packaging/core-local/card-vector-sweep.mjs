@@ -1,17 +1,74 @@
+import { tools } from './profile.mjs';
+
 // Managed serving supplies storage, provider, timers and private store state.
 const initialDelay = 1_000;
 const pendingDelay = 15_000;
 const idleDelay = 60_000;
 const maximumBackoff = 900_000;
+const warmStepMs = 250;
+const warmDelay = 25;
+
+// Both context tools require intent and types. Core normalizes mixed types
+// to this order before choosing the persistent lexical projection.
+const input = tools.find(({ name }) => name === 'find_memory_candidates').inputSchema.properties;
+const types = input.types.items.enum;
+const selections = input.intent.enum.flatMap(intent =>
+  [types, ...types.map(type => [type])].map(types => ({ types, intent })));
 
 export function createCardVectorSweep({ cards, uow, pause, scope, target, authorize, embed,
-  withState, now, wallTime, schedule, jitter }) {
+  withState, now, wallTime, schedule, jitter, contextRead, warmNow = now }) {
   const { owner, namespace } = scope;
   const readSet = { owner, namespaces: [namespace], accessGenerations: [0] };
   const shutdown = new AbortController();
   let foreground = 0;
   let cancelTimer;
   let running;
+  const warmEnabled = typeof schedule === 'function' && typeof warmNow === 'function' &&
+    typeof contextRead?.prepareLexical === 'function' && typeof contextRead?.observeIndex === 'function' &&
+    typeof contextRead?.cardVector === 'function';
+  let warmSelection = 0;
+  let cancelWarm;
+  let warmController;
+  let warming;
+  const unusedQuery = warmEnabled && new Float32Array(target.dimensions);
+
+  async function warmStep(signal) {
+    const deadlineAtMs = warmNow() + warmStepMs;
+    const options = { signal, deadlineAtMs };
+    const active = () => !signal.aborted && warmNow() < deadlineAtMs;
+    const read = work => uow.run(owner, { readOnly: true }, work);
+    const selection = selections[warmSelection];
+    if (selection) {
+      const observe = () => read(tx => contextRead.observeIndex(tx, readSet, selection));
+      let index = await observe();
+      if ((!index.ready || index.cardPending) && active()) {
+        await contextRead.prepareLexical(readSet, selection, options);
+        if (active()) index = await observe();
+      }
+      if (!signal.aborted && index.ready && !index.cardPending) warmSelection++;
+      return;
+    }
+    const result = await read(tx => contextRead.cardVector(tx, readSet, unusedQuery, target.model, 0, options));
+    // A finished scan can prove that some vectors are missing. The next
+    // storing tick reopens it. A timed-out scan keeps its page checkpoint.
+    if (!signal.aborted && (result.coverage.complete || active())) warmSelection++;
+  }
+
+  function armWarm(delay = warmDelay) {
+    if (!warmEnabled || shutdown.signal.aborted || foreground || running || warming || cancelWarm ||
+        warmSelection > selections.length) return;
+    cancelWarm = schedule(() => {
+      cancelWarm = undefined;
+      if (shutdown.signal.aborted || foreground || running) return;
+      warmController = new AbortController();
+      warming = warmStep(warmController.signal).then(() => warmDelay, () => warmStepMs).then(next => {
+        warmController = undefined;
+        warming = undefined;
+        armWarm(next);
+      });
+      return warming;
+    }, delay);
+  }
 
   async function tick() {
     const deadline = now() + 2_000;
@@ -74,16 +131,20 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
               }
               await authorize();
               admit();
-              await uow.run(owner, { pauseLock: true }, async tx => {
+              const stored = await uow.run(owner, { pauseLock: true }, async tx => {
                 admit();
                 if ((await pause.get(tx, owner)).paused) throw new Error('capture_paused');
                 await authorize();
+                let stored = false;
                 for (const [i, card] of payloads.entries()) {
                   admit();
-                  await cards.putEmbedding(tx, scope, card.ref, card.contentHash, { ...target, vector: vectors[i] });
+                  const result = await cards.putEmbedding(tx, scope, card.ref, card.contentHash, { ...target, vector: vectors[i] });
+                  if (result === 'stored') stored = true;
                 }
                 admit();
+                return stored;
               });
+              if (stored) warmSelection = 0;
             }
             // Retry a changed page so newly eligible cards are seen before advancing.
             if (payloads.length !== page.cards.length) return;
@@ -113,23 +174,29 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
       cancelTimer = undefined;
       if (shutdown.signal.aborted) return;
       if (foreground) { arm(pendingDelay); return; }
+      warmController?.abort();
       running = tick().then(delay => {
         running = undefined;
         arm(delay);
+        armWarm();
       });
     }, delay);
   }
 
+  armWarm(0);
   return {
     enter() {
       foreground++;
-      return () => { foreground--; };
+      warmController?.abort();
+      return () => { foreground--; armWarm(); };
     },
     afterReply() { arm(initialDelay); },
     async close() {
       shutdown.abort();
       cancelTimer?.();
-      await running;
+      cancelWarm?.();
+      warmController?.abort();
+      await Promise.all([running, warming]);
     },
   };
 }
