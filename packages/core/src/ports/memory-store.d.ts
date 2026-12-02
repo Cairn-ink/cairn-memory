@@ -77,15 +77,21 @@ export interface DuplicateMerge {
   origin?: Origin;
 }
 
+/** Opt in to a bounded index read for stored near matches. Exact hashes are always looked up separately. */
+export interface DuplicateReadOptions {
+  approximateNear?: boolean;
+}
+
 export interface MemoryStore {
   /** Exact first, then near (capability nearDuplicate, distance from decisions). Visible rows only. */
-  findDuplicates(tx: Tx, scope: Scope, batch: readonly DuplicateQuery[], options: { nearDistance: number; excludeId?: string }): Promise<MemoryMatch[][]>;
+  findDuplicates(tx: Tx, scope: Scope, batch: readonly DuplicateQuery[], match: { nearDistance: number; excludeId?: string },
+    options?: DuplicateReadOptions): Promise<MemoryMatch[][]>;
   /**
    * Suppression runs BEFORE dedupe. mode "hash" lets an explicit save pass distance-only facts.
    * nearDuplicate:false lets the adapter skip near lookups while keeping the embedding for suppression.
    */
   readWritePolicy(tx: Tx, scope: Scope, batch: readonly DuplicateQuery[], source: SourceRef, mode: "hash" | "full",
-    editId?: string, options?: { nearDuplicate?: boolean }): Promise<WritePolicy>;
+    editId?: string, options?: DuplicateReadOptions & { nearDuplicate?: boolean }): Promise<WritePolicy>;
   /** When returned, receiptIds are the stored IDs of the attached receipts in input order. */
   insert(tx: Tx, scope: Scope, row: InsertRow, receipts: readonly Receipt[], nowMs: number): Promise<{
     id: string; revision: Revision; createdAtMs: number; updatedAtMs: number; updatedAtUs: SortKeyUs;

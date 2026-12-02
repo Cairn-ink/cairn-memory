@@ -210,19 +210,21 @@ export function createPostgresMemoryStore({ nearDuplicate = true, allowNonNullNa
       });
     },
 
-    async findDuplicates(tx, scope, batch, options) {
+    async findDuplicates(tx, scope, batch, match, options) {
       guardOwner(tx, scope);
       const { namespace } = scope;
       const selection = { owner: tx.owner, namespace };
       const ns = namespaceKey(namespace, true);
       const queries = copyQueries(batch);
-      if (!options) invalid();
-      const { nearDistance, excludeId } = options;
+      if (!match) invalid();
+      const { nearDistance, excludeId } = match;
+      const approximateNear = options?.approximateNear === true;
       if (!Number.isFinite(nearDistance) || nearDistance < 0) invalid();
       const excluded = excludeId === undefined ? undefined : inputText(excludeId);
       return runOperation(tx, async (query, run) => {
         const visibility = await readVisibility(query, tx.owner, hashSessionKey, run.visibilityFacts);
-        const { matches, visible } = await duplicateMatches(query, selection, ns, visibility, queries, nearDuplicate, nearDistance, excluded);
+        const { matches, visible } = await duplicateMatches(query, selection, ns, visibility, queries, nearDuplicate, nearDistance,
+          excluded, approximateNear);
         return matches.map(group => group.filter(match => match.kind === "prior" || visible.has(match.id)));
       });
     },
@@ -236,6 +238,7 @@ export function createPostgresMemoryStore({ nearDuplicate = true, allowNonNullNa
       const incoming = copySource(source);
       if (mode !== "hash" && mode !== "full") invalid();
       const excluded = editId === undefined ? undefined : inputText(editId);
+      const approximateNear = options?.approximateNear === true;
       return runOperation(tx, async (query, run) => {
         const visibility = await readVisibility(query, tx.owner, hashSessionKey, run.visibilityFacts);
         const edit = excluded === undefined ? null : await selectMemory(query, tx.owner, ns, excluded);
@@ -243,7 +246,8 @@ export function createPostgresMemoryStore({ nearDuplicate = true, allowNonNullNa
         const blockedSession = visibility.blocksSession(selection, incoming);
         const blockedPositions = queries.flatMap((item, i) => visibility.blocks(selection, item, mode, sourceMemory) ? [i] : []);
         const near = nearDuplicate && options?.nearDuplicate !== false;
-        const { matches, visible } = await duplicateMatches(query, selection, ns, visibility, queries, near, NEAR_DUPLICATE_DISTANCE, excluded);
+        const { matches, visible } = await duplicateMatches(query, selection, ns, visibility, queries, near, NEAR_DUPLICATE_DISTANCE,
+          excluded, approximateNear);
         const hiddenIds = [...new Set(matches.flatMap(group => group.flatMap(match =>
           match.kind === "stored" && !visible.has(match.id) ? [match.id] : [])))].sort(compareUtf8);
         return { matches, blockedPositions, blockedSession, hiddenIds };

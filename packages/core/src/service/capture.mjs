@@ -666,7 +666,9 @@ export function captureMethods(deps) {
         // Snapshot the message IDs that identify admitted source positions before handing items to the adapter.
         const itemSourceIds = items.map(({ receipts }) => receipts.map(({ messageId }) => messageId));
         if (hooks) await hooks.port.beginCapture(tx, key);
-        const result = await capture.finish(tx, token, items);
+        const result = items.length
+          ? await capture.finish(tx, token, items, { approximateNear: true })
+          : await capture.finish(tx, token, items);
         const { suppressedItems } = result;
         if (suppressedItems !== undefined) {
           if (!Array.isArray(suppressedItems) || suppressedItems.length > itemSourceIds.length) {
