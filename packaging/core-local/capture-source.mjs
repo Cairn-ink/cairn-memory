@@ -1,11 +1,18 @@
 import { Buffer } from 'node:buffer';
 import { openLocalSource } from '../../integrations/client/raw/local-source-open.mjs';
-import { checkCodexHeader } from '../../integrations/client/raw/codex.mjs';
-import { budget, settings, sourceReader } from '../../integrations/client/raw/bounds.mjs';
+import { checkCodexHeader, codexPolicy } from '../../integrations/client/raw/codex.mjs';
+import { claudePolicy, selectClaude } from '../../integrations/client/raw/claude.mjs';
+import { budget, refuse, settings, sourceReader } from '../../integrations/client/raw/bounds.mjs';
+import { parseRecord } from '../../integrations/client/raw/json-stream.mjs';
+import { keyed as rawKeyed, prepareRawRecord } from '../../integrations/client/raw/message.mjs';
+import { redact } from '../../integrations/client/raw/redact.mjs';
+import { SCRATCH_BUFFER_BYTES } from '../../integrations/client/raw/scratch.mjs';
+import { selection } from '../../integrations/client/raw/selection.mjs';
 import { keyed } from './capture-state.mjs';
 import { fault } from './capture-input.mjs';
 
 export const RECORD_LIMIT = 33554432, READ_LIMIT = 134217728;
+const MESSAGE_LIMIT = 20_000;
 export function sourceBudget(operation) {
   let consumed = 0, exhausted = false;
   return { get consumed() { return consumed; }, get remaining() { return READ_LIMIT-consumed; }, get exhausted() { return exhausted; },
@@ -39,6 +46,137 @@ export function producerInput(options, identity, context, source, range, ordinal
     selectionState:options.authority.client === 'claude-code' ? { ownSkillTurn:selection.ownSkillTurn,pluginRoot:context.pluginRoot } : {},
     formatAuthority:context.formatAuthority };
 }
+
+// The raw selector and redactor use positional UTF-16LE scratch. A record that
+// might be skipped uses the same pipeline with bounded in-memory buffers.
+function memoryScratch(state) {
+  const files = new Set();
+  let total = 0;
+  return {
+    async create() {
+      state.check();
+      if (files.size >= 2) refuse('raw_source_resource_limit');
+      const chunks = [];
+      let size = 0;
+      const file = {
+        get units() { return size / 2; },
+        async append(bytes) {
+          if (total + bytes.length > state.limits.scratchByteLimit) refuse('raw_source_resource_limit');
+          for (let at = 0; at < bytes.length;) {
+            state.check();
+            const index = Math.floor(size / SCRATCH_BUFFER_BYTES), offset = size % SCRATCH_BUFFER_BYTES;
+            const chunk = chunks[index] ??= Buffer.alloc(SCRATCH_BUFFER_BYTES);
+            const length = bytes.copy(chunk, offset, at);
+            size += length;
+            total += length;
+            at += length;
+          }
+        },
+        text: text => file.append(Buffer.from(text, 'utf16le')),
+        async bytes(start, end) {
+          const output = Buffer.alloc(end - start);
+          for (let at = start; at < end;) {
+            state.check();
+            const offset = at % SCRATCH_BUFFER_BYTES;
+            at += chunks[Math.floor(at / SCRATCH_BUFFER_BYTES)].copy(output, at - start, offset);
+          }
+          return output;
+        },
+        async copyTo(output, start = 0, end = size / 2) {
+          for (let at = start * 2; at < end * 2;) {
+            const next = Math.min(end * 2, at + SCRATCH_BUFFER_BYTES);
+            await output.append(await file.bytes(at, next));
+            at = next;
+          }
+        },
+        async remove() {
+          for (const chunk of chunks) chunk.fill(0);
+          chunks.length = 0;
+          total -= size;
+          size = 0;
+          files.delete(file);
+        },
+      };
+      files.add(file);
+      return file;
+    },
+    async close() { for (const file of files) await file.remove(); },
+  };
+}
+
+export async function prepareCaptureRecord(input, options) {
+  const { source, range, ...rest } = input;
+  const length = range.end - range.start;
+  // JSON bytes bound the selected UTF-16 units including block separators.
+  // Redaction's only expansion is an 8-unit assignment value becoming 10 units.
+  if (length * 5 <= MESSAGE_LIMIT * 4) return prepareRawRecord(input, options);
+
+  const claude = input.client === 'claude-code', overBytes = length > RECORD_LIMIT;
+  const binding = { range: { start: range.start, end: range.end }, ...rest };
+  if (!claude) {
+    const { format, sessionId, creatorVersion, qualifiedCreatorVersion } = binding.formatAuthority;
+    binding.formatAuthority = { format, sessionId, creatorVersion, qualifiedCreatorVersion };
+  }
+  const state = budget(settings(options.limits), options.signal);
+  const read = sourceReader(source, state), raw = Buffer.alloc(length), owner = memoryScratch(state);
+  try {
+    state.metadata(Buffer.byteLength(JSON.stringify(binding)));
+    if (!claude) await checkCodexHeader(read, binding, state);
+    for (let at = 0; at < length;) {
+      const bytes = await read(range.start + at, Math.min(state.limits.bufferBytes, length - at));
+      at += bytes.copy(raw, at);
+    }
+    if (raw.indexOf(10) !== length - 1) fault('source_changed');
+
+    // The full range remains committed below. The parser only needs the JSON
+    // body and its newline, which can be separated by megabytes of whitespace.
+    let bodyEnd = length - 1;
+    while (bodyEnd > 0) {
+      const byte = raw[bodyEnd - 1];
+      if (byte !== 9 && byte !== 13 && byte !== 32) break;
+      bodyEnd--;
+    }
+    const policy = claude ? claudePolicy() : codexPolicy();
+    const selector = selection(owner, binding, state, policy);
+    await selector.init();
+    let result, view;
+    try {
+      await parseRecord(async (start, size) => {
+        state.check();
+        const offset = start - range.start;
+        return offset === bodyEnd ? raw.subarray(length - 1) : raw.subarray(offset, Math.min(bodyEnd, offset + size));
+      }, { start: range.start, end: range.start + bodyEnd + 1 }, state, selector.visitor);
+      view = await selector.finish();
+      result = claude ? await selectClaude(view, binding, state) : policy.select(view, binding);
+    } catch (error) {
+      if (!overBytes || !['raw_source_invalid', 'raw_source_resource_limit', 'unsupported_format'].includes(error.code)) throw error;
+      // An opaque, delimited record supplies no selection transition.
+      result = { nextSelectionState: claude ? { ownSkillTurn: input.selectionState.ownSkillTurn } : {} };
+    }
+
+    const overUnits = !overBytes && !result.reason && (await redact(view.file, owner, state)).units > MESSAGE_LIMIT;
+    if (overBytes || overUnits || result.reason) {
+      // Use the producer's canonical source commitment for the fresh-file proof.
+      const sourceIdentity = rawKeyed(options.identityKey, 'source', binding).update(raw).digest('hex');
+      return { disposition: overBytes || overUnits ? 'over_limit' : 'excluded', sourceIdentity,
+        nextSelectionState: result.nextSelectionState };
+    }
+
+    // Feed the checked bytes to the normal producer so a transcript rewrite
+    // between the two passes cannot spill an oversized message to disk.
+    await owner.close();
+    const snapshot = { read(buffer, offset, size, position) {
+      if (position < range.start || position + size > range.end) return source.read(buffer, offset, size, position);
+      const start = position - range.start;
+      return { bytesRead: raw.copy(buffer, offset, start, start + size) };
+    } };
+    return await prepareRawRecord({ ...input, source: snapshot }, options);
+  } finally {
+    raw.fill(0);
+    await owner.close();
+  }
+}
+
 export async function qualifySource(options, context, opened, operation) {
   if (options.authority.client !== 'codex') return;
   const state = budget(settings({ deadlineMs:Math.max(1,operation.remaining()-2000) }),operation.signal);

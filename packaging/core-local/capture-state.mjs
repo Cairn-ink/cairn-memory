@@ -111,7 +111,15 @@ export async function readSession(identity, client, rearming = false) {
     if (claim.version !== 'local-raw-claim-v1' || claim.sessionKey !== identity.sessionKey ||
         claim.wireSessionId !== identity.wireSessionId || claim.keyCommitment !== identity.keyCommitment) fault('state_invalid');
     const cursor = validateCursor(JSON.parse(cursorText),identity,client);
-    if (!rearming) await assertSessionRearm(identity,cursor);
+    if (!rearming) {
+      await assertSessionRearm(identity,cursor);
+      // Old workers store any attempted dispatch as a blocked pending entry.
+      // A prepared entry has no recorded dispatch to reconcile.
+      if (cursor.blockedReason === 'record_limit' && (!cursor.pending || cursor.pending.state === 'prepared')) {
+        cursor.blockedReason = null;
+        await writeCursor(identity,cursor);
+      }
+    }
     return cursor;
   } catch (error) { if (['authority_changed','codex_boundary_required'].includes(error.reason)) throw error; fault('state_invalid'); }
 }
@@ -119,6 +127,17 @@ export async function writeCursor(identity, cursor) {
   const text = JSON.stringify(cursor);
   if (Buffer.byteLength(text) >= 65536) fault('state_invalid');
   await privateWrite(identity.cursorPath,text);
+}
+export async function noteRecordLimitSkip(identity, cursor, end) {
+  const path = join(identity.directory, identity.sessionKey + '.record-limit.json');
+  const previous = JSON.parse(await privateRead(path, { missing: true }) ?? 'null');
+  const sourceIdentity = cursor.source.identity, rearmRevision = cursor.rearmRevision ?? 0;
+  const sameSource = previous?.sourceIdentity === sourceIdentity && previous.rearmRevision === rearmRevision;
+  const count = sameSource && integer(previous.skippedOverLimitRecords, 1) && integer(previous.throughOffset, 1)
+    ? previous.skippedOverLimitRecords - Number(previous.throughOffset > cursor.offset) : 0;
+  // Publish before the cursor. If its write was interrupted, replace the
+  // uncommitted increment on replay instead of counting the record twice.
+  await privateWrite(path, JSON.stringify({ skippedOverLimitRecords: count + 1, throughOffset: end, sourceIdentity, rearmRevision }) + '\n');
 }
 export async function initializeSession(identity, cursor) {
   await privateWrite(identity.claimPath,JSON.stringify({ version:'local-raw-claim-v1',sessionKey:identity.sessionKey,
