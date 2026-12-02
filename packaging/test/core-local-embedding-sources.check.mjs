@@ -309,7 +309,7 @@ test('consented installed engine sends only the approved embedding inputs for ea
               }
             });
             for (const types of searchTypes) {
-              const search = { query, types, intent: 'current' };
+              const search = { query, types, intent: 'current', deadlineMs: 5_000 };
               const label = types.join('+') + ' after indexing';
               await call('read_memory_context ' + label, 'read_memory_context', search);
               await call('find_memory_candidates ' + label, 'find_memory_candidates', search);
