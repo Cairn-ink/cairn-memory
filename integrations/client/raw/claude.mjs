@@ -1,6 +1,6 @@
 import { MACHINE_TEXT_PREFIXES, TYPED_PROMPT_SOURCES } from '../../../plugins/cairn-memory/lib/transcript.mjs';
 import { units } from './scratch.mjs';
-import { refuse } from './bounds.mjs';
+import { refuseRecordLimit } from './bounds.mjs';
 
 export const claudePolicy = () => ({ paths:new Set(['type','uuid','timestamp','isMeta','isCompactSummary','promptSource','message.content']),closed:new Map() });
 const whitespace = value => value!=='' && /\s/.test(value);
@@ -39,7 +39,7 @@ export async function selectClaude(view,input,state) {
   async function policyText(singleLine=false) {
     let stop = end;
     if (singleLine) for (let at=start;at<end;at++) if (['\r','\n'].includes(await read(at))) { stop = at; break; }
-    if ((stop-start)*2>state.limits.metadataByteLimit) refuse('raw_source_resource_limit');
+    if ((stop-start)*2>state.limits.metadataByteLimit) refuseRecordLimit();
     const value = (await view.file.bytes(start*2,stop*2)).toString('utf16le'); state.metadata(Buffer.byteLength(value)); return value;
   }
   const typed = TYPED_PROMPT_SOURCES.includes(get('promptSource'));

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { opendir } from 'node:fs/promises';
 import { checkedPath, privateDirectory, privateRead, privateWrite } from '../private-state.mjs';
 import { stateLock } from '../state-lock.mjs';
-import { fault, exact, integer, digest, reasons } from './local-worker-input.mjs';
+import { fault, exact, integer, digest, reasons, RECORD_LIMIT } from './local-worker-input.mjs';
 import { ownData } from '../../../core/local-authority-input.mjs';
 import { assertSessionRearm } from './local-rearm-state.mjs';
 
@@ -62,15 +62,33 @@ function validProjection(value, cursor) {
       !/^(?:initial|[a-f0-9-]{36}|legacy-[a-f0-9]{64})$/.test(p.generation) ||
       !integer(p.messageOrdinal,1) || p.messageOrdinal !== cursor.issuedOrdinal || !['user','assistant'].includes(p.role) ||
       !digest(p.sourceIdentity) || !digest(p.contentIdentity) || !digest(p.eventId) || !integer(p.totalUnits,1) || !integer(p.totalBytes,1) ||
-      range.start !== cursor.offset || !integer(range.end,range.start+1) || range.end-range.start > 33554432 ||
+      range.start !== cursor.offset || !integer(range.end,range.start+1) || range.end-range.start > RECORD_LIMIT ||
       !integer(part.index) || !integer(part.start) || !integer(part.end,part.start+1) || part.end > p.totalUnits ||
       part.end-part.start > 4000 || (part.index === 0 ? part.start !== 0 : part.start === 0)) fault('state_invalid');
 }
+function validOverLimitRecord(value, cursor) {
+  const record = exact(value,['end','delimited','proofAnchor','snapshot']);
+  if (cursor.pending !== null || !integer(record.end,cursor.offset+1) || typeof record.delimited !== 'boolean' ||
+      !record.delimited && (record.end-cursor.offset < RECORD_LIMIT || record.proofAnchor !== null || record.snapshot !== null) ||
+      record.delimited && record.end-cursor.offset <= RECORD_LIMIT && record.snapshot === null) fault('state_invalid');
+  if (record.snapshot !== null) {
+    const snapshot = exact(record.snapshot,['size','revision']);
+    if (!integer(snapshot.size,record.end) || !digest(snapshot.revision)) fault('state_invalid');
+  }
+  if (record.proofAnchor !== null) {
+    const anchor = exact(record.proofAnchor,['start','end','commitment']);
+    if (!record.snapshot || !integer(anchor.end,cursor.offset+1) || anchor.end >= record.end ||
+        anchor.start !== Math.max(0,anchor.end-4096) || !digest(anchor.commitment)) fault('state_invalid');
+  }
+}
 export function validateCursor(value, identity, client) {
   const fields = ['version','sessionKey','wireSessionId','authorityCommitment','epoch','offset','issuedOrdinal','source','selection','pending','blockedReason'];
-  const data = ownData(value,[...fields,'rearmRevision']);
-  const cursor = exact(data,[...fields,...(Object.hasOwn(data,'rearmRevision') ? ['rearmRevision']:[])]);
+  const optional = ['rearmRevision','skippedOverLimitRecords','overLimitRecord','recordLimitUpgradeHandled'];
+  const data = ownData(value,[...fields,...optional]);
+  const cursor = exact(data,[...fields,...optional.filter(field => Object.hasOwn(data,field))]);
   if (Object.hasOwn(cursor,'rearmRevision') && !integer(cursor.rearmRevision,1)) fault('state_invalid');
+  if (Object.hasOwn(cursor,'skippedOverLimitRecords') && !integer(cursor.skippedOverLimitRecords)) fault('state_invalid');
+  if (Object.hasOwn(cursor,'recordLimitUpgradeHandled') && typeof cursor.recordLimitUpgradeHandled !== 'boolean') fault('state_invalid');
   const source = exact(cursor.source,['identity','anchor']), anchor = exact(source.anchor,['start','end','commitment']);
   if (cursor.version !== 'local-raw-cursor-v1' || cursor.sessionKey !== identity.sessionKey || cursor.wireSessionId !== identity.wireSessionId ||
       cursor.epoch !== 0 || !integer(cursor.offset) || !integer(cursor.issuedOrdinal) || !digest(cursor.authorityCommitment) ||
@@ -82,6 +100,7 @@ export function validateCursor(value, identity, client) {
   if (cursor.authorityCommitment !== identity.authorityCommitment) fault('authority_changed');
   const selection = exact(cursor.selection,client === 'claude-code' ? ['ownSkillTurn','awaitingUserBoundary'] : []);
   if (client === 'claude-code' && (typeof selection.ownSkillTurn !== 'boolean' || typeof selection.awaitingUserBoundary !== 'boolean')) fault('state_invalid');
+  if (Object.hasOwn(cursor,'overLimitRecord') && cursor.overLimitRecord !== null) validOverLimitRecord(cursor.overLimitRecord,cursor);
   if (cursor.pending !== null) {
     const pending = exact(cursor.pending,['projection','attempts','nextEligibleAt','lastAttemptAt','state']);
     validProjection(pending.projection,cursor);

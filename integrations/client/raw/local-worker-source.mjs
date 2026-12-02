@@ -4,7 +4,8 @@ import { budget, settings, sourceReader } from './bounds.mjs';
 import { keyed } from './local-worker-state.mjs';
 import { fault } from './local-worker-input.mjs';
 
-export const RECORD_LIMIT = 33554432, READ_LIMIT = 134217728;
+export { RECORD_LIMIT } from './local-worker-input.mjs';
+export const READ_LIMIT = 128*1024*1024;
 export function sourceBudget(operation) {
   let consumed = 0, exhausted = false;
   return { get consumed() { return consumed; }, get remaining() { return READ_LIMIT-consumed; }, get exhausted() { return exhausted; },
@@ -50,6 +51,26 @@ async function sourceStat(opened) {
   return stat;
 }
 export async function sourceSize(opened) { return Number((await sourceStat(opened)).size); }
+export async function sourceSnapshot(identity, opened) {
+  const { size,mtimeNs,ctimeNs } = await sourceStat(opened);
+  const revision = keyed(identity.key,'source-revision',[identity.sessionKey,String(size),String(mtimeNs),String(ctimeNs)]).digest('hex');
+  return { size:Number(size),revision };
+}
+export async function delimitOversizedRecord(opened, end, bytes) {
+  const buffer = Buffer.alloc(65536);
+  let size = await sourceSize(opened);
+  while (end < size && bytes.remaining > 0) {
+    const length = Math.min(buffer.length,size-end,bytes.remaining);
+    const { bytesRead } = await opened.source.read(buffer,0,length,end);
+    if (!bytesRead) fault('source_changed');
+    const newline = buffer.subarray(0,bytesRead).indexOf(10);
+    if (newline >= 0) return { end:end+newline+1,reason:null };
+    end += bytesRead;
+    if (end === size) size = await sourceSize(opened);
+  }
+  if (size < end) fault('source_changed');
+  return { end,reason:end === size ? 'partial_record' : 'work_limit' };
+}
 export async function fingerprint(identity, opened) {
   const stat = await sourceStat(opened);
   return keyed(identity.key,'source-file',[identity.sessionKey,String(stat.dev),String(stat.ino)]).digest('hex');

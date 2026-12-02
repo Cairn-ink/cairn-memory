@@ -1,11 +1,12 @@
 import { createLocalCaptureTransport } from './local-transport.mjs';
-import { prepareRawRecord, verifyRawRecordSource } from './message.mjs';
+import { prepareRawRecord, rawRecordSourceIdentity, verifyRawRecordSource } from './message.mjs';
 import { planRawBatch, restoreRawBatch } from './planner.mjs';
 import { scanRawRecordRanges } from './bounds.mjs';
 import { classifyRawAcknowledgement } from './protocol.mjs';
 import { fault, integer, summary } from './local-worker-input.mjs';
 import { validateCursor, writeCursor } from './local-worker-state.mjs';
-import { RECORD_LIMIT, openWorkerSource, producerInput, producerOptions, sourceSize, verifyCursorSource, anchor, sourceReason } from './local-worker-source.mjs';
+import { RECORD_LIMIT, openWorkerSource, producerInput, producerOptions, sourceSize, verifyCursorSource, anchor, sourceReason,
+  sourceSnapshot, delimitOversizedRecord } from './local-worker-source.mjs';
 
 const clone = value => structuredClone(value);
 const DISPATCH_LIMIT = 32;
@@ -15,9 +16,9 @@ const projection = pending => {
   return clone(opaque);
 };
 const preparedPending = pending => ({ projection:projection(pending),attempts:0,nextEligibleAt:null,lastAttemptAt:null,state:'prepared' });
-const afterSelection = (options, cursor, selected) => options.authority.client === 'claude-code'
-  ? { ownSkillTurn:selected.nextSelectionState.ownSkillTurn,
-    awaitingUserBoundary:cursor.selection.awaitingUserBoundary && selected.nextSelectionState.ownSkillTurn } : {};
+const afterSelection = (options, cursor, selection) => options.authority.client === 'claude-code'
+  ? { ownSkillTurn:selection.ownSkillTurn,awaitingUserBoundary:cursor.selection.awaitingUserBoundary && selection.ownSkillTurn } : {};
+const overLimitRecord = (end,delimited,snapshot = null) => ({ end,delimited,proofAnchor:null,snapshot });
 function timestamp(previous = 0) {
   const now = Math.max(previous ?? 0,Date.now());
   if (!integer(now) || !integer(now+280000)) fault('state_invalid');
@@ -27,7 +28,7 @@ function timestamp(previous = 0) {
 // The caller owns the per-session lock and source handle for this entire run.
 export async function runProgress({ options,identity,context,opened,cursor,operation,bytes }) {
   const initialOffset = cursor.offset, counts = { completedRecords:0,completedParts:0,dispatchedParts:0,savedParts:0,skippedParts:0 };
-  let scan, scanStart, scanEnd, selected, binding, range, batch, recovery = false, persistenceFault = false, retried = false;
+  let scan, scanEnd, scanSnapshot, selected, binding, range, batch, recovery = false, persistenceFault = false, retried = false;
   const finish = (status,reason,remainingWork = false) => summary(status,reason,cursor,
     { ...counts,bytesAdvanced:cursor.offset-initialOffset,remainingWork });
   const persist = async next => {
@@ -41,19 +42,68 @@ export async function runProgress({ options,identity,context,opened,cursor,opera
   const block = async reason => {
     const next = clone(cursor); next.blockedReason = reason;
     if (next.pending?.attempts > 0) next.pending.state = 'blocked';
+    if (reason === 'record_limit') {
+      next.recordLimitUpgradeHandled = true;
+      if (next.overLimitRecord) next.overLimitRecord = null;
+    }
     await persist(next); return finish('blocked',reason,true);
   };
-  const prove = async (expected, end) => {
+  const prove = async (input, expected, end, revision = null) => {
     let fresh;
     try {
       operation.check(); fresh = await openWorkerSource(context,operation,bytes);
       await verifyCursorSource(identity,fresh,cursor);
-      await verifyRawRecordSource({ ...binding,source:fresh.source },producerOptions(identity,operation),expected);
+      if (revision !== null && (await sourceSnapshot(identity,fresh)).revision !== revision) fault('work_limit');
+      await verifyRawRecordSource({ ...input,source:fresh.source },producerOptions(identity,operation),expected);
       const result = end === cursor.offset ? cursor.source.anchor : await anchor(identity,fresh,end);
+      if (revision !== null && (await sourceSnapshot(identity,fresh)).revision !== revision) fault('work_limit');
       operation.check(); return result;
     } finally { await fresh?.close(); }
   };
-  const availableProof = () => bytes.remaining >= range.end-range.start+(options.authority.client === 'codex' ? 65537 : 0)+8192;
+  const proofOverhead = (options.authority.client === 'codex' ? 65537 : 0)+8192;
+  const availableProof = () => bytes.remaining >= range.end-range.start+proofOverhead;
+  const advanceExcluded = async (end, sourceAnchor, selection, skippedOverLimit = false) => {
+    const next = clone(cursor);
+    next.offset = end; next.source.anchor = sourceAnchor; next.selection = afterSelection(options,cursor,selection);
+    if (skippedOverLimit) {
+      next.skippedOverLimitRecords = (next.skippedOverLimitRecords ?? 0)+1;
+      next.overLimitRecord = null;
+    }
+    await persist(next); counts.completedRecords++;
+  };
+  const waitForRecord = async (record,reason) => {
+    if (JSON.stringify(record) !== JSON.stringify(cursor.overLimitRecord)) await persist({ ...cursor,overLimitRecord:record });
+    return finish('waiting',reason,true);
+  };
+  const skipOverLimit = async record => {
+    if (!record.delimited) {
+      const { end,reason } = await delimitOversizedRecord(opened,record.end,bytes);
+      if (reason === 'partial_record' && end-cursor.offset > RECORD_LIMIT) return await block('record_limit');
+      record = overLimitRecord(end,reason === null);
+      if (reason) return await waitForRecord(record,reason);
+    }
+    const snapshot = await sourceSnapshot(identity,opened);
+    if (snapshot.size < record.end) fault('source_changed');
+    let proofAnchor = record.proofAnchor;
+    if (record.snapshot && snapshot.revision !== record.snapshot.revision && snapshot.size <= record.snapshot.size) {
+      // Recheck the limit if an already-delimited record could have been edited.
+      if (record.end-cursor.offset <= RECORD_LIMIT) return await waitForRecord(null,'work_limit');
+      proofAnchor = null;
+    }
+    // A record can exceed the entire hook budget. Retain only the anchor of
+    // the prefix whose byte ranges have passed the regular source proof.
+    if (proofAnchor && JSON.stringify(await anchor(identity,opened,proofAnchor.end)) !== JSON.stringify(proofAnchor))
+      fault('source_changed');
+    const start = proofAnchor?.end ?? cursor.offset;
+    const length = Math.min(record.end-start,Math.floor((bytes.remaining-proofOverhead)/2));
+    if (length <= 0) return await waitForRecord({ ...record,proofAnchor,snapshot },'work_limit');
+    const end = start+length, final = end === record.end;
+    const input = producerInput(options,identity,context,opened.source,{ start,end },cursor.issuedOrdinal+1,cursor.selection);
+    const expected = await rawRecordSourceIdentity(input,producerOptions(identity,operation),final);
+    proofAnchor = await prove(input,expected,end,snapshot.revision);
+    if (!final) return await waitForRecord({ ...record,proofAnchor,snapshot },'work_limit');
+    await advanceExcluded(end,proofAnchor,cursor.selection,true);
+  };
   try {
     if (cursor.blockedReason) return finish('blocked',cursor.blockedReason,true);
     while (counts.completedRecords < 64 && counts.dispatchedParts < DISPATCH_LIMIT) {
@@ -67,40 +117,63 @@ export async function runProgress({ options,identity,context,opened,cursor,opera
             return finish('waiting',cursor.pending.state === 'processing' ? 'processing' : 'uncertain',true);
           range = clone(cursor.pending.projection.range);
           binding = producerInput(options,identity,context,opened.source,range,cursor.pending.projection.messageOrdinal,cursor.selection);
-          selected = await prepareRawRecord(binding,producerOptions(identity,operation));
+          try { selected = await prepareRawRecord(binding,producerOptions(identity,operation)); }
+          catch (error) { if (error.recordLimit) fault('source_changed'); throw error; }
           if (selected.disposition !== 'selected') fault('source_changed');
           const pending = { ...clone(cursor.pending.projection),sessionId:context.sessionId,messageId:selected.message.metadata.id,
             projectId:project(options),occurredAt:selected.message.metadata.occurredAt };
           batch = await restoreRawBatch({ message:selected.message,projectId:project(options),pending });
         } else {
-          if (!scan) {
-            scanStart = cursor.offset;
-            scanEnd = Math.min(await sourceSize(opened),scanStart+RECORD_LIMIT);
-            const { limits,signal } = producerOptions(identity,operation);
-            scan = scanRawRecordRanges({ source:opened.source,start:scanStart,end:scanEnd },{ limits,signal });
-          }
-          let record;
-          try { record = await scan.next(); }
-          catch (error) {
-            if (error.code === 'raw_source_incomplete') {
-              const actualEnd = await sourceSize(opened);
-              if (scanEnd < actualEnd) return cursor.offset === scanStart ? await block('record_limit') : finish('waiting','work_limit',true);
-              return finish('waiting','partial_record',true);
+          let oversized = cursor.overLimitRecord;
+          if (!oversized) {
+            if (!scan) {
+              scanSnapshot = await sourceSnapshot(identity,opened);
+              scanEnd = cursor.offset+Math.min(scanSnapshot.size-cursor.offset,RECORD_LIMIT);
+              const { limits,signal } = producerOptions(identity,operation);
+              scan = scanRawRecordRanges({ source:opened.source,start:cursor.offset,end:scanEnd },{ limits,signal });
             }
-            throw error;
+            let record;
+            try { record = await scan.next(); }
+            catch (error) {
+              if (error.code !== 'raw_source_incomplete') throw error;
+              if (scanEnd-cursor.offset >= RECORD_LIMIT) oversized = overLimitRecord(scanEnd,false);
+              else {
+                if (scanEnd >= await sourceSize(opened)) return finish('waiting','partial_record',true);
+                scan = undefined; continue;
+              }
+            }
+            if (record?.done) break;
+            if (record) {
+              range = record.value;
+              if (range.start !== cursor.offset) fault('source_changed');
+              if (range.end-range.start > RECORD_LIMIT) oversized = overLimitRecord(range.end,true);
+              else {
+                binding = producerInput(options,identity,context,opened.source,range,cursor.issuedOrdinal+1,cursor.selection);
+                try {
+                  selected = await prepareRawRecord(binding,producerOptions(identity,operation));
+                  if (selected.disposition === 'selected')
+                    batch = await planRawBatch({ message:selected.message,projectId:project(options),position:{ index:0,start:0 } });
+                } catch (error) {
+                  if (!error.recordLimit) throw error;
+                  await selected?.message?.close(); selected = undefined;
+                  if ((await sourceSnapshot(identity,opened)).revision !== scanSnapshot.revision) return finish('waiting','work_limit',true);
+                  oversized = overLimitRecord(range.end,true,scanSnapshot);
+                }
+              }
+            }
           }
-          if (record.done) break;
-          range = record.value;
-          if (range.start !== cursor.offset || range.end-range.start > RECORD_LIMIT) return await block('record_limit');
-          binding = producerInput(options,identity,context,opened.source,range,cursor.issuedOrdinal+1,cursor.selection);
-          selected = await prepareRawRecord(binding,producerOptions(identity,operation));
+          if (oversized) {
+            await scan?.return(); scan = undefined;
+            const waiting = await skipOverLimit(oversized);
+            if (waiting) return waiting;
+            continue;
+          }
           if (selected.disposition === 'excluded') {
             if (!availableProof()) return finish('waiting','work_limit',true);
-            const next = clone(cursor), sourceAnchor = await prove(selected.sourceIdentity,range.end);
-            next.offset = range.end; next.source.anchor = sourceAnchor; next.selection = afterSelection(options,cursor,selected);
-            await persist(next); counts.completedRecords++; selected = undefined; continue;
+            const sourceAnchor = await prove(binding,selected.sourceIdentity,range.end);
+            await advanceExcluded(range.end,sourceAnchor,selected.nextSelectionState);
+            selected = undefined; continue;
           }
-          batch = await planRawBatch({ message:selected.message,projectId:project(options),position:{ index:0,start:0 } });
           const next = clone(cursor); next.issuedOrdinal++; next.pending = preparedPending(batch.pending);
           await persist(next);
         }
@@ -160,9 +233,9 @@ export async function runProgress({ options,identity,context,opened,cursor,opera
       counts.savedParts += response.body.raw.parts.filter(part => part.saved).length;
       counts.skippedParts += response.body.raw.parts.filter(part => !part.saved).length;
       const final = batch.nextPosition === null;
-      const sourceAnchor = await prove(selected.message.metadata.sourceIdentity,final ? range.end : cursor.offset), next = clone(cursor);
+      const sourceAnchor = await prove(binding,selected.message.metadata.sourceIdentity,final ? range.end : cursor.offset), next = clone(cursor);
       if (final) {
-        next.offset = range.end; next.source.anchor = sourceAnchor; next.selection = afterSelection(options,cursor,selected); next.pending = null;
+        next.offset = range.end; next.source.anchor = sourceAnchor; next.selection = afterSelection(options,cursor,selected.nextSelectionState); next.pending = null;
       } else {
         batch = await planRawBatch({ message:selected.message,projectId:project(options),position:batch.nextPosition });
         next.pending = preparedPending(batch.pending);
@@ -184,7 +257,6 @@ export async function runProgress({ options,identity,context,opened,cursor,opera
       }
       return finish('waiting',reason,true);
     }
-    if (error.code === 'raw_source_resource_limit') reason = 'record_limit';
     return await block(reason);
   } finally { await selected?.message?.close(); await scan?.return(); }
 }

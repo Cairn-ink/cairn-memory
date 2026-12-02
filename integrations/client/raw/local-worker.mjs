@@ -3,7 +3,7 @@ import { readConfigurationSnapshot } from '../../../adapters/local/configuration
 import { localAuthorityInput } from '../../../core/local-authority-input.mjs';
 import { stateLock } from '../state-lock.mjs';
 import { workerOptions, workerContext, workerOperation, summary, fault } from './local-worker-input.mjs';
-import { loadIdentity, bindRoot, readSession, initializeSession } from './local-worker-state.mjs';
+import { loadIdentity, bindRoot, readSession, initializeSession, writeCursor } from './local-worker-state.mjs';
 import { runProgress } from './local-worker-progress.mjs';
 import { sourceBudget, openWorkerSource, qualifySource, sourceSize, completeBoundary, cursorSource, verifyCursorSource, sourceReason } from './local-worker-source.mjs';
 import { checkHostPermission } from './local-host-permission.mjs';
@@ -78,6 +78,12 @@ export function createLocalRawWorker(value) {
           await qualifySource(options,context,opened,operation);
           if (cursor) {
             await verifyCursorSource(identity,opened,cursor); operation.check();
+            // An attempted dispatch can still have a durable result to recover.
+            if (cursor.blockedReason === 'record_limit' && !cursor.recordLimitUpgradeHandled && !cursor.pending?.attempts) {
+              const next = { ...cursor,blockedReason:null,recordLimitUpgradeHandled:true };
+              try { await writeCursor(identity,next); } catch { fault('state_invalid'); }
+              cursor = next;
+            }
             if (initialize) return cursor.blockedReason ? summary('blocked',cursor.blockedReason,cursor)
               : summary('ready',cursor.selection.awaitingUserBoundary ? 'awaiting_user_boundary' : null,cursor);
             return await runProgress({ options,identity,context,opened,cursor,operation,bytes });

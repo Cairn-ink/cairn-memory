@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { utcInstant } from '../hosted-contract.mjs';
-import { PROFILE, closed, integer, identifier, freeze, refuse, sourceFailure, budget, settings, sourceReader } from './bounds.mjs';
+import { PROFILE, closed, integer, identifier, freeze, refuse, refuseRecordLimit, sourceFailure, budget, settings, sourceReader } from './bounds.mjs';
 import { scratch, SCRATCH_BUFFER_BYTES } from './scratch.mjs';
 import { parseRecord } from './json-stream.mjs';
 import { selection } from './selection.mjs';
@@ -37,13 +37,29 @@ function snapshot(input,options) {
     state:budget(settings(options.limits),options.signal) };
 }
 
-async function verifySource(read,binding,key,state,expected) {
+async function readSourceIdentity(read,binding,key,state,endsRecord = null) {
   const check = keyed(key,'source',binding);
   for (let at=binding.range.start;at<binding.range.end;) {
-    const bytes = await read(at,Math.min(state.limits.bufferBytes,binding.range.end-at)); check.update(bytes); at += bytes.length;
+    const bytes = await read(at,Math.min(state.limits.bufferBytes,binding.range.end-at)); at += bytes.length;
+    if (endsRecord !== null && bytes.indexOf(10) !== (endsRecord && at===binding.range.end ? bytes.length-1 : -1))
+      refuse('raw_source_changed');
+    check.update(bytes);
   }
-  if (expected!==check.digest('hex')) refuse('raw_source_changed');
   state.check();
+  return check.digest('hex');
+}
+
+async function verifySource(read,binding,key,state,expected) {
+  if (expected!==await readSourceIdentity(read,binding,key,state)) refuse('raw_source_changed');
+}
+
+// Use the normal source binding for a byte range that cannot be prepared.
+// Only the final span of the record may contain its terminating newline.
+export async function rawRecordSourceIdentity(input,options,endsRecord) {
+  const { source,binding,key,state } = snapshot(input,options);
+  try { return await readSourceIdentity(sourceReader(source,state),binding,key,state,endsRecord); }
+  catch (error) { sourceFailure(error); }
+  finally { key.fill(0); }
 }
 
 // Recheck the exact canonical source binding without reparsing or retaining
@@ -120,7 +136,7 @@ export async function prepareRawRecord(input,options) {
           const last = (await file.bytes((end-1)*2,end*2)).readUInt16LE(0);
           if (last>=0xD800 && last<=0xDBFF) end--;
         }
-        if (end===start && start<file.units) refuse('raw_source_resource_limit');
+        if (end===start && start<file.units) refuseRecordLimit();
         const text = (await file.bytes(start*2,end*2)).toString('utf16le'); state.check();
         return Object.freeze({ start,end,text });
         }).catch(sourceFailure);

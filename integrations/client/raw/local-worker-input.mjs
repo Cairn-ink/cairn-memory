@@ -5,6 +5,7 @@ import { normalizedPath } from '../../../adapters/local/configuration.mjs';
 import { FORMAT } from '../../codex/parser.mjs';
 import { createLocalCaptureTransport } from './local-transport.mjs';
 
+export const RECORD_LIMIT = 32*1024*1024;
 export const reasons = Object.freeze(['initialized','invalid_input','platform_unavailable','config_invalid','source_unavailable',
   'state_busy','capture_refused','awaiting_user_boundary','partial_record','work_limit','codex_boundary_required','state_invalid','key_invalid',
   'authority_changed','source_changed','record_limit','processing','uncertain','unavailable','interpretation_incomplete',
@@ -79,5 +80,5 @@ export function summary(status, reason, cursor = null, counts = {}) {
   if (!['ready','progress','waiting','blocked','busy'].includes(status) || reason !== null && !reasons.includes(reason)) fault('state_invalid');
   return Object.freeze({ version: 'local-raw-worker-v1', status, reason, completedRecords: 0, completedParts: 0, dispatchedParts: 0,
     bytesAdvanced: 0, hasPending: cursor?.pending != null, remainingWork: false, nextEligibleAt: cursor?.pending?.nextEligibleAt ?? null,
-    savedParts: 0, skippedParts: 0, ...counts });
+    savedParts: 0, skippedParts: 0, skippedOverLimitRecords: cursor?.skippedOverLimitRecords ?? 0, ...counts });
 }
