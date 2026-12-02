@@ -78,14 +78,8 @@ for (const change of ["text forget", "forget window"]) {
   });
 }
 
-test("a forget committed while the dispatch gate is pending is enforced at finish", async () => {
+test("a forget committed while the dispatch gate is pending prevents the stale send", async () => {
   const fake = await setup(true);
-  const derived = "Use the space beneath the staircase for storage.";
-  // Let Core's finish-time passage screen decide whether the derived item can use this source.
-  fake.hooks.eligible = batch => batch.map((_, position) => position);
-  const model = fake.hooks.model;
-  fake.hooks.model = (...args) => ({ items: model(...args).items.map(item =>
-    item.content === withheld.content ? { ...item, content: derived } : item) });
   const assertOpen = fake.deps.gate.assertOpen;
   let committed = false;
   async function forgetWhilePending(owner, phase) {
@@ -98,12 +92,11 @@ test("a forget committed while the dispatch gate is pending is enforced at finis
 
   const result = await fake.run();
   assert.equal(committed, true);
-  assert.deepEqual(extractionInputs(fake), [[withheld.content, remaining.content]]);
-  assert.ok(fake.calls.some(([method, texts]) => method === "embed" && texts.includes(derived.toLowerCase())));
-  assert.equal(result.status, "done");
-  assert.equal(result.result.memories.length, 1);
-  assert.deepEqual(fake.committed(scope.owner).rows.map(({ text }) => text), [remaining.content]);
-  assert.deepEqual(fake.archived(scope.owner), [remaining]);
+  assert.deepEqual(extractionInputs(fake), []);
+  assert.deepEqual(result, { status: "failed", code: "ingest_inputs_changed" });
+  assert.deepEqual(await fake.service.captureStatus(scope, selection.eventId), { status: "pending" });
+  assert.deepEqual(fake.committed(scope.owner).rows.map(({ text }) => text), []);
+  assert.deepEqual(fake.archived(scope.owner), []);
 });
 
 test("an unchanged capture sends the same provider trace as the base", async () => {

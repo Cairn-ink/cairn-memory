@@ -149,6 +149,9 @@ for (const [stage, timing] of [
     if (stage === "beforeRun") {
       assert.equal(outcome.status, "done");
       assert.deepEqual(db.modelInputs, []);
+    } else if (stage === "dispatch") {
+      assert.deepEqual(outcome, { status: "failed", code: "ingest_inputs_changed" });
+      assert.deepEqual(db.modelInputs, []);
     } else {
       assert.deepEqual(outcome, { status: "failed", code: "suppressed" });
       assert.equal(db.modelInputs.length, 1);
