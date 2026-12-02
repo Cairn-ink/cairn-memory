@@ -54,7 +54,7 @@ async function similarCount({ memories, capabilities }, tx, scope, row, withKey)
     ? row.embedding?.vector : undefined;
   const query = withKey ? { textHash: row.textHash, embedding } : { textHash: row.textHash };
   const [matches] = await memories.findDuplicates(tx, scope, [query],
-    { nearDistance: SUPPRESSION_DISTANCE, excludeId: row.id });
+    { nearDistance: SUPPRESSION_DISTANCE, excludeId: row.id }, { approximateNear: true });
   const ids = new Set();
   for (const match of matches) {
     if (match.kind !== "stored" || match.id === row.id) continue;

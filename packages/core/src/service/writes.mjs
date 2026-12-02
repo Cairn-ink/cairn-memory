@@ -512,7 +512,9 @@ export function writeMethods(deps) {
         }
         if ((receipts.length && await withheldReceipt(tx, scope, receipts[0])) ||
             await withheld(suppressions, tx, scope, source, raw, passages, key)) return suppressed(tx);
-        const policy = await memories.readWritePolicy(tx, scope, [query], source, mode);
+        const policy = targets.length
+          ? await memories.readWritePolicy(tx, scope, [query], source, mode)
+          : await memories.readWritePolicy(tx, scope, [query], source, mode, undefined, { approximateNear: true });
         const decision = decide(policy, capabilities.nearDuplicate === true && embedding !== null);
         if (decision.status === "suppressed") return suppressed(tx);
         let id, written;
