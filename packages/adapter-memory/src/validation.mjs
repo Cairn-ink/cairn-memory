@@ -174,7 +174,9 @@ export function copyFinishItems(items, embeddingRequiredOnInsert) {
       confidence: item.confidence, source: { kind: "capture", client: null, sessionId: null },
       embedding: item.embedding, digests: item.digests,
     }, "capture", embeddingRequiredOnInsert);
-    return { row, receipts: copyReceipts(item.receipts) };
+    const { createdAtMs } = item;
+    if (createdAtMs !== undefined && !Number.isSafeInteger(createdAtMs)) invalid();
+    return { row, receipts: copyReceipts(item.receipts), createdAtMs };
   });
 }
 

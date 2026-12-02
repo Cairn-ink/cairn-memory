@@ -36,15 +36,32 @@ const program = 'bin/memory.mjs';
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 
 function directory(path) { mkdirSync(path, { mode: 0o700 }); return path; }
-function execute(executable, args, { environment = env, cwd = scratch, expect = 0 } = {}) {
-  const result = spawnSync(executable, args, { env: environment, cwd, encoding: 'utf8', timeout: 120000,
+// Keep an individual child well inside the 120 s qualification test budget.
+const stepTimeoutMs = 60_000;
+function execute(executable, args, { environment = env, cwd = scratch, expect = 0, timeoutMs = stepTimeoutMs } = {}) {
+  const started = performance.now();
+  const result = spawnSync(executable, args, { env: environment, cwd, encoding: 'utf8', timeout: timeoutMs,
     maxBuffer: 4 * 1024 * 1024, killSignal: 'SIGKILL' });
-  assert.ifError(result.error);
-  assert.equal(result.status, expect, args.slice(0, 4).join(' ') + '\n' + result.stdout + result.stderr);
-  return result.stdout;
+  if (!result.error && result.status === expect) return result.stdout;
+
+  const elapsedMs = Math.round(performance.now() - started);
+  const secrets = [...new Set([...Object.entries(process.env), ...Object.entries(environment)]
+    .filter(([name, value]) => /KEY|TOKEN/iu.test(name) && value)
+    .map(([, value]) => value))].sort((a, b) => b.length - a.length);
+  const redact = text => secrets.reduce((output, secret) => output.replaceAll(secret, '[redacted]'), text ?? '');
+  const step = redact(args.slice(0, 4).join(' '));
+  const code = result.error?.code;
+  const error = new Error([
+    `${step} failed after ${elapsedMs} ms (exit ${result.status ?? 'none'}, expected ${expect}, signal ${result.signal ?? 'none'}${code ? ', ' + code : ''})`,
+    'stdout tail:\n' + redact(result.stdout).slice(-4000),
+    'stderr tail:\n' + redact(result.stderr).slice(-4000),
+  ].join('\n'));
+  if (code === 'ETIMEDOUT') Object.assign(error, { code: 'step_timeout', reason: 'deadline', step, elapsedMs });
+  throw error;
 }
-function npmCommand(args) {
-  return execute(node, [npm, ...args, '--no-audit', '--no-fund', '--fetch-retries=0']);
+function npmCommand(args, { fetchRetries = 2 } = {}) {
+  return execute(node, [npm, ...args, '--no-audit', '--no-fund', '--fetch-retries=' + fetchRetries,
+    '--fetch-timeout=15000', '--fetch-retry-mintimeout=500', '--fetch-retry-maxtimeout=1000']);
 }
 function install(specifier, name) {
   const destination = directory(join(scratch, name));
@@ -74,10 +91,10 @@ function testClients(label) {
   const codexHome = directory(join(home, '.codex'));
   const root = join(home, '.cairn-memory');
   const environment = { HOME: home, CODEX_HOME: codexHome, TMPDIR: parent, PATH: bin, LANG: 'C.UTF-8',
-    CAIRN_SETUP_NPM_CACHE: cache };
+    CAIRN_SETUP_NPM_CACHE: cache, CAIRN_SETUP_NPM_OFFLINE: '1' };
   assert.deepEqual(Object.keys(assertFixtureClients(environment, parent)).sort(), ['claude', 'codex']);
-  const run = (pkg, args, expect = 0) => execute(node, [join(pkg, program), ...args, '--lang', 'en'],
-    { environment, cwd: parent, expect });
+  const run = (pkg, args, expect = 0, { timeoutMs } = {}) => execute(node, [join(pkg, program), ...args, '--lang', 'en'],
+    { environment, cwd: parent, expect, timeoutMs });
   return { parent, home, root, codexHome, environment, run };
 }
 
@@ -521,6 +538,10 @@ export async function withUpgradeInstallers(work) {
     assert.equal(readdirSync(cache).length, 0);
     const baseline = install('@cairn-ink/memory@0.6.11', 'baseline');
     const candidate = install(join(repo, 'packages/setup'), 'candidate');
+    const bundle = join(baseline, 'runtime', 'engine');
+    const { package: { name, version } } = json(join(bundle, 'manifest.json'));
+    const prefix = directory(join(scratch, 'legacy-engine-cache-prime'));
+    npmCommand(['install', '--ignore-scripts', '--prefix', prefix, join(bundle, `${name}-${version}.tgz`)]);
     return await work({ baseline, candidate, testClients });
   } finally {
     rmSync(scratch, { recursive: true, force: true });

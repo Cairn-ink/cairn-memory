@@ -121,7 +121,7 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
     try {
       verdicts = await judgeMemoryRelations(model, memory, candidates, {
         gate, owner, deadline, signal: options.signal, onDiagnostic: options.onDiagnostic ?? diagnostics,
-        // The window after refresh is the host gate's dispatch await plus a synchronous section.
+        // The model wrapper checks these same revisions on both sides of dispatch authorization.
         async refresh() {
           const blocked = await recheckBeforeSend(generation, candidates);
           if (blocked?.status === "paused") throw pausedBeforeSend;
@@ -155,6 +155,12 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
             continue;
           }
           if (relation === "supersedes") {
+            // Every verdict is relative to the judged row as the replacement. Reversing
+            // one would retire that row while other verdicts still use it as current.
+            if (replacement.createdAtMs < candidate.createdAtMs) {
+              skipped++;
+              continue;
+            }
             const incoming = await supersession.incomingCount(tx, scope, id);
             try {
               planSupersede(candidate, candidate.revision, replacement.textHash, incoming);

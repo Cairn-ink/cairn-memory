@@ -63,11 +63,12 @@ export async function refreshFinishRevisions(tx, query) {
 export function copyFinishItems(items) {
   return copyArray(items).map((item) => {
     if (!item) throw new CoreError("invalid_input");
-    const { digests } = item;
+    const { digests, createdAtMs } = item;
+    if (createdAtMs !== undefined && !Number.isSafeInteger(createdAtMs)) throw new CoreError("invalid_input");
     /** @type {InsertRow} */
     const row = { text: item.content, kind: item.kind, origin: "inferred", confidence: item.confidence,
       textHash: item.textHash, source: { kind: "capture", client: null, sessionId: null },
-      embedding: item.embedding, digests: digests === undefined ? undefined : copyArray(digests) };
+      embedding: item.embedding, digests: digests === undefined ? undefined : copyArray(digests), sourceTimeMs: createdAtMs };
     const { model, vector, digests: copiedDigests } = copyContent(row);
     return { row: { ...row, digests: copiedDigests, embedding: { model, vector: JSON.parse(vector) } }, receipts: copyReceipts(item.receipts) };
   });
@@ -97,6 +98,7 @@ export async function finishMemories(tx, scope, source, items, nowMs, memories, 
 
   const writeTimeUs = writeTime(nowMs);
   const progress = { inserted: new Map(), writeTimes: new Map() };
+  const insertedIds = new Set();
   const effects = hostCaptureEffects.get(tx);
   /** @type {number[]} */
   const suppressedItems = [];
@@ -107,9 +109,10 @@ export async function finishMemories(tx, scope, source, items, nowMs, memories, 
         suppressedItems.push(position);
         break;
       case "saved": {
-        const { id, revision, updatedAtUs } = await memories.insert(tx, scope, { ...row, source }, receipts, nowMs);
+        const { id, revision } = await memories.insert(tx, scope, { ...row, source }, receipts, nowMs);
         progress.inserted.set(position, id);
-        progress.writeTimes.set(id, updatedAtUs);
+        insertedIds.add(id);
+        progress.writeTimes.set(id, writeTimeUs);
         result.memories.push({ id, revision, outcome: "inserted" });
         if (effects) effects.push({ itemPosition: position, memory: { id, revision }, outcome: "inserted",
           receipts: hostAttachments([], receipts.length ? await readHostReceipts(tx, scope, id) : [], receipts) });
@@ -122,7 +125,8 @@ export async function finishMemories(tx, scope, source, items, nowMs, memories, 
         if (!existing) throw new CoreError("internal_error");
         const { merge } = planDuplicateMerge(existing, row);
         const prior = effects && receipts.length ? await readHostReceipts(tx, scope, id) : [];
-        const outcome = await memories.touchDuplicate(tx, scope, id, receipts, merge, nowMs);
+        const captureTime = insertedIds.has(id) ? { sourceTimeMs: row.sourceTimeMs } : undefined;
+        const outcome = await memories.touchDuplicate(tx, scope, id, receipts, merge, nowMs, captureTime);
         progress.writeTimes.set(id, writeTimeUs);
         result.memories.push({ id, ...outcome });
         if (effects) effects.push({ itemPosition: position, memory: { id, revision: outcome.revision }, outcome: outcome.outcome,

@@ -6,7 +6,7 @@ import { captureTrace } from "./helpers/service-capture-trace.mjs";
 
 // The model-backed capture trace that service-optional-model.test.mjs qualifies against the
 // core-next base with tools/testing/service-optional-model.qualification.mjs.
-const QUALIFIED_TRACE = "f7b57ec85e88804252d0decfbb367adb53eebc1f1b6234a1d243242c927efc66";
+const QUALIFIED_TRACE = "3e4de7143540ab797aaedab473dc1e26f76e8631ba99b81d757922ce5b8cf786";
 
 /** @param {unknown} trace */
 const digest = trace => createHash("sha256").update(JSON.stringify(trace)).digest("hex");

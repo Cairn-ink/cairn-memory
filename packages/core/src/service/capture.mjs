@@ -332,11 +332,14 @@ function prepareCaptureCandidates(candidates, messages, { client, sessionId }, f
       const { id: messageId, role, occurredAtMs } = messages[index];
       return { client, sessionId, messageId, role, occurredAtMs };
     });
-    return { item: { content, kind, confidence, textHash, ...(digests && { digests }), receipts }, raw, passages };
+    const times = receipts.map(receipt => receipt.occurredAtMs).filter(time => time !== null);
+    const sourceTime = times.length ? { createdAtMs: Math.min(Math.max(0, ...times), clock.nowMs()) } : {};
+    return { item: { content, kind, confidence, textHash, ...(digests && { digests }), receipts, ...sourceTime }, raw, passages };
   }));
 }
 
 /** @typedef {Awaited<ReturnType<typeof prepareCaptureCandidates>>[number]} PreparedCandidate */
+/** @typedef {{status: "failed", code: "fingerprint_key_mismatch"}} CaptureKeyMismatch */
 /**
  * @template {PreparedCandidate} T
  * @param {T[]} candidates
@@ -364,8 +367,11 @@ function filterCaptureCandidates(candidates, snapshot, scope, excludedSources) {
  * @param {Deps} deps
  * @param {CaptureDeadline} deadline
  * @param {AbortSignal | undefined} caller
+ * @param {(batch: PreparedCandidate[]) => Promise<{survivors: PreparedCandidate[], texts: string[]} |
+ *   CaptureKeyMismatch | null>} refresh
+ * @returns {Promise<(PreparedCandidate & {item: FinishItem})[] | CaptureKeyMismatch | {status: "paused"}>}
  */
-async function embedCaptureCandidates(prepared, owner, { storage, gate, embedder }, deadline, caller) {
+async function embedCaptureCandidates(prepared, owner, { storage, gate, embedder }, deadline, caller, refresh) {
   if (prepared.length === 0) return [];
   if (embedder === null) throw new CoreError("capability_unavailable");
   const texts = prepared.map(({ item }) => normalizeForHash(item.content));
@@ -378,19 +384,25 @@ async function embedCaptureCandidates(prepared, owner, { storage, gate, embedder
   }
   const embedded = [];
   for (let start = 0; start < texts.length; start += EMBED_BATCH_SIZE) {
-    const batch = texts.slice(start, start + EMBED_BATCH_SIZE);
-    let vectors;
+    const batch = prepared.slice(start, start + EMBED_BATCH_SIZE);
     // Every batch is its own send, so each one passes the dispatch gate.
     await gate.assertOpen(owner, "dispatch");
+    check();
+    let current;
+    try { current = await untilAborted(signal, refresh(batch)); }
+    finally { check(); }
+    if (current === null) return /** @type {const} */ ({ status: "paused" });
+    if ("status" in current) return current;
+    if (!current.texts.length) continue;
+    let vectors;
     try {
-      check();
-      vectors = await untilAborted(signal, embedder.embed(batch, { signal }));
+      vectors = await untilAborted(signal, embedder.embed(current.texts, { signal }));
     } finally {
       check();
     }
-    for (let index = 0; index < batch.length; index++) {
-      const { item, raw, passages } = prepared[start + index];
-      const vector = Array.isArray(vectors) && vectors.length <= batch.length ? vectors[index] : undefined;
+    for (let index = 0; index < current.survivors.length; index++) {
+      const { item, raw, passages } = current.survivors[index];
+      const vector = Array.isArray(vectors) && vectors.length <= current.survivors.length ? vectors[index] : undefined;
       const embedding = validWriteEmbedding(vector, dimensions) ? { model, vector } : null;
       if (storage.capabilities.embeddingRequiredOnInsert && embedding === null) throw new CoreError("embedding_failed");
       embedded.push({ item: { ...item, embedding }, raw, passages });
@@ -847,43 +859,54 @@ export function captureMethods(deps) {
           onDiagnostic: diagnostics && (event => emitDiagnostic(diagnostics, event.stage, event.layer, event.reason)),
         };
         await assertSendGeneration();
-        // Recheck the positions bound to the requests before the dispatch gate.
-        // As with callBuiltModel, a hide can still commit while the gate is pending.
-        // The finish-time source recheck keeps withheld evidence out of storage.
-        transport.check();
-        try {
-          await untilAborted(transport.signal, uow.run(owner, lock, async tx => {
-            if (await pauseChanged(tx)) throw new CoreError("capture_paused");
-            const allowed = await screenSourcePositions(tx, positions);
-            if (allowed?.length !== positions.length) throw new CoreError("ingest_inputs_changed");
-          }));
-        } catch (error) {
+        async function refreshExtraction() {
           transport.check();
-          const failure = entryError(error);
-          if (failure.code === "suppressed") throw new CoreError("ingest_inputs_changed");
-          throw failure;
+          try {
+            await untilAborted(transport.signal, uow.run(owner, lock, async tx => {
+              if (await pauseChanged(tx)) throw new CoreError("capture_paused");
+              const allowed = await screenSourcePositions(tx, positions);
+              if (allowed?.length !== positions.length) throw new CoreError("ingest_inputs_changed");
+            }));
+          } catch (error) {
+            transport.check();
+            const failure = entryError(error);
+            if (failure.code === "suppressed") throw new CoreError("ingest_inputs_changed");
+            throw failure;
+          }
         }
+        await refreshExtraction();
         await gate.assertOpen(owner, "dispatch");
+        const provider = model;
+        /** @param {ModelRequest} request */
+        async function sendExtraction(request) {
+          transport.check();
+          return provider.call("extract", request, portOptions);
+        }
+        /** @type {Promise<unknown>[]} */
+        const pending = [];
         let outputs;
         try {
-          transport.check();
-          outputs = requests.length === 1
-            ? [await untilAborted(transport.signal, model.call("extract", requests[0].request, portOptions))]
-            : await untilAborted(transport.signal, Promise.all(requests.map(async ({ request }) => {
-              transport.check();
-              return model.call("extract", request, portOptions);
-            })));
-        } catch (error) {
-          transport.check();
-          const failure = entryError(error);
-          if (failure.code === "model_timeout" || failure.code === "model_cancelled" ||
-              failure.code === "context_budget_exceeded" || failure.code === "token_count_unavailable" ||
-              failure.code === "invalid_model_output") throw failure;
-          retryableExtraction = failure.kind === "retryable";
-          emitDiagnostic(diagnostics, "extract", "core_call", "provider_failure");
-          throw new CoreError("extraction_failed");
+          for (const { request } of requests) {
+            await refreshExtraction();
+            const response = sendExtraction(request);
+            // Earlier segments can settle while the next segment's sources are checked.
+            response.catch(() => {});
+            pending.push(response);
+          }
+          try {
+            outputs = await untilAborted(transport.signal, Promise.all(pending));
+          } catch (error) {
+            transport.check();
+            const failure = entryError(error);
+            if (failure.code === "model_timeout" || failure.code === "model_cancelled" ||
+                failure.code === "context_budget_exceeded" || failure.code === "token_count_unavailable" ||
+                failure.code === "invalid_model_output") throw failure;
+            retryableExtraction = failure.kind === "retryable";
+            emitDiagnostic(diagnostics, "extract", "core_call", "provider_failure");
+            throw new CoreError("extraction_failed");
+          }
         } finally {
-          await gate.assertOpen(owner, "post-send");
+          if (pending.length) await gate.assertOpen(owner, "post-send");
         }
         transport.check();
         const candidates = mergeExtraction(outputs, requests, diagnostics, documents?.validateExtraction);
@@ -894,23 +917,30 @@ export function captureMethods(deps) {
         const readFacts = (tx, batch) => suppressions.snapshot(tx, scope, {
           client, sessionId, passages: batch.flatMap(candidate => candidate.passages),
         });
-        const preEmbed = await runAtGeneration(async tx => {
+        /** @param {Tx} tx @param {PreparedCandidate[]} batch @param {number[]} sourcePositions */
+        async function screenEmbedding(tx, batch, sourcePositions) {
           const eligible = new Set(await readEligible(tx, key, admittedMessages));
-          const current = await readCurrentMessages(tx);
-          const stillEligible = positions.filter(position => eligible.has(position) && sourceUnchanged(current, position));
-          const eligibleIds = new Set(stillEligible.map(position => admittedMessages[position].id));
           if (prepared.length && keys.userKeyForWrite && (await keys.userKeyForWrite(tx))?.id !== fingerprintKey?.id) {
             return abandonKeyMismatch(tx);
           }
-          const allowedByPassage = prepared.length
-            ? filterCaptureCandidates(prepared, await readFacts(tx, prepared), scope, excludedSources) : prepared;
+          const allowedByPassage = batch.length
+            ? filterCaptureCandidates(batch, await readFacts(tx, batch), scope, excludedSources) : batch;
+          const stillEligible = await screenSourcePositions(tx, sourcePositions.filter(position => eligible.has(position)));
+          if (stillEligible === null) return abandonKeyMismatch(tx);
+          const eligibleIds = new Set(stillEligible.map(position => admittedMessages[position].id));
           const survivors = allowedByPassage.filter(({ item }) =>
             item.receipts.every(({ messageId }) => eligibleIds.has(messageId)));
-          return { stillEligible, survivors };
-        });
+          return { stillEligible, survivors, texts: survivors.map(({ item }) => normalizeForHash(item.content)) };
+        }
+        const preEmbed = await runAtGeneration(tx => screenEmbedding(tx, prepared, positions));
         if (preEmbed === null) return { status: "paused" };
         if ("status" in preEmbed) return preEmbed;
-        const embedded = await embedCaptureCandidates(preEmbed.survivors, owner, deps, deadline, signal);
+        const embedded = await embedCaptureCandidates(preEmbed.survivors, owner, deps, deadline, signal, batch => {
+          const sources = new Set(batch.flatMap(({ item }) => item.receipts.map(receipt => receipt.messageId)));
+          const batchPositions = preEmbed.stillEligible.filter(position => sources.has(admittedMessages[position].id));
+          return runAtGeneration(tx => screenEmbedding(tx, batch, batchPositions));
+        });
+        if ("status" in embedded) return embedded;
         if (supplemental) {
           const embeddingStopped = await supplemental.embed(deadline, preEmbed.stillEligible);
           if (embeddingStopped) return embeddingStopped;
