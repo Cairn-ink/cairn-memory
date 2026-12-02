@@ -112,15 +112,52 @@ async function fixture(run) {
   }
 }
 
-function assertComplete({ candidates, items }, expectedCards) {
+const observe = storage => storage.uow.run(scope.owner, { readOnly: true }, tx =>
+  storage.contextRead.observeIndex(tx, readSet, selection));
+
+async function captureWithoutCardChanges(storage) {
+  const text = 'A petrel returns to the coast.';
+  await storage.uow.run(scope.owner, { pauseLock: true }, async tx => {
+    await storage.memories.insert(tx, scope, {
+      text, textHash: 'sha256:' + sha256(text.toLowerCase()), kind: 'fact', origin: 'explicit', confidence: 1,
+      source: { kind: 'import', client: null, sessionId: null }, embedding: { model, vector: coordinates },
+    }, [], 2);
+    const raw = await storage.raw.archive(tx, {
+      scope, client: 'fixture', sessionId: 'conversation', eventId: 'capture', payloadDigest: sha256(text),
+    }, [{ id: 'message', content: text, role: 'user', occurredAtMs: 2 }]);
+    assert.equal(raw.archived, 1);
+  });
+}
+
+function assertComplete({ candidates, items }, expectedCards, expectedMemories = 1) {
   assert.equal(candidates.coverage.status, 'complete');
-  assert.equal(candidates.coverage.byType.memory.embedded, 1);
+  assert.equal(candidates.coverage.byType.memory.indexed, expectedMemories);
+  assert.equal(candidates.coverage.byType.memory.embedded, expectedMemories);
   assert.equal(candidates.coverage.byType.card.indexed, expectedCards);
   assert.equal(candidates.coverage.byType.card.embedded, expectedCards);
   assert.equal(candidates.trace.maintenance.canonicalRows, 0);
   assert.ok(items.some(({ ref }) => ref.type === 'memory'));
   assert.ok(items.some(({ ref }) => ref.type === 'card'));
 }
+
+test('a capture with no card change republishes the card index in one foreground read', () =>
+  fixture(async ({ storage, timer, call, posts }) => {
+    await timer.runWarmSteps();
+    assert.equal((await observe(storage)).byType.card.indexed, cardCount);
+    await captureWithoutCardChanges(storage);
+    assert.equal((await observe(storage)).ready, false);
+    for (let reads = 1; reads <= 10; reads++) {
+      await call('find_memory_candidates');
+      const index = await observe(storage);
+      if (index.ready && !index.cardPending) {
+        assert.equal(index.byType.card.indexed, cardCount);
+        assert.equal(reads, 1, 'reads needed to republish unchanged cards without warm-up');
+        assert.deepEqual(posts, [[query]]);
+        return;
+      }
+    }
+    assert.fail('unchanged cards needed more than ten reads');
+  }));
 
 test('host warms both card projections before the first tool and again after a storing tick', () =>
   fixture(async ({ storage, sweep, timer, posts, call, state }) => {

@@ -357,10 +357,10 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
           if (stopped()) { ended = false; break; }
           const id = String(row.id);
           const text = documentCardSearchText({ title: String(row.title), body: String(row.body) });
-          if (textUnits > 0 && textUnits + text.length > textLimit) { ended = false; break; }
+          if (!bounded && textUnits > 0 && textUnits + text.length > textLimit) { ended = false; break; }
           candidates.push({ ref: { type: "card", namespace, id }, revision: Number(row.revision), text });
           lastId = id;
-          textUnits += text.length;
+          if (!bounded) textUnits += text.length;
         }
         return { candidates, lastId, ended: ended && candidates.length < limit };
       });
@@ -381,6 +381,8 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
             state.total_length += Number(carried.token_length);
           } else if (budget) {
             if (budget.remaining === 0) return false;
+            if (textUnits > 0 && textUnits + text.length > textLimit) return false;
+            textUnits += text.length;
             metrics.textRows++;
             metrics.textUnits += text.length;
             const { length, frequencies } = termFrequencies(text);
