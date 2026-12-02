@@ -451,12 +451,14 @@ export function createPostgresRawPorts(options) {
             ? [/** @type {StoredFact<TextFact>} */ ({ fact: snap, ...(forgetTexts && { factId: stored.factId }) })] : [];
         });
         return async (query, run) => {
+          const scanFingerprints = run.forgetFingerprints;
+          run.forgetFingerprints = undefined;
           /** @type {RawSourceTuple[] | undefined} */
           const deletedSources = includeDeletedSources || purgeCards ? [] : undefined;
           /** @type {import("./raw-purge.mjs").MessageAddress[] | undefined} */
           const ledgerSources = purgeCards ? [] : undefined;
           const { rawDeleted, ledgerBlanked, ledgerChanged, denied } = await purgeRawText(query, target, selected,
-            { fingerprintKeys, forgetTexts },
+            { fingerprintKeys, forgetTexts, scanFingerprints },
             deletedSources, ledgerSources);
           if (purgeCards && deletedSources && ledgerSources) {
             await purgeCards(query, run, target, [...deletedSources, ...ledgerSources]);

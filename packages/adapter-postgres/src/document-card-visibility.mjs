@@ -1,4 +1,5 @@
-import { CoreError, factHidesRow, prepareRowMatcher, prepareRowMatchFact } from "../../core/src/index.mjs";
+import { CoreError, factHidesRow, prepareRowMatchFact } from "../../core/src/index.mjs";
+import { prepareTrustedRowMatcher } from "../../core/src/privacy/fact-match.mjs";
 import { documentCardVisible } from "../../core/src/routing/index.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { hasRawFence } from "./capture-source.mjs";
@@ -46,20 +47,20 @@ function hasCorrection(facts, link, entry) {
 /** @param {FactMatchRow} row @param {readonly Receipt[]} receipts
  * @param {MemoryEntry["memory"]} memory @param {ReturnType<typeof rowVisibilityPolicy>} policy */
 function createDefiniteMemoryMatch(row, receipts, memory, policy) {
-  const match = prepareRowMatcher(row, policy);
+  const match = prepareTrustedRowMatcher(row, policy);
   const sources = receipts.length ? receipts : [memory.source];
-  /** @type {ReturnType<typeof prepareRowMatcher>[]} */
+  /** @type {ReturnType<typeof prepareTrustedRowMatcher>[]} */
   const sessions = [];
-  /** @type {ReturnType<typeof prepareRowMatcher>[]} */
+  /** @type {ReturnType<typeof prepareTrustedRowMatcher>[]} */
   const windows = [];
   return (/** @type {StoredFact} */ { fact }, /** @type {PreparedRowMatchFact} */ prepared) => {
     if (fact.kind === "session") return sources.some(({ client, sessionId }, index) => {
       if (client === null || sessionId === null) return false;
-      const matches = sessions[index] ??= prepareRowMatcher({ ...row, source: { client, sessionId } }, policy);
+      const matches = sessions[index] ??= prepareTrustedRowMatcher({ ...row, source: { client, sessionId } }, policy);
       return matches(prepared) === true;
     });
     if (fact.kind === "window") return !receipts.length && [memory.createdAtMs, memory.updatedAtMs].some((occurredAtMs, index) => {
-      const matches = windows[index] ??= prepareRowMatcher({
+      const matches = windows[index] ??= prepareTrustedRowMatcher({
         ...row, source: { client: memory.source.client ?? "", occurredAtMs },
       }, policy);
       return matches(prepared) === true;
@@ -138,7 +139,7 @@ export function createCardVisibility({
           if (!message.content || message.role !== "user") continue;
           const { client, sessionId, messageId, content, occurredAtMs } = message;
           if (scoped.length) {
-            const match = prepareRowMatcher({
+            const match = prepareTrustedRowMatcher({
               type: "raw", scope, source: { client, sessionId, occurredAtMs },
               messageKey: messageId, sessionKeyHash: hashSessionKey?.(client, sessionId) ?? "",
               startUtf16: 0, endUtf16: content.length,
