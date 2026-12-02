@@ -56,7 +56,7 @@ export async function sourceSnapshot(identity, opened) {
   const revision = keyed(identity.key,'source-revision',[identity.sessionKey,String(size),String(mtimeNs),String(ctimeNs)]).digest('hex');
   return { size:Number(size),revision };
 }
-export async function delimitOversizedRecord(opened, end, bytes) {
+export async function delimitRecord(opened, end, bytes) {
   const buffer = Buffer.alloc(65536);
   let size = await sourceSize(opened);
   while (end < size && bytes.remaining > 0) {

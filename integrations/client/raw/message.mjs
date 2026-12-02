@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { utcInstant } from '../hosted-contract.mjs';
-import { PROFILE, closed, integer, identifier, freeze, refuse, refuseRecordLimit, sourceFailure, budget, settings, sourceReader } from './bounds.mjs';
+import { PROFILE, closed, integer, identifier, freeze, refuse, sourceFailure, budget, settings, sourceReader } from './bounds.mjs';
 import { scratch, SCRATCH_BUFFER_BYTES } from './scratch.mjs';
 import { parseRecord } from './json-stream.mjs';
 import { selection } from './selection.mjs';
@@ -37,27 +37,29 @@ function snapshot(input,options) {
     state:budget(settings(options.limits),options.signal) };
 }
 
-async function readSourceIdentity(read,binding,key,state,endsRecord = null) {
+async function readSourceIdentity(read,binding,key,state,requireDelimiter = false) {
   const check = keyed(key,'source',binding);
   for (let at=binding.range.start;at<binding.range.end;) {
     const bytes = await read(at,Math.min(state.limits.bufferBytes,binding.range.end-at)); at += bytes.length;
-    if (endsRecord !== null && bytes.indexOf(10) !== (endsRecord && at===binding.range.end ? bytes.length-1 : -1))
+    if (requireDelimiter && bytes.indexOf(10) !== (at===binding.range.end ? bytes.length-1 : -1))
       refuse('raw_source_changed');
     check.update(bytes);
   }
-  state.check();
   return check.digest('hex');
 }
 
 async function verifySource(read,binding,key,state,expected) {
   if (expected!==await readSourceIdentity(read,binding,key,state)) refuse('raw_source_changed');
+  state.check();
 }
 
-// Use the normal source binding for a byte range that cannot be prepared.
-// Only the final span of the record may contain its terminating newline.
-export async function rawRecordSourceIdentity(input,options,endsRecord) {
+// Commit to one whole JSONL record without parsing its contents.
+export async function rawRecordSourceIdentity(input,options) {
   const { source,binding,key,state } = snapshot(input,options);
-  try { return await readSourceIdentity(sourceReader(source,state),binding,key,state,endsRecord); }
+  try {
+    const expected = await readSourceIdentity(sourceReader(source,state),binding,key,state,true);
+    state.check(); return expected;
+  }
   catch (error) { sourceFailure(error); }
   finally { key.fill(0); }
 }
@@ -136,7 +138,7 @@ export async function prepareRawRecord(input,options) {
           const last = (await file.bytes((end-1)*2,end*2)).readUInt16LE(0);
           if (last>=0xD800 && last<=0xDBFF) end--;
         }
-        if (end===start && start<file.units) refuseRecordLimit();
+        if (end===start && start<file.units) refuse('raw_source_resource_limit');
         const text = (await file.bytes(start*2,end*2)).toString('utf16le'); state.check();
         return Object.freeze({ start,end,text });
         }).catch(sourceFailure);

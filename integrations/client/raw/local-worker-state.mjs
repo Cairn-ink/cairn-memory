@@ -66,29 +66,11 @@ function validProjection(value, cursor) {
       !integer(part.index) || !integer(part.start) || !integer(part.end,part.start+1) || part.end > p.totalUnits ||
       part.end-part.start > 4000 || (part.index === 0 ? part.start !== 0 : part.start === 0)) fault('state_invalid');
 }
-function validOverLimitRecord(value, cursor) {
-  const record = exact(value,['end','delimited','proofAnchor','snapshot']);
-  if (cursor.pending !== null || !integer(record.end,cursor.offset+1) || typeof record.delimited !== 'boolean' ||
-      !record.delimited && (record.end-cursor.offset < RECORD_LIMIT || record.proofAnchor !== null || record.snapshot !== null) ||
-      record.delimited && record.end-cursor.offset <= RECORD_LIMIT && record.snapshot === null) fault('state_invalid');
-  if (record.snapshot !== null) {
-    const snapshot = exact(record.snapshot,['size','revision']);
-    if (!integer(snapshot.size,record.end) || !digest(snapshot.revision)) fault('state_invalid');
-  }
-  if (record.proofAnchor !== null) {
-    const anchor = exact(record.proofAnchor,['start','end','commitment']);
-    if (!record.snapshot || !integer(anchor.end,cursor.offset+1) || anchor.end >= record.end ||
-        anchor.start !== Math.max(0,anchor.end-4096) || !digest(anchor.commitment)) fault('state_invalid');
-  }
-}
 export function validateCursor(value, identity, client) {
   const fields = ['version','sessionKey','wireSessionId','authorityCommitment','epoch','offset','issuedOrdinal','source','selection','pending','blockedReason'];
-  const optional = ['rearmRevision','skippedOverLimitRecords','overLimitRecord','recordLimitUpgradeHandled'];
-  const data = ownData(value,[...fields,...optional]);
-  const cursor = exact(data,[...fields,...optional.filter(field => Object.hasOwn(data,field))]);
+  const data = ownData(value,[...fields,'rearmRevision']);
+  const cursor = exact(data,[...fields,...(Object.hasOwn(data,'rearmRevision') ? ['rearmRevision'] : [])]);
   if (Object.hasOwn(cursor,'rearmRevision') && !integer(cursor.rearmRevision,1)) fault('state_invalid');
-  if (Object.hasOwn(cursor,'skippedOverLimitRecords') && !integer(cursor.skippedOverLimitRecords)) fault('state_invalid');
-  if (Object.hasOwn(cursor,'recordLimitUpgradeHandled') && typeof cursor.recordLimitUpgradeHandled !== 'boolean') fault('state_invalid');
   const source = exact(cursor.source,['identity','anchor']), anchor = exact(source.anchor,['start','end','commitment']);
   if (cursor.version !== 'local-raw-cursor-v1' || cursor.sessionKey !== identity.sessionKey || cursor.wireSessionId !== identity.wireSessionId ||
       cursor.epoch !== 0 || !integer(cursor.offset) || !integer(cursor.issuedOrdinal) || !digest(cursor.authorityCommitment) ||
@@ -100,7 +82,6 @@ export function validateCursor(value, identity, client) {
   if (cursor.authorityCommitment !== identity.authorityCommitment) fault('authority_changed');
   const selection = exact(cursor.selection,client === 'claude-code' ? ['ownSkillTurn','awaitingUserBoundary'] : []);
   if (client === 'claude-code' && (typeof selection.ownSkillTurn !== 'boolean' || typeof selection.awaitingUserBoundary !== 'boolean')) fault('state_invalid');
-  if (Object.hasOwn(cursor,'overLimitRecord') && cursor.overLimitRecord !== null) validOverLimitRecord(cursor.overLimitRecord,cursor);
   if (cursor.pending !== null) {
     const pending = exact(cursor.pending,['projection','attempts','nextEligibleAt','lastAttemptAt','state']);
     validProjection(pending.projection,cursor);
@@ -137,6 +118,49 @@ export async function writeCursor(identity, cursor) {
   if (Buffer.byteLength(text) >= 65536) fault('state_invalid');
   await privateWrite(identity.cursorPath,text);
 }
+
+// The core-local worker uses the same paths and formats after cutover.
+const recordLimitBlockPath = identity => join(identity.directory,identity.sessionKey+'.record-limit-block');
+const recordLimitPosition = (identity, cursor) => keyed(identity.key,'record-limit-block',
+  [cursor.source.identity,cursor.source.anchor.commitment,cursor.offset,cursor.rearmRevision ?? 0]).digest('hex');
+const recordLimitCountPath = identity => join(identity.directory,identity.sessionKey+'.record-limit.json');
+
+export async function clearLegacyRecordLimitBlock(identity, cursor) {
+  // Attempted dispatches can still have a durable result to recover.
+  if (cursor.blockedReason === 'record_limit' && !cursor.pending?.attempts &&
+      await privateRead(recordLimitBlockPath(identity),{ missing:true }) !== recordLimitPosition(identity,cursor)) {
+    const next = { ...cursor,blockedReason:null };
+    await writeCursor(identity,next);
+    return next;
+  }
+  return cursor;
+}
+
+export async function markRecordLimitBlock(identity, cursor) {
+  await privateWrite(recordLimitBlockPath(identity),recordLimitPosition(identity,cursor));
+}
+
+export async function readRecordLimitCount(identity, cursor) {
+  try {
+    const text = await privateRead(recordLimitCountPath(identity),{ missing:true });
+    if (text === undefined) return 0;
+    const previous = JSON.parse(text);
+    if (previous?.sourceIdentity !== cursor.source.identity || previous.rearmRevision !== (cursor.rearmRevision ?? 0) ||
+        !integer(previous.skippedOverLimitRecords,1) || !integer(previous.throughOffset,1)) return 0;
+    // A diagnostic published ahead of the cursor is replayed with that skip.
+    return previous.skippedOverLimitRecords-Number(previous.throughOffset > cursor.offset);
+  } catch { return 0; }
+}
+
+export async function noteRecordLimitSkip(identity, cursor, end, count) {
+  const skippedOverLimitRecords = Math.min(count+1,Number.MAX_SAFE_INTEGER);
+  try {
+    await privateWrite(recordLimitCountPath(identity),JSON.stringify({ skippedOverLimitRecords,throughOffset:end,
+      sourceIdentity:cursor.source.identity,rearmRevision:cursor.rearmRevision ?? 0 })+'\n');
+    return skippedOverLimitRecords;
+  } catch { return count; }
+}
+
 export async function initializeSession(identity, cursor) {
   await privateWrite(identity.claimPath,JSON.stringify({ version:'local-raw-claim-v1',sessionKey:identity.sessionKey,
     wireSessionId:identity.wireSessionId,keyCommitment:identity.keyCommitment }),{ exclusive:true });

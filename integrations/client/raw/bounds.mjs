@@ -4,12 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 const operations = new AsyncLocalStorage();
 
 export const PROFILE = 'raw-producer-v1';
-export function refuse(code = 'raw_source_invalid', recordLimit = false) {
-  const error = new Error(code); error.code = code;
-  if (recordLimit) error.recordLimit = true;
-  throw error;
-}
-export const refuseRecordLimit = () => refuse('raw_source_resource_limit',true);
+export function refuse(code = 'raw_source_invalid') { const error = new Error(code); error.code = code; throw error; }
 export function sourceFailure(error) {
   if (error?.message===error?.code && ['raw_source_invalid','raw_source_changed','raw_source_unavailable','raw_source_cancelled',
     'raw_source_resource_limit','raw_source_incomplete','unsupported_format','creator_unqualified'].includes(error.code)) throw error;
@@ -38,7 +33,7 @@ export function budget(limits, signal) {
     });
   },metadata(bytes) {
     metadata += bytes;
-    if (metadata>limits.metadataByteLimit) refuseRecordLimit();
+    if (metadata>limits.metadataByteLimit) refuse('raw_source_resource_limit');
   },check() {
     if (signal?.aborted) refuse('raw_source_cancelled');
     const operation = operations.getStore();

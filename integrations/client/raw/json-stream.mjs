@@ -1,4 +1,4 @@
-import { refuse, refuseRecordLimit } from './bounds.mjs';
+import { refuse } from './bounds.mjs';
 
 // A SAX reader: only the current structural stack and bounded scalar metadata
 // survive. Selected string chunks go directly to the adapter's scratch sink.
@@ -54,7 +54,7 @@ export async function parseRecord(read,range,state,visitor,onBytes = () => {}) {
     return keep ? value : undefined;
   }
   async function value(path,depth) {
-    if (depth>state.limits.maxDepth) refuseRecordLimit();
+    if (depth>state.limits.maxDepth) refuse('raw_source_resource_limit');
     await whitespace(); const first = await peek();
     if (first==='{' || first==='[') {
       await next(); const kind = first==='{' ? 'object':'array', end = first==='{' ? '}':']';
@@ -80,7 +80,7 @@ export async function parseRecord(read,range,state,visitor,onBytes = () => {}) {
     while (true) {
       const unit = await peek();
       if (!unit || /^[\x20\t\r\n,\]}]$/.test(unit)) break;
-      token += await next(); if (token.length>state.limits.metadataByteLimit) refuseRecordLimit();
+      token += await next(); if (token.length>state.limits.metadataByteLimit) refuse('raw_source_resource_limit');
     }
     let result;
     state.metadata(Buffer.byteLength(token));

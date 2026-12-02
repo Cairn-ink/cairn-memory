@@ -2,7 +2,7 @@ import { mkdtemp, open, lstat, unlink, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { constants } from 'node:fs';
-import { refuse, refuseRecordLimit, integer } from './bounds.mjs';
+import { refuse, integer } from './bounds.mjs';
 
 export const SCRATCH_BUFFER_BYTES = 16384;
 
@@ -38,14 +38,14 @@ export async function scratch(state) {
   const owner = {
     async create() {
       state.check(); await checkDirectory();
-      if (files.size>=2) refuseRecordLimit();
+      if (files.size>=2) refuse('raw_source_resource_limit');
       const path = join(directory,'stage-'+serial++), handle = await open(path,constants.O_RDWR|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
       let stat, size = 0, removed = false, handleClosed = false;
       const file = { get units() { return size/2; },
         async append(bytes) {
           for (let offset=0;offset<bytes.length;) {
             state.check(); const length = Math.min(SCRATCH_BUFFER_BYTES,bytes.length-offset);
-            if (total+length>state.limits.scratchByteLimit) refuseRecordLimit();
+            if (total+length>state.limits.scratchByteLimit) refuse('raw_source_resource_limit');
             const result = await handle.write(bytes,offset,length,size); state.check();
             if (!integer(result.bytesWritten,1,length)) refuse('raw_source_unavailable');
             size += result.bytesWritten; total += result.bytesWritten; offset += result.bytesWritten;

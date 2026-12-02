@@ -80,5 +80,5 @@ export function summary(status, reason, cursor = null, counts = {}) {
   if (!['ready','progress','waiting','blocked','busy'].includes(status) || reason !== null && !reasons.includes(reason)) fault('state_invalid');
   return Object.freeze({ version: 'local-raw-worker-v1', status, reason, completedRecords: 0, completedParts: 0, dispatchedParts: 0,
     bytesAdvanced: 0, hasPending: cursor?.pending != null, remainingWork: false, nextEligibleAt: cursor?.pending?.nextEligibleAt ?? null,
-    savedParts: 0, skippedParts: 0, skippedOverLimitRecords: cursor?.skippedOverLimitRecords ?? 0, ...counts });
+    savedParts: 0, skippedParts: 0, skippedOverLimitRecords: 0, ...counts });
 }

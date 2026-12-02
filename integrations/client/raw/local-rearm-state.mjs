@@ -48,14 +48,11 @@ const sessionKeys = ['version','phase','expectedRevision','revision','actionId',
   'nonAuthorityConfigCommitment','oldCursorDigest','replacementCursorDigest','replacementCursor','files'];
 export function sessionRecord(value) {
   const input = exact(value,sessionKeys), files = exact(input.files,fileKeys), cursor = input.replacementCursor;
-  const optional = ['skippedOverLimitRecords','recordLimitUpgradeHandled'];
   exact(cursor,['version','sessionKey','wireSessionId','authorityCommitment','epoch','offset','issuedOrdinal','source','selection',
-    'pending','blockedReason','rearmRevision',...optional.filter(field => Object.hasOwn(cursor,field))]);
+    'pending','blockedReason','rearmRevision']);
   const source = exact(cursor.source,['identity','anchor']), anchor = exact(source.anchor,['start','end','commitment']);
   const selection = ownData(cursor.selection,['ownSkillTurn','awaitingUserBoundary']);
   if (cursor.version !== 'local-raw-cursor-v1' || cursor.epoch !== 0 || !integer(cursor.offset) || !integer(cursor.issuedOrdinal) ||
-    Object.hasOwn(cursor,'skippedOverLimitRecords') && !integer(cursor.skippedOverLimitRecords) ||
-    Object.hasOwn(cursor,'recordLimitUpgradeHandled') && typeof cursor.recordLimitUpgradeHandled !== 'boolean' ||
     !digest(source.identity) || !digest(anchor.commitment) || anchor.end !== cursor.offset || anchor.start !== Math.max(0,cursor.offset-4096) ||
     Object.keys(selection).length !== 0 && (Object.keys(selection).length !== 2 ||
       typeof selection.ownSkillTurn !== 'boolean' || typeof selection.awaitingUserBoundary !== 'boolean')) rearmFail('rearm_invalid');
@@ -102,9 +99,7 @@ export async function assertSessionRearm(identity,cursor) {
     receipt.sessionKey !== identity.sessionKey || receipt.wireSessionId !== identity.wireSessionId ||
     receipt.keyCommitment !== identity.keyCommitment || receipt.authorityCommitment !== identity.authorityCommitment ||
     cursor.source.identity !== receipt.replacementCursor.source.identity ||
-    cursor.offset < receipt.replacementCursor.offset || cursor.issuedOrdinal < receipt.replacementCursor.issuedOrdinal ||
-    (receipt.replacementCursor.recordLimitUpgradeHandled && !cursor.recordLimitUpgradeHandled) ||
-    (cursor.skippedOverLimitRecords ?? 0) < (receipt.replacementCursor.skippedOverLimitRecords ?? 0))
+    cursor.offset < receipt.replacementCursor.offset || cursor.issuedOrdinal < receipt.replacementCursor.issuedOrdinal)
     rearmFail('rearm_invalid');
   const root = await checkedPath(identity.stateRoot,{ directory:true });
   if (String(root.dev) !== receipt.rootDevice || String(root.ino) !== receipt.rootInode) rearmFail('rearm_invalid');

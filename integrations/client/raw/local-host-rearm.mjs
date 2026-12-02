@@ -186,7 +186,6 @@ export async function lazyRearm(profile,config,context,operation) {
           const replacementCursor = { ...clone(cursor),authorityCommitment:identity.authorityCommitment,offset:eof,
             source:await cursorSource(identity,opened,eof),selection:config.authority.client === 'claude-code'
               ? { ownSkillTurn:true,awaitingUserBoundary:true }:{},rearmRevision:revision };
-          delete replacementCursor.overLimitRecord;
           validateCursor(replacementCursor,identity,config.authority.client);
           const actionId = lazyActionId(identity,old.authorityCommitment,identity.authorityCommitment);
           const root = await checkedPath(profile.stateRoot,{ directory:true });
@@ -344,7 +343,6 @@ export async function executeRearm(profilePath,value,operation,deps = {},statusC
           const replacementCursor = { ...clone(cursor),authorityCommitment:adopted.authorityCommitment,offset:eof,
             source:await cursorSource(identity,opened,eof),selection:config.authority.client === 'claude-code'
               ? { ownSkillTurn:true,awaitingUserBoundary:true }:{},pending:null,blockedReason:null,rearmRevision:revision };
-          delete replacementCursor.overLimitRecord;
           validateCursor(replacementCursor,adopted,config.authority.client);
           const frozen = frozenFiles(profile,files,fresh), root = await checkedPath(profile.stateRoot,{ directory:true });
           const transition = record && same(record.transition.authority,fresh) ? record.transition:
