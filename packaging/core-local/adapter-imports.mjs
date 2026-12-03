@@ -21,7 +21,7 @@ export const adapterImports = {
   "migrate/guard.mjs": { core: "CoreError", path: "basename" },
   "migrate/raw-privacy.mjs": { crypto: "createHmac" },
   "pause.mjs": { core: "CoreError pauseGenerationAfter" },
-  "placement-input.mjs": { core: "CoreError decodeCursor encodeCursor memoryGuards placementProposal placementTopic" },
+  "placement-input.mjs": { core: "CoreError decodeCursor encodeCursor memoryGuards placementOfferState placementProposal placementTopic" },
   "port-scope.mjs": { core: "CoreError" },
   "procedural-tags.mjs": { core: "CoreError" },
   "raw-facts.mjs": { core: "boundedText cleanContent CoreError factHidesRow normalizeForHash passageWithholding prepareCoreText PRIVACY_REDACTION_VERSIONS redactCore redactHostedCurrent redactV1 validateSuppressionFact" },
