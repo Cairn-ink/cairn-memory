@@ -1,16 +1,17 @@
 import { randomUUID } from "node:crypto";
 import {
   coalesceNewTopics, compareCatalogTopics, compareHostedTopicIds, compareHostedTopicMembers, compareHostedTopics,
-  compareSortKey, compareUnfiled, compareUtf8, CoreError, TOPIC_RETRYABLE_CODES, hostedTopicListPage, hostedTopicMemberPage,
+  compareSortKey, compareUnfiled, compareUtf8, CoreError, REOFFERS, TOPIC_RETRYABLE_CODES, hostedTopicListPage, hostedTopicMemberPage,
   isErrorCode, readUnfiledCursor, titleKey, unfiledDigestInput, unfiledPage, validHostedTopicId,
 } from "@cairn-ink/core";
 import { decodeJson } from "./memory-rows.mjs";
-import { placementArray, placementBatchLimit, placementInput, topicPage, validateLimit } from "./placement-input.mjs";
+import { placementArray, placementBatchLimit, placementInput, placementMemoryGuards, topicPage, validateLimit } from "./placement-input.mjs";
 import { exactScope, placementPort } from "./placement-visibility.mjs";
 import { invalidInput, scopeKey, sha256, writeTime } from "./storage-values.mjs";
 import { cardTopicMembers, createTopicCardPlacement, visibleCardTopicMembers } from "./topic-card-placement.mjs";
 
 /** @import { PlacementItem } from "@cairn-ink/core" */
+/** @import { SQLOutputValue } from "node:sqlite" */
 
 /** @import { CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, Scope, Topic, TopicMemberPage, TopicPage, TopicStore, Tx } from "@cairn-ink/core/ports" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
@@ -19,11 +20,61 @@ import { cardTopicMembers, createTopicCardPlacement, visibleCardTopicMembers } f
 /** @import { TopicOptions } from "./topics.d.mts" */
 /** @typedef {{ id: string, placedAtUs: bigint }} Member */
 /** @typedef {PlacementItem | CardPlacementProposal["items"][number]} Item */
+/** @typedef {{ code: string, attempts: number, failedAtMs: number }} MemoryFailure */
 
 const write = { write: true };
 const currentPersonalMemory = "m.owner_id = ? AND m.namespace_key = ? AND m.deleted = 0 AND m.historical = 0";
 const currentOutcome = `(o.owner_id, o.namespace_key, o.memory_id, o.revision) =
   (m.owner_id, m.namespace_key, m.id, m.revision)`;
+const currentFailure = `(f.owner_id, f.namespace_key, f.memory_id, f.revision) =
+  (m.owner_id, m.namespace_key, m.id, m.revision)`;
+
+// A tagged retry row stores remaining offers in attempts, and any independent
+// provider failure count and error in code. Old outcomes have no such tag.
+const unfiledCode = "unfiled";
+const pendingOutcome = `(o.revision IS NULL OR
+  (f.attempts > 0 AND (f.code = '${unfiledCode}' OR f.code LIKE '${unfiledCode}:%')))`;
+
+/** @param {Record<string, SQLOutputValue>} [row]
+ * @returns {{ reoffers: number, failure?: MemoryFailure }} */
+function readMemoryRetry(row) {
+  if (typeof row?.code !== "string") return { reoffers: 0 };
+  const attempts = Number(row.attempts);
+  const failedAtMs = Number(row.failed_at_ms);
+  const [status, failures, code] = row.code.split(":");
+  if (status !== unfiledCode) return { reoffers: 0, failure: { code: row.code, attempts, failedAtMs } };
+  return { reoffers: attempts, ...(code && { failure: { code, attempts: Number(failures), failedAtMs } }) };
+}
+
+/** @param {Connection} db */
+function memoryRetryRows(db) {
+  const where = exactScope + " AND memory_id = ? AND revision = ?";
+  return {
+    read: db.prepare(`SELECT code, attempts, failed_at_ms FROM cairn_topic_failures WHERE ${where}`),
+    clear: db.prepare(`DELETE FROM cairn_topic_failures WHERE ${where}`),
+    write: db.prepare(`INSERT INTO cairn_topic_failures VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (owner_id, namespace_key, memory_id) DO UPDATE SET
+        revision = excluded.revision, code = excluded.code, attempts = excluded.attempts, failed_at_ms = excluded.failed_at_ms`),
+  };
+}
+
+/** @param {Connection} db */
+function memoryOutcomeRevision(db) {
+  return db.prepare(`SELECT revision FROM cairn_topic_outcomes WHERE ${exactScope} AND memory_id = ?`);
+}
+
+/** @param {ReturnType<typeof memoryRetryRows>} rows @param {ReturnType<typeof scopeKey>} keys
+ * @param {string} memoryId @param {number} revision @param {number} reoffers @param {MemoryFailure} [failure] */
+function writeMemoryRetry(rows, keys, memoryId, revision, reoffers, failure) {
+  if (reoffers > 0) {
+    const code = failure ? `${unfiledCode}:${failure.attempts}:${failure.code}` : unfiledCode;
+    rows.write.run(...keys, memoryId, revision, code, reoffers, failure?.failedAtMs ?? 0);
+  } else if (failure) {
+    rows.write.run(...keys, memoryId, revision, failure.code, failure.attempts, failure.failedAtMs);
+  } else {
+    rows.clear.run(...keys, memoryId, revision);
+  }
+}
 
 /** @param {ScopedVisibility} visible @param {string} id */
 function current(visible, id) {
@@ -259,18 +310,17 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       return access(tx, callerScope, {}, (db, scope) => {
         if (scope.namespace !== null) throw new CoreError("capability_unavailable");
         const visible = visibility(db, scope);
-        const rows = db.prepare(`SELECT m.id, o.revision AS outcome_revision, f.attempts
+        const rows = db.prepare(`SELECT m.id, ${pendingOutcome} AS pending, f.code, f.attempts, f.failed_at_ms
           FROM cairn_memories m
           LEFT JOIN cairn_topic_outcomes o ON ${currentOutcome}
-          LEFT JOIN cairn_topic_failures f ON (f.owner_id, f.namespace_key, f.memory_id, f.revision) =
-            (m.owner_id, m.namespace_key, m.id, m.revision)
+          LEFT JOIN cairn_topic_failures f ON ${currentFailure}
           WHERE ${currentPersonalMemory}`).iterate(...scopeKey(scope));
         let memoryCount = 0;
         let pending = 0;
-        for (const { id, outcome_revision, attempts } of rows) {
-          if (!current(visible, String(id))) continue;
+        for (const row of rows) {
+          if (!current(visible, String(row.id))) continue;
           memoryCount++;
-          if (outcome_revision === null && (attempts === null || Number(attempts) < topicMaxAttempts)) pending++;
+          if (row.pending && (readMemoryRetry(row).failure?.attempts ?? 0) < topicMaxAttempts) pending++;
         }
         return { memoryCount, pending };
       });
@@ -299,27 +349,27 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       });
     },
 
-    pending(tx, callerScope, { limit }) {
+    pending(tx, callerScope, { limit, includeOfferState }) {
       return access(tx, callerScope, {}, (db, scope) => {
         validateLimit(limit, placementBatchLimit);
         const keys = scopeKey(scope);
         const visible = visibility(db, scope);
-        const failures = db.prepare(`SELECT revision, code, attempts, failed_at_ms FROM cairn_topic_failures
-          WHERE ${exactScope} AND memory_id = ?`);
-        const pending = db.prepare(`SELECT m.id, m.revision FROM cairn_memories m
-          WHERE m.owner_id = ? AND m.namespace_key = ? AND m.deleted = 0 AND m.historical = 0 AND NOT EXISTS (
-            SELECT 1 FROM cairn_topic_outcomes o WHERE o.owner_id = m.owner_id AND o.namespace_key = m.namespace_key
-              AND o.memory_id = m.id AND o.revision = m.revision
-          ) ORDER BY m.created_at_ms, m.id`).iterate(...keys);
+        const pending = db.prepare(`SELECT m.id, m.revision, o.revision AS outcome_revision, f.code, f.attempts, f.failed_at_ms
+          FROM cairn_memories m LEFT JOIN cairn_topic_outcomes o ON ${currentOutcome}
+          LEFT JOIN cairn_topic_failures f ON ${currentFailure}
+          WHERE ${currentPersonalMemory} AND ${pendingOutcome}
+          ORDER BY m.created_at_ms, m.id`).iterate(...keys);
         const result = [];
         let nowMs;
-        for (const { id, revision } of pending) {
-          const memoryId = String(id);
+        for (const row of pending) {
+          const memoryId = String(row.id);
           if (!visible(memoryId)) continue;
-          const failure = failures.get(...keys, memoryId);
-          if (failure?.revision === revision && (!isErrorCode(failure.code) || !TOPIC_RETRYABLE_CODES.includes(failure.code) ||
-              Number(failure.attempts) >= topicMaxAttempts || (nowMs ??= now()) - Number(failure.failed_at_ms) < topicRetryAfterMs)) continue;
-          result.push({ memoryId, revision: Number(revision) });
+          const { failure, reoffers } = readMemoryRetry(row);
+          if (failure && (!isErrorCode(failure.code) || !TOPIC_RETRYABLE_CODES.includes(failure.code) ||
+              failure.attempts >= topicMaxAttempts || (nowMs ??= now()) - failure.failedAtMs < topicRetryAfterMs)) continue;
+          result.push({ memoryId, revision: Number(row.revision),
+            ...(includeOfferState && { offerState: row.outcome_revision === null ? null : reoffers }),
+          });
           if (result.length === limit) break;
         }
         return result;
@@ -345,18 +395,28 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
           throw new CoreError("revision_conflict");
         }
 
-        checkTopicParents(db, scope, items);
+        const outcome = memoryOutcomeRevision(db);
+        const retry = memoryRetryRows(db);
+        const prior = new Map(guards.map(({ memoryId, revision }) => [memoryId, {
+          revision, sameRevision: outcome.get(...keys, memoryId)?.revision === revision,
+          retry: readMemoryRetry(retry.read.get(...keys, memoryId, revision)),
+        }]));
+        const stale = new Set(guards.filter(({ memoryId, offerState }) => {
+          const before = prior.get(memoryId);
+          return offerState !== undefined && (before?.sameRevision ? before.retry.reoffers : null) !== offerState;
+        }).map(({ memoryId }) => memoryId));
+        if (stale.size === items.length) throw new CoreError("revision_conflict");
+        const fresh = items.filter(({ memoryId }) => !stale.has(memoryId));
+        checkTopicParents(db, scope, fresh);
         const affected = new Set();
         const retiredTitles = new Set();
-        const outcome = db.prepare(`SELECT revision FROM cairn_topic_outcomes WHERE ${exactScope} AND memory_id = ?`);
         const memberships = db.prepare(`SELECT topic_id, CAST(placed_at_us AS TEXT) AS time FROM cairn_topic_memberships
           WHERE ${exactScope} AND memory_id = ?`);
         const sources = db.prepare(`SELECT topic_id FROM cairn_topic_sources WHERE ${exactScope} AND memory_id = ?`);
         const retireSources = db.prepare(`UPDATE cairn_topic_sources SET revision = 0
           WHERE ${exactScope} AND memory_id = ? AND revision = ?`);
-        const plans = new Map(items.map(({ memoryId, parentIds, newL1 }) => {
-          const revision = /** @type {NonNullable<ReturnType<ScopedVisibility>>} */ (visible(memoryId)).revision;
-          const sameRevision = outcome.get(...keys, memoryId)?.revision === revision;
+        const plans = new Map(fresh.map(({ memoryId, parentIds, newL1 }) => {
+          const { revision, sameRevision } = /** @type {NonNullable<ReturnType<typeof prior.get>>} */ (prior.get(memoryId));
           const previous = new Map(sameRevision ? memberships.all(...keys, memoryId)
             .map(({ topic_id, time }) => [String(topic_id), BigInt(String(time))]) : []);
           const filingChanged = legacyFiling && (previous.size > 0) !== (parentIds.length > 0 || !!newL1);
@@ -372,9 +432,10 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
           }
           return [memoryId, { revision: revision + Number(filingChanged), sameRevision, previous, filingChanged }];
         }));
-        const titleSources = guards.map(({ memoryId, revision }) => ({ memoryId, revision: plans.get(memoryId)?.revision ?? revision }));
-        const { createdTopics, topicIds } = createTopics(db, scope, items, titleSources);
-        const placed = items.map(item => ({ memoryId: item.memoryId, topicIds: topicIds(item) }));
+        const titleSources = guards.filter(({ memoryId }) => !stale.has(memoryId))
+          .map(({ memoryId, revision }) => ({ memoryId, revision: plans.get(memoryId)?.revision ?? revision }));
+        const { createdTopics, topicIds } = createTopics(db, scope, fresh, titleSources);
+        const placed = fresh.map(item => ({ memoryId: item.memoryId, topicIds: topicIds(item) }));
 
         const putOutcome = db.prepare(`INSERT INTO cairn_topic_outcomes VALUES (?, ?, ?, ?)
           ON CONFLICT (owner_id, namespace_key, memory_id) DO UPDATE SET revision = excluded.revision`);
@@ -389,6 +450,12 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
         for (const { memoryId, topicIds } of placed) {
           const { revision, sameRevision, previous, filingChanged } =
             /** @type {NonNullable<ReturnType<typeof plans.get>>} */ (plans.get(memoryId));
+          const offeredRevision = revision - Number(filingChanged);
+          const { retry: before } = /** @type {NonNullable<ReturnType<typeof prior.get>>} */ (prior.get(memoryId));
+          const reoffers = topicIds.length ? 0 : sameRevision ? Math.max(0, before.reoffers - 1) : REOFFERS;
+          if (reoffers !== before.reoffers) {
+            writeMemoryRetry(retry, keys, memoryId, offeredRevision, reoffers, before.failure);
+          }
           if (sameRevision && previous.size === topicIds.length && topicIds.every(id => previous.has(id))) continue;
           putOutcome.run(...keys, memoryId, revision);
           remove.run(...keys, memoryId);
@@ -405,25 +472,33 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
         }
         bumpTopics(db, scope, createdTopics, affected, retiredTitles);
         if (changed) index.markDirty(db, tx);
-        return { placed, createdTopics };
+        return { placed, createdTopics,
+          ...(stale.size && { stale: [...stale].map(memoryId => ({ memoryId, code: /** @type {const} */ ("revision_conflict") })) }) };
       });
     },
 
-    markFailed(tx, callerScope, memoryIds, code) {
+    markFailed(tx, callerScope, memoryIds, code, observed) {
       return access(tx, callerScope, write, (db, scope) => {
         if (!isErrorCode(code)) invalidInput();
         const ids = placementArray(memoryIds, Number.MAX_SAFE_INTEGER, false);
         if (ids.some(id => typeof id !== "string" || !id)) invalidInput();
+        const unique = [...new Set(ids)];
+        const guards = observed && new Map(placementMemoryGuards(observed, unique).map(guard => [guard.memoryId, guard]));
         const keys = scopeKey(scope);
         const visible = visibility(db, scope);
-        const put = db.prepare(`INSERT INTO cairn_topic_failures VALUES (?, ?, ?, ?, ?, 1, ?)
-          ON CONFLICT (owner_id, namespace_key, memory_id) DO UPDATE SET
-            attempts = CASE WHEN revision = excluded.revision THEN attempts + 1 ELSE 1 END,
-            revision = excluded.revision, code = excluded.code, failed_at_ms = excluded.failed_at_ms`);
+        const retry = memoryRetryRows(db);
+        const outcome = guards && memoryOutcomeRevision(db);
         let failedAtMs;
-        for (const id of new Set(ids)) {
+        for (const id of unique) {
           const row = current(visible, id);
-          if (row) put.run(...keys, id, row.revision, code, failedAtMs ??= now());
+          if (!row) continue;
+          const { reoffers, failure } = readMemoryRetry(retry.read.get(...keys, id, row.revision));
+          const guard = guards?.get(id);
+          if (guard && (guard.revision !== row.revision || (guard.offerState !== undefined &&
+              (outcome?.get(...keys, id)?.revision === row.revision ? reoffers : null) !== guard.offerState))) continue;
+          writeMemoryRetry(retry, keys, id, row.revision, reoffers, {
+            code, attempts: (failure?.attempts ?? 0) + 1, failedAtMs: failedAtMs ??= now(),
+          });
         }
       });
     },

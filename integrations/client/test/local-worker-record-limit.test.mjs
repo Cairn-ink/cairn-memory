@@ -449,11 +449,11 @@ test('(n) keeps an old record_limit block with an attempted dispatch',{ timeout:
   assert.equal(existsSync(f.statePath('.record-limit-block')),false);
 });
 
-// The second record adds 159 bytes across delimiting and both proof reads,
-// leaving 4093 bytes for the final 4096-byte anchor read.
+// With delimiter over-read credited, scanning and both proof reads charge three times the record length.
+// The second record leaves 4094 bytes in the budget for the final 4096-byte anchor read.
 for (const [label,length,readsAtDecision,fits] of [
   ['(o1) skips a delimited record that fits the actual read budget at offset zero',44_737_800,134_217_572,true],
-  ['(o2) marks a fresh block when the final proof anchor exceeds the read budget',44_737_853,134_213_635,false],
+  ['(o2) marks a fresh block when the final proof anchor exceeds the read budget',44_737_878,134_213_710,false],
 ]) test(label,{ timeout:90000 },async t => {
   const f = fixture(t), messages = captureRequests(), runs = [];
   await initialize(f);

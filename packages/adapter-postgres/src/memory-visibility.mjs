@@ -151,7 +151,7 @@ export function readCreatedAtMs(value) {
 
 /** @param {any} row @param {string} owner @returns {StoredFact} */
 export function decodeCoreFact(row, owner) {
-  const fact = validateSuppressionFact({ ...row.body, owner, actionId: row.action_id });
+  const fact = validateSuppressionFact({ ...row.body, owner, actionId: row.action_id }, { preimageByteLengths: "read" });
   if (fact.kind !== row.kind || fact.origin !== row.origin ||
       (fact.kind === "text" ? fact.mode : null) !== row.mode || !matchesDecodedFactSlot(fact, row.slot) ||
       typeof row.fact_id !== "string" || row.fact_id.length > 512 || !/^[^\u0000\uD800-\uDFFF]+$/u.test(row.fact_id) ||
