@@ -88,10 +88,9 @@ export function prepareItem(evidence, readSet, rank, intent, query = "") {
   /** @type {number | undefined} */
   let earliest;
   /** @type {Source[]} */
-  const projected = ordered.flatMap(({ role, excerpt, occurredAtMs, sourceTimesMs }, index) => {
+  const projected = ordered.map(({ role, excerpt, occurredAtMs, sourceTimesMs }, index) => {
     const times = (sourceTimesMs?.length ? sourceTimesMs : [occurredAtMs]).filter(isDateTime).sort((a, b) => a - b);
     if (times.length) earliest = Math.min(earliest ?? Infinity, times[0]);
-    if (excerpt === null) return [];
     const dates = [...new Set(times.map(minute))];
     return { index, role, excerpt, ...(dates.length === 1 ? { date: dates[0] } : dates.length ? { dates } : {}) };
   });
@@ -101,7 +100,7 @@ export function prepareItem(evidence, readSet, rank, intent, query = "") {
     evidence, rank, compact, body, metadata, engine, cited, excerpted, receiptDate, sortDate, date: receiptDate ?? sortDate ?? cardDate,
     sourceAccess: item.type === "memory" ? item.provenance.sourceAccess : /** @type {const} */ ("unsupported"),
     sourcesComplete: item.type === "memory" && item.provenance.sourceAccess === "available" &&
-      item.provenance.coverage.status === "complete" && projected.length === ordered.length,
+      item.provenance.coverage.status === "complete",
     sources: projected, turnIds: [...new Set(ordered.flatMap(source => source.rawTurns ?? []).filter(turn =>
       turn.scope.owner === ref.scope.owner && turn.scope.namespace === ref.scope.namespace).map(turnKey))],
     sessionIds: ordered.map(source => JSON.stringify(["receipt", ref.scope.namespace, source.client, source.sessionId])),

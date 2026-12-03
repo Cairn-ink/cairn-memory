@@ -116,7 +116,7 @@ export const CHECK_LINEAGE = `WITH RECURSIVE fences AS MATERIALIZED (${FENCES(fe
 
 export const LEGACY_EVENTS = `WITH fences AS MATERIALIZED (${FENCES(fenceRecords("$7"))})
   SELECT e.session_id, e.core_namespace, e.core_payload_digest IS NULL AS untagged,
-    CASE WHEN $6 <> '' THEN e.raw_request END AS raw_request, e.arrival_order::text
+    e.raw_request, e.arrival_order::text
   FROM capture_events e
   WHERE e.user_id = $1 AND e.client = $2 AND e.arrival_order > $5::bigint
     AND e.raw_lineage_key_id IS DISTINCT FROM $6 AND e.raw_lineage_key_id IS DISTINCT FROM $9

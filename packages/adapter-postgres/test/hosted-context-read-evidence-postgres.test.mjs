@@ -32,7 +32,7 @@ function open(source, identity) {
     pause: pg.createPostgresPauseStore(), suppressions: pg.createPostgresSuppressionStore(),
     keys: { async userKey() { return null; } },
   };
-  return { contextRead, uow, memories, fence: reads.fence, service: createMemoryService(hostedContextReadDeps(storage)) };
+  return { storage, contextRead, uow, memories, fence: reads.fence, service: createMemoryService(hostedContextReadDeps(storage)) };
 }
 
 async function fixture(t) {
@@ -51,23 +51,22 @@ async function fixture(t) {
   const read = (target, body) => uow.run(target.owner, { readOnly: true }, body);
   const state = target => read(target, tx => contextRead.snapshotState(tx, readSetFor(target), ["memory"]));
   const fetch = (input, target = scope) => service.fetchEvidence(readSetFor(target), input);
+  let nextAxis = 0;
   async function insert(text, { target = scope, source = mcp, receipts = [] } = {}) {
+    const vector = Array(1536).fill(0);
+    vector[nextAxis++] = 1;
     const row = await uow.run(target.owner, {}, tx => memories.insert(tx, target, {
       text, kind: "fact", origin: "explicit", textHash: `sha256:${digest(text)}`, confidence: 0.4, source,
-      embedding: { model: "fixture", vector: [1, ...Array(1535).fill(0)] },
+      embedding: { model: "fixture", vector },
     }, receipts, storedAt));
     return { type: "memory", scope: target, id: row.id, revision: row.revision };
   }
-  async function mint(ref, text, sources = []) {
+  async function mint(ref, text) {
     const set = readSetFor(ref.scope);
-    const receipts = await Promise.all(sources.map(async receipt => ({ ...receipt, excerpt: null,
-      id: await canonicalReceiptId(ref.scope.owner, ref.scope.namespace, ref.id, receipt), eventId: receipt.messageId,
-      createdAtMs: storedAt,
-    })));
-    const row = { type: "memory", ref, text, qualification: null, sourceAccess: "available", receipts,
+    const row = { type: "memory", ref, text, qualification: null, sourceAccess: "available", receipts: [],
       metadata: { state: "active", reviewState: "none", filing: { status: "unfiled" }, kind: "fact",
         origin: "explicit", confidence: 0.4 },
-      receiptCoverage: { status: "complete", included: receipts.length, omitted: 0 },
+      receiptCoverage: { status: "complete", included: 0, omitted: 0 },
     };
     return read(ref.scope, async tx => {
       const signer = readTokenSigner(await contextRead.identity(tx));
@@ -83,116 +82,172 @@ async function fixture(t) {
 }
 
 const direct = (ref, intent = "current") => ({ refs: [ref], intent });
-const settle = promise => promise.then(value => ({ value }), error => ({ error }));
 const address = (messageId, client = "capture", sessionId = "ordinary-session") =>
   ({ client, sessionId, messageId, role: "user", occurredAtMs: storedAt });
 
-function assertWithheld(response, text, code) {
-  assert.ok(!JSON.stringify(response).includes(text), "withheld text is absent from the whole response");
-  assert.equal(response.error?.code, code);
+async function archiveTurn(pool, receipt, text, role = receipt.role) {
+  await pool.query(`INSERT INTO raw_messages (id, user_id, client, session_id, message_id, role, content, occurred_at)
+    VALUES ($1, $2, $3, $4, $1, $5, $6, to_timestamp($7::double precision / 1000))`,
+  [receipt.messageId, scope.owner, receipt.client, receipt.sessionId, role, text, receipt.occurredAtMs]);
 }
 
-test("delivery rereads a legacy suppression that leaves the owner revision intact", migrationDbTest, async t => {
+function compactRead(f, refs, { indexed = refs, beforeDelivery } = {}) {
+  let packed;
+  let matched;
+  const deps = hostedContextReadDeps({
+    ...f.storage,
+    contextRead: {
+      ...f.contextRead,
+      async observeIndex(tx, { owner, namespaces }) {
+        const visible = await f.fence.assertVisible(tx, { owner, namespaces },
+          indexed.map(({ id, scope, type }) => ({ id, namespace: scope.namespace, type })));
+        const ids = new Set(visible.map(({ id }) => id));
+        matched = refs.filter(({ id }) => ids.has(id));
+        return { ready: true, indexState: JSON.stringify(indexed.filter(({ id }) => ids.has(id))),
+          byType: { memory: { eligible: ids.size, indexed: ids.size } },
+          maintenance: { available: false, state: "ready", buildState: "ready", reason: null, progress: null } };
+      },
+      async lexical(_tx, _readSet, _selection, _query, depth) {
+        return { rows: matched.slice(0, depth).map((ref, index) => ({ ref, score: matched.length - index })), matched: matched.length };
+      },
+    },
+    uow: { async run(owner, options, body) {
+      // Ranking and evidence preparation precede metering. The next UoW after
+      // the final compact format call is the delivery transaction.
+      if (packed && beforeDelivery) {
+        assert.equal(options.readOnly, true);
+        const write = beforeDelivery;
+        beforeDelivery = undefined;
+        await write(packed);
+      }
+      return f.uow.run(owner, options, body);
+    } },
+  });
+  const format = deps.contextReadFormat;
+  deps.contextReadFormat = assembly => {
+    packed = assembly;
+    return format(assembly);
+  };
+  return createMemoryService(deps).readContext(readSetFor(scope), {
+    query: "note", types: ["memory"], intent: "current", semantic: false, raw: false,
+    representation: "memory-compact-v1",
+  });
+}
+
+async function assertPostPackWithheld(f, target, text, write) {
+  const keptText = "A separate note remains visible";
+  const kept = await f.insert(keptText);
+  const refs = [target, kept];
+  let wrote = false;
+  let stale = false;
+  const response = await compactRead(f, refs, { async beforeDelivery(pack) {
+    assert.deepEqual(pack.items.map(item => item.body).sort(), [text, keptText].sort());
+    await write();
+    wrote = true;
+  } }).catch(error => {
+    assert.equal(error.code, "snapshot_stale");
+    stale = true;
+    return compactRead(f, refs);
+  });
+  assert.ok(wrote, "the write committed between packing and delivery");
+  const block = JSON.stringify(response.assembly);
+  assert.ok(block.includes(keptText), "the delivered block contains the kept memory");
+  assert.ok(!block.includes(text), "the delivered block contains no withheld memory text");
+  assert.ok(stale, "delivery rejected the stale pack");
+}
+
+test("post-pack delivery rechecks a legacy suppression without a generation change", migrationDbTest, async t => {
   const f = await fixture(t);
   const text = "A personal note suppressed by a legacy writer";
   const ref = await f.insert(text);
   await f.pool.query("UPDATE core_owner_state SET legacy_facts_ready = true WHERE user_id = $1", [scope.owner]);
-  const snapshot = await f.mint(ref, text);
-  const before = await settle(f.fetch({ snapshot }));
   const version = async () => (await f.pool.query("SELECT index_revision, fact_epoch FROM core_owner_state WHERE user_id = $1",
     [scope.owner])).rows[0];
-  const generation = await version();
-  await f.pool.query(`INSERT INTO suppressions (id, user_id, kind, origin, text_hash, embedding)
-    SELECT 'legacy-forget', user_id, 'text', 'forget', text_hash, embedding FROM memories WHERE user_id = $1 AND id = $2`,
-  [scope.owner, ref.id]);
-  assert.deepEqual(await version(), generation);
-  assertWithheld(await settle(f.fetch({ snapshot })), text, "snapshot_stale");
-  assertWithheld(await settle(f.fetch(direct(ref))), text, "evidence_unavailable");
-  assert.equal(before.value?.items[0].text, text);
+  await assertPostPackWithheld(f, ref, text, async () => {
+    const generation = await version();
+    await f.pool.query(`INSERT INTO suppressions (id, user_id, kind, origin, text_hash, embedding)
+      SELECT 'legacy-forget', user_id, 'text', 'forget', text_hash, embedding FROM memories WHERE user_id = $1 AND id = $2`,
+    [scope.owner, ref.id]);
+    assert.deepEqual(await version(), generation);
+  });
 });
 
-test("delivery omits memory text after the service forgets it", migrationDbTest, async t => {
+test("post-pack delivery rechecks a normal service forget", migrationDbTest, async t => {
   const f = await fixture(t);
   const text = "Sensitive text removed by the normal forget path";
   const ref = await f.insert(text);
-  const snapshot = await f.mint(ref, text);
-  const before = await settle(f.fetch({ snapshot }));
-  assert.equal((await f.service.forget(scope, ref.id, mcp, { expectedRevision: ref.revision })).status, "forgotten");
-  assertWithheld(await settle(f.fetch({ snapshot })), text, "snapshot_stale");
-  assertWithheld(await settle(f.fetch(direct(ref))), text, "evidence_unavailable");
-  assert.equal(before.value?.items[0].text, text);
+  await assertPostPackWithheld(f, ref, text, async () => {
+    assert.equal((await f.service.forget(scope, ref.id, mcp, { expectedRevision: ref.revision })).status, "forgotten");
+  });
 });
 
-test("a durable Raw purge withholds memory text even when the memory row remains", migrationDbTest, async t => {
+test("post-pack delivery rechecks a durable Raw purge while the memory row remains", migrationDbTest, async t => {
   const f = await fixture(t);
   const text = "Sensitive text removed by the durable purge path";
   const receipt = address("purged-message");
   const ref = await f.insert(text, { receipts: [receipt] });
-  await f.pool.query(`INSERT INTO raw_messages (id, user_id, client, session_id, message_id, role, content, occurred_at)
-    VALUES ($1, $2, $3, $4, $1, $5, $6, to_timestamp($7::double precision / 1000))`,
-  [receipt.messageId, scope.owner, receipt.client, receipt.sessionId, receipt.role, text, receipt.occurredAtMs]);
-  const snapshot = await f.mint(ref, text, [receipt]);
-  const before = await settle(f.fetch({ snapshot }));
+  await archiveTurn(f.pool, receipt, text);
   const { raw } = pg.createPostgresRawPorts({ lineageSecret: "fixture" });
   const fact = { ...scope, kind: "text", origin: "forget", mode: "exact", actionId: "purge",
     text: { digests: [await coreDigest(text)] } };
-  const purged = await f.uow.run(scope.owner, { pauseLock: true }, tx => raw.purgeWithheld(tx, scope, [{ fact }]));
-  assert.equal(purged.rawDeleted, 1);
-  assert.equal((await f.read(scope, tx => f.memories.get(tx, scope, ref.id))).text, text);
-  assert.equal((await f.pool.query("SELECT 1 FROM core_forgotten_sources WHERE user_id = $1 AND message_id = $2",
-    [scope.owner, receipt.messageId])).rowCount, 1);
-  assertWithheld(await settle(f.fetch({ snapshot })), text, "snapshot_stale");
-  assertWithheld(await settle(f.fetch(direct(ref))), text, "evidence_unavailable");
-  assert.equal(before.value?.items[0].text, text);
+  await assertPostPackWithheld(f, ref, text, async () => {
+    const purged = await f.uow.run(scope.owner, { pauseLock: true }, tx => raw.purgeWithheld(tx, scope, [{ fact }]));
+    assert.equal(purged.rawDeleted, 1);
+    assert.equal((await f.read(scope, tx => f.memories.get(tx, scope, ref.id))).text, text);
+    assert.equal((await f.pool.query("SELECT 1 FROM core_forgotten_sources WHERE user_id = $1 AND message_id = $2",
+      [scope.owner, receipt.messageId])).rowCount, 1);
+  });
 });
 
-test("address-only evidence omits MCP aliases, tombstones and durable source denials", migrationDbTest, async t => {
+test("hosted evidence withholds active receipt metadata and compact dates", migrationDbTest, async t => {
   const f = await fixture(t);
-  const safe = address("allowed-message");
-  const logical = address("logical-message", "desktop", "mcp-save:logical");
-  const physical = address("physical-message", "mcp", "mcp-save:physical");
-  const tombstoned = address("tombstoned-message");
-  const denied = address("denied-message", "desktop", "mcp-save:denied");
-  const copied = address("copied-message", "lineage-client", "copied-session");
-  const unsafe = [logical, physical, tombstoned, denied, copied];
-  for (const receipt of [logical, physical, denied]) {
-    await f.insert(`Explicit save alias for ${receipt.sessionId}`,
-      { source: { ...mcp, client: "desktop", sessionId: receipt.sessionId } });
-  }
-  const ref = await f.insert("Memory with mixed receipt visibility", { receipts: [safe, ...unsafe] });
-  await f.pool.query(`INSERT INTO capture_raw_fences (user_id, client, session_id)
-    VALUES ($1, 'mcp', $2), ($1, 'desktop', $3), ($1, $4, 'fenced-ancestor')`,
-  [scope.owner, logical.sessionId, physical.sessionId, copied.client]);
-  await f.pool.query(`INSERT INTO capture_raw_lineage (user_id, client, session_id, message_mac, content_mac)
-    VALUES ($1, $2, $3, $4, $5), ($1, $2, 'fenced-ancestor', $4, $5)`,
-  [scope.owner, copied.client, copied.sessionId, digest(copied.messageId), digest("copied content")]);
-  await f.pool.query(`INSERT INTO core_memory_receipts (user_id, memory_id, client, session_id, message_id, role, forgotten_at)
-    VALUES ($1, 'forgotten-sharer', $2, $3, $4, 'user', now())`,
-  [scope.owner, tombstoned.client, tombstoned.sessionId, tombstoned.messageId]);
-  await f.pool.query(`INSERT INTO core_forgotten_sources (user_id, client, session_id, message_id)
-    VALUES ($1, 'mcp', $2, $3)`, [scope.owner, denied.sessionId, denied.messageId]);
+  const physical = address("physical-message", "mcp", "mcp-save:mixed");
+  const wrongRole = { ...address("mismatched-message", "archive-client", "archive-session"), occurredAtMs: storedAt + 60_000 };
+  const forgotten = address("forgotten-message");
+  const alias = { client: "desktop", sessionId: physical.sessionId };
+  const explicit = await f.insert("An explicit save at the alias", { source: { kind: "mcp", ...alias } });
+  const plugin = await f.insert("A plugin save at the same alias", { source: { kind: "plugin", ...alias } });
+  const text = "A visible note with receipts";
+  const receipts = [physical, wrongRole, forgotten];
+  const ref = await f.insert(text, { receipts });
+  await archiveTurn(f.pool, physical, "An archived turn at the physical address");
+  await archiveTurn(f.pool, wrongRole, "An archived assistant turn", "assistant");
+  await f.pool.query(`INSERT INTO capture_raw_fences (user_id, client, session_id) VALUES ($1, $2, $3)`,
+    [scope.owner, alias.client, alias.sessionId]);
+  await f.pool.query(`UPDATE core_memory_receipts SET forgotten_at = now()
+    WHERE user_id = $1 AND memory_id = $2 AND message_id = $3`, [scope.owner, ref.id, forgotten.messageId]);
+
   f.statements.length = 0;
   const response = await f.fetch(direct(ref));
   const [item] = response.items;
-  assert.equal(item.text, "Memory with mixed receipt visibility");
-  assert.equal(item.qualification, null);
-  assert.deepEqual(item.provenance.coverage, { status: "budget_exhausted", included: 1, omitted: unsafe.length });
-  const id = await canonicalReceiptId(scope.owner, scope.namespace, ref.id, safe);
-  assert.deepEqual(item.provenance.receiptMetadata, [{ memoryId: ref.id, memoryRevision: ref.revision, receiptId: id }]);
+  const compact = await compactRead(f, [ref], { indexed: [ref, explicit, plugin] });
   const [row] = await f.read(scope, tx => f.contextRead.evidence(tx, readSetFor(scope), [ref], "current"));
-  assert.deepEqual(row.receipts, [{ ...safe, id, eventId: safe.messageId, createdAtMs: storedAt, excerpt: null }]);
-  const wire = JSON.stringify(response);
-  for (const receipt of unsafe) {
-    assert.ok(!wire.includes(receipt.messageId));
-    if (receipt.sessionId !== safe.sessionId) assert.ok(!wire.includes(receipt.sessionId));
-    assert.ok(!wire.includes(await canonicalReceiptId(scope.owner, scope.namespace, ref.id, receipt)));
+  const coverage = { status: "budget_exhausted", included: 0, omitted: 2 };
+  const { sourceAccess, sources, receiptMetadata, coverage: responseCoverage } = item.provenance;
+  assert.equal(item.text, text);
+  assert.equal(item.qualification, null);
+  assert.deepEqual({
+    receipts: row.receipts, coverage: row.receiptCoverage,
+    sourceAccess, sources, receiptMetadata, responseCoverage, compactItems: compact.assembly.items,
+  }, {
+    receipts: [], coverage,
+    sourceAccess: "available", sources: [], receiptMetadata: [], responseCoverage: coverage,
+    compactItems: [{ date: null, body: text }],
+  });
+  const wire = JSON.stringify({ response, compact });
+  for (const receipt of receipts) {
+    const id = await canonicalReceiptId(scope.owner, scope.namespace, ref.id, receipt);
+    for (const secret of [id, receipt.client, receipt.sessionId, receipt.messageId]) {
+      assert.ok(!wire.includes(JSON.stringify(secret)), "the response exposes no receipt identifier");
+    }
   }
-  assert.ok(!f.statements.some(sql => /\braw_messages\b/u.test(sql)), "evidence and the final fence leave Raw unread");
-  const receipts = Array.from({ length: 17 }, (_, i) => address(`budget-message-${i}`));
-  const overBudget = await f.insert("Memory with more than sixteen safe receipts", { receipts });
+  assert.ok(!f.statements.some(sql => /\braw_messages\b/u.test(sql)), "evidence and delivery leave Raw unread");
+
+  const many = Array.from({ length: 17 }, (_, i) => address(`budget-message-${i}`));
+  const overBudget = await f.insert("Memory with more than sixteen active receipts", { receipts: many });
   const [limited] = (await f.fetch(direct(overBudget))).items;
-  assert.equal(limited.provenance.receiptMetadata.length, 16);
-  assert.deepEqual(limited.provenance.coverage, { status: "budget_exhausted", included: 16, omitted: null });
+  assert.deepEqual(limited.provenance.receiptMetadata, []);
+  assert.deepEqual(limited.provenance.coverage, { status: "budget_exhausted", included: 0, omitted: null });
 });
 
 test("evidence and signed replay stay scoped to the owner and namespace", migrationDbTest, async t => {
@@ -205,13 +260,13 @@ test("evidence and signed replay stay scoped to the owner and namespace", migrat
   f.statements.length = 0;
   const [item] = (await f.fetch(direct(own))).items;
   assert.equal(item.ref.id, own.id);
-  assertWithheld(await settle(f.fetch(direct(rebound))), text, "evidence_unavailable");
-  assertWithheld(await settle(f.fetch(direct({ ...privateRef, scope }))), "A memory in another namespace", "evidence_unavailable");
+  await assert.rejects(f.fetch(direct(rebound)), { code: "evidence_unavailable" });
+  await assert.rejects(f.fetch(direct({ ...privateRef, scope })), { code: "evidence_unavailable" });
   const lookups = f.statements.filter(sql => /FROM memories WHERE .*id = ANY/su.test(sql));
   assert.equal(lookups.length, 4);
   assert.ok(lookups.every(sql => /WHERE user_id = \$1 AND array_position\(\$2::text\[\], core_namespace\) IS NOT NULL/u.test(sql)));
   const snapshot = await f.mint(foreign, text);
-  assertWithheld(await settle(f.fetch({ snapshot })), text, "snapshot_stale");
+  await assert.rejects(f.fetch({ snapshot }), { code: "snapshot_stale" });
   assert.equal((await f.fetch({ snapshot }, other)).items[0].text, text);
 });
 
@@ -220,7 +275,7 @@ test("a new pool and store replay the snapshot through the real final fence", mi
   const text = "An unchanged memory survives reconnecting";
   const ref = await f.insert(text);
   const snapshot = await f.mint(ref, text);
-  const original = await settle(f.fetch({ snapshot }));
+  const original = await f.fetch({ snapshot });
   const pool = new Pool({ ...f.pool.options, max: 1 });
   let closed;
   pool.on("connect", client => { closed = new Promise(resolve => client.once("end", resolve)); });
@@ -232,7 +287,7 @@ test("a new pool and store replay the snapshot through the real final fence", mi
     const fence = t.mock.method(replica.fence, "assertVisible");
     const replayed = await replica.service.fetchEvidence(readSetFor(scope), { snapshot });
     assert.equal(replayed.items[0].text, text);
-    assert.deepEqual(replayed, original.value);
+    assert.deepEqual(replayed, original);
     assert.equal(fence.mock.callCount(), 1);
     assert.deepEqual(await fence.mock.calls[0].result, [{ type: "memory", id: ref.id, namespace: null }]);
     await replica.uow.run(scope.owner, { readOnly: true }, async tx => {
@@ -283,7 +338,7 @@ test("history returns superseded memory with unavailable source access and curre
   assert.equal(item.state, "historical");
   assert.equal(item.provenance.sourceAccess, "unavailable-for-noncurrent-memory");
   assert.deepEqual(item.provenance.sources, []);
-  assertWithheld(await settle(f.fetch(direct(historical))), text, "evidence_unavailable");
+  await assert.rejects(f.fetch(direct(historical)), { code: "evidence_unavailable" });
   const card = { ...replacement, type: "card", bodyRevision: 1 };
   const absent = { ...replacement, id: "absent" };
   const rows = await f.read(scope, tx => f.contextRead.evidence(tx, readSetFor(scope),

@@ -1,9 +1,7 @@
 import { CoreError } from "../../core/src/index.mjs";
 import { copyReadScope, copyRefs, guardOwner, pgText } from "./memory-input.mjs";
 import { visibleRefs } from "./memory-read.mjs";
-import { canonicalReceiptId, readReceipts } from "./memory-rows.mjs";
 import { visibilityFactReader } from "./memory-visibility.mjs";
-import { storedReceiptAddressVisible } from "./receipt-source.mjs";
 import { query, requireLiveRun, runOperation } from "./uow.mjs";
 
 /** @import { ContextEvidenceRow, ContextReadSet, ContextReadStore, Tx } from "../../core/src/ports/index.d.ts" */
@@ -61,31 +59,22 @@ export function createPostgresContextReadStore(config) {
         const readFact = visibilityFactReader(tx, run);
         const visible = await visibleRefs(query, selection, references, intent === "history", hashSessionKey, undefined, readFact);
         const memories = new Map(visible.map(({ memory }) => [memory.id, memory]));
-        const sources = await readReceipts(query, tx.owner, [...memories.keys()]);
+        const { rows: counts } = memories.size ? await query(`SELECT memory_id, count(*)::text AS count
+          FROM core_memory_receipts WHERE user_id = $1 AND memory_id = ANY($2::text[]) AND forgotten_at IS NULL
+          GROUP BY memory_id`, [tx.owner, [...memories.keys()]]) : { rows: [] };
+        const receiptCounts = new Map(counts.map(row => [row.memory_id, Number(row.count)]));
         /** @type {Map<string, MemoryEvidence>} */
         const evidence = new Map();
-        for (const [id, { scope, revision, text, historical, kind, origin, confidence, createdAtMs }] of memories) {
-          const stored = sources.get(id) ?? [];
-          /** @type {MemoryEvidence["receipts"][number][]} */
-          const receipts = [];
-          if (!historical) {
-            for (const receipt of stored) {
-              if (receipts.length === receiptLimit) break;
-              if (!await storedReceiptAddressVisible(query, scope, receipt, hashSessionKey, readFact)) continue;
-              receipts.push({ ...receipt, id: await canonicalReceiptId(scope.owner, scope.namespace, id, receipt),
-                eventId: receipt.messageId, excerpt: null, createdAtMs });
-            }
-          }
-          const exhausted = stored.length > receiptLimit;
-          const withheld = stored.length - receipts.length;
+        for (const [id, { scope, revision, text, historical, kind, origin, confidence }] of memories) {
+          const withheld = receiptCounts.get(id) ?? 0;
           evidence.set(id, {
             type: "memory", ref: { type: "memory", scope, id, revision }, text,
             metadata: { state: historical ? "historical" : "active", reviewState: "none",
               filing: { status: "unfiled" }, kind, origin, confidence },
             qualification: null, attribution: { status: "unassessed", commitment: "unknown" },
             sourceAccess: historical ? "unavailable-for-noncurrent-memory" : "available",
-            receiptCoverage: { status: exhausted || withheld ? "budget_exhausted" : "complete",
-              included: receipts.length, omitted: exhausted ? null : withheld }, receipts,
+            receiptCoverage: { status: withheld ? "budget_exhausted" : "complete",
+              included: 0, omitted: withheld > receiptLimit ? null : withheld }, receipts: [],
           });
         }
         return requested.map(ref => ref === null ? null : evidence.get(ref.id) ?? null);
