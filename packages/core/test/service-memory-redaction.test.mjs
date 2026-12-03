@@ -1,9 +1,26 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { test } from "node:test";
-import { createMemoryAdapter } from "../../adapter-memory/src/index.mjs";
 import { normalizeForHash } from "../src/index.mjs";
 import { contacts, negatives, shortRuns, secrets } from "./helpers/memory-redaction-corpus.mjs";
 import { checkCrossover, crossoverPaths, redactionService } from "./helpers/memory-redaction-scenarios.mjs";
+
+// Core tests can load the sibling adapter without an adapter dependency install.
+const adapterImports = new Map([
+  ["@cairn-ink/core", new URL("../src/index.mjs", import.meta.url).href],
+  ["@cairn-ink/core/routing", new URL("../src/routing/index.mjs", import.meta.url).href],
+]);
+const resolver = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    return nextResolve(adapterImports.get(specifier) ?? specifier, context);
+  },
+});
+let createMemoryAdapter;
+try {
+  ({ createMemoryAdapter } = await import("../../adapter-memory/src/index.mjs"));
+} finally {
+  resolver.deregister();
+}
 
 const corpus = [...contacts, ...secrets, ...[...negatives, ...shortRuns].map(text => [text, text])];
 
