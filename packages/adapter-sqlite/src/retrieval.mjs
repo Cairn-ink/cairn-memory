@@ -573,11 +573,11 @@ function hydrateRow(db, { row }, lineageHash) {
 
 /** @param {Port} port @param {SessionHasher} hashSession @param {string} storeKey
  * @param {ReturnType<typeof import("./raw-read.mjs").createRawReads>["visibleRawRows"]} visibleRawRows
- * @param {ReturnType<typeof createVectorCache> | undefined} cache @param {() => number} now
+ * @param {ReturnType<typeof createVectorCache> | undefined} cache @param {() => number} now @param {() => number} monotonicMs
  * @param {(tx: import("@cairn-ink/core/ports").Tx, scope: RetrievalScope, refs: readonly ItemRef[]) => Promise<ItemRef[]>} [visibleCardRefs]
  * @returns {Pick<StorageAdapter, "lexical" | "vector" | "fence" | "snapshot" | "hydrate" | "recent">}
  */
-export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows, cache, now, visibleCardRefs) {
+export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows, cache, now, monotonicMs, visibleCardRefs) {
   const stateToken = createSnapshotToken(storeKey);
   const memoryStateToken = createSnapshotToken(storeKey, true);
 
@@ -637,7 +637,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
 
   /** @type {VectorCandidates} */
   const vector = {
-    vector(tx, scope, query, model, depth) {
+    vector(tx, scope, query, model, depth, options = {}) {
       return port(tx, scope?.owner, {}, db => {
         const selection = readSet(tx.owner, scope);
         validateLimit(depth);
@@ -645,7 +645,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
         const values = Array.from(new Float32Array(query));
         const scale = vectorScale(values);
         if (!Number.isFinite(scale)) invalidInput();
-        const snapshot = cache?.read(db, tx.readOnly);
+        const snapshot = cache?.read(db, tx.readOnly) ?? (tx.readOnly ? cache?.completeStartup(db, options, monotonicMs) : undefined);
         if (!snapshot) return incompleteVector();
         const generation = snapshot;
         const modelId = generation.models.get(model);

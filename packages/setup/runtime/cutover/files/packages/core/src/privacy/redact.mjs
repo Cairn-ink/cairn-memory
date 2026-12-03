@@ -53,7 +53,7 @@ export function redactHostedCurrent(text) {
 /** @typedef {[start: number, end: number]} Mask */
 
 /** @param {Mask[]} ranges @returns {Mask[]} */
-function mergeMasks(ranges) {
+export function mergeMasks(ranges) {
   ranges.sort((a, b) => a[0] - b[0]);
   /** @type {Mask[]} */
   const merged = [];
@@ -66,7 +66,7 @@ function mergeMasks(ranges) {
 }
 
 /** @param {string} text @param {Mask[]} masks */
-function applyMasks(text, masks) {
+export function applyMasks(text, masks) {
   let offset = 0;
   const parts = [];
   for (const [start, end] of masks) {
@@ -174,4 +174,55 @@ export function redactCore(text) {
 /** @param {string} text @param {Set<string>} values */
 export function collectRedactedSecretValues(text, values) {
   redactUnion(text, values);
+}
+
+const SECRET_TOKENS = [
+  /-----BEGIN(?: [A-Z0-9-]+)* PRIVATE KEY-----[\s\S]*?-----END(?: [A-Z0-9-]+)* PRIVATE KEY-----/gu,
+  /\b(?:(?:sk|rk|pk)-|(?:sk|rk)_live_|(?:ghp|gho|ghu|ghs|github_pat)_|xox[abposr]-)[A-Za-z0-9_-]+/gu,
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bAIza[A-Za-z0-9_-]{35}\b/gu,
+  /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gu,
+];
+const URL_CREDENTIALS = /\b[a-z][a-z0-9+.-]*:\/\/(?<value>[^\s:/@]+:[^\s/@]+)(?=@)/giu;
+const CUES = /(?:\b(?:password|passwd|pwd)(?:[^\S\r\n]*[:=：]\s*|[^\S\r\n]+)|(?:密碼|口令)(?:[^\S\r\n]*[:=：]\s*|[^\S\r\n]+)|\b(?:api_key|apikey|token|secret|access_key|[a-z][a-z0-9_]*_(?:key|token|secret))[^\S\r\n]*[:=：]\s*)/giu;
+const CUE_VALUE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"']+/suy;
+
+/** @param {string} text @returns {import("./redact.mjs").Mask[]} */
+export function memorySecretMasks(text) {
+  const masks = coreRedactionMasks(text);
+  for (const token of SECRET_TOKENS) {
+    for (const { index, 0: value } of text.matchAll(token)) {
+      masks.push([index, index + value.length]);
+    }
+  }
+  const tokenStarts = new Set(masks.map(([start]) => start));
+  for (const { index, 0: value, 1: prefix } of text.matchAll(/(\bBearer\s+)[A-Za-z0-9._~+/=-]{12,}/giu)) {
+    const start = tokenStarts.has(index + prefix.length) ? index + prefix.length : index;
+    masks.push([start, index + value.replace(/\.+$/u, "").length]);
+  }
+  const values = new RegExp(CUE_VALUE);
+  for (const { index, 0: cue } of text.matchAll(CUES)) {
+    values.lastIndex = index + cue.length;
+    const match = values.exec(text);
+    if (!match) continue;
+    const value = match[0].replace(/^["']|["']$/gu, "");
+    if (value !== REPLACEMENT) masks.push([match.index, values.lastIndex]);
+  }
+  return masks.filter(([start, end]) =>
+    text.slice(start, end).replace(/^["']|["']$/gu, "") !== REPLACEMENT);
+}
+
+
+/** @param {string} text @returns {Mask[]} */
+export function urlCredentialMasks(text) {
+  return Array.from(text.matchAll(URL_CREDENTIALS), ({ index, 0: match, groups }) =>
+    [index + match.length - (groups?.value.length ?? 0), index + match.length]);
+}
+
+/** @param {string} text */
+export function maskSecrets(text) {
+  for (;;) {
+    const next = applyMasks(text, mergeMasks([...memorySecretMasks(text), ...urlCredentialMasks(text)]));
+    if (next === text) return text;
+    text = next;
+  }
 }

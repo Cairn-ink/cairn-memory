@@ -144,10 +144,11 @@ async function attemptEmbedding(embedQuery, gate, owner, query, now, options, pr
   }
 }
 
-/** @param {Storage} storage @param {Tx} tx @param {ContextReadSet} readSet @param {Embedding} embedding @param {number} horizon */
-async function semanticCandidates({ vector, hydrate, fence }, tx, readSet, { vector: query, model }, horizon) {
+/** @param {Storage} storage @param {Tx} tx @param {ContextReadSet} readSet @param {Embedding} embedding
+ * @param {number} horizon @param {CallOptions} options */
+async function semanticCandidates({ vector, hydrate, fence }, tx, readSet, { vector: query, model }, horizon, options) {
   if (!vector || !hydrate) return;
-  const result = await vector.vector(tx, readSet, query, model, horizon);
+  const result = await vector.vector(tx, readSet, query, model, horizon, options);
   const candidates = result.rows.filter(({ ref, distance }) =>
     ref.type === "memory" && readSet.namespaces.includes(ref.namespace) && Number.isFinite(distance));
   if (candidates.length === 0) return { rows: [], coverage: result.coverage };
@@ -351,7 +352,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       let memory;
       let card;
       try {
-        if (memoryVector) memory = await semanticCandidates(storage, tx, readSet, attempt.embedding, horizon);
+        if (memoryVector) memory = await semanticCandidates(storage, tx, readSet, attempt.embedding, horizon, portOptions);
       } catch {
         diagnostics.channels.semantic = { state: "unavailable", causes: ["unavailable"] };
       }
