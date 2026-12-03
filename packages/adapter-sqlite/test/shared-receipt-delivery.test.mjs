@@ -186,12 +186,14 @@ test("open scrubs the excerpt and its derived evidence before serving a repaired
     const copied = db.prepare("SELECT qualification, procedural FROM cairn_inspect_evidence WHERE memory_id = ?").get(id);
     assert.deepEqual({ ...copied }, { qualification: null, procedural: null });
     assert.equal(db.prepare("SELECT 1 FROM cairn_procedural_tags WHERE memory_id = ?").get(id), undefined);
+    // A card linked only to the surviving memory, with no source rows, was not derived from the
+    // withdrawn receipt; the repair keeps it.
     const card = db.prepare("SELECT state, title, body FROM cairn_document_cards WHERE id = 'quoting-card'").get();
-    assert.deepEqual({ ...card }, { state: "purged", title: null, body: null });
+    assert.deepEqual({ ...card }, { state: "active", title: "Evidence card", body: excerpt });
     const amendment = db.prepare("SELECT state, sentence, quote FROM cairn_document_card_amendments WHERE card_id = 'amended-card'").get();
     assert.deepEqual({ ...amendment }, { state: "purged", sentence: null, quote: null });
     for (const table of ["cairn_context_documents", "cairn_context_terms"]) {
-      assert.equal(db.prepare(`SELECT 1 FROM ${table} WHERE id = 'quoting-card'`).get(), undefined);
+      assert.ok(db.prepare(`SELECT 1 FROM ${table} WHERE id = 'quoting-card'`).get());
     }
     assert.deepEqual(db.prepare(`SELECT name FROM sqlite_schema WHERE type = 'table' AND name GLOB '*quantity*'`).all(), []);
   });
