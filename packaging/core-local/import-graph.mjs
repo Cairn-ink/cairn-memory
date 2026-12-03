@@ -47,7 +47,7 @@ const tokenizerAssets = {
 };
 const tokenizerLicenseDigest = '1432b164b5be63a7fe11b89a5b5ca87a26153d0db1d6855cd89ef27c728f433b';
 const hostBuiltins = new Map([
-  [hostEntry, { readline: 'createInterface' }],
+  [hostEntry, { readline: 'createInterface', perf_hooks: 'performance', 'timers/promises': 'setTimeout' }],
   ['packaging/core-local/local-provider.mjs', { crypto: 'createHash createHmac', perf_hooks: 'performance' }],
   [providerCheck, { path: 'isAbsolute resolve' }],
   [continuations, { crypto: 'randomBytes', perf_hooks: 'performance' }],

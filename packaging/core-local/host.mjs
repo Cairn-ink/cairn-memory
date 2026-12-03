@@ -1,4 +1,6 @@
+import { performance } from 'node:perf_hooks';
 import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createContinuations } from './continuations.mjs';
 import { initialize, tools } from './profile.mjs';
 import { toolInputError } from './tool-input.mjs';
@@ -10,9 +12,25 @@ export async function openLocalService(storageOptions, shared) {
   }
   const open = async () => {
     const { openStorage } = await import('./adapter-slot.mjs');
-    return openStorage(storageOptions.database, undefined, { provider: storageOptions.provider });
+    const deadline = performance.now() + 1_000;
+    const backoff = 25;
+    for (;;) {
+      try { return await openStorage(storageOptions.database, undefined, { provider: storageOptions.provider }); }
+      catch (error) {
+        if (!shared || error?.code !== 'storage_busy' || performance.now() + backoff >= deadline) throw error;
+        await delay(backoff);
+        if (performance.now() >= deadline) throw error;
+      }
+    }
   };
-  return shared ? (shared.runtime ??= open()) : open();
+  if (!shared) return open();
+  if (shared.runtime != null) return shared.runtime;
+  const pending = open().catch(error => {
+    if (shared.runtime === pending) shared.runtime = undefined;
+    throw error;
+  });
+  shared.runtime = pending;
+  return pending;
 }
 
 const rpcError = (code, message) => ({ code, message });
