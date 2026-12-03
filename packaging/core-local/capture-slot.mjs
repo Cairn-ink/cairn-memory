@@ -6,6 +6,7 @@ import { allowsRawSession } from '../../packages/adapter-sqlite/src/raw-lineage.
 import { sessionHasher } from '../../packages/adapter-sqlite/src/suppressions.mjs';
 import { readPause } from '../../packages/adapter-sqlite/src/pause.mjs';
 import { captureStoreIdentity } from './capture-binding.mjs';
+import { MAX_REDACTED_MESSAGE_UNITS } from './capture-source.mjs';
 import { openStorage } from './adapter-slot.mjs';
 
 // Capture uses a read-only permission probe before opening the transcript.
@@ -48,7 +49,7 @@ export function captureAdapter(binding, operation) {
     let runtime;
     while (!runtime) {
       operation.check();
-      try { runtime = await openStorage(database, localAuthority); }
+      try { runtime = await openStorage(database, localAuthority, { captureMessageMaxUnits: MAX_REDACTED_MESSAGE_UNITS }); }
       catch (error) {
         if (error?.code !== 'storage_busy' || operation.remaining() <= remainingAtDeadline + 25) throw error;
         await operation.delay(25);
