@@ -19,7 +19,7 @@ const frozenSchema = '{"type":"array","items":{"type":"object","additionalProper
 
 const messages = [{ role: 'user', content: 'Tea cost 6 USD.' }, { role: 'assistant', content: 'Got it.' }];
 const disabledPins = {
-  system: [2594, '08aa15c586ba0eee113a610d6f8d196ee49441088b69e33b64f016c2cb9ad087'],
+  system: [2683, 'c29af61a99a8ed09cecbce322fbbdb73a60851e3b8a81308bc9c305c6f2bd732'],
   input: [119, 'f68d149a3b943df4fba13376f6f0fe1bdcf3bf75f93e4d1a8729e03b944ba1de'],
   schema: [547, '0ec99f6c5eaf17b1a5ba3e564020ff0e16e1b123a99bae68b1f64e1cb188d599'],
 };

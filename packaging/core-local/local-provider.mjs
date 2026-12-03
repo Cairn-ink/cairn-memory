@@ -1,9 +1,12 @@
 import { createHash, createHmac } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { CoreError } from '../../packages/core/src/index.mjs';
-import { localProviderProfile, recallModel } from './provider-config.mjs';
+import {
+  CAPTURE_EXTRACT_CONTEXT_WINDOW, CAPTURE_EXTRACT_MODEL, CAPTURE_EXTRACT_REASONING_EFFORT,
+  CAPTURE_EXTRACT_OUTPUT_RESERVE, ENGINE_DEFAULT_CONTEXT_WINDOW, ENGINE_DEFAULT_MODEL,
+  TOPICS_CLASSIFY_CONTEXT_WINDOW, TOPICS_CLASSIFY_MODEL, localProviderProfile,
+} from './provider-config.mjs';
 
-const contextWindow = 1_047_576;
 const modelInputLimit = 6_000;
 const providerInputLimit = 7_024;
 const embeddingModel = 'text-embedding-3-small';
@@ -41,23 +44,40 @@ async function readJSON(response, maximum) {
   }
 }
 
-function modelBody({ system, input, schema, schemaName }) {
-  return { model: recallModel, instructions: system,
+function modelBody(stage, { system, input, schema, schemaName }) {
+  const extract = stage === 'extract';
+  const model = extract ? CAPTURE_EXTRACT_MODEL : stage === 'classify' ? TOPICS_CLASSIFY_MODEL : ENGINE_DEFAULT_MODEL;
+  return { model, instructions: system,
     input: [{ role: 'user', content: [{ type: 'input_text', text: JSON.stringify(input) }] }],
+    ...(extract && { reasoning: { effort: CAPTURE_EXTRACT_REASONING_EFFORT } }),
     ...(schema && { text: { format: { type: 'json_schema', name: schemaName, strict: true, schema } } }),
     truncation: 'disabled' };
 }
 
-function modelOutput(response, countTokens, maximum) {
-  if (response?.object !== 'response' || response.model !== recallModel || response.status !== 'completed' ||
+function stageContextWindow(stage) {
+  return stage === 'extract' ? CAPTURE_EXTRACT_CONTEXT_WINDOW
+    : stage === 'classify' ? TOPICS_CLASSIFY_CONTEXT_WINDOW : ENGINE_DEFAULT_CONTEXT_WINDOW;
+}
+
+// The port serves every stage, so it advertises the smallest stage window.
+const portContextWindow = Math.min(
+  CAPTURE_EXTRACT_CONTEXT_WINDOW, TOPICS_CLASSIFY_CONTEXT_WINDOW, ENGINE_DEFAULT_CONTEXT_WINDOW);
+
+function outputTokenLimit(stage, base) {
+  return stage === 'extract' ? base + CAPTURE_EXTRACT_OUTPUT_RESERVE : base;
+}
+
+function modelOutput(response, model, countTokens, maximum) {
+  if (response?.object !== 'response' || response.model !== model || response.status !== 'completed' ||
       !Array.isArray(response.output)) throw new CoreError('invalid_model_output');
   let text = '';
-  for (const message of response.output) {
-    if (message.type !== 'message' || message.role !== 'assistant' || !Array.isArray(message.content)) {
+  for (const item of response.output) {
+    if (item?.type === 'reasoning') continue;
+    if (item?.type !== 'message' || item.role !== 'assistant' || !Array.isArray(item.content)) {
       throw new CoreError('invalid_model_output');
     }
-    for (const content of message.content) {
-      if (content.type !== 'output_text' || typeof content.text !== 'string') throw new CoreError('invalid_model_output');
+    for (const content of item.content) {
+      if (content?.type !== 'output_text' || typeof content.text !== 'string') throw new CoreError('invalid_model_output');
       text += content.text;
     }
   }
@@ -127,24 +147,31 @@ export function createLocalProvider({ key, readKey = () => key, owner, countToke
     signal.throwIfAborted();
     return value;
   }
+  function fitsModelBody(stage, body, maxOutputTokens) {
+    const counted = countTokens(JSON.stringify(body));
+    return counted <= modelInputLimit && counted + maxOutputTokens <= stageContextWindow(stage);
+  }
   const model = {
-    model: recallModel, contextWindow, countTokens,
-    fits(_stage, input) { return countTokens(JSON.stringify(modelBody(input))) <= modelInputLimit; },
+    model: ENGINE_DEFAULT_MODEL, contextWindow: portContextWindow, countTokens,
+    fits(stage, input) {
+      return fitsModelBody(stage, modelBody(stage, input), outputTokenLimit(stage, input.maxOutputTokens));
+    },
     async call(stage, input, options) {
-      const body = modelBody(input);
-      if (!model.fits(stage, input)) throw new CoreError('context_budget_exceeded');
+      const body = modelBody(stage, input);
+      const maxOutputTokens = outputTokenLimit(stage, input.maxOutputTokens);
+      if (!fitsModelBody(stage, body, maxOutputTokens)) throw new CoreError('context_budget_exceeded');
       const usage = await post('responses/input_tokens', body, 65_536, options);
       const counted = usage?.input_tokens;
       if (usage?.object !== 'response.input_tokens' || !Number.isSafeInteger(counted) || counted < 0) {
         throw new CoreError('token_count_unavailable');
       }
-      if (counted > providerInputLimit || counted + input.maxOutputTokens > contextWindow) {
+      if (counted > providerInputLimit || counted + maxOutputTokens > stageContextWindow(stage)) {
         throw new CoreError('context_budget_exceeded');
       }
       const response = await post('responses', {
-        ...body, max_output_tokens: input.maxOutputTokens, store: false, stream: false,
+        ...body, max_output_tokens: maxOutputTokens, store: false, stream: false,
       }, 262_144, options);
-      return modelOutput(response, countTokens, input.maxOutputTokens);
+      return modelOutput(response, body.model, countTokens, input.maxOutputTokens);
     },
     detectChanges(input, options) { return model.call('detectChanges', input, options); },
     verifyChange(input, options) { return model.call('verifyChange', input, options); },

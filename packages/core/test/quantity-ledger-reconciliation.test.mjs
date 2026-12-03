@@ -143,9 +143,9 @@ test('both opt-in request builders match the exact frozen system bytes', () => {
   const { request } = buildModelRequest('extract', { ...base, maxOutputTokens: 1024 }, options);
   for (const system of [plainExtractionSpec(messages, options).system, request.system]) {
     const bytes = Buffer.from(system, 'utf8');
-    assert.equal(bytes.length, 3956);
+    assert.equal(bytes.length, 4045);
     assert.equal(createHash('sha256').update(bytes).digest('hex'),
-      '088a76824a2cb69635940c3a7fd9ea3d453fe79b13573689b8521cba3f1127d7');
+      '035dfed7b2f6506cb03905a563315b36dcaa36832bbd8c22a507c92f6b9446d7');
   }
 });
 
