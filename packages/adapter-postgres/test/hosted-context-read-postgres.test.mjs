@@ -3,13 +3,23 @@ import { randomBytes } from "node:crypto";
 import test from "node:test";
 import { runCase } from "@cairn-ink/conformance";
 import { CONTEXT_READ_CASES } from "@cairn-ink/conformance/context-read";
-import { row } from "../../conformance/src/support.mjs";
 import { createMemoryService } from "../../core/src/service/index.mjs";
 import { readSetBinding } from "../../core/src/service/context-read-input.mjs";
 import { readTokenSigner } from "../../core/src/service/context-read-tokens.mjs";
 import * as pg from "../src/index.mjs";
 import { hostedContextReadDeps, hostedContextReadFactory } from "./hosted-context-read-fixture.mjs";
 import { migrationDbTest } from "./migration-database.mjs";
+
+// Built here, not imported from the kit's sources: those resolve @cairn-ink/core from the kit's own install, which CI skips.
+let nextAxis = 0;
+async function row(ctx, text) {
+  const vector = Array(1536).fill(0);
+  vector[nextAxis++] = 1;
+  return {
+    kind: "fact", origin: "explicit", text, textHash: await ctx.hash(text), confidence: 0.4,
+    source: { kind: "mcp", client: null, sessionId: null }, embedding: { model: "fixture-only", vector },
+  };
+}
 
 function hostedCase(title, run) {
   test(title, migrationDbTest, async t => {
