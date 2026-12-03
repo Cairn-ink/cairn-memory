@@ -1,0 +1,31 @@
+export const documentCardsReady = true;
+export const recallModel = 'gpt-4.1-mini-2025-04-14';
+// The installed setup consent selects the OpenAI baseline, with no URL override.
+export const localProviderProfile = Object.freeze({
+  providerApiKeyEnv: 'OPENAI_API_KEY',
+  endpoint: 'https://api.openai.com/v1/',
+});
+
+export const localProviderConsentFile = 'provider-consent.json';
+
+export function localProviderConsentText(owner, project, version = 1) {
+  if (version !== 1 && version !== 2) throw new Error('provider_consent_version');
+  return JSON.stringify({ version, owner, project, profile: 'openai-baseline-v' + version }) + '\n';
+}
+
+export function localProviderConsentVersion(text, owner, project) {
+  if (text === undefined) return 0;
+  if (text === localProviderConsentText(owner, project, 1)) return 1;
+  if (text === localProviderConsentText(owner, project, 2)) return 2;
+  return null;
+}
+
+// The value is available only to callers that checked the installation's consent.
+export function localModelKey(environment, mode = 'value') {
+  const name = localProviderProfile.providerApiKeyEnv;
+  if (mode === 'presence') return Object.hasOwn(environment, name);
+  const key = environment[name];
+  if (!key) return null;
+  if (typeof key !== 'string' || !key.trim() || /[\r\n\0]/u.test(key)) throw new Error('invalid_mcp_configuration');
+  return key;
+}

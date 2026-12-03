@@ -1,0 +1,184 @@
+import type { ErrorCode } from "../errors.mjs";
+import type { NewPlacementTopic, PlacementProposal } from "../topics/proposal.mjs";
+import type { Revision, Scope } from "./common.d.ts";
+import type { Tx } from "./unit-of-work.d.ts";
+
+export interface Topic {
+  id: string;
+  level: "L1" | "L2";
+  /** At most 120 code points. Null when any title source is no longer current at its recorded revision. */
+  title: string | null;
+  /** L2 has no parents. L1 can name up to three existing L2 parents at creation, plus newly created L2 parents. */
+  parentIds: string[];
+}
+
+interface MemoryGuard {
+  memoryId: string;
+  revision: Revision;
+}
+
+/** The exact content version eligible for card placement. */
+export interface TopicCardGuard {
+  cardId: string;
+  contentHash: string;
+}
+
+interface PendingTopicCard extends TopicCardGuard {
+  /** The card's current title sources, using the same predicate as apply. */
+  titleSources?: ReadonlyArray<{ id: string; revision: Revision }>;
+}
+
+/** A batch of up to five cards, each with up to three distinct existing L1 parents and an optional new L1. */
+export interface CardPlacementProposal {
+  items: Array<{ cardId: string; parentIds: string[]; newL1?: NewPlacementTopic }>;
+}
+
+export interface TopicPage {
+  cursor: string | null;
+  limit: number;
+}
+
+/** Hosted pages use opaque, scope-, view- and revision-bound seek cursors. */
+export interface HostedTopicPage extends TopicPage {
+  projection: "hosted";
+}
+
+export type HostedTopicListItem = Topic & { memberCount: number; newestMemberIds: string[] };
+
+export interface TopicMemberPage {
+  /** Present for a known topic. The title is null when no visible member remains. */
+  topic?: Pick<Topic, "id" | "level" | "title">;
+  items: Array<{ kind: "memory" | "card"; id: string; placedAtUs: bigint }>;
+  nextCursor: string | null;
+}
+
+export interface HostedTopicMemberPage extends TopicMemberPage {
+  topic: Pick<Topic, "id" | "level" | "title">;
+  items: Array<{ kind: "memory"; id: string; placedAtUs: bigint }>;
+}
+
+/** Optional under the placement capability. Every operation is scoped to a live transaction. */
+export interface TopicStore {
+  /** Personal scope (namespace null). Counts visible current memories. Pending includes a missing
+   * current-revision outcome or a failure below the attempt cap, regardless of code and backoff. */
+  memoryCounts?(tx: Tx, scope: Scope): Promise<TopicMemoryCounts>;
+  /** Personal scope (namespace null). Counts visible current memories with a finished outcome at
+   * their revision and no current-revision L1 membership. Limit 1–50. Seeks newest creation first,
+   * then descending UTF-8 id. A change to the index revision or visible set throws cursor_stale.
+   * Malformed cursors or cursors for another owner or view throw invalid_cursor. */
+  unfiled?(tx: Tx, scope: Scope, query: TopicPage): Promise<UnfiledTopicPage>;
+  /** Oldest current memories at their revision with no placement outcome and either no failure or
+   * an eligible failure. Codes of kind retryable and model_timeout share the host's retry delay
+   * and attempt cap. The defaults are a 1-hour delay and 3 failed attempts. Limit 1–5. */
+  pending(tx: Tx, scope: Scope, query: { limit: number }): Promise<MemoryGuard[]>;
+  /** Includes empty topics. A change to the owner's index revision invalidates earlier cursors. */
+  catalog(tx: Tx, scope: Scope, query: TopicPage): Promise<{
+    items: Topic[];
+    nextCursor: string | null;
+    exhausted: boolean;
+    indexRevision: number;
+  }>;
+  /**
+   * Replaces memberships atomically and records unfiled outcomes at the guarded revision.
+   * A stale index fails with topic_index_moved. A stale memory revision fails with revision_conflict.
+   * Each new topic binds its title to every memory id and guarded revision in `basedOn.memoryRevisions`.
+   */
+  applyPlacement(tx: Tx, scope: Scope, basedOn: { memoryRevisions: MemoryGuard[]; indexRevision: number },
+    proposal: PlacementProposal): Promise<{
+      placed: Array<{ memoryId: string; topicIds: string[] }>;
+      createdTopics: Topic[];
+    }>;
+  /** Records the original failure code at each memory's current revision, even if the index has moved.
+   * The batch leaves items pending without a receipt when its freshness check or apply detects a moved index. */
+  markFailed(tx: Tx, scope: Scope, memoryIds: readonly string[], code: ErrorCode): Promise<void>;
+  /** Oldest unhidden, untombstoned cards in this exact scope with no outcome at their content hash.
+   * All linked source memories must be current at their recorded revisions.
+   * A stale card is not placed until it is re-routed.
+   * Uses the same retry delay and cap as pending. Eligible unfiled retries follow new and failed cards.
+   * Limit 1–5. Returns [] without documentCards. Restrict to cardIds before applying the limit
+   * when rechecking a batch. Include title-source evidence only when requested. */
+  pendingCards(tx: Tx, scope: Scope, query: {
+    limit: number; cardIds?: readonly string[]; includeTitleSources?: boolean;
+  }): Promise<PendingTopicCard[]>;
+  /** Atomically creates proposed topics and replaces memberships at the guarded hashes.
+   * A stale index fails with topic_index_moved.
+   * An invisible card, changed hash, or parent outside the scope's existing L1 topics fails with revision_conflict.
+   * Reapplying identical filed memberships is idempotent. An unfiled outcome alone does not advance
+   * the index. Topic creation and membership changes advance it once. */
+  applyCardPlacement(tx: Tx, scope: Scope, basedOn: { cards: TopicCardGuard[]; indexRevision: number },
+    proposal: CardPlacementProposal): Promise<{ placed: Array<{ cardId: string; topicIds: string[] }>; createdTopics: Topic[] }>;
+  /** Records the original code at each card's current hash using the same index-move and retry rules as markFailed.
+   * When the receipt check excludes a source, source_excluded takes precedence for the excluded card. */
+  markCardsFailed(tx: Tx, scope: Scope, cardIds: readonly string[], code: ErrorCode): Promise<void>;
+  /** Returns memberships only while the card and its sources are visible at their recorded versions. */
+  forCard(tx: Tx, scope: Scope, cardId: string): Promise<string[]>;
+  /**
+   * Batch L1 topic annotations. A row requires a placement outcome and a visible card in scope
+   * at the outcome's recorded content hash, using the visibility rule of `forCard` and `members`.
+   * Visible outcomes without topics return `topics: []`. Unknown, foreign, hidden and tombstoned
+   * cards yield no row. Rows follow first occurrence and topics follow `forCard` order.
+   * A title is null when any title source is no longer current at its recorded revision.
+   * Accepts 1–100 ids, including duplicates in the limit. Other sizes throw `invalid_input`.
+   * The adapter copies the scope once at entry and snapshots the caller array before reading state.
+   */
+  forCards?(tx: Tx, scope: Scope, cardIds: readonly string[]): Promise<
+    Array<{ cardId: string; topics: Array<{ id: string; title: string | null }> }>
+  >;
+  /** Forget step. The host must drop memberships in the same transaction as every card hide or tombstone. */
+  dropCard(tx: Tx, scope: Scope, cardId: string): Promise<{ dropped: number }>;
+  /** Topics with visible members. L2 counts distinct members across its L1 children
+   * at their latest placement. newestMemberIds contains up to three memory IDs.
+   * The hosted projection omits cards and orders by memory count descending then
+   * topic ID ascending, using the hosted database collation in Postgres.
+   * The default includes cardCount when documentCards is enabled. */
+  list(tx: Tx, scope: Scope, query: HostedTopicPage & { level?: Topic["level"] }): Promise<{
+    items: HostedTopicListItem[];
+    nextCursor: string | null;
+  }>;
+  list(tx: Tx, scope: Scope, query: TopicPage & {
+    level?: Topic["level"]; projection?: "hosted";
+  }): Promise<{
+    items: Array<HostedTopicListItem & { cardCount?: number }>;
+    nextCursor: string | null;
+  }>;
+  /** The hosted projection returns the visible title and only memories. It checks
+   * topic existence in scope before decoding the cursor and throws not_found for
+   * unknown or invalid IDs. Members seek by placement microseconds and ID, both descending. */
+  members(tx: Tx, scope: Scope, topicId: string, query: HostedTopicPage): Promise<HostedTopicMemberPage>;
+  /** Newest placement first, then descending UTF-8 id, with memory before card on an identical id and time. */
+  members(tx: Tx, scope: Scope, topicId: string, query: TopicPage & { projection?: "hosted" }): Promise<TopicMemberPage>;
+  forMemory(tx: Tx, scope: Scope, memoryId: string): Promise<string[]>;
+  /**
+   * One batch query for L1 topic annotations. Callers skip annotations if this method is absent.
+   * A row requires a placement outcome and a current, visible memory in scope at the outcome's
+   * recorded revision, using the same visibility rule as `forMemory` and `list`. A filed or
+   * unfiled outcome without topics returns `topics: []` if it meets that rule.
+   * Unknown ids and ids from other owners or namespaces yield no row. Each id yields at most
+   * one row, in first-occurrence input order. Topics follow `forMemory` order, and a title is
+   * null when any title source is no longer current at its recorded revision, as in `list` and `catalog`.
+   * Accepts 1–100 ids, including duplicates in the limit. Other batch sizes throw `invalid_input`.
+   */
+  forMemories?(tx: Tx, scope: Scope, memoryIds: readonly string[]): Promise<
+    Array<{ memoryId: string; topics: Array<{ id: string; title: string | null }> }>
+  >;
+  /**
+   * Advances the owner's index revision once when it drops at least one membership or retires
+   * at least one title source. A title becoming null can reorder `list` and `catalog`.
+   * Memory erase covers the same changes through its existing index revision advance.
+   */
+  dropMemory(tx: Tx, scope: Scope, memoryId: string): Promise<{ dropped: number }>;
+}
+
+export interface TopicMemoryCounts {
+  memoryCount: number;
+  pending: number;
+}
+
+export interface UnfiledTopicPage {
+  count: number;
+  items: Array<{ id: string; revision: Revision; createdAtUs: bigint }>;
+  nextCursor: string | null;
+}
+
+/** Hosted personal-memory reads implemented by the first-party topic stores. */
+export type HostedTopicReads = Required<Pick<TopicStore, "memoryCounts" | "unfiled">>;

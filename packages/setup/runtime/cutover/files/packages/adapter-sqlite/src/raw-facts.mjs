@@ -1,0 +1,220 @@
+import {
+  boundedText, cleanContent, CoreError, factHidesRow, normalizeForHash, passageWithholding, prepareCoreText,
+  PRIVACY_REDACTION_VERSIONS, redactCore, redactHostedCurrent, redactV1, validateSuppressionFact,
+} from "../../core/src/index.mjs";
+import { sha256 } from "./storage-values.mjs";
+
+/** @import { FactMatchRow, StoredFact, TextDigest, TextFact } from "@cairn-ink/core" */
+/** @import { CaptureMessage, Scope } from "@cairn-ink/core/ports" */
+/** @import { Session } from "./raw-rows.mjs" */
+/** @import { SessionHasher } from "./suppressions.mjs" */
+
+const { core, v1, hostedCurrent } = PRIVACY_REDACTION_VERSIONS;
+
+/** @param {readonly StoredFact[]} facts */
+export function forgetTextFacts(facts) {
+  return facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
+}
+
+/** @param {string} value @param {TextDigest["pipeline"]} pipeline @param {number} redactionVersion
+ * @returns {TextDigest}
+ */
+function digest(value, pipeline, redactionVersion) {
+  return { alg: "sha256", value: sha256(value), pipeline, redactionVersion, keyId: null };
+}
+
+/** @param {TextDigest[]} digests @param {TextDigest} next */
+function appendDigest(digests, next) {
+  if (!digests.some(existing => existing.value === next.value)) digests.push(next);
+}
+
+/** Synchronous counterpart of Core's unkeyed allDigests.
+ * @param {string} content
+ */
+function exactDigests(content) {
+  const digests = [digest(normalizeForHash(prepareCoreText(content)), "core", core)];
+  appendDigest(digests, digest(normalizeForHash(redactV1(cleanContent(content))), "hosted-v1", v1));
+  try {
+    appendDigest(digests, digest(boundedText(content, 4000).toLowerCase(), "engine-legacy", v1));
+  } catch (error) {
+    if (!(error instanceof CoreError) || error.code !== "invalid_text") throw error;
+  }
+  return digests;
+}
+
+/** @param {Scope} scope @param {Session} session
+ * @param {Pick<CaptureMessage, "id" | "occurredAtMs"> & Partial<Pick<CaptureMessage, "content">>} message
+ * @param {string} sessionKeyHash @param {boolean} withText
+ * @returns {Extract<FactMatchRow, { type: "raw" }>}
+ */
+function evidence(scope, session, { id, content = "", occurredAtMs }, sessionKeyHash, withText) {
+  return {
+    type: "raw", scope, source: { client: session.client, sessionKeyHash, occurredAtMs },
+    sessionKeyHash, messageKey: id, startUtf16: 0, endUtf16: content.length,
+    digests: withText ? exactDigests(content) : undefined,
+  };
+}
+
+// Longest run of consecutive sentences matched against a forgotten text.
+const MAX_SENTENCE_RUN = 8;
+
+/** Sentence spans in order, using the document-card boundaries within each line.
+ * @param {string} content @returns {Array<[number, number]>} */
+function sentenceSpans(content) {
+  /** @type {Array<[number, number]>} */
+  const spans = [];
+  /** @param {number} start @param {number} end */
+  const addLine = (start, end) => {
+    let from = start;
+    for (const match of content.slice(start, end).matchAll(/[。！？!?]|\.(?= )/gu)) {
+      const cut = start + match.index + match[0].length;
+      if (content.slice(from, cut).trim()) spans.push([from, cut]);
+      from = cut;
+    }
+    if (content.slice(from, end).trim()) spans.push([from, end]);
+  };
+  let start = 0;
+  for (const match of content.matchAll(/\r\n?|[\n\u2028\u2029]/gu)) {
+    addLine(start, match.index);
+    start = match.index + match[0].length;
+  }
+  addLine(start, content.length);
+  return spans;
+}
+
+/** @param {Scope} scope @param {Session} session @param {readonly StoredFact[]} facts @param {SessionHasher} hashSession */
+export function rawFactPolicy(scope, session, facts, hashSession) {
+  const sessionKeyHash = hashSession(scope, session.client, session.sessionId);
+  const withText = facts.some(({ fact }) => fact.kind === "text");
+  /** @type {Set<string> | undefined} */
+  let forgottenDigests;
+
+  /** @param {StoredFact} stored @param {Extract<FactMatchRow, { type: "raw" }>} candidate */
+  const match = (stored, candidate) => factHidesRow(stored, candidate, { rowShingles: false });
+
+  return {
+    sessionKeyHash,
+
+    /** @param {CaptureMessage} message */
+    evidence(message) {
+      return evidence(scope, session, message, sessionKeyHash, withText);
+    },
+
+    /** @param {CaptureMessage} message @param {{definiteOnly?: boolean}} [options] */
+    hides(message, { definiteOnly = false } = {}) {
+      if (facts.length === 0) return false;
+      const candidate = evidence(scope, session, message, sessionKeyHash, withText);
+      if (facts.some(stored => {
+        const result = factHidesRow(stored, candidate, { rowShingles: false }, message.content, { definiteOnly });
+        return definiteOnly ? result === true : result !== false;
+      })) return true;
+      if (!withText) return false;
+
+      if (forgottenDigests === undefined) {
+        forgottenDigests = new Set();
+        for (const { fact } of facts) {
+          if (fact.kind !== "text" || fact.owner !== scope.owner || (fact.namespace ?? null) !== scope.namespace) continue;
+          for (const { alg, keyId, label, value } of fact.text.digests) {
+            // Unlabelled SHA-256 aliases share a domain in the whole-turn matcher.
+            if (alg === "sha256" && keyId === null && label === undefined) forgottenDigests.add(value);
+          }
+        }
+      }
+      const digests = forgottenDigests;
+      if (!digests.size) return false;
+
+      const seen = new Set([message.content]);
+      /** @param {string} text */
+      const matchesSpan = (text) => {
+        const span = text.trim();
+        if (!span || seen.has(span)) return false;
+        // A span that normalizes to nothing (for example only control characters) never matches.
+        if (!normalizeForHash(cleanContent(span))) return false;
+        seen.add(span);
+        return exactDigests(span).some(({ value }) => digests.has(value));
+      };
+      const { content } = message;
+      for (const line of content.split(/\r\n?|[\n\u2028\u2029]/u)) {
+        if (matchesSpan(line)) return true;
+      }
+      // Single sentences, then runs of consecutive sentences (also across line
+      // breaks), so a forgotten text of several sentences is still matched.
+      // A run stops at MAX_SENTENCE_RUN sentences; its length is not capped.
+      const spans = sentenceSpans(content);
+      for (let first = 0; first < spans.length; first++) {
+        for (let last = first; last < spans.length && last - first < MAX_SENTENCE_RUN; last++) {
+          if (matchesSpan(content.slice(spans[first][0], spans[last][1]))) return true;
+        }
+      }
+      return false;
+    },
+
+    /** @param {CaptureMessage} message */
+    purges(message) {
+      const candidate = evidence(scope, session, message, sessionKeyHash, withText);
+      return facts.some(stored => match(stored, candidate) === true);
+    },
+
+    /** @param {Pick<CaptureMessage, "id" | "occurredAtMs">} message @param {boolean} failClosed */
+    refusesSource(message, failClosed) {
+      const candidate = evidence(scope, session, message, sessionKeyHash, false);
+      return facts.some(stored => {
+        const { fact } = stored;
+        if (fact.kind === "rawSpan") {
+          // A shorter replay of the same message must not evade a span fact.
+          return match(stored, { ...candidate, startUtf16: fact.startUtf16, endUtf16: fact.endUtf16 }) !== false;
+        }
+        if (fact.kind !== "window") return false;
+        const result = match(stored, candidate);
+        return result === true || (failClosed && result !== false);
+      });
+    },
+  };
+}
+
+/** @param {StoredFact[]} facts @param {string} content @param {ReadonlySet<string>} [legacy]
+ * @param {string} [retirementHash] @param {boolean} [failClosed]
+ */
+export function importTextBlocked(facts, content, legacy, retirementHash, failClosed = true) {
+  const texts = facts.map(({ fact }) => fact).filter(fact => fact.kind === "text");
+  if (!texts.length && !legacy?.size) return false;
+  const original = cleanContent(content);
+  const normalized = original.normalize("NFKC");
+  const prepared = redactCore(normalized);
+  if (!prepared) return exactDigests(original).some(({ value }) => value !== retirementHash && legacy?.has(value)) ||
+    (failClosed && texts.some(unavailableLegacyDomain));
+
+  // Match the exact aliases Core uses at capture admission, including historical redaction spellings.
+  /** @type {Map<string, TextDigest[]>} */
+  const spellings = new Map();
+  /** @type {Array<[string, TextDigest["pipeline"], number]>} */
+  const variants = [[original, "hosted-v1", v1], [redactV1(original), "hosted-v1", v1],
+    [redactHostedCurrent(original), "hosted-v1", hostedCurrent], [prepared, "core", core],
+    [redactV1(normalized), "hosted-v1", v1]];
+  for (const [variant, pipeline, version] of variants) {
+    const spelling = normalizeForHash(variant);
+    const digests = exactDigests(variant);
+    appendDigest(digests, digest(spelling, pipeline, version));
+    if (digests.some(({ value }) => value !== retirementHash && legacy?.has(value))) return true;
+    spellings.set(spelling, digests);
+  }
+  const verdict = passageWithholding(Array.from(spellings.values(), digests => ({ digests, shingles: null, keyId: null })), texts);
+  return verdict === true || (failClosed && verdict === "ineligible");
+}
+
+/** @param {TextFact} fact */
+function unavailableLegacyDomain({ text }) {
+  return text.digests.every(({ keyId }) => keyId !== null) &&
+    text.digests.some(({ label, pipeline }) => (label ?? pipeline) !== "core");
+}
+
+/** @param {Scope} scope @param {readonly StoredFact[]} supplied @returns {StoredFact[]} */
+export function purgeFacts(scope, supplied) {
+  if (!Array.isArray(supplied)) throw new CoreError("invalid_input");
+  return Array.from(supplied, stored => {
+    if (!stored || typeof stored.factId !== "string" || !stored.factId || typeof stored.incarnation !== "string" ||
+        typeof stored.epoch !== "bigint" || !Number.isSafeInteger(stored.createdAtMs)) throw new CoreError("invalid_input");
+    return { ...stored, fact: validateSuppressionFact(stored.fact) };
+  }).filter(({ fact }) => fact.owner === scope.owner && (fact.namespace ?? null) === scope.namespace &&
+    (fact.kind === "text" || fact.kind === "rawSpan"));
+}
