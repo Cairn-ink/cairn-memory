@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto';
 import { createOpenAIModel } from '../openai/index.mjs';
+import { LEGACY_HOST_MODELS } from '../openai/profiles.mjs';
 import { createRuntimeGuard } from '../../integrations/client/runtime-usage.mjs';
 import { LocalCaptureError } from './configuration.mjs';
 
-const remoteMethods = ['extract', 'qualify', 'qualifyCandidates', 'classify', 'select', 'selectChecklist', 'rank', 'reconcile', 'relate', 'reviewBasis', 'consolidate'];
+const remoteMethods = ['extract', 'qualify', 'qualifyCandidates', 'classify', 'select', 'selectChecklist', 'rank',
+  'reconcile', 'relate', 'reviewBasis', 'consolidate', 'interpretEpisode'];
 export function guardedModel(config, { core, signal, env = process.env, fetchImpl = globalThis.fetch }) {
   // Reuse the provider's exact pure serializer/counter without looking up a key.
-  const planning = createOpenAIModel({ apiKey: 'local-planning-noncredential', fetchImpl: () => { throw new LocalCaptureError(); } });
+  const planning = createOpenAIModel({ apiKey: 'local-planning-noncredential', ...LEGACY_HOST_MODELS,
+    fetchImpl: () => { throw new LocalCaptureError(); } });
   const { authority } = config;
   const targetId = createHash('sha256').update(JSON.stringify(['local-capture-budget-v1', authority.storeId, authority.targetId])).digest('hex');
   const guard = createRuntimeGuard({ root: config.usage.root, targetId, mode: 'api-key', dailyCap: config.usage.dailyCap,
@@ -25,7 +28,7 @@ export function guardedModel(config, { core, signal, env = process.env, fetchImp
     if (provider) return provider;
     const key = env[config.provider.apiKeyEnv];
     if (typeof key !== 'string' || !key.length || key.length > 8192 || /[\s\x00-\x1f\x7f]/u.test(key)) throw new LocalCaptureError('model_not_configured');
-    provider = createOpenAIModel({ apiKey: key, fetchImpl: (url, options) => {
+    provider = createOpenAIModel({ apiKey: key, ...LEGACY_HOST_MODELS, fetchImpl: (url, options) => {
       assertAuthority();
       if (options.signal.aborted) throw new DOMException('Local capture cancelled', 'AbortError');
       return fetchImpl(url, options);
@@ -58,7 +61,7 @@ export function guardedModel(config, { core, signal, env = process.env, fetchImp
       catch { if (!failed) throw new LocalCaptureError(); }
     }
   }
-  const model = { contextWindow: planning.contextWindow, countTokens: planning.countTokens,
+  const model = { contextWindow: planning.contextWindow, countTokens: planning.countTokens, episodeMetadata: planning.episodeMetadata,
     fitsQualificationRequest: planning.fitsQualificationRequest, fitsConsolidationRequest: planning.fitsConsolidationRequest };
   for (const method of remoteMethods) model[method] = request => {
     const operation = invoke(method, request); active.add(operation);
