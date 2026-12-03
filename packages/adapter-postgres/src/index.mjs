@@ -12,6 +12,7 @@ export { createPostgresTopicStore } from "./topics.mjs";
 export { createPostgresCapturePorts } from "./capture.mjs";
 export { createPostgresRawPorts } from "./raw.mjs";
 export { createPostgresMemoryStore } from "./memory-store.mjs";
+export { createPostgresContextReadStore } from "./context-read.mjs";
 export { backfillPostgresHostedDigests, createPostgresDigestGate } from "./digest-gate.mjs";
 export { createPostgresMemoryCandidates } from "./memory-candidates.mjs";
 export { createPostgresRawReads } from "./raw-read.mjs";
