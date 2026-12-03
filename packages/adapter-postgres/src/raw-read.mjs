@@ -25,7 +25,10 @@ const FILTER = `${SELECTED}
     SELECT f.client, f.session_id FROM jsonb_to_recordset($7::jsonb) AS f(client text, session_id text))
   AND NOT EXISTS (SELECT 1 FROM core_memory_receipts m
     WHERE m.user_id = r.user_id AND m.client = r.client AND m.session_id = r.session_id
-      AND m.message_id = r.message_id AND m.forgotten_at IS NOT NULL)`;
+      AND m.message_id = r.message_id AND m.forgotten_at IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM core_forgotten_sources d
+    WHERE (d.user_id, d.client, d.session_id, d.message_id) = (r.user_id, r.client, r.session_id, r.message_id)
+      AND d.core_namespace IS NULL)`;
 
 /** @param {ReadSet} scope @param {{withheldClients: string[], sessions: string}} visibility */
 function params({ owner, clients, hasWindow, since, until }, { withheldClients, sessions }) {

@@ -435,7 +435,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     });
   }
 
-  /** @param {Pick<State, "facts" | "rawFences" | "rawRows">} state @param {RetrievalScope} selection */
+  /** @param {Pick<State, "facts" | "forgottenSources" | "rawFences" | "rawRows">} state @param {RetrievalScope} selection */
   async function visibleRows(state, selection) {
     const byNamespace = new Map(selection.namespaces.map((namespace) => {
       const scope = { owner: selection.owner, namespace };
@@ -445,7 +445,8 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     const eligible = [...state.rawRows.values()].filter((row) =>
       byNamespace.has(row.ref.namespace) && (!clients || clients.has(row.client)) &&
       withinWindow(selection.window, row.occurredAtMs) &&
-      !state.rawFences.has(sessionSlot(row.ref.namespace, row)));
+      !state.rawFences.has(sessionSlot(row.ref.namespace, row)) &&
+      (!state.forgottenSources.size || !state.forgottenSources.has(receiptAddressKey(row.ref.namespace, row))));
     const rows = [];
     for (const row of eligible) {
       const match = byNamespace.get(row.ref.namespace);
@@ -549,8 +550,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
       if (row && row.ref.namespace === ref.namespace) rawRows.set(ref.id, row);
     }
     if (!rawRows.size) return [];
-    const { facts, rawFences } = state;
-    return visibleRows({ facts, rawFences, rawRows }, selection);
+    return visibleRows({ ...state, rawRows }, selection);
   }
 
   /** @param {RawSourceTuple} row */
