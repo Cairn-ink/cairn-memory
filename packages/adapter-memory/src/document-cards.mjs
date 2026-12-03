@@ -410,7 +410,8 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
               entry.embeddings ??= new Map();
               entry.embeddings.set(model, indexed);
             }
-            recordCardWrite(run, requested.namespace);
+            // Commit the vector without invalidating the lexical projection.
+            run.stateWritten = true;
           }
           return "stored";
         };
