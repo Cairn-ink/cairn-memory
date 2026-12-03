@@ -67,7 +67,7 @@ export function createPostgresDocumentCardCandidates(options = {}) {
       });
     },
 
-    async vector(tx, scope, embedding, model, depth) {
+    async vector(tx, scope, embedding, model, depth, _options) {
       const values = selectionValues(tx, scope, depth);
       const requestedModel = nonempty(model);
       if (!(embedding instanceof Float32Array)) invalid();

@@ -10,7 +10,7 @@ import { openStorage } from './adapter-slot.mjs';
 
 // Capture uses a read-only permission probe before opening the transcript.
 // The SQLite adapter repeats the frozen local-authority checks on writes.
-export function captureAdapter(binding) {
+export function captureAdapter(binding, operation) {
   const { authority, database } = binding;
   const { ownerId: owner, scope: type, projectId } = authority.namespace;
   const scope = { owner, namespace: type + '\0' + projectId };
@@ -44,7 +44,17 @@ export function captureAdapter(binding) {
     const identity = await captureStoreIdentity(database);
     if (identity.device !== binding.device || identity.inode !== binding.inode) throw new CoreError('revision_conflict');
     check(sessionId);
-    const runtime = await openStorage(database, localAuthority);
+    const remainingAtDeadline = operation.remaining() - 1_000;
+    let runtime;
+    while (!runtime) {
+      operation.check();
+      try { runtime = await openStorage(database, localAuthority); }
+      catch (error) {
+        if (error?.code !== 'storage_busy' || operation.remaining() <= remainingAtDeadline + 25) throw error;
+        await operation.delay(25);
+        if (operation.remaining() <= remainingAtDeadline) throw error;
+      }
+    }
     try {
       const actual = await captureStoreIdentity(database);
       if (actual.device !== binding.device || actual.inode !== binding.inode) throw new CoreError('revision_conflict');
