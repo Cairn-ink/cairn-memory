@@ -4,8 +4,8 @@
     "name": "cairn-memory-local-preview",
     "version": "0.0.0-preview.1"
   },
-  "sha256": "5cfb80a03f2923dc6333d1da261c08a460a9db544e79d33d9e7a9abd94d0687a",
-  "bytes": 1489120,
+  "sha256": "881bf19749844437e2b8f647b8115dc4ef0419760b59bfabf8a53c696e396947",
+  "bytes": 1489145,
   "files": [
     "LICENSE",
     "README.md",
@@ -640,7 +640,7 @@
     "integrations/client/raw/local-worker.mjs": "43c362afa1a0c396f4b1b16eb31664109988799a3700f96ce1be73ed6ac99d2a",
     "integrations/client/raw/local-worker-input.mjs": "ed5f7df5b0f4a8de67799599766639e1e55520f9b661f1a4716a6800417e2d2f",
     "integrations/client/raw/local-worker-progress.mjs": "a5d6f0f1da0d1fbd937a2dc995c1fbecb7c98d18aff92525178f98b561293382",
-    "integrations/client/raw/local-worker-source.mjs": "03919e658243c07a79a2bac1c1c13b63dc4b2f845954050d9646a861b206051e",
+    "integrations/client/raw/local-worker-source.mjs": "b4a41ccf5566a0a96cae01310070b60e0b95202b5ce9bdb5305b5f3403e9d32f",
     "integrations/client/raw/local-source-open.mjs": "bde22948154be589230b49507e73c9a7a279a22667bd105092953d268c9f0fec",
     "integrations/client/raw/local-worker-state.mjs": "7eb4e2d2f1398895c9e53a73c686aa1ce4fcc0d874fc2d7c821a45428a92c575",
     "integrations/client/raw/local-host.mjs": "0b744781a09c3834705d106cd8c5d9d6d32169dc9bf4288fa8fe12f51752ffb0",
@@ -838,6 +838,6 @@
   "generatedHashes": {
     "package.json": "e255ff4d23e921de9bed8e058c64e57aed3e1bc6a8ed242cee52a716add2d69c",
     "npm-shrinkwrap.json": "1bcaa3995fdde15843828c31616051431ce95fff4bf5350f887f5bf2a66e9dc8",
-    "engine-build.json": "6e7bd6e533dab8292cf0b17f5d7ca4130824bae8ee22d514bbf906f75be2a186"
+    "engine-build.json": "3d9a5a4b95dab5865ea41ca395793bd5a7ad2f5ee0bb7926bd745dd8495bef80"
   }
 }
