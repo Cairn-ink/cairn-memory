@@ -106,7 +106,7 @@ export function readFencedAnchors(db, key, localPrivacy) {
   return { anchors, uuidRules };
 }
 
-export function readLegacyArchive(db, file, privacy, receipts) {
+export function readLegacyArchive(db, file, privacy, receipts, withdrawn = new Set()) {
   const rows = [], anchors = [], retained = new Set(), spans = new Map(), maps = [], reservations = [];
   const counts = { rawConversations: 0, rawMessages: 0, rawParts: 0, rawSourceMaps: 0, rawReceiptLineage: 0, rawReceiptOrigins: 0 };
   if (!privacy) return { rows, anchors, spans, maps, reservations, counts, fencedAnchors: [] };
@@ -138,7 +138,7 @@ export function readLegacyArchive(db, file, privacy, receipts) {
     const row = find.get(conversation, message);
     const ids = sessionAliases.get(conversation) ?? new Set();
     for (const link of lineage.iterate(conversation, message)) {
-      if (consumed.has(link.receipt_id) && link.kind === "derived" &&
+      if ((consumed.has(link.receipt_id) || withdrawn.has(link.receipt_id)) && link.kind === "derived" &&
           rawSessionKeys(namespaceOf(row), row.client, link.session_id, key).includes(row.session_key)) ids.add(link.session_id);
     }
     sessionAliases.set(conversation, ids);
@@ -163,9 +163,11 @@ export function readLegacyArchive(db, file, privacy, receipts) {
     retained.add(conversation);
     counts.rawParts += indexes.length;
     for (const link of lineage.iterate(conversation, message)) {
-      if (!consumed.has(link.receipt_id) || link.kind !== "derived" ||
+      if ((!consumed.has(link.receipt_id) && !withdrawn.has(link.receipt_id)) || link.kind !== "derived" ||
           link.client !== row.client || link.event_id !== message || link.role !== row.role ||
           link.start < 0 || link.end > content.length || link.end <= link.start) refuse();
+      // Validate a withdrawn receipt's archive binding without copying it.
+      if (withdrawn.has(link.receipt_id)) continue;
       const entries = spans.get(link.receipt_id) ?? [];
       entries.push({ sessionId, start: link.start, end: link.end, precision: link.precision });
       spans.set(link.receipt_id, entries);

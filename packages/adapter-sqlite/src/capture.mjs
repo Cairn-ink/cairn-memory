@@ -1,11 +1,13 @@
 import { CoreError, isErrorCode } from "@cairn-ink/core";
 import { finishCapture, validateFinishItems } from "./capture-finish.mjs";
+import { addressReceipt } from "./context-raw-read.mjs";
 import { decodeJson } from "./memory-rows.mjs";
 import { readPause } from "./pause.mjs";
 import { rawFactPolicy } from "./raw-facts.mjs";
 import { blocksRawSession, hasRawFence } from "./raw-lineage.mjs";
-import { invalidInput, ownerKey, scopeKey, writeTime } from "./storage-values.mjs";
-import { readFacts } from "./suppressions.mjs";
+import { forgottenSharerReceiptDenial, receiptIdentityKey } from "./receipt-identity.mjs";
+import { copyReceipts, invalidInput, ownerKey, scopeKey, validateId, writeTime } from "./storage-values.mjs";
+import { readFacts, scopedSuppression } from "./suppressions.mjs";
 
 /** @import { CaptureClaim, CaptureFinish, CaptureKey, CaptureMessage, FinishResult, Scope, SourceFilter, Tx } from "@cairn-ink/core/ports" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
@@ -165,13 +167,15 @@ function sourcePolicy(db, key, hashSession) {
 }
 
 /** @param {Port} port @param {SessionHasher} hashSession @param {IndexRevisions} index @param {Lineage} lineage
+ * @param {ReturnType<typeof import("./receipt-read-safety.mjs").createReceiptReadSafety>} receiptReadSafety
  * @param {() => number} [now]
  * @param {MigratedRawPolicy} [migratedRaw]
  * @param {MigratedCaptureControls} [controls]
  * @param {ReturnType<typeof import("./uow.mjs").openAdapterUnitOfWork>["preserveArrivalRefusal"]} [preserveArrivalRefusal]
- * @returns {Required<CaptureClaim> & CaptureFinish & SourceFilter}
+ * @returns {Required<CaptureClaim> & Required<CaptureFinish> & SourceFilter}
  */
-export function createCapturePorts(port, hashSession, index, lineage, now = Date.now, migratedRaw, controls, preserveArrivalRefusal) {
+export function createCapturePorts(port, hashSession, index, lineage, receiptReadSafety, now = Date.now,
+  migratedRaw, controls, preserveArrivalRefusal) {
   const time = () => writeTime(now()).updatedAtMs;
   /** @type {WeakMap<Tx, Map<string, Set<number>>>} */
   const selections = new WeakMap();
@@ -185,6 +189,34 @@ export function createCapturePorts(port, hashSession, index, lineage, now = Date
     throw new CoreError("lineage_fenced");
   }
   return {
+    async retainedReceiptIds(tx, scope, memoryId, receipts) {
+      return port(tx, scope?.owner, {}, db => {
+        validateId(memoryId);
+        const keys = scopeKey(scope);
+        const policy = scopedSuppression(db, scope, hashSession);
+        const lookup = db.prepare(`SELECT i.id, i.excerpt, CAST(i.created_at_us AS TEXT) AS time, r.body, r.legacy_receipt_key
+          FROM cairn_receipts r JOIN cairn_inspect_receipts i USING (owner_id, namespace_key, memory_id, ordinal)
+          WHERE owner_id = ? AND namespace_key = ? AND memory_id = ?
+            AND json_extract(r.body, '$.client') = ? AND json_extract(r.body, '$.sessionId') = ?
+            AND json_extract(r.body, '$.messageId') = ?`);
+        return copyReceipts(receipts).map(receipt => {
+          if (policy.legacy.has(forgottenSharerReceiptDenial(receipt))) return null;
+          const { client, sessionId, messageId, role, occurredAtMs, excerpt } = receipt;
+          const matches = lookup.all(...keys, memoryId, client, sessionId, messageId).filter(row => {
+            const stored = decodeJson(row.body);
+            if (stored.role !== role || stored.occurredAtMs !== occurredAtMs) return false;
+            const key = stored.receiptKey ?? row.legacy_receipt_key;
+            if (row.excerpt === null && key === null) {
+              const projected = addressReceipt(db, scope, memoryId, policy, receiptReadSafety, row);
+              return projected !== undefined && projected.excerpt === excerpt;
+            }
+            return excerpt !== undefined && row.excerpt === excerpt && key === receiptIdentityKey({ ...receipt, excerpt });
+          });
+          return matches.length === 1 && typeof matches[0].id === "string" ? matches[0].id : null;
+        });
+      });
+    },
+
     admit(tx, input, messages) {
       const scope = input?.scope;
       return port(tx, scope?.owner, claimWrite, db => {

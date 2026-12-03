@@ -10,6 +10,8 @@ import { placementArray } from "./placement-input.mjs";
 import { copySession } from "./raw-rows.mjs";
 import { invalidInput, ownerKey, scopeKey, validateId, writeTime } from "./storage-values.mjs";
 import { memoryCorrectionEvidence, readFacts } from "./suppressions.mjs";
+import { eraseContextDocuments } from "./context-lexical.mjs";
+import { clearCardPlacement } from "./topic-card-placement.mjs";
 
 /** @import { DocumentCardHideSelector, DocumentCardSourceMessage, DocumentCardStore, ItemRef, Scope, StoredDocumentCardRecord, Tx } from "@cairn-ink/core/ports" */
 /** @import { CardWrite } from "./document-card-rows.mjs" */
@@ -167,6 +169,37 @@ function hideSelection(db, scope, selected, reason, erase, supportsCardVectors, 
     }
   }
   return { hidden, changed };
+}
+
+/** @param {Connection} db @param {Scope} scope @param {string} memoryId
+ * @param {readonly DocumentCardSourceMessage[]} sources @param {string | null} excerpt */
+export function scrubMigratedReceiptCards(db, scope, memoryId, sources, excerpt) {
+  const selection = cardSelection();
+  for (const source of sources) selectAddress(db, scope, source, selection, source.messageId);
+  if (excerpt) {
+    // A card may quote a Memory's receipt without binding a Raw sentence.
+    const cards = db.prepare(`SELECT c.id FROM cairn_document_cards c JOIN cairn_document_card_memories m
+      ON (c.owner_id, c.namespace_key, c.id) = (m.owner_id, m.namespace_key, m.card_id)
+      WHERE m.owner_id = ? AND m.namespace_key = ? AND m.memory_id = ?
+      AND (instr(c.body, ?) > 0 OR instr(c.title, ?) > 0)`);
+    for (const { id } of cards.all(...scopeKey(scope), memoryId, excerpt, excerpt)) selection.cards.add(String(id));
+    const amendments = db.prepare(`SELECT a.card_id, a.amendment_id FROM cairn_document_card_amendments a
+      JOIN cairn_document_card_memories m USING (owner_id, namespace_key, card_id)
+      WHERE m.owner_id = ? AND m.namespace_key = ? AND m.memory_id = ?
+      AND (instr(a.sentence, ?) > 0 OR instr(a.quote, ?) > 0)`);
+    for (const { card_id, amendment_id } of amendments.all(...scopeKey(scope), memoryId, excerpt, excerpt)) {
+      addAmendment(selection, String(card_id), String(amendment_id));
+    }
+  }
+  if (!selection.cards.size && !selection.amendments.size) return;
+  const vectors = !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'cairn_document_card_vectors'").get();
+  const { changed } = hideSelection(db, scope, selection, "source_withheld", true, vectors, clearCardPlacement);
+  if (changed) {
+    for (const id of new Set([...selection.cards, ...selection.amendments.keys()])) {
+      eraseContextDocuments(db, scopeKey(scope)[1], id);
+    }
+    advanceCardGeneration(db, scope);
+  }
 }
 
 /** @param {Port} port @param {Index} index @param {Visibility} visibility @param {() => number} now

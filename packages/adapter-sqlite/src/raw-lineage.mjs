@@ -2,8 +2,9 @@ import { createHmac } from "node:crypto";
 import { CoreError, factHidesRow } from "@cairn-ink/core";
 import { decodeJson, readEntry, readReceipts } from "./memory-rows.mjs";
 import { decodeRawRow, rawScopeWhere, rawSessionKey, rawSessionWhere, readRawRow } from "./raw-rows.mjs";
+import { forgottenSharerReceiptDenial } from "./receipt-identity.mjs";
 import { scopeKey, sha256, validateId } from "./storage-values.mjs";
-import { readFacts } from "./suppressions.mjs";
+import { readFacts, readLegacyDenials } from "./suppressions.mjs";
 
 /** @import { RawSpanFact } from "@cairn-ink/core" */
 /** @import { CaptureMessage, Scope, SpanLineageStore } from "@cairn-ink/core/ports" */
@@ -169,11 +170,18 @@ export function createSpanLineage(port, hashSession) {
     const entry = readEntry(db, scope, memoryId);
     if (!entry) throw new CoreError("raw_lineage_unavailable");
     const receipts = readReceipts(db, scope, memoryId);
-    if (!receipts.length && entry.row.source.kind === "capture") throw new CoreError("raw_lineage_unavailable");
+    // Native capture has a bound session. Migrated captures may have no
+    // surviving receipt after the legacy delivery projection.
+    const migratedCapture = entry.legacyHash !== undefined && entry.row.source.sessionId === null;
+    if (!receipts.length && entry.row.source.kind === "capture" && !migratedCapture) {
+      throw new CoreError("raw_lineage_unavailable");
+    }
+    const denials = readLegacyDenials(db, scope);
 
     /** @type {RawSpanFact[]} */
     const spans = [];
     for (const receipt of receipts) {
+      if (denials.has(forgottenSharerReceiptDenial(receipt))) continue;
       const { client, sessionId, messageId, role } = receipt;
       if (receipt.legacyReceiptKey !== undefined && receipt.legacy?.spans) {
         for (const source of receipt.legacy.spans) {

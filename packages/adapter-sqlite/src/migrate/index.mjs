@@ -64,8 +64,8 @@ function migrationRecord(db) {
     return refuse("legacy_foreign_store");
   }
   return db.prepare(`SELECT m.migration_id, m.source_version, m.source_digest, m.checkpoint, m.attestation,
-      CASE WHEN json_valid(m.source_evidence) THEN json_remove(m.source_evidence, '$.receiptAddressRepair') END AS source_evidence,
-      CASE WHEN json_valid(m.source_evidence) THEN json_extract(m.source_evidence, '$.receiptAddressRepair') END AS receipt_address_repair,
+      CASE WHEN json_valid(m.source_evidence) THEN json_remove(m.source_evidence, '$.receiptAddressRepair', '$.forgottenReceiptRepair') END AS source_evidence,
+      CASE WHEN json_valid(m.source_evidence) THEN json_extract(m.source_evidence, '$.forgottenReceiptRepair') END AS receipt_address_repair,
       s.store_id, s.session_hash_key
     FROM cairn_migration m JOIN cairn_store s USING (singleton) WHERE singleton = 1`).get();
 }
@@ -141,6 +141,12 @@ function insertRows(db, table, tuples) {
   if (!tuples.length) return;
   const insert = db.prepare(`INSERT INTO ${table} VALUES (${tuples[0].map(() => "?").join(", ")})`);
   for (const tuple of tuples) insert.run(...tuple);
+}
+
+/** @param {Connection} db @param {Plan["forgottenReceiptAddresses"]} markers */
+function writeForgottenReceiptAddresses(db, markers) {
+  const insert = db.prepare("INSERT INTO cairn_legacy_denials VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
+  return markers.filter(marker => insert.run(...marker).changes);
 }
 
 /** @param {LegacyInput} source @param {Plan} plan @param {string} target */
@@ -231,10 +237,11 @@ function reconcileForgottenSources(db, source, sessionKey) {
  * @param {MigrationInput & { onCheckpoint?: (name: Checkpoint, migrationId: string) => void, reportCutoverEvidence?: boolean }} input
  */
 export async function migrateLegacyStore(input) {
-  const source = readMigrationInput(input);
+  let source = readMigrationInput(input);
   const { target } = source;
   if (basename(target) === BOOTSTRAP_FILENAME) refuse("legacy_unsafe_path");
-  const plan = planMigration(source);
+  let plan = planMigration(source);
+  const forgottenReceiptAddresses = plan.forgottenReceiptAddresses;
   const schema = expectedSchema();
   cleanMigrationBootstraps(target);
   if (!targetExists(target)) {
@@ -259,7 +266,17 @@ export async function migrateLegacyStore(input) {
   // Refuse unrelated or mismatched destinations before opening a writer.
   const reader = new DatabaseSync(target, { readOnly: true });
   let observed;
-  try { observed = checkRecord(migrationRecord(reader), source, plan); }
+  try {
+    const record = migrationRecord(reader);
+    checkRecord(record, source);
+    if (record?.source_evidence !== plan.evidence) {
+      // Compare against the exact projection used by older cutovers. This
+      // preserves their source attestation while repairing the stored rows.
+      source = readMigrationInput(input, { projectWithdrawals: false });
+      plan = planMigration(source);
+    }
+    observed = checkRecord(record, source, plan);
+  }
   finally { reader.close(); }
   const result = {
     migrationId: observed.migrationId, storeId: source.storeId, sourceLayout: source.physical,
@@ -280,6 +297,7 @@ export async function migrateLegacyStore(input) {
         await migrationWrite(connection, db => {
           const record = checkRecord(migrationRecord(db), source, plan);
           if (record.migrationId !== observed.migrationId || record.checkpoint !== 3) refuse("legacy_incomplete");
+          writeForgottenReceiptAddresses(db, forgottenReceiptAddresses);
           repairMigratedReceiptDenials(db);
         });
       } finally {
@@ -328,8 +346,6 @@ export async function migrateLegacyStore(input) {
         }
       }
       let proof = verify(db, source, plan, record, schema);
-      const receiptDenials = repairMigratedReceiptDenials(db);
-      if (receiptDenials.length) proof = sha256(encodeEvidence([proof, tableDigest(receiptDenials)]));
       installInspectSchema(db, source.inspect, () => {
         const { tables, evidence } = convertPlacement(db, source, record.sessionKey);
         const digests = [];
@@ -344,6 +360,11 @@ export async function migrateLegacyStore(input) {
         return evidence;
       });
       installContextReadSchema(db);
+      const receiptDenials = [
+        ...writeForgottenReceiptAddresses(db, forgottenReceiptAddresses),
+        ...repairMigratedReceiptDenials(db),
+      ];
+      if (receiptDenials.length) proof = sha256(encodeEvidence([proof, tableDigest(receiptDenials)]));
       reconcileForgottenSources(db, source, record.sessionKey);
       db.prepare("UPDATE cairn_migration SET checkpoint = 3, attestation = ?").run(proof);
       return [proof, true];

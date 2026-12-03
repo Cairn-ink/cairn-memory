@@ -1,12 +1,13 @@
 import { createHmac } from "node:crypto";
 import { compareUtf8, CoreError, factBlocksIncoming, factBody, factHidesRow, hasLegacyPassageDigest, validateSuppressionFact } from "@cairn-ink/core";
-import { decodeJson, readEntry, readReceipts, readSuppressionEpoch } from "./memory-rows.mjs";
+import { scrubMigratedReceiptCards } from "./document-cards.mjs";
+import { attestedReceiptScrubber, decodeJson, readEntry, readReceipts, readSuppressionEpoch } from "./memory-rows.mjs";
 import { legacyRawHash, opaqueSessionHash } from "./migrate/raw-privacy.mjs";
 import { rawFactPolicy } from "./raw-facts.mjs";
 import { allowsRawSession } from "./raw-lineage.mjs";
 import { denyForgottenTextSources } from "./raw-purge.mjs";
 import { readRawRow } from "./raw-rows.mjs";
-import { FORGOTTEN_RECEIPT_PREFIX, forgottenReceiptAddressDenial, legacyReceiptAddressDenial, receiptAddressDenial,
+import { FORGOTTEN_RECEIPT_PREFIX, forgottenReceiptAddressDenial, forgottenSharerReceiptDenial, legacyReceiptAddressDenial, receiptAddressDenial,
   receiptIdentityDenial, receiptIdentityKey } from "./receipt-identity.mjs";
 import { copyReceipts, digestAliases, invalidInput, scopeKey, sha256 } from "./storage-values.mjs";
 
@@ -238,27 +239,74 @@ export function readLegacyDenials(db, scope) {
     .all(...scopeKey(scope)).map(row => String(row.fingerprint)));
 }
 
-// Legacy forget deletes the source receipts but leaves scoped address hashes.
-// Join against retained coordinates to recover the equivalent native denials.
-// The original hashes also survive when no retained receipt matches them.
+/** @param {import("node:sqlite").SQLOutputValue} body
+ * @returns {import("./receipt-identity.mjs").StoredReceipt | null} */
+function decodeRepairReceipt(body) {
+  try {
+    const receipt = decodeJson(body);
+    if (receipt && typeof receipt.client === "string" && receipt.client &&
+        typeof receipt.sessionId === "string" && receipt.sessionId &&
+        typeof receipt.messageId === "string" && receipt.messageId &&
+        (receipt.role === "user" || receipt.role === "assistant")) return receipt;
+  } catch { /* A malformed stored body cannot provide receipt coordinates. */ }
+  return null;
+}
+
+/** @param {import("node:sqlite").SQLOutputValue} key */
+function repairSourceAddress(key) {
+  try {
+    const address = decodeJson(key);
+    if (Array.isArray(address) && address.length >= 3 &&
+        address.slice(0, 3).every(value => typeof value === "string" && value)) {
+      const [client, sessionId, messageId] = address;
+      return { client, sessionId, messageId };
+    }
+  } catch { /* A malformed source key cannot identify a card. */ }
+}
+
+// Older cutovers retained the excerpt on the shared receipt. Recover native
+// address denials from the scoped legacy hashes before scrubbing that evidence.
 /** @param {Connection} db */
 export function repairMigratedReceiptDenials(db) {
-  if (db.prepare(`SELECT json_extract(source_evidence, '$.receiptAddressRepair') AS repaired
+  if (db.prepare(`SELECT json_extract(source_evidence, '$.forgottenReceiptRepair') AS repaired
     FROM cairn_migration WHERE singleton = 1`).get()?.repaired === 1) return [];
-  const candidates = db.prepare(`SELECT r.owner_id, r.namespace_key, r.body FROM cairn_receipts r
+  const candidates = db.prepare(`SELECT r.owner_id, r.namespace_key, r.memory_id, r.ordinal, r.body, r.source_key,
+        r.legacy_receipt_key, i.id, i.excerpt
+      FROM cairn_receipts r LEFT JOIN cairn_inspect_receipts i USING (owner_id, namespace_key, memory_id, ordinal)
     WHERE r.legacy_receipt_key IS NOT NULL AND EXISTS (SELECT 1 FROM cairn_legacy_denials d
-      WHERE d.owner_id = r.owner_id AND d.namespace_key = r.namespace_key AND d.fingerprint GLOB 'rs1:a:*')`);
-  const legacy = db.prepare(`SELECT 1 FROM cairn_legacy_denials
+      WHERE d.owner_id = r.owner_id AND d.namespace_key = r.namespace_key AND d.fingerprint GLOB 'rs1:*')`)
+    .all().map(row => ({ row, receipt: decodeRepairReceipt(row.body) }));
+  const denied = db.prepare(`SELECT 1 FROM cairn_legacy_denials
     WHERE owner_id = ? AND namespace_key = ? AND fingerprint = ?`);
   const insert = db.prepare(`INSERT INTO cairn_legacy_denials VALUES (?, ?, ?) ON CONFLICT DO NOTHING`);
   const added = [];
-  for (const { owner_id, namespace_key, body } of candidates.iterate()) {
-    const receipt = /** @type {StoredReceipt} */ (decodeJson(body));
-    if (!legacy.get(owner_id, namespace_key, legacyReceiptAddressDenial(receipt))) continue;
-    const marker = [owner_id, namespace_key, receiptAddressDenial(receipt)];
+  // Write all the address markers first so matching another role also withholds.
+  for (const { row: { owner_id, namespace_key }, receipt } of candidates) {
+    if (!receipt || !denied.get(owner_id, namespace_key, legacyReceiptAddressDenial(receipt))) continue;
+    const marker = [owner_id, namespace_key, forgottenSharerReceiptDenial(receipt)];
     if (insert.run(...marker).changes) added.push(marker);
   }
-  db.exec(`UPDATE cairn_migration SET source_evidence = json_set(source_evidence, '$.receiptAddressRepair', 1)
+  const scrub = attestedReceiptScrubber(db);
+  for (const { row: { owner_id, namespace_key, memory_id, ordinal, id, excerpt, legacy_receipt_key, source_key }, receipt } of candidates) {
+    const keys = [String(owner_id), String(namespace_key)];
+    const addressDenied = receipt && denied.get(...keys, forgottenSharerReceiptDenial(receipt));
+    const identityDenied = denied.get(...keys, "rs1:i:" + legacy_receipt_key);
+    if (receipt && !addressDenied && !identityDenied) continue;
+    const scope = { owner: keys[0], namespace: decodeJson(namespace_key) };
+    const address = receipt ?? repairSourceAddress(source_key);
+    const sources = address ? [address] : [];
+    if (receipt && Array.isArray(receipt.legacy?.spans)) {
+      for (const span of receipt.legacy.spans) {
+        if (typeof span?.sessionId === "string") sources.push({ ...receipt, sessionId: span.sessionId });
+      }
+    }
+    const plaintext = excerpt ?? receipt?.legacy?.excerpt;
+    scrubMigratedReceiptCards(db, scope, String(memory_id), sources, typeof plaintext === "string" ? plaintext : null);
+    // An unreadable body has no trustworthy role. Remove that receipt and its
+    // inspect row without generating a potentially unrelated address denial.
+    scrub(keys, memory_id, ordinal, id, !receipt || !addressDenied);
+  }
+  db.exec(`UPDATE cairn_migration SET source_evidence = json_set(source_evidence, '$.forgottenReceiptRepair', 1)
     WHERE singleton = 1`);
   return added;
 }
@@ -299,7 +347,7 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
 
   /** @param {Receipt} receipt @param {string} [key] @param {string} [legacyKey] */
   function hasReceiptDenial(receipt, key, legacyKey) {
-    return legacy.has(receiptAddressDenial(receipt)) ||
+    return legacy.has(forgottenSharerReceiptDenial(receipt)) || legacy.has(receiptAddressDenial(receipt)) ||
       (key !== undefined && (legacy.has(receiptIdentityDenial(key)) || legacy.has("rs1:i:" + key))) ||
       blocksReceipts([{ ...receipt, legacyReceiptKey: legacyKey }]);
   }

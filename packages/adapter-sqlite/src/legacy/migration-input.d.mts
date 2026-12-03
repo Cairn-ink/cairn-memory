@@ -34,6 +34,7 @@ export interface LegacyInput {
   checkSource(): void;
   withheldReceipts: number;
   hiddenReceiptIds: Array<[{ownerId: string; scope: string; projectId: string | null}, string]>;
+  forgottenReceiptAddresses: Array<NamespaceRow & { fingerprint: string }>;
   inspect: {
     cursorSecret: string;
     receiptPositions: Map<string, number>;
@@ -94,7 +95,7 @@ export interface LegacyInput {
   } | null;
   dropped: Record<string, number>;
 }
-export function readMigrationInput(input: MigrationInput): LegacyInput;
+export function readMigrationInput(input: MigrationInput, options?: { projectWithdrawals?: boolean }): LegacyInput;
 export class LegacyRefusal extends Error { readonly code: string }
 export function legacyIdentifier(value: string): string;
 export function refuse(code: string): never;
