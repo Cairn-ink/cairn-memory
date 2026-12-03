@@ -15,9 +15,9 @@ import { markSessionStart, hasSessionStart, readSessionStartAttempt, sessionStar
 import { sourceBudget, openWorkerSource, qualifySource, sourceSize, completeBoundary, cursorSource, verifyCursorSource } from './capture-source.mjs';
 import { advanceCapture } from './capture-progress.mjs';
 
-async function openBoundAdapter(binding) {
+async function openBoundAdapter(binding, operation) {
   const { captureAdapter } = await import('./capture-slot.mjs');
-  return captureAdapter(binding);
+  return captureAdapter(binding, operation);
 }
 
 async function sourcePresent(binding, path, allowMissing) {
@@ -73,7 +73,7 @@ async function capture(binding, legacy, input, operation) {
   const options = { authority: binding.authority, stateRoot: join(legacy, 'state'), identityKeyPath: join(legacy, 'identity.key') };
   const identity = await loadIdentity(options, context, operation);
   try {
-    const runtime = await openBoundAdapter(binding);
+    const runtime = await openBoundAdapter(binding, operation);
     try { runtime.check(identity.wireSessionId); }
     catch (error) {
       if (claudeStart && error.code === 'storage_busy') {
@@ -143,6 +143,10 @@ async function capture(binding, legacy, input, operation) {
               } catch { /* The durable Raw finish still owns cursor advancement. */ }
             }
             return result;
+          }).catch(error => {
+            operation.check();
+            if (['storage_busy', 'commit_outcome_unknown'].includes(error?.code)) return { status: 'busy' };
+            throw error;
           }) });
       } finally { await opened.close(); }
     }, { signal: operation.signal });
@@ -159,6 +163,7 @@ export async function runBoundCapture(input, signal) {
   if (signal.aborted) cancel();
   const timer = setTimeout(cancel, 153000);
   const operation = { signal: controller.signal, remaining: () => Math.max(0, Math.floor(end - performance.now())),
+    delay: ms => new Promise(resolve => setTimeout(resolve, ms)),
     check() { if (controller.signal.aborted || performance.now() >= end - 2000) fault(signal.aborted ? 'cancelled' : 'work_limit'); } };
   try {
     return await withCaptureBinding(input.directory, input.executable, operation.signal,
