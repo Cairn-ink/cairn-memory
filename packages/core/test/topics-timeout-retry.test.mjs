@@ -99,16 +99,16 @@ for (const kind of ['memory', 'card']) {
     assert.deepEqual(result.placed, [{ [kind === 'memory' ? 'memoryId' : 'cardId']: f.id, topicIds: [] }]);
     assert.equal(f.calls, 2);
     assert.deepEqual((await f.state()).outcomes, [{ id: f.id, memberships: [] }]);
+    assert.deepEqual(await f.run(), result);
+    assert.equal(f.calls, 3);
+    assert.deepEqual(await f.run(), idle);
+    f.advance(retryAfterMs + 1);
     if (kind === 'memory') {
-      f.advance(retryAfterMs + 1);
       assert.deepEqual(await f.run(), idle);
-      assert.equal(f.calls, 2);
-    } else {
-      const next = await f.run();
-      assert.deepEqual(next, idle);
-      f.advance(retryAfterMs + 1);
-      assert.equal((await f.run()).status, 'applied');
       assert.equal(f.calls, 3);
+    } else {
+      assert.equal((await f.run()).status, 'applied');
+      assert.equal(f.calls, 4);
     }
   });
 
