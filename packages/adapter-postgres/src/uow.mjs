@@ -1,17 +1,19 @@
 import { assertOutsideHostWriteHook } from "../../core/src/service/entry.mjs";
 import { CoreError } from "../../core/src/index.mjs";
+import { attachSaveVisibility } from "../../core/src/privacy/withholds.mjs";
 import { toPostgresError } from "./errors.mjs";
 import { isReadStatement } from "./read-only.mjs";
 import { LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT, LOCK_TIMEOUT, READ_BEGIN, READ_START_BATCH, WRITE_START_BATCH } from "./statement-batches.mjs";
 
 /** @import { OwnerId, Tx, UnitOfWork, UnitOfWorkOptions } from "../../core/src/index.mjs" */
 /** @import { Connection, ConnectionSource } from "./driver.mjs" */
-/** @import { VisibilityFactsCache } from "./memory-visibility.mjs" */
+/** @import { PreparedVisibilityFacts, VisibilityFactsCache } from "./memory-visibility.mjs" */
 /** @import { RawFingerprintMemo } from "./raw-text-fingerprints.mjs" */
 /** @typedef {{ connection: Connection, pending: Set<Promise<unknown>>, operationTail?: Promise<unknown>,
  * failure?: CoreError, statementFailure?: CoreError, refusedImportDenialFailure?: CoreError,
  * importDenialIneligibleNamespaces?: Set<string | null>, pauseLock: boolean, indexStart?: bigint,
- * visibilityFacts?: VisibilityFactsCache, forgetFingerprints?: RawFingerprintMemo }} Run */
+ * visibilityFacts?: VisibilityFactsCache, preparedVisibilityFacts: PreparedVisibilityFacts,
+ * forgetFingerprints?: RawFingerprintMemo }} Run */
 
 // Match the hosted service so both implementations serialize on the same locks.
 const PAUSE_LOCK_KEY = "hashtextextended('cairn:memory-pause:' || $1, 0)";
@@ -194,6 +196,7 @@ export function createPostgresUnitOfWork(source) {
         connection, pending: new Set(), pauseLock: pauseLock === true,
         // Only repeatable-read, read-only runs can reuse their statement's facts.
         visibilityFacts: readOnly ? new Map() : undefined,
+        preparedVisibilityFacts: new Map(),
       };
       let committed = false;
       let sharedPauseHeld = false;
@@ -220,7 +223,7 @@ export function createPostgresUnitOfWork(source) {
             await connection.query(OWNER_LOCK, [owner]);
           }
 
-          const tx = Object.freeze({ owner, readOnly, __adapter: undefined });
+          const tx = Object.freeze(attachSaveVisibility({ owner, readOnly, __adapter: undefined }));
           liveRuns.set(tx, state);
           try {
             result = await fn(tx);
@@ -232,6 +235,7 @@ export function createPostgresUnitOfWork(source) {
             liveRuns.delete(tx);
             await Promise.allSettled(state.pending);
             state.visibilityFacts?.clear();
+            state.preparedVisibilityFacts.clear();
             if (state.failure) {
               const refusal = callbackFailure.error;
               // A failure after inserting a denial must roll back. The refused-import

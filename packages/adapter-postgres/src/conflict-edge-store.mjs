@@ -1,6 +1,7 @@
 import { canonicalPair, compareUtf8 } from "../../core/src/index.mjs";
 import { copyArray, guardOwner, inputText, invalid, namespaceKey, writeTime } from "./memory-input.mjs";
 import { advanceIndex, readRevisionNumber, timestampUs } from "./memory-rows.mjs";
+import { visibilityFactReader } from "./memory-visibility.mjs";
 import { readRelationBatches } from "./relation-read.mjs";
 import { runOperation } from "./uow.mjs";
 
@@ -19,11 +20,12 @@ export function createPostgresConflictEdgeStore({ allowNonNullNamespace = false,
     /** @type {Map<string, ConflictEdge[]>} */
     const result = new Map(copyArray(ids).map(id => [inputText(id), []]));
     if (!result.size) return result;
-    return runOperation(tx, async (query) => {
+    return runOperation(tx, async (query, run) => {
       const batches = readRelationBatches(query, tx.owner, ns, [...result.keys()],
         `SELECT left_memory_id AS left_id, right_memory_id AS right_id, left_revision, right_revision, relation, source
         FROM memory_conflicts WHERE user_id = $1
-          AND (left_memory_id = ANY($3::text[]) OR right_memory_id = ANY($3::text[]))`, true, hashSessionKey);
+          AND (left_memory_id = ANY($3::text[]) OR right_memory_id = ANY($3::text[]))`, true, hashSessionKey,
+      visibilityFactReader(tx, run));
       for await (const { requested, edges, visible } of batches) {
         for (const { left_id, right_id, left_revision, right_revision, relation, source } of edges) {
           const left = visible.get(left_id);
