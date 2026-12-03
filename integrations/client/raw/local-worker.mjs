@@ -3,7 +3,7 @@ import { readConfigurationSnapshot } from '../../../adapters/local/configuration
 import { localAuthorityInput } from '../../../core/local-authority-input.mjs';
 import { stateLock } from '../state-lock.mjs';
 import { workerOptions, workerContext, workerOperation, summary, fault } from './local-worker-input.mjs';
-import { loadIdentity, bindRoot, readSession, initializeSession } from './local-worker-state.mjs';
+import { loadIdentity, bindRoot, readSession, initializeSession, clearLegacyRecordLimitBlock, readRecordLimitCount } from './local-worker-state.mjs';
 import { runProgress } from './local-worker-progress.mjs';
 import { sourceBudget, openWorkerSource, qualifySource, sourceSize, completeBoundary, cursorSource, verifyCursorSource, sourceReason } from './local-worker-source.mjs';
 import { checkHostPermission } from './local-host-permission.mjs';
@@ -18,7 +18,7 @@ export function trackWorkerHostOperation(options,operation,observeStart) {
 export function createLocalRawWorker(value) {
   const options = workerOptions(value);
   async function execute(value, callOptions, initialize, mark = false) {
-    let operation, identity, opened, cursor, bytes;
+    let operation, identity, opened, cursor, bytes, skippedOverLimitRecords = 0;
     try {
       const context = workerContext(value,options.authority.client,initialize);
       operation = workerOperation(callOptions); operation.check();
@@ -55,10 +55,11 @@ export function createLocalRawWorker(value) {
           throw error;
         }
         cursor = await readSession(identity,options.authority.client);
+        if (cursor) skippedOverLimitRecords = await readRecordLimitCount(identity,cursor);
         if (mark) {
           if (options.authority.client !== 'claude-code') fault('invalid_input');
           if (!cursor) await markSessionStart(identity,context);
-          return summary('ready','initialized',cursor);
+          return summary('ready','initialized',cursor,{ skippedOverLimitRecords });
         }
         let fromStart = false;
         if (!initialize && !cursor) {
@@ -78,9 +79,10 @@ export function createLocalRawWorker(value) {
           await qualifySource(options,context,opened,operation);
           if (cursor) {
             await verifyCursorSource(identity,opened,cursor); operation.check();
-            if (initialize) return cursor.blockedReason ? summary('blocked',cursor.blockedReason,cursor)
-              : summary('ready',cursor.selection.awaitingUserBoundary ? 'awaiting_user_boundary' : null,cursor);
-            return await runProgress({ options,identity,context,opened,cursor,operation,bytes });
+            try { cursor = await clearLegacyRecordLimitBlock(identity,cursor); } catch { fault('state_invalid'); }
+            if (initialize) return cursor.blockedReason ? summary('blocked',cursor.blockedReason,cursor,{ skippedOverLimitRecords })
+              : summary('ready',cursor.selection.awaitingUserBoundary ? 'awaiting_user_boundary' : null,cursor,{ skippedOverLimitRecords });
+            return await runProgress({ options,identity,context,opened,cursor,operation,bytes,skippedOverLimitRecords });
           }
           const size = await sourceSize(opened);
           if (context.start === 'eof' && !(await completeBoundary(opened,size))) return summary('waiting','partial_record');
@@ -99,7 +101,7 @@ export function createLocalRawWorker(value) {
     } catch (error) {
       let reason = error.message === 'state_busy' ? 'state_busy' : error.reason ?? 'state_invalid';
       try { operation?.check(); } catch (stopped) { reason = stopped.reason; }
-      return summary(reason === 'state_busy' ? 'busy' : 'blocked',reason,cursor);
+      return summary(reason === 'state_busy' ? 'busy' : 'blocked',reason,cursor,{ skippedOverLimitRecords });
     } finally {
       try { await opened?.close(); }
       finally { identity?.key.fill(0); operation?.close(); }

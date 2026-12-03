@@ -1,11 +1,12 @@
 import { createLocalCaptureTransport } from './local-transport.mjs';
-import { prepareRawRecord, verifyRawRecordSource } from './message.mjs';
+import { prepareRawRecord, rawRecordSourceIdentity, verifyRawRecordSource } from './message.mjs';
 import { planRawBatch, restoreRawBatch } from './planner.mjs';
 import { scanRawRecordRanges } from './bounds.mjs';
 import { classifyRawAcknowledgement } from './protocol.mjs';
 import { fault, integer, summary } from './local-worker-input.mjs';
-import { validateCursor, writeCursor } from './local-worker-state.mjs';
-import { RECORD_LIMIT, openWorkerSource, producerInput, producerOptions, sourceSize, verifyCursorSource, anchor, sourceReason } from './local-worker-source.mjs';
+import { markRecordLimitBlock, noteRecordLimitSkip, validateCursor, writeCursor } from './local-worker-state.mjs';
+import { RECORD_LIMIT, openWorkerSource, producerInput, producerOptions, sourceSize, verifyCursorSource, anchor, sourceReason,
+  sourceSnapshot, delimitRecord } from './local-worker-source.mjs';
 
 const clone = value => structuredClone(value);
 const DISPATCH_LIMIT = 32;
@@ -25,9 +26,10 @@ function timestamp(previous = 0) {
 }
 
 // The caller owns the per-session lock and source handle for this entire run.
-export async function runProgress({ options,identity,context,opened,cursor,operation,bytes }) {
-  const initialOffset = cursor.offset, counts = { completedRecords:0,completedParts:0,dispatchedParts:0,savedParts:0,skippedParts:0 };
-  let scan, scanStart, scanEnd, selected, binding, range, batch, recovery = false, persistenceFault = false, retried = false;
+export async function runProgress({ options,identity,context,opened,cursor,operation,bytes,skippedOverLimitRecords = 0 }) {
+  const initialOffset = cursor.offset;
+  const counts = { completedRecords:0,completedParts:0,dispatchedParts:0,savedParts:0,skippedParts:0,skippedOverLimitRecords };
+  let scan, scanEnd, scanSnapshot, selected, binding, range, batch, recovery = false, persistenceFault = false, retried = false;
   const finish = (status,reason,remainingWork = false) => summary(status,reason,cursor,
     { ...counts,bytesAdvanced:cursor.offset-initialOffset,remainingWork });
   const persist = async next => {
@@ -41,19 +43,38 @@ export async function runProgress({ options,identity,context,opened,cursor,opera
   const block = async reason => {
     const next = clone(cursor); next.blockedReason = reason;
     if (next.pending?.attempts > 0) next.pending.state = 'blocked';
+    if (reason === 'record_limit') {
+      try { await markRecordLimitBlock(identity,cursor); }
+      catch { return finish('blocked','state_invalid',true); }
+    }
     await persist(next); return finish('blocked',reason,true);
   };
-  const prove = async (expected, end) => {
+  const prove = async (expected, end, checkRevision = false) => {
     let fresh;
     try {
       operation.check(); fresh = await openWorkerSource(context,operation,bytes);
       await verifyCursorSource(identity,fresh,cursor);
+      const revision = checkRevision ? (await sourceSnapshot(identity,fresh)).revision : null;
       await verifyRawRecordSource({ ...binding,source:fresh.source },producerOptions(identity,operation),expected);
       const result = end === cursor.offset ? cursor.source.anchor : await anchor(identity,fresh,end);
+      if (checkRevision && (await sourceSnapshot(identity,fresh)).revision !== revision) fault('work_limit');
       operation.check(); return result;
     } finally { await fresh?.close(); }
   };
-  const availableProof = () => bytes.remaining >= range.end-range.start+(options.authority.client === 'codex' ? 65537 : 0)+8192;
+  const proofOverhead = (options.authority.client === 'codex' ? 65537 : 0)+8192;
+  const availableProof = () => bytes.remaining >= range.end-range.start+proofOverhead;
+  const advanceExcluded = async (sourceAnchor, selection) => {
+    const next = clone(cursor);
+    next.offset = range.end; next.source.anchor = sourceAnchor; next.selection = selection;
+    await persist(next); counts.completedRecords++;
+  };
+  const waitForBudget = () => finish('waiting','work_limit',true);
+  const blockAtRecordLimit = async () => {
+    if ((await sourceSnapshot(identity,opened)).revision !== scanSnapshot.revision) return waitForBudget();
+    operation.check(); return await block('record_limit');
+  };
+  // A fresh hook at the initial offset would repeat the same preflight reads.
+  const outOfBudget = () => cursor.offset === initialOffset ? blockAtRecordLimit() : waitForBudget();
   try {
     if (cursor.blockedReason) return finish('blocked',cursor.blockedReason,true);
     while (counts.completedRecords < 64 && counts.dispatchedParts < DISPATCH_LIMIT) {
@@ -74,31 +95,48 @@ export async function runProgress({ options,identity,context,opened,cursor,opera
           batch = await restoreRawBatch({ message:selected.message,projectId:project(options),pending });
         } else {
           if (!scan) {
-            scanStart = cursor.offset;
-            scanEnd = Math.min(await sourceSize(opened),scanStart+RECORD_LIMIT);
+            scanSnapshot = await sourceSnapshot(identity,opened);
+            scanEnd = cursor.offset+Math.min(scanSnapshot.size-cursor.offset,RECORD_LIMIT);
             const { limits,signal } = producerOptions(identity,operation);
-            scan = scanRawRecordRanges({ source:opened.source,start:scanStart,end:scanEnd },{ limits,signal });
+            scan = scanRawRecordRanges({ source:opened.source,start:cursor.offset,end:scanEnd },{ limits,signal });
           }
-          let record;
-          try { record = await scan.next(); }
-          catch (error) {
-            if (error.code === 'raw_source_incomplete') {
-              const actualEnd = await sourceSize(opened);
-              if (scanEnd < actualEnd) return cursor.offset === scanStart ? await block('record_limit') : finish('waiting','work_limit',true);
-              return finish('waiting','partial_record',true);
-            }
-            throw error;
+          try {
+            const record = await scan.next();
+            if (record.done) break;
+            range = record.value;
+          } catch (error) {
+            if (error.code !== 'raw_source_incomplete') throw error;
+            scan = undefined;
+            const { end,reason } = await delimitRecord(opened,scanEnd,bytes);
+            if (reason === 'work_limit') return await outOfBudget();
+            if (reason === 'partial_record') return end-cursor.offset > RECORD_LIMIT
+              ? await blockAtRecordLimit() : finish('waiting','partial_record',true);
+            range = { start:cursor.offset,end };
           }
-          if (record.done) break;
-          range = record.value;
-          if (range.start !== cursor.offset || range.end-range.start > RECORD_LIMIT) return await block('record_limit');
+          if (range.start !== cursor.offset) fault('source_changed');
           binding = producerInput(options,identity,context,opened.source,range,cursor.issuedOrdinal+1,cursor.selection);
+          if (range.end-range.start > RECORD_LIMIT) {
+            const next = clone(cursor);
+            next.offset = range.end;
+            // An opaque row may have started a Cairn skill turn.
+            next.selection = options.authority.client === 'claude-code' ? { ownSkillTurn:true,awaitingUserBoundary:true } : {};
+            try {
+              const expected = await rawRecordSourceIdentity(binding,producerOptions(identity,operation));
+              next.source.anchor = await prove(expected,range.end,true);
+            } catch (error) {
+              if (!bytes.exhausted) throw error;
+              return await outOfBudget();
+            }
+            await persist(next); counts.completedRecords++;
+            counts.skippedOverLimitRecords = await noteRecordLimitSkip(identity,cursor,counts.skippedOverLimitRecords);
+            continue;
+          }
           selected = await prepareRawRecord(binding,producerOptions(identity,operation));
           if (selected.disposition === 'excluded') {
             if (!availableProof()) return finish('waiting','work_limit',true);
-            const next = clone(cursor), sourceAnchor = await prove(selected.sourceIdentity,range.end);
-            next.offset = range.end; next.source.anchor = sourceAnchor; next.selection = afterSelection(options,cursor,selected);
-            await persist(next); counts.completedRecords++; selected = undefined; continue;
+            const sourceAnchor = await prove(selected.sourceIdentity,range.end);
+            await advanceExcluded(sourceAnchor,afterSelection(options,cursor,selected));
+            selected = undefined; continue;
           }
           batch = await planRawBatch({ message:selected.message,projectId:project(options),position:{ index:0,start:0 } });
           const next = clone(cursor); next.issuedOrdinal++; next.pending = preparedPending(batch.pending);
@@ -184,7 +222,6 @@ export async function runProgress({ options,identity,context,opened,cursor,opera
       }
       return finish('waiting',reason,true);
     }
-    if (error.code === 'raw_source_resource_limit') reason = 'record_limit';
     return await block(reason);
   } finally { await selected?.message?.close(); await scan?.return(); }
 }

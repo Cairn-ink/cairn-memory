@@ -5,16 +5,17 @@ import { segmentText } from "../capture/segments.mjs";
 import { detach, identifier, isWellFormedText, validateDenseArray, validateObject } from "../capture/validate.mjs";
 import { CoreError, isErrorCode } from "../errors.mjs";
 import { plainExtractionSpec, validatePlainCandidates } from "../extraction/extraction.mjs";
+import { decideWrite } from "../memory-policy/index.mjs";
 import { fingerprintMemoryPassages } from "../privacy/fingerprint.mjs";
 import { hasLegacyPassageDigest, legacyPassageMatcher } from "../privacy/legacy-passages.mjs";
 import { redactCore } from "../privacy/redact.mjs";
-import { cleanContent, normalizeForHash, prepareCoreText } from "../privacy/text.mjs";
+import { cleanContent, normalizeForHash, prepareCoreText, maskMemoryText, prepareMemoryText } from "../privacy/text.mjs";
 import { passageWithholding, requiresLegacyMacDomain, withholdsAnyPassage } from "../privacy/withholds.mjs";
 import { RAW_MESSAGE_MAX_UNITS } from "../routing/card.mjs";
 import { captureDocumentSteps } from "./capture-documents.mjs";
 import { entry, entryError, scopeOf, isHostWriteHookFailure, writeHookResult } from "./entry.mjs";
 import { pauseResult } from "./pause.mjs";
-import { prepareWriteText, validWriteEmbedding } from "./writes.mjs";
+import { prepareMaskedWrite, validWriteEmbedding } from "./writes.mjs";
 
 /** @import {CaptureKey, CaptureMessage, FinishItem, FinishResult, RetainedDigester, Tx} from "../ports/index.d.ts" */
 /** @import {CallOptions, Scope} from "../ports/common.d.ts" */
@@ -97,8 +98,15 @@ export function captureTextWithholding(passages, scope, { failClosed = true } = 
  * @param {readonly RetainedDigester[] | undefined} digesters
  */
 async function retainedSourceEvidence(sources, key, digesters) {
-  return digesters?.length ? Promise.all(sources.map(({ message, originalContent }) =>
-    fingerprintMemoryPassages(originalContent, message.content, key, undefined, digesters))) : null;
+  return digesters?.length ? Promise.all(sources.map(source => sourceFingerprints(source, key, digesters))) : null;
+}
+
+/** @param {CaptureSource} source @param {FingerprintKey | null} key @param {readonly RetainedDigester[]} [digesters] */
+async function sourceFingerprints({ message, originalContent }, key, digesters) {
+  const masked = maskMemoryText(message.content);
+  const original = await fingerprintMemoryPassages(originalContent, message.content, key, undefined, digesters);
+  if (masked === message.content) return original;
+  return [...original, ...await fingerprintMemoryPassages(masked, masked, key, undefined, digesters)];
 }
 
 /**
@@ -115,13 +123,15 @@ async function filterScopedCaptureSources(scope, sources, positions, passages, p
   if (!matches) return positions;
   const textFacts = preparedEvidence && passages.map(({ fact }) => fact);
   const allowed = await Promise.all(positions.map(async index => {
-    const { message, originalContent } = sources[index];
+    const source = sources[index];
+    const { message, originalContent } = source;
+    const masked = maskMemoryText(message.content);
     if (preparedEvidence && textFacts) {
-      if (legacyWithholds?.(originalContent)) return false;
+      if (legacyWithholds?.(originalContent) || (masked !== message.content && legacyWithholds?.(masked))) return false;
       const retained = preparedEvidence[index];
       let evidence = retained;
       if (refreshKey) {
-        const current = await fingerprintMemoryPassages(originalContent, message.content, refreshKey);
+        const current = await sourceFingerprints(source, refreshKey);
         // Spelling order is independent of the key. Reuse the retained evidence for each spelling.
         evidence = current.map((passage, position) => {
           const { digests, retainedShingles } = retained[position];
@@ -132,7 +142,8 @@ async function filterScopedCaptureSources(scope, sources, positions, passages, p
       return !withholdsAnyPassage(evidence, textFacts);
     }
     return !legacyKeyUnavailable && (!message.content ||
-      !await matches(originalContent, message.content, refreshKey ?? preparedKey));
+      (!await matches(originalContent, message.content, refreshKey ?? preparedKey) &&
+        (masked === message.content || !await matches(masked, masked, refreshKey ?? preparedKey))));
   }));
   return positions.filter((_, index) => allowed[index]);
 }
@@ -306,7 +317,7 @@ function mergeExtraction(outputs, requests, diagnostics, validate) {
   for (const [index, { policy, sourceIndices }] of requests.entries()) {
     for (const candidate of hostedCandidates(outputs[index], policy, diagnostics, validate)) {
       const indices = candidate.sourceIndices.map(source => sourceIndices[source]);
-      const key = JSON.stringify([normalizeForHash(candidate.content), [...indices].sort((a, b) => a - b)]);
+      const key = JSON.stringify([normalizeForHash(prepareCoreText(candidate.rawContent)), [...indices].sort((a, b) => a - b)]);
       if (!merged.has(key)) merged.set(key, { ...candidate, sourceIndices: indices });
     }
   }
@@ -324,17 +335,18 @@ function mergeExtraction(outputs, requests, diagnostics, validate) {
 function prepareCaptureCandidates(candidates, messages, { client, sessionId }, fingerprintKey, clock, digesters) {
   return Promise.all(candidates.map(async candidate => {
     const { rawContent: raw, kind, confidence } = candidate;
-    const content = prepareCoreText(raw);
-    if (!content || content === "[REDACTED]" || content.length > 600) throw new CoreError("invalid_model_output");
-    const { query: { textHash, digests }, passages } =
-      await prepareWriteText(raw, content, fingerprintKey, text => clock.sha256Hex(text), digesters);
+    const content = prepareMemoryText(candidate.content);
+    const historical = prepareCoreText(raw);
+    if (!content || historical === "[REDACTED]" || historical.length > 600) throw new CoreError("invalid_model_output");
+    const { query: { textHash, digests }, passages, before } =
+      await prepareMaskedWrite(raw, content, fingerprintKey, text => clock.sha256Hex(text), digesters);
     const receipts = candidate.sourceIndices.map(index => {
       const { id: messageId, role, occurredAtMs } = messages[index];
       return { client, sessionId, messageId, role, occurredAtMs };
     });
     const times = receipts.map(receipt => receipt.occurredAtMs).filter(time => time !== null);
     const sourceTime = times.length ? { createdAtMs: Math.min(Math.max(0, ...times), clock.nowMs()) } : {};
-    return { item: { content, kind, confidence, textHash, ...(digests && { digests }), receipts, ...sourceTime }, raw, passages };
+    return { item: { content, kind, confidence, textHash, ...(digests && { digests }), receipts, ...sourceTime }, raw, passages, before };
   }));
 }
 
@@ -355,7 +367,7 @@ function filterCaptureCandidates(candidates, snapshot, scope, excludedSources) {
   }
   const legacyWithholds = legacyPassageMatcher(scope, facts);
   return candidates.filter(candidate => {
-    if (!legacyWithholds?.(candidate.raw) && !withholdsAnyPassage(candidate.passages, facts)) return true;
+    if (!legacyWithholds?.(candidate.raw) && !legacyWithholds?.(candidate.item.content) && !withholdsAnyPassage(candidate.passages, facts)) return true;
     for (const { messageId } of candidate.item.receipts) excludedSources.add(messageId);
     return false;
   });
@@ -401,11 +413,11 @@ async function embedCaptureCandidates(prepared, owner, { storage, gate, embedder
       check();
     }
     for (let index = 0; index < current.survivors.length; index++) {
-      const { item, raw, passages } = current.survivors[index];
+      const { item, raw, passages, before } = current.survivors[index];
       const vector = Array.isArray(vectors) && vectors.length <= current.survivors.length ? vectors[index] : undefined;
       const embedding = validWriteEmbedding(vector, dimensions) ? { model, vector } : null;
       if (storage.capabilities.embeddingRequiredOnInsert && embedding === null) throw new CoreError("embedding_failed");
-      embedded.push({ item: { ...item, embedding }, raw, passages });
+      embedded.push({ item: { ...item, embedding }, raw, passages, before });
     }
   }
   return embedded;
@@ -962,6 +974,20 @@ export function captureMethods(deps) {
             if (writeKey?.id !== fingerprintKey?.id) return abandonKeyMismatch(tx);
           }
           const allowedCandidates = filterCaptureCandidates(embedded, snapshot, scope, excludedSources);
+          const source = /** @type {const} */ ({ kind: "capture", client, sessionId });
+          // Finish checks the masked query. Historical matches are used only for denial.
+          const originals = allowedCandidates.flatMap(candidate => candidate.before ? [{ candidate, query: candidate.before }] : []);
+          const denied = new Set();
+          if (originals.length) {
+            const policy = await storage.memories.readWritePolicy(tx, scope,
+              originals.map(({ query }) => query), source, "full");
+            if (policy.blockedSession) throw new CoreError("suppressed");
+            for (const [position, { candidate }] of originals.entries()) {
+              if (decideWrite(policy, position).status !== "suppressed") continue;
+              denied.add(candidate);
+              for (const { messageId } of candidate.item.receipts) excludedSources.add(messageId);
+            }
+          }
 
           // Source checks need the same unprojected text facts as admission.
           const sourcePassages = await readSourcePassages(tx, stillCurrent);
@@ -975,8 +1001,8 @@ export function captureMethods(deps) {
           // Every allowed position passed sourceUnchanged, so its admitted copy equals the stored content.
           const allowedMessages = allowedPositions.map(position => admittedMessages[position]);
           const allowedIds = new Set(allowedMessages.map(({ id }) => id));
-          const items = allowedCandidates.map(({ item }) => item).filter(({ receipts }) =>
-            receipts.every(({ messageId }) => allowedIds.has(messageId)));
+          const items = allowedCandidates.filter(candidate => !denied.has(candidate) &&
+            candidate.item.receipts.every(({ messageId }) => allowedIds.has(messageId))).map(({ item }) => item);
           checkCaptureAbort(signal, deadline);
           const result = await finish(tx, items);
           const rawMessages = allowedMessages.filter(({ id }) => !excludedSources.has(id));
