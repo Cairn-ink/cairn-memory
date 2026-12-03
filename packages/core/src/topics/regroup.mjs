@@ -2,10 +2,11 @@ import { callBuiltModel, emitDiagnostic, MIN_CONTEXT_WINDOW } from '../capture/m
 import { countTokens, MODEL_INPUT_TOKENS } from '../capture/request-size.mjs';
 import { validateDenseArray, validateObject } from '../capture/validate.mjs';
 import { CoreError, isCoreError } from '../errors.mjs';
+import { sha256Hex } from '../privacy/fingerprint.mjs';
 import { REGROUP_TOPICS_PROMPT } from './generated/regroup-prompt.mjs';
 import {
-  MAX_ISLANDS, MAX_NAME_TOPICS, MAX_PARENTS, protectedParents, regroupCandidates, regroupMode, regroupTargets,
-  validateRegroupProposal,
+  MAX_ISLANDS, MAX_NAME_TOPICS, MAX_PARENTS, fullRegroupCandidates, protectedParents, protectedTargets,
+  regroupCandidates, regroupMode, regroupTargets, repairableIslandNames, validateRegroupProposal,
 } from './regroup-plan.mjs';
 
 /** @import { BuiltModelRequest } from '../capture/model-call.mjs' */
@@ -16,6 +17,9 @@ const MAX_OUTPUT_TOKENS = 2048;
 const MAX_TITLE_POINTS = 80;
 const OUTPUT_NAME_RESERVE = 64;
 const REQUEST_FRAMING_TOKENS = 32;
+
+/** @type {WeakMap<RegroupOptions['placement'], Map<string, { joined: Set<string>; stalled?: string }>>} */
+const scopedOffers = new WeakMap();
 
 /** @param {Iterable<string>} texts */
 export function regroupNameLanguage(texts) {
@@ -60,6 +64,7 @@ function expandOutput(raw, join, topicCount) {
 function regroupRequest(model, snapshot, mode, candidates, allowNewIsland, nameLanguage, deadline) {
   const existing = (mode === 'join' ? regroupTargets(snapshot) : snapshot.islands)
     .map((island, index) => ({ ...island, alias: 'i' + index.toString(36) }));
+  const repairIds = new Set(mode === 'full' ? repairableIslandNames(snapshot).map(({ id }) => id) : []);
   const names = (/** @type {string | null} */ title) => title === null ? null : [...title].slice(0, MAX_TITLE_POINTS).join('');
   const topics = candidates.map(({ id, title, members }, index) =>
     ({ id: 't' + index.toString(36), title: names(title), members }));
@@ -68,15 +73,28 @@ function regroupRequest(model, snapshot, mode, candidates, allowNewIsland, nameL
   const system = REGROUP_TOPICS_PROMPT;
   const schemaName = 'cairn_regroup';
 
-  /** @param {number} size */
-  const build = size => {
+  /** @param {number} size @param {number} islandLimit */
+  const build = (size, islandLimit) => {
     const sent = topics.slice(0, size);
     const coveredTopicIds = candidates.slice(0, size).map(({ id }) => id);
     const covered = new Map(coveredTopicIds.map((id, index) => [id, sent[index].id]));
     const protectedIds = mode === 'full' ? protectedParents(snapshot, new Set(coveredTopicIds)) : new Set();
     const newIslands = mode === 'join' ? Number(allowNewIsland && snapshot.islands.length < MAX_ISLANDS) :
       Math.max(0, MAX_ISLANDS - protectedIds.size);
-    const islands = existing.map(({ id, alias, title, topicIds }) => ({ id: alias, title: names(title),
+    let shown = existing;
+    if (islandLimit < existing.length) {
+      // At the cap only the first eight protected islands accept visible edges.
+      // Keep those aliases available before spending space on repair and overlap evidence.
+      const targets = new Set(protectedTargets(snapshot, protectedIds).map(({ id }) => id));
+      const eligible = existing.filter(({ id }) => !protectedIds.has(id) || targets.has(id));
+      /** @param {typeof existing[number]} island */
+      const priority = ({ id, topicIds }) => protectedIds.size >= MAX_ISLANDS ? Number(!targets.has(id)) :
+        repairIds.has(id) ? 0 : topicIds.some(child => covered.has(child)) ? 1 : 2;
+      const selected = new Set(eligible.sort((a, b) => priority(a) - priority(b))
+        .slice(0, islandLimit).map(({ id }) => id));
+      shown = existing.filter(({ id }) => selected.has(id));
+    }
+    const islands = shown.map(({ id, alias, title, topicIds }) => ({ id: alias, title: names(title),
       ...(mode === 'full' && {
         topicIds: topicIds.flatMap(child => covered.get(child) ?? []),
         ...(protectedIds.has(id) && { protected: true }),
@@ -96,13 +114,13 @@ function regroupRequest(model, snapshot, mode, candidates, allowNewIsland, nameL
     const request = { system, input, schema, schemaName, maxOutputTokens: MAX_OUTPUT_TOKENS };
     // Count the encoded input embedded in its envelope, including the structured-output schema.
     const sizingText = JSON.stringify({ ...request, model: model.model, input: JSON.stringify(input) });
-    return { request, sizingText, coveredTopicIds };
+    return { request, sizingText, coveredTopicIds, shown };
   };
 
-  /** @param {number} size */
-  const fits = size => {
+  /** @param {number} size @param {number} islandLimit */
+  const fits = (size, islandLimit) => {
     deadline?.check();
-    const { request, sizingText } = build(size);
+    const { request, sizingText } = build(size, islandLimit);
     // The provider hook accounts for its exact framing and its own input limit.
     if (countTokens(model, sizingText) + REQUEST_FRAMING_TOKENS > maxInput) return false;
     try { if (model.fits?.('regroup', request) === false) return false; }
@@ -130,23 +148,30 @@ function regroupRequest(model, snapshot, mode, candidates, allowNewIsland, nameL
     return outputFits;
   };
 
+  let islandLimit = existing.length;
+  if (mode === 'full' && !fits(1, islandLimit)) {
+    for (islandLimit = Math.min(MAX_ISLANDS, islandLimit - 1); islandLimit >= 1; islandLimit--) {
+      if (fits(1, islandLimit)) break;
+    }
+    if (islandLimit < 1) throw new CoreError('context_budget_exceeded');
+  }
   let low = 0, high = candidates.length;
   while (low < high) {
     const size = Math.ceil((low + high) / 2);
-    if (fits(size)) low = size; else high = size - 1;
+    if (fits(size, islandLimit)) low = size; else high = size - 1;
   }
   if (low === 0) throw new CoreError('context_budget_exceeded');
-  const { request, sizingText, coveredTopicIds } = build(low);
+  const { request, sizingText, coveredTopicIds, shown } = build(low, islandLimit);
   const ids = new Map([
     ...coveredTopicIds.map((id, index) => [topics[index].id, id]),
-    ...existing.map(({ alias, id }) => [alias, id]),
+    ...shown.map(({ alias, id }) => [alias, id]),
   ]);
   return {
     stage: 'regroup', request, sizingText,
     decode(raw, report) {
       try {
         const proposal = validateRegroupProposal(snapshot, mode, expandOutput(raw, mode === 'join', low),
-          id => ids.get(id), coveredTopicIds);
+          id => ids.get(id), coveredTopicIds, shown.map(({ id }) => id));
         if (proposal.mode === 'join' && proposal.newIsland && !request.input.newIslands) throw new CoreError('invalid_input');
         return proposal;
       } catch {
@@ -210,13 +235,54 @@ export async function regroupTopics(options) {
   const { regroupSnapshot, applyRegroup } = placement;
   if (!regroupSnapshot || !applyRegroup) throw new CoreError('capability_unavailable');
   const scope = { owner: callerScope.owner, namespace: callerScope.namespace };
+  const scopeKey = JSON.stringify([scope.owner, scope.namespace]);
+  const scopes = scopedOffers.get(placement) ?? new Map();
+  scopedOffers.set(placement, scopes);
+  const offers = scopes.get(scopeKey) ?? { joined: new Set() };
   const pending = new Set(newTopicIds);
-  /** @param {boolean} continuation @returns {Promise<RegroupBatch | null>} */
-  const readBatch = continuation => uow.run(scope.owner, { readOnly: true }, async tx => {
+  let namesRemaining = 0;
+  /** @param {TopicRegroupSnapshot} snapshot */
+  // Visibility can change without advancing the index, and unrelated writes can advance it.
+  const mapKey = ({ topics, islands }) => sha256Hex(JSON.stringify([topics, islands]));
+  /** @param {'join' | 'full'} [started] @returns {Promise<RegroupBatch | null>} */
+  const readBatch = started => uow.run(scope.owner, { readOnly: true }, async tx => {
     const snapshot = await regroupSnapshot.call(placement, tx, scope);
-    const mode = continuation ? 'join' : regroupMode(snapshot, pending);
+    if (!started) {
+      const unparented = new Set(snapshot.topics.filter(({ parentIds }) => !parentIds.length).map(({ id }) => id));
+      for (const id of offers.joined) {
+        pending.delete(id);
+        if (!unparented.has(id)) offers.joined.delete(id);
+      }
+    }
+    const mode = started ? (started === 'full' && regroupMode(snapshot) === 'full' ? 'full' : 'join') :
+      regroupMode(snapshot, pending);
     if (mode === 'idle') return null;
-    const candidates = regroupCandidates(snapshot, mode).filter(({ id }) => mode === 'full' || pending.has(id));
+    let candidates;
+    if (mode === 'full') {
+      const visible = fullRegroupCandidates(snapshot);
+      const masked = repairableIslandNames(snapshot).length;
+      if (!started) {
+        if (offers.stalled && offers.stalled === await mapKey(snapshot)) return null;
+        delete offers.stalled;
+        pending.clear();
+        for (const { id } of visible) pending.add(id);
+        namesRemaining = masked;
+      }
+      candidates = visible.filter(({ id }) => pending.has(id));
+      // A protected island can need evidence from a topic already offered to repair another name.
+      // Reuse evidence only after reducing the number of withheld names.
+      if (started && !candidates.length && visible.length && masked > 0 && masked < namesRemaining) {
+        namesRemaining = masked;
+        candidates = visible;
+        for (const { id } of visible) pending.add(id);
+      }
+      if (started && !candidates.length) {
+        offers.stalled = await mapKey(snapshot);
+        return null;
+      }
+    } else {
+      candidates = regroupCandidates(snapshot, mode).filter(({ id }) => pending.has(id));
+    }
     if (mode === 'join' && !candidates.length) return null;
     const sources = new Map(candidates.flatMap(({ titleSources }) => titleSources)
       .map(({ memoryId, revision }) => [memoryId, revision]));
@@ -228,15 +294,15 @@ export async function regroupTopics(options) {
     return { snapshot, mode, candidates, nameLanguage: regroupNameLanguage(texts) };
   });
 
-  let batch = await readBatch(false);
+  let batch = await readBatch();
   if (!batch) return { status: 'idle', mode: 'idle' };
+  scopes.set(scopeKey, offers);
   const { mode } = batch;
-  pending.clear();
-  for (const { id } of batch.candidates) pending.add(id);
+  let batchesLeft = batch.snapshot.topics.length + batch.snapshot.islands.length + 1;
   const totals = { topicsChanged: 0, islandsCreated: 0, islandsRenamed: 0, islandsDeleted: 0 };
   let allowNewIsland = true;
   try {
-    while (batch) {
+    while (batch && batchesLeft-- > 0) {
       const { counts, offered } = await applyBatch({ ...options, scope }, batch, allowNewIsland);
       if (batch.mode === 'join' && counts.islandsCreated) allowNewIsland = false;
       totals.topicsChanged += counts.topicsChanged;
@@ -244,12 +310,18 @@ export async function regroupTopics(options) {
       totals.islandsRenamed += counts.islandsRenamed;
       totals.islandsDeleted += counts.islandsDeleted;
       // Consume every offer, including topics the model leaves in Other.
-      for (const id of offered) pending.delete(id);
-      batch = pending.size ? await readBatch(true) : null;
+      for (const id of offered) {
+        pending.delete(id);
+        if (batch.mode === 'join') offers.joined.add(id);
+      }
+      batch = mode === 'full' || pending.size ? await readBatch(mode) : null;
     }
+    if (batch?.mode === 'full') offers.stalled = await mapKey(batch.snapshot);
     return { status: 'applied', mode, ...totals };
   } catch (error) {
     if (!isCoreError(error)) throw error;
+    if (batch?.mode === 'full' && ['invalid_input', 'invalid_model_output', 'moc_title_conflict',
+      'context_budget_exceeded'].includes(error.code)) offers.stalled = await mapKey(batch.snapshot);
     if (error.code === 'invalid_input') {
       emitDiagnostic(onDiagnostic, 'regroup', 'core_validation', 'invalid_regroup');
       return { status: 'failed', mode, error: { code: 'invalid_model_output', retryable: false } };

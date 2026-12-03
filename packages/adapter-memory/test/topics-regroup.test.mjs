@@ -1,3 +1,4 @@
+import tokenizer from "../../../packaging/core-local/vendor/tiktoken/tiktoken.cjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { TOPIC_REGROUP_CASES, topicRegroupFixture } from "@cairn-ink/conformance/topics-regroup";
@@ -7,7 +8,8 @@ import { createMemoryAdapter } from "../src/index.mjs";
 function fixture() {
   let nextId = 0;
   const adapter = createMemoryAdapter({ capabilities: { placement: true, documentCards: true }, newId: () => "fixture-" + ++nextId });
-  return topicRegroupFixture({ ...adapter, scope: { owner: "owner", namespace: null }, regroup: regroupTopics });
+  return topicRegroupFixture({ ...adapter, scope: { owner: "owner", namespace: null },
+    regroup: regroupTopics, tokenizer: () => tokenizer.get_encoding("o200k_base") });
 }
 
 for (const { title, run } of TOPIC_REGROUP_CASES) test(title, () => run(fixture()));

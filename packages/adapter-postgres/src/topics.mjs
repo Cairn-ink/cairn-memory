@@ -519,7 +519,7 @@ export function createPostgresTopicStore({
       ) AS counts GROUP BY topic_id`, [owner, members.map(row => row.id), cards.map(row => row.id)]);
 
     const { rows: bindings } = await query(`SELECT topic_id, memory_id, memory_revision FROM topic_title_sources
-      WHERE user_id = $1 AND topic_id = ANY($2::text[])`, [owner, catalog.filter(row => row.level === 1 && row.title !== null)
+      WHERE user_id = $1 AND topic_id = ANY($2::text[])`, [owner, catalog.filter(row => row.title !== null)
       .map(row => row.id)]);
     /** @type {Map<string, TopicTitleSource[]>} */
     const sources = new Map();

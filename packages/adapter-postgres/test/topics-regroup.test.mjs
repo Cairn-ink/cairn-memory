@@ -1,3 +1,4 @@
+import tokenizer from "../../../packaging/core-local/vendor/tiktoken/tiktoken.cjs";
 import test from "node:test";
 import { TOPIC_REGROUP_CASES, topicRegroupFixture } from "@cairn-ink/conformance/topics-regroup";
 import { regroupTopics } from "../../core/src/index.mjs";
@@ -12,6 +13,7 @@ for (const { title, run } of TOPIC_REGROUP_CASES) {
     const documentCards = createPostgresDocumentCardStore();
     await run(topicRegroupFixture({
       uow: createPostgresUnitOfWork(source), scope: { owner, namespace: null }, memories: createPostgresMemoryStore(),
+      tokenizer: () => tokenizer.get_encoding("o200k_base"),
       documentCards, placement: createPostgresTopicStore({ documentCards }), regroup: regroupTopics, embeddingDimensions: 1536,
     }));
   });

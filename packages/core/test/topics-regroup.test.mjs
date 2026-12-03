@@ -111,3 +111,34 @@ test("a visibility change at the same index revision cancels dispatch", async ()
   assert.equal(calls, 0);
   assert.deepEqual(result, { status: "failed", mode: "full", error: { code: "topic_index_moved", retryable: true } });
 });
+
+test("a stalled full stays idle until the map changes", async () => {
+  const { regroupTopics } = await import("../src/topics/index.mjs");
+  let view = snapshot([topic("one"), topic("two")]);
+  let calls = 0;
+  const options = {
+    scope: { owner: "owner", namespace: null },
+    uow: { async run(_owner, _options, fn) { return fn({}); } },
+    placement: {
+      async regroupSnapshot() { return view; },
+      async applyRegroup() { return { topicsChanged: 0, islandsCreated: 0, islandsRenamed: 0, islandsDeleted: 0 }; },
+    },
+    memories: {},
+    model: { contextWindow: 8192, countTokens: () => 1, async call(_stage, { input }) {
+      calls++;
+      const t = input.topics.map(({ id }) => id);
+      return { islands: [{ i: null, n: "Subjects", t, h: t.slice(0, 1) }] };
+    } },
+    gate: { async assertOpen() {} },
+  };
+  assert.equal((await regroupTopics(options)).status, "applied");
+  assert.equal(calls, 1);
+  view = { ...view, indexRevision: view.indexRevision + 1 };
+  for (let tick = 0; tick < 3; tick++) {
+    assert.deepEqual(await regroupTopics(options), { status: "idle", mode: "idle" });
+  }
+  assert.equal(calls, 1);
+  view = { ...view, topics: [topic("one"), topic("two"), topic("three")] };
+  assert.equal((await regroupTopics(options)).status, "applied");
+  assert.equal(calls, 2);
+});

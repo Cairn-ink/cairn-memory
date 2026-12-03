@@ -65,7 +65,7 @@ export interface TopicTitleSource {
 export interface TopicRegroupSnapshot {
   indexRevision: Revision;
   topics: Array<Omit<Topic, "level"> & { members: number; titleSources: TopicTitleSource[] }>;
-  islands: Array<Pick<Topic, "id" | "title"> & { topicIds: string[] }>;
+  islands: Array<Pick<Topic, "id" | "title"> & { topicIds: string[]; titleSources: TopicTitleSource[] }>;
 }
 
 export interface TopicRegroupIslandName {
@@ -74,8 +74,8 @@ export interface TopicRegroupIslandName {
   nameFrom: string[];
 }
 
-/** Optional coverage records the visible topics sent in a batch. Omitted means all eligible topics. */
-export type TopicRegroupProposal = { coveredTopicIds?: string[] } & (
+/** Coverage records the topics and island aliases sent in a batch. Omitted means all eligible inputs. */
+export type TopicRegroupProposal = { coveredTopicIds?: string[]; shownIslandIds?: string[] } & (
   | { mode: "join"; assignments: Array<{ topicId: string; islandIds: string[] }>; newIsland?: TopicRegroupIslandName }
   | { mode: "full"; islands: Array<TopicRegroupIslandName & { keepId: string | null }> });
 

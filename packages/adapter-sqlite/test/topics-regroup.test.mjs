@@ -16,7 +16,8 @@ for (const { title, run } of TOPIC_REGROUP_CASES) {
       finally { remove(); }
     });
     adapter = await openSqliteAdapter(path, { capabilities: { placement: true, documentCards: true } });
-    await run(topicRegroupFixture({ ...adapter, scope: { owner: "owner", namespace: null }, regroup: regroupTopics }));
+    await run(topicRegroupFixture({ ...adapter, scope: { owner: "owner", namespace: null },
+      regroup: regroupTopics, tokenizer: () => tokenizer.get_encoding("o200k_base") }));
   });
 }
 

@@ -13,13 +13,16 @@ export const MAX_NAME_TOPICS = 5;
 /** @param {number} indexRevision @param {Topic[]} catalog @param {ReadonlyMap<string, number>} counts
  * @param {ReadonlyMap<string, TopicTitleSource[]>} sources @returns {TopicRegroupSnapshot} */
 export function topicRegroupSnapshot(indexRevision, catalog, counts, sources) {
+  /** @param {string} id @param {string | null} title */
+  const titleSources = (id, title) => title === null ? [] :
+    [...(sources.get(id) ?? [])].sort((a, b) => compareUtf8(a.memoryId, b.memoryId));
   const islands = new Map(catalog.filter(({ level }) => level === 'L2')
-    .map(({ id, title }) => [id, { id, title, topicIds: /** @type {string[]} */ ([]) }]));
+    .map(({ id, title }) => [id, { id, title, titleSources: titleSources(id, title), topicIds: /** @type {string[]} */ ([]) }]));
   const topics = catalog.filter(({ level }) => level === 'L1').sort(byId).map(({ id, title, parentIds }) => {
     const parents = parentIds.filter(parent => islands.has(parent)).sort(compareUtf8);
     for (const parent of parents) islands.get(parent)?.topicIds.push(id);
     return { id, title, parentIds: parents, members: counts.get(id) ?? 0,
-      titleSources: title === null ? [] : [...(sources.get(id) ?? [])].sort((a, b) => compareUtf8(a.memoryId, b.memoryId)) };
+      titleSources: titleSources(id, title) };
   });
   return { indexRevision, topics, islands: [...islands.values()].sort(byId) };
 }
@@ -32,12 +35,17 @@ export function protectedParents(snapshot, covered) {
   return new Set(snapshot.topics.filter(({ id }) => !covered.has(id)).flatMap(({ parentIds }) => parentIds));
 }
 
+/** @param {TopicRegroupSnapshot} snapshot @param {ReadonlySet<string>} protectedIds */
+export function protectedTargets(snapshot, protectedIds) {
+  return snapshot.islands.filter(({ id }) => protectedIds.has(id)).sort(byId).slice(0, MAX_ISLANDS);
+}
+
 /** @param {TopicRegroupSnapshot} snapshot */
 export function regroupTargets(snapshot) {
   const visible = new Set(snapshot.topics.filter(({ title }) => title !== null).map(({ id }) => id));
   const protectedIds = protectedParents(snapshot, visible);
   return protectedIds.size < MAX_ISLANDS ? snapshot.islands :
-    snapshot.islands.filter(({ id }) => protectedIds.has(id)).sort(byId).slice(0, MAX_ISLANDS);
+    protectedTargets(snapshot, protectedIds);
 }
 
 /** @param {TopicRegroupSnapshot} snapshot @param {TopicRegroupProposal['mode']} mode */
@@ -55,6 +63,23 @@ export function repairableIslandNames(snapshot) {
   const hasEvidence = visible.some(({ members }) => members > 0);
   return snapshot.islands.filter(({ id, title }) => title === null &&
     (!protectedIds.has(id) || (targets.has(id) && hasEvidence)));
+}
+
+/** @param {TopicRegroupSnapshot} snapshot */
+export function fullRegroupCandidates(snapshot) {
+  const visible = regroupCandidates(snapshot, 'full');
+  const masked = new Set(repairableIslandNames(snapshot).map(({ id }) => id));
+  const overflow = new Set();
+  if (snapshot.islands.length > MAX_ISLANDS) {
+    const protectedIds = protectedParents(snapshot, new Set(visible.map(({ id }) => id)));
+    const byProtection = [...snapshot.islands].sort((a, b) =>
+      Number(protectedIds.has(b.id)) - Number(protectedIds.has(a.id)) || byId(a, b));
+    for (const { id } of byProtection.slice(MAX_ISLANDS)) overflow.add(id);
+  }
+  /** @param {TopicRegroupSnapshot['topics'][number]} topic */
+  const priority = ({ parentIds }) => parentIds.some(id => overflow.has(id)) ? 0 :
+    parentIds.some(id => masked.has(id)) ? 1 : 2;
+  return visible.sort((a, b) => priority(a) - priority(b));
 }
 
 /** @param {TopicRegroupSnapshot} snapshot @param {ReadonlySet<string>} [newTopicIds] @returns {'idle' | 'join' | 'full'} */
@@ -81,16 +106,19 @@ const invalid = () => { throw new CoreError('invalid_input'); };
 const rows = (list, min) => validateDenseArray(list, min, Array.isArray(list) ? list.length : 0);
 
 /** @param {TopicRegroupSnapshot} snapshot @param {TopicRegroupProposal['mode']} mode @param {unknown} output
- * @param {(id: string) => string | undefined} [decodeId] @param {unknown} [coverage]
+ * @param {(id: string) => string | undefined} [decodeId] @param {unknown} [coverage] @param {unknown} [shownIslands]
  * @returns {TopicRegroupProposal} */
-export function validateRegroupProposal(snapshot, mode, output, decodeId = id => id, coverage) {
+export function validateRegroupProposal(snapshot, mode, output, decodeId = id => id, coverage, shownIslands) {
   if (mode !== 'join' && mode !== 'full') return invalid();
   const candidates = new Set(regroupCandidates(snapshot, mode).map(({ id }) => id));
   const coveredTopicIds = coverage === undefined ? undefined : uniqueIds(coverage, candidates.size);
   if (coveredTopicIds?.some(id => !candidates.has(id))) invalid();
   const topics = coveredTopicIds ? new Set(coveredTopicIds) : candidates;
-  const joinTargets = new Set(regroupTargets(snapshot).map(({ id }) => id));
-  const islands = new Set(snapshot.islands.map(({ id }) => id));
+  const eligibleIslands = mode === 'join' ? regroupTargets(snapshot) : snapshot.islands;
+  const eligibleIds = new Set(eligibleIslands.map(({ id }) => id));
+  const shownIslandIds = shownIslands === undefined ? undefined : uniqueIds(shownIslands, eligibleIds.size);
+  if (shownIslandIds?.some(id => !eligibleIds.has(id))) invalid();
+  const islands = shownIslandIds ? new Set(shownIslandIds) : eligibleIds;
   /** @param {unknown} raw @param {ReadonlySet<string>} known */
   const id = (raw, known) => {
     const decoded = decodeId(identifier(raw));
@@ -104,17 +132,17 @@ export function validateRegroupProposal(snapshot, mode, output, decodeId = id =>
     if (evidence.some(source => !members.includes(source))) invalid();
     return { title: placementTitle(title), topicIds: members, nameFrom: evidence };
   };
-  const batch = coveredTopicIds === undefined ? {} : { coveredTopicIds };
+  const batch = { ...(coveredTopicIds !== undefined && { coveredTopicIds }), ...(shownIslandIds !== undefined && { shownIslandIds }) };
   if (mode === 'join') {
     const { assignments, newIsland } = validateObject(output, ['assignments', 'newIsland']);
     const assigned = validateDenseArray(assignments, 0, topics.size).map(row => {
       const { topicId, islandIds } = validateObject(row, ['topicId', 'islandIds']);
       return { topicId: id(topicId, topics),
-        islandIds: uniqueIds(islandIds, MAX_PARENTS).map(parent => id(parent, joinTargets)) };
+        islandIds: uniqueIds(islandIds, MAX_PARENTS).map(parent => id(parent, islands)) };
     });
     uniqueIds(assigned.map(row => row.topicId), topics.size);
     if (newIsland === undefined) return { mode, ...batch, assignments: assigned };
-    if (islands.size >= MAX_ISLANDS) return invalid();
+    if (snapshot.islands.length >= MAX_ISLANDS) return invalid();
     const { title, topicIds, nameFrom } = validateObject(newIsland, ['title', 'topicIds', 'nameFrom']);
     const group = namedGroup(title, topicIds, nameFrom);
     const existingAssignments = new Set(assigned.filter(({ islandIds }) => islandIds.length).map(({ topicId }) => topicId));
@@ -134,11 +162,11 @@ export function validateRegroupProposal(snapshot, mode, output, decodeId = id =>
 }
 
 /** @param {TopicRegroupSnapshot} snapshot @param {Extract<TopicRegroupProposal, {mode: 'full'}>['islands']} groups
- * @param {ReadonlySet<string>} covered */
-function matchIslands(snapshot, groups, covered) {
-  const existing = new Map(snapshot.islands.map(island => [island.id, island]));
+ * @param {ReadonlySet<string>} covered @param {ReadonlySet<string>} shown */
+function matchIslands(snapshot, groups, covered, shown) {
+  const existing = new Map(snapshot.islands.filter(({ id }) => shown.has(id)).map(island => [island.id, island]));
   const members = groups.map(group => new Set(group.topicIds));
-  const matches = snapshot.islands.flatMap(island => {
+  const matches = [...existing.values()].flatMap(island => {
     const prior = island.topicIds.filter(id => covered.has(id));
     return groups.flatMap((group, index) => {
       const preferred = group.keepId === island.id;
@@ -172,10 +200,12 @@ function matchIslands(snapshot, groups, covered) {
 export function planTopicRegroup(snapshot, callerProposal, newId) {
   const input = detach(callerProposal, 'invalid_input');
   if (!input || typeof input !== 'object' || Array.isArray(input)) return invalid();
-  const { mode, coveredTopicIds, ...output } = input;
-  const proposal = validateRegroupProposal(snapshot, mode, output, undefined, coveredTopicIds);
+  const { mode, coveredTopicIds, shownIslandIds, ...output } = input;
+  const proposal = validateRegroupProposal(snapshot, mode, output, undefined, coveredTopicIds, shownIslandIds);
   const topics = new Map(snapshot.topics.map(topic => [topic.id, topic]));
   const covered = new Set(proposal.coveredTopicIds ?? regroupCandidates(snapshot, mode).map(({ id }) => id));
+  const shown = new Set(proposal.shownIslandIds ??
+    (mode === 'join' ? regroupTargets(snapshot) : snapshot.islands).map(({ id }) => id));
   const protectedIds = protectedParents(snapshot, covered);
   const allocated = new Set([...topics.keys(), ...snapshot.islands.map(({ id }) => id)]);
   /** @type {Map<string, string[]>} */
@@ -194,18 +224,17 @@ export function planTopicRegroup(snapshot, callerProposal, newId) {
       for (const topicId of topicIds) parents.set(topicId, [id]);
     }
   } else {
-    const protectedTargets = new Set(snapshot.islands.filter(({ id }) => protectedIds.has(id))
-      .sort(byId).slice(0, MAX_ISLANDS).map(({ id }) => id));
+    const targets = new Set(protectedTargets(snapshot, protectedIds).map(({ id }) => id));
     let free = Math.max(0, MAX_ISLANDS - protectedIds.size);
-    const groups = matchIslands(snapshot, proposal.islands, covered);
-    const retained = new Set(protectedTargets);
+    const groups = matchIslands(snapshot, proposal.islands, covered, shown);
+    const retained = new Set(targets);
     for (const { previous, title, topicIds } of groups) {
       const children = topicIds.filter(id => (parents.get(id)?.length ?? 0) < MAX_PARENTS);
       if (!children.length) continue;
       if (!previous || !protectedIds.has(previous.id)) {
         if (!free) continue;
         free--;
-      } else if (!protectedTargets.has(previous.id)) continue;
+      } else if (!targets.has(previous.id)) continue;
 
       const id = previous?.id ?? newId();
       if (!previous && (!id || typeof id !== 'string' || allocated.has(id))) throw new CoreError('internal_error');
@@ -235,16 +264,21 @@ export function planTopicRegroup(snapshot, callerProposal, newId) {
       members.set(parent, children);
     }
   }
-  /** @type {Map<string, {id: string; title: string; create: boolean}>} */
+  const requestSources = proposedNames.size ? [
+    ...snapshot.topics.filter(({ id }) => covered.has(id)),
+    ...snapshot.islands.filter(({ id, title }) => shown.has(id) && title !== null),
+  ].flatMap(({ titleSources }) => titleSources ?? []) : [];
+  const modelSources = [...new Map(requestSources.map(source => [source.memoryId, source])).values()];
+  /** @type {Map<string, {id: string; title: string; create: boolean; sources: TopicTitleSource[]}>} */
   const namesToWrite = new Map();
   const names = new Set(snapshot.islands.flatMap(({ id, title }) =>
     title !== null && (proposal.mode === 'join' || members.has(id)) && !proposedNames.has(id) ? [titleKey(title)] : []));
-  /** @param {string} id @param {string} title @param {boolean} create */
-  const writeName = (id, title, create) => {
+  /** @param {string} id @param {string} title @param {boolean} create @param {TopicTitleSource[]} sources */
+  const writeName = (id, title, create, sources) => {
     const key = titleKey(title);
     if (names.has(key)) throw new CoreError('moc_title_conflict');
     names.add(key);
-    namesToWrite.set(id, { id, title, create });
+    namesToWrite.set(id, { id, title, create, sources });
   };
   /** @param {string} title */
   const memberName = title => {
@@ -257,13 +291,13 @@ export function planTopicRegroup(snapshot, callerProposal, newId) {
   };
   for (const [id, { title, create, proposedMembers }] of proposedNames) {
     const actual = new Set(members.get(id)?.map(({ id }) => id));
-    if (proposedMembers.every(member => actual.has(member))) writeName(id, title, create);
+    if (proposedMembers.every(member => actual.has(member))) writeName(id, title, create, modelSources);
   }
   for (const [id, { create }] of proposedNames) {
     if (namesToWrite.has(id)) continue;
     // The model may have used members whose excess edges were removed.
-    const title = members.get(id)?.find(({ title }) => title !== null)?.title;
-    if (title) writeName(id, memberName(title), create);
+    const source = members.get(id)?.find(({ title }) => title !== null);
+    if (source?.title) writeName(id, memberName(source.title), create, source.titleSources);
   }
   if (proposal.mode === 'full') {
     const masked = repairableIslandNames(snapshot);
@@ -289,8 +323,8 @@ export function planTopicRegroup(snapshot, callerProposal, newId) {
             if (prior) {
               namesToWrite.delete(removed);
               names.delete(titleKey(prior.title));
-              const remainingTitle = remaining.find(({ title }) => title !== null)?.title;
-              if (remainingTitle) writeName(removed, memberName(remainingTitle), prior.create);
+              const evidence = remaining.find(({ title }) => title !== null);
+              if (evidence?.title) writeName(removed, memberName(evidence.title), prior.create, evidence.titleSources);
             }
           }
         }
@@ -300,16 +334,12 @@ export function planTopicRegroup(snapshot, callerProposal, newId) {
         }
       }
       if (!source?.title) continue;
-      writeName(id, memberName(source.title), false);
+      writeName(id, memberName(source.title), false, source.titleSources);
       madeProgress = true;
     }
   }
   const deleted = proposal.mode === 'full' ? snapshot.islands.filter(({ id }) => !members.has(id)).map(({ id }) => id) : [];
-  const titles = Array.from(namesToWrite.values(), name => ({
-    ...name,
-    sources: [...new Map((members.get(name.id) ?? []).flatMap(({ titleSources }) => titleSources)
-      .map(source => [source.memoryId, source])).values()],
-  }));
+  const titles = [...namesToWrite.values()];
 
   const assignments = [...parents].flatMap(([id, selected]) => {
     const before = topics.get(id)?.parentIds ?? [];

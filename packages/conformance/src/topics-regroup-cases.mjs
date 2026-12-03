@@ -10,9 +10,10 @@ import { check, equal, rejects } from "./support.mjs";
  *   documentCards: Pick<DocumentCardStore<StoredDocumentCardRecord>, "put">;
  *   regroup: typeof regroupTopics;
  *   embeddingDimensions?: number;
+ *   tokenizer?: () => { encode(text: string, allowed: string[], disallowed: string[]): { length: number }; free(): void };
  * }} Fixture */
 /** @typedef {{id: string; title: string; members: number}} ModelTopic */
-/** @typedef {{id: string; title: string | null; topicIds?: string[]}} ModelIsland */
+/** @typedef {{id: string; title: string | null; topicIds?: string[]; protected?: boolean}} ModelIsland */
 /** @typedef {{topics: ModelTopic[]; islands: ModelIsland[]; nameLanguage: string; newIslands: number}} ModelInput */
 /** @typedef {(input: ModelInput) => unknown} Respond */
 
@@ -41,7 +42,7 @@ function regroupWireOutput(result, schema) {
 }
 
 /** @param {Fixture} fixture */
-export function topicRegroupFixture({ uow, scope, memories, placement, documentCards, regroup, embeddingDimensions }) {
+export function topicRegroupFixture({ uow, scope, memories, placement, documentCards, regroup, embeddingDimensions, tokenizer }) {
   const { owner } = scope;
   const { regroupSnapshot, applyRegroup } = placement;
   if (!regroupSnapshot || !applyRegroup) throw new Error("The adapter must implement topic regrouping");
@@ -72,7 +73,7 @@ export function topicRegroupFixture({ uow, scope, memories, placement, documentC
   }
 
   return {
-    save, file, snapshot,
+    save, file, snapshot, tokenizer,
     /** @param {string} title @param {{text?: string; parentIds?: string[]; newIsland?: string}} [options] */
     async topic(title, { text = "Evidence for " + title, parentIds = [], newIsland } = {}) {
       const guard = await save(text);
@@ -113,11 +114,12 @@ export function topicRegroupFixture({ uow, scope, memories, placement, documentC
     apply: (indexRevision, proposal) => uow.run(owner, {}, tx =>
       applyRegroup.call(placement, tx, scope, indexRevision, proposal)),
     calls: () => calls,
-    /** @param {Respond} respond @param {readonly string[]} [newTopicIds] @param {number} [maxTopics] */
-    run: (respond, newTopicIds, maxTopics) => {
+    /** @param {Respond} respond @param {readonly string[]} [newTopicIds] @param {number} [maxTopics]
+     * @param {(text: string) => number} [countTokens] */
+    run: (respond, newTopicIds, maxTopics, countTokens = text => Math.ceil(text.length / 3)) => {
       /** @type {ModelPort} */
       const model = {
-        model: "test", contextWindow: 8192, countTokens: text => Math.ceil(text.length / 3),
+        model: "test", contextWindow: 8192, countTokens,
         ...(maxTopics !== undefined && {
           fits: (_stage, { input }) => /** @type {ModelInput} */ (input).topics.length <= maxTopics,
         }),
@@ -378,6 +380,8 @@ TOPIC_REGROUP_CASES.push(
     equal(after.islands.map(({ id, title }) => ({ id, title })),
       islands.map(({ id, title }) => ({ id, title })), "Keep island IDs and names");
     await idleTicks(store);
+    equal(await store.run(() => null, ids.slice(3)), { status: "idle", mode: "idle" },
+      "Resubmitting declined IDs does not offer them again");
     const [later] = await seedTopics(store, ["Later leaf"]);
     equal(await store.run(input => {
       equal(input.topics.map(({ title }) => title), ["Later leaf"], "Never reoffer a declined topic");
@@ -509,4 +513,111 @@ TOPIC_REGROUP_CASES.push(
     }, { other: canCreate ? 3 : 12, newIsland: canCreate ? 9 : 0, forceFitted: 0 }, "Drift outcomes");
     equal(after.islands.filter(({ id }) => existing.has(id)), islands, "Existing islands stay unchanged");
   })),
+);
+
+TOPIC_REGROUP_CASES.push(
+  ...["join", "full"].map(mode => regroupCase(mode + " masks a name copied from an offered nonmember", async store => {
+    if (mode === "join") await seedIslands(store, 1);
+    const copied = await store.topic("Copied subject");
+    const other = await store.topic("Different subject");
+    const result = await store.run(input => {
+      const member = input.topics.find(({ title }) => title === other.title);
+      check(member, "Offer the distinct member");
+      const group = { title: copied.title, topicIds: [member.id], nameFrom: [member.id] };
+      if (mode === "join") return { assignments: [], newIsland: group };
+      const source = input.topics.find(({ title }) => title === copied.title);
+      check(source, "Offer the copied subject");
+      return { islands: [{ keepId: null, ...group },
+        { keepId: null, title: "Separate group", topicIds: [source.id], nameFrom: [source.id] }] };
+    }, [copied.id, other.id]);
+    equal(result.status, "applied", "Apply the model's proposed name");
+    const island = (await store.snapshot()).islands.find(({ title }) => title === copied.title);
+    check(island, "The copied title starts visible");
+    equal(island.topicIds, [other.id], "The copied subject is outside the island");
+    await store.erase(copied.memoryId);
+    equal((await store.members(island.id)).topic.title, null, "Forgetting the nonmember masks the name");
+    equal((await store.islands()).items.find(({ id }) => id === island.id)?.title, null, "Hosted list masks the name");
+    equal((await store.catalog()).items.find(({ id }) => id === island.id)?.title, null, "Catalog masks the name");
+    equal((await store.run(input => {
+      check(input.islands.every(({ title }) => title !== copied.title), "Do not send the withheld island title");
+      const member = input.topics.find(({ title }) => title === other.title);
+      const keep = input.islands.find(row => member && row.topicIds?.includes(member.id));
+      check(keep, "Provide the island's visible member");
+      return oneIsland(input, "Repaired subject", keep.id);
+    })).status, "applied", "A full run repairs the name");
+    equal((await store.members(island.id)).topic.title, "Repaired subject", "The fresh name is visible");
+    await idleTicks(store);
+  })),
+
+  regroupCase("join masks a new name copied from an existing island", async store => {
+    const old = await store.topic("Existing subject", { newIsland: "Existing region" });
+    const fresh = await store.topic("Fresh subject");
+    equal((await store.run(({ topics, islands }) => ({ assignments: [],
+      newIsland: { title: islands[0].title + " notes", topicIds: [topics[0].id], nameFrom: [topics[0].id] },
+    }), [fresh.id])).status, "applied", "Apply a name copied from an island title");
+    const created = (await store.snapshot()).islands.find(({ title }) => title === "Existing region notes");
+    check(created, "The new name starts visible");
+    await store.erase(old.memoryId);
+    equal((await store.members(created.id)).topic.title, null, "Withhold names copied from an island outside the group");
+  }),
+
+  regroupCase("one-topic full batches repair legacy overflow and settle", async store => {
+    const { islands } = await seedIslands(store, 9);
+    for (const { id, title } of islands) {
+      const child = await store.topic("Withheld " + title, { parentIds: [id] });
+      await store.erase(child.memoryId);
+    }
+    const before = await store.snapshot();
+    const favored = before.topics.find(({ title, parentIds }) => title && parentIds.includes(islands[0].id));
+    check(favored, "Find an in-cap anchor");
+    await store.file(await store.save("Extra evidence for the in-cap anchor"), { parentIds: [favored.id] });
+
+    /** @type {string[]} */
+    const offered = [];
+    equal((await store.run(input => {
+      equal(input.topics.length, 1, "Allow only one visible topic per request");
+      check(!JSON.stringify(input).includes("Withheld Region"), "Keep withheld titles and edges out of prompts");
+      const [topic] = input.topics;
+      offered.push(topic.title);
+      const target = input.islands.slice(0, 8).find(island => island.topicIds?.includes(topic.id)) ?? input.islands[0];
+      return oneIsland(input, target.title ?? "Recovered region", target.id);
+    }, undefined, 1)).status, "applied", "Apply overflow repair in the first run");
+    const after = await store.snapshot();
+    const overflowId = islands.at(-1)?.id;
+    check(after.topics.every(({ title, parentIds }) => title === null || !parentIds.includes(overflowId ?? "")),
+      "Clear every visible edge to the overflow island");
+    for (const hidden of before.topics.filter(({ title }) => title === null)) {
+      equal(after.topics.find(({ id }) => id === hidden.id)?.parentIds, hidden.parentIds, "Preserve withheld edges");
+    }
+    equal(new Set(offered).size, offered.length, "Never resend an unchanged offer");
+    check(offered.length <= before.topics.length, "Bound the number of requests by map size");
+    await idleTicks(store);
+  }),
+
+  regroupCase("long legacy island metadata fits bounded full batches", async store => {
+    check(store.tokenizer, "Supply the bundled tokenizer");
+    const encoding = store.tokenizer();
+    try {
+      const countTokens = (/** @type {string} */ text) => encoding.encode(text, [], []).length;
+      for (let index = 0; index < 120; index++) {
+        const longTitle = Array.from({ length: 77 }, (_, point) =>
+          String.fromCodePoint(0x20000 + (index * 83 + point * 53) % 19000)).join("");
+        await store.topic("Legacy anchor " + index, { newIsland: index + " " + longTitle });
+      }
+      const before = await store.snapshot();
+      equal(before.islands.length, 120, "Start with an oversized legacy map");
+      check(countTokens(JSON.stringify(before.islands.map(({ title }) => title))) > 6000,
+        "Island titles alone exceed the bundled token budget");
+      const result = await store.run(input => {
+        const target = input.islands.find(({ protected: withheld }) => withheld) ?? input.islands[0];
+        return oneIsland(input, "Condensed subjects", target.id);
+      }, undefined, undefined, countTokens);
+      equal(result.status, "applied", "Apply without a context budget error");
+      check((await store.snapshot()).islands.length <= 8, "Restore the island cap");
+      check(store.calls() > 0 && store.calls() <= before.topics.length, "Bounded model requests");
+      await idleTicks(store);
+    } finally {
+      encoding.free();
+    }
+  }),
 );
