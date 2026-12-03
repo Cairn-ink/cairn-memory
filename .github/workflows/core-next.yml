@@ -38,6 +38,11 @@ jobs:
         working-directory: packages/adapter-memory
       - run: npm run typecheck
         working-directory: packages/adapter-memory
+      - name: Continuation case fixture
+        working-directory: evaluation/continuation-case
+        run: |
+          npm ci --ignore-scripts
+          npm test
       - run: npm ci --ignore-scripts
         working-directory: packages/adapter-sqlite
       - run: npm test
