@@ -207,6 +207,7 @@ function parseOutput(response, contextWindow, model, diagnose, maxOutputTokens =
       usage.total_tokens !== usage.input_tokens + usage.output_tokens) reject('response_usage');
   let text = '';
   for (const message of response.output) {
+    if (message?.type === 'reasoning') continue;
     if (!record(message) || message.type !== 'message' || message.role !== 'assistant' ||
         message.status !== 'completed' || !Array.isArray(message.content) || !message.content.length) {
       reject('response_message');

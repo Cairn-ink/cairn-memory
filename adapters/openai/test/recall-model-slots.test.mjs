@@ -80,21 +80,26 @@ test('generation response model equality follows every configured slot', async (
 
 test('the evaluation guard accepts configured slots and refuses unknown models before transport', async () => {
   for (const slot of ['selectModel', 'rankModel', 'classifyModel']) {
-    for (const id of [LUNA_EXTRACTION_MODEL, 'unknown-slot-model', null]) {
+    const rejected = ['unknown-slot-model', null];
+    if (slot !== 'classifyModel') rejected.push(LUNA_EXTRACTION_MODEL);
+    for (const id of rejected) {
       assert.throws(() => modelProfile(undefined, undefined, undefined, { [slot]: id }), /invalid_openai_configuration/);
       assert.throws(() => createOpenAIModel({ apiKey, [slot]: id }), /invalid_openai_configuration/);
       assert.throws(() => createBudgetedFetch({ budgetUsd: 1, [slot]: id }), /invalid_openai_configuration/);
     }
   }
   const calls = [];
-  const slots = { selectModel: experimental, rankModel: DEFAULT_MODEL, classifyModel: experimental };
+  const slots = { selectModel: experimental, rankModel: DEFAULT_MODEL, classifyModel: LUNA_EXTRACTION_MODEL };
   const guard = createBudgetedFetch({ budgetUsd: 1, fetchImpl: transport(calls), ...slots });
   const model = createOpenAIModel({ apiKey, fetchImpl: guard.fetchImpl, ...slots });
   for (const [method, input] of Object.entries(requests)) await model[method](request(input));
   assert.equal(calls.length, 8);
+  const reservations = [
+    ['select', experimental, 9876], ['rank', DEFAULT_MODEL, 4448],
+    ['classify', LUNA_EXTRACTION_MODEL, 2985], ['consolidate', LUNA_EXTRACTION_MODEL, 2985],
+  ];
   assert.deepEqual(guard.snapshot().requests.map(row => [row.method, row.model, row.reservationUnits]),
-    ['select', 'rank', 'classify', 'consolidate'].flatMap(method => Array.from({ length: 2 }, () =>
-      [method, method === 'rank' ? DEFAULT_MODEL : experimental, method === 'rank' ? 4448 : 9876])));
+    reservations.flatMap(row => [row, row]));
   for (const id of [DEFAULT_MODEL, 'unknown-slot-model']) {
     const tampered = createOpenAIModel({ apiKey, ...slots, fetchImpl: (url, options) => {
       const payload = { ...JSON.parse(options.body), model: id };
