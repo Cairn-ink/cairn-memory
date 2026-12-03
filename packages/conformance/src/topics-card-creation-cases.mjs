@@ -146,7 +146,7 @@ export const TOPIC_CARD_CREATION_CASES = [
     await store.apply([card], [{ cardId: card.cardId, parentIds: placed[0].topicIds }]);
     equal((await store.catalog()).indexRevision, before + 1, "A filed replay is idempotent");
   }),
-  cardCase(25, "unfiled outcomes back off, cap at three, and reset on a new hash", async ctx => {
+  cardCase(25, "unfiled outcomes reopen once, then back off, cap at three, and reset on a new hash", async ctx => {
     const { advanceClock } = ctx.harness;
     check(advanceClock, "A controllable clock is required");
     const store = fixture(ctx);
@@ -155,8 +155,12 @@ export const TOPIC_CARD_CREATION_CASES = [
       const before = (await store.catalog()).indexRevision;
       await store.apply([card], [item(card.cardId)]);
       equal((await store.catalog()).indexRevision, before, "Recording unfiled alone leaves the index unchanged");
+      if (attempt === 1) {
+        equal(await store.pending(), [card], "The first unfiled result reopens immediately");
+        continue;
+      }
       await advanceClock(hour - 60_000);
-      equal(await store.pending(), [], "Unfiled stays out of the queue before the delay");
+      equal(await store.pending(), [], "Later unfiled results stay out of the queue before the delay");
       await advanceClock(60_000);
       equal(await store.pending(), attempt < 3 ? [card] : [], "Retries become pending after the delay up to the cap");
     }
@@ -457,9 +461,9 @@ export const TOPIC_CARD_CREATION_CASES = [
       return proposal;
     } });
     check(loser.status === "failed" && loser.error.code === "revision_conflict", "The loser encounters A's cap at apply");
-    equal(await store.pending(), [], "B still observes the winner's retry delay");
+    equal(await store.pending(), [b], "B can re-open immediately after the winner's first unfiled result");
     for (let attempt = 0; attempt < 2; attempt++) {
-      await advanceClock(hour);
+      if (attempt > 0) await advanceClock(hour);
       equal(await store.pending(), [b], "B is due with its remaining budget and A stays capped");
       await store.apply([b], [item(b.cardId)]);
     }

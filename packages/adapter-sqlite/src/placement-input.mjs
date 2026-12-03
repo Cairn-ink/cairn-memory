@@ -1,8 +1,8 @@
-import { CoreError, decodeCursor, encodeCursor, memoryGuards, placementProposal, placementTopic } from "@cairn-ink/core";
+import { CoreError, decodeCursor, encodeCursor, memoryGuards, placementOfferState, placementProposal, placementTopic } from "@cairn-ink/core";
 import { invalidInput, validateId } from "./storage-values.mjs";
 
 /** @import { NewPlacementTopic } from "@cairn-ink/core" */
-/** @import { Scope, TopicStore } from "@cairn-ink/core/ports" */
+/** @import { Scope, TopicCardPlacementGuard, TopicMemoryGuard, TopicStore } from "@cairn-ink/core/ports" */
 
 export const placementBatchLimit = 5;
 
@@ -43,6 +43,23 @@ function snapshotNewTopic(input) {
   return { title, parentL2Ids: placementArray(parentL2Ids, 3), newL2Title };
 }
 
+/** @param {readonly TopicMemoryGuard[]} input @param {string[]} ids */
+export function placementMemoryGuards(input, ids) {
+  return memoryGuards(placementArray(input, ids.length), ids);
+}
+
+/** @param {readonly TopicCardPlacementGuard[]} input @param {number} maximum */
+export function placementCardGuards(input, maximum) {
+  const cards = placementArray(input, maximum);
+  const guards = new Map(cards.map(({ cardId, contentHash, offerState }) => {
+    validateId(cardId);
+    if (typeof contentHash !== "string" || !contentHash) invalidInput();
+    return [cardId, { contentHash, offerState: placementOfferState(offerState) }];
+  }));
+  if (cards.length !== guards.size) invalidInput();
+  return guards;
+}
+
 /** @param {Parameters<TopicStore["applyPlacement"]>[2]} basedOn
  * @param {Parameters<TopicStore["applyPlacement"]>[3]} proposal
  */
@@ -56,7 +73,7 @@ export function placementInput(basedOn, proposal) {
   const { items } = placementProposal({ items: snapshot }, undefined, placementBatchLimit);
   const indexRevision = basedOn?.indexRevision;
   if (!Number.isSafeInteger(indexRevision) || indexRevision < 0) invalidInput();
-  const guards = memoryGuards(placementArray(basedOn.memoryRevisions, items.length), items.map(item => item.memoryId));
+  const guards = placementMemoryGuards(basedOn.memoryRevisions, items.map(item => item.memoryId));
   return { items, guards, indexRevision };
 }
 
@@ -64,11 +81,7 @@ export function placementInput(basedOn, proposal) {
  * @param {Parameters<TopicStore["applyCardPlacement"]>[3]} proposal */
 export function cardPlacementInput({ indexRevision, cards }, proposal) {
   if (!Number.isSafeInteger(indexRevision) || indexRevision < 0) invalidInput();
-  const guards = new Map(placementArray(cards, placementBatchLimit).map(({ cardId, contentHash }) => {
-    validateId(cardId);
-    if (typeof contentHash !== "string" || !contentHash) invalidInput();
-    return [cardId, contentHash];
-  }));
+  const guards = placementCardGuards(cards, placementBatchLimit);
   const items = placementArray(fields(proposal, ["items"]).items, placementBatchLimit).map(item => {
     const { cardId, parentIds, newL1 } = fields(item, ["cardId", "parentIds", "newL1"]);
     const parents = placementArray(parentIds, 3);
@@ -76,7 +89,7 @@ export function cardPlacementInput({ indexRevision, cards }, proposal) {
     if (!guards.has(cardId) || new Set(parents).size !== parents.length) invalidInput();
     return { cardId, parentIds: parents, ...(newL1 !== undefined && { newL1: placementTopic(snapshotNewTopic(newL1)) }) };
   });
-  if (items.length === 0 || cards.length !== guards.size || guards.size !== items.length ||
+  if (items.length === 0 || guards.size !== items.length ||
       new Set(items.map(({ cardId }) => cardId)).size !== items.length) invalidInput();
   return { indexRevision, guards, items };
 }

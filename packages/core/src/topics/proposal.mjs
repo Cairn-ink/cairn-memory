@@ -4,6 +4,15 @@ import { boundedText } from '../privacy/text.mjs';
 /** @import { NewPlacementTopic, PlacementItem, PlacementProposal } from './proposal.mjs' */
 /** @import { ClassificationCatalogItem } from './catalog.mjs' */
 
+export const REOFFERS = 1;
+
+/** @param {unknown} value */
+export function placementOfferState(value) {
+  if (value === undefined || value === null) return value;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) fail('invalid_input');
+  return value;
+}
+
 /** @param {unknown} input @param {number} max @param {number} [min] */
 export function uniqueIds(input, max, min = 0) {
   if (!Array.isArray(input) || input.length < min || input.length > max) fail('invalid_input');
@@ -18,8 +27,10 @@ export function memoryGuards(input, ids) {
   if (!Array.isArray(input) || input.length !== ids.length) fail('invalid_input');
   if (Object.keys(input).length !== input.length) fail('invalid_input');
   const guards = input.map((guard) => {
-    const fields = validateObject(guard, ['memoryId', 'revision']);
-    return { memoryId: identifier(fields.memoryId), revision: revision(fields.revision) };
+    const fields = validateObject(guard, ['memoryId', 'revision', 'offerState']);
+    const offerState = placementOfferState(fields.offerState);
+    return { memoryId: identifier(fields.memoryId), revision: revision(fields.revision),
+      ...(offerState !== undefined && { offerState }) };
   });
   if (new Set(guards.map((guard) => guard.memoryId)).size !== ids.length ||
       guards.some((guard) => !ids.includes(guard.memoryId))) fail('invalid_input');
