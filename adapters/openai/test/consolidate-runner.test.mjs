@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
-import { DEFAULT_MODEL, EXPERIMENTAL_EXTRACTION_MODEL } from '../profiles.mjs';
+import { DEFAULT_MODEL, EXPERIMENTAL_EXTRACTION_MODEL, LUNA_EXTRACTION_MODEL } from '../profiles.mjs';
 
 const loadRunner = () => import('../../../evaluations/consolidate-runner.mjs');
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
@@ -81,4 +81,25 @@ test('live budget reserves complete arms before transport and redacts a reflecte
   const retained = raw.results.filter(row => row.validation === 'passed');
   assert.ok(retained.every(row => row.rawOutput.currentState[0].text === '[REDACTED]'));
   for (const file of Object.values(report.files)) assert.ok(!readFileSync(file, 'utf8').includes(apiKey));
+});
+
+test('the CLI dry run accepts baseline and luna consolidation arms', async t => {
+  const { main } = await loadRunner();
+  const workspace = createTestWorkspace(t);
+  const fetched = t.mock.method(globalThis, 'fetch', () => assert.fail('dry run used the network'));
+  const env = { get OPENAI_API_KEY() { assert.fail('dry run read a live key'); } };
+  const report = await main(['--budget-usd', '0.40', '--model', DEFAULT_MODEL, '--model', LUNA_EXTRACTION_MODEL,
+    '--out-dir', join(workspace.path, 'dry')], env);
+  assert.equal(report.ok, true, JSON.stringify(report));
+  assert.equal(report.mode, 'dry');
+  assert.equal(report.passed, 24);
+  assert.equal(report.reservedUsd, 0.178392);
+  assert.equal(fetched.mock.callCount(), 0);
+  const raw = read(report.files.results);
+  assert.deepEqual(raw.models, [DEFAULT_MODEL, LUNA_EXTRACTION_MODEL]);
+  for (const row of raw.results) {
+    assert.deepEqual(row.usage.requests.map(({ endpoint, method, model, reservationUnits }) =>
+      [endpoint, method, model, reservationUnits]), ['count', 'generate'].map(endpoint =>
+      [endpoint, 'consolidate', row.model, row.model === LUNA_EXTRACTION_MODEL ? 2985 : 4448]));
+  }
 });

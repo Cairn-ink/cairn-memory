@@ -23,8 +23,8 @@ const size = (path) => ['', '-wal', '-shm'].reduce((total, suffix) => {
 }, 0);
 
 export async function runEvaluation({ apiKey, budgetUsd, fetchImpl = globalThis.fetch,
-  onProgress, extractionModel = LIVE_MODEL, recallModel = LIVE_MODEL } = {}) {
-  const slots = { selectModel: recallModel, rankModel: recallModel, classifyModel: recallModel };
+  onProgress, extractionModel = LIVE_MODEL, recallModel = LIVE_MODEL, classifyModel = recallModel } = {}) {
+  const slots = { selectModel: recallModel, rankModel: recallModel, classifyModel };
   const profile = modelProfile(extractionModel, undefined, undefined, slots);
   if (typeof apiKey !== 'string' || !apiKey.trim() || /[\r\n]/.test(apiKey) ||
     !Number.isFinite(budgetUsd) || budgetUsd <= 0 || budgetUsd > 4.80 || typeof fetchImpl !== 'function') {
@@ -165,7 +165,8 @@ export async function runEvaluation({ apiKey, budgetUsd, fetchImpl = globalThis.
       }
     }
   }
-  const report = { fixtureVersion, model: extractionModel === LIVE_MODEL && recallModel === LIVE_MODEL ? LIVE_MODEL : 'mixed',
+  const report = { fixtureVersion,
+    model: extractionModel === LIVE_MODEL && recallModel === LIVE_MODEL && classifyModel === LIVE_MODEL ? LIVE_MODEL : 'mixed',
     models: Object.fromEntries(Object.entries(profile).map(([method, entry]) => [method,
       { model: entry.model, ...(entry.reasoning ? { reasoning: entry.reasoning } : {}) }])),
     runtime: process.version, budgetUsd,

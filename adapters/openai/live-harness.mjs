@@ -152,13 +152,14 @@ export function createBudgetedFetch({ budgetUsd, maxRequests = 40,
 }
 
 export async function runLiveLifecycle({ apiKey, budgetUsd, maxRequests = 40, recallModel = LIVE_MODEL,
-  fetchImpl = globalThis.fetch } = {}) {
-  const slots = { selectModel: recallModel, rankModel: recallModel, classifyModel: recallModel };
+  classifyModel = recallModel, fetchImpl = globalThis.fetch } = {}) {
+  const slots = { selectModel: recallModel, rankModel: recallModel, classifyModel };
   const guard = createBudgetedFetch({ budgetUsd, maxRequests, fetchImpl, ...slots });
   const model = createOpenAIModel({ apiKey, fetchImpl: guard.fetchImpl, ...slots });
   const started = performance.now();
-  const report = { ok: false, model: recallModel === LIVE_MODEL ? LIVE_MODEL : 'mixed',
-    ...(recallModel === LIVE_MODEL ? {} : { recallModel }), runtime: process.version,
+  const report = { ok: false, model: recallModel === LIVE_MODEL && classifyModel === LIVE_MODEL ? LIVE_MODEL : 'mixed',
+    ...(recallModel === LIVE_MODEL ? {} : { recallModel }),
+    ...(classifyModel === recallModel ? {} : { classifyModel }), runtime: process.version,
     fixtureVersion: fixture, databasePath: null, stages: [], elapsedMs: 0 };
   const namespace = { ownerId: 'synthetic-live-owner', scope: 'personal', projectId: null };
   const source = 'For code reviews, I prefer diagrams rather than long prose.';

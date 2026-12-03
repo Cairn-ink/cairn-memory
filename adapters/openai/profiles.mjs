@@ -14,6 +14,7 @@ const experimental = Object.freeze({ model: EXPERIMENTAL_EXTRACTION_MODEL, conte
 const luna = Object.freeze({ model: LUNA_EXTRACTION_MODEL, contextWindow: 1050000,
   reasoning: Object.freeze({ effort: 'none' }), reservationUnits: 2985,
   inputRate: 0.25, outputRate: 1.2 });
+const lunaClassify = Object.freeze({ ...luna, reasoning: Object.freeze({ effort: 'low' }) });
 // Current Sol base input/output pricing is USD4/20 per million tokens.
 // Reserve input at the 1.25x cache-write ceiling, not an assumed invoice rate.
 const sol = Object.freeze({ model: SOL_RATIONALE_MODEL, contextWindow: 1050000,
@@ -51,6 +52,7 @@ export function modelProfile(extractionModel = DEFAULT_MODEL, rationaleModel = D
     extractionModel === EXPERIMENTAL_EXTRACTION_MODEL ? experimental : luna,
     qualify: baseline, qualifyCandidates: baseline,
     relate, reviewBasis,
-    classify: recallProfile(classifyModel), select: recallProfile(selectModel), rank: recallProfile(rankModel),
+    classify: classifyModel === LUNA_EXTRACTION_MODEL ? lunaClassify : recallProfile(classifyModel),
+    select: recallProfile(selectModel), rank: recallProfile(rankModel),
     reconcile: baseline });
 }

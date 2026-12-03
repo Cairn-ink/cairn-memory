@@ -125,3 +125,122 @@ for (const [name, main] of [['live-harness', liveMain], ['semantic-runner', sema
     assert.doesNotMatch(JSON.stringify(report), /synthetic-slot-key/);
   });
 }
+
+test('luna is a low-effort classify and consolidate profile with independent defaults', async () => {
+  const calls = [];
+  const config = { extractionModel: LUNA_EXTRACTION_MODEL, classifyModel: LUNA_EXTRACTION_MODEL };
+  const profile = modelProfile(config.extractionModel, undefined, undefined, config);
+  assert.ok(Object.isFrozen(profile.classify));
+  assert.ok(Object.isFrozen(profile.classify.reasoning));
+  assert.deepEqual(profile.classify, { ...profile.extract, reasoning: { effort: 'low' } });
+  assert.deepEqual(profile.extract.reasoning, { effort: 'none' });
+  const defaults = modelProfile();
+  for (const slot of ['select', 'rank', 'classify']) assert.equal(defaults[slot].model, DEFAULT_MODEL);
+  for (const slot of ['selectModel', 'rankModel']) {
+    assert.throws(() => createOpenAIModel({ apiKey, [slot]: LUNA_EXTRACTION_MODEL }), /invalid_openai_configuration/);
+  }
+  const model = createOpenAIModel({ apiKey, fetchImpl: transport(calls), ...config });
+  for (const [method, input] of Object.entries(requests)) {
+    await model[method](request(input));
+    const usesLuna = method === 'classify' || method === 'consolidate';
+    assert.deepEqual(calls.splice(0), ['count', 'generate'].map(endpoint => ({ endpoint, method,
+      model: usesLuna ? LUNA_EXTRACTION_MODEL : DEFAULT_MODEL, reasoning: usesLuna ? { effort: 'low' } : undefined })));
+  }
+});
+
+test('the guard enforces exact model and reasoning on each slot and endpoint', async () => {
+  const calls = [];
+  const slots = { selectModel: experimental, rankModel: DEFAULT_MODEL, classifyModel: LUNA_EXTRACTION_MODEL };
+  const guard = createBudgetedFetch({ budgetUsd: 1, fetchImpl: transport(calls), ...slots });
+  assert.throws(() => createBudgetedFetch({ budgetUsd: 1, classifyModel: 'unknown-slot-model' }), /invalid_openai_configuration/);
+  const model = createOpenAIModel({ apiKey, ...slots, fetchImpl: guard.fetchImpl });
+  for (const [method, input] of Object.entries(requests)) await model[method](request(input));
+  assert.deepEqual(guard.snapshot().requests.map(row => row.reservationUnits), [9876, 9876, 4448, 4448, 2985, 2985, 2985, 2985]);
+  for (const [method, input] of Object.entries(requests)) {
+    const otherModel = method === 'rank' ? experimental : DEFAULT_MODEL;
+    const otherReasoning = method === 'rank' ? { effort: 'none' } : undefined;
+    for (const mutation of [{ model: otherModel }, { model: 'unknown-slot-model' }, { reasoning: otherReasoning },
+      { reasoning: { effort: method === 'classify' || method === 'consolidate' ? 'none' : 'low' } }]) {
+      for (const endpoint of ['count', 'generate']) {
+        calls.length = 0;
+        const tampered = createOpenAIModel({ apiKey, ...slots, fetchImpl: (url, options) => {
+          if (url.endsWith('/input_tokens') !== (endpoint === 'count')) return guard.fetchImpl(url, options);
+          const payload = { ...JSON.parse(options.body), ...mutation };
+          return guard.fetchImpl(url, { ...options, body: JSON.stringify(payload) });
+        } });
+        await assert.rejects(tampered[method](request(input)), /openai_request_failed/);
+        assert.equal(guard.snapshot().rejection, 'request_rejected');
+        assert.deepEqual(calls.map(call => call.endpoint), endpoint === 'count' ? [] : ['count']);
+      }
+    }
+  }
+});
+
+test('luna reasoning tokens share the 1024 output token limit', async () => {
+  const slots = { classifyModel: LUNA_EXTRACTION_MODEL };
+  for (const method of ['classify', 'consolidate']) {
+    for (const outputTokens of [1024, 1025]) {
+      const mockFetch = transport([]);
+      const fetchImpl = async (url, options) => {
+        const response = await mockFetch(url, options);
+        const payload = JSON.parse(options.body);
+        if (url.endsWith('/input_tokens')) {
+          assert.equal(Object.hasOwn(payload, 'max_output_tokens'), false);
+          return response;
+        }
+        assert.equal(payload.max_output_tokens, 1024);
+        const body = await response.json();
+        body.usage = { input_tokens: 100, output_tokens: outputTokens, total_tokens: 100 + outputTokens,
+          output_tokens_details: { reasoning_tokens: outputTokens - 25 } };
+        return Response.json(body);
+      };
+      const guard = createBudgetedFetch({ budgetUsd: 1, ...slots, fetchImpl });
+      const model = createOpenAIModel({ apiKey, ...slots, fetchImpl: guard.fetchImpl });
+      if (outputTokens === 1024) {
+        await model[method](request(requests[method]));
+        assert.equal(guard.snapshot().observedOutputTokens, outputTokens);
+      } else {
+        await assert.rejects(model[method](request(requests[method])), /openai_request_failed/);
+        assert.equal(guard.snapshot().requests.at(-1).outcome, 'failed');
+        assert.equal(guard.snapshot().observedOutputTokens, 0);
+      }
+    }
+  }
+});
+
+for (const [name, main] of [['live-harness', liveMain], ['semantic-runner', semanticMain]]) {
+  test(`${name} CLI classify override is independent of recall options`, async t => {
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', transport(calls));
+    const classify = ['--classify-model', LUNA_EXTRACTION_MODEL];
+    const recall = ['--recall-model', experimental];
+    const extraction = name === 'semantic-runner' ? ['--extraction-model', DEFAULT_MODEL] : [];
+    for (const [options, recallId] of [[classify, DEFAULT_MODEL], [[...classify, ...recall], experimental],
+      [[...recall, ...extraction, ...classify], experimental]]) {
+      const report = await main(['--live', '--budget-usd', '0.5', ...options], { OPENAI_API_KEY: apiKey });
+      const databases = report.results?.map(run => run.databasePath) ?? [report.databasePath];
+      t.after(() => { for (const database of databases) if (database) rmSync(dirname(database), { recursive: true }); });
+      assert.equal(report.model, 'mixed', JSON.stringify(report.error));
+      if (name === 'live-harness') {
+        assert.equal(report.ok, true, JSON.stringify(report.stages));
+        assert.equal(report.classifyModel, LUNA_EXTRACTION_MODEL);
+      } else {
+        assert.deepEqual(report.models.classify, { model: LUNA_EXTRACTION_MODEL, reasoning: { effort: 'low' } });
+      }
+      for (const method of ['select', 'rank', 'classify', 'extract']) {
+        const sent = calls.filter(call => call.method === method);
+        assert.deepEqual([...new Set(sent.map(call => call.endpoint))], ['count', 'generate'], method);
+        const id = method === 'classify' ? LUNA_EXTRACTION_MODEL : method === 'extract' ? DEFAULT_MODEL : recallId;
+        const reasoning = id === LUNA_EXTRACTION_MODEL ? { effort: 'low' } : id === experimental ? { effort: 'none' } : undefined;
+        for (const call of sent) {
+          assert.equal(call.model, id);
+          assert.deepEqual(call.reasoning, reasoning);
+        }
+      }
+      calls.length = 0;
+    }
+    const invalid = await main(['--live', '--budget-usd', '0.5', ...classify, ...classify], { OPENAI_API_KEY: apiKey });
+    assert.equal(invalid.ok, false);
+    assert.equal(calls.length, 0);
+  });
+}
