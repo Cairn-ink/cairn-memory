@@ -254,7 +254,7 @@ export const TOPIC_CARD_CASES = [
     equal(await readDump(ctx.harness), committed, "The same filing must leave state unchanged");
     await store.apply([{ card: unfiled, parentIds: [] }]);
     equal((await store.catalog()).indexRevision, indexRevision + 1, "Unfiled alone cannot advance the index");
-    equal(await store.pending(), [], "An unfiled outcome still leaves the queue");
+    equal(await store.pending(), [guard(unfiled)], "The first unfiled outcome is due immediately");
   }),
   topicCardCase(10, "failure receipts enforce cooldown, attempt limits, and the content hash", async (ctx) => {
     const store = setup(ctx);

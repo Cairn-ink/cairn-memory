@@ -335,7 +335,7 @@ test("Postgres title retirement and membership changes stale pages once; outcome
   assert.deepEqual(await store.read("forMemories", [a.memoryId]), [{ memoryId: a.memoryId, topics: [] }]);
   assert.equal((await store.read("catalog", firstPage)).indexRevision, catalog.indexRevision + 3);
   await assert.rejects(store.read("members", alpha.id, { cursor: memberPage.nextCursor, limit: 1 }), { code: "cursor_stale" });
-  assert.deepEqual(await store.read("pending", { limit: 5 }), []);
+  assert.deepEqual(await store.read("pending", { limit: 5 }), [source]);
 });
 
 test("Postgres pending retries only retryable codes at the deadline and stops after three attempts", migrationDbTest, async (t) => {
