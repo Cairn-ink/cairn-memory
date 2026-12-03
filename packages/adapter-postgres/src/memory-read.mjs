@@ -69,7 +69,7 @@ export function memoryPage(tx, scope, page, historical, hashSessionKey) {
 /** @param {Query} query @param {ReadSet} scope @param {ReturnType<typeof copyRefs>} refs
  * @param {boolean} historical @param {FactMatchPolicy["hashSessionKey"]} hashSessionKey
  * @param {VisibilityFactsCache} [cache] @param {VisibilityFactReader} [readFact] */
-async function visibleRefs(query, scope, refs, historical, hashSessionKey, cache, readFact) {
+export async function visibleRefs(query, scope, refs, historical, hashSessionKey, cache, readFact) {
   const keys = new Set(scope.keys);
   const selected = refs.filter(({ ref, key }) => ref.type === "memory" && keys.has(key));
   if (!selected.length) return [];
