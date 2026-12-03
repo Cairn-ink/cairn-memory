@@ -1,4 +1,6 @@
+import { performance } from 'node:perf_hooks';
 import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createContinuations } from './continuations.mjs';
 import { initialize, tools } from './profile.mjs';
 import { toolInputError } from './tool-input.mjs';
@@ -10,9 +12,25 @@ export async function openLocalService(storageOptions, shared) {
   }
   const open = async () => {
     const { openStorage } = await import('./adapter-slot.mjs');
-    return openStorage(storageOptions.database, undefined, { provider: storageOptions.provider });
+    const deadline = performance.now() + 1_000;
+    const backoff = 25;
+    for (;;) {
+      try { return await openStorage(storageOptions.database, undefined, { provider: storageOptions.provider }); }
+      catch (error) {
+        if (!shared || error?.code !== 'storage_busy' || performance.now() + backoff >= deadline) throw error;
+        await delay(backoff);
+        if (performance.now() >= deadline) throw error;
+      }
+    }
   };
-  return shared ? (shared.runtime ??= open()) : open();
+  if (!shared) return open();
+  if (shared.runtime != null) return shared.runtime;
+  const pending = open().catch(error => {
+    if (shared.runtime === pending) shared.runtime = undefined;
+    throw error;
+  });
+  shared.runtime = pending;
+  return pending;
 }
 
 const rpcError = (code, message) => ({ code, message });
@@ -37,6 +55,7 @@ export async function serveStdio(input, output, options, { shared, closed = () =
       }
       if (request?.jsonrpc !== '2.0' || request.id === undefined) continue;
       let toolReply = false;
+      let finishForeground;
       const reply = { jsonrpc: '2.0', id: request.id };
       switch (request.method) {
         case 'initialize': {
@@ -66,23 +85,27 @@ export async function serveStdio(input, output, options, { shared, closed = () =
           const error = toolInputError(tool, args);
           if (scope && !error) {
             try {
-              const finish = runtime?.sweep?.enter();
+              const previous = runtime;
+              finishForeground = previous?.sweep?.enter();
+              const release = await shared?.enter?.();
+              let result;
               try {
-                const release = await shared?.enter?.();
-                let result;
-                try {
-                  await shared?.authorize();
-                  if (closed()) break;
-                  runtime = shared ? await openLocalService(options, shared) : runtime ?? await openLocalService(options);
-                  if (closed()) break;
-                  result = await callTool(runtime.service, scope, handles, tool.name, args, shared?.checkpointForget, runtime.recall);
-                } finally {
-                  await release?.(result !== undefined && tool.name === 'forget_memory');
-                }
                 await shared?.authorize();
-                reply.result = result;
-                toolReply = true;
-              } finally { finish?.(); }
+                if (closed()) break;
+                runtime = shared ? await openLocalService(options, shared) : runtime ?? await openLocalService(options);
+                if (runtime !== previous) {
+                  finishForeground?.();
+                  finishForeground = runtime.sweep?.enter();
+                }
+                if (runtime.sweep) await runtime.sweep.waitForWarmup();
+                if (closed()) break;
+                result = await callTool(runtime.service, scope, handles, tool.name, args, shared?.checkpointForget, runtime.recall);
+              } finally {
+                await release?.(result !== undefined && tool.name === 'forget_memory');
+              }
+              await shared?.authorize();
+              reply.result = result;
+              toolReply = true;
             } catch {
               reply.error = rpcError(-32603, 'Internal error');
             }
@@ -94,8 +117,9 @@ export async function serveStdio(input, output, options, { shared, closed = () =
         default:
           reply.error = rpcError(-32601, 'Method not found');
       }
-      send(reply);
-      if (toolReply && !closed()) runtime?.sweep?.afterReply();
+      try { send(reply); }
+      finally { finishForeground?.(); }
+      if (request.method === 'tools/call' && !closed()) runtime?.sweep?.afterReply(toolReply);
     }
   } finally {
     handles.close();
