@@ -181,6 +181,7 @@ async function qualifyForAssembly(row, signer, lineageEnabled, amendments, docum
 /** @typedef {Awaited<ReturnType<typeof qualifyForAssembly>>} AssemblyEvidence */
 /** @typedef {Map<string, AssemblyEvidence[]>} LinkedCards */
 const linkedTypes = /** @type {const} */ (["memory", "card"]);
+const LINKED_MEMORY_BATCH_SIZE = 64;
 
 /** @param {DocumentCardStore<StoredDocumentCardRecord>} cards @param {ContextReadStore} store @param {VisibilityFence} fence
  * @param {Tx} tx @param {Signer} signer @param {ContextReadSet} readSet @param {readonly ContextReadRef[]} refs
@@ -196,15 +197,18 @@ async function hydrateLinkedCards(cards, store, fence, tx, signer, readSet, refs
     const memories = new Map(refs.filter(ref => ref.type === "memory" && namespaceSlot(readSet, ref.scope) === slot)
       .map(ref => [ref.id, ref]));
     if (!memories.size || typeof cards.cardsForMemories !== "function") continue;
-    const links = await cards.cardsForMemories(tx, scope, [...memories.keys()]);
-    active();
+    const memoryIds = [...memories.keys()];
     /** @type {Map<string, Set<string>>} */
     const byCard = new Map();
-    for (const { memoryId, cardId } of links) {
-      if (!memories.has(memoryId)) continue;
-      const ids = byCard.get(cardId) ?? new Set();
-      ids.add(memoryId);
-      byCard.set(cardId, ids);
+    for (let offset = 0; offset < memoryIds.length; offset += LINKED_MEMORY_BATCH_SIZE) {
+      const links = await cards.cardsForMemories(tx, scope, memoryIds.slice(offset, offset + LINKED_MEMORY_BATCH_SIZE));
+      active();
+      for (const { memoryId, cardId } of links) {
+        if (!memories.has(memoryId)) continue;
+        const ids = byCard.get(cardId) ?? new Set();
+        ids.add(memoryId);
+        byCard.set(cardId, ids);
+      }
     }
     // Evidence resolves the current qualified revisions for these IDs.
     const requested = [...byCard.keys()].sort(compareUtf8).map(id =>

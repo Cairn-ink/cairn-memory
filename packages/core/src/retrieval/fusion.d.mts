@@ -13,6 +13,7 @@ type FusedRow<T> = T extends ScoredRow ? Omit<T, "score" | "channels" | "fusionS
 } : never;
 
 export const RRF_PRESETS: Readonly<Record<"rrf-k60-d12" | "rrf-k60-d12-moc-v1" | "rrf-k10", Preset>>;
+export const COMPACT_MEMORY_MAX_ITEMS: 96;
 export const COMPACT_RRF_PRESETS: Readonly<
   Record<"rrf-k60-d64-compact" | "rrf-k60-d64-moc-compact" | "rrf-k10-d64-compact", Preset>
 >;

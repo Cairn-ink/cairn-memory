@@ -1951,3 +1951,19 @@ After packing the memories, walk them in rank order and consider each linked car
 Cards have a separate 3,000-token slice for their rendered bodies. Skip cards that do not fit and continue in rank order. The 65,536-byte response cap and compact snapshot room apply to the combined response. When no card qualifies, the port is absent, or card work stops, the items and details match `memory-compact-v1`, and a returned snapshot has the same refs but binds `context-compact-v2`. Because that representation value is longer, the v2 snapshot token is longer, so near the 65,536-byte response cap, the 16,384-character snapshot token limit, or the 65,536-byte evidence fetch response cap, v2 can return `snapshot: null` where `memory-compact-v1` returns a snapshot.
 
 Snapshots bind `context-compact-v2`, with up to 64 memory four-tuples and two card five-tuples. Card snapshots bind card and lineage generations, using an empty lineage value when the store supplies no separate lineage generation. Fetch rechecks visibility, staleness, revision, and body revision. A snapshot fetch can require either compact representation explicitly. A mismatch or a card ref in a v1 snapshot returns `snapshot_stale`.
+
+## Addendum 56 — Compact Context Read output bound (2026-12-03)
+
+Both compact representations allow up to 96 memories. Installed local compact
+reads default to a 3,000-token budget. Retrieval channel depth, lexical fallback
+depth, and card preflight depth stay at 64. Fusion keeps the same relevance
+order and can pass up to 96 candidates to the packer. For the same store, query,
+and token budget, the 64-item memory pack is an ordered subsequence of the
+96-item memory pack when the token budget binds before the response byte limit
+and both reads finish within their deadlines. If the 65,536-byte response cap
+binds first, as it can with bodies dominated by whitespace, the 96-item pack
+may retain fewer of the old items. The packer keeps the existing date order
+and framing, and response byte accounting is unchanged.
+Compact snapshots accept up to 96 memory refs within the existing size limits.
+Linked reads can also include up to two cards and look up selected memories in
+batches of up to 64 IDs per namespace.

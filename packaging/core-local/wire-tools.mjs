@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { legacyRef, legacyEvidence } from '../../packages/core/src/service/context-read-evidence.mjs';
-import { legacyNamespace } from '../../packages/core/src/service/context-read-input.mjs';
+import { COMPACT_MEMORY_MAX_ITEMS, legacyNamespace } from '../../packages/core/src/service/context-read-input.mjs';
 
 const diagnosticsKey = 'ink.cairn/context-read-diagnostics';
 const snapshotKey = 'ink.cairn/context-read-snapshot';
@@ -181,7 +181,7 @@ export async function callTool(service, scope, handles, name, args, checkpointFo
         const { maxTokens, maxItems, ...query } = args;
         const compact = query.representation === undefined && query.intent === 'current' &&
           query.types.length === 1 && query.types[0] === 'memory';
-        const budget = compact ? { maxTokens: maxTokens ?? 3_000, maxItems: maxItems ?? 64 }
+        const budget = compact ? { maxTokens: maxTokens ?? 3_000, maxItems: maxItems ?? COMPACT_MEMORY_MAX_ITEMS }
           : { ...(maxTokens !== undefined && { maxTokens }), ...(maxItems !== undefined && { maxItems }) };
         const { assembly, diagnostics, snapshot } = await service.readContext(readSet, {
           ...query, ...(compact && { representation: 'memory-compact-v1', raw: false }), budget,

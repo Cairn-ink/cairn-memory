@@ -248,7 +248,8 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
     const memo = {};
     // Lexical preflight can fail before find needs to join the embedding.
     void startEmbedding(memo, queryEmbedder, readSet.owner, input.query, options,
-      cardQueryTarget && targetPreflight(readSet, cardQueryTarget, memoryVector, cardVector, COMPACT_MEMORY_MAX_ITEMS)).catch(() => {});
+      cardQueryTarget && targetPreflight(readSet, cardQueryTarget, memoryVector, cardVector,
+        COMPACT_RRF_PRESETS[compactPreset].depth)).catch(() => {});
     return memo;
   }
 
@@ -304,10 +305,10 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
     const { semanticRequested, memoryVector, cardVector, queryEmbedder } = semanticSelection(input);
     const deadlineAtMs = Math.min(clock.monotonicMs() + input.deadlineMs, options.deadlineAtMs ?? Infinity);
     const stopped = () => options.signal?.aborted || clock.monotonicMs() >= deadlineAtMs;
-    const horizon = compact ? COMPACT_MEMORY_MAX_ITEMS : CONTEXT_HORIZON;
     const preset = compact ? compactPreset : config.preset;
     const { depth: presetDepth, weights } = compact ? COMPACT_RRF_PRESETS[compactPreset] : RRF_PRESETS[config.preset];
-    const fusionDepth = Math.max(presetDepth, Math.min(horizon, maxItems ?? presetDepth));
+    const channelHorizon = compact ? presetDepth : CONTEXT_HORIZON;
+    const fusionDepth = Math.max(presetDepth, Math.min(channelHorizon, maxItems ?? presetDepth));
     const diagnostics = preflight(types, semanticRequested, store.maintenanceAvailable, preset);
     let hybridRequested = semanticRequested && !cardQueryTarget;
     const unavailable = () => {
@@ -318,7 +319,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       return { diagnostics, code: /** @type {const} */ ("index_unavailable") };
     };
     const portOptions = { signal: options.signal, deadlineAtMs };
-    const qualifiedPreflight = cardQueryTarget && targetPreflight(readSet, cardQueryTarget, memoryVector, cardVector, horizon);
+    const qualifiedPreflight = cardQueryTarget && targetPreflight(readSet, cardQueryTarget, memoryVector, cardVector, channelHorizon);
 
     /** @param {Tx} tx */
     async function hasStoredCardVectors(tx) {
@@ -352,7 +353,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       let memory;
       let card;
       try {
-        if (memoryVector) memory = await semanticCandidates(storage, tx, readSet, attempt.embedding, horizon, portOptions);
+        if (memoryVector) memory = await semanticCandidates(storage, tx, readSet, attempt.embedding, channelHorizon, portOptions);
       } catch {
         diagnostics.channels.semantic = { state: "unavailable", causes: ["unavailable"] };
       }
@@ -360,7 +361,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
         const cardOptions = mixed ? cardWorkOptions(portOptions) : portOptions;
         if (!cardQueryTarget ||
             await store?.cardVectorsStoredForTarget?.(tx, readSet, { ...cardOptions, target: cardQueryTarget }).catch(() => false) === true) {
-          card = await semanticCardCandidates(tx, readSet, attempt.embedding, horizon, cardOptions).catch(() => undefined);
+          card = await semanticCardCandidates(tx, readSet, attempt.embedding, channelHorizon, cardOptions).catch(() => undefined);
           if (card && !cardQueryTarget) {
             hybridRequested = true;
             diagnostics.trace.requested = "hybrid";
@@ -495,7 +496,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       if (sameSnapshot && pendingLexical) lexical = pendingLexical.lexical;
       else {
         try {
-          lexical = await store.lexical(tx, readSet, selection, query, horizon, portOptions);
+          lexical = await store.lexical(tx, readSet, selection, query, channelHorizon, portOptions);
         } catch (error) {
           if (error instanceof CoreError && error.code === "index_unavailable") return unavailable();
           throw error;
@@ -546,7 +547,8 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       const semanticState = diagnostics.channels.semantic.state;
       const { cardWeights } = diagnostics.trace;
       const fused = fuseCandidates(accepted, semanticResult?.rows ?? [], {
-        preset, depth: fusionDepth, limit: horizon, semanticState, coverageComplete: semanticState === "ready",
+        preset, depth: fusionDepth, limit: compact ? COMPACT_MEMORY_MAX_ITEMS : CONTEXT_HORIZON,
+        semanticState, coverageComplete: semanticState === "ready",
         ...(cardWeights && { cardWeights }),
       });
       diagnostics.trace.effective = fused.mode;
@@ -554,7 +556,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       diagnostics.trace.timings.fusionMs = clock.monotonicMs() - fusionStarted;
       const coverage = types.includes("card") && !cardsEnabled && documentCardsOnly && !accepted.some(({ ref }) => ref.type === "card")
           ? { ...observed, byType: { ...observed.byType, card: { eligible: 0, indexed: 0 } } } : observed;
-      applyCoverage(diagnostics, types, coverage, accepted.length === lexical.rows.length ? lexical.matched : null, horizon, cardTimedOut);
+      applyCoverage(diagnostics, types, coverage, accepted.length === lexical.rows.length ? lexical.matched : null, channelHorizon, cardTimedOut);
       if (cardLexicalTimedOut) diagnostics.channels.lexical = { state: "ready", causes: ["timeout"] };
       if (cardSemanticTimedOut) {
         diagnostics.channels.semantic = { state: semanticState === "ready" ? "ready" : "timeout", causes: ["timeout"] };

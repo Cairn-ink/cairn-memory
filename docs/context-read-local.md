@@ -94,16 +94,23 @@ full canonical ref, metadata, fence and fetch fence prefix `f`. Use that full re
 with the existing evidence fetch; no handle or identity appears in the text.
 Sources still participate in eligibility, dates and omission accounting, but are
 omitted from text and never offered to the packer. All three policies therefore
-visit only whole bodies. Source deduplication counts are zero. The compact
-candidate horizon and the default and maximum `budget.maxItems` are 64. Hybrid
-search considers up to 64 candidates per channel before selecting up to 64
-distinct candidates. Lexical search uses the same 64-candidate horizon. The
-token ceiling is 6,000, measured against the exact emitted success text.
-The existing signed v1 snapshot is returned for up to 24 selected items when
-it fits the snapshot size limit and the complete response still fits its byte
-limit; an item is never dropped to make room for the snapshot. Otherwise, and
-for larger selections, the read returns `snapshot:null`. Candidate diagnostics
-report the compact horizon (depth 64) at every item budget.
+visit only whole bodies. Source deduplication counts are zero. Installed local
+compact reads default to up to 96 items within 3,000 tokens. Hybrid search
+considers up to 64 candidates per channel before selecting up to 96 distinct
+candidates. Lexical search uses the same depth of 64. In the direct engine API,
+`budget.maxItems` defaults to 96 and is capped at 96. The engine token ceiling is
+6,000, measured against the exact emitted success text.
+For the same store, query, and token budget, the 64-item pack is an ordered
+subsequence of the 96-item pack when the token budget binds before the response
+byte limit and both reads finish within their deadlines. If the 65,536-byte
+response cap binds first, as it can with bodies dominated by whitespace, the
+96-item pack may retain fewer of the old items. The packer and response byte
+accounting are unchanged.
+
+A signed compact snapshot can carry up to 96 memory refs when it fits the
+snapshot and response size limits. The read returns `snapshot:null` when the
+snapshot does not fit. Candidate diagnostics report a channel depth of 64 at
+every item budget.
 
 Context-enabled CLI startup awaits the local `o200k_base` counter
 `tiktoken-o200k_base` after configuration checks, independently of the legacy
