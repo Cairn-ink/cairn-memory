@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { capabilities } from "@cairn-ink/core";
 import { checkCrossover, crossoverPaths, scope } from "../../core/test/helpers/memory-redaction-scenarios.mjs";
@@ -16,11 +17,12 @@ for (const path of crossoverPaths) {
       await pool.query("INSERT INTO core_owner_state (user_id, legacy_facts_ready) VALUES ($1, true)", [scope.owner]);
       const uow = createPostgresUnitOfWork(source);
       const flags = { nearDuplicate: false };
+      const rawOptions = { lineageSecret: randomUUID() };
       const storage = {
         name: "postgres", uow, keys: createPostgresFingerprintKeyProvider(null, { uow }),
-        memories: createPostgresMemoryStore(flags), ...createPostgresMemoryReads(),
-        pause: createPostgresPauseStore(), suppressions: createPostgresSuppressionStore(),
-        capture: createPostgresCapturePorts(flags), ...createPostgresMemoryCandidates(),
+        memories: createPostgresMemoryStore(flags), ...createPostgresMemoryReads(rawOptions),
+        pause: createPostgresPauseStore(), suppressions: createPostgresSuppressionStore(rawOptions),
+        capture: createPostgresCapturePorts({ ...rawOptions, ...flags }), ...createPostgresMemoryCandidates(),
         capabilities: capabilities({ ...flags, embeddingRequiredOnInsert: true }),
       };
       await checkCrossover(storage, path, legacy, 1536);
