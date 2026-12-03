@@ -107,10 +107,11 @@ export async function runProgress({ options,identity,context,opened,cursor,opera
           } catch (error) {
             if (error.code !== 'raw_source_incomplete') throw error;
             scan = undefined;
-            const { end,reason } = await delimitRecord(opened,scanEnd,bytes);
+            const { end,reason,overread } = await delimitRecord(opened,scanEnd,bytes);
             if (reason === 'work_limit') return await outOfBudget();
             if (reason === 'partial_record') return end-cursor.offset > RECORD_LIMIT
               ? await blockAtRecordLimit() : finish('waiting','partial_record',true);
+            if (end-cursor.offset > RECORD_LIMIT) bytes.credit(overread);
             range = { start:cursor.offset,end };
           }
           if (range.start !== cursor.offset) fault('source_changed');
