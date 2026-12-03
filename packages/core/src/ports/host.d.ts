@@ -555,7 +555,8 @@ export type ContextEvidenceRow = {
   qualification: ContextReadFields | null;
   attribution: ContextMemoryEvidence["provenance"]["attribution"];
   sourceAccess: ContextMemoryEvidence["provenance"]["sourceAccess"];
-  receipts: readonly (InspectReceipt & {
+  receipts: readonly (Omit<InspectReceipt, "excerpt"> & {
+    excerpt: string | null;
     sourceTimesMs?: readonly number[];
     rawTurns?: readonly ContextRawRef[];
   })[];

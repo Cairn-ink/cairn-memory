@@ -197,7 +197,7 @@ async function lineageVerdict(query, source, proofs, { incoming, ancestors }, si
 
 /**
  * @param {Connection["query"]} query @param {Source} source
- * @param {readonly (number | null)[]} times @param {Proof[] | null} proofs @param {"read" | "assert" | "raw" | "import"} mode
+ * @param {readonly (number | null | undefined)[]} times @param {Proof[] | null} proofs @param {"read" | "assert" | "raw" | "import"} mode
  * @param {Signer | undefined} signer @param {CaptureOptions["hashSessionKey"]} hashSessionKey @param {boolean} [allowExactFence]
  * @param {readonly Pick<CaptureMessage, "id" | "content">[]} [messages]
  * @param {VisibilityFactReader} [readFact]
