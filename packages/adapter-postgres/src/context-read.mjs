@@ -1,28 +1,97 @@
-import { CoreError } from "../../core/src/index.mjs";
-import { copyReadScope, copyRefs, guardOwner, pgText } from "./memory-input.mjs";
+import { CoreError, tokenizeT1 } from "../../core/src/index.mjs";
+import { copyReadScope, copyRefs, guardOwner, inputText, invalid, pgText } from "./memory-input.mjs";
 import { visibleRefs } from "./memory-read.mjs";
 import { visibilityFactReader } from "./memory-visibility.mjs";
-import { query, requireLiveRun, runOperation } from "./uow.mjs";
+import { MEMORY_FILTER, memoryScopeParams } from "./retrieval-scope.mjs";
+import { query, requireLiveRun, runIndexOperation, runOperation } from "./uow.mjs";
 
-/** @import { ContextEvidenceRow, ContextReadSet, ContextReadStore, Tx } from "../../core/src/ports/index.d.ts" */
+/** @import { CallOptions, ContextEvidenceRow, ContextReadSelection, ContextReadSet, ContextReadStore, Tx } from "../../core/src/ports/index.d.ts" */
 /** @import { FactMatchPolicy } from "../../core/src/index.mjs" */
 /** @typedef {Extract<ContextEvidenceRow, { type: "memory" }>} MemoryEvidence */
 
+/** @typedef {import("./driver.mjs").Connection["query"]} Query */
+
 const receiptLimit = 16;
 
-/** @param {Tx} tx @param {ContextReadSet} readSet @returns {Promise<never>} */
-async function unavailableIndex(tx, readSet) {
+const rankerVersion = "pgroonga-memory-v1";
+const poolOverfetch = 4;
+const maxPool = 256;
+const admissionBatch = 128;
+const scoreSql = "pgroonga_score(tableoid, ctid)";
+const ownerStateSql = "SELECT index_revision::text FROM core_owner_state WHERE user_id = $1";
+const readTimeoutSql = "SELECT setting::int AS timeout_ms FROM pg_settings WHERE name = 'statement_timeout'";
+
+/** @param {Tx} tx @param {ContextReadSet} readSet @param {ContextReadSelection["types"]} types */
+function guardScope(tx, readSet, types) {
   guardOwner(tx, readSet);
-  throw new CoreError("index_unavailable");
+  if (!tx.readOnly) throw new CoreError("internal_error");
+  if (readSet.namespaces.length !== 1 || readSet.namespaces[0] !== null || types.includes("card")) {
+    throw new CoreError("capability_unavailable");
+  }
+}
+
+/** @param {Query} query @param {string} owner */
+async function ownerRevision(query, owner) {
+  const { rows: [row] } = await query(ownerStateSql, [owner]);
+  const revision = Number(row?.index_revision ?? "0");
+  if (!Number.isSafeInteger(revision) || revision < 0) throw new CoreError("internal_error");
+  return revision;
+}
+
+/**
+ * Apply the remaining budget before each pool and the owner-state read.
+ * Preserve any shorter host timeout. PostgreSQL restores it on rollback.
+ * @template T
+ * @param {Tx} tx @param {CallOptions} options @param {() => number} now
+ * @param {(query: Query, run: import("./uow.mjs").Run, limitStatement: () => Promise<void>) => Promise<T>} read
+ */
+function readWithinDeadline(tx, { deadlineAtMs = Infinity, signal }, now, read) {
+  return runIndexOperation(tx, async (query, run) => {
+    function remaining() {
+      if (signal?.aborted) throw new CoreError("index_unavailable");
+      const ms = Math.min(30_000, Math.floor(deadlineAtMs - now() - 5));
+      if (!(ms > 0)) throw new CoreError("index_unavailable");
+      return ms;
+    }
+    const bounded = Number.isFinite(deadlineAtMs);
+    /** @type {number | undefined} */
+    let previousTimeout;
+    /** @type {number | undefined} */
+    let timeout;
+    /** @type {Query} */
+    const checked = async (sql, parameters) => {
+      remaining();
+      const result = await query(sql, parameters);
+      remaining();
+      return result;
+    };
+    async function limitStatement() {
+      remaining();
+      if (!bounded) return;
+      if (previousTimeout === undefined) {
+        const { rows: [setting] } = await checked(readTimeoutSql);
+        if (!Number.isSafeInteger(setting?.timeout_ms) || setting.timeout_ms < 0) throw new CoreError("index_unavailable");
+        previousTimeout = /** @type {number} */ (setting.timeout_ms);
+      }
+      timeout = Math.min(remaining(), previousTimeout || Infinity);
+      await checked(`SET LOCAL statement_timeout = '${timeout}ms'`);
+    }
+    const result = await read(checked, run, limitStatement);
+    remaining();
+    if (previousTimeout !== undefined && timeout !== previousTimeout) {
+      await checked(`SET LOCAL statement_timeout = '${previousTimeout}ms'`);
+    }
+    return result;
+  }, signal);
 }
 
 /**
  * The host configures this port and the contextRead capability together.
- * @param {{ storeId: string, cursorKey: Uint8Array } & Pick<FactMatchPolicy, "hashSessionKey">} config
+ * @param {{ storeId: string, cursorKey: Uint8Array } & Pick<FactMatchPolicy, "hashSessionKey"> & { monotonicMs?: () => number }} config
  * @returns {ContextReadStore}
  */
 export function createPostgresContextReadStore(config) {
-  const { storeId, cursorKey, hashSessionKey } = config ?? {};
+  const { storeId, cursorKey, hashSessionKey, monotonicMs = () => performance.now() } = config ?? {};
   if (!pgText(storeId) || !storeId || !(cursorKey instanceof Uint8Array) || cursorKey.byteLength < 32) {
     throw new CoreError("invalid_input");
   }
@@ -37,18 +106,61 @@ export function createPostgresContextReadStore(config) {
     },
     async identityForFind() { return identity(); },
     async snapshotState(tx, readSet, types) {
-      guardOwner(tx, readSet);
-      if (!tx.readOnly) throw new CoreError("internal_error");
-      if (readSet.namespaces.length !== 1 || readSet.namespaces[0] !== null || types.includes("card")) {
-        throw new CoreError("capability_unavailable");
-      }
-      const { rows: [row] } = await query(tx, "SELECT index_revision::text FROM core_owner_state WHERE user_id = $1", [tx.owner]);
-      const memory = Number(row?.index_revision ?? "0");
-      if (!Number.isSafeInteger(memory) || memory < 0) throw new CoreError("internal_error");
-      return [{ memory }];
+      guardScope(tx, readSet, types);
+      return [{ memory: await ownerRevision((sql, params) => query(tx, sql, params), tx.owner) }];
     },
-    observeIndex: unavailableIndex,
-    lexical: unavailableIndex,
+    async observeIndex(tx, readSet, { types, intent }, options = {}) {
+      guardScope(tx, readSet, types);
+      return readWithinDeadline(tx, options, monotonicMs, async (query, _run, limitStatement) => {
+        await limitStatement();
+        const revision = await ownerRevision(query, tx.owner);
+        return {
+          ready: true, indexState: JSON.stringify([rankerVersion, tx.owner, readSet.namespaces, types, intent, revision]),
+          byType: { memory: { eligible: null, indexed: null } },
+          maintenance: { available: false, state: "ready", buildState: "ready", reason: null, progress: null },
+        };
+      });
+    },
+    async lexical(tx, readSet, { types, intent }, queryText, depth, options) {
+      guardScope(tx, readSet, types);
+      const scope = copyReadScope(tx.owner, readSet);
+      const text = inputText(queryText);
+      if (!Number.isSafeInteger(depth) || depth < 1) invalid();
+      const historical = intent === "history";
+      const limit = Math.min(maxPool, depth * poolOverfetch);
+      return readWithinDeadline(tx, options, monotonicMs, async (query, run, limitStatement) => {
+        if (!tokenizeT1(text).length) return { rows: [], matched: 0 };
+        const readFact = visibilityFactReader(tx, run);
+        const admitted = [];
+        /** @type {{ id: string, score: number } | undefined} */
+        let after;
+        for (let pool = 0; pool < 2; pool++) {
+          await limitStatement();
+          // Negate score so the keyset follows descending score and ascending UTF-8 ID.
+          const boundary = after ? `AND (-${scoreSql}, id COLLATE "C") > (-$9::float8, $10::text)` : "";
+          const args = [...memoryScopeParams(scope, historical), text, limit, ...(after ? [after.score, after.id] : [])];
+          const { rows } = await query(`SELECT id, ${scoreSql} AS score
+            FROM memories WHERE ${MEMORY_FILTER} AND text &@~ pgroonga_query_escape($7)
+            ${boundary} ORDER BY score DESC, id COLLATE "C" LIMIT $8`, args);
+          const scores = new Map(rows.map(({ id, score }) => [id, Number(score)]));
+          for (let start = 0; start < rows.length; start += admissionBatch) {
+            const refs = copyRefs(rows.slice(start, start + admissionBatch).map(({ id }) =>
+              ({ type: "memory", id, namespace: null })));
+            const visible = await visibleRefs(query, scope, refs, historical, hashSessionKey, run.visibilityFacts, readFact);
+            for (const { memory: { id, scope, revision } } of visible) {
+              const score = scores.get(id);
+              if (score === undefined || !Number.isFinite(score)) throw new CoreError("index_unavailable");
+              admitted.push({ ref: { type: /** @type {const} */ ("memory"), id, scope, revision }, score });
+            }
+          }
+          if (rows.length < limit) return { rows: admitted.slice(0, depth), matched: admitted.length };
+          if (admitted.length >= depth) break;
+          const last = rows[rows.length - 1];
+          after = { id: last.id, score: Number(last.score) };
+        }
+        return { rows: admitted.slice(0, depth), matched: null };
+      });
+    },
     async evidence(tx, readSet, refs, intent) {
       guardOwner(tx, readSet);
       const selection = copyReadScope(tx.owner, readSet);

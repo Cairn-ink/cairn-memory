@@ -42,8 +42,9 @@ function trackPending(run, pending) {
 }
 
 /** @template T @param {Run} run @param {boolean} readOnly @param {string} text
- * @param {() => Promise<T>} execute @param {boolean} [checkAfterFailure] @param {boolean} [allowBatch] */
-async function statementInRun(run, readOnly, text, execute, checkAfterFailure = false, allowBatch = false) {
+ * @param {() => Promise<T>} execute @param {boolean} [checkAfterFailure] @param {boolean} [allowBatch]
+ * @param {typeof toPostgresError} [mapError] */
+async function statementInRun(run, readOnly, text, execute, checkAfterFailure = false, allowBatch = false, mapError = toPostgresError) {
   // Logical write failures leave PostgreSQL usable for precondition reads. The
   // transaction still rolls back with the first failure and issues no further writes.
   if (run.failure && (!checkAfterFailure || run.statementFailure || !isReadStatement(text, allowBatch))) throw run.failure;
@@ -52,16 +53,16 @@ async function statementInRun(run, readOnly, text, execute, checkAfterFailure = 
     return await execute();
   } catch (error) {
     // A failed statement can leave the transaction aborted even if fn catches it.
-    run.statementFailure ??= toPostgresError(error);
+    run.statementFailure ??= mapError(error);
     run.failure ??= run.statementFailure;
     throw run.failure;
   }
 }
 
 /** @param {Run} run @param {boolean} readOnly @param {string} text
- * @param {unknown[]} [values] @param {boolean} [checkAfterFailure] */
-function queryInRun(run, readOnly, text, values, checkAfterFailure) {
-  return statementInRun(run, readOnly, text, () => run.connection.query(text, values), checkAfterFailure);
+ * @param {unknown[]} [values] @param {boolean} [checkAfterFailure] @param {typeof toPostgresError} [mapError] */
+function queryInRun(run, readOnly, text, values, checkAfterFailure, mapError) {
+  return statementInRun(run, readOnly, text, () => run.connection.query(text, values), checkAfterFailure, false, mapError);
 }
 
 /** @param {Connection} connection @param {string} text @param {readonly string[]} commands */
@@ -109,17 +110,33 @@ export function runOperation(tx, body, checkAfterFailure = false) {
 /** @type {typeof runOperation} */
 export const runHostOperation = enqueueOperation;
 
-/** @type {typeof runOperation} */
-function enqueueOperation(tx, body, checkAfterFailure) {
+/** @template T @param {Tx} tx
+ * @param {(query: Connection["query"], run: Run) => Promise<T>} body @param {AbortSignal} [signal] */
+export function runIndexOperation(tx, body, signal) {
+  assertOutsideHostWriteHook();
+  // Map the first failure before the UoW records it and rolls back.
+  return enqueueOperation(tx, body, false, error => {
+    const mapped = toPostgresError(error);
+    if (mapped.code === "statement_timeout" || signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
+      return new CoreError("index_unavailable");
+    }
+    return mapped;
+  });
+}
+
+/** @template T @param {Tx} tx
+ * @param {(query: Connection["query"], run: Run) => Promise<T>} body @param {boolean} [checkAfterFailure]
+ * @param {typeof toPostgresError} [mapError] */
+function enqueueOperation(tx, body, checkAfterFailure, mapError = toPostgresError) {
   const run = liveRuns.get(tx);
   if (!run) return Promise.reject(new CoreError("internal_error"));
 
   const start = async () => {
     try {
       if (run.failure && (!checkAfterFailure || run.statementFailure)) throw run.failure;
-      return await body((text, values) => queryInRun(run, tx.readOnly, text, values, checkAfterFailure), run);
+      return await body((text, values) => queryInRun(run, tx.readOnly, text, values, checkAfterFailure, mapError), run);
     } catch (error) {
-      const mapped = toPostgresError(error);
+      const mapped = mapError(error);
       run.failure ??= mapped;
       throw mapped;
     }

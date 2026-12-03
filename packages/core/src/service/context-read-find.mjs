@@ -95,8 +95,9 @@ function applyCoverage(diagnostics, types, observed, matched, horizon, cardTimed
     if (type === "card" && cardPending) continue;
     const counts = observed.byType[type];
     if (!counts) throw new CoreError("internal_error");
-    coverage.byType[type] = { ...counts, embedded: null, scanned: 0,
-      embeddedFraction: null, scannedFraction: counts.eligible === 0 ? 1 : 0 };
+    const unknown = counts.eligible === null || counts.indexed === null;
+    coverage.byType[type] = { ...counts, embedded: null, scanned: unknown ? null : 0,
+      embeddedFraction: null, scannedFraction: unknown ? null : counts.eligible === 0 ? 1 : 0 };
   }
   coverage.depths.lexical = horizon;
   coverage.omitted.lexical = cardPending || matched === null ? null : Math.max(0, matched - horizon);
@@ -459,7 +460,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
         const ranking = rankings.get(token.r);
         if (!ranking || token.a !== access || token.g !== ranking.token.g || token.e !== ranking.token.e ||
             token.p >= ranking.items.length) throw new CoreError("cursor_stale");
-        const current = await store.observeIndex(tx, readSet, selection);
+        const current = await store.observeIndex(tx, readSet, selection, portOptions);
         if (!current.ready || await signer.bind("index", current.indexState) !== token.g) throw new CoreError("cursor_stale");
         if (token.q !== undefined) {
           if (!semanticRequested && !cardVector) throw new CoreError("cursor_stale");
@@ -481,7 +482,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
         return { result };
       }
 
-      const observed = await store.observeIndex(tx, readSet, selection);
+      const observed = await store.observeIndex(tx, readSet, selection, portOptions);
       diagnostics.coverage.maintenance = { ...observed.maintenance };
       if (!observed.ready || stopped()) return unavailable();
       const started = clock.monotonicMs();
@@ -563,17 +564,24 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       if (semanticResult?.memory || semanticResult?.card) {
         const depth = semanticState === "ready" ? Math.min(semanticResult.rows.length, fusionDepth) : 0;
         diagnostics.coverage.depths.semantic = depth;
-        diagnostics.coverage.omitted.semantic = Math.max(0,
-          (semanticResult.memory?.embedded ?? 0) + (semanticResult.card?.embedded ?? 0) - depth);
+        let embeddedTotal = 0;
+        let unknown = false;
         for (const type of /** @type {const} */ (["memory", "card"])) {
           const counts = semanticResult[type];
           const byType = diagnostics.coverage.byType[type];
-          if (!counts || !byType) continue;
+          if (!counts) continue;
+          if (byType && (byType.eligible === null || byType.indexed === null)) {
+            unknown = true;
+            continue;
+          }
           const { eligible, embedded } = counts;
+          embeddedTotal += embedded;
+          if (!byType) continue;
           Object.assign(byType, {
             embedded, scanned: eligible, embeddedFraction: eligible ? embedded / eligible : 1, scannedFraction: 1,
           });
         }
+        diagnostics.coverage.omitted.semantic = unknown ? null : Math.max(0, embeddedTotal - depth);
       }
 
       // Assembly consumes the qualified horizon and its namespace fence in
@@ -600,6 +608,10 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
         rankings.set(ranking.token.r, ranking);
       }
       return { result };
+    }).catch(error => {
+      // Postgres preserves the mapped failure at rollback even if the callback handled it.
+      if (error instanceof CoreError && error.code === "index_unavailable") return unavailable();
+      throw error;
     });
     try {
       if (cursor === undefined) {

@@ -23,7 +23,8 @@ const DENIED_CALL = new RegExp("^(?:"
 export function isReadStatement(text, allowBatch = true) {
   // Retrieval uses these transaction-local planner settings.
   if (text === "SET LOCAL jit = off" || text === HNSW_ITERATIVE_SCAN ||
-      text === DISABLE_SORT || text === RESTORE_SORT) return true;
+      text === DISABLE_SORT || text === RESTORE_SORT ||
+      /^SET LOCAL statement_timeout = '[0-9]{1,10}ms'$/u.test(text)) return true;
   if (allowBatch && (text === READ_START_BATCH || text === ANN_SETUP_BATCH)) return true;
   let first;
   let depth = 0;
