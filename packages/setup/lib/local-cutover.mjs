@@ -373,9 +373,19 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
         if (await hasCaptureActivation(maintenanceFor(root, migration.cutover.id))) throw refuse('cutover_capture_active');
       }
       const targetEngineId = manifest?.engineId;
+      const candidateChanged = migration && migration.targetEngineId !== targetEngineId;
+      let candidateRefusal = 'cutover_candidate_changed';
+      // Aborting attempts have already dispatched to abort. A published target
+      // makes legacySourceRetained false even when the receipt is missing.
+      if (candidateChanged && targetEngineId && !receipt && legacySourceRetained(migration.cutover)) {
+        const { hasCaptureActivation } = await import('./local-cutover-activation.mjs');
+        if (!await hasCaptureActivation(maintenanceFor(root, migration.cutover.id))) {
+          candidateRefusal = 'cutover_candidate_stale';
+        }
+      }
       // Refuse stale confirmation before reclaim can change any pending files.
-      if (action === 'confirm-activation' && !receipt && migration.targetEngineId !== targetEngineId) {
-        throw refuse('cutover_candidate_changed');
+      if (action === 'confirm-activation' && !receipt && candidateChanged) {
+        throw refuse(candidateRefusal);
       }
       const executable = executableFor(root, engine.id);
       if (migration?.cutover.reclaiming) {
@@ -383,7 +393,7 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
       }
       await reclaimPastAttempts(root, path, migration?.cutover, onCheckpoint);
       if (!entry(executable) || await canonicalPath(executable) !== executable) throw refuse('cutover_unsafe_path');
-      if (migration && migration.targetEngineId !== targetEngineId) throw refuse('cutover_candidate_changed');
+      if (candidateChanged) throw refuse(candidateRefusal);
       await stageCandidate?.({ descriptor, updateChild });
       await checkCoreLocalConfig({ appDirectory: join(root, 'engine', targetEngineId ?? '', 'app'),
         manifest, engineId: targetEngineId, node: descriptor.node });

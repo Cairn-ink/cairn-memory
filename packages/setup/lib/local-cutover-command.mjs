@@ -12,7 +12,7 @@ const lines = {
   active: 'Local cutover active. Restart your MCP clients.',
   aborted: 'Local cutover aborted. Legacy service restored.',
   paused: 'Local cutover paused. Close local Cairn sessions, then retry.',
-  cutover_candidate_changed: t => t('local_cutover_candidate_changed'),
+  cutover_candidate_stale: t => t('local_cutover_candidate_changed'),
   cutover_activation_confirmed: 'Local cutover can no longer be aborted. Run local-cutover --confirm to finish.',
   cutover_model_configured: 'Local cutover is unavailable for model-configured installations. Legacy service remains active.',
   cutover_legacy_content_unrepresentable: 'Local cutover cannot migrate all data in this installation. Legacy service remains active.',

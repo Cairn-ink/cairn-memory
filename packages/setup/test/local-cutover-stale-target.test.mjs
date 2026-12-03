@@ -1,16 +1,21 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, unlinkSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { captureTargetFor } from '../lib/local-cutover-journal.mjs';
+import { captureTargetFor, targetFor } from '../lib/local-cutover-journal.mjs';
 import { backupFor, maintenanceFor } from '../lib/local-cutover-reclaim.mjs';
 import { beginActivation, readActivation } from '../lib/local-cutover-retirement.mjs';
+import { runLocalCutover } from '../lib/local-cutover.mjs';
 import { readDescriptor, withLocalLock, writeDescriptor } from '../lib/local-descriptor.mjs';
 import { readBundledCoreLocal } from '../lib/local-engine.mjs';
 import { confirm, installer, launch, legacyFixture, linux, operator, setup } from './local-cutover-fix-support.mjs';
 
 const verified = 'Local cutover verified. Confirm to switch clients and remove the legacy store and migration backup.';
+const paused = 'Local cutover paused. Close local Cairn sessions, then retry.';
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+const setupBanner = `Cairn.ink Memory setup ${version}\n`;
 const reprepare = {
   en: 'The waiting local upgrade was prepared by an older version of Cairn. Preparing it again with this version.',
   zh: '等待確認的本機升級是用舊版 Cairn 準備的，現在用這一版重新準備。',
@@ -49,8 +54,21 @@ async function markStale(f, state = 'verified') {
 }
 
 function run(f, args, lang = 'en') {
-  const result = launch(f, installer, [...args, '--lang', lang]);
-  return { status: result.status, lines: result.stdout.trimEnd().split('\n'), output: result.stdout + result.stderr };
+  const { status, stdout, stderr } = launch(f, installer, [...args, '--lang', lang], { env: { NODE_NO_WARNINGS: '1' } });
+  return { status, stdout, stderr, lines: stdout.trimEnd().split('\n'), output: stdout + stderr };
+}
+
+async function interruptConfirm(f, point) {
+  const context = {
+    inspection: f.inspection,
+    runClaude: args => spawnSync(join(f.env.PATH, 'claude'), args, { env: f.env, encoding: 'utf8' }),
+    write: Object.assign(() => {}, { literal() {} }),
+    t: key => key,
+  };
+  await assert.rejects(runLocalCutover({ root: f.root, manifest: await readBundledCoreLocal(),
+    action: 'confirm-activation', env: f.env, context,
+    onCheckpoint(state) { if (state === point) throw Object.assign(new Error(point), { code: point }); },
+  }), { params: { code: point } });
 }
 
 async function assertReprepared(f, old, lang = 'en') {
@@ -101,16 +119,56 @@ test('confirm refuses a verified stale target with specific guidance and leaves 
   const f = await legacyFixture(t);
   assert.match(operator(f, setup), /Local cutover verified/u);
   const old = await markStale(f);
+  const orphan = targetFor(f.database, randomUUID()) + '-wal';
+  writeFileSync(orphan, 'synthetic orphan\n', { mode: 0o600, flag: 'wx' });
   const paths = [f.root, join(f.home, '.claude.json'), ...sidecars(old.targetPath), ...sidecars(f.database)];
   const before = snapshot(...paths);
   for (const lang of ['en', 'zh']) {
     const { status, lines, output } = run(f, confirm, lang);
     assert.equal(status, 2, output);
+    assert.equal(existsSync(orphan), true, 'stale confirm reclaimed the orphan');
     assert.deepEqual(snapshot(...paths), before);
     assert.ok(lines.includes(staleRefusal[lang]), output);
   }
   assert.match(operator(f, ['local-cutover', '--abort']), /Local cutover aborted/u);
+  assert.equal(existsSync(orphan), false, 'abort should reclaim the orphan');
   assert.equal((await read(f)).migration, undefined);
+});
+
+test('a stale candidate during sealed activation keeps the existing pause output', linux, async t => {
+  const f = await legacyFixture(t);
+  assert.match(operator(f, setup), /Local cutover verified/u);
+  await interruptConfirm(f, 'activation-legacy-sealed');
+  const old = await markStale(f);
+  const maintenance = maintenanceFor(f.root, old.id);
+  const receipt = await readActivation(maintenance, old);
+  assert.equal(receipt.phase, 'sealed');
+  for (const [args, outputPrefix] of [[confirm, ''], [setup, setupBanner]]) {
+    const { status, stdout, stderr, output } = run(f, args);
+    assert.equal(status, 2, output);
+    assert.equal(stdout, outputPrefix + paused + '\n');
+    assert.equal(stderr, '');
+  }
+  assert.deepEqual(await readActivation(maintenance, old), receipt);
+});
+
+test('a stale candidate with a published target and a lost receipt keeps the existing pause output', linux, async t => {
+  const f = await legacyFixture(t);
+  assert.match(operator(f, setup), /Local cutover verified/u);
+  await interruptConfirm(f, 'activation-target-published');
+  const old = await markStale(f);
+  const maintenance = maintenanceFor(f.root, old.id);
+  const target = captureTargetFor(f.database, old.attemptId);
+  assert.equal(existsSync(target), true);
+  assert.equal((await readActivation(maintenance, old)).phase, 'staging');
+  unlinkSync(join(maintenance, 'activation.json'));
+  assert.equal(await readActivation(maintenance, old), null);
+
+  const { status, stdout, stderr, output } = run(f, confirm);
+  assert.equal(status, 2, output);
+  assert.equal(stdout, paused + '\n');
+  assert.equal(stderr, '');
+  assert.equal(existsSync(target), true);
 });
 
 test('a stale target is eligible for re-preparation only without an activation receipt', linux, async t => {
