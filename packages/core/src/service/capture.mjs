@@ -51,11 +51,11 @@ const RAW_FALLBACK_FAILURE_CODES = new Set([
   "qualification_failed", "reconciliation_failed", "classification_failed", "rationale_failed",
 ]);
 
-/** @param {unknown} raw @returns {CaptureMessage} */
-function validateMessage(raw) {
+/** @param {unknown} raw @param {number} maxUnits @returns {CaptureMessage} */
+function validateMessage(raw, maxUnits) {
   const { id, role, content, occurredAtMs } = validateObject(raw, ["id", "role", "content", "occurredAtMs"]);
   if (!isWellFormedText(id) || !id || id.length > 200 ||
-      (role !== "user" && role !== "assistant") || typeof content !== "string" || !content || content.length > RAW_MESSAGE_MAX_UNITS ||
+      (role !== "user" && role !== "assistant") || typeof content !== "string" || !content || content.length > maxUnits ||
       (occurredAtMs !== null && (typeof occurredAtMs !== "number" || !Number.isSafeInteger(occurredAtMs)))) {
     throw new CoreError("invalid_input");
   }
@@ -67,9 +67,9 @@ export function prepareMessageContent(cleanedContent) {
   return redactCore(cleanedContent.normalize("NFKC"));
 }
 
-/** @param {unknown} raw */
-function prepareMessage(raw) {
-  const message = validateMessage(raw);
+/** @param {unknown} raw @param {number} maxUnits */
+function prepareMessage(raw, maxUnits) {
+  const message = validateMessage(raw, maxUnits);
   const originalContent = message.content;
   if (!isWellFormedText(originalContent)) throw new CoreError("invalid_input");
   return { message: { ...message, content: prepareMessageContent(cleanContent(originalContent)) }, originalContent };
@@ -429,6 +429,7 @@ async function embedCaptureCandidates(prepared, owner, { storage, gate, embedder
  */
 export function captureMethods(deps) {
   const { storage, clock, model, gate, config, diagnostics, embedder, hooks } = deps;
+  const maxUnits = deps.captureMessageMaxUnits ?? RAW_MESSAGE_MAX_UNITS;
   const { uow, pause, suppressions, capture, sessionLineage, raw, keys, capabilities } = storage;
   const documents = captureDocumentSteps(deps, untilAborted, captureTransport, checkCaptureAbort);
   const rawOnly = model === null && config.rawCapture?.enabled === true && documents === undefined;
@@ -448,7 +449,7 @@ export function captureMethods(deps) {
       const client = identifier(inputClient);
       const sessionId = identifier(inputSession);
       const eventId = identifier(inputEvent);
-      const incoming = validateDenseArray(messages, 1, 24).map(prepareMessage);
+      const incoming = validateDenseArray(messages, 1, 24).map(message => prepareMessage(message, maxUnits));
       const prepared = incoming.map(({ message }) => message);
       if (new Set(prepared.map(message => message.id)).size !== prepared.length) {
         throw new CoreError("invalid_input");
