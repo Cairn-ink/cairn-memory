@@ -210,7 +210,7 @@ export const topicCases = [
     await unchanged(ctx, () => store.apply([a], [item(a, [], topic("Another child", [], "ｅＮＧＩＮＥＥＲＩＮＧ"))]), "moc_title_conflict");
   }),
 
-  topicCase(9, "pending skips outcomes and failures until the memory revision changes", async (ctx) => {
+  topicCase(9, "pending re-offers an unfiled memory once and skips a terminal failure", async (ctx) => {
     const store = setup(ctx);
     const unfiled = await store.seed("Classified without a topic", 1);
     const failed = await store.seed("Failed classification attempt", 2);
@@ -220,7 +220,9 @@ export const topicCases = [
     equal(await store.pending(), [unfiled, failed, ...tied], "Pending order uses creation time then id");
     await store.apply([unfiled], [item(unfiled)]);
     await store.write((tx) => store.placement.markFailed(tx, store.scope, [failed.memoryId], "invalid_model_output"));
-    equal(await store.pending(), tied, "Outcomes and failures prevent repeated pending work");
+    equal(await store.pending(), [unfiled, ...tied], "The unfiled memory is due and the terminal failure stays out");
+    await store.apply([unfiled], [item(unfiled)]);
+    equal(await store.pending(), tied, "A second unfiled result is final");
     const a = await store.correct(unfiled, "Corrected unfiled body");
     const b = await store.correct(failed, "Corrected failed body");
     equal(await store.pending(), [{ ...unfiled, revision: a.revision }, { ...failed, revision: b.revision }, ...tied],
@@ -400,7 +402,16 @@ export const topicCases = [
     const unfiled = await store.seed("Left unfiled by another writer", 2);
     const snapshot = await store.pending();
     equal(snapshot, [filed, unfiled], "Both memories must be pending when the stale worker starts");
+    const observed = await ctx.adapter.uow.run(store.scope.owner, { readOnly: true },
+      (tx) => store.placement.pending(tx, store.scope, { limit: 5, includeOfferState: true }));
     const { createdTopics } = await store.apply(snapshot, [item(filed, [], topic("Concurrent filing")), item(unfiled)]);
+    const firstOutcome = await readDump(ctx.harness);
+    await store.write((tx) => store.placement.markFailed(tx, store.scope, snapshot.map(({ memoryId }) => memoryId),
+      "provider_error", observed));
+    equal(await store.pending(), [unfiled], "A late failure must leave the first unfiled outcome due");
+    equal(await readDump(ctx.harness), firstOutcome, "A late failure must leave the first placement state unchanged");
+    await store.apply([unfiled], [item(unfiled)]);
+    equal(await store.pending(), [], "Both outcomes are final before the late failure");
     const before = await readDump(ctx.harness);
     await store.write((tx) => store.placement.markFailed(tx, store.scope, snapshot.map(({ memoryId }) => memoryId), "provider_error"));
     equal(await store.forMemory(filed), [createdTopics[0].id], "A late failure must preserve the filing");

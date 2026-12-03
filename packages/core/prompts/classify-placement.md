@@ -8,6 +8,8 @@ Do not use vague catch-all topics or merge unrelated meanings just for similar w
 When mapExhausted is true:
 An empty complete map is not evidence of uncertainty.
 If a memory has a clear subject and no suitable existing L1 group, propose a precise newL1 topic.
+Every memory must be placed: filed under suitable existing L1 groups, or under a proposed newL1 when none fits.
+Not fitting an existing group is never a reason to leave a memory unfiled while mapExhausted is true.
 newL1 contains title, parentL2Ids (zero to three existing L2 IDs), and optionally newL2Title.
 If there are no existing L1 groups, parentIds must be empty; this does not prevent newL1.
 If there are no existing L2 groups, newL1.parentL2Ids must be empty; a new L1 can stand alone.

@@ -41,7 +41,7 @@ function fixture({ rows = [a, b], pending = guards, topics = [topic('existing')]
     placement: {
       async pending(tx, scope, query) {
         check(tx, scope, true);
-        assert.deepEqual(query, { limit: 5 });
+        assert.deepEqual(query, { limit: 5, includeOfferState: true });
         return pending.filter(({ memoryId }) => !calls.some((call) =>
           call.method === 'markFailed' && call.memoryIds.includes(memoryId))).slice(0, query.limit);
       },
