@@ -21,7 +21,7 @@ export const adapterImports = {
   "migrate/guard.mjs": { core: "CoreError", path: "basename" },
   "migrate/raw-privacy.mjs": { crypto: "createHmac" },
   "pause.mjs": { core: "CoreError pauseGenerationAfter" },
-  "placement-input.mjs": { core: "CoreError decodeCursor encodeCursor memoryGuards placementProposal placementTopic" },
+  "placement-input.mjs": { core: "CoreError decodeCursor encodeCursor memoryGuards placementOfferState placementProposal placementTopic" },
   "port-scope.mjs": { core: "CoreError" },
   "procedural-tags.mjs": { core: "CoreError" },
   "raw-facts.mjs": { core: "boundedText cleanContent CoreError factHidesRow normalizeForHash passageWithholding prepareCoreText PRIVACY_REDACTION_VERSIONS redactCore redactHostedCurrent redactV1 validateSuppressionFact" },
@@ -36,7 +36,7 @@ export const adapterImports = {
   "schema/open.mjs": { fs: "chmodSync realpathSync statSync", sqlite: "DatabaseSync", core: "CoreError" },
   "storage-values.mjs": { crypto: "createHash", core: "boundedText cleanContent CoreError normalizeForHash prepareCoreText receiptExcerpt PRIVACY_REDACTION_VERSIONS redactV1 validateSuppressionFact" },
   "suppressions.mjs": { crypto: "createHmac", core: "compareUtf8 CoreError factBlocksIncoming factBody factHidesRow hasLegacyPassageDigest validateSuppressionFact" },
-  "topic-card-placement.mjs": { core: "CoreError TOPIC_RETRYABLE_CODES isErrorCode" },
-  "topics.mjs": { crypto: "randomUUID", core: "coalesceNewTopics compareCatalogTopics compareHostedTopicIds compareHostedTopicMembers compareHostedTopics compareSortKey compareUnfiled compareUtf8 CoreError TOPIC_RETRYABLE_CODES hostedTopicListPage hostedTopicMemberPage isErrorCode readUnfiledCursor titleKey unfiledDigestInput unfiledPage validHostedTopicId" },
+  "topic-card-placement.mjs": { core: "CoreError REOFFERS TOPIC_RETRYABLE_CODES isErrorCode" },
+  "topics.mjs": { crypto: "randomUUID", core: "coalesceNewTopics compareCatalogTopics compareHostedTopicIds compareHostedTopicMembers compareHostedTopics compareSortKey compareUnfiled compareUtf8 CoreError REOFFERS TOPIC_RETRYABLE_CODES hostedTopicListPage hostedTopicMemberPage isErrorCode readUnfiledCursor titleKey unfiledDigestInput unfiledPage validHostedTopicId" },
   "uow.mjs": { async_hooks: "AsyncLocalStorage", fs: "realpathSync statSync", sqlite: "DatabaseSync", url: "pathToFileURL", util: "types", core: "CoreError" },
 };

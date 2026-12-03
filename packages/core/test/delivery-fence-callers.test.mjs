@@ -10,7 +10,7 @@ const cardReads = new Set(["get", "list"]);
 const edgeReads = new Set(["sourceEvidence", "degree", "incoming", "incident"]);
 const allowlist = {
   "topics/cards.mjs: documentCards.get(tx, scope, cardId)": "Classifier snapshots and freshness rechecks fence fetched cards; failure receipts use them internally.",
-  "topics/cards.mjs: placement.pendingCards(tx, scope, { limit: 5, includeTitleSources: true })": "Pending guards and title-source evidence feed the fetched card batch that is fenced before classification.",
+  "topics/cards.mjs: placement.pendingCards(tx, scope, { limit: 5, includeTitleSources: true, includeOfferState: true })": "Pending guards and title-source evidence feed the fetched card batch that is fenced before classification.",
   "topics/cards.mjs: placement.pendingCards(tx, scope, { limit: 5, cardIds: ids, includeTitleSources: true })": "An apply conflict rechecks queue eligibility and title-source evidence for the previously fenced cards before writing receipts.",
   "rationale/store-plan.mjs: store.sourceEvidence(tx, scope, refs)": "Receipt admission enforces Raw and excerpt visibility before evidence is used by rationale.",
   "rationale/store-plan.mjs: store.degree(tx, scope, id)": "The incident count is internal to the insertion limit check.",
