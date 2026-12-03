@@ -9,6 +9,7 @@ export const READ_LIMIT = 128*1024*1024;
 export function sourceBudget(operation) {
   let consumed = 0, exhausted = false;
   return { get consumed() { return consumed; }, get remaining() { return READ_LIMIT-consumed; }, get exhausted() { return exhausted; },
+    credit(n) { consumed = Math.max(0,consumed-n); },
     reader(file) {
       return { async read(buffer,offset,length,position) {
         operation.check();
@@ -64,12 +65,12 @@ export async function delimitRecord(opened, end, bytes) {
     const { bytesRead } = await opened.source.read(buffer,0,length,end);
     if (!bytesRead) fault('source_changed');
     const newline = buffer.subarray(0,bytesRead).indexOf(10);
-    if (newline >= 0) return { end:end+newline+1,reason:null };
+    if (newline >= 0) return { end:end+newline+1,reason:null,overread:bytesRead-(newline+1) };
     end += bytesRead;
     if (end === size) size = await sourceSize(opened);
   }
   if (size < end) fault('source_changed');
-  return { end,reason:end === size ? 'partial_record' : 'work_limit' };
+  return { end,reason:end === size ? 'partial_record' : 'work_limit',overread:0 };
 }
 export async function fingerprint(identity, opened) {
   const stat = await sourceStat(opened);
