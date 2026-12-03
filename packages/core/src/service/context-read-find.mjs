@@ -23,7 +23,7 @@ import { embedRecallQuery } from "./recall.mjs";
 /** @typedef {{v: 1, r: string, b: string, c: string, a: string, g: string, e: number, p: number, q?: string}} Cursor */
 /** @typedef {ReturnType<typeof readTokenSigner>} Signer */
 /** @typedef {Awaited<ReturnType<EmbedQuery["embedQuery"]>>} Embedding */
-/** @typedef {{ result?: Promise<EmbeddingAttempt>, attempt?: EmbeddingAttempt }} QueryEmbedding */
+/** @typedef {{ result?: Promise<EmbeddingAttempt>, preflight?: Promise<boolean>, attempt?: EmbeddingAttempt }} QueryEmbedding */
 /** @typedef {{ embedding: Embedding, elapsed: number } | { cause: "unavailable" | "timeout", elapsed: number }} EmbeddingAttempt */
 /** @typedef {{ ref: ItemRef, score: number, qualified: ContextMemoryRef }} SemanticMemoryRow */
 /** @typedef {Awaited<ReturnType<NonNullable<ContextReadStore["cardVector"]>>>} CardVectorResult */
@@ -232,7 +232,8 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
    * @param {string} query @param {CallOptions & {deadlineAtMs: number}} options
    * @param {(options: CallOptions) => Promise<boolean>} [preflight] */
   function startEmbedding(memo, queryEmbedder, owner, query, options, preflight) {
-    return memo.result ??= attemptEmbedding(queryEmbedder, gate, owner, query, now, options, preflight)
+    return memo.result ??= attemptEmbedding(queryEmbedder, gate, owner, query, now, options,
+      preflight && (call => memo.preflight = preflight(call)))
       .then(attempt => { memo.attempt = attempt; return attempt; });
   }
 
@@ -417,11 +418,15 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
     const optionalSignal = optional && (options.signal ? AbortSignal.any([options.signal, optional.signal]) : optional.signal);
     async function prepareFirstPage() {
       if (semanticRequested && !embedQuery) return { diagnostics, code: /** @type {const} */ ("invalid_input") };
-      const prepared = prepareLexical();
+      const prepared = mixed && cardQueryTarget && queryEmbedder ? undefined : prepareLexical();
       if (cardQueryTarget && queryEmbedder) {
-        void startEmbedding(memo, queryEmbedder, readSet.owner, query, { ...portOptions, signal: optionalSignal }, qualifiedPreflight);
+        const attempt = startEmbedding(memo, queryEmbedder, readSet.owner, query,
+          { ...portOptions, signal: optionalSignal }, qualifiedPreflight);
+        // A synchronous lexical commit can consume the card probe's slice.
+        // Let qualification finish and continue lexical work during dispatch.
+        if (!prepared && memo.preflight) await Promise.race([memo.preflight, attempt]);
       }
-      if (!await prepared) return unavailable();
+      if (!await (prepared ?? prepareLexical())) return unavailable();
       if (!cardQueryTarget && queryEmbedder && (!forAssembly || !memo.result) &&
           (memoryVector || await uow.run(readSet.owner, { readOnly: true }, hasStoredCardVectors).catch(() => false))) {
         await prepareSemantic();
