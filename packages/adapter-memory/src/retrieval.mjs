@@ -9,6 +9,7 @@ import { cosineDistance } from "./cosine.mjs";
 import { decodePayload, decodeSortKey, encodePayload, newestFirst } from "./cursor.mjs";
 import { createFactMatcher } from "./fact-match.mjs";
 import { memoryCorrectionEvidence } from "./privacy.mjs";
+import { receiptAddressWithdrawn } from "./receipt-read-safety.mjs";
 import { matchesMemoryFilters, withinWindow } from "./retrieval-window.mjs";
 import { copyPublicRow } from "./unit-of-work.mjs";
 import { copyReadScope, copyRefs, readEmbedding, validateLimit } from "./validation.mjs";
@@ -499,11 +500,12 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
           const selection = copyReadScope(tx.owner, scope);
           if (intent !== "recall" && intent !== "read" && intent !== "export") throw new CoreError("invalid_input");
           const references = copyRefs(refs);
-          return Array.from(visibleRefs(getState(), selection, references, intent !== "recall"), ({ ref, entry }) => ({
-            ref, memory: copyPublicRow(entry.row), receipts: entry.receipts.map(({ client, sessionId, messageId, role, occurredAtMs }) =>
-              ({ client, sessionId, messageId, role, occurredAtMs })),
-            sourceDates: sourceDates(entry.receipts),
-          }));
+          const state = getState();
+          return Array.from(visibleRefs(state, selection, references, intent !== "recall"), ({ ref, entry }) => {
+            const receipts = entry.receipts.filter(receipt => !receiptAddressWithdrawn(state, ref.namespace, receipt))
+              .map(({ client, sessionId, messageId, role, occurredAtMs }) => ({ client, sessionId, messageId, role, occurredAtMs }));
+            return { ref, memory: copyPublicRow(entry.row), receipts, sourceDates: sourceDates(receipts) };
+          });
         });
       },
     },

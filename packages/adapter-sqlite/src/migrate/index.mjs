@@ -9,7 +9,7 @@ import { installContextReadSchema } from "../schema/context-read.mjs";
 import { installInspectSchema } from "../schema/inspect.mjs";
 import { INITIALIZE_STORE, SQLITE_APPLICATION_ID, SQLITE_PHYSICAL_VERSION, STORAGE_SCHEMA } from "../schema/layout.mjs";
 import { sha256 } from "../storage-values.mjs";
-import { readFacts, scopesWithForgetTextFacts, sessionHasher } from "../suppressions.mjs";
+import { readFacts, repairMigratedReceiptDenials, scopesWithForgetTextFacts, sessionHasher } from "../suppressions.mjs";
 import { openMigrationUnitOfWork } from "../uow.mjs";
 import { BOOTSTRAP_FILENAME, MIGRATION_SCHEMA } from "./layout.mjs";
 import { convertPlacement } from "./placement.mjs";
@@ -63,7 +63,10 @@ function migrationRecord(db) {
       !db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'cairn_migration'").get()) {
     return refuse("legacy_foreign_store");
   }
-  return db.prepare(`SELECT m.*, s.store_id, s.session_hash_key
+  return db.prepare(`SELECT m.migration_id, m.source_version, m.source_digest, m.checkpoint, m.attestation,
+      CASE WHEN json_valid(m.source_evidence) THEN json_remove(m.source_evidence, '$.receiptAddressRepair') END AS source_evidence,
+      CASE WHEN json_valid(m.source_evidence) THEN json_extract(m.source_evidence, '$.receiptAddressRepair') END AS receipt_address_repair,
+      s.store_id, s.session_hash_key
     FROM cairn_migration m JOIN cairn_store s USING (singleton) WHERE singleton = 1`).get();
 }
 
@@ -105,7 +108,7 @@ function checkRecord(record, source, plan) {
         !/^[0-9a-f]{64}$/u.test(record.attestation) : record.attestation !== null) ||
       (plan && record.source_evidence !== plan.evidence)) return refuse("legacy_incomplete");
   return { migrationId: record.migration_id, checkpoint: record.checkpoint,
-    sessionKey: record.session_hash_key, attestation: record.attestation };
+    sessionKey: record.session_hash_key, attestation: record.attestation, receiptAddressRepair: record.receipt_address_repair === 1 };
 }
 
 function expectedSchema() {
@@ -270,7 +273,21 @@ export async function migrateLegacyStore(input) {
   /** @param {string} attestation */
   const completed = attestation => ({ ...result, attestation,
     ...(input.reportCutoverEvidence ? reportCutoverEvidence(source, plan, target) : {}) });
-  if (observed.checkpoint === 3) return completed(String(observed.attestation));
+  if (observed.checkpoint === 3) {
+    if (!observed.receiptAddressRepair) {
+      const connection = openMigrationUnitOfWork(target);
+      try {
+        await migrationWrite(connection, db => {
+          const record = checkRecord(migrationRecord(db), source, plan);
+          if (record.migrationId !== observed.migrationId || record.checkpoint !== 3) refuse("legacy_incomplete");
+          repairMigratedReceiptDenials(db);
+        });
+      } finally {
+        await connection.close();
+      }
+    }
+    return completed(String(observed.attestation));
+  }
 
   const connection = openMigrationUnitOfWork(target);
   const { migrationId } = result;
@@ -311,6 +328,8 @@ export async function migrateLegacyStore(input) {
         }
       }
       let proof = verify(db, source, plan, record, schema);
+      const receiptDenials = repairMigratedReceiptDenials(db);
+      if (receiptDenials.length) proof = sha256(encodeEvidence([proof, tableDigest(receiptDenials)]));
       installInspectSchema(db, source.inspect, () => {
         const { tables, evidence } = convertPlacement(db, source, record.sessionKey);
         const digests = [];

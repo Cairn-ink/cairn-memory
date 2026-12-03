@@ -6,7 +6,8 @@ import { rawFactPolicy } from "./raw-facts.mjs";
 import { allowsRawSession } from "./raw-lineage.mjs";
 import { denyForgottenTextSources } from "./raw-purge.mjs";
 import { readRawRow } from "./raw-rows.mjs";
-import { FORGOTTEN_RECEIPT_PREFIX, forgottenReceiptAddressDenial, receiptAddressDenial, receiptIdentityDenial, receiptIdentityKey } from "./receipt-identity.mjs";
+import { FORGOTTEN_RECEIPT_PREFIX, forgottenReceiptAddressDenial, legacyReceiptAddressDenial, receiptAddressDenial,
+  receiptIdentityDenial, receiptIdentityKey } from "./receipt-identity.mjs";
 import { copyReceipts, digestAliases, invalidInput, scopeKey, sha256 } from "./storage-values.mjs";
 
 /** @import { FactMatchIncoming, FactMatchRow, RawSpanFact, StoredFact, SuppressionFact, TextDigest, TextFact } from "@cairn-ink/core" */
@@ -237,6 +238,31 @@ export function readLegacyDenials(db, scope) {
     .all(...scopeKey(scope)).map(row => String(row.fingerprint)));
 }
 
+// Legacy forget deletes the source receipts but leaves scoped address hashes.
+// Join against retained coordinates to recover the equivalent native denials.
+// The original hashes also survive when no retained receipt matches them.
+/** @param {Connection} db */
+export function repairMigratedReceiptDenials(db) {
+  if (db.prepare(`SELECT json_extract(source_evidence, '$.receiptAddressRepair') AS repaired
+    FROM cairn_migration WHERE singleton = 1`).get()?.repaired === 1) return [];
+  const candidates = db.prepare(`SELECT r.owner_id, r.namespace_key, r.body FROM cairn_receipts r
+    WHERE r.legacy_receipt_key IS NOT NULL AND EXISTS (SELECT 1 FROM cairn_legacy_denials d
+      WHERE d.owner_id = r.owner_id AND d.namespace_key = r.namespace_key AND d.fingerprint GLOB 'rs1:a:*')`);
+  const legacy = db.prepare(`SELECT 1 FROM cairn_legacy_denials
+    WHERE owner_id = ? AND namespace_key = ? AND fingerprint = ?`);
+  const insert = db.prepare(`INSERT INTO cairn_legacy_denials VALUES (?, ?, ?) ON CONFLICT DO NOTHING`);
+  const added = [];
+  for (const { owner_id, namespace_key, body } of candidates.iterate()) {
+    const receipt = /** @type {StoredReceipt} */ (decodeJson(body));
+    if (!legacy.get(owner_id, namespace_key, legacyReceiptAddressDenial(receipt))) continue;
+    const marker = [owner_id, namespace_key, receiptAddressDenial(receipt)];
+    if (insert.run(...marker).changes) added.push(marker);
+  }
+  db.exec(`UPDATE cairn_migration SET source_evidence = json_set(source_evidence, '$.receiptAddressRepair', 1)
+    WHERE singleton = 1`);
+  return added;
+}
+
 /** @param {Connection} db @param {Scope} scope @param {SessionHasher} hashSession
  * @param {ReadonlySet<string>} [forgetFactIds]
  */
@@ -267,7 +293,7 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
       // The proof is written at migration and paired with its private column.
       !(stored && legacyReceiptKey !== undefined && proof?.canonicalRead === true) &&
       ((legacyReceiptKey !== undefined && legacy.has("rs1:i:" + legacyReceiptKey)) ||
-        legacy.has("rs1:a:" + sha256(JSON.stringify(["receipt-source-address-v1", client, sessionId, messageId, role])))))
+        legacy.has(legacyReceiptAddressDenial({ client, sessionId, messageId, role }))))
       ?? false);
   }
 

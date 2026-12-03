@@ -104,9 +104,11 @@ export function readReceipts(db, scope, id) {
 }
 
 /** @param {Connection} db @param {Scope} scope @param {string} id
- * @param {import("./suppressions.mjs").SessionHasher} [lineageHash] */
-export function receiptSourceAddresses(db, scope, id, lineageHash) {
+ * @param {import("./suppressions.mjs").SessionHasher} [lineageHash]
+ * @param {ReadonlySet<string>} [denials] */
+export function receiptSourceAddresses(db, scope, id, lineageHash, denials) {
   return readReceipts(db, scope, id).flatMap(receipt => {
+    if (denials?.size && denials.has(receiptAddressDenial(receipt))) return [];
     const { client, sessionId, messageId, role, occurredAtMs, legacyReceiptKey, legacy } = receipt;
     const address = { client, sessionId, messageId, role, occurredAtMs };
     if (!lineageHash) return [address];
