@@ -239,7 +239,7 @@ export function createFactStore(port, runSeed, options, matchFacts = createFactM
   const suppressions = {
     async writeFact(tx, fact, incarnation) {
       return port.write(tx, fact, true, () => {
-        const copy = structuredClone(validateFact(fact));
+        const copy = validateSuppressionFact(structuredClone(validateFact(fact)), { preimageByteLengths: "write" });
         const write = prepareFactWrite(copy, incarnation);
         return async (getState, _markDirty, run) => {
           const result = await write(getState);

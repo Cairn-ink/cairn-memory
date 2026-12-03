@@ -439,9 +439,10 @@ function splitTextFacts(facts, legacy, definiteOnly) {
       if (!definiteOnly) return null;
       uncertain = true;
     }
-    if (comparable.length > 0) legacyFacts.push({ ...fact, text: { ...fact.text, digests: comparable } });
+    const { preimageByteLengths: _lengths, ...text } = fact.text;
+    if (comparable.length > 0) legacyFacts.push({ ...fact, text: { ...text, digests: comparable } });
     const coreDigests = fact.text.digests.filter(digest => !isLegacyMac(digest));
-    if (coreDigests.length > 0) coreFacts.push({ ...fact, text: { ...fact.text, digests: coreDigests } });
+    if (coreDigests.length > 0) coreFacts.push({ ...fact, text: { ...text, digests: coreDigests } });
   }
   return { coreFacts, legacyFacts, uncertain };
 }
