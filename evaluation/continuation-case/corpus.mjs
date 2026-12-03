@@ -2,17 +2,17 @@ const targetMeetings = [
   ['2026-09-14', [
     ['scope-options', ['candidate'], 'Tessaly 報表平台啟動會上，Oskar 提議把每週營運總覽和財務明細都列入首期。'],
     ['sample-request', [], 'Tessaly 啟動會後，Oskar 同意提供已去識別的匯入樣本供欄位盤點。'],
-    ['demo-estimate', ['estimate'], 'Tessaly 團隊估計兩週後可展示基礎架構，Oskar 確認這是展示估計，首期報表的交付日還沒承諾。'],
+    ['demo-estimate demo-estimate-confirmed', ['estimate'], 'Tessaly 團隊估計兩週後可展示基礎架構，Oskar 確認這是展示估計，首期報表的交付日還沒承諾。'],
     ['timezone', ['current'], 'Tessaly 與 Oskar 確認營運總覽一律用台北時區切分工作日。'],
   ]],
   ['2026-09-18', [
     ['scope-weekly scope-finance', ['current'], 'Tessaly 與 Oskar 確認首期只做每週營運總覽，財務明細留到下一階段另議。'],
-    ['export-format', ['current'], 'Tessaly 的每週營運總覽先提供 CSV，Oskar 確認這就能支援首期驗收。'],
+    ['export-format export-acceptance', ['current'], 'Tessaly 的每週營運總覽先提供 CSV，Oskar 確認這就能支援首期驗收。'],
     ['first-milestone', ['current'], 'Tessaly 的第一個里程碑是匯入樣本、檢查欄位並產出一份營運總覽。'],
     ['sample-delivered', [], 'Oskar 已在 Tessaly 的共用資料夾放上去識別的樣本，內含同一週的早晚批次。'],
   ]],
   ['2026-09-25', [
-    ['region-required', ['superseded'], 'Tessaly 欄位盤點會上，Oskar 同意地區代碼暫列為必填，缺值時先擋下整筆。'],
+    ['region-required region-reject-missing', ['superseded'], 'Tessaly 欄位盤點會上，Oskar 同意地區代碼暫列為必填，缺值時先擋下整筆。'],
     ['totals-check', ['current'], 'Tessaly 驗收時要比對原始樣本和總覽的筆數，即使同一個識別碼重複也要能追查。'],
     ['dropped-inputs', ['current'], 'T 案的匯入摘要要列出被略過的資料筆數及原因。'],
     ['qa-fixture', [], 'Oskar 建議 Tessaly 的測試樣本保留一筆跨日資料，方便重跑切日檢查。'],
@@ -24,10 +24,10 @@ const targetMeetings = [
     ['export-order', ['current'], 'Tessaly 的 CSV 先依工作日排序，同一天內依批次順序排列。'],
   ]],
   ['2026-10-09', [
-    ['region-optional', ['current'], '10 月 9 日 Tessaly 報表欄位會議上，Oskar 把地區代碼改成選填，空白也可匯入。'],
+    ['region-optional region-import-blank', ['current'], '10 月 9 日 Tessaly 報表欄位會議上，Oskar 把地區代碼改成選填，空白也可匯入。'],
     ['required-columns', ['current'], '10 月 9 日 Tessaly 報表欄位定案，Oskar 確認必填欄位為工作日、來源批次和總筆數。'],
     ['missing-region-display', ['current'], 'Tessaly 的報表欄位若缺地區代碼，總覽顯示未分類，CSV 保留空白。'],
-    ['owner-column', ['current'], 'Oskar 確認 Tessaly 的承辦人欄位留在匯入紀錄，首期營運總覽不顯示。'],
+    ['owner-column owner-overview-exclusion', ['current'], 'Oskar 確認 Tessaly 的承辦人欄位留在匯入紀錄，首期營運總覽不顯示。'],
   ]],
   ['2026-10-13', [
     ['comparison-example', [], 'Tessaly 用缺地區代碼的樣本重跑成功，Oskar 檢查總覽的未分類筆數與 CSV 空白筆數相同。'],
@@ -35,31 +35,31 @@ const targetMeetings = [
     ['draft-review', [], 'T 案在交接前先走讀過驗收清單，跨日那筆要手動對照來源批次。'],
   ]],
   ['2026-10-16', [
-    ['acceptance-date', ['current'], 'Tessaly 與 Oskar 約定 11 月 3 日做首期營運總覽驗收，當天用已去識別的樣本。'],
-    ['sample-cutoff', ['current'], 'Oskar 確認 Tessaly 驗收沿用目前的樣本批次，驗收前先不替換資料。'],
+    ['acceptance-date acceptance-overview acceptance-deidentified-sample', ['current'], 'Tessaly 與 Oskar 約定 11 月 3 日做首期營運總覽驗收，當天用已去識別的樣本。'],
+    ['sample-cutoff sample-no-replacement', ['current'], 'Oskar 確認 Tessaly 驗收沿用目前的樣本批次，驗收前先不替換資料。'],
     ['acceptance-owner', ['current'], 'Tessaly 驗收時由 Oskar 做欄位核對，平台端負責走完匯入和下載。'],
   ]],
   ['2026-10-23', [
-    ['handover-state', ['current', 'handover'], 'Tessaly 最新交接給 Oskar：每週營運總覽已能從樣本重跑、下載 CSV，下一步照清單做首期驗收。'],
+    ['handover-state handover-recipient handover-first-phase', ['current', 'handover'], 'Tessaly 最新交接給 Oskar：每週營運總覽已能從樣本重跑、下載 CSV，下一步照清單做首期驗收。'],
     ['outstanding-action', ['open-action', 'handover'], 'Oskar 要在 Tessaly 的驗收會前回覆誰可代理欄位核對，交接當天仍待回覆。'],
-    ['handover-location', ['current', 'handover'], 'Tessaly 交接清單和重跑步驟已放進共用資料夾，Oskar 確認收到了。'],
+    ['handover-location handover-receipt', ['current', 'handover'], 'Tessaly 交接清單和重跑步驟已放進共用資料夾，Oskar 確認收到了。'],
     ['handover-reminder', ['current', 'handover'], 'Tessaly 交接時提醒，驗收須帶有空白地區代碼的樣本，才能覆蓋未分類的流程。'],
   ]],
 ];
 
 const otherMemories = {
   O: [
-    ['2026-09-24', 'intern-index', 'Oskar 的實習交接先整理走讀文件索引，逐一補上主題和閱讀順序。'],
+    ['2026-09-24', 'intern-index intern-index-first intern-index-topics', 'Oskar 的實習交接先整理走讀文件索引，逐一補上主題和閱讀順序。'],
     ['2026-09-24', 'intern-log', 'Oskar 示範如何在實習交接日誌上記錄訪查時間和所見。'],
-    ['2026-09-28', 'intern-permission', 'Oskar 請接手的實習生先申請素材資料夾的唯讀權限。'],
-    ['2026-09-28', 'intern-questions', 'Oskar 把新人常問的申請方式整理到實習交接首頁。'],
+    ['2026-09-28', 'intern-permission intern-permission-folder', 'Oskar 請接手的實習生先申請素材資料夾的唯讀權限。'],
+    ['2026-09-28', 'intern-questions intern-questions-application intern-questions-compiled', 'Oskar 把新人常問的申請方式整理到實習交接首頁。'],
     ['2026-10-08', 'intern-tour', 'Oskar 和新進實習生走過一次器材借用登記流程。'],
-    ['2026-10-08', 'intern-return', 'Oskar 確認實習最後一天要把門卡交回櫃檯。'],
+    ['2026-10-08', 'intern-return intern-return-last-day', 'Oskar 確認實習最後一天要把門卡交回櫃檯。'],
     ['2026-10-20', 'intern-contact', 'Oskar 在實習交接筆記留下值班窗口，讓下一位遇到問題時能找人。'],
-    ['2026-10-20', 'intern-review', 'Oskar 已走讀最新版實習交接手冊並補上索引。'],
+    ['2026-10-20', 'intern-review intern-handbook-walkthrough', 'Oskar 已走讀最新版實習交接手冊並補上索引。'],
   ],
   S: [
-    ['2026-09-16', 'inventory-scope', '館藏盤點報表先做借出與歸還，各館別的歷史明細留到下一個里程碑。'],
+    ['2026-09-16', 'inventory-scope inventory-history-by-branch', '館藏盤點報表先做借出與歸還，各館別的歷史明細留到下一個里程碑。'],
     ['2026-09-16', 'inventory-columns', '館藏盤點報表欄位暫列館別、館藏編號、歸還時間。'],
     ['2026-09-23', 'inventory-time', '館藏盤點報表對逾期狀態只計到閉館時間。'],
     ['2026-09-23', 'inventory-key', '盤點報表用館藏編號對照借還紀錄，驗收時會抽查。'],
@@ -72,14 +72,14 @@ const otherMemories = {
   ],
   U: [
     ['2026-10-26', 'research-sampling', '模型研究先分開檢查長指令和短指令的抽樣結果。'],
-    ['2026-10-26', 'research-log', '模型實驗簿新增隨機種子與前處理設定，方便重跑。'],
-    ['2026-10-27', 'research-split', '研究讀書會討論怎麼把重複的段落移出評估集。'],
+    ['2026-10-26', 'research-log research-log-fields-added research-log-reruns', '模型實驗簿新增隨機種子與前處理設定，方便重跑。'],
+    ['2026-10-27', 'research-split research-split-discussion', '研究讀書會討論怎麼把重複的段落移出評估集。'],
     ['2026-10-27', 'research-review', '研究筆記把錯誤類型分成格式和語意兩欄。'],
     ['2026-10-29', 'fundraising-notes', '募資會談先整理常見問題，再回頭調整簡報順序。'],
     ['2026-10-29', 'fundraising-invite', '募資聯繫信等會議日期確認後一起寄。'],
     ['2026-10-30', 'fundraising-review', '募資資料夾補上問答紀錄，原始訪談筆記另存。'],
-    ['2026-10-30', 'fundraising-calendar', '募資行事曆只排已確認的會談，暫定時段留在草稿。'],
-    ['2026-11-02', 'ci-cache', 'CI 快取改用鎖檔雜湊，避免安裝步驟沿用舊依賴。'],
+    ['2026-10-30', 'fundraising-calendar fundraising-tentative-drafts', '募資行事曆只排已確認的會談，暫定時段留在草稿。'],
+    ['2026-11-02', 'ci-cache ci-cache-key-change ci-cache-stale-dependencies', 'CI 快取改用鎖檔雜湊，避免安裝步驟沿用舊依賴。'],
     ['2026-11-02', 'ci-isolation', 'CI 把共用暫存目錄改成每個工作各自建立。'],
     ['2026-11-04', 'ci-reproduction', 'CI 排查時保留失敗案例的重跑指令。'],
     ['2026-11-04', 'ci-logs', 'CI 摘要只留下最後失敗的步驟名稱和錯誤碼。'],
@@ -95,9 +95,10 @@ const namedMemories = [
     id: `t-memory-${facts.split(' ')[0]}`, group: 'T', factIds: facts.split(' '), body,
     createdAtMs: timestamp(meetingDate), meetingDate, roles,
   }))),
-  ...Object.entries(otherMemories).flatMap(([group, entries]) => entries.map(([date, fact, body]) => ({
-    id: `${group.toLowerCase()}-memory-${fact}`, group, factIds: [fact], body, createdAtMs: timestamp(date),
-  }))),
+  ...Object.entries(otherMemories).flatMap(([group, entries]) => entries.map(([date, facts, body]) => {
+    const factIds = facts.split(' ');
+    return { id: `${group.toLowerCase()}-memory-${factIds[0]}`, group, factIds, body, createdAtMs: timestamp(date) };
+  })),
 ];
 
 const cardEntries = [
@@ -108,7 +109,7 @@ const cardEntries = [
     '與 Oskar 定案，首期只交付每週營運總覽和 CSV，財務明細下一階段再議。',
     'scope-weekly scope-finance export-format'],
   ['T', 'inventory', '2026-09-25', ['superseded'], 'Tessaly 欄位盤點會議',
-    'Oskar 當時同意缺地區代碼的資料先擋下。', 'region-required'],
+    'Oskar 當時同意缺地區代碼的資料先擋下。', 'region-reject-missing'],
   ['T', 'fields', '2026-10-09', ['current'], 'Tessaly 10 月 9 日報表欄位定案',
     'Oskar 改定地區代碼選填。工作日、來源批次、總筆數必填。缺地區時，總覽顯示未分類，CSV 留空。承辦人留在匯入紀錄。',
     'region-optional required-columns missing-region-display owner-column'],

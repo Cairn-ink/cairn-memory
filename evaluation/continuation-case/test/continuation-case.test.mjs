@@ -34,6 +34,22 @@ test('label integrity: unique ids, covered facts and relevant sets', () => {
   }
 });
 
+test('label integrity: partial card coverage leaves memory-only facts', () => {
+  const cardFacts = new Set(fixture.cards.flatMap(card => card.factIds));
+  const partiallyCoveredMemories = [
+    't-memory-owner-column', 't-memory-demo-estimate', 't-memory-export-format',
+    't-memory-region-required', 't-memory-region-optional', 't-memory-acceptance-date',
+    't-memory-sample-cutoff', 't-memory-handover-state', 't-memory-handover-location',
+    'o-memory-intern-index', 'o-memory-intern-permission', 'o-memory-intern-questions',
+    'o-memory-intern-review', 'o-memory-intern-return', 's-memory-inventory-scope',
+    'u-memory-research-log', 'u-memory-research-split', 'u-memory-fundraising-calendar',
+    'u-memory-ci-cache',
+  ];
+  const memoryFacts = new Map(fixture.memories.map(memory => [memory.id, memory.factIds]));
+  assert.deepEqual(partiallyCoveredMemories.filter(id =>
+    !memoryFacts.get(id)?.some(factId => !cardFacts.has(factId))), []);
+});
+
 test('label integrity: group names, dates and two alias-only memories', () => {
   const itemTime = item => item.createdAtMs ?? item.date;
   const latestTargetTime = Math.max(...target.map(itemTime));
@@ -207,4 +223,21 @@ test('semantic runner embeds every corpus item and every query', async () => {
     ...fixture.memories.map(item => item.body), ...fixture.cards.map(documentCardSearchText),
   ]);
   assert.deepEqual(calls.slice(-queryCount), fixture.queries.map(({ query }) => [normalizeForHash(prepareCoreText(query))]));
+});
+
+test('semantic runner rejects a query whose embedding throws', async () => {
+  const queryTexts = fixture.queries.map(({ query }) => normalizeForHash(prepareCoreText(query)));
+  for (const firstFailingQuery of [0, 1]) {
+    const failingTexts = new Set(queryTexts.slice(firstFailingQuery));
+    const embedder = {
+      model: 'fixture-query-failure',
+      dimensions: 2,
+      async embed(texts) {
+        if (texts.some(text => failingTexts.has(text))) throw new Error('query embedding failed');
+        return texts.map(() => new Float32Array([1, 0]));
+      },
+    };
+    const { id } = fixture.queries[firstFailingQuery];
+    await assert.rejects(runContinuationCase({ filler: 0, embedder }), new RegExp(`${id} .*query embedding`));
+  }
 });

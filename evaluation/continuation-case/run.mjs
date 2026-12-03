@@ -45,7 +45,7 @@ async function corpusEmbeddings(items, embedder) {
   return embeddings;
 }
 
-async function prepareService({ memories, cards }, embeddings, embedder, counter) {
+async function prepareService({ memories, cards }, embeddings, embedder, counter, queryEmbedding) {
   let nextMemory = 0;
   const storage = createMemoryAdapter({
     now: clock.nowMs,
@@ -77,7 +77,9 @@ async function prepareService({ memories, cards }, embeddings, embedder, counter
     storage, model: null, embedder, gate: { async assertOpen() {} }, clock, tokens: counter, config: {},
     ...(embedder !== null && { embedQuery: {
       async embedQuery(_owner, text, options) {
+        queryEmbedding.requested++;
         const [embedding] = await embedTexts(embedder, [text], options);
+        queryEmbedding.returned++;
         return embedding;
       },
     } }),
@@ -145,11 +147,17 @@ export async function runContinuationCase({ filler = defaultFiller, embedder = n
   const factsById = new Map(items.map(item => [item.id, item.factIds]));
   counter ??= await createCounter({ dependencyRoot, counterId });
   const embeddings = await corpusEmbeddings(items, embedder);
-  const service = await prepareService(corpus, embeddings, embedder, counter);
+  const queryEmbedding = { requested: 0, returned: 0 };
+  const service = await prepareService(corpus, embeddings, embedder, counter, queryEmbedding);
 
   const queries = [];
   for (const { id, query, relevantIds } of corpus.queries) {
+    queryEmbedding.requested = 0;
+    queryEmbedding.returned = 0;
     const result = await service.find(scope, query, { limit: 15, kinds: ['memory', 'card'] });
+    if (embedder !== null && (queryEmbedding.requested === 0 || queryEmbedding.returned !== queryEmbedding.requested)) {
+      throw new Error(`${id} semantic search lacked a successful query embedding`);
+    }
     for (const layer of ['memory', 'card']) {
       if (result.layers[layer].status !== 'ok') {
         throw new Error(`${id} ${layer} search failed (${result.layers[layer].code ?? result.layers[layer].status})`);
