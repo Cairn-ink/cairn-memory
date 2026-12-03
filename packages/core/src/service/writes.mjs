@@ -11,6 +11,7 @@ import { redactAmendmentText } from "../routing/redaction.mjs";
 import { factIncarnationBody, validateSuppressionFact } from "../suppression-fact.mjs";
 import { entry, entryError, scopeOf, correctRequestDecision, factReference, hostAttachments, hostRequestOf, predecessorOf, saveRequestDecision, spanReference, writeHookResult } from "./entry.mjs";
 import { pauseResult } from "./pause.mjs";
+import { runWriteWithLockRetry } from "./write-lock-retry.mjs";
 
 /** @import {ClockAndHash, DuplicateQuery, InsertRow, ItemRef, MemoryRow, PassageFingerprint, Receipt, RetainedDigester, SaveOptions, Scope, SourceRef, SuppressionStore, Tx, WritePolicy} from "../ports/index.d.ts" */
 /** @import {FingerprintKey} from "../privacy/fingerprint.mjs" */
@@ -470,7 +471,7 @@ export function writeMethods(deps) {
         return item ? { status: result.status, item, ...index, ...(result.relations && { relations: result.relations }) }
           : /** @type {const} */ ({ status: "suppressed", ...index });
       }
-      const preflight = await uow.run(owner, { pauseLock: true }, async tx => {
+      const preflight = await runWriteWithLockRetry(uow, owner, async tx => {
         const state = pauseResult(await pause.get(tx, owner));
         if (state.paused) return paused(tx);
         return saveHooks ? (await checkHost(tx)) ?? state : state;
@@ -496,7 +497,7 @@ export function writeMethods(deps) {
       class InvalidRelation extends CoreError {
         constructor() { super("invalid_input"); }
       }
-      const result = await uow.run(owner, { pauseLock: true }, withSaveVisibility(key, async tx => {
+      const result = await runWriteWithLockRetry(uow, owner, withSaveVisibility(key, async tx => {
         const state = pauseResult(await pause.get(tx, owner));
         if (state.paused || state.generation !== preflight.generation) return paused(tx);
         if (saveHooks) {
@@ -636,7 +637,7 @@ export function writeMethods(deps) {
       if (typeof raw !== "string") throw new CoreError("invalid_input");
       if (options?.receipt !== undefined && options.receipt?.role !== "user") return invalid();
       const { owner } = scope;
-      const preflight = await uow.run(owner, { pauseLock: true }, async tx => {
+      const preflight = await runWriteWithLockRetry(uow, owner, async tx => {
         const state = pauseResult(await pause.get(tx, owner));
         const row = state.paused ? null : await scopedRow(memories, scope, id, tx);
         const previous = row && await visible(scope, id, tx) ? row : null;
@@ -675,7 +676,7 @@ export function writeMethods(deps) {
       let result, start;
       if (!unchanged) await gate.assertOpen(owner, "post-send");
       try {
-        result = await uow.run(owner, { pauseLock: true }, withSaveVisibility(key, async tx => {
+        result = await runWriteWithLockRetry(uow, owner, withSaveVisibility(key, async tx => {
           start = await memories.indexRevision?.(tx);
           const state = pauseResult(await pause.get(tx, owner));
           if (state.paused || state.generation !== initialState.generation) return /** @type {const} */ ({ status: "paused" });
