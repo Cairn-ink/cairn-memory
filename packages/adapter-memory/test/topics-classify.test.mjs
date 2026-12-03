@@ -131,13 +131,14 @@ test('storage_busy during apply gives other memories a turn and retries after th
   assert.deepEqual(await f.run({ placement }), applied(f.queued.slice(5)));
   assert.deepEqual(failures.map(([id, { revision, code }]) => ({ memoryId: id, revision, code })),
     f.queued.slice(0, 5).map((memory) => ({ ...memory, code: 'storage_busy' })));
+  assert.deepEqual(await f.run({ placement }), applied(f.queued.slice(5)));
   await f.advanceClock(retryAfterMs - 1);
   assert.deepEqual(await f.run({ placement }), { status: 'idle' });
   await f.advanceClock(1);
   assert.deepEqual(await f.pending(), f.queued.slice(0, 5));
   assert.deepEqual(await f.run({ placement }), f.applied);
-  assert.equal(f.calls(), 3);
-  assert.equal(attempts, 3);
+  assert.equal(f.calls(), 4);
+  assert.equal(attempts, 4);
 });
 
 test('three retryable failures exhaust attempts until the memory revision changes', async () => {

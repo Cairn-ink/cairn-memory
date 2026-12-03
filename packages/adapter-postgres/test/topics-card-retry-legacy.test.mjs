@@ -21,11 +21,8 @@ test("legacy unfiled card outcomes with zero attempts are eligible", migrationDb
   await pool.query(`INSERT INTO card_placements (user_id, card_id, content_hash, status, attempts, placed_at)
     VALUES ($1, $2, $3, 'unfiled', 0, $4)`, [scope.owner, card.id, card.contentHash, new Date(now)]);
   const pending = () => run(scope.owner, { readOnly: true }, tx => placement.pendingCards(tx, scope, { limit: 5 }));
-  assert.deepEqual(await pending(), []);
-  now += 3_599_999;
-  assert.deepEqual(await pending(), []);
-  now++;
   const guard = { cardId: card.id, contentHash: card.contentHash };
+  assert.deepEqual(await pending(), [guard]);
   for (let attempt = 0; attempt < 3; attempt++) {
     assert.deepEqual(await pending(), [guard]);
     await run(scope.owner, {}, async tx => {

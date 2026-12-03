@@ -1,7 +1,7 @@
-import { CoreError, TOPIC_RETRYABLE_CODES, isErrorCode } from "@cairn-ink/core";
+import { CoreError, REOFFERS, TOPIC_RETRYABLE_CODES, isErrorCode } from "@cairn-ink/core";
 import { contextEpochs } from "./context-read-state.mjs";
 import { cardWhere, decodeCard, readCardGeneration, readCardRow } from "./document-card-rows.mjs";
-import { cardPlacementInput, placementArray, placementBatchLimit, validateLimit } from "./placement-input.mjs";
+import { cardPlacementInput, placementArray, placementBatchLimit, placementCardGuards, validateLimit } from "./placement-input.mjs";
 import { placementPort } from "./placement-visibility.mjs";
 import { invalidInput, scopeKey, validateId, writeTime } from "./storage-values.mjs";
 
@@ -33,6 +33,12 @@ function unfiledAttempts(row) {
     ? Number(row.attempts) : 0;
 }
 
+/** @param {Row | undefined} row @param {boolean} hasOutcome */
+function cardOfferState(row, hasOutcome) {
+  if (isUnfiledRetry(row?.code)) return unfiledAttempts(row);
+  if (!hasOutcome) return null;
+}
+
 /** @param {Connection} db */
 function retryRows(db) {
   return {
@@ -41,6 +47,11 @@ function retryRows(db) {
       ON CONFLICT (owner_id, namespace_key, card_id) DO UPDATE SET content_hash = excluded.content_hash,
         code = excluded.code, attempts = excluded.attempts, failed_at_ms = excluded.failed_at_ms`),
   };
+}
+
+/** @param {Connection} db */
+function cardOutcome(db) {
+  return db.prepare(`SELECT 1 FROM cairn_document_card_outcomes WHERE ${cardWhere} AND content_hash = ?`);
 }
 
 /** @param {Connection} db */
@@ -153,7 +164,7 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
   }
 
   return {
-    async pendingCards(tx, callerScope, { limit, cardIds, includeTitleSources }) {
+    async pendingCards(tx, callerScope, { limit, cardIds, includeTitleSources, includeOfferState }) {
       const candidates = await access(tx, callerScope, {}, (db, scope) => {
         validateLimit(limit, placementBatchLimit);
         const selected = cardIds === undefined ? null : placementArray(cardIds, placementBatchLimit);
@@ -161,7 +172,7 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
         const ids = selected === null ? null : JSON.stringify(selected);
         const load = cardReader(db, scope, visibility);
         const rows = db.prepare(`SELECT c.id, c.origin, c.title, c.body, c.content_hash, c.source_at_ms, c.stale, c.state,
-            f.code, f.attempts, f.failed_at_ms FROM cairn_document_cards c
+            o.card_id AS outcome_id, f.code, f.attempts, f.failed_at_ms FROM cairn_document_cards c
           LEFT JOIN cairn_document_card_failures f ON f.owner_id = c.owner_id AND f.namespace_key = c.namespace_key
             AND f.card_id = c.id AND f.content_hash = c.content_hash
           LEFT JOIN cairn_document_card_outcomes o ON o.owner_id = c.owner_id AND o.namespace_key = c.namespace_key
@@ -175,26 +186,32 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
         return rows.flatMap(row => {
           if (row.code !== null) {
             const [, failures, code] = String(row.code).split(":");
-            const eligible = isUnfiledRetry(row.code)
-              ? Number(row.attempts) < topicMaxAttempts && (code === undefined || retryable(code, Number(failures)))
-              : retryable(row.code, Number(row.attempts));
-            if (!eligible || (nowMs ??= now()) - Number(row.failed_at_ms) < topicRetryAfterMs) return [];
+            const unfiled = isUnfiledRetry(row.code);
+            const attempts = Number(row.attempts);
+            const eligible = unfiled
+              ? attempts < topicMaxAttempts && (code === undefined || retryable(code, Number(failures)))
+              : retryable(row.code, attempts);
+            const reopen = unfiled && code === undefined && attempts <= REOFFERS;
+            if (!eligible || (!reopen && (nowMs ??= now()) - Number(row.failed_at_ms) < topicRetryAfterMs)) return [];
           }
-          return load(row) ?? [];
+          const candidate = load(row);
+          return candidate ? [{ ...candidate, offerState: cardOfferState(row, row.outcome_id !== null) }] : [];
         });
       });
-      /** @type {CardWrite[]} */
+      /** @type {typeof candidates} */
       const result = [];
       const fileable = visibility.fileableBatch();
-      for (const { card, input } of candidates) {
-        if (await fileable(input, card)) result.push(card);
+      for (const candidate of candidates) {
+        if (await fileable(candidate.input, candidate.card)) result.push(candidate);
         if (result.length === limit) break;
       }
-      const guards = result.map(({ id: cardId, contentHash }) => ({ cardId, contentHash }));
+      const guards = result.map(({ card: { id: cardId, contentHash }, offerState }) => ({ cardId, contentHash,
+        ...(includeOfferState && { offerState }),
+      }));
       if (!includeTitleSources || !result.length) return guards;
       return access(tx, callerScope, {}, (db, scope) => {
         const titleSources = titleSourceReader(db, scope);
-        return guards.map((guard, i) => ({ ...guard, titleSources: titleSources(result[i].sourceMemories) }));
+        return guards.map((guard, i) => ({ ...guard, titleSources: titleSources(result[i].card.sourceMemories) }));
       });
     },
 
@@ -205,12 +222,12 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
         const load = cardReader(db, scope, visibility);
         const evidence = items.map(({ cardId }) => {
           const candidate = load(readCardRow(db, scope, cardId));
-          if (!candidate || candidate.card.contentHash !== guards.get(cardId)) throw new CoreError("revision_conflict");
+          if (!candidate || candidate.card.contentHash !== guards.get(cardId)?.contentHash) throw new CoreError("revision_conflict");
           return candidate;
         });
-        return { scope, items, evidence, indexRevision: index.current(db, tx), version: visibilityStamp(db, scope) };
+        return { scope, items, evidence, guards, indexRevision: index.current(db, tx), version: visibilityStamp(db, scope) };
       });
-      const { scope, items, evidence, indexRevision, version } = snapshot;
+      const { scope, items, evidence, guards, indexRevision, version } = snapshot;
       const fileable = visibility.fileableBatch();
       const verified = await Promise.all(evidence.map(({ input, card }) => fileable(input, card)));
       return access(tx, scope, write, (db, scope) => {
@@ -220,8 +237,21 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
         const retry = retryRows(db);
         const priorRetries = evidence.map(({ card }) => retry.read.get(...keys, card.id, card.contentHash));
         if (priorRetries.some(row => row?.code === droppedCode)) throw new CoreError("revision_conflict");
-        const { createdTopics, topicIds } = create(db, scope, items, evidence.map(({ card }) => card));
-        const placed = items.map(item => ({ cardId: item.cardId, topicIds: topicIds(item) }));
+        const outcome = cardOutcome(db);
+        const stale = new Set();
+        const fresh = items.flatMap((item, i) => {
+          const { card } = evidence[i];
+          const before = priorRetries[i];
+          const offerState = guards.get(card.id)?.offerState;
+          if (offerState !== undefined && cardOfferState(before, !!outcome.get(...keys, card.id, card.contentHash)) !== offerState) {
+            stale.add(card.id);
+            return [];
+          }
+          return [{ item, card, before }];
+        });
+        if (!fresh.length) throw new CoreError("revision_conflict");
+        const { createdTopics, topicIds } = create(db, scope, fresh.map(({ item }) => item), fresh.map(({ card }) => card));
+        const placed = fresh.map(({ item }) => ({ cardId: item.cardId, topicIds: topicIds(item) }));
         const put = putOutcome(db);
         const clearRetry = db.prepare(`DELETE FROM cairn_document_card_failures WHERE ${cardWhere}`);
         const memberships = db.prepare(`SELECT topic_id, CAST(placed_at_us AS TEXT) AS time
@@ -232,8 +262,7 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
         for (const [i, { cardId, topicIds }] of placed.entries()) {
           const previous = new Map(memberships.all(...keys, cardId)
             .map(({ topic_id, time }) => [String(topic_id), BigInt(String(time))]));
-          const { contentHash } = evidence[i].card;
-          const before = priorRetries[i];
+          const { card: { contentHash }, before } = fresh[i];
           const attempts = unfiledAttempts(before);
           if (!topicIds.length && attempts >= topicMaxAttempts) {
             throw new CoreError("revision_conflict");
@@ -250,25 +279,33 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
           changed = true;
         }
         if (changed) index.markDirty(db, tx);
-        return { placed, createdTopics };
+        return { placed, createdTopics,
+          ...(stale.size && { stale: [...stale].map(cardId => ({ cardId, code: /** @type {const} */ ("revision_conflict") })) }) };
       });
     },
 
-    markCardsFailed(tx, callerScope, ids, code) {
+    markCardsFailed(tx, callerScope, ids, code, observed) {
       return access(tx, callerScope, write, (db, scope) => {
         if (!isErrorCode(code)) invalidInput();
         const batch = placementArray(ids, Number.MAX_SAFE_INTEGER, false);
         for (const id of batch) validateId(id);
+        const unique = new Set(batch);
+        const guards = observed && placementCardGuards(observed, unique.size);
+        if (guards && (guards.size !== unique.size || [...unique].some(id => !guards.has(id)))) invalidInput();
         const keys = scopeKey(scope);
-        const outcome = db.prepare(`SELECT 1 FROM cairn_document_card_outcomes WHERE ${cardWhere} AND content_hash = ?`);
+        const outcome = cardOutcome(db);
         const retry = retryRows(db);
         let failedAtMs;
-        for (const id of new Set(batch)) {
+        for (const id of unique) {
           const row = readCardRow(db, scope, id);
           if (row?.state !== "active") continue;
           const { content_hash: hash } = row;
           const before = retry.read.get(...keys, id, hash);
-          if (outcome.get(...keys, id, hash)) {
+          const hasOutcome = !!outcome.get(...keys, id, hash);
+          const guard = guards?.get(id);
+          if (guard && (guard.contentHash !== hash || (guard.offerState !== undefined &&
+              cardOfferState(before, hasOutcome) !== guard.offerState))) continue;
+          if (hasOutcome) {
             if (!isUnfiledRetry(before?.code)) continue;
             const failures = Number(String(before?.code).split(":")[1] ?? 0);
             const receipt = [unfiledCode, Math.min(failures + 1, 3), code].join(":");

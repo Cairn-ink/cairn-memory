@@ -33,21 +33,23 @@ export async function placePending({ uow, scope, placement, memories, catalogLim
 async function runPendingBatch({ uow, scope, placement, memories, catalogLimit = CLASSIFICATION_CATALOG_LIMIT }, classify) {
   if (!isClassificationCatalogLimit(catalogLimit)) throw new CoreError('invalid_input');
   const batch = await uow.run(scope.owner, { readOnly: true }, async (tx) => {
-    const pending = await placement.pending(tx, scope, { limit: 5 });
+    const pending = await placement.pending(tx, scope, { limit: 5, includeOfferState: true });
     if (!pending.length) return null;
 
     const { indexRevision, catalogView } = await readClassificationCatalog(placement, tx, scope, catalogLimit);
 
     const snapshot = [];
-    for (const { memoryId, revision } of pending) {
+    const memoryRevisions = [];
+    for (const { memoryId, revision, offerState } of pending) {
       const memory = await memories.get(tx, scope, memoryId);
       if (memory && !memory.historical && memory.revision === revision) {
         snapshot.push({ id: memory.id, revision, kind: memory.kind, content: memory.text });
+        memoryRevisions.push({ memoryId: memory.id, revision, ...(offerState !== undefined && { offerState }) });
       }
     }
     if (!snapshot.length) return null;
     return { snapshot: { memories: snapshot, indexRevision }, catalogView,
-      basedOn: { indexRevision, memoryRevisions: snapshot.map(({ id, revision }) => ({ memoryId: id, revision })) } };
+      basedOn: { indexRevision, memoryRevisions } };
   });
   if (!batch) return { status: 'idle' };
 
@@ -93,7 +95,7 @@ async function runPendingBatch({ uow, scope, placement, memories, catalogLimit =
           const conflict = await snapshotConflict(tx);
           if (conflict === 'revision_conflict') return;
           const ids = basedOn.memoryRevisions.map(({ memoryId }) => memoryId);
-          await placement.markFailed(tx, scope, ids, code);
+          await placement.markFailed(tx, scope, ids, code, basedOn.memoryRevisions);
         });
       } catch {
         // A failed receipt write cannot replace the original error.
