@@ -10,13 +10,37 @@ import { claude } from './fixtures/raw-fixtures.mjs';
 
 const transport = new URL('../raw/local-transport.mjs',import.meta.url).href;
 const replacement = new URL('./fixtures/local-worker-retry-transport.mjs',import.meta.url).href;
+const sourceOpen = new URL('../raw/local-source-open.mjs',import.meta.url).href;
+const workerSource = new URL('../raw/local-worker-source.mjs',import.meta.url).href;
 const hooks = registerHooks({ load(url,context,nextLoad) {
   if (url === transport) return { format:'module',shortCircuit:true,
     source:`export { createLocalCaptureTransport } from ${JSON.stringify(replacement)};` };
+  if (url === sourceOpen) return { format:'module',shortCircuit:true,source:`
+    import { openLocalSource as open } from ${JSON.stringify(sourceOpen+'?original')};
+    let observe;
+    export function observeSourceOpens(callback) { observe = callback; }
+    export async function openLocalSource(path) {
+      const file = await open(path);
+      try { observe?.(path,file); return file; }
+      catch (error) { await file.close(); throw error; }
+    }
+  ` };
+  if (url === workerSource) return { format:'module',shortCircuit:true,source:`
+    export * from ${JSON.stringify(workerSource+'?original')};
+    import { sourceBudget as createBudget } from ${JSON.stringify(workerSource+'?original')};
+    let observe;
+    export function observeSourceBudget(callback) { observe = callback; }
+    export function sourceBudget(operation) {
+      const bytes = createBudget(operation);
+      observe?.(bytes);
+      return bytes;
+    }
+  ` };
   return nextLoad(url,context);
 } });
 const { createLocalRawWorker } = await import('../raw/local-worker.mjs');
-const { READ_LIMIT, sourceBudget } = await import('../raw/local-worker-source.mjs');
+const { READ_LIMIT, sourceBudget, observeSourceBudget } = await import('../raw/local-worker-source.mjs');
+const { observeSourceOpens } = await import('../raw/local-source-open.mjs');
 const { workerFixture } = await import('./fixtures/local-worker-workspace.mjs');
 hooks.deregister();
 
@@ -101,6 +125,47 @@ for (const [label,length,fits] of [
     assert.deepEqual(cursor(),atDecision);
     assert.equal(messages.length,0);
   }
+});
+
+test('ordinary records that gain their newline during a hook charge all source reads',async t => {
+  const f = workerFixture(t,{ rows:[] }), worker = createLocalRawWorker(f.options);
+  assert.equal((await worker.initialize({ ...f.context,start:'beginning' })).status,'ready');
+  const first = JSON.stringify({ type:'progress',data:'first' });
+  const second = JSON.stringify({ type:'progress',data:'second' });
+  const tail = JSON.stringify({ type:'progress',data:'tail' });
+  f.writeSource([first],{ partial:true });
+
+  const appends = [
+    { start:0,length:Buffer.byteLength(first),suffix:`\n${second}` },
+    { start:Buffer.byteLength(first+'\n'),length:Buffer.byteLength(second),suffix:`\n${tail}\n` },
+  ];
+  let appended = 0, physicalReads = 0, bytes;
+  observeSourceBudget(budget => { bytes = budget; });
+  observeSourceOpens((path,file) => {
+    if (path !== f.sourcePath) return;
+    const read = file.read.bind(file);
+    file.read = async (buffer,offset,length,position) => {
+      const next = appends[appended];
+      // The scanner has fixed its end by the time it requests these bytes.
+      if (next && position === next.start && length === next.length) {
+        appendFileSync(path,next.suffix);
+        appended++;
+      }
+      const result = await read(buffer,offset,length,position);
+      physicalReads += result.bytesRead;
+      return result;
+    };
+  });
+  t.after(() => { observeSourceOpens(undefined); observeSourceBudget(undefined); });
+
+  const result = await worker.run(f.context,{ signal:AbortSignal.timeout(30000) });
+  assert.equal(appended,appends.length);
+  assert.equal(result.completedRecords,3);
+  assert.equal(result.skippedOverLimitRecords,0);
+  assert.equal(result.remainingWork,false);
+  assert.equal(f.cursor().offset,statSync(f.sourcePath).size);
+  t.diagnostic(`charged ${bytes.consumed} bytes for ${physicalReads} physical source bytes`);
+  assert.equal(bytes.consumed,physicalReads);
 });
 
 test('credit floors consumed bytes at zero and preserves exhaustion',async () => {
