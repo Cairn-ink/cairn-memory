@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { localClock } from './local-provider.mjs';
 import { tools } from './profile.mjs';
 
 // Managed serving supplies storage, provider, timers and private store state.
@@ -18,7 +20,7 @@ const selections = input.intent.enum.flatMap(intent =>
   [types, ...types.map(type => [type])].map(types => ({ types, intent })));
 
 export function createCardVectorSweep({ cards, uow, pause, scope, target, authorize, embed,
-  withState, now, wallTime, schedule, jitter, contextRead, warmNow = now }) {
+  withState, now, wallTime, schedule, jitter, contextRead, warmNow = now, warmQuietMs = 1_500 }) {
   const { owner, namespace } = scope;
   const readSet = { owner, namespaces: [namespace], accessGenerations: [0] };
   const shutdown = new AbortController();
@@ -30,6 +32,7 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
     typeof contextRead?.snapshotState === 'function' && typeof contextRead?.cardVector === 'function';
   let warmSelection = 0;
   let warmWriteAfter = -Infinity;
+  let warmQuietAfter = -Infinity;
   let cancelWarm;
   let warmController;
   let warming;
@@ -58,6 +61,12 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
         if (!index.ready || index.cardPending) {
           const now = warmNow();
           if (now < warmWriteAfter || now >= writeDeadlineAtMs) return;
+          const quietRemaining = warmQuietAfter - localClock.monotonicMs();
+          if (quietRemaining > 0) {
+            await delay(Math.ceil(quietRemaining), undefined, { signal });
+            signal.throwIfAborted();
+            return warmStep(signal);
+          }
           prepared = true;
           const { progressed } = await contextRead.prepareLexical(readSet, selection,
             { signal, deadlineAtMs: writeDeadlineAtMs, background: true });
@@ -225,7 +234,10 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
       return () => { foreground--; armWarm(); };
     },
     waitForWarmup() { return warming; },
-    afterReply() { arm(initialDelay); },
+    afterReply(toolReply = true) {
+      warmQuietAfter = localClock.monotonicMs() + warmQuietMs;
+      if (toolReply) arm(initialDelay);
+    },
     async close() {
       shutdown.abort();
       cancelTimer?.();

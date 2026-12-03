@@ -119,7 +119,7 @@ export async function serveStdio(input, output, options, { shared, closed = () =
       }
       try { send(reply); }
       finally { finishForeground?.(); }
-      if (toolReply && !closed()) runtime?.sweep?.afterReply();
+      if (request.method === 'tools/call' && !closed()) runtime?.sweep?.afterReply(toolReply);
     }
   } finally {
     handles.close();
