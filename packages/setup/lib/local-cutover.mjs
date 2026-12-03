@@ -5,7 +5,7 @@ import { atLeast, captureTargetFor, checkpointOf, evidenceKeys, targetFor } from
 import { cutoverRefusal as refuse, localCutoverExclusion, withColdStoreLease } from './local-cutover-lease.mjs';
 import { assertReclaimedMaintenance, backupFor, maintenanceFor, reclaimAttempt, reclaimMaintenance,
   reclaimPastAttempts } from './local-cutover-reclaim.mjs';
-import { abortRetirement, assertPrivateCutoverSource, readActivation } from './local-cutover-retirement.mjs';
+import { abortRetirement, assertPrivateCutoverSource, legacySourceRetained, readActivation } from './local-cutover-retirement.mjs';
 import { boundedJSON, canonicalPath, executableFor, ownedDirectory, pidIsDead, readDescriptor, withLocalLock,
   writeDescriptor } from './local-descriptor.mjs';
 import { checkCoreLocalConfig } from './local-engine.mjs';
@@ -313,7 +313,7 @@ async function ensureMaintenance(root, maintenance) {
 export async function runLocalCutover({ root, manifest, action = 'prepare', captureClient, env = {}, platform = process.platform, context,
   stageCandidate, requestModel = false, onCheckpoint = async () => {}, onMigrationCheckpoint }) {
   localCutoverExclusion(platform);
-  if (!['prepare', 'abort', 'activate-capture', 'prepare-activation', 'confirm-activation'].includes(action) ||
+  if (!['prepare', 'abort', 'activate-capture', 'prepare-activation', 'confirm-activation', 'reclaim-stale-prepare'].includes(action) ||
       !entry(root) || await canonicalPath(root) !== root) throw refuse('cutover_arguments');
   let offeredDescriptor, consent = 0;
   if (action === 'prepare-activation' && requestModel) {
@@ -332,6 +332,16 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
       if (offeredDescriptor && JSON.stringify(descriptor) !== JSON.stringify(offeredDescriptor)) throw refuse('cutover_busy');
       let migration = descriptor.migration;
       if (descriptor.version === 'cairn-local-installation-v2' && !migration?.cutover) throw refuse('cutover_journal_required');
+      if (action === 'reclaim-stale-prepare') {
+        // Recheck eligibility under both locks before automatic rollback can touch the attempt.
+        const cutover = migration?.cutover;
+        if (!cutover || cutover.aborting || !manifest?.engineId || migration.targetEngineId === manifest.engineId ||
+            !legacySourceRetained(cutover)) throw refuse('cutover_busy');
+        const maintenance = maintenanceFor(root, cutover.id);
+        const { hasCaptureActivation } = await import('./local-cutover-activation.mjs');
+        if (await readActivation(maintenance, cutover) || await hasCaptureActivation(maintenance)) throw refuse('cutover_busy');
+        return abort(root, descriptor, maintenance, onCheckpoint, env, context);
+      }
       if (migration?.cutover.aborting || action === 'abort') {
         // Rollback can restore the bindings without opening the legacy store.
         // Reclaim and retirement separately validate every artifact they touch.
@@ -362,13 +372,17 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
         const { hasCaptureActivation } = await import('./local-cutover-activation.mjs');
         if (await hasCaptureActivation(maintenanceFor(root, migration.cutover.id))) throw refuse('cutover_capture_active');
       }
+      const targetEngineId = manifest?.engineId;
+      // Refuse stale confirmation before reclaim can change any pending files.
+      if (action === 'confirm-activation' && !receipt && migration.targetEngineId !== targetEngineId) {
+        throw refuse('cutover_candidate_changed');
+      }
       const executable = executableFor(root, engine.id);
       if (migration?.cutover.reclaiming) {
         await finishRollback(root, descriptor, maintenanceFor(root, migration.cutover.id), onCheckpoint);
       }
       await reclaimPastAttempts(root, path, migration?.cutover, onCheckpoint);
       if (!entry(executable) || await canonicalPath(executable) !== executable) throw refuse('cutover_unsafe_path');
-      const targetEngineId = manifest?.engineId;
       if (migration && migration.targetEngineId !== targetEngineId) throw refuse('cutover_candidate_changed');
       await stageCandidate?.({ descriptor, updateChild });
       await checkCoreLocalConfig({ appDirectory: join(root, 'engine', targetEngineId ?? '', 'app'),
