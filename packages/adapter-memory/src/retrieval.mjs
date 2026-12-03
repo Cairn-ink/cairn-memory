@@ -349,7 +349,7 @@ export function createDocumentCardCandidates(port, cardVisible, readWithholding)
         return { rows, matched: rows.length > 0 };
       });
     },
-    async vector(tx, scope, query, model, depth) {
+    async vector(tx, scope, query, model, depth, _options) {
       return port.read(tx, scope, async getState => {
         const selection = copyReadScope(tx.owner, scope);
         validateLimit(depth);
@@ -422,7 +422,7 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
 
   /** @type {import("@cairn-ink/core/ports").VectorCandidates} */
   const vector = {
-    async vector(tx, scope, query, model, depth) {
+    async vector(tx, scope, query, model, depth, _options) {
       return port.read(tx, scope, (getState) => {
         const selection = copyReadScope(tx.owner, scope);
         validateLimit(depth);
