@@ -68,10 +68,16 @@ export interface TopicRegroupSnapshot {
   islands: Array<Pick<Topic, "id" | "title"> & { topicIds: string[] }>;
 }
 
-/** Optional coverage records the visible topics sent in a budgeted batch. Omitted means all candidates. */
+export interface TopicRegroupIslandName {
+  title: string;
+  topicIds: string[];
+  nameFrom: string[];
+}
+
+/** Optional coverage records the visible topics sent in a batch. Omitted means all eligible topics. */
 export type TopicRegroupProposal = { coveredTopicIds?: string[] } & (
-  | { mode: "join"; assignments: Array<{ topicId: string; islandIds: string[] }> }
-  | { mode: "full"; islands: Array<{ keepId: string | null; title: string; topicIds: string[]; nameFrom: string[] }> });
+  | { mode: "join"; assignments: Array<{ topicId: string; islandIds: string[] }>; newIsland?: TopicRegroupIslandName }
+  | { mode: "full"; islands: Array<TopicRegroupIslandName & { keepId: string | null }> });
 
 export interface TopicRegroupCounts {
   topicsChanged: number;
@@ -118,6 +124,7 @@ export interface TopicStore {
   regroupSnapshot?(tx: Tx, scope: Scope): Promise<TopicRegroupSnapshot>;
   /** Checks the owner index under the write lock and atomically applies a regroup.
    * Only visible L1s may receive replacement parents or supply title evidence.
+   * A join only adds parents to unparented topics. Omitted join assignments stay unparented.
    * A no-op leaves the index revision unchanged. */
   applyRegroup?(tx: Tx, scope: Scope, indexRevision: Revision, proposal: TopicRegroupProposal): Promise<TopicRegroupCounts>;
   /** Records the original failure code at each memory's current revision, even if the index has moved.

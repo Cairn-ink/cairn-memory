@@ -1,4 +1,4 @@
-import { check, equal } from "./support.mjs";
+import { check, equal, rejects } from "./support.mjs";
 
 /** @import { RegroupOptions, regroupTopics } from "@cairn-ink/core" */
 /** @import { DocumentCardStore, ModelPort, SourceLessDocumentCardRecord, StoredDocumentCardRecord, TopicRegroupProposal, TopicStore } from "@cairn-ink/core/ports" */
@@ -13,7 +13,7 @@ import { check, equal } from "./support.mjs";
  * }} Fixture */
 /** @typedef {{id: string; title: string; members: number}} ModelTopic */
 /** @typedef {{id: string; title: string | null; topicIds?: string[]}} ModelIsland */
-/** @typedef {{topics: ModelTopic[]; islands: ModelIsland[]; nameLanguage: string}} ModelInput */
+/** @typedef {{topics: ModelTopic[]; islands: ModelIsland[]; nameLanguage: string; newIslands: number}} ModelInput */
 /** @typedef {(input: ModelInput) => unknown} Respond */
 
 const page = { cursor: null, limit: 200 };
@@ -30,7 +30,9 @@ function regroupWireOutput(result, schema) {
   if (!result || typeof result !== "object") return result;
   const fields = /** @type {{properties?: {assignments?: object; islands?: object}}} */ (schema).properties;
   if (fields?.assignments && "assignments" in result && Array.isArray(result.assignments)) {
-    return { assignments: result.assignments.map(({ topicId, islandIds }) => ({ t: topicId, p: islandIds })) };
+    const group = /** @type {{newIsland?: {title: string; topicIds: string[]; nameFrom: string[]}}} */ (result).newIsland;
+    return { assignments: result.assignments.map(({ topicId, islandIds }) => ({ t: topicId, p: islandIds })),
+      ...(group && { newIsland: { n: group.title, t: group.topicIds, h: group.nameFrom } }) };
   }
   if (fields?.islands && "islands" in result && Array.isArray(result.islands)) {
     return { islands: result.islands.map(({ keepId, title, topicIds, nameFrom }) => ({ i: keepId, n: title, t: topicIds, h: nameFrom })) };
@@ -111,11 +113,14 @@ export function topicRegroupFixture({ uow, scope, memories, placement, documentC
     apply: (indexRevision, proposal) => uow.run(owner, {}, tx =>
       applyRegroup.call(placement, tx, scope, indexRevision, proposal)),
     calls: () => calls,
-    /** @param {Respond} respond */
-    run: respond => {
+    /** @param {Respond} respond @param {readonly string[]} [newTopicIds] @param {number} [maxTopics] */
+    run: (respond, newTopicIds, maxTopics) => {
       /** @type {ModelPort} */
       const model = {
         model: "test", contextWindow: 8192, countTokens: text => Math.ceil(text.length / 3),
+        ...(maxTopics !== undefined && {
+          fits: (_stage, { input }) => /** @type {ModelInput} */ (input).topics.length <= maxTopics,
+        }),
         async call(stage, { input, schema }) {
           equal(stage, "regroup", "Use the dedicated model stage");
           check(schema, "The request must include a strict schema");
@@ -123,7 +128,8 @@ export function topicRegroupFixture({ uow, scope, memories, placement, documentC
           return regroupWireOutput(await respond(/** @type {ModelInput} */ (input)), schema);
         },
       };
-      return regroup({ uow, scope, placement, memories, gate: { async assertOpen() {} }, model });
+      const options = { uow, scope, placement, memories, gate: { async assertOpen() {} }, model, newTopicIds };
+      return regroup(options);
     },
   };
 }
@@ -196,7 +202,7 @@ export const TOPIC_REGROUP_CASES = [
       equal(topics.map(({ title }) => title), ["Leaves"], "Only unparented visible L1s are join candidates");
       check(islands.every(island => !Object.hasOwn(island, "topicIds")), "Join does not send existing membership");
       return { assignments: [{ topicId: topics[0].id, islandIds: islands.map(({ id }) => id) }] };
-    }), { status: "applied", mode: "join", ...zero, topicsChanged: 1 }, "Join without changing islands");
+    }, [fresh.id]), { status: "applied", mode: "join", ...zero, topicsChanged: 1 }, "Join without changing islands");
     const after = await store.snapshot();
     for (const prior of [old, second]) {
       equal(after.topics.find(({ id }) => id === prior.id), before.topics.find(({ id }) => id === prior.id),
@@ -225,11 +231,11 @@ export const TOPIC_REGROUP_CASES = [
 
   regroupCase("more than eight eligible unparented topics can join existing islands", async store => {
     await store.topic("Trees", { newIsland: "Nature" });
-    for (let i = 0; i < 9; i++) await store.topic("Unfiled topic " + i);
+    const ids = await seedTopics(store, Array.from({ length: 9 }, (_, i) => "Unfiled topic " + i));
     equal((await store.run(input => {
       equal(input.topics.length, 9, "Only send unparented L1s");
       return { assignments: input.topics.map(({ id }) => ({ topicId: id, islandIds: [input.islands[0].id] })) };
-    })).mode, "join", "Join above the old batch limit");
+    }, ids)).mode, "join", "Join above the old batch limit");
     check((await store.snapshot()).topics.every(({ parentIds }) => parentIds.length), "Cover all ten topics");
   }),
 
@@ -326,4 +332,181 @@ TOPIC_REGROUP_CASES.push(
       "Repair the masked name from visible members");
     equal((await store.members(id)).topic.title, "House notes", "The repaired name is visible");
   }),
+);
+
+/** @param {Store} store @param {number} count */
+async function seedIslands(store, count) {
+  for (let i = 0; i < count; i++) await store.topic("Anchor " + i, { newIsland: "Region " + i });
+  return store.snapshot();
+}
+
+/** @param {Store} store @param {string[]} titles */
+async function seedTopics(store, titles) {
+  const ids = [];
+  for (const title of titles) ids.push((await store.topic(title)).id);
+  return ids;
+}
+
+/** @param {Store} store */
+async function idleTicks(store) {
+  const calls = store.calls();
+  for (let tick = 0; tick < 3; tick++) {
+    equal(await store.run(() => null), { status: "idle", mode: "idle" }, "Idle without newly placed IDs");
+    equal(store.calls(), calls, "An idle tick makes zero model calls");
+  }
+}
+
+TOPIC_REGROUP_CASES.push(
+  regroupCase("a partial join leaves two of five in other and never offers them again", async store => {
+    const { islands, topics: anchors } = await seedIslands(store, 2);
+    const ids = await seedTopics(store, ["Leaf A", "Leaf B", "Leaf C", "Unrelated A", "Unrelated B"]);
+    const stale = await store.topic("Previously declined");
+    const masked = await store.topic("Masked");
+    await store.erase(masked.memoryId);
+    equal(await store.run(input => {
+      equal(input.topics.map(({ title }) => title).sort(),
+        ["Leaf A", "Leaf B", "Leaf C", "Unrelated A", "Unrelated B"], "Offer only supplied visible unparented L1s");
+      return { assignments: input.topics.filter(({ title }) => title.startsWith("Leaf"))
+        .map(({ id }) => ({ topicId: id, islandIds: [input.islands[0].id] })) };
+    }, [...ids, anchors[0].id, islands[0].id, masked.id, "unknown", ids[0]]),
+    { status: "applied", mode: "join", ...zero, topicsChanged: 3 }, "Decline two of five offers");
+    const after = await store.snapshot();
+    for (const prior of anchors) equal(after.topics.find(({ id }) => id === prior.id), prior, "Keep all existing edges");
+    for (const id of [...ids.slice(3), stale.id]) {
+      equal(after.topics.find(topic => topic.id === id)?.parentIds, [], "The topic stays in other");
+    }
+    equal(after.islands.map(({ id, title }) => ({ id, title })),
+      islands.map(({ id, title }) => ({ id, title })), "Keep island IDs and names");
+    await idleTicks(store);
+    const [later] = await seedTopics(store, ["Later leaf"]);
+    equal(await store.run(input => {
+      equal(input.topics.map(({ title }) => title), ["Later leaf"], "Never reoffer a declined topic");
+      return { assignments: [{ topicId: input.topics[0].id, islandIds: [] }] };
+    }, [later]), { status: "applied", mode: "join", ...zero }, "An explicit decline is a no-op");
+    equal(store.calls(), 2, "One call per set of new IDs");
+  }),
+
+  regroupCase("a join at five islands may create one island and binds its name to all members", async store => {
+    const { islands } = await seedIslands(store, 5);
+    const titles = ["版畫", "素描", "水彩"];
+    const ids = await seedTopics(store, titles);
+    const before = await store.snapshot();
+    equal(await store.run(input => {
+      equal(input.nameLanguage, "Traditional Chinese (zh-TW, 繁體中文)", "Use the owner's source language");
+      equal(input.newIslands, 1, "Offer one new island slot");
+      const topicIds = input.topics.map(({ id }) => id);
+      return { assignments: [], newIsland: { title: "美術", topicIds, nameFrom: topicIds.slice(0, 1) } };
+    }, ids), { status: "applied", mode: "join", ...zero, islandsCreated: 1, topicsChanged: 3 }, "Create one new island");
+    const after = await store.snapshot();
+    equal(after.islands.filter(({ id }) => islands.some(row => row.id === id)), islands, "Existing islands stay unchanged");
+    const created = after.islands.find(({ title }) => title === "美術");
+    equal(created?.topicIds, [...ids].sort(), "Only offered topics are in the new island");
+    const omitted = before.topics.filter(({ id }) => ids.includes(id))[1].titleSources[0];
+    await store.erase(omitted.memoryId);
+    equal((await store.snapshot()).islands.find(({ id }) => id === created?.id)?.title, null,
+      "Erasing a source outside the naming hint masks the new island");
+  }),
+
+  regroupCase("join apply rejects a rename, member removal, merge, or multiple new islands", async store => {
+    const { islands, topics } = await seedIslands(store, 5);
+    const ids = await seedTopics(store, ["Brushes", "Pencils", "Paint"]);
+    const before = await store.snapshot();
+    const group = { title: "Art", topicIds: ids, nameFrom: ids.slice(0, 1) };
+    const join = { mode: /** @type {const} */ ("join"), coveredTopicIds: ids, assignments: [] };
+    for (const mutation of [
+      { islands: [{ ...group, keepId: islands[0].id }] },
+      { coveredTopicIds: [topics[0].id], assignments: [{ topicId: topics[0].id, islandIds: [] }] },
+      { coveredTopicIds: [topics[0].id], assignments: [{ topicId: topics[0].id, islandIds: [islands[1].id] }] },
+      { newIsland: [group, { ...group, title: "Studio" }] },
+      { newIsland: { ...group, keepId: islands[0].id } },
+      { newIsland: group, assignments: [{ topicId: ids[0], islandIds: [islands[0].id] }] },
+    ]) {
+      const proposal = /** @type {TopicRegroupProposal} */ (/** @type {unknown} */ ({ ...join, ...mutation }));
+      await rejects(() => store.apply(before.indexRevision, proposal), "invalid_input");
+      equal(await store.snapshot(), before, "A rejected join does not write");
+    }
+    equal(await store.apply(before.indexRevision, join), zero, "An unchanged join may decline every topic");
+  }),
+
+  regroupCase("join cannot create a ninth island", async store => {
+    const { islands } = await seedIslands(store, 8);
+    const [id] = await seedTopics(store, ["Brushes"]);
+    const before = await store.snapshot();
+    equal(await store.run(input => {
+      equal(input.newIslands, 0, "Expose no free slot");
+      const topicIds = input.topics.map(({ id }) => id);
+      return { assignments: [], newIsland: { title: "Art", topicIds, nameFrom: topicIds } };
+    }, [id]), { status: "failed", mode: "join", error: { code: "invalid_model_output", retryable: false } },
+    "Reject the ninth island from the model");
+    const proposal = {
+      mode: /** @type {const} */ ("join"), assignments: [], newIsland: { title: "Art", topicIds: [id], nameFrom: [id] },
+    };
+    await rejects(() => store.apply(before.indexRevision, proposal), "invalid_input");
+    equal((await store.snapshot()).islands, islands, "All eight islands remain");
+    equal(await store.snapshot(), before, "Neither rejection changes the index");
+  }),
+
+  regroupCase("a budgeted join has one new island slot across its batches", async store => {
+    await seedIslands(store, 5);
+    const ids = await seedTopics(store, ["Drafting", "Carving", "Casting", "Painting"]);
+    /** @type {number[]} */
+    const slots = [];
+    equal(await store.run(input => {
+      slots.push(input.newIslands);
+      const topicIds = input.topics.map(({ id }) => id);
+      return { assignments: [], ...(input.newIslands && {
+        newIsland: { title: "Craft", topicIds, nameFrom: topicIds.slice(0, 1) },
+      }) };
+    }, ids, 2), { status: "applied", mode: "join", ...zero, islandsCreated: 1, topicsChanged: 2 },
+    "Drain the join while creating at most one island");
+    equal(slots, [1, 0], "The second batch cannot create another island");
+    equal((await store.snapshot()).topics.filter(({ parentIds }) => !parentIds.length).length, 2, "Leave two in other");
+  }),
+
+  regroupCase("budgeted full offers every remaining topic once in the same run and then idles", async store => {
+    const titles = Array.from({ length: 10 }, (_, i) => "Topic " + i);
+    await seedTopics(store, titles);
+    /** @type {string[][]} */
+    const batches = [];
+    equal(await store.run(input => {
+      batches.push(input.topics.map(({ title }) => title));
+      return batches.length === 1 ? oneIsland(input, "First subjects") : { assignments: [] };
+    }, undefined, 3), { status: "applied", mode: "full", ...zero, islandsCreated: 1, topicsChanged: 3 },
+    "Apply the full and drain the remaining offers");
+    equal(batches.map(batch => batch.length), [3, 3, 3, 1], "Every call fits the budget");
+    equal(batches.flat().sort(), titles, "Each topic is offered exactly once");
+    equal((await store.snapshot()).topics.filter(({ parentIds }) => !parentIds.length).length, 7, "Keep seven in other");
+    await idleTicks(store);
+    equal(store.calls(), 4, "No calls across three later ticks");
+  }),
+
+  ...[6, 8].map(count => regroupCase("domain drift from " + count + " islands does not force-fit", async store => {
+    const { islands } = await seedIslands(store, count);
+    const ids = await seedTopics(store, [
+      ...Array.from({ length: 9 }, (_, i) => "Pottery practice " + i),
+      ...Array.from({ length: 3 }, (_, i) => "Pottery client logistics " + i),
+    ]);
+    const result = await store.run(input => {
+      const assignments = input.topics.flatMap(topic => {
+        const matches = input.islands.filter(island => island.title?.split(" ")[0] === topic.title.split(" ")[0]);
+        return matches.length ? [{ topicId: topic.id, islandIds: matches.map(({ id }) => id) }] : [];
+      });
+      const topicIds = input.topics.filter(({ title }) => title.startsWith("Pottery practice")).map(({ id }) => id);
+      return { assignments, ...(input.newIslands && {
+        newIsland: { title: "Pottery practice", topicIds, nameFrom: topicIds.slice(0, 1) },
+      }) };
+    }, ids);
+    const canCreate = count === 6;
+    equal(result, { status: "applied", mode: "join", ...zero, islandsCreated: Number(canCreate), topicsChanged: canCreate ? 9 : 0 },
+      "Apply only the cohesive new group when a slot is available");
+    const after = await store.snapshot();
+    const existing = new Set(islands.map(({ id }) => id));
+    const burst = after.topics.filter(({ id }) => ids.includes(id));
+    equal({
+      other: burst.filter(({ parentIds }) => parentIds.length === 0).length,
+      newIsland: burst.filter(({ parentIds }) => parentIds.some(id => !existing.has(id))).length,
+      forceFitted: burst.filter(({ parentIds }) => parentIds.some(id => existing.has(id))).length,
+    }, { other: canCreate ? 3 : 12, newIsland: canCreate ? 9 : 0, forceFitted: 0 }, "Drift outcomes");
+    equal(after.islands.filter(({ id }) => existing.has(id)), islands, "Existing islands stay unchanged");
+  })),
 );

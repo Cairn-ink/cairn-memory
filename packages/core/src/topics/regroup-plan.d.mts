@@ -11,7 +11,7 @@ export function repairableIslandNames(snapshot: TopicRegroupSnapshot): TopicRegr
 export function topicRegroupSnapshot(indexRevision: number, catalog: Topic[], counts: ReadonlyMap<string, number>,
   sources: ReadonlyMap<string, TopicTitleSource[]>): TopicRegroupSnapshot;
 export function regroupCandidates(snapshot: TopicRegroupSnapshot, mode: TopicRegroupProposal['mode']): TopicRegroupSnapshot['topics'];
-export function regroupMode(snapshot: TopicRegroupSnapshot): 'idle' | 'join' | 'full';
+export function regroupMode(snapshot: TopicRegroupSnapshot, newTopicIds?: ReadonlySet<string>): 'idle' | 'join' | 'full';
 export function validateRegroupProposal(snapshot: TopicRegroupSnapshot, mode: TopicRegroupProposal['mode'], output: unknown,
   decodeId?: (id: string) => string | undefined, coverage?: unknown): TopicRegroupProposal;
 export function planTopicRegroup(snapshot: TopicRegroupSnapshot, proposal: TopicRegroupProposal, newId: () => string): {

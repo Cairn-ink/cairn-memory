@@ -4,6 +4,8 @@ import type { PlacePendingOptions } from './batch.mjs';
 
 export type RegroupOptions = Omit<PlacePendingOptions, 'catalogLimit' | 'memories'> & {
   memories: Pick<PlacePendingOptions['memories'], 'get'>;
+  /** IDs from this run's placement createdTopics. Only visible, unparented L1s may join. */
+  newTopicIds?: readonly string[];
 };
 
 export type RegroupResult =

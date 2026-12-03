@@ -33,7 +33,7 @@ function fixture(topics, islands = []) {
     } },
     gate: { async assertOpen() {} },
   };
-  return { snapshot, replace, run: (model, gate = options.gate) => regroupTopics({ ...options, model, gate }) };
+  return { snapshot, replace, run: (model, newTopicIds) => regroupTopics({ ...options, model, newTopicIds }) };
 }
 
 function protectedMap(size, newTopics) {
@@ -67,7 +67,11 @@ test("nine legacy islands restrict regrouping of visible anchors and settle", as
   let calls = 0;
   const model = logicalModel(async (_stage, { input, schema }) => {
     calls++;
-    return reply(input, schema);
+    assert.ok(schema.properties.islands, "Overflow triggers full, which may move legacy visible edges");
+    const row = input.islands.slice(0, 8).map(({ id, title, topicIds }, index) => ({
+      i: id, n: title, t: index === 0 ? [...topicIds, ...input.islands[8].topicIds] : topicIds, h: topicIds.slice(0, 1),
+    }));
+    return { islands: row };
   });
   const first = await store.run(model);
   const firstCalls = calls;
@@ -89,13 +93,13 @@ test("eight protected islands accept nine new topics in one join and settle", as
     schemas.push(Object.keys(schema.properties));
     return reply(input, schema);
   });
-  const first = await store.run(model);
+  const first = await store.run(model, topics.filter(({ parentIds }) => !parentIds.length).map(({ id }) => id));
   const firstCalls = schemas.length;
   const second = await store.run(model);
   assert.equal(first.status, "applied");
   assert.equal(second.status, "idle");
   assert.ok(firstCalls <= 1 && schemas.length - firstCalls <= 1);
-  assert.deepEqual(schemas, [["assignments"]]);
+  assert.deepEqual(schemas, [["assignments", "newIsland"]]);
   assert.ok(store.snapshot().topics.every(row => row.parentIds.length));
 });
 
@@ -147,14 +151,14 @@ test("a large map bootstraps and joins within both provider envelopes", async t 
     },
   });
   const hostedWindow = { ...model, contextWindow: 8192 };
-  for (let tick = 0; tick < 8 && store.snapshot().topics.some(row => !row.parentIds.length); tick++) {
-    const before = ticks.length;
-    const result = await store.run(hostedWindow);
-    assert.equal(result.status, "applied", result.error?.code);
-    assert.equal(ticks.length, before + 1);
-  }
+  const result = await store.run(hostedWindow);
+  assert.equal(result.status, "applied", result.error?.code);
+  assert.ok(ticks.length > 1 && ticks.length <= topics.length);
+  assert.equal(ticks.reduce((sum, { topics }) => sum + topics, 0), topics.length);
   assert.equal(store.snapshot().topics.filter(row => !row.parentIds.length).length, 0);
   assert.equal(ticks[0].largest, topics.length);
-  assert.equal((await store.run(hostedWindow)).status, "idle");
+  const calls = ticks.length;
+  for (let tick = 0; tick < 3; tick++) assert.equal((await store.run(hostedWindow)).status, "idle");
+  assert.equal(ticks.length, calls);
   t.diagnostic(JSON.stringify(ticks));
 });

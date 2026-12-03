@@ -16,9 +16,10 @@ test("regroup mode uses eligible topic counts and reparable island titles", () =
   const islands = [island("i", ["a"])];
   assert.equal(regroupMode(snapshot([topic("a", ["i"])], islands)), "idle");
   const unparented = Array.from({ length: 9 }, (_, index) => topic("unparented-" + index));
-  assert.equal(regroupMode(snapshot([topic("a", ["i"]), ...unparented.slice(0, 8)], islands)), "join");
-  assert.equal(regroupMode(snapshot([topic("a", ["i"]), ...unparented], islands)), "join");
-  assert.equal(regroupMode(snapshot([topic("a", ["i"]), ...unparented.slice(0, 8), topic("hidden", [], null)], islands)), "join");
+  const waiting = snapshot([topic("a", ["i"]), ...unparented, topic("hidden", [], null)], islands);
+  assert.equal(regroupMode(waiting), "idle");
+  assert.equal(regroupMode(waiting, new Set(["a", "hidden", "i", "absent"])), "idle");
+  assert.equal(regroupMode(waiting, new Set(unparented.map(({ id }) => id))), "join");
   assert.equal(regroupMode(snapshot([topic("a", ["i"])], [island("i", ["a"], null)])), "full");
   assert.equal(regroupMode(snapshot([topic("a", ["i"], null)], [island("i", ["a"], null)])), "idle");
   assert.equal(regroupMode(snapshot([], Array.from({ length: 9 }, (_, index) => island("i" + index)))), "full");
@@ -41,14 +42,17 @@ test("regroup validation rejects malformed and incomplete maps", () => {
   assert.deepEqual(validateRegroupProposal(view, "full", { islands }), { mode: "full", islands });
 });
 
-test("join validation requires one assignment per new visible topic with one to three distinct islands", () => {
+test("join validation allows declines and requires up to three distinct parents on offered topics", () => {
   const view = snapshot([topic("a"), topic("b", ["i"])], [island("i", ["b"]), island("j"), island("k"), island("l")]);
   for (const assignments of [
-    [], [{ topicId: "b", islandIds: ["i"] }],
-    [{ topicId: "a", islandIds: [] }], [{ topicId: "a", islandIds: ["i", "i"] }],
+    [{ topicId: "b", islandIds: ["i"] }], [{ topicId: "a", islandIds: ["i", "i"] }],
+    [{ topicId: "a", islandIds: ["i", "j", "k", "l"] }],
     [{ topicId: "a", islandIds: ["missing"] }],
     [{ topicId: "a", islandIds: ["i"] }, { topicId: "a", islandIds: ["j"] }],
   ]) assert.throws(() => validateRegroupProposal(view, "join", { assignments }), { code: "invalid_input" });
+  for (const assignments of [[], [{ topicId: "a", islandIds: [] }]]) {
+    assert.deepEqual(validateRegroupProposal(view, "join", { assignments }), { mode: "join", assignments });
+  }
   const assignments = [{ topicId: "a", islandIds: ["i", "j", "k"] }];
   assert.deepEqual(validateRegroupProposal(view, "join", { assignments }), { mode: "join", assignments });
 });
