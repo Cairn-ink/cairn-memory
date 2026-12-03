@@ -102,13 +102,21 @@ export function validateCursor(value, identity, client) {
   }
   return cursor;
 }
-const recordLimitBlockPath = identity => join(identity.directory, identity.sessionKey + '.record-limit-block');
-const recordLimitPosition = (identity, cursor) => keyed(identity.key, 'record-limit-block',
+// Blocks that older workers persisted for a whole session and that this worker
+// re-evaluates once. The record_limit file name and label are shared with the
+// legacy engine's worker; keep them byte-identical.
+const clearOnceBlocks = new Map([
+  ['record_limit', { suffix: '.record-limit-block', label: 'record-limit-block' }],
+  ['source_unavailable', { suffix: '.source-unavailable-block', label: 'source-unavailable-block' }],
+]);
+export const clearsOnce = reason => clearOnceBlocks.has(reason);
+const blockMarkerPath = (identity, reason) => join(identity.directory, identity.sessionKey + clearOnceBlocks.get(reason).suffix);
+const blockPosition = (identity, cursor, reason) => keyed(identity.key, clearOnceBlocks.get(reason).label,
   [cursor.source.identity, cursor.source.anchor.commitment, cursor.offset, cursor.rearmRevision ?? 0]).digest('hex');
 
-export async function markRecordLimitBlock(identity, cursor) {
+export async function markClearOnceBlock(identity, cursor, reason) {
   // Publish this before the block so future readers know this worker checked it.
-  await privateWrite(recordLimitBlockPath(identity), recordLimitPosition(identity, cursor));
+  await privateWrite(blockMarkerPath(identity, reason), blockPosition(identity, cursor, reason));
 }
 
 export async function readSession(identity, client, rearming = false) {
@@ -124,8 +132,9 @@ export async function readSession(identity, client, rearming = false) {
       await assertSessionRearm(identity,cursor);
       // Old workers store any attempted dispatch as a blocked pending entry.
       // A prepared entry has no recorded dispatch to reconcile.
-      if (cursor.blockedReason === 'record_limit' && (!cursor.pending || cursor.pending.state === 'prepared') &&
-          await privateRead(recordLimitBlockPath(identity), { missing: true }) !== recordLimitPosition(identity, cursor)) {
+      const reason = cursor.blockedReason;
+      if (clearsOnce(reason) && (!cursor.pending || cursor.pending.state === 'prepared') &&
+          await privateRead(blockMarkerPath(identity, reason), { missing: true }) !== blockPosition(identity, cursor, reason)) {
         cursor.blockedReason = null;
         await writeCursor(identity,cursor);
       }

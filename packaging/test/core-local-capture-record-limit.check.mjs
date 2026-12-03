@@ -162,7 +162,7 @@ test('a pre-upgrade record_limit cursor re-evaluates the same offset and crosses
   assert.deepEqual(contents(f), ['Message B', 'Message C']);
 });
 
-for (const [blockedReason, attempted] of [['record_limit', true], ['source_changed', false]]) {
+for (const [blockedReason, attempted] of [['record_limit', true], ['source_unavailable', true], ['source_changed', false]]) {
   test(`keeps the ${blockedReason} block${attempted ? ' when a dispatch was already attempted' : ''}`, supported, async t => {
     const f = await fixture(t, a + overLimit + b, { at: Buffer.byteLength(a), blockedReason, attempted });
     const before = await f.readCursor();
@@ -282,6 +282,18 @@ test('a raw record with a delimiter just past the byte limit is skipped', suppor
   assert.deepEqual(contents(f), ['Message B']);
   assert.equal(await f.readCount(), 1);
   assert.equal((await f.readCursor()).blockedReason, null);
+});
+
+test('a pre-upgrade source_unavailable cursor with an available source resumes once and captures the session', supported, async t => {
+  const f = await fixture(t, a + b + c, { blockedReason: 'source_unavailable' });
+  const outcome = await f.run();
+  assert.equal(outcome.status, 'progress', `capture outcome ${outcome.status}/${outcome.reason}`);
+  assert.deepEqual(contents(f), ['Message A', 'Message B', 'Message C']);
+  const cursor = await f.readCursor();
+  assert.equal(cursor.blockedReason, null);
+  assert.equal(await f.readCount(), 0);
+  assert.deepEqual(await f.run(), { status: 'ready' });
+  assert.deepEqual(contents(f), ['Message A', 'Message B', 'Message C']);
 });
 
 test('a record without a delimiter in the bounded scan stays blocked at its starting offset', supported, async t => {

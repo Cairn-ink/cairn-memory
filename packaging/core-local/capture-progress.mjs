@@ -2,7 +2,7 @@ import { verifyRawRecordSource } from '../../integrations/client/raw/message.mjs
 import { planRawBatch, restoreRawBatch } from '../../integrations/client/raw/planner.mjs';
 import { scanRawRecordRanges } from '../../integrations/client/raw/bounds.mjs';
 import { fault } from './capture-input.mjs';
-import { markRecordLimitBlock, noteRecordLimitSkip, validateCursor, writeCursor } from './capture-state.mjs';
+import { clearsOnce, markClearOnceBlock, noteRecordLimitSkip, validateCursor, writeCursor } from './capture-state.mjs';
 import { RECORD_LIMIT, exceedsCaptureMessageLimit, openWorkerSource, producerInput, producerOptions, prepareCaptureRecord,
   sourceSize, verifyCursorSource, anchor, sourceReason }
   from './capture-source.mjs';
@@ -140,7 +140,7 @@ export async function advanceCapture({ options, identity, context, opened, curso
       await save({ ...cursor, pending: { ...cursor.pending, state: 'uncertain', nextEligibleAt } });
     }
     if (['partial_record', 'cancelled', 'work_limit'].includes(reason)) return { status: 'waiting', reason };
-    if (reason === 'record_limit') await markRecordLimitBlock(identity, cursor);
+    if (clearsOnce(reason)) await markClearOnceBlock(identity, cursor, reason);
     if (reasonsForCursor.has(reason)) await save({ ...cursor, blockedReason: reason, pending: cursor.pending &&
       { ...cursor.pending, state: cursor.pending.attempts ? 'blocked' : 'prepared' } });
     return { status: 'blocked', reason };
