@@ -68,7 +68,7 @@ export function factSlot(fact) {
 
 /** @param {SuppressionFact} input */
 function copyFact(input) {
-  const fact = validateSuppressionFact(input);
+  const fact = validateSuppressionFact(input, { preimageByteLengths: "write" });
   const { owner, namespace, actionId, origin } = fact;
   const base = { owner, namespace, actionId, origin };
   const { kind } = fact;
@@ -76,7 +76,7 @@ function copyFact(input) {
     case "identity":
       return { ...base, kind, memoryId: fact.memoryId, throughRevision: fact.throughRevision };
     case "text": {
-      const { digests, embedding, shingles, keyId } = fact.text;
+      const { digests, embedding, shingles, keyId, preimageByteLengths } = fact.text;
       const source = fact.sourceMemory;
       return {
         ...base, kind, mode: fact.mode,
@@ -87,6 +87,7 @@ function copyFact(input) {
           embedding: embedding == null ? embedding : [...embedding],
           shingles: shingles == null ? shingles : [...shingles],
           keyId,
+          ...(preimageByteLengths && { preimageByteLengths }),
         },
       };
     }
@@ -142,7 +143,8 @@ export function readFacts(db, scope, { onlyForgetText = false } = {}) {
     .all(...scopeKey(scope));
   return rows.map(row => {
     const { textPredecessor, ...body } = decodeJson(row.body);
-    const fact = validateSuppressionFact({ ...body, owner: scope.owner, actionId: decodeJson(row.action_id) });
+    const fact = validateSuppressionFact({ ...body, owner: scope.owner, actionId: decodeJson(row.action_id) },
+      { preimageByteLengths: "read" });
     if ((fact.namespace ?? null) !== scope.namespace) throw new CoreError("ineligible");
     const stored = {
       fact, factId: String(row.fact_id), incarnation: String(row.incarnation),
