@@ -1,5 +1,11 @@
 export const documentCardsReady = true;
-export const recallModel = 'gpt-4.1-mini-2025-04-14';
+export const CAPTURE_EXTRACT_MODEL = 'gpt-5.6-luna';
+export const CAPTURE_EXTRACT_REASONING_EFFORT = 'low';
+export const CAPTURE_EXTRACT_OUTPUT_RESERVE = 4096;
+export const TOPICS_CLASSIFY_MODEL = 'gpt-5.4-mini-2026-03-17';
+export const ENGINE_DEFAULT_MODEL = 'gpt-5.4-mini-2026-03-17';
+export const MODEL_CONTEXT_WINDOW = 922_000;
+export const recallModel = ENGINE_DEFAULT_MODEL;
 // The installed setup consent selects the OpenAI baseline, with no URL override.
 export const localProviderProfile = Object.freeze({
   providerApiKeyEnv: 'OPENAI_API_KEY',
