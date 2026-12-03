@@ -3,7 +3,7 @@ import { planRawBatch, restoreRawBatch } from '../../integrations/client/raw/pla
 import { scanRawRecordRanges } from '../../integrations/client/raw/bounds.mjs';
 import { fault } from './capture-input.mjs';
 import { clearsOnce, markClearOnceBlock, noteRecordLimitSkip, validateCursor, writeCursor } from './capture-state.mjs';
-import { RECORD_LIMIT, exceedsCaptureMessageLimit, openWorkerSource, producerInput, producerOptions, prepareCaptureRecord,
+import { MAX_REDACTED_MESSAGE_UNITS, RECORD_LIMIT, exceedsCaptureMessageLimit, openWorkerSource, producerInput, producerOptions, prepareCaptureRecord,
   sourceSize, verifyCursorSource, anchor, sourceReason }
   from './capture-source.mjs';
 
@@ -16,6 +16,8 @@ function selectionAfter(client, cursor, selected) {
 async function captureMessage(message, selectedUnitBound) {
   if (exceedsCaptureMessageLimit(selectedUnitBound)) fault('record_limit');
   const { id, role, occurredAt, totalUnits } = message.metadata;
+  // Redacted text above Core's local input bound would be refused on dispatch.
+  if (totalUnits > MAX_REDACTED_MESSAGE_UNITS) fault('record_limit');
   // One admission keeps the producer's message identity intact for legacy
   // UUID fences, including an ancestor captured in a different namespace.
   const parts = [];
