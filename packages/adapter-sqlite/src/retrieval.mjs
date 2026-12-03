@@ -637,7 +637,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
 
   /** @type {VectorCandidates} */
   const vector = {
-    vector(tx, scope, query, model, depth) {
+    vector(tx, scope, query, model, depth, options = {}) {
       return port(tx, scope?.owner, {}, db => {
         const selection = readSet(tx.owner, scope);
         validateLimit(depth);
@@ -645,7 +645,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
         const values = Array.from(new Float32Array(query));
         const scale = vectorScale(values);
         if (!Number.isFinite(scale)) invalidInput();
-        const snapshot = cache?.read(db, tx.readOnly) ?? (tx.readOnly ? cache?.completeStartup(db, {}, monotonicMs) : undefined);
+        const snapshot = cache?.read(db, tx.readOnly) ?? (tx.readOnly ? cache?.completeStartup(db, options, monotonicMs) : undefined);
         if (!snapshot) return incompleteVector();
         const generation = snapshot;
         const modelId = generation.models.get(model);
