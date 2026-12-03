@@ -54,7 +54,7 @@ export function createPostgresMemoryCandidates({ hashSessionKey, allowNonNullNam
       },
     },
     vector: {
-      async vector(tx, scope, queryVector, model, depth) {
+      async vector(tx, scope, queryVector, model, depth, _options) {
         guardOwner(tx, scope);
         const selection = copyReadScope(tx.owner, scope, allowNonNullNamespace);
         if (!(queryVector instanceof Float32Array) || !inputText(model) || !Number.isSafeInteger(depth) || depth < 1) invalid();
