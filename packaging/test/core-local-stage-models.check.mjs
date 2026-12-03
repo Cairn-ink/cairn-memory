@@ -17,7 +17,7 @@ const message = value => ({ type: 'message', role: 'assistant',
 const reasoning = { type: 'reasoning', content: [{ type: 'output_text', text: 'Ignored' }] };
 const invalidOutput = { code: 'invalid_model_output' };
 
-function fixture(response = {}, countTokens = () => 1) {
+function fixture(response = {}, countTokens = () => 1, providerCount = 1) {
   const calls = [];
   const provider = {
     key: 'synthetic-key', owner, authorize() {},
@@ -25,7 +25,7 @@ function fixture(response = {}, countTokens = () => 1) {
       const payload = JSON.parse(body);
       calls.push({ url, payload });
       if (url.endsWith('/input_tokens')) {
-        return Response.json({ object: 'response.input_tokens', input_tokens: 1 });
+        return Response.json({ object: 'response.input_tokens', input_tokens: providerCount });
       }
       assert.match(url, /\/responses$/u);
       return Response.json({ object: 'response', model: payload.model, status: 'completed',
@@ -85,6 +85,22 @@ test('each stage is bounded by its own model window and the port advertises the 
   }
   assert.equal(model.fits('extract', overMini), true);
   assert.equal(calls.length, 0);
+});
+
+test('the provider token count is checked against the stage window before generation', async () => {
+  for (const [stage, window, reserve] of [['classify', 400_000, 0], ['other', 400_000, 0], ['extract', 1_050_000, 4096]]) {
+    const maxOutputTokens = window - reserve - 2;
+    const { model, calls } = fixture({}, () => 1, 3);
+    assert.equal(model.fits(stage, { ...input, maxOutputTokens }), true);
+    await assert.rejects(model.call(stage, { ...input, maxOutputTokens }), { code: 'context_budget_exceeded' });
+    assert.deepEqual(calls.map(({ url }) => new URL(url).pathname), ['/v1/responses/input_tokens']);
+    const accepted = fixture({}, () => 1, 2);
+    assert.deepEqual(await accepted.model.call(stage, { ...input, maxOutputTokens }), { items: [] });
+    const [count, response] = accepted.calls.map(call => call.payload);
+    const { max_output_tokens: sent, store, stream, ...generated } = response;
+    assert.equal(sent, maxOutputTokens + reserve);
+    assert.deepEqual(generated, count);
+  }
 });
 
 test('a completed Luna response skips reasoning items before the assistant message', async () => {

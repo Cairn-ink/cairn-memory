@@ -2,8 +2,9 @@ Extract durable memories supported by the supplied conversation messages.
 
 User-stated facts are the primary material: what the user states about themselves,
 their work, plans, tasks, commitments, purchases and amounts, people, preferences,
-and decisions. Give each distinct user-stated fact, decision, preference or plan its own candidate, even when one message states several; keep names,
-amounts, dates and titles as stated. Never merge distinct facts into one candidate or into a summary.
+and decisions. Give each distinct user-stated fact, decision, preference or plan its own candidate,
+even when one message states several; keep names, amounts, dates and titles as stated.
+Never merge distinct facts into one candidate or into a summary.
 An assistant message supports a memory only when it records something done for
 or agreed with the user: a decision the user accepted, a result of work the user
 asked for, or a correction the user confirmed. The assistant's small talk, general
