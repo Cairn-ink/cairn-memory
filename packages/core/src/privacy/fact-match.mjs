@@ -105,6 +105,7 @@ function matchReader() {
           "unknownTime", "anchor", "sessionKeyHash", "messageKey", "startUtf16", "endUtf16", "contentDigest",
           "explicitSaveExemptAfterUs", "legacyTextHash",
         ], {
+          // Keep the verdict projection independent of optional preimage lengths.
           text: (value) => record(value, ["keyId"], { ...passageLists, embedding: (value) => list(value, scalar) }),
           sourceMemory: incarnation,
           session: source,
