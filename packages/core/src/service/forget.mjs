@@ -6,6 +6,7 @@ import { documentCardVisible } from "../routing/visibility.mjs";
 import { factIncarnationBody, validateSuppressionFact } from "../suppression-fact.mjs";
 import { compareUtf8 } from "../utf8.mjs";
 import { entry, entryError, scopeOf, factReference, predecessorOf, spanReference, writeHookResult } from "./entry.mjs";
+import { runWriteWithLockRetry } from "./write-lock-retry.mjs";
 import { predecessorFact, scopedRow, sourceOf, sourceWindowFacts } from "./writes.mjs";
 
 /** @import {Capability, Capabilities} from "../capabilities.mjs" */
@@ -165,7 +166,7 @@ export function forgetMethod({ storage, clock, config, hooks }) {
         key => ({ key, error: null }), error => ({ key: null, error: entryError(error) }),
       );
 
-    return uow.run(owner, { pauseLock: true }, async tx => {
+    return runWriteWithLockRetry(uow, owner, async tx => {
       // resolve
       const row = await scopedRow(memories, scope, id, tx);
       if (!row) {
