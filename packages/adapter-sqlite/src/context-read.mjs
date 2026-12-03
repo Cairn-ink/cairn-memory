@@ -11,7 +11,7 @@ import { keepBest } from "./retrieval.mjs";
 import { invalidInput, scopeKey } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
 
-/** @import { ContextCardRef, ContextEvidenceRow, ContextReadFields, ContextReadIntent, ContextReadSet, ContextReadStore,
+/** @import { CallOptions, ContextCardRef, ContextEvidenceRow, ContextReadFields, ContextReadIntent, ContextReadSet, ContextReadStore,
  * Scope, Tx, UnitOfWork } from "@cairn-ink/core/ports" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @import { SessionHasher } from "./suppressions.mjs" */
@@ -88,24 +88,31 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
     identity,
     ...(raw && { raw }),
     ...(documentCardAmendmentSource && { documentCardAmendmentSource }),
+    /** @param {CallOptions & { background?: boolean }} options */
     async prepareLexical(readSet, selection, options) {
+      const stopped = contextDeadline(options, monotonicMs);
+      if (options.background && stopped()) return { progressed: 0 };
       return uow.run(readSet.owner, {}, async tx => {
-        const stopped = contextDeadline(options, monotonicMs);
-        const metrics = await port(tx, readSet.owner, { write: true }, db => {
+        const { metrics, progressed } = await port(tx, readSet.owner, { write: true }, db => {
           const epochs = contextEpochs(db, readSet);
-          const metrics = index.reconcile(db, readSet, selection, epochs, stopped);
+          const result = index.reconcile(db, readSet, selection, epochs, stopped);
           if (raw) reconcileRawInventory(db, readSet, epochs, storeKey, stopped);
-          return metrics;
+          return result;
         });
-        if (!cards || !selection.types.includes("card")) return metrics;
+        if (!cards || !selection.types.includes("card")) {
+          return { ...metrics, ...(options.background && { progressed: Number(progressed) }) };
+        }
         const deadline = options.deadlineAtMs ?? Infinity;
         const remaining = Math.max(0, deadline - monotonicMs());
-        const bounded = Number.isFinite(deadline) && selection.types.includes("memory");
-        // After rebuilding memories, give cards at most a third of the time left.
-        // The shared transaction still has to commit before search and delivery.
-        const reserve = bounded ? remaining * 2 / 3 : Math.min(250, remaining / 2);
-        const cardStopped = contextDeadline({ ...options, deadlineAtMs: deadline - reserve }, monotonicMs);
-        const cardMetrics = await index.reconcileCards(tx, readSet, selection, cardStopped, bounded);
+        const bounded = Number.isFinite(deadline) && (options.background || selection.types.includes("memory"));
+        // Reserve time for the shared transaction to commit and for memory
+        // search and delivery after the maintenance step.
+        const deadlineAtMs = options.background ? deadline
+          : bounded ? deadline - remaining + Math.min(250, remaining / 5)
+          : deadline - Math.min(250, remaining / 2);
+        const cardStopped = contextDeadline({ ...options, deadlineAtMs }, monotonicMs);
+        const card = await index.reconcileCards(tx, readSet, selection, cardStopped, bounded);
+        const cardMetrics = card.metrics;
         return {
           canonicalRows: metrics.canonicalRows + cardMetrics.canonicalRows,
           sidecarRows: metrics.sidecarRows + cardMetrics.sidecarRows,
@@ -113,6 +120,7 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
           textUnits: metrics.textUnits + cardMetrics.textUnits,
           transformed: metrics.transformed + cardMetrics.transformed,
           removed: metrics.removed + cardMetrics.removed,
+          ...(options.background && { progressed: Number(progressed || card.progressed) }),
         };
       });
     },
@@ -173,6 +181,7 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
 }
 
 const cardVectorPageSize = 32;
+const boundedCardVectorPageSize = 8;
 const maxCardVectorCacheBytes = 64 * 1024 * 1024;
 
 /** @param {Float32Array} vector */
@@ -198,17 +207,18 @@ function cardVectorOrder(a, b) {
 
 /** @param {Port} port @param {LoadCards} loadCards @param {() => number} monotonicMs */
 export function createContextCardVector(port, loadCards, monotonicMs) {
-  // One snapshot per connection, containing only the current (id, hash, model)
-  // projection. Writer transactions can read their own changes without publishing them.
-  /** @type {{ key: string, eligible: number, vectors: Map<string, Vector> } | undefined} */
+  /** @typedef {{ phase: number, after: string, eligible: number, embedded: number,
+   *   bytes: number, vectors: Vector[] | undefined }} Progress */
+  // Resume only against the same read snapshot key. Writer transactions can
+  // read their own changes without publishing them.
+  /** @type {{ key: string, progress: Progress } | undefined} */
   let cache;
-  let cacheRevision = 0;
 
   /** @param {Tx} tx @param {Scope} scope @param {string} after @param {string} model
-   * @param {number} dimensions @param {() => boolean} stopped */
-  async function visibleVectorPage(tx, scope, after, model, dimensions, stopped) {
+   * @param {number} dimensions @param {number} limit @param {() => boolean} stopped */
+  async function visibleVectorPage(tx, scope, after, model, dimensions, limit, stopped) {
     const { candidates, lastId, scanned } = await port(tx, scope.owner, {}, db => {
-      const rows = db.prepare(`SELECT c.id, c.state, c.content_hash, c.revision, c.body_revision,
+      const rows = db.prepare(`SELECT c.id, c.state, c.revision, c.body_revision,
           CAST(c.updated_at_us AS TEXT) AS sort_key, v.vector
         FROM cairn_document_cards c LEFT JOIN cairn_document_card_vectors v
           ON (v.owner_id, v.namespace_key, v.card_id) = (c.owner_id, c.namespace_key, c.id)
@@ -218,14 +228,13 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
         ORDER BY c.id LIMIT ?`);
       const candidates = [];
       let lastId = after, scanned = 0;
-      for (const row of rows.iterate(model, DOCUMENT_CARD_SEARCH_TEXT_VERSION, dimensions, ...scopeKey(scope), after, cardVectorPageSize)) {
+      for (const row of rows.iterate(model, DOCUMENT_CARD_SEARCH_TEXT_VERSION, dimensions, ...scopeKey(scope), after, limit)) {
         if (stopped()) break;
         const id = String(row.id);
         lastId = id;
         scanned++;
         if (row.state !== "active") continue;
         candidates.push({ ref: { type: /** @type {const} */ ("card"), namespace: scope.namespace, id },
-          contentHash: String(row.content_hash),
           revision: Number(row.revision), bodyRevision: Number(row.body_revision),
           updatedAtUs: BigInt(String(row.sort_key)), bytes: row.vector });
       }
@@ -236,29 +245,74 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
     return { rows, lastId, scanned };
   }
 
+  /** @param {Vector[] | undefined} vectors @returns {Progress} */
+  function start(vectors) {
+    return { phase: 0, after: "", eligible: 0, embedded: 0, bytes: 0, vectors };
+  }
+
+  /** @param {Tx} tx @param {ContextReadSet} readSet @param {string} model @param {number} dimensions
+   * @param {CallOptions} options @param {() => boolean} stopped @param {Progress} progress
+   * @param {(vector: Vector) => void} [score] */
+  async function advance(tx, { owner, namespaces }, model, dimensions, options, stopped, progress, score) {
+    const limit = options.deadlineAtMs === undefined ? cardVectorPageSize : boundedCardVectorPageSize;
+    while (progress.phase < namespaces.length && !stopped()) {
+      const { phase, after } = progress;
+      const scope = { owner, namespace: namespaces[phase] };
+      const { rows, lastId, scanned } = await visibleVectorPage(tx, scope, after, model, dimensions, limit, stopped);
+      if (stopped()) return;
+      // Concurrent callers in the same read transaction may share progress.
+      if (phase !== progress.phase || after !== progress.after) continue;
+      /** @type {Vector[]} */
+      const page = [];
+      for (const { ref: { id }, revision, bodyRevision, updatedAtUs, bytes } of rows) {
+        if (stopped()) return;
+        const usable = usableCardVector(bytes, dimensions);
+        if (usable) page.push({ ref: { type: "card", scope, id, revision, bodyRevision }, updatedAtUs, ...usable });
+      }
+      if (stopped()) return;
+      for (const row of page) {
+        score?.(row);
+        if (!progress.vectors) continue;
+        progress.bytes += row.vector.byteLength + row.ref.id.length * 2 + 256;
+        if (progress.bytes > maxCardVectorCacheBytes) progress.vectors = undefined;
+        else progress.vectors.push(row);
+      }
+      progress.eligible += rows.length;
+      progress.embedded += page.length;
+      if (scanned < limit) {
+        progress.phase++;
+        progress.after = "";
+      } else progress.after = lastId;
+      if (options.signal) await Promise.resolve();
+    }
+  }
+
+  /** @param {Tx} tx @param {ContextReadSet} readSet @param {string} model @param {number} dimensions
+   * @param {CallOptions} options @param {() => boolean} stopped */
+  async function snapshot(tx, readSet, model, dimensions, options, stopped) {
+    // The writer and reader have separate connections. The stamp covers both
+    // our writer's commits and writes from other processes.
+    const key = await port(tx, readSet.owner, {}, db => JSON.stringify([
+      readSet.owner, readSet.namespaces, readSet.accessGenerations, model, dimensions,
+      namespaceCardGenerations(db, readSet), contextEpochs(db, readSet), db.prepare("PRAGMA data_version").get()?.data_version,
+    ]));
+    const progress = cache?.key === key ? cache.progress : (cache = { key, progress: start([]) }).progress;
+    await advance(tx, readSet, model, dimensions, options, stopped, progress);
+    return progress;
+  }
+
   /** @type {NonNullable<ContextReadStore["cardVector"]>} */
   async function cardVector(tx, readSet, query, model, depth, options) {
     const stopped = contextDeadline(options, monotonicMs);
-    let eligible = 0, embedded = 0;
-    const incompleteCardVectors = () => ({ rows: [], coverage: { eligible, embedded, complete: false } });
-    if (stopped()) return incompleteCardVectors();
+    if (stopped()) return { rows: [], coverage: { eligible: 0, embedded: 0, complete: false } };
     if (!Number.isSafeInteger(depth) || depth < 0) invalidInput();
     const coordinates = new Float32Array(query);
-    const dimensions = coordinates.length, queryNorm = cardVectorNorm(coordinates);
-    if (stopped()) return incompleteCardVectors();
-    const { owner, namespaces } = readSet;
-    const key = tx.readOnly ? await port(tx, owner, {}, db => JSON.stringify([
-      owner, namespaces, readSet.accessGenerations, model, dimensions,
-      namespaceCardGenerations(db, readSet), contextEpochs(db, readSet), db.prepare("PRAGMA data_version").get()?.data_version,
-    ])) : undefined;
-    if (stopped()) return incompleteCardVectors();
-    const revision = cacheRevision;
+    const dimensions = coordinates.length, queryNorm = depth ? cardVectorNorm(coordinates) : 0;
     /** @type {Match[]} */
     const matches = [];
 
     /** @param {Vector} row */
     function score({ ref, updatedAtUs, vector, norm: vectorNorm }) {
-      embedded++;
       if (!depth || !queryNorm || !Number.isFinite(queryNorm)) return;
       let dot = 0;
       for (let i = 0; i < dimensions; i++) dot += coordinates[i] * vector[i];
@@ -266,89 +320,64 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
       keepBest(matches, { ref, updatedAtUs, distance }, depth, cardVectorOrder);
     }
 
-    const cached = cache?.key === key ? cache : undefined;
-    if (cached) {
-      eligible = cached.eligible;
-      for (const vector of cached.vectors.values()) {
-        if (stopped()) return incompleteCardVectors();
+    let progress = tx.readOnly ? await snapshot(tx, readSet, model, dimensions, options, stopped) : start(undefined);
+    if (!tx.readOnly || (depth > 0 && progress.phase === readSet.namespaces.length && !progress.vectors)) {
+      // Preserve streaming rank for writes and stores above the cache byte cap.
+      progress = start(undefined);
+      await advance(tx, readSet, model, dimensions, options, stopped, progress, score);
+    } else if (depth && progress.phase === readSet.namespaces.length && progress.vectors) {
+      for (const [i, vector] of progress.vectors.entries()) {
+        if (stopped()) break;
         score(vector);
-        if (embedded % 256 === 0 && options.signal) await Promise.resolve();
+        if (i % 256 === 255 && options.signal) await Promise.resolve();
       }
-    } else {
-      /** @type {Map<string, Vector> | undefined} */
-      let vectors = key === undefined ? undefined : new Map();
-      let cacheBytes = 0;
-      for (const namespace of namespaces) {
-        const scope = { owner, namespace };
-        let after = "";
-        while (!stopped()) {
-          const { rows: visible, lastId, scanned } = await visibleVectorPage(tx, scope, after, model, dimensions, stopped);
-          if (stopped()) return incompleteCardVectors();
-          eligible += visible.length;
-          for (const { ref: { id }, contentHash, revision, bodyRevision, updatedAtUs, bytes } of visible) {
-            if (stopped()) return incompleteCardVectors();
-            const usable = usableCardVector(bytes, dimensions);
-            if (!usable) continue;
-            const row = { ref: { type: /** @type {const} */ ("card"), scope, id, revision, bodyRevision },
-              updatedAtUs, ...usable };
-            score(row);
-            if (vectors) {
-              const vectorKey = JSON.stringify([namespace, id, contentHash, model]);
-              cacheBytes += usable.vector.byteLength + vectorKey.length * 2 + 256;
-              if (cacheBytes > maxCardVectorCacheBytes) vectors = undefined;
-              else vectors.set(vectorKey, row);
-            }
-          }
-          after = lastId;
-          if (scanned < cardVectorPageSize) break;
-          if (options.signal) await Promise.resolve();
-        }
-        if (stopped()) return incompleteCardVectors();
-      }
-      if (key !== undefined && revision === cacheRevision) cache = vectors && { key, eligible, vectors };
     }
+    const { eligible, embedded, phase } = progress;
+    if (phase < readSet.namespaces.length || stopped()) return { rows: [], coverage: { eligible, embedded, complete: false } };
     matches.sort(cardVectorOrder);
     const rows = matches.map(({ ref, distance }) => ({ ref: { ...ref, scope: { ...ref.scope } }, distance }));
-    return stopped() ? incompleteCardVectors() : { rows, coverage: { eligible, embedded, complete: embedded === eligible } };
+    return { rows, coverage: { eligible, embedded, complete: embedded === eligible } };
   }
 
   /** @param {Tx} tx @param {ContextReadSet} readSet
-   * @param {Parameters<NonNullable<ContextReadStore["cardVectorsStoredForTarget"]>>[2]} options
-   * @param {boolean} requireComplete */
-  async function probeTarget(tx, { owner, namespaces }, options, requireComplete) {
+   * @param {Parameters<NonNullable<ContextReadStore["cardVectorsStoredForTarget"]>>[2]} options */
+  async function probeTarget(tx, { owner, namespaces }, options) {
     if (!options?.target) throw new CoreError("invalid_input");
     const stopped = contextDeadline(options, monotonicMs);
     const { model, dimensions } = options.target;
     if (!tx.readOnly || !model || !dimensions || stopped()) return false;
-    let hasEligible = false;
     for (const namespace of namespaces) {
       const scope = { owner, namespace };
       let after = "";
       while (!stopped()) {
-        const { rows, lastId, scanned } = await visibleVectorPage(tx, scope, after, model, dimensions, stopped);
+        const { rows, lastId, scanned } = await visibleVectorPage(tx, scope, after, model, dimensions, cardVectorPageSize, stopped);
         if (stopped()) return false;
         for (const { bytes } of rows) {
           if (stopped()) return false;
-          if (usableCardVector(bytes, dimensions)) {
-            if (!requireComplete) return !stopped();
-            hasEligible = true;
-          } else if (requireComplete) return false;
+          if (usableCardVector(bytes, dimensions)) return !stopped();
         }
         after = lastId;
         if (scanned < cardVectorPageSize) break;
         if (options.signal) await Promise.resolve();
       }
     }
-    return hasEligible && !stopped();
+    return false;
   }
 
   return {
     cardVector,
     /** @type {NonNullable<ContextReadStore["cardVectorsStoredForTarget"]>} */
-    cardVectorsStoredForTarget: (tx, readSet, options) => probeTarget(tx, readSet, options, true),
+    async cardVectorsStoredForTarget(tx, readSet, options) {
+      if (!options?.target) throw new CoreError("invalid_input");
+      const { model, dimensions } = options.target;
+      const stopped = contextDeadline(options, monotonicMs);
+      if (!tx.readOnly || !model || !dimensions || stopped()) return false;
+      const { phase, eligible, embedded } = await snapshot(tx, readSet, model, dimensions, options, stopped);
+      return phase === readSet.namespaces.length && eligible > 0 && embedded === eligible && !stopped();
+    },
     /** @type {NonNullable<ContextReadStore["cardVectorsStored"]>} */
     async cardVectorsStored(tx, readSet, options) {
-      if (options.target) return probeTarget(tx, readSet, { ...options, target: options.target }, false);
+      if (options.target) return probeTarget(tx, readSet, { ...options, target: options.target });
       const { owner, namespaces } = readSet;
       const stopped = contextDeadline(options, monotonicMs);
       if (stopped()) return false;
@@ -361,6 +390,6 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
           exists.get(...scopeKey({ owner, namespace }), DOCUMENT_CARD_SEARCH_TEXT_VERSION)?.stored === 1);
       });
     },
-    clear() { cache = undefined; cacheRevision++; },
+    clear() { cache = undefined; },
   };
 }
