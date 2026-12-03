@@ -65,6 +65,11 @@ export interface VerifyChangeResponse {
 
 export type ModelStage = "extract" | "qualify" | "reconcile" | "classify" | "rationale" | "regroup";
 
+export interface ModelDispatchOptions extends CallOptions {
+  /** Regroup transport fence. Wrap each outbound request after its final authorization. */
+  startSend?: <T>(send: () => Promise<T>) => Promise<T>;
+}
+
 /**
  * One model adapter for both stores (packages/model-openai). Core owns the prompts, the per-stage
  * schemas and any output mapping; it builds, sizes (countTokens(JSON.stringify({system, input,
@@ -75,13 +80,13 @@ export type ModelStage = "extract" | "qualify" | "reconcile" | "classify" | "rat
 export interface ModelPort {
   readonly model: string;
   readonly contextWindow: number;
-  call(stage: ModelStage, request: ModelRequest, options: CallOptions): Promise<unknown>;
+  call(stage: ModelStage, request: ModelRequest, options: ModelDispatchOptions): Promise<unknown>;
   countTokens(text: string): number;
   /**
    * Optional (Phase 0 addendum 1). Whether the adapter's full provider request for this exact
    * `request` fits its own limits, measured on the body it would send (provider framing, model
-   * id, schema). Synchronous, content-free, never logs. Core consults it only where the engine
-   * consulted its adapter's hook (candidate qualification planning): its own count AND this hook
+   * id, schema). Synchronous, content-free, never logs. Core consults it during candidate qualification
+   * and regroup planning: its own count AND this hook
    * when present; when absent, its own count alone. A throw counts as false.
    */
   fits?(stage: ModelStage, request: ModelRequest): boolean;

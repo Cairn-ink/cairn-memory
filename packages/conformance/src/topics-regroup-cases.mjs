@@ -25,6 +25,19 @@ async function hash(text) {
   return "sha256:" + Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/** @param {unknown} result @param {object} schema */
+function regroupWireOutput(result, schema) {
+  if (!result || typeof result !== "object") return result;
+  const fields = /** @type {{properties?: {assignments?: object; islands?: object}}} */ (schema).properties;
+  if (fields?.assignments && "assignments" in result && Array.isArray(result.assignments)) {
+    return { assignments: result.assignments.map(({ topicId, islandIds }) => ({ t: topicId, p: islandIds })) };
+  }
+  if (fields?.islands && "islands" in result && Array.isArray(result.islands)) {
+    return { islands: result.islands.map(({ keepId, title, topicIds, nameFrom }) => ({ i: keepId, n: title, t: topicIds, h: nameFrom })) };
+  }
+  return result;
+}
+
 /** @param {Fixture} fixture */
 export function topicRegroupFixture({ uow, scope, memories, placement, documentCards, regroup, embeddingDimensions }) {
   const { owner } = scope;
@@ -107,7 +120,7 @@ export function topicRegroupFixture({ uow, scope, memories, placement, documentC
           equal(stage, "regroup", "Use the dedicated model stage");
           check(schema, "The request must include a strict schema");
           calls++;
-          return respond(/** @type {ModelInput} */ (input));
+          return regroupWireOutput(await respond(/** @type {ModelInput} */ (input)), schema);
         },
       };
       return regroup({ uow, scope, placement, memories, gate: { async assertOpen() {} }, model });
@@ -132,7 +145,7 @@ export const TOPIC_REGROUP_CASES = [
     equal(before.islands.length, 0, "Start with no islands");
     equal(await store.run(input => {
       equal(input.nameLanguage, "Traditional Chinese (zh-TW, 繁體中文)", "Use source language");
-      equal(Object.keys(input).sort(), ["islands", "nameLanguage", "topics"], "Only send regroup data");
+      equal(Object.keys(input).sort(), ["islands", "nameLanguage", "newIslands", "topics"], "Only send regroup data");
       equal(input.topics.map(topic => Object.keys(topic).sort()), [["id", "members", "title"], ["id", "members", "title"]],
         "Do not disclose source IDs, revisions or text");
       equal(input.topics.map(({ members }) => members), [1, 1], "Use current member counts");
@@ -210,13 +223,13 @@ export const TOPIC_REGROUP_CASES = [
     equal((await store.snapshot()).islands.map(({ title }) => title), ["Consolidated"], "Keep only a nonempty island");
   }),
 
-  regroupCase("more than eight eligible unparented topics triggers full with existing islands", async store => {
+  regroupCase("more than eight eligible unparented topics can join existing islands", async store => {
     await store.topic("Trees", { newIsland: "Nature" });
     for (let i = 0; i < 9; i++) await store.topic("Unfiled topic " + i);
     equal((await store.run(input => {
-      equal(input.topics.length, 10, "Full also includes already parented L1s");
-      return oneIsland(input, "Forest", input.islands[0].id);
-    })).mode, "full", "Use full above the join limit");
+      equal(input.topics.length, 9, "Only send unparented L1s");
+      return { assignments: input.topics.map(({ id }) => ({ topicId: id, islandIds: [input.islands[0].id] })) };
+    })).mode, "join", "Join above the old batch limit");
     check((await store.snapshot()).topics.every(({ parentIds }) => parentIds.length), "Cover all ten topics");
   }),
 
@@ -234,7 +247,7 @@ export const TOPIC_REGROUP_CASES = [
       equal(input.topics.length, 9, "Count only the visible L1s");
       equal(input.islands[0].topicIds, [], "Withhold masked L1 identifiers in existing island memberships");
       return oneIsland(input, "Repaired island", input.islands[0].id);
-    })).status, "applied", "Visible topics allow full regroup");
+    })).status, "applied", "Visible topics can repair the masked island name");
     const after = await store.snapshot();
     equal(after.topics.find(({ id }) => id === protectedTopic.id)?.parentIds, [protectedTopic.islandId],
       "Keep the masked L1's original parent");
@@ -267,7 +280,7 @@ export const TOPIC_REGROUP_CASES = [
     equal((await store.islands()).items[0]?.title, "Selected island", "Initially visible in the hosted list");
     equal((await store.members(id)).topic.title, "Selected island", "Initially visible on the hosted member page");
     await store.erase(unrelated.memoryId);
-    equal((await store.members(id)).topic.title, "Selected island", "Exclude sources outside nameFrom");
+    equal((await store.members(id)).topic.title, null, "Include members outside nameFrom");
     await store.erase(source.memoryId);
     equal((await store.islands()).items[0]?.title, null, "Hosted list masks L2 names");
     const members = await store.members(id);
@@ -283,13 +296,34 @@ export const TOPIC_REGROUP_CASES = [
     equal((await store.run(() => null)).status, "idle", "Repair converges");
   }),
 
-  regroupCase("a fourth parent rejects the whole proposal", async store => {
+  regroupCase("a fourth parent is discarded while the rest of the proposal applies", async store => {
     await store.topic("One");
     await store.topic("Two");
-    const before = await store.snapshot();
     equal(await store.run(({ topics }) => ({ islands: Array.from({ length: 4 }, (_, index) => ({
       keepId: null, title: "Island " + index, topicIds: topics.map(({ id }) => id), nameFrom: [topics[0].id],
-    })) })), { status: "failed", mode: "full", error: { code: "invalid_model_output", retryable: false } }, "Enforce the parent cap");
-    equal(await store.snapshot(), before, "Bounds violations never write");
+    })) })), { status: "applied", mode: "full", ...zero, islandsCreated: 3, topicsChanged: 2 }, "Enforce the parent cap");
+    check((await store.snapshot()).topics.every(({ parentIds }) => parentIds.length === 3), "Keep three parents");
   }),
 ];
+
+TOPIC_REGROUP_CASES.push(
+  regroupCase("name provenance covers an island member omitted from the hint", async store => {
+    const a = await store.topic("Garden notes");
+    await store.topic("House notes");
+    const result = await store.run(({ topics }) => {
+      const hint = topics.find(({ title }) => title === "House notes");
+      if (!hint) throw new Error("Missing naming hint topic");
+      return { islands: [{ keepId: null, title: "Garden notes", topicIds: topics.map(({ id }) => id), nameFrom: [hint.id] }] };
+    });
+    equal(result.status, "applied", "The hint is a valid subset");
+    const [{ id }] = (await store.snapshot()).islands;
+    equal((await store.members(id)).topic.title, "Garden notes", "The named island starts visible");
+    await store.erase(a.memoryId);
+    equal((await store.islands()).items[0]?.title, null, "The hosted header masks the uncited source");
+    equal((await store.members(id)).topic.title, null, "The member header masks the uncited source");
+    equal((await store.catalog()).items.find(topic => topic.id === id)?.title, null, "The catalog masks the uncited source");
+    equal((await store.run(input => oneIsland(input, "House notes", input.islands[0].id))).status, "applied",
+      "Repair the masked name from visible members");
+    equal((await store.members(id)).topic.title, "House notes", "The repaired name is visible");
+  }),
+);

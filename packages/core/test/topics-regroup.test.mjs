@@ -17,7 +17,7 @@ test("regroup mode uses eligible topic counts and reparable island titles", () =
   assert.equal(regroupMode(snapshot([topic("a", ["i"])], islands)), "idle");
   const unparented = Array.from({ length: 9 }, (_, index) => topic("unparented-" + index));
   assert.equal(regroupMode(snapshot([topic("a", ["i"]), ...unparented.slice(0, 8)], islands)), "join");
-  assert.equal(regroupMode(snapshot([topic("a", ["i"]), ...unparented], islands)), "full");
+  assert.equal(regroupMode(snapshot([topic("a", ["i"]), ...unparented], islands)), "join");
   assert.equal(regroupMode(snapshot([topic("a", ["i"]), ...unparented.slice(0, 8), topic("hidden", [], null)], islands)), "join");
   assert.equal(regroupMode(snapshot([topic("a", ["i"])], [island("i", ["a"], null)])), "full");
   assert.equal(regroupMode(snapshot([topic("a", ["i"], null)], [island("i", ["a"], null)])), "idle");
@@ -34,7 +34,6 @@ test("regroup validation rejects malformed and incomplete maps", () => {
     [group(["a", "b"], { nameFrom: ["hidden"] })], [group(["a", "b"], { nameFrom: ["a", "a"] })],
     [group(["a", "b"], { nameFrom: [] })], [group(["a", "b"], { extra: true })],
     [group(["a"]), group(["b"], { nameFrom: ["a"] })],
-    Array.from({ length: 9 }, () => group(["a", "b"])),
   ]) assert.throws(() => validateRegroupProposal(view, "full", { islands }), { code: "invalid_input" });
   assert.throws(() => validateRegroupProposal(view, "full", { islands: [group(["a", "b"], { title: " " })] }),
     { code: "invalid_text" });
@@ -47,7 +46,7 @@ test("join validation requires one assignment per new visible topic with one to 
   for (const assignments of [
     [], [{ topicId: "b", islandIds: ["i"] }],
     [{ topicId: "a", islandIds: [] }], [{ topicId: "a", islandIds: ["i", "i"] }],
-    [{ topicId: "a", islandIds: ["missing"] }], [{ topicId: "a", islandIds: ["i", "j", "k", "l"] }],
+    [{ topicId: "a", islandIds: ["missing"] }],
     [{ topicId: "a", islandIds: ["i"] }, { topicId: "a", islandIds: ["j"] }],
   ]) assert.throws(() => validateRegroupProposal(view, "join", { assignments }), { code: "invalid_input" });
   const assignments = [{ topicId: "a", islandIds: ["i", "j", "k"] }];

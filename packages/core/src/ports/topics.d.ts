@@ -68,9 +68,10 @@ export interface TopicRegroupSnapshot {
   islands: Array<Pick<Topic, "id" | "title"> & { topicIds: string[] }>;
 }
 
-export type TopicRegroupProposal =
+/** Optional coverage records the visible topics sent in a budgeted batch. Omitted means all candidates. */
+export type TopicRegroupProposal = { coveredTopicIds?: string[] } & (
   | { mode: "join"; assignments: Array<{ topicId: string; islandIds: string[] }> }
-  | { mode: "full"; islands: Array<{ keepId: string | null; title: string; topicIds: string[]; nameFrom: string[] }> };
+  | { mode: "full"; islands: Array<{ keepId: string | null; title: string; topicIds: string[]; nameFrom: string[] }> });
 
 export interface TopicRegroupCounts {
   topicsChanged: number;
