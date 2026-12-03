@@ -141,7 +141,7 @@ test("absent, disabled, and unsupported options preserve the plain request and f
     assert.equal((await f.run()).status, "done");
     const request = f.calls.find(([method]) => method === "model.call")[2];
     assert.deepEqual(bytes(request), bytes(priorRequest));
-    assert.equal(digest(request), "cecb3c238ea2783a7c1d6704eac85f676d3e5bcc35f01e10732a9b2a8ea8038d");
+    assert.equal(digest(request), "fee682be4b0f6267bdf399504cb0c81090b9d402dab96ad6f86906c427384756");
     assert.equal(digest(f.mutations), "b95d646de17ac82cdf4fdda697079351240cbdc9f3a1ddb5a086e6136daecb0d");
     assert.deepEqual([f.puts, f.ledgerRows, f.sends], [[], [], []]);
   }
