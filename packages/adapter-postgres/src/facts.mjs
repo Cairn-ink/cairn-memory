@@ -6,6 +6,7 @@
 // both validated, so what is stored is always exactly what was validated. The
 // snapshot keeps no state between calls.
 import { CoreError, compareUtf8, factBody, validateSuppressionFact } from "../../core/src/index.mjs";
+import { copyPreimageByteLengths, textDigestTuple } from "../../core/src/suppression-fact.mjs";
 
 /** @import { SuppressionFact, TextDigest } from "../../core/src/suppression-fact.mjs" */
 
@@ -115,6 +116,7 @@ const digestFields = {
 };
 const textFields = {
   digests: arrayOf((value, trusted) => copyObject(value, digestFields, trusted)),
+  preimageByteLengths: copyPreimageByteLengths,
   shingles: optional(nullable(arrayOf(copyString))),
   embedding: optional(nullable(arrayOf(copyNumber))),
   keyId: optional(nullable(copyString)),
@@ -259,7 +261,7 @@ function assertStorableFact(fact) {
 
 /** @param {unknown} candidate */
 function prepareFact(candidate) {
-  const snapshot = validateSuppressionFact(snapshotFact(candidate));
+  const snapshot = validateSuppressionFact(snapshotFact(candidate), { preimageByteLengths: "write" });
   assertStorableFact(snapshot);
   const historicalSlot = encodeSlot(snapshot, true);
   const fact = withFactDigestLabels(snapshot);
@@ -271,9 +273,16 @@ function prepareFact(candidate) {
 /** @param {SuppressionFact} fact */
 function withFactDigestLabels(fact) {
   if (fact.kind !== "text" || !fact.text.digests.some(d => d.keyId !== null && d.label === undefined)) return fact;
-  const digests = new Map(fact.text.digests.map(digest => [JSON.stringify(digestTarget(digest)),
-    digest.keyId !== null && digest.label === undefined ? { ...digest, label: digest.pipeline } : digest]));
-  return { ...fact, text: { ...fact.text, digests: [...digests.values()] } };
+  const { digests, preimageByteLengths, ...text } = fact.text;
+  const labelled = digests.map(digest => digest.keyId !== null && digest.label === undefined
+    ? { ...digest, label: digest.pipeline } : digest);
+  const unique = new Map(labelled.map(digest => [JSON.stringify(digestTarget(digest)), digest]));
+  const lengths = preimageByteLengths && unique.size === digests.length ? {
+    ...preimageByteLengths,
+    aliases: Object.fromEntries(labelled.map((digest, index) =>
+      [textDigestTuple(digest), preimageByteLengths.aliases[textDigestTuple(digests[index])]])),
+  } : undefined;
+  return { ...fact, text: { ...text, digests: [...unique.values()], ...(lengths && { preimageByteLengths: lengths }) } };
 }
 
 /** @param {SuppressionFact} fact */
