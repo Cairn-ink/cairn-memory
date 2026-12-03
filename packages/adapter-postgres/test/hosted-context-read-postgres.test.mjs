@@ -58,7 +58,7 @@ hostedCase("the full Postgres service registers Context Read only with matching 
     ...find, raw: false, representation: "memory-compact-v1", budget: { maxItems: 24, maxTokens: 1500 },
   }), { code: "index_unavailable" });
   const refs = [{ type: "memory", scope: { owner: readSet.owner, namespace: null }, id: "fixture", revision: 1 }];
-  await assert.rejects(service.fetchEvidence(readSet, { refs, intent: "current" }), { code: "capability_unavailable" });
+  await assert.rejects(service.fetchEvidence(readSet, { refs, intent: "current" }), { code: "evidence_unavailable" });
 });
 
 hostedCase("Postgres read identity is replica-stable and requires a live transaction", async ({ adapter, owner }) => {
@@ -94,15 +94,25 @@ hostedCase("a Postgres snapshot expires on an owner write and survives another o
   const { id, revision } = await insert(owner, "Referenced memory");
   const snapshot = await uow.run(owner, { readOnly: true }, async tx => {
     const signer = readTokenSigner(await contextRead.identity(tx));
+    const { qualifyEvidence } = await import("../../core/src/service/context-read-evidence.mjs");
+    const { evidenceFence } = await import("../../core/src/service/context-read-fetch.mjs");
+    const ref = { type: "memory", scope: { owner, namespace: null }, id, revision };
+    const evidence = {
+      type: "memory", ref, text: "Referenced memory", qualification: null, sourceAccess: "available", receipts: [],
+      metadata: { state: "active", reviewState: "none", filing: { status: "unfiled" }, kind: "fact",
+        origin: "explicit", confidence: 0.4 },
+      receiptCoverage: { status: "complete", included: 0, omitted: 0 },
+    };
     return signer.encode("snapshot", {
       v: 1, scope: await signer.bind("snapshot-scope", readSetBinding(readSet)), intent: "current",
       refs: [[0, "memory", id, revision]], generations: await state(tx), access: [1],
-      fences: [await signer.bind("fixture-fence", [])],
+      fences: [await evidenceFence(signer, await qualifyEvidence(evidence, signer), evidence, false)],
     });
   });
   const service = createMemoryService(hostedContextReadDeps(adapter));
   await insert(otherOwner, "Another owner's memory");
-  await assert.rejects(service.fetchEvidence(readSet, { snapshot }), { code: "capability_unavailable" });
+  const { items: [delivered] } = await service.fetchEvidence(readSet, { snapshot });
+  assert.deepEqual([delivered.ref.id, delivered.ref.revision, delivered.text], [id, revision, "Referenced memory"]);
   await uow.run(owner, { readOnly: true }, async tx => {
     assert.deepEqual(await state(tx), [{ memory: 1 }]);
     await insert(owner, "An unrelated same-owner memory");

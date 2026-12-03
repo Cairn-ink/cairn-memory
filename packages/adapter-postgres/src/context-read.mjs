@@ -1,8 +1,14 @@
 import { CoreError } from "../../core/src/index.mjs";
-import { guardOwner, pgText } from "./memory-input.mjs";
-import { query, requireLiveRun } from "./uow.mjs";
+import { copyReadScope, copyRefs, guardOwner, pgText } from "./memory-input.mjs";
+import { visibleRefs } from "./memory-read.mjs";
+import { visibilityFactReader } from "./memory-visibility.mjs";
+import { query, requireLiveRun, runOperation } from "./uow.mjs";
 
-/** @import { ContextReadSet, ContextReadStore, Tx } from "../../core/src/ports/index.d.ts" */
+/** @import { ContextEvidenceRow, ContextReadSet, ContextReadStore, Tx } from "../../core/src/ports/index.d.ts" */
+/** @import { FactMatchPolicy } from "../../core/src/index.mjs" */
+/** @typedef {Extract<ContextEvidenceRow, { type: "memory" }>} MemoryEvidence */
+
+const receiptLimit = 16;
 
 /** @param {Tx} tx @param {ContextReadSet} readSet @returns {Promise<never>} */
 async function unavailableIndex(tx, readSet) {
@@ -12,11 +18,11 @@ async function unavailableIndex(tx, readSet) {
 
 /**
  * The host configures this port and the contextRead capability together.
- * @param {{ storeId: string, cursorKey: Uint8Array }} config
+ * @param {{ storeId: string, cursorKey: Uint8Array } & Pick<FactMatchPolicy, "hashSessionKey">} config
  * @returns {ContextReadStore}
  */
 export function createPostgresContextReadStore(config) {
-  const { storeId, cursorKey } = config ?? {};
+  const { storeId, cursorKey, hashSessionKey } = config ?? {};
   if (!pgText(storeId) || !storeId || !(cursorKey instanceof Uint8Array) || cursorKey.byteLength < 32) {
     throw new CoreError("invalid_input");
   }
@@ -43,9 +49,36 @@ export function createPostgresContextReadStore(config) {
     },
     observeIndex: unavailableIndex,
     lexical: unavailableIndex,
-    async evidence(tx, readSet) {
+    async evidence(tx, readSet, refs, intent) {
       guardOwner(tx, readSet);
-      throw new CoreError("capability_unavailable");
+      const selection = copyReadScope(tx.owner, readSet);
+      const requested = refs.map(({ type, scope, id }) => type === "memory" && scope.owner === tx.owner &&
+        readSet.namespaces.includes(scope.namespace) ? { type, id, namespace: scope.namespace } : null);
+      const references = copyRefs(requested.filter(ref => ref !== null));
+      return runOperation(tx, async (query, run) => {
+        const readFact = visibilityFactReader(tx, run);
+        const visible = await visibleRefs(query, selection, references, intent === "history", hashSessionKey, undefined, readFact);
+        const memories = new Map(visible.map(({ memory }) => [memory.id, memory]));
+        const { rows: counts } = memories.size ? await query(`SELECT memory_id, count(*)::text AS count
+          FROM core_memory_receipts WHERE user_id = $1 AND memory_id = ANY($2::text[]) AND forgotten_at IS NULL
+          GROUP BY memory_id`, [tx.owner, [...memories.keys()]]) : { rows: [] };
+        const receiptCounts = new Map(counts.map(row => [row.memory_id, Number(row.count)]));
+        /** @type {Map<string, MemoryEvidence>} */
+        const evidence = new Map();
+        for (const [id, { scope, revision, text, historical, kind, origin, confidence }] of memories) {
+          const withheld = receiptCounts.get(id) ?? 0;
+          evidence.set(id, {
+            type: "memory", ref: { type: "memory", scope, id, revision }, text,
+            metadata: { state: historical ? "historical" : "active", reviewState: "none",
+              filing: { status: "unfiled" }, kind, origin, confidence },
+            qualification: null, attribution: { status: "unassessed", commitment: "unknown" },
+            sourceAccess: historical ? "unavailable-for-noncurrent-memory" : "available",
+            receiptCoverage: { status: withheld ? "budget_exhausted" : "complete",
+              included: 0, omitted: withheld > receiptLimit ? null : withheld }, receipts: [],
+          });
+        }
+        return requested.map(ref => ref === null ? null : evidence.get(ref.id) ?? null);
+      });
     },
   };
 }
