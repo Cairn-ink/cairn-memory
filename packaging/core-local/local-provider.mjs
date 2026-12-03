@@ -2,8 +2,9 @@ import { createHash, createHmac } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { CoreError } from '../../packages/core/src/index.mjs';
 import {
-  CAPTURE_EXTRACT_MODEL, CAPTURE_EXTRACT_REASONING_EFFORT, CAPTURE_EXTRACT_OUTPUT_RESERVE,
-  ENGINE_DEFAULT_MODEL, MODEL_CONTEXT_WINDOW, TOPICS_CLASSIFY_MODEL, localProviderProfile,
+  CAPTURE_EXTRACT_CONTEXT_WINDOW, CAPTURE_EXTRACT_MODEL, CAPTURE_EXTRACT_REASONING_EFFORT,
+  CAPTURE_EXTRACT_OUTPUT_RESERVE, ENGINE_DEFAULT_CONTEXT_WINDOW, ENGINE_DEFAULT_MODEL,
+  TOPICS_CLASSIFY_CONTEXT_WINDOW, TOPICS_CLASSIFY_MODEL, localProviderProfile,
 } from './provider-config.mjs';
 
 const modelInputLimit = 6_000;
@@ -52,6 +53,15 @@ function modelBody(stage, { system, input, schema, schemaName }) {
     ...(schema && { text: { format: { type: 'json_schema', name: schemaName, strict: true, schema } } }),
     truncation: 'disabled' };
 }
+
+function stageContextWindow(stage) {
+  return stage === 'extract' ? CAPTURE_EXTRACT_CONTEXT_WINDOW
+    : stage === 'classify' ? TOPICS_CLASSIFY_CONTEXT_WINDOW : ENGINE_DEFAULT_CONTEXT_WINDOW;
+}
+
+// The port serves every stage, so it advertises the smallest stage window.
+const portContextWindow = Math.min(
+  CAPTURE_EXTRACT_CONTEXT_WINDOW, TOPICS_CLASSIFY_CONTEXT_WINDOW, ENGINE_DEFAULT_CONTEXT_WINDOW);
 
 function outputTokenLimit(stage, base) {
   return stage === 'extract' ? base + CAPTURE_EXTRACT_OUTPUT_RESERVE : base;
@@ -137,25 +147,25 @@ export function createLocalProvider({ key, readKey = () => key, owner, countToke
     signal.throwIfAborted();
     return value;
   }
-  function fitsModelBody(body, maxOutputTokens) {
+  function fitsModelBody(stage, body, maxOutputTokens) {
     const counted = countTokens(JSON.stringify(body));
-    return counted <= modelInputLimit && counted + maxOutputTokens <= MODEL_CONTEXT_WINDOW;
+    return counted <= modelInputLimit && counted + maxOutputTokens <= stageContextWindow(stage);
   }
   const model = {
-    model: ENGINE_DEFAULT_MODEL, contextWindow: MODEL_CONTEXT_WINDOW, countTokens,
+    model: ENGINE_DEFAULT_MODEL, contextWindow: portContextWindow, countTokens,
     fits(stage, input) {
-      return fitsModelBody(modelBody(stage, input), outputTokenLimit(stage, input.maxOutputTokens));
+      return fitsModelBody(stage, modelBody(stage, input), outputTokenLimit(stage, input.maxOutputTokens));
     },
     async call(stage, input, options) {
       const body = modelBody(stage, input);
       const maxOutputTokens = outputTokenLimit(stage, input.maxOutputTokens);
-      if (!fitsModelBody(body, maxOutputTokens)) throw new CoreError('context_budget_exceeded');
+      if (!fitsModelBody(stage, body, maxOutputTokens)) throw new CoreError('context_budget_exceeded');
       const usage = await post('responses/input_tokens', body, 65_536, options);
       const counted = usage?.input_tokens;
       if (usage?.object !== 'response.input_tokens' || !Number.isSafeInteger(counted) || counted < 0) {
         throw new CoreError('token_count_unavailable');
       }
-      if (counted > providerInputLimit || counted + maxOutputTokens > MODEL_CONTEXT_WINDOW) {
+      if (counted > providerInputLimit || counted + maxOutputTokens > stageContextWindow(stage)) {
         throw new CoreError('context_budget_exceeded');
       }
       const response = await post('responses', {

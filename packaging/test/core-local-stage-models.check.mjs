@@ -66,11 +66,24 @@ for (const [stage, expectedModel, reserve] of [
 
 test('the context window includes the extraction reasoning reserve', async () => {
   const { model, calls } = fixture();
-  assert.equal(model.contextWindow, 922_000);
-  const nearLimit = { ...input, maxOutputTokens: model.contextWindow - 1 };
-  assert.equal(model.fits('classify', nearLimit), true);
+  const nearLimit = { ...input, maxOutputTokens: 1_050_000 - 1 };
+  assert.equal(model.fits('extract', { ...input, maxOutputTokens: 1_050_000 - 4096 - 1 }), true);
   assert.equal(model.fits('extract', nearLimit), false);
   await assert.rejects(model.call('extract', nearLimit), { code: 'context_budget_exceeded' });
+  assert.equal(calls.length, 0);
+});
+
+test('each stage is bounded by its own model window and the port advertises the smallest', async () => {
+  const { model, calls } = fixture();
+  assert.equal(model.contextWindow, 400_000);
+  const miniLimit = { ...input, maxOutputTokens: 400_000 - 1 };
+  const overMini = { ...input, maxOutputTokens: 400_000 };
+  for (const stage of ['classify', 'qualify', 'other']) {
+    assert.equal(model.fits(stage, miniLimit), true);
+    assert.equal(model.fits(stage, overMini), false);
+    await assert.rejects(model.call(stage, overMini), { code: 'context_budget_exceeded' });
+  }
+  assert.equal(model.fits('extract', overMini), true);
   assert.equal(calls.length, 0);
 });
 
