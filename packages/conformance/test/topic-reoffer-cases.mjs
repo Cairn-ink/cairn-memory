@@ -46,6 +46,8 @@ async function fixture(t, open) {
       });
     },
     memoryCounts: () => read(tx => placement.memoryCounts(tx, scope)),
+    pendingMemories: () => read(tx => placement.pending(tx, scope, { limit: 5 })),
+    unfiledMemories: () => read(tx => placement.unfiled(tx, scope, { cursor: null, limit: 5 })),
     forMemory: id => read(tx => placement.forMemory(tx, scope, id)),
     async seedCard() {
       const card = {
@@ -135,15 +137,29 @@ export async function checkTopicReoffers(t, open) {
   await t.test("provider failures keep their delay and cap during a memory re-offer", async t => {
     const f = await fixture(t, open);
     const memory = await f.seed();
+    const guard = { memoryId: memory.id, revision: memory.revision };
     const timeout = new CoreError("model_timeout");
+    const checkUnfiled = async pending => {
+      assert.deepEqual(await f.memoryCounts(), { memoryCount: 1, pending });
+      const { count, items } = await f.unfiledMemories();
+      assert.equal(count, 1);
+      assert.deepEqual(items.map(({ id, revision }) => ({ id, revision })), [memory]);
+      assert.deepEqual(await f.forMemory(memory.id), []);
+    };
+
     assert.equal((await f.batch(timeout)).error.code, "model_timeout");
     f.advance(topicRetryAfterMs);
     assert.equal((await f.batch()).status, "applied");
+    assert.deepEqual(await f.pendingMemories(), [guard]);
+    await checkUnfiled(1);
     assert.equal((await f.batch(timeout)).error.code, "model_timeout");
+    await checkUnfiled(1);
     f.advance(topicRetryAfterMs - 1);
     assert.deepEqual(await f.batch(), { status: "idle" });
     f.advance(1);
+    assert.deepEqual(await f.pendingMemories(), [guard]);
     assert.equal((await f.batch(timeout)).error.code, "model_timeout");
+    await checkUnfiled(0);
     f.advance(topicRetryAfterMs);
     assert.deepEqual(await f.batch(), { status: "idle" });
     assert.deepEqual(f.offered, [[memory], [memory], [memory], [memory]]);
