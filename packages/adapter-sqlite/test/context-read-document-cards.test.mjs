@@ -333,7 +333,7 @@ test("mixed reads keep serving memories and publish cards across unrelated saves
   }
 });
 
-test("mixed reads checkpoint long card postings within the default deadline", async t => {
+test("mixed reads carry unchanged long card postings within the default deadline", async t => {
   // A work-driven clock: each reading advances 0.01 ms, so the deadline and the
   // elapsed bound depend on the work the reads do, not on the speed of the machine.
   let readings = 0;
@@ -369,23 +369,16 @@ test("mixed reads checkpoint long card postings within the default deadline", as
     }
   }
 
-  let found;
   for (let i = 0; i < 2; i++) {
     await write(storage, tx => insert(tx, `An unrelated weather observation ${i}`));
-    found = await findWithinDeadline(`read after save ${i + 1}`);
-    assert.deepEqual(found.items, (await api.findCandidates(readSet, memoryOnly)).items);
-    assert.equal(found.items.length, 1);
-    assert.equal(found.coverage.status, "partial");
-    assert.equal(found.coverage.byType.card.eligible, null);
-    assert.equal(found.coverage.byType.card.indexed, null);
-    assert.deepEqual(found.channels.lexical, { state: "ready", causes: ["card_index_rebuilding"] });
+    const found = await findWithinDeadline(`read after save ${i + 1}`);
+    assert.deepEqual(found.items.filter(({ ref }) => ref.type === "memory"),
+      (await api.findCandidates(readSet, memoryOnly)).items);
+    assert.equal(found.coverage.status, "complete");
+    assert.equal(found.coverage.byType.card.eligible, cardCount);
+    assert.equal(found.coverage.byType.card.indexed, cardCount);
+    assert.ok(found.items.some(({ ref }) => ref.type === "card" && ref.id === "card-0"));
   }
-  for (let i = 1; i <= 30 && found.coverage.status === "partial"; i++) {
-    found = await findWithinDeadline(`continuation ${i}`);
-  }
-  assert.equal(found.coverage.status, "complete");
-  assert.equal(found.coverage.byType.card.indexed, cardCount);
-  assert.ok(found.items.some(({ ref }) => ref.type === "card" && ref.id === "card-0"));
 });
 
 test("an unpublished card projection leaves mixed find and assembly partially covered", async t => {

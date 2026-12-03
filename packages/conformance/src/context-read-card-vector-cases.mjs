@@ -363,7 +363,7 @@ export const contextReadCardVectorCursorCases = [
   })),
   {
     id: "T-CONTEXT-CARD-VECTOR-7",
-    title: "rejects a cursor after a card vector write changes the index without calling the provider",
+    title: "continues a lexical cursor after a card vector write without calling the provider",
     needs, requests,
     async run(ctx) {
       const f = fixture(ctx, { monotonicMs: () => 0 });
@@ -380,9 +380,10 @@ export const contextReadCardVectorCursorCases = [
       const vector = ctx.vec(0);
       equal(await f.write(tx => putEmbedding(tx, f.scope, { id: card.id, scope: f.scope, bodyRevision: 1 },
         card.contentHash, { model, dimensions: vector.length, vector })), "stored", "A usable vector was stored");
-      await rejects(() => f.find({ ...input, cursor }), "cursor_stale");
-      equal(f.controls.probeCalls, 1, "The stale cursor skips the vector probe");
-      equal(f.controls.embedCalls, 0, "The stale cursor makes no provider call");
+      const next = await f.find({ ...input, cursor });
+      equal(next.items.map(({ rank }) => rank), [2], "Cursor returns the next rank");
+      equal(f.controls.probeCalls, 1, "The lexical cursor skips the vector probe");
+      equal(f.controls.embedCalls, 0, "The lexical cursor makes no provider call");
     },
   },
 ];

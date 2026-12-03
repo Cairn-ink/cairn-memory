@@ -280,7 +280,7 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
           // The writer lock excludes other transactions. Retry after any local write.
           if (writeFence(db) !== current.fence) return null;
           if (current.row?.content_hash !== contentHash || current.row.body_revision !== bodyRevision) return "stale";
-          if (putCardVector(db, scope, id, contentHash, vector)) changed(db, tx, scope);
+          if (putCardVector(db, scope, id, contentHash, vector)) invalidateCardVectors?.();
           return "stored";
         });
         if (result !== null) return result;
@@ -310,7 +310,7 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
           if (vector) {
             const card = decodeCard(db, scope, existing);
             if (!withholds?.(card) && !visibility.vectorSourceReader(db, scope)(card) &&
-                putCardVector(db, scope, id, contentHash, vector)) changed(db, tx, scope);
+                putCardVector(db, scope, id, contentHash, vector)) invalidateCardVectors?.();
           }
           return { status: "unchanged" };
         }

@@ -83,7 +83,7 @@ test("a stalled mixed read reports lag without counting hidden, forgotten or out
         assert.deepEqual(result.items.map(({ ref }) => ref.id), [memory.id]);
         assert.equal(result.coverage.status, "partial");
         assert.equal(result.coverage.maintenance.cardPendingUnits, 2);
-        assert.equal(result.coverage.maintenance.progress.checkpoint, published.coverage.maintenance.progress.checkpoint);
+        assert.ok(result.coverage.maintenance.progress.checkpoint > published.coverage.maintenance.progress.checkpoint);
       }
     } finally {
       reading = false;
