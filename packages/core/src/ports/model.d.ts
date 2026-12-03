@@ -63,7 +63,7 @@ export interface VerifyChangeResponse {
   usage?: ModelTokenUsage;
 }
 
-export type ModelStage = "extract" | "qualify" | "reconcile" | "classify" | "rationale";
+export type ModelStage = "extract" | "qualify" | "reconcile" | "classify" | "rationale" | "regroup";
 
 /**
  * One model adapter for both stores (packages/model-openai). Core owns the prompts, the per-stage

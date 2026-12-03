@@ -1052,6 +1052,7 @@
       "packages/core/src/topics/wire.mjs"
     ],
     "packages/core/src/topics/generated/prompt.mjs": [],
+    "packages/core/src/topics/generated/regroup-prompt.mjs": [],
     "packages/core/src/topics/hosted-page.mjs": [
       "packages/core/src/errors.mjs",
       "packages/core/src/retrieval/hosted-paging.mjs",
@@ -1067,6 +1068,8 @@
       "packages/core/src/topics/packing.mjs",
       "packages/core/src/topics/plan.mjs",
       "packages/core/src/topics/proposal.mjs",
+      "packages/core/src/topics/regroup-plan.mjs",
+      "packages/core/src/topics/regroup.mjs",
       "packages/core/src/topics/wire.mjs"
     ],
     "packages/core/src/topics/packing.mjs": [
@@ -1078,6 +1081,20 @@
     "packages/core/src/topics/proposal.mjs": [
       "packages/core/src/capture/validate.mjs",
       "packages/core/src/privacy/text.mjs"
+    ],
+    "packages/core/src/topics/regroup-plan.mjs": [
+      "packages/core/src/capture/validate.mjs",
+      "packages/core/src/errors.mjs",
+      "packages/core/src/topics/plan.mjs",
+      "packages/core/src/topics/proposal.mjs",
+      "packages/core/src/utf8.mjs"
+    ],
+    "packages/core/src/topics/regroup.mjs": [
+      "packages/core/src/capture/model-call.mjs",
+      "packages/core/src/capture/request-size.mjs",
+      "packages/core/src/errors.mjs",
+      "packages/core/src/topics/generated/regroup-prompt.mjs",
+      "packages/core/src/topics/regroup-plan.mjs"
     ],
     "packages/core/src/topics/wire.mjs": [
       "packages/core/src/errors.mjs"
@@ -1249,7 +1266,7 @@
     "packages/core/src/capabilities.mjs": "44837ac9b939d44f44bc4aeca7a8bb5c37a0bbeac52e4261625803c3015c52c6",
     "packages/core/src/capture/capture-input.mjs": "91c8f5d11202c1f63f66c5cf21aa9b0aa30b7dae418671164163b5f1460bb9a8",
     "packages/core/src/capture/generated/prompts.mjs": "e49d76340e0aa6398a1283edd6aa4bac91c58535d4403789329e90cfa9c39fc4",
-    "packages/core/src/capture/model-call.mjs": "093c9a1f39251a86df340131dce1020c1d063aca3f66b03c5052637ed8980e2a",
+    "packages/core/src/capture/model-call.mjs": "7cab28602240e265d35067eab368d65e072a112a8df7c97b36e219b06b65e828",
     "packages/core/src/capture/qualification-text-catalog.mjs": "46cd5e4ec9fac04c3347f4baadb9e78c627de6e5a45d605ede8b60518e8bb6a7",
     "packages/core/src/capture/request-size.mjs": "f8cc21757d3ee19af05bd5ffe9b1f450f4f801e1351160f5652a8cd8ec198115",
     "packages/core/src/capture/validate.mjs": "734d8085f0558de24d19eebfbe6aea4190aac415d0e929f4b20aba367db7b4f1",
@@ -1295,11 +1312,14 @@
     "packages/core/src/topics/catalog.mjs": "a47249ecfa1a44ecb672528744496ad319f247fb048d59d1674a0d7a517a3076",
     "packages/core/src/topics/classify.mjs": "32de2f62d5e593aee9fcf01aa4576046ed31fbc8f148078eeff7ff9ff94e37c0",
     "packages/core/src/topics/generated/prompt.mjs": "87961956a309e6bf346f6fa112a6c5da79b8d304b9897f22a7023d0deb7754b0",
+    "packages/core/src/topics/generated/regroup-prompt.mjs": "a666cc72b0353fcdc975001ef0821f093c8c2318e5a99c665a37bc226c44080f",
     "packages/core/src/topics/hosted-page.mjs": "da019889bdf9083fc3f904fb1616842af05b799f0071d02d7ea1dcbf82df8e47",
-    "packages/core/src/topics/index.mjs": "5e229c709cd1d27d4c5cc54cb98be050bd2a680e5eae616b132eb08da22472c3",
+    "packages/core/src/topics/index.mjs": "92e3424e23927e2aea70a5d90d47027efee17f8f06b6a29c1c5f8b7f2a926ab2",
     "packages/core/src/topics/packing.mjs": "87cfe4363bbfafe8982917140f42b4ceae0c458816e6ef324e3b64ac52c7e655",
     "packages/core/src/topics/plan.mjs": "7408a7ecff087875b5250f88cc42d8518ecca6e20daebdddd0fccdc40c9c9caa",
     "packages/core/src/topics/proposal.mjs": "c08a53ddd8c4fc1d1799efe67eba8963860fff9a640f272efe6921dde2af58d1",
+    "packages/core/src/topics/regroup-plan.mjs": "3d467718b229ccf645956729f10746ad75555e82a5b9a37fd36c511325d627c4",
+    "packages/core/src/topics/regroup.mjs": "5d130a16f4edc6cbccd87dfb679d2f4644c3aaefc1a97141b4e554e767a1a588",
     "packages/core/src/topics/wire.mjs": "8683d13857df9716ea83bdee3ba7bd305c2c6f0e64b9402a5f144176916a258c",
     "packages/core/src/utf8.mjs": "fa464162e80801ea62e83dda9ebd60132cedec86004c8e7d2ee28d51c9e6e4e4",
     "packaging/core-local/capture-binding.mjs": "7de8e73119e91ed4eb135bf7f549270e40ad71040215f91e625d9f16f98bd5e8",

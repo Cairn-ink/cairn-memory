@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { planTopicRegroup, regroupMode, validateRegroupProposal } from "../src/topics/regroup-plan.mjs";
+import { regroupNameLanguage } from "../src/topics/regroup.mjs";
+
+const topic = (id, parentIds = [], title = id, members = 1) => ({ id, title, parentIds, members, titleSources: [] });
+const island = (id, topicIds = [], title = id) => ({ id, title, topicIds });
+const snapshot = (topics, islands = []) => ({ topics, islands, indexRevision: 7 });
+const group = (topicIds, overrides) => ({
+  keepId: null, title: "Region", topicIds, nameFrom: topicIds.slice(0, 1), ...overrides,
+});
+
+test("regroup mode uses eligible topic counts and reparable island titles", () => {
+  assert.equal(regroupMode(snapshot([topic("a"), topic("b", [], null), topic("c", [], "Empty", 0)])), "idle");
+  assert.equal(regroupMode(snapshot([topic("a"), topic("b")])), "full");
+  const islands = [island("i", ["a"])];
+  assert.equal(regroupMode(snapshot([topic("a", ["i"])], islands)), "idle");
+  const unparented = Array.from({ length: 9 }, (_, index) => topic("unparented-" + index));
+  assert.equal(regroupMode(snapshot([topic("a", ["i"]), ...unparented.slice(0, 8)], islands)), "join");
+  assert.equal(regroupMode(snapshot([topic("a", ["i"]), ...unparented], islands)), "full");
+  assert.equal(regroupMode(snapshot([topic("a", ["i"]), ...unparented.slice(0, 8), topic("hidden", [], null)], islands)), "join");
+  assert.equal(regroupMode(snapshot([topic("a", ["i"])], [island("i", ["a"], null)])), "full");
+  assert.equal(regroupMode(snapshot([topic("a", ["i"], null)], [island("i", ["a"], null)])), "idle");
+  assert.equal(regroupMode(snapshot([], Array.from({ length: 9 }, (_, index) => island("i" + index)))), "full");
+});
+
+test("regroup validation rejects malformed and incomplete maps", () => {
+  const view = snapshot([topic("a"), topic("b"), topic("hidden", [], null)], [island("i")]);
+  for (const islands of [
+    [], [group([])], [group(["a"])], [group(["a", "b", "unknown"])], [group(["a", "b", "hidden"])],
+    [group(["a", "a", "b"])], [group(["a", "b"], { keepId: "missing" })],
+    [group(["a", "b"], { keepId: "i" }), group(["a"], { keepId: "i" })],
+    [group(["a", "b"], { title: "a".repeat(121) })],
+    [group(["a", "b"], { nameFrom: ["hidden"] })], [group(["a", "b"], { nameFrom: ["a", "a"] })],
+    [group(["a", "b"], { nameFrom: [] })], [group(["a", "b"], { extra: true })],
+    [group(["a"]), group(["b"], { nameFrom: ["a"] })],
+    Array.from({ length: 9 }, () => group(["a", "b"])),
+  ]) assert.throws(() => validateRegroupProposal(view, "full", { islands }), { code: "invalid_input" });
+  assert.throws(() => validateRegroupProposal(view, "full", { islands: [group(["a", "b"], { title: " " })] }),
+    { code: "invalid_text" });
+  const islands = [group(["a", "b"]), group(["a"], { title: "One" }), group(["a"], { title: "Two" })];
+  assert.deepEqual(validateRegroupProposal(view, "full", { islands }), { mode: "full", islands });
+});
+
+test("join validation requires one assignment per new visible topic with one to three distinct islands", () => {
+  const view = snapshot([topic("a"), topic("b", ["i"])], [island("i", ["b"]), island("j"), island("k"), island("l")]);
+  for (const assignments of [
+    [], [{ topicId: "b", islandIds: ["i"] }],
+    [{ topicId: "a", islandIds: [] }], [{ topicId: "a", islandIds: ["i", "i"] }],
+    [{ topicId: "a", islandIds: ["missing"] }], [{ topicId: "a", islandIds: ["i", "j", "k", "l"] }],
+    [{ topicId: "a", islandIds: ["i"] }, { topicId: "a", islandIds: ["j"] }],
+  ]) assert.throws(() => validateRegroupProposal(view, "join", { assignments }), { code: "invalid_input" });
+  const assignments = [{ topicId: "a", islandIds: ["i", "j", "k"] }];
+  assert.deepEqual(validateRegroupProposal(view, "join", { assignments }), { mode: "join", assignments });
+});
+
+test("exact memberships keep their IDs even when the model swaps overlapping islands", () => {
+  const view = snapshot([topic("a", ["i", "j"]), topic("b", ["i", "j"]), topic("c", ["i"])],
+    [island("i", ["a", "b", "c"], "Large"), island("j", ["a", "b"], "Small")]);
+  const proposal = { mode: "full", islands: [
+    group(["a", "b", "c"], { keepId: "j", title: "New title" }),
+    group(["a", "b"], { keepId: "i", title: "Other title" }),
+  ] };
+  assert.deepEqual(planTopicRegroup(view, proposal, () => assert.fail("unexpected new island")), {
+    titles: [], assignments: [], deleted: [],
+    counts: { topicsChanged: 0, islandsCreated: 0, islandsRenamed: 0, islandsDeleted: 0 },
+  });
+});
+
+test("a full pass can repair masked names across multiple ticks when parents are limited", () => {
+  const hidden = Array.from({ length: 4 }, (_, index) => topic("hidden-" + index, ["i" + index], null));
+  const islands = hidden.map(({ id, parentIds }) => island(parentIds[0], [id], null));
+  const view = snapshot([topic("a"), ...hidden], islands);
+  assert.equal(regroupMode(view), "full");
+  const plan = planTopicRegroup(view, { mode: "full", islands: islands.slice(0, 3).map(({ id }) =>
+    group(["a"], { keepId: id, title: "Region " + id })) }, () => assert.fail("unexpected new island"));
+  assert.deepEqual(plan.counts, { topicsChanged: 1, islandsCreated: 0, islandsRenamed: 3, islandsDeleted: 0 });
+  assert.deepEqual(plan.assignments, [{ id: "a", parentIds: ["i0", "i1", "i2"] }]);
+});
+
+test("the language label comes from scripts in local source texts", () => {
+  assert.equal(regroupNameLanguage([]), "English");
+  assert.equal(regroupNameLanguage(["Navigation", "123"]), "English");
+  assert.equal(regroupNameLanguage(["Text", "工具", "備忘"]), "Traditional Chinese (zh-TW, 繁體中文)");
+  assert.equal(regroupNameLanguage(["漢字", "メモ"]), "Japanese");
+  assert.equal(regroupNameLanguage(["ひらがな"]), "Japanese");
+});
+
+test("a visibility change at the same index revision cancels dispatch", async () => {
+  const { regroupTopics } = await import("../src/topics/index.mjs");
+  const first = snapshot([topic("a"), topic("b")]);
+  let current = first;
+  let calls = 0;
+  const gate = { async assertOpen(_owner, phase) {
+    if (phase === "dispatch") current = snapshot([topic("a", [], null), topic("b")]);
+  } };
+  const result = await regroupTopics({
+    scope: { owner: "owner", namespace: null },
+    uow: { async run(_owner, options, fn) {
+      assert.equal(options.readOnly, true);
+      return fn({});
+    } },
+    placement: { async regroupSnapshot() { return current; }, async applyRegroup() { assert.fail("unexpected write"); } },
+    memories: {},
+    model: { contextWindow: 8192, countTokens: () => 1, async call() { calls++; } },
+    gate,
+  });
+  assert.equal(calls, 0);
+  assert.deepEqual(result, { status: "failed", mode: "full", error: { code: "topic_index_moved", retryable: true } });
+});

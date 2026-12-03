@@ -29,7 +29,7 @@ import { buildModelRequest, decodeModelOutput } from './wire.mjs';
 export const MIN_CONTEXT_WINDOW = 8192;
 const MAX_OUTPUT_UNITS = 40_000;
 const DEFAULT_TIMEOUT_MS = 30_000;
-const MODEL_STAGES = ['extract', 'qualify', 'reconcile', 'classify', 'rationale'];
+const MODEL_STAGES = ['extract', 'qualify', 'reconcile', 'classify', 'rationale', 'regroup'];
 
 /** @param {CallOptions['onDiagnostic']} observer @param {DiagnosticEvent} event */
 function notify(observer, event) {

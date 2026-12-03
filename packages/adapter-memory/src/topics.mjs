@@ -1,7 +1,7 @@
 import {
   CoreError, TOPIC_RETRYABLE_CODES, coalesceNewTopics, compareCatalogTopics, compareHostedTopicIds, compareHostedTopics,
   compareSortKey, compareUnfiled, compareUtf8, hostedTopicListPage, hostedTopicMemberPage, isErrorCode,
-  memoryGuards, placementProposal, placementTopic, readUnfiledCursor, titleKey, unfiledDigestInput, unfiledPage, uniqueIds,
+  memoryGuards, placementProposal, placementTopic, planTopicRegroup, readUnfiledCursor, titleKey, topicRegroupSnapshot, unfiledDigestInput, unfiledPage, uniqueIds,
   validHostedTopicId,
 } from "@cairn-ink/core";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
@@ -13,7 +13,7 @@ import { dropMemoryPlacement } from "./unit-of-work.mjs";
 import { snapshotArray, validateCardId, validateLimit, validateMemoryId, validateTime, writeNamespace } from "./validation.mjs";
 
 /** @import {NewPlacementTopic, PlacementProposal} from "@cairn-ink/core" */
-/** @import {CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, Scope, StoredDocumentCardRecord, Topic, TopicPage, TopicStore, Tx} from "@cairn-ink/core/ports" */
+/** @import {CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, Scope, StoredDocumentCardRecord, Topic, TopicPage, TopicRegroupProposal, TopicStore, Tx} from "@cairn-ink/core/ports" */
 /** @import {DocumentCardMemoryState} from "@cairn-ink/core/routing" */
 /** @import {State} from "./unit-of-work.mjs" */
 /** @import {CardOutcome, Failure, Outcome, StoredTopic, TopicState} from "./topics.d.mts" */
@@ -268,6 +268,30 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
     return ids;
   }
 
+  /** @param {Tx} tx @param {State} state @param {Scope} scope */
+  async function regroupSnapshot(tx, state, scope) {
+    const scoped = state.topics.get(scope.namespace);
+    const { current, topic } = view(state, scope.owner, scope.namespace);
+    const rows = [...(scoped?.topics.values() ?? [])];
+    /** @type {Map<string, number>} */
+    const counts = new Map();
+    /** @param {Map<string, bigint>} memberships */
+    const count = (memberships) => {
+      for (const id of memberships.keys()) counts.set(id, (counts.get(id) ?? 0) + 1);
+    };
+    if (scoped) {
+      for (const [id, outcome] of scoped.outcomes) {
+        if (current(id)?.revision === outcome.revision) count(outcome.memberships);
+      }
+      if (flags.documentCards) {
+        const cards = await visibleFiledCards(tx, state, scope, scoped);
+        for (const [id, outcome] of scoped.cardOutcomes) if (cards.has(id)) count(outcome.memberships);
+      }
+    }
+    return topicRegroupSnapshot(state.indexRevision, rows.map(topic), counts,
+      new Map(rows.map(({ id, sources }) => [id, sources.map(source => ({ ...source }))])));
+  }
+
   /**
    * @overload
    * @param {Tx} tx @param {Scope} scope @param {string} topicId @param {HostedTopicPage} query
@@ -440,6 +464,49 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         const topics = [...(state.topics.get(namespace)?.topics.values() ?? [])].map(topic).sort(compareCatalogTopics);
         const result = page(topics, query, { owner: tx.owner, namespace }, "catalog", null, indexRevision);
         return { ...result, exhausted: result.nextCursor === null, indexRevision };
+      });
+    },
+
+    async regroupSnapshot(tx, scope) {
+      return port.read(tx, scope, getState =>
+        regroupSnapshot(tx, getState(), { owner: tx.owner, namespace: writeNamespace(scope) }));
+    },
+
+    async applyRegroup(tx, scope, indexRevision, callerProposal) {
+      return port.write(tx, scope, "conditional", () => {
+        const namespace = writeNamespace(scope);
+        /** @type {TopicRegroupProposal} */
+        const proposal = structuredClone(callerProposal);
+        if (!Number.isSafeInteger(indexRevision) || indexRevision < 0) throw new CoreError("invalid_input");
+        return async (getState, markDirty) => {
+          const state = getState();
+          if (indexRevision !== state.indexRevision) throw new CoreError("topic_index_moved");
+          const snapshot = await regroupSnapshot(tx, state, { owner: tx.owner, namespace });
+          const allocated = new Set([...state.topics.values()].flatMap(({ topics }) => [...topics.keys()]));
+          const { titles, assignments, deleted, counts } = planTopicRegroup(snapshot, proposal, () => {
+            const id = newId();
+            if (allocated.has(id)) throw new CoreError("internal_error");
+            return id;
+          });
+          if (!titles.length && !assignments.length && !deleted.length) return counts;
+          const scoped = ensureTopicState(state, namespace);
+          const replaced = new Set([...deleted, ...titles.map(({ id }) => id)]);
+          const names = new Set([...scoped.topics.values()].filter(row => row.level === "L2" && !replaced.has(row.id))
+            .map(({ title }) => titleKey(title)));
+          for (const { title } of titles) {
+            const name = titleKey(title);
+            if (names.has(name)) throw new CoreError("moc_title_conflict");
+            names.add(name);
+          }
+          for (const id of deleted) scoped.topics.delete(id);
+          for (const { id, title, sources } of titles) scoped.topics.set(id, { id, level: "L2", title, parentIds: [], sources });
+          for (const { id, parentIds } of assignments) {
+            const topic = scoped.topics.get(id);
+            if (topic) topic.parentIds = parentIds;
+          }
+          markDirty();
+          return counts;
+        };
       });
     },
 

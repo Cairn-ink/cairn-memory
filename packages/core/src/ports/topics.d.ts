@@ -57,6 +57,31 @@ export interface HostedTopicMemberPage extends TopicMemberPage {
   items: Array<{ kind: "memory"; id: string; placedAtUs: bigint }>;
 }
 
+export interface TopicTitleSource {
+  memoryId: string;
+  revision: Revision;
+}
+
+export interface TopicRegroupSnapshot {
+  indexRevision: Revision;
+  topics: Array<Omit<Topic, "level"> & { members: number; titleSources: TopicTitleSource[] }>;
+  islands: Array<Pick<Topic, "id" | "title"> & { topicIds: string[] }>;
+}
+
+export type TopicRegroupProposal =
+  | { mode: "join"; assignments: Array<{ topicId: string; islandIds: string[] }> }
+  | { mode: "full"; islands: Array<{ keepId: string | null; title: string; topicIds: string[]; nameFrom: string[] }> };
+
+export interface TopicRegroupCounts {
+  topicsChanged: number;
+  islandsCreated: number;
+  islandsRenamed: number;
+  islandsDeleted: number;
+}
+
+/** Both operations are required to support regrouping. */
+export type TopicRegroupStore = Required<Pick<TopicStore, "regroupSnapshot" | "applyRegroup">>;
+
 /** Optional under the placement capability. Every operation is scoped to a live transaction. */
 export interface TopicStore {
   /** Personal scope (namespace null). Counts visible current memories. Pending includes a missing
@@ -88,6 +113,12 @@ export interface TopicStore {
       placed: Array<{ memoryId: string; topicIds: string[] }>;
       createdTopics: Topic[];
     }>;
+  /** Reads the entire scoped map, with current member counts and visible L1 title evidence. */
+  regroupSnapshot?(tx: Tx, scope: Scope): Promise<TopicRegroupSnapshot>;
+  /** Checks the owner index under the write lock and atomically applies a regroup.
+   * Only visible L1s may receive replacement parents or supply title evidence.
+   * A no-op leaves the index revision unchanged. */
+  applyRegroup?(tx: Tx, scope: Scope, indexRevision: Revision, proposal: TopicRegroupProposal): Promise<TopicRegroupCounts>;
   /** Records the original failure code at each memory's current revision, even if the index has moved.
    * The batch leaves items pending without a receipt when its freshness check or apply detects a moved index. */
   markFailed(tx: Tx, scope: Scope, memoryIds: readonly string[], code: ErrorCode): Promise<void>;

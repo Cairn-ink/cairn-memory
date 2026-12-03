@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   coalesceNewTopics, compareCatalogTopics, compareHostedTopicIds, compareHostedTopicMembers, compareHostedTopics,
   compareSortKey, compareUnfiled, compareUtf8, CoreError, TOPIC_RETRYABLE_CODES, hostedTopicListPage, hostedTopicMemberPage,
-  isErrorCode, readUnfiledCursor, titleKey, unfiledDigestInput, unfiledPage, validHostedTopicId,
+  isErrorCode, planTopicRegroup, readUnfiledCursor, titleKey, topicRegroupSnapshot, unfiledDigestInput, unfiledPage, validHostedTopicId,
 } from "@cairn-ink/core";
 import { decodeJson } from "./memory-rows.mjs";
 import { placementArray, placementBatchLimit, placementInput, topicPage, validateLimit } from "./placement-input.mjs";
@@ -12,7 +12,7 @@ import { cardTopicMembers, createTopicCardPlacement, visibleCardTopicMembers } f
 
 /** @import { PlacementItem } from "@cairn-ink/core" */
 
-/** @import { CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, Scope, Topic, TopicMemberPage, TopicPage, TopicStore, Tx } from "@cairn-ink/core/ports" */
+/** @import { CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, Scope, Topic, TopicMemberPage, TopicPage, TopicTitleSource, Tx } from "@cairn-ink/core/ports" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @import { PlacementVisibility, ScopedVisibility } from "./placement-visibility.mjs" */
 /** @typedef {ReturnType<typeof import("./index-revisions.mjs").createIndexRevisions>} IndexRevisions */
@@ -208,6 +208,32 @@ function bumpTopics(db, scope, createdTopics, affected, retiredTitles = new Set(
 export function createTopicStore(port, index, visibility, now, options, legacyFiling, cardVisibility) {
   const { topicRetryAfterMs = 3_600_000, topicMaxAttempts = 3 } = options;
   const access = placementPort(port);
+  /** @param {Tx} tx @param {Scope} callerScope */
+  async function regroupSnapshot(tx, callerScope) {
+    const snapshot = await access(tx, callerScope, {}, (db, scope) => {
+      const visible = visibility(db, scope);
+      /** @type {Map<string, TopicTitleSource[]>} */
+      const sources = new Map();
+      for (const { topic_id, memory_id, revision } of db.prepare(
+        `SELECT topic_id, memory_id, revision FROM cairn_topic_sources WHERE ${exactScope}`
+      ).all(...scopeKey(scope))) {
+        const id = String(topic_id);
+        const list = sources.get(id) ?? [];
+        list.push({ memoryId: String(memory_id), revision: Number(revision) });
+        sources.set(id, list);
+      }
+      const groups = membersByTopic(db, scope, visible);
+      return { indexRevision: index.start(db, tx), catalog: catalogTopics(db, scope, visible), sources,
+        counts: new Map([...groups].map(([id, members]) => [id, members.length])),
+        cards: cardVisibility ? cardTopicMembers(db, scope, cardVisibility) : [] };
+    });
+    if (cardVisibility) {
+      const cards = await visibleCardTopicMembers(snapshot.cards, cardVisibility);
+      for (const [id, members] of cards) snapshot.counts.set(id, (snapshot.counts.get(id) ?? 0) + members.length);
+    }
+    return topicRegroupSnapshot(snapshot.indexRevision, snapshot.catalog, snapshot.counts, snapshot.sources);
+  }
+
   /**
    * @overload
    * @param {Tx} tx @param {Scope} callerScope @param {string} topicId @param {HostedTopicPage} query
@@ -332,6 +358,79 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
         const topics = catalogTopics(db, scope, visibility(db, scope)).sort(compareCatalogTopics);
         const result = topicPage(topics, query, scope, "catalog", null, indexRevision);
         return { ...result, exhausted: result.nextCursor === null, indexRevision };
+      });
+    },
+
+    regroupSnapshot,
+
+    async applyRegroup(tx, callerScope, indexRevision, callerProposal) {
+      const scope = { owner: callerScope.owner, namespace: callerScope.namespace };
+      const proposal = structuredClone(callerProposal);
+      if (!Number.isSafeInteger(indexRevision) || indexRevision < 0) invalidInput();
+      await access(tx, scope, write, db => {
+        if (index.start(db, tx) !== indexRevision) throw new CoreError("topic_index_moved");
+      });
+      const snapshot = await regroupSnapshot(tx, scope);
+      return access(tx, scope, write, db => {
+        const { titles, assignments, deleted, counts } = planTopicRegroup(snapshot, proposal, randomUUID);
+        if (!titles.length && !assignments.length && !deleted.length) return counts;
+        const keys = scopeKey(scope);
+        const replaced = new Set([...deleted, ...titles.map(({ id }) => id)]);
+        const unchanged = db.prepare(`SELECT id, title_hash FROM cairn_topics WHERE ${exactScope} AND level = 'L2'`)
+          .all(...keys).filter(({ id }) => !replaced.has(String(id)));
+        const names = new Set(unchanged.map(({ title_hash }) => title_hash));
+        const named = titles.map(change => {
+          const hash = sha256(titleKey(change.title));
+          if (names.has(hash)) throw new CoreError("moc_title_conflict");
+          names.add(hash);
+          return { ...change, hash };
+        });
+
+        const remove = db.prepare(`DELETE FROM cairn_topics WHERE ${exactScope} AND id = ?`);
+        for (const id of deleted) remove.run(...keys, id);
+        // Release the renames' old unique keys together, including title swaps.
+        const release = db.prepare(`UPDATE cairn_topics SET title_hash = ? WHERE ${exactScope} AND id = ?`);
+        for (const { id, create } of named) if (!create) release.run('regroup:' + id, ...keys, id);
+
+        const add = db.prepare("INSERT INTO cairn_topics VALUES (?, ?, ?, 'L2', ?, ?, 1, ?, '[]')");
+        const rename = db.prepare(`UPDATE cairn_topics SET title = ?, title_hash = ?, wire_order = ?
+          WHERE ${exactScope} AND id = ?`);
+        const removeSources = db.prepare(`DELETE FROM cairn_topic_sources WHERE ${exactScope} AND topic_id = ?`);
+        const addSource = db.prepare("INSERT INTO cairn_topic_sources VALUES (?, ?, ?, ?, ?)");
+        const ordered = db.prepare(`SELECT title, wire_order FROM cairn_topics WHERE ${exactScope} AND id <> ?
+          ORDER BY wire_order`);
+        const shift = db.prepare(`UPDATE cairn_topics SET wire_order = wire_order + 1
+          WHERE ${exactScope} AND id <> ? AND wire_order >= ?`);
+        const affected = new Set();
+        for (const { id, title, hash, sources, create } of named) {
+          const rows = ordered.all(...keys, id);
+          const key = titleKey(title);
+          const following = rows.find(row => typeof row.title === "string" && compareUtf8(titleKey(row.title), key) > 0);
+          const order = following?.wire_order ?? Number(rows.at(-1)?.wire_order ?? 0) + 1;
+          shift.run(...keys, id, order);
+          if (create) {
+            add.run(...keys, id, title, hash, order);
+          } else {
+            rename.run(title, hash, order, ...keys, id);
+            removeSources.run(...keys, id);
+            affected.add(id);
+          }
+          for (const { memoryId, revision } of sources) addSource.run(...keys, id, memoryId, revision);
+        }
+
+        const replace = db.prepare(`UPDATE cairn_topics SET parent_ids = ? WHERE ${exactScope} AND id = ?`);
+        const previous = new Map(snapshot.topics.map(topic => [topic.id, topic.parentIds]));
+        const created = new Set(named.filter(({ create }) => create).map(({ id }) => id));
+        for (const { id, parentIds } of assignments) {
+          replace.run(JSON.stringify(parentIds), ...keys, id);
+          affected.add(id);
+          const before = previous.get(id) ?? [];
+          for (const parent of before) if (!parentIds.includes(parent)) affected.add(parent);
+          for (const parent of parentIds) if (!created.has(parent) && !before.includes(parent)) affected.add(parent);
+        }
+        bumpTopics(db, scope, [], affected);
+        index.markDirty(db, tx);
+        return counts;
       });
     },
 

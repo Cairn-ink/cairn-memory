@@ -1,0 +1,295 @@
+import { check, equal } from "./support.mjs";
+
+/** @import { RegroupOptions, regroupTopics } from "@cairn-ink/core" */
+/** @import { DocumentCardStore, ModelPort, SourceLessDocumentCardRecord, StoredDocumentCardRecord, TopicRegroupProposal, TopicStore } from "@cairn-ink/core/ports" */
+/** @import { PlacementItem } from "@cairn-ink/core" */
+
+/** @typedef {Pick<RegroupOptions, "uow" | "scope"> & {
+ *   memories: Pick<import("@cairn-ink/core/ports").MemoryStore, "get" | "insert" | "erase">;
+ *   placement: TopicStore;
+ *   documentCards: Pick<DocumentCardStore<StoredDocumentCardRecord>, "put">;
+ *   regroup: typeof regroupTopics;
+ *   embeddingDimensions?: number;
+ * }} Fixture */
+/** @typedef {{id: string; title: string; members: number}} ModelTopic */
+/** @typedef {{id: string; title: string | null; topicIds?: string[]}} ModelIsland */
+/** @typedef {{topics: ModelTopic[]; islands: ModelIsland[]; nameLanguage: string}} ModelInput */
+/** @typedef {(input: ModelInput) => unknown} Respond */
+
+const page = { cursor: null, limit: 200 };
+const zero = { topicsChanged: 0, islandsCreated: 0, islandsRenamed: 0, islandsDeleted: 0 };
+
+/** @param {string} text */
+async function hash(text) {
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+  return "sha256:" + Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** @param {Fixture} fixture */
+export function topicRegroupFixture({ uow, scope, memories, placement, documentCards, regroup, embeddingDimensions }) {
+  const { owner } = scope;
+  const { regroupSnapshot, applyRegroup } = placement;
+  if (!regroupSnapshot || !applyRegroup) throw new Error("The adapter must implement topic regrouping");
+  const embedding = embeddingDimensions
+    ? { model: "test", vector: [1, ...Array(embeddingDimensions - 1).fill(0)] }
+    : null;
+  let calls = 0;
+
+  const snapshot = () => uow.run(owner, { readOnly: true }, tx => regroupSnapshot.call(placement, tx, scope));
+
+  /** @param {string} text */
+  async function save(text) {
+    const textHash = await hash(text);
+    const { id, revision } = await uow.run(owner, { pauseLock: true }, tx => memories.insert(tx, scope, {
+      text, textHash, kind: "fact", origin: "explicit", confidence: 1,
+      source: { kind: "mcp", client: null, sessionId: null }, embedding,
+    }, [], 1));
+    return { memoryId: id, revision };
+  }
+
+  /** @param {Awaited<ReturnType<typeof save>>} guard @param {Omit<PlacementItem, "memoryId">} placementItem */
+  async function file({ memoryId, revision }, placementItem) {
+    return uow.run(owner, {}, async tx => {
+      const { indexRevision } = await placement.catalog(tx, scope, page);
+      return placement.applyPlacement(tx, scope, { memoryRevisions: [{ memoryId, revision }], indexRevision },
+        { items: [{ memoryId, ...placementItem }] });
+    });
+  }
+
+  return {
+    save, file, snapshot,
+    /** @param {string} title @param {{text?: string; parentIds?: string[]; newIsland?: string}} [options] */
+    async topic(title, { text = "Evidence for " + title, parentIds = [], newIsland } = {}) {
+      const guard = await save(text);
+      const { createdTopics } = await file(guard, {
+        parentIds: [], newL1: { title, parentL2Ids: parentIds, ...(newIsland && { newL2Title: newIsland }) },
+      });
+      const topic = createdTopics.find(({ level }) => level === "L1");
+      if (!topic) throw new Error("Expected a new L1");
+      return { ...topic, ...guard, islandId: createdTopics.find(({ level }) => level === "L2")?.id };
+    },
+    async cardTopic() {
+      const { memoryId, revision } = await save("カタカナの記録");
+      const cardId = "fixture-card";
+      const body = "Document body stays local";
+      const contentHash = await hash(body);
+      /** @type {SourceLessDocumentCardRecord} */
+      const card = { id: cardId, scope, body, contentHash, origin: "import", title: "Card title stays local",
+        date: null, sourceMessage: null, sourceMemories: [{ id: memoryId, revision }], sentences: [], stale: [] };
+      await uow.run(owner, {}, tx => documentCards.put(tx, scope, card));
+      await uow.run(owner, {}, async tx => {
+        const { indexRevision } = await placement.catalog(tx, scope, page);
+        return placement.applyCardPlacement(tx, scope, { indexRevision, cards: [{ cardId, contentHash }] }, {
+          items: [{ cardId, parentIds: [], newL1: { title: "Card topic", parentL2Ids: [] } }],
+        });
+      });
+    },
+    /** @param {string} id */
+    async erase(id) {
+      await uow.run(owner, { pauseLock: true }, tx => memories.erase(tx, scope, id));
+    },
+    catalog: () => uow.run(owner, { readOnly: true }, tx => placement.catalog(tx, scope, page)),
+    islands: () => uow.run(owner, { readOnly: true }, tx =>
+      placement.list(tx, scope, { ...page, level: "L2", projection: "hosted" })),
+    /** @param {string} id */
+    members: id => uow.run(owner, { readOnly: true }, tx =>
+      placement.members(tx, scope, id, { ...page, projection: "hosted" })),
+    /** @param {number} indexRevision @param {TopicRegroupProposal} proposal */
+    apply: (indexRevision, proposal) => uow.run(owner, {}, tx =>
+      applyRegroup.call(placement, tx, scope, indexRevision, proposal)),
+    calls: () => calls,
+    /** @param {Respond} respond */
+    run: respond => {
+      /** @type {ModelPort} */
+      const model = {
+        model: "test", contextWindow: 8192, countTokens: text => Math.ceil(text.length / 3),
+        async call(stage, { input, schema }) {
+          equal(stage, "regroup", "Use the dedicated model stage");
+          check(schema, "The request must include a strict schema");
+          calls++;
+          return respond(/** @type {ModelInput} */ (input));
+        },
+      };
+      return regroup({ uow, scope, placement, memories, gate: { async assertOpen() {} }, model });
+    },
+  };
+}
+
+/** @param {ModelInput} input @param {string} title @param {string | null} [keepId] */
+function oneIsland({ topics }, title, keepId = null) {
+  return { islands: [{ keepId, title, topicIds: topics.map(({ id }) => id), nameFrom: [topics[0].id] }] };
+}
+
+/** @typedef {ReturnType<typeof topicRegroupFixture>} Store */
+/** @param {string} title @param {(store: Store) => Promise<void>} run */
+const regroupCase = (title, run) => ({ title, run });
+
+export const TOPIC_REGROUP_CASES = [
+  regroupCase("full covers the visible map and an unchanged full preserves IDs, names and index", async store => {
+    await store.topic("Tools", { text: "工具與維修" });
+    await store.topic("Notes", { text: "旅行筆記" });
+    const before = await store.snapshot();
+    equal(before.islands.length, 0, "Start with no islands");
+    equal(await store.run(input => {
+      equal(input.nameLanguage, "Traditional Chinese (zh-TW, 繁體中文)", "Use source language");
+      equal(Object.keys(input).sort(), ["islands", "nameLanguage", "topics"], "Only send regroup data");
+      equal(input.topics.map(topic => Object.keys(topic).sort()), [["id", "members", "title"], ["id", "members", "title"]],
+        "Do not disclose source IDs, revisions or text");
+      equal(input.topics.map(({ members }) => members), [1, 1], "Use current member counts");
+      return oneIsland(input, "日常");
+    }), { status: "applied", mode: "full", ...zero, topicsChanged: 2, islandsCreated: 1 }, "Create one island");
+    const grouped = await store.snapshot();
+    equal(grouped.indexRevision, before.indexRevision + 1, "Advance the index once");
+    const [island] = grouped.islands;
+    check(grouped.topics.every(({ parentIds }) => parentIds.length === 1 && parentIds[0] === island.id), "Cover every topic");
+    equal(await store.apply(grouped.indexRevision, {
+      mode: "full", islands: [{ keepId: null, title: "Renaming attempt", topicIds: island.topicIds, nameFrom: island.topicIds }],
+    }), zero, "Keep stable IDs and names even if the model proposes replacing them");
+    equal(await store.snapshot(), grouped, "Identical membership must leave the map and revision unchanged");
+    equal(await store.run(() => { throw new Error("Idle must never call the model"); }), { status: "idle", mode: "idle" }, "Second tick is idle");
+    equal(store.calls(), 1, "One model call");
+  }),
+
+  regroupCase("empty visible L1s enter a full regroup without triggering it", async store => {
+    const empty = await store.topic("Empty topic");
+    await store.file(empty, { parentIds: [] });
+    await store.topic("First occupied topic");
+    equal(await store.run(() => null), { status: "idle", mode: "idle" }, "Empty L1s cannot trigger full");
+    await store.topic("Second occupied topic");
+    equal((await store.run(input => {
+      equal(input.topics.length, 3, "Full covers the whole visible map");
+      equal(input.topics.find(({ title }) => title === "Empty topic")?.members, 0, "Use the actual member count");
+      return oneIsland(input, "Whole map");
+    })).status, "applied", "A second occupied L1 triggers full");
+  }),
+
+  regroupCase("visible card members contribute their count without sending card text", async store => {
+    await store.topic("Memory topic");
+    await store.cardTopic();
+    equal((await store.run(input => {
+      equal(input.topics.find(({ title }) => title === "Card topic")?.members, 1, "Count the visible card member");
+      equal(input.nameLanguage, "Japanese", "Use title-source memory scripts");
+      check(!JSON.stringify(input).includes("stays local"), "Do not send card titles or bodies");
+      return oneIsland(input, "資料");
+    })).status, "applied", "The card-only topic contributes to the full trigger");
+  }),
+
+  regroupCase("join files the new topics once and preserves existing edges and names", async store => {
+    const old = await store.topic("Trees", { newIsland: "Nature" });
+    const second = await store.topic("Streams", { newIsland: "Water" });
+    const fresh = await store.topic("Leaves");
+    const before = await store.snapshot();
+    equal(await store.run(({ topics, islands }) => {
+      equal(topics.map(({ title }) => title), ["Leaves"], "Only unparented visible L1s are join candidates");
+      check(islands.every(island => !Object.hasOwn(island, "topicIds")), "Join does not send existing membership");
+      return { assignments: [{ topicId: topics[0].id, islandIds: islands.map(({ id }) => id) }] };
+    }), { status: "applied", mode: "join", ...zero, topicsChanged: 1 }, "Join without changing islands");
+    const after = await store.snapshot();
+    for (const prior of [old, second]) {
+      equal(after.topics.find(({ id }) => id === prior.id), before.topics.find(({ id }) => id === prior.id),
+        "Preserve the prior assignment");
+    }
+    equal(after.topics.find(({ id }) => id === fresh.id)?.parentIds.length, 2, "Store every chosen parent");
+    equal(after.islands.map(({ id, title }) => ({ id, title })), before.islands.map(({ id, title }) => ({ id, title })),
+      "Names and IDs are unchanged");
+    equal((await store.run(() => null)).status, "idle", "A joined topic never re-enters the queue");
+    equal(store.calls(), 1, "Only one dispatch");
+  }),
+
+  regroupCase("more than eight islands triggers full and deletes the islands without children", async store => {
+    for (let i = 0; i < 9; i++) await store.topic("Topic " + i, { newIsland: "Island " + i });
+    const before = await store.snapshot();
+    equal(before.islands.length, 9, "Start above the island limit");
+    const result = await store.run(input => {
+      equal(input.islands.length, 9, "Provide every existing island");
+      check(input.islands.every(island => island.topicIds?.length === 1), "Send existing memberships in full mode");
+      return oneIsland(input, "Consolidated", input.islands[0].id);
+    });
+    equal(result, { status: "applied", mode: "full", ...zero, topicsChanged: 8, islandsRenamed: 1, islandsDeleted: 8 },
+      "Keep the chosen ID and prune the rest");
+    equal((await store.snapshot()).islands.map(({ title }) => title), ["Consolidated"], "Keep only a nonempty island");
+  }),
+
+  regroupCase("more than eight eligible unparented topics triggers full with existing islands", async store => {
+    await store.topic("Trees", { newIsland: "Nature" });
+    for (let i = 0; i < 9; i++) await store.topic("Unfiled topic " + i);
+    equal((await store.run(input => {
+      equal(input.topics.length, 10, "Full also includes already parented L1s");
+      return oneIsland(input, "Forest", input.islands[0].id);
+    })).mode, "full", "Use full above the join limit");
+    check((await store.snapshot()).topics.every(({ parentIds }) => parentIds.length), "Cover all ten topics");
+  }),
+
+  regroupCase("masked L1s never count or leave their parents", async store => {
+    const protectedTopic = await store.topic("Withheld title", { newIsland: "Original island" });
+    const keeper = await store.save("Another current memory in the withheld topic");
+    await store.file(keeper, { parentIds: [protectedTopic.id] });
+    await store.erase(protectedTopic.memoryId);
+    const masked = await store.snapshot();
+    equal(masked.topics.map(({ title, members }) => ({ title, members })), [{ title: null, members: 1 }], "Mask the L1 title");
+    equal(await store.run(() => null), { status: "idle", mode: "idle" }, "A masked topic cannot cause repeated regrouping");
+    for (let i = 0; i < 9; i++) await store.topic("Visible " + i);
+    equal((await store.run(input => {
+      check(!JSON.stringify(input).includes("Withheld title"), "Never disclose a masked L1 or use it to name an island");
+      equal(input.topics.length, 9, "Count only the visible L1s");
+      equal(input.islands[0].topicIds, [], "Withhold masked L1 identifiers in existing island memberships");
+      return oneIsland(input, "Repaired island", input.islands[0].id);
+    })).status, "applied", "Visible topics allow full regroup");
+    const after = await store.snapshot();
+    equal(after.topics.find(({ id }) => id === protectedTopic.id)?.parentIds, [protectedTopic.islandId],
+      "Keep the masked L1's original parent");
+    equal(store.calls(), 1, "Only dispatch for visible topics");
+  }),
+
+  regroupCase("a moved index aborts regroup without writes", async store => {
+    await store.topic("One");
+    await store.topic("Two");
+    const before = await store.snapshot();
+    equal(await store.run(async input => {
+      await store.save("Concurrent write");
+      return oneIsland(input, "Combined");
+    }), { status: "failed", mode: "full", error: { code: "topic_index_moved", retryable: true } }, "Check revision in apply");
+    const after = await store.snapshot();
+    equal({ ...after, indexRevision: before.indexRevision }, before, "No regroup write survived");
+    equal(after.indexRevision, before.indexRevision + 1, "Only the concurrent write advanced the revision");
+  }),
+
+  regroupCase("forgetting any selected name source masks L2 in hosted list, members and catalog", async store => {
+    await store.topic("Keep serving");
+    const source = await store.topic("Primary evidence");
+    await store.topic("Secondary evidence");
+    const unrelated = await store.topic("Unrelated evidence");
+    await store.run(({ topics }) => ({ islands: [{
+      keepId: null, title: "Selected island", topicIds: topics.map(({ id }) => id),
+      nameFrom: topics.filter(({ title }) => title.endsWith("evidence") && !title.startsWith("Unrelated")).map(({ id }) => id),
+    }] }));
+    const [{ id }] = (await store.snapshot()).islands;
+    equal((await store.islands()).items[0]?.title, "Selected island", "Initially visible in the hosted list");
+    equal((await store.members(id)).topic.title, "Selected island", "Initially visible on the hosted member page");
+    await store.erase(unrelated.memoryId);
+    equal((await store.members(id)).topic.title, "Selected island", "Exclude sources outside nameFrom");
+    await store.erase(source.memoryId);
+    equal((await store.islands()).items[0]?.title, null, "Hosted list masks L2 names");
+    const members = await store.members(id);
+    equal(members.topic.title, null, "Hosted members masks L2 names");
+    equal(members.items.length, 2, "Withholding a title preserves visible members");
+    equal((await store.catalog()).items.find(topic => topic.id === id)?.title, null, "Catalog masks L2 names");
+    const renamed = await store.run(input => {
+      equal(input.islands[0].title, null, "Withhold the old island name from the model too");
+      return oneIsland(input, "Fresh name", input.islands[0].id);
+    });
+    equal(renamed, { status: "applied", mode: "full", ...zero, islandsRenamed: 1 }, "Refresh the masked title and sources");
+    equal((await store.members(id)).topic.title, "Fresh name", "Keep the existing island ID");
+    equal((await store.run(() => null)).status, "idle", "Repair converges");
+  }),
+
+  regroupCase("a fourth parent rejects the whole proposal", async store => {
+    await store.topic("One");
+    await store.topic("Two");
+    const before = await store.snapshot();
+    equal(await store.run(({ topics }) => ({ islands: Array.from({ length: 4 }, (_, index) => ({
+      keepId: null, title: "Island " + index, topicIds: topics.map(({ id }) => id), nameFrom: [topics[0].id],
+    })) })), { status: "failed", mode: "full", error: { code: "invalid_model_output", retryable: false } }, "Enforce the parent cap");
+    equal(await store.snapshot(), before, "Bounds violations never write");
+  }),
+];
