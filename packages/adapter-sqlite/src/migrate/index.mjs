@@ -346,6 +346,20 @@ export async function migrateLegacyStore(input) {
         }
       }
       let proof = verify(db, source, plan, record, schema);
+      const withdrawnSpans = source.archive.withdrawnSpans;
+      if (withdrawnSpans.size) {
+        const update = db.prepare(`UPDATE cairn_memories SET body = json_set(body, '$.withdrawnRawSpans', json(?))
+          WHERE owner_id = ? AND namespace_key = ? AND id = ? AND deleted = 0`);
+        const tuples = [];
+        for (const [owner, namespace, id] of plan.memoryRows) {
+          const spans = withdrawnSpans.get(String(id));
+          if (!spans) continue;
+          const archived = encodeEvidence(spans);
+          if (update.run(archived, owner, namespace, id).changes !== 1) refuse("legacy_integrity_mismatch");
+          tuples.push([owner, namespace, id, archived]);
+        }
+        proof = sha256(encodeEvidence([proof, tableDigest(tuples)]));
+      }
       installInspectSchema(db, source.inspect, () => {
         const { tables, evidence } = convertPlacement(db, source, record.sessionKey);
         const digests = [];

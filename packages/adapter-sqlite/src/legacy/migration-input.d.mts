@@ -82,6 +82,7 @@ export interface LegacyInput {
     anchors: Array<{scope: import("@cairn-ink/core/ports").Scope; client: string; sessionId: string;
       message: import("@cairn-ink/core/ports").CaptureMessage}>;
     spans: Map<string, Array<{sessionId: string; start: number; end: number; precision: string}>>;
+    withdrawnSpans: Map<string, import("../memory-rows.mjs").ArchivedSpan[]>;
     maps: import("node:sqlite").SQLInputValue[][];
     reservations: import("node:sqlite").SQLInputValue[][];
     counts: Record<string, number>;

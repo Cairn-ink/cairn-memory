@@ -108,8 +108,9 @@ export function readFencedAnchors(db, key, localPrivacy) {
 
 export function readLegacyArchive(db, file, privacy, receipts, withdrawn = new Set()) {
   const rows = [], anchors = [], retained = new Set(), spans = new Map(), maps = [], reservations = [];
+  const withdrawnSpans = new Map();
   const counts = { rawConversations: 0, rawMessages: 0, rawParts: 0, rawSourceMaps: 0, rawReceiptLineage: 0, rawReceiptOrigins: 0 };
-  if (!privacy) return { rows, anchors, spans, maps, reservations, counts, fencedAnchors: [] };
+  if (!privacy) return { rows, anchors, spans, withdrawnSpans, maps, reservations, counts, fencedAnchors: [] };
   const selections = visibleParts(db, file);
   const { key, fencedAnchors } = privacy;
   const reserved = db.prepare(`SELECT c.id, c.owner_id, c.scope, c.project_id, c.client, c.session_key, m.message_id
@@ -120,11 +121,11 @@ export function readLegacyArchive(db, file, privacy, receipts, withdrawn = new S
     const hash = (/^s1:[0-9a-f]{64}$/.test(row.session_key) ? aliases[0] : aliases[1]).slice(3);
     reservations.push([...scopeKey(scopeOf(row)), JSON.stringify(row.client), "reservation", hash, JSON.stringify(row.message_id)]);
   }
-  if (!selections.size) return { rows, anchors, spans, maps, reservations, counts, fencedAnchors };
+  if (!selections.size) return { rows, anchors, spans, withdrawnSpans, maps, reservations, counts, fencedAnchors };
   const find = db.prepare(`SELECT c.*, m.* FROM raw_conversations c
     JOIN raw_messages m ON m.conversation_id = c.id WHERE c.id = ? AND m.message_id = ?`);
   const parts = db.prepare("SELECT * FROM raw_parts WHERE conversation_id=? AND message_id=? ORDER BY part_index");
-  const lineage = db.prepare(`SELECT l.*, o.kind, r.session_id, r.event_id, r.client, r.role
+  const lineage = db.prepare(`SELECT l.*, o.kind, r.memory_id, r.session_id, r.event_id, r.client, r.role
     FROM raw_receipt_lineage l JOIN receipts r ON r.id=l.receipt_id
     LEFT JOIN raw_receipt_origins o ON o.receipt_id=l.receipt_id
     WHERE l.conversation_id=? AND l.message_id=? ORDER BY l.receipt_id,l.start,l.end`);
@@ -166,8 +167,13 @@ export function readLegacyArchive(db, file, privacy, receipts, withdrawn = new S
       if ((!consumed.has(link.receipt_id) && !withdrawn.has(link.receipt_id)) || link.kind !== "derived" ||
           link.client !== row.client || link.event_id !== message || link.role !== row.role ||
           link.start < 0 || link.end > content.length || link.end <= link.start) refuse();
-      // Validate a withdrawn receipt's archive binding without copying it.
-      if (withdrawn.has(link.receipt_id)) continue;
+      if (withdrawn.has(link.receipt_id)) {
+        // Keep the archive coordinates for forget without copying a receipt.
+        const entries = withdrawnSpans.get(link.memory_id) ?? [];
+        entries.push({ client: row.client, sessionId, messageId: message, role: row.role, start: link.start, end: link.end });
+        withdrawnSpans.set(link.memory_id, entries);
+        continue;
+      }
       const entries = spans.get(link.receipt_id) ?? [];
       entries.push({ sessionId, start: link.start, end: link.end, precision: link.precision });
       spans.set(link.receipt_id, entries);
@@ -183,5 +189,5 @@ export function readLegacyArchive(db, file, privacy, receipts, withdrawn = new S
   counts.rawConversations = retained.size;
   counts.rawMessages = rows.length;
   counts.rawReceiptOrigins = origins.size;
-  return { rows, anchors, spans, maps, reservations, counts, fencedAnchors };
+  return { rows, anchors, spans, withdrawnSpans, maps, reservations, counts, fencedAnchors };
 }

@@ -271,7 +271,7 @@ export function repairMigratedReceiptDenials(db) {
   if (db.prepare(`SELECT json_extract(source_evidence, '$.forgottenReceiptRepair') AS repaired
     FROM cairn_migration WHERE singleton = 1`).get()?.repaired === 1) return [];
   const candidates = db.prepare(`SELECT r.owner_id, r.namespace_key, r.memory_id, r.ordinal, r.body, r.source_key,
-        r.legacy_receipt_key, i.id, i.excerpt
+        r.legacy_receipt_key, i.id
       FROM cairn_receipts r LEFT JOIN cairn_inspect_receipts i USING (owner_id, namespace_key, memory_id, ordinal)
     WHERE r.legacy_receipt_key IS NOT NULL AND EXISTS (SELECT 1 FROM cairn_legacy_denials d
       WHERE d.owner_id = r.owner_id AND d.namespace_key = r.namespace_key AND d.fingerprint GLOB 'rs1:*')`)
@@ -287,21 +287,34 @@ export function repairMigratedReceiptDenials(db) {
     if (insert.run(...marker).changes) added.push(marker);
   }
   const scrub = attestedReceiptScrubber(db);
-  for (const { row: { owner_id, namespace_key, memory_id, ordinal, id, excerpt, legacy_receipt_key, source_key }, receipt } of candidates) {
+  const siblingAtAddress = db.prepare(`SELECT 1 FROM cairn_receipts
+    WHERE owner_id = ? AND namespace_key = ? AND memory_id = ? AND ordinal != ?
+    AND CASE WHEN json_valid(source_key) THEN
+      json_extract(source_key, '$[0]') = ? AND json_extract(source_key, '$[1]') = ?
+      AND json_extract(source_key, '$[2]') = ? ELSE 0 END LIMIT 1`);
+  for (const { row: { owner_id, namespace_key, memory_id, ordinal, id, legacy_receipt_key, source_key }, receipt } of candidates) {
     const keys = [String(owner_id), String(namespace_key)];
     const addressDenied = receipt && denied.get(...keys, forgottenSharerReceiptDenial(receipt));
     const identityDenied = denied.get(...keys, "rs1:i:" + legacy_receipt_key);
     if (receipt && !addressDenied && !identityDenied) continue;
     const scope = { owner: keys[0], namespace: decodeJson(namespace_key) };
-    const address = receipt ?? repairSourceAddress(source_key);
-    const sources = address ? [address] : [];
+    /** @type {import("./memory-rows.mjs").ArchivedSpan[]} */
+    const spans = [];
     if (receipt && Array.isArray(receipt.legacy?.spans)) {
       for (const span of receipt.legacy.spans) {
-        if (typeof span?.sessionId === "string") sources.push({ ...receipt, sessionId: span.sessionId });
+        if (typeof span?.sessionId === "string" && Number.isSafeInteger(span.start) && Number.isSafeInteger(span.end) &&
+            span.start >= 0 && span.end > span.start) {
+          const { client, messageId, role } = receipt;
+          spans.push({ client, messageId, role, sessionId: span.sessionId, start: span.start, end: span.end });
+        }
       }
     }
-    const plaintext = excerpt ?? receipt?.legacy?.excerpt;
-    scrubMigratedReceiptCards(db, scope, String(memory_id), sources, typeof plaintext === "string" ? plaintext : null);
+    const address = receipt ?? repairSourceAddress(source_key);
+    // A card linked only to a Memory and an address cannot distinguish
+    // between two receipts of that Memory at the same address.
+    const ambiguous = !addressDenied && address && siblingAtAddress.get(...keys, memory_id, ordinal,
+      address.client, address.sessionId, address.messageId);
+    scrubMigratedReceiptCards(db, scope, String(memory_id), ambiguous ? undefined : address, !!addressDenied, spans);
     // An unreadable body has no trustworthy role. Remove that receipt and its
     // inspect row without generating a potentially unrelated address denial.
     scrub(keys, memory_id, ordinal, id, !receipt || !addressDenied);

@@ -8,7 +8,9 @@ import { invalidInput, ownerKey, scopeKey, writeTime } from "./storage-values.mj
 /** @import { MemoryRow, Receipt, Scope } from "@cairn-ink/core/ports" */
 /** @import { Connection } from "./storage-values.mjs" */
 /** @typedef {{ revision: number, factEpoch: string }} TextVersion */
-/** @typedef {{ row: MemoryRow, legacyHash?: string, historyHash?: string, digests: TextDigest[], textVersions: TextVersion[] }} Entry */
+/** @typedef {Pick<Receipt, "client" | "sessionId" | "messageId" | "role"> & {start: number, end: number}} ArchivedSpan */
+/** @typedef {{ row: MemoryRow, legacyHash?: string, historyHash?: string, digests: TextDigest[],
+ * textVersions: TextVersion[], withdrawnRawSpans?: ArchivedSpan[] }} Entry */
 /** @typedef {Receipt & {legacyReceiptKey?: string, legacy?: {
  * canonicalRead?: boolean,
  * spans?: Array<{sessionId: string, start: number, end: number, precision: string}>
@@ -32,8 +34,9 @@ export function readSuppressionEpoch(db, owner) {
 
 /** @param {Scope} scope @param {Record<string, import("node:sqlite").SQLOutputValue>} record @returns {Entry} */
 export function decodeEntry(scope, record) {
-  const { digests, historyHash, textVersions, time: _legacyTime, ...body } = /** @type {ReturnType<typeof import("./storage-values.mjs").encodeContent>["body"] &
-    { historyHash?: string, textVersions?: TextVersion[], time?: { createdAt: string, updatedAt: string } }} */ (
+  const { digests, historyHash, textVersions, withdrawnRawSpans, time: _legacyTime, ...body } = /** @type {ReturnType<typeof import("./storage-values.mjs").encodeContent>["body"] &
+    { historyHash?: string, textVersions?: TextVersion[], withdrawnRawSpans?: ArchivedSpan[],
+      time?: { createdAt: string, updatedAt: string } }} */ (
     decodeJson(record.body)
   );
   const updatedAtUs = BigInt(String(record.sort_key));
@@ -53,6 +56,7 @@ export function decodeEntry(scope, record) {
     legacyHash: record.legacy_hash === null ? undefined : String(record.legacy_hash),
     historyHash,
     digests,
+    withdrawnRawSpans,
     // An existing row without history only proves its current text.
     textVersions: textVersions ?? [{ revision, factEpoch: "0" }],
   };
