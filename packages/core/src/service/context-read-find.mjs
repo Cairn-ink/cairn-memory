@@ -311,6 +311,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
     const { depth: presetDepth, weights } = compact ? COMPACT_RRF_PRESETS[compactPreset] : RRF_PRESETS[config.preset];
     const channelHorizon = compact ? presetDepth : CONTEXT_HORIZON;
     const fusionDepth = Math.max(presetDepth, Math.min(channelHorizon, maxItems ?? presetDepth));
+    const fusionLimit = compact ? Math.max(presetDepth, maxItems ?? presetDepth) : channelHorizon;
     const diagnostics = preflight(types, semanticRequested, store.maintenanceAvailable, preset);
     let hybridRequested = semanticRequested && !cardQueryTarget;
     const unavailable = () => {
@@ -550,7 +551,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       const semanticState = diagnostics.channels.semantic.state;
       const { cardWeights } = diagnostics.trace;
       const fused = fuseCandidates(accepted, semanticResult?.rows ?? [], {
-        preset, depth: fusionDepth, limit: compact ? Math.max(presetDepth, maxItems ?? presetDepth) : CONTEXT_HORIZON,
+        preset, depth: fusionDepth, limit: fusionLimit, compactFill: fusionLimit > channelHorizon,
         semanticState, coverageComplete: semanticState === "ready",
         ...(cardWeights && { cardWeights }),
       });

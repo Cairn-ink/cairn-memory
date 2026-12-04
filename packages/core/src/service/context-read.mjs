@@ -3,7 +3,7 @@ import { CoreError } from "../errors.mjs";
 import { hasLedgerCue } from "../ledger/terms.mjs";
 import { staleLedger } from "./context-read-assembly-evidence.mjs";
 import { legacyRef, responseBytes, snapshotContextCall } from "./context-read-evidence.mjs";
-import { COMPACT_CONTEXT_REPRESENTATION, COMPACT_MEMORY_MAX_ITEMS, COMPACT_MEMORY_REPRESENTATION,
+import { COMPACT_CONTEXT_REPRESENTATION, COMPACT_MEMORY_LEGACY_MAX_ITEMS, COMPACT_MEMORY_MAX_ITEMS, COMPACT_MEMORY_REPRESENTATION,
   contextReadSet, CONTEXT_HORIZON, findCandidatesInput } from "./context-read-input.mjs";
 import { fitLedgerDigest, meter, packContext, packLinkedCards } from "./context-read-pack.mjs";
 import { prepareItem } from "./context-read-projection.mjs";
@@ -52,8 +52,8 @@ function select(value, choices) {
   return choice;
 }
 
-/** @param {unknown} value */
-function readInput(value) {
+/** @param {unknown} value @param {number} compactMaxItems */
+function readInput(value, compactMaxItems) {
   // An omitted semantic flag leaves Raw in its default mode.
   const { query, types, intent, semantic, deadlineMs, budget, policy, representation, raw } = validateObject(value,
     ["query", "types", "intent", "semantic", "deadlineMs", "budget", "policy", "representation", "raw"]);
@@ -69,7 +69,7 @@ function readInput(value) {
       (!linked && candidate.types.length !== 1) || raw !== false)) {
     throw new CoreError("invalid_input");
   }
-  const maxItems = compact ? COMPACT_MEMORY_MAX_ITEMS : CONTEXT_HORIZON;
+  const maxItems = compact ? compactMaxItems : CONTEXT_HORIZON;
   return {
     candidate: linked ? { ...candidate, types: /** @type {const} */ (["memory"]) } : candidate,
     includeLinkedCards: linked && candidate.types.includes("card"),
@@ -124,6 +124,8 @@ async function beforeLedgerDeadline(now, deadline, signal, waitForStore, attempt
  * @returns {NonNullable<MemoryService["readContext"]>} */
 export function readContextMethod({ storage, clock, find, startEmbedding, fetch, counter, format, calendarReading = false,
   includeCompactItemRank = false }) {
+  const compactBlockParts = counter?.compactBlockParts?.bind(counter);
+  const compactMaxItems = compactBlockParts ? COMPACT_MEMORY_MAX_ITEMS : COMPACT_MEMORY_LEGACY_MAX_ITEMS;
   const now = () => clock.monotonicMs();
   const hostedRead = typeof storage.uow.runContextRead === "function";
   /** @param {unknown} error */
@@ -197,7 +199,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       representation: representation === COMPACT_CONTEXT_REPRESENTATION ? COMPACT_MEMORY_REPRESENTATION : representation,
       includeCompactItemRank, now, deadline,
       format, count: text => counter.count(text),
-      compactBlockParts: compact ? counter.compactBlockParts?.bind(counter) : undefined,
+      compactBlockParts: compact ? compactBlockParts : undefined,
       fitsBytes(assembly, text, details, selected) {
         // Bound the mutable diagnostic scalars, including the final clock
         // reading. The snapshot is measured without signing a trial token.
@@ -391,7 +393,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
     /** @type {ReadContextInput | ReadCompactContextInput | ReadCompactContextV2Input} */ request,
     /** @type {CallOptions} */ options) => {
     const readSet = contextReadSet(value);
-    const input = readInput(request);
+    const input = readInput(request, compactMaxItems);
     const started = now();
     const deadline = Math.min(started + input.candidate.deadlineMs, options.deadlineAtMs ?? Infinity);
     const controller = new AbortController();

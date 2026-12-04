@@ -16,7 +16,6 @@ export const request = { ...input, semantic: true, budget: { maxTokens: 3000 } }
 export function fixture(counter, { withReceipts = true, text = observationText, size = 132,
   block = format, createService = createMemoryService, now = () => 0, withRaw = false, withLinkedCard = false,
   cursorKey = new Uint8Array(32) } = {}) {
-  if (typeof counter === "function") counter = { count: counter };
   const observations = Array.from({ length: size }, (_, i) => memory("observation-" + i, { text: text(i) }));
   const lexical = observations.map(scored);
   const semantic = observations.slice().reverse().map(scored);
@@ -98,7 +97,7 @@ export function fixture(counter, { withReceipts = true, text = observationText, 
   const service = createService({ ...deps, clock, contextReadCounter: counter, contextReadFormat: block });
   function reference(actual, limit, readRequest = request) {
     const { rows } = fuseCandidates(lexical, semantic, { preset: "rrf-k60-d64-compact", depth: 64, limit,
-      semanticState: "ready", coverageComplete: true });
+      semanticState: "ready", coverageComplete: true, compactFill: Boolean(counter.compactBlockParts) });
     const items = rows.map(({ qualified: ref, fusionScore, channels }, i) => ({ ref, fusionScore, channels, rank: i + 1 }));
     const { channels, coverage, trace } = actual.diagnostics.candidates;
     const read = readContextMethod({ storage, clock, counter, format: block, fetch: fetchForAssembly(storage),
