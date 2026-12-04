@@ -105,7 +105,7 @@ test("F1 projects routed user material before the card limit and marks every mes
   const plain = fixture();
   await plain.run(messages);
   assert.deepEqual(plain.requests[0].input.messages, messages.map(({ role, content }, index) =>
-    ({ index, role, content, ...(![2, 3, 4].includes(index) && { document: true }) })));
+    ({ index, role, content, ...(![2, 3, 4, 5].includes(index) && { document: true }) })));
   const document = fixture();
   await document.run(messages, { document: true });
   assert.deepEqual(document.requests[0].input.messages,
@@ -115,6 +115,21 @@ test("F1 projects routed user material before the card limit and marks every mes
   assert.deepEqual(unmarked.requests[0].input, {
     messages: [{ index: 0, role: "user", content: "The gate opens inward." }],
   });
+});
+
+test("F1 keeps marks on long and structured messages that also request saving", async () => {
+  const messages = [
+    message("long-remember", "Remember this account. " + "Alder grows along the ridge. ".repeat(64)),
+    message("structured-remember", "Remember this list.\n" + list),
+  ];
+  assert.deepEqual(routeDocumentMessages(messages).chosen, [
+    { position: 0, reason: "long_any" },
+    { position: 1, reason: "structured:list" },
+  ]);
+  const f = fixture();
+  await f.run(messages);
+  assert.deepEqual(f.requests[0].input.messages, messages.map(({ role, content }, index) =>
+    ({ index, role, content, document: true })));
 });
 
 test("F1 keeps marks on each batched message and each segment of an oversized message", async () => {
@@ -258,3 +273,36 @@ test("F6 selects the prompt separately for each split request", async () => {
   ]);
   assert.deepEqual(f.requests.map(({ system }) => sha256(system)), [documentSystem, plainSystem]);
 });
+
+for (const { language, content, instruction } of [
+  {
+    language: "Chinese",
+    content: "請記住，以後只要我請你審閱一份文件，請先把你認為需要我決定的問題放在回覆開頭，讓我能快速找到要處理的地方。"
+      + "如果文件裡有含糊的期限，請把原文的日期連同段落一起指出來，再說明你理解的意思，這樣我就能直接確認你理解得對不對。"
+      + "遇到可以自行修正的錯字和標點，請直接處理，並把修訂集中在同一份文件裡，方便我在原本的位置逐一檢查。"
+      + "如果有資料需要我補充，請把問題寫完整，說明你需要知道什麼，以及你會用這項資料確認文件中的哪一段。"
+      + "回覆最後請列出我需要答覆的問題，讓我下次打開文件時可以接著處理。",
+    instruction: "審閱文件時，請先列出需要我決定的問題。",
+  },
+  {
+    language: "English",
+    content: "Please remember this for future document reviews. Put any questions that need my decision at the start of your reply so I can answer them before reading the smaller edits. If a deadline is unclear, quote the sentence with the date and tell me how you read it.",
+    instruction: "Put questions that need my decision at the start of document reviews.",
+  },
+]) {
+  test(`F7 preserves the user's own ${language} instruction in an explicit save request`, async () => {
+    const source = message("own-instruction", content);
+    assert.deepEqual(routeDocumentMessages([source]).chosen, [{ position: 0, reason: "explicit" }]);
+    const f = fixture({ items: [item("instruction", instruction)] });
+    const result = await f.run([source]);
+    assert.equal(result.memories.length, 1);
+    const [{ memory }] = await f.hydrate(result.memories);
+    assert.equal(memory.kind, "instruction");
+    assert.equal(f.requests.length, 1);
+    const [request] = f.requests;
+    assert.deepEqual(
+      { messages: request.input.messages, system: sha256(request.system) },
+      { messages: [{ index: 0, role: source.role, content: content.normalize("NFKC") }], system: plainSystem },
+    );
+  });
+}

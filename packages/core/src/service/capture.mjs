@@ -878,7 +878,7 @@ export function captureMethods(deps) {
             if (document) return { ...message, document: /** @type {const} */ (true) };
             if (message.role !== "user") return message;
             const { reason } = classifyDocumentMessage(message);
-            if (reason === "long_any" || reason === "explicit" || reason?.startsWith("structured:")) {
+            if (reason === "long_any" || reason?.startsWith("structured:")) {
               return { ...message, document: /** @type {const} */ (true) };
             }
             return message;
