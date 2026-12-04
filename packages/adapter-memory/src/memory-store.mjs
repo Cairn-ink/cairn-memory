@@ -5,7 +5,7 @@ import { createFactMatcher } from "./fact-match.mjs";
 import { eraseRelations } from "./memory-relations.mjs";
 import { invalidateRationale } from "./rationale.mjs";
 import { addKeyedDigest, recordTextReplacement } from "./privacy.mjs";
-import { receiptAddressKey, receiptExcerptDenial, receiptIdentityKey } from "./receipt-read-safety.mjs";
+import { receiptAddressKey, receiptExcerptDenial, receiptIdentityKey, withdrawnReceiptAddressKey } from "./receipt-read-safety.mjs";
 import { advanceInspectEpoch, advanceRawInspectEpoch, copyPublicRow, dropMemoryPlacement } from "./unit-of-work.mjs";
 import {
   attachReceipts, copyContent, copyDuplicateBatch, copyMerge, copyReceipts, validateLimit, validateMemoryId,
@@ -361,10 +361,14 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
           const entries = state.rows.get(namespace);
           const entry = entries?.get(id);
           if (!entries || !entry) return false;
+          // A receipt withdrawn by a forgotten Memory differs from a deleted Raw row.
+          for (const receipt of entry.receipts) {
+            state.receiptDenials.add(receiptAddressKey(namespace, receipt));
+            state.receiptDenials.add(withdrawnReceiptAddressKey(namespace, receipt));
+          }
           if (capabilities.inspect || capabilities.contextRead) {
             // Retain only opaque suppression coordinates before erasing the source links.
             for (const receipt of entry.receipts) {
-              state.receiptDenials.add(receiptAddressKey(namespace, receipt));
               const key = entry.receiptKeys?.get(receipt);
               if (key) state.receiptDenials.add(JSON.stringify([namespace, key]));
             }

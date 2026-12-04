@@ -83,25 +83,31 @@ async function cardSources(hydrate, memories, tx, scope, row, spans, resolvedEmp
   const messages = new Map();
   /** @type {Map<string, string>} */
   const clearBySpan = new Map();
-  for (const receipt of receipts) {
-    const { client, sessionId, messageId } = receipt;
-    if (!sourceId(client) || !sourceId(sessionId) || !sourceId(messageId)) throw new CoreError("raw_lineage_unavailable");
-    const clearId = JSON.stringify([client, sessionId, messageId]);
-    messages.set(clearId, { client, sessionId, messageId });
-    // The adapter owns the opaque span keys. A receipt may project both keys alongside its clear identity.
-    if ("sessionKeyHash" in receipt && "messageKey" in receipt &&
-        typeof receipt.sessionKeyHash === "string" && /^[0-9a-f]{64}$/u.test(receipt.sessionKeyHash) &&
-        sourceId(receipt.messageKey)) {
-      const spanId = JSON.stringify([receipt.sessionKeyHash, receipt.messageKey]);
-      const previous = clearBySpan.get(spanId);
-      if (previous !== undefined && previous !== clearId) throw new CoreError("raw_lineage_unavailable");
-      clearBySpan.set(spanId, clearId);
+  /** @param {Awaited<ReturnType<NonNullable<NonNullable<StorageAdapter["memories"]>["receiptSourcesForForget"]>>>} addresses */
+  function addSources(addresses) {
+    for (const { client, sessionId, messageId, sessionKeyHash, messageKey } of addresses) {
+      if (!sourceId(client) || !sourceId(sessionId) || !sourceId(messageId)) throw new CoreError("raw_lineage_unavailable");
+      const clearId = JSON.stringify([client, sessionId, messageId]);
+      messages.set(clearId, { client, sessionId, messageId });
+      // The adapter owns the opaque span keys. A receipt may project both keys alongside its clear identity.
+      if (typeof sessionKeyHash === "string" && /^[0-9a-f]{64}$/u.test(sessionKeyHash) && sourceId(messageKey)) {
+        const spanId = JSON.stringify([sessionKeyHash, messageKey]);
+        const previous = clearBySpan.get(spanId);
+        if (previous !== undefined && previous !== clearId) throw new CoreError("raw_lineage_unavailable");
+        clearBySpan.set(spanId, clearId);
+      }
     }
   }
-  for (const { sessionKeyHash, messageKey } of spans) {
-    if (!clearBySpan.has(JSON.stringify([sessionKeyHash, messageKey]))) {
-      throw new CoreError("raw_lineage_unavailable");
-    }
+  addSources(receipts);
+  const unresolved = new Set(spans.map(({ sessionKeyHash, messageKey }) => JSON.stringify([sessionKeyHash, messageKey]))
+    .filter(key => !clearBySpan.has(key)));
+  // A withdrawn receipt may still bind a span for forget's write transaction.
+  if (source && unresolved.size && memories.receiptSourcesForForget) {
+    const sources = await memories.receiptSourcesForForget(tx, scope, row.id);
+    addSources(sources.filter(({ sessionKeyHash, messageKey }) => unresolved.has(JSON.stringify([sessionKeyHash, messageKey]))));
+  }
+  for (const key of unresolved) {
+    if (!clearBySpan.has(key)) throw new CoreError("raw_lineage_unavailable");
   }
   return messages.values();
 }

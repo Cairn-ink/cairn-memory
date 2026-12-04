@@ -34,6 +34,7 @@ export interface LegacyInput {
   checkSource(): void;
   withheldReceipts: number;
   hiddenReceiptIds: Array<[{ownerId: string; scope: string; projectId: string | null}, string]>;
+  forgottenReceiptAddresses: Array<NamespaceRow & { fingerprint: string }>;
   inspect: {
     cursorSecret: string;
     receiptPositions: Map<string, number>;
@@ -81,6 +82,7 @@ export interface LegacyInput {
     anchors: Array<{scope: import("@cairn-ink/core/ports").Scope; client: string; sessionId: string;
       message: import("@cairn-ink/core/ports").CaptureMessage}>;
     spans: Map<string, Array<{sessionId: string; start: number; end: number; precision: string}>>;
+    withdrawnSpans: Map<string, import("../memory-rows.mjs").ArchivedSpan[]>;
     maps: import("node:sqlite").SQLInputValue[][];
     reservations: import("node:sqlite").SQLInputValue[][];
     counts: Record<string, number>;
@@ -94,7 +96,7 @@ export interface LegacyInput {
   } | null;
   dropped: Record<string, number>;
 }
-export function readMigrationInput(input: MigrationInput): LegacyInput;
+export function readMigrationInput(input: MigrationInput, options?: { projectWithdrawals?: boolean }): LegacyInput;
 export class LegacyRefusal extends Error { readonly code: string }
 export function legacyIdentifier(value: string): string;
 export function refuse(code: string): never;

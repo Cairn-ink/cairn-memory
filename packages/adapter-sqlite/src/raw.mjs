@@ -5,7 +5,7 @@ import { forgetTextFacts, importTextBlocked, purgeFacts, rawFactPolicy } from ".
 import { allowsRawSession } from "./raw-lineage.mjs";
 import { eraseRawSessions, purgeRawMessages, receiptSourceDenier } from "./raw-purge.mjs";
 import { copySession, rawWriter, readRawRow } from "./raw-rows.mjs";
-import { receiptAddressDenial } from "./receipt-identity.mjs";
+import { forgottenSharerReceiptDenial, receiptAddressDenial } from "./receipt-identity.mjs";
 import { invalidInput, scopeKey } from "./storage-values.mjs";
 import { advanceSuppressionEpoch, readFacts, readLegacyDenials } from "./suppressions.mjs";
 
@@ -346,8 +346,11 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
   function hasSourceTombstone(legacy, { client, sessionId }, messageId, sessionHash) {
     if (!legacy.size) return false;
     // A migrated alias can still own a tombstone after its last Raw row is gone.
-    return legacy.has(receiptAddressDenial({ client, sessionId, messageId })) ||
-      (migratedRaw !== undefined && legacy.has(receiptAddressDenial({ client, sessionId: "legacy-raw:" + sessionHash, messageId })));
+    const blocked = (/** @type {string} */ sessionId) => {
+      const address = { client, sessionId, messageId };
+      return legacy.has(receiptAddressDenial(address)) || legacy.has(forgottenSharerReceiptDenial(address));
+    };
+    return blocked(sessionId) || (migratedRaw !== undefined && blocked("legacy-raw:" + sessionHash));
   }
 
   /** @param {Connection} db @param {import("@cairn-ink/core/ports").Scope} scope
