@@ -1,13 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { CoreError, receiptExcerpt } from "../../core/src/index.mjs";
-import { receiptAddressDenial, receiptExcerptDenial, receiptIdentityDenial, receiptIdentityKey } from "./receipt-identity.mjs";
+import { forgottenSharerReceiptDenial, receiptAddressDenial, receiptExcerptDenial, receiptIdentityDenial,
+  receiptIdentityKey } from "./receipt-identity.mjs";
 import { invalidInput, ownerKey, scopeKey, writeTime } from "./storage-values.mjs";
 
 /** @import { TextDigest } from "@cairn-ink/core" */
 /** @import { MemoryRow, Receipt, Scope } from "@cairn-ink/core/ports" */
 /** @import { Connection } from "./storage-values.mjs" */
 /** @typedef {{ revision: number, factEpoch: string }} TextVersion */
-/** @typedef {{ row: MemoryRow, legacyHash?: string, historyHash?: string, digests: TextDigest[], textVersions: TextVersion[] }} Entry */
+/** @typedef {Pick<Receipt, "client" | "sessionId" | "messageId" | "role"> & {start: number, end: number}} ArchivedSpan */
+/** @typedef {{ row: MemoryRow, legacyHash?: string, historyHash?: string, digests: TextDigest[],
+ * textVersions: TextVersion[], withdrawnRawSpans?: ArchivedSpan[] }} Entry */
 /** @typedef {Receipt & {legacyReceiptKey?: string, legacy?: {
  * canonicalRead?: boolean,
  * spans?: Array<{sessionId: string, start: number, end: number, precision: string}>
@@ -31,8 +34,9 @@ export function readSuppressionEpoch(db, owner) {
 
 /** @param {Scope} scope @param {Record<string, import("node:sqlite").SQLOutputValue>} record @returns {Entry} */
 export function decodeEntry(scope, record) {
-  const { digests, historyHash, textVersions, time: _legacyTime, ...body } = /** @type {ReturnType<typeof import("./storage-values.mjs").encodeContent>["body"] &
-    { historyHash?: string, textVersions?: TextVersion[], time?: { createdAt: string, updatedAt: string } }} */ (
+  const { digests, historyHash, textVersions, withdrawnRawSpans, time: _legacyTime, ...body } = /** @type {ReturnType<typeof import("./storage-values.mjs").encodeContent>["body"] &
+    { historyHash?: string, textVersions?: TextVersion[], withdrawnRawSpans?: ArchivedSpan[],
+      time?: { createdAt: string, updatedAt: string } }} */ (
     decodeJson(record.body)
   );
   const updatedAtUs = BigInt(String(record.sort_key));
@@ -52,6 +56,7 @@ export function decodeEntry(scope, record) {
     legacyHash: record.legacy_hash === null ? undefined : String(record.legacy_hash),
     historyHash,
     digests,
+    withdrawnRawSpans,
     // An existing row without history only proves its current text.
     textVersions: textVersions ?? [{ revision, factEpoch: "0" }],
   };
@@ -104,9 +109,11 @@ export function readReceipts(db, scope, id) {
 }
 
 /** @param {Connection} db @param {Scope} scope @param {string} id
- * @param {import("./suppressions.mjs").SessionHasher} [lineageHash] */
-export function receiptSourceAddresses(db, scope, id, lineageHash) {
+ * @param {import("./suppressions.mjs").SessionHasher} [lineageHash]
+ * @param {ReadonlySet<string>} [denials] */
+export function receiptSourceAddresses(db, scope, id, lineageHash, denials) {
   return readReceipts(db, scope, id).flatMap(receipt => {
+    if (denials?.size && denials.has(forgottenSharerReceiptDenial(receipt))) return [];
     const { client, sessionId, messageId, role, occurredAtMs, legacyReceiptKey, legacy } = receipt;
     const address = { client, sessionId, messageId, role, occurredAtMs };
     if (!lineageHash) return [address];
@@ -141,9 +148,22 @@ export function scrubAttestedReceipts(db, scope, { client, sessionId }, messageI
     .all(...keys, client, sessionId, legacySession, sessionId, messageId ?? null, messageId ?? null);
   if (!rows.length) return;
   const deny = db.prepare("INSERT INTO cairn_legacy_denials VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
+  const scrub = attestedReceiptScrubber(db);
+  for (const { memory_id, ordinal, id, body } of rows) {
+    const address = /** @type {import("./receipt-identity.mjs").StoredReceipt} */ (decodeJson(body));
+    deny.run(...keys, receiptAddressDenial(address));
+    scrub(keys, memory_id, ordinal, id);
+  }
+}
+
+/** @param {Connection} db */
+export function attestedReceiptScrubber(db) {
   const scrubBody = db.prepare(`UPDATE cairn_receipts SET body = json_remove(body, '$.legacy.excerpt')
     WHERE owner_id = ? AND namespace_key = ? AND memory_id = ? AND ordinal = ?`);
-  const scrubExcerpt = db.prepare("UPDATE cairn_inspect_receipts SET excerpt = NULL WHERE id = ?");
+  const remove = db.prepare(`DELETE FROM cairn_receipts
+    WHERE owner_id = ? AND namespace_key = ? AND memory_id = ? AND ordinal = ?`);
+  const scrubExcerpt = db.prepare(`UPDATE cairn_inspect_receipts SET excerpt = NULL
+    WHERE owner_id = ? AND namespace_key = ? AND memory_id = ? AND ordinal = ?`);
   const scrubEvidence = db.prepare(`UPDATE cairn_inspect_evidence SET
     qualification = CASE WHEN EXISTS (SELECT 1 FROM json_each(qualification, '$.anchors')
       WHERE json_extract(value, '$.receiptId') = ?) THEN NULL ELSE qualification END,
@@ -152,14 +172,19 @@ export function scrubAttestedReceipts(db, scope, { client, sessionId }, messageI
     WHERE owner_id = ? AND namespace_key = ? AND memory_id = ?`);
   const scrubTag = db.prepare(`DELETE FROM cairn_procedural_tags WHERE owner_id = ? AND namespace_key = ? AND memory_id = ?
     AND EXISTS (SELECT 1 FROM json_each(anchors) WHERE json_extract(value, '$.receiptId') = ?)`);
-  for (const { memory_id, ordinal, id, body } of rows) {
-    const address = /** @type {import("./receipt-identity.mjs").StoredReceipt} */ (decodeJson(body));
-    deny.run(...keys, receiptAddressDenial(address));
-    scrubBody.run(...keys, memory_id, ordinal);
-    scrubExcerpt.run(id);
-    scrubEvidence.run(id, id, ...keys, memory_id);
-    scrubTag.run(...keys, memory_id, id);
-  }
+  /** @param {readonly string[]} keys @param {import("node:sqlite").SQLInputValue} memoryId
+   * @param {import("node:sqlite").SQLInputValue} ordinal @param {import("node:sqlite").SQLInputValue} id */
+  return (keys, memoryId, ordinal, id, drop = false) => {
+    if (drop) remove.run(...keys, memoryId, ordinal);
+    else {
+      scrubBody.run(...keys, memoryId, ordinal);
+      scrubExcerpt.run(...keys, memoryId, ordinal);
+    }
+    if (typeof id === "string") {
+      scrubEvidence.run(id, id, ...keys, memoryId);
+      scrubTag.run(...keys, memoryId, id);
+    }
+  };
 }
 
 /** @param {Connection} db @param {Scope} scope @param {string} id @param {string} text */
@@ -170,7 +195,7 @@ export function suppressReceiptSources(db, scope, id, text) {
   for (const { body, legacy_receipt_key } of rows) {
     const receipt = /** @type {import("./receipt-identity.mjs").StoredReceipt} */ (decodeJson(body));
     const key = receipt.receiptKey ?? legacy_receipt_key;
-    insert.run(...scopeKey(scope), receiptAddressDenial(receipt));
+    insert.run(...scopeKey(scope), forgottenSharerReceiptDenial(receipt));
     if (typeof key === "string") insert.run(...scopeKey(scope), receiptIdentityDenial(key));
     scrubAttestedReceipts(db, scope, receipt, receipt.messageId);
   }

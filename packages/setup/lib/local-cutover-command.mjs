@@ -5,12 +5,14 @@ import { captureTargetFor } from './local-cutover-journal.mjs';
 import { SetupError } from './errors.mjs';
 import { shellArgument } from './output.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
+import { captureSkippedOverLimitRecords } from './local-capture.mjs';
 
 const lines = {
   verified: 'Local cutover verified. Confirm to switch clients and remove the legacy store and migration backup.',
   active: 'Local cutover active. Restart your MCP clients.',
   aborted: 'Local cutover aborted. Legacy service restored.',
   paused: 'Local cutover paused. Close local Cairn sessions, then retry.',
+  cutover_candidate_stale: t => t('local_cutover_candidate_changed'),
   cutover_activation_confirmed: 'Local cutover can no longer be aborted. Run local-cutover --confirm to finish.',
   cutover_model_configured: 'Local cutover is unavailable for model-configured installations. Legacy service remains active.',
   cutover_legacy_content_unrepresentable: 'Local cutover cannot migrate all data in this installation. Legacy service remains active.',
@@ -50,6 +52,13 @@ export async function activeCutoverTarget(root, descriptor) {
   return (await installedCutoverState(root, descriptor))?.target;
 }
 
+async function unactivatedLegacySource({ maintenance, cutover }) {
+  const [{ hasCaptureActivation }, { legacySourceRetained }] = await Promise.all([
+    import('./local-cutover-activation.mjs'), import('./local-cutover-retirement.mjs'),
+  ]);
+  return !await hasCaptureActivation(maintenance) && legacySourceRetained(cutover);
+}
+
 // The refusal key for commands that need the active store while a cutover is
 // verified, or its prepare was interrupted, and confirmation has not started:
 // no activation receipt, no capture activation, no published activation
@@ -60,10 +69,7 @@ export async function pendingCutover(root, descriptor) {
   try {
     const state = await installedCutoverState(root, descriptor);
     if (!state || state.state === 'active' || state.canResumeConfirm || state.cutover.aborting) return null;
-    const [{ hasCaptureActivation }, { legacySourceRetained }] = await Promise.all([
-      import('./local-cutover-activation.mjs'), import('./local-cutover-retirement.mjs'),
-    ]);
-    if (await hasCaptureActivation(state.maintenance) || !legacySourceRetained(state.cutover)) return null;
+    if (!await unactivatedLegacySource(state)) return null;
     const step = descriptor.migration.state;
     if (step === 'verified') return 'local_cutover_pending';
     if (['staged', 'quiesced', 'backup-proved', 'migrated'].includes(step)) return 'local_cutover_interrupted';
@@ -172,7 +178,14 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
   }
   if (!current) return 2;
   if (retryPrepare && current.canResumeConfirm) return runInstalledCutover('confirm-activation', context);
-  if (retryPrepare && current.canResumePrepare) return runInstalledCutover('prepare-activation', context, { requestModel });
+  if (retryPrepare && (current.canResumePrepare || current.state === 'verified')) {
+    const manifest = await readBundledCoreLocal().catch(() => undefined);
+    const reprepare = manifest && descriptor.migration.targetEngineId !== manifest.engineId &&
+      await unactivatedLegacySource(current).catch(() => false);
+    if (reprepare || current.canResumePrepare) {
+      return runInstalledCutover('prepare-activation', context, { requestModel, reprepare: Boolean(reprepare) });
+    }
+  }
   if (retryPrepare && current.state === 'verified' && !await checkSetupProvider(root, descriptor, context, requestModel, { pending: true })) return 2;
   write.literal(lines[current.state]);
   if (current.state !== 'active') return current.state === 'paused' ? 2 : 0;
@@ -185,6 +198,10 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
     const journal = await optionalJSON(join(current.maintenance, `capture-${client}.json`));
     if (journal?.attempt !== current.cutover.attemptId ||
         !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(journal.generation ?? '')) continue;
+    const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
+    if (skippedOverLimitRecords > 0) {
+      write(`${label} ${context.t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords })}`);
+    }
     const failure = await optionalJSON(join(root, 'capture', client, 'core-' + journal.generation, 'last-model-failure.json'));
     if (/^[a-z_]{1,64}$/u.test(failure?.code ?? '')) {
       write(`${label} capture archived Raw without saving memories for a chunk (${failure.code}).`);
@@ -201,7 +218,7 @@ async function optionalJSON(path) {
   }
 }
 
-export async function runInstalledCutover(action, context, { requestModel = false } = {}) {
+export async function runInstalledCutover(action, context, { requestModel = false, reprepare = false } = {}) {
   const { env, platform, write } = context;
   if (action !== 'abort' && !['linux', 'darwin'].includes(platform ?? process.platform)) {
     write.literal(lines.paused);
@@ -211,6 +228,11 @@ export async function runInstalledCutover(action, context, { requestModel = fals
     const root = await localRoot(env);
     const manifest = action === 'abort' ? undefined : await readBundledCoreLocal();
     const { runLocalCutover } = await import('./local-cutover.mjs');
+    if (action === 'prepare-activation' && reprepare) {
+      // Let the normal prepare path stage the candidate and handle consent from the restored descriptor.
+      await runLocalCutover({ root, manifest, action: 'reclaim-stale-prepare', env, platform, context });
+      write.literal(context.t('local_cutover_reprepare'));
+    }
     const result = await runLocalCutover({ root, manifest, action, env, platform, context, requestModel,
       ...(action === 'prepare-activation' && {
         stageCandidate: async ({ descriptor, updateChild }) => {
@@ -238,7 +260,8 @@ export async function runInstalledCutover(action, context, { requestModel = fals
     }
     const refusal = error.params?.code ?? error.code;
     const status = Object.hasOwn(lines, refusal) ? refusal : 'paused';
-    write.literal(lines[status]);
+    const line = lines[status];
+    write.literal(typeof line === 'function' ? line(context.t) : line);
     return 2;
   }
 }

@@ -29,11 +29,12 @@ export function createRegroupLocalProvider(options) {
   } } };
 }
 
-export async function openStorage(database, localAuthority, { model = null, embedder = null, provider } = {}) {
+export async function openStorage(database, localAuthority, { model = null, embedder = null, provider, captureMessageMaxUnits } = {}) {
   if (provider && !documentCardsReady) throw new Error('cutover_model_configured');
   const storage = await openSqliteAdapter(database, {
     capabilities: { contextRead: true, contextRawRead: true, documentCards: documentCardsReady,
       semanticRetrieval: provider !== undefined }, legacyInspectPlacements: true,
+    ...(provider?.clock && { monotonicMs: () => provider.clock.monotonicMs() }),
     ...(localAuthority && { localAuthority }),
   });
   let encoding;
@@ -56,7 +57,7 @@ export async function openStorage(database, localAuthority, { model = null, embe
     const service = createMemoryService({
       // Use the baseline lexical service for every installed tool except the v2 pair.
       storage: provider ? { ...lexicalStorage, capabilities: { ...storage.capabilities, semanticRetrieval: false } } : storage,
-      ...ports, config,
+      ...ports, config, captureMessageMaxUnits,
       ...(config.documentCards && { documentCardSessionKey: ({ client, sessionId }) =>
         storage.hashSessionKey(localAuthority.scope, client, sessionId) }),
       contextReadCounter: { count: countTokens }, contextReadFormat: formatBlock,
@@ -124,7 +125,8 @@ export async function openStorage(database, localAuthority, { model = null, embe
       service.findCandidates = (...args) => withSource('find_memory_candidates', () => findCandidates(...args));
       service.readContext = (...args) => withSource('read_memory_context', () => readContext(...args));
       sweep = createCardVectorSweep({ ...provider.sweep.callbacks(target), scope, target, cards: storage.documentCards,
-        uow: storage.uow, pause: storage.pause, authorize: authorizeV2,
+        uow: storage.uow, pause: storage.pause, authorize: authorizeV2, contextRead: storage.contextRead,
+        warmNow: () => clock.monotonicMs(),
         embed: (texts, options) => withSource('sweep', () => embed(texts, options)) });
     }
     return { service, storage, recall, sweep, async close() {

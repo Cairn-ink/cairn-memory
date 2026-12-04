@@ -1,6 +1,6 @@
 import {
-  CoreError, TOPIC_RETRYABLE_CODES, coalesceNewTopics, compareUtf8, hostedTopicListPage, hostedTopicMemberPage,
-  isErrorCode, memoryGuards, placementProposal, placementTopic, planTopicRegroup, titleKey, topicRegroupSnapshot, validHostedTopicId,
+  CoreError, REOFFERS, TOPIC_RETRYABLE_CODES, coalesceNewTopics, compareUtf8, hostedTopicListPage, hostedTopicMemberPage,
+  isErrorCode, memoryGuards, placementOfferState, placementProposal, placementTopic, planTopicRegroup, titleKey, topicRegroupSnapshot, validHostedTopicId,
 } from "../../core/src/index.mjs";
 import { decodeCursor, encodeCursor, readUnfiledCursor, unfiledPage } from "../../core/src/retrieval/hosted-paging.mjs";
 import { LIVE_CARD, nonempty, PERSONAL_CARD } from "./document-card-rows.mjs";
@@ -9,7 +9,7 @@ import { readVisibility } from "./memory-visibility.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
 
 /** @import { NewPlacementTopic, PlacementProposal } from "../../core/src/index.mjs" */
-/** @import { CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, HostedTopicReads, Scope, Topic, TopicMemberPage, TopicPage, TopicRegroupStore, TopicStore, TopicTitleSource, Tx } from "../../core/src/ports/index.d.ts" */
+/** @import { CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, HostedTopicReads, Scope, Topic, TopicCardPlacementGuard, TopicMemberPage, TopicPage, TopicRegroupStore, TopicStore, TopicTitleSource, Tx } from "../../core/src/ports/index.d.ts" */
 /** @import { FactMatchPolicy, StoredFact } from "../../core/src/index.mjs" */
 /** @import { Run } from "./uow.mjs" */
 /** @import { Links } from "./document-card-rows.mjs" */
@@ -35,11 +35,28 @@ const currentCardMemberJoin = `JOIN card_placements p ON
   JOIN document_cards c ON (c.user_id, c.id, c.content_hash) = (ct.user_id, ct.card_id, ct.content_hash)
     AND c.scope_id = c.user_id AND ${LIVE_CARD}`;
 
-// Unfiled rows keep their outcome count in attempts. A failed retry uses code
-// for its independent count and error, and placed_at for its cooldown.
+// Card rows count completed unfiled attempts. Tagged memory rows count
+// remaining offers. A provider failure keeps its own count and error in code,
+// and its cooldown in placed_at.
 /** @param {string} alias */
-const unfiledFailureAttempts = alias => `CASE split_part(${alias}.code, ':', 1)
+const unfiledFailureAttempts = (alias, part = 1) => `CASE split_part(${alias}.code, ':', ${part})
   WHEN '1' THEN 1 WHEN '2' THEN 2 WHEN '3' THEN 3 ELSE 0 END`;
+const memoryReofferCode = "unfiled";
+/** @param {string} alias */
+const hasMemoryReoffer = alias => `(${alias}.status = 'unfiled' AND ${alias}.attempts > 0
+  AND split_part(${alias}.code, ':', 1) = '${memoryReofferCode}')`;
+const memoryReoffers = `CASE WHEN ${hasMemoryReoffer("p")} THEN p.attempts ELSE 0 END AS reoffers`;
+
+/** @param {{ status: string | null, reoffers: number }} row */
+function memoryOfferState({ status, reoffers }) {
+  return status === "filed" || status === "unfiled" ? reoffers : null;
+}
+
+/** @param {{ status: string | null, attempts: number | null }} [row] */
+function cardOfferState(row) {
+  if (!row?.status || row.status === "failed") return null;
+  if (row.status === "unfiled") return row.attempts;
+}
 
 // Restrict SQL to current personal rows. Suppression is evaluated by MemoryStore's matcher.
 /** @param {string} alias */
@@ -391,14 +408,22 @@ async function createTopics(query, owner, items, sources) {
 
 /**
  * @param {Query} query @param {string} owner @param {string} id @param {number} revision
- * @param {string[]} topicIds @param {string[]} retained @param {() => Date} placementTime
+ * @param {string[]} topicIds @param {string[]} retained @param {number} reoffers @param {() => Date} placementTime
  */
-async function replaceMemberships(query, owner, id, revision, topicIds, retained, placementTime) {
+async function replaceMemberships(query, owner, id, revision, topicIds, retained, reoffers, placementTime) {
   await query(`
-    INSERT INTO memory_placements (user_id, memory_id, memory_revision, status) VALUES ($1, $2, $3, $4)
+    INSERT INTO memory_placements (user_id, memory_id, memory_revision, status, attempts, code)
+    VALUES ($1, $2, $3, $4, $5, $6)
     ON CONFLICT (user_id, memory_id) DO UPDATE SET memory_revision = EXCLUDED.memory_revision,
-      status = EXCLUDED.status, code = NULL, attempts = 0, placed_at = EXCLUDED.placed_at`,
-  [owner, id, revision, topicIds.length ? "filed" : "unfiled"]);
+      status = EXCLUDED.status, attempts = EXCLUDED.attempts,
+      code = CASE WHEN EXCLUDED.attempts > 0 AND memory_placements.memory_revision = EXCLUDED.memory_revision
+        THEN CASE WHEN memory_placements.status = 'failed' AND memory_placements.code IS NOT NULL
+          THEN EXCLUDED.code || ':' || memory_placements.attempts::text || ':' || memory_placements.code
+          WHEN ${hasMemoryReoffer("memory_placements")} THEN memory_placements.code ELSE EXCLUDED.code END
+        ELSE EXCLUDED.code END,
+      placed_at = CASE WHEN EXCLUDED.attempts > 0 AND memory_placements.memory_revision = EXCLUDED.memory_revision
+        THEN memory_placements.placed_at ELSE EXCLUDED.placed_at END`,
+  [owner, id, revision, topicIds.length ? "filed" : "unfiled", reoffers, reoffers ? memoryReofferCode : null]);
   await query(`DELETE FROM memory_topics WHERE user_id = $1 AND memory_id = $2
     AND (memory_revision <> $3 OR NOT (topic_id = ANY($4::text[])))`, [owner, id, revision, topicIds]);
   const added = topicIds.filter((topicId) => !retained.includes(topicId));
@@ -408,6 +433,18 @@ async function replaceMemberships(query, owner, id, revision, topicIds, retained
       SELECT $1, $2, topic_id, $3, $5 FROM unnest($4::text[]) AS topic_id`,
     [owner, id, revision, added, placementTime()]);
   }
+}
+
+/** @param {readonly TopicCardPlacementGuard[]} input @param {Iterable<string>} cardIds */
+function snapshotCardGuards(input, cardIds) {
+  const ids = new Set(cardIds);
+  const guards = new Map(snapshotArray(input, ids.size).map(guard => {
+    const { cardId, contentHash, offerState } = placementFields(guard, ["cardId", "contentHash", "offerState"]);
+    if (!ids.delete(cardId)) throw new CoreError("invalid_input");
+    return [cardId, { contentHash: nonempty(contentHash), offerState: placementOfferState(offerState) }];
+  }));
+  if (ids.size) throw new CoreError("invalid_input");
+  return guards;
 }
 
 /** @param {Parameters<TopicStore["applyCardPlacement"]>[2]} basedOn @param {CardPlacementProposal} proposal */
@@ -423,13 +460,7 @@ function snapshotCardProposal(basedOn, proposal) {
   });
   const ids = new Set(items.map(({ cardId }) => cardId));
   if (!items.length || ids.size !== items.length) throw new CoreError("invalid_input");
-  const hashes = new Map(snapshotArray(basedOn.cards, ids.size).map(guard => {
-    const { cardId, contentHash } = placementFields(guard, ["cardId", "contentHash"]);
-    if (!ids.delete(cardId)) throw new CoreError("invalid_input");
-    return [cardId, nonempty(contentHash)];
-  }));
-  if (ids.size) throw new CoreError("invalid_input");
-  return { indexRevision, items, hashes };
+  return { indexRevision, items, guards: snapshotCardGuards(basedOn.cards, ids) };
 }
 
 // Document cards are a separate capability. Keep the memory port's own methods
@@ -661,7 +692,8 @@ export function createPostgresTopicStore({
         const facts = await hostedTopicFactParams(query, owner, visibility, false);
         const { rows: [row] } = await query(`WITH ${hostedTopicFactCtes}
           SELECT count(*) AS memory_count,
-            count(*) FILTER (WHERE p.memory_id IS NULL OR (p.status = 'failed' AND p.attempts < $5)) AS pending
+            count(*) FILTER (WHERE p.memory_id IS NULL OR (p.status = 'failed' AND p.attempts < $5)
+              OR (${hasMemoryReoffer("p")} AND (${unfiledFailureAttempts("p", 2)}) < $5)) AS pending
             FROM memories m ${hostedTopicReceiptJoin} ${currentPlacementJoin}
             WHERE m.user_id = $1 AND ${currentMemory("m")} AND ${passesHostedTopicFacts}`, [...facts, topicMaxAttempts]);
         return { memoryCount: Number(row.memory_count), pending: Number(row.pending) };
@@ -702,22 +734,26 @@ export function createPostgresTopicStore({
 
     async pending(tx, scope, options) {
       const owner = personalOwner(tx, scope);
-      const { limit } = options;
+      const { limit, includeOfferState } = options;
       validateLimit(limit, BATCH_LIMIT);
       return runOperation(tx, async (query, run) => {
         const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
         const columns = visibility.candidateColumns([null]);
         const cutoff = new Date(now() - topicRetryAfterMs);
         const rows = await visiblePage(visibility, owner, (after, size) => query(`
-          SELECT ${columns}, m.created_at::text AS created_at_key
+          SELECT ${columns}, m.created_at::text AS created_at_key, p.status, ${memoryReoffers}
           FROM memories m ${currentPlacementJoin}
           WHERE m.user_id = $1 AND ${currentMemory("m")}
             AND (p.memory_id IS NULL OR (p.status = 'failed' AND p.code = ANY($2::text[])
-              AND p.attempts < $3 AND p.placed_at <= $4))
+              AND p.attempts < $3 AND p.placed_at <= $4)
+              OR (${hasMemoryReoffer("p")} AND (p.code = '${memoryReofferCode}' OR
+                (split_part(p.code, ':', 3) = ANY($2::text[]) AND (${unfiledFailureAttempts("p", 2)}) < $3 AND p.placed_at <= $4))))
             AND ($5::timestamptz IS NULL OR (m.created_at, m.id COLLATE "C") > ($5, $6::text))
           ORDER BY m.created_at, m.id COLLATE "C" LIMIT $7`,
         [owner, TOPIC_RETRYABLE_CODES, topicMaxAttempts, cutoff, after?.created_at_key ?? null, after?.id ?? null, size]), limit);
-        return rows.map(({ id, revision }) => ({ memoryId: id, revision }));
+        return rows.map(row => ({ memoryId: row.id, revision: row.revision,
+          ...(includeOfferState && { offerState: memoryOfferState(row) }),
+        }));
       });
     },
 
@@ -810,7 +846,7 @@ export function createPostgresTopicStore({
         const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
         const columns = visibility.candidateColumns([null]);
         const { rows: candidates } = await query(`
-          SELECT ${columns}, p.status, ARRAY(
+          SELECT ${columns}, p.status, ${memoryReoffers}, ARRAY(
             SELECT mt.topic_id FROM memory_topics mt
             WHERE mt.user_id = m.user_id AND mt.memory_id = m.id AND mt.memory_revision = m.revision
           ) AS topic_ids
@@ -822,46 +858,69 @@ export function createPostgresTopicStore({
           throw new CoreError("revision_conflict");
         }
 
-        const { createdTopics, topicIds } = await createTopics(query, owner, items, revisions);
-        const placed = items.map(item => ({ memoryId: item.memoryId, topicIds: topicIds(item) }));
         const existing = new Map(rows.map((row) => [row.id, row]));
+        const stale = new Set(guards.filter(({ memoryId, offerState }) =>
+          offerState !== undefined && memoryOfferState(existing.get(memoryId)) !== offerState).map(({ memoryId }) => memoryId));
+        if (stale.size === items.length) throw new CoreError("revision_conflict");
+        for (const id of stale) revisions.delete(id);
+        const fresh = items.filter(({ memoryId }) => !stale.has(memoryId));
+        const { createdTopics, topicIds } = await createTopics(query, owner, fresh, revisions);
+        const placed = fresh.map(item => ({ memoryId: item.memoryId, topicIds: topicIds(item) }));
         let changed = createdTopics.length > 0;
         /** @type {Date | undefined} */
         let placedAt;
         for (const { memoryId, topicIds } of placed) {
           const before = existing.get(memoryId);
           const hasOutcome = before.status === "filed" || before.status === "unfiled";
+          const remaining = before.reoffers;
           const retained = before.status === "filed" ? before.topic_ids : [];
-          if (hasOutcome && retained.length === topicIds.length && topicIds.every((id) => retained.includes(id))) continue;
+          if (hasOutcome && !remaining && retained.length === topicIds.length && topicIds.every((id) => retained.includes(id))) continue;
+          const reoffers = topicIds.length ? 0 : hasOutcome ? Math.max(0, remaining - 1) : REOFFERS;
           if (retained.length || topicIds.length) changed = true;
-          await replaceMemberships(query, owner, memoryId, before.revision, topicIds, retained, () => placedAt ??= new Date(now()));
+          await replaceMemberships(query, owner, memoryId, before.revision, topicIds, retained, reoffers, () => placedAt ??= new Date(now()));
         }
         if (changed) await advanceIndex(query, owner, run);
-        return { placed, createdTopics };
+        return { placed, createdTopics,
+          ...(stale.size && { stale: [...stale].map(memoryId => ({ memoryId, code: /** @type {const} */ ("revision_conflict") })) }) };
       });
     },
 
-    async markFailed(tx, scope, memoryIds, code) {
+    async markFailed(tx, scope, memoryIds, code, observed) {
       const owner = personalOwner(tx, scope, true);
       if (!isErrorCode(code)) throw new CoreError("invalid_input");
       const ids = snapshotArray(memoryIds, undefined, false);
       if (ids.some((id) => typeof id !== "string" || !id)) throw new CoreError("invalid_input");
+      const unique = [...new Set(ids)];
+      const guards = observed && new Map(memoryGuards(snapshotArray(observed, unique.length), unique)
+        .map(guard => [guard.memoryId, guard]));
       return runOperation(tx, async (query, run) => {
         const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
         const columns = visibility.candidateColumns([null]);
-        const { rows } = await query(`SELECT ${columns} FROM memories m
-          WHERE m.user_id = $1 AND m.id = ANY($2::text[]) AND ${currentMemory("m")}`, [owner, ids.filter(sqlText)]);
-        const visibleIds = (await visibleRows(visibility, owner, rows)).map(({ id }) => id);
+        const { rows } = await query(`SELECT ${columns}, p.status, ${memoryReoffers}
+          FROM memories m ${currentPlacementJoin}
+          WHERE m.user_id = $1 AND m.id = ANY($2::text[]) AND ${currentMemory("m")}`, [owner, unique.filter(sqlText)]);
+        const visibleIds = (await visibleRows(visibility, owner, rows)).filter(row => {
+          const guard = guards?.get(row.id);
+          return !guard || (guard.revision === row.revision &&
+            (guard.offerState === undefined || memoryOfferState(row) === guard.offerState));
+        }).map(({ id }) => id);
+        if (guards && !visibleIds.length) return;
         await query(`
           INSERT INTO memory_placements (user_id, memory_id, memory_revision, status, code, attempts, placed_at)
           SELECT m.user_id, m.id, m.revision, 'failed', $3, 1, $4
           FROM memories m WHERE m.user_id = $1 AND m.id = ANY($2::text[])
           ON CONFLICT (user_id, memory_id) DO UPDATE SET
-            memory_revision = EXCLUDED.memory_revision, code = EXCLUDED.code, placed_at = EXCLUDED.placed_at,
-            attempts = CASE WHEN memory_placements.memory_revision = EXCLUDED.memory_revision
-              THEN least(memory_placements.attempts + 1, 3) ELSE 1 END,
-            status = EXCLUDED.status
-          WHERE memory_placements.memory_revision <> EXCLUDED.memory_revision OR memory_placements.status = 'failed'`,
+            memory_revision = EXCLUDED.memory_revision, placed_at = EXCLUDED.placed_at,
+            status = CASE WHEN memory_placements.memory_revision = EXCLUDED.memory_revision AND ${hasMemoryReoffer("memory_placements")}
+              THEN 'unfiled' ELSE EXCLUDED.status END,
+            code = CASE WHEN memory_placements.memory_revision = EXCLUDED.memory_revision AND ${hasMemoryReoffer("memory_placements")}
+              THEN '${memoryReofferCode}:' || least((${unfiledFailureAttempts("memory_placements", 2)}) + 1, 3)::text || ':' || EXCLUDED.code
+              ELSE EXCLUDED.code END,
+            attempts = CASE WHEN memory_placements.memory_revision <> EXCLUDED.memory_revision THEN 1
+              WHEN ${hasMemoryReoffer("memory_placements")} THEN memory_placements.attempts
+              ELSE least(memory_placements.attempts + 1, 3) END
+          WHERE memory_placements.memory_revision <> EXCLUDED.memory_revision OR memory_placements.status = 'failed'
+            OR ${hasMemoryReoffer("memory_placements")}`,
         [owner, visibleIds, code, new Date(now())]);
       });
     },
@@ -1060,7 +1119,7 @@ export function createPostgresTopicStore({
   if (!readFileableCards) return Object.assign(new WithoutDocumentCards(), placement);
   /** @type {Pick<TopicStore, "pendingCards" | "applyCardPlacement" | "markCardsFailed" | "forCard" | "dropCard">} */
   const cardPlacement = {
-    async pendingCards(tx, scope, { limit, cardIds, includeTitleSources }) {
+    async pendingCards(tx, scope, { limit, cardIds, includeTitleSources, includeOfferState }) {
       const owner = personalOwner(tx, scope);
       validateLimit(limit, BATCH_LIMIT);
       const ids = cardIds === undefined ? null : snapshotArray(cardIds, BATCH_LIMIT).map(nonempty);
@@ -1069,28 +1128,31 @@ export function createPostgresTopicStore({
         /** @type {Map<string, Links> | undefined} */
         const sources = includeTitleSources ? new Map() : undefined;
         const rows = await filteredPage((after, size) => query(`
-          SELECT c.id, c.content_hash, c.created_at::text AS created_at_key, COALESCE(p.status = 'unfiled', false) AS unfiled
+          SELECT c.id, c.content_hash, c.created_at::text AS created_at_key, p.status, p.attempts,
+            COALESCE(p.status = 'unfiled', false) AS unfiled
           FROM document_cards c ${currentCardPlacementJoin}
           WHERE ${PERSONAL_CARD} AND ${LIVE_CARD}
             AND ($9::text[] IS NULL OR c.id = ANY($9::text[]))
-            AND (p.card_id IS NULL OR (p.attempts < $3 AND p.placed_at <= $4 AND (
+            AND (p.card_id IS NULL OR (p.attempts < $3 AND
+              (p.placed_at <= $4 OR (p.status = 'unfiled' AND p.code IS NULL AND p.attempts <= $10)) AND (
               (p.status = 'failed' AND p.code = ANY($2::text[])) OR
               (p.status = 'unfiled' AND (p.code IS NULL OR
                 (split_part(p.code, ':', 2) = ANY($2::text[]) AND (${unfiledFailureAttempts("p")}) < $3)))
             )))
             AND ($5::timestamptz IS NULL OR (COALESCE(p.status = 'unfiled', false), c.created_at, c.id COLLATE "C") > ($6::boolean, $5, $7::text))
           ORDER BY unfiled, c.created_at, c.id COLLATE "C" LIMIT $8`,
-        [owner, TOPIC_RETRYABLE_CODES, topicMaxAttempts, cutoff, after?.created_at_key ?? null, after?.unfiled ?? null, after?.id ?? null, size, ids]),
+        [owner, TOPIC_RETRYABLE_CODES, topicMaxAttempts, cutoff, after?.created_at_key ?? null, after?.unfiled ?? null, after?.id ?? null, size, ids, REOFFERS]),
         rows => visibleCardRows(query, owner, rows, "id", sources), limit);
-        return rows.map(({ id, content_hash }) => ({ cardId: id, contentHash: content_hash,
-          ...(sources && { titleSources: sources.get(id) ?? [] }) }));
+        return rows.map(row => ({ cardId: row.id, contentHash: row.content_hash,
+          ...(includeOfferState && { offerState: cardOfferState(row) }),
+          ...(sources && { titleSources: sources.get(row.id) ?? [] }) }));
       });
     },
 
     async applyCardPlacement(tx, scope, basedOn, proposal) {
       const owner = personalOwner(tx, scope, true);
-      const { indexRevision, items, hashes } = snapshotCardProposal(basedOn, proposal);
-      const ids = [...hashes.keys()];
+      const { indexRevision, items, guards } = snapshotCardProposal(basedOn, proposal);
+      const ids = [...guards.keys()];
       return runOperation(tx, async (query, run) => {
         if (await readIndexRevision(query, owner, run) !== indexRevision) throw new CoreError("topic_index_moved");
         await query(`SELECT c.id FROM document_cards c WHERE ${PERSONAL_CARD} AND c.id = ANY($2::text[])
@@ -1099,32 +1161,39 @@ export function createPostgresTopicStore({
         /** @type {Map<string, Links>} */
         const sourcesByCard = new Map();
         const visible = await readFileableCards(query, owner, ids, opensTopics ? sourcesByCard : undefined);
-        if (ids.some(id => visible.get(id) !== hashes.get(id))) throw new CoreError("revision_conflict");
-        const sources = new Map();
-        if (opensTopics) {
-          for (const id of ids) {
-            const live = sourcesByCard.get(id);
-            if (!live?.length) throw new CoreError("revision_conflict");
-            for (const { id: memoryId, revision } of live) sources.set(memoryId, revision);
-          }
-        }
+        if (ids.some(id => visible.get(id) !== guards.get(id)?.contentHash)) throw new CoreError("revision_conflict");
         const { rows } = await query(`
           SELECT p.card_id, p.content_hash, p.status, p.code, p.attempts, ARRAY(
             SELECT ct.topic_id FROM card_topics ct
             WHERE (ct.user_id, ct.card_id, ct.content_hash) = (p.user_id, p.card_id, p.content_hash)
           ) AS topic_ids
           FROM card_placements p WHERE p.user_id = $1 AND p.card_id = ANY($2::text[])`, [owner, ids]);
-        if (rows.some(row => row.code === "dropped" && row.content_hash === hashes.get(row.card_id))) {
+        if (rows.some(row => row.code === "dropped" && row.content_hash === guards.get(row.card_id)?.contentHash)) {
           throw new CoreError("revision_conflict");
         }
-        const { createdTopics, topicIds } = await createTopics(query, owner, items, sources);
-        const placed = items.map(item => ({ cardId: item.cardId, topicIds: topicIds(item) }));
         const current = new Map(rows.map(row => [row.card_id, row]));
+        const stale = new Set([...guards].filter(([id, { contentHash, offerState }]) => {
+          const prior = current.get(id);
+          return offerState !== undefined && cardOfferState(prior?.content_hash === contentHash ? prior : undefined) !== offerState;
+        }).map(([id]) => id));
+        if (stale.size === items.length) throw new CoreError("revision_conflict");
+        const fresh = items.filter(({ cardId }) => !stale.has(cardId));
+        const sources = new Map();
+        if (fresh.some(({ newL1 }) => newL1)) {
+          for (const id of ids) {
+            if (stale.has(id)) continue;
+            const live = sourcesByCard.get(id);
+            if (!live?.length) throw new CoreError("revision_conflict");
+            for (const { id: memoryId, revision } of live) sources.set(memoryId, revision);
+          }
+        }
+        const { createdTopics, topicIds } = await createTopics(query, owner, fresh, sources);
+        const placed = fresh.map(item => ({ cardId: item.cardId, topicIds: topicIds(item) }));
         let changed = createdTopics.length > 0;
         /** @type {Date | undefined} */
         let placedAt;
         for (const { cardId, topicIds } of placed) {
-          const hash = hashes.get(cardId);
+          const hash = guards.get(cardId)?.contentHash;
           const prior = current.get(cardId);
           const before = prior?.content_hash === hash ? prior : undefined;
           const status = topicIds.length ? "filed" : "unfiled";
@@ -1152,16 +1221,31 @@ export function createPostgresTopicStore({
           changed ||= added.length > 0 || removed;
         }
         if (changed) await advanceIndex(query, owner, run);
-        return { placed, createdTopics };
+        return { placed, createdTopics,
+          ...(stale.size && { stale: [...stale].map(cardId => ({ cardId, code: /** @type {const} */ ("revision_conflict") })) }) };
       });
     },
 
-    async markCardsFailed(tx, scope, cardIds, code) {
+    async markCardsFailed(tx, scope, cardIds, code, observed) {
       const owner = personalOwner(tx, scope, true);
       if (!isErrorCode(code)) throw new CoreError("invalid_input");
       const ids = snapshotArray(cardIds, undefined, false).map(nonempty);
+      const guards = observed && snapshotCardGuards(observed, ids);
       if (!ids.length) return;
       return runOperation(tx, async query => {
+        let eligible = ids;
+        if (guards) {
+          const { rows } = await query(`SELECT c.id, c.content_hash, p.status, p.attempts
+            FROM document_cards c ${currentCardPlacementJoin}
+            WHERE ${PERSONAL_CARD} AND ${LIVE_CARD} AND c.id = ANY($2::text[])
+            ORDER BY c.id COLLATE "C" FOR UPDATE OF c`, [owner, ids]);
+          eligible = rows.filter(row => {
+            const guard = guards.get(row.id);
+            return guard && guard.contentHash === row.content_hash &&
+              (guard.offerState === undefined || cardOfferState(row) === guard.offerState);
+          }).map(({ id }) => id);
+          if (!eligible.length) return;
+        }
         await query(`INSERT INTO card_placements (user_id, card_id, content_hash, status, code, attempts, placed_at)
           SELECT c.user_id, c.id, c.content_hash, 'failed', $3, 1, $4 FROM document_cards c
           WHERE ${PERSONAL_CARD} AND ${LIVE_CARD} AND c.id = ANY($2::text[])
@@ -1177,7 +1261,7 @@ export function createPostgresTopicStore({
               WHEN card_placements.status = 'unfiled' THEN card_placements.attempts
               ELSE least(card_placements.attempts + 1, 3) END
           WHERE card_placements.content_hash <> EXCLUDED.content_hash OR card_placements.status IN ('failed', 'unfiled')`,
-        [owner, ids, code, new Date(now())]);
+        [owner, eligible, code, new Date(now())]);
       });
     },
 

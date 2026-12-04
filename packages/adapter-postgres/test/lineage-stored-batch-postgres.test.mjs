@@ -70,7 +70,7 @@ async function fixture(t, keyed) {
       name: "postgres", uow, keys, memories, raw, sessionLineage, capture, ...reads,
       quantityLedger: createPostgresQuantityLedgerStore(readOptions),
       pause: createPostgresPauseStore(),
-      suppressions: createPostgresSuppressionStore({ ...readOptions, lineageSecret }),
+      suppressions: createPostgresSuppressionStore({ ...readOptions, lineageSecret, fingerprintKeys: rawOptions.fingerprintKeys }),
       ...createPostgresMemoryCandidates(readOptions),
       capabilities: capabilities({ fingerprintKey: keyed, embeddingRequiredOnInsert: true, nearDuplicate: false,
         rawArchive: true, sessionLineage: true, quantityLedger: true }),

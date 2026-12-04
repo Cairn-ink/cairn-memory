@@ -105,7 +105,7 @@ test("an unchanged capture sends the same provider trace as the base", async () 
   assert.deepEqual(trace.map(([method]) => method), ["model.countTokens", "model.call", "model.options", "embed"]);
   // Base trace verified by tools/testing/service-capture-send-refresh.qualification.mjs.
   assert.equal(createHash("sha256").update(JSON.stringify(trace)).digest("hex"),
-    "d482afe0a14ffe18c5255c41d7c365082d99af1ad3517dac2d2a27e99fc9ac48");
+    "d83890598574a8d44a1b0126525b6ae2033e276edc4d870ed770eed52cc57d56");
 });
 
 test("a storage error in the final refresh passes through and prevents the send", async () => {

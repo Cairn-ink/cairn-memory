@@ -130,10 +130,10 @@ export const TOPIC_HOSTED_UNFILED_CASES = [
     await store.forget(forgotten);
     await store.historical(historical);
 
-    equal(await store.counts(), { memoryCount: 6, pending: 2 }, "Only the edit and failure under cap are pending among six visible memories");
+    equal(await store.counts(), { memoryCount: 6, pending: 3 }, "The edit, failure under cap and first unfiled result are pending");
     equal(await store.page(), { count: 2, items: [item(free, 3000n), item(orphan, 2000n)], nextCursor: null },
-      "A finished outcome without an L1 member qualifies whether it was originally filed or unfiled");
-    equal(await foreign.counts(), { memoryCount: 1, pending: 0 }, "Each owner has its own census");
+      "An outcome without an L1 member qualifies whether it was originally filed or unfiled");
+    equal(await foreign.counts(), { memoryCount: 1, pending: 1 }, "Each owner has its own census");
   }),
 
   hostedCase(2, "unfiled seeks by creation time and id and rejects invalid or clock-stale cursors", async ctx => {
@@ -214,7 +214,7 @@ export const TOPIC_HOSTED_UNFILED_CASES = [
     const older = await store.seed("An ordinary earlier memory", 2);
     const newer = await store.seed("An ordinary later memory", 3);
     await store.apply([oldest, nextOldest, older, newer]);
-    equal(await store.counts(), { memoryCount: 4, pending: 0 }, "Imported rows count as finished memories");
+    equal(await store.counts(), { memoryCount: 4, pending: 4 }, "Each first unfiled outcome is due again");
 
     const expected = [item(newer, 3000n), item(older, 2000n),
       item(nextOldest, BigInt(nextOldestMs) * 1000n), item(oldest, BigInt(oldestMs) * 1000n)];

@@ -6,7 +6,7 @@ import { createMemoryAdapter } from "../src/index.mjs";
 import { createTopicStore } from "../src/topics.mjs";
 import { createUnitOfWork } from "../src/unit-of-work.mjs";
 
-test("a legacy in-memory unfiled outcome gets three attempts after the delay", async () => {
+test("a legacy in-memory unfiled outcome gets three attempts starting immediately", async () => {
   let now = 1;
   const clock = () => now;
   const { uow, port, runSeed } = createUnitOfWork({}, clock, true);
@@ -25,8 +25,7 @@ test("a legacy in-memory unfiled outcome gets three attempts after the delay", a
     run.stateWritten = true;
   }));
   const pending = () => uow.run(scope.owner, { readOnly: true }, tx => placement.pendingCards(tx, scope, { limit: 5 }));
-  assert.deepEqual(await pending(), []);
-  now += 3_600_000;
+  assert.deepEqual(await pending(), [guard]);
   for (let attempt = 0; attempt < 3; attempt++) {
     assert.deepEqual(await pending(), [guard]);
     await uow.run(scope.owner, {}, async tx => {

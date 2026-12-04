@@ -18,6 +18,7 @@ const HEX64 = /^[0-9a-f]{64}$/u;
 /** @param {unknown} value */
 const isHex64 = (value) => typeof value === "string" && HEX64.test(value);
 
+/** @returns {never} */
 function fail() {
   throw new CoreError("invalid_input");
 }
@@ -69,11 +70,55 @@ function validateArrayItems(values, isValid) {
   }
 }
 
+/** @param {import("./suppression-fact.mjs").TextDigest} digest */
+export function textDigestTuple({ alg, value, pipeline, redactionVersion, keyId, label }) {
+  return JSON.stringify([alg, value, pipeline, redactionVersion, keyId, label ?? null]);
+}
+
+/** @param {unknown} value @returns {Record<string, unknown>} */
+function metadataFields(value) {
+  if (value === null || typeof value !== "object") fail();
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== null && prototype !== Object.prototype) fail();
+  const fields = /** @type {Record<string, unknown>} */ (Object.create(null));
+  for (const name of Reflect.ownKeys(value)) {
+    if (typeof name !== "string") fail();
+    const field = Object.getOwnPropertyDescriptor(value, name);
+    if (!field?.enumerable || !Object.hasOwn(field, "value")) fail();
+    fields[name] = field.value;
+  }
+  return fields;
+}
+
+/** @param {unknown} value @returns {import("./suppression-fact.mjs").PreimageByteLengths} */
+export function copyPreimageByteLengths(value) {
+  const fields = metadataFields(value);
+  const { version, aliases, attested, ...extra } = fields;
+  if (version !== 1 || (attested !== true && Object.hasOwn(fields, "attested")) || Object.keys(extra).length) fail();
+  const lengths = metadataFields(aliases);
+  for (const length of Object.values(lengths)) {
+    if (!Number.isSafeInteger(length) || /** @type {number} */ (length) <= 0) fail();
+  }
+  return { version, aliases: /** @type {Record<string, number>} */ (lengths), ...(attested && { attested }) };
+}
+
+/** @param {import("./suppression-fact.mjs").TextFact["text"]} text */
+function checkedPreimageByteLengths(text) {
+  const field = Object.getOwnPropertyDescriptor(text, "preimageByteLengths");
+  if (!field) return undefined;
+  if (!field.enumerable || !Object.hasOwn(field, "value")) fail();
+  const lengths = copyPreimageByteLengths(field.value);
+  if (Object.keys(lengths.aliases).length !== text.digests.length ||
+      !text.digests.every(digest => Object.hasOwn(lengths.aliases, textDigestTuple(digest)))) fail();
+  return lengths;
+}
+
 /**
  * Validates a fact before it reaches a store. Never inspects or returns content.
  * @param {unknown} fact
+ * @param {{preimageByteLengths?: "read" | "write"}} [options] Storage boundary for acceleration evidence.
  */
-export function validateSuppressionFact(fact) {
+export function validateSuppressionFact(fact, { preimageByteLengths: boundary } = {}) {
   if (!fact || typeof fact !== "object") fail();
   const f = /** @type {Record<string, any>} */ (fact);
   if (!str(f.owner) || !str(f.actionId, 128) || !FACT_KINDS.includes(f.kind) || !FACT_ORIGINS.includes(f.origin)) fail();
@@ -103,6 +148,22 @@ export function validateSuppressionFact(fact) {
       if (t.keyId !== undefined && t.keyId !== null && !str(t.keyId, 64)) fail();
       if (f.sourceMemory !== undefined && f.sourceMemory !== null &&
         (!str(f.sourceMemory.id, 512) || !ms(f.sourceMemory.createdAtMs))) fail();
+      if (boundary === "read") {
+        // A stored body with invalid acceleration evidence is still a fact.
+        try {
+          checkedPreimageByteLengths(t);
+        } catch {
+          const { preimageByteLengths: _lengths, ...text } = t;
+          fact = { ...f, text };
+        }
+      } else {
+        const lengths = checkedPreimageByteLengths(t);
+        if (boundary === "write" && lengths) {
+          // Only the engine may record attestation at the storage boundary.
+          const { attested: _attested, ...preimageByteLengths } = lengths;
+          fact = { ...f, text: { ...t, preimageByteLengths } };
+        }
+      }
       break;
     }
     case "session":
@@ -177,8 +238,8 @@ export function factBody(fact) {
 
 /**
  * Canonical JSON that the incarnation hashes (ClockAndHash) before SuppressionStore.writeFact:
- * factBody without a text fact's `text.embedding`. Everything else in a text body is
- * deterministic for a given text and key; the stored fact keeps its original embedding.
+ * factBody without a text fact's embedding and preimage byte lengths. The store keeps
+ * these fields without making them part of the identity of the fact.
  * @param {import("./suppression-fact.mjs").SuppressionFact} fact
  */
 export function factIncarnationBody(fact) {
@@ -187,5 +248,6 @@ export function factIncarnationBody(fact) {
   const parsed = JSON.parse(body);
   if (parsed.kind !== "text" || !parsed.text || typeof parsed.text !== "object") return body;
   delete parsed.text.embedding;
+  delete parsed.text.preimageByteLengths;
   return JSON.stringify(parsed);
 }

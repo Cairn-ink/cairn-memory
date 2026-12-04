@@ -5,7 +5,7 @@ import type { MemoryAdapterOptions } from "./index.d.mts";
 import type { State, createUnitOfWork } from "./unit-of-work.mjs";
 
 export type StoredTopic = Topic & { title: string; sources: Array<{ memoryId: string; revision: Revision }> };
-export type Outcome = { revision: Revision; memberships: Map<string, bigint> };
+export type Outcome = { revision: Revision; memberships: Map<string, bigint>; reoffers?: number };
 export type CardOutcome = {
   contentHash: string;
   memberships: Map<string, bigint>;

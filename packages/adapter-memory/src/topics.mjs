@@ -1,7 +1,7 @@
 import {
-  CoreError, TOPIC_RETRYABLE_CODES, coalesceNewTopics, compareCatalogTopics, compareHostedTopicIds, compareHostedTopics,
+  CoreError, REOFFERS, TOPIC_RETRYABLE_CODES, coalesceNewTopics, compareCatalogTopics, compareHostedTopicIds, compareHostedTopics,
   compareSortKey, compareUnfiled, compareUtf8, hostedTopicListPage, hostedTopicMemberPage, isErrorCode,
-  memoryGuards, placementProposal, placementTopic, planTopicRegroup, readUnfiledCursor, titleKey, topicRegroupSnapshot, unfiledDigestInput, unfiledPage, uniqueIds,
+  memoryGuards, placementOfferState, placementProposal, placementTopic, planTopicRegroup, readUnfiledCursor, titleKey, topicRegroupSnapshot, unfiledDigestInput, unfiledPage, uniqueIds,
   validHostedTopicId,
 } from "@cairn-ink/core";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
@@ -13,7 +13,7 @@ import { dropMemoryPlacement } from "./unit-of-work.mjs";
 import { snapshotArray, validateCardId, validateLimit, validateMemoryId, validateTime, writeNamespace } from "./validation.mjs";
 
 /** @import {NewPlacementTopic, PlacementProposal} from "@cairn-ink/core" */
-/** @import {CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, Scope, StoredDocumentCardRecord, Topic, TopicPage, TopicRegroupProposal, TopicStore, Tx} from "@cairn-ink/core/ports" */
+/** @import {CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, Scope, StoredDocumentCardRecord, Topic, TopicCardPlacementGuard, TopicPage, TopicRegroupProposal, TopicStore, Tx} from "@cairn-ink/core/ports" */
 /** @import {DocumentCardMemoryState} from "@cairn-ink/core/routing" */
 /** @import {State} from "./unit-of-work.mjs" */
 /** @import {CardOutcome, Failure, Outcome, StoredTopic, TopicState} from "./topics.d.mts" */
@@ -112,6 +112,17 @@ function cardOutcomeStatus(outcome) {
   return outcome.status ?? (outcome.memberships.size ? "filed" : "unfiled");
 }
 
+/** @param {Outcome | undefined} outcome @param {number} revision */
+function memoryOfferState(outcome, revision) {
+  return outcome?.revision === revision ? outcome.reoffers ?? 0 : null;
+}
+
+/** @param {CardOutcome | undefined} outcome @param {string} contentHash */
+function cardOfferState(outcome, contentHash) {
+  if (outcome?.contentHash !== contentHash) return null;
+  if (cardOutcomeStatus(outcome) === "unfiled") return outcome.unfiled?.attempts ?? 0;
+}
+
 /** @param {TopicState} scoped @param {CardOutcome} outcome */
 function cardTopics(scoped, outcome) {
   return [...outcome.memberships.keys()].sort(compareUtf8)
@@ -168,6 +179,18 @@ function placementFields(value, allowed) {
   if (!value || typeof value !== "object" || Array.isArray(value) ||
       Object.keys(value).some((key) => !allowed.includes(key))) throw new CoreError("invalid_input");
   return value;
+}
+
+/** @param {readonly TopicCardPlacementGuard[]} input @param {Iterable<string>} cardIds */
+function snapshotCardGuards(input, cardIds) {
+  const ids = new Set(cardIds);
+  const guards = new Map(snapshotArray(input, { ...placementArrayOptions, maxLength: ids.size }).map(guard => {
+    const { cardId, contentHash, offerState } = placementFields(guard, ["cardId", "contentHash", "offerState"]);
+    if (!ids.delete(cardId) || typeof contentHash !== "string" || !contentHash) throw new CoreError("invalid_input");
+    return [cardId, { contentHash, offerState: placementOfferState(offerState) }];
+  }));
+  if (ids.size) throw new CoreError("invalid_input");
+  return guards;
 }
 
 /** @param {NewPlacementTopic} input */
@@ -360,7 +383,8 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
           const row = current(id);
           if (!row) continue;
           memoryCount++;
-          if (scoped?.outcomes.get(id)?.revision === row.revision) continue;
+          const outcome = scoped?.outcomes.get(id);
+          if (outcome?.revision === row.revision && !outcome.reoffers) continue;
           const failure = scoped?.failures.get(id);
           if (failure?.revision !== row.revision || failure.attempts < topicMaxAttempts) pending++;
         }
@@ -391,7 +415,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
       });
     },
 
-    async pending(tx, scope, { limit }) {
+    async pending(tx, scope, { limit, includeOfferState }) {
       return port.read(tx, scope, (getState) => {
         const namespace = writeNamespace(scope);
         validateLimit(limit);
@@ -404,20 +428,23 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         return [...(state.rows.get(namespace)?.values() ?? [])]
           .map(({ row }) => row)
           .filter(({ id, revision }) => {
-            if (!current(id) || scoped?.outcomes.get(id)?.revision === revision) return false;
+            const outcome = scoped?.outcomes.get(id);
+            if (!current(id) || (outcome?.revision === revision && !outcome.reoffers)) return false;
             const failure = scoped?.failures.get(id);
             return failure?.revision !== revision || mayRetry(failure, () => nowMs ??= now());
           })
           .sort((a, b) => compareSortKey(writeTime(a.createdAtMs).updatedAtUs, writeTime(b.createdAtMs).updatedAtUs) ||
             compareUtf8(a.id, b.id))
-          .slice(0, limit).map(({ id, revision }) => ({ memoryId: id, revision }));
+          .slice(0, limit).map(({ id, revision }) => ({ memoryId: id, revision,
+            ...(includeOfferState && { offerState: memoryOfferState(scoped?.outcomes.get(id), revision) }),
+          }));
       });
     },
 
     async pendingCards(tx, scope, query) {
       return port.read(tx, scope, async (getState) => {
         const namespace = writeNamespace(scope);
-        const { limit, cardIds, includeTitleSources } = query;
+        const { limit, cardIds, includeTitleSources, includeOfferState } = query;
         validateLimit(limit);
         if (limit > placementBatchLimit) throw new CoreError("invalid_input");
         if (!flags.documentCards) return [];
@@ -436,19 +463,21 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
             const outcome = scoped?.cardOutcomes.get(card.id);
             if (outcome?.contentHash === card.contentHash) {
               const { unfiled } = outcome;
-              return cardOutcomeStatus(outcome) === "unfiled" && (unfiled?.attempts ?? 0) < topicMaxAttempts &&
-                (nowMs ??= now()) - (unfiled?.placedAtMs ?? createdAtMs) >= topicRetryAfterMs
-                ? [{ card, createdAtMs, retry: 1 }] : [];
+              const attempts = unfiled?.attempts ?? 0;
+              return cardOutcomeStatus(outcome) === "unfiled" && attempts < topicMaxAttempts &&
+                (attempts <= REOFFERS || (nowMs ??= now()) - (unfiled?.placedAtMs ?? createdAtMs) >= topicRetryAfterMs)
+                ? [{ card, createdAtMs, retry: 1, offerState: attempts }] : [];
             }
-            return [{ card, createdAtMs, retry: 0 }];
+            return [{ card, createdAtMs, retry: 0, offerState: null }];
           })
           .sort((a, b) => a.retry - b.retry || a.createdAtMs - b.createdAtMs || compareUtf8(a.card.id, b.card.id));
         const pending = [];
         const check = cardVisibilityForScope(tx, state, selection);
-        for (const { card } of candidates) {
+        for (const { card, offerState } of candidates) {
           if (pending.length >= limit) break;
           if (hasReplacedCitation(state, card) && !await check(card)) continue;
           pending.push({ cardId: card.id, contentHash: card.contentHash,
+            ...(includeOfferState && { offerState }),
             ...(includeTitleSources && { titleSources: cardTitleSources(card, current) }) });
         }
         return pending;
@@ -528,8 +557,13 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
           }
 
           const previous = state.topics.get(namespace);
-          const { created, topicIds } = planTopics(state, namespace, items, guards);
-          const placed = items.map((item) => ({ memoryId: item.memoryId, topicIds: topicIds(item) }));
+          const stale = new Set(guards.filter(({ memoryId, revision, offerState }) =>
+            offerState !== undefined && memoryOfferState(previous?.outcomes.get(memoryId), revision) !== offerState)
+            .map(({ memoryId }) => memoryId));
+          if (stale.size === items.length) throw new CoreError("revision_conflict");
+          const fresh = items.filter(({ memoryId }) => !stale.has(memoryId));
+          const { created, topicIds } = planTopics(state, namespace, fresh, guards.filter(({ memoryId }) => !stale.has(memoryId)));
+          const placed = fresh.map((item) => ({ memoryId: item.memoryId, topicIds: topicIds(item) }));
 
           let changed = created.length > 0;
           /** @type {bigint | undefined} */
@@ -547,7 +581,9 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
           for (const { memoryId, topicIds } of placed) {
             const revision = /** @type {number} */ (revisions.get(memoryId));
             const before = previous?.outcomes.get(memoryId);
-            if (before?.revision === revision && before.memberships.size === topicIds.length &&
+            const sameRevision = before?.revision === revision;
+            const remaining = sameRevision ? before.reoffers ?? 0 : 0;
+            if (sameRevision && !remaining && before.memberships.size === topicIds.length &&
                 topicIds.every((id) => before.memberships.has(id))) continue;
 
             const memberships = new Map();
@@ -556,7 +592,8 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
               memberships.set(id, previousTime ?? readPlacementTime());
             }
             if (topicIds.length || (before?.revision === revision && before.memberships.size)) changed = true;
-            updates.set(memoryId, { revision, memberships });
+            const reoffers = topicIds.length ? 0 : sameRevision ? Math.max(0, remaining - 1) : REOFFERS;
+            updates.set(memoryId, { revision, memberships, ...(reoffers > 0 && { reoffers }) });
           }
 
           if (changed || updates.size) {
@@ -566,25 +603,29 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
             if (changed) markDirty();
             else run.stateWritten = true;
           }
-          return { placed, createdTopics: created.map(topic) };
+          return { placed, createdTopics: created.map(topic),
+            ...(stale.size && { stale: [...stale].map(memoryId => ({ memoryId, code: /** @type {const} */ ("revision_conflict") })) }) };
         };
       });
     },
 
-    async markFailed(tx, scope, memoryIds, code) {
+    async markFailed(tx, scope, memoryIds, code, observed) {
       return port.write(tx, scope, "conditional", () => {
         const namespace = writeNamespace(scope);
-        if (!isErrorCode(code)) throw new CoreError("invalid_input");
-        const ids = snapshotArray(memoryIds);
-        if (ids.some((id) => typeof id !== "string" || !id)) throw new CoreError("invalid_input");
+        const ids = [...failureIds(memoryIds, code)];
+        const guards = observed && new Map(memoryGuards(snapshotArray(observed, { maxLength: ids.length }), ids)
+          .map(guard => [guard.memoryId, guard]));
         return (getState, _markDirty, run) => {
           const state = getState();
           const { current } = view(state, tx.owner, namespace);
           /** @type {number | undefined} */
           let failedAtMs;
-          for (const id of new Set(ids)) {
+          for (const id of ids) {
             const row = current(id);
             if (!row) continue;
+            const guard = guards?.get(id);
+            if (guard && (guard.revision !== row.revision || (guard.offerState !== undefined &&
+                memoryOfferState(state.topics.get(namespace)?.outcomes.get(id), row.revision) !== guard.offerState))) continue;
             const { failures } = ensureTopicState(state, namespace);
             const previous = failures.get(id);
             const attempts = previous?.revision === row.revision ? previous.attempts + 1 : 1;
@@ -610,34 +651,36 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         if (!items.length || ids.size !== items.length) throw new CoreError("invalid_input");
         const indexRevision = basedOn?.indexRevision;
         if (!Number.isSafeInteger(indexRevision) || indexRevision < 0) throw new CoreError("invalid_input");
-        const guards = snapshotArray(basedOn.cards, { ...placementArrayOptions, maxLength: ids.size }).map((guard) => {
-          const { cardId, contentHash } = placementFields(guard, ["cardId", "contentHash"]);
-          if (!ids.delete(cardId) || typeof contentHash !== "string" || !contentHash) throw new CoreError("invalid_input");
-          return /** @type {const} */ ([cardId, contentHash]);
-        });
-        if (ids.size) throw new CoreError("invalid_input");
-        const hashes = new Map(guards);
+        const guards = snapshotCardGuards(basedOn.cards, ids);
         return async (getState, markDirty, run) => {
           const state = getState();
           if (indexRevision !== state.indexRevision) throw new CoreError("topic_index_moved");
           const previous = state.topics.get(namespace);
           const { current, topic } = view(state, tx.owner, namespace);
           const check = cardVisibilityForScope(tx, state, selection);
-          const opensTopics = items.some(({ newL1 }) => newL1);
+          const stale = new Set();
+          const cards = [];
+          for (const [id, { contentHash, offerState }] of guards) {
+            const outcome = previous?.cardOutcomes.get(id);
+            if (outcome?.contentHash === contentHash && outcome.status === "dropped") throw new CoreError("revision_conflict");
+            const card = await visibleCardAt(tx, state, selection, id, contentHash, current, check);
+            if (!card) throw new CoreError("revision_conflict");
+            if (offerState !== undefined && cardOfferState(outcome, contentHash) !== offerState) stale.add(id);
+            else cards.push(card);
+          }
+          if (stale.size === items.length) throw new CoreError("revision_conflict");
+          const fresh = items.filter(({ cardId }) => !stale.has(cardId));
           /** @type {Map<string, StoredTopic["sources"][number]>} */
           const sources = new Map();
-          for (const [id, hash] of hashes) {
-            const outcome = previous?.cardOutcomes.get(id);
-            if (outcome?.contentHash === hash && outcome.status === "dropped") throw new CoreError("revision_conflict");
-            const card = await visibleCardAt(tx, state, selection, id, hash, current, check);
-            if (!card) throw new CoreError("revision_conflict");
-            if (!opensTopics) continue;
-            const live = cardTitleSources(card, current);
-            if (!live.length) throw new CoreError("revision_conflict");
-            for (const { id: memoryId, revision } of live) sources.set(memoryId, { memoryId, revision });
+          if (fresh.some(({ newL1 }) => newL1)) {
+            for (const card of cards) {
+              const live = cardTitleSources(card, current);
+              if (!live.length) throw new CoreError("revision_conflict");
+              for (const { id: memoryId, revision } of live) sources.set(memoryId, { memoryId, revision });
+            }
           }
-          const { created, topicIds } = planTopics(state, namespace, items, [...sources.values()]);
-          const placed = items.map((item) => ({ cardId: item.cardId, topicIds: topicIds(item) }));
+          const { created, topicIds } = planTopics(state, namespace, fresh, [...sources.values()]);
+          const placed = fresh.map((item) => ({ cardId: item.cardId, topicIds: topicIds(item) }));
 
           /** @type {Map<string, CardOutcome>} */
           const updates = new Map();
@@ -652,7 +695,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
             return ms;
           };
           for (const { cardId, topicIds } of placed) {
-            const contentHash = /** @type {string} */ (hashes.get(cardId));
+            const { contentHash } = /** @type {NonNullable<ReturnType<typeof guards.get>>} */ (guards.get(cardId));
             const outcome = previous?.cardOutcomes.get(cardId);
             const before = outcome?.contentHash === contentHash ? outcome : undefined;
             const existing = before?.memberships;
@@ -677,15 +720,17 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
             if (changed) markDirty();
             else run.stateWritten = true;
           }
-          return { placed, createdTopics: created.map(topic) };
+          return { placed, createdTopics: created.map(topic),
+            ...(stale.size && { stale: [...stale].map(cardId => ({ cardId, code: /** @type {const} */ ("revision_conflict") })) }) };
         };
       });
     },
 
-    async markCardsFailed(tx, scope, cardIds, code) {
+    async markCardsFailed(tx, scope, cardIds, code, observed) {
       return port.write(tx, scope, "conditional", () => {
         const namespace = writeNamespace(scope);
         const ids = failureIds(cardIds, code);
+        const guards = observed && snapshotCardGuards(observed, ids);
         return (getState, _markDirty, run) => {
           const state = getState();
           const cards = state.documentCards.get(namespace);
@@ -695,9 +740,12 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
             const card = cards?.get(id)?.card;
             if (!card) continue;
             const { contentHash } = card;
-            const { cardOutcomes, cardFailures } = ensureTopicState(state, namespace);
-            const outcome = cardOutcomes.get(id);
+            const outcome = state.topics.get(namespace)?.cardOutcomes.get(id);
+            const guard = guards?.get(id);
+            if (guard && (guard.contentHash !== contentHash ||
+                (guard.offerState !== undefined && cardOfferState(outcome, contentHash) !== guard.offerState))) continue;
             if (outcome?.contentHash === contentHash && cardOutcomeStatus(outcome) !== "unfiled") continue;
+            const { cardFailures } = ensureTopicState(state, namespace);
             const previous = cardFailures.get(id);
             const attempts = previous?.contentHash === contentHash ? previous.attempts + 1 : 1;
             cardFailures.set(id, { contentHash, code, attempts, failedAtMs: failedAtMs ??= now() });

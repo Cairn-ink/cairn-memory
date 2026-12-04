@@ -12,7 +12,13 @@ export interface Topic {
   parentIds: string[];
 }
 
-interface MemoryGuard {
+/** Null represents the first offer. A number records remaining memory offers or completed unfiled
+ * card attempts. Omit the state when the store or caller does not participate in offer guarding. */
+interface TopicOfferGuard {
+  offerState?: number | null;
+}
+
+export interface TopicMemoryGuard extends TopicOfferGuard {
   memoryId: string;
   revision: Revision;
 }
@@ -23,7 +29,9 @@ export interface TopicCardGuard {
   contentHash: string;
 }
 
-interface PendingTopicCard extends TopicCardGuard {
+export interface TopicCardPlacementGuard extends TopicCardGuard, TopicOfferGuard {}
+
+interface PendingTopicCard extends TopicCardPlacementGuard {
   /** The card's current title sources, using the same predicate as apply. */
   titleSources?: ReadonlyArray<{ id: string; revision: Revision }>;
 }
@@ -99,10 +107,11 @@ export interface TopicStore {
    * then descending UTF-8 id. A change to the index revision or visible set throws cursor_stale.
    * Malformed cursors or cursors for another owner or view throw invalid_cursor. */
   unfiled?(tx: Tx, scope: Scope, query: TopicPage): Promise<UnfiledTopicPage>;
-  /** Oldest current memories at their revision with no placement outcome and either no failure or
-   * an eligible failure. Codes of kind retryable and model_timeout share the host's retry delay
-   * and attempt cap. The defaults are a 1-hour delay and 3 failed attempts. Limit 1–5. */
-  pending(tx: Tx, scope: Scope, query: { limit: number }): Promise<MemoryGuard[]>;
+  /** Oldest current memories due for placement, including an eligible re-offer of an unfiled outcome.
+   * Codes of kind retryable and model_timeout share the host's retry delay and attempt cap.
+   * The defaults are a 1-hour delay and 3 failed attempts. Limit 1–5.
+   * Include offer state for guarded writes when requested and supported. */
+  pending(tx: Tx, scope: Scope, query: { limit: number; includeOfferState?: boolean }): Promise<TopicMemoryGuard[]>;
   /** Includes empty topics. A change to the owner's index revision invalidates earlier cursors. */
   catalog(tx: Tx, scope: Scope, query: TopicPage): Promise<{
     items: Topic[];
@@ -113,12 +122,15 @@ export interface TopicStore {
   /**
    * Replaces memberships atomically and records unfiled outcomes at the guarded revision.
    * A stale index fails with topic_index_moved. A stale memory revision fails with revision_conflict.
-   * Each new topic binds its title to every memory id and guarded revision in `basedOn.memoryRevisions`.
+   * A changed offer state omits that memory from the write and reports it in stale.
+   * If every offer is stale, the call fails with revision_conflict.
+   * Each new topic binds its title to the memory ids and revisions that pass the guards.
    */
-  applyPlacement(tx: Tx, scope: Scope, basedOn: { memoryRevisions: MemoryGuard[]; indexRevision: number },
+  applyPlacement(tx: Tx, scope: Scope, basedOn: { memoryRevisions: TopicMemoryGuard[]; indexRevision: number },
     proposal: PlacementProposal): Promise<{
       placed: Array<{ memoryId: string; topicIds: string[] }>;
       createdTopics: Topic[];
+      stale?: Array<{ memoryId: string; code: "revision_conflict" }>;
     }>;
   /** Reads the entire scoped map, with current member counts and visible L1 title evidence. */
   regroupSnapshot?(tx: Tx, scope: Scope): Promise<TopicRegroupSnapshot>;
@@ -128,27 +140,36 @@ export interface TopicStore {
    * A no-op leaves the index revision unchanged. */
   applyRegroup?(tx: Tx, scope: Scope, indexRevision: Revision, proposal: TopicRegroupProposal): Promise<TopicRegroupCounts>;
   /** Records the original failure code at each memory's current revision, even if the index has moved.
-   * The batch leaves items pending without a receipt when its freshness check or apply detects a moved index. */
-  markFailed(tx: Tx, scope: Scope, memoryIds: readonly string[], code: ErrorCode): Promise<void>;
+   * The batch leaves items pending without a receipt when its freshness check or apply detects a moved index.
+   * Supplied guards identify the same memories and skip any changed revision or observed offer state. */
+  markFailed(tx: Tx, scope: Scope, memoryIds: readonly string[], code: ErrorCode,
+    guards?: readonly TopicMemoryGuard[]): Promise<void>;
   /** Oldest unhidden, untombstoned cards in this exact scope with no outcome at their content hash.
    * All linked source memories must be current at their recorded revisions.
    * A stale card is not placed until it is re-routed.
    * Uses the same retry delay and cap as pending. Eligible unfiled retries follow new and failed cards.
    * Limit 1–5. Returns [] without documentCards. Restrict to cardIds before applying the limit
-   * when rechecking a batch. Include title-source evidence only when requested. */
+   * when rechecking a batch. Include title-source evidence and offer state only when requested. */
   pendingCards(tx: Tx, scope: Scope, query: {
-    limit: number; cardIds?: readonly string[]; includeTitleSources?: boolean;
+    limit: number; cardIds?: readonly string[]; includeTitleSources?: boolean; includeOfferState?: boolean;
   }): Promise<PendingTopicCard[]>;
   /** Atomically creates proposed topics and replaces memberships at the guarded hashes.
    * A stale index fails with topic_index_moved.
    * An invisible card, changed hash, or parent outside the scope's existing L1 topics fails with revision_conflict.
-   * Reapplying identical filed memberships is idempotent. An unfiled outcome alone does not advance
-   * the index. Topic creation and membership changes advance it once. */
-  applyCardPlacement(tx: Tx, scope: Scope, basedOn: { cards: TopicCardGuard[]; indexRevision: number },
-    proposal: CardPlacementProposal): Promise<{ placed: Array<{ cardId: string; topicIds: string[] }>; createdTopics: Topic[] }>;
+   * Changed offers are handled like applyPlacement. Reapplying identical filed memberships is
+   * idempotent. An unfiled outcome alone does not advance the index. Topic creation and membership
+   * changes advance it once. */
+  applyCardPlacement(tx: Tx, scope: Scope, basedOn: { cards: TopicCardPlacementGuard[]; indexRevision: number },
+    proposal: CardPlacementProposal): Promise<{
+      placed: Array<{ cardId: string; topicIds: string[] }>;
+      createdTopics: Topic[];
+      stale?: Array<{ cardId: string; code: "revision_conflict" }>;
+    }>;
   /** Records the original code at each card's current hash using the same index-move and retry rules as markFailed.
+   * Supplied guards identify the same cards and skip any changed hash or observed offer state.
    * When the receipt check excludes a source, source_excluded takes precedence for the excluded card. */
-  markCardsFailed(tx: Tx, scope: Scope, cardIds: readonly string[], code: ErrorCode): Promise<void>;
+  markCardsFailed(tx: Tx, scope: Scope, cardIds: readonly string[], code: ErrorCode,
+    guards?: readonly TopicCardPlacementGuard[]): Promise<void>;
   /** Returns memberships only while the card and its sources are visible at their recorded versions. */
   forCard(tx: Tx, scope: Scope, cardId: string): Promise<string[]>;
   /**

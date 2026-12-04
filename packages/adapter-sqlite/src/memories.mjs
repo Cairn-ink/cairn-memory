@@ -229,7 +229,10 @@ export function createMemoryStore(port, hashSession, index, scrubTitles, purgeCa
     receiptSourcesForForget(tx, scope, id) {
       return port(tx, scope?.owner, { write: true, pauseLock: true }, db => {
         validateId(id);
-        return receiptSourceAddresses(db, scope, id, hashSession);
+        const withdrawn = readEntry(db, scope, id)?.withdrawnRawSpans ?? [];
+        return [...receiptSourceAddresses(db, scope, id, hashSession),
+          ...withdrawn.map(({ client, sessionId, messageId }) => ({ client, sessionId, messageId,
+            sessionKeyHash: hashSession(scope, client, sessionId), messageKey: messageId }))];
       });
     },
 
@@ -258,9 +261,11 @@ export function createMemoryStore(port, hashSession, index, scrubTitles, purgeCa
         if (candidates.some(other => other.row.id !== id && !policy.hides(other))) throw new CoreError("memory_conflict");
         const revision = row.revision + 1;
         const textVersions = recordTextReplacement(db, tx, entry, policy.facts);
+        const withdrawnRawSpans = evidence === null ? entry.withdrawnRawSpans : undefined;
         db.prepare(`UPDATE cairn_memories SET revision = ?, updated_at_us = ?, text_hash = ?, legacy_hash = ?, body = ?
           WHERE ${LIVE_SCOPE} AND id = ?`)
-          .run(revision, updatedAtUs, textHash, legacyHash, JSON.stringify({ ...body, textVersions }), ...scopeKey(scope), id);
+          .run(revision, updatedAtUs, textHash, legacyHash,
+            JSON.stringify({ ...body, textVersions, withdrawnRawSpans }), ...scopeKey(scope), id);
         clearProceduralTag(db, scope, id);
         if (evidence !== null) {
           recordReceiptWithdrawals?.(db, scope, id);

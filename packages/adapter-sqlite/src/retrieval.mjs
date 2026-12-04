@@ -6,7 +6,7 @@ import { invalidInput, ownerKey, scopeKey } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
 import { scheduleVectorWarmup } from "./uow.mjs";
 
-/** @import { ContextReadStore, HydratedItem, ItemRef, MemoryRow, Namespace, RetrievalScope, StorageAdapter, UnitOfWork, VectorCandidates, VectorRow } from "@cairn-ink/core/ports" */
+/** @import { CallOptions, ContextReadStore, HydratedItem, ItemRef, MemoryRow, Namespace, RetrievalScope, StorageAdapter, UnitOfWork, VectorCandidates, VectorRow } from "@cairn-ink/core/ports" */
 /** @import { Entry } from "./memory-rows.mjs" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @import { SessionHasher } from "./suppressions.mjs" */
@@ -340,11 +340,13 @@ export function createVectorCache(uow, port, hashSession, now) {
   const scratch = new Float64Array(2048);
   /** @type {CacheGeneration | undefined} */
   let generation;
+  let latestEpoch = 0n;
+  let startupFill = true;
   let scheduled = false;
   let closed = false;
 
-  /** @param {Connection} db @param {CacheGeneration} current @param {number} stopAt */
-  function fill(db, current, stopAt) {
+  /** @param {Connection} db @param {CacheGeneration} current @param {() => boolean} stopped */
+  function fill(db, current, stopped) {
     const cursor = current.cursor;
     const rows = db.prepare(`SELECT owner_id, namespace_key, id, revision, ${vectorJsonColumns} FROM cairn_memories
       WHERE deleted = 0 AND historical = 0 ${cursor ? "AND (owner_id, namespace_key, id) > (?, ?, ?)" : ""}
@@ -390,9 +392,19 @@ export function createVectorCache(uow, port, hashSession, now) {
         if (!entries) current.scopes.set(currentKey, entries = new Map());
         entries.set(id, slot);
       }
-      if (now() >= stopAt) return;
+      if (stopped()) return;
     }
     if (examined < warmBatchSize) current.status = "ready";
+  }
+
+  /** @param {Connection} db */
+  function generationFor(db) {
+    const epoch = vectorCacheEpoch(db);
+    // Keep the high-water mark even when a commit discarded the generation.
+    if (epoch < latestEpoch) return;
+    latestEpoch = epoch;
+    if (generation?.epoch !== epoch) generation = emptyGeneration(epoch);
+    return generation;
   }
 
   function schedule() {
@@ -402,16 +414,20 @@ export function createVectorCache(uow, port, hashSession, now) {
   }
 
   async function step() {
+    /** @type {CacheGeneration | undefined} */
+    let current;
     try {
       if (closed || (generation && generation.status !== "building")) return;
       await uow.run(warmOwner, { readOnly: true }, tx => port(tx, warmOwner, { cachedStatements: true }, db => {
-        const epoch = vectorCacheEpoch(db);
-        if (!generation || generation.epoch !== epoch) generation = emptyGeneration(epoch);
-        fill(db, generation, now() + warmSliceMs);
+        current = generationFor(db);
+        if (current?.status === "building") {
+          const stopAt = now() + warmSliceMs;
+          fill(db, current, () => now() >= stopAt);
+        }
       }));
     } catch {
       // A failed warm-up is incomplete. A later visibility change starts a new generation.
-      generation = undefined;
+      if (generation === current) generation = undefined;
       return;
     } finally {
       scheduled = false;
@@ -419,9 +435,12 @@ export function createVectorCache(uow, port, hashSession, now) {
     if (!generation || generation.status === "building") schedule();
   }
 
-  function invalidate() {
-    generation = undefined;
-    schedule();
+  /** @param {bigint} epoch @param {CacheGeneration} [next] */
+  function publishCommitted(epoch, next) {
+    latestEpoch = epoch;
+    startupFill = false;
+    generation = next;
+    if (!next) schedule();
   }
 
   /**
@@ -441,13 +460,13 @@ export function createVectorCache(uow, port, hashSession, now) {
       const count = Number(footprint?.rows);
       if (count <= smallCommitRows && Number(footprint?.bytes) <= smallCommitBytes) {
         const next = emptyGeneration(epoch, count);
-        fill(db, next, Infinity);
-        if (next.status === "ready") return () => { generation = next; };
+        fill(db, next, () => false);
+        if (next.status === "ready") return () => publishCommitted(epoch, next);
       }
     } catch {
       // A cache preparation failure leaves committed storage authoritative.
     }
-    return invalidate;
+    return () => publishCommitted(epoch);
   }
 
   return {
@@ -464,8 +483,26 @@ export function createVectorCache(uow, port, hashSession, now) {
       if (epoch === generation.epoch && generation.status === "ready") return generation;
       // A later external commit requires a new generation. An older snapshot
       // or a transaction's own uncommitted writes cannot invalidate it.
-      if (readOnly && epoch > generation.epoch) invalidate();
+      if (readOnly && epoch > generation.epoch) publishCommitted(epoch);
       return undefined;
+    },
+    /** @param {Connection} db @param {CallOptions} options @param {() => number} monotonicMs */
+    completeStartup(db, options, monotonicMs) {
+      if (!startupFill || closed || (generation && generation.status !== "building")) return;
+      const started = monotonicMs();
+      const allowance = Math.min(250, Math.max(0, (options.deadlineAtMs ?? Infinity) - started) / 3);
+      const stopped = contextDeadline({ ...options, deadlineAtMs: started + allowance }, monotonicMs);
+      if (stopped()) return;
+      const current = generationFor(db);
+      if (!current) return;
+      startupFill = false;
+      try {
+        while (current.status === "building" && !stopped()) fill(db, current, stopped);
+      } catch (error) {
+        generation = undefined;
+        throw error;
+      }
+      if (current.status === "ready") return current;
     },
   };
 }
@@ -481,7 +518,7 @@ export function createMemoryVectorProbe(port, cache, monotonicMs) {
     return port(tx, owner, {}, db => {
       const selection = readSet(tx.owner, { owner, namespaces });
       validateLimit(depth);
-      const generation = cache?.read(db, tx.readOnly);
+      const generation = cache?.read(db, tx.readOnly) ?? cache?.completeStartup(db, options, monotonicMs);
       const modelId = generation?.models.get(model);
       if (!generation || modelId === undefined) return false;
       let eligible = 0;
@@ -521,9 +558,10 @@ export function keepBest(heap, item, depth, order) {
   }
 }
 
-/** @param {Connection} db @param {Entry} entry @param {SessionHasher} [lineageHash] @returns {HydratedItem} */
-function hydrateRow(db, { row }, lineageHash) {
-  const receipts = receiptSourceAddresses(db, row.scope, row.id, lineageHash);
+/** @param {Connection} db @param {Entry} entry @param {ReadonlySet<string>} denials
+ * @param {SessionHasher} [lineageHash] @returns {HydratedItem} */
+function hydrateRow(db, { row }, denials, lineageHash) {
+  const receipts = receiptSourceAddresses(db, row.scope, row.id, lineageHash, denials);
   let firstMs = null;
   let lastMs = null;
   for (const { occurredAtMs } of receipts) {
@@ -536,11 +574,11 @@ function hydrateRow(db, { row }, lineageHash) {
 
 /** @param {Port} port @param {SessionHasher} hashSession @param {string} storeKey
  * @param {ReturnType<typeof import("./raw-read.mjs").createRawReads>["visibleRawRows"]} visibleRawRows
- * @param {ReturnType<typeof createVectorCache> | undefined} cache @param {() => number} now
+ * @param {ReturnType<typeof createVectorCache> | undefined} cache @param {() => number} now @param {() => number} monotonicMs
  * @param {(tx: import("@cairn-ink/core/ports").Tx, scope: RetrievalScope, refs: readonly ItemRef[]) => Promise<ItemRef[]>} [visibleCardRefs]
  * @returns {Pick<StorageAdapter, "lexical" | "vector" | "fence" | "snapshot" | "hydrate" | "recent">}
  */
-export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows, cache, now, visibleCardRefs) {
+export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows, cache, now, monotonicMs, visibleCardRefs) {
   const stateToken = createSnapshotToken(storeKey);
   const memoryStateToken = createSnapshotToken(storeKey, true);
 
@@ -594,13 +632,13 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
         policy = scopedSuppression(db, scope, hashSession);
         policies.set(namespace, policy);
       }
-      if (!policy.hides(entry)) yield entry;
+      if (!policy.hides(entry)) yield { entry, policy };
     }
   }
 
   /** @type {VectorCandidates} */
   const vector = {
-    vector(tx, scope, query, model, depth) {
+    vector(tx, scope, query, model, depth, options = {}) {
       return port(tx, scope?.owner, {}, db => {
         const selection = readSet(tx.owner, scope);
         validateLimit(depth);
@@ -608,7 +646,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
         const values = Array.from(new Float32Array(query));
         const scale = vectorScale(values);
         if (!Number.isFinite(scale)) invalidInput();
-        const snapshot = cache?.read(db, tx.readOnly);
+        const snapshot = cache?.read(db, tx.readOnly) ?? (tx.readOnly ? cache?.completeStartup(db, options, monotonicMs) : undefined);
         if (!snapshot) return incompleteVector();
         const generation = snapshot;
         const modelId = generation.models.get(model);
@@ -710,7 +748,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
         const { selection, references, visible, raw } = await port(tx, scope?.owner, {}, db => {
           const selection = readSet(tx.owner, scope);
           const references = copyArray(refs);
-          const visible = Array.from(visibleRefs(db, selection, references, intent === "read"), ({ row }) => memoryRef(row));
+          const visible = Array.from(visibleRefs(db, selection, references, intent === "read"), ({ entry }) => memoryRef(entry.row));
           const raw = visibleRawRows(db, selection, references).map(({ ref: { type, id, namespace } }) => ({ type, id, namespace }));
           return { selection, references, visible, raw };
         });
@@ -732,7 +770,8 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
           const selection = readSet(tx.owner, scope);
           if (intent !== "recall" && intent !== "read" && intent !== "export") invalidInput();
           const lineageHash = visibleCardRefs && intent === "read" && !tx.readOnly ? hashSession : undefined;
-          return Array.from(visibleRefs(db, selection, refs, intent !== "recall"), entry => hydrateRow(db, entry, lineageHash));
+          return Array.from(visibleRefs(db, selection, refs, intent !== "recall"),
+            ({ entry, policy }) => hydrateRow(db, entry, policy.legacy, lineageHash));
         });
       },
     },

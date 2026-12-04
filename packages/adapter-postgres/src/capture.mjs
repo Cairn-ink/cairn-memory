@@ -8,7 +8,7 @@ import { pauseLockedWrite } from "./capture-lock.mjs";
 import { createCaptureProofs, filterSources, hasRawFence } from "./capture-source.mjs";
 import { hostCaptureEffects } from "./host-write-context.mjs";
 import { copyReceipts, guardOwner, inputText, namespaceKey } from "./memory-input.mjs";
-import { canonicalReceiptId, decodeReceipts, memoryReceiptsSql } from "./memory-rows.mjs";
+import { canonicalReceiptId, decodeReceipts, FORGOTTEN_MESSAGE_IDS, memoryReceiptsSql } from "./memory-rows.mjs";
 import { createPostgresMemoryStore } from "./memory-store.mjs";
 import { conversationSessions } from "./raw-session.mjs";
 import { assertReceiptSource } from "./receipt-source.mjs";
@@ -130,9 +130,7 @@ export async function terminateDirectClaims(query, owner, { client, sessionId })
  * @param {CaptureMessage[]} batch */
 export async function blankForgottenMessages(query, { scope, client, sessionId }, batch) {
   const ids = batch.map(({ id }) => id).filter(pgText);
-  const { rows } = await query(`SELECT DISTINCT message_id FROM core_memory_receipts
-    WHERE user_id = $1 AND client = $2 AND session_id = $3 AND forgotten_at IS NOT NULL AND message_id = ANY($4::text[])`,
-  [scope.owner, client, sessionId, ids]);
+  const { rows } = await query(FORGOTTEN_MESSAGE_IDS, [scope.owner, client, sessionId, ids]);
   const forgotten = new Set(rows.map(({ message_id }) => message_id));
   for (const message of batch) {
     if (forgotten.has(message.id)) message.content = "";

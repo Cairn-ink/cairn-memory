@@ -37,13 +37,31 @@ function snapshot(input,options) {
     state:budget(settings(options.limits),options.signal) };
 }
 
-async function verifySource(read,binding,key,state,expected) {
+async function readSourceIdentity(read,binding,key,state,requireDelimiter = false) {
   const check = keyed(key,'source',binding);
   for (let at=binding.range.start;at<binding.range.end;) {
-    const bytes = await read(at,Math.min(state.limits.bufferBytes,binding.range.end-at)); check.update(bytes); at += bytes.length;
+    const bytes = await read(at,Math.min(state.limits.bufferBytes,binding.range.end-at)); at += bytes.length;
+    if (requireDelimiter && bytes.indexOf(10) !== (at===binding.range.end ? bytes.length-1 : -1))
+      refuse('raw_source_changed');
+    check.update(bytes);
   }
-  if (expected!==check.digest('hex')) refuse('raw_source_changed');
+  return check.digest('hex');
+}
+
+async function verifySource(read,binding,key,state,expected) {
+  if (expected!==await readSourceIdentity(read,binding,key,state)) refuse('raw_source_changed');
   state.check();
+}
+
+// Commit to one whole JSONL record without parsing its contents.
+export async function rawRecordSourceIdentity(input,options) {
+  const { source,binding,key,state } = snapshot(input,options);
+  try {
+    const expected = await readSourceIdentity(sourceReader(source,state),binding,key,state,true);
+    state.check(); return expected;
+  }
+  catch (error) { sourceFailure(error); }
+  finally { key.fill(0); }
 }
 
 // Recheck the exact canonical source binding without reparsing or retaining

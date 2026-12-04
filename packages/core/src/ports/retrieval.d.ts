@@ -41,7 +41,7 @@ export interface LexicalCandidates {
 
 export interface VectorCandidates {
   /** coverage.complete must be true for core to use semantic ranking; otherwise core falls back to lexical. */
-  vector(tx: Tx, scope: RetrievalScope, query: Float32Array, model: string, depth: number): Promise<{
+  vector(tx: Tx, scope: RetrievalScope, query: Float32Array, model: string, depth: number, options?: CallOptions): Promise<{
     rows: VectorRow[];
     coverage: {
       eligible: number;

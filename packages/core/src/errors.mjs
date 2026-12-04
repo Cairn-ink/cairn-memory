@@ -49,6 +49,7 @@ export const ERROR_CODES = Object.freeze({
   storage_busy: "retryable",
   storage_error: "retryable",
   provider_error: "retryable",
+  forget_key_unavailable: "retryable",
   embedding_failed: "retryable",
   lineage_closure_limit: "limit",
   response_too_large: "limit",

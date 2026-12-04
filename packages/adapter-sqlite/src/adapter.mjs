@@ -114,7 +114,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     name: "sqlite",
     capabilities: flags,
     uow: { run: index.run },
-    capture: createCapturePorts(port, hashSessionKey, index, lineage, now, migratedRaw, captureControls, preserveArrivalRefusal),
+    capture: createCapturePorts(port, hashSessionKey, index, lineage, receiptReadSafety, now, migratedRaw, captureControls, preserveArrivalRefusal),
     memories: createMemoryStore(port, hashSessionKey, index, scrubTitles, cards.purgeErasedMemory,
       cardVisibility.recordReceiptWithdrawals, eraseWithheldSourceVectors),
     ...(placement && { placement }),
@@ -137,7 +137,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
           reconcileRawInventory(db, readSet, contextEpochs(db, readSet), sessionHashKey, contextDeadline(options, monotonicMs), true)));
       },
     }),
-    ...createRetrievalPorts(port, hashSessionKey, sessionHashKey, visibleRawRows, vectorCache, vectorClock,
+    ...createRetrievalPorts(port, hashSessionKey, sessionHashKey, visibleRawRows, vectorCache, vectorClock, monotonicMs,
       loadCards && ((tx, selection, refs) => visibleCardRefs(loadCards, tx, selection, refs))),
     raw: { ...raw, ...reads },
     spanLineage: createSpanLineage(port, hashSessionKey),
