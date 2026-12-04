@@ -505,7 +505,7 @@ async function setupLocal(options, selection, detection, context, { requireAbsen
     }
     // Keep the setup journal until capture orchestration is durable too.
     const capture = await configureCapture(root, descriptor, descriptor.operation.clients, { ...context, onChild: updateChild },
-      { enabled: options.noCapture ? false : undefined });
+      { enabled: options.noCapture ? false : undefined, privacyShown: true });
     descriptor.state = 'installed'; descriptor.operation = null; await writeDescriptor(root, descriptor);
     return finishCaptureSetup(capture, context) || (manual ? 1 : 0);
   });
