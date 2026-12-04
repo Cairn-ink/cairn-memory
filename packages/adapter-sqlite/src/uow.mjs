@@ -8,10 +8,12 @@ import { CoreError } from "@cairn-ink/core";
 import { isNativeSqliteError, toSqliteError } from "./errors.mjs";
 import { assertMigrationComplete, assertServingFilename } from "./migrate/guard.mjs";
 import { sqlitePortScope } from "./port-scope.mjs";
+import { attachReadMemo } from "./read-memo.mjs";
 import { vectorCacheEpoch } from "./retrieval-snapshot.mjs";
 
 /** @import { OwnerId, Tx, UnitOfWork } from "@cairn-ink/core/ports" */
 /** @typedef {{ db: DatabaseSync, pauseLock: boolean, failure?: CoreError, transactionEnded?: boolean, executing?: boolean,
+ * memo?: import("./read-memo.mjs").ReadMemo,
  * arrivalRefusal?: (db: PortConnection) => void }} LiveRun */
 /** @typedef {ReturnType<typeof sqlitePortScope>["connection"]} PortConnection */
 
@@ -149,7 +151,7 @@ function openUnitOfWork(filename, migration) {
   /** @type {Set<Promise<unknown>>} */
   const pending = new Set();
   /** @type {Map<string, import("node:sqlite").StatementSync>} */
-  const warmStatements = new Map();
+  const readerStatements = new Map();
   /** @type {Promise<void> | undefined} */
   let closing;
   let unusable = false;
@@ -192,7 +194,7 @@ function openUnitOfWork(filename, migration) {
     try {
       if (unusable) throw new CoreError("internal_error");
       const tx = Object.freeze({ owner, readOnly, __adapter: undefined });
-      const run = /** @type {LiveRun} */ ({ db, pauseLock });
+      const run = /** @type {LiveRun} */ ({ db, pauseLock, memo: readOnly ? new Map() : undefined });
       let callbackFailed = false;
       const protectArrival = migratedRaw && pauseLock && !readOnly;
       /** @type {bigint | null} */
@@ -290,13 +292,13 @@ function openUnitOfWork(filename, migration) {
    * @template T
    * @param {Tx} tx
    * @param {OwnerId} owner
-   * @param {{ write?: boolean, pauseLock?: boolean, cachedStatements?: boolean }} options
+   * @param {{ write?: boolean, pauseLock?: boolean }} options
    * @param {(db: PortConnection) => T} body
    * @returns {Promise<Awaited<T>>}
    */
-  function port(tx, owner, { write = false, pauseLock = false, cachedStatements = false }, body) {
+  function port(tx, owner, { write = false, pauseLock = false }, body) {
     const run = live.get(tx);
-    if (!run || runContext.getStore() !== tx || owner !== tx.owner || (write && tx.readOnly) || (cachedStatements && !tx.readOnly) ||
+    if (!run || runContext.getStore() !== tx || owner !== tx.owner || (write && tx.readOnly) ||
         (pauseLock && !run.pauseLock) || unusable) {
       return Promise.reject(new CoreError("internal_error"));
     }
@@ -313,11 +315,13 @@ function openUnitOfWork(filename, migration) {
           // SQLite can end the transaction before surfacing a statement error.
           if (!run.db.isTransaction) run.transactionEnded = true;
         }
-      }, cachedStatements ? warmStatements : undefined);
+      }, tx.readOnly ? readerStatements : undefined);
+      const detachMemo = run.memo && attachReadMemo(scope.connection, run.memo);
       let result;
       try {
         result = body(scope.connection);
       } finally {
+        detachMemo?.();
         scope.revoke();
       }
       if (types.isPromise(result)) void Promise.prototype.then.call(result, undefined, () => {});
@@ -337,7 +341,10 @@ function openUnitOfWork(filename, migration) {
 
   function close() {
     if (runContext.getStore()) return Promise.reject(new CoreError("internal_error"));
-    closing ??= Promise.allSettled(pending).then(() => closeConnections(reader, writer, reservation));
+    closing ??= Promise.allSettled(pending).then(() => {
+      readerStatements.clear();
+      closeConnections(reader, writer, reservation);
+    });
     return closing;
   }
 
