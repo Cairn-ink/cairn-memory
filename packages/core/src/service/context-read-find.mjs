@@ -301,7 +301,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
     /** @type {CallOptions} */ options, /** @type {boolean} */ forAssembly, /** @type {QueryEmbedding} */ memo,
     /** @type {boolean} */ compact, /** @type {number | undefined} */ maxItems) => {
     const readSet = contextReadSet(value);
-    const input = findCandidatesInput(args);
+    const input = findCandidatesInput(args, compact && typeof uow.runContextRead === "function");
     if (!store || storage.capabilities.contextRead !== true) throw new CoreError("capability_unavailable");
     const { query, types, intent, semantic, cursor, limit } = input;
     const selection = { types, intent };

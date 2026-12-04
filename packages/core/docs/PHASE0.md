@@ -1974,3 +1974,24 @@ accounting is unchanged.
 Compact snapshots accept up to 96 memory refs within the existing size limits.
 Linked reads can also include up to two cards and look up selected memories in
 batches of up to 64 IDs per namespace.
+
+### Formatting refs
+
+In both compact representations, the block formatter receives a second argument
+with an ID and qualified scope for each formatted item, in item order. This
+applies to trial and final formatting, including linked cards. A host that pairs
+its formatter with an exact `compactBlockParts` splitter can still reuse token
+counts for the resulting slices.
+
+### Hosted Context Read
+
+Hosted compact queries preserve whitespace and use a limit of 4,000 Unicode
+code points. The hosted v1 entry accepts and ignores `projectId` and
+`sessionIdHash`. Reads are personal.
+
+A read timeout or caller abort returns `index_unavailable` (HTTP 503 in the
+route) with no memories. If query embedding is unavailable or slow, the read
+delivers lexical memories with `mode: "lexical"` and
+`degraded: "semantic_unavailable"`.
+`internal.coverage` follows the filled-horizon convention, so a capped scan
+that fills the horizon reports `complete`.

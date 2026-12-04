@@ -74,14 +74,16 @@ function boundedInteger(value, fallback, maximum) {
   return number;
 }
 
-/** @param {unknown} value @returns {FindCandidatesInput & { limit: number, deadlineMs: number }} */
-export function findCandidatesInput(value) {
+/** @param {unknown} value @param {boolean} [hostedCompact]
+ * @returns {FindCandidatesInput & { limit: number, deadlineMs: number }} */
+export function findCandidatesInput(value, hostedCompact = false) {
   const { query, types, intent, semantic, limit, deadlineMs, cursor } = validateObject(value,
     ["query", "types", "intent", "semantic", "limit", "deadlineMs", "cursor"]);
   const selected = validateDenseArray(types, 1, readTypes.length);
   const normalized = readTypes.filter(type => selected.includes(type));
   if (normalized.length !== selected.length || !isWellFormedText(query) || query.includes("\0") ||
-      !query.trim() || query.length > 4000 || (semantic !== undefined && typeof semantic !== "boolean")) {
+      (hostedCompact ? !query.length || [...query].length > 4000 : !query.trim() || query.length > 4000) ||
+      (semantic !== undefined && typeof semantic !== "boolean")) {
     throw new CoreError("invalid_input");
   }
   if (cursor !== undefined && (typeof cursor !== "string" || cursor.length > 8192)) throw new CoreError("invalid_cursor");
