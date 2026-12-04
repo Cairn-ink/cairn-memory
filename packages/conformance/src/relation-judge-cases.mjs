@@ -229,7 +229,7 @@ export const relationJudgeCases = [
     const f = fixture(ctx);
     const memory = await f.insert("Current route", 0);
     await f.insert("Near duplicate", 0.05);
-    await f.insert("Distant memory", 0.5);
+    await f.insert("Distant memory", 0.6);
     equal(await f.judge(memory), noCandidates, "Distance band");
     equal(f.calls.length, 0, "Empty band sent a model request");
     equal(f.depths, [16], "Vector depth");
@@ -516,14 +516,14 @@ export const relationJudgeCases = [
           return { ...result, rows: [
             { ref: raw, distance: 0.09, updatedAtUs: 0n },
             ...result.rows.map(item => ({ ...item, distance: item.ref.id === min.id ? 0.08 :
-              item.ref.id === max.id ? 0.45 : item.distance })),
+              item.ref.id === max.id ? 0.55 : item.distance })),
           ] };
         },
       } } };
     } });
     const memory = await f.insert("Current route", 0);
     min = await f.insert("Lower boundary", 0.08);
-    max = await f.insert("Upper boundary", 0.45);
+    max = await f.insert("Upper boundary", 0.55);
     equal(await f.judge(memory), empty, "Exact distance boundaries");
     equal(f.request().candidates.map(({ content }) => content), ["Upper boundary"], "Distance endpoint inclusion");
   }),
