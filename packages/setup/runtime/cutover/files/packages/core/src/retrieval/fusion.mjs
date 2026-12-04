@@ -18,8 +18,9 @@ export const RRF_PRESETS = Object.freeze({
   "rrf-k10": Object.freeze({ k: 10, depth: 24, weights: Object.freeze([0.5, 0.5]), unionMaximum: 48 }),
 });
 
-const COMPACT_MEMORY_MAX_ITEMS = 64;
-const compactDepth = { depth: COMPACT_MEMORY_MAX_ITEMS, unionMaximum: 2 * COMPACT_MEMORY_MAX_ITEMS };
+export const COMPACT_MEMORY_MAX_ITEMS = 96;
+const COMPACT_CHANNEL_DEPTH = 64;
+const compactDepth = { depth: COMPACT_CHANNEL_DEPTH, unionMaximum: 2 * COMPACT_CHANNEL_DEPTH };
 export const COMPACT_RRF_PRESETS = Object.freeze({
   "rrf-k60-d64-compact": Object.freeze({ ...RRF_PRESETS["rrf-k60-d12"], ...compactDepth }),
   "rrf-k60-d64-moc-compact": Object.freeze({ ...RRF_PRESETS["rrf-k60-d12-moc-v1"], ...compactDepth }),
@@ -55,12 +56,14 @@ export function fuseCandidates(lexical, semantic, {
   cardWeights,
 } = {}) {
   const config = enginePresets[/** @type {keyof typeof enginePresets} */ (preset)];
-  const horizon = Object.hasOwn(COMPACT_RRF_PRESETS, preset) ? config.depth : ENGINE_HORIZON;
-  if (!Object.hasOwn(enginePresets, preset) || !Number.isSafeInteger(limit) || limit < 1 || limit > horizon) {
+  const compact = Object.hasOwn(COMPACT_RRF_PRESETS, preset);
+  const outputLimit = compact ? COMPACT_MEMORY_MAX_ITEMS : ENGINE_HORIZON;
+  if (!Object.hasOwn(enginePresets, preset) || !Number.isSafeInteger(limit) || limit < 1 || limit > outputLimit) {
     throw new TypeError("invalid_fusion");
   }
+  const channelHorizon = compact ? config.depth : ENGINE_HORIZON;
   const channelDepth = depth ?? config.depth;
-  if (!Number.isSafeInteger(channelDepth) || channelDepth < config.depth || channelDepth > horizon) {
+  if (!Number.isSafeInteger(channelDepth) || channelDepth < config.depth || channelDepth > channelHorizon) {
     throw new TypeError("invalid_fusion");
   }
   if (cardWeights !== undefined && (config.weights.length > 2 || !Array.isArray(cardWeights) || cardWeights.length !== 2 ||
@@ -71,7 +74,7 @@ export function fuseCandidates(lexical, semantic, {
   const withMoc = preset === "rrf-k60-d12-moc-v1";
   const semanticReady = semanticState === "ready" && coverageComplete;
   if (!withMoc && !semanticReady) {
-    const rows = rankChannel(lexical, horizon);
+    const rows = rankChannel(lexical, channelHorizon);
     return { mode: /** @type {const} */ ("lexical"), preset, unionSize: rows.length, rows: rows.slice(0, limit).map((row, i) => ({
       ...row, fusionScore: null, channels: { lexical: { rank: i + 1, rawScore: row.score }, semantic: null },
     })) };
