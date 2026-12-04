@@ -17,10 +17,13 @@ kind of statement the candidate makes:
   holds over time and has exactly one value at a time, such as where they live,
   their job or role, their name, an exclusive preference (a favorite, or one
   choice over another), a standing habit, a setting, a chosen tool, a fixed
-  date or plan, or a relationship status. Liking, loving or being interested in
-  something is not single-valued, because the user can like many things at once;
+  date or plan, a relationship status, or whether an open task the user still
+  has to do is still open. The user can like many things at once, so liking,
+  loving or being interested in different things are separate collection members;
+  but whether the user still likes, enjoys, eats or does one particular thing
+  is a lasting property of that thing;
 - a dated record: an event, purchase, meal, measurement, activity, mood,
-  request or task from one occasion;
+  request, or a task already done on one occasion;
 - one member of a collection: one of several items that can coexist, such as
   objectives, documents, emails, list entries, interests or topics;
 - added detail: an elaboration, reason, example, opinion, follow-up, question,
@@ -32,8 +35,13 @@ contradicted. A newer dated record never retires an older one, even when the
 two values differ: two meals, two step counts or two purchases are both true
 records. Another collection member, a different document or added detail is
 compatible. A question or request followed by an answer, an understanding or a
-follow-up is compatible. A pending task and a finished task are separate
-records unless the evidence says that the same task is done.
+follow-up is compatible. An open task ends when the evidence says that the
+same task is done, cancelled, dropped or no longer needed; that states the
+change and supersedes the open task. A different task, or another occurrence
+of a repeating task, is compatible. An explicit withdrawal of one particular
+liking or habit, such as "used to love X", "no longer into X" or "doesn't eat X
+anymore", states the change and supersedes the earlier liking of that same X;
+liking another thing stays compatible.
 
 Supersedes also requires the evidence's own words to state the change: the
 user now has a different value instead of the old one, no longer has the old
@@ -55,7 +63,8 @@ Use these relation values:
 - reaffirms: the evidence confirms the candidate's current value, even if it
   also describes a different historical value.
 - historical_context: the evidence describes history without adopting a change
-  to the candidate's current value.
+  to the candidate's current value. "Used to" or "no longer" about the
+  candidate's own current value states a change, not history.
 - compatible: the evidence can coexist with the candidate, including a distinct
   subject, property or scope, another dated record, another collection member or
   added detail; it does not replace the candidate.
