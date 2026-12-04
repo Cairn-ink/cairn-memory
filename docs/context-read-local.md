@@ -86,7 +86,7 @@ configured, select `sources:[]`; Card, Raw (including implicit Raw), and extra
 source combinations refuse with `invalid_input` before storage or provider work.
 The product engine refuses compact requests and does not advertise this selector.
 
-Each compact item is exactly `{date,body}`, in that key order: `date` is the
+Each Memory-only compact item is exactly `{date,body}`, in that key order: `date` is the
 existing authorized event date or `null`, and `body` is the whole canonical Memory
 content. Selection retains relevance order; emission retains dated ordering with
 unknown dates last. `diagnostics.items[i]` describes the i-th emitted item with its
@@ -113,6 +113,25 @@ A signed compact snapshot can carry up to 96 memory refs when it fits the
 snapshot and response size limits. The read returns `snapshot:null` when the
 snapshot does not fit. Candidate diagnostics report a channel depth of 64 at
 every item budget.
+
+The installed local executable accepts the startup option
+`--context-read-linked-cards on`. When enabled, a current read that requests
+both `memory` and `card` and omits `representation` returns compact Memory
+items and up to two cards linked to those memories. The Memory pack defaults
+to 3,000 tokens and 96 items. Cards use a separate 3,000-token allowance.
+Cards carry a signed `ref` and long cards also carry `"excerpt":"Card excerpt."`.
+When the read leaves out known items, the text includes
+`"omissions":"Some items were omitted."`.
+
+Pass `{ref}` to `fetch_memory_candidate_evidence` for the first page and
+`{ref,cursor}` for a continuation using the returned `nextCursor`. Each
+page repeats the stored title and carries up to 8,192 UTF-16 units of the
+stored body at code-point boundaries. The `left` field says how much
+remains and reads `"End of card."` on the last page. Refs expire 30 minutes
+after issuance. Each page rechecks the current card revision and the
+visibility of its source material. A forgotten source or revised card
+can make a subsequent page unavailable. The explicit full representations
+remain available for reads that need amendments.
 
 Context-enabled CLI startup awaits the local `o200k_base` counter
 `tiktoken-o200k_base` after configuration checks, independently of the legacy

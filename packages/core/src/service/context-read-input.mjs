@@ -4,7 +4,7 @@ import { compareUtf8 } from "../utf8.mjs";
 import { scopeOf } from "./entry.mjs";
 
 /** @import { Scope } from "../ports/common.d.ts" */
-/** @import { ContextReadIntent, ContextReadRef, ContextReadSet, ContextReadType, FetchEvidenceInput,
+/** @import { ContextReadIntent, ContextReadRef, ContextReadSet, ContextReadType, FetchCardPageInput, FetchEvidenceInput,
   FindCandidatesInput } from "../ports/host.d.ts" */
 
 export const CONTEXT_HORIZON = 24;
@@ -117,6 +117,16 @@ export function qualifiedRefs(values, readSet, maximum = CONTEXT_HORIZON) {
   });
   if (new Set(parsed.map(ref => JSON.stringify(itemRef(ref)))).size !== parsed.length) throw new CoreError("invalid_input");
   return parsed;
+}
+
+/** @param {unknown} value @returns {FetchCardPageInput} */
+export function fetchCardPageInput(value) {
+  const { ref, cursor } = validateObject(value, ["ref", "cursor"]);
+  if (typeof ref !== "string" || ref.length < 1 || ref.length > 1024 ||
+      (cursor !== undefined && (typeof cursor !== "string" || cursor.length < 1 || cursor.length > 128))) {
+    throw new CoreError("invalid_input");
+  }
+  return { ref, cursor };
 }
 
 /** @param {unknown} value @param {ContextReadSet} readSet @returns {FetchEvidenceInput & {responseByteLimit: number}} */

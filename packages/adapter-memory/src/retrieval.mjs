@@ -151,8 +151,9 @@ export function createCardVisibilityInputs(matchFacts, keys, rawSourceVisible, r
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {CardWrite} card
    * @param {boolean} [requireRaw] @param {State["facts"]} [purgeFacts]
    * @param {ReturnType<ReturnType<typeof createFactMatcher>>} [sharedPolicy]
+   * @param {"ref" | "page"} [linkedCardProof]
    * @returns {Promise<DocumentCardVisibilityInput | null>} */
-  async function cardVisibilityInput(tx, state, scope, card, requireRaw = false, purgeFacts, sharedPolicy) {
+  async function cardVisibilityInput(tx, state, scope, card, requireRaw = false, purgeFacts, sharedPolicy, linkedCardProof) {
     const definiteOnly = purgeFacts !== undefined;
     const policy = sharedPolicy ?? matchFacts(purgeFacts ?? state.facts, scope, state.forgottenSources);
     const rows = state.rows.get(scope.namespace);
@@ -188,6 +189,15 @@ export function createCardVisibilityInputs(matchFacts, keys, rawSourceVisible, r
     let fingerprintKey = null;
     const { textFacts } = policy;
     try {
+      if (linkedCardProof) {
+        const seen = new Set(sourceMessage ? [JSON.stringify([sourceMessage.client, sourceMessage.sessionId, sourceMessage.messageId])] : []);
+        for (const { source } of card.sentences) {
+          const key = JSON.stringify([source.client, source.sessionId, source.messageId]);
+          if (seen.has(key)) continue;
+          if (!rawSourceVisible || !await rawSourceVisible(state, scope, source)) return null;
+          seen.add(key);
+        }
+      }
       if (textFacts.length) fingerprintKey = await fingerprintKeyFor(tx);
       if (sourceMessage) {
         canonicalSessionKey = policy.canonicalSessionKey(sourceMessage);

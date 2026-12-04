@@ -1,3 +1,5 @@
+import { cardPageSchema, legacyFetchSchema } from './profile.mjs';
+
 // The installed profile uses a closed subset of JSON Schema. The issue text
 // here is part of the installed MCP tool response.
 function issues(schema, value, prefix, out) {
@@ -52,8 +54,16 @@ function issues(schema, value, prefix, out) {
 }
 
 export function toolInputError(tool, input) {
+  const fetch = tool.name === 'fetch_memory_candidate_evidence';
+  const cardPage = fetch && tool.inputSchema.anyOf?.includes(cardPageSchema) && input &&
+    (Object.hasOwn(input, 'ref') || Object.hasOwn(input, 'cursor'));
   const errors = [];
-  issues(tool.inputSchema, input, '', errors);
+  if (cardPage) {
+    issues(cardPageSchema, input, '', errors);
+    if (errors.length) return 'Input validation error: Invalid arguments for tool ' + tool.name + ': Invalid input';
+    return;
+  }
+  issues(fetch ? legacyFetchSchema : tool.inputSchema, input, '', errors);
   if (input && typeof input === 'object' && !Array.isArray(input)) {
     if (tool.name === 'fetch_memory_candidate_evidence') {
       const { snapshot, refs, intent } = input;

@@ -2,7 +2,7 @@ import { performance } from 'node:perf_hooks';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createContinuations } from './continuations.mjs';
-import { initialize, tools } from './profile.mjs';
+import { initialize, linkedCardTools, tools as defaultTools } from './profile.mjs';
 import { toolInputError } from './tool-input.mjs';
 import { callTool, missingAuthority, textResult } from './wire-tools.mjs';
 
@@ -42,6 +42,8 @@ export async function serveStdio(input, output, options, { shared, closed = () =
   const handles = createContinuations();
   const scope = options && { owner: options.owner,
     namespace: options.project === undefined ? 'personal\0' : 'project\0' + options.project };
+  const linkedCards = !!scope && options.contextReadLinkedCards === 'on';
+  const tools = linkedCards ? linkedCardTools : defaultTools;
   let runtime;
   const send = reply => { if (!closed()) output.write(JSON.stringify(reply) + '\n'); };
   try {
@@ -99,7 +101,7 @@ export async function serveStdio(input, output, options, { shared, closed = () =
                 }
                 if (runtime.sweep) await runtime.sweep.waitForWarmup();
                 if (closed()) break;
-                result = await callTool(runtime.service, scope, handles, tool.name, args, shared?.checkpointForget, runtime.recall);
+                result = await callTool(runtime.service, scope, handles, tool.name, args, shared?.checkpointForget, runtime.recall, linkedCards);
               } finally {
                 await release?.(result !== undefined && tool.name === 'forget_memory');
               }

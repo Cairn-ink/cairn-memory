@@ -299,7 +299,7 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
   }
 
   /** @type {NonNullable<DocumentCardStore<StoredDocumentCardRecord>["visibilityInputs"]>} */
-  async function visibilityInputs(tx, scope, refs, { requireRaw = true, newCard } = {}) {
+  async function visibilityInputs(tx, scope, refs, { requireRaw = true, newCard, linkedCardProof } = {}) {
     return port.read(tx, scope, getState => {
       const requestedScope = copyScope(scope);
       const state = getState();
@@ -314,7 +314,8 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
           const card = entry?.card;
           if (!entry || !card || card.scope.owner !== requestedScope.owner ||
               card.scope.namespace !== requestedScope.namespace) return null;
-          const input = await buildVisibilityInput(tx, state, requestedScope, card, requireRaw);
+          if (linkedCardProof === "page" && (card.title?.includes("\0") || card.body.includes("\0"))) return null;
+          const input = await buildVisibilityInput(tx, state, requestedScope, card, requireRaw, undefined, undefined, linkedCardProof);
           return input && structuredClone({ ...input, version: { revision: entry.revision, bodyRevision: entry.bodyRevision } });
         } catch {
           return null;

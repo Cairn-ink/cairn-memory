@@ -2,7 +2,7 @@ import { revision, validateObject } from "../capture/validate.mjs";
 import { CoreError } from "../errors.mjs";
 import { hasLedgerCue } from "../ledger/terms.mjs";
 import { staleLedger } from "./context-read-assembly-evidence.mjs";
-import { legacyRef, responseBytes, snapshotContextCall } from "./context-read-evidence.mjs";
+import { legacyRef, responseBytes, snapshotContextCall, withOmissions } from "./context-read-evidence.mjs";
 import { COMPACT_CONTEXT_REPRESENTATION, COMPACT_MEMORY_LEGACY_MAX_ITEMS, COMPACT_MEMORY_MAX_ITEMS, COMPACT_MEMORY_REPRESENTATION,
   contextReadSet, CONTEXT_HORIZON, findCandidatesInput } from "./context-read-input.mjs";
 import { fitLedgerDigest, meter, packContext, packLinkedCards } from "./context-read-pack.mjs";
@@ -55,8 +55,8 @@ function select(value, choices) {
 /** @param {unknown} value @param {number} compactMaxItems @param {boolean} hostedRead */
 function readInput(value, compactMaxItems, hostedRead) {
   // An omitted semantic flag leaves Raw in its default mode.
-  const { query, types, intent, semantic, deadlineMs, budget, policy, representation, raw } = validateObject(value,
-    ["query", "types", "intent", "semantic", "deadlineMs", "budget", "policy", "representation", "raw"]);
+  const { query, types, intent, semantic, deadlineMs, budget, policy, representation, raw, includeCardFetchRefs } = validateObject(value,
+    ["query", "types", "intent", "semantic", "deadlineMs", "budget", "policy", "representation", "raw", "includeCardFetchRefs"]);
   const linked = representation === COMPACT_CONTEXT_REPRESENTATION;
   const compact = representation === COMPACT_MEMORY_REPRESENTATION || linked;
   const candidate = findCandidatesInput({ query, types, intent, semantic, deadlineMs, limit: CONTEXT_HORIZON }, hostedRead && compact);
@@ -69,9 +69,13 @@ function readInput(value, compactMaxItems, hostedRead) {
       (!linked && candidate.types.length !== 1) || raw !== false)) {
     throw new CoreError("invalid_input");
   }
+  if (includeCardFetchRefs !== undefined && (includeCardFetchRefs !== true || !linked || candidate.types.length !== 2)) {
+    throw new CoreError("invalid_input");
+  }
   const maxItems = compact ? compactMaxItems : CONTEXT_HORIZON;
   return {
     candidate: linked ? { ...candidate, types: /** @type {const} */ (["memory"]) } : candidate,
+    includeCardFetchRefs: includeCardFetchRefs === true,
     includeLinkedCards: linked && candidate.types.includes("card"),
     policy: select(selectedPolicy, policies), representation: compact ? representation : select(representation, representations),
     budget: { maxTokens: integer(limits.maxTokens, 6000, 64, 6000), maxItems: integer(limits.maxItems, maxItems, 1, maxItems) },
@@ -135,7 +139,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
    * @param {Parameters<typeof find>[3]} embedding @param {OverlappingRaw | undefined} overlappingRaw
    * @param {RollingWitness & { asOfMs: number, candidates: AssemblyCandidates }} [expectedRolling] */
   async function assemble(readSet, input, options, deadline, includeLedger, embedding, overlappingRaw, expectedRolling) {
-    const { candidate, budget, policy, representation, raw, lexicalOnly, includeLinkedCards } = input;
+    const { candidate, budget, policy, representation, raw, lexicalOnly, includeLinkedCards, includeCardFetchRefs } = input;
     const compactRepresentation = representation === COMPACT_MEMORY_REPRESENTATION || representation === COMPACT_CONTEXT_REPRESENTATION
       ? representation : undefined;
     const compact = compactRepresentation !== undefined;
@@ -172,7 +176,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       candidate.types.includes("memory") && hasLedgerCue(candidate.query)
       ? { query: candidate.query, asOfMs: expectedRolling?.asOfMs ?? clock.nowMs(), calendarReading } : undefined;
     const evidence = await fetch(readSet, candidate, found.generations, items.map(item => item.ref), ledgerRequest,
-      compactRepresentation, options.signal);
+      compactRepresentation, options.signal, includeCardFetchRefs);
     const prepared = evidence.rows.flatMap((row, i) => row
       ? [prepareItem(row, readSet, items[i].rank, candidate.intent, candidate.query)] : []);
     let rawCoverage = rawRead.coverage;
@@ -197,7 +201,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
     /** @type {PackOptions} */
     const packing = { budget, policy,
       representation: representation === COMPACT_CONTEXT_REPRESENTATION ? COMPACT_MEMORY_REPRESENTATION : representation,
-      includeCompactItemRank, now, deadline,
+      includeCompactItemRank, now, deadline, reserveOmissions: includeCardFetchRefs,
       format, count: text => counter.count(text),
       compactBlockParts: compact ? compactBlockParts : undefined,
       fitsBytes(assembly, text, details, selected) {
@@ -206,11 +210,11 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
         const bounded = diagnostics(details, budget.maxTokens);
         const hasLinkedCards = compactRepresentation === COMPACT_CONTEXT_REPRESENTATION && selected.some(item => item.compact.type === "card");
         // Use the original byte allowance while fixing the memory pack.
-        if (compact && !hasLinkedCards) bounded.representation = COMPACT_MEMORY_REPRESENTATION;
+        if (compact && !hasLinkedCards && !includeCardFetchRefs) bounded.representation = COMPACT_MEMORY_REPRESENTATION;
         bounded.omitted.oversized = unitCount;
         bounded.stops = { budget: false, items: false, deadline: false };
         bounded.trace = { timings: { assemblyMs: -0.0000010000000000000002 },
-          counterCalls: rawPacking || packing.ledger || hasLinkedCards ? Number.MAX_SAFE_INTEGER : 2 + 3 * unitCount + 7 * amendmentTrials };
+          counterCalls: rawPacking || packing.ledger || hasLinkedCards || includeCardFetchRefs ? Number.MAX_SAFE_INTEGER : 2 + 3 * unitCount + 7 * amendmentTrials };
         const snapshotSize = !compact && selected.length
           ? Math.ceil(4 * bytes(JSON.stringify(evidence.payload(selected.map(item => item.evidence)))) / 3) + 44
           : 0;
@@ -240,6 +244,35 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
     }
     async function finishOrdinary() {
       let packed = packEvidence();
+      const memoryPack = packed;
+      let qualifiedCards = 0;
+      const linkedMeter = includeCardFetchRefs ? meter(packing) : undefined;
+      const issue = includeCardFetchRefs ? { nowMs: () => clock.nowMs(), qualified() { qualifiedCards++; } } : undefined;
+      const deliveredMemories = memoryPack.selected.length;
+      const { depths, omitted } = coverage;
+      const memoryOmitted = items.length > deliveredMemories || (omitted.horizon ?? 0) > 0 ||
+        ((omitted.lexical ?? 0) > 0 && depths.lexical + (omitted.lexical ?? 0) > deliveredMemories) ||
+        (channels.semantic.state === "ready" && (omitted.semantic ?? 0) > 0 &&
+          depths.semantic + (omitted.semantic ?? 0) > deliveredMemories);
+      function settle() {
+        if (!linkedMeter) return;
+        const omittedItems = memoryOmitted || qualifiedCards > packed.selected.length - deliveredMemories;
+        const memoryValue = withOmissions(memoryPack.value, omittedItems);
+        const used = linkedMeter.tokens(linkedMeter.block(memoryValue, memoryPack.details), linkedMeter.countBlock);
+        const value = withOmissions(packed.value, omittedItems);
+        const text = linkedMeter.block(value, packed.details);
+        if (used > budget.maxTokens || !packing.fitsBytes(value, text, packed.diagnostics, packed.selected, used)) {
+          throw new CoreError("context_item_too_large");
+        }
+        packed = { ...packed, value, used };
+      }
+      function dropCardsAfterDeadline() {
+        if (!includeCardFetchRefs || packed.selected.length === deliveredMemories || now() < deadline) return false;
+        packed = memoryPack;
+        packed.diagnostics.stops.deadline = true;
+        settle();
+        return true;
+      }
       let signal = options.signal;
       if (includeLinkedCards && packed.selected.length && now() < deadline && !signal?.aborted) {
         const memorySnapshotRoom = compactSnapshotRoom;
@@ -247,21 +280,25 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
           if (now() >= deadline || signal?.aborted) throw stopLinkedCards;
         };
         try {
-          const linkedCards = await evidence.prepareLinkedCards(packed.selected.map(item => item.evidence.item.ref), active);
+          const linkedCards = await evidence.prepareLinkedCards(packed.selected.map(item => item.evidence.item.ref), active, issue);
           active();
           if (linkedCards?.size) {
-            const withCards = packLinkedCards(packed, linkedCards, readSet, candidate.query, packing, meter(packing), active);
+            const withCards = packLinkedCards(packed, linkedCards, readSet, candidate.query, packing,
+              linkedMeter ?? meter(packing), active, issue && (accepted => memoryOmitted || qualifiedCards > accepted));
             active();
             packed = withCards;
           }
         } catch (error) {
           if (hostedReadFailed(error) || error !== stopLinkedCards && now() < deadline && !signal?.aborted) throw error;
           compactSnapshotRoom = memorySnapshotRoom;
+          if (includeCardFetchRefs && now() >= deadline) packed.diagnostics.stops.deadline = true;
           // Cancellation of optional card work leaves the fixed memory delivery in place.
           if (signal?.aborted) signal = undefined;
         }
       }
+      if (!dropCardsAfterDeadline()) settle();
       let snapshot = await deliver(packed, signal);
+      if (dropCardsAfterDeadline()) snapshot = await deliver(packed, signal);
       if (snapshot === undefined) {
         rawCoverage = "partial";
         rawPacking = false;
@@ -293,8 +330,8 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       return withDiagnostics(ordinary, counts, errors);
     }
     // The ordinary pack establishes whether this read can deliver a ranked item.
-    const rankedType = ordinary.assembly.items.some(item => "ref" in item && item.ref.type === "memory") ? "memory" :
-      ordinary.assembly.items.some(item => "ref" in item && item.ref.type === "card") ? "card" : undefined;
+    const rankedType = ordinary.assembly.items.some(item => "ref" in item && typeof item.ref === "object" && item.ref.type === "memory") ? "memory" :
+      ordinary.assembly.items.some(item => "ref" in item && typeof item.ref === "object" && item.ref.type === "card") ? "card" : undefined;
     /** @type {RollingWitness | undefined} */
     let refreshRolling;
     let scannedLedger = false;
@@ -346,7 +383,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
           try {
             const packed = packEvidence();
             if (ordinaryHasRaw && !rawPacking) return;
-            if (rankedType && !packed.value.items.some(item => "ref" in item && item.ref.type === rankedType)) return;
+            if (rankedType && !packed.value.items.some(item => "ref" in item && typeof item.ref === "object" && item.ref.type === rankedType)) return;
             return packed;
           } catch (error) {
             if (!(error instanceof CoreError) || error.code !== "context_item_too_large") throw error;

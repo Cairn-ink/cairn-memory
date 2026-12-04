@@ -204,7 +204,7 @@ function readContractMethods(storage, clock, host, quantityLedger) {
     findCandidatesMethod({ storage, clock, embedQuery: host.embedQuery, gate: host.gate });
   return {
     findCandidates,
-    fetchEvidence: fetchEvidenceMethod(storage),
+    fetchEvidence: fetchEvidenceMethod(storage, clock),
     readContext: readContextMethod({ storage, clock, find: findForAssembly, startEmbedding: startAssemblyEmbedding,
       fetch: fetchForAssembly(storage),
       counter: host.contextReadCounter, format: host.contextReadFormat,

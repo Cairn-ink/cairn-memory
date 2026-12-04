@@ -39,7 +39,7 @@ async function connect(args, options, generation, environment) {
   const directory = await runtimeDirectory();
   await assertStoreLocation(store.path, directory);
   const identity = await createIdentity(args, {
-    key: await identityKey(directory, { deadline }), build: generation.build, root: generation.packageRoot, environment,
+    key: await identityKey(directory, { deadline }), build: generation.build, root: generation.packageRoot, environment, allowLinkedCards: true,
   });
   if (!identity.eligible || canonical(identity.record.store) !== canonical(store)) throw refuse('daemon_active_store');
   const { record, digest } = identity, paths = endpointPaths(directory, digest);

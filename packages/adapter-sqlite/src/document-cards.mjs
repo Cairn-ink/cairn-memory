@@ -12,6 +12,7 @@ import { invalidInput, ownerKey, scopeKey, validateId, writeTime } from "./stora
 import { memoryCorrectionEvidence, readFacts } from "./suppressions.mjs";
 import { eraseContextDocuments } from "./context-lexical.mjs";
 import { clearCardPlacement } from "./topic-card-placement.mjs";
+import { isNativeSqliteError } from "./errors.mjs";
 
 /** @import { DocumentCardHideSelector, DocumentCardSourceMessage, DocumentCardStore, ItemRef, Scope, StoredDocumentCardRecord, Tx } from "@cairn-ink/core/ports" */
 /** @import { CardWrite } from "./document-card-rows.mjs" */
@@ -234,7 +235,7 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
   }
 
   /** @param {Tx} tx @param {Scope} callerScope @param {readonly ItemRef[]} refs @param {VisibilityOptions} [options] */
-  function visibilityInputs(tx, callerScope, refs, { newCard, stopped, forVectors } = {}) {
+  function visibilityInputs(tx, callerScope, refs, { newCard, stopped, forVectors, linkedCardProof } = {}) {
     return access(tx, callerScope, {}, (db, scope) => {
       // Raw is always available on SQLite. Provider refreshes with
       // requireRaw: false still use the same live evidence for existing cards.
@@ -251,8 +252,26 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
               newCard.card.scope.namespace === scope.namespace) return structuredClone(newCard);
           if (row?.state !== "active") return null;
           const card = decodeCard(db, scope, row);
-          return withholds?.(card) ? null : build(card);
-        } catch {
+          if (linkedCardProof === "page") {
+            // Some drivers truncate TEXT at a stored NUL. Compare the
+            // projected strings with the actual bytes before returning them.
+            // Node can bind an empty Uint8Array as SQL NULL.
+            const encode = new TextEncoder();
+            const exact = db.prepare(`SELECT instr(CAST(title AS BLOB), x'00') = 0
+              AND instr(CAST(body AS BLOB), x'00') = 0
+              AND CAST(title AS BLOB) = COALESCE(?, x'')
+              AND CAST(body AS BLOB) = COALESCE(?, x'') AS verified
+              FROM cairn_document_cards WHERE ${exactScope} AND id = ?`).get(
+              encode.encode(card.title), encode.encode(card.body), ...scopeKey(scope), ref.id);
+            if (exact?.verified !== 1) return null;
+          }
+          if (withholds?.(card)) return null;
+          const input = build(card);
+          return linkedCardProof && input ? { ...input,
+            version: { revision: Number(row.revision), bodyRevision: Number(row.body_revision) },
+          } : input;
+        } catch (error) {
+          if (linkedCardProof && isNativeSqliteError(error)) throw error;
           return null;
         }
       });
