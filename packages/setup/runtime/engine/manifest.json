@@ -4,8 +4,8 @@
     "name": "cairn-memory-local-preview",
     "version": "0.0.0-preview.1"
   },
-  "sha256": "4887e599c25977d64cd25156c721f7299e5fd21a427f19445e92d4889caa33bb",
-  "bytes": 1489194,
+  "sha256": "baa915bb9f2de2295ec1e942cc00fd6013f190f12b466db5fcf8883894c8a5ca",
+  "bytes": 1489212,
   "files": [
     "LICENSE",
     "README.md",
@@ -607,7 +607,7 @@
     "adapters/mcp/local-daemon-wire.mjs": "c11f78b561651d2eaf9546d172f5ff53ba08bdda6a620723e4847260e537e7ec",
     "adapters/mcp/local-forwarder.mjs": "efb24e0c8a094698c0f27f827dd87effd51df21e877b91fc9ddfb5e46cd240e1",
     "adapters/mcp/local-shared-runtime.mjs": "f85451af9f582121cd73482453a3c36017d0c25d0f661ce2b20e3b024b839037",
-    "adapters/mcp/server.mjs": "b2cb7ead01e40675b3c93edbfe5ff334edcd5a31bf7b810e5caa518c5dcb6e0a",
+    "adapters/mcp/server.mjs": "b6756886dea3d2e063a4a0e4c7353abd18387473a4fdd6191ac3c612cf7dde36",
     "adapters/mcp/private-card-access.mjs": "fc95ae394d96a945d6d6ecd2e8ec8f182d36ac8094977a6b6ed42932f2ee7cca",
     "adapters/mcp/review-card.mjs": "a653e0778be9c5351c170e7da3c8555e2fd5da221bd429496ea21ff649936382",
     "adapters/mcp/retained-raw-profile.mjs": "6d43aa5bb72a362299f5ab4cbbd56e2a4e21408765d7c17e46d6a799a65f2c79",
@@ -838,6 +838,6 @@
   "generatedHashes": {
     "package.json": "e255ff4d23e921de9bed8e058c64e57aed3e1bc6a8ed242cee52a716add2d69c",
     "npm-shrinkwrap.json": "1bcaa3995fdde15843828c31616051431ce95fff4bf5350f887f5bf2a66e9dc8",
-    "engine-build.json": "e53305c32944938dbd4c215782ff8daf82f1c9db6f91f663be78c81d8cd4b7ea"
+    "engine-build.json": "3b2f0a08a24a70bd0c5ce141919e7e1d51e5a1408a472a92cd8383cb590f68fa"
   }
 }

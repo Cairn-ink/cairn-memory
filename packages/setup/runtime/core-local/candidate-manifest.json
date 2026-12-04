@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-a95c220c8073e8a6545319e1a9a7f195a2bcd9cd66df241ba268cea95dca4a7f",
+  "engineId": "core-local-v1-e453972d94d1fa426dd39b89ee2a2f57f5484cd6f241f974854d873a51b87674",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2991322,
-    "sha256": "3bc5e314fbf2679c24433bd1c8d75f4a85c7006b98476d97e834f569ebec1e9f"
+    "bytes": 2991896,
+    "sha256": "5b44cf6c7f48afb5074dbbc827ef5b8f93294df2a382893ff7bac5abeecb075a"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -155,16 +155,16 @@
     "packages/core/src/routing/visibility.mjs": "8a87d5a7d79e6af7f5ee5d583a02eedc610d4aee39e224ca38f457fff266782f",
     "packages/core/src/service/capture-documents.mjs": "09f65f80f0dd2d76249b814e35e4204ff4f61a6787f45fbbe6da50524db593fe",
     "packages/core/src/service/capture.mjs": "d1ac6c7e06c7445affd497f049c4c9f10f6875d36c64b039269f2e47979c24e7",
-    "packages/core/src/service/context-read-assembly-evidence.mjs": "98f17c32306db8b4b008a5476ef3c57de84a2f065d89f076462fed4e774b998d",
-    "packages/core/src/service/context-read-evidence.mjs": "5d856e6d4958af513eb752ab8f48d4daa998ecf4101545985379d6a24985d62d",
+    "packages/core/src/service/context-read-assembly-evidence.mjs": "e849381dcec8017276e57a4f58629d312a9355cdc7725f61f013221708ad2a0a",
+    "packages/core/src/service/context-read-evidence.mjs": "21281a521b09c529a59b7ded02fafe7c074b329d7b5bbf71ed4b7021a5294af8",
     "packages/core/src/service/context-read-fetch.mjs": "194b31ca0de4299c61c3ecacff3725626a600b9eb2c1a1931e7b013f5cb6f165",
-    "packages/core/src/service/context-read-find.mjs": "21a018f90b7cbec5d00a97d89c9c14a99d8aac39bd6317dbf5bc09822d83e27d",
+    "packages/core/src/service/context-read-find.mjs": "d719debc129a95b7a883a56702a7cb26a14350c35eefe7477dce60401a363441",
     "packages/core/src/service/context-read-input.mjs": "d8af5f5f5d826c4627421ce495f4efb83d9b305fefd35d52f72591b8f01a6ffa",
     "packages/core/src/service/context-read-pack.mjs": "307f28e8976b75884aedbe4b83c23369fedc240ec6b2bb3bdfbc1b8752496196",
     "packages/core/src/service/context-read-projection.mjs": "6d0386c5daee91d51bde296027a50b410209fd38b1aaf8f806f6c23bbd06f781",
     "packages/core/src/service/context-read-raw.mjs": "4d8415ef1cb3b949c95780109373217ea6e690b4b0a0f2cf94ca071d95d70f0d",
     "packages/core/src/service/context-read-tokens.mjs": "0ec21f4889e5f93e40fd59a4dd493edfdb02e4c85595307eec7106605472662e",
-    "packages/core/src/service/context-read.mjs": "8aa6471f569078c344ad83af49ab688d005d5ae31a3f46481bef18378f9c4a22",
+    "packages/core/src/service/context-read.mjs": "732b117b2f72fcad3de0013c70c1bad7180eced48c6c219d29a6e67969bde8f9",
     "packages/core/src/service/entry.mjs": "55cecfc6216cfddc02d4157358d75a5018c4e35c1e09066c5862005d6e78b21f",
     "packages/core/src/service/find.mjs": "096d154a47a0529868c395d7b755a6aca5afa8d77c06ef03dcf96ce1785753ed",
     "packages/core/src/service/forget.mjs": "74cc0d971ee58e5ae057714c3fa3cafda852cba750c71272c7e3dfdb5b4281ce",
@@ -226,7 +226,7 @@
     "packaging/core-local/vendor/tiktoken/tiktoken_bg.cjs": "85b2bfcc1cab757b81b3ebfd200a188175c20ce9c9f7ccd340dfa479813d1205",
     "packaging/core-local/vendor/tiktoken/tiktoken_bg.wasm": "dedd9a7b5d8d98b44448bedb371ade1c5327f7bb5dd9effe159da816473a415f",
     "packaging/core-local/wal-checkpoint.mjs": "a1eb0edccded85c4a383b17c897e0d653711c0210ba4a9b8b3746c88efb403db",
-    "packaging/core-local/wire-tools.mjs": "c8b0b5d605751b35229358c14c4aab4c6d858d9b103b13cb657b7366157f8bdc",
+    "packaging/core-local/wire-tools.mjs": "cda825c94330f3680647814de53652d1af9069afc497d99f6bec7186390981a4",
     "plugins/cairn-memory/lib/redact.mjs": "55ea9bfb8fe49c328cd4782f06332b5647fb0756ee992539da6dc0874c22c3c5",
     "plugins/cairn-memory/lib/source-time.mjs": "b1c0b9ccf03ff76103ed759840b60effdfdc4b31e93f3dfd107ae876aa5dcb27",
     "plugins/cairn-memory/lib/transcript.mjs": "a1817bf9b9f484da4fc3eef82fd95ed0a6a320669491dae56e5e29d57523fc75"
