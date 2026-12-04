@@ -7,8 +7,8 @@ import { rawFactPolicy } from "./raw-facts.mjs";
 import { allowsRawSession } from "./raw-lineage.mjs";
 import { denyForgottenTextSources } from "./raw-purge.mjs";
 import { readRawRow } from "./raw-rows.mjs";
-import { FORGOTTEN_RECEIPT_PREFIX, forgottenReceiptAddressDenial, forgottenSharerReceiptDenial, legacyReceiptAddressDenial, receiptAddressDenial,
-  receiptIdentityDenial, receiptIdentityKey } from "./receipt-identity.mjs";
+import { FORGOTTEN_RECEIPT_PREFIX, forgottenReceiptAddressDenial, forgottenSharerReceiptDenial, forgottenSourceAliasDenial,
+  legacyReceiptAddressDenial, receiptAddressDenial, receiptIdentityDenial, receiptIdentityKey } from "./receipt-identity.mjs";
 import { copyReceipts, digestAliases, invalidInput, scopeKey, sha256 } from "./storage-values.mjs";
 
 /** @import { FactMatchIncoming, FactMatchRow, RawSpanFact, StoredFact, SuppressionFact, TextDigest, TextFact } from "@cairn-ink/core" */
@@ -406,9 +406,12 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
 
   /** @param {Parameters<typeof forgottenReceiptAddressDenial>[0]} receipt */
   function withholdsForgottenSource(receipt) {
-    return hasForgottenSources && (legacy.has(forgottenReceiptAddressDenial(receipt)) || legacy.has(forgottenReceiptAddressDenial({
+    if (!hasForgottenSources) return false;
+    const alias = forgottenSourceAliasDenial(receipt);
+    return (alias !== undefined && legacy.has(alias)) ||
+      legacy.has(forgottenReceiptAddressDenial(receipt)) || legacy.has(forgottenReceiptAddressDenial({
       ...receipt, sessionId: "legacy-raw:" + hashSession(scope, receipt.client, receipt.sessionId),
-    })));
+    }));
   }
   /** @param {SourceRef["client"] | undefined} client @param {SourceRef["sessionId"] | undefined} sessionId */
   function blocksSession(client, sessionId) {

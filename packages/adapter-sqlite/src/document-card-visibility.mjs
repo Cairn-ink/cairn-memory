@@ -66,9 +66,12 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
     /** @param {DocumentCardSourceMessage} source @param {RawRow | undefined} row */
     function compute(source, row) {
       const sessionHash = hashSession(scope, source.client, source.sessionId);
-      if (policy.legacy.has(cardSourceConflictKey(source)) || (row && policy.legacy.has(cardSourceConflictKey({
+      /** @param {DocumentCardSourceMessage} address */
+      const withheldAddress = address => policy.withholdsForgottenSource(address) ||
+        policy.legacy.has(cardSourceConflictKey(address));
+      if (withheldAddress(source) || (row && withheldAddress({
         client: row.client, sessionId: row.sessionId, messageId: source.messageId,
-      }))) || hasRawFence(db, scope, sessionHash) ||
+      })) || hasRawFence(db, scope, sessionHash) ||
           controls?.rawReadable(scope) === false ||
           migratedRaw?.blocksSpan(db, scope, source, source.messageId) ||
           migratedRaw?.reservesMessage(db, scope, source, source.messageId)) return true;

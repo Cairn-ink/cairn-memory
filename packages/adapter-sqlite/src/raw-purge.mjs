@@ -1,7 +1,7 @@
 import { decodeJson, scrubAttestedReceipts } from "./memory-rows.mjs";
 import { forgetTextFacts, rawFactPolicy } from "./raw-facts.mjs";
 import { decodeRawRow, rawRows, rawSessionKey, rawSessionWhere } from "./raw-rows.mjs";
-import { forgottenReceiptAddressDenial, receiptAddressDenial } from "./receipt-identity.mjs";
+import { forgottenLogicalAddressDenial, forgottenReceiptAddressDenial, receiptAddressDenial } from "./receipt-identity.mjs";
 import { scopeKey } from "./storage-values.mjs";
 
 /** @import { StoredFact } from "@cairn-ink/core" */
@@ -165,6 +165,11 @@ export function receiptSourceDenier(db, scope, forget = false) {
   return (/** @type {Session} */ session, /** @type {string} */ messageId) => {
     const source = { ...session, messageId };
     const fingerprint = forget ? forgottenReceiptAddressDenial(source) : receiptAddressDenial(source);
-    return Number(insert.run(...keys, fingerprint).changes) > 0;
+    const inserted = Number(insert.run(...keys, fingerprint).changes) > 0;
+    if (forget && source.client !== "mcp" && source.sessionId.startsWith("mcp-save:")) {
+      // Only physical Raw can use this digest to match an arbitrary logical client.
+      return Number(insert.run(...keys, forgottenLogicalAddressDenial(source)).changes) > 0 || inserted;
+    }
+    return inserted;
   };
 }

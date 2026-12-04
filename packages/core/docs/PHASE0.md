@@ -789,6 +789,9 @@ and an independently checked token count for the actual assembly block.
   configured. This covers the local installer's SQLite profile. With `fingerprintKey` on and
   a configured provider whose lookup returns `null`, correct still raises
   `fingerprint_unavailable`, as on the hosted service.
+- **Keyed Postgres forget.** If the Raw suppression scan cannot find the fact signer
+  or the signer lookup fails, the forget transaction rolls back and raises
+  `forget_key_unavailable` (kind `retryable`).
 - **Correction options.** When the text changes, correct keeps the explicit source and origin,
   accepts an optional `options.kind`, and replaces the old receipts with `options.receipt` when
   supplied. At content replacement, identical text returns `unchanged` on every store and

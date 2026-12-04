@@ -14,14 +14,12 @@ const allowlist = [
     clause: "r.session_id = target.session_id", reason: "Lineage: retain import ledger sessions by exact client." },
   { file: "reconcile-forgotten-sources.mjs", start: 'SELECT p.client, p."sessionId", p."messageId"',
     clause: "FROM public.core_forgotten_sources d", reason: "Identity: count exact storage keys for insertion." },
-  { file: "raw-read.mjs", start: "${SELECTED}",
-    clause: "m.forgotten_at IS NOT NULL", reason: "Converted by a separate change." },
-  { file: "raw-read.mjs", start: "SELECT ${COLUMNS}, r.xmin::text AS witness, pgroonga_score",
-    clause: "WHERE ${FILTER}", reason: "Converted by a separate change." },
-  { file: "raw-read.mjs", start: "SELECT ${COLUMNS} FROM raw_messages r",
-    clause: "WHERE ${FILTER} AND r.occurred_at", reason: "Converted by a separate change." },
-  { file: "raw-read.mjs", start: "SELECT ${COLUMNS}, r.xmin::text AS witness FROM raw_messages r",
-    clause: "WHERE ${FILTER} AND r.id = ANY", reason: "Converted by a separate change." },
+];
+
+// Caller-requested client selection, not a tombstone match. Only this exact text is removed, so any other
+// literal client predicate in the same statement is still reported.
+const selections = [
+  { file: "raw-read.mjs", text: "($2::text[] IS NULL OR r.client = ANY($2))" },
 ];
 
 const readsTombstones = /\b(?:FROM|JOIN|USING)\s+(?:public\.)?"?core_forgotten_sources"?\b|\bforgotten_at"?\s+IS\s+NOT\s+NULL\b/i;
@@ -81,11 +79,18 @@ test("the tombstone guard detects literal client predicates", () => {
 });
 
 test("tombstone reads use alias-aware client matching unless explicitly allowed", async () => {
+  // A changed or duplicated selection must turn this test red so the exemption is reviewed again.
+  for (const { file, text } of selections) {
+    const source = await readFile(join(src, file), "utf8");
+    assert.equal(source.split(text).length - 1, 1, `${file} must contain the exempted selection exactly once`);
+  }
   const violations = [];
   for await (const path of walk(src)) {
     const file = relative(src, path);
     const source = await readFile(path, "utf8");
-    for (const { offset, original, sql } of sqlStatements(source)) {
+    for (const { offset, original, sql: statement } of sqlStatements(source)) {
+      const sql = selections.filter(entry => entry.file === file)
+        .reduce((text, entry) => text.split(entry.text).join(""), statement);
       if (!readsTombstones.test(sql) || !literalClient(sql)) continue;
       if (allowlist.some(entry => entry.file === file && original.startsWith(entry.start) &&
           original.includes(entry.clause))) continue;

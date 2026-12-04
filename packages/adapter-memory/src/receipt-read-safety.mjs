@@ -19,6 +19,21 @@ export function receiptAddressKey(namespace, { client, sessionId, messageId }) {
   return createHash("sha256").update(JSON.stringify(["receipt-source-address-v1", namespace, client, sessionId, messageId])).digest("hex");
 }
 
+/** @param {Scope["namespace"]} namespace @param {Pick<Receipt, "sessionId" | "messageId">} source */
+function forgottenLogicalAddressKey(namespace, { sessionId, messageId }) {
+  return createHash("sha256").update(JSON.stringify(["forgotten-logical-address-v1", namespace, sessionId, messageId])).digest("hex");
+}
+
+/** @param {ReadonlySet<string>} denials @param {Scope["namespace"]} namespace
+ * @param {Parameters<typeof receiptAddressKey>[1]} source */
+export function hasForgottenSource(denials, namespace, source) {
+  if (!denials.size) return false;
+  if (denials.has(receiptAddressKey(namespace, source))) return true;
+  if (!source.sessionId.startsWith("mcp-save:")) return false;
+  return denials.has(source.client === "mcp" ? forgottenLogicalAddressKey(namespace, source) :
+    receiptAddressKey(namespace, { ...source, client: "mcp" }));
+}
+
 /** @param {Scope["namespace"]} namespace @param {Parameters<typeof receiptAddressKey>[1]} receipt */
 export function withdrawnReceiptAddressKey(namespace, receipt) {
   return "forgotten-memory:" + receiptAddressKey(namespace, receipt);
@@ -36,6 +51,9 @@ export function denyForgottenSource(state, namespace, source) {
   const key = receiptAddressKey(namespace, source);
   if (state.forgottenSources.has(key)) return false;
   state.forgottenSources.add(key);
+  if (source.client !== "mcp" && source.sessionId.startsWith("mcp-save:")) {
+    state.forgottenSources.add(forgottenLogicalAddressKey(namespace, source));
+  }
   state.contextEpochs.set(namespace, (state.contextEpochs.get(namespace) ?? 1) + 1);
   return true;
 }
