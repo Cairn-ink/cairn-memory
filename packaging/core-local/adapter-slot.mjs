@@ -82,10 +82,10 @@ export async function openStorage(database, localAuthority, { model = null, embe
       };
     }
     let sweep;
-    if (provider?.sweep && ports.embedV2 && storage.contextRead?.cardVectorsStoredForTarget && storage.contextRead.cardVector &&
-        storage.documentCards?.embeddingBacklog && storage.documentCards.putEmbedding) {
-      const { owner, authorizeV2 } = provider;
-      const scope = provider.sweep.scope;
+    if (ports.embedV2) {
+      const { owner, authorizeV2, sweep: cardSweep } = provider;
+      const supportsCardVectors = cardSweep && storage.contextRead?.cardVectorsStoredForTarget && storage.contextRead.cardVector &&
+        storage.documentCards?.embeddingBacklog && storage.documentCards.putEmbedding;
       const { clock, gate, embedder: { model, dimensions } } = ports;
       const target = { model, dimensions };
       const checkPause = async ({ signal, deadlineAtMs }) => storage.uow.run(owner,
@@ -101,15 +101,18 @@ export async function openStorage(database, localAuthority, { model = null, embe
         return { vector, model };
       } };
       const { findCandidates, findForAssembly, startAssemblyEmbedding } =
-        findCandidatesMethod({ storage, clock, gate, embedQuery, cardQueryTarget: target });
+        findCandidatesMethod({ storage, clock, gate, embedQuery, memoryQueryTarget: target,
+          ...(supportsCardVectors && { cardQueryTarget: target }) });
       const readContext = readContextMethod({ storage, clock, find: findForAssembly,
         startEmbedding: startAssemblyEmbedding, fetch: fetchForAssembly(storage), counter: { count: countTokens }, format: formatBlock });
       service.findCandidates = (...args) => withSource('find_memory_candidates', () => findCandidates(...args));
       service.readContext = (...args) => withSource('read_memory_context', () => readContext(...args));
-      sweep = createCardVectorSweep({ ...provider.sweep.callbacks(target), scope, target, cards: storage.documentCards,
-        uow: storage.uow, pause: storage.pause, authorize: authorizeV2, contextRead: storage.contextRead,
-        warmNow: () => clock.monotonicMs(),
-        embed: (texts, options) => withSource('sweep', () => embed(texts, options)) });
+      if (supportsCardVectors) {
+        sweep = createCardVectorSweep({ ...cardSweep.callbacks(target), scope: cardSweep.scope, target, cards: storage.documentCards,
+          uow: storage.uow, pause: storage.pause, authorize: authorizeV2, contextRead: storage.contextRead,
+          warmNow: () => clock.monotonicMs(),
+          embed: (texts, options) => withSource('sweep', () => embed(texts, options)) });
+      }
     }
     return { service, storage, recall, sweep, async close() {
       await sweep?.close();
