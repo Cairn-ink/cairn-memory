@@ -6,7 +6,8 @@ import { canonicalKey, rankScores } from "../retrieval/bm25.mjs";
 import { COMPACT_RRF_PRESETS, fuseCandidates, RRF_PRESETS } from "../retrieval/fusion.mjs";
 import { REPRESENTATION_VERSION, TOKENIZER_VERSION } from "../retrieval/tokenize.mjs";
 import { entry } from "./entry.mjs";
-import { assertContextVisible, contextCardVerdict, hasContextCardLoader, legacyContextCard, legacyRef, responseBytes, snapshotContextCall } from "./context-read-evidence.mjs";
+import { assertContextVisible, contextCardVerdict, hasContextCardLoader, legacyContextCard, legacyRef, responseBytes,
+  runContextRead, snapshotContextCall } from "./context-read-evidence.mjs";
 import { checkRow } from "./context-read-fetch.mjs";
 import { CONTEXT_HORIZON, contextReadSet, findCandidatesInput, itemRef, readSetBinding,
   namespaceSlot } from "./context-read-input.mjs";
@@ -84,19 +85,20 @@ function preflight(types, semantic, available, preset) {
 
 /** @param {ContextCandidateDiagnostics} diagnostics @param {readonly ContextReadType[]} types
  * @param {ContextIndexObservation} observed @param {number | null} matched @param {number} horizon
- * @param {boolean} cardTimedOut */
-function applyCoverage(diagnostics, types, observed, matched, horizon, cardTimedOut) {
+ * @param {boolean} cardTimedOut @param {boolean} lexicalCapped */
+function applyCoverage(diagnostics, types, observed, matched, horizon, cardTimedOut, lexicalCapped) {
   const { coverage, channels } = diagnostics;
   const cardPending = observed.cardPending || cardTimedOut;
   channels.lexical = { state: "ready", causes: observed.cardPending ? ["card_index_rebuilding"] : [] };
-  coverage.status = cardPending ? "partial" : "complete";
+  coverage.status = cardPending || lexicalCapped ? "partial" : "complete";
   coverage.freshness = "current";
   for (const type of types) {
     if (type === "card" && cardPending) continue;
     const counts = observed.byType[type];
     if (!counts) throw new CoreError("internal_error");
-    coverage.byType[type] = { ...counts, embedded: null, scanned: 0,
-      embeddedFraction: null, scannedFraction: counts.eligible === 0 ? 1 : 0 };
+    const unknown = counts.eligible === null || counts.indexed === null;
+    coverage.byType[type] = { ...counts, embedded: null, scanned: unknown ? null : 0,
+      embeddedFraction: null, scannedFraction: unknown ? null : counts.eligible === 0 ? 1 : 0 };
   }
   coverage.depths.lexical = horizon;
   coverage.omitted.lexical = cardPending || matched === null ? null : Math.max(0, matched - horizon);
@@ -312,6 +314,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
     const diagnostics = preflight(types, semanticRequested, store.maintenanceAvailable, preset);
     let hybridRequested = semanticRequested && !cardQueryTarget;
     const unavailable = () => {
+      if (uow.runContextRead) diagnostics.coverage.status = "unavailable";
       if (stopped()) {
         diagnostics.channels.lexical = { state: "timeout", causes: ["timeout"] };
         diagnostics.coverage.stops.deadline = true;
@@ -435,7 +438,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       }
     }
 
-    const rank = () => uow.run(readSet.owner, { readOnly: true }, async tx => {
+    const rank = () => runContextRead(uow, readSet.owner, options.signal, async tx => {
       const signer = readTokenSigner(await store.identity(tx));
       const requestArgs = [readSetBinding(readSet), query, types, intent];
       const semanticArgs = [...requestArgs, semantic ?? "auto"];
@@ -460,7 +463,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
         const ranking = rankings.get(token.r);
         if (!ranking || token.a !== access || token.g !== ranking.token.g || token.e !== ranking.token.e ||
             token.p >= ranking.items.length) throw new CoreError("cursor_stale");
-        const current = await store.observeIndex(tx, readSet, selection);
+        const current = await store.observeIndex(tx, readSet, selection, portOptions);
         if (!current.ready || await signer.bind("index", current.indexState) !== token.g) throw new CoreError("cursor_stale");
         if (token.q !== undefined) {
           if (!semanticRequested && !cardVector) throw new CoreError("cursor_stale");
@@ -482,7 +485,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
         return { result };
       }
 
-      const observed = await store.observeIndex(tx, readSet, selection);
+      const observed = await store.observeIndex(tx, readSet, selection, portOptions);
       diagnostics.coverage.maintenance = { ...observed.maintenance };
       if (!observed.ready || stopped()) return unavailable();
       const started = clock.monotonicMs();
@@ -556,7 +559,8 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       diagnostics.trace.timings.fusionMs = clock.monotonicMs() - fusionStarted;
       const coverage = types.includes("card") && !cardsEnabled && documentCardsOnly && !accepted.some(({ ref }) => ref.type === "card")
           ? { ...observed, byType: { ...observed.byType, card: { eligible: 0, indexed: 0 } } } : observed;
-      applyCoverage(diagnostics, types, coverage, accepted.length === lexical.rows.length ? lexical.matched : null, channelHorizon, cardTimedOut);
+      applyCoverage(diagnostics, types, coverage, accepted.length === lexical.rows.length ? lexical.matched : null,
+        channelHorizon, cardTimedOut, lexical.matched === null && lexical.rows.length < channelHorizon);
       if (cardLexicalTimedOut) diagnostics.channels.lexical = { state: "ready", causes: ["timeout"] };
       if (cardSemanticTimedOut) {
         diagnostics.channels.semantic = { state: semanticState === "ready" ? "ready" : "timeout", causes: ["timeout"] };
@@ -565,17 +569,24 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       if (semanticResult?.memory || semanticResult?.card) {
         const depth = semanticState === "ready" ? Math.min(semanticResult.rows.length, fusionDepth) : 0;
         diagnostics.coverage.depths.semantic = depth;
-        diagnostics.coverage.omitted.semantic = Math.max(0,
-          (semanticResult.memory?.embedded ?? 0) + (semanticResult.card?.embedded ?? 0) - depth);
+        let embeddedTotal = 0;
+        let unknown = false;
         for (const type of /** @type {const} */ (["memory", "card"])) {
           const counts = semanticResult[type];
           const byType = diagnostics.coverage.byType[type];
-          if (!counts || !byType) continue;
+          if (!counts) continue;
+          if (byType && (byType.eligible === null || byType.indexed === null)) {
+            unknown = true;
+            continue;
+          }
           const { eligible, embedded } = counts;
+          embeddedTotal += embedded;
+          if (!byType) continue;
           Object.assign(byType, {
             embedded, scanned: eligible, embeddedFraction: eligible ? embedded / eligible : 1, scannedFraction: 1,
           });
         }
+        diagnostics.coverage.omitted.semantic = unknown ? null : Math.max(0, embeddedTotal - depth);
       }
 
       // Assembly consumes the qualified horizon and its namespace fence in
@@ -602,6 +613,10 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
         rankings.set(ranking.token.r, ranking);
       }
       return { result };
+    }).catch(error => {
+      // Postgres preserves the mapped failure at rollback even if the callback handled it.
+      if (error instanceof CoreError && error.code === "index_unavailable") return unavailable();
+      throw error;
     });
     try {
       if (cursor === undefined) {

@@ -4,7 +4,8 @@ import { ledgerRowDeliverable, ledgerRowInRange, ledgerRowKey, parseWindow, read
 import { weekStart, yearStart } from "../ledger/window.mjs";
 import { documentCardAmendmentVisible, selectVisibleAmendmentsForRead } from "../routing/amendment-read.mjs";
 import { compareUtf8 } from "../utf8.mjs";
-import { assertContextVisible, contextCardVerdict, hasContextCardLoader, legacyContextCard, linkedContextCard, qualifyEvidence } from "./context-read-evidence.mjs";
+import { assertContextVisible, contextCardVerdict, hasContextCardLoader, legacyContextCard, linkedContextCard, qualifyEvidence,
+  runContextRead } from "./context-read-evidence.mjs";
 import { canonicalGenerations, checkRow, evidenceFence, fetchResponseBytes, snapshotRefs } from "./context-read-fetch.mjs";
 import { assemblyRefKey, COMPACT_CONTEXT_REPRESENTATION, FETCH_RESPONSE_MAX_BYTES, itemRef, namespaceSlot, readSetBinding } from "./context-read-input.mjs";
 import { readTokenSigner } from "./context-read-tokens.mjs";
@@ -247,9 +248,11 @@ export function fetchForAssembly({ contextRead: store, uow, fence, documentCards
   const cardsEnabled = hasContextCardLoader(documentCards);
   /** @param {ContextReadSet} readSet @param {ContextReadSelection} selection @param {Generations} observed
    * @param {readonly ContextReadRef[]} refs @param {LedgerRequest} [ledgerRequest]
-   * @param {ContextCompactRepresentation} [representation] */
-  return async (readSet, { intent, types }, observed, refs, ledgerRequest, representation) => {
+   * @param {ContextCompactRepresentation} [representation] @param {AbortSignal} [signal] */
+  return async (readSet, { intent, types }, observed, refs, ledgerRequest, representation, signal) => {
     if (!store) throw new CoreError("capability_unavailable");
+    /** @template T @param {(tx: Tx) => Promise<T>} read */
+    const run = read => runContextRead(uow, readSet.owner, signal, read);
     const readStore = store;
     /** @param {Tx} tx @param {Signer} signer @param {LedgerAttempt} attempt
      * @param {boolean} includeCalendar @param {LedgerCheck} [check] */
@@ -301,7 +304,7 @@ export function fetchForAssembly({ contextRead: store, uow, fence, documentCards
         return qualifyForAssembly(row, signer, lineage, amendments, documentCard);
       }));
     }
-    const prepared = await uow.run(readSet.owner, { readOnly: true }, async tx => {
+    const prepared = await run(async tx => {
       await checkState(tx);
       const signer = readTokenSigner(await store.identity(tx));
       const scope = await signer.bind("snapshot-scope", readSetBinding(readSet));
@@ -359,7 +362,7 @@ export function fetchForAssembly({ contextRead: store, uow, fence, documentCards
       /** @param {readonly ContextReadRef[]} packedRefs @param {() => void} active */
       async prepareLinkedCards(packedRefs, active) {
         if (!linked || typeof documentCards?.cardsForMemories !== "function") return;
-        const { linkedCards, cardState } = await uow.run(readSet.owner, { readOnly: true }, tx =>
+        const { linkedCards, cardState } = await run(tx =>
           hydrateLinkedCards(documentCards, readStore, fence, tx, prepared.signer, readSet, packedRefs, active));
         linkedCardState = cardState;
         return linkedCards;
@@ -369,7 +372,7 @@ export function fetchForAssembly({ contextRead: store, uow, fence, documentCards
         const { active, ordinary } = attempt;
         // The deadline can race the snapshot request before the callback starts.
         ordinary.current = false;
-        return uow.run(readSet.owner, { readOnly: true }, async tx => {
+        return run(async tx => {
           active();
           await checkState(tx);
           active();
@@ -392,7 +395,7 @@ export function fetchForAssembly({ contextRead: store, uow, fence, documentCards
         // A deadline can race this transaction, so retire the earlier fallback
         // before asking for the final snapshot.
         if (ledgerCheck) ledgerCheck.ordinary.current = false;
-        return uow.run(readSet.owner, { readOnly: true }, async tx => {
+        return run(async tx => {
           ledgerCheck?.active();
           await checkState(tx);
           ledgerCheck?.active();

@@ -277,6 +277,7 @@ State tokens assume all writers advance `core_owner_state` in the same
 transaction as retrieval-affecting changes. Legacy hosted writers must do so
 before this adapter serves reads, including shadow reads.
 
+
 Raw search, export, and delivery compute withheld sessions from stored lineage
 before reading candidates. Hosted writers need to backfill lineage for legacy
 sessions that could replay fenced content. An unrecorded session with no
@@ -335,6 +336,24 @@ After applying the quantity ledger migration, expose the result of
 `createPostgresQuantityLedgerStore` as `quantityLedger` and enable the
 `quantityLedger` capability. Pass `allowNonNullNamespace: true` when the host
 also enables named namespaces on the MemoryStore and capture ports.
+
+### Hosted Context Read ranking
+
+The personal hosted read set uses the existing PGroonga index for Memory.
+The store qualifies each bounded pool with the delivery fence before applying
+depth. It can extend the pool once when hidden rows leave room in the result.
+Exact match counts are available only when the queried pools exhaust the
+scoped matches. The owner-wide eligible and indexed totals are unknown and appear as
+null in diagnostics. The publication binds the PGroonga ranker version,
+selection and committed owner revision. It supports current and historical
+Memory reads.
+
+Enable `semanticRetrieval` and provide the Memory `vector` and `hydrate`
+ports and a query embedder to request hybrid ranking. Compact Memory reads
+use the normal evidence fence. Card and Raw Context Read ports are separate.
+Supply `monotonicMs` when the host's call deadlines use a clock other than
+`performance.now()`. A timed-out lexical read rolls back its snapshot before
+any retry.
 
 ## Raw writes and lineage
 
