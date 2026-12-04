@@ -233,7 +233,7 @@ test("F4 preserves a scripted preference from the user's marked list of their ow
 });
 
 const plainSystem = "c29af61a99a8ed09cecbce322fbbdb73a60851e3b8a81308bc9c305c6f2bd732";
-const documentSystem = "f4d930336a5a3a37c6ab2452c9a93d8aa32b44c9fa404fe32fcc5c2680740316";
+const documentSystem = "c17378d6788c1be0841b821172a143be2a40688b44d3f0aa269734f37b6e6600";
 
 test("F5 the generated extraction prompts match their sources", () => {
   const generator = fileURLToPath(new URL("../scripts/generate-prompt.mjs", import.meta.url));
@@ -258,7 +258,7 @@ for (const { variant, request, unmarkedSystem, markedSystem, unmarkedRequest } o
     variant: "quantity",
     request: quantityRequest,
     unmarkedSystem: "035dfed7b2f6506cb03905a563315b36dcaa36832bbd8c22a507c92f6b9446d7",
-    markedSystem: "cc0163d5f11091179a73dbdb7db86d2958961f515f8e98e66ef7ecffe1693a94",
+    markedSystem: "e29924db2cff6d86a3bb98299aab4ee0f3ed6239061741c7828105aa6e0ff39f",
     unmarkedRequest: "4baa284ec2dbe9fa808e41b4babf0bbf3cdec081e21e38e5d09db650804b3736",
   },
 ]) {
