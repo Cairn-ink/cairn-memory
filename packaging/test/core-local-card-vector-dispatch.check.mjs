@@ -75,8 +75,10 @@ const invalidVectors = [
   ['corrupt bytes', { bytes: Buffer.from([1, 2, 3]) }],
 ];
 
+// The sweep runs in the installed server's child process. Under CI load it has
+// taken more than 4 s, so the bound only catches a sweep that never finishes.
 async function until(check) {
-  const deadline = performance.now() + 4_000;
+  const deadline = performance.now() + 30_000;
   while (!check()) {
     assert.ok(performance.now() < deadline, 'sweep did not complete');
     await wait(10);
