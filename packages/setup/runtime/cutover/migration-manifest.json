@@ -1254,7 +1254,7 @@
     "packages/core/src/capture/wire-schemas.mjs": "3a1e1c51d76d79f3aea1c7e4fe33f2321040c8f5c44548c185246add80aa44b2",
     "packages/core/src/capture/wire.mjs": "8900c3dd59d84a76521e094165655fe53c6f1a66513613ad05502e40c632ccc6",
     "packages/core/src/decisions.mjs": "3cea8d936a77de56baabeaf4319ede9b10e57b8b9878104f0ad8bbc498843397",
-    "packages/core/src/errors.mjs": "8220fcdef59b0443745a2a0bcbbe49503d8ae6cd7adbb12ba637d0627330e4ba",
+    "packages/core/src/errors.mjs": "6e4a6bef1ac44819bdff583aa10a5c06a677e75236f96b2230bd78265924aaba",
     "packages/core/src/extraction/generated/extract-memories-prompt.mjs": "cb4d09b1ee055871536124edc5e352364be1f3f556af68c85fd9cff90ca23296",
     "packages/core/src/extraction/quantity-spec.mjs": "ffa85820958831d54833372c71ff2ad4201b4fe62d95a63069190f9c1251e3cd",
     "packages/core/src/index.mjs": "8072e56ce4bae4927fa454561c480585924e4a44ffdaf3c3661be59a84337e1b",
