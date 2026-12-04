@@ -158,6 +158,33 @@ export function sourceAddressClientPredicates(rowClient, otherClient, session) {
   ];
 }
 
+/** @param {string} columns @param {string} address @param {readonly string[]} clients */
+function selectForgottenReceipts(columns, address, clients) {
+  // Separate branches keep the exact client in the index condition.
+  return clients.map(client => `SELECT ${columns} FROM core_memory_receipts forgotten
+    WHERE forgotten.forgotten_at IS NOT NULL AND ${address} AND ${client}`).join("\n  UNION ALL\n  ");
+}
+
+/** @param {string} receipt SQL alias or table name of the receipt or Raw row. */
+export function forgottenReceiptAtAddress(receipt) {
+  return selectForgottenReceipts("1", `forgotten.user_id = ${receipt}.user_id
+    AND forgotten.session_id = ${receipt}.session_id AND forgotten.message_id = ${receipt}.message_id`,
+  sourceAddressClientPredicates("forgotten.client", `${receipt}.client`, `${receipt}.session_id`));
+}
+
+// Callers collect message IDs in a set across the client branches.
+export const FORGOTTEN_MESSAGE_IDS = selectForgottenReceipts("DISTINCT message_id",
+  "forgotten.user_id = $1 AND forgotten.session_id = $3 AND forgotten.message_id = ANY($4::text[])",
+  sourceAddressClientPredicates("forgotten.client", "$2", "$3"));
+
+// The address branches match aliases even when provenance is missing or mixed.
+export const FORGOTTEN_RECEIPT = `${selectForgottenReceipts("1",
+  "forgotten.user_id = $1 AND forgotten.session_id = $3 AND forgotten.message_id = $4", [
+    "forgotten.client = ANY($2::text[])",
+    ...sourceAddressClientPredicates("forgotten.client", "$5", "$3"),
+  ])}
+  LIMIT 1`;
+
 /** @param {string} memory SQL alias for a memory row. */
 export function memorySourceDenied(memory) {
   const address = `denied.user_id = receipt.user_id
@@ -192,9 +219,7 @@ export function memoryReceiptsSql(ids, limit = "NULL", delivery = false) {
       COALESCE(core_occurred_at_ms, EXTRACT(EPOCH FROM occurred_at) * 1000)::text AS occurred_ms
     ${activeReceiptsSql(ids)}
     ${delivery ? `AND NOT EXISTS (
-      SELECT 1 FROM core_memory_receipts forgotten WHERE forgotten.forgotten_at IS NOT NULL
-        AND (forgotten.user_id, forgotten.client, forgotten.session_id, forgotten.message_id) =
-          (core_memory_receipts.user_id, core_memory_receipts.client, core_memory_receipts.session_id, core_memory_receipts.message_id)
+      ${forgottenReceiptAtAddress("core_memory_receipts")}
     )` : ""}
     ORDER BY memory_id COLLATE "C", client COLLATE "C", session_id COLLATE "C", message_id COLLATE "C"
     LIMIT ${limit}`;

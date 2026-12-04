@@ -3,7 +3,7 @@ import { CoreError } from "../../core/src/index.mjs";
 import { assertOutsideHostWriteHook, createHookAuthorizer, guardHostWriteContext, hostOperation, hostReceipt, registerHostWriteContext } from "../../core/src/service/entry.mjs";
 import { requireHostFinish } from "./capture-finish.mjs";
 import { namespaceKey } from "./memory-input.mjs";
-import { advanceIndex, decodeReceipts, memoryReceiptsSql } from "./memory-rows.mjs";
+import { advanceIndex, decodeReceipts, forgottenReceiptAtAddress, memoryReceiptsSql } from "./memory-rows.mjs";
 import { createRawVisibility } from "./raw-visibility.mjs";
 import { isReadStatement } from "./read-only.mjs";
 import { requireLiveRun, runHostOperation, runOperation } from "./uow.mjs";
@@ -136,9 +136,7 @@ export function createPostgresHostWriteHookPort({ context, operations = {}, rawV
             AND r.message_id = ANY($4::text[])
             AND (r.client, r.session_id) NOT IN (
               SELECT client, session_id FROM jsonb_to_recordset($5::jsonb) AS f(client text, session_id text))
-            AND NOT EXISTS (SELECT 1 FROM core_memory_receipts p
-              WHERE (p.user_id, p.client, p.session_id, p.message_id) =
-                (r.user_id, r.client, r.session_id, r.message_id) AND p.forgotten_at IS NOT NULL)`,
+            AND NOT EXISTS (${forgottenReceiptAtAddress("r")})`,
         [scope.owner, client, sessionId, sources.map(source => source.messageId), visibility.sessions]);
         const persisted = new Map(rows.map(row => [row.message_id, row]));
         const verified = [];
