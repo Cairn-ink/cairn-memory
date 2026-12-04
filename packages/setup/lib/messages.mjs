@@ -1,6 +1,15 @@
 // All user-facing installer text. Approved 0.5.0 copy with verified safety adjustments.
 import { DEFAULT_ENDPOINT } from './constants.mjs';
 import { shellArgument } from './output.mjs';
+const localProviderDisclosure = {
+  en: "The upgraded local engine sends memory text to OpenAI for embeddings when saving, correcting or importing memories. Semantic recall sends the recall query for embeddings. These requests require recorded consent and an OpenAI key in the Cairn MCP server’s environment. Conversation capture builds Cards locally. No saved conversation text is sent for extraction. Keyless installs send nothing to OpenAI. Run setup --local with OPENAI_API_KEY to record consent. If you add the key later, run setup --local again with the key to enable embeddings. Semantic search costs up to an estimated US$1 per day per running Cairn server.\nThe previous local engine uses a key from the MCP server’s environment. On that engine, saved conversations go to OpenAI only with --raw-semantic or an explicit --context-embedder configuration. On the previous engine, --no-context-semantic turns off embeddings only. With a key, recall and other model features can still send memory text to OpenAI.",
+  zh: "新版的本機引擎在儲存、更正或匯入記憶時，會把記憶文字傳給 OpenAI 並轉成 embeddings。語意回想會傳送查詢文字來產生 embeddings。Cairn 必須已記錄你的同意，而且 MCP server 的環境中有 OpenAI 金鑰，才會送出這些請求。對話擷取會在本機建立卡片，不會把已保存的對話文字傳出去做擷取。無金鑰的安裝不會傳送任何資料給 OpenAI。在有設定 OPENAI_API_KEY 的環境執行 setup --local，就會記錄你的同意。如果事後才加上金鑰，請帶著金鑰再跑一次 setup --local 才能啟用 embeddings。語意搜尋的費用，每個執行中的 Cairn server 每天預估上限約 US$1。\n舊版的本機引擎會使用 MCP server 環境中的金鑰。舊版只有在用 --raw-semantic 啟用，或明確設定 --context-embedder 時，才會把保存的對話傳給 OpenAI。在舊版引擎上，--no-context-semantic 只會關閉 embeddings。有金鑰時，回想和其他模型功能仍可能把記憶文字傳給 OpenAI。",
+};
+const localCaptureSetupNotice = {
+  en: "{client} local capture: on by default. Conversation text from this tool's sessions on this computer is saved as plaintext Raw in the local store, without a key or model calls. Shared Raw cap: 200,000,000 bytes. Forgetting or correcting a memory hides conversations with messages within 30 minutes of its save time; this can include unrelated conversations and miss other conversations about the same subject. To remove one, use raw list, then raw delete <conversation-id> (preview); add --yes to delete. Turn off with setup --local --no-capture or config --local-capture off; turn on with config --local-capture on.",
+  zh: "{client} 本機擷取預設開啟，會把這台電腦上該工具的對話文字，以明文 Raw 存進本機資料庫，不需要金鑰，也不呼叫模型。共用 Raw 上限為 200,000,000 bytes。忘記或更正記憶時，也會隱藏在記憶保存時間前後 30 分鐘內有訊息的對話，可能包含無關對話，也可能漏掉其他談到相同主題的對話。要移除對話，先用 raw list，再用 raw delete <conversation-id> 預覽；加上 --yes 才會刪除。關閉方式：setup --local --no-capture 或 config --local-capture off；重新開啟：config --local-capture on。",
+};
+
 export const messages = {
   "codex_last_capture": {
     "zh": "  上次成功保存：{date}（本機時間）",
@@ -1078,6 +1087,10 @@ export const messages = {
     "zh": "接下來：重新開啟 Claude Code 和 Codex。",
     "en": "Next: reopen Claude Code and Codex."
   },
+  "local_next_reopen": {
+    "zh": "接下來：重新開啟 {client}。",
+    "en": "Next: reopen {client}.",
+  },
   "optional_mcp": {
     "zh": "  選用：想在 Codex 裡直接搜尋記憶，執行\n" +
       "codex mcp login cairn",
@@ -1610,6 +1623,10 @@ Object.assign(messages, {
   "local_cutover_timeless_raw_one": {"en": "Local cutover paused. Found {count} Raw session without event times. Legacy service remains active until a follow-up release addresses this.", "zh": "本機切換已暫停。發現 {count} 個 Raw 工作階段缺少事件時間。舊版服務會繼續運作，直到後續版本解決此限制。"},
   "local_cutover_timeless_raw_many": {"en": "Local cutover paused. Found {count} Raw sessions without event times. Legacy service remains active until a follow-up release addresses this.", "zh": "本機切換已暫停。發現 {count} 個 Raw 工作階段缺少事件時間。舊版服務會繼續運作，直到後續版本解決此限制。"},
   "local_cutover_pending": {"en": "A local upgrade is waiting for confirmation. Run local-cutover --confirm to finish it, or local-cutover --abort to go back, then run this command again.", "zh": "本機升級正在等你確認。執行 local-cutover --confirm 完成升級，或執行 local-cutover --abort 回到原本的版本，然後再執行一次這個指令。"},
+  "local_cutover_abort_before_confirm": {
+    "en": "You can go back before confirming with this command.",
+    "zh": "確認前可以執行以下指令回到原本的版本。",
+  },
   "local_cutover_interrupted": {"en": "A local upgrade was interrupted. Run setup --local to continue it, or local-cutover --abort to go back, then run this command again.", "zh": "本機升級中途中斷了。執行 setup --local 繼續升級，或執行 local-cutover --abort 回到原本的版本，然後再執行一次這個指令。"},
   "local_cutover_reprepare": {"en": "The waiting local upgrade was prepared by an older version of Cairn. Preparing it again with this version.", "zh": "等待確認的本機升級是用舊版 Cairn 準備的，現在用這一版重新準備。"},
   "local_cutover_candidate_changed": {"en": "The waiting local upgrade was prepared by an older version of Cairn. Run npx @cairn-ink/memory@latest setup --local to prepare it again.", "zh": "等待確認的本機升級是用舊版 Cairn 準備的。請執行 npx @cairn-ink/memory@latest setup --local 重新準備。"},
@@ -1619,10 +1636,17 @@ Object.assign(messages, {
   "local_provider_agree_hint": {"en": "To agree, rerun setup --local with --agree-card-embeddings.", "zh": "要同意，請加上 --agree-card-embeddings 再執行一次 setup --local。"},
   "local_provider_agree_needs_key": {"en": "--agree-card-embeddings needs OPENAI_API_KEY.", "zh": "使用 --agree-card-embeddings 需要設定 OPENAI_API_KEY。"},
   "local_provider_agree_after_upgrade": {"en": "The upgrade finished. To turn on card embeddings, rerun setup --local --agree-card-embeddings.", "zh": "升級已完成。要開啟卡片 embeddings，請再執行一次 setup --local --agree-card-embeddings。"},
-  "local_privacy": {"en": "Memory stays on this computer. Setup sends no user data.\nThe upgraded local engine sends memory text to OpenAI for embeddings when saving, correcting or importing memories. Semantic recall sends the recall query for embeddings. These requests require recorded consent and an OpenAI key in the Cairn MCP server’s environment. Conversation capture builds Cards locally. No saved conversation text is sent for extraction. Keyless installs send nothing to OpenAI. Run setup --local with OPENAI_API_KEY to record consent. If you add the key later, run setup --local again with the key to enable embeddings. Semantic search costs up to an estimated US$1 per day per running Cairn server.\nThe previous local engine uses a key from the MCP server’s environment. On that engine, saved conversations go to OpenAI only with --raw-semantic or an explicit --context-embedder configuration. On the previous engine, --no-context-semantic turns off embeddings only. With a key, recall and other model features can still send memory text to OpenAI.", "zh": "記憶留在這台電腦，安裝程式不會傳送你的資料。\n新版的本機引擎在儲存、更正或匯入記憶時，會把記憶文字傳給 OpenAI 並轉成 embeddings。語意回想會傳送查詢文字來產生 embeddings。Cairn 必須已記錄你的同意，而且 MCP server 的環境中有 OpenAI 金鑰，才會送出這些請求。對話擷取會在本機建立卡片，不會把已保存的對話文字傳出去做擷取。無金鑰的安裝不會傳送任何資料給 OpenAI。在有設定 OPENAI_API_KEY 的環境執行 setup --local，就會記錄你的同意。如果事後才加上金鑰，請帶著金鑰再跑一次 setup --local 才能啟用 embeddings。語意搜尋的費用，每個執行中的 Cairn server 每天預估上限約 US$1。\n舊版的本機引擎會使用 MCP server 環境中的金鑰。舊版只有在用 --raw-semantic 啟用，或明確設定 --context-embedder 時，才會把保存的對話傳給 OpenAI。在舊版引擎上，--no-context-semantic 只會關閉 embeddings。有金鑰時，回想和其他模型功能仍可能把記憶文字傳給 OpenAI。"},
+  "local_privacy": {
+    en: "Memory stays on this computer. Setup sends no user data.\n" + localProviderDisclosure.en,
+    zh: "記憶留在這台電腦，安裝程式不會傳送你的資料。\n" + localProviderDisclosure.zh,
+  },
   "local_raw_arguments": {"en": "Use npx @cairn-ink/memory raw list [--client claude|codex] or raw delete <conversation-id> [--yes]. Give exactly one id, without wildcards. Delete previews unless --yes is given.", "zh": "請用 npx @cairn-ink/memory raw list [--client claude|codex] 或 raw delete <conversation-id> [--yes]。一次只能指定一個 id，不能用萬用字元；加上 --yes 才會刪除。"},
   "local_raw_unavailable": {"en": "Raw management requires an installed local client. It is unavailable in cloud mode or when local settings cannot be verified. Run setup --local for local storage.", "zh": "Raw 管理需要已安裝的本機工具。雲端模式或無法確認本機設定時不能使用；本機儲存請執行 setup --local。"},
-  "local_capture_notice": {"en": "{client} local capture: on by default. Conversation text from this tool's sessions on this computer is saved as plaintext Raw in the local store, without a key or model calls. Shared Raw cap: 200,000,000 bytes. Forgetting or correcting a memory hides conversations with messages within 30 minutes of its save time; this can include unrelated conversations and miss other conversations about the same subject. To remove one, use raw list, then raw delete <conversation-id> (preview); add --yes to delete. Turn off with setup --local --no-capture or config --local-capture off; turn on with config --local-capture on. The upgraded local engine sends memory text to OpenAI for embeddings when saving, correcting or importing memories. Semantic recall sends the recall query for embeddings. These requests require recorded consent and an OpenAI key in the Cairn MCP server’s environment. Conversation capture builds Cards locally. No saved conversation text is sent for extraction. Keyless installs send nothing to OpenAI. Run setup --local with OPENAI_API_KEY to record consent. If you add the key later, run setup --local again with the key to enable embeddings. Semantic search costs up to an estimated US$1 per day per running Cairn server.\nThe previous local engine uses a key from the MCP server’s environment. On that engine, saved conversations go to OpenAI only with --raw-semantic or an explicit --context-embedder configuration. On the previous engine, --no-context-semantic turns off embeddings only. With a key, recall and other model features can still send memory text to OpenAI.", "zh": "{client} 本機擷取預設開啟，會把這台電腦上該工具的對話文字，以明文 Raw 存進本機資料庫，不需要金鑰，也不呼叫模型。共用 Raw 上限為 200,000,000 bytes。忘記或更正記憶時，也會隱藏在記憶保存時間前後 30 分鐘內有訊息的對話，可能包含無關對話，也可能漏掉其他談到相同主題的對話。要移除對話，先用 raw list，再用 raw delete <conversation-id> 預覽；加上 --yes 才會刪除。關閉方式：setup --local --no-capture 或 config --local-capture off；重新開啟：config --local-capture on。新版的本機引擎在儲存、更正或匯入記憶時，會把記憶文字傳給 OpenAI 並轉成 embeddings。語意回想會傳送查詢文字來產生 embeddings。Cairn 必須已記錄你的同意，而且 MCP server 的環境中有 OpenAI 金鑰，才會送出這些請求。對話擷取會在本機建立卡片，不會把已保存的對話文字傳出去做擷取。無金鑰的安裝不會傳送任何資料給 OpenAI。在有設定 OPENAI_API_KEY 的環境執行 setup --local，就會記錄你的同意。如果事後才加上金鑰，請帶著金鑰再跑一次 setup --local 才能啟用 embeddings。語意搜尋的費用，每個執行中的 Cairn server 每天預估上限約 US$1。\n舊版的本機引擎會使用 MCP server 環境中的金鑰。舊版只有在用 --raw-semantic 啟用，或明確設定 --context-embedder 時，才會把保存的對話傳給 OpenAI。在舊版引擎上，--no-context-semantic 只會關閉 embeddings。有金鑰時，回想和其他模型功能仍可能把記憶文字傳給 OpenAI。"},
+  "local_capture_notice": {
+    en: localCaptureSetupNotice.en + " " + localProviderDisclosure.en,
+    zh: localCaptureSetupNotice.zh + localProviderDisclosure.zh,
+  },
+  "local_capture_setup_notice": localCaptureSetupNotice,
   "local_capture_setup_off": {"en": "{client}: conversation saving is OFF ({reason}).", "zh": "{client}：對話儲存已關閉（{reason}）。"},
   "local_capture_setup_waiting": {"en": "{client}: conversation saving is OFF ({reason}); saving starts automatically once background format qualification passes.", "zh": "{client}：對話儲存已關閉（{reason}）；背景格式驗證通過後會自動開始儲存。"},
   "local_capture_disable_interrupted": {"en": "{client} local capture: turning off was interrupted; run `npx @cairn-ink/memory config --local-capture off` again.", "zh": "{client} 本機擷取：關閉作業中斷；請再次執行 `npx @cairn-ink/memory config --local-capture off`。"},

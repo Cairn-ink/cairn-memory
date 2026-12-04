@@ -179,7 +179,7 @@ export async function disableCapturePreference(root, descriptor, client) {
   settings.clients[client].enabled = false;
   await save(root, settings, descriptor.database.path);
 }
-export async function configureCapture(root, descriptor, selected, context, { enabled, uninstall = false } = {}) {
+export async function configureCapture(root, descriptor, selected, context, { enabled, uninstall = false, privacyShown = false } = {}) {
   if (!descriptor && !uninstall) fail();
   await directory(root);
   if (descriptor) {
@@ -198,15 +198,19 @@ export async function configureCapture(root, descriptor, selected, context, { en
     // their receipts, but never write metadata without a descriptor.
     if (descriptor) await save(root, settings, descriptor.database.path);
     const installation = join(root, 'capture', client);
-    let outcome;
+    let outcome, changed;
     if (!uninstall && receipt.enabled && !receipt.noticed) {
-      context.write(context.t('local_capture_notice', { client: client === 'claude' ? 'Claude Code' : 'Codex' }));
+      context.write(context.t(privacyShown ? 'local_capture_setup_notice' : 'local_capture_notice', {
+        client: client === 'claude' ? 'Claude Code' : 'Codex',
+      }));
       if (client === 'codex') context.write(context.t('local_capture_codex_approval'));
       receipt.noticed = true; await save(root, settings, descriptor.database.path);
     }
     if (uninstall || !receipt.enabled) {
-      outcome = await exists(join(installation, 'installation.json')) ?
+      const installed = await exists(join(installation, 'installation.json'));
+      outcome = installed ?
         await invoke(root, receipt, ['disable', '--installation', installation], context) : { status: 'disabled' };
+      changed = installed && outcome.status === 'disabled';
     } else {
       const request = await requestFor(root, descriptor, client, receipt, context);
       if (client === 'codex') {
@@ -229,6 +233,7 @@ export async function configureCapture(root, descriptor, selected, context, { en
           await invoke(root, receipt, ['setup', '--request', requestPath], context);
         if (outcome.status === 'prepared') outcome = await invoke(root, receipt, ['activate', '--installation', installation], context);
       }
+      changed = outcome.status === 'active';
     }
     // Read the same cache-only observation as status, including after a failed
     // action. Never report capture from an intermediate action result.
@@ -236,16 +241,21 @@ export async function configureCapture(root, descriptor, selected, context, { en
       outcome = await invoke(root, receipt, ['status', '--installation', installation], { ...context, timeout: 10000 });
     }
     const summary = showCapture(client, outcome, context, await captureSkippedOverLimitRecords(root, client));
-    outcomes.push({ client, requested: !uninstall && receipt.enabled, ...summary });
+    outcomes.push({ client, changed, requested: !uninstall && receipt.enabled, ...summary });
     // A disable refusal must stop uninstall before engine/MCP detachment.
     if ((uninstall || !receipt.enabled) && outcome.status !== 'disabled') fail();
   }
   return outcomes;
 }
-export function finishCaptureSetup(outcomes, { write, t }) {
+export function finishCaptureSetup(outcomes, { write, t, progress }) {
   const inactive = outcomes.filter(value => value.requested && value.state !== 'on');
-  if (!inactive.length) { write(t('local_done')); write(t('next_reopen')); return 0; }
-  write(t('next_reopen'));
+  const configured = client => progress?.['local_' + client] || outcomes.some(outcome => outcome.client === client && outcome.changed);
+  const claude = configured('claude'), codex = configured('codex');
+  if (!inactive.length) write(t('local_done'));
+  if (claude || codex) write(t(claude && codex ? 'next_reopen' : 'local_next_reopen', {
+    client: claude ? 'Claude Code' : 'Codex',
+  }));
+  if (!inactive.length) return 0;
   write(inactive.map(value => t(value.temporary ? 'local_capture_setup_waiting' : 'local_capture_setup_off', {
     client: value.client === 'claude' ? 'Claude Code' : 'Codex', reason: value.reason,
   })).join(' '));
