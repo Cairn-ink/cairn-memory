@@ -102,7 +102,8 @@ test("lexical admission handles every hide kind before depth and bounds the keys
   assert.equal(extended.matched, 2);
   assert.equal(extended.pools.length, 2);
   assert.ok(extended.pools.every(({ sql }) => !/\bOFFSET\b/iu.test(sql)));
-  assert.equal(extended.pools[1].values.at(-1), tombstone.id);
+  assert.equal(extended.pools[1].values[9], tombstone.id);
+  assert.deepEqual(extended.pools[1].values[10], refs.slice(0, 4).map(ref => ref.id));
   for (let i = 0; i < 5; i++) {
     const hidden = await f.insert(`heron extra ${i}`);
     const id = `heron-0${i}`;
@@ -113,6 +114,73 @@ test("lexical admission handles every hide kind before depth and bounds the keys
   assert.deepEqual(truncated.rows, []);
   assert.equal(truncated.matched, null);
   assert.equal(truncated.pools.length, 2);
+});
+
+test("capped admission reports a short result as partial at depth one and the public horizons", migrationDbTest, async t => {
+  const f = await openRanking(t);
+  await f.seedOwners();
+  await f.hideHigherMatches(await f.insert("tern migration"), 512);
+  const service = f.service();
+  const { contextRead } = f.storage;
+  const lexical = contextRead.lexical;
+  const query = "tern";
+  const shortAtOne = await cut(f.storage, query, 1);
+  assert.deepEqual(shortAtOne, { rows: [], matched: null });
+
+  for (const forcedDepth of [1, 24, undefined]) {
+    for (const operation of ["find", "compact"]) {
+      const depth = forcedDepth ?? (operation === "find" ? 24 : 64);
+      await t.test(`${operation} at depth ${depth}${forcedDepth ? " (overridden)" : ""}`, async () => {
+        contextRead.lexical = forcedDepth === undefined ? lexical :
+          (tx, set, types, text, _, call) => lexical(tx, set, types, text, forcedDepth, call);
+        f.statements.length = 0;
+        let coverage;
+        if (operation === "find") {
+          const result = await service.findCandidates(readSet, { ...request, query, limit: depth });
+          assert.deepEqual(result.items, []);
+          assert.equal(result.nextCursor, null);
+          coverage = result.coverage;
+        } else {
+          const result = await service.readContext(readSet, { ...compact, query, semantic: false });
+          assert.deepEqual(result.assembly.items, []);
+          coverage = result.diagnostics.candidates.coverage;
+        }
+        const caps = f.statements.filter(({ sql }) => isPool(sql)).map(({ values }) => values[7]);
+        assert.deepEqual(caps, [depth * 4, depth * 4]);
+        assert.equal(coverage.status, "partial");
+        assert.equal(coverage.omitted.lexical, null);
+      });
+    }
+  }
+
+  await f.pool.query("DELETE FROM core_memory_receipts WHERE user_id = $1 AND forgotten_at IS NOT NULL", [owner]);
+  const full = await service.findCandidates(readSet, { ...request, query, limit: 24 });
+  assert.equal(full.items.length, 24);
+  assert.equal(full.coverage.status, "complete");
+  assert.equal(full.coverage.omitted.lexical, null);
+});
+
+test("the keyset crosses unequal scores without readmitting first-pool IDs after scores drop", migrationDbTest, async t => {
+  const scoreSql = "pgroonga_score(tableoid, ctid)";
+  const scores = "CASE WHEN id = 'z-visible' THEN 4 WHEN id = 'zz-next' THEN 2 ELSE 8 END";
+  let changedPlan = false;
+  const f = await openRanking(t, { intercept(sql, values, execute) {
+    if (!isPool(sql)) return execute();
+    const score = changedPlan && values.length > 8 ? "0::float8" : `(${scores})`;
+    return execute(sql.replaceAll(scoreSql, score), values);
+  } });
+  await f.seedOwners();
+  const first = await f.hideHigherMatches(await f.insert("oriole one"), 7);
+  const second = await f.insert("oriole two");
+  await f.pool.query("UPDATE memories SET id = 'zz-next' WHERE user_id = $1 AND id = $2", [owner, second.id]);
+  for (const secondScore of [2, 0]) {
+    changedPlan = secondScore === 0;
+    f.statements.length = 0;
+    const { rows, matched } = await cut(f.storage, "oriole", 2);
+    assert.deepEqual(rows.map(row => [row.ref.id, row.score]), [[first.id, 4], ["zz-next", secondScore]]);
+    assert.equal(matched, 2);
+    assert.equal(f.statements.filter(({ sql }) => isPool(sql)).length, 2);
+  }
 });
 
 test("a database statement timeout rolls back without leaking a partial read and the next run succeeds", migrationDbTest, async t => {

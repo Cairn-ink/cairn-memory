@@ -1,6 +1,7 @@
 import { CoreError, tokenizeT1 } from "../../core/src/index.mjs";
 import { copyReadScope, copyRefs, guardOwner, inputText, invalid, pgText } from "./memory-input.mjs";
 import { visibleRefs } from "./memory-read.mjs";
+import { memoryReceiptsSql } from "./memory-rows.mjs";
 import { visibilityFactReader } from "./memory-visibility.mjs";
 import { MEMORY_FILTER, memoryScopeParams } from "./retrieval-scope.mjs";
 import { query, requireLiveRun, runIndexOperation, runOperation } from "./uow.mjs";
@@ -134,11 +135,16 @@ export function createPostgresContextReadStore(config) {
         const admitted = [];
         /** @type {{ id: string, score: number } | undefined} */
         let after;
+        /** @type {string[]} */
+        let firstPoolIds = [];
         for (let pool = 0; pool < 2; pool++) {
           await limitStatement();
           // Negate score so the keyset follows descending score and ascending UTF-8 ID.
-          const boundary = after ? `AND (-${scoreSql}, id COLLATE "C") > (-$9::float8, $10::text)` : "";
-          const args = [...memoryScopeParams(scope, historical), text, limit, ...(after ? [after.score, after.id] : [])];
+          // A different scan plan can change scores between the two pools.
+          const boundary = after ? `AND (-${scoreSql}, id COLLATE "C") > (-$9::float8, $10::text)
+            AND id <> ALL($11::text[])` : "";
+          const args = [...memoryScopeParams(scope, historical), text, limit,
+            ...(after ? [after.score, after.id, firstPoolIds] : [])];
           const { rows } = await query(`SELECT id, ${scoreSql} AS score
             FROM memories WHERE ${MEMORY_FILTER} AND text &@~ pgroonga_query_escape($7)
             ${boundary} ORDER BY score DESC, id COLLATE "C" LIMIT $8`, args);
@@ -157,6 +163,7 @@ export function createPostgresContextReadStore(config) {
           if (admitted.length >= depth) break;
           const last = rows[rows.length - 1];
           after = { id: last.id, score: Number(last.score) };
+          firstPoolIds = [...scores.keys()];
         }
         return { rows: admitted.slice(0, depth), matched: null };
       });
@@ -172,7 +179,7 @@ export function createPostgresContextReadStore(config) {
         const visible = await visibleRefs(query, selection, references, intent === "history", hashSessionKey, undefined, readFact);
         const memories = new Map(visible.map(({ memory }) => [memory.id, memory]));
         const { rows: counts } = memories.size ? await query(`SELECT memory_id, count(*)::text AS count
-          FROM core_memory_receipts WHERE user_id = $1 AND memory_id = ANY($2::text[]) AND forgotten_at IS NULL
+          FROM (${memoryReceiptsSql("$2::text[]", "NULL", true)}) AS deliverable
           GROUP BY memory_id`, [tx.owner, [...memories.keys()]]) : { rows: [] };
         const receiptCounts = new Map(counts.map(row => [row.memory_id, Number(row.count)]));
         /** @type {Map<string, MemoryEvidence>} */

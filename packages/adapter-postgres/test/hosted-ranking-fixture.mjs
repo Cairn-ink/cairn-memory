@@ -49,6 +49,19 @@ export async function openRanking(t, { intercept, fingerprintKey, monotonicMs } 
   return {
     pool, storage, statements, seedOwners, seedFact,
     service(embedQuery) { return createMemoryService({ ...hostedContextReadDeps(storage), embedQuery }); },
+    async hideHigherMatches(ref, count) {
+      const hiddenIds = Array.from({ length: count }, (_, index) => `a-${String(index).padStart(3, "0")}`);
+      await pool.query("UPDATE memories SET id = 'z-visible' WHERE user_id = $1 AND id = $2", [owner, ref.id]);
+      await pool.query(`INSERT INTO memories (id, user_id, text, text_hash, kind, embedding, embedding_model, source_kind)
+        SELECT hidden.id, m.user_id, m.text, hidden.id, m.kind, m.embedding, m.embedding_model, m.source_kind
+        FROM memories m CROSS JOIN unnest($2::text[]) AS hidden(id)
+        WHERE m.user_id = $1 AND m.id = 'z-visible'`, [owner, hiddenIds]);
+      await pool.query(`INSERT INTO core_memory_receipts (user_id, memory_id, client, session_id, message_id, role, forgotten_at)
+        SELECT $1, 'removed', 'archive', 'session', 'withdrawn', 'user', now()`, [owner]);
+      await pool.query(`INSERT INTO core_memory_receipts (user_id, memory_id, client, session_id, message_id, role)
+        SELECT $1, id, 'archive', 'session', 'withdrawn', 'user' FROM unnest($2::text[]) AS hidden(id)`, [owner, hiddenIds]);
+      return { ...ref, id: "z-visible" };
+    },
     async insert(text, { target = scope, axis = 0, receipts = [] } = {}) {
       const { id, revision } = await uow.run(target.owner, {}, tx => storage.memories.insert(tx, target, {
         text, kind: "fact", origin: "explicit", textHash: "sha256:" + hash(text), confidence: 1, source: sourceRef,

@@ -6,7 +6,8 @@ import { canonicalKey, rankScores } from "../retrieval/bm25.mjs";
 import { COMPACT_RRF_PRESETS, fuseCandidates, RRF_PRESETS } from "../retrieval/fusion.mjs";
 import { REPRESENTATION_VERSION, TOKENIZER_VERSION } from "../retrieval/tokenize.mjs";
 import { entry } from "./entry.mjs";
-import { assertContextVisible, contextCardVerdict, hasContextCardLoader, legacyContextCard, legacyRef, responseBytes, snapshotContextCall } from "./context-read-evidence.mjs";
+import { assertContextVisible, contextCardVerdict, hasContextCardLoader, legacyContextCard, legacyRef, responseBytes,
+  runContextRead, snapshotContextCall } from "./context-read-evidence.mjs";
 import { checkRow } from "./context-read-fetch.mjs";
 import { COMPACT_MEMORY_MAX_ITEMS, CONTEXT_HORIZON, contextReadSet, findCandidatesInput, itemRef, readSetBinding,
   namespaceSlot } from "./context-read-input.mjs";
@@ -84,12 +85,12 @@ function preflight(types, semantic, available, preset) {
 
 /** @param {ContextCandidateDiagnostics} diagnostics @param {readonly ContextReadType[]} types
  * @param {ContextIndexObservation} observed @param {number | null} matched @param {number} horizon
- * @param {boolean} cardTimedOut */
-function applyCoverage(diagnostics, types, observed, matched, horizon, cardTimedOut) {
+ * @param {boolean} cardTimedOut @param {boolean} lexicalCapped */
+function applyCoverage(diagnostics, types, observed, matched, horizon, cardTimedOut, lexicalCapped) {
   const { coverage, channels } = diagnostics;
   const cardPending = observed.cardPending || cardTimedOut;
   channels.lexical = { state: "ready", causes: observed.cardPending ? ["card_index_rebuilding"] : [] };
-  coverage.status = cardPending ? "partial" : "complete";
+  coverage.status = cardPending || lexicalCapped ? "partial" : "complete";
   coverage.freshness = "current";
   for (const type of types) {
     if (type === "card" && cardPending) continue;
@@ -312,6 +313,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
     const diagnostics = preflight(types, semanticRequested, store.maintenanceAvailable, preset);
     let hybridRequested = semanticRequested && !cardQueryTarget;
     const unavailable = () => {
+      if (uow.runContextRead) diagnostics.coverage.status = "unavailable";
       if (stopped()) {
         diagnostics.channels.lexical = { state: "timeout", causes: ["timeout"] };
         diagnostics.coverage.stops.deadline = true;
@@ -435,7 +437,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       }
     }
 
-    const rank = () => uow.run(readSet.owner, { readOnly: true }, async tx => {
+    const rank = () => runContextRead(uow, readSet.owner, options.signal, async tx => {
       const signer = readTokenSigner(await store.identity(tx));
       const requestArgs = [readSetBinding(readSet), query, types, intent];
       const semanticArgs = [...requestArgs, semantic ?? "auto"];
@@ -555,7 +557,8 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       diagnostics.trace.timings.fusionMs = clock.monotonicMs() - fusionStarted;
       const coverage = types.includes("card") && !cardsEnabled && documentCardsOnly && !accepted.some(({ ref }) => ref.type === "card")
           ? { ...observed, byType: { ...observed.byType, card: { eligible: 0, indexed: 0 } } } : observed;
-      applyCoverage(diagnostics, types, coverage, accepted.length === lexical.rows.length ? lexical.matched : null, horizon, cardTimedOut);
+      applyCoverage(diagnostics, types, coverage, accepted.length === lexical.rows.length ? lexical.matched : null,
+        horizon, cardTimedOut, lexical.matched === null && lexical.rows.length < horizon);
       if (cardLexicalTimedOut) diagnostics.channels.lexical = { state: "ready", causes: ["timeout"] };
       if (cardSemanticTimedOut) {
         diagnostics.channels.semantic = { state: semanticState === "ready" ? "ready" : "timeout", causes: ["timeout"] };

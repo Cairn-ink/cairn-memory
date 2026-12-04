@@ -441,7 +441,9 @@ The optional `contextRead` capability supplies `ContextReadStore`. Its optional
 unit of work. `observeIndex` and `lexical` report actual readiness, eligible
 and indexed counts per selected type when known, per-hit lexical scores, total
 matches when known, an opaque index-state binding and maintenance progress for the same
-projection. The binding covers its canonical and suppression fences and its
+projection. A null `eligible` or `indexed` count means the count is unknown. A
+zero count means the adapter established that no rows qualify for that count.
+The binding covers its canonical and suppression fences and its
 publication sequence, checkpoint and incarnation. A continuation checks
 this binding without replaying the search. `snapshotState` supplies canonical
 namespace epochs and Card state separately. The existing `LexicalCandidates`
