@@ -1,8 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
-import { contentReadSafety, createContentReadMemo, receiptReadSafety } from "../../../../core/content-safety.mjs";
+import { contentReadSafety, createContentReadMemo, receiptReadSafety, withheldReceiptIdsInside } from "../../../../core/content-safety.mjs";
 import { contentSafetyInventory } from "../../../../core/content-safety-migration.mjs";
 import { attestContentSafety } from "../../../../core/content-safety-schema.mjs";
 import { identifier } from "../../../../core/validation.mjs";
+import { forgottenSharerReceiptDenial, legacyReceiptAddressDenial } from "../receipt-identity.mjs";
 import { verifyLegacyBackupAgainstSource } from "./backup.mjs";
 import { readInspectMigrationInput } from "./inspect-evidence.mjs";
 import { readIdentity, readLegacySnapshot } from "./inventory.mjs";
@@ -23,7 +24,7 @@ function rows(db, sql, ...args) {
   return statement.all(...args);
 }
 
-export function readMigrationInput(input) {
+export function readMigrationInput(input, { projectWithdrawals = true } = {}) {
   const { path, destination, expectedStoreId } = input;
   const { inventory, file } = readLegacySnapshot(path, { expectedStoreId });
   if (![18, 29, 48, 53].includes(inventory.physical)) refuse("legacy_cross_version");
@@ -60,16 +61,47 @@ export function readMigrationInput(input) {
     const rawPrivacy = readRawPrivacy(db, inventory);
     const hasRawAncestry = rawPrivacy && legacyReceiptHasRawAncestry(db, rawPrivacy.key);
     const receipts = rows(db, "SELECT rowid AS inspect_position, * FROM receipts ORDER BY memory_id, created_at, id");
+    const denials = rows(db, "SELECT * FROM suppressed ORDER BY owner_id, scope, project_id, fingerprint");
+    const scopeOf = row => ({ ownerId: row.owner_id, scope: row.scope, projectId: row.project_id || null });
+    const scopedKey = row => JSON.stringify(scopeOf(row));
+    const withheld = new Set();
+    const forgottenReceiptAddresses = new Map();
+    if (projectWithdrawals) {
+      const byScope = new Map();
+      for (const receipt of receipts) {
+        const memory = byId.get(receipt.memory_id);
+        const key = scopedKey(memory);
+        if (!byScope.has(key)) byScope.set(key, { namespace: scopeOf(memory), rows: [] });
+        byScope.get(key).rows.push(receipt);
+      }
+      const addressTokens = new Set(denials.filter(row => row.fingerprint.startsWith("rs1:a:"))
+        .map(row => JSON.stringify([scopedKey(row), row.fingerprint])));
+      for (const [key, { namespace, rows: candidates }] of byScope) {
+        for (const id of withheldReceiptIdsInside(db, namespace, candidates)) withheld.add(id);
+        for (const { id, client, session_id: sessionId, event_id: messageId, role } of candidates) {
+          const address = { client, sessionId, messageId, role };
+          if (withheld.has(id) && addressTokens.has(JSON.stringify([key, legacyReceiptAddressDenial(address)]))) {
+            const marker = forgottenSharerReceiptDenial(address);
+            forgottenReceiptAddresses.set(JSON.stringify([key, marker]), {
+              owner_id: namespace.ownerId, scope: namespace.scope, project_id: namespace.projectId ?? "", fingerprint: marker,
+            });
+          }
+        }
+      }
+    }
     let withheldReceipts = 0;
     const withheldPlacement = new Set();
     const hiddenReceiptIds = [];
+    const withdrawnLineage = new Set();
     const rawAncestryEmpty = new Map();
     // Evaluate the legacy inspect decision inside the final attested snapshot.
     // Hidden receipts leave only the withheld count and dependent-memory deny set.
     const visibleReceipts = receipts.filter(({ inspect_position: _position, ...receipt }) => {
       const memory = byId.get(receipt.memory_id);
-      const namespace = { ownerId: memory.owner_id, scope: memory.scope, projectId: memory.project_id || null };
-      const allowed = memory.deleted !== 1n && receiptReadSafety(db, { namespace, receipt, memo }).allowed;
+      const namespace = scopeOf(memory);
+      const decision = memory.deleted !== 1n && receiptReadSafety(db, { namespace, receipt, memo, withheld });
+      const allowed = decision && decision.allowed;
+      if (decision && decision.reason === "source_withheld") withdrawnLineage.add(receipt.id);
       if (!allowed) {
         withheldReceipts++;
         hiddenReceiptIds.push([namespace, receipt.id]);
@@ -77,7 +109,7 @@ export function readMigrationInput(input) {
       } else if (hasRawAncestry) rawAncestryEmpty.set(receipt.id, !hasRawAncestry(memory, receipt));
       return allowed;
     });
-    const archive = readLegacyArchive(db, file, rawPrivacy, visibleReceipts);
+    const archive = readLegacyArchive(db, file, rawPrivacy, visibleReceipts, withdrawnLineage);
     const admissions = db.prepare(`SELECT owner_id, scope, project_id, client, event_id,
       state FROM admission_claims ORDER BY owner_id, scope, project_id, client, event_id`).all();
     const registered = inventory.raw ? db.prepare(`SELECT owner_id, scope, project_id, client,
@@ -91,7 +123,7 @@ export function readMigrationInput(input) {
     const result = {
       storeId: inventory.storeId, physical: inventory.physical, logicalDigest: proof.logicalDigest,
       target: target.path, checkSource: file.check, withheldReceipts,
-      memories, receipts: visibleReceipts, hiddenReceiptIds,
+      memories, receipts: visibleReceipts, hiddenReceiptIds, forgottenReceiptAddresses: Array.from(forgottenReceiptAddresses.values()),
       placement: {
         topics: rows(db, "SELECT * FROM mocs ORDER BY canonical_title, id"),
         edges: rows(db, "SELECT * FROM moc_edges ORDER BY parent_id, child_id"),
@@ -105,7 +137,7 @@ export function readMigrationInput(input) {
             WHERE json_extract(s.value, '$.memoryId') = json_extract(f.value, '$.memoryId'))`),
         withheld: withheldPlacement,
       },
-      denials: rows(db, "SELECT * FROM suppressed ORDER BY owner_id, scope, project_id, fingerprint"),
+      denials,
       namespaceEpochs, history, inspect: {
         ...inspect,
         evidence: inspect.evidence.filter(item => byId.get(item.id)?.deleted === 0n),
