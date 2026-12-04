@@ -29,6 +29,7 @@ test("Postgres Raw vetoes match explicit-save client aliases", migrationDbTest, 
         ["logical veto", "mcp", "desktop", "mcp-save:forward", "owner", null, false],
         ["physical veto", "desktop", "mcp", "mcp-save:reverse", "owner", null, false],
         ["ordinary session", "mcp", "desktop", "ordinary", "owner", null, true],
+        ["ordinary session reverse", "desktop", "mcp", "ordinary-reverse", "owner", null, true],
         ["different logical client", "desktop", "mobile", "mcp-save:logical", "owner", null, true],
         ["another owner", "mcp", "desktop", "mcp-save:owner", "other", null, true],
       ];

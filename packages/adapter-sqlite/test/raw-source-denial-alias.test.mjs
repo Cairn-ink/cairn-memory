@@ -18,6 +18,7 @@ test("SQLite Raw delivery matches explicit-save client aliases", async t => {
     ["logical denial", "mcp", "desktop", "mcp-save:forward", scope, false],
     ["physical denial", "desktop", "mcp", "mcp-save:reverse", scope, false],
     ["ordinary session", "mcp", "desktop", "ordinary", scope, true],
+    ["ordinary session reverse", "desktop", "mcp", "ordinary-reverse", scope, true],
     ["different logical client", "desktop", "mobile", "mcp-save:logical", scope, true],
     ["another owner", "mcp", "desktop", "mcp-save:owner", { ...scope, owner: "other" }, true],
     ["another namespace", "mcp", "desktop", "mcp-save:namespace", { ...scope, namespace: "project" }, true],

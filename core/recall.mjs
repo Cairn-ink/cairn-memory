@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { callModel } from './model-call.mjs';
 import { emitDiagnostic } from './model-diagnostics.mjs';
-import { fail, object, identifier, revision, denseArray } from './validation.mjs';
+import { fail, object, identifier, revision, denseArray, MemoryStoreError } from './validation.mjs';
 import { isSourceContext } from './source-evidence.mjs';
 import { packRank, packSelect } from './model-packing.mjs';
 import { createQueryWindow } from './query-excerpt.mjs';
@@ -17,6 +17,27 @@ const mapRef = (item) => item.type === 'unfiled' ? item.ref :
   item.type === 'ref' && item.ref.childType === 'memory' ?
     { memoryId: item.ref.childId, revision: item.ref.childRevision } : null;
 const oversized = (result) => !result.ok && result.error.code === 'context_item_too_large';
+const modelFailures = new Set(['recall_failed', 'model_timeout', 'model_cancelled', 'invalid_model_output']);
+const isModelFailure = (error) => error instanceof MemoryStoreError && modelFailures.has(error.code);
+
+function queryOrderedRefs(rounds) {
+  const refs = new Map();
+  // Each packed page keeps the navigation order of its namespace. Keep the
+  // same per-round, per-namespace and total limits as model selection.
+  for (const allowed of rounds) {
+    const counts = new Map();
+    let remaining = Math.min(24, 36 - refs.size);
+    for (const [identity, ref] of allowed) {
+      if (remaining === 0) break;
+      const count = counts.get(ref.namespaceIndex) ?? 0;
+      if (count === 12 || refs.has(identity)) continue;
+      refs.set(identity, ref);
+      counts.set(ref.namespaceIndex, count + 1);
+      remaining--;
+    }
+  }
+  return refs;
+}
 
 // Content first, then receipts in list order, each cut to a query-aware window.
 // Every listed receipt keeps its identity; only excerpt text is cut, possibly
@@ -73,13 +94,16 @@ function selection(output, allowed, maximum, model, stage) {
 }
 
 export async function recallMemories({ model, readSet, query, limit, map, fetch, finalize, recentReceipts,
-  validateFresh = () => {}, includeQualification = false, contextMode, selectionMode, diagnostics }) {
+  validateFresh = () => {}, includeQualification = false, contextMode, selectionMode, diagnostics,
+  degradeOnModelFailure = false }) {
   if (typeof model?.select !== 'function' || typeof model?.rank !== 'function') {
     emitDiagnostic(model, typeof model?.select !== 'function' ? 'select' : 'rank', 'core_call', 'model_not_configured');
     fail('model_not_configured');
   }
   const maps = [];
-  const chosen = new Map();
+  let chosen = new Map();
+  const navigationRefs = degradeOnModelFailure ? [] : undefined;
+  let degraded = false;
   const truncation = { navigationItemsOmitted: 0, candidatesOmitted: 0, candidatesShortened: 0, receiptListsCapped: 0 };
   let strategy = 'model-selected';
   for (let round = 0; round < 2; round++) {
@@ -115,9 +139,19 @@ export async function recallMemories({ model, readSet, query, limit, map, fetch,
       if (ref) { const candidate = { namespaceIndex: page.namespaceIndex, ...ref }; allowed.set(key(candidate), candidate); }
     }
     if (packed.omitted && !packed.overflow && packed.input.maps.every((page) => !page.items.length)) continue;
-    const output = await callModel(model, 'select', selectPrompt, packed.input,
-      { validateFresh: () => validateFresh([...chosen.values()]),
-        ...(diagnostics ? { onHostWait: ms => { diagnostics.hostWaitMs += ms; } } : {}) });
+    navigationRefs?.push(allowed);
+    let output;
+    try {
+      output = await callModel(model, 'select', selectPrompt, packed.input,
+        { validateFresh: () => validateFresh([...chosen.values()]),
+          ...(diagnostics ? { onHostWait: ms => { diagnostics.hostWaitMs += ms; } } : {}) });
+    } catch (error) {
+      if (!degradeOnModelFailure || !isModelFailure(error)) throw error;
+      chosen = queryOrderedRefs(navigationRefs);
+      strategy = 'query-order';
+      degraded = true;
+      break;
+    }
     const selected = selection(output, allowed, maxRefs, model, 'select');
     for (let i = 0; i < readSet.length; i++) {
       if (selected.filter((ref) => ref.namespaceIndex === i).length > 12) {
@@ -188,17 +222,29 @@ export async function recallMemories({ model, readSet, query, limit, map, fetch,
       rankable[packed.included[position]].receiptCap = sent.receipts.length;
     });
     const shown = packed.included.map((index) => rankable[index]);
-    if (shown.length || packed.overflow) {
-      const rankOutput = await callModel(model, 'rank', prompt, packed.input,
-        { validateFresh: () => validateFresh(candidates, packed.input.candidates),
-          ...(diagnostics ? { onHostWait: ms => { diagnostics.hostWaitMs += ms; } } : {}) });
-      ranked = selection(rankOutput, new Map(shown.map((ref) => [key(ref), ref])), limit, model, 'rank');
+    if (degraded) {
+      // Selection failed, so only the bounded packing step runs for rank.
+      if (packed.overflow) fail('context_budget_exceeded');
+      ranked = shown.slice(0, limit);
+    } else if (shown.length || packed.overflow) {
+      let rankOutput;
+      try {
+        rankOutput = await callModel(model, 'rank', prompt, packed.input,
+          { validateFresh: () => validateFresh(candidates, packed.input.candidates),
+            ...(diagnostics ? { onHostWait: ms => { diagnostics.hostWaitMs += ms; } } : {}) });
+      } catch (error) {
+        if (!degradeOnModelFailure || !isModelFailure(error)) throw error;
+        degraded = true;
+      }
+      ranked = degraded ? shown.slice(0, limit)
+        : selection(rankOutput, new Map(shown.map((ref) => [key(ref), ref])), limit, model, 'rank');
     }
   }
   const truncated = Object.values(truncation).some((count) => count > 0);
   // No model/counter callback may follow the authoritative final read.
   const memories = finalize(candidates, ranked.map((ref) => candidates.findIndex((item) => key(item) === key(ref))));
   return { memories, namespaces,
+    ...(degraded ? { degraded: 'model_unavailable' } : {}),
     ...(selectionMode ? { selection: { mode: selectionMode, strategy, semanticCoverage: 'unassessed' } } : {}),
     coverage: !truncated && namespaces.every((ns) => ns.mapExhausted && ns.fetchExhausted)
     ? 'complete' : 'budget_exhausted',

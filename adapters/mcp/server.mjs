@@ -636,7 +636,7 @@ export function buildCairnServer({ path, model, binding, cards, methods, assets,
         'Requires source context, either explicit per call or configured at startup. Complete small maps send all eligible sources to rank, including possibly irrelevant sources; larger maps retain model selection. Existing bounds remain. No semantic completeness guarantee.') }),
     ({ query, limit, includeQualification, contextMode, selectionMode }) => {
       const effectiveContext = contextMode ?? recallContext;
-      return core.recall({ readSet: [binding], query: redactSecrets(query), limit,
+      return core.recall({ readSet: [binding], query: redactSecrets(query), limit, degradeOnModelFailure: true,
         ...(effectiveContext ? { contextMode: effectiveContext } : {}),
         ...(selectionMode ? { selectionMode } : {}),
         ...((includeQualification ?? (effectiveContext ? false : configured)) ? { includeQualification: true } : {}) });
@@ -684,6 +684,20 @@ export function createContextMaintenanceDemand(now = Date.now) {
   };
 }
 
+let hasStderrErrorListener = false;
+function reportConsolidationFailure() {
+  try {
+    const stderr = process.stderr;
+    if (stderr.destroyed || !stderr.writable) return;
+    // A detached daemon can outlive the reader of this best-effort diagnostic.
+    if (!hasStderrErrorListener) {
+      stderr.on('error', () => {});
+      hasStderrErrorListener = true;
+    }
+    stderr.write('consolidation_failed\n');
+  } catch { /* A diagnostic write must not interrupt maintenance. */ }
+}
+
 /** Bounded embedding refresh; no provider call holds up capture or tool delivery. */
 // Coordinator 11-14 (A): demand probes and idle skipping belong to hosts.
 // Keep main's ordinary upkeep body verbatim, including refusal and read order.
@@ -705,7 +719,10 @@ function startUnboundContextMaintenance(core, access, { cards = false, cardRaw =
           if (closed) return;
           const pass = await core.maintainCards({ namespace, budget: { maxItems: 512, maxMs: 30000 }, ...(cardRaw ? { rawSpans: true } : {}) });
           if (pass.ok && pass.value.state === 'paused') continue;
-          if (!pass.ok || pass.value.state === 'refused') return;
+          if (!pass.ok || pass.value.state === 'refused') {
+            if (pass.ok && pass.value.reason === 'consolidation_failed') reportConsolidationFailure();
+            return;
+          }
         }
         if (cards) { const current = core.getContextReadCapabilities?.(); if (current?.ok) types = current.value.types; }
         if (!closed && access.call && (semantic || cards)) await access.call(core, 'refreshContextIndex', {
@@ -742,7 +759,10 @@ function startHostContextMaintenance(core, access, { cards = false, cardRaw = fa
           const maintain = () => core.maintainCards({ namespace, budget: { maxItems: 512, maxMs: 30000 }, ...(cardRaw ? { rawSpans: true } : {}) });
           const pass = await (run ? run(maintain, 30000) : maintain());
           if (pass.ok && pass.value.state === 'paused') continue;
-          if (!pass.ok || pass.value.state === 'refused') continue;
+          if (!pass.ok || pass.value.state === 'refused') {
+            if (pass.ok && pass.value.reason === 'consolidation_failed') reportConsolidationFailure();
+            continue;
+          }
         }
         if (cards) { const current = core.getContextReadCapabilities?.(); if (current?.ok) types = current.value.types; }
         // Exact type sets have separate generations. Each recently read view
