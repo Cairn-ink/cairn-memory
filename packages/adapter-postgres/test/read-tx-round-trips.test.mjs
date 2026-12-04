@@ -108,6 +108,7 @@ test("ANN pagination restores sorting before receipt reads and disables it for t
   }];
   let pages = 0;
   let receipts = 0;
+  let denials = 0;
   const db = recordingSource({ batched: true, fail(sql) {
     if (sql.startsWith("WITH owner_state")) return { command: "SELECT", rows: facts };
     if (annStatement(sql)) {
@@ -120,12 +121,15 @@ test("ANN pagination restores sorting before receipt reads and disables it for t
     }
     if (sql.includes("FROM core_memory_receipts")) {
       assert.equal(db.sort(), "on");
-      receipts++;
+      // Candidate statements embed the source-denial predicate; count them apart from receipt reads.
+      if (sql.includes("core_forgotten_sources")) denials++;
+      else receipts++;
     }
   } });
   await db.uow.run(owner, { readOnly: true }, vector);
   assert.equal(pages, 2);
   assert.equal(receipts, 1);
+  assert.equal(denials, 1);
 });
 
 function vector(tx) {
