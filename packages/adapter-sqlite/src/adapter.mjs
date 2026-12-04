@@ -48,14 +48,14 @@ export async function openSqliteAdapter(filename, options) {
 
 /** @param {Awaited<ReturnType<typeof openStorage>>} storage @param {Options} [options] */
 export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRawHashing, controls,
-  preserveArrivalRefusal, watchVectorChanges, supportsCardVectors, identityForFind },
+  preserveArrivalRefusal, watchVectorChanges, supportsCardVectors, supportsTopicTitleProvenance, identityForFind },
   { now, localAuthority, monotonicMs = () => performance.now(), capabilities: requested, legacyInspectPlacements, ...topicOptions } = {}) {
   const { topicMaxAttempts = 3 } = topicOptions;
   validateLimit(topicMaxAttempts, 3);
   const flags = capabilities({ rawArchive: true, rawSpans: true, rawWindowHide: true, spanLineage: true, inspect: true,
     contextRead: requested?.contextRead ?? false, contextRawRead: requested?.contextRawRead ?? false,
     documentCards: requested?.documentCards ?? false,
-    placement: requested?.placement ?? false, supersession: requested?.supersession ?? false,
+    placement: supportsTopicTitleProvenance && requested?.placement === true, supersession: requested?.supersession ?? false,
     conflictEdges: requested?.conflictEdges ?? false, semanticRetrieval: requested?.semanticRetrieval ?? false,
     embeddingRequiredOnInsert: false, receiptAttachAdvancesRevision: true, proceduralTags: true });
   if (flags.contextRawRead && !flags.contextRead) throw new CoreError("capability_unavailable");

@@ -1,6 +1,7 @@
 import { placePending, placePendingCards, regroupTopics } from "../../core/src/index.mjs";
+import { bindTopicRegroupProposal } from "../../core/src/topics/regroup-plan.mjs";
 import { buildDocumentCard } from "../../core/src/routing/index.mjs";
-import { check, equal } from "./support.mjs";
+import { check, equal, rejects } from "./support.mjs";
 import { topicRegroupFixture } from "./topics-regroup-cases.mjs";
 
 /** @import { CaptureMessage, DocumentCardSourceMessage, StoredDocumentCardRecord, InspectStore, RawCapture, RawStore, Scope, SuppressionStore, TopicRegroupProposal, Tx } from "../../core/src/ports/index.d.ts" */
@@ -238,7 +239,7 @@ export async function verifyRegroupCardEvidence(adapter, kind) {
   let id;
   if (kind === "alias") {
     // Only the previously named L2 and the unrelated L1s enter this request.
-    await fixture.apply(snapshot.indexRevision, {
+    await fixture.apply(snapshot, {
       mode: "join", coveredTopicIds: [left.id, right.id], shownIslandIds: [group.island.id], assignments: [],
       newIsland: { title: name, topicIds: [left.id, right.id], nameFrom: [left.id] },
     });
@@ -252,7 +253,7 @@ export async function verifyRegroupCardEvidence(adapter, kind) {
     }, { items: [{ cardId: card.cardId, parentIds: [], newL1: { title: "Other card title", parentL2Ids: [] } }] }));
     const child = applied.createdTopics[0];
     snapshot = await fixture.snapshot();
-    await fixture.apply(snapshot.indexRevision, {
+    await fixture.apply(snapshot, {
       mode: "join", coveredTopicIds: [left.id, right.id, child.id], shownIslandIds: [], assignments: [],
       newIsland: { title: name, topicIds: [left.id, right.id], nameFrom: [left.id] },
     });
@@ -271,7 +272,7 @@ export async function verifyRegroupCardEvidence(adapter, kind) {
         { keepId: old, title: name, topicIds: old ? [left.id] : [left.id, right.id], nameFrom: [left.id] },
       ],
     };
-    const result = await fixture.apply(snapshot.indexRevision, proposal);
+    const result = await fixture.apply(snapshot, proposal);
     if (old) equal(result.islandsRenamed, 1, "The unrelated island was renamed in place");
     id = old;
   }
@@ -286,4 +287,37 @@ export async function verifyRegroupCardEvidence(adapter, kind) {
   await fixture.liveMemory(group);
   equal((await fixture.snapshot()).islands.find(island => island.id === target.id)?.title, null,
     "An island retains card provenance from shown titles even when none of its members supplied it");
+}
+
+/** @param {Adapter} adapter */
+export async function verifyStaleRegroupAlias(adapter) {
+  const { placement, documentCards, scope } = adapter;
+  const fixture = topicTitleProvenanceFixture(adapter);
+  const group = await fixture.group("tombstone");
+  const left = await fixture.topic("Unrelated left");
+  const right = await fixture.topic("Unrelated right");
+  const snapshot = await fixture.snapshot();
+  const alias = snapshot.islands.find(({ id }) => id === group.island.id);
+  check(alias?.title, "The card-made alias is visible when the proposal is staged");
+  /** @type {TopicRegroupProposal} */
+  const output = {
+    mode: "full", coveredTopicIds: [left.id, right.id], shownIslandIds: [alias.id],
+    islands: [{ keepId: null, title: alias.title, topicIds: [left.id, right.id], nameFrom: [left.id] }],
+  };
+  const proposal = bindTopicRegroupProposal(snapshot, output);
+  check(placement.applyRegroup && documentCards.purgeById, "The adapter can regroup and purge cards");
+  const applyRegroup = placement.applyRegroup.bind(placement);
+  const purgeById = documentCards.purgeById.bind(documentCards);
+  await rejects(() => fixture.write(async tx => {
+    // The start revision is still the proposal's revision after an in-transaction purge.
+    await purgeById(tx, scope, group.contributor.cardId, "forget");
+    return applyRegroup(tx, scope, snapshot.indexRevision, proposal);
+  }), "topic_index_moved");
+  equal(await fixture.snapshot(), snapshot, "A stale regroup rolls back without writing any topics");
+  await fixture.write(tx => purgeById(tx, scope, group.contributor.cardId, "forget"));
+  await fixture.liveMemory(group);
+  const after = await fixture.snapshot();
+  equal(after.islands.find(({ id }) => id === alias.id)?.title, null, "Only the card evidence was withdrawn");
+  equal(after.topics.filter(({ id }) => id === left.id || id === right.id).map(({ parentIds }) => parentIds),
+    [[], []], "Neither unrelated topic joined a stale island");
 }

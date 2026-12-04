@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { regroupTopics } from "../../core/src/index.mjs";
 import { topicRegroupFixture } from "../../conformance/src/topics-regroup-cases.mjs";
-import { verifyCardTitleReaders, verifyRegroupCardEvidence } from "../../conformance/src/topic-title-provenance-cases.mjs";
+import { verifyCardTitleReaders, verifyRegroupCardEvidence, verifyStaleRegroupAlias } from "../../conformance/src/topic-title-provenance-cases.mjs";
 import {
   applyMigrations, createPostgresDocumentCardStore, createPostgresMemoryStore, createPostgresRawPorts,
   createPostgresSuppressionStore, createPostgresTopicStore, createPostgresUnitOfWork,
@@ -40,7 +40,7 @@ for (const kind of ["join", "full", "rename", "alias"]) {
 test("0029 certifies legacy titles; missing and malformed new proofs mask", migrationDbTest, async t => {
   const adapter = await fixture(t, false);
   const { pool, source, migrations } = adapter;
-  const before = migrations.filter(({ id }) => !id.startsWith("0029"));
+  const before = migrations.filter(({ id }) => id < "0029");
   await applyMigrations(source, before);
   const topics = topicRegroupFixture({ ...adapter, regroup: regroupTopics });
   const { memoryId, revision } = await topics.save("Legacy title evidence");
@@ -60,4 +60,52 @@ test("0029 certifies legacy titles; missing and malformed new proofs mask", migr
   assert.equal(titles.get("legacy"), "Legacy title");
   assert.equal(titles.get(missing.id), null);
   assert.equal(titles.get(invalid.id), null);
+});
+
+test("stale regroup cannot restore a purged card island alias", migrationDbTest, async t => verifyStaleRegroupAlias(await fixture(t)));
+
+test("legacy title backfill releases the topic and card DDL locks", migrationDbTest, async t => {
+  const { pool, source, migrations } = await fixture(t, false);
+  await applyMigrations(source, migrations.filter(({ id }) => id < "0029"));
+  const insertTopic = "INSERT INTO topics (user_id, id, level, title, title_key) VALUES ($1, $2, 1, $2, $2)";
+  const insertCard = `INSERT INTO document_cards (user_id, scope_id, id, content_hash, title, body, origin,
+    source_memories, sentences, stale) VALUES ($1, $1, $2, $2, $2, $2, 'import', '[]', '[]', '[]')`;
+  await pool.query(insertTopic, [scope.owner, "legacy"]);
+  await pool.query(insertCard, [scope.owner, "delete-me"]);
+
+  let writers;
+  const observed = {
+    async connect() {
+      const connection = await source.connect();
+      return { ...connection, async query(sql, values) {
+        const result = await connection.query(sql, values);
+        if (sql.includes("pg_temp.legacy_topic_title_card_sources") && sql.includes("INSERT INTO topic_title_card_provenance")) {
+          // The migration body has finished, but its transaction has yet to commit.
+          const client = await pool.connect();
+          try {
+            await client.query("SET lock_timeout = '300ms'");
+            const statements = [
+              [insertTopic, [scope.owner, "new-topic"]],
+              ["UPDATE topics SET title = 'Changed' WHERE user_id = $1 AND id = 'legacy'", [scope.owner]],
+              [insertCard, [scope.owner, "new-card"]],
+              ["DELETE FROM document_cards WHERE user_id = $1 AND scope_id = $1 AND id = 'delete-me'", [scope.owner]],
+            ];
+            writers = [];
+            for (const [statement, params] of statements) {
+              try { writers.push((await client.query(statement, params)).rowCount); }
+              catch (error) { writers.push(error.code); }
+            }
+          } finally {
+            client.release();
+          }
+        }
+        return result;
+      } };
+    },
+  };
+  await applyMigrations(observed, migrations);
+  assert.deepEqual(writers, [1, 1, 1, 1], "Each ordinary write completes before the backfill commits");
+  assert.deepEqual((await pool.query("SELECT topic_id, card_sources FROM topic_title_card_provenance")).rows,
+    [{ topic_id: "legacy", card_sources: [] }]);
+  assert.equal((await pool.query("SELECT count(*)::int AS count FROM pg_trigger WHERE tgname = 'retire_deleted_card_titles'")).rows[0].count, 1);
 });

@@ -111,12 +111,14 @@ export async function openStorage(filename) {
         if (existing) {
           const { version, migrated, ...identity } = existing;
           if (migrated) repairMigratedReceiptDenials(db);
-          return { ...identity, supportsCardVectors: version !== vectorlessVersion };
+          return { ...identity, supportsCardVectors: version !== vectorlessVersion,
+            supportsTopicTitleProvenance: version === SQLITE_PHYSICAL_VERSION };
         }
         db.exec(STORAGE_SCHEMA + INITIALIZE_STORE);
         const cursorSecret = installInspectSchema(db);
         installContextReadSchema(db);
-        return { ...readStoreIdentity(db), cursorSecret, legacyRawHashing: false, controls: undefined, supportsCardVectors: true };
+        return { ...readStoreIdentity(db), cursorSecret, legacyRawHashing: false, controls: undefined,
+          supportsCardVectors: true, supportsTopicTitleProvenance: true };
       }));
     const { storeId, cursorSecret, ...store } = identity;
     const cursorKey = new TextEncoder().encode(cursorSecret);

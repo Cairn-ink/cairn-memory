@@ -13,7 +13,7 @@ import { dropMemoryPlacement } from "./unit-of-work.mjs";
 import { snapshotArray, validateCardId, validateLimit, validateMemoryId, validateTime, writeNamespace } from "./validation.mjs";
 
 /** @import {NewPlacementTopic, PlacementProposal} from "@cairn-ink/core" */
-/** @import {CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, Scope, StoredDocumentCardRecord, Topic, TopicCardPlacementGuard, TopicPage, TopicRegroupProposal, TopicStore, Tx} from "@cairn-ink/core/ports" */
+/** @import {CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, Scope, StoredDocumentCardRecord, Topic, TopicCardPlacementGuard, TopicPage, BoundTopicRegroupProposal, TopicStore, Tx} from "@cairn-ink/core/ports" */
 /** @import {DocumentCardMemoryState} from "@cairn-ink/core/routing" */
 /** @import {State} from "./unit-of-work.mjs" */
 /** @import {CardOutcome, Failure, Outcome, StoredTopic, TopicState} from "./topics.d.mts" */
@@ -556,7 +556,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
     async applyRegroup(tx, scope, indexRevision, callerProposal) {
       return port.write(tx, scope, "conditional", () => {
         const namespace = writeNamespace(scope);
-        /** @type {TopicRegroupProposal} */
+        /** @type {BoundTopicRegroupProposal} */
         const proposal = structuredClone(callerProposal);
         if (!Number.isSafeInteger(indexRevision) || indexRevision < 0) throw new CoreError("invalid_input");
         return async (getState, markDirty) => {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { capabilities } from "@cairn-ink/core";
-import { verifyCardTitleReaders, verifyRegroupCardEvidence } from "../../conformance/src/topic-title-provenance-cases.mjs";
+import { verifyCardTitleReaders, verifyRegroupCardEvidence, verifyStaleRegroupAlias } from "../../conformance/src/topic-title-provenance-cases.mjs";
 import { createMemoryAdapter } from "../src/index.mjs";
 import { createFactMatcher } from "../src/fact-match.mjs";
 import { createMemoryStore } from "../src/memory-store.mjs";
@@ -71,3 +71,5 @@ test("legacy titles are certified at initialization; missing and malformed new p
   assert.equal(titles.get(missing.id), null);
   assert.equal(titles.get(invalid.id), null);
 });
+
+test("stale regroup cannot restore a purged card island alias", () => verifyStaleRegroupAlias(fixture()));

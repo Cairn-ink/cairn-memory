@@ -4,7 +4,7 @@ import { compareUtf8 } from '../utf8.mjs';
 import { titleKey } from './plan.mjs';
 import { placementTitle, uniqueIds } from './proposal.mjs';
 
-/** @import { Topic, TopicRegroupProposal, TopicRegroupSnapshot, TopicTitleSource, TopicTitleCardSource } from '../ports/topics.d.ts' */
+/** @import { BoundTopicRegroupProposal, Topic, TopicRegroupProposal, TopicRegroupSnapshot, TopicTitleSource, TopicTitleCardSource } from '../ports/topics.d.ts' */
 
 /** @param {readonly TopicTitleCardSource[]} sources */
 export function uniqueTitleCardSources(sources) {
@@ -213,11 +213,35 @@ function matchIslands(snapshot, groups, covered, shown) {
   });
 }
 
-/** @param {TopicRegroupSnapshot} snapshot @param {TopicRegroupProposal} callerProposal @param {() => string} newId */
+/** @param {TopicRegroupSnapshot} snapshot @param {TopicRegroupProposal} proposal */
+function regroupTitleEvidence(snapshot, { mode, coveredTopicIds, shownIslandIds }) {
+  const covered = Array.isArray(coveredTopicIds) ? new Set(coveredTopicIds) : null;
+  const shown = Array.isArray(shownIslandIds) ? new Set(shownIslandIds) : null;
+  const topics = covered
+    ? snapshot.topics.filter(({ id }) => covered.has(id))
+    : regroupCandidates(snapshot, mode);
+  const islands = shown
+    ? snapshot.islands.filter(({ id }) => shown.has(id))
+    : mode === 'join' ? regroupTargets(snapshot) : snapshot.islands;
+  return JSON.stringify([topics, islands].map(rows => [...rows].sort(byId).map(
+    ({ id, title, titleSources, cardSources }) => [id, title,
+      titleSources?.map(({ memoryId, revision }) => [memoryId, revision]),
+      cardSources?.map(({ cardId, contentHash }) => [cardId, contentHash])],
+  )));
+}
+
+/** @param {TopicRegroupSnapshot} snapshot @param {TopicRegroupProposal} proposal @returns {BoundTopicRegroupProposal} */
+export function bindTopicRegroupProposal(snapshot, proposal) {
+  return { ...proposal, titleEvidence: regroupTitleEvidence(snapshot, proposal) };
+}
+
+/** @param {TopicRegroupSnapshot} snapshot @param {BoundTopicRegroupProposal} callerProposal @param {() => string} newId */
 export function planTopicRegroup(snapshot, callerProposal, newId) {
   const input = detach(callerProposal, 'invalid_input');
   if (!input || typeof input !== 'object' || Array.isArray(input)) return invalid();
-  const { mode, coveredTopicIds, shownIslandIds, ...output } = input;
+  const { mode, coveredTopicIds, shownIslandIds, titleEvidence, ...output } = input;
+  // The transaction's start revision can still match after a write masks a shown title.
+  if (titleEvidence !== regroupTitleEvidence(snapshot, input)) throw new CoreError('topic_index_moved');
   const proposal = validateRegroupProposal(snapshot, mode, output, undefined, coveredTopicIds, shownIslandIds);
   const topics = new Map(snapshot.topics.map(topic => [topic.id, topic]));
   const covered = new Set(proposal.coveredTopicIds ?? regroupCandidates(snapshot, mode).map(({ id }) => id));

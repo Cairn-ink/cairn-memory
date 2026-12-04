@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { regroupTopics } from "@cairn-ink/core";
 import { topicRegroupFixture } from "../../conformance/src/topics-regroup-cases.mjs";
-import { verifyCardTitleReaders, verifyRegroupCardEvidence } from "../../conformance/src/topic-title-provenance-cases.mjs";
+import { verifyCardTitleReaders, verifyRegroupCardEvidence, verifyStaleRegroupAlias } from "../../conformance/src/topic-title-provenance-cases.mjs";
 import { openSqliteAdapter, upgradeSqliteStore, verifySqliteUpgradeBackup } from "../src/index.mjs";
 import { editFixture } from "./legacy/fixtures.mjs";
 import { scratch } from "./storage-fixtures.mjs";
@@ -74,5 +74,52 @@ test("10→11 certifies legacy titles; missing and malformed new proofs mask", a
     assert.equal(titles.get(malformed.id), null);
   } finally {
     await adapter.close();
+  }
+});
+
+test("stale regroup cannot restore a purged card island alias", async t => verifyStaleRegroupAlias(await fixture(t)));
+
+test("layout 10 withholds placement and preserves pending memory revisions and card hashes", async t => {
+  const { path, remove } = scratch();
+  t.after(remove);
+  const initial = await openSqliteAdapter(path, { capabilities });
+  let memory, card;
+  try {
+    memory = await topicRegroupFixture({ ...initial, scope, regroup: regroupTopics }).save("Pending memory");
+    card = { id: "pending-card", scope, title: "Pending card", body: "Pending card body", contentHash: "fixture-hash",
+      origin: "import", date: null, sourceMessage: null, sourceMemories: [{ id: memory.memoryId, revision: memory.revision }],
+      sentences: [], stale: [] };
+    await initial.uow.run(scope.owner, {}, tx => initial.documentCards.put(tx, scope, card));
+  } finally {
+    await initial.close();
+  }
+  let expectedStoreId;
+  editFixture(path, db => {
+    expectedStoreId = db.prepare("SELECT store_id FROM cairn_store").get().store_id;
+    db.exec(`DROP TRIGGER cairn_retire_card_titles;
+      DROP TABLE cairn_topic_title_card_provenance; PRAGMA user_version = 10`);
+  });
+  const legacy = await openSqliteAdapter(path, { capabilities });
+  try {
+    assert.equal(legacy.capabilities.placement, false);
+    assert.equal(legacy.placement, undefined);
+  } finally {
+    await legacy.close();
+  }
+  await upgradeSqliteStore({
+    path, expectedStoreId, backupDirectory: join(dirname(path), "layout-10-backup"),
+    quiescence: { admissionsClosed: true, writersStopped: true, readersDrained: true, oldHandlesClosed: true },
+  });
+  const upgraded = await openSqliteAdapter(path, { capabilities });
+  try {
+    assert.equal(upgraded.capabilities.placement, true);
+    await upgraded.uow.run(scope.owner, { readOnly: true }, async tx => {
+      const [pendingMemory] = await upgraded.placement.pending(tx, scope, { limit: 1 });
+      assert.deepEqual([pendingMemory.memoryId, pendingMemory.revision], [memory.memoryId, memory.revision]);
+      assert.deepEqual(await upgraded.placement.pendingCards(tx, scope, { limit: 1 }),
+        [{ cardId: card.id, contentHash: card.contentHash }]);
+    });
+  } finally {
+    await upgraded.close();
   }
 });

@@ -1,5 +1,5 @@
 import type {
-  Topic, TopicRegroupCounts, TopicRegroupProposal, TopicRegroupSnapshot, TopicTitleSource, TopicTitleCardSource,
+  BoundTopicRegroupProposal, Topic, TopicRegroupCounts, TopicRegroupProposal, TopicRegroupSnapshot, TopicTitleSource, TopicTitleCardSource,
 } from '../ports/topics.d.ts';
 
 export function uniqueTitleCardSources(sources: readonly TopicTitleCardSource[]): TopicTitleCardSource[];
@@ -18,7 +18,8 @@ export function fullRegroupCandidates(snapshot: TopicRegroupSnapshot): TopicRegr
 export function regroupMode(snapshot: TopicRegroupSnapshot, newTopicIds?: ReadonlySet<string>): 'idle' | 'join' | 'full';
 export function validateRegroupProposal(snapshot: TopicRegroupSnapshot, mode: TopicRegroupProposal['mode'], output: unknown,
   decodeId?: (id: string) => string | undefined, coverage?: unknown, shownIslands?: unknown): TopicRegroupProposal;
-export function planTopicRegroup(snapshot: TopicRegroupSnapshot, proposal: TopicRegroupProposal, newId: () => string): {
+export function bindTopicRegroupProposal(snapshot: TopicRegroupSnapshot, proposal: TopicRegroupProposal): BoundTopicRegroupProposal;
+export function planTopicRegroup(snapshot: TopicRegroupSnapshot, proposal: BoundTopicRegroupProposal, newId: () => string): {
   titles: Array<{ id: string; title: string; sources: TopicTitleSource[]; cardSources: TopicTitleCardSource[]; create: boolean }>;
   assignments: Array<{ id: string; parentIds: string[] }>;
   deleted: string[];
