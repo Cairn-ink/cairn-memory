@@ -1,4 +1,4 @@
-import { EXTRACT_MEMORIES_PROMPT } from './generated/extract-memories-prompt.mjs';
+import { EXTRACT_MEMORIES_DOCUMENT_PROMPT, EXTRACT_MEMORIES_PROMPT } from './generated/extract-memories-prompt.mjs';
 import { validateQuantities } from '../ledger/quantities.mjs';
 import { withQuantityExtraction } from './quantity-spec.mjs';
 import { prepareExtractionText } from './redact.mjs';
@@ -32,9 +32,10 @@ export function plainExtractionSpec(messages, options = {}) {
   const userCount = projected.filter(message => message.role === 'user').length;
   schema.properties.items.maxItems = projected.length ? Math.max(5, Math.min(20, userCount)) : 0;
   if (projected.length) schema.properties.items.items.properties.sourceIndices.items.maximum = projected.length - 1;
-  const request = options.quantities === true
-    ? withQuantityExtraction(EXTRACT_MEMORIES_PROMPT, schema)
-    : { system: EXTRACT_MEMORIES_PROMPT, schema };
+  const system = projected.some(message => message.document === true)
+    ? EXTRACT_MEMORIES_DOCUMENT_PROMPT
+    : EXTRACT_MEMORIES_PROMPT;
+  const request = options.quantities === true ? withQuantityExtraction(system, schema) : { system, schema };
   return { system: request.system, input, schema: request.schema };
 }
 
