@@ -176,6 +176,7 @@ function freezeDeps(input) {
   requireMethods(tokens, "countTokens");
   if (embedQuery !== undefined) requireMethods(embedQuery, "embedQuery");
   if (diagnostics !== undefined && typeof diagnostics !== "function") throw new CoreError("invalid_input");
+  if (deps.captureMessageMaxUnits !== undefined) positiveInteger(deps.captureMessageMaxUnits);
   if (deps.documentCardSessionKey !== undefined && typeof deps.documentCardSessionKey !== "function") {
     throw new CoreError("invalid_input");
   }
