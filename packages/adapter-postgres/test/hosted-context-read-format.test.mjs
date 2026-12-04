@@ -30,7 +30,7 @@ test("hosted formatting matches the hook for all five fixtures", () => {
 test("compact trials and final formatting align each item with its ref", async () => {
   for (const linked of [false, true]) {
     const calls = [];
-    const { service } = fixture(tokenCount, { size: 4, withReceipts: !linked, withLinkedCard: linked,
+    const { service } = fixture({ count: tokenCount }, { size: 4, withReceipts: !linked, withLinkedCard: linked,
       block(value, refs) {
         calls.push({ value, refs });
         return formatHostedCompactContext(value, refs);

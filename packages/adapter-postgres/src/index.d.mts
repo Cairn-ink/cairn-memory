@@ -108,11 +108,16 @@ export interface HostedContextReadResult {
   memories: HostedCompactMemory[];
   mode: "semantic" | "lexical";
   degraded?: "semantic_unavailable";
+  /** Follows the filled-horizon convention: a capped scan that fills the horizon reports "complete". */
   internal: { coverage: "partial" | "complete" };
 }
 export type HostedContextRead = (owner: string, input: HostedContextReadInput,
   options?: { signal?: AbortSignal }) => Promise<HostedContextReadResult>;
-/** Bind the registered service configured with the hosted formatter and an o200k_base counter. */
+/** Bind the registered service configured with the hosted formatter and an o200k_base counter.
+ * A read timeout or caller abort returns `index_unavailable` (HTTP 503 in the route) with no memories.
+ * If query embedding is unavailable or slow, the read delivers lexical memories with
+ * `mode: "lexical"` and `degraded: "semantic_unavailable"`.
+ */
 export function createHostedContextRead(service: Pick<MemoryService, "readContext">): HostedContextRead;
 /** Format the compact hook lines for token metering. */
 export function formatHostedCompactContext(value: Pick<ContextAssemblyValue<ContextCompactAssemblyItem>, "items">,

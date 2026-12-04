@@ -52,8 +52,9 @@ export function createHostedContextRead(service) {
         query: text, representation: "memory-compact-v1", raw: false, intent: "current", types: ["memory"], budget,
       }, { signal });
       const { channels: { lexical, semantic }, coverage } = diagnostics.candidates;
+      // An embedding timeout surfaces as semantic "unavailable" and still permits lexical delivery.
       if (signal?.aborted || diagnostics.stops.deadline || coverage.stops.deadline ||
-          [lexical, semantic].some(channel => channel.state === "timeout" || channel.causes.includes("timeout"))) {
+          lexical.state === "timeout" || lexical.causes.includes("timeout") || semantic.state === "timeout") {
         throw new CoreError("index_unavailable");
       }
       return {

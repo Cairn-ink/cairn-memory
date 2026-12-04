@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import contextResponseSchema from "../../../schemas/context-read-response.schema.json" with { type: "json" };
 import { CoreError } from "../../core/src/index.mjs";
@@ -78,15 +79,18 @@ test("hosted wire mapping, personal scope, item limits and the real token budget
   assert.deepEqual(withHints, one);
 
   await f.pool.query(`INSERT INTO memories (id, user_id, text, text_hash, kind, embedding, embedding_model, source_kind)
-    SELECT 'budget-' || i, m.user_id, 'petrel ' || i || ' ' || repeat('navigation ', 30) || 'end',
+    SELECT 'budget-' || i, m.user_id, 'petrel ' || i || ' ' || repeat('navigation ', 80) || 'end',
       'budget-' || i, m.kind, m.embedding, m.embedding_model, m.source_kind
     FROM memories m CROSS JOIN generate_series(1, 26) AS i WHERE m.user_id = $1 AND m.id = $2`, [owner, id]);
+  const compact = { ...selection, query: request.query, raw: false, representation: "memory-compact-v1" };
+  const unclamped = await service.readContext(readSet, { ...compact, budget: { maxItems: 24, maxTokens: 6000 } });
+  assert.equal(unclamped.assembly.items.length, 24);
+  assert.ok(unclamped.diagnostics.budget.used > 1500);
   const response = await contextRead(owner, request);
-  assert.equal(wire(response).memories.length, 24);
+  assert.ok(wire(response).memories.length > 0 && response.memories.length < 24);
   const clamped = await contextRead(owner, { ...request, maxTokens: 6000 });
   wire(clamped);
   assert.deepEqual(clamped, response);
-  const compact = { ...selection, query: request.query, raw: false, representation: "memory-compact-v1" };
   const full = await service.readContext(readSet, { ...compact, budget: { maxItems: 24, maxTokens: 1500 } });
   assert.deepEqual(response.memories.map(({ text }) => Buffer.from(text)),
     full.assembly.items.map(({ body }) => Buffer.from(body)));
@@ -142,9 +146,48 @@ test("hosted semantic mode, capped coverage, abort and timeout classification", 
   const capped = await lexicalRead(owner, { ...request, query: "tern" });
   assert.deepEqual(wire(capped), { memories: [], mode: "lexical" });
   assert.equal(capped.internal.coverage, "partial");
+});
 
-  const { contextRead: timedOut } = openService(t, f, {
-    async embedQuery() { throw new CoreError("model_timeout"); },
+test("hosted embedding timeouts deliver lexical memories", migrationDbTest, async t => {
+  const f = await openRanking(t);
+  await f.seedOwners();
+  const text = "petrel tracking";
+  const { id } = await f.insert(text, { axis: 1 });
+  await f.insert("albatross migration");
+  const expected = { memories: [{ id, text, date: null, scope: "personal" }],
+    mode: "lexical", degraded: "semantic_unavailable" };
+
+  await t.test("model_timeout", async t => {
+    const { contextRead } = openService(t, f, {
+      async embedQuery() { throw new CoreError("model_timeout"); },
+    });
+    assert.deepEqual(wire(await contextRead(owner, request)), expected);
   });
-  await assert.rejects(timedOut(owner, request), { code: "index_unavailable" });
+
+  await t.test("Core embedding timer expires first", async t => {
+    let embeddingSignal;
+    const { contextRead } = openService(t, f, {
+      async embedQuery(_owner, _query, { signal, deadlineAtMs }) {
+        embeddingSignal = signal;
+        await delay(Math.max(1, Math.ceil(deadlineAtMs - performance.now()) + 50));
+        return { model: "fixture", vector: new Float32Array(vector(0)) };
+      },
+    });
+    const response = await contextRead(owner, request);
+    assert.equal(embeddingSignal?.reason?.name, "TimeoutError");
+    assert.deepEqual(wire(response), expected);
+  });
+
+  await t.test("provider TimeoutError arrives before the allowance", async t => {
+    let beforeAllowance;
+    const { contextRead } = openService(t, f, {
+      async embedQuery(_owner, _query, { signal, deadlineAtMs }) {
+        beforeAllowance = !signal.aborted && performance.now() < deadlineAtMs;
+        throw new DOMException("Embedding timed out", "TimeoutError");
+      },
+    });
+    const response = await contextRead(owner, request);
+    assert.equal(beforeAllowance, true);
+    assert.deepEqual(wire(response), expected);
+  });
 });
