@@ -17,7 +17,7 @@ import { roleProfileHostConfiguration, roleProfileCheckConfiguration } from './r
 import { RoleProfileStdioServerTransport } from './role-profile-transport.mjs';
 import { createContextCounter } from '../openai/context-counter.mjs';
 import { identifier } from '../../core/validation.mjs';
-import { DEFAULT_MODEL } from '../openai/profiles.mjs';
+import { LEGACY_HOST_MODELS } from '../openai/profiles.mjs';
 import { assertRetainedRuntime, retainedProfilePath } from './retained-raw-profile.mjs';
 
 const help = `Cairn Memory — local stdio MCP developer preview
@@ -372,7 +372,8 @@ export async function start(args = process.argv.slice(2), env = process.env) {
       rawSemanticReason: config.contextSemantic === false ? 'disabled' : config.rawSemantic === true ? null : 'raw_semantic_not_enabled',
       contextRead: config.contextRead || false,
       scope: config.namespace.scope, modelKeyPresent: Boolean(key),
-      recallModel: key ? DEFAULT_MODEL : null,
+      ...(key ? { models: LEGACY_HOST_MODELS } : {}),
+      recallModel: key ? LEGACY_HOST_MODELS.selectModel : null,
       recall: key ? 'configured-not-verified' : 'model_not_configured',
       cloudProcessing: Boolean(key), automaticCapture: false,
       ...(config.assets?{assets:config.assets,assetMutations:'separate-local-tty-required',assetBytes:'separate-local-export-only'}:{}),
@@ -389,7 +390,7 @@ export async function start(args = process.argv.slice(2), env = process.env) {
         sourceSnapshotTokenizer: 'o200k_base' } : {}),
       ...(config.captureQualification ? { captureQualification: config.captureQualification,
         capture: key ? 'configured-not-verified' : 'model_not_configured',
-        qualificationModel: key ? DEFAULT_MODEL : null } : {}),
+        qualificationModel: key ? LEGACY_HOST_MODELS.qualifyModel : null } : {}),
       ...(Object.hasOwn(config, 'captureDeadlineMs') ? { captureDeadlineMs: config.captureDeadlineMs } : {}),
       ...(config.classificationRecovery ? { classificationRecovery: config.classificationRecovery,
         classification: key ? 'configured-not-verified' : 'model_not_configured' } : {}),
@@ -418,7 +419,7 @@ export async function start(args = process.argv.slice(2), env = process.env) {
   let model;
   if (env.OPENAI_API_KEY) {
     const { createOpenAIModel } = await import('../openai/index.mjs');
-    model = createOpenAIModel({ apiKey: env.OPENAI_API_KEY });
+    model = createOpenAIModel({ apiKey: env.OPENAI_API_KEY, ...LEGACY_HOST_MODELS });
   } else if (config.sourceSnapshot || config.sessionEpisodesAccess || config.sessionEpisodes) {
     const { countOpenAITokens } = await import('../openai/index.mjs');
     model = { countTokens: countOpenAITokens };
