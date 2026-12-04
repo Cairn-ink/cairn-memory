@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-bd9621ca3c41f1678e5064c0238ea2c4bc9c5b01fd3ee2e94e60d915b2837b6b",
+  "engineId": "core-local-v1-4fdc533f70867959e3d89a0d8c66cf1dd6676b47df58fd401d2aaa5fe135cf0a",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2996001,
-    "sha256": "f0be8637347a576ab3bc2ea63bf28431655bc2957a02fe807bdd0e9a9aab570a"
+    "bytes": 2996078,
+    "sha256": "f884a3029688898a7cef5f1589be00ad9b0138f544829cbd9c5e3c72ac4f28fe"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -158,7 +158,7 @@
     "packages/core/src/service/context-read-assembly-evidence.mjs": "e849381dcec8017276e57a4f58629d312a9355cdc7725f61f013221708ad2a0a",
     "packages/core/src/service/context-read-evidence.mjs": "21281a521b09c529a59b7ded02fafe7c074b329d7b5bbf71ed4b7021a5294af8",
     "packages/core/src/service/context-read-fetch.mjs": "194b31ca0de4299c61c3ecacff3725626a600b9eb2c1a1931e7b013f5cb6f165",
-    "packages/core/src/service/context-read-find.mjs": "d719debc129a95b7a883a56702a7cb26a14350c35eefe7477dce60401a363441",
+    "packages/core/src/service/context-read-find.mjs": "1a22c71c403b4fc5e2e29fd7fd2bbc2e15881335e393f68590fba6807dcac281",
     "packages/core/src/service/context-read-input.mjs": "d8af5f5f5d826c4627421ce495f4efb83d9b305fefd35d52f72591b8f01a6ffa",
     "packages/core/src/service/context-read-pack.mjs": "307f28e8976b75884aedbe4b83c23369fedc240ec6b2bb3bdfbc1b8752496196",
     "packages/core/src/service/context-read-projection.mjs": "6d0386c5daee91d51bde296027a50b410209fd38b1aaf8f806f6c23bbd06f781",
@@ -194,7 +194,7 @@
     "packages/core/src/topics/proposal.mjs": "8c392bbf56ae48760296dbfd15efa7890d7b6f6d632878502e2a821506cca21d",
     "packages/core/src/topics/wire.mjs": "8683d13857df9716ea83bdee3ba7bd305c2c6f0e64b9402a5f144176916a258c",
     "packages/core/src/utf8.mjs": "fa464162e80801ea62e83dda9ebd60132cedec86004c8e7d2ee28d51c9e6e4e4",
-    "packaging/core-local/adapter-slot.mjs": "0c2e9dedee0b87e0e41c4d828d52214cd513993cf07e6dd4f009043ce509ed37",
+    "packaging/core-local/adapter-slot.mjs": "2194a3a833b0be5fb34f1250c768ffba7918fb0966d622d532f6f1366507d5fb",
     "packaging/core-local/capture-binding.mjs": "7de8e73119e91ed4eb135bf7f549270e40ad71040215f91e625d9f16f98bd5e8",
     "packaging/core-local/capture-cli.mjs": "064c25459424ae2f046a93315363209fdf1fa8be7462462bcd68ada88d07ec1b",
     "packaging/core-local/capture-codex-qualification.mjs": "4b1c6f4400a5be51f21ec5bad10a52346b5e4118eb2f698a3aacfe5ad8215799",
