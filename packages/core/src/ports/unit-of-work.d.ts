@@ -47,4 +47,6 @@ export interface UnitOfWorkOptions {
  */
 export interface UnitOfWork {
   run<T>(owner: OwnerId, options: UnitOfWorkOptions, fn: (tx: Tx) => Promise<T>): Promise<T>;
+  /** Read snapshot for candidate search or context assembly. Hosted adapters may map timeouts and aborts to index_unavailable. */
+  runContextRead?<T>(owner: OwnerId, signal: AbortSignal | undefined, fn: (tx: Tx) => Promise<T>): Promise<T>;
 }
