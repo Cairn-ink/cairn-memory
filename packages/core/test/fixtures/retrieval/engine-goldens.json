@@ -13258,10 +13258,10 @@
       }
     },
     {
-      "name": "rrf-k60-d64-compact/97",
+      "name": "rrf-k60-d64-compact/65",
       "opts": {
         "preset": "rrf-k60-d64-compact",
-        "limit": 97,
+        "limit": 65,
         "semanticState": "ready",
         "coverageComplete": true
       },
@@ -14818,10 +14818,10 @@
       }
     },
     {
-      "name": "rrf-k60-d64-moc-compact/97",
+      "name": "rrf-k60-d64-moc-compact/65",
       "opts": {
         "preset": "rrf-k60-d64-moc-compact",
-        "limit": 97,
+        "limit": 65,
         "semanticState": "ready",
         "coverageComplete": true
       },
@@ -16378,10 +16378,10 @@
       }
     },
     {
-      "name": "rrf-k10-d64-compact/97",
+      "name": "rrf-k10-d64-compact/65",
       "opts": {
         "preset": "rrf-k10-d64-compact",
-        "limit": 97,
+        "limit": 65,
         "semanticState": "ready",
         "coverageComplete": true
       },

@@ -144,7 +144,7 @@ test("compact v2 input accepts both type orders and requires current memories wi
     { types: ["card"] }, { types: [] }, { types: ["memory", "memory"] }, { types: ["memory", "card", "card"] },
     { types: ["memory", "raw"] }, { types: undefined }, { intent: "history" }, { intent: undefined },
     { raw: true }, { raw: undefined }, { raw: 0 }, { cursor: "cursor" }, { sources: true }, { semantic: "off" },
-    { budget: { maxItems: 97 } }, { budget: { maxTokens: 63 } }, { budget: { maxTokens: 6001 } },
+    { budget: { maxItems: 65 } }, { budget: { maxTokens: 63 } }, { budget: { maxTokens: 6001 } },
   ]) await assert.rejects(read(overrides), { code: "invalid_input" });
 });
 
@@ -339,7 +339,7 @@ test("compact v2 on a legacy store checks all linked revisions with the visibili
   await assert.rejects(f.fetch({ snapshot: result.snapshot }), { code: "snapshot_stale" });
 });
 
-test("compact v2 round-trips a snapshot with 64 lexical memory four-tuples and two five-tuples", async () => {
+test("compact v2 round-trips a snapshot up to 64 four-tuples and two five-tuples", async () => {
   const corpus = Array.from({ length: 64 }, (_, i) => ({ body: "Telescope observation " + i }));
   const f = setup(corpus, { withReceipts: false });
   f.addCard("first", [0]);
