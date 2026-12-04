@@ -19,7 +19,8 @@ const extractSchema = schemaObject({ items: array(schemaObject({
 
 /** Project the host's eligible messages in their supplied order. */
 export function plainExtractionSpec(messages, options = {}) {
-  const input = { messages: messages.map(({ role, content }, index) => ({ index, role, content })) };
+  const input = { messages: messages.map(({ role, content, document }, index) =>
+    document === true ? { index, role, content, document } : { index, role, content }) };
   const projected = input.messages;
   if (projected.length > 24) throw new Error('invalid_openai_request');
   for (let position = 0; position < projected.length; position++) {
