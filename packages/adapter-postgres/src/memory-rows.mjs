@@ -138,15 +138,43 @@ export function memoryReceiptSourcesSql(ids) {
   return `SELECT memory_id, client, session_id AS "sessionId" ${activeReceiptsSql(ids)}`;
 }
 
+/**
+ * Two source addresses match when their session and message are equal and either
+ * their clients are equal or the session starts with `mcp-save:` and exactly one
+ * client is `mcp`, in either direction.
+ * Returns the client predicates to use alongside session and message equality.
+ * @param {string} rowClient SQL client column for the row being matched.
+ * @param {string} otherClient SQL client expression for the other address.
+ * @param {string} session SQL session expression for either address.
+ */
+export function sourceAddressClientPredicates(rowClient, otherClient, session) {
+  const explicitSave = `starts_with(${session}, 'mcp-save:')`;
+  return [
+    `${rowClient} = ${otherClient}`,
+    `${explicitSave}
+          AND ${otherClient} <> 'mcp' AND ${rowClient} = 'mcp'`,
+    `${explicitSave}
+          AND ${otherClient} = 'mcp' AND ${rowClient} <> 'mcp'`,
+  ];
+}
+
 /** @param {string} memory SQL alias for a memory row. */
 export function memorySourceDenied(memory) {
+  const address = `denied.user_id = receipt.user_id
+    AND COALESCE(':' || denied.core_namespace, '') = COALESCE(':' || ${memory}.core_namespace, '')
+    AND denied.session_id = receipt.session_id AND denied.message_id = receipt.message_id`;
+  const clientMatches = sourceAddressClientPredicates("denied.client", "receipt.client", "receipt.session_id")
+    .map(predicate => `SELECT 1 FROM public.core_forgotten_sources denied
+        WHERE ${address} AND ${predicate}`)
+    .join(`
+        UNION ALL
+        `);
   return `EXISTS (
-    SELECT 1 FROM public.core_forgotten_sources denied
-    JOIN core_memory_receipts receipt
-      ON (denied.user_id, denied.client, denied.session_id, denied.message_id) =
-        (receipt.user_id, receipt.client, receipt.session_id, receipt.message_id)
-      AND COALESCE(':' || denied.core_namespace, '') = COALESCE(':' || ${memory}.core_namespace, '')
+    SELECT 1 FROM core_memory_receipts receipt
     WHERE receipt.user_id = ${memory}.user_id AND receipt.memory_id = ${memory}.id AND receipt.forgotten_at IS NULL
+      AND EXISTS (
+        ${clientMatches}
+      )
   )`;
 }
 
