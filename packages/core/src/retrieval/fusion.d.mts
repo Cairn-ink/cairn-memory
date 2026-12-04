@@ -14,6 +14,7 @@ type FusedRow<T> = T extends ScoredRow ? Omit<T, "score" | "channels" | "fusionS
 
 export const RRF_PRESETS: Readonly<Record<"rrf-k60-d12" | "rrf-k60-d12-moc-v1" | "rrf-k10", Preset>>;
 export const COMPACT_MEMORY_MAX_ITEMS: 96;
+export const COMPACT_MEMORY_LEGACY_MAX_ITEMS: 64;
 export const COMPACT_RRF_PRESETS: Readonly<
   Record<"rrf-k60-d64-compact" | "rrf-k60-d64-moc-compact" | "rrf-k10-d64-compact", Preset>
 >;
@@ -22,7 +23,7 @@ export function fuseCandidates<L extends ScoredRow, S extends ScoredRow, M exten
   lexical: readonly L[],
   semantic: readonly S[],
   opts?: { preset?: string; depth?: number; limit?: number; semanticState?: string; coverageComplete?: boolean;
-    moc?: readonly M[]; cardWeights?: readonly [lexical: number, semantic: number] },
+    moc?: readonly M[]; cardWeights?: readonly [lexical: number, semantic: number]; compactFill?: boolean },
 ): {
   mode: "lexical";
   preset: string;

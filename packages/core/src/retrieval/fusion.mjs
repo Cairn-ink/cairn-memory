@@ -19,8 +19,8 @@ export const RRF_PRESETS = Object.freeze({
 });
 
 export const COMPACT_MEMORY_MAX_ITEMS = 96;
-const COMPACT_CHANNEL_DEPTH = 64;
-const compactDepth = { depth: COMPACT_CHANNEL_DEPTH, unionMaximum: 2 * COMPACT_CHANNEL_DEPTH };
+export const COMPACT_MEMORY_LEGACY_MAX_ITEMS = 64;
+const compactDepth = { depth: COMPACT_MEMORY_LEGACY_MAX_ITEMS, unionMaximum: 2 * COMPACT_MEMORY_LEGACY_MAX_ITEMS };
 export const COMPACT_RRF_PRESETS = Object.freeze({
   "rrf-k60-d64-compact": Object.freeze({ ...RRF_PRESETS["rrf-k60-d12"], ...compactDepth }),
   "rrf-k60-d64-moc-compact": Object.freeze({ ...RRF_PRESETS["rrf-k60-d12-moc-v1"], ...compactDepth }),
@@ -49,19 +49,19 @@ function rankChannel(rows, depth) {
  * @param {readonly L[]} lexical
  * @param {readonly S[]} semantic
  * @param {{ preset?: string, depth?: number, limit?: number, semanticState?: string, coverageComplete?: boolean,
- *   moc?: readonly M[], cardWeights?: readonly [lexical: number, semantic: number] }} [opts]
+ *   moc?: readonly M[], cardWeights?: readonly [lexical: number, semantic: number], compactFill?: boolean }} [opts]
  */
 export function fuseCandidates(lexical, semantic, {
   preset = "rrf-k60-d12", depth, limit = ENGINE_HORIZON, semanticState = "disabled", coverageComplete = false, moc = [],
-  cardWeights,
+  cardWeights, compactFill = false,
 } = {}) {
   const config = enginePresets[/** @type {keyof typeof enginePresets} */ (preset)];
   const compact = Object.hasOwn(COMPACT_RRF_PRESETS, preset);
-  const outputLimit = compact ? COMPACT_MEMORY_MAX_ITEMS : ENGINE_HORIZON;
+  const channelHorizon = compact ? config.depth : ENGINE_HORIZON;
+  const outputLimit = compact && compactFill ? COMPACT_MEMORY_MAX_ITEMS : channelHorizon;
   if (!Object.hasOwn(enginePresets, preset) || !Number.isSafeInteger(limit) || limit < 1 || limit > outputLimit) {
     throw new TypeError("invalid_fusion");
   }
-  const channelHorizon = compact ? config.depth : ENGINE_HORIZON;
   const channelDepth = depth ?? config.depth;
   if (!Number.isSafeInteger(channelDepth) || channelDepth < config.depth || channelDepth > channelHorizon) {
     throw new TypeError("invalid_fusion");

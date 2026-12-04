@@ -7,20 +7,28 @@ import { FRAMING } from "../src/service/context-read-projection.mjs";
 import { format as byteFormat, readSet, tokenCount } from "./helpers/context-read-compact.mjs";
 import { fixture, observationText, request } from "./helpers/context-read-compact-fill.mjs";
 
-const serviceUrl = new URL("../src/service/index.mjs?frozen-walk", import.meta.url).href;
-const referenceUrl = new URL("../src/service/context-read.mjs?frozen-walk", import.meta.url).href;
-const hook = registerHooks({
-  resolve(specifier, context, next) {
-    if (context.parentURL === serviceUrl && specifier === "./context-read.mjs") {
-      return next(referenceUrl, context);
-    }
-    if (context.parentURL === referenceUrl && specifier === "./context-read-pack.mjs") {
-      return next(new URL("./helpers/context-read-pack-reference.mjs", import.meta.url).href, context);
-    }
-    return next(specifier, context);
-  },
-});
-const { createMemoryService: referenceService } = await import(serviceUrl).finally(() => hook.deregister());
+async function loadReference(variant) {
+  const serviceUrl = new URL(`../src/service/index.mjs?${variant}`, import.meta.url).href;
+  const referenceUrl = new URL(`../src/service/context-read.mjs?${variant}`, import.meta.url).href;
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL === serviceUrl && specifier === "./context-read.mjs") {
+        return next(referenceUrl, context);
+      }
+      if (context.parentURL === referenceUrl && specifier === "./context-read-pack.mjs") {
+        return next(new URL("./helpers/context-read-pack-reference.mjs", import.meta.url).href, context);
+      }
+      if (variant === "frozen-bound" && context.parentURL === referenceUrl && specifier === "./context-read-input.mjs") {
+        return next(new URL("./helpers/context-read-input-reference.mjs", import.meta.url).href, context);
+      }
+      return next(specifier, context);
+    },
+  });
+  const { createMemoryService } = await import(serviceUrl).finally(() => hook.deregister());
+  return createMemoryService;
+}
+const referenceService = await loadReference("frozen-walk");
+const legacyReferenceService = await loadReference("frozen-bound");
 
 const compactRepresentations = ["memory-compact-v1", "context-compact-v2"];
 const fullRepresentations = ["representation-v2", "representation-v2-dated"];
@@ -108,6 +116,39 @@ function* readCases(store, { full, semantic = true } = {}) {
     }
   }
 }
+
+test("compact reads without slice counts keep the frozen 64-candidate pack", async t => {
+  const encoding = get_encoding("o200k_base");
+  t.after(() => encoding.free());
+  const counter = { count: text => encoding.encode(text, [], []).length };
+  const options = { block: formatBlock, withLinkedCard: true };
+  const { service } = fixture(counter, options);
+  const { service: reference } = fixture(counter, { ...options, createService: legacyReferenceService });
+  let equal = 0;
+  for (const representation of compactRepresentations) {
+    for (const maxItems of [undefined, 1, 24, 64]) {
+      const label = `${representation}, maxItems ${maxItems}`;
+      const readRequest = { ...request, representation,
+        types: representation === "context-compact-v2" ? ["memory", "card"] : ["memory"],
+        budget: { ...request.budget, ...(maxItems !== undefined && { maxItems }) } };
+      const expected = await reference.readContext(readSet, readRequest);
+      const actual = await service.readContext(readSet, readRequest);
+      assert.equal(expected.diagnostics.candidates.count, 64, label);
+      assert.equal(actual.diagnostics.candidates.count, 64, label);
+      assert.ok(actual.diagnostics.items.filter(({ ref }) => ref.type === "memory").length <= (maxItems ?? 64), label);
+      assert.equal(actual.diagnostics.budget.maxItems, maxItems ?? 64, label);
+      assertSamePack(actual, expected, formatBlock, label);
+      assert.deepEqual(actual.diagnostics, expected.diagnostics, label);
+      equal++;
+    }
+    for (const maxItems of [65, 96, 97]) {
+      const readRequest = { ...request, representation, budget: { ...request.budget, maxItems } };
+      await assert.rejects(reference.readContext(readSet, readRequest), { code: "invalid_input" });
+      await assert.rejects(service.readContext(readSet, readRequest), { code: "invalid_input" });
+    }
+  }
+  t.diagnostic(`no-hook packs: ${equal}/${equal} equal`);
+});
 
 for (const deadlineMs of [36, 44]) {
   test(`token rejection preserves the packing deadline at ${deadlineMs} ms`, async t => {

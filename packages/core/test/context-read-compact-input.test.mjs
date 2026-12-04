@@ -7,7 +7,7 @@ test("compact explicitly accepts current memories alone with Raw off", async () 
   for (const policy of ["rank-first-whole-v1", "coverage-first-v1", "rank-first-first-source-v1"]) {
     const result = await read({ policy: { id: policy } });
     assert.equal(result.diagnostics.representation, input.representation);
-    assert.deepEqual(result.diagnostics.budget, { maxItems: 96, maxTokens: 6000, used: tokenCount(format(result.assembly)) });
+    assert.deepEqual(result.diagnostics.budget, { maxItems: 64, maxTokens: 6000, used: tokenCount(format(result.assembly)) });
     assert.deepEqual(result.assembly.items, []);
   }
   const limited = await read({ budget: { maxItems: 1, maxTokens: 64 } });
@@ -27,7 +27,7 @@ test("compact refuses invalid types, Raw, sources, budgets and cursors before se
     { types: "memory" }, { types: [] }, { types: [null] },
     { representation: null }, { representation: ["memory-compact-v1"] }, { representation: "unknown" },
     { sources: ["relations-one-hop-v1"] }, { sources: [] }, { sources: null },
-    { budget: null }, { budget: { maxItems: 97 } }, { budget: { maxItems: 0 } },
+    { budget: null }, { budget: { maxItems: 65 } }, { budget: { maxItems: 0 } },
     { budget: { maxItems: "64" } }, { budget: { maxItems: 2.5 } },
     { budget: { maxTokens: 6001 } }, { budget: { maxTokens: 63 } }, { budget: { maxTokens: "6000" } },
     { cursor: "" }, { cursor: "cursor" }, { cursor: 1 }, { cursor: undefined }, { semantic: "false" },

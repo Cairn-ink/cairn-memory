@@ -75,8 +75,10 @@ const invalidVectors = [
   ['corrupt bytes', { bytes: Buffer.from([1, 2, 3]) }],
 ];
 
+// The sweep runs in the installed server's child process. Under CI load it has
+// taken more than 4 s, so the bound only catches a sweep that never finishes.
 async function until(check) {
-  const deadline = performance.now() + 4_000;
+  const deadline = performance.now() + 30_000;
   while (!check()) {
     assert.ok(performance.now() < deadline, 'sweep did not complete');
     await wait(10);
@@ -463,6 +465,10 @@ test('installed negative matrix, live consent revocation and locked sweep-state 
       const db = new DatabaseSync(database);
       try { db.exec('DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9'); }
       finally { db.close(); }
-      await start(tool => verify(tool, 0));
+      const requests = observer.requests().length;
+      const resets = observer.resets().length;
+      await start(tool => verify(tool, memoryQuery, queryKinds));
+      assert.equal(observer.requests().length, requests + wireMethods.length * kinds.length);
+      assert.equal(observer.resets().length, resets);
     });
   });

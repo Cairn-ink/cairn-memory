@@ -186,12 +186,14 @@ async function page({ items, diagnostics, token }, position, limit, signer) {
 }
 
 /** @param {{storage: Storage, clock: ClockAndHash, embedQuery?: EmbedQuery, gate?: ModelGate,
+ * memoryQueryTarget?: {model: string, dimensions: number},
  * cardQueryTarget?: {model: string, dimensions: number}}} deps
  */
-export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQueryTarget }) {
+export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQueryTarget, cardQueryTarget }) {
   const { contextRead: store, fence, uow, documentCards } = storage;
   const cardsEnabled = hasContextCardLoader(documentCards);
   const documentCardsOnly = storage.capabilities.documentCards && !storage.capabilities.cards;
+  const queryTarget = cardQueryTarget ?? memoryQueryTarget;
   const cardProbe = cardQueryTarget ? store?.cardVectorsStoredForTarget : store?.cardVectorsStored;
   const now = () => clock.monotonicMs();
 
@@ -208,13 +210,13 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
     const hasVector = storage.capabilities.semanticRetrieval === true && !!storage.vector;
     const semanticRequested = semantic ?? (!!embedQuery && hasVector);
     const memoryVector = semanticRequested && hasVector && intent === "current" && types.includes("memory");
-    const cardVector = semantic !== false && intent === "current" && types.includes("card") &&
+    const cardVector = (!queryTarget || !!cardQueryTarget) && semantic !== false && intent === "current" && types.includes("card") &&
       storage.capabilities.semanticRetrieval === true && !!store?.cardVector;
     const queryEmbedder = memoryVector || (cardVector && cardProbe) ? embedQuery : undefined;
     return { semanticRequested, memoryVector, cardVector, queryEmbedder };
   }
 
-  /** @param {ContextReadSet} readSet @param {NonNullable<typeof cardQueryTarget>} target
+  /** @param {ContextReadSet} readSet @param {NonNullable<typeof queryTarget>} target
    * @param {boolean} memoryVector @param {boolean} cardVector @param {number} depth */
   function targetPreflight(readSet, target, memoryVector, cardVector, depth) {
     return (/** @type {CallOptions} */ call) => {
@@ -245,12 +247,12 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
   function startAssemblyEmbedding(readSet, input, options) {
     if (!store || storage.capabilities.contextRead !== true) return;
     const { memoryVector, cardVector, queryEmbedder } = semanticSelection(input);
-    if (!memoryVector || !queryEmbedder) return cardQueryTarget ? {} : undefined;
+    if (!memoryVector || !queryEmbedder) return queryTarget ? {} : undefined;
     /** @type {QueryEmbedding} */
     const memo = {};
     // Lexical preflight can fail before find needs to join the embedding.
     void startEmbedding(memo, queryEmbedder, readSet.owner, input.query, options,
-      cardQueryTarget && targetPreflight(readSet, cardQueryTarget, memoryVector, cardVector,
+      queryTarget && targetPreflight(readSet, queryTarget, memoryVector, cardVector,
         COMPACT_RRF_PRESETS[compactPreset].depth)).catch(() => {});
     return memo;
   }
@@ -311,8 +313,9 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
     const { depth: presetDepth, weights } = compact ? COMPACT_RRF_PRESETS[compactPreset] : RRF_PRESETS[config.preset];
     const channelHorizon = compact ? presetDepth : CONTEXT_HORIZON;
     const fusionDepth = Math.max(presetDepth, Math.min(channelHorizon, maxItems ?? presetDepth));
+    const fusionLimit = compact ? Math.max(presetDepth, maxItems ?? presetDepth) : channelHorizon;
     const diagnostics = preflight(types, semanticRequested, store.maintenanceAvailable, preset);
-    let hybridRequested = semanticRequested && !cardQueryTarget;
+    let hybridRequested = semanticRequested && !queryTarget;
     const unavailable = () => {
       if (uow.runContextRead) diagnostics.coverage.status = "unavailable";
       if (stopped()) {
@@ -322,7 +325,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       return { diagnostics, code: /** @type {const} */ ("index_unavailable") };
     };
     const portOptions = { signal: options.signal, deadlineAtMs };
-    const qualifiedPreflight = cardQueryTarget && targetPreflight(readSet, cardQueryTarget, memoryVector, cardVector, channelHorizon);
+    const qualifiedPreflight = queryTarget && targetPreflight(readSet, queryTarget, memoryVector, cardVector, channelHorizon);
 
     /** @param {Tx} tx */
     async function hasStoredCardVectors(tx) {
@@ -377,7 +380,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
         cardSemanticTimedOut = mixed && expired(cardOptions) === true;
         if (cardSemanticTimedOut) card = undefined;
       }
-      if (cardQueryTarget) {
+      if (queryTarget) {
         recordEmbedding(attempt);
         if (stopped()) return;
         if (!memory?.coverage.complete) memory = undefined;
@@ -395,7 +398,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       }
       if (rows.length) {
         diagnostics.channels.semantic = { state: "ready", causes: [] };
-        if (cardQueryTarget) hybridRequested = true;
+        if (queryTarget) hybridRequested = true;
       }
       return { rows, memory: memory?.coverage, card: card?.coverage };
     }
@@ -419,12 +422,12 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
     /** @type {{ index: string, generations: string, lexical: Awaited<ReturnType<ContextReadStore["lexical"]>> } | undefined} */
     let pendingLexical;
     let reuseEmbedding = true;
-    const optional = cardQueryTarget ? new AbortController() : undefined;
+    const optional = queryTarget ? new AbortController() : undefined;
     const optionalSignal = optional && (options.signal ? AbortSignal.any([options.signal, optional.signal]) : optional.signal);
     async function prepareFirstPage() {
       if (semanticRequested && !embedQuery) return { diagnostics, code: /** @type {const} */ ("invalid_input") };
-      const prepared = mixed && cardQueryTarget && queryEmbedder ? undefined : prepareLexical();
-      if (cardQueryTarget && queryEmbedder) {
+      const prepared = mixed && queryTarget && queryEmbedder ? undefined : prepareLexical();
+      if (queryTarget && queryEmbedder) {
         const attempt = startEmbedding(memo, queryEmbedder, readSet.owner, query,
           { ...portOptions, signal: optionalSignal }, qualifiedPreflight);
         // A synchronous lexical commit can consume the card probe's slice.
@@ -432,7 +435,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
         if (!prepared && memo.preflight) await Promise.race([memo.preflight, attempt]);
       }
       if (!await (prepared ?? prepareLexical())) return unavailable();
-      if (!cardQueryTarget && queryEmbedder && (!forAssembly || !memo.result) &&
+      if (!queryTarget && queryEmbedder && (!forAssembly || !memo.result) &&
           (memoryVector || await uow.run(readSet.owner, { readOnly: true }, hasStoredCardVectors).catch(() => false))) {
         await prepareSemantic();
       }
@@ -442,9 +445,9 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       const signer = readTokenSigner(await store.identity(tx));
       const requestArgs = [readSetBinding(readSet), query, types, intent];
       const semanticArgs = [...requestArgs, semantic ?? "auto"];
-      const lexicalRequest = () => signer.bind("ranking-request", [...requestArgs, cardQueryTarget ? semantic ?? "auto" : false]);
+      const lexicalRequest = () => signer.bind("ranking-request", [...requestArgs, queryTarget ? semantic ?? "auto" : false]);
       const request = semanticRequested ? await signer.bind("ranking-request", semanticArgs) : await lexicalRequest();
-      const configuration = await signer.bind("ranking-config", [config, cardQueryTarget ? "lexical" : diagnostics.trace.requested, diagnostics.trace.effective]);
+      const configuration = await signer.bind("ranking-config", [config, queryTarget ? "lexical" : diagnostics.trace.requested, diagnostics.trace.effective]);
       const access = await signer.bind("access", readSet.accessGenerations);
       const semanticRequest = () => signer.bind("ranking-request", [...semanticArgs, diagnostics.trace.embedder]);
       const semanticConfig = () => {
@@ -455,7 +458,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       if (cursor !== undefined) {
         const token = cursorPayload(await signer.decode("cursor", cursor));
         if (token.q === undefined) {
-          if ((!cardQueryTarget && semanticRequested) || token.b !== await lexicalRequest() || token.c !== configuration) throw new CoreError("invalid_cursor");
+          if ((!queryTarget && semanticRequested) || token.b !== await lexicalRequest() || token.c !== configuration) throw new CoreError("invalid_cursor");
         } else if (token.q !== (semanticRequested ? request : await signer.bind("ranking-request", semanticArgs))) {
           throw new CoreError("invalid_cursor");
         }
@@ -471,7 +474,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
           // transaction that qualifies the channel and delivers the page.
           // Without a recorded card embedding, the binding matches the unset model.
           if (queryEmbedder && !memo.result &&
-              (cardQueryTarget || memoryVector || (token.b !== await semanticRequest() && await hasStoredCardVectors(tx)))) return { embed: true };
+              (queryTarget || memoryVector || (token.b !== await semanticRequest() && await hasStoredCardVectors(tx)))) return { embed: true };
           await readSemantic(tx);
           if (!hybridRequested || token.b !== await semanticRequest() || token.c !== await semanticConfig()) throw new CoreError("cursor_stale");
         }
@@ -490,7 +493,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       if (!observed.ready || stopped()) return unavailable();
       const started = clock.monotonicMs();
       let lexical;
-      const lexicalWitness = cardQueryTarget && (pendingLexical || memo.result && !memo.attempt) ? {
+      const lexicalWitness = queryTarget && (pendingLexical || memo.result && !memo.attempt) ? {
         index: JSON.stringify(observed.indexState),
         generations: JSON.stringify(await store.snapshotState(tx, readSet, ["memory", "card"])),
       } : undefined;
@@ -513,8 +516,8 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
         pendingLexical = { ...lexicalWitness, lexical };
         return { embed: true };
       }
-      if (cardQueryTarget && memo.attempt && "cause" in memo.attempt) recordEmbedding(memo.attempt);
-      if (!cardQueryTarget && forAssembly && memo.result) {
+      if (queryTarget && memo.attempt && "cause" in memo.attempt) recordEmbedding(memo.attempt);
+      if (!queryTarget && forAssembly && memo.result) {
         // Release the read transaction before waiting on the model. If the
         // attempt is pending, repeat lexical and vector in a shared snapshot.
         if (!memo.attempt) return { embed: true };
@@ -550,7 +553,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       const semanticState = diagnostics.channels.semantic.state;
       const { cardWeights } = diagnostics.trace;
       const fused = fuseCandidates(accepted, semanticResult?.rows ?? [], {
-        preset, depth: fusionDepth, limit: compact ? Math.max(presetDepth, maxItems ?? presetDepth) : CONTEXT_HORIZON,
+        preset, depth: fusionDepth, limit: fusionLimit, compactFill: fusionLimit > channelHorizon,
         semanticState, coverageComplete: semanticState === "ready",
         ...(cardWeights && { cardWeights }),
       });
@@ -599,7 +602,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       }
 
       const ranking = structuredClone(/** @type {Ranking} */ ({
-        items, diagnostics, token: { v: 1, r: newRankingId(), b: hybridRequested ? await semanticRequest() : cardQueryTarget ? await lexicalRequest() : request,
+        items, diagnostics, token: { v: 1, r: newRankingId(), b: hybridRequested ? await semanticRequest() : queryTarget ? await lexicalRequest() : request,
           c: hybridRequested ? await semanticConfig() : configuration,
           ...(hybridRequested && { q: semanticRequested ? request : await signer.bind("ranking-request", semanticArgs) }), a: access,
           g: await signer.bind("index", observed.indexState), e: clock.nowMs() + RANKING_TTL_MS, p: 0 },
@@ -626,7 +629,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       const ranked = await rank();
       if (!("embed" in ranked)) return ranked;
       await prepareSemantic();
-      if (!cardQueryTarget && forAssembly && !await prepareLexical()) return unavailable();
+      if (!queryTarget && forAssembly && !await prepareLexical()) return unavailable();
       let continued = await rank();
       if (pendingLexical && "code" in continued && !stopped()) {
         // A concurrent write can invalidate lexical maintenance while the

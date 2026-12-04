@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { get_encoding } from "../../../packaging/core-local/vendor/tiktoken/tiktoken.cjs";
+import { compactBlockParts } from "../../../packaging/core-local/wire-tools.mjs";
 import { format, input, readSet } from "./helpers/context-read-compact.mjs";
 import { fixture, observationText, request } from "./helpers/context-read-compact-fill.mjs";
 
@@ -10,7 +11,7 @@ test("compact uses the 3,000-token budget beyond 64 items at the original channe
   const encoding = get_encoding("o200k_base");
   t.after(() => encoding.free());
   const count = text => encoding.encode(text, [], []).length;
-  const { service, reference, depths, calls } = fixture(count);
+  const { service, reference, depths, calls } = fixture({ count, compactBlockParts });
   const explicit = { ...request, budget: { ...request.budget, maxItems: 64 } };
   const previous = await service.readContext(readSet, explicit);
   const actual = await service.readContext(readSet, request);
@@ -52,7 +53,7 @@ test("explicit compact item limits exclude the fused tail when short bodies coul
   const count = text => encoding.encode(text, [], []).length;
   // The two channels put observation 31 at fused rank 64 and observation 32 at rank 65.
   const text = i => observationText(i) + " star".repeat(i === 32 ? 0 : i === 31 ? 46 : 23);
-  const { service, reference } = fixture(count, { text });
+  const { service, reference } = fixture({ count, compactBlockParts }, { text });
   for (const [maxItems, maxTokens, selected] of [[64, 3000, 63], [24, 1000, 20]]) {
     const readRequest = { ...request, budget: { maxTokens, maxItems } };
     const omitted = await service.readContext(readSet, { ...request, budget: { maxTokens } });
@@ -77,7 +78,8 @@ test("explicit compact item limits exclude the fused tail when short bodies coul
 test("linked compact looks up the full pack in bounded batches and both formats replay larger snapshots", async t => {
   const encoding = get_encoding("o200k_base");
   t.after(() => encoding.free());
-  const { service, batches } = fixture(text => encoding.encode(text, [], []).length, { withReceipts: false });
+  const { service, batches } = fixture({ count: text => encoding.encode(text, [], []).length, compactBlockParts },
+    { withReceipts: false });
   const representation = "context-compact-v2";
   const actual = await service.readContext(readSet, { ...request, representation, types: ["memory", "card"] });
   assert.deepEqual(batches.map(batch => batch.length), [64, 32]);
