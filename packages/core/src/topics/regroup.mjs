@@ -50,7 +50,7 @@ function expandOutput(raw, join, topicCount) {
     return { assignments: assigned, newIsland: { title: n, topicIds: t, nameFrom: h } };
   }
   const { islands } = validateObject(raw, ['islands']);
-  return { islands: validateDenseArray(islands, 1, Array.isArray(islands) ? islands.length : 0).map(row => {
+  return { islands: validateDenseArray(islands, 0, MAX_ISLANDS).map(row => {
     const { i, n, t, h } = validateObject(row, ['i', 'n', 't', 'h']);
     return { keepId: i, title: n, topicIds: t, nameFrom: h };
   }) };
@@ -112,7 +112,7 @@ function regroupRequest(model, snapshot, mode, candidates, allowNewIsland, nameL
       : object({ islands: array(object({
         i: islands.length ? (newIslands ? { anyOf: [string, noIsland] } : string) : noIsland,
         ...group,
-      }), MAX_ISLANDS) });
+      }), MAX_ISLANDS, 0) });
     const request = { system, input, schema, schemaName, maxOutputTokens: MAX_OUTPUT_TOKENS };
     // Count the encoded input embedded in its envelope, including the structured-output schema.
     const sizingText = JSON.stringify({ ...request, model: model.model, input: JSON.stringify(input) });
@@ -227,7 +227,10 @@ async function applyBatch({ uow, scope, placement, model, gate, deadline, signal
     if (signal?.aborted) throw new CoreError('model_cancelled');
     return applyRegroup.call(placement, tx, scope, snapshot.indexRevision, proposal);
   });
-  return { counts, offered: proposal.coveredTopicIds ?? [] };
+  const offered = proposal.coveredTopicIds ?? [];
+  const grouped = proposal.mode === 'full' ? new Set(proposal.islands.flatMap(({ topicIds }) => topicIds)) : null;
+  const omitted = grouped ? offered.filter(id => !grouped.has(id)) : [];
+  return { counts, offered, omitted };
 }
 
 /** @param {RegroupOptions} options @returns {Promise<RegroupResult>} */
@@ -242,6 +245,7 @@ export async function regroupTopics(options) {
   scopedOffers.set(placement, scopes);
   const offers = scopes.get(scopeKey) ?? { joined: new Set() };
   const pending = new Set(newTopicIds);
+  const declined = new Set();
   let namesRemaining = 0;
   /** @param {TopicRegroupSnapshot} snapshot */
   // Visibility can change without advancing the index, and unrelated writes can advance it.
@@ -275,8 +279,8 @@ export async function regroupTopics(options) {
       // Reuse evidence only after reducing the number of withheld names.
       if (started && !candidates.length && visible.length && masked > 0 && masked < namesRemaining) {
         namesRemaining = masked;
-        candidates = visible;
-        for (const { id } of visible) pending.add(id);
+        candidates = visible.filter(({ id }) => !declined.has(id));
+        for (const { id } of candidates) pending.add(id);
       }
       if (started && !candidates.length) {
         offers.stalled = await mapKey(snapshot);
@@ -305,7 +309,7 @@ export async function regroupTopics(options) {
   let allowNewIsland = true;
   try {
     while (batch && batchesLeft-- > 0) {
-      const { counts, offered } = await applyBatch({ ...options, scope }, batch, allowNewIsland);
+      const { counts, offered, omitted } = await applyBatch({ ...options, scope }, batch, allowNewIsland);
       if (batch.mode === 'join' && counts.islandsCreated) allowNewIsland = false;
       totals.topicsChanged += counts.topicsChanged;
       totals.islandsCreated += counts.islandsCreated;
@@ -316,9 +320,14 @@ export async function regroupTopics(options) {
         pending.delete(id);
         if (batch.mode === 'join') offers.joined.add(id);
       }
+      for (const id of omitted) {
+        declined.add(id);
+        offers.joined.add(id);
+      }
       batch = mode === 'full' || pending.size ? await readBatch(mode) : null;
     }
     if (batch?.mode === 'full') offers.stalled = await mapKey(batch.snapshot);
+    if (mode === 'full') emitDiagnostic(onDiagnostic, 'regroup', 'core_apply', 'full_topics_omitted:' + declined.size);
     return { status: 'applied', mode, ...totals };
   } catch (error) {
     if (!isCoreError(error)) throw error;

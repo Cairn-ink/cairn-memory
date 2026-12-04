@@ -104,9 +104,6 @@ export function regroupMode(snapshot, newTopicIds) {
 /** @returns {never} */
 const invalid = () => { throw new CoreError('invalid_input'); };
 
-/** @param {unknown} list @param {number} min */
-const rows = (list, min) => validateDenseArray(list, min, Array.isArray(list) ? list.length : 0);
-
 /** @param {TopicRegroupSnapshot} snapshot @param {TopicRegroupProposal['mode']} mode @param {unknown} output
  * @param {(id: string) => string | undefined} [decodeId] @param {unknown} [coverage] @param {unknown} [shownIslands]
  * @returns {TopicRegroupProposal} */
@@ -151,15 +148,13 @@ export function validateRegroupProposal(snapshot, mode, output, decodeId = id =>
     if (group.topicIds.some(member => existingAssignments.has(member))) return invalid();
     return { mode, ...batch, assignments: assigned, newIsland: group };
   }
-  const covered = new Set();
-  const groups = rows(validateObject(output, ['islands']).islands, topics.size ? 1 : 0).map(row => {
+  const { islands: proposedIslands } = validateObject(output, ['islands']);
+  const groups = validateDenseArray(proposedIslands, 0, Array.isArray(proposedIslands) ? proposedIslands.length : 0).map(row => {
     const { keepId, title, topicIds, nameFrom } = validateObject(row, ['keepId', 'title', 'topicIds', 'nameFrom']);
     const group = namedGroup(title, topicIds, nameFrom);
-    for (const member of group.topicIds) covered.add(member);
     return { keepId: keepId === null ? null : id(keepId, islands), ...group };
   });
   uniqueIds(groups.flatMap(({ keepId }) => keepId === null ? [] : [keepId]), islands.size);
-  if (covered.size !== topics.size) invalid();
   return { mode, ...batch, islands: groups };
 }
 
@@ -230,6 +225,7 @@ export function planTopicRegroup(snapshot, callerProposal, newId) {
     let free = Math.max(0, MAX_ISLANDS - protectedIds.size);
     const destinations = free ? shown : new Set([...targets].filter(id => shown.has(id)));
     const groups = matchIslands(snapshot, proposal.islands, covered, destinations);
+    const grouped = new Set(proposal.islands.flatMap(({ topicIds }) => topicIds));
     const retained = new Set(targets);
     for (const { previous, title, topicIds } of groups) {
       const children = topicIds.filter(id => (parents.get(id)?.length ?? 0) < MAX_PARENTS);
@@ -252,6 +248,10 @@ export function planTopicRegroup(snapshot, callerProposal, newId) {
     }
     for (const id of covered) {
       if (parents.has(id)) continue;
+      if (!grouped.has(id)) {
+        parents.set(id, []);
+        continue;
+      }
       const fallback = topics.get(id)?.parentIds.find(parent => retained.has(parent)) ?? proposedNames.keys().next().value ?? retained.values().next().value;
       if (fallback === undefined) return invalid();
       parents.set(id, [fallback]);
@@ -311,7 +311,7 @@ export function planTopicRegroup(snapshot, callerProposal, newId) {
       if (!children || namesToWrite.has(id)) continue;
       let source = children.find(({ title }) => title !== null);
       if (!source) {
-        const coveredTopics = snapshot.topics.filter(({ id, members }) => members > 0 && parents.has(id));
+        const coveredTopics = snapshot.topics.filter(({ id, members }) => members > 0 && (parents.get(id)?.length ?? 0) > 0);
         source = coveredTopics.find(({ id }) => (parents.get(id)?.length ?? MAX_PARENTS) < MAX_PARENTS);
         if (!source && !madeProgress) {
           // Reserve a parent when every proposed assignment was already at the cap.

@@ -25,10 +25,10 @@ test("regroup mode uses eligible topic counts and reparable island titles", () =
   assert.equal(regroupMode(snapshot([], Array.from({ length: 9 }, (_, index) => island("i" + index)))), "full");
 });
 
-test("regroup validation rejects malformed and incomplete maps", () => {
+test("full regroup validation allows omissions and rejects invalid groups", () => {
   const view = snapshot([topic("a"), topic("b"), topic("hidden", [], null)], [island("i")]);
   for (const islands of [
-    [], [group([])], [group(["a"])], [group(["a", "b", "unknown"])], [group(["a", "b", "hidden"])],
+    [group([])], [group(["a", "b", "unknown"])], [group(["a", "b", "hidden"])],
     [group(["a", "a", "b"])], [group(["a", "b"], { keepId: "missing" })],
     [group(["a", "b"], { keepId: "i" }), group(["a"], { keepId: "i" })],
     [group(["a", "b"], { title: "a".repeat(121) })],
@@ -39,7 +39,9 @@ test("regroup validation rejects malformed and incomplete maps", () => {
   assert.throws(() => validateRegroupProposal(view, "full", { islands: [group(["a", "b"], { title: " " })] }),
     { code: "invalid_text" });
   const islands = [group(["a", "b"]), group(["a"], { title: "One" }), group(["a"], { title: "Two" })];
-  assert.deepEqual(validateRegroupProposal(view, "full", { islands }), { mode: "full", islands });
+  for (const accepted of [islands, [group(["a"])], []]) {
+    assert.deepEqual(validateRegroupProposal(view, "full", { islands: accepted }), { mode: "full", islands: accepted });
+  }
 });
 
 test("join validation allows declines and requires up to three distinct parents on offered topics", () => {

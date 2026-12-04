@@ -115,8 +115,8 @@ export function topicRegroupFixture({ uow, scope, memories, placement, documentC
       applyRegroup.call(placement, tx, scope, indexRevision, proposal)),
     calls: () => calls,
     /** @param {Respond} respond @param {readonly string[]} [newTopicIds] @param {number} [maxTopics]
-     * @param {(text: string) => number} [countTokens] */
-    run: (respond, newTopicIds, maxTopics, countTokens = text => Math.ceil(text.length / 3)) => {
+     * @param {(text: string) => number} [countTokens] @param {RegroupOptions["onDiagnostic"]} [onDiagnostic] */
+    run: (respond, newTopicIds, maxTopics, countTokens = text => Math.ceil(text.length / 3), onDiagnostic) => {
       /** @type {ModelPort} */
       const model = {
         model: "test", contextWindow: 8192, countTokens,
@@ -130,7 +130,7 @@ export function topicRegroupFixture({ uow, scope, memories, placement, documentC
           return regroupWireOutput(await respond(/** @type {ModelInput} */ (input)), schema);
         },
       };
-      const options = { uow, scope, placement, memories, gate: { async assertOpen() {} }, model, newTopicIds };
+      const options = { uow, scope, placement, memories, gate: { async assertOpen() {} }, model, newTopicIds, onDiagnostic };
       return regroup(options);
     },
   };
@@ -638,6 +638,101 @@ TOPIC_REGROUP_CASES.push(
       "Bound the number of requests by map size");
     await idleTicks(store);
   })),
+
+  regroupCase("full regroup leaves a consistently omitted bootstrap topic in Other", async store => {
+    const ids = await seedTopics(store, ["Baking", "Gardening", "Unrelated"]);
+    /** @type {import("@cairn-ink/core/ports").DiagnosticEvent[]} */
+    const diagnostics = [];
+    /** @type {Respond} */
+    const model = ({ topics }) => ({ islands: topics.filter(({ title }) => title !== "Unrelated")
+      .map(({ id, title }) => ({ keepId: null, title: title + " notes", topicIds: [id], nameFrom: [id] })) });
+    equal(await store.run(model, undefined, undefined, undefined, event => { diagnostics.push(event); }),
+      { status: "applied", mode: "full", ...zero, topicsChanged: 2, islandsCreated: 2 }, "Apply both groups");
+    const after = await store.snapshot();
+    equal(after.islands.map(({ title }) => title).sort(), ["Baking notes", "Gardening notes"], "Create both islands");
+    equal(after.topics.filter(({ parentIds }) => !parentIds.length).map(({ title }) => title), ["Unrelated"],
+      "Leave the omitted topic in Other");
+    equal(diagnostics.filter(({ layer }) => layer === "core_apply"),
+      [{ version: 1, stage: "regroup", layer: "core_apply", reason: "full_topics_omitted:1" }], "Report only the count");
+    for (let tick = 0; tick < 3; tick++) {
+      equal(await store.run(model, ids), { status: "idle", mode: "idle" },
+        "The full trigger has cleared and the omitted topic waits for the next full");
+    }
+    equal(store.calls(), 1, "Three further ticks make no model calls");
+  }),
+
+  regroupCase("budgeted full drains after omitting a topic without offering it again", async store => {
+    const { islands } = await seedIslands(store, 8);
+    for (const { id, title } of islands) {
+      const hidden = await store.topic("Withheld " + title, { parentIds: [id] });
+      await store.erase(hidden.memoryId);
+    }
+    const omitted = await store.topic("Unrelated", { newIsland: "Overflow" });
+    check(omitted.islandId, "Create the overflow island");
+    const remaining = await store.topic("Remaining anchor", { parentIds: [omitted.islandId] });
+    await store.file(await store.save("Extra evidence"), { parentIds: [omitted.id] });
+    /** @type {string[]} */
+    const offered = [];
+    const result = await store.run(async input => {
+      const [topic] = input.topics;
+      equal(input.topics.length, 1, "Use one-topic batches");
+      offered.push(topic.title);
+      if (topic.title === omitted.title) return { islands: [] };
+      if (topic.title === remaining.title) {
+        equal((await store.snapshot()).topics.find(({ id }) => id === remaining.id)?.parentIds,
+          [omitted.islandId], "Preserve the unsent edge until its batch");
+        const target = input.islands.find(({ protected: retained }) => retained);
+        check(target, "The second batch is full and offers a protected island");
+        return oneIsland(input, target.title ?? "Region", target.id);
+      }
+      return { assignments: [] };
+    }, undefined, 1);
+    equal(result, { status: "applied", mode: "full", ...zero, topicsChanged: 2, islandsDeleted: 1 },
+      "Drain both overflow batches");
+    equal(offered, [omitted.title, remaining.title], "Offer the declined topic exactly once in the run");
+    equal((await store.snapshot()).topics.find(({ id }) => id === omitted.id)?.parentIds, [], "Leave the omission in Other");
+    await idleTicks(store);
+  }),
+
+  regroupCase("full regroup names bind the title sources of an omitted topic", async store => {
+    const omitted = await store.topic("Omitted subject");
+    await seedTopics(store, ["First member", "Second member"]);
+    equal((await store.run(({ topics }) => ({
+      islands: topics.filter(({ title }) => title !== omitted.title)
+        .map(({ id, title }) => ({ keepId: null, title: title + " notes", topicIds: [id], nameFrom: [id] })),
+    }))).status, "applied", "Apply names while omitting a topic");
+    const after = await store.snapshot();
+    equal(after.islands.length, 2, "Write both names");
+    for (const { titleSources } of after.islands) {
+      check(titleSources.some(({ memoryId, revision }) => memoryId === omitted.memoryId && revision === omitted.revision),
+        "Each name binds the omitted topic's title source");
+    }
+    await store.erase(omitted.memoryId);
+    equal((await store.islands()).items.map(({ title }) => title), [null, null], "Forgetting the omitted topic masks both names");
+  }),
+
+  regroupCase("repair full detaches an omitted visible topic and preserves withheld edges", async store => {
+    const hidden = await store.topic("Withheld subject", { newIsland: "Withheld region" });
+    check(hidden.islandId, "Create an island with a name source that can be withheld");
+    const member = await store.topic("Remaining subject", { parentIds: [hidden.islandId] });
+    const omitted = await store.topic("Unrelated", { parentIds: [hidden.islandId] });
+    await store.erase(hidden.memoryId);
+    const before = await store.snapshot();
+    equal(before.islands[0]?.title, null, "Trigger repair with a masked name");
+    equal((await store.run(input => {
+      equal(input.topics.map(({ title }) => title).sort(), [member.title, omitted.title], "Send only the visible topics");
+      equal(input.islands[0]?.title, null, "Withhold the island title");
+      return oneIsland({ ...input, topics: input.topics.filter(({ title }) => title === member.title) },
+        "Repaired region", input.islands[0].id);
+    })).status, "applied", "Apply the repair without the omitted topic");
+    const after = await store.snapshot();
+    equal(after.topics.find(({ id }) => id === omitted.id)?.parentIds, [], "Remove the omitted topic's prior edge");
+    for (const kept of [hidden, member]) {
+      equal(after.topics.find(({ id }) => id === kept.id)?.parentIds, [hidden.islandId], "Preserve the other edges");
+    }
+    equal(after.islands.map(({ title }) => title), ["Repaired region"], "Restore the visible name");
+    await idleTicks(store);
+  }),
 
   regroupCase("long legacy island metadata fits bounded full batches", async store => {
     check(store.tokenizer, "Supply the bundled tokenizer");
