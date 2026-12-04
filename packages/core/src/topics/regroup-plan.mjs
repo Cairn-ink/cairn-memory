@@ -37,7 +37,9 @@ export function protectedParents(snapshot, covered) {
 
 /** @param {TopicRegroupSnapshot} snapshot @param {ReadonlySet<string>} protectedIds */
 export function protectedTargets(snapshot, protectedIds) {
-  return snapshot.islands.filter(({ id }) => protectedIds.has(id)).sort(byId).slice(0, MAX_ISLANDS);
+  const withheld = new Set(snapshot.topics.filter(({ title }) => title === null).flatMap(({ parentIds }) => parentIds));
+  return snapshot.islands.filter(({ id }) => protectedIds.has(id)).sort((a, b) =>
+    Number(withheld.has(b.id)) - Number(withheld.has(a.id)) || byId(a, b)).slice(0, MAX_ISLANDS);
 }
 
 /** @param {TopicRegroupSnapshot} snapshot */
@@ -226,7 +228,8 @@ export function planTopicRegroup(snapshot, callerProposal, newId) {
   } else {
     const targets = new Set(protectedTargets(snapshot, protectedIds).map(({ id }) => id));
     let free = Math.max(0, MAX_ISLANDS - protectedIds.size);
-    const groups = matchIslands(snapshot, proposal.islands, covered, shown);
+    const destinations = free ? shown : new Set([...targets].filter(id => shown.has(id)));
+    const groups = matchIslands(snapshot, proposal.islands, covered, destinations);
     const retained = new Set(targets);
     for (const { previous, title, topicIds } of groups) {
       const children = topicIds.filter(id => (parents.get(id)?.length ?? 0) < MAX_PARENTS);
@@ -257,6 +260,7 @@ export function planTopicRegroup(snapshot, callerProposal, newId) {
 
   /** @type {Map<string, TopicRegroupSnapshot['topics']>} */
   const members = new Map();
+  // Out-of-batch edges keep their original parents, including islands outside the destination cap.
   for (const topic of snapshot.topics) {
     for (const parent of parents.get(topic.id) ?? topic.parentIds) {
       const children = members.get(parent) ?? [];

@@ -594,6 +594,51 @@ TOPIC_REGROUP_CASES.push(
     await idleTicks(store);
   }),
 
+  ...[1, 2].map(budget => regroupCase("budgeted full removes visible-only overflow with budget " + budget, async store => {
+    const { islands: [overflow, ...protectedIslands] } = await seedIslands(store, 9);
+    for (let index = 0; index < budget; index++) {
+      await store.topic("Overflow anchor " + index, { parentIds: [overflow.id] });
+    }
+    for (const { id, title } of protectedIslands) {
+      const child = await store.topic("Withheld " + title, { parentIds: [id] });
+      await store.erase(child.memoryId);
+    }
+    const before = await store.snapshot();
+    const overflowTopics = before.topics.filter(({ parentIds }) => parentIds.includes(overflow.id));
+    const overflowTitles = new Set(overflowTopics.map(({ title }) => title));
+    const offered = new Set();
+    /** @type {number[]} */
+    const overflowOffers = [];
+    const result = await store.run(async input => {
+      check(input.topics.length <= budget, "Each request fits the topic budget");
+      check(!JSON.stringify(input).includes("Withheld Region"), "Keep withheld titles out of prompts");
+      const prior = await store.snapshot();
+      for (const topic of overflowTopics.filter(({ title }) => !offered.has(title))) {
+        equal(prior.topics.find(({ id }) => id === topic.id)?.parentIds, topic.parentIds,
+          "Preserve an unsent visible edge even if its island cannot accept assignments");
+      }
+      const protectedTargets = input.islands.filter(island => island.protected).slice(0, 8);
+      const topicCount = input.topics.filter(({ title }) => overflowTitles.has(title)).length;
+      if (topicCount) overflowOffers.push(topicCount);
+      for (const { title } of input.topics) offered.add(title);
+      // Follow the keep-ID rule when an eligible island already holds the supplied group.
+      const target = protectedTargets.find(island => input.topics.every(topic => island.topicIds?.includes(topic.id)))
+        ?? protectedTargets[0];
+      check(target, "Offer a protected destination");
+      return oneIsland(input, target.title ?? "Recovered region", target.id);
+    }, undefined, budget);
+    check(result.status === "applied" && result.mode === "full", "Complete the full in one run");
+    equal(overflowOffers, [budget, 1], "Split the overflow anchors across two batches");
+    const after = await store.snapshot();
+    check(after.islands.length <= 8 && after.islands.every(({ title }) => title !== null), "Clear the full trigger");
+    for (const hidden of before.topics.filter(({ title }) => title === null)) {
+      equal(after.topics.find(({ id }) => id === hidden.id)?.parentIds, hidden.parentIds, "Preserve withheld edges");
+    }
+    check(store.calls() > 0 && store.calls() <= before.topics.length + before.islands.length + 1,
+      "Bound the number of requests by map size");
+    await idleTicks(store);
+  })),
+
   regroupCase("long legacy island metadata fits bounded full batches", async store => {
     check(store.tokenizer, "Supply the bundled tokenizer");
     const encoding = store.tokenizer();

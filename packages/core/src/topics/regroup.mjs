@@ -82,15 +82,17 @@ function regroupRequest(model, snapshot, mode, candidates, allowNewIsland, nameL
     const newIslands = mode === 'join' ? Number(allowNewIsland && snapshot.islands.length < MAX_ISLANDS) :
       Math.max(0, MAX_ISLANDS - protectedIds.size);
     let shown = existing;
-    if (islandLimit < existing.length) {
-      // At the cap only the first eight protected islands accept visible edges.
-      // Keep those aliases available before spending space on repair and overlap evidence.
-      const targets = new Set(protectedTargets(snapshot, protectedIds).map(({ id }) => id));
-      const eligible = existing.filter(({ id }) => !protectedIds.has(id) || targets.has(id));
+    if (protectedIds.size >= MAX_ISLANDS) {
+      // Show the same first eight protected destinations that apply accepts.
+      const order = new Map(protectedTargets(snapshot, protectedIds).map(({ id }, index) => [id, index]));
       /** @param {typeof existing[number]} island */
-      const priority = ({ id, topicIds }) => protectedIds.size >= MAX_ISLANDS ? Number(!targets.has(id)) :
+      const priority = ({ id }) => order.get(id) ?? MAX_ISLANDS;
+      shown = [...existing].sort((a, b) => priority(a) - priority(b)).slice(0, islandLimit);
+    } else if (islandLimit < existing.length) {
+      /** @param {typeof existing[number]} island */
+      const priority = ({ id, topicIds }) =>
         repairIds.has(id) ? 0 : topicIds.some(child => covered.has(child)) ? 1 : 2;
-      const selected = new Set(eligible.sort((a, b) => priority(a) - priority(b))
+      const selected = new Set([...existing].sort((a, b) => priority(a) - priority(b))
         .slice(0, islandLimit).map(({ id }) => id));
       shown = existing.filter(({ id }) => selected.has(id));
     }
