@@ -88,7 +88,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     controls !== undefined, flags.documentCards ? cardVisibility : undefined),
     ["applyPlacement", "markFailed", "dropMemory", "applyCardPlacement", "markCardsFailed", "dropCard"]) : undefined;
   const relations = createRelationStores(port, index, visibility);
-  const supersession = flags.supersession ? handleWriteRejections(relations.supersession, ["record", "markHistorical"]) : undefined;
+  const supersession = flags.supersession ? handleWriteRejections(relations.supersession, ["record", "markHistorical", "restore"]) : undefined;
   const conflicts = flags.conflictEdges ? handleWriteRejections(relations.conflicts, ["insert", "invalidate"]) : undefined;
   const { raw, counters } = createRawStore(port, hashSessionKey, lineage, index, migratedRaw, captureControls, scrubTitles,
     cards.purgeSources, flags.documentCards, eraseWithheldSourceVectors);

@@ -744,6 +744,10 @@ export interface MemoryService {
     { status: "saved" | "unchanged"; item: MemoryRow; indexRevision?: number } |
     { status: "suppressed" | "paused" | "not_found" | "conflict" | "invalid"; indexRevision?: number }
   >;
+  restore(scope: Scope, id: string, expectedRevision: Revision, source: SourceRef): Promise<
+    { status: "restored" | "unchanged"; item: MemoryRow; indexRevision?: number } |
+    { status: "not_found" | "conflict" | "paused" | "invalid"; indexRevision?: number }
+  >;
   /** The optional guard compares the memory row revision. */
   forget(scope: Scope, id: string, source: SourceRef, options: { expectedRevision?: Revision }): Promise<
     ForgetResult | { status: "conflict"; indexRevision?: number }

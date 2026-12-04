@@ -142,6 +142,10 @@ export interface MemoryStore {
 export interface SupersessionStore {
   record(tx: Tx, scope: Scope, edge: { previous: { id: string; revision: Revision }; replacement: { id: string; revision: Revision } }, receiptIds: readonly string[], nowMs: number): Promise<void>;
   markHistorical(tx: Tx, scope: Scope, id: string, nowMs: number): Promise<void>;
+  /** Make a historical row current and remove its outgoing supersession edge. */
+  restore?(tx: Tx, scope: Scope, id: string, expectedRevision: Revision, nowMs: number): Promise<
+    { outcome: "restored" | "unchanged"; revision: Revision } | { outcome: "conflict" | "not_found" }
+  >;
   read(tx: Tx, scope: Scope, id: string): Promise<{ supersededBy: string | null; supersedes: string[] }>;
   /** Batched read for search pages; one round trip. Ids absent from the scope map to the empty answer. */
   readMany?(tx: Tx, scope: Scope, ids: readonly string[]): Promise<Map<string, { supersededBy: string | null; supersedes: string[] }>>;

@@ -345,7 +345,7 @@ export async function fullWriteWithholds(suppressions, tx, scope, source, batch)
 }
 
 /** @param {import("./entry.mjs").HookedDeps} deps
- * @returns {Pick<import("../ports/host.d.ts").MemoryService, "save" | "correct">}
+ * @returns {Pick<import("../ports/host.d.ts").MemoryService, "save" | "correct" | "restore">}
  */
 export function writeMethods(deps) {
   const { storage, gate, clock, embedder, config, hooks } = deps;
@@ -753,5 +753,46 @@ export function writeMethods(deps) {
       const item = await deliver(scope, id, result.revision, key);
       return item ? { status: result.status, item, ...index } : { status: "not_found", ...index };
     }),
+
+    restore: entry(async (input, inputId, inputRevision, inputSource) => {
+      let scope, id, expectedRevision;
+      try {
+        scope = scopeOf(input);
+        id = identifier(inputId);
+        expectedRevision = revision(inputRevision);
+        sourceOf(inputSource);
+      } catch {
+        return invalid();
+      }
+      const { supersession } = storage;
+      if (typeof supersession?.restore !== "function") throw new CoreError("capability_unavailable");
+      const restore = supersession.restore.bind(supersession);
+      const { owner, namespace } = scope;
+      const initialState = await uow.run(owner, { readOnly: true, pauseLock: true }, async tx =>
+        pauseResult(await pause.get(tx, owner)));
+      const result = await runWriteWithLockRetry(uow, owner, async tx => {
+        const state = pauseResult(await pause.get(tx, owner));
+        if (initialState.paused || state.paused || state.generation !== initialState.generation) return paused(tx);
+        const index = reportedIndex(await memories.indexRevision?.(tx));
+        const refs = await fence.assertVisible(tx, { owner, namespaces: [namespace] },
+          [{ type: "memory", id, namespace }], "read");
+        if (!refs.some(ref => ref.type === "memory" && ref.id === id && ref.namespace === namespace)) {
+          return /** @type {const} */ ({ status: "not_found", ...index });
+        }
+        const row = await scopedRow(memories, scope, id, tx);
+        if (row === null) return /** @type {const} */ ({ status: "not_found", ...index });
+        if (row.revision !== expectedRevision) return /** @type {const} */ ({ status: "conflict", ...index });
+        if (!row.historical) return /** @type {const} */ ({ status: "unchanged", revision: row.revision, ...index });
+        const written = await restore(tx, scope, id, expectedRevision, clock.nowMs());
+        if (!("revision" in written)) return { status: written.outcome, ...index };
+        return { status: written.outcome, revision: written.revision, ...(written.outcome === "restored"
+          ? reportedIndex(await memories.committedIndexRevision?.(tx)) : index) };
+      });
+      const { status, indexRevision } = result;
+      const index = reportedIndex(indexRevision);
+      if (!("revision" in result)) return { status: result.status, ...index };
+      const item = await deliver(scope, id, result.revision, null);
+      return item ? { status, item, ...index } : { status: "not_found", ...index };
+    }, invalid),
   };
 }
