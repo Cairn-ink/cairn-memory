@@ -9,7 +9,7 @@ import { createCardVectorSweep } from './card-vector-sweep.mjs';
 import tokenizer from './vendor/tiktoken/tiktoken.cjs';
 import { createLocalProvider, localClock } from './local-provider.mjs';
 import { documentCardsReady } from './provider-config.mjs';
-import { formatBlock } from './wire-tools.mjs';
+import { compactBlockParts, formatBlock } from './wire-tools.mjs';
 
 export async function openStorage(database, localAuthority, { model = null, embedder = null, provider, captureMessageMaxUnits } = {}) {
   if (provider && !documentCardsReady) throw new Error('cutover_model_configured');
@@ -23,6 +23,7 @@ export async function openStorage(database, localAuthority, { model = null, embe
   try {
     encoding = tokenizer.get_encoding('o200k_base');
     const countTokens = text => encoding.encode(text, [], []).length;
+    const contextReadCounter = { count: countTokens, compactBlockParts };
     const ports = provider ? createLocalProvider({ ...provider, countTokens }) : {
       model, embedder: model ? embedder : null, clock: localClock, tokens: { countTokens },
       gate: { assertOpen() {} },
@@ -42,7 +43,7 @@ export async function openStorage(database, localAuthority, { model = null, embe
       ...ports, config, captureMessageMaxUnits,
       ...(config.documentCards && { documentCardSessionKey: ({ client, sessionId }) =>
         storage.hashSessionKey(localAuthority.scope, client, sessionId) }),
-      contextReadCounter: { count: countTokens }, contextReadFormat: formatBlock,
+      contextReadCounter, contextReadFormat: formatBlock,
     });
     const withSource = provider?.withEmbeddingSource ?? ((_source, work) => work());
     if (provider?.withEmbeddingSource) {
@@ -60,7 +61,7 @@ export async function openStorage(database, localAuthority, { model = null, embe
         readContext: (readSet, input) => withSource('recall', async () => {
           let embedding, deadlineAtMs;
           const read = readContextMethod({ storage, clock, find: findForAssembly, fetch,
-            counter: { count: countTokens }, format: formatBlock, includeCompactItemRank: true,
+            counter: contextReadCounter, format: formatBlock, includeCompactItemRank: true,
             startEmbedding(set, candidate, options) {
               if (deadlineAtMs === undefined) {
                 deadlineAtMs = options.deadlineAtMs;
@@ -103,7 +104,7 @@ export async function openStorage(database, localAuthority, { model = null, embe
       const { findCandidates, findForAssembly, startAssemblyEmbedding } =
         findCandidatesMethod({ storage, clock, gate, embedQuery, cardQueryTarget: target });
       const readContext = readContextMethod({ storage, clock, find: findForAssembly,
-        startEmbedding: startAssemblyEmbedding, fetch: fetchForAssembly(storage), counter: { count: countTokens }, format: formatBlock });
+        startEmbedding: startAssemblyEmbedding, fetch: fetchForAssembly(storage), counter: contextReadCounter, format: formatBlock });
       service.findCandidates = (...args) => withSource('find_memory_candidates', () => findCandidates(...args));
       service.readContext = (...args) => withSource('read_memory_context', () => readContext(...args));
       sweep = createCardVectorSweep({ ...provider.sweep.callbacks(target), scope, target, cards: storage.documentCards,

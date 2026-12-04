@@ -18,6 +18,7 @@ import { canReplaceCitedMemory, cardHits, citesMemory, compareDates, FRAMING, pr
 /** @typedef {{ budget: Budget, policy: ContextAssemblyPolicy, representation: Exclude<ContextAssemblyDiagnostics["representation"], "context-compact-v2">,
  * now: () => number, deadline: number, ledger?: ContextLedgerDigest, includeCompactItemRank?: boolean,
  * format: (value: AssemblyValue) => string, count: (text: string) => number,
+ * compactBlockParts?: (text: string) => Iterable<string>,
  * fitsBytes: (value: AssemblyValue, text: string, details: PackDiagnostics, selected: PreparedItem[], used: number) => boolean }} PackOptions */
 /** @typedef {{ tokens: number, sources: { source: Source, tokens: number }[],
  * body?: string, amendmentSources?: Source[] }} Choice */
@@ -117,13 +118,14 @@ function freezeTree(value) {
 }
 
 /** @param {PackOptions} options */
-export function meter({ budget, now, deadline, format, count, fitsBytes }) {
+export function meter({ budget, now, deadline, format, count, compactBlockParts, fitsBytes }) {
   const started = now(), stops = { budget: false, items: false, deadline: false };
   let counterCalls = 0;
+  /** @type {Map<string, number> | undefined} */
+  let partCounts;
   const expired = () => stops.deadline ||= now() >= deadline;
   /** @param {string} text */
-  function tokens(text) {
-    counterCalls++;
+  function validatedCount(text) {
     try {
       /** @type {unknown} */
       const total = count(text);
@@ -131,10 +133,33 @@ export function meter({ budget, now, deadline, format, count, fitsBytes }) {
       if (total instanceof Promise) void total.catch(() => {});
     } catch {
       // Keep host error details out of the service error.
+    }
+    throw new CoreError("token_count_unavailable");
+  }
+  /** @param {string} text */
+  function tokens(text, countText = validatedCount) {
+    // Count the logical operation even when all of its block slices are cached.
+    counterCalls++;
+    try {
+      return countText(text);
     } finally {
       expired();
     }
-    throw new CoreError("token_count_unavailable");
+  }
+  /** @param {string} text */
+  function countBlock(text) {
+    if (!compactBlockParts) return validatedCount(text);
+    const cached = partCounts ??= new Map();
+    let used = 0;
+    for (const part of compactBlockParts(text)) {
+      let cost = cached.get(part);
+      if (cost === undefined) {
+        cost = validatedCount(part);
+        cached.set(part, cost);
+      }
+      used += cost;
+    }
+    return used;
   }
   /** @param {AssemblyValue} value */
   function block(value) {
@@ -156,7 +181,9 @@ export function meter({ budget, now, deadline, format, count, fitsBytes }) {
     if (expired() && !required) return null;
     const text = block(projection.value);
     if (expired() && !required) return null;
-    const used = reusedCount ?? tokens(text);
+    const used = reusedCount ?? tokens(text, countBlock);
+    // The compact final check measures the byte allowance for the accepted pack.
+    if (compactBlockParts && used > budget.maxTokens) return { used, fits: false };
     const bytes = fitsBytes(projection.value, text, diagnostics(projection), projection.selected, used);
     return { used, fits: used <= budget.maxTokens && bytes };
   }

@@ -12,6 +12,25 @@ const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
 const iso = value => new Date(value).toISOString();
 
 export const formatBlock = value => JSON.stringify({ ok: true, value, evidenceTrust: trust });
+
+// In this JSON format, compact items start with {"date":. Split after "date,
+// before the closing quote. For o200k_base with specials disabled, the regex
+// match consuming the ASCII letters ends at the quote (only letters, marks
+// and apostrophe contractions can continue it). The other regex alternatives
+// cannot cross the letters. BPE runs independently on each regex match, so
+// these slices sum to the exact whole-block count, even for escaped bodies.
+// Each item then has a reusable slice ending at the next date key or the
+// fixed envelope suffix.
+export function* compactBlockParts(text) {
+  const itemStart = '{"date":';
+  let start = 0;
+  for (let item = text.indexOf(itemStart); item !== -1; item = text.indexOf(itemStart, start)) {
+    const end = item + itemStart.length - 2;
+    yield text.slice(start, end);
+    start = end;
+  }
+  yield text.slice(start);
+}
 export const textResult = (text, isError = true) => ({ content: [{ type: 'text', text }], isError });
 const ok = value => ({ ok: true, value });
 const fail = (code, retryable = false, details) => ({ ok: false, error: { code, retryable, ...(details && { details }) } });

@@ -190,6 +190,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       representation: representation === COMPACT_CONTEXT_REPRESENTATION ? COMPACT_MEMORY_REPRESENTATION : representation,
       includeCompactItemRank, now, deadline,
       format, count: text => counter.count(text),
+      compactBlockParts: compact ? counter.compactBlockParts?.bind(counter) : undefined,
       fitsBytes(assembly, text, details, selected) {
         // Bound the mutable diagnostic scalars, including the final clock
         // reading. The snapshot is measured without signing a trial token.
