@@ -140,13 +140,24 @@ export function memoryReceiptSourcesSql(ids) {
 
 /** @param {string} memory SQL alias for a memory row. */
 export function memorySourceDenied(memory) {
+  const address = `denied.user_id = receipt.user_id
+    AND COALESCE(':' || denied.core_namespace, '') = COALESCE(':' || ${memory}.core_namespace, '')
+    AND denied.session_id = receipt.session_id AND denied.message_id = receipt.message_id`;
   return `EXISTS (
-    SELECT 1 FROM public.core_forgotten_sources denied
-    JOIN core_memory_receipts receipt
-      ON (denied.user_id, denied.client, denied.session_id, denied.message_id) =
-        (receipt.user_id, receipt.client, receipt.session_id, receipt.message_id)
-      AND COALESCE(':' || denied.core_namespace, '') = COALESCE(':' || ${memory}.core_namespace, '')
+    SELECT 1 FROM core_memory_receipts receipt
     WHERE receipt.user_id = ${memory}.user_id AND receipt.memory_id = ${memory}.id AND receipt.forgotten_at IS NULL
+      AND EXISTS (
+        SELECT 1 FROM public.core_forgotten_sources denied
+        WHERE ${address} AND denied.client = receipt.client
+        UNION ALL
+        SELECT 1 FROM public.core_forgotten_sources denied
+        WHERE ${address} AND starts_with(receipt.session_id, 'mcp-save:')
+          AND receipt.client <> 'mcp' AND denied.client = 'mcp'
+        UNION ALL
+        SELECT 1 FROM public.core_forgotten_sources denied
+        WHERE ${address} AND starts_with(receipt.session_id, 'mcp-save:')
+          AND receipt.client = 'mcp' AND denied.client <> 'mcp'
+      )
   )`;
 }
 
