@@ -439,9 +439,11 @@ inspect, find and assembly.
 The optional `contextRead` capability supplies `ContextReadStore`. Its optional
 `prepareLexical` reconciles a bounded projection before the final read-only
 unit of work. `observeIndex` and `lexical` report actual readiness, eligible
-and indexed counts per selected type, per-hit BM25 scores, total matches when
-known, an opaque index-state binding and maintenance progress for the same
-projection. The binding covers its canonical and suppression fences and its
+and indexed counts per selected type when known, per-hit lexical scores, total
+matches when known, an opaque index-state binding and maintenance progress for the same
+projection. A null `eligible` or `indexed` count means the count is unknown. A
+zero count means the adapter established that no rows qualify for that count.
+The binding covers its canonical and suppression fences and its
 publication sequence, checkpoint and incarnation. A continuation checks
 this binding without replaying the search. `snapshotState` supplies canonical
 namespace epochs and Card state separately. The existing `LexicalCandidates`
@@ -453,7 +455,7 @@ search and revalidation. The Raw archive capability alone does not supply it.
 to false when omitted. Registration checks that the flag and port agree in
 both directions.
 
-Lexical uses the legacy `candidate-text-v1` projection and `hr1-t1-v1` tokenizer,
+Local lexical search uses the legacy `candidate-text-v1` projection and `hr1-t1-v1` tokenizer,
 with BM25 `k1=1.2`, `b=0.75` and statistics for the requested eligible
 projection. Break score ties by canonical owner, scope, project, type, and ID
 in UTF-8 byte order. The lexical horizon is 24. Core assigns 1-based ranks,
@@ -466,7 +468,7 @@ ranking. The populated golden Memory has rank 1 and raw score
 | --- | --- | --- |
 | Channels | lexical `ready` with `[]`, semantic `disabled` with `["disabled","absent"]` | lexical `unavailable` with `["unavailable"]`, semantic `absent` with `["absent"]` |
 | Coverage and freshness | `complete`, `current` | `unavailable`, `unverified` |
-| Per requested type | Store's `eligible` and `indexed`. Core sets `embedded:null`, `scanned:0`, `embeddedFraction:null`, and `scannedFraction:1` if eligible is zero or `0` otherwise. | All six fields null |
+| Per requested type | Store's `eligible` and `indexed`. For known counts, `scanned:0` and `scannedFraction:1` if eligible is zero or `0` otherwise. For unknown counts, both scan fields are null. Both embedding fields are null. | All six fields null |
 | Maintenance | `available:true`, `state:"ready"`, store's `buildState`, `reason` and `progress` | `available:true`, `state:"rebuilding"`, `buildState:"rebuilding"`, `reason:null`, `progress:null` |
 | Depths, omitted and stops | Depths 24/0. Core derives lexical omitted from matches beyond depth. Semantic omitted is null. Horizon omitted is the fused union's excess beyond 24, which is zero for the bounded lexical-only union. The golden has 0/null/0 and both stops false. | Depths 0/0, all omitted counts null, both stops false |
 | Trace | `requested:"lexical"`, `effective:"lexical"` | `requested:"hybrid"`, `effective:"lexical"`, refusal before index reconciliation or Raw work |

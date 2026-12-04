@@ -166,3 +166,10 @@ export function snapshotContextCall([readSet, input, options]) {
   const [set, request] = detach(/** @type {[A, B]} */ ([readSet, input]), "invalid_input");
   return [set, request, { signal: options?.signal, deadlineAtMs: options?.deadlineAtMs }];
 }
+
+/** @template T
+ * @param {import("../ports/index.d.ts").UnitOfWork} uow @param {string} owner
+ * @param {AbortSignal | undefined} signal @param {(tx: import("../ports/index.d.ts").Tx) => Promise<T>} read */
+export function runContextRead(uow, owner, signal, read) {
+  return uow.runContextRead ? uow.runContextRead(owner, signal, read) : uow.run(owner, { readOnly: true }, read);
+}

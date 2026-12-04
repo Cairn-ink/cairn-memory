@@ -11,6 +11,7 @@ import { LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT, LOCK_TIMEOUT, READ_BEGIN, 
 /** @import { RawFingerprintMemo } from "./raw-text-fingerprints.mjs" */
 /** @typedef {{ connection: Connection, pending: Set<Promise<unknown>>, operationTail?: Promise<unknown>,
  * failure?: CoreError, statementFailure?: CoreError, refusedImportDenialFailure?: CoreError,
+ * mapError?: typeof toPostgresError,
  * importDenialIneligibleNamespaces?: Set<string | null>, pauseLock: boolean, indexStart?: bigint,
  * visibilityFacts?: VisibilityFactsCache, preparedVisibilityFacts: PreparedVisibilityFacts,
  * forgetFingerprints?: RawFingerprintMemo }} Run */
@@ -42,8 +43,10 @@ function trackPending(run, pending) {
 }
 
 /** @template T @param {Run} run @param {boolean} readOnly @param {string} text
- * @param {() => Promise<T>} execute @param {boolean} [checkAfterFailure] @param {boolean} [allowBatch] */
-async function statementInRun(run, readOnly, text, execute, checkAfterFailure = false, allowBatch = false) {
+ * @param {() => Promise<T>} execute @param {boolean} [checkAfterFailure] @param {boolean} [allowBatch]
+ * @param {typeof toPostgresError} [mapError] */
+async function statementInRun(run, readOnly, text, execute, checkAfterFailure = false, allowBatch = false,
+  mapError = run.mapError ?? toPostgresError) {
   // Logical write failures leave PostgreSQL usable for precondition reads. The
   // transaction still rolls back with the first failure and issues no further writes.
   if (run.failure && (!checkAfterFailure || run.statementFailure || !isReadStatement(text, allowBatch))) throw run.failure;
@@ -52,16 +55,16 @@ async function statementInRun(run, readOnly, text, execute, checkAfterFailure = 
     return await execute();
   } catch (error) {
     // A failed statement can leave the transaction aborted even if fn catches it.
-    run.statementFailure ??= toPostgresError(error);
+    run.statementFailure ??= mapError(error);
     run.failure ??= run.statementFailure;
     throw run.failure;
   }
 }
 
 /** @param {Run} run @param {boolean} readOnly @param {string} text
- * @param {unknown[]} [values] @param {boolean} [checkAfterFailure] */
-function queryInRun(run, readOnly, text, values, checkAfterFailure) {
-  return statementInRun(run, readOnly, text, () => run.connection.query(text, values), checkAfterFailure);
+ * @param {unknown[]} [values] @param {boolean} [checkAfterFailure] @param {typeof toPostgresError} [mapError] */
+function queryInRun(run, readOnly, text, values, checkAfterFailure, mapError) {
+  return statementInRun(run, readOnly, text, () => run.connection.query(text, values), checkAfterFailure, false, mapError);
 }
 
 /** @param {Connection} connection @param {string} text @param {readonly string[]} commands */
@@ -109,17 +112,38 @@ export function runOperation(tx, body, checkAfterFailure = false) {
 /** @type {typeof runOperation} */
 export const runHostOperation = enqueueOperation;
 
-/** @type {typeof runOperation} */
-function enqueueOperation(tx, body, checkAfterFailure) {
+/** @template T @param {Tx} tx
+ * @param {(query: Connection["query"], run: Run) => Promise<T>} body @param {AbortSignal} [signal] */
+export function runIndexOperation(tx, body, signal) {
+  assertOutsideHostWriteHook();
+  // Map the first failure before the UoW records it and rolls back.
+  return enqueueOperation(tx, body, false, contextReadErrorMapper(signal));
+}
+
+/** @param {AbortSignal | undefined} signal */
+function contextReadErrorMapper(signal) {
+  return (/** @type {unknown} */ error) => {
+    const mapped = toPostgresError(error);
+    const cancelled = signal?.aborted || (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"));
+    return mapped.code === "statement_timeout" || mapped.code === "lock_timeout" || cancelled
+      ? new CoreError("index_unavailable") : mapped;
+  };
+}
+
+/** @template T @param {Tx} tx
+ * @param {(query: Connection["query"], run: Run) => Promise<T>} body @param {boolean} [checkAfterFailure]
+ * @param {typeof toPostgresError} [mapError] */
+function enqueueOperation(tx, body, checkAfterFailure, mapError) {
   const run = liveRuns.get(tx);
   if (!run) return Promise.reject(new CoreError("internal_error"));
+  const map = mapError ?? run.mapError ?? toPostgresError;
 
   const start = async () => {
     try {
       if (run.failure && (!checkAfterFailure || run.statementFailure)) throw run.failure;
-      return await body((text, values) => queryInRun(run, tx.readOnly, text, values, checkAfterFailure), run);
+      return await body((text, values) => queryInRun(run, tx.readOnly, text, values, checkAfterFailure, map), run);
     } catch (error) {
-      const mapped = toPostgresError(error);
+      const mapped = map(error);
       run.failure ??= mapped;
       throw mapped;
     }
@@ -177,7 +201,24 @@ async function releaseConnection(connection, reusable) {
  * @returns {UnitOfWork}
  */
 export function createPostgresUnitOfWork(source) {
-  return { run };
+  return {
+    run,
+    async runContextRead(owner, signal, read) {
+      // Record the mapped failure in the transaction, even if the read catches a failed statement.
+      const active = () => {
+        if (signal?.aborted) throw new CoreError("index_unavailable");
+      };
+      active();
+      const result = await run(owner, { readOnly: true }, async tx => {
+        active();
+        const result = await read(tx);
+        active();
+        return result;
+      }, contextReadErrorMapper(signal));
+      active();
+      return result;
+    },
+  };
 
   /**
    * The core contract forbids nested runs for the same owner.
@@ -185,15 +226,16 @@ export function createPostgresUnitOfWork(source) {
    * @param {OwnerId} owner
    * @param {UnitOfWorkOptions} options
    * @param {(tx: Tx) => Promise<T>} fn
+   * @param {typeof toPostgresError} [mapError]
    */
-  async function run(owner, { pauseLock, readOnly = false }, fn) {
+  async function run(owner, { pauseLock, readOnly = false }, fn, mapError) {
     assertOutsideHostWriteHook();
     const callbackFailure = { caught: false, error: /** @type {unknown} */ (undefined) };
     try {
       const connection = await source.connect();
       /** @type {Run} */
       const state = {
-        connection, pending: new Set(), pauseLock: pauseLock === true,
+        connection, pending: new Set(), pauseLock: pauseLock === true, mapError,
         // Only repeatable-read, read-only runs can reuse their statement's facts.
         visibilityFacts: readOnly ? new Map() : undefined,
         preparedVisibilityFacts: new Map(),
@@ -258,7 +300,9 @@ export function createPostgresUnitOfWork(source) {
         let command;
         try {
           command = (await connection.query("COMMIT"))?.command;
-        } catch {
+        } catch (error) {
+          const failure = mapError?.(error);
+          if (failure?.code === "index_unavailable") throw failure;
           // Without a recognized command tag, the caller must reconcile the outcome.
         }
         if (command === "ROLLBACK") {
@@ -272,6 +316,8 @@ export function createPostgresUnitOfWork(source) {
         await releaseConnection(connection, committed && unlocked);
       }
     } catch (error) {
+      const contextError = mapError?.(error);
+      if (contextError?.code === "index_unavailable") throw contextError;
       // Port and driver failures have their own mapping. Preserve an explicit
       // callback rejection so callers can distinguish their rollback signal.
       if (callbackFailure.caught && Object.is(error, callbackFailure.error)) throw error;
