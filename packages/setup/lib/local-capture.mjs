@@ -179,7 +179,7 @@ export async function disableCapturePreference(root, descriptor, client) {
   settings.clients[client].enabled = false;
   await save(root, settings, descriptor.database.path);
 }
-export async function configureCapture(root, descriptor, selected, context, { enabled, uninstall = false } = {}) {
+export async function configureCapture(root, descriptor, selected, context, { enabled, uninstall = false, privacyShown = false } = {}) {
   if (!descriptor && !uninstall) fail();
   await directory(root);
   if (descriptor) {
@@ -200,7 +200,9 @@ export async function configureCapture(root, descriptor, selected, context, { en
     const installation = join(root, 'capture', client);
     let outcome;
     if (!uninstall && receipt.enabled && !receipt.noticed) {
-      context.write(context.t('local_capture_notice', { client: client === 'claude' ? 'Claude Code' : 'Codex' }));
+      context.write(context.t(privacyShown ? 'local_capture_setup_notice' : 'local_capture_notice', {
+        client: client === 'claude' ? 'Claude Code' : 'Codex',
+      }));
       if (client === 'codex') context.write(context.t('local_capture_codex_approval'));
       receipt.noticed = true; await save(root, settings, descriptor.database.path);
     }
@@ -242,10 +244,14 @@ export async function configureCapture(root, descriptor, selected, context, { en
   }
   return outcomes;
 }
-export function finishCaptureSetup(outcomes, { write, t }) {
+export function finishCaptureSetup(outcomes, { write, t, progress }) {
   const inactive = outcomes.filter(value => value.requested && value.state !== 'on');
-  if (!inactive.length) { write(t('local_done')); write(t('next_reopen')); return 0; }
-  write(t('next_reopen'));
+  const operatedOn = client => progress?.['local_' + client] || outcomes.some(outcome => outcome.client === client);
+  const claude = operatedOn('claude'), codex = operatedOn('codex');
+  if (!inactive.length) write(t('local_done'));
+  if (claude && codex) write(t('next_reopen'));
+  else if (claude || codex) write(t('local_next_reopen', { client: claude ? 'Claude Code' : 'Codex' }));
+  if (!inactive.length) return 0;
   write(inactive.map(value => t(value.temporary ? 'local_capture_setup_waiting' : 'local_capture_setup_off', {
     client: value.client === 'claude' ? 'Claude Code' : 'Codex', reason: value.reason,
   })).join(' '));
