@@ -13,7 +13,7 @@ import { entry, entryError, scopeOf, correctRequestDecision, factReference, host
 import { pauseResult } from "./pause.mjs";
 import { runWriteWithLockRetry } from "./write-lock-retry.mjs";
 
-/** @import {ClockAndHash, DuplicateQuery, InsertRow, ItemRef, MemoryRow, PassageFingerprint, Receipt, RetainedDigester, SaveOptions, Scope, SourceRef, SuppressionStore, Tx, WritePolicy} from "../ports/index.d.ts" */
+/** @import {ClockAndHash, DuplicateQuery, InsertRow, ItemRef, MemoryRow, PassageFingerprint, Receipt, RetainedDigester, Revision, SaveOptions, Scope, SourceRef, SupersessionStore, SuppressionStore, Tx, VisibilityFence, WritePolicy} from "../ports/index.d.ts" */
 /** @import {FingerprintKey} from "../privacy/fingerprint.mjs" */
 /** @import {IdentityFact, TextDigest, TextFact, WindowFact} from "../suppression-fact.mjs" */
 
@@ -22,9 +22,30 @@ const sourceKinds = /** @type {const} */ (["capture", "mcp", "web", "import", "p
 const HALF_WINDOW_MS = 30 * 60 * 1_000;
 const invalid = () => /** @type {const} */ ({ status: "invalid" });
 
+class RestoreVisibilityRefusal extends Error {
+  /** @param {number | undefined} indexRevision */
+  constructor(indexRevision) {
+    super("Restored memory failed the visibility check");
+    this.indexRevision = indexRevision;
+  }
+}
+
 /** @param {number | undefined} indexRevision */
 function reportedIndex(indexRevision) {
   return indexRevision === undefined ? {} : { indexRevision };
+}
+
+/**
+ * @param {NonNullable<SupersessionStore["restore"]>} restore
+ * @param {VisibilityFence} fence @param {Tx} tx @param {Scope} scope
+ * @param {string} id @param {Revision} revision @param {number} nowMs
+ */
+export async function restoreVisible(restore, fence, tx, scope, id, revision, nowMs) {
+  const result = await restore(tx, scope, id, revision, nowMs);
+  if (result.outcome !== "restored") return result;
+  const { owner, namespace } = scope;
+  const refs = await fence.assertVisible(tx, { owner, namespaces: [namespace] }, [{ type: "memory", id, namespace }]);
+  return refs.some(ref => ref.type === "memory" && ref.id === id && ref.namespace === namespace) ? result : null;
 }
 
 /** @param {import("../ports/host.d.ts").ExplicitWriteReceipt | undefined} receipt
@@ -783,10 +804,14 @@ export function writeMethods(deps) {
         if (row === null) return /** @type {const} */ ({ status: "not_found", ...index });
         if (row.revision !== expectedRevision) return /** @type {const} */ ({ status: "conflict", ...index });
         if (!row.historical) return /** @type {const} */ ({ status: "unchanged", revision: row.revision, ...index });
-        const written = await restore(tx, scope, id, expectedRevision, clock.nowMs());
+        const written = await restoreVisible(restore, fence, tx, scope, id, expectedRevision, clock.nowMs());
+        if (written === null) throw new RestoreVisibilityRefusal(index.indexRevision);
         if (!("revision" in written)) return { status: written.outcome, ...index };
         return { status: written.outcome, revision: written.revision, ...(written.outcome === "restored"
           ? reportedIndex(await memories.committedIndexRevision?.(tx)) : index) };
+      }).catch(error => {
+        if (!(error instanceof RestoreVisibilityRefusal)) throw error;
+        return /** @type {const} */ ({ status: "not_found", ...reportedIndex(error.indexRevision) });
       });
       const { status, indexRevision } = result;
       const index = reportedIndex(indexRevision);

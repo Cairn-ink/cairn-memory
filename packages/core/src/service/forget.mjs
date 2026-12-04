@@ -8,7 +8,7 @@ import { compareUtf8 } from "../utf8.mjs";
 import { entry, entryError, scopeOf, factReference, predecessorOf, spanReference, writeHookResult } from "./entry.mjs";
 import { pauseResult } from "./pause.mjs";
 import { runWriteWithLockRetry } from "./write-lock-retry.mjs";
-import { predecessorFact, scopedRow, sourceOf, sourceWindowFacts } from "./writes.mjs";
+import { predecessorFact, restoreVisible, scopedRow, sourceOf, sourceWindowFacts } from "./writes.mjs";
 
 /** @import {Capability, Capabilities} from "../capabilities.mjs" */
 /** @import {ForgetStep} from "../privacy/forget-steps.mjs" */
@@ -363,6 +363,7 @@ export function forgetMethod({ storage, clock, config, hooks }) {
         await forgetLog.record(tx, owner, id, clock.nowMs());
       }
       if (restorable?.restore && predecessors.length && !pauseResult(await pause.get(tx, owner)).paused) {
+        const restore = restorable.restore.bind(restorable);
         const selection = { owner, namespaces: [namespace] };
         const nowMs = clock.nowMs();
         for (const previousId of predecessors) {
@@ -371,7 +372,8 @@ export function forgetMethod({ storage, clock, config, hooks }) {
           if (!previous?.historical) continue;
           const visible = await fence.assertVisible(tx, selection, [{ type: "memory", id: previousId, namespace }], "read");
           if (visible.some(ref => ref.type === "memory" && ref.id === previousId && ref.namespace === namespace)) {
-            await restorable.restore(tx, scope, previousId, previous.revision, nowMs);
+            const result = await restoreVisible(restore, fence, tx, scope, previousId, previous.revision, nowMs);
+            if (result === null) await restorable.markHistorical(tx, scope, previousId, nowMs);
           }
         }
       }
