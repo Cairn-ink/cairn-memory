@@ -31,7 +31,7 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
     }
     if (report) {
       const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
-      outcomes.push({ client, changed: outcome.changed, requested: outcome.status !== 'disabled', failed: outcome.failed,
+      outcomes.push({ client, requested: outcome.status !== 'disabled', failed: outcome.failed,
         ...showCapture(client, outcome, context, skippedOverLimitRecords) });
     }
   }

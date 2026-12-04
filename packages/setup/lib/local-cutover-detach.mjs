@@ -125,8 +125,7 @@ export async function reconcileActiveCapture(root, maintenance, descriptor, clie
       if (after !== before.text) await nativeWrite(journal.settings, after, before, request);
       if (enable && (binding.phase !== 'armed' || desired.executable !== binding.executable))
         await privateWrite(path, JSON.stringify({ ...binding, executable: desired.executable, phase: 'armed' }) + '\n');
-      const changed = after !== before.text;
-      return enable ? { status: 'active', request, changed } : { status: 'disabled', changed };
+      return enable ? { status: 'active', request } : { status: 'disabled' };
     }));
 }
 
