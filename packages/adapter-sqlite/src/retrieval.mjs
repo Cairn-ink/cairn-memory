@@ -558,9 +558,10 @@ export function keepBest(heap, item, depth, order) {
   }
 }
 
-/** @param {Connection} db @param {Entry} entry @param {SessionHasher} [lineageHash] @returns {HydratedItem} */
-function hydrateRow(db, { row }, lineageHash) {
-  const receipts = receiptSourceAddresses(db, row.scope, row.id, lineageHash);
+/** @param {Connection} db @param {Entry} entry @param {ReadonlySet<string>} denials
+ * @param {SessionHasher} [lineageHash] @returns {HydratedItem} */
+function hydrateRow(db, { row }, denials, lineageHash) {
+  const receipts = receiptSourceAddresses(db, row.scope, row.id, lineageHash, denials);
   let firstMs = null;
   let lastMs = null;
   for (const { occurredAtMs } of receipts) {
@@ -631,7 +632,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
         policy = scopedSuppression(db, scope, hashSession);
         policies.set(namespace, policy);
       }
-      if (!policy.hides(entry)) yield entry;
+      if (!policy.hides(entry)) yield { entry, policy };
     }
   }
 
@@ -747,7 +748,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
         const { selection, references, visible, raw } = await port(tx, scope?.owner, {}, db => {
           const selection = readSet(tx.owner, scope);
           const references = copyArray(refs);
-          const visible = Array.from(visibleRefs(db, selection, references, intent === "read"), ({ row }) => memoryRef(row));
+          const visible = Array.from(visibleRefs(db, selection, references, intent === "read"), ({ entry }) => memoryRef(entry.row));
           const raw = visibleRawRows(db, selection, references).map(({ ref: { type, id, namespace } }) => ({ type, id, namespace }));
           return { selection, references, visible, raw };
         });
@@ -769,7 +770,8 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
           const selection = readSet(tx.owner, scope);
           if (intent !== "recall" && intent !== "read" && intent !== "export") invalidInput();
           const lineageHash = visibleCardRefs && intent === "read" && !tx.readOnly ? hashSession : undefined;
-          return Array.from(visibleRefs(db, selection, refs, intent !== "recall"), entry => hydrateRow(db, entry, lineageHash));
+          return Array.from(visibleRefs(db, selection, refs, intent !== "recall"),
+            ({ entry, policy }) => hydrateRow(db, entry, policy.legacy, lineageHash));
         });
       },
     },

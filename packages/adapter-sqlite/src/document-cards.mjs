@@ -10,6 +10,8 @@ import { placementArray } from "./placement-input.mjs";
 import { copySession } from "./raw-rows.mjs";
 import { invalidInput, ownerKey, scopeKey, validateId, writeTime } from "./storage-values.mjs";
 import { memoryCorrectionEvidence, readFacts } from "./suppressions.mjs";
+import { eraseContextDocuments } from "./context-lexical.mjs";
+import { clearCardPlacement } from "./topic-card-placement.mjs";
 
 /** @import { DocumentCardHideSelector, DocumentCardSourceMessage, DocumentCardStore, ItemRef, Scope, StoredDocumentCardRecord, Tx } from "@cairn-ink/core/ports" */
 /** @import { CardWrite } from "./document-card-rows.mjs" */
@@ -71,20 +73,26 @@ function addAmendment({ amendments }, id, amendmentId) {
 
 /** @param {Connection} db @param {Scope} scope @param {ReturnType<typeof copySession>} source
  * @param {Selection} selected @param {string} [messageId]
- * @param {import("./suppressions.mjs").SessionHasher} [hashSession] */
-function selectAddress(db, scope, source, selected, messageId, hashSession) {
+ * @param {import("./suppressions.mjs").SessionHasher} [hashSession]
+ * @param {{memoryId: string, span?: {start: number, end: number}, skipAmendments?: boolean}} [receipt] */
+function selectAddress(db, scope, source, selected, messageId, hashSession, receipt) {
   const alias = hashSession && opaqueSessionHash(source.sessionId);
   const exact = messageId === undefined ? "" : " AND message_key = ?";
-  const where = exactScope + " AND client_key = ?" + (alias ? "" : " AND session_key = ?") + exact;
+  const memory = receipt ? ` AND EXISTS (SELECT 1 FROM cairn_document_card_memories m
+    WHERE (m.owner_id, m.namespace_key, m.card_id) = (s.owner_id, s.namespace_key, s.card_id) AND m.memory_id = ?)` : "";
+  const where = exactScope + " AND client_key = ?" + (alias ? "" : " AND session_key = ?") + exact + memory;
   const keys = [...scopeKey(scope), JSON.stringify(source.client), ...(alias ? [] : [JSON.stringify(source.sessionId)]),
-    ...(messageId === undefined ? [] : [JSON.stringify(messageId)])];
+    ...(messageId === undefined ? [] : [JSON.stringify(messageId)]), ...(receipt ? [receipt.memoryId] : [])];
+  const span = receipt?.span;
   const matches = (/** @type {import("node:sqlite").SQLOutputValue} */ sessionKey) =>
     !alias || hashSession?.(scope, source.client, decodeJson(sessionKey)) === alias;
   for (const { card_id, session_key } of db.prepare(`SELECT DISTINCT card_id, session_key
-    FROM cairn_document_card_sources WHERE ${where}`).all(...keys)) {
+    FROM cairn_document_card_sources s WHERE ${where}${span ? " AND start_utf16 < ? AND end_utf16 > ?" : ""}`)
+    .all(...keys, ...(span ? [span.end, span.start] : []))) {
     if (matches(session_key)) selected.cards.add(String(card_id));
   }
-  for (const { card_id, amendment_id, session_key } of db.prepare(`SELECT card_id, amendment_id, session_key FROM cairn_document_card_amendments
+  if (receipt?.skipAmendments) return;
+  for (const { card_id, amendment_id, session_key } of db.prepare(`SELECT card_id, amendment_id, session_key FROM cairn_document_card_amendments s
     WHERE ${where} AND state != 'purged'`).all(...keys)) {
     if (matches(session_key)) addAmendment(selected, String(card_id), String(amendment_id));
   }
@@ -167,6 +175,28 @@ function hideSelection(db, scope, selected, reason, erase, supportsCardVectors, 
     }
   }
   return { hidden, changed };
+}
+
+/** @param {Connection} db @param {Scope} scope @param {string} memoryId
+ * @param {DocumentCardSourceMessage | undefined} address @param {boolean} addressDenied
+ * @param {readonly import("./memory-rows.mjs").ArchivedSpan[]} spans */
+export function scrubMigratedReceiptCards(db, scope, memoryId, address, addressDenied, spans) {
+  const selection = cardSelection();
+  if (address && (addressDenied || !spans.some(span => span.sessionId === address.sessionId))) {
+    selectAddress(db, scope, address, selection, address.messageId, undefined, addressDenied ? undefined : { memoryId });
+  }
+  for (const span of spans) {
+    selectAddress(db, scope, span, selection, span.messageId, undefined, { memoryId, span, skipAmendments: !address });
+  }
+  if (!selection.cards.size && !selection.amendments.size) return;
+  const vectors = !!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'cairn_document_card_vectors'").get();
+  const { changed } = hideSelection(db, scope, selection, "source_withheld", true, vectors, clearCardPlacement);
+  if (changed) {
+    for (const id of new Set([...selection.cards, ...selection.amendments.keys()])) {
+      eraseContextDocuments(db, scopeKey(scope)[1], id);
+    }
+    advanceCardGeneration(db, scope);
+  }
 }
 
 /** @param {Port} port @param {Index} index @param {Visibility} visibility @param {() => number} now

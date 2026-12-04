@@ -141,7 +141,7 @@ async function assertMarkerParity({ input, visible, raw, legacyMarkers, batch })
     addedDenials: denials.filter(fingerprint => fingerprint.startsWith("forget-")),
     visibleIds: exported.map(({ id }) => id),
   }, { addedDenials: [], visibleIds: visible.map(({ id }) => id) });
-  assert.deepEqual(denials, legacyMarkers);
+  assert.deepEqual(denials, [...legacyMarkers, "forgotten-memory:read-receipt-address-v1:" + sha256(JSON.stringify(["manual", "synthetic-The", "The"]))].sort());
 }
 
 test("legacy forget, correction and supersession markers do not cascade at cutover", async t => {
