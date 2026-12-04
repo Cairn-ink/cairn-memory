@@ -53,10 +53,16 @@ hostedCase("the full Postgres service registers Context Read only with matching 
   }
   assert.throws(() => createMemoryService({ ...deps, storage: { ...adapter, fence: {} } }), { code: "invalid_input" });
   await assert.rejects(service.findCandidates(readSet, { ...find, semantic: true }), { code: "invalid_input" });
-  await assert.rejects(service.findCandidates(readSet, find), { code: "index_unavailable" });
-  await assert.rejects(service.readContext(readSet, {
+  const candidates = await service.findCandidates(readSet, find);
+  assert.deepEqual(candidates.items, []);
+  assert.equal(candidates.nextCursor, null);
+  const compact = await service.readContext(readSet, {
     ...find, raw: false, representation: "memory-compact-v1", budget: { maxItems: 24, maxTokens: 1500 },
-  }), { code: "index_unavailable" });
+  });
+  assert.deepEqual(compact.assembly.items, []);
+  const unknown = { eligible: null, indexed: null, embedded: null, scanned: null, embeddedFraction: null, scannedFraction: null };
+  assert.deepEqual(candidates.coverage.byType.memory, unknown);
+  assert.deepEqual(compact.diagnostics.candidates.coverage.byType.memory, unknown);
   const refs = [{ type: "memory", scope: { owner: readSet.owner, namespace: null }, id: "fixture", revision: 1 }];
   await assert.rejects(service.fetchEvidence(readSet, { refs, intent: "current" }), { code: "evidence_unavailable" });
 });

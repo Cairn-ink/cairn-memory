@@ -71,6 +71,7 @@ async function recallResult(recall, readSet, scope,
   const memoryCoverage = candidates.coverage.byType.memory;
   const mapExhausted = candidates.coverage.status === 'complete' &&
     Object.values(candidates.coverage.omitted).every(count => count === 0) &&
+    memoryCoverage.eligible != null && memoryCoverage.indexed != null &&
     (memoryCoverage.eligible === 0 ||
       (candidates.channels.semantic.state === 'ready' && memoryCoverage.embeddedFraction === 1)) &&
     omitted.items === 0 && omitted.unavailable === 0;

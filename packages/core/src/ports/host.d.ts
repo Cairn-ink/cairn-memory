@@ -543,7 +543,8 @@ export interface ContextIndexObservation {
   ready: boolean;
   /** Lexical can run, with counts and hits omitted for the rebuilding document card projection. */
   cardPending?: true;
-  byType: Partial<Record<ContextReadType, { eligible: number; indexed: number }>>;
+  /** Null means unknown, not zero. */
+  byType: Partial<Record<ContextReadType, { eligible: number | null; indexed: number | null }>>;
   maintenance: ContextReadMaintenance;
 }
 
@@ -593,7 +594,7 @@ export interface ContextReadStore extends ReadIdentityPort {
   readonly maintenanceAvailable: boolean;
   /** Run ahead of the read transaction. Returns actual content-free work metrics. */
   prepareLexical?(readSet: ContextReadSet, selection: ContextReadSelection, options: CallOptions): Promise<Counters>;
-  observeIndex(tx: Tx, readSet: ContextReadSet, selection: ContextReadSelection): Promise<ContextIndexObservation>;
+  observeIndex(tx: Tx, readSet: ContextReadSet, selection: ContextReadSelection, options?: CallOptions): Promise<ContextIndexObservation>;
   lexical(tx: Tx, readSet: ContextReadSet, selection: ContextReadSelection, query: string, depth: number,
     options: CallOptions): Promise<{
       rows: readonly { ref: ContextReadRef; score: number }[];
