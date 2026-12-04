@@ -515,13 +515,21 @@ export interface ContextReadError extends Error {
 /** Host-injected, synchronous tokenizer for the exact formatted Context Read block. */
 export interface ContextReadTokenCounter {
   count(text: string): number;
+  /** Exact boundaries for the paired compact formatter. Counting the parts must sum to counting the block. */
+  compactBlockParts?(text: string): Iterable<string>;
 }
 
-/** Pure synchronous formatter for the exact block the host delivers. */
-/** Render an included ledger digest before the ranked items. */
-/** A host opting into compact reads supplies a formatter that handles compact items. */
+export interface ContextReadFormatRef {
+  readonly id: string;
+  readonly scope: Readonly<Scope>;
+}
+
+/** Pure synchronous formatter for the exact block the host delivers.
+ * Render an included ledger digest before the ranked items.
+ * For compact representations, refs align with items in every trial and final format call. */
 export type ContextReadBlockFormatter = {
-  format(value: ContextAssemblyValue<ContextAssemblyItem | ContextCompactAssemblyItem>): string;
+  format(value: ContextAssemblyValue<ContextAssemblyItem | ContextCompactAssemblyItem>,
+    refs?: readonly ContextReadFormatRef[]): string;
 }["format"];
 
 /** Context Read and inspect share this store identity and key, independent of model and fingerprint keys. */

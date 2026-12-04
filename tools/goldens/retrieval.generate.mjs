@@ -142,8 +142,9 @@ function fusionCase(name, opts, lexical = "lexical", semantic = "semantic", moc 
     ...capture(() => fuseCandidates(lookup[lexical], lookup[semantic], args)) });
 }
 for (const [preset, config] of Object.entries(presets)) {
-  const horizon = Object.hasOwn(COMPACT_RRF_PRESETS, preset) ? config.depth : 24;
-  for (const limit of [1, horizon, horizon + 1]) {
+  // Keep the compact depth case and test rejection above the 96-item output cap.
+  const limits = Object.hasOwn(COMPACT_RRF_PRESETS, preset) ? [1, config.depth, 97] : [1, 24, 25];
+  for (const limit of limits) {
     fusionCase(preset + "/" + limit, { preset, limit, ...ready });
   }
 }

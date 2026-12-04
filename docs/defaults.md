@@ -177,11 +177,11 @@ Embedded `contextRead` and the read-only path accept
 `representation:'memory-compact-v1'` (unadvertised, direct engine API only) with
 `types:['memory']`, explicit `raw:false`, and `sources:[]` when extras are
 configured. It emits whole `{date,body}` items addressed by diagnostic position
-within a 6,000-token ceiling. The compact candidate horizon is 64, and
-`budget.maxItems` defaults to 64 with a maximum of 64. The signed v1 snapshot
-is available for up to 24 selected items when it fits the snapshot and response
-byte limits. Selections above 24 items return `snapshot:null`. Capabilities omit
-this option. The MCP schema and the product engine refuse it. See
+within a 6,000-token engine ceiling. `budget.maxItems` defaults to 96 with a
+maximum of 96. Installed local compact reads default to up to 96 items within
+3,000 tokens. Compact channel depth stays at 64. A signed compact snapshot
+can carry up to 96 memory refs within the snapshot and response byte limits.
+Capabilities omit this option. The MCP schema and the product engine refuse it. See
 [local context reads](context-read-local.md) for diagnostics and snapshot behavior.
 
 Card bundles use Memory content only with the Raw opt-in on or off. Without Raw
