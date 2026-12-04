@@ -1957,13 +1957,15 @@ Snapshots bind `context-compact-v2`, with up to 64 memory four-tuples and two ca
 Both compact representations allow up to 96 memories. Installed local compact
 reads default to a 3,000-token budget. Retrieval channel depth, lexical fallback
 depth, and card preflight depth stay at 64. Fusion keeps the same relevance
-order and can pass up to 96 candidates to the packer. For the same store, query,
-and token budget, the 64-item memory pack is an ordered subsequence of the
-96-item memory pack when the token budget binds before the response byte limit
-and both reads finish within their deadlines. If the 65,536-byte response cap
-binds first, as it can with bodies dominated by whitespace, the 96-item pack
-may retain fewer of the old items. The packer keeps the existing date order
-and framing, and response byte accounting is unchanged.
+order and passes at most the greater of 64 and the effective item limit to
+the packer. The item limit defaults to 96 for both compact representations.
+For the same store, query, and token budget, the memory pack with an explicit
+limit of 64 is an ordered subsequence of the default memory pack when the token
+budget binds before the response byte limit and both reads finish within their
+deadlines. If the 65,536-byte response cap binds first, as it can with bodies
+dominated by whitespace, the default pack may retain fewer of the old items.
+The packer keeps the existing date order and framing, and response byte
+accounting is unchanged.
 Compact snapshots accept up to 96 memory refs within the existing size limits.
 Linked reads can also include up to two cards and look up selected memories in
 batches of up to 64 IDs per namespace.

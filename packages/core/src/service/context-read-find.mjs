@@ -8,7 +8,7 @@ import { REPRESENTATION_VERSION, TOKENIZER_VERSION } from "../retrieval/tokenize
 import { entry } from "./entry.mjs";
 import { assertContextVisible, contextCardVerdict, hasContextCardLoader, legacyContextCard, legacyRef, responseBytes, snapshotContextCall } from "./context-read-evidence.mjs";
 import { checkRow } from "./context-read-fetch.mjs";
-import { COMPACT_MEMORY_MAX_ITEMS, CONTEXT_HORIZON, contextReadSet, findCandidatesInput, itemRef, readSetBinding,
+import { CONTEXT_HORIZON, contextReadSet, findCandidatesInput, itemRef, readSetBinding,
   namespaceSlot } from "./context-read-input.mjs";
 import { CONTEXT_VERSION, isReadMac, newRankingId, readTokenSigner } from "./context-read-tokens.mjs";
 import { hydrateMemoryRows } from "./reads.mjs";
@@ -547,7 +547,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, cardQue
       const semanticState = diagnostics.channels.semantic.state;
       const { cardWeights } = diagnostics.trace;
       const fused = fuseCandidates(accepted, semanticResult?.rows ?? [], {
-        preset, depth: fusionDepth, limit: compact ? COMPACT_MEMORY_MAX_ITEMS : CONTEXT_HORIZON,
+        preset, depth: fusionDepth, limit: compact ? Math.max(presetDepth, maxItems ?? presetDepth) : CONTEXT_HORIZON,
         semanticState, coverageComplete: semanticState === "ready",
         ...(cardWeights && { cardWeights }),
       });

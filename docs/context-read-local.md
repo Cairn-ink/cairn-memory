@@ -95,17 +95,19 @@ with the existing evidence fetch; no handle or identity appears in the text.
 Sources still participate in eligibility, dates and omission accounting, but are
 omitted from text and never offered to the packer. All three policies therefore
 visit only whole bodies. Source deduplication counts are zero. Installed local
-compact reads default to up to 96 items within 3,000 tokens. Hybrid search
-considers up to 64 candidates per channel before selecting up to 96 distinct
-candidates. Lexical search uses the same depth of 64. In the direct engine API,
-`budget.maxItems` defaults to 96 and is capped at 96. The engine token ceiling is
-6,000, measured against the exact emitted success text.
-For the same store, query, and token budget, the 64-item pack is an ordered
-subsequence of the 96-item pack when the token budget binds before the response
-byte limit and both reads finish within their deadlines. If the 65,536-byte
-response cap binds first, as it can with bodies dominated by whitespace, the
-96-item pack may retain fewer of the old items. The packer and response byte
-accounting are unchanged.
+compact reads default to up to 96 items within 3,000 tokens and accept explicit
+item limits up to 24. Hybrid search considers up to 64 candidates per channel.
+Fusion passes at most the greater of 64 and the effective item limit to the
+packer. Lexical search uses the same depth of 64. In the direct engine API,
+`budget.maxItems` defaults to 96 and is capped at 96 for both compact
+representations. The engine token ceiling is 6,000, measured against the exact
+emitted success text.
+For the same store, query, and token budget, the pack with an explicit limit
+of 64 is an ordered subsequence of the default pack when the token budget binds
+before the response byte limit and both reads finish within their deadlines. If
+the 65,536-byte response cap binds first, as it can with bodies dominated by
+whitespace, the default pack may retain fewer of the old items. The packer and
+response byte accounting are unchanged.
 
 A signed compact snapshot can carry up to 96 memory refs when it fits the
 snapshot and response size limits. The read returns `snapshot:null` when the
