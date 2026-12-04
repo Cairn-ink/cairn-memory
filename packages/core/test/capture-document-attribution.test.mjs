@@ -89,15 +89,20 @@ const list = ["- Keep the garden gate closed after bringing in the tools.",
   "- Return the hose to the shed whenever the watering is complete.",
   "- Put the seed packets in the small drawer above the workbench."].join("\n");
 const short = message("short", "The gate opens inward.");
+const explicit = message("explicit", "Remember this guide. " + "Water the garden on Tuesdays. ".repeat(7));
+const long = message("long-user", "Alder grows along the ridge. ".repeat(64));
+const structured = message("list-user", list);
+const longRemember = message("long-remember", "Remember this account. " + long.content);
+const structuredRemember = message("structured-remember", "Remember this list.\n" + list);
 
 test("F1 projects routed user material before the card limit and marks every message in a document run", async () => {
   const messages = [
-    message("long-user", "Alder grows along the ridge. ".repeat(64)),
-    message("list-user", list),
+    long,
+    structured,
     short,
     message("long-assistant", "Birch grows along the path. ".repeat(32), "assistant"),
     message("list-assistant", list, "assistant"),
-    message("explicit", "Remember this guide. " + "Water the garden on Tuesdays. ".repeat(7)),
+    explicit,
     ...["spring", "summer", "fall", "winter"].map(id => message(id, `${id}\n${list}`)),
   ];
   assert.deepEqual(routeDocumentMessages(messages).chosen.map(({ reason }) => reason),
@@ -117,11 +122,8 @@ test("F1 projects routed user material before the card limit and marks every mes
   });
 });
 
-test("F1 keeps marks on long and structured messages that also request saving", async () => {
-  const messages = [
-    message("long-remember", "Remember this account. " + "Alder grows along the ridge. ".repeat(64)),
-    message("structured-remember", "Remember this list.\n" + list),
-  ];
+test("F1 leaves long and structured save requests unmarked in ordinary capture", async () => {
+  const messages = [longRemember, structuredRemember];
   assert.deepEqual(routeDocumentMessages(messages).chosen, [
     { position: 0, reason: "long_any" },
     { position: 1, reason: "structured:list" },
@@ -129,7 +131,21 @@ test("F1 keeps marks on long and structured messages that also request saving", 
   const f = fixture();
   await f.run(messages);
   assert.deepEqual(f.requests[0].input.messages, messages.map(({ role, content }, index) =>
+    ({ index, role, content })));
+  const document = fixture();
+  await document.run(messages, { document: true });
+  assert.deepEqual(document.requests[0].input.messages, messages.map(({ role, content }, index) =>
     ({ index, role, content, document: true })));
+});
+
+test("the explicit save predicate agrees with classification priority", async () => {
+  const { classifyDocumentMessage, isExplicitSaveRequest } = await import("../src/routing/decision.mjs");
+  assert.equal(typeof isExplicitSaveRequest, "function");
+  for (const [source, expected] of [[explicit, true], [longRemember, true], [structuredRemember, true],
+    [long, false], [structured, false], [short, false]]) {
+    assert.equal(isExplicitSaveRequest(source), expected, source.id);
+    assert.equal(classifyDocumentMessage(source).priority === 0, expected, source.id);
+  }
 });
 
 test("F1 keeps marks on each batched message and each segment of an oversized message", async () => {
@@ -217,7 +233,7 @@ test("F4 preserves a scripted preference from the user's marked list of their ow
 });
 
 const plainSystem = "c29af61a99a8ed09cecbce322fbbdb73a60851e3b8a81308bc9c305c6f2bd732";
-const documentSystem = "c17378d6788c1be0841b821172a143be2a40688b44d3f0aa269734f37b6e6600";
+const documentSystem = "f4d930336a5a3a37c6ab2452c9a93d8aa32b44c9fa404fe32fcc5c2680740316";
 
 test("F5 the generated extraction prompts match their sources", () => {
   const generator = fileURLToPath(new URL("../scripts/generate-prompt.mjs", import.meta.url));
@@ -242,7 +258,7 @@ for (const { variant, request, unmarkedSystem, markedSystem, unmarkedRequest } o
     variant: "quantity",
     request: quantityRequest,
     unmarkedSystem: "035dfed7b2f6506cb03905a563315b36dcaa36832bbd8c22a507c92f6b9446d7",
-    markedSystem: "e29924db2cff6d86a3bb98299aab4ee0f3ed6239061741c7828105aa6e0ff39f",
+    markedSystem: "cc0163d5f11091179a73dbdb7db86d2958961f515f8e98e66ef7ecffe1693a94",
     unmarkedRequest: "4baa284ec2dbe9fa808e41b4babf0bbf3cdec081e21e38e5d09db650804b3736",
   },
 ]) {
@@ -304,5 +320,46 @@ for (const { language, content, instruction } of [
       { messages: request.input.messages, system: sha256(request.system) },
       { messages: [{ index: 0, role: source.role, content: content.normalize("NFKC") }], system: plainSystem },
     );
+  });
+}
+
+for (const { name, reason, content, preference, instruction } of [
+  {
+    name: "Chinese structured",
+    reason: "structured:list",
+    content: [
+      "記住我審閱文件時的偏好：",
+      "- 我喜歡先看到一句話的摘要，再往下讀各段的細節。如果段落太長，我偏好把修改分成短段落，這樣回頭看的時候比較容易找到前面提到的問題。",
+      "- 如果碰到還沒有定案的日期，我希望你保留文件上的原文，把需要我確認的地方移到回覆最前面，並把你理解的日期和時區分開寫清楚。",
+      "- 我偏好用同一份文件追蹤修訂。請把可以直接修正的錯字和標點集中處理，再列出需要我決定的修改，方便我在原本的段落一項一項核對。",
+      "- 如果需要我補資料，我喜歡看到完整的問題，以及這項資料會用在哪一段，這樣我可以一次準備好並回到同一份文件檢查。",
+    ].join("\n"),
+    preference: "審閱文件時，我偏好先看到一句話的摘要。",
+    instruction: "請把需要我確認的日期移到回覆最前面。",
+  },
+  {
+    name: "English long",
+    reason: "long_any",
+    content: "Remember this for future document reviews. I prefer a one-sentence summary at the top. "
+      + "When a deadline is unclear, quote the original date and ask me to confirm it. "
+      + "I like seeing each open question next to the paragraph it affects, with enough context to answer it on the spot. ".repeat(14),
+    preference: "The user prefers a one-sentence summary at the top of document reviews.",
+    instruction: "When a deadline is unclear, quote the original date and ask the user to confirm it.",
+  },
+]) {
+  test(`F7 preserves instructions and preferences for a save request with ${name} content`, async () => {
+    const source = message("save-request", content);
+    assert.deepEqual(routeDocumentMessages([source]).chosen, [{ position: 0, reason }]);
+    const items = [item("instruction", instruction), item("preference", preference)];
+    const f = fixture({ items });
+    const result = await f.run([source]);
+    assert.deepEqual((await f.hydrate(result.memories)).map(({ memory }) => [memory.kind, memory.text]),
+      items.map(({ kind, content }) => [kind, content.normalize("NFKC")]));
+    assert.equal(f.requests.length, 1);
+    const [request] = f.requests;
+    assert.deepEqual({ messages: request.input.messages, system: sha256(request.system) }, {
+      messages: [{ index: 0, role: source.role, content: content.normalize("NFKC") }],
+      system: plainSystem,
+    });
   });
 }

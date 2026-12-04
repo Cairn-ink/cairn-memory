@@ -12,7 +12,7 @@ import { redactCore } from "../privacy/redact.mjs";
 import { cleanContent, normalizeForHash, prepareCoreText, maskMemoryText, prepareMemoryText } from "../privacy/text.mjs";
 import { passageWithholding, requiresLegacyMacDomain, withholdsAnyPassage } from "../privacy/withholds.mjs";
 import { RAW_MESSAGE_MAX_UNITS } from "../routing/card.mjs";
-import { classifyDocumentMessage } from "../routing/decision.mjs";
+import { classifyDocumentMessage, isExplicitSaveRequest } from "../routing/decision.mjs";
 import { captureDocumentSteps } from "./capture-documents.mjs";
 import { entry, entryError, scopeOf, isHostWriteHookFailure, writeHookResult } from "./entry.mjs";
 import { pauseResult } from "./pause.mjs";
@@ -878,7 +878,7 @@ export function captureMethods(deps) {
             if (document) return { ...message, document: /** @type {const} */ (true) };
             if (message.role !== "user") return message;
             const { reason } = classifyDocumentMessage(message);
-            if (reason === "long_any" || reason?.startsWith("structured:")) {
+            if ((reason === "long_any" || reason?.startsWith("structured:")) && !isExplicitSaveRequest(message)) {
               return { ...message, document: /** @type {const} */ (true) };
             }
             return message;

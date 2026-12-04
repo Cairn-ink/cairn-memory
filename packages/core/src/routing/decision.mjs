@@ -34,6 +34,13 @@ function structuredReason(content) {
 }
 
 /** @param {import("./index.mjs").DocumentMessage} message
+ * @param {string | null} [content] The redacted message text, if already available.
+ */
+export function isExplicitSaveRequest(message, content = redactDocumentText(message.content)) {
+  return message.role === "user" && content !== null && content.length >= 200 && REMEMBER.test(content);
+}
+
+/** @param {import("./index.mjs").DocumentMessage} message
  * @returns {import("./index.mjs").DocumentMessageClassification}
  */
 export function classifyDocumentMessage(message) {
@@ -43,7 +50,7 @@ export function classifyDocumentMessage(message) {
   if (isMarkerOnly(content)) return { reason: null, drop: "marker_only" };
 
   const assistant = message.role === "assistant";
-  const explicit = message.role === "user" && content.length >= 200 && REMEMBER.test(content);
+  const explicit = isExplicitSaveRequest(message, content);
   const weighted = content.length + 2 * (content.match(CJK)?.length ?? 0);
   /** @type {import("./index.mjs").DocumentCardReason | null} */
   let reason = null;
