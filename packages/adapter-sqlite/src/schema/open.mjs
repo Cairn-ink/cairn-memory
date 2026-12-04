@@ -4,6 +4,7 @@ import { CoreError } from "@cairn-ink/core";
 import { toSqliteError } from "../errors.mjs";
 import { assertMigrationComplete, assertServingFilename } from "../migrate/guard.mjs";
 import { readMigratedControls } from "../migrate/capture-controls.mjs";
+import { repairMigratedReceiptDenials } from "../suppressions.mjs";
 import { openAdapterUnitOfWork } from "../uow.mjs";
 import { CONTEXT_READ_TABLES, installContextReadSchema } from "./context-read.mjs";
 import { DOCUMENT_CARD_TABLES, DOCUMENT_CARD_VECTOR_TABLE } from "./document-cards.mjs";
@@ -62,7 +63,7 @@ export function classifyStore(db) {
   const legacyRawHashing = migrated && db.prepare(
     "SELECT json_type(source_evidence, '$.legacyRawHashing') AS kind FROM cairn_migration").get()?.kind === "true";
   const controls = migrated ? readMigratedControls(db) : undefined;
-  return { version, ...readStoreIdentity(db), cursorSecret: identity[0].cursor_secret, legacyRawHashing, controls };
+  return { version, ...readStoreIdentity(db), cursorSecret: identity[0].cursor_secret, legacyRawHashing, controls, migrated };
 }
 
 /** @param {string} filename */
@@ -106,7 +107,8 @@ export async function openStorage(filename) {
         const existing = classifyStore(db);
         db.exec("PRAGMA secure_delete = ON");
         if (existing) {
-          const { version, ...identity } = existing;
+          const { version, migrated, ...identity } = existing;
+          if (migrated) repairMigratedReceiptDenials(db);
           return { ...identity, supportsCardVectors: version === SQLITE_PHYSICAL_VERSION };
         }
         db.exec(STORAGE_SCHEMA + INITIALIZE_STORE);

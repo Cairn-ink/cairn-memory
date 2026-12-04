@@ -2,8 +2,9 @@ import { createHmac } from "node:crypto";
 import { CoreError, factHidesRow } from "@cairn-ink/core";
 import { decodeJson, readEntry, readReceipts } from "./memory-rows.mjs";
 import { decodeRawRow, rawScopeWhere, rawSessionKey, rawSessionWhere, readRawRow } from "./raw-rows.mjs";
+import { forgottenSharerReceiptDenial } from "./receipt-identity.mjs";
 import { scopeKey, sha256, validateId } from "./storage-values.mjs";
-import { readFacts } from "./suppressions.mjs";
+import { readFacts, readLegacyDenials } from "./suppressions.mjs";
 
 /** @import { RawSpanFact } from "@cairn-ink/core" */
 /** @import { CaptureMessage, Scope, SpanLineageStore } from "@cairn-ink/core/ports" */
@@ -169,30 +170,45 @@ export function createSpanLineage(port, hashSession) {
     const entry = readEntry(db, scope, memoryId);
     if (!entry) throw new CoreError("raw_lineage_unavailable");
     const receipts = readReceipts(db, scope, memoryId);
-    if (!receipts.length && entry.row.source.kind === "capture") throw new CoreError("raw_lineage_unavailable");
+    // Native capture has a bound session. Migrated captures may have no
+    // surviving receipt after the legacy delivery projection.
+    const migratedCapture = entry.legacyHash !== undefined && entry.row.source.sessionId === null;
+    if (!receipts.length && entry.row.source.kind === "capture" && !migratedCapture) {
+      throw new CoreError("raw_lineage_unavailable");
+    }
+    const denials = readLegacyDenials(db, scope);
 
     /** @type {RawSpanFact[]} */
     const spans = [];
+    /** @param {import("./memory-rows.mjs").ArchivedSpan} source */
+    function addArchivedSpan({ client, sessionId, messageId, role, start, end }) {
+      const archived = readRawRow(db, scope, { client, sessionId }, messageId);
+      if (!archived) return;
+      const text = archived.message.content;
+      if (text === "" || archived.message.role !== role) {
+        if (intent === "forget") return;
+        throw new CoreError("raw_lineage_unavailable");
+      }
+      if (start < 0 || end > text.length || end <= start) throw new CoreError("raw_lineage_unavailable");
+      spans.push({ ...scope, kind: "rawSpan", origin: "forget", actionId: memoryId,
+        sessionKeyHash: hashSession(scope, client, sessionId), messageKey: messageId,
+        startUtf16: start, endUtf16: end, contentDigest: sha256(text.slice(start, end)) });
+    }
+    if (intent === "forget") {
+      for (const source of entry.withdrawnRawSpans ?? []) addArchivedSpan(source);
+    }
     for (const receipt of receipts) {
+      const withdrawn = denials.has(forgottenSharerReceiptDenial(receipt));
       const { client, sessionId, messageId, role } = receipt;
       if (receipt.legacyReceiptKey !== undefined && receipt.legacy?.spans) {
-        for (const source of receipt.legacy.spans) {
-          const archived = readRawRow(db, scope, { client, sessionId: source.sessionId }, messageId);
-          if (!archived) continue;
-          const text = archived.message.content;
-          if (text === "" || archived.message.role !== role) {
-            if (intent === "forget") continue;
-            throw new CoreError("raw_lineage_unavailable");
+        if (!withdrawn || intent === "forget") {
+          for (const source of receipt.legacy.spans) {
+            addArchivedSpan({ client, messageId, role, ...source });
           }
-          if (source.start < 0 || source.end > text.length || source.end <= source.start) {
-            throw new CoreError("raw_lineage_unavailable");
-          }
-          spans.push({ ...scope, kind: "rawSpan", origin: "forget", actionId: memoryId,
-            sessionKeyHash: hashSession(scope, client, source.sessionId), messageKey: messageId,
-            startUtf16: source.start, endUtf16: source.end, contentDigest: sha256(text.slice(source.start, source.end)) });
         }
         continue;
       }
+      if (withdrawn) continue;
       const archived = readRawRow(db, scope, receipt, messageId);
       if (!archived) continue;
       const { content } = archived.message;

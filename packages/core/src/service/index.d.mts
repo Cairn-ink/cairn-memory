@@ -78,6 +78,8 @@ export interface MemoryServiceDeps {
   readonly tokens: TokenCounter;
   readonly embedQuery?: EmbedQuery;
   readonly config: MemoryServiceConfig;
+  /** Input bound for trusted hosts that size messages before redaction. */
+  readonly captureMessageMaxUnits?: number;
   /**
    * Resolve the card ID's session component when storage uses a non-plain canonical session key.
    * Required when card capture is enabled and storage exposes a hashSessionKey function.

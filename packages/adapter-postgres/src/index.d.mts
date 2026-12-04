@@ -1,7 +1,7 @@
 import type { CoreError, FactMatchIncoming, FactMatchPolicy, FingerprintKey, FingerprintKeyProvider, StoredFact, Tx, UnitOfWork } from "../../core/src/index.mjs";
 import type { SourceRef } from "../../core/src/ports/common.d.ts";
 import type {
-  ConflictEdgeStore, DuplicateQuery, HostedTopicReads, HydrateItems, InsertRow, LexicalCandidates, ListRawMessages,
+  ConflictEdgeStore, ContextReadStore, DuplicateQuery, HostedTopicReads, HydrateItems, InsertRow, LexicalCandidates, ListRawMessages,
   ListRecent, MemoryRow, MemoryStore, PauseStore, RawCandidates, RawSegment, ReadSnapshot, Receipt, Scope, SupersessionStore,
   SuppressionStore, VectorCandidates, VisibilityFence,
 } from "../../core/src/ports/index.d.ts";
@@ -85,6 +85,8 @@ export function createPostgresMemoryStore(
   options?: SessionHashOptions & Pick<import("./raw-options.mjs").RawOptions, "purgeCards">
     & { nearDuplicate?: boolean; allowNonNullNamespace?: boolean },
 ): MemoryStore;
+/** Use one deployment ID and an independent HMAC-SHA256 key of at least 32 bytes across replicas. */
+export function createPostgresContextReadStore(config: { storeId: string; cursorKey: Uint8Array } & SessionHashOptions): ContextReadStore;
 export function createPostgresDigestGate(uow: UnitOfWork,
   keyIdsForOwner: (owner: string) => readonly string[] | Promise<readonly string[]>,
 ): (owner: string) => Promise<{ incompleteRows: number; missingPairs: number }>;
