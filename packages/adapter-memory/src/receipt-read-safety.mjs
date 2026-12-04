@@ -34,6 +34,17 @@ export function hasForgottenSource(denials, namespace, source) {
     receiptAddressKey(namespace, { ...source, client: "mcp" }));
 }
 
+/** @param {Scope["namespace"]} namespace @param {Parameters<typeof receiptAddressKey>[1]} receipt */
+export function withdrawnReceiptAddressKey(namespace, receipt) {
+  return "forgotten-memory:" + receiptAddressKey(namespace, receipt);
+}
+
+/** @param {State} state @param {Scope["namespace"]} namespace
+ * @param {Parameters<typeof receiptAddressKey>[1]} receipt */
+export function receiptAddressWithdrawn(state, namespace, receipt) {
+  return state.receiptDenials.size > 0 && state.receiptDenials.has(withdrawnReceiptAddressKey(namespace, receipt));
+}
+
 /** @param {State} state @param {Scope["namespace"]} namespace
  * @param {Pick<Receipt, "client" | "sessionId" | "messageId">} source */
 export function denyForgottenSource(state, namespace, source) {

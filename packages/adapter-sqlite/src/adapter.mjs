@@ -114,7 +114,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     name: "sqlite",
     capabilities: flags,
     uow: { run: index.run },
-    capture: createCapturePorts(port, hashSessionKey, index, lineage, now, migratedRaw, captureControls, preserveArrivalRefusal),
+    capture: createCapturePorts(port, hashSessionKey, index, lineage, receiptReadSafety, now, migratedRaw, captureControls, preserveArrivalRefusal),
     memories: createMemoryStore(port, hashSessionKey, index, scrubTitles, cards.purgeErasedMemory,
       cardVisibility.recordReceiptWithdrawals, eraseWithheldSourceVectors),
     ...(placement && { placement }),

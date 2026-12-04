@@ -2,7 +2,8 @@ import { sha256 } from "./storage-values.mjs";
 
 /** @import { Receipt } from "@cairn-ink/core/ports" */
 /** @typedef {Receipt & { receiptKey?: string, legacyRawAncestryEmpty?: boolean,
- * legacy?: { id: string, excerpt: string, createdAt: string, root?: "legacy-attested", spans?: Array<{sessionId: string}> } }} StoredReceipt */
+ * legacy?: { id: string, excerpt: string, createdAt: string, root?: "legacy-attested",
+ * spans?: Array<{sessionId: string, start: number, end: number}> } }} StoredReceipt */
 
 /** @param {Pick<Receipt, "client" | "sessionId" | "messageId" | "role" | "excerpt">} receipt */
 export function receiptIdentityKey({ client, sessionId, messageId, role, excerpt }) {
@@ -13,6 +14,16 @@ export function receiptIdentityKey({ client, sessionId, messageId, role, excerpt
 /** @param {Pick<Receipt, "client" | "sessionId" | "messageId">} source */
 export function receiptAddressDenial({ client, sessionId, messageId }) {
   return "read-receipt-address-v1:" + sha256(JSON.stringify([client, sessionId, messageId]));
+}
+
+/** @param {Parameters<typeof receiptAddressDenial>[0]} source */
+export function forgottenSharerReceiptDenial(source) {
+  return "forgotten-memory:" + receiptAddressDenial(source);
+}
+
+/** @param {Pick<Receipt, "client" | "sessionId" | "messageId" | "role">} source */
+export function legacyReceiptAddressDenial({ client, sessionId, messageId, role }) {
+  return "rs1:a:" + sha256(JSON.stringify(["receipt-source-address-v1", client, sessionId, messageId, role]));
 }
 
 export const FORGOTTEN_RECEIPT_PREFIX = "forget-";
