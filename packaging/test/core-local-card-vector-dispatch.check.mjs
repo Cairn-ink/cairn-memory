@@ -465,6 +465,10 @@ test('installed negative matrix, live consent revocation and locked sweep-state 
       const db = new DatabaseSync(database);
       try { db.exec('DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9'); }
       finally { db.close(); }
-      await start(tool => verify(tool, 0));
+      const requests = observer.requests().length;
+      const resets = observer.resets().length;
+      await start(tool => verify(tool, memoryQuery, queryKinds));
+      assert.equal(observer.requests().length, requests + wireMethods.length * kinds.length);
+      assert.equal(observer.resets().length, resets);
     });
   });
