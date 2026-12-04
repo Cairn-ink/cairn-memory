@@ -746,7 +746,8 @@ function startHostContextMaintenance(core, access, { cards = false, cardRaw = fa
   const noRemainingWork = (result, view) => result?.ok && result.value.status === 'complete' &&
     result.value.coverage?.maintenance?.state === 'ready' && view.every(type => {
       const counts = result.value.coverage.byType?.[type];
-      return Number.isSafeInteger(counts?.eligible) && counts.eligible >= 0 && counts.indexed === counts.eligible &&
+      return counts?.eligible != null && counts.indexed != null &&
+        Number.isSafeInteger(counts.eligible) && counts.eligible >= 0 && counts.indexed === counts.eligible &&
         (!semantic || result.value.channels?.semantic?.state === 'absent' || counts.embedded === counts.eligible);
     });
   const arm = () => {

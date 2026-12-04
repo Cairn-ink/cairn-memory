@@ -307,13 +307,15 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
     /** @param {Scope} scope @param {RawRow} row */
     function directlyVisible(scope, row) {
       const { message } = row, { policy } = forScope(scope);
+      const address = { client: row.client, sessionId: row.sessionId, messageId: message.id };
       const rawPolicy = rawFactPolicy(scope, row, policy.facts, hash);
       return !stopped() && (!controls || controls.rawReadable(scope)) && Boolean(message.content) &&
         !fenced(scope, rawPolicy.sessionKeyHash) &&
         ((!policy.facts.length && !policy.legacy.size) ||
-          !policy.withholdsReceipt({ ...row, messageId: message.id, role: message.role, occurredAtMs: message.occurredAtMs })) &&
+          (!policy.withholdsForgottenSource(address) &&
+            !policy.withholdsReceipt({ ...address, role: message.role, occurredAtMs: message.occurredAtMs }))) &&
         !rawPolicy.hides(message) && !importTextBlocked([], message.content, policy.legacy) &&
-        !migratedRaw?.blocks(db, scope, row, [message]) && (!amendment || !sourceDenied(scope, { ...row, messageId: message.id }));
+        !migratedRaw?.blocks(db, scope, row, [message]) && (!amendment || !sourceDenied(scope, address));
     }
 
     /** @param {Scope} scope @param {DocumentCardSourceMessage} source */
@@ -456,7 +458,7 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
       const { cheap, prove, forScope, sourceDenied } = visibility(db, () => false, MAX_INVENTORY, true);
       if (!cheap(scope, row) || !prove(scope, row)) return null;
       const { policy } = forScope(scope);
-      if (session !== sourceMessage && (sourceDenied(scope, sourceMessage) ||
+      if (session !== sourceMessage && (policy.withholdsForgottenSource(sourceMessage) || sourceDenied(scope, sourceMessage) ||
           !receiptReadSafety(db, scope, policy, { ...sourceMessage, role: row.message.role,
             occurredAtMs: row.message.occurredAtMs }, undefined, undefined) ||
           !prove(scope, row, sourceMessage))) return null;

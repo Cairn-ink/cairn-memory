@@ -237,7 +237,7 @@ test("a source denial stays out of receipt and source delivery", migrationDbTest
   await f.recordText(sentence, "forget");
   assert.equal((await f.denials()).length, 1);
   assert.deepEqual(await storedReceipts(), before);
-  // Removing the fact lets the reader deliver the Raw while the denial still hides the citing memories.
+  // Removing the fact leaves the durable denial, which still hides the Raw and the citing memories.
   await query("DELETE FROM core_suppression_facts WHERE user_id = $1", [owner]);
   const receipts = await readReceipts(query, owner, f.ids, undefined, true);
   assert.equal(receipts.size, f.ids.length);
@@ -246,7 +246,7 @@ test("a source denial stays out of receipt and source delivery", migrationDbTest
   }
   const { rows } = await query(memoryReceiptSourcesSql("$2::text[]"), [owner, f.ids]);
   assert.deepEqual(rows.map(({ memory_id }) => memory_id).sort(), [...f.ids].sort());
-  assert.deepEqual((await f.rawIds()).sort(), ["control", "target"]);
+  assert.deepEqual((await f.rawIds()).sort(), ["control"]);
   const control = await f.service.read(f.scope, { type: "memory", id: f.control[0] });
   assert.deepEqual(control.receipts.map(({ messageId }) => messageId), ["control"]);
   await f.visibility(f.control);

@@ -80,8 +80,9 @@ function readInput(value) {
 }
 
 /** @template T @param {() => number} now @param {number} deadline
- * @param {AbortSignal | undefined} signal @param {(active: () => void) => Promise<T>} attempt */
-async function beforeLedgerDeadline(now, deadline, signal, attempt) {
+ * @param {AbortSignal | undefined} signal @param {boolean} waitForStore
+ * @param {(active: () => void) => Promise<T>} attempt */
+async function beforeLedgerDeadline(now, deadline, signal, waitForStore, attempt) {
   const remaining = deadline - now();
   if (remaining <= 0 || signal?.aborted) return;
   const timeout = AbortSignal.timeout(Math.max(1, Math.ceil(remaining)));
@@ -100,11 +101,14 @@ async function beforeLedgerDeadline(now, deadline, signal, attempt) {
     if (closed || stop.aborted || now() >= deadline) throw staleLedger;
   };
   try {
-    const result = await Promise.race([attempt(active), expired]);
+    // Hosted reads must observe a native failure even if the optional work crosses the assembly deadline.
+    const pending = attempt(active);
+    const result = await (waitForStore ? pending : Promise.race([pending, expired]));
     active();
     return result;
   } catch (error) {
-    if (error !== staleLedger && !stop.aborted && now() < deadline) throw error;
+    if (waitForStore && error instanceof CoreError && error.code === "index_unavailable" ||
+        error !== staleLedger && !stop.aborted && now() < deadline) throw error;
   } finally {
     closed = true;
     stop.removeEventListener("abort", abort);
@@ -121,6 +125,9 @@ async function beforeLedgerDeadline(now, deadline, signal, attempt) {
 export function readContextMethod({ storage, clock, find, startEmbedding, fetch, counter, format, calendarReading = false,
   includeCompactItemRank = false }) {
   const now = () => clock.monotonicMs();
+  const hostedRead = typeof storage.uow.runContextRead === "function";
+  /** @param {unknown} error */
+  const hostedReadFailed = error => hostedRead && error instanceof CoreError && error.code === "index_unavailable";
   /** @param {ContextReadSet} readSet @param {ReturnType<typeof readInput>} input
    * @param {CallOptions} options @param {number} deadline @param {boolean} includeLedger
    * @param {Parameters<typeof find>[3]} embedding @param {OverlappingRaw | undefined} overlappingRaw
@@ -163,7 +170,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       candidate.types.includes("memory") && hasLedgerCue(candidate.query)
       ? { query: candidate.query, asOfMs: expectedRolling?.asOfMs ?? clock.nowMs(), calendarReading } : undefined;
     const evidence = await fetch(readSet, candidate, found.generations, items.map(item => item.ref), ledgerRequest,
-      compactRepresentation);
+      compactRepresentation, options.signal);
     const prepared = evidence.rows.flatMap((row, i) => row
       ? [prepareItem(row, readSet, items[i].rank, candidate.intent, candidate.query)] : []);
     let rawCoverage = rawRead.coverage;
@@ -245,7 +252,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
             packed = withCards;
           }
         } catch (error) {
-          if (error !== stopLinkedCards && now() < deadline && !signal?.aborted) throw error;
+          if (hostedReadFailed(error) || error !== stopLinkedCards && now() < deadline && !signal?.aborted) throw error;
           compactSnapshotRoom = memorySnapshotRoom;
           // Cancellation of optional card work leaves the fixed memory delivery in place.
           if (signal?.aborted) signal = undefined;
@@ -288,7 +295,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
     /** @type {RollingWitness | undefined} */
     let refreshRolling;
     let scannedLedger = false;
-    const enriched = await beforeLedgerDeadline(now, deadline, options.signal, async active => {
+    const enriched = await beforeLedgerDeadline(now, deadline, options.signal, hostedRead, async active => {
       /** @type {NonNullable<ContextLedgerDiagnostics["ledger_digest_error"]>} */
       const errors = {};
       /** @param {ContextLedgerErrorStage} stage */
@@ -297,6 +304,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       let counts = {};
       const attempt = { active, onError, onScan() { scannedLedger = true; }, ordinary: ordinaryFence };
       const ledger = await evidence.prepareLedger(attempt, expectedRolling === undefined).catch(error => {
+        if (hostedReadFailed(error)) throw error;
         active();
         if (!staleSnapshot(error)) onError("snapshot");
         return null;
@@ -349,6 +357,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
         const { packed, witness, selection } = fitted;
         packed.diagnostics.trace.counterCalls = counterCalls;
         const snapshot = await deliver(packed, options.signal, { witness, selection, calendar, ...attempt }).catch(error => {
+          if (hostedReadFailed(error)) throw error;
           if (staleSnapshot(error)) {
             if (expectedRolling) throw error;
             refreshRolling = calendar
@@ -393,10 +402,15 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       const embedding = earlyEmbedding ?? {};
       const overlappingRaw = earlyEmbedding && input.representation !== COMPACT_MEMORY_REPRESENTATION &&
         input.representation !== COMPACT_CONTEXT_REPRESENTATION ? { started } : undefined;
-      return await assemble(readSet, input, call, deadline, true, embedding, overlappingRaw).catch(error => {
+      const result = await assemble(readSet, input, call, deadline, true, embedding, overlappingRaw).catch(error => {
         if (error !== refreshAssembly) throw error;
         return assemble(readSet, input, call, deadline, false, embedding, overlappingRaw);
       });
+      if (hostedRead && signal.aborted && !("refused" in result)) throw new CoreError("index_unavailable");
+      return result;
+    } catch (error) {
+      if (hostedRead && signal.aborted) throw new CoreError("index_unavailable");
+      throw error;
     } finally {
       controller.abort();
     }

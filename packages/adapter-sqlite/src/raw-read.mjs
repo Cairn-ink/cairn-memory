@@ -7,7 +7,7 @@ import { decodeRawRow, rawRows, rawSegment, readRawRow } from "./raw-rows.mjs";
 import { rankLexical, readSet, validateLimit } from "./retrieval.mjs";
 import { createSnapshotToken, validateSnapshotToken } from "./retrieval-snapshot.mjs";
 import { invalidInput, sha256 } from "./storage-values.mjs";
-import { readFacts } from "./suppressions.mjs";
+import { scopedSuppression } from "./suppressions.mjs";
 
 /** @import { ItemRef, ListRawMessages, RawCandidates, RawSegment, RetrievalScope, Scope } from "@cairn-ink/core/ports" */
 /** @import { RawRow } from "./raw-rows.mjs" */
@@ -68,7 +68,7 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
   /** @param {Connection} db @param {Scope} scope @param {Pick<RetrievalScope, "clients" | "window">} selection */
   function visibility(db, scope, { clients, window }) {
     if (controls && !controls.rawReadable(scope)) return () => false;
-    const facts = readFacts(db, scope);
+    const { facts, withholdsForgottenSource } = scopedSuppression(db, scope, hashSession);
     /** @type {Map<string, ReturnType<typeof rawFactPolicy> | null>} */
     const sessions = new Map();
     return (/** @type {RawRow} */ row) => {
@@ -86,7 +86,8 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
           : hasRawFence(db, scope, candidate.sessionKeyHash)) ? null : candidate;
         sessions.set(key, policy);
       }
-      return policy !== null && !policy.hides(row.message) && !migratedRaw?.blocksUuid(db, scope, row, row.message.id);
+      return policy !== null && !withholdsForgottenSource({ ...row, messageId: row.message.id }) &&
+        !policy.hides(row.message) && !migratedRaw?.blocksUuid(db, scope, row, row.message.id);
     };
   }
 
