@@ -1,5 +1,6 @@
 import { decodeRequest, hostedTime, pgText } from "./capture-input.mjs";
 import { filterSources } from "./capture-source.mjs";
+import { FORGOTTEN_MESSAGE_IDS } from "./memory-rows.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
 import { rawSpanFilter } from "./raw-import.mjs";
 
@@ -22,9 +23,7 @@ export function rawMessageStorable({ id, content }) {
  * @param {RawOptions["hashSessionKey"]} hashSessionKey @param {boolean} [requireOutbox] */
 export async function archiveCandidates(query, capture, batch, signer, hashSessionKey, requireOutbox = false) {
   const { scope, client, sessionId, eventId } = capture;
-  const { rows: tombstones } = await query(`SELECT DISTINCT message_id FROM core_memory_receipts
-    WHERE user_id = $1 AND client = $2 AND session_id = $3 AND forgotten_at IS NOT NULL AND message_id = ANY($4::text[])`,
-  [scope.owner, client, sessionId, batch.map(({ id }) => id)]);
+  const { rows: tombstones } = await query(FORGOTTEN_MESSAGE_IDS, [scope.owner, client, sessionId, batch.map(({ id }) => id)]);
   const forgotten = new Set(tombstones.map(({ message_id }) => message_id));
   const times = batch.map(({ occurredAtMs }) => occurredAtMs);
   // An unrepresentable time cannot be archived as an unknown time.
