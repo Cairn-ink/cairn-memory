@@ -80,7 +80,7 @@ test('installed local Context Read defaults to dated bodies with bounded items a
       const result = await call('read_memory_context', { ...search, query, ...limits });
       const { value, text } = unpack(result);
       const { budget } = result._meta[diagnosticsKey];
-      const maxItems = limits.maxItems ?? 64, maxTokens = limits.maxTokens ?? 3_000;
+      const maxItems = limits.maxItems ?? 96, maxTokens = limits.maxTokens ?? 3_000;
       assert.deepEqual(budget, { maxItems, maxTokens, used: countTokens(text) });
       assert.ok(budget.used <= maxTokens);
       assert.ok(value.items.length <= maxItems);

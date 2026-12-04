@@ -10,7 +10,7 @@ import { scopeOf } from "./entry.mjs";
 export const CONTEXT_HORIZON = 24;
 export const COMPACT_MEMORY_REPRESENTATION = /** @type {const} */ ("memory-compact-v1");
 export const COMPACT_CONTEXT_REPRESENTATION = /** @type {const} */ ("context-compact-v2");
-export const COMPACT_MEMORY_MAX_ITEMS = 64;
+export { COMPACT_MEMORY_LEGACY_MAX_ITEMS, COMPACT_MEMORY_MAX_ITEMS } from "../retrieval/fusion.mjs";
 export const COMPACT_CONTEXT_MAX_CARDS = 2;
 export const FETCH_RESPONSE_MAX_BYTES = 65_536;
 const readTypes = /** @type {const} */ (["memory", "card"]);

@@ -515,6 +515,8 @@ export interface ContextReadError extends Error {
 /** Host-injected, synchronous tokenizer for the exact formatted Context Read block. */
 export interface ContextReadTokenCounter {
   count(text: string): number;
+  /** Exact boundaries for the paired compact formatter. Counting the parts must sum to counting the block. */
+  compactBlockParts?(text: string): Iterable<string>;
 }
 
 /** Pure synchronous formatter for the exact block the host delivers. */
