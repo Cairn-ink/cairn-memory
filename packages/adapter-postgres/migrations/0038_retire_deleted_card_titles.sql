@@ -1,6 +1,8 @@
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
 
+DROP FUNCTION legacy_topic_title_card_sources();
+
 -- Preserve the retired proof across a hard delete and subsequent ID replay.
 CREATE FUNCTION retire_deleted_card_titles() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$

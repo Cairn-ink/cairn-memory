@@ -79,7 +79,7 @@ test("legacy title backfill releases the topic and card DDL locks", migrationDbT
       const connection = await source.connect();
       return { ...connection, async query(sql, values) {
         const result = await connection.query(sql, values);
-        if (sql.includes("pg_temp.legacy_topic_title_card_sources") && sql.includes("INSERT INTO topic_title_card_provenance")) {
+        if (writers === undefined && sql.includes("INSERT INTO topic_title_card_provenance")) {
           // The migration body has finished, but its transaction has yet to commit.
           const client = await pool.connect();
           try {
@@ -105,7 +105,8 @@ test("legacy title backfill releases the topic and card DDL locks", migrationDbT
   };
   await applyMigrations(observed, migrations);
   assert.deepEqual(writers, [1, 1, 1, 1], "Each ordinary write completes before the backfill commits");
-  assert.deepEqual((await pool.query("SELECT topic_id, card_sources FROM topic_title_card_provenance")).rows,
-    [{ topic_id: "legacy", card_sources: [] }]);
+  await pool.query(insertTopic, [scope.owner, "after-migration"]);
+  assert.deepEqual((await pool.query(`SELECT topic_id, card_sources FROM topic_title_card_provenance
+    WHERE topic_id IN ('legacy', 'after-migration')`)).rows, [{ topic_id: "legacy", card_sources: [] }]);
   assert.equal((await pool.query("SELECT count(*)::int AS count FROM pg_trigger WHERE tgname = 'retire_deleted_card_titles'")).rows[0].count, 1);
 });
