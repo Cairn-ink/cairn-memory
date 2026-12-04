@@ -6,6 +6,7 @@ import { documentCardVisible } from "../routing/visibility.mjs";
 import { factIncarnationBody, validateSuppressionFact } from "../suppression-fact.mjs";
 import { compareUtf8 } from "../utf8.mjs";
 import { entry, entryError, scopeOf, factReference, predecessorOf, spanReference, writeHookResult } from "./entry.mjs";
+import { pauseResult } from "./pause.mjs";
 import { runWriteWithLockRetry } from "./write-lock-retry.mjs";
 import { predecessorFact, scopedRow, sourceOf, sourceWindowFacts } from "./writes.mjs";
 
@@ -44,6 +45,11 @@ function enabled(flags, step, capability) {
 /** @param {unknown} value */
 function sourceId(value) {
   return isWellFormedText(value) && value.length > 0 && !value.includes("\0");
+}
+
+/** @param {string} _previousId @param {string} _replacementId @param {Scope} _scope */
+export function autoRestorable(_previousId, _replacementId, _scope) {
+  return true;
 }
 
 /** @param {Pick<StorageAdapter, "memories" | "capabilities">} storage @param {Tx} tx @param {Scope} scope @param {MemoryRow} row
@@ -148,7 +154,8 @@ async function purgeWithheldCards(cards, tx, scope, deletedSources, action, sele
  */
 export function forgetMethod({ storage, clock, config, hooks }) {
   const { uow, capabilities, keys, memories, suppressions, raw, sessionLineage, spanLineage, hydrate,
-    conflicts, rationale, documentCards, quantityLedger, forgetLog, proceduralTags } = storage;
+    conflicts, rationale, documentCards, quantityLedger, forgetLog, proceduralTags, supersession, fence, pause } = storage;
+  const restorable = typeof supersession?.restore === "function" ? supersession : undefined;
 
   /** @type {(...args: [...Parameters<Forget>, options?: ForgetOptions]) =>
    *   Promise<Awaited<ReturnType<Forget>> | { status: "conflict", indexRevision?: number }>} */
@@ -189,6 +196,7 @@ export function forgetMethod({ storage, clock, config, hooks }) {
       if (typeof suppressions?.writeFact !== "function" || typeof memories.erase !== "function") {
         throw new CoreError("capability_unavailable");
       }
+      const predecessors = restorable && !row.historical ? (await restorable.read(tx, scope, id)).supersedes : [];
       const removedSimilar = await similarCount(storage, tx, scope, row, key !== null);
 
       // lineage.resolve
@@ -353,6 +361,19 @@ export function forgetMethod({ storage, clock, config, hooks }) {
       if (capabilities.forgetLog) {
         if (!forgetLog) throw new CoreError("capability_unavailable");
         await forgetLog.record(tx, owner, id, clock.nowMs());
+      }
+      if (restorable?.restore && predecessors.length && !pauseResult(await pause.get(tx, owner)).paused) {
+        const selection = { owner, namespaces: [namespace] };
+        const nowMs = clock.nowMs();
+        for (const previousId of predecessors) {
+          if (!autoRestorable(previousId, id, scope)) continue;
+          const previous = await scopedRow(memories, scope, previousId, tx);
+          if (!previous?.historical) continue;
+          const visible = await fence.assertVisible(tx, selection, [{ type: "memory", id: previousId, namespace }], "read");
+          if (visible.some(ref => ref.type === "memory" && ref.id === previousId && ref.namespace === namespace)) {
+            await restorable.restore(tx, scope, previousId, previous.revision, nowMs);
+          }
+        }
       }
       if (hooks && predecessor && evidence && hookFacts && affectedMessages) {
         const erased = new Set(closure?.map(session => session.sessionId));

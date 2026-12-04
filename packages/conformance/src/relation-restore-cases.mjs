@@ -1,4 +1,4 @@
-import { PRIVACY_REDACTION_VERSIONS } from "@cairn-ink/core";
+import { allDigests, CoreError, PRIVACY_REDACTION_VERSIONS } from "@cairn-ink/core";
 import { createMemoryService } from "@cairn-ink/core/service";
 import { assemblyClock } from "./context-assembly-cases.mjs";
 import { check, equal, fixtureEmbedding, rejects, source } from "./support.mjs";
@@ -71,6 +71,35 @@ async function pair(ctx) {
   const a = await save(api, scope, "The orchid shelf is upstairs.");
   const b = await save(api, scope, "The orchid shelf moved to the basement.", { replaces: hint(a) });
   return { api, scope, a, b, retiredRevision: a.revision + 1 };
+}
+
+/** @param {Scope} scope @param {string} id @returns {import("@cairn-ink/core/ports").ItemRef} */
+const ref = ({ namespace }, id) => ({ type: "memory", id, namespace });
+
+/** @param {CaseContext} ctx @param {Scope} scope @param {string} id @param {"read"} [intent] */
+function visible({ adapter: { uow, fence } }, scope, id, intent) {
+  return uow.run(scope.owner, { readOnly: true }, tx =>
+    fence.assertVisible(tx, { owner: scope.owner, namespaces: [scope.namespace] }, [ref(scope, id)], intent));
+}
+
+/** @param {CaseContext} ctx @param {Awaited<ReturnType<typeof pair>>} [fixture] */
+async function forgetAndRestore(ctx, fixture) {
+  const { api, scope, a, b, retiredRevision } = fixture ?? await pair(ctx);
+  equal((await api.forget(scope, b.id, source)).status, "forgotten", "Expected to forget the replacement");
+  const { rows: [previous] } = await state(ctx, scope, a.id);
+  equal([previous.item?.historical, previous.item?.revision, previous.links.supersededBy],
+    [false, retiredRevision + 1, null], "Forget did not restore the predecessor at its next revision");
+}
+
+/** @param {CaseContext} ctx @param {Scope} scope @param {MemoryRow} replacement
+ * @param {{ id: string, revision: number }} previous */
+async function retire(ctx, scope, replacement, previous) {
+  const { uow, supersession } = ctx.adapter;
+  check(supersession, "Expected the supersession port");
+  await uow.run(scope.owner, { pauseLock: true }, async tx => {
+    await supersession.record(tx, scope, { previous, replacement }, [], replacement.updatedAtMs);
+    await supersession.markHistorical(tx, scope, previous.id, replacement.updatedAtMs);
+  });
 }
 
 /** @param {CaseContext} ctx @param {Awaited<ReturnType<typeof pair>>} fixture
@@ -217,7 +246,8 @@ export const RELATION_RESTORE_CASES = [
     id: "K-RESTORE-8", title: "restores an orphan after forgetting its replacement", needs,
     async run(ctx) {
       const { api, scope, a, b, retiredRevision } = await pair(ctx);
-      equal((await api.forget(scope, b.id, source)).status, "forgotten", "Expected to forget the replacement");
+      const withoutSupersession = service(ctx, { supersession: undefined });
+      equal((await withoutSupersession.forget(scope, b.id, source)).status, "forgotten", "Expected to forget the replacement");
       const { rows: [orphan] } = await state(ctx, scope, a.id);
       check(orphan.item?.historical && orphan.links.supersededBy === null, "Expected a historical orphan");
       equal((await api.restore(scope, a.id, retiredRevision, restoreSource)).status, "restored", "Orphan restore failed");
@@ -281,6 +311,160 @@ export const RELATION_RESTORE_CASES = [
         await rejects(() => api.restore(scope, a.id, retiredRevision, restoreSource), "capability_unavailable");
       }
       equal(await state(ctx, scope, a.id, b.id), before, "An unsupported restore changed the stored state");
+    },
+  },
+  {
+    id: "K-RESTORE-13", title: "forgetting the current replacement returns its predecessor to search", needs,
+    async run(ctx) {
+      const fixture = await pair(ctx);
+      const { api, scope, a, b, retiredRevision } = fixture;
+      equal(await visible(ctx, scope, a.id), [], "The predecessor was already current");
+      await forgetAndRestore(ctx, fixture);
+      equal(await visible(ctx, scope, a.id), [ref(scope, a.id)], "Default visibility did not return the predecessor");
+      const read = await api.read(scope, { type: "memory", id: a.id });
+      check(read.status === "found" && !read.item.historical && read.item.revision === retiredRevision + 1,
+        "Read did not return the restored revision");
+      equal((await api.read(scope, { type: "memory", id: b.id })).status, "not_found", "The replacement was visible");
+      equal((await api.recall(scope, "orchid", { limit: 10, cursor: null, mode: "search" })).items.map(({ id }) => id),
+        [a.id], "Recall did not return the predecessor");
+      equal((await api.find(scope, "orchid", { kinds: ["memory"] })).memories.map(({ id }) => id),
+        [a.id], "Find did not return the predecessor");
+    },
+  },
+  {
+    id: "K-RESTORE-14", title: "forgetting a replacement withholds a predecessor matched by its new text fact", needs,
+    async run(ctx) {
+      const { api, scope, a: control, b, retiredRevision } = await pair(ctx);
+      const { uow, memories } = ctx.adapter;
+      // A retained row can have a different stored hash and still match the canonical text digest.
+      const textHash = "sha256:" + await assemblyClock().sha256Hex("retained spelling of " + b.text);
+      const digests = await allDigests(b.text);
+      const a = await uow.run(scope.owner, { pauseLock: true }, tx =>
+        memories.insert(tx, scope, { ...b, textHash, digests, embedding: b.embedding ?? null }, [], b.createdAtMs));
+      await retire(ctx, scope, b, a);
+      equal(await visible(ctx, scope, a.id, "read"), [ref(scope, a.id)], "The predecessor was already withheld");
+      equal((await api.forget(scope, b.id, source)).status, "forgotten", "Expected to forget the replacement");
+      const { rows: [withheld, restored] } = await state(ctx, scope, a.id, control.id);
+      equal([withheld.item?.historical, withheld.item?.revision], [true, a.revision + 1], "Forget restored matching text");
+      equal(await visible(ctx, scope, a.id, "read"), [], "The new suppression did not withhold the matching text");
+      equal([restored.item?.historical, restored.item?.revision], [false, retiredRevision + 1],
+        "The same forget did not restore its eligible predecessor");
+    },
+  },
+  {
+    id: "K-RESTORE-15", title: "forgetting a replacement respects existing identity and text suppressions", needs,
+    async run(ctx) {
+      const fixture = await pair(ctx);
+      const { api, scope, b } = fixture;
+      const forgotten = await save(api, scope, "The weekend train leaves at dawn.");
+      const suppressed = await save(api, scope, "The kitchen faucet has a brass handle.");
+      await retire(ctx, scope, b, forgotten);
+      await retire(ctx, scope, b, suppressed);
+      await ctx.harness.seedFact(scope.owner, {
+        ...scope, kind: "identity", origin: "forget", actionId: "already-forgotten", memoryId: forgotten.id,
+      });
+      await ctx.harness.seedFact(scope.owner, {
+        ...scope, kind: "text", origin: "forget", actionId: "already-suppressed", mode: "exact",
+        text: { digests: [{
+          alg: "sha256", value: suppressed.textHash.slice("sha256:".length),
+          pipeline: "core", redactionVersion: PRIVACY_REDACTION_VERSIONS.core, keyId: null,
+        }] },
+      });
+      await forgetAndRestore(ctx, fixture);
+      for (const previous of [forgotten, suppressed]) {
+        const { rows: [item] } = await state(ctx, scope, previous.id);
+        equal([item.item?.historical, item.item?.revision], [true, previous.revision + 1], "Forget restored a withheld row");
+        equal(await visible(ctx, scope, previous.id, "read"), [], "Forget exposed a withheld row");
+      }
+    },
+  },
+  {
+    id: "K-RESTORE-16", title: "forgetting one replacement restores both predecessors", needs,
+    async run(ctx) {
+      const fixture = await pair(ctx);
+      const { api, scope, b } = fixture;
+      const second = await save(api, scope, "The greenhouse has a narrow aisle.");
+      await retire(ctx, scope, b, second);
+      await forgetAndRestore(ctx, fixture);
+      const { rows: [previous] } = await state(ctx, scope, second.id);
+      equal([previous.item?.historical, previous.item?.revision, previous.links.supersededBy],
+        [false, second.revision + 2, null], "Forget did not restore the second predecessor");
+    },
+  },
+  {
+    id: "K-RESTORE-17", title: "forget restores one step and skips predecessors of a historical replacement", needs,
+    async run(ctx) {
+      const { api, scope, a, b } = await pair(ctx);
+      const c = await save(api, scope, "The orchid shelf is now in the greenhouse.", { replaces: hint(b) });
+      const older = await save(api, scope, "Mail goes in the tray by the window.");
+      const middle = await save(api, scope, "Mail goes on the kitchen counter now.", { replaces: hint(older) });
+      const latest = await save(api, scope, "Mail now goes in the desk drawer.", { replaces: hint(middle) });
+
+      equal((await api.forget(scope, middle.id, source)).status, "forgotten", "Expected to forget the historical middle row");
+      const { rows: [orphan, current] } = await state(ctx, scope, older.id, latest.id);
+      equal([orphan.item?.historical, orphan.links.supersededBy, current.item?.historical], [true, null, false],
+        "Forgetting a historical replacement restored its predecessor");
+      await forgetAndRestore(ctx, { api, scope, a: b, b: c, retiredRevision: b.revision + 1 });
+      const { rows: [first] } = await state(ctx, scope, a.id);
+      equal([first.item?.historical, first.links.supersededBy], [true, b.id], "Forget restored more than one step");
+    },
+  },
+  {
+    id: "K-RESTORE-18", title: "conflict, not found and pause leave predecessors historical", needs,
+    async run(ctx) {
+      const { api, scope, a, b } = await pair(ctx);
+      const before = await state(ctx, scope, a.id, b.id);
+      equal((await api.forget(scope, b.id, source, { expectedRevision: b.revision + 1 })).status, "conflict",
+        "Expected a forget revision conflict");
+      equal((await api.forget(scope, "missing-memory", source)).status, "not_found", "Expected a missing forget target");
+      equal(await state(ctx, scope, a.id, b.id), before, "A refused forget changed the stored state");
+      await api.setPause(scope.owner, true);
+      equal((await api.forget(scope, b.id, source)).status, "forgotten", "Forget must remain available while paused");
+      const { rows: [previous] } = await state(ctx, scope, a.id);
+      equal([previous.item?.historical, previous.item?.revision], [true, a.revision + 1], "Forget restored a row while paused");
+      await api.setPause(scope.owner, false);
+      const fresh = await save(api, scope, "The watering can sits by the entrance.");
+      const replacement = await save(api, scope, "The watering can moved to the shed.", { replaces: hint(fresh) });
+      await forgetAndRestore(ctx, { api, scope, a: fresh, b: replacement, retiredRevision: fresh.revision + 1 });
+    },
+  },
+  {
+    id: "K-RESTORE-19", title: "forget remains available without a supersession port or restore method", needs,
+    async run(ctx) {
+      const fixture = await pair(ctx);
+      const { api, scope } = fixture;
+      const supersession = ctx.adapter.supersession;
+      check(supersession, "Expected the supersession port");
+      const { restore: _restore, ...withoutRestore } = supersession;
+      for (const [index, port] of [undefined, withoutRestore].entries()) {
+        const a = await save(api, scope, `The door numbered ${index} is painted yellow.`);
+        const b = await save(api, scope, `The door numbered ${index} is painted red now.`, { replaces: hint(a) });
+        const limited = service(ctx, { supersession: port });
+        equal((await limited.forget(scope, b.id, source)).status, "forgotten", "Forget required an optional restore method");
+        const { rows: [previous] } = await state(ctx, scope, a.id);
+        equal([previous.item?.historical, previous.item?.revision, previous.links.supersededBy],
+          [true, a.revision + 1, null], "Forget changed currentness without restore support");
+      }
+      await forgetAndRestore(ctx, fixture);
+    },
+  },
+  {
+    id: "K-RESTORE-20", title: "a failed automatic restore rolls back the forget", needs,
+    async run(ctx) {
+      const fixture = await pair(ctx);
+      const { scope, a, b } = fixture;
+      const supersession = ctx.adapter.supersession;
+      check(supersession?.restore, "Expected the restore method");
+      const restore = supersession.restore.bind(supersession);
+      const failing = service(ctx, { supersession: { ...supersession, async restore(...args) {
+        await restore(...args);
+        throw new CoreError("storage_error");
+      } } });
+      const before = await state(ctx, scope, a.id, b.id);
+      await rejects(() => failing.forget(scope, b.id, source), "storage_error");
+      equal(await state(ctx, scope, a.id, b.id), before, "Forget committed partial changes after restore failed");
+      equal(await visible(ctx, scope, b.id), [ref(scope, b.id)], "The failed forget left a suppression behind");
+      await forgetAndRestore(ctx, fixture);
     },
   },
 ];
