@@ -40,7 +40,9 @@ async function fixture(t, options = {}) {
   }, item.scope.owner);
   const storeFact = async (fact) => {
     const incarnation = createHash("sha256").update(factIncarnationBody(fact)).digest("hex");
-    const stored = await write((tx) => createPostgresSuppressionStore().writeFact(tx, fact, incarnation), fact.owner);
+    const stored = await write((tx) => createPostgresSuppressionStore({
+      fingerprintKeys: async owner => (await rawOptions.fingerprintKeys?.(owner) ?? []).map(({ key }) => key),
+    }).writeFact(tx, fact, incarnation), fact.owner);
     return { ...stored, incarnation, fact };
   };
   return { pool, source, owner, other, mac, uow, capture, raw, sessionLineage, key, write, read, save, storeFact };
@@ -578,7 +580,8 @@ test("forget maps a legacy explicit-save memory to its MCP Raw and ledger client
   [randomUUID(), f.owner, reportedClient, event.sessionId, otherClientItem.id, otherClientItem.content]);
   const forget = forgetMethod({ storage: {
     ...f, capabilities: { rawArchive: true, sessionLineage: true }, keys: { userKey },
-    memories: createPostgresMemoryStore(), suppressions: createPostgresSuppressionStore(),
+    memories: createPostgresMemoryStore(),
+    suppressions: createPostgresSuppressionStore({ fingerprintKeys: async owner => [await userKey(owner)] }),
   }, clock: { sha256Hex } });
   assert.deepEqual(await forget(event.scope, id, { kind: "mcp", client: reportedClient, sessionId: null }),
     { status: "forgotten", removedSimilar: 0, indexRevision: 1 });
