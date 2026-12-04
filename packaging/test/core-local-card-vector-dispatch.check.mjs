@@ -100,6 +100,9 @@ async function untilSwept(observer, check) {
     }
     await wait(10);
   }
+  // A retry granted just before a late write would otherwise start a sweep in
+  // the next sampled window.
+  observer.withdraw();
 }
 
 for (const refusal of ['v2 authority', 'fresh key', 'pause']) {
@@ -292,7 +295,8 @@ registerHooks({ load(url, context, next) {
   return { preload, requests: () => lines(log), resets: () => lines(resets),
     delay(ms) { writeFileSync(providerDelay, String(ms)); },
     tick() { writeFileSync(permit, '', { mode: 0o600 }); },
-    permitted() { return existsSync(permit); } };
+    permitted() { return existsSync(permit); },
+    withdraw() { try { unlinkSync(permit); } catch (error) { if (error.code !== 'ENOENT') throw error; } } };
 }
 
 async function latency(t, start, consent, v2, observer) {
