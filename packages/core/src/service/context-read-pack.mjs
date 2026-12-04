@@ -6,7 +6,7 @@ import { canReplaceCitedMemory, cardHits, citesMemory, compareDates, FRAMING, pr
 
 /** @import { ContextAssemblyDiagnostics, ContextAssemblyItem, ContextAssemblyPolicy,
   ContextAssemblySource, ContextAssemblyValue, ContextCompactAssemblyItem, ContextCompactV2ItemDetails, ContextLedgerDiagnostics, ContextLedgerDigest,
-  ContextReadSet } from "../ports/index.d.ts" */
+  ContextReadBlockFormatter, ContextReadSet } from "../ports/index.d.ts" */
 /** @import { LedgerReading, LinkedCards } from "./context-read-assembly-evidence.mjs" */
 /** @import { LedgerLine } from "../ledger/digest.mjs" */
 /** @import { PreparedItem, Source } from "./context-read-projection.mjs" */
@@ -17,7 +17,7 @@ import { canReplaceCitedMemory, cardHits, citesMemory, compareDates, FRAMING, pr
 /** @typedef {{ value: AssemblyValue, details: PackDiagnostics["items"], selected: PreparedItem[], amendmentSourceCount?: number }} Projection */
 /** @typedef {{ budget: Budget, policy: ContextAssemblyPolicy, representation: Exclude<ContextAssemblyDiagnostics["representation"], "context-compact-v2">,
  * now: () => number, deadline: number, ledger?: ContextLedgerDigest, includeCompactItemRank?: boolean,
- * format: (value: AssemblyValue) => string, count: (text: string) => number,
+ * format: ContextReadBlockFormatter, count: (text: string) => number,
  * compactBlockParts?: (text: string) => Iterable<string>,
  * fitsBytes: (value: AssemblyValue, text: string, details: PackDiagnostics, selected: PreparedItem[], used: number) => boolean }} PackOptions */
 /** @typedef {{ tokens: number, sources: { source: Source, tokens: number }[],
@@ -69,7 +69,7 @@ export function packLinkedCards(packed, linkedCards, readSet, query, { fitsBytes
         [item, ...(attached.get(assemblyRefKey(item.evidence.item.ref)) ?? []).map(entry => entry.card)]);
       const diagnostics = { ...packed.diagnostics, items: details, trace: trace() };
       active();
-      const formatted = block(value);
+      const formatted = block(value, details);
       active();
       if (!fitsBytes(value, formatted, diagnostics, selected, packed.used)) {
         attached.set(key, previous);
@@ -111,14 +111,14 @@ export function fitCardAmendments(item, bareTokens, budget, trySuffix) {
   return selected.value;
 }
 
-/** @param {object} value */
+/** @template {object} T @param {T} value */
 function freezeTree(value) {
   for (const inner of Object.values(value)) if (inner && typeof inner === "object" && !Object.isFrozen(inner)) freezeTree(inner);
   return Object.freeze(value);
 }
 
 /** @param {PackOptions} options */
-export function meter({ budget, now, deadline, format, count, compactBlockParts, fitsBytes }) {
+export function meter({ budget, now, deadline, format, count, compactBlockParts, fitsBytes, representation }) {
   const started = now(), stops = { budget: false, items: false, deadline: false };
   let counterCalls = 0;
   /** @type {Map<string, number> | undefined} */
@@ -161,12 +161,14 @@ export function meter({ budget, now, deadline, format, count, compactBlockParts,
     }
     return used;
   }
-  /** @param {AssemblyValue} value */
-  function block(value) {
+  /** @param {AssemblyValue} value @param {PackDiagnostics["items"]} [details] */
+  function block(value, details) {
     try {
       freezeTree(value);
       /** @type {unknown} */
-      const text = format(value);
+      const text = details
+        ? format(value, freezeTree(details.map(({ ref: { id, scope } }) => ({ id, scope: { ...scope } }))))
+        : format(value);
       if (isWellFormedText(text)) return text;
       if (text instanceof Promise) void text.catch(() => {});
     } catch {
@@ -179,7 +181,7 @@ export function meter({ budget, now, deadline, format, count, compactBlockParts,
    * @param {{ required?: boolean, reusedCount?: number }} [options] */
   function check(projection, diagnostics, { required = false, reusedCount } = {}) {
     if (expired() && !required) return null;
-    const text = block(projection.value);
+    const text = block(projection.value, representation === COMPACT_MEMORY_REPRESENTATION ? projection.details : undefined);
     if (expired() && !required) return null;
     const used = reusedCount ?? tokens(text, countBlock);
     if (compactBlockParts && used > budget.maxTokens) {

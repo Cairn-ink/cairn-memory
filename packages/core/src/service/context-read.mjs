@@ -52,19 +52,19 @@ function select(value, choices) {
   return choice;
 }
 
-/** @param {unknown} value */
-function readInput(value) {
+/** @param {unknown} value @param {boolean} hostedRead */
+function readInput(value, hostedRead) {
   // An omitted semantic flag leaves Raw in its default mode.
   const { query, types, intent, semantic, deadlineMs, budget, policy, representation, raw } = validateObject(value,
     ["query", "types", "intent", "semantic", "deadlineMs", "budget", "policy", "representation", "raw"]);
-  const candidate = findCandidatesInput({ query, types, intent, semantic, deadlineMs, limit: CONTEXT_HORIZON });
+  const linked = representation === COMPACT_CONTEXT_REPRESENTATION;
+  const compact = representation === COMPACT_MEMORY_REPRESENTATION || linked;
+  const candidate = findCandidatesInput({ query, types, intent, semantic, deadlineMs, limit: CONTEXT_HORIZON }, hostedRead && compact);
   const limits = budget === undefined ? {} : validateObject(budget, ["maxTokens", "maxItems"]);
   const selectedPolicy = policy === undefined ? policies[0] : validateObject(policy, ["id"]).id;
   if ((policy !== undefined && selectedPolicy === undefined) || (raw !== undefined && typeof raw !== "boolean")) {
     throw new CoreError("invalid_input");
   }
-  const linked = representation === COMPACT_CONTEXT_REPRESENTATION;
-  const compact = representation === COMPACT_MEMORY_REPRESENTATION || linked;
   if (compact && (candidate.intent !== "current" || candidate.types[0] !== "memory" ||
       (!linked && candidate.types.length !== 1) || raw !== false)) {
     throw new CoreError("invalid_input");
@@ -391,7 +391,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
     /** @type {ReadContextInput | ReadCompactContextInput | ReadCompactContextV2Input} */ request,
     /** @type {CallOptions} */ options) => {
     const readSet = contextReadSet(value);
-    const input = readInput(request);
+    const input = readInput(request, hostedRead);
     const started = now();
     const deadline = Math.min(started + input.candidate.deadlineMs, options.deadlineAtMs ?? Infinity);
     const controller = new AbortController();

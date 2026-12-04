@@ -1,8 +1,9 @@
 import type { CoreError, FactMatchIncoming, FactMatchPolicy, FingerprintKey, FingerprintKeyProvider, StoredFact, Tx, UnitOfWork } from "../../core/src/index.mjs";
 import type { SourceRef } from "../../core/src/ports/common.d.ts";
 import type {
-  ConflictEdgeStore, ContextReadStore, DuplicateQuery, HostedTopicReads, HydrateItems, InsertRow, LexicalCandidates, ListRawMessages,
-  ListRecent, MemoryRow, MemoryStore, PauseStore, RawCandidates, RawSegment, ReadSnapshot, Receipt, Scope, SupersessionStore,
+  ConflictEdgeStore, ContextAssemblyValue, ContextCompactAssemblyItem, ContextReadFormatRef, ContextReadStore, DuplicateQuery,
+  HostedTopicReads, HydrateItems, InsertRow, LexicalCandidates, ListRawMessages,
+  ListRecent, MemoryRow, MemoryService, MemoryStore, PauseStore, RawCandidates, RawSegment, ReadSnapshot, Receipt, Scope, SupersessionStore,
   SuppressionStore, VectorCandidates, VisibilityFence,
 } from "../../core/src/ports/index.d.ts";
 import type { SuppressionFact, TextDigest } from "../../core/src/suppression-fact.mjs";
@@ -87,6 +88,35 @@ export function createPostgresMemoryStore(
 ): MemoryStore;
 /** Use one deployment ID and an independent HMAC-SHA256 key of at least 32 bytes across replicas. */
 export function createPostgresContextReadStore(config: { storeId: string; cursorKey: Uint8Array; monotonicMs?: () => number } & SessionHashOptions): ContextReadStore;
+export interface HostedContextReadInput {
+  query: string;
+  maxItems: number;
+  maxTokens: number;
+  /** Accepted and ignored in v1. Reads are personal. */
+  projectId?: string;
+  /** Accepted and ignored in v1. */
+  sessionIdHash?: string;
+}
+export interface HostedCompactMemory {
+  id: string;
+  text: string;
+  /** UTC calendar date, or null when undated. */
+  date: string | null;
+  scope: "personal";
+}
+export interface HostedContextReadResult {
+  memories: HostedCompactMemory[];
+  mode: "semantic" | "lexical";
+  degraded?: "semantic_unavailable";
+  internal: { coverage: "partial" | "complete" };
+}
+export type HostedContextRead = (owner: string, input: HostedContextReadInput,
+  options?: { signal?: AbortSignal }) => Promise<HostedContextReadResult>;
+/** Bind the registered service configured with the hosted formatter and an o200k_base counter. */
+export function createHostedContextRead(service: Pick<MemoryService, "readContext">): HostedContextRead;
+/** Format the compact hook lines for token metering. */
+export function formatHostedCompactContext(value: Pick<ContextAssemblyValue<ContextCompactAssemblyItem>, "items">,
+  refs?: readonly ContextReadFormatRef[]): string;
 export function createPostgresDigestGate(uow: UnitOfWork,
   keyIdsForOwner: (owner: string) => readonly string[] | Promise<readonly string[]>,
 ): (owner: string) => Promise<{ incompleteRows: number; missingPairs: number }>;
