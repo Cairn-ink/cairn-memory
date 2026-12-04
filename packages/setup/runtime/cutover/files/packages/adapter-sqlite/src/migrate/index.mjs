@@ -9,7 +9,7 @@ import { installContextReadSchema } from "../schema/context-read.mjs";
 import { installInspectSchema } from "../schema/inspect.mjs";
 import { INITIALIZE_STORE, SQLITE_APPLICATION_ID, SQLITE_PHYSICAL_VERSION, STORAGE_SCHEMA } from "../schema/layout.mjs";
 import { sha256 } from "../storage-values.mjs";
-import { readFacts, scopesWithForgetTextFacts, sessionHasher } from "../suppressions.mjs";
+import { readFacts, repairMigratedReceiptDenials, scopesWithForgetTextFacts, sessionHasher } from "../suppressions.mjs";
 import { openMigrationUnitOfWork } from "../uow.mjs";
 import { BOOTSTRAP_FILENAME, MIGRATION_SCHEMA } from "./layout.mjs";
 import { convertPlacement } from "./placement.mjs";
@@ -63,7 +63,10 @@ function migrationRecord(db) {
       !db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'cairn_migration'").get()) {
     return refuse("legacy_foreign_store");
   }
-  return db.prepare(`SELECT m.*, s.store_id, s.session_hash_key
+  return db.prepare(`SELECT m.migration_id, m.source_version, m.source_digest, m.checkpoint, m.attestation,
+      CASE WHEN json_valid(m.source_evidence) THEN json_remove(m.source_evidence, '$.receiptAddressRepair', '$.forgottenReceiptRepair') END AS source_evidence,
+      CASE WHEN json_valid(m.source_evidence) THEN json_extract(m.source_evidence, '$.forgottenReceiptRepair') END AS receipt_address_repair,
+      s.store_id, s.session_hash_key
     FROM cairn_migration m JOIN cairn_store s USING (singleton) WHERE singleton = 1`).get();
 }
 
@@ -105,7 +108,7 @@ function checkRecord(record, source, plan) {
         !/^[0-9a-f]{64}$/u.test(record.attestation) : record.attestation !== null) ||
       (plan && record.source_evidence !== plan.evidence)) return refuse("legacy_incomplete");
   return { migrationId: record.migration_id, checkpoint: record.checkpoint,
-    sessionKey: record.session_hash_key, attestation: record.attestation };
+    sessionKey: record.session_hash_key, attestation: record.attestation, receiptAddressRepair: record.receipt_address_repair === 1 };
 }
 
 function expectedSchema() {
@@ -138,6 +141,12 @@ function insertRows(db, table, tuples) {
   if (!tuples.length) return;
   const insert = db.prepare(`INSERT INTO ${table} VALUES (${tuples[0].map(() => "?").join(", ")})`);
   for (const tuple of tuples) insert.run(...tuple);
+}
+
+/** @param {Connection} db @param {Plan["forgottenReceiptAddresses"]} markers */
+function writeForgottenReceiptAddresses(db, markers) {
+  const insert = db.prepare("INSERT INTO cairn_legacy_denials VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
+  return markers.filter(marker => insert.run(...marker).changes);
 }
 
 /** @param {LegacyInput} source @param {Plan} plan @param {string} target */
@@ -228,10 +237,11 @@ function reconcileForgottenSources(db, source, sessionKey) {
  * @param {MigrationInput & { onCheckpoint?: (name: Checkpoint, migrationId: string) => void, reportCutoverEvidence?: boolean }} input
  */
 export async function migrateLegacyStore(input) {
-  const source = readMigrationInput(input);
+  let source = readMigrationInput(input);
   const { target } = source;
   if (basename(target) === BOOTSTRAP_FILENAME) refuse("legacy_unsafe_path");
-  const plan = planMigration(source);
+  let plan = planMigration(source);
+  const forgottenReceiptAddresses = plan.forgottenReceiptAddresses;
   const schema = expectedSchema();
   cleanMigrationBootstraps(target);
   if (!targetExists(target)) {
@@ -256,7 +266,17 @@ export async function migrateLegacyStore(input) {
   // Refuse unrelated or mismatched destinations before opening a writer.
   const reader = new DatabaseSync(target, { readOnly: true });
   let observed;
-  try { observed = checkRecord(migrationRecord(reader), source, plan); }
+  try {
+    const record = migrationRecord(reader);
+    checkRecord(record, source);
+    if (record?.source_evidence !== plan.evidence) {
+      // Compare against the exact projection used by older cutovers. This
+      // preserves their source attestation while repairing the stored rows.
+      source = readMigrationInput(input, { projectWithdrawals: false });
+      plan = planMigration(source);
+    }
+    observed = checkRecord(record, source, plan);
+  }
   finally { reader.close(); }
   const result = {
     migrationId: observed.migrationId, storeId: source.storeId, sourceLayout: source.physical,
@@ -270,7 +290,22 @@ export async function migrateLegacyStore(input) {
   /** @param {string} attestation */
   const completed = attestation => ({ ...result, attestation,
     ...(input.reportCutoverEvidence ? reportCutoverEvidence(source, plan, target) : {}) });
-  if (observed.checkpoint === 3) return completed(String(observed.attestation));
+  if (observed.checkpoint === 3) {
+    if (!observed.receiptAddressRepair) {
+      const connection = openMigrationUnitOfWork(target);
+      try {
+        await migrationWrite(connection, db => {
+          const record = checkRecord(migrationRecord(db), source, plan);
+          if (record.migrationId !== observed.migrationId || record.checkpoint !== 3) refuse("legacy_incomplete");
+          writeForgottenReceiptAddresses(db, forgottenReceiptAddresses);
+          repairMigratedReceiptDenials(db);
+        });
+      } finally {
+        await connection.close();
+      }
+    }
+    return completed(String(observed.attestation));
+  }
 
   const connection = openMigrationUnitOfWork(target);
   const { migrationId } = result;
@@ -311,6 +346,20 @@ export async function migrateLegacyStore(input) {
         }
       }
       let proof = verify(db, source, plan, record, schema);
+      const withdrawnSpans = source.archive.withdrawnSpans;
+      if (withdrawnSpans.size) {
+        const update = db.prepare(`UPDATE cairn_memories SET body = json_set(body, '$.withdrawnRawSpans', json(?))
+          WHERE owner_id = ? AND namespace_key = ? AND id = ? AND deleted = 0`);
+        const tuples = [];
+        for (const [owner, namespace, id] of plan.memoryRows) {
+          const spans = withdrawnSpans.get(String(id));
+          if (!spans) continue;
+          const archived = encodeEvidence(spans);
+          if (update.run(archived, owner, namespace, id).changes !== 1) refuse("legacy_integrity_mismatch");
+          tuples.push([owner, namespace, id, archived]);
+        }
+        proof = sha256(encodeEvidence([proof, tableDigest(tuples)]));
+      }
       installInspectSchema(db, source.inspect, () => {
         const { tables, evidence } = convertPlacement(db, source, record.sessionKey);
         const digests = [];
@@ -325,6 +374,11 @@ export async function migrateLegacyStore(input) {
         return evidence;
       });
       installContextReadSchema(db);
+      const receiptDenials = [
+        ...writeForgottenReceiptAddresses(db, forgottenReceiptAddresses),
+        ...repairMigratedReceiptDenials(db),
+      ];
+      if (receiptDenials.length) proof = sha256(encodeEvidence([proof, tableDigest(receiptDenials)]));
       reconcileForgottenSources(db, source, record.sessionKey);
       db.prepare("UPDATE cairn_migration SET checkpoint = 3, attestation = ?").run(proof);
       return [proof, true];
