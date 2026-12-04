@@ -182,8 +182,15 @@ export function meter({ budget, now, deadline, format, count, compactBlockParts,
     const text = block(projection.value);
     if (expired() && !required) return null;
     const used = reusedCount ?? tokens(text, countBlock);
-    // The compact final check measures the byte allowance for the accepted pack.
-    if (compactBlockParts && used > budget.maxTokens) return { used, fits: false };
+    if (compactBlockParts && used > budget.maxTokens) {
+      // Keep the expiry checks before and after formatting and after counting.
+      // A rejected trial (including its minimum check) also read now() through
+      // diagnostics before measuring bytes. Take that read without setting a
+      // stop flag, so the next expiry check sees the same clock position.
+      // The required final check measures the accepted pack's byte allowance.
+      now();
+      return { used, fits: false };
+    }
     const bytes = fitsBytes(projection.value, text, diagnostics(projection), projection.selected, used);
     return { used, fits: used <= budget.maxTokens && bytes };
   }

@@ -13,12 +13,19 @@ const scored = (row, i) => ({ ref: refOf(row), qualified: qualify(row), score: 1
 const generations = [{ memory: 1 }];
 export const request = { ...input, semantic: true, budget: { maxTokens: 3000 } };
 
-export function fixture(counter, { withReceipts = true, text = observationText, size = 132, block = format, createService = createMemoryService, now = () => 0, withRaw = false } = {}) {
+export function fixture(counter, { withReceipts = true, text = observationText, size = 132,
+  block = format, createService = createMemoryService, now = () => 0, withRaw = false, withLinkedCard = false,
+  cursorKey = new Uint8Array(32) } = {}) {
   if (typeof counter === "function") counter = { count: counter };
   const observations = Array.from({ length: size }, (_, i) => memory("observation-" + i, { text: text(i) }));
   const lexical = observations.map(scored);
   const semantic = observations.slice().reverse().map(scored);
   const { calls, storage, deps, hooks } = serviceFake({ rows: observations, recall: true, semantic: true });
+  const card = withLinkedCard ? {
+    id: "field-notes", scope, origin: "manual", title: "Field Notes", body: "Check the telescope before observing.",
+    revision: 1, bodyRevision: 1, date: null, sourceMessage: null, sentences: [], stale: [], amendments: [],
+    sourceMemories: [{ id: observations[0].id, revision: observations[0].revision }],
+  } : undefined;
   const byId = new Map(observations.map((row, i) => [row.id, { row, i }]));
   const distances = new Map(semantic.map(({ ref, score }) => [ref.id, 1 - score]));
   hooks.vectorDistance = ({ id }) => distances.get(id);
@@ -27,7 +34,7 @@ export function fixture(counter, { withReceipts = true, text = observationText, 
   storage.inspect = { identity() {}, item() {}, list() {} };
   storage.contextRead = {
     maintenanceAvailable: true,
-    async identity() { return { storeId: "fixture", cursorKey: new Uint8Array(32) }; },
+    async identity() { return { storeId: "fixture", cursorKey }; },
     async observeIndex() {
       return { indexState: "current", ready: true,
         byType: { memory: { eligible: observations.length, indexed: observations.length } },
@@ -37,9 +44,18 @@ export function fixture(counter, { withReceipts = true, text = observationText, 
       depths.push(depth);
       return { matched: lexical.length, rows: lexical.slice(0, depth).map(({ qualified: ref, score }) => ({ ref, score })) };
     },
-    async snapshotState() { return generations; },
+    async snapshotState(_tx, _set, types) {
+      return card && types?.includes("card") ? [{ ...generations[0], card: 1 }] : generations;
+    },
     async evidence(_tx, _set, refs) {
       return refs.map(ref => {
+        if (ref.type === "card") {
+          if (!card || ref.id !== card.id) return null;
+          return { type: "card", lineageStamp: null, item: {
+            type: "card", ref, title: card.title, body: card.body, state: "active", origin: card.origin,
+            triggerMemoryRefs: [qualify(observations[0])], bindings: [], support: {}, qualification: {}, provenance: {},
+          } };
+        }
         const { row, i } = byId.get(ref.id);
         return { type: "memory", ref, text: row.text, metadata: { state: "active", reviewState: "none",
           filing: { status: "unfiled" }, kind: row.kind, origin: row.origin, confidence: row.confidence },
@@ -61,12 +77,21 @@ export function fixture(counter, { withReceipts = true, text = observationText, 
     };
   }
   storage.documentCards = {
+    async get(_tx, _scope, id) { return card?.id === id ? card : null; },
+    ...(card && { async visibilityInputs(_tx, requestedScope, refs) {
+      return refs.map(({ id }) => id === card.id ? {
+        card, requestedScope, textFacts: [],
+        memoryStates: new Map(card.sourceMemories.map(({ id, revision }) =>
+          [id, { status: "visible", revision, correctedRevisions: [] }])),
+        version: { revision: card.revision, bodyRevision: card.bodyRevision },
+      } : null);
+    } }),
     async cardsForMemories(tx, target, ids) {
       assert.ok(tx.options.readOnly);
       assert.deepEqual(target, scope);
       batches.push(ids);
       assert.ok(ids.length <= 64);
-      return [];
+      return card && ids.includes(observations[0].id) ? [{ memoryId: observations[0].id, cardId: card.id }] : [];
     },
   };
   const clock = { ...deps.clock, nowMs: () => 100, monotonicMs: now };
