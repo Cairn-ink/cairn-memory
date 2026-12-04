@@ -56,54 +56,73 @@ test("rare, common and CJK matches, diagnostics and continuation are owner and n
   assert.notEqual((await index(readSet)).indexState, empty.indexState);
 });
 
-test("lexical admission handles every hide kind before depth and bounds the keyset retry", migrationDbTest, async t => {
+test("lexical admission keeps forget siblings visible and bounds the keyset retry", migrationDbTest, async t => {
   const f = await openRanking(t);
   await f.seedOwners();
   const receipt = name => ({ client: "archive", sessionId: "session", messageId: name, role: "user", occurredAtMs: 10 });
   const core = await f.insert("heron core");
   const legacy = await f.insert("heron legacy", { axis: 1 });
   const source = await f.insert("heron denied", { receipts: [receipt("denied")] });
-  const tombstone = await f.insert("heron replay", { receipts: [receipt("tombstoned")] });
+  const fourthHidden = await f.insert("heron forgotten");
+  const shared = receipt("shared");
+  const sibling = await f.insert("heron replay", { receipts: [shared] });
   const visible = await f.insert("heron first visible");
   const last = await f.insert("heron second visible");
   // Make the ID tiebreak put the hidden rows ahead even when the planner uses an owner-only scan.
-  const refs = [core, legacy, source, tombstone, visible, last];
+  const hiddenRefs = [core, legacy, source, fourthHidden];
+  const visibleRefs = [sibling, visible, last];
+  const refs = [...hiddenRefs, ...visibleRefs];
   for (const [i, ref] of refs.entries()) {
     const id = `heron-${i}`;
     await f.pool.query("UPDATE memories SET id = $1 WHERE user_id = $2 AND id = $3", [id, owner, ref.id]);
     await f.pool.query("UPDATE core_memory_receipts SET memory_id = $1 WHERE user_id = $2 AND memory_id = $3", [id, owner, ref.id]);
     ref.id = id;
   }
-  await f.seedFact(owner, { ...scope, origin: "forget", kind: "identity", actionId: "hidden", memoryId: core.id });
+  for (const { id } of [core, fourthHidden]) {
+    await f.seedFact(owner, { ...scope, origin: "forget", kind: "identity", actionId: id, memoryId: id });
+  }
   await f.pool.query("UPDATE core_owner_state SET legacy_facts_ready = true WHERE user_id = $1", [owner]);
   await f.pool.query(`INSERT INTO suppressions (id, user_id, kind, origin, text_hash, embedding)
     SELECT 'legacy', user_id, 'text', 'forget', text_hash, embedding FROM memories WHERE user_id = $1 AND id = $2`, [owner, legacy.id]);
   await f.pool.query(`INSERT INTO core_forgotten_sources (user_id, client, session_id, message_id)
     VALUES ($1, 'archive', 'session', 'denied')`, [owner]);
+
+  const { uow, fence, hydrate } = f.storage;
+  const siblingReceipts = async () => {
+    const [row] = await uow.run(owner, { readOnly: true }, tx => hydrate.hydrate(tx, readSet,
+      [{ type: "memory", id: sibling.id, namespace: null }], "read"));
+    return row.receipts;
+  };
+  assert.deepEqual(await siblingReceipts(), [shared]);
   await f.pool.query(`INSERT INTO core_memory_receipts (user_id, memory_id, client, session_id, message_id, role, forgotten_at)
-    VALUES ($1, 'removed', 'archive', 'session', 'tombstoned', 'user', now())`, [owner]);
+    VALUES ($1, 'removed', 'archive', 'session', 'shared', 'user', now())`, [owner]);
 
   const lexical = async depth => {
     f.statements.length = 0;
     const result = await cut(f.storage, "heron", depth);
     return { ...result, pools: f.statements.filter(({ sql }) => isPool(sql)) };
   };
-  const large = await lexical(6);
-  assert.deepEqual(large.rows.map(row => row.ref), [visible, last]);
-  assert.equal(large.matched, 2);
+  const large = await lexical(refs.length);
+  assert.deepEqual(large.rows.map(row => row.ref), visibleRefs);
+  assert.equal(large.matched, 3);
   assert.equal(large.pools.length, 1);
-  const { uow, fence } = f.storage;
   const admitted = await uow.run(owner, { readOnly: true }, tx => fence.assertVisible(tx, readSet,
     refs.map(({ id, type }) => ({ id, type, namespace: null }))));
-  assert.deepEqual(admitted.map(ref => ref.id), [visible.id, last.id]);
+  assert.deepEqual(admitted.map(ref => ref.id), visibleRefs.map(ref => ref.id));
+
+  assert.deepEqual(await siblingReceipts(), []);
+  const { items: [item] } = await f.service().fetchEvidence(readSet, { refs: [sibling], intent: "current" });
+  assert.deepEqual(item.provenance.coverage, { status: "complete", included: 0, omitted: 0 });
+  assert.deepEqual(item.provenance.sources, []);
+  assert.deepEqual(item.provenance.receiptMetadata, []);
 
   const extended = await lexical(1);
-  assert.deepEqual(extended.rows.map(row => row.ref), [visible]);
-  assert.equal(extended.matched, 2);
+  assert.deepEqual(extended.rows.map(row => row.ref), [sibling]);
+  assert.equal(extended.matched, 3);
   assert.equal(extended.pools.length, 2);
   assert.ok(extended.pools.every(({ sql }) => !/\bOFFSET\b/iu.test(sql)));
-  assert.equal(extended.pools[1].values[9], tombstone.id);
-  assert.deepEqual(extended.pools[1].values[10], refs.slice(0, 4).map(ref => ref.id));
+  assert.equal(extended.pools[1].values[9], fourthHidden.id);
+  assert.deepEqual(extended.pools[1].values[10], hiddenRefs.map(ref => ref.id));
   for (let i = 0; i < 5; i++) {
     const hidden = await f.insert(`heron extra ${i}`);
     const id = `heron-0${i}`;
@@ -153,7 +172,8 @@ test("capped admission reports a short result as partial at depth one and the pu
     }
   }
 
-  await f.pool.query("DELETE FROM core_memory_receipts WHERE user_id = $1 AND forgotten_at IS NOT NULL", [owner]);
+  await f.pool.query(`DELETE FROM core_forgotten_sources
+    WHERE user_id = $1 AND (client, session_id, message_id) = ('archive', 'session', 'withdrawn')`, [owner]);
   const full = await service.findCandidates(readSet, { ...request, query, limit: 24 });
   assert.equal(full.items.length, 24);
   assert.equal(full.coverage.status, "complete");

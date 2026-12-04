@@ -8,7 +8,8 @@ import { migrationDbTest } from "./migration-database.mjs";
 const calls = ["findCandidates", "representation-v2-dated", "representation-v2", "memory-compact-v1", "context-compact-v2"];
 const stages = ["settings", "observeIndex", "first pool", "second pool", "admission", "restore", "snapshotState", "evidence", "final fence"];
 const isPool = sql => sql.includes("pgroonga_query_escape(");
-const isVisibility = sql => sql.includes("HAVING NOT bool_or(");
+const isVisibility = sql => sql.includes("FROM memories WHERE user_id = $1") &&
+  sql.includes("AND id = ANY($7::text[])");
 const isOwnerRevision = sql => sql.startsWith("SELECT index_revision::text FROM core_owner_state");
 const read = (service, operation, query, options) => {
   const input = { ...selection, query, semantic: false, deadlineMs: 5000 };

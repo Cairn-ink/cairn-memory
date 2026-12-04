@@ -73,19 +73,7 @@ export async function visibleRefs(query, scope, refs, historical, hashSessionKey
   const keys = new Set(scope.keys);
   const selected = refs.filter(({ ref, key }) => ref.type === "memory" && keys.has(key));
   if (!selected.length) return [];
-  // A receipt-backed memory with only tombstoned addresses cannot be admitted.
-  // Other receipts can still support a memory that shares a forgotten address.
-  const { rows } = await query(`SELECT ${MEMORY_COLUMNS} FROM memories WHERE ${MEMORY_FILTER} AND id = ANY($7::text[])
-    AND NOT EXISTS (
-      SELECT 1 FROM core_memory_receipts receipt
-      WHERE receipt.user_id = memories.user_id AND receipt.memory_id = memories.id
-      GROUP BY receipt.memory_id
-      HAVING NOT bool_or(receipt.forgotten_at IS NULL AND NOT EXISTS (
-        SELECT 1 FROM core_memory_receipts forgotten WHERE forgotten.forgotten_at IS NOT NULL
-          AND (forgotten.user_id, forgotten.client, forgotten.session_id, forgotten.message_id) =
-            (receipt.user_id, receipt.client, receipt.session_id, receipt.message_id)
-      ))
-    )`,
+  const { rows } = await query(`SELECT ${MEMORY_COLUMNS} FROM memories WHERE ${MEMORY_FILTER} AND id = ANY($7::text[])`,
     [...memoryScopeParams(scope, historical), [...new Set(selected.map(({ ref }) => ref.id))]]);
   const visibility = await readVisibility(query, scope.owner, hashSessionKey, cache, readFact);
   const checked = await visibility.check(rows.map(row => readEntry(row, scope.owner)));

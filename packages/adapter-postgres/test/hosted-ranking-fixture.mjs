@@ -56,8 +56,8 @@ export async function openRanking(t, { intercept, fingerprintKey, monotonicMs } 
         SELECT hidden.id, m.user_id, m.text, hidden.id, m.kind, m.embedding, m.embedding_model, m.source_kind
         FROM memories m CROSS JOIN unnest($2::text[]) AS hidden(id)
         WHERE m.user_id = $1 AND m.id = 'z-visible'`, [owner, hiddenIds]);
-      await pool.query(`INSERT INTO core_memory_receipts (user_id, memory_id, client, session_id, message_id, role, forgotten_at)
-        SELECT $1, 'removed', 'archive', 'session', 'withdrawn', 'user', now()`, [owner]);
+      await pool.query(`INSERT INTO core_forgotten_sources (user_id, client, session_id, message_id)
+        VALUES ($1, 'archive', 'session', 'withdrawn')`, [owner]);
       await pool.query(`INSERT INTO core_memory_receipts (user_id, memory_id, client, session_id, message_id, role)
         SELECT $1, id, 'archive', 'session', 'withdrawn', 'user' FROM unnest($2::text[]) AS hidden(id)`, [owner, hiddenIds]);
       return { ...ref, id: "z-visible" };
