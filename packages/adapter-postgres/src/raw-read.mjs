@@ -1,7 +1,7 @@
 import { CoreError, RAW_FIND_DEPTH, tokenizeT1 } from "../../core/src/index.mjs";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { copyReadScope, guardOwner, inputText, invalid, pgText } from "./memory-input.mjs";
-import { timestampUs } from "./memory-rows.mjs";
+import { sourceAddressClientPredicates, timestampUs } from "./memory-rows.mjs";
 import { createRawVisibility } from "./raw-visibility.mjs";
 import { decode, encode, readStateToken, validateToken } from "./read-snapshot.mjs";
 import { runOperation } from "./uow.mjs";
@@ -18,17 +18,23 @@ const SELECTED = `r.user_id = $1 AND ($2::text[] IS NULL OR r.client = ANY($2))
   AND (NOT $3::boolean OR r.occurred_at IS NOT NULL)
   AND ($4::bigint IS NULL OR r.occurred_at >= ${timestampUs("($4::bigint * 1000)")})
   AND ($5::bigint IS NULL OR r.occurred_at < ${timestampUs("($5::bigint * 1000)")})`;
+const TOMBSTONE_CLIENT = sourceAddressClientPredicates("r.client", "m.client", "r.session_id").join(" OR ");
+const DENIED_ADDRESSES = sourceAddressClientPredicates("r.client", "d.client", "r.session_id")
+  .map(client => `SELECT 1 FROM core_forgotten_sources d
+    WHERE d.user_id = r.user_id AND d.session_id = r.session_id AND d.message_id = r.message_id
+      AND COALESCE(':' || d.core_namespace, '') = '' AND ${client}`)
+  .join("\n    UNION ALL\n    ");
 // Tuple membership lets Postgres hash the withheld set as a filter on the timeline index scan.
 const FILTER = `${SELECTED}
   AND r.client <> ALL($6::text[])
   AND (r.client, r.session_id) NOT IN (
     SELECT f.client, f.session_id FROM jsonb_to_recordset($7::jsonb) AS f(client text, session_id text))
   AND NOT EXISTS (SELECT 1 FROM core_memory_receipts m
-    WHERE m.user_id = r.user_id AND m.client = r.client AND m.session_id = r.session_id
-      AND m.message_id = r.message_id AND m.forgotten_at IS NOT NULL)
-  AND NOT EXISTS (SELECT 1 FROM core_forgotten_sources d
-    WHERE (d.user_id, d.client, d.session_id, d.message_id) = (r.user_id, r.client, r.session_id, r.message_id)
-      AND d.core_namespace IS NULL)`;
+    WHERE m.user_id = r.user_id AND m.session_id = r.session_id AND m.message_id = r.message_id
+      AND m.forgotten_at IS NOT NULL AND (${TOMBSTONE_CLIENT}))
+  AND NOT EXISTS (
+    ${DENIED_ADDRESSES}
+  )`;
 
 /** @param {ReadSet} scope @param {{withheldClients: string[], sessions: string}} visibility */
 function params({ owner, clients, hasWindow, since, until }, { withheldClients, sessions }) {

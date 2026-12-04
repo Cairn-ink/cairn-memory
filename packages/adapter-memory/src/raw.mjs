@@ -9,7 +9,7 @@ import { decodePayload, encodePayload } from "./cursor.mjs";
 import { purgeDeletedDocumentSources } from "./document-cards.mjs";
 import { addKeyedDigest, validateFact } from "./privacy.mjs";
 import { invalidateRationaleSources } from "./rationale.mjs";
-import { denyForgottenSource, receiptAddressKey } from "./receipt-read-safety.mjs";
+import { denyForgottenSource, hasForgottenSource, receiptAddressKey } from "./receipt-read-safety.mjs";
 import { withinWindow } from "./retrieval-window.mjs";
 import { rankLexical, stateToken, validateToken } from "./retrieval.mjs";
 import { advanceInspectEpoch, advanceRawInspectEpoch, recordCardWrite } from "./unit-of-work.mjs";
@@ -446,7 +446,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
       byNamespace.has(row.ref.namespace) && (!clients || clients.has(row.client)) &&
       withinWindow(selection.window, row.occurredAtMs) &&
       !state.rawFences.has(sessionSlot(row.ref.namespace, row)) &&
-      (!state.forgottenSources.size || !state.forgottenSources.has(receiptAddressKey(row.ref.namespace, row))));
+      !hasForgottenSource(state.forgottenSources, row.ref.namespace, row));
     const rows = [];
     for (const row of eligible) {
       const match = byNamespace.get(row.ref.namespace);
@@ -493,7 +493,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
   /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source */
   async function cardSourceForgotten(state, scope, source) {
     const { client, messageId } = source;
-    if (state.forgottenSources.has(receiptAddressKey(scope.namespace, source))) return true;
+    if (hasForgottenSource(state.forgottenSources, scope.namespace, source)) return true;
     const roots = state.rawAnchors.get(client);
     if (!roots) return false;
     const row = state.rawRows.get(rawId(scope, source, messageId));
