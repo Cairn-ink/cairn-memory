@@ -5,19 +5,36 @@ import { regroupTopics } from "@cairn-ink/core";
 import { topicRegroupFixture } from "../../conformance/src/topics-regroup-cases.mjs";
 import { verifyCardTitleReaders, verifyRegroupCardEvidence, verifyStaleRegroupAlias } from "../../conformance/src/topic-title-provenance-cases.mjs";
 import { openSqliteAdapter, upgradeSqliteStore, verifySqliteUpgradeBackup } from "../src/index.mjs";
+import { createSqliteAdapter } from "../src/adapter.mjs";
+import { openStorage } from "../src/schema/open.mjs";
 import { editFixture } from "./legacy/fixtures.mjs";
 import { scratch } from "./storage-fixtures.mjs";
 
 const scope = { owner: "owner", namespace: null };
 const capabilities = { placement: true, documentCards: true, inspect: true, rawArchive: true, rawSpans: true };
-async function fixture(t) {
+async function fixture(t, interleave = false) {
   const { path, remove } = scratch();
-  const adapter = await openSqliteAdapter(path, { capabilities, legacyInspectPlacements: true });
+  const options = { capabilities, legacyInspectPlacements: true };
+  const storage = interleave && await openStorage(path);
+  let afterRegroupRead;
+  const adapter = storage ? createSqliteAdapter({
+    ...storage,
+    async port(...args) {
+      const result = await storage.port(...args);
+      if (afterRegroupRead && result?.catalog?.proofs instanceof Map) {
+        const purge = afterRegroupRead;
+        afterRegroupRead = undefined;
+        await purge();
+      }
+      return result;
+    },
+  }, options) : await openSqliteAdapter(path, options);
   t.after(async () => {
     try { await adapter.close(); }
     finally { remove(); }
   });
   return { ...adapter, scope, hashSession: adapter.hashSessionKey,
+    afterRegroupRead(purge) { afterRegroupRead = purge; },
     async hardDelete(cardId) {
       editFixture(path, db => {
         db.exec("BEGIN");
@@ -78,6 +95,11 @@ test("10→11 certifies legacy titles; missing and malformed new proofs mask", a
 });
 
 test("stale regroup cannot restore a purged card island alias", async t => verifyStaleRegroupAlias(await fixture(t)));
+
+test("stale regroup rejects a purge during SQLite's asynchronous proof check", async t => {
+  const adapter = await fixture(t, true);
+  await verifyStaleRegroupAlias(adapter, adapter.afterRegroupRead);
+});
 
 test("layout 10 withholds placement and preserves pending memory revisions and card hashes", async t => {
   const { path, remove } = scratch();

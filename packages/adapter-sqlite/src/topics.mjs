@@ -7,7 +7,7 @@ import {
 import { decodeJson } from "./memory-rows.mjs";
 import { placementArray, placementBatchLimit, placementInput, placementMemoryGuards, topicPage, validateLimit } from "./placement-input.mjs";
 import { exactScope, placementPort } from "./placement-visibility.mjs";
-import { invalidInput, scopeKey, sha256, writeTime } from "./storage-values.mjs";
+import { invalidInput, scopeKey, sha256, writeFence, writeTime } from "./storage-values.mjs";
 import { cardReader, cardTopicMembers, createTopicCardPlacement, visibleCardTopicMembers } from "./topic-card-placement.mjs";
 
 import { SQLITE_PHYSICAL_VERSION } from "./schema/layout.mjs";
@@ -494,11 +494,13 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       const scope = { owner: callerScope.owner, namespace: callerScope.namespace };
       const proposal = structuredClone(callerProposal);
       if (!Number.isSafeInteger(indexRevision) || indexRevision < 0) invalidInput();
-      await access(tx, scope, write, db => {
+      const fence = await access(tx, scope, write, db => {
         if (index.start(db, tx) !== indexRevision) throw new CoreError("topic_index_moved");
+        return writeFence(db);
       });
       const snapshot = await regroupSnapshot(tx, scope);
       return access(tx, scope, write, db => {
+        if (writeFence(db) !== fence) throw new CoreError("topic_index_moved");
         const { titles, assignments, deleted, counts } = planTopicRegroup(snapshot, proposal, randomUUID);
         if (!titles.length && !assignments.length && !deleted.length) return counts;
         const keys = scopeKey(scope);

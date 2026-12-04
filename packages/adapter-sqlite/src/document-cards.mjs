@@ -8,7 +8,7 @@ import { opaqueSessionHash } from "./migrate/raw-privacy.mjs";
 import { exactScope, placementPort } from "./placement-visibility.mjs";
 import { placementArray } from "./placement-input.mjs";
 import { copySession } from "./raw-rows.mjs";
-import { invalidInput, ownerKey, scopeKey, validateId, writeTime } from "./storage-values.mjs";
+import { invalidInput, ownerKey, scopeKey, validateId, writeFence, writeTime } from "./storage-values.mjs";
 import { memoryCorrectionEvidence, readFacts } from "./suppressions.mjs";
 import { eraseContextDocuments } from "./context-lexical.mjs";
 import { clearCardPlacement } from "./topic-card-placement.mjs";
@@ -23,11 +23,6 @@ import { clearCardPlacement } from "./topic-card-placement.mjs";
 /** @typedef {{ cards: Set<string>, amendments: Map<string, Set<string>> }} Selection */
 
 const write = { write: true };
-
-/** @param {Connection} db */
-function writeFence(db) {
-  return db.prepare("SELECT CAST(total_changes() AS TEXT) AS fence").get()?.fence;
-}
 
 /** @param {Connection} db @param {Scope} scope @param {CardWrite["sourceMemories"]} links */
 function rejectFutureLinks(db, scope, links) {

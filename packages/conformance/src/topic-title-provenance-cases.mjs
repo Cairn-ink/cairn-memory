@@ -289,8 +289,8 @@ export async function verifyRegroupCardEvidence(adapter, kind) {
     "An island retains card provenance from shown titles even when none of its members supplied it");
 }
 
-/** @param {Adapter} adapter */
-export async function verifyStaleRegroupAlias(adapter) {
+/** @param {Adapter} adapter @param {(purge: () => Promise<unknown>) => void} [purgeAfterRead] */
+export async function verifyStaleRegroupAlias(adapter, purgeAfterRead) {
   const { placement, documentCards, scope } = adapter;
   const fixture = topicTitleProvenanceFixture(adapter);
   const group = await fixture.group("tombstone");
@@ -310,7 +310,9 @@ export async function verifyStaleRegroupAlias(adapter) {
   const purgeById = documentCards.purgeById.bind(documentCards);
   await rejects(() => fixture.write(async tx => {
     // The start revision is still the proposal's revision after an in-transaction purge.
-    await purgeById(tx, scope, group.contributor.cardId, "forget");
+    const purge = () => purgeById(tx, scope, group.contributor.cardId, "forget");
+    if (purgeAfterRead) purgeAfterRead(purge);
+    else await purge();
     return applyRegroup(tx, scope, snapshot.indexRevision, proposal);
   }), "topic_index_moved");
   equal(await fixture.snapshot(), snapshot, "A stale regroup rolls back without writing any topics");
