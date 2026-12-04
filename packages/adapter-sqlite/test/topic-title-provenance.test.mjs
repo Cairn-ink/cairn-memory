@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { regroupTopics } from "@cairn-ink/core";
+import { topicRegroupFixture } from "../../conformance/src/topics-regroup-cases.mjs";
+import { verifyCardTitleReaders, verifyRegroupCardEvidence } from "../../conformance/src/topic-title-provenance-cases.mjs";
+import { openSqliteAdapter, upgradeSqliteStore, verifySqliteUpgradeBackup } from "../src/index.mjs";
+import { editFixture } from "./legacy/fixtures.mjs";
+import { scratch } from "./storage-fixtures.mjs";
+
+const scope = { owner: "owner", namespace: null };
+const capabilities = { placement: true, documentCards: true, inspect: true, rawArchive: true, rawSpans: true };
+async function fixture(t) {
+  const { path, remove } = scratch();
+  const adapter = await openSqliteAdapter(path, { capabilities, legacyInspectPlacements: true });
+  t.after(async () => {
+    try { await adapter.close(); }
+    finally { remove(); }
+  });
+  return { ...adapter, scope, hashSession: adapter.hashSessionKey,
+    async hardDelete(cardId) {
+      editFixture(path, db => {
+        db.exec("BEGIN");
+        for (const table of ["cairn_document_card_outcomes", "cairn_document_card_memories", "cairn_document_cards"]) {
+          const idColumn = table === "cairn_document_cards" ? "id" : "card_id";
+          db.prepare(`DELETE FROM ${table} WHERE owner_id = ? AND ${idColumn} = ?`).run(scope.owner, cardId);
+        }
+        db.exec("COMMIT");
+      });
+    },
+  };
+}
+
+for (const kind of ["withdrawal", "span", "tombstone", "alias", "coalesced", "stale-offer", "changed-hash", "hard-delete"]) {
+  test("card title readers: " + kind, async t => verifyCardTitleReaders(await fixture(t), kind));
+}
+
+for (const kind of ["join", "full", "rename", "alias"]) {
+  test("regroup title provenance: " + kind, async t => verifyRegroupCardEvidence(await fixture(t), kind));
+}
+
+test("10→11 certifies legacy titles; missing and malformed new proofs mask", async t => {
+  const { path, remove } = scratch();
+  t.after(remove);
+  const initial = await openSqliteAdapter(path, { capabilities });
+  const seed = adapter => topicRegroupFixture({ ...adapter, scope, regroup: regroupTopics });
+  const legacy = await seed(initial).topic("Legacy title");
+  await initial.close();
+  let expectedStoreId;
+  editFixture(path, db => {
+    expectedStoreId = db.prepare("SELECT store_id FROM cairn_store").get().store_id;
+    db.exec(`DROP TRIGGER IF EXISTS cairn_retire_card_titles;
+      DROP TABLE IF EXISTS cairn_topic_title_card_provenance; PRAGMA user_version = 10`);
+  });
+  const backupDirectory = join(dirname(path), "title-provenance-backup");
+  const quiescence = { admissionsClosed: true, writersStopped: true, readersDrained: true, oldHandlesClosed: true };
+  assert.deepEqual(await upgradeSqliteStore({ path, backupDirectory, expectedStoreId, quiescence }),
+    { from: 10, to: 11, backupDirectory });
+  const proof = verifySqliteUpgradeBackup({ backupDirectory, expectedStoreId });
+  assert.deepEqual([proof.from, proof.to, proof.storeId], [10, 11, expectedStoreId]);
+  const adapter = await openSqliteAdapter(path, { capabilities });
+  try {
+    const topics = seed(adapter);
+    const missing = await topics.topic("Missing proof");
+    const malformed = await topics.topic("Malformed proof");
+    editFixture(path, db => {
+      db.prepare("DELETE FROM cairn_topic_title_card_provenance WHERE topic_id = ?").run(missing.id);
+      db.prepare("UPDATE cairn_topic_title_card_provenance SET card_sources = ? WHERE topic_id = ?")
+        .run('[{"cardId":"missing-hash"}]', malformed.id);
+    });
+    const titles = new Map((await topics.catalog()).items.map(({ id, title }) => [id, title]));
+    assert.equal(titles.get(legacy.id), legacy.title);
+    assert.equal(titles.get(missing.id), null);
+    assert.equal(titles.get(malformed.id), null);
+  } finally {
+    await adapter.close();
+  }
+});

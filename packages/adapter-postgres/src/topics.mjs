@@ -1,6 +1,6 @@
 import {
   CoreError, REOFFERS, TOPIC_RETRYABLE_CODES, coalesceNewTopics, compareUtf8, hostedTopicListPage, hostedTopicMemberPage,
-  isErrorCode, memoryGuards, placementOfferState, placementProposal, placementTopic, planTopicRegroup, titleKey, topicRegroupSnapshot, validHostedTopicId,
+  isErrorCode, memoryGuards, placementOfferState, placementProposal, placementTopic, parseTitleCardSources, planTopicRegroup, uniqueTitleCardSources, titleKey, topicRegroupSnapshot, validHostedTopicId,
 } from "../../core/src/index.mjs";
 import { decodeCursor, encodeCursor, readUnfiledCursor, unfiledPage } from "../../core/src/retrieval/hosted-paging.mjs";
 import { LIVE_CARD, nonempty, PERSONAL_CARD } from "./document-card-rows.mjs";
@@ -9,7 +9,7 @@ import { readVisibility } from "./memory-visibility.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
 
 /** @import { NewPlacementTopic, PlacementProposal } from "../../core/src/index.mjs" */
-/** @import { CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, HostedTopicReads, Scope, Topic, TopicCardPlacementGuard, TopicMemberPage, TopicPage, TopicRegroupStore, TopicStore, TopicTitleSource, Tx } from "../../core/src/ports/index.d.ts" */
+/** @import { CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, HostedTopicReads, Scope, Topic, TopicCardPlacementGuard, TopicMemberPage, TopicPage, TopicRegroupStore, TopicStore, TopicTitleSource, TopicTitleCardSource, Tx } from "../../core/src/ports/index.d.ts" */
 /** @import { FactMatchPolicy, StoredFact } from "../../core/src/index.mjs" */
 /** @import { Run } from "./uow.mjs" */
 /** @import { Links } from "./document-card-rows.mjs" */
@@ -98,8 +98,8 @@ const passesHostedTopicFacts = `(m.id <> '' OR NOT EXISTS (SELECT 1 FROM identit
   ) AND NOT ${memorySourceDenied("m")}
     AND NOT EXISTS (SELECT 1 FROM unnest($2::text[]) AS hidden(id) WHERE hidden.id = m.id)`;
 
-/** @param {string} visibleSources */
-const visibleTopicTitle = (visibleSources) => `CASE WHEN EXISTS (
+/** @param {string} visibleSources @param {string} [cardProofs] */
+const visibleTopicTitle = (visibleSources, cardProofs) => `CASE WHEN ${cardProofs ? `t.id = ANY(${cardProofs}::text[]) AND ` : ""}EXISTS (
     SELECT 1 FROM topic_title_sources s WHERE s.user_id = t.user_id AND s.topic_id = t.id
   ) AND NOT EXISTS (
     SELECT 1 FROM topic_title_sources s
@@ -107,8 +107,8 @@ const visibleTopicTitle = (visibleSources) => `CASE WHEN EXISTS (
       AND source.revision = s.memory_revision AND ${currentMemory("source")} AND source.id = ANY(${visibleSources}::text[])
     WHERE s.user_id = t.user_id AND s.topic_id = t.id AND source.id IS NULL
   ) THEN t.title END`;
-/** @param {string} visibleSources @param {boolean} [hosted] */
-const topicColumns = (visibleSources, hosted = false) => `t.id, t.level, ${visibleTopicTitle(visibleSources)} AS title,
+/** @param {string} visibleSources @param {string | undefined} cardProofs @param {boolean} [hosted] */
+const topicColumns = (visibleSources, cardProofs, hosted = false) => `t.id, t.level, ${visibleTopicTitle(visibleSources, cardProofs)} AS title,
   ARRAY(SELECT e.parent_id FROM topic_edges e
     JOIN topics parent ON parent.user_id = e.user_id AND parent.id = e.parent_id AND parent.level = 2
     WHERE e.user_id = t.user_id AND e.child_id = t.id AND t.level = 1
@@ -353,12 +353,13 @@ async function checkReferences(query, owner, items) {
 
 /**
  * @param {Query} query @param {string} owner @param {Topic & { title: string }} topic
- * @param {string[]} ids @param {number[]} revisions
+ * @param {string[]} ids @param {number[]} revisions @param {TopicTitleCardSource[]} [cardSources]
  */
-async function insertTopic(query, owner, topic, ids, revisions) {
+async function insertTopic(query, owner, topic, ids, revisions, cardSources = []) {
   await query(`
     INSERT INTO topics (user_id, id, level, title, title_key) VALUES ($1, $2, $3, $4, $5)`,
   [owner, topic.id, topic.level === "L1" ? 1 : 2, topic.title, titleKey(topic.title)]);
+  await writeCardProvenance(query, owner, topic.id, cardSources);
   if (ids.length) await query(`
     INSERT INTO topic_title_sources (user_id, topic_id, memory_id, memory_revision)
     SELECT $1, $2, memory_id, revision FROM unnest($3::text[], $4::integer[]) AS batch(memory_id, revision)`,
@@ -371,14 +372,21 @@ async function insertTopic(query, owner, topic, ids, revisions) {
   }
 }
 
+/** @param {Query} query @param {string} owner @param {string} id @param {TopicTitleCardSource[]} sources */
+async function writeCardProvenance(query, owner, id, sources) {
+  await query(`INSERT INTO topic_title_card_provenance (user_id, topic_id, card_sources) VALUES ($1, $2, $3)
+    ON CONFLICT (user_id, topic_id) DO UPDATE SET card_sources = EXCLUDED.card_sources, retired = false`,
+  [owner, id, JSON.stringify(sources)]);
+}
+
 /** @param {Topic["level"]} level @param {string} title @param {string[]} [parentIds] */
 function newTopic(level, title, parentIds = []) {
   return { id: crypto.randomUUID(), level, title, parentIds };
 }
 
 /** @param {Query} query @param {string} owner @param {PlacementItem[]} items
- * @param {ReadonlyMap<string, number>} sources */
-async function createTopics(query, owner, items, sources) {
+ * @param {ReadonlyMap<string, number>} sources @param {TopicTitleCardSource[]} [cardSources] */
+async function createTopics(query, owner, items, sources, cardSources = []) {
   await checkReferences(query, owner, items);
   const { newL1, newL2 } = coalesceNewTopics(items);
   if (newL1.size) {
@@ -396,7 +404,7 @@ async function createTopics(query, owner, items, sources) {
   const createdTopics = [...parents.values(), ...children.values()];
   const ids = [...sources.keys()];
   const revisions = [...sources.values()];
-  for (const topic of createdTopics) await insertTopic(query, owner, topic, ids, revisions);
+  for (const topic of createdTopics) await insertTopic(query, owner, topic, ids, revisions, cardSources);
   return {
     createdTopics,
     /** @param {Pick<PlacementItem, "parentIds" | "newL1">} item */
@@ -507,6 +515,8 @@ export function createPostgresTopicStore({
   validateLimit(topicMaxAttempts, 3);
   if (!Number.isSafeInteger(topicRetryAfterMs) || topicRetryAfterMs < 0) throw new CoreError("invalid_input");
   const readFileableCards = documentCards?.readFileableCards;
+  /** @type {WeakMap<Run, Promise<{ sources: string[], cardTopics: string[] }>>} */
+  const catalogProofs = new WeakMap();
 
   /** @param {Query} query @param {string} owner @param {any[]} rows @param {string} [idField]
    * @param {Map<string, Links>} [sources] */
@@ -516,12 +526,41 @@ export function createPostgresTopicStore({
     return rows.filter(row => hashes.get(row[idField]) === row.content_hash);
   }
 
+  /** @param {Query} query @param {string} owner @param {string[] | null} [ids] */
+  async function visibleCardProofs(query, owner, ids = null) {
+    /** @type {Map<string, TopicTitleCardSource[]>} */
+    const proofs = new Map();
+    if (ids?.length === 0) return proofs;
+    const { rows } = await query(`SELECT topic_id, card_sources FROM topic_title_card_provenance
+      WHERE user_id = $1 AND NOT retired AND ($2::text[] IS NULL OR topic_id = ANY($2))`, [owner, ids]);
+    const cardIds = new Set();
+    for (const { topic_id, card_sources } of rows) {
+      const proof = parseTitleCardSources(card_sources);
+      if (!proof) continue;
+      proofs.set(topic_id, proof);
+      for (const { cardId } of proof) cardIds.add(cardId);
+    }
+    /** @type {Map<string, string>} */
+    const hashes = new Map();
+    const batch = [...cardIds];
+    if (readFileableCards) {
+      for (let i = 0; i < batch.length; i += 1000) {
+        for (const [id, hash] of await readFileableCards(query, owner, batch.slice(i, i + 1000))) hashes.set(id, hash);
+      }
+    }
+    for (const [id, proof] of proofs) {
+      if (!proof.every(({ cardId, contentHash }) => hashes.get(cardId) === contentHash)) proofs.delete(id);
+    }
+    return proofs;
+  }
+
   /** @param {Query} query @param {string} owner @param {Run} run @param {number} indexRevision */
   async function regroupSnapshot(query, owner, run, indexRevision) {
     const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
     const sourceIds = await visibleTitleSources(query, owner, visibility);
+    const cardProofs = await visibleCardProofs(query, owner);
     const { rows: catalog } = await query(
-      `SELECT ${topicColumns("$2")} FROM topics t WHERE t.user_id = $1`, [owner, sourceIds]);
+      `SELECT ${topicColumns("$2", "$3")} FROM topics t WHERE t.user_id = $1`, [owner, sourceIds, [...cardProofs.keys()]]);
     if (!catalog.length) return topicRegroupSnapshot(indexRevision, [], new Map(), new Map());
 
     const columns = visibility.candidateColumns([null]);
@@ -560,7 +599,7 @@ export function createPostgresTopicStore({
       sources.set(topic_id, current);
     }
     return topicRegroupSnapshot(indexRevision, catalog.map(toTopic),
-      new Map(memberCounts.map(({ topic_id, count }) => [topic_id, Number(count)])), sources);
+      new Map(memberCounts.map(({ topic_id, count }) => [topic_id, Number(count)])), sources, cardProofs);
   }
 
   /**
@@ -602,9 +641,10 @@ export function createPostgresTopicStore({
       /** @param {boolean} hasMembers @returns {Promise<TopicMemberPage["topic"]>} */
       async function header(hasMembers) {
         const sources = hasMembers ? await visibleTitleSources(query, owner, visibility, [topicId]) : [];
+        const cardProofs = hasMembers ? await visibleCardProofs(query, owner, [topicId]) : new Map();
         const { rows: [row] } = await query(`
-          SELECT t.id, t.level, ${hasMembers ? visibleTopicTitle("$3") : "NULL"} AS title FROM topics t
-          WHERE t.user_id = $1 AND t.id = $2`, hasMembers ? [owner, topicId, sources] : [owner, topicId]);
+          SELECT t.id, t.level, ${hasMembers ? visibleTopicTitle("$3", "$4") : "NULL"} AS title FROM topics t
+          WHERE t.user_id = $1 AND t.id = $2`, hasMembers ? [owner, topicId, sources, [...cardProofs.keys()]] : [owner, topicId]);
         return row && { id: row.id, level: row.level === 1 ? "L1" : "L2", title: row.title };
       }
       if ("finish" in page || !readFileableCards) {
@@ -763,11 +803,20 @@ export function createPostgresTopicStore({
       validateLimit(limit);
       return runOperation(tx, async (query, run) => {
         const page = await readPage(query, owner, "catalog", null, limit, cursor, run);
-        const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
-        const sources = await visibleTitleSources(query, owner, visibility);
+        let proof = catalogProofs.get(run);
+        if (!proof) {
+          proof = (async () => {
+            const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
+            const sources = await visibleTitleSources(query, owner, visibility);
+            const cards = await visibleCardProofs(query, owner);
+            return { sources, cardTopics: [...cards.keys()] };
+          })();
+          if (tx.readOnly) catalogProofs.set(run, proof);
+        }
+        const { sources, cardTopics } = await proof;
         const { rows } = await query(`
-          SELECT * FROM (SELECT ${topicColumns("$2")} FROM topics t WHERE t.user_id = $1) catalog
-          ORDER BY ${topicOrder} LIMIT $3 OFFSET $4`, [owner, sources, limit + 1, page.offset]);
+          SELECT * FROM (SELECT ${topicColumns("$2", "$5")} FROM topics t WHERE t.user_id = $1) catalog
+          ORDER BY ${topicOrder} LIMIT $3 OFFSET $4`, [owner, sources, limit + 1, page.offset, cardTopics]);
         const { items, nextCursor } = page.slice(rows);
         return { items: items.map(toTopic), nextCursor, exhausted: nextCursor === null, indexRevision: page.indexRevision };
       });
@@ -806,13 +855,14 @@ export function createPostgresTopicStore({
           await query("DELETE FROM topic_title_sources WHERE user_id = $1 AND topic_id = ANY($2::text[])",
             [owner, renamed]);
         }
-        for (const { id, title, sources, create } of titles) {
+        for (const { id, title, sources, cardSources, create } of titles) {
           if (create) {
             await insertTopic(query, owner, { id, level: "L2", title, parentIds: [] },
-              sources.map(({ memoryId }) => memoryId), sources.map(({ revision }) => revision));
+              sources.map(({ memoryId }) => memoryId), sources.map(({ revision }) => revision), cardSources);
           } else {
             await query("UPDATE topics SET title = $3, title_key = $4 WHERE user_id = $1 AND id = $2",
               [owner, id, title, titleKey(title)]);
+            await writeCardProvenance(query, owner, id, cardSources);
             await query(`INSERT INTO topic_title_sources (user_id, topic_id, memory_id, memory_revision)
               SELECT $1, $2, memory_id, revision FROM unnest($3::text[], $4::integer[]) AS batch(memory_id, revision)`,
             [owner, id, sources.map(({ memoryId }) => memoryId), sources.map(({ revision }) => revision)]);
@@ -948,6 +998,7 @@ export function createPostgresTopicStore({
         if ("finish" in page || !readFileableCards) {
           if (!members.length) return { items: [], nextCursor: null };
           const sources = await visibleTitleSources(query, owner, visibility);
+          const cardProofs = hosted ? undefined : await visibleCardProofs(query, owner);
           const { rows } = await query(`
             WITH direct AS (
               SELECT mt.topic_id, mt.memory_id, mt.placed_at FROM memory_topics mt
@@ -969,17 +1020,21 @@ export function createPostgresTopicStore({
               FROM ranked GROUP BY topic_id
             )
             SELECT * FROM (
-              SELECT ${topicColumns("$6", hosted)}, s.member_count, s.newest_member_ids
+              SELECT ${topicColumns("$6", hosted ? undefined : "$7", hosted)}, s.member_count, s.newest_member_ids
               FROM summary s JOIN topics t ON t.user_id = $1 AND t.id = s.topic_id
               WHERE ($2::smallint IS NULL OR t.level = $2) ${hosted ? `AND
                 ($4::bigint IS NULL OR s.member_count < $4 OR (s.member_count = $4 AND t.id > $7::text))` : ""}
             ) listed ORDER BY ${hosted ? "member_count DESC, id LIMIT $3" : `${topicOrder} LIMIT $3 OFFSET $4`}`,
           [owner, level === undefined ? null : level === "L1" ? 1 : 2, limit + 1,
             "offset" in page ? page.offset : after?.memberCount ?? null, members.map(({ id }) => id), sources,
-            ...(hosted ? [after?.id ?? null] : [])]);
-          if ("finish" in page) return page.finish(rows.map(row => ({
-            ...toTopic(row), memberCount: Number(row.member_count), newestMemberIds: row.newest_member_ids,
-          })));
+            hosted ? after?.id ?? null : [...(cardProofs?.keys() ?? [])]]);
+          if ("finish" in page) {
+            const proofs = await visibleCardProofs(query, owner, rows.filter(row => row.title !== null).map(row => row.id));
+            return page.finish(rows.map(row => ({
+              ...toTopic(row), title: proofs.has(row.id) ? row.title : null,
+              memberCount: Number(row.member_count), newestMemberIds: row.newest_member_ids,
+            })));
+          }
           const { items, nextCursor } = page.slice(rows);
           return { items: items.map(row => ({
             ...toTopic(row), memberCount: Number(row.member_count), newestMemberIds: row.newest_member_ids,
@@ -995,6 +1050,7 @@ export function createPostgresTopicStore({
         rows => visibleCardRows(query, owner, rows));
         if (!members.length && !cards.length) return { items: [], nextCursor: null };
         const sources = await visibleTitleSources(query, owner, visibility);
+        const cardProofs = await visibleCardProofs(query, owner);
         const { rows } = await query(`
           WITH direct AS (
             SELECT mt.topic_id, mt.memory_id AS member_id, mt.placed_at, 'memory' AS member_kind FROM memory_topics mt
@@ -1021,12 +1077,12 @@ export function createPostgresTopicStore({
             FROM ranked GROUP BY topic_id
           )
           SELECT * FROM (
-            SELECT ${topicColumns("$6")}, s.member_count, s.newest_member_ids, s.card_count
+            SELECT ${topicColumns("$6", "$8")}, s.member_count, s.newest_member_ids, s.card_count
             FROM summary s JOIN topics t ON t.user_id = $1 AND t.id = s.topic_id
             WHERE $2::smallint IS NULL OR t.level = $2
           ) listed ORDER BY ${topicOrder} LIMIT $3 OFFSET $4`,
         [owner, level === undefined ? null : level === "L1" ? 1 : 2, limit + 1, page.offset,
-          members.map(({ id }) => id), sources, cards.map(({ id }) => id)]);
+          members.map(({ id }) => id), sources, cards.map(({ id }) => id), [...cardProofs.keys()]]);
         const { items, nextCursor } = page.slice(rows);
         return { items: items.map((row) => ({
           ...toTopic(row), memberCount: Number(row.member_count), newestMemberIds: row.newest_member_ids,
@@ -1082,9 +1138,10 @@ export function createPostgresTopicStore({
         const titles = new Map();
         if (topicIds.length) {
           const sources = await visibleTitleSources(query, owner, visibility, topicIds);
+          const proofs = await visibleCardProofs(query, owner, topicIds);
           const { rows: topics } = await query(`
-            SELECT t.id, ${visibleTopicTitle("$3")} AS title FROM topics t
-            WHERE t.user_id = $1 AND t.id = ANY($2::text[])`, [owner, topicIds, sources]);
+            SELECT t.id, ${visibleTopicTitle("$3", "$4")} AS title FROM topics t
+            WHERE t.user_id = $1 AND t.id = ANY($2::text[])`, [owner, topicIds, sources, [...proofs.keys()]]);
           for (const { id, title } of topics) titles.set(id, title);
         }
         return visible.map(({ id, topic_ids }) => ({
@@ -1187,7 +1244,8 @@ export function createPostgresTopicStore({
             for (const { id: memoryId, revision } of live) sources.set(memoryId, revision);
           }
         }
-        const { createdTopics, topicIds } = await createTopics(query, owner, fresh, sources);
+        const { createdTopics, topicIds } = await createTopics(query, owner, fresh, sources, uniqueTitleCardSources(
+          [...guards].map(([cardId, { contentHash }]) => ({ cardId, contentHash }))));
         const placed = fresh.map(item => ({ cardId: item.cardId, topicIds: topicIds(item) }));
         let changed = createdTopics.length > 0;
         /** @type {Date | undefined} */

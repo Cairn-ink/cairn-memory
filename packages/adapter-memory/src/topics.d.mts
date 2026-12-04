@@ -1,10 +1,10 @@
 import type { Capabilities, ErrorCode } from "@cairn-ink/core";
-import type { HostedTopicReads, Revision, Topic, TopicRegroupStore, TopicStore } from "@cairn-ink/core/ports";
+import type { HostedTopicReads, Revision, Topic, TopicTitleCardSource, TopicRegroupStore, TopicStore } from "@cairn-ink/core/ports";
 import type { createFactMatcher } from "./fact-match.mjs";
 import type { MemoryAdapterOptions } from "./index.d.mts";
 import type { State, createUnitOfWork } from "./unit-of-work.mjs";
 
-export type StoredTopic = Topic & { title: string; sources: Array<{ memoryId: string; revision: Revision }> };
+export type StoredTopic = Topic & { title: string; cardSources?: TopicTitleCardSource[]; cardSourcesRetired?: boolean; sources: Array<{ memoryId: string; revision: Revision }> };
 export type Outcome = { revision: Revision; memberships: Map<string, bigint>; reoffers?: number };
 export type CardOutcome = {
   contentHash: string;
@@ -21,6 +21,8 @@ export type TopicState = {
   cardFailures: Map<string, Failure & { contentHash: string }>;
 };
 
+export function certifyLegacyTopicTitles(topics: State["topics"]): State["topics"];
+export function retireCardTitles(state: State, namespace: import("@cairn-ink/core/ports").Namespace, cardId: string): void;
 export function dropCardMemberships(state: State, namespace: import("@cairn-ink/core/ports").Namespace,
   cardId: string): number;
 export function dropCardPlacement(state: State, namespace: import("@cairn-ink/core/ports").Namespace,

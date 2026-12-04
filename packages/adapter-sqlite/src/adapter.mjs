@@ -97,7 +97,8 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
   // enabled the optional placement and relation mutation ports.
   const inspectFlags = legacyInspectPlacements || controls?.evidence.placementConversion === true
     ? { placement: true, supersession: true, conflictEdges: true } : flags;
-  const inspect = { ...createInspectStore(port, hashSessionKey, receiptReadSafety, visibility, inspectFlags, legacyInspectPlacements),
+  const inspect = { ...createInspectStore(port, hashSessionKey, receiptReadSafety, visibility, inspectFlags, legacyInspectPlacements,
+    flags.documentCards ? cardVisibility : undefined),
     identityForFind };
   const proceduralTags = createProceduralTagStore(port, hashSessionKey, (db, scope, policy, id, anchors) =>
     anchorsVisible(db, scope, id, receiptProjector(db, scope, policy, receiptReadSafety), anchors), index.markDirty);

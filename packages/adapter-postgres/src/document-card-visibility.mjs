@@ -2,13 +2,12 @@ import { CoreError, factHidesRow, prepareRowMatchFact } from "../../core/src/ind
 import { prepareTrustedRowMatcher } from "../../core/src/privacy/fact-match.mjs";
 import { documentCardVisible } from "../../core/src/routing/index.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
-import { hasRawFence } from "./capture-source.mjs";
-import { FORGOTTEN_RECEIPT, selectMemory, readReceipts } from "./memory-rows.mjs";
+import { MEMORY_COLUMNS, readEntry, selectMemory, readReceipts, sourceAddressClientPredicates } from "./memory-rows.mjs";
 import { createRowFactCheck, readVisibility, readVisibilityFacts, rowFactCandidate, rowVisibilityPolicy } from "./memory-visibility.mjs";
 import { rawSpanFilter } from "./raw-import.mjs";
 import { RAW_READ_COLUMNS, RAW_READ_FILTER, decodeRawSegment } from "./raw-read.mjs";
 import { prepareRawTextMatcher, rawTextDefinitelyWithheld } from "./raw-purge.mjs";
-import { conversationSessions, rawSession } from "./raw-session.mjs";
+import { conversationSessionBatch, conversationSessions, rawSession } from "./raw-session.mjs";
 import { createRawScanFingerprints, verifyForgetGrams } from "./raw-text-fingerprints.mjs";
 import { createRawVisibility } from "./raw-visibility.mjs";
 
@@ -124,69 +123,136 @@ export function createCardVisibility({
     }
 
     /** @param {DocumentCardSourceMessage} source */
-    async function sourceVerdict(source) {
+    const sourceKey = ({ client, sessionId, messageId }) => JSON.stringify([client, sessionId, messageId]);
+
+    /** @param {DocumentCardSourceMessage} source */
+    async function actionSourceVerdict(source) {
       const physical = await rawSession(query, scope, source);
       const related = await conversationSessions(query, scope, source);
-      const address = [owner, related.map(({ client }) => client), source.sessionId, source.messageId];
       const { rows } = await query(`SELECT ${RAW_READ_COLUMNS} FROM raw_messages r
-        WHERE r.user_id = $1 AND r.client = ANY($2::text[]) AND r.session_id = $3 AND r.message_id = $4`, address);
-
-      if (action) {
-        if (!rows.length) return null;
-        const scoped = (await selectedMatches()).filter(({ stored }) => stored.fact.kind !== "text");
-        for (const row of rows) {
-          const message = decodeRawSegment(row);
-          if (!message.content || message.role !== "user") continue;
-          const { client, sessionId, messageId, content, occurredAtMs } = message;
-          if (scoped.length) {
-            const match = prepareTrustedRowMatcher({
-              type: "raw", scope, source: { client, sessionId, occurredAtMs },
-              messageKey: messageId, sessionKeyHash: hashSessionKey?.(client, sessionId) ?? "",
-              startUtf16: 0, endUtf16: content.length,
-            }, { hashSessionKey });
-            if (scoped.some(({ prepared }) => match(prepared) === true)) return true;
-          }
-          if (await actionTextWithheld(content)) return true;
+        WHERE r.user_id = $1 AND r.client = ANY($2::text[]) AND r.session_id = $3 AND r.message_id = $4`,
+      [owner, related.map(({ client }) => client), source.sessionId, source.messageId]);
+      if (!rows.length) return null;
+      const scoped = (await selectedMatches()).filter(({ stored }) => stored.fact.kind !== "text");
+      for (const row of rows) {
+        const message = decodeRawSegment(row);
+        if (!message.content || message.role !== "user") continue;
+        const { client, sessionId, messageId, content, occurredAtMs } = message;
+        if (scoped.length) {
+          const match = prepareTrustedRowMatcher({
+            type: "raw", scope, source: { client, sessionId, occurredAtMs },
+            messageKey: messageId, sessionKeyHash: hashSessionKey?.(client, sessionId) ?? "",
+            startUtf16: 0, endUtf16: content.length,
+          }, { hashSessionKey });
+          if (scoped.some(({ prepared }) => match(prepared) === true)) return true;
         }
-        return rows.some(row => row.client === physical.client && row.role === "user" && row.content) ? false : null;
+        if (await actionTextWithheld(content)) return true;
       }
+      return rows.some(row => row.client === physical.client && row.role === "user" && row.content) ? false : null;
+    }
 
-      const { rows: tombstones } = await query(FORGOTTEN_RECEIPT, [...address, source.client]);
-      if (tombstones.length || await hasRawFence(query, { ...source, scope })) return true;
+    /** @param {DocumentCardSourceMessage[]} sources */
+    async function primeSources(sources) {
+      if (!sources.length) return;
+      /** @type {{source: DocumentCardSourceMessage, key: string, physical: string, clients: string[]}[]} */
+      const addresses = [];
+      const locations = await conversationSessionBatch(query, scope, sources);
+      for (const [i, source] of sources.entries()) {
+        const key = sourceKey(source);
+        const location = locations[i];
+        if (location) addresses.push({ source, key, ...location });
+        else verdicts.set(key, Promise.resolve(true));
+      }
+      if (!addresses.length) return;
+      const visibility = rawVisibility && await (raw ??= rawVisibility(query, owner, null));
+      const encoded = JSON.stringify(addresses.map(({ key, source, clients }) =>
+        ({ key, client: source.client, session_id: source.sessionId, message_id: source.messageId, clients })));
+      /** @param {string} client */
+      const relatedClient = client => [`${client} = ANY(a.clients)`,
+        ...sourceAddressClientPredicates(client, "a.client", "a.session_id")].join(" OR ");
+      const addressesSql = `jsonb_to_recordset($2::jsonb)
+        AS a(key text, client text, session_id text, message_id text, clients text[])`;
+      const { rows: deniedRows } = await query(`SELECT a.key FROM ${addressesSql}
+        WHERE EXISTS (SELECT 1 FROM core_memory_receipts f
+          WHERE f.user_id = $1 AND f.session_id = a.session_id AND f.message_id = a.message_id
+            AND f.forgotten_at IS NOT NULL AND (${relatedClient("f.client")}))
+        OR EXISTS (SELECT 1 FROM core_forgotten_sources d
+          WHERE d.user_id = $1 AND d.core_namespace IS NULL AND d.session_id = a.session_id
+            AND d.message_id = a.message_id AND (${relatedClient("d.client")}))`, [owner, encoded]);
+      const denied = new Set(deniedRows.map(row => row.key));
+      const { rows } = await query(`SELECT a.key,
+        EXISTS (SELECT 1 FROM capture_raw_fences f WHERE f.user_id = $1 AND f.session_id = a.session_id
+          AND f.client = ANY(a.clients)) AS fenced,
+        ${RAW_READ_COLUMNS}, (${RAW_READ_FILTER}) AS allowed
+      FROM jsonb_to_recordset($8::jsonb) AS a(key text, client text, session_id text, message_id text, clients text[])
+      LEFT JOIN raw_messages r ON r.user_id = $1 AND r.client = ANY(a.clients)
+        AND r.session_id = a.session_id AND r.message_id = a.message_id`,
+      [owner, null, false, null, null, visibility?.withheldClients ?? [], visibility?.sessions ?? "[]", encoded]);
+      const byAddress = new Map();
+      for (const row of rows) {
+        const matches = byAddress.get(row.key) ?? [];
+        matches.push(row);
+        byAddress.set(row.key, matches);
+      }
       const policy = await facts();
-      for (const { client, sessionId } of related) {
-        if (policy.some(stored => stored.fact.kind === "session" && factHidesRow(stored, {
-          type: "raw", scope, source: { client, sessionId }, messageKey: source.messageId,
-          sessionKeyHash: "", startUtf16: 0, endUtf16: 0,
-        }, { hashSessionKey }) !== false)) return true;
-        if (!rows.length && rawSpanFilter(policy, { scope, client, sessionId }, hashSessionKey)({ id: source.messageId })) {
-          return true;
+      const withheldSessions = /** @type {{client: string, session_id: string}[]} */ (JSON.parse(visibility?.sessions ?? "[]"));
+      for (const { source, key, physical, clients } of addresses) {
+        const matches = byAddress.get(key) ?? [];
+        const present = matches.filter((/** @type {any} */ row) => row.id !== null);
+        const { sessionId, messageId } = source;
+        let verdict = true;
+        if (matches.length && !denied.has(key) && !matches[0].fenced && !clients.some(client =>
+          policy.some(stored => stored.fact.kind === "session" && factHidesRow(stored, {
+            type: "raw", scope, source: { client, sessionId }, messageKey: messageId,
+            sessionKeyHash: "", startUtf16: 0, endUtf16: 0,
+          }, { hashSessionKey }) !== false) ||
+          (!present.length && rawSpanFilter(policy, { scope, client, sessionId }, hashSessionKey)({ id: messageId })) ||
+          visibility?.withheldClients.includes(client) || withheldSessions.some(session =>
+            session.client === client && session.session_id === sessionId))) {
+          if (!present.length) {
+            verdicts.set(key, Promise.resolve(MISSING_RAW));
+            continue;
+          }
+          if (!present.some((/** @type {any} */ row) => row.client === physical)) {
+            verdicts.set(key, Promise.resolve(null));
+            continue;
+          }
+          if (visibility && present.every((/** @type {any} */ row) => row.allowed && row.role === "user" && row.content)) {
+            verdict = (await visibility.visibleBatch(present.map(decodeRawSegment))).length !== present.length;
+          }
         }
+        verdicts.set(key, Promise.resolve(verdict));
       }
-      const physicalPresent = rows.some(row => row.client === physical.client);
-      if (!rawVisibility) return rows.length === 0 ? MISSING_RAW : physicalPresent ? true : null;
-      const visibility = await (raw ??= rawVisibility(query, owner, null));
-      const withheldSessions = /** @type {{client: string, session_id: string}[]} */ (JSON.parse(visibility.sessions));
-      if (related.some(ref => visibility.withheldClients.includes(ref.client) || withheldSessions.some(session =>
-        session.client === ref.client && session.session_id === ref.sessionId))) return true;
-      if (!physicalPresent) return rows.length === 0 ? MISSING_RAW : null;
-      const { rows: allowed } = await query(`SELECT ${RAW_READ_COLUMNS} FROM raw_messages r
-        WHERE ${RAW_READ_FILTER} AND r.client = ANY($8::text[]) AND r.session_id = $9 AND r.message_id = $10`,
-      [owner, null, false, null, null, visibility.withheldClients, visibility.sessions, ...address.slice(1)]);
-      if (allowed.length !== rows.length || allowed.some(row => row.role !== "user" || !row.content)) return true;
-      return (await visibility.visibleBatch(allowed.map(decodeRawSegment))).length !== rows.length;
+    }
+
+    const memoryHidden = new Map();
+    /** @param {CardWrite[]} cards */
+    async function prime(cards) {
+      const sources = new Map(cards.flatMap(bindings).map(source => [sourceKey(source), source]));
+      const ids = [...new Set(cards.flatMap(({ sourceMemories }) => sourceMemories.map(({ id }) => id)))];
+      if (ids.length) {
+        const { rows } = await query(`SELECT ${MEMORY_COLUMNS} FROM memories
+          WHERE user_id = $1 AND core_namespace IS NULL AND id = ANY($2::text[])`, [owner, ids]);
+        const entries = rows.map(row => readEntry(row, owner));
+        const byId = new Map(entries.map(entry => [entry.memory.id, entry]));
+        for (const id of ids) memories.set(id, Promise.resolve(byId.get(id) ?? null));
+        const visibility = await (memoryVisibility ??= readVisibility(query, owner, hashSessionKey));
+        for (const { memory, hidden } of await visibility.check(entries)) memoryHidden.set(memory.id, hidden);
+      }
+      await primeSources([...sources.values()]);
     }
 
     /** @param {DocumentCardSourceMessage} source */
     function sourceEvidence(source) {
-      const key = JSON.stringify([source.client, source.sessionId, source.messageId]);
+      const key = sourceKey(source);
       let result = verdicts.get(key);
       if (!result) {
-        result = sourceVerdict(source).catch(error => {
+        result = (action ? actionSourceVerdict(source) : primeSources([source]).then(async () =>
+          await verdicts.get(key) ?? null)).catch(error => {
           if (error instanceof CoreError && error.code === "raw_lineage_unavailable") return action ? null : true;
           throw error;
         });
-        verdicts.set(key, result);
+        if (action) verdicts.set(key, result);
       }
       return result;
     }
@@ -274,7 +340,7 @@ export function createCardVisibility({
         if (preparedFacts.some(({ stored, prepared }) => matches(stored, prepared))) return { status: "unknown" };
       } else if (!action) {
         const visibility = await (memoryVisibility ??= readVisibility(query, owner, hashSessionKey));
-        if ((await visibility.check([entry]))[0].hidden || (link.revision < entry.memory.revision &&
+        if ((memoryHidden.get(link.id) ?? (await visibility.check([entry]))[0].hidden) || (link.revision < entry.memory.revision &&
             policy.some(({ fact }) => fact.kind === "text" && fact.origin === "forget" &&
               fact.sourceMemory?.id === link.id && fact.sourceMemory.createdAtMs === entry.memory.createdAtMs))) {
           return { status: "suppressed" };
@@ -349,7 +415,7 @@ export function createCardVisibility({
       });
     }
 
-    return { input, visible, stored, check, withheld, memory, correction, erasedMemoryText };
+    return { input, visible, stored, check, withheld, memory, correction, erasedMemoryText, prime };
   }
 
   return reader;

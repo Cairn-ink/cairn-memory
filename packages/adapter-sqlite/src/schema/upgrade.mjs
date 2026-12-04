@@ -10,7 +10,17 @@ import { assertServingFilename } from "../migrate/guard.mjs";
 import { reserveSqliteFile } from "../uow.mjs";
 import { DOCUMENT_CARD_VECTOR_SCHEMA } from "./document-cards.mjs";
 import { SQLITE_APPLICATION_ID, SQLITE_PHYSICAL_VERSION } from "./layout.mjs";
-import { classifyStore, previousVersion } from "./open.mjs";
+import { cardVectorVersion, classifyStore, vectorlessVersion } from "./open.mjs";
+import { legacyTopicTitleCardSources, TOPIC_TITLE_CARD_PROVENANCE_SCHEMA } from "./placement-relations.mjs";
+
+const steps = new Map([
+  [vectorlessVersion, { to: cardVectorVersion, apply: (/** @type {DatabaseSync} */ db) => db.exec(DOCUMENT_CARD_VECTOR_SCHEMA) }],
+  [cardVectorVersion, { to: SQLITE_PHYSICAL_VERSION, apply: (/** @type {DatabaseSync} */ db) => {
+    db.exec(TOPIC_TITLE_CARD_PROVENANCE_SCHEMA);
+    db.prepare(`INSERT INTO cairn_topic_title_card_provenance (owner_id, namespace_key, topic_id, card_sources)
+      SELECT owner_id, namespace_key, id, ? FROM cairn_topics`).run(legacyTopicTitleCardSources());
+  } }],
+]);
 
 const dbName = "store.sqlite";
 const proofName = "proof.json";
@@ -50,7 +60,7 @@ function backupLocation(path) {
 /** @param {DatabaseSync} db */
 function storeIdentity(db) {
   const version = db.prepare("PRAGMA user_version").get()?.user_version;
-  if ((version !== previousVersion && version !== SQLITE_PHYSICAL_VERSION) ||
+  if ((typeof version !== "number" || (!steps.has(version) && version !== SQLITE_PHYSICAL_VERSION)) ||
       db.prepare("PRAGMA application_id").get()?.application_id !== SQLITE_APPLICATION_ID) {
     return refuse("sqlite_upgrade_unknown_version");
   }
@@ -58,14 +68,14 @@ function storeIdentity(db) {
   return { version, storeId: String(db.prepare("SELECT store_id FROM cairn_store").get()?.store_id) };
 }
 
-/** @param {DatabaseSync} db */
-function checkedCopy(db) {
-  if (db.prepare("PRAGMA user_version").get()?.user_version !== previousVersion ||
+/** @param {DatabaseSync} db @param {number} from */
+function checkedCopy(db, from) {
+  if (db.prepare("PRAGMA user_version").get()?.user_version !== from ||
       db.prepare("PRAGMA application_id").get()?.application_id !== SQLITE_APPLICATION_ID) {
     return refuse("sqlite_upgrade_backup_mismatch");
   }
   const { version, storeId } = storeIdentity(db);
-  if (version !== previousVersion || db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "delete" ||
+  if (version !== from || db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "delete" ||
       db.prepare("PRAGMA integrity_check(1)").get()?.integrity_check !== "ok") {
     return refuse("sqlite_upgrade_backup_mismatch");
   }
@@ -125,7 +135,7 @@ export function verifySqliteUpgradeBackup({ backupDirectory, expectedStoreId }) 
     if (proofFile.status === "partial") return refuse("sqlite_upgrade_backup_partial");
     if (proofFile.status === "invalid") return refuse("sqlite_upgrade_backup_mismatch");
     const proof = /** @type {Proof} */ (JSON.parse(proofFile.text));
-    if (proof?.format !== proofFormat || proof.from !== previousVersion || proof.to !== SQLITE_PHYSICAL_VERSION ||
+    if (proof?.format !== proofFormat || steps.get(proof.from)?.to !== proof.to ||
         typeof proof.storeId !== "string" || !proof.storeId || Object.keys(proof).length !== 6 ||
         typeof proof.logicalDigest !== "string" || !digestPattern.test(proof.logicalDigest) ||
         typeof proof.byteDigest !== "string" || !digestPattern.test(proof.byteDigest)) {
@@ -135,7 +145,7 @@ export function verifySqliteUpgradeBackup({ backupDirectory, expectedStoreId }) 
     if (byteDigest(file.path) !== proof.byteDigest) return refuse("sqlite_upgrade_backup_mismatch");
     const db = sqliteReader(file.path);
     try {
-      const copy = checkedCopy(db);
+      const copy = checkedCopy(db, proof.from);
       if (copy.storeId !== proof.storeId || copy.logicalDigest !== proof.logicalDigest) {
         return refuse("sqlite_upgrade_backup_mismatch");
       }
@@ -153,9 +163,9 @@ export function verifySqliteUpgradeBackup({ backupDirectory, expectedStoreId }) 
 }
 
 /** @param {DatabaseSync} source @param {ReturnType<typeof backupLocation>} destination
- * @param {string} storeId @param {string} logicalDigest
+ * @param {string} storeId @param {string} logicalDigest @param {number} from @param {number} to
  */
-function publishBackup(source, destination, storeId, logicalDigest) {
+function publishBackup(source, destination, storeId, logicalDigest, from, to) {
   return publishStagedBackup(destination, stagePrefix, async stage => {
     const copyPath = join(stage, dbName);
     new DatabaseSync(copyPath).close();
@@ -165,21 +175,21 @@ function publishBackup(source, destination, storeId, logicalDigest) {
     const db = new DatabaseSync(copyPath);
     try {
       db.exec("PRAGMA trusted_schema = OFF; PRAGMA journal_mode = DELETE; BEGIN");
-      const copy = checkedCopy(db);
+      const copy = checkedCopy(db, from);
       if (copy.storeId !== storeId || copy.logicalDigest !== logicalDigest) refuse("sqlite_upgrade_backup_mismatch");
     } finally {
       db.close();
     }
     const file = pinColdFile(copyPath);
-    const proof = { format: proofFormat, from: previousVersion, to: SQLITE_PHYSICAL_VERSION,
+    const proof = { format: proofFormat, from, to,
       storeId, logicalDigest, byteDigest: byteDigest(copyPath, true) };
     file.check();
     writeBackupProof(join(stage, proofName), proof);
   });
 }
 
-/** @param {string} path @param {string} storeId @param {string} logicalDigest */
-function upgradeStore(path, storeId, logicalDigest) {
+/** @param {string} path @param {string} storeId @param {string} logicalDigest @param {number} from */
+function upgradeStore(path, storeId, logicalDigest, from) {
   const uri = pathToFileURL(path);
   uri.searchParams.set("mode", "rw");
   const db = new DatabaseSync(uri.href);
@@ -187,10 +197,13 @@ function upgradeStore(path, storeId, logicalDigest) {
     db.exec("PRAGMA trusted_schema = OFF; PRAGMA cache_spill = OFF; BEGIN IMMEDIATE");
     const identity = storeIdentity(db);
     if (identity.storeId !== storeId) refuse("sqlite_upgrade_foreign_store");
-    if (identity.version !== previousVersion || contentSafetyInventory(db) !== logicalDigest) {
+    const step = steps.get(from);
+    if (!step || identity.version !== from || contentSafetyInventory(db) !== logicalDigest) {
       refuse("sqlite_upgrade_backup_mismatch");
     }
-    db.exec(DOCUMENT_CARD_VECTOR_SCHEMA + `PRAGMA user_version = ${SQLITE_PHYSICAL_VERSION}`);
+    step.apply(db);
+    db.exec(`PRAGMA user_version = ${step.to}`);
+    classifyStore(db);
     db.exec("COMMIT");
   } finally {
     try { if (db.isTransaction) db.exec("ROLLBACK"); }
@@ -222,13 +235,16 @@ export async function upgradeSqliteStore({ path, backupDirectory, expectedStoreI
         if (storeId !== expectedStoreId) return refuse("sqlite_upgrade_foreign_store");
         const destination = backupLocation(backupDirectory);
         if (version === SQLITE_PHYSICAL_VERSION || entry(destination.path)) {
-          verifySqliteUpgradeBackup({ backupDirectory, expectedStoreId });
-          if (version === previousVersion) return refuse("sqlite_upgrade_backup_exists");
+          const proof = verifySqliteUpgradeBackup({ backupDirectory, expectedStoreId });
+          if (proof.from === version) return refuse("sqlite_upgrade_backup_exists");
+          if (proof.to !== version) return refuse("sqlite_upgrade_backup_mismatch");
           return { from: version, to: version };
         }
 
+        const step = steps.get(version);
+        if (!step) return refuse("sqlite_upgrade_unknown_version");
         const logicalDigest = contentSafetyInventory(source);
-        await publishBackup(source, destination, storeId, logicalDigest);
+        await publishBackup(source, destination, storeId, logicalDigest, version, step.to);
         const current = entry(canonical);
         if (current?.nlink !== 1n || current.dev !== sourceFile.dev || current.ino !== sourceFile.ino) {
           return refuse("sqlite_upgrade_unsafe_path");
@@ -239,8 +255,8 @@ export async function upgradeSqliteStore({ path, backupDirectory, expectedStoreI
           source.close();
           source = undefined;
         }
-        upgradeStore(canonical, storeId, logicalDigest);
-        return { from: previousVersion, to: SQLITE_PHYSICAL_VERSION, backupDirectory };
+        upgradeStore(canonical, storeId, logicalDigest, version);
+        return { from: version, to: step.to, backupDirectory };
       } finally {
         source?.close();
       }

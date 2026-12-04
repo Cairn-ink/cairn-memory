@@ -10,7 +10,7 @@ import { CONTEXT_READ_TABLES, installContextReadSchema } from "./context-read.mj
 import { DOCUMENT_CARD_TABLES, DOCUMENT_CARD_VECTOR_TABLE } from "./document-cards.mjs";
 import { INSPECT_TABLES, installInspectSchema } from "./inspect.mjs";
 import { INITIALIZE_STORE, SQLITE_APPLICATION_ID, SQLITE_PHYSICAL_VERSION, STORAGE_SCHEMA } from "./layout.mjs";
-import { PLACEMENT_RELATION_TABLES } from "./placement-relations.mjs";
+import { PLACEMENT_RELATION_TABLES, TOPIC_TITLE_CARD_PROVENANCE_TABLE } from "./placement-relations.mjs";
 
 /** @typedef {Pick<DatabaseSync, "prepare">} Reader */
 
@@ -21,7 +21,8 @@ const layoutTables = [
   "cairn_raw_messages", "cairn_raw_fences", "cairn_raw_anchors",
   "cairn_migrated_raw_privacy", "cairn_migrated_safety", "cairn_migrated_raw_maps",
 ];
-export const previousVersion = 9;
+export const vectorlessVersion = 9;
+export const cardVectorVersion = 10;
 
 /** @param {Reader} db */
 function readStoreIdentity(db) {
@@ -43,13 +44,14 @@ export function classifyStore(db) {
   const version = db.prepare("PRAGMA user_version").get()?.user_version;
   if (db.prepare("PRAGMA encoding").get()?.encoding !== "UTF-8") throw new CoreError("storage_error");
   if (app === 0 && version === 0 && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) return null;
-  if (app !== SQLITE_APPLICATION_ID || (version !== SQLITE_PHYSICAL_VERSION && version !== previousVersion)) {
+  if (app !== SQLITE_APPLICATION_ID || (version !== SQLITE_PHYSICAL_VERSION && version !== cardVectorVersion && version !== vectorlessVersion)) {
     throw new CoreError("storage_error");
   }
   const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all();
   const migrated = tables.some(table => table.name === "cairn_migration");
   const expected = [...layoutTables, ...INSPECT_TABLES, ...CONTEXT_READ_TABLES, ...PLACEMENT_RELATION_TABLES,
-    ...DOCUMENT_CARD_TABLES.filter(name => version !== previousVersion || name !== DOCUMENT_CARD_VECTOR_TABLE),
+    ...DOCUMENT_CARD_TABLES.filter(name => version !== vectorlessVersion || name !== DOCUMENT_CARD_VECTOR_TABLE),
+    ...(version === SQLITE_PHYSICAL_VERSION ? [TOPIC_TITLE_CARD_PROVENANCE_TABLE] : []),
     ...(migrated ? ["cairn_migration"] : [])];
   if (tables.length !== expected.length || !expected.every(name => tables.some(table => table.name === name))) {
     throw new CoreError("storage_error");
@@ -109,7 +111,7 @@ export async function openStorage(filename) {
         if (existing) {
           const { version, migrated, ...identity } = existing;
           if (migrated) repairMigratedReceiptDenials(db);
-          return { ...identity, supportsCardVectors: version === SQLITE_PHYSICAL_VERSION };
+          return { ...identity, supportsCardVectors: version !== vectorlessVersion };
         }
         db.exec(STORAGE_SCHEMA + INITIALIZE_STORE);
         const cursorSecret = installInspectSchema(db);

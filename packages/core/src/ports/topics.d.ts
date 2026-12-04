@@ -70,10 +70,12 @@ export interface TopicTitleSource {
   revision: Revision;
 }
 
+export type TopicTitleCardSource = { cardId: string; contentHash: string };
+
 export interface TopicRegroupSnapshot {
   indexRevision: Revision;
-  topics: Array<Omit<Topic, "level"> & { members: number; titleSources: TopicTitleSource[] }>;
-  islands: Array<Pick<Topic, "id" | "title"> & { topicIds: string[]; titleSources: TopicTitleSource[] }>;
+  topics: Array<Omit<Topic, "level"> & { members: number; titleSources: TopicTitleSource[]; cardSources?: TopicTitleCardSource[] }>;
+  islands: Array<Pick<Topic, "id" | "title"> & { topicIds: string[]; titleSources: TopicTitleSource[]; cardSources?: TopicTitleCardSource[] }>;
 }
 
 export interface TopicRegroupIslandName {
