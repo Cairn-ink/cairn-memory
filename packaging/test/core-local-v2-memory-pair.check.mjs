@@ -71,30 +71,44 @@ for (const [version, consent] of [[9, 2], [10, 2], [9, 1]]) {
       if (version === 9 && consent === 2) {
         let cardProbes = 0;
         storage.contextRead.cardVectorsStored = async () => { cardProbes++; return false; };
-        for (const name of tools) await lookup(service, name, ['memory', 'card']);
-        assert.deepEqual(posts, [], 'an empty store does not send a query');
         t.after(() => assert.equal(cardProbes, 0));
       }
+      if (consent === 2) await t.test('empty store', async () => {
+        for (const name of tools) {
+          const { items } = await lookup(service, name, ['memory', 'card']);
+          assert.deepEqual(items, [], name);
+          assert.equal(posts.length, 0, name);
+        }
+      });
 
       const text = 'A seabird dives for fish.';
+      const body = 'An observation from the coast.';
+      const card = {
+        scope, id: 'notes', title: 'Field notes', body, contentHash: sha256(body), origin: 'manual',
+        date: null, sourceMessage: null, sourceMemories: [], sentences: [], stale: [],
+      };
       await storage.uow.run(scope.owner, { pauseLock: true }, async tx => {
         await storage.memories.insert(tx, scope, {
           text, textHash: 'sha256:' + sha256(text.toLowerCase()), kind: 'fact', origin: 'explicit', confidence: 1,
           source: { kind: 'import', client: null, sessionId: null }, embedding: { model, vector: coordinates },
         }, [], 1);
-        const body = 'An observation from the coast.';
-        await storage.documentCards.put(tx, scope, {
-          scope, id: 'notes', title: 'Field notes', body, contentHash: sha256(body), origin: 'manual',
-          date: null, sourceMessage: null, sourceMemories: [], sentences: [], stale: [],
-        }, cardVectors ? { model, vector: Float32Array.from(coordinates) } : undefined);
+        await storage.documentCards.put(tx, scope, card);
       });
+
+      await t.test('card-only request without a stored card vector', async () => {
+        const offset = posts.length;
+        for (const name of tools) {
+          await lookup(service, name, ['card']);
+          assert.equal(posts.length, offset, name);
+        }
+      });
+      if (cardVectors) {
+        await storage.uow.run(scope.owner, { pauseLock: true }, tx =>
+          storage.documentCards.put(tx, scope, card, { model, vector: Float32Array.from(coordinates) }));
+      }
 
       for (const name of tools) await t.test(name, async () => {
         const offset = posts.length;
-        if (version === 9) {
-          await lookup(service, name, ['card']);
-          assert.deepEqual(posts.slice(offset), [], 'a card-only query sends nothing');
-        }
         const { candidates, items } = await lookup(service, name, ['memory', 'card']);
         if (consent === 1) {
           assert.equal(candidates.trace.effective, 'lexical');
