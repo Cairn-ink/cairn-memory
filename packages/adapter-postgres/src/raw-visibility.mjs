@@ -21,7 +21,7 @@ import { signFilteredShingles } from "./raw-text-fingerprints.mjs";
  *   fingerprintKeys?: (owner: string) => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>
  * }} RawReadOptions */
 /** @typedef {Pick<RawReadOptions, "fingerprintKeys" | "hashSessionKey"> & {
- *   throwOnKeyFailure?: boolean | "retryable",
+ *   throwOnKeyFailure?: boolean | "forget",
  *   scanFingerprints?: RawScanFingerprints,
  *   verifyGrams?: (keys: readonly FingerprintKey[]) => Promise<ReadonlySet<string> | undefined>,
  * }} RawFactVerdictOptions */
@@ -146,9 +146,9 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
           if (exact === true) return "withheld";
           const key = rowShingles ? activeKeys.find(({ id }) => id === fact.text.keyId) : undefined;
           // A fact with only keyed digests cannot even reach a comparable exact verdict without its signer.
-          if (rowShingles && !key && throwOnKeyFailure === "retryable" && !positiveOnly && !recover) {
+          if (rowShingles && !key && throwOnKeyFailure === "forget" && !positiveOnly && !recover) {
             missingSigner = true;
-            throw new CoreError("fingerprint_unavailable");
+            throw new CoreError("forget_key_unavailable");
           }
           if (!recover && exact === "ineligible") return "unavailable";
           if (!rowShingles) continue;
@@ -192,8 +192,9 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
       return result;
     } catch (error) {
       if (!positiveOnly) {
-        if (throwOnKeyFailure === "retryable" && (readingKeys || missingSigner)) {
-          throw new CoreError("fingerprint_unavailable");
+        if (throwOnKeyFailure === "forget") {
+          if (missingSigner) throw error;
+          if (readingKeys) throw new CoreError("forget_key_unavailable");
         }
         if (throwOnKeyFailure === true &&
             (readingKeys || (isCoreError(error) && error.code === "fingerprint_unavailable"))) throw error;

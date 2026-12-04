@@ -93,7 +93,7 @@ async function writeFact(tx, fact, incarnation, options, forgetText) {
       // The live keyed forget can be retried by its caller when the owner's signer is unavailable.
       await denyWithheldRawText(query, { owner, namespace: stored.fact.namespace ?? null },
         [{ fact: stored.fact, factId, incarnation, epoch, createdAtMs }],
-        { ...options, throwOnKeyFailure: forgetTexts ? "retryable" : undefined }, undefined, forgetTexts, fingerprints);
+        { ...options, throwOnKeyFailure: forgetTexts ? "forget" : undefined }, undefined, forgetTexts, fingerprints);
     }
     return { factId, epoch, createdAtMs, created: true };
   });

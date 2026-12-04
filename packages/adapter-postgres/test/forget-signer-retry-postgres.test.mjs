@@ -84,6 +84,11 @@ function denial(messageId) {
   };
 }
 
+test("Fingerprint unavailability remains non-retryable", () => {
+  const { kind, retryable } = new CoreError("fingerprint_unavailable");
+  assert.deepEqual({ kind, retryable }, { kind: "unavailable", retryable: false });
+});
+
 for (const [reason, fail] of [
   ["missing", () => []],
   ["lookup throws", () => { throw new Error("Fixture signer lookup failure"); }],
@@ -98,7 +103,7 @@ for (const [reason, fail] of [
 
     await assert.rejects(f.forget, error => {
       assert.ok(error instanceof CoreError);
-      assert.equal(error.code, "fingerprint_unavailable");
+      assert.equal(error.code, "forget_key_unavailable");
       assert.equal(error.kind, "retryable");
       assert.equal(error.retryable, true);
       return true;
@@ -130,7 +135,7 @@ test("Postgres forget can retry a missing signer for a fact with only keyed dige
   await f.addRaw("control", control);
   const before = await f.snapshot();
 
-  await assert.rejects(f.forget, { code: "fingerprint_unavailable", retryable: true });
+  await assert.rejects(f.forget, { code: "forget_key_unavailable", kind: "retryable", retryable: true });
   assert.deepEqual(await f.snapshot(), before);
   ready = true;
   assert.equal((await f.forget()).status, "forgotten");
