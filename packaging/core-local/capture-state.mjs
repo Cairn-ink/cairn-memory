@@ -102,6 +102,23 @@ export function validateCursor(value, identity, client) {
   }
   return cursor;
 }
+// Blocks that older workers persisted for a whole session and that this worker
+// re-evaluates once. The record_limit file name and label are shared with the
+// legacy engine's worker; keep them byte-identical.
+const clearOnceBlocks = new Map([
+  ['record_limit', { suffix: '.record-limit-block', label: 'record-limit-block' }],
+  ['source_unavailable', { suffix: '.source-unavailable-block', label: 'source-unavailable-block' }],
+]);
+export const clearsOnce = reason => clearOnceBlocks.has(reason);
+const blockMarkerPath = (identity, reason) => join(identity.directory, identity.sessionKey + clearOnceBlocks.get(reason).suffix);
+const blockPosition = (identity, cursor, reason) => keyed(identity.key, clearOnceBlocks.get(reason).label,
+  [cursor.source.identity, cursor.source.anchor.commitment, cursor.offset, cursor.rearmRevision ?? 0]).digest('hex');
+
+export async function markClearOnceBlock(identity, cursor, reason) {
+  // Publish this before the block so future readers know this worker checked it.
+  await privateWrite(blockMarkerPath(identity, reason), blockPosition(identity, cursor, reason));
+}
+
 export async function readSession(identity, client, rearming = false) {
   try {
     const claimText = await privateRead(identity.claimPath,{ missing:true }), cursorText = await privateRead(identity.cursorPath,{ missing:true });
@@ -111,7 +128,17 @@ export async function readSession(identity, client, rearming = false) {
     if (claim.version !== 'local-raw-claim-v1' || claim.sessionKey !== identity.sessionKey ||
         claim.wireSessionId !== identity.wireSessionId || claim.keyCommitment !== identity.keyCommitment) fault('state_invalid');
     const cursor = validateCursor(JSON.parse(cursorText),identity,client);
-    if (!rearming) await assertSessionRearm(identity,cursor);
+    if (!rearming) {
+      await assertSessionRearm(identity,cursor);
+      // Old workers store any attempted dispatch as a blocked pending entry.
+      // A prepared entry has no recorded dispatch to reconcile.
+      const reason = cursor.blockedReason;
+      if (clearsOnce(reason) && (!cursor.pending || cursor.pending.state === 'prepared') &&
+          await privateRead(blockMarkerPath(identity, reason), { missing: true }) !== blockPosition(identity, cursor, reason)) {
+        cursor.blockedReason = null;
+        await writeCursor(identity,cursor);
+      }
+    }
     return cursor;
   } catch (error) { if (['authority_changed','codex_boundary_required'].includes(error.reason)) throw error; fault('state_invalid'); }
 }
@@ -119,6 +146,24 @@ export async function writeCursor(identity, cursor) {
   const text = JSON.stringify(cursor);
   if (Buffer.byteLength(text) >= 65536) fault('state_invalid');
   await privateWrite(identity.cursorPath,text);
+}
+export async function noteRecordLimitSkip(identity, cursor, end) {
+  const path = join(identity.directory, identity.sessionKey + '.record-limit.json');
+  const text = await privateRead(path, { missing: true }).catch(error => {
+    if (error.message !== 'state_too_large') throw error;
+  });
+  let previous;
+  if (text !== undefined) {
+    try { previous = JSON.parse(text); }
+    catch { /* A corrupt diagnostic starts this session's count over. */ }
+  }
+  const sourceIdentity = cursor.source.identity, rearmRevision = cursor.rearmRevision ?? 0;
+  const sameSource = previous?.sourceIdentity === sourceIdentity && previous.rearmRevision === rearmRevision;
+  const count = sameSource && integer(previous.skippedOverLimitRecords, 1) && integer(previous.throughOffset, 1)
+    ? previous.skippedOverLimitRecords - Number(previous.throughOffset > cursor.offset) : 0;
+  // Publish before the cursor. If its write was interrupted, replace the
+  // uncommitted increment on replay instead of counting the record twice.
+  await privateWrite(path, JSON.stringify({ skippedOverLimitRecords: count + 1, throughOffset: end, sourceIdentity, rearmRevision }) + '\n');
 }
 export async function initializeSession(identity, cursor) {
   await privateWrite(identity.claimPath,JSON.stringify({ version:'local-raw-claim-v1',sessionKey:identity.sessionKey,
