@@ -302,7 +302,7 @@ async function setup(t, profile) {
   const read = work => run(owner, { readOnly: true }, work);
   const write = work => run(owner, { pauseLock: true }, work);
   const put = (value, vector) => write(tx => store.put(tx, scope, value, vector));
-  const factStore = createPostgresSuppressionStore({ hashSessionKey });
+  const factStore = createPostgresSuppressionStore({ hashSessionKey, fingerprintKeys: () => key ? [key] : [] });
   const fact = (tx, value) => factStore.writeFact(tx, { ...scope, origin: "forget", actionId: "forget", ...value },
     digest(factIncarnationBody({ ...scope, origin: "forget", actionId: "forget", ...value })));
   const revision = async () => Number((await pool.query(

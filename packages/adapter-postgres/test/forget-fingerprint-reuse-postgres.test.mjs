@@ -168,5 +168,5 @@ test("forget reuses fingerprints while purging the current Raw and ledger eviden
   const { listRaw } = createPostgresRawReads(options);
   const { items } = await uow.run(scope.owner, { readOnly: true },
     tx => listRaw(tx, { owner: scope.owner, namespaces: [null] }, { cursor: null, limit: 10 }));
-  assert.deepEqual(items.map(({ messageId }) => messageId).sort(), ["replace", "visible"]);
+  assert.deepEqual(items.map(({ messageId }) => messageId).sort(), ["visible"]);
 });

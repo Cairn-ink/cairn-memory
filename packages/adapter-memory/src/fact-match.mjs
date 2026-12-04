@@ -1,6 +1,6 @@
 import { CoreError, factBlocksIncoming, factHidesRow, hasLegacyPassageDigest, PRIVACY_REDACTION_VERSIONS, withholdsAnyPassage } from "@cairn-ink/core";
 import { requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
-import { receiptAddressKey } from "./receipt-read-safety.mjs";
+import { hasForgottenSource } from "./receipt-read-safety.mjs";
 import { isPlaceholderReceipt, readEmbedding, snapshotArray } from "./validation.mjs";
 
 /** @import { FactMatchIncoming, FactMatchPolicy, FactMatchRow, StoredFact, SuppressionFact, TextDigest, TextFact } from "@cairn-ink/core" */
@@ -196,7 +196,7 @@ export function createFactMatcher(vectorSuppression, hashSessionKey, sessionRefs
       /** @param {Entry} entry */
       hides(entry) {
         if (forgottenSources?.size && entry.receipts.some(receipt =>
-          forgottenSources.has(receiptAddressKey(scope.namespace, receipt)))) return true;
+          hasForgottenSource(forgottenSources, scope.namespace, receipt))) return true;
         return scoped.length > 0 && scoped.some(rowMatcher(entry));
       },
 
