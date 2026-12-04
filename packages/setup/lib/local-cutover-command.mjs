@@ -24,6 +24,15 @@ export const cutoverActions = Object.freeze({
   '--abort': 'abort',
 });
 
+function writeCutoverState(state, { write, t }) {
+  write.literal(lines[state]);
+  if (state === 'verified') {
+    write.literal('npx @cairn-ink/memory local-cutover --confirm');
+    write(t('local_cutover_abort_before_confirm'));
+    write.literal('npx @cairn-ink/memory local-cutover --abort');
+  }
+}
+
 async function installedCutoverState(root, descriptor) {
   const { migration } = descriptor;
   if (!migration?.cutover) return null;
@@ -187,7 +196,7 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
     }
   }
   if (retryPrepare && current.state === 'verified' && !await checkSetupProvider(root, descriptor, context, requestModel, { pending: true })) return 2;
-  write.literal(lines[current.state]);
+  writeCutoverState(current.state, context);
   if (current.state !== 'active') return current.state === 'paused' ? 2 : 0;
   // The engine serves MCP in-process when injected Node or loader settings
   // would otherwise reach the shared daemon (daemon-entry.mjs daemonSkipped).
@@ -246,7 +255,7 @@ export async function runInstalledCutover(action, context, { requestModel = fals
           }
         },
       }) });
-    write.literal(lines[result.state]);
+    writeCutoverState(result.state, context);
     return 0;
   } catch (error) {
     if (error.key === 'cutover_timeless_raw') {
