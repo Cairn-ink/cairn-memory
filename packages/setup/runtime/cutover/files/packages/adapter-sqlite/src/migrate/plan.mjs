@@ -96,6 +96,10 @@ export function planMigration(source) {
     state.denials++;
     return [...keys, row.fingerprint];
   });
+  const forgottenReceiptAddresses = source.forgottenReceiptAddresses.flatMap(row => {
+    const keys = scopeKey(fromNamespace(row));
+    return byScope.get(JSON.stringify(keys))?.has(row.fingerprint) ? [] : [[...keys, row.fingerprint]];
+  });
   for (const row of namespaceEpochs) {
     const { owner } = fromNamespace(row);
     const state = ownerState(owner);
@@ -187,7 +191,7 @@ export function planMigration(source) {
     else ledger.invalidated++;
   }
   return {
-    memoryRows, receiptRows, markers, epochs: ownerEpochs, pause, revisions, withheldReceipts,
+    memoryRows, receiptRows, markers, epochs: ownerEpochs, pause, revisions, withheldReceipts, forgottenReceiptAddresses,
     anchors, closed: [...closed.values()], ledger, safety,
     evidence: encodeEvidence({ history: [], namespaceEpochs, episodeControls, consent, rawControls, scopedCaptureControls: true, withheldReceipts,
       ...(source.placement.topics.length || source.placement.conflicts.length || source.placement.completed.length ||

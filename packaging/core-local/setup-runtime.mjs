@@ -12,6 +12,7 @@ const entryList = 'packages/setup/lib/local-cutover-runtime.mjs';
 const pathPattern = /^(?:[\w-][\w.-]*\/)*[\w-][\w.-]*$/u;
 const domain = /^(?:packages\/(?:adapter-sqlite|core)\/src\/|core\/|adapters\/(?:mcp|local)\/|integrations\/client\/|packaging\/core-local\/)/u;
 const core = 'packages/core/src/index.mjs';
+const firstParty = new Map([['@cairn-ink/core', core], ['@cairn-ink/core/routing', 'packages/core/src/routing/index.mjs']]);
 const manifestName = 'migration-manifest.json';
 const json = value => JSON.stringify(value, null, 2) + '\n';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -75,13 +76,13 @@ function deriveMigration(root, entries) {
         edges.add(specifier);
         return;
       }
-      const target = specifier === '@cairn-ink/core' ? core
-        : specifier.startsWith('.') ? posix.join(posix.dirname(file), specifier) : null;
+      const target = firstParty.get(specifier) ??
+        (specifier.startsWith('.') ? posix.join(posix.dirname(file), specifier) : null);
       if (!target) throw new Error(`external_setup_migration_import: ${file} -> ${specifier}`);
       edges.add(target);
       pending.push(target);
-      if (specifier === '@cairn-ink/core') {
-        const relative = posix.relative(posix.dirname(file), core);
+      if (firstParty.has(specifier)) {
+        const relative = posix.relative(posix.dirname(file), target);
         rewrites.push({ ...node.source, specifier: relative.startsWith('.') ? relative : './' + relative });
       }
     });

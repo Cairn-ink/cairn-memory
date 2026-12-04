@@ -21,7 +21,7 @@ import { signFilteredShingles } from "./raw-text-fingerprints.mjs";
  *   fingerprintKeys?: (owner: string) => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>
  * }} RawReadOptions */
 /** @typedef {Pick<RawReadOptions, "fingerprintKeys" | "hashSessionKey"> & {
- *   throwOnKeyFailure?: boolean,
+ *   throwOnKeyFailure?: boolean | "forget",
  *   scanFingerprints?: RawScanFingerprints,
  *   verifyGrams?: (keys: readonly FingerprintKey[]) => Promise<ReadonlySet<string> | undefined>,
  * }} RawFactVerdictOptions */
@@ -89,6 +89,7 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
       client, sessionId, occurredAtMs: occurredAtMs === null ? null : Math.floor(occurredAtMs),
     }, sessionKeyHash: "", messageKey: messageId, startUtf16: 0, endUtf16: content.length };
     let readingKeys = false;
+    let missingSigner = false;
     try {
       if (spans) row.sessionKeyHash = hashSessionKey?.(client, sessionId) ?? "";
       const matchOther = preparedOther.length ? prepareTrustedRowMatcher(row, policy) : undefined;
@@ -143,12 +144,17 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
           // Exact matches take precedence, and a store with no shingle evidence keeps its digest policy.
           const exact = matchExact(prepared);
           if (exact === true) return "withheld";
+          const key = rowShingles ? activeKeys.find(({ id }) => id === fact.text.keyId) : undefined;
+          // A fact with only keyed digests cannot even reach a comparable exact verdict without its signer.
+          if (rowShingles && !key && throwOnKeyFailure === "forget" && !positiveOnly && !recover) {
+            missingSigner = true;
+            throw new CoreError("forget_key_unavailable");
+          }
           if (!recover && exact === "ineligible") return "unavailable";
           if (!rowShingles) continue;
-          const key = activeKeys.find(({ id }) => id === fact.text.keyId);
           if (!key) {
             if (recover) continue;
-            if (throwOnKeyFailure && !positiveOnly) throw new CoreError("fingerprint_unavailable");
+            if (throwOnKeyFailure === true && !positiveOnly) throw new CoreError("fingerprint_unavailable");
             return "unavailable";
           }
           let values = shingles.get(key.id);
@@ -185,8 +191,14 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
       }
       return result;
     } catch (error) {
-      if (throwOnKeyFailure && !positiveOnly &&
-          (readingKeys || (isCoreError(error) && error.code === "fingerprint_unavailable"))) throw error;
+      if (!positiveOnly) {
+        if (throwOnKeyFailure === "forget") {
+          if (missingSigner) throw error;
+          if (readingKeys) throw new CoreError("forget_key_unavailable");
+        }
+        if (throwOnKeyFailure === true &&
+            (readingKeys || (isCoreError(error) && error.code === "fingerprint_unavailable"))) throw error;
+      }
       return "unavailable";
     }
   };

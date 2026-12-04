@@ -28,7 +28,7 @@ import { createRawFactVerdict } from "./raw-visibility.mjs";
 /** @typedef {Session & {messageId: string}} MessageAddress */
 /** @typedef {Pick<RawOptions, "fingerprintKeys"> & {forgetTexts?: ForgetFactTexts,
  *   scanFingerprints?: RawScanFingerprints}} FactOptions */
-/** @typedef {Pick<import("./raw-visibility.mjs").RawReadOptions, "fingerprintKeys">} ReadKeys */
+/** @typedef {Pick<RawFactVerdictOptions, "fingerprintKeys" | "throwOnKeyFailure">} ReadKeys */
 /** @typedef {{id: string, content: string, occurred_at?: string, normalized_empty?: true,
  *   legacy_fingerprint?: {text_hmac: string, key_id: string, shingles: string[]}, document_ill_formed?: true}} LedgerMessage */
 /** @typedef {(message: LedgerMessage) => Promise<boolean>} LedgerMatch */

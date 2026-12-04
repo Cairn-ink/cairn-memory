@@ -13,7 +13,7 @@ export type ErrorCode =
   | "fingerprint_unavailable" | "fingerprint_key_mismatch" | "raw_lineage_unavailable"
   | "local_raw_hide_anchor_missing" | "index_unavailable" | "capability_unavailable" | "model_unavailable"
   | "host_write_hook_failed" | "commit_outcome_unknown"
-  | "storage_busy" | "storage_error" | "provider_error" | "embedding_failed"
+  | "storage_busy" | "storage_error" | "provider_error" | "forget_key_unavailable" | "embedding_failed"
   | "lineage_closure_limit" | "response_too_large" | "rate_limited"
   | "internal_error"
   | "event_payload_conflict" | "stale_admission" | "generation_conflict"
