@@ -33,6 +33,19 @@ export function forgottenReceiptAddressDenial(source) {
   return FORGOTTEN_RECEIPT_PREFIX + receiptAddressDenial(source);
 }
 
+/** @param {Pick<Receipt, "sessionId" | "messageId">} source */
+export function forgottenLogicalAddressDenial({ sessionId, messageId }) {
+  return FORGOTTEN_RECEIPT_PREFIX + "logical-address-v1:" + sha256(JSON.stringify([sessionId, messageId]));
+}
+
+/** @param {Parameters<typeof receiptAddressDenial>[0]} source */
+export function forgottenSourceAliasDenial(source) {
+  if (!source.sessionId.startsWith("mcp-save:")) return undefined;
+  return source.client === "mcp"
+    ? forgottenLogicalAddressDenial(source)
+    : forgottenReceiptAddressDenial({ ...source, client: "mcp" });
+}
+
 /** @param {string} key */
 export function receiptIdentityDenial(key) {
   return "read-receipt-identity-v1:" + key;

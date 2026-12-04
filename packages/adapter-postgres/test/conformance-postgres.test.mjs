@@ -756,7 +756,7 @@ test("Postgres keyed topic cards withhold an HMAC-only forgotten source without 
   const fact = { ...scope, kind: "text", mode: "exact", origin: "forget", actionId: "forget-card-body",
     text: { digests: [digest], keyId: key.id } };
   const incarnation = createHash("sha256").update(factIncarnationBody(fact)).digest("hex");
-  const facts = createPostgresSuppressionStore();
+  const facts = createPostgresSuppressionStore({ fingerprintKeys: requestedOwner => requestedOwner === owner ? [key] : [] });
   assert.equal((await write(tx => facts.writeFact(tx, fact, incarnation))).created, true);
   await read(async tx => {
     const [input] = await documentCards.visibilityInputs(tx, scope,
