@@ -6,6 +6,7 @@ import { openMemoryCore } from '../../core/contract.mjs';
 import { createOpenAIModel } from './index.mjs';
 import { schemas, schemasFor } from './schemas.mjs';
 import { DEFAULT_MODEL, modelProfile } from './profiles.mjs';
+import { consolidationSchema } from './consolidate-schema.mjs';
 
 export const LIVE_MODEL = DEFAULT_MODEL;
 export const REQUEST_RESERVATION_USD = 0.004448;
@@ -28,8 +29,8 @@ export function matchesSeededPreference(content) {
 // This guard is a run-local conservative estimate, not a provider account limit.
 // Reservations are never refunded, including count calls and ambiguous failures.
 export function createBudgetedFetch({ budgetUsd, maxRequests = 40,
-  fetchImpl = globalThis.fetch, extractionModel = DEFAULT_MODEL } = {}) {
-  const profile = modelProfile(extractionModel);
+  fetchImpl = globalThis.fetch, extractionModel = DEFAULT_MODEL, selectModel, rankModel, classifyModel } = {}) {
+  const profile = modelProfile(extractionModel, undefined, undefined, { selectModel, rankModel, classifyModel });
   if (!Number.isFinite(budgetUsd) || budgetUsd <= 0 || budgetUsd > 5 ||
       !Number.isSafeInteger(maxRequests) || maxRequests < 1 || maxRequests > 40 ||
       typeof fetchImpl !== 'function') fail('invalid_live_configuration');
@@ -58,8 +59,9 @@ export function createBudgetedFetch({ budgetUsd, maxRequests = 40,
           options.body.length > 100000) throw 0;
       payload = JSON.parse(options.body);
       method = payload.text?.format?.name?.replace(/^cairn_/, '');
-      if (!Object.hasOwn(schemas, method)) throw 0;
-      selected = profile[method];
+      const consolidation = method === 'consolidate';
+      if (!consolidation && !Object.hasOwn(schemas, method)) throw 0;
+      selected = profile[consolidation ? 'classify' : method];
       const keys = ['model', 'instructions', 'input', 'text', 'truncation'];
       if (selected.reasoning) keys.push('reasoning');
       if (!countEndpoint) keys.push('max_output_tokens', 'store', 'stream');
@@ -71,8 +73,9 @@ export function createBudgetedFetch({ budgetUsd, maxRequests = 40,
       if (typeof inputText !== 'string' || !isDeepStrictEqual(payload.input,
         [{ role: 'user', content: [{ type: 'input_text', text: inputText }] }])) throw 0;
       const input = JSON.parse(inputText);
+      const schema = consolidation ? consolidationSchema(input) : schemasFor(method, input);
       if (!isDeepStrictEqual(payload.text, { format: { type: 'json_schema', name: `cairn_${method}`,
-        strict: true, schema: schemasFor(method, input) } })) throw 0;
+        strict: true, schema } })) throw 0;
       if (counter.countTokens(JSON.stringify({ system: payload.instructions,
         input, maxOutputTokens: 1024 })) > 6000) throw 0;
     } catch { rejection = 'request_rejected'; fail(rejection); }
@@ -148,12 +151,15 @@ export function createBudgetedFetch({ budgetUsd, maxRequests = 40,
   return Object.freeze({ fetchImpl: guarded, snapshot });
 }
 
-export async function runLiveLifecycle({ apiKey, budgetUsd, maxRequests = 40,
-  fetchImpl = globalThis.fetch } = {}) {
-  const guard = createBudgetedFetch({ budgetUsd, maxRequests, fetchImpl });
-  const model = createOpenAIModel({ apiKey, fetchImpl: guard.fetchImpl });
+export async function runLiveLifecycle({ apiKey, budgetUsd, maxRequests = 40, recallModel = LIVE_MODEL,
+  classifyModel = recallModel, fetchImpl = globalThis.fetch } = {}) {
+  const slots = { selectModel: recallModel, rankModel: recallModel, classifyModel };
+  const guard = createBudgetedFetch({ budgetUsd, maxRequests, fetchImpl, ...slots });
+  const model = createOpenAIModel({ apiKey, fetchImpl: guard.fetchImpl, ...slots });
   const started = performance.now();
-  const report = { ok: false, model: LIVE_MODEL, runtime: process.version,
+  const report = { ok: false, model: recallModel === LIVE_MODEL && classifyModel === LIVE_MODEL ? LIVE_MODEL : 'mixed',
+    ...(recallModel === LIVE_MODEL ? {} : { recallModel }),
+    ...(classifyModel === recallModel ? {} : { classifyModel }), runtime: process.version,
     fixtureVersion: fixture, databasePath: null, stages: [], elapsedMs: 0 };
   const namespace = { ownerId: 'synthetic-live-owner', scope: 'personal', projectId: null };
   const source = 'For code reviews, I prefer diagrams rather than long prose.';
