@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { assemblyClock, fixtureCount, formatAssembly } from "@cairn-ink/conformance/context-assembly";
+import { createMemoryService } from "@cairn-ink/core/service";
+import { createSqliteAdapter } from "../src/adapter.mjs";
 import { sqlitePortScope } from "../src/port-scope.mjs";
+import { openStorage } from "../src/schema/open.mjs";
 import { openSqliteUnitOfWork } from "../src/uow.mjs";
-import { scratch } from "./storage-fixtures.mjs";
+import { scratch, sha256 } from "./storage-fixtures.mjs";
 
 const owner = "owner";
 const readOnly = { readOnly: true };
@@ -69,6 +73,71 @@ test("the reader reuses the statement across transactions and sees a committed w
   assert.equal(prepares.filter(sql => sql === select).length, 1);
 });
 
+test("single SELECT and WITH statements stay reusable through ordinary reader controls", async t => {
+  const store = fixture(t);
+  const prepares = trackPrepares(t);
+  const reads = ["; /* leading trivia */ sElEcT ';' AS value; -- trailing trivia",
+    "-- leading trivia\n WiTh settings AS (SELECT query_only FROM pragma_query_only) SELECT query_only AS value FROM settings"];
+  for (let i = 0; i < 2; i++) {
+    await read(store, db => {
+      db.exec("SELECT ';'; WITH ignored AS (SELECT 1) SELECT * FROM ignored");
+      assert.equal(typeof db.prepare("PRAGMA data_version").get().data_version, "number");
+      assert.deepEqual(reads.map(sql => db.prepare(sql).get().value), [";", 1]);
+    });
+  }
+  for (const sql of reads) assert.equal(prepares.filter(text => text === sql).length, 1);
+  assert.equal(prepares.filter(sql => sql === "PRAGMA data_version").length, 2);
+});
+
+test("preparing multiple statements as one string retires the reader cache", async t => {
+  const store = fixture(t);
+  const prepares = trackPrepares(t);
+  const firstValue = db => db.prepare(select).get().value;
+  assert.equal(await read(store, firstValue), 1);
+  await read(store, db => {
+    assert.equal(db.prepare("SELECT ';' AS value; /* separator */ SELECT 2").get().value, ";");
+  });
+  assert.equal(await read(store, firstValue), 1);
+  assert.equal(await read(store, firstValue), 1);
+  assert.equal(prepares.filter(sql => sql === select).length, 3);
+});
+
+test("compact and full Context Read leave the reader cache active", async t => {
+  const file = scratch();
+  let storage;
+  t.after(async () => {
+    try { await storage?.close(); }
+    finally { file.remove(); }
+  });
+  storage = await openStorage(file.path);
+  const adapter = createSqliteAdapter(storage, { capabilities: { contextRead: true, contextRawRead: true } });
+  const scope = { owner, namespace: null };
+  const readSet = { owner, namespaces: [null], accessGenerations: [1] };
+  const text = "The sextant log records a heading.";
+  const session = { client: "fixture", sessionId: "observation" };
+  await adapter.uow.run(owner, { pauseLock: true }, async tx => {
+    await adapter.raw.importArchive(tx, scope, session, [{ id: "turn", role: "user", content: text, occurredAtMs: 10 }]);
+    await adapter.memories.insert(tx, scope, {
+      text, kind: "fact", origin: "explicit", confidence: 1, embedding: null,
+      source: { kind: "mcp", client: null, sessionId: null }, textHash: "sha256:" + sha256(text),
+    }, [{ ...session, messageId: "turn", role: "user", occurredAtMs: 10, excerpt: text }], 1);
+  });
+  const service = createMemoryService({ profile: "keyless-local", storage: adapter, clock: assemblyClock(),
+    contextReadCounter: { count: fixtureCount }, contextReadFormat: formatAssembly });
+  const prepares = trackPrepares(t);
+  const sql = "SELECT 1 AS value";
+  const cachedRead = db => db.prepare(sql).get().value;
+  assert.equal(await read(storage, cachedRead), 1);
+  for (const representation of ["memory-compact-v1", "representation-v2"]) {
+    const result = await service.readContext(readSet, {
+      query: "sextant", types: ["memory"], intent: "current", semantic: false, raw: false, representation,
+    });
+    assert.equal(result.assembly.items.length, 1);
+    assert.equal(await read(storage, cachedRead), 1);
+    assert.equal(prepares.filter(text => text === sql).length, 1);
+  }
+});
+
 test("a new reader snapshot sees columns added by the writer", async t => {
   const store = fixture(t);
   const prepares = trackPrepares(t);
@@ -127,6 +196,29 @@ test("reader statements see temp schema changes between and within transactions"
     return [before, rows(db)];
   }), [[{ value: 1, detail: "added" }], [{ value: 1, detail: "added", note: "new" }]]);
 });
+
+for (const [method, disableQueryOnly] of [
+  ["prepare", db => db.prepare("EXPLAIN PRAGMA query_only = OFF")],
+  ["exec", db => db.exec("SELECT 1; /* reader control */ ExPlAiN PRAGMA query_only = OFF")],
+]) {
+  test(`EXPLAIN PRAGMA through ${method} retires the reader cache before temp schema changes`, async t => {
+    const store = fixture(t);
+    const sql = "SELECT * FROM temp.test_rows";
+    const rows = db => db.prepare(sql).all().map(row => ({ ...row }));
+    const prepares = trackPrepares(t);
+    assert.deepEqual(await read(store, db => {
+      disableQueryOnly(db);
+      db.exec("CREATE TEMP TABLE test_rows(value INTEGER); INSERT INTO temp.test_rows VALUES (1)");
+      return rows(db);
+    }), [{ value: 1 }]);
+    assert.deepEqual(await read(store, db => {
+      db.exec("ALTER TABLE temp.test_rows ADD COLUMN detail TEXT DEFAULT 'added'");
+      return rows(db);
+    }), [{ value: 1, detail: "added" }]);
+    await read(store, rows);
+    assert.equal(prepares.filter(text => text === sql).length, 3);
+  });
+}
 
 test("a nested port scope cannot borrow its caller's live statement", async t => {
   const store = fixture(t);

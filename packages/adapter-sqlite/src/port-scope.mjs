@@ -17,6 +17,7 @@ const leadingTrivia = new RegExp(`^(?:;|${sqlTrivia})*`);
 const outerTransactionControl = /^(?:BEGIN|COMMIT|END|ROLLBACK)\b/i;
 // SQLite identifiers can continue with $ or any non-ASCII character.
 const rollbackToSavepoint = new RegExp(String.raw`^ROLLBACK${sqlTrivia}+(?:TRANSACTION${sqlTrivia}+)?TO(?![A-Za-z0-9_$\u0080-\uFFFF])`, "i");
+const readerStatement = /^(?:SELECT|WITH)(?![A-Za-z0-9_$\u0080-\uFFFF])/i;
 const readerStatementLimit = 128;
 
 /** @type {WeakMap<object, Map<PropertyKey, PropertyDescriptor>>} */
@@ -76,35 +77,47 @@ export function sqlitePortScope(db, execute, readerCache) {
     return execute(operation);
   }
 
-  /** @param {string} sql */
-  function prepare(sql) {
+  function retireReaderCache() {
+    if (!readerCache) return;
+    readerCache.enabled = false;
+    readerCache.statements.clear();
+  }
+
+  /** @param {string} sql @param {boolean} [batch] */
+  function prepare(sql, batch = false) {
     return use(() => {
       const statement = guardPrepare(sql);
-      // A reader starts with main only and query_only enabled. ATTACH can add
-      // other schemas and PRAGMA can enable temp writes or reset the temp schema.
-      // A pragma can take effect at prepare time, so retire the cache first.
-      if (readerCache?.enabled && /^(?:ATTACH|PRAGMA)\b/i.test(statement) && statement !== "PRAGMA data_version") {
-        readerCache.enabled = false;
-        readerCache.statements.clear();
+      if (!readerCache?.enabled) return db.prepare(sql);
+      if (!readerStatement.test(statement)) {
+        // The adapter reads this stamp without changing connection state.
+        // Other controls can take effect during prepare, even under EXPLAIN.
+        if (sql !== "PRAGMA data_version") retireReaderCache();
+        return db.prepare(sql);
       }
-      const cached = readerCache?.enabled ? readerCache.statements.get(sql) : undefined;
+      // The caller uses each batch member's native boundary to advance the batch.
+      if (batch) return db.prepare(sql);
+      const statements = readerCache.statements;
+      const cached = statements.get(sql);
       if (cached && busy?.has(cached)) return db.prepare(sql);
       if (cached) {
         // Refresh the entry's position for least-recently-used eviction.
-        cachedStatements?.delete(sql);
-        cachedStatements?.set(sql, cached);
+        statements.delete(sql);
+        statements.set(sql, cached);
         return cached;
       }
       const prepared = db.prepare(sql);
-      if (readerCache?.enabled) {
-        const statements = readerCache.statements;
-        if (statements.size >= readerStatementLimit) {
-          const oldest = statements.keys().next();
-          if (!oldest.done) statements.delete(oldest.value);
-        }
-        // An evicted statement may still belong to a wrapper in this scope.
-        statements.set(sql, prepared);
+      // A second statement requires a separator. When present, the native
+      // boundary distinguishes trailing SQL from semicolons in literals and comments.
+      if (statement.includes(";") && withoutTrivia(sql.slice(prepared.sourceSQL.length))) {
+        retireReaderCache();
+        return prepared;
       }
+      if (statements.size >= readerStatementLimit) {
+        const oldest = statements.keys().next();
+        if (!oldest.done) statements.delete(oldest.value);
+      }
+      // An evicted statement may still belong to a wrapper in this scope.
+      statements.set(sql, prepared);
       return prepared;
     });
   }
@@ -272,7 +285,7 @@ export function sqlitePortScope(db, execute, readerCache) {
       use(() => {});
       // SQLite parses statement boundaries, including semicolons in strings and triggers.
       while (withoutTrivia(sql)) {
-        const source = prepare(sql).sourceSQL;
+        const source = prepare(sql, true).sourceSQL;
         use(() => db.exec(source));
         sql = sql.slice(source.length);
       }
