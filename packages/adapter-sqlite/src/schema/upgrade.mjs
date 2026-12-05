@@ -22,6 +22,11 @@ const steps = new Map([
   } }],
 ]);
 
+export { SQLITE_PHYSICAL_VERSION, vectorlessVersion };
+export const sqliteUpgradeSteps = Object.freeze(
+  [...steps].map(([from, { to }]) => Object.freeze({ from, to })),
+);
+
 const dbName = "store.sqlite";
 const proofName = "proof.json";
 const proofFormat = "sqlite-upgrade-backup-v1";

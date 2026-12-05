@@ -16,20 +16,22 @@ const { runDaemonCommand } = await cutoverImport('liveness');
 
 const companionSuffixes = ['-wal', '-shm', '-journal'];
 const captureClients = ['claude', 'codex'];
+const upgradeOperation = value => typeof value === 'string' && /^sqlite-v.*-to-v.*$/su.test(value);
+const operationFor = ({ from, to }) => `sqlite-v${from}-to-v${to}`;
 const quiescence = Object.freeze({
   admissionsClosed: true, writersStopped: true, readersDrained: true, oldHandlesClosed: true,
 });
 const refusalKeys = {
-  sqlite_upgrade_quiescence_required: 'local_sqlite_v10_busy',
-  sqlite_upgrade_busy: 'local_sqlite_v10_busy',
-  sqlite_upgrade_unsafe_path: 'local_sqlite_v10_unsafe_path',
-  sqlite_upgrade_foreign_store: 'local_sqlite_v10_store_refused',
-  sqlite_upgrade_unknown_version: 'local_sqlite_v10_store_refused',
-  sqlite_upgrade_backup_exists: 'local_sqlite_v10_backup_refused',
-  sqlite_upgrade_backup_partial: 'local_sqlite_v10_backup_refused',
-  sqlite_upgrade_backup_mismatch: 'local_sqlite_v10_backup_refused',
-  sqlite_upgrade_foreign_fence: 'local_sqlite_v10_foreign_fence',
-  sqlite_upgrade_io: 'local_sqlite_v10_io',
+  sqlite_upgrade_quiescence_required: 'local_sqlite_upgrade_busy',
+  sqlite_upgrade_busy: 'local_sqlite_upgrade_busy',
+  sqlite_upgrade_unsafe_path: 'local_sqlite_upgrade_unsafe_path',
+  sqlite_upgrade_foreign_store: 'local_sqlite_upgrade_store_refused',
+  sqlite_upgrade_unknown_version: 'local_sqlite_upgrade_store_refused',
+  sqlite_upgrade_backup_exists: 'local_sqlite_upgrade_backup_refused',
+  sqlite_upgrade_backup_partial: 'local_sqlite_upgrade_backup_refused',
+  sqlite_upgrade_backup_mismatch: 'local_sqlite_upgrade_backup_refused',
+  sqlite_upgrade_foreign_fence: 'local_sqlite_upgrade_foreign_fence',
+  sqlite_upgrade_io: 'local_sqlite_upgrade_io',
 };
 const text = value => JSON.stringify(value) + '\n';
 const refusal = (code, path, reason) => new SetupError(refusalKeys[code], 2, { code, path, reason });
@@ -56,7 +58,7 @@ async function withCaptureLocks(root, work) {
   async function guard(index) {
     if (index === captureClients.length) return work();
     const directory = join(root, 'capture', captureClients[index]);
-    if (!await ownedDirectory(directory, { missing: true, key: 'local_sqlite_v10_unsafe_path' })) return guard(index + 1);
+    if (!await ownedDirectory(directory, { missing: true, key: 'local_sqlite_upgrade_unsafe_path' })) return guard(index + 1);
     if (await canonicalPath(directory) !== directory) throw unsafe();
     return stateLock(join(directory, '.setup.lock'), () => guard(index + 1));
   }
@@ -97,12 +99,15 @@ function readJournal(raw, binding, backups, backupFor) {
 export async function readLocalRepair(root, descriptor) {
   const maintenance = maintenanceFor(root, descriptor.migration.cutover.id);
   const fence = await privateRead(join(maintenance, 'repair.json'), { missing: true });
-  const journal = await privateRead(join(maintenance, 'sqlite-v9-to-v10.json'), { missing: true });
+  const { sqliteUpgradeSteps } = await cutoverImport('upgrade');
+  const journals = await Promise.all(sqliteUpgradeSteps.map(step =>
+    privateRead(join(maintenance, operationFor(step) + '.json'), { missing: true })));
   const intent = fence === undefined ? null : JSON.parse(fence);
   if (fence !== undefined && (!intent || typeof intent !== 'object')) throw new SetupError('local_recovery_required', 2);
-  const upgradeFence = intent?.operation === 'sqlite-v9-to-v10';
-  const pendingUpgrade = journal !== undefined && (upgradeFence || JSON.parse(journal)?.phase !== 'complete');
-  return { fence, journal, engineSwitch: upgradeFence ? null : intent, upgradeFence, pendingUpgrade };
+  const upgradeFence = upgradeOperation(intent?.operation);
+  const pendingUpgrade = journals.some(raw => raw !== undefined &&
+    (upgradeFence || JSON.parse(raw)?.phase !== 'complete'));
+  return { fence, journal: JSON.stringify(journals), engineSwitch: upgradeFence ? null : intent, upgradeFence, pendingUpgrade };
 }
 
 // The caller holds the installation lock across the upgrade and any subsequent
@@ -121,7 +126,7 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }, { 
         cutover?.aborting !== false || cutover.reclaiming || !cutoverId(cutover.id) || !cutoverId(cutover.attemptId)) throw foreign();
     if (!validPath(root) || await canonicalPath(root) !== root) throw unsafe();
     const maintenance = maintenanceFor(root, cutover.id);
-    if (!await ownedDirectory(maintenance, { missing: true, key: 'local_sqlite_v10_unsafe_path' }) ||
+    if (!await ownedDirectory(maintenance, { missing: true, key: 'local_sqlite_upgrade_unsafe_path' }) ||
         await canonicalPath(maintenance) !== maintenance) throw unsafe();
     const path = captureTargetFor(cutover.sourcePath, cutover.attemptId);
     const expectedStoreId = cutover.source.storeId;
@@ -137,122 +142,135 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }, { 
     await assertAuthority();
 
     const fencePath = join(maintenance, 'repair.json');
-    const journalPath = join(maintenance, 'sqlite-v9-to-v10.json');
     const backups = join(root, 'backups');
-    const backupFor = attempt => join(backups, 'sqlite-v9-to-v10-' + cutover.id + '-' + attempt);
     const binding = { version: 1, activation: cutover.attemptId, storeId: expectedStoreId, target: receipt.target };
-    const fence = text({ ...binding, operation: 'sqlite-v9-to-v10' });
+    const { inspectSqliteUpgradeStore, upgradeSqliteStore, verifySqliteUpgradeBackup,
+      SQLITE_PHYSICAL_VERSION, sqliteUpgradeSteps, vectorlessVersion } = await cutoverImport('upgrade');
+    const steps = sqliteUpgradeSteps.map(step => {
+      const operation = operationFor(step);
+      return { ...step, fence: text({ ...binding, operation }), journalPath: join(maintenance, operation + '.json'),
+        backupFor: attempt => join(backups, operation + '-' + cutover.id + '-' + attempt) };
+    });
     const priorFence = await privateRead(fencePath, { missing: true });
-    if (priorFence !== undefined && priorFence !== fence && JSON.parse(priorFence)?.operation === 'sqlite-v9-to-v10') {
+    const ownedFence = steps.some(step => step.fence === priorFence);
+    if (priorFence !== undefined && !ownedFence && upgradeOperation(JSON.parse(priorFence)?.operation)) {
       throw new SetupError(refusalKeys.sqlite_upgrade_foreign_fence, 2, { fencePath });
     }
-    const rawJournal = await privateRead(journalPath, { missing: true });
-    let journal = readJournal(rawJournal, binding, backups, backupFor);
-    const { inspectSqliteUpgradeStore, upgradeSqliteStore, verifySqliteUpgradeBackup } = await cutoverImport('upgrade');
+    for (const step of steps) {
+      step.journal = readJournal(await privateRead(step.journalPath, { missing: true }), binding, backups, step.backupFor);
+    }
 
+    let fence = ownedFence ? priorFence : undefined;
+    const checkFence = async () => {
+      if (await privateRead(fencePath, { missing: true }) !== fence) throw busy('cutover_repair_changed');
+    };
+    async function setFence(step) {
+      await assertAuthority();
+      await checkFence();
+      if (fence === step.fence) return;
+      fence = step.fence;
+      await privateWrite(fencePath, fence);
+    }
     async function clearFence() {
       await assertAuthority();
-      const current = await privateRead(fencePath, { missing: true });
-      if (current === undefined) return;
-      if (current !== fence) throw busy('cutover_repair_changed');
-      await privateRemove(fencePath);
+      await checkFence();
+      if (fence !== undefined) {
+        await privateRemove(fencePath);
+        await syncDirectory(maintenance);
+      }
     }
 
-    if (priorFence !== undefined && priorFence !== fence) {
-      if ((!journal || journal.phase === 'complete') && inspectSqliteUpgradeStore({ path, expectedStoreId }) === 10) {
-        return { version: 10 };
+    const inspect = () => inspectSqliteUpgradeStore({ path, expectedStoreId });
+    function outcome(version) {
+      const first = steps.find(step => step.journal?.phase === 'complete');
+      return first ? { version, backupDirectory: first.journal.backupDirectory } : { version };
+    }
+    function nextStep(version) {
+      for (const { from, to, journal } of steps) {
+        if (journal?.phase === 'complete' && version < to) throw foreign();
+        if (journal?.phase === 'intent' && version !== from && version !== to) throw foreign();
       }
+      return steps.find(step => step.journal?.phase === 'intent' || step.from === version);
+    }
+
+    let version = inspect();
+    let step = nextStep(version);
+    if (priorFence !== undefined && !ownedFence) {
+      if (!step && version === SQLITE_PHYSICAL_VERSION) return outcome(version);
       throw busy('cutover_repair_in_progress');
     }
-
-    if (resumeOnly && !journal) {
-      // A crash before recordIntent can leave the admission fence alone.
+    if (!step || (resumeOnly && version === vectorlessVersion && !step.journal)) {
       await clearFence();
-      await syncDirectory(maintenance);
-      return;
+      return outcome(version);
     }
 
-    if (journal?.phase === 'complete') {
-      const version = inspectSqliteUpgradeStore({ path, expectedStoreId });
-      if (version !== 10) throw foreign();
-      if (priorFence === undefined) await assertAuthority();
-      else {
-        await clearFence();
-        // If the unlink is lost after a crash, the durable receipt lets the
-        // next rerun clear the same fence again.
-        await syncDirectory(maintenance).catch(() => {});
-      }
-      return { version, backupDirectory: journal.backupDirectory };
-    }
-
-    const exclusion = localCutoverExclusion();
-    let result;
+    let preserveFence = ownedFence || steps.some(step => step.journal?.phase === 'intent');
     try {
-      if (priorFence === undefined) await privateWrite(fencePath, fence);
-      result = await withCaptureLocks(root, async () => {
+      await setFence(step);
+      await withCaptureLocks(root, async () => {
         await drainDaemon(path);
         const before = companionFingerprint(path);
-        await exclusion.withColdStoreLease(path, check => check());
-        // The Linux lease also fences our writer. Release it before SQLite opens
-        // and leave all managed admissions fenced across the handoff.
+        await localCutoverExclusion().withColdStoreLease(path, check => check());
+        // Release the Linux lease for SQLite while managed admissions and
+        // capture setup remain fenced across all steps.
         await assertAuthority();
         if (!isDeepStrictEqual(companionFingerprint(path), before)) throw busy('cutover_companions_changed');
-
-        const version = inspectSqliteUpgradeStore({ path, expectedStoreId });
-        if (version === 10 && !journal) {
-          await clearFence();
-          await syncDirectory(maintenance);
-          return { version };
-        }
-        if (journal) backupDirectory = journal.backupDirectory;
-        const backupParent = await checkedPath(backups, { directory: true, missing: true });
-        if (!backupParent && version === 10) throw refusal('sqlite_upgrade_backup_partial', backupDirectory);
-        if (await canonicalPath(backups) !== backups) throw unsafe();
-        if (version === 9) await privateDirectory(backups);
-        async function recordIntent() {
-          const attempt = randomUUID();
-          backupDirectory = backupFor(attempt);
-          journal = { ...binding, attempt, backupDirectory, phase: 'intent' };
-          await privateWrite(journalPath, text(journal));
-        }
-
-        if (version === 9) {
-          if (!journal) await recordIntent();
-          const upgrade = async () => {
-            await assertAuthority();
-            return upgradeSqliteStore({ path, backupDirectory, expectedStoreId, quiescence });
-          };
-          try {
-            await upgrade();
-          } catch (error) {
-            if (error.code !== 'sqlite_upgrade_backup_exists') throw error;
-            verifySqliteUpgradeBackup({ backupDirectory, expectedStoreId });
-            await recordIntent();
-            await upgrade();
+        version = inspect();
+        for (step = nextStep(version); step; step = nextStep(version)) {
+          const { from, to, backupFor, journalPath } = step;
+          await setFence(step);
+          backupDirectory = step.journal?.backupDirectory;
+          const backupParent = await checkedPath(backups, { directory: true, missing: true });
+          if (!backupParent && version === to) throw refusal('sqlite_upgrade_backup_partial', backupDirectory);
+          if (await canonicalPath(backups) !== backups) throw unsafe();
+          async function recordIntent() {
+            const attempt = randomUUID();
+            backupDirectory = backupFor(attempt);
+            step.journal = { ...binding, attempt, backupDirectory, phase: 'intent' };
+            preserveFence = true;
+            await privateWrite(journalPath, text(step.journal));
           }
+          function verify() {
+            const proof = verifySqliteUpgradeBackup({ backupDirectory, expectedStoreId });
+            if (proof.from !== from || proof.to !== to) throw refusal('sqlite_upgrade_backup_mismatch', backupDirectory);
+          }
+          if (version === from) {
+            await privateDirectory(backups);
+            if (!step.journal) await recordIntent();
+            const upgrade = async () => {
+              await assertAuthority();
+              await checkFence();
+              const result = await upgradeSqliteStore({ path, backupDirectory, expectedStoreId, quiescence });
+              if (result.from !== from || result.to !== to) throw foreign();
+            };
+            try { await upgrade(); }
+            catch (error) {
+              if (error.code !== 'sqlite_upgrade_backup_exists') throw error;
+              verify();
+              await recordIntent();
+              await upgrade();
+            }
+          }
+          verify();
+          await assertAuthority();
+          await checkFence();
+          step.journal = { ...step.journal, phase: 'complete' };
+          await privateWrite(journalPath, text(step.journal));
+          write.literal(t('local_sqlite_upgrade_backup_path', { path: backupDirectory }));
+          version = to;
         }
-        verifySqliteUpgradeBackup({ backupDirectory, expectedStoreId });
-        await assertAuthority();
-        await privateWrite(journalPath, text({ ...journal, phase: 'complete' }));
+        if (version !== SQLITE_PHYSICAL_VERSION) throw foreign();
         await clearFence();
-        await syncDirectory(maintenance);
-        return { version: 10, backupDirectory };
       });
     } catch (error) {
-      if (priorFence === undefined && !journal) {
-        // A live capture can hold its lock during a pre-intent refusal, but it
-        // cannot change binding authority. The installation lock is still held.
-        try {
-          await clearFence();
-          await syncDirectory(maintenance);
-        } catch {
-          // Preserve the original refusal if cleanup also fails.
-        }
+      if (!preserveFence) {
+        // A pre-intent refusal can release our fence even when capture is busy.
+        try { await clearFence(); }
+        catch { /* Preserve the original refusal if cleanup also fails. */ }
       }
       throw error;
     }
-    if (result.backupDirectory) write.literal(t('local_sqlite_v10_backup_path', { path: result.backupDirectory }));
-    return result;
+    return outcome(version);
   } catch (error) {
     if (error instanceof SetupError && Object.values(refusalKeys).includes(error.key)) throw error;
     const code = error.code ?? error.message;

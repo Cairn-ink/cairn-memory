@@ -37,7 +37,7 @@ const rpcError = (code, message) => ({ code, message });
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const supportedProtocols = new Set(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']);
 
-export async function serveStdio(input, output, options, { shared, closed = () => false, signal } = {}) {
+export async function serveStdio(input, output, options, { shared, closed = () => false, signal, onNewerStore } = {}) {
   const lines = createInterface({ input, crlfDelay: Infinity, terminal: false, signal });
   const handles = createContinuations();
   const scope = options && { owner: options.owner,
@@ -106,8 +106,11 @@ export async function serveStdio(input, output, options, { shared, closed = () =
               await shared?.authorize();
               reply.result = result;
               toolReply = true;
-            } catch {
-              reply.error = rpcError(-32603, 'Internal error');
+            } catch (error) {
+              if (error?.code === 'store_newer_than_runtime') {
+                await onNewerStore?.();
+                reply.result = textResult('This SQLite store requires a newer runtime. Run setup --local to update.');
+              } else reply.error = rpcError(-32603, 'Internal error');
             }
           } else {
             reply.result = error ? textResult(error) : missingAuthority(tool.name);

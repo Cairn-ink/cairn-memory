@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { CoreError } from '../../packages/core/src/index.mjs';
 import { readMigratedControls, migratedCaptureControls } from '../../packages/adapter-sqlite/src/migrate/capture-controls.mjs';
 import { createMigratedRawPolicy } from '../../packages/adapter-sqlite/src/migrate/raw-privacy.mjs';
+import { readSupportedStoreVersion } from '../../packages/adapter-sqlite/src/schema/open.mjs';
 import { allowsRawSession } from '../../packages/adapter-sqlite/src/raw-lineage.mjs';
 import { sessionHasher } from '../../packages/adapter-sqlite/src/suppressions.mjs';
 import { readPause } from '../../packages/adapter-sqlite/src/pause.mjs';
@@ -24,6 +25,7 @@ export function captureAdapter(binding, operation) {
     const db = new DatabaseSync(database, { readOnly: true, timeout: 2000 });
     try {
       db.exec('BEGIN');
+      readSupportedStoreVersion(db);
       const store = db.prepare(`SELECT s.store_id, s.session_hash_key, m.migration_id, m.attestation, m.checkpoint,
           json_type(m.source_evidence, '$.legacyRawHashing') = 'true' AS legacy
         FROM cairn_store s JOIN cairn_migration m USING (singleton)`).get();

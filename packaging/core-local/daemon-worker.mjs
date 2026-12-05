@@ -193,7 +193,9 @@ async function serve(directory, paths, identity, owner, options, authorize) {
         if (socket.writableLength + DAEMON_LIVENESS_FRAME.length > QUEUE_BYTES) drop();
         else socket.write(DAEMON_LIVENESS_FRAME);
       }, DAEMON_LIVENESS_MS);
-      await serveStdio(session.input, session.output, options, { shared, closed: () => socket.destroyed || !!closing });
+      // Heartbeats carry daemon lifecycle codes only.
+      await serveStdio(session.input, session.output, options, { shared, closed: () => socket.destroyed || !!closing,
+        onNewerStore: () => serial(() => logCode(directory, paths.log, 'store_newer_than_runtime')) });
     })().catch(() => { if (!closing) void log('daemon_refused'); }).finally(() => {
       tasks.delete(work); drop(); armIdle();
     });
