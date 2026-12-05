@@ -379,6 +379,8 @@ async function writeCardProvenance(query, owner, id, sources) {
   [owner, id, JSON.stringify(sources)]);
 }
 
+const certifyTitleWrites = "SET LOCAL cairn.topic_title_proof = 'on'";
+
 /** @param {Topic["level"]} level @param {string} title @param {string[]} [parentIds] */
 function newTopic(level, title, parentIds = []) {
   return { id: crypto.randomUUID(), level, title, parentIds };
@@ -404,6 +406,7 @@ async function createTopics(query, owner, items, sources, cardSources = []) {
   const createdTopics = [...parents.values(), ...children.values()];
   const ids = [...sources.keys()];
   const revisions = [...sources.values()];
+  if (createdTopics.length) await query(certifyTitleWrites);
   for (const topic of createdTopics) await insertTopic(query, owner, topic, ids, revisions, cardSources);
   return {
     createdTopics,
@@ -844,6 +847,7 @@ export function createPostgresTopicStore({
             owner, titles.map(({ title }) => titleKey(title)), [...deleted, ...titles.map(({ id }) => id)],
           ]);
           if (conflicts.length) throw new CoreError("moc_title_conflict");
+          await query(certifyTitleWrites);
         }
         if (deleted.length) await query("DELETE FROM topics WHERE user_id = $1 AND id = ANY($2::text[])", [owner, deleted]);
 

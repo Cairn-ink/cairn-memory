@@ -1,7 +1,5 @@
-SET LOCAL lock_timeout = '5s';
-SET LOCAL statement_timeout = '30s';
-
-DROP FUNCTION IF EXISTS legacy_topic_title_card_sources();
+-- migrate: retry-lock
+DROP TABLE IF EXISTS topic_title_backfill_checkpoint;
 
 -- Preserve the retired proof across a hard delete and subsequent ID replay.
 CREATE OR REPLACE FUNCTION retire_deleted_card_titles() RETURNS trigger
@@ -20,6 +18,7 @@ BEGIN
     SELECT 1 FROM pg_catalog.pg_trigger
     WHERE tgrelid = 'public.document_cards'::regclass AND tgname = 'retire_deleted_card_titles' AND NOT tgisinternal
   ) THEN
+    LOCK TABLE public.document_cards IN SHARE ROW EXCLUSIVE MODE NOWAIT;
     CREATE TRIGGER retire_deleted_card_titles AFTER DELETE ON public.document_cards
     FOR EACH ROW WHEN (OLD.scope_id = OLD.user_id) EXECUTE FUNCTION public.retire_deleted_card_titles();
   END IF;

@@ -69,9 +69,12 @@ test("legacy title backfill releases the topic and card DDL locks", migrationDbT
   await applyMigrations(source, migrations.filter(({ id }) => id < "0029"));
   const insertTopic = "INSERT INTO topics (user_id, id, level, title, title_key) VALUES ($1, $2, 1, $2, $2)";
   const insertCard = `INSERT INTO document_cards (user_id, scope_id, id, content_hash, title, body, origin,
-    source_memories, sentences, stale) VALUES ($1, $1, $2, $2, $2, $2, 'import', '[]', '[]', '[]')`;
+    source_memories, sentences, stale) VALUES ('card-owner', 'card-owner', $1, $1, $1, $1, 'import', '[]', '[]', '[]')`;
+  await pool.query("INSERT INTO users (id) VALUES ('card-owner')");
   await pool.query(insertTopic, [scope.owner, "legacy"]);
-  await pool.query(insertCard, [scope.owner, "delete-me"]);
+  await pool.query(insertCard, ["delete-me"]);
+  await applyMigrations(source, migrations.filter(({ id }) => id < "0030"));
+  await pool.query(insertTopic, [scope.owner, "other-writer"]);
 
   let writers;
   const observed = {
@@ -86,9 +89,9 @@ test("legacy title backfill releases the topic and card DDL locks", migrationDbT
             await client.query("SET lock_timeout = '300ms'");
             const statements = [
               [insertTopic, [scope.owner, "new-topic"]],
-              ["UPDATE topics SET title = 'Changed' WHERE user_id = $1 AND id = 'legacy'", [scope.owner]],
-              [insertCard, [scope.owner, "new-card"]],
-              ["DELETE FROM document_cards WHERE user_id = $1 AND scope_id = $1 AND id = 'delete-me'", [scope.owner]],
+              ["UPDATE topics SET title = 'Changed' WHERE user_id = $1 AND id = 'other-writer'", [scope.owner]],
+              [insertCard, ["new-card"]],
+              ["DELETE FROM document_cards WHERE scope_id = 'card-owner' AND id = 'delete-me'"],
             ];
             writers = [];
             for (const [statement, params] of statements) {
@@ -107,6 +110,7 @@ test("legacy title backfill releases the topic and card DDL locks", migrationDbT
   assert.deepEqual(writers, [1, 1, 1, 1], "Each ordinary write completes before the backfill commits");
   await pool.query(insertTopic, [scope.owner, "after-migration"]);
   assert.deepEqual((await pool.query(`SELECT topic_id, card_sources FROM topic_title_card_provenance
-    WHERE topic_id IN ('legacy', 'after-migration')`)).rows, [{ topic_id: "legacy", card_sources: [] }]);
+    WHERE topic_id IN ('legacy', 'after-migration') ORDER BY topic_id`)).rows,
+  [{ topic_id: "after-migration", card_sources: null }, { topic_id: "legacy", card_sources: [] }]);
   assert.equal((await pool.query("SELECT count(*)::int AS count FROM pg_trigger WHERE tgname = 'retire_deleted_card_titles'")).rows[0].count, 1);
 });
