@@ -3,7 +3,7 @@ import { CoreError } from "../errors.mjs";
 import { entry } from "./entry.mjs";
 import { assertContextVisible, contextCardVerdict, hasContextCardLoader, legacyContextCard, legacyEvidence, linkedContextCard, qualifyEvidence, responseBytes, snapshotContextCall } from "./context-read-evidence.mjs";
 import { COMPACT_CONTEXT_MAX_CARDS, COMPACT_CONTEXT_REPRESENTATION, COMPACT_MEMORY_MAX_ITEMS, COMPACT_MEMORY_REPRESENTATION, FETCH_RESPONSE_MAX_BYTES,
-  contextReadSet, CONTEXT_HORIZON, fetchCardPageInput, fetchEvidenceInput, intentOf, readSetBinding, namespaceSlot,
+  CARD_REF_MAX_LENGTH, contextReadSet, CONTEXT_HORIZON, fetchCardPageInput, fetchEvidenceInput, intentOf, readSetBinding, namespaceSlot,
   qualifiedRefs } from "./context-read-input.mjs";
 import { cardRefBinding, isReadMac, readTokenSigner } from "./context-read-tokens.mjs";
 
@@ -154,17 +154,46 @@ async function fittedCardPage(signer, ref, { title, body }, start) {
   return fitted;
 }
 
+/** @param {unknown} error */
+const unredeemable = error => error instanceof CoreError && ["evidence_unavailable", "invalid_input"].includes(error.code);
+
+/** The card ref a fetch redeems for these fields, or null. Issuance and redemption share this rule.
+ * @param {ContextReadSet} set @param {number} slot @param {unknown} id @param {unknown} revision @param {unknown} bodyRevision */
+function cardRefTarget(set, slot, id, revision, bodyRevision) {
+  try {
+    const [ref] = qualifiedRefs([{ type: "card", scope: { owner: set.owner, namespace: set.namespaces[slot] }, id, revision, bodyRevision }], set);
+    return ref?.type === "card" ? ref : null;
+  } catch (error) {
+    if (!unredeemable(error)) throw error;
+    return null;
+  }
+}
+
+/** A signed card ref that a fetch can redeem, or null when the card cannot have one.
+ * @param {Signer} signer @param {ContextReadSet} set @param {number} slot
+ * @param {{ id: string, revision: number, bodyRevision: number }} card @param {number} expiresAt */
+export async function issueCardRef(signer, set, slot, { id, revision, bodyRevision }, expiresAt) {
+  if (!cardRefTarget(set, slot, id, revision, bodyRevision)) return null;
+  try {
+    const token = await signer.encode("card-ref", [id, revision, bodyRevision, expiresAt], cardRefBinding(set, slot));
+    return token.length <= CARD_REF_MAX_LENGTH ? token : null;
+  } catch (error) {
+    if (!(error instanceof CoreError) || error.code !== "context_item_too_large") throw error;
+    return null;
+  }
+}
+
 /** @param {Signer} signer @param {ContextReadSet} set @param {string} token @param {number} now */
 async function decodeCardRef(signer, set, token, now) {
-  for (const [slot, namespace] of set.namespaces.entries()) {
+  for (const slot of set.namespaces.keys()) {
     try {
       const [id, revision, bodyRevision, expiresAt] =
         validateDenseArray(await signer.decode("card-ref", token, cardRefBinding(set, slot)), 4, 4);
       if (typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt) || now >= expiresAt) break;
-      const [ref] = qualifiedRefs([{ type: "card", scope: { owner: set.owner, namespace }, id, revision, bodyRevision }], set);
-      if (ref?.type === "card") return { ref, expiresAt };
+      const ref = cardRefTarget(set, slot, id, revision, bodyRevision);
+      if (ref) return { ref, expiresAt };
     } catch (error) {
-      if (!(error instanceof CoreError) || !["evidence_unavailable", "invalid_input"].includes(error.code)) throw error;
+      if (!unredeemable(error)) throw error;
     }
   }
   throw new CoreError("evidence_unavailable");

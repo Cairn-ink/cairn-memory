@@ -6,9 +6,9 @@ import { documentCardAmendmentVisible, selectVisibleAmendmentsForRead } from "..
 import { compareUtf8 } from "../utf8.mjs";
 import { assertContextVisible, contextCardVerdict, hasContextCardLoader, legacyContextCard, linkedContextCard, qualifyEvidence,
   runContextRead } from "./context-read-evidence.mjs";
-import { canonicalGenerations, checkRow, evidenceFence, fetchResponseBytes, minimumCardPageFits, snapshotRefs } from "./context-read-fetch.mjs";
+import { canonicalGenerations, checkRow, evidenceFence, fetchResponseBytes, issueCardRef, minimumCardPageFits, snapshotRefs } from "./context-read-fetch.mjs";
 import { assemblyRefKey, COMPACT_CONTEXT_REPRESENTATION, FETCH_RESPONSE_MAX_BYTES, itemRef, namespaceSlot, readSetBinding } from "./context-read-input.mjs";
-import { CARD_REF_LIFETIME_MS, cardRefBinding, readTokenSigner } from "./context-read-tokens.mjs";
+import { CARD_REF_LIFETIME_MS, readTokenSigner } from "./context-read-tokens.mjs";
 
 /** @import { ContextCompactRepresentation, ContextEvidenceRow, ContextLedgerDigest, ContextLedgerErrorStage,
   ContextMemoryRef, ContextRawTurn, ContextReadRef, ContextReadSelection, ContextReadSet, ContextReadStore,
@@ -187,7 +187,7 @@ const LINKED_MEMORY_BATCH_SIZE = 64;
 
 /** @param {DocumentCardStore<StoredDocumentCardRecord>} cards @param {ContextReadStore} store @param {VisibilityFence} fence
  * @param {Tx} tx @param {Signer} signer @param {ContextReadSet} readSet @param {readonly ContextReadRef[]} refs
- * @param {() => void} active @param {{ nowMs: () => number, qualified: () => void }} [issue] */
+ * @param {() => void} active @param {{ nowMs: () => number, qualified: (ref: ContextReadRef) => void }} [issue] */
 async function hydrateLinkedCards(cards, store, fence, tx, signer, readSet, refs, active, issue) {
   /** @type {LinkedCards} */
   const linkedCards = new Map();
@@ -233,17 +233,16 @@ async function hydrateLinkedCards(cards, store, fence, tx, signer, readSet, refs
         return memory?.revision === source.revision && byCard.get(id)?.has(source.id) ? [memory] : [];
       });
       if (issue) {
-        if (parents.length) issue.qualified();
+        if (parents.length) issue.qualified(row.item.ref);
         active();
       }
       /** @type {string | null | undefined} */
       let cardFetchRef;
       if (issue && parents.length && row.item.ref.type === "card") {
-        const { revision, bodyRevision } = row.item.ref;
-        const token = await signer.encode("card-ref", [id, revision, bodyRevision, issue.nowMs() + CARD_REF_LIFETIME_MS],
-          cardRefBinding(readSet, slot));
+        // A card whose ref a fetch could not redeem gets none, and counts as an omission.
+        const token = await issueCardRef(signer, readSet, slot, row.item.ref, issue.nowMs() + CARD_REF_LIFETIME_MS);
         active();
-        cardFetchRef = await minimumCardPageFits(signer, token, card) ? token : null;
+        cardFetchRef = token && await minimumCardPageFits(signer, token, card) ? token : null;
         active();
       }
       const evidence = await qualifyForAssembly(row, signer, lineage, [], true, card.date, cardFetchRef);
@@ -377,7 +376,7 @@ export function fetchForAssembly({ contextRead: store, uow, fence, documentCards
       rows: prepared.rows,
       payload,
       /** @param {readonly ContextReadRef[]} packedRefs @param {() => void} active
-       * @param {{ nowMs: () => number, qualified: () => void }} [issue] */
+       * @param {{ nowMs: () => number, qualified: (ref: ContextReadRef) => void }} [issue] */
       async prepareLinkedCards(packedRefs, active, issue) {
         if (!linked || typeof documentCards?.cardsForMemories !== "function") return;
         const { linkedCards, cardState } = await run(tx =>
@@ -406,8 +405,10 @@ export function fetchForAssembly({ contextRead: store, uow, fence, documentCards
       },
       /** @param {readonly AssemblyEvidence[]} selected @param {readonly ContextRawTurn[]} rawTurns
        * @param {AbortSignal} [signal] @param {LedgerCheck} [ledgerCheck]
+       * @param {{ refs: readonly ContextReadRef[], qualified: number }} [notice] Omitted cards that alone support the
+       *   omission notice. Delivery sets `qualified` to how many of them its own snapshot still qualifies.
        * @returns {Promise<string | null | undefined | typeof staleLedger>} Undefined indicates a stale Raw witness. */
-      async deliver(selected, rawTurns, signal, ledgerCheck) {
+      async deliver(selected, rawTurns, signal, ledgerCheck, notice) {
         // Legacy context-read-facade.mjs:918–937. All final predicates share
         // this snapshot, after the host formatter and counter have finished.
         // A deadline can race this transaction, so retire the earlier fallback
@@ -424,6 +425,11 @@ export function fetchForAssembly({ contextRead: store, uow, fence, documentCards
           if (!await checkDelivery(tx, signer, selected, rawTurns)) {
             if (signal?.aborted) throw new CoreError("snapshot_stale");
             return undefined;
+          }
+          if (linked && notice?.refs.length) {
+            // The notice may disclose only cards that this snapshot still qualifies, even when none is delivered.
+            const cardState = await readStore.snapshotState(tx, readSet, linkedTypes);
+            notice.qualified = (await evidence(tx, signer, notice.refs, cardState)).filter(row => row !== null).length;
           }
           if (ledgerCheck) {
             const { ordinary } = ledgerCheck;

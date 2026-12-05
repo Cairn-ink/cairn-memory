@@ -203,14 +203,20 @@ async function qualify(baseRoot, candidateRoot) {
       installCandidate(join(workspace.path, name), join(out, built.archive.filename), built.package.name);
     const baseBin = install('base', baseOut, base).bin, candidateBin = install('candidate', candidateOut, candidate).bin;
     const short = 'The equipment is ready.', second = 'The shutters are open.';
+    // Each corpus states how many card refs the enabled read must issue, so a zero-ref read cannot skip the page checks.
     const rows = [
-      ['cardless', [], title], ['one card', [body], title],
-      ['two cards', [body, short], title], ['three cards', [body, short, second], title],
-      ['escaped body', ['The west dome opens.\n' + '\u0001"\\\n'.repeat(3000)], title],
-      ['near page limit', ['The west dome opens.\n' + '\u0001'.repeat(12000)], 'x'.repeat(10000)],
-      ['empty body', [''], title],
+      ['cardless', [], title, 0], ['one card', [body], title, 1],
+      ['two cards', [body, short], title, 2], ['three cards', [body, short, second], title, 2],
+      ['escaped body', ['The west dome opens.\n' + '\u0001"\\\n'.repeat(3000)], title, 1],
+      ['near page limit', ['The west dome opens.\n' + '\u0001'.repeat(12000)], 'x'.repeat(10000), 1],
+      ['empty body', [''], title, 1],
     ];
-    for (const [label, cards, titleText] of rows) {
+    /** @param {Awaited<ReturnType<typeof runWire>>[]} disabled @param {Awaited<ReturnType<typeof runWire>>} on @param {number} refs */
+    const assertRefs = (disabled, on, refs) => {
+      for (const wire of disabled) assert.equal(wire.metrics.cold.cardsWithRefs, 0, 'A disabled read issues no card refs');
+      assert.equal(on.metrics.cold.cardsWithRefs, refs, 'The enabled read issues the expected card refs');
+    };
+    for (const [label, cards, titleText, refs] of rows) {
       const pristine = join(workspace.path, randomUUID() + '.sqlite');
       const memory = await seed(pristine, { cards, titleText });
       const run = async (bin, enabled) => {
@@ -221,6 +227,7 @@ async function qualify(baseRoot, candidateRoot) {
       const baseline = await run(baseBin, false);
       const off = await run(candidateBin, false);
       const on = await run(candidateBin, true);
+      assertRefs([baseline, off], on, refs);
       assert.deepEqual(off.list, baseline.list);
       assert.equal(off.mixedText, baseline.mixedText);
       assert.deepEqual(off.legacyWire, baseline.legacyWire);
@@ -248,6 +255,7 @@ async function qualify(baseRoot, candidateRoot) {
       const baseline = await managed(base, baseOut, false);
       const off = await managed(candidate, candidateOut, false);
       const on = await managed(candidate, candidateOut, true);
+      assertRefs([baseline, off], on, 2);
       assert.deepEqual(off.list, baseline.list);
       assert.equal(off.mixedText, baseline.mixedText);
       assert.deepEqual(off.legacyWire, baseline.legacyWire);

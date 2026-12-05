@@ -3,7 +3,7 @@ import { CoreError } from "../errors.mjs";
 import { hasLedgerCue } from "../ledger/terms.mjs";
 import { staleLedger } from "./context-read-assembly-evidence.mjs";
 import { legacyRef, responseBytes, snapshotContextCall, withOmissions } from "./context-read-evidence.mjs";
-import { COMPACT_CONTEXT_REPRESENTATION, COMPACT_MEMORY_LEGACY_MAX_ITEMS, COMPACT_MEMORY_MAX_ITEMS, COMPACT_MEMORY_REPRESENTATION,
+import { assemblyRefKey, COMPACT_CONTEXT_REPRESENTATION, COMPACT_MEMORY_LEGACY_MAX_ITEMS, COMPACT_MEMORY_MAX_ITEMS, COMPACT_MEMORY_REPRESENTATION,
   contextReadSet, CONTEXT_HORIZON, findCandidatesInput } from "./context-read-input.mjs";
 import { fitLedgerDigest, meter, packContext, packLinkedCards } from "./context-read-pack.mjs";
 import { prepareItem } from "./context-read-projection.mjs";
@@ -12,7 +12,7 @@ import { CONTEXT_VERSION } from "./context-read-tokens.mjs";
 import { entry } from "./entry.mjs";
 
 /** @import { CallOptions, ClockAndHash,
-  ContextLedgerDiagnostics, ContextLedgerErrorStage, ContextReadError, ContextReadSet,
+  ContextLedgerDiagnostics, ContextLedgerErrorStage, ContextReadError, ContextReadRef, ContextReadSet,
   MemoryService, ReadCompactContextInput, ReadCompactContextV2Input, ReadContextInput, ReadContractStorage } from "../ports/index.d.ts" */
 /** @import { AssemblyDiagnostics, PackOptions, Projection } from "./context-read-pack.mjs" */
 /** @import { LedgerCheck, LedgerReading, LedgerSelection } from "./context-read-assembly-evidence.mjs" */
@@ -224,9 +224,10 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
         if (compact && full <= MAX_BYTES) compactSnapshotRoom = MAX_BYTES - full - (representation.length - bounded.representation.length);
         return snapshotSize <= SNAPSHOT_LIMIT && full <= MAX_BYTES;
       } };
-    /** @param {Projection} pack @param {AbortSignal | undefined} signal @param {LedgerCheck} [ledgerCheck] */
-    function deliver(pack, signal, ledgerCheck) {
-      return evidence.deliver(pack.selected.map(item => item.evidence), rawPacking ? rawRead.turns : [], signal, ledgerCheck);
+    /** @param {Projection} pack @param {AbortSignal | undefined} signal @param {LedgerCheck} [ledgerCheck]
+     * @param {{ refs: readonly ContextReadRef[], qualified: number }} [notice] */
+    function deliver(pack, signal, ledgerCheck, notice) {
+      return evidence.deliver(pack.selected.map(item => item.evidence), rawPacking ? rawRead.turns : [], signal, ledgerCheck, notice);
     }
     function packEvidence() {
       let packed = rawPacking ? packRawContext(prepared, rawRead, readSet, candidate.query, packing, meter(packing)) : null;
@@ -245,18 +246,19 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
     async function finishOrdinary() {
       let packed = packEvidence();
       const memoryPack = packed;
-      let qualifiedCards = 0;
+      /** @type {ContextReadRef[]} */
+      const qualifiedCards = [];
       const linkedMeter = includeCardFetchRefs ? meter(packing) : undefined;
-      const issue = includeCardFetchRefs ? { nowMs: () => clock.nowMs(), qualified() { qualifiedCards++; } } : undefined;
+      const issue = includeCardFetchRefs ? { nowMs: () => clock.nowMs(), qualified(/** @type {ContextReadRef} */ ref) { qualifiedCards.push(ref); } } : undefined;
       const deliveredMemories = memoryPack.selected.length;
       const { depths, omitted } = coverage;
       const memoryOmitted = items.length > deliveredMemories || (omitted.horizon ?? 0) > 0 ||
         ((omitted.lexical ?? 0) > 0 && depths.lexical + (omitted.lexical ?? 0) > deliveredMemories) ||
         (channels.semantic.state === "ready" && (omitted.semantic ?? 0) > 0 &&
           depths.semantic + (omitted.semantic ?? 0) > deliveredMemories);
-      function settle() {
+      function settle(cardsOmitted = qualifiedCards.length > packed.selected.length - deliveredMemories) {
         if (!linkedMeter) return;
-        const omittedItems = memoryOmitted || qualifiedCards > packed.selected.length - deliveredMemories;
+        const omittedItems = memoryOmitted || cardsOmitted;
         const memoryValue = withOmissions(memoryPack.value, omittedItems);
         const used = linkedMeter.tokens(linkedMeter.block(memoryValue, memoryPack.details), linkedMeter.countBlock);
         const value = withOmissions(packed.value, omittedItems);
@@ -284,7 +286,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
           active();
           if (linkedCards?.size) {
             const withCards = packLinkedCards(packed, linkedCards, readSet, candidate.query, packing,
-              linkedMeter ?? meter(packing), active, issue && (accepted => memoryOmitted || qualifiedCards > accepted));
+              linkedMeter ?? meter(packing), active, issue && (accepted => memoryOmitted || qualifiedCards.length > accepted));
             active();
             packed = withCards;
           }
@@ -296,9 +298,19 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
           if (signal?.aborted) signal = undefined;
         }
       }
+      /** Deliver, keeping a card-only omission notice only while the delivery snapshot still qualifies an omitted card.
+       * @param {AbortSignal | undefined} signal */
+      async function deliverLinked(signal) {
+        const delivered = new Set(packed.selected.flatMap(({ evidence: { item } }) => item.type === "card" ? [assemblyRefKey(item.ref)] : []));
+        const refs = memoryOmitted ? [] : qualifiedCards.filter(ref => !delivered.has(assemblyRefKey(ref)));
+        const notice = refs.length ? { refs, qualified: refs.length } : undefined;
+        const snapshot = await deliver(packed, signal, undefined, notice);
+        if (notice?.qualified === 0) settle(false);
+        return snapshot;
+      }
       if (!dropCardsAfterDeadline()) settle();
-      let snapshot = await deliver(packed, signal);
-      if (dropCardsAfterDeadline()) snapshot = await deliver(packed, signal);
+      let snapshot = await deliverLinked(signal);
+      if (dropCardsAfterDeadline()) snapshot = await deliverLinked(signal);
       if (snapshot === undefined) {
         rawCoverage = "partial";
         rawPacking = false;

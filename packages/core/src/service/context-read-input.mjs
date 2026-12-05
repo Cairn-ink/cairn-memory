@@ -119,10 +119,13 @@ export function qualifiedRefs(values, readSet, maximum = CONTEXT_HORIZON) {
   return parsed;
 }
 
+/** The longest card ref a fetch accepts. Issuance withholds any longer ref. */
+export const CARD_REF_MAX_LENGTH = 1024;
+
 /** @param {unknown} value @returns {FetchCardPageInput} */
 export function fetchCardPageInput(value) {
   const { ref, cursor } = validateObject(value, ["ref", "cursor"]);
-  if (typeof ref !== "string" || ref.length < 1 || ref.length > 1024 ||
+  if (typeof ref !== "string" || ref.length < 1 || ref.length > CARD_REF_MAX_LENGTH ||
       (cursor !== undefined && (typeof cursor !== "string" || cursor.length < 1 || cursor.length > 128))) {
     throw new CoreError("invalid_input");
   }
