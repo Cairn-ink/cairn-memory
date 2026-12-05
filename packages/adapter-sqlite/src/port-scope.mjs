@@ -4,6 +4,7 @@
 import { CoreError } from "@cairn-ink/core";
 
 /** @import { DatabaseSync, StatementSync, SQLOutputValue } from "node:sqlite" */
+/** @typedef {{ enabled: boolean, statements: Map<string, StatementSync> }} ReaderStatementCache */
 /** @typedef {NodeJS.Iterator<Record<string, SQLOutputValue>>} RowIterator */
 /** @typedef {StatementSync & {
  *   setReturnArrays(enabled: boolean): void,
@@ -54,17 +55,19 @@ function guardPrepare(sql) {
   if (outerTransactionControl.test(statement) && !rollbackToSavepoint.test(statement)) {
     throw new CoreError("internal_error");
   }
+  return statement;
 }
 
 /**
  * @param {DatabaseSync} db
  * @param {<T>(operation: () => T) => T} execute
- * @param {Map<string, StatementSync>} [cachedStatements]
+ * @param {ReaderStatementCache} [readerCache]
  */
-export function sqlitePortScope(db, execute, cachedStatements) {
+export function sqlitePortScope(db, execute, readerCache) {
   let active = true;
   /** @type {Map<RowIterator, { statement: StatementSync, release: () => void }>} */
   const iterators = new Map();
+  const cachedStatements = readerCache?.statements;
   const busy = cachedStatements && busyReaderStatements;
 
   /** @template T @param {() => T} operation */
@@ -76,8 +79,15 @@ export function sqlitePortScope(db, execute, cachedStatements) {
   /** @param {string} sql */
   function prepare(sql) {
     return use(() => {
-      guardPrepare(sql);
-      const cached = cachedStatements?.get(sql);
+      const statement = guardPrepare(sql);
+      // A reader starts with main only and query_only enabled. ATTACH can add
+      // other schemas and PRAGMA can enable temp writes or reset the temp schema.
+      // A pragma can take effect at prepare time, so retire the cache first.
+      if (readerCache?.enabled && /^(?:ATTACH|PRAGMA)\b/i.test(statement) && statement !== "PRAGMA data_version") {
+        readerCache.enabled = false;
+        readerCache.statements.clear();
+      }
+      const cached = readerCache?.enabled ? readerCache.statements.get(sql) : undefined;
       if (cached && busy?.has(cached)) return db.prepare(sql);
       if (cached) {
         // Refresh the entry's position for least-recently-used eviction.
@@ -86,13 +96,14 @@ export function sqlitePortScope(db, execute, cachedStatements) {
         return cached;
       }
       const prepared = db.prepare(sql);
-      if (cachedStatements) {
-        if (cachedStatements.size >= readerStatementLimit) {
-          const oldest = cachedStatements.keys().next();
-          if (!oldest.done) cachedStatements.delete(oldest.value);
+      if (readerCache?.enabled) {
+        const statements = readerCache.statements;
+        if (statements.size >= readerStatementLimit) {
+          const oldest = statements.keys().next();
+          if (!oldest.done) statements.delete(oldest.value);
         }
         // An evicted statement may still belong to a wrapper in this scope.
-        cachedStatements.set(sql, prepared);
+        statements.set(sql, prepared);
       }
       return prepared;
     });
@@ -200,7 +211,7 @@ export function sqlitePortScope(db, execute, cachedStatements) {
         enumerable: descriptor.enumerable,
         value: (/** @type {unknown[]} */ ...args) => use(() => {
           // Native settings and finalization must stay local to the wrapper.
-          if (shared && (setting || closing)) {
+          if (shared && (setting || closing || !readerCache?.enabled)) {
             statement = preparePrivate();
             shared = false;
           }

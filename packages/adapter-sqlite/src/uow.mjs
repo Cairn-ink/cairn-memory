@@ -150,8 +150,8 @@ function openUnitOfWork(filename, migration) {
   const live = new WeakMap();
   /** @type {Set<Promise<unknown>>} */
   const pending = new Set();
-  /** @type {Map<string, import("node:sqlite").StatementSync>} */
-  const readerStatements = new Map();
+  /** @type {import("./port-scope.mjs").ReaderStatementCache} */
+  const readerCache = { enabled: true, statements: new Map() };
   /** @type {import("node:sqlite").StatementSync | undefined} */
   let readSchemaVersion;
   /** @type {number | undefined} */
@@ -215,8 +215,17 @@ function openUnitOfWork(filename, migration) {
           if (version !== readerSchemaVersion) {
             // Refresh SQLite's parsed schema before preparing any new statements.
             db.prepare("SELECT rootpage FROM main.sqlite_schema LIMIT 1").get();
-            readerStatements.clear();
+            readerCache.statements.clear();
             readerSchemaVersion = version;
+          }
+          if (!readerCache.enabled) {
+            // Pin each attached snapshot and refresh its parsed schema. On
+            // older Node versions, even a fresh prepare can use stale metadata
+            // until SQLite steps a statement against that schema.
+            for (const { name } of db.prepare("PRAGMA database_list").all()) {
+              if (typeof name !== "string" || name === "main") continue;
+              db.prepare(`SELECT rootpage FROM "${name.replaceAll('"', '""')}".sqlite_schema LIMIT 1`).get();
+            }
           }
         }
         live.set(tx, run);
@@ -329,7 +338,7 @@ function openUnitOfWork(filename, migration) {
           // SQLite can end the transaction before surfacing a statement error.
           if (!run.db.isTransaction) run.transactionEnded = true;
         }
-      }, tx.readOnly ? readerStatements : undefined);
+      }, tx.readOnly ? readerCache : undefined);
       const detachMemo = run.memo && attachReadMemo(scope.connection, run.memo);
       let result;
       try {
@@ -356,7 +365,7 @@ function openUnitOfWork(filename, migration) {
   function close() {
     if (runContext.getStore()) return Promise.reject(new CoreError("internal_error"));
     closing ??= Promise.allSettled(pending).then(() => {
-      readerStatements.clear();
+      readerCache.statements.clear();
       closeConnections(reader, writer, reservation);
     });
     return closing;

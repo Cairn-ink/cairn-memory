@@ -88,6 +88,46 @@ test("a new reader snapshot sees columns added by the writer", async t => {
   assert.equal(prepares.filter(text => text === sql).length, 2);
 });
 
+test("a new reader snapshot sees columns added by an attached database writer", async t => {
+  const store = fixture(t);
+  const file = scratch();
+  const writer = new DatabaseSync(file.path);
+  t.after(() => {
+    try { writer.close(); }
+    finally { file.remove(); }
+  });
+  writer.exec("PRAGMA journal_mode = WAL; CREATE TABLE test_rows(value INTEGER); INSERT INTO test_rows VALUES (1)");
+  const rows = db => db.prepare("SELECT * FROM aux.test_rows").all().map(row => ({ ...row }));
+  assert.deepEqual(await read(store, db => {
+    db.prepare("/* attach for this reader */ ATTACH DATABASE ? AS aux").run(file.path);
+    return rows(db);
+  }), [{ value: 1 }]);
+  writer.exec("ALTER TABLE test_rows ADD COLUMN detail TEXT DEFAULT 'added'");
+  assert.deepEqual(await read(store, rows), [{ value: 1, detail: "added" }]);
+});
+
+test("reader statements see temp schema changes between and within transactions", async t => {
+  const store = fixture(t);
+  const rows = db => db.prepare("SELECT * FROM temp.test_rows").all().map(row => ({ ...row }));
+  assert.deepEqual(await read(store, db => {
+    db.exec(`/* permit temp writes */ PRAGMA query_only = OFF;
+      CREATE TEMP TABLE test_rows(value INTEGER);
+      INSERT INTO temp.test_rows VALUES (1);
+      PRAGMA query_only = ON`);
+    return rows(db);
+  }), [{ value: 1 }]);
+  assert.deepEqual(await read(store, db => {
+    db.exec(`PRAGMA query_only = OFF;
+      ALTER TABLE temp.test_rows ADD COLUMN detail TEXT DEFAULT 'added';
+      PRAGMA query_only = ON`);
+    const before = rows(db);
+    db.exec(`PRAGMA query_only = OFF;
+      ALTER TABLE temp.test_rows ADD COLUMN note TEXT DEFAULT 'new';
+      PRAGMA query_only = ON`);
+    return [before, rows(db)];
+  }), [[{ value: 1, detail: "added" }], [{ value: 1, detail: "added", note: "new" }]]);
+});
+
 test("a nested port scope cannot borrow its caller's live statement", async t => {
   const store = fixture(t);
   const prepares = trackPrepares(t);
@@ -135,6 +175,7 @@ test("statement discovery preserves own methods and overrides", async t => {
 
 test("finalizing a reader wrapper invalidates its iterators without closing another wrapper", async t => {
   const store = fixture(t);
+  const prepares = trackPrepares(t);
   const failure = await read(store, db => {
     try {
       for (const key of ["close", Symbol.dispose]) {
@@ -150,7 +191,9 @@ test("finalizing a reader wrapper invalidates its iterators without closing anot
           assert.throws(() => closed.next(), { code: "ERR_INVALID_STATE" });
           assert.throws(() => closed.return(), { code: "ERR_INVALID_STATE" });
         }
+        const before = prepares.length;
         assert.equal(other.get().value, 1);
+        assert.equal(prepares.length, before);
       }
     } catch (error) {
       // Preserve the assertion details across the port's error normalization.
@@ -165,7 +208,8 @@ test("a cached SQL text still passes the outer transaction control guard", t => 
   t.after(() => db.close());
   db.exec("BEGIN");
   const sql = "/* comment */ COMMIT";
-  const scope = sqlitePortScope(db, operation => operation(), new Map([[sql, db.prepare(sql)]]));
+  const cache = { enabled: true, statements: new Map([[sql, db.prepare(sql)]]) };
+  const scope = sqlitePortScope(db, operation => operation(), cache);
   try {
     assert.throws(() => scope.connection.prepare(sql), internal);
     assert.equal(db.isTransaction, true);
