@@ -48,8 +48,8 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
     return readRawRow(db, scope, migratedRaw?.storageSession(db, scope, source) ?? source, source.messageId);
   }
 
-  /** @param {Connection} db @param {Scope} scope @param {boolean} [forVectors] */
-  function sources(db, scope, forVectors = false) {
+  /** @param {Connection} db @param {Scope} scope */
+  function sources(db, scope) {
     const policy = scopedSuppression(db, scope, hashSession);
     const project = receiptProjector(db, scope, policy, receiptReadSafety);
     const visibleMemory = memoryVisibility(db, scope, policy);
@@ -77,8 +77,8 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
           migratedRaw?.reservesMessage(db, scope, source, source.messageId)) return true;
       const address = { ...source, role: row?.message.role ?? /** @type {const} */ ("user"),
         occurredAtMs: row?.message.occurredAtMs ?? null };
-      const addressVisible = forVectors ? receiptReadSafety.cardVectorSourceVisible(db, scope, policy, address)
-        : receiptReadSafety(db, scope, policy, address, undefined, undefined);
+      // Card text comes from its source turn, so a forgotten source withholds it through every lineage root.
+      const addressVisible = receiptReadSafety.cardSourceVisible(db, scope, policy, address);
       if (!addressVisible) return true;
       const withdrawn = policy.legacy.has(cardReceiptWithdrawalKey(source));
       if (!row) return withdrawn ? true : null;
@@ -157,7 +157,7 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
     },
     /** @param {Connection} db @param {Scope} scope */
     vectorSourceReader(db, scope) {
-      const { withheld, memoryState } = sources(db, scope, true);
+      const { withheld, memoryState } = sources(db, scope);
       return (/** @type {Pick<CardWrite, "sourceMessage" | "sentences" | "sourceMemories">} */ card) =>
         (card.sourceMessage !== null && withheld(card.sourceMessage) === true) ||
         card.sentences.some(({ source }) => withheld(source) === true) ||
@@ -166,9 +166,9 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
           return status === "forgotten" || status === "suppressed";
         });
     },
-    /** @param {Connection} db @param {Scope} scope @param {boolean} [forVectors] */
-    inputReader(db, scope, forVectors) {
-      const { policy, withheld, memoryState } = sources(db, scope, forVectors);
+    /** @param {Connection} db @param {Scope} scope */
+    inputReader(db, scope) {
+      const { policy, withheld, memoryState } = sources(db, scope);
       const facts = textFacts(policy.facts);
       /** @param {CardWrite} card */
       return card => {
