@@ -100,7 +100,7 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
   }
 
   /** @param {Connection} db @param {Scope} scope @param {Policy} policy @param {Receipt} address */
-  receiptReadSafety.cardVectorSourceVisible = (db, scope, policy, address) =>
+  receiptReadSafety.cardSourceVisible = (db, scope, policy, address) =>
     checkReceipt(true, db, scope, policy, address, undefined, undefined);
 
   /** @param {[Connection, Scope, Policy, Receipt, string | undefined, string | undefined,
