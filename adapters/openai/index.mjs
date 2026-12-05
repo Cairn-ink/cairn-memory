@@ -13,6 +13,8 @@ import { decodeQualificationEvidencePool } from './qualification-evidence-pool.m
 import { snapshotQualificationTextCatalog } from '../../core/qualification-text-catalog.mjs';
 import { qualificationCandidatesPrompt, standardInlineQualificationPrompt } from '../../core/qualification-candidates-prompt.mjs';
 
+export { LEGACY_HOST_MODELS } from './profiles.mjs';
+
 const encoder = get_encoding('o200k_base');
 const fail = (code) => { throw new MemoryStoreError(code); };
 const providerFailure = () => { throw new Error('openai_request_failed'); };
@@ -208,6 +210,7 @@ function parseOutput(response, contextWindow, model, diagnose, maxOutputTokens =
       usage.total_tokens !== usage.input_tokens + usage.output_tokens) reject('response_usage');
   let text = '';
   for (const message of response.output) {
+    if (message?.type === 'reasoning') continue;
     if (!record(message) || message.type !== 'message' || message.role !== 'assistant' ||
         message.status !== 'completed' || !Array.isArray(message.content) || !message.content.length) {
       reject('response_message');
@@ -230,9 +233,11 @@ function parseOutput(response, contextWindow, model, diagnose, maxOutputTokens =
 
 export function createOpenAIModel({ apiKey, fetchImpl = globalThis.fetch,
   extractionModel = DEFAULT_MODEL, rationaleModel = DEFAULT_MODEL, basisModel = DEFAULT_MODEL,
+  selectModel, rankModel, classifyModel, qualifyModel, qualifyCandidatesModel, reconcileModel,
   qualificationInputMode = 'inline', episodeModel, onDiagnostic, ...unknown } = {}) {
   const episode = episodeProfile(episodeModel);
-  const profile = { ...modelProfile(extractionModel, rationaleModel, basisModel),
+  const profile = { ...modelProfile(extractionModel, rationaleModel, basisModel, {
+    selectModel, rankModel, classifyModel, qualifyModel, qualifyCandidatesModel, reconcileModel }),
     ...(episode ? { interpretEpisode: episode } : {}) };
   const contextWindow = Math.min(...Object.values(profile).map((entry) => entry.contextWindow));
   if (typeof apiKey !== 'string' || !apiKey.trim() || /[\r\n]/.test(apiKey) ||
