@@ -29,7 +29,7 @@ async function migrateFixture(fixture, binary) {
   const { migrationId, attestation } = await migrateLegacyStore(migration);
   const attemptId = randomUUID();
   privateWrite(join(root, 'installation.json'), json({ version: 'cairn-local-installation-v2', migration: { state: 'verified',
-    cutover: { aborting: false, attemptId, result: { attestation }, source: { storeId: expectedStoreId } } } }));
+    cutover: { aborting: false, id: attemptId, attemptId, result: { attestation }, source: { storeId: expectedStoreId } } } }));
   const identity = await captureStoreIdentity(database);
   for (const [name, client] of Object.entries(clients)) {
     const { installationDirectory, installation, sourceRoot } = client.request;
