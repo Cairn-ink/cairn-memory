@@ -98,17 +98,19 @@ const passesHostedTopicFacts = `(m.id <> '' OR NOT EXISTS (SELECT 1 FROM identit
   ) AND NOT ${memorySourceDenied("m")}
     AND NOT EXISTS (SELECT 1 FROM unnest($2::text[]) AS hidden(id) WHERE hidden.id = m.id)`;
 
-/** @param {string} visibleSources @param {string} [cardProofs] */
-const visibleTopicTitle = (visibleSources, cardProofs) => `CASE WHEN ${cardProofs ? `t.id = ANY(${cardProofs}::text[]) AND ` : ""}EXISTS (
+/** @param {string} visibleSources @param {string} [cardProofs] @param {boolean} [byTopic] */
+const visibleTopicTitle = (visibleSources, cardProofs, byTopic) => `CASE WHEN ${cardProofs ? `t.id = ANY(${cardProofs}::text[]) AND ` : ""}${byTopic ?
+  `t.id = ANY(${visibleSources}::text[])` : `EXISTS (
     SELECT 1 FROM topic_title_sources s WHERE s.user_id = t.user_id AND s.topic_id = t.id
   ) AND NOT EXISTS (
     SELECT 1 FROM topic_title_sources s
     LEFT JOIN memories source ON source.user_id = s.user_id AND source.id = s.memory_id
       AND source.revision = s.memory_revision AND ${currentMemory("source")} AND source.id = ANY(${visibleSources}::text[])
     WHERE s.user_id = t.user_id AND s.topic_id = t.id AND source.id IS NULL
-  ) THEN t.title END`;
-/** @param {string} visibleSources @param {string | undefined} cardProofs @param {boolean} [hosted] */
-const topicColumns = (visibleSources, cardProofs, hosted = false) => `t.id, t.level, ${visibleTopicTitle(visibleSources, cardProofs)} AS title,
+  )`} THEN t.title END`;
+/** @param {string} visibleSources @param {string | undefined} cardProofs @param {boolean} [hosted] @param {boolean} [byTopic] */
+const topicColumns = (visibleSources, cardProofs, hosted = false, byTopic = false) =>
+  `t.id, t.level, ${visibleTopicTitle(visibleSources, cardProofs, byTopic)} AS title,
   ARRAY(SELECT e.parent_id FROM topic_edges e
     JOIN topics parent ON parent.user_id = e.user_id AND parent.id = e.parent_id AND parent.level = 2
     WHERE e.user_id = t.user_id AND e.child_id = t.id AND t.level = 1
@@ -202,14 +204,43 @@ function visiblePage(visibility, owner, load, limit, skip, after) {
 /** @param {Query} query @param {string} owner @param {Visibility} visibility @param {string[] | null} [topicIds] */
 async function visibleTitleSources(query, owner, visibility, topicIds = null) {
   const columns = visibility.candidateColumns([null]);
-  const rows = await visiblePage(visibility, owner, (after, size) => query(`
+  const { rows } = await query(`
     SELECT ${columns} FROM memories m
-    WHERE m.user_id = $1 AND ${currentMemory("m")} AND ($2::text IS NULL OR m.id COLLATE "C" > $2)
+    WHERE m.user_id = $1 AND ${currentMemory("m")}
       AND EXISTS (SELECT 1 FROM topic_title_sources s
         WHERE s.user_id = m.user_id AND s.memory_id = m.id AND s.memory_revision = m.revision
-          AND ($3::text[] IS NULL OR s.topic_id = ANY($3)))
-    ORDER BY m.id COLLATE "C" LIMIT $4`, [owner, after?.id ?? null, topicIds, size]));
-  return rows.map(({ id }) => id);
+          AND ($2::text[] IS NULL OR s.topic_id = ANY($2)))`, [owner, topicIds]);
+  return (await visibleRows(visibility, owner, rows)).map(({ id }) => id);
+}
+
+/** The read-only transaction can reuse the same title-source proof for every catalog page.
+ * @param {Query} query @param {string} owner @param {Visibility} visibility */
+async function visibleTitleTopics(query, owner, visibility) {
+  const pendingDenials = `EXISTS (SELECT 1 FROM core_forgotten_sources WHERE user_id = $1) AND ${memorySourceDenied("m")}`;
+  if (!visibility.selectedFacts([null]).length) {
+    const { rows } = await query(`SELECT s.topic_id FROM topic_title_sources s
+      LEFT JOIN memories m ON m.user_id = s.user_id AND m.id = s.memory_id AND m.revision = s.memory_revision
+        AND ${currentMemory("m")} AND NOT (${pendingDenials})
+      WHERE s.user_id = $1 GROUP BY s.topic_id HAVING bool_and(m.id IS NOT NULL)`, [owner]);
+    return rows.map(({ topic_id }) => topic_id);
+  }
+  const columns = visibility.candidateColumns([null]);
+  const { rows } = await query(`SELECT s.topic_id, candidate.* FROM topic_title_sources s
+    LEFT JOIN (
+      SELECT ${columns} FROM memories m WHERE m.user_id = $1 AND ${currentMemory("m")}
+        AND NOT (${pendingDenials})
+    ) candidate ON candidate.id = s.memory_id AND candidate.revision = s.memory_revision
+    WHERE s.user_id = $1`, [owner]);
+  const entries = new Map();
+  for (const row of rows) if (row.id !== null && !entries.has(row.id)) entries.set(row.id, readCandidate(row, owner));
+  const hidden = new Set((await visibility.check([...entries.values()], false, new Set()))
+    .filter(entry => entry.hidden).map(({ memory }) => memory.id));
+  const approved = new Set(), blocked = new Set();
+  for (const { topic_id, id } of rows) {
+    if (id === null || hidden.has(id)) blocked.add(topic_id);
+    else approved.add(topic_id);
+  }
+  return [...approved].filter(id => !blocked.has(id));
 }
 
 /** @param {unknown} value @returns {value is string} */
@@ -540,14 +571,7 @@ export function createPostgresTopicStore({
       proofs.set(topic_id, proof);
       for (const { cardId } of proof) cardIds.add(cardId);
     }
-    /** @type {Map<string, string>} */
-    const hashes = new Map();
-    const batch = [...cardIds];
-    if (readFileableCards) {
-      for (let i = 0; i < batch.length; i += 1000) {
-        for (const [id, hash] of await readFileableCards(query, owner, batch.slice(i, i + 1000))) hashes.set(id, hash);
-      }
-    }
+    const hashes = cardIds.size && readFileableCards ? await readFileableCards(query, owner, [...cardIds]) : new Map();
     for (const [id, proof] of proofs) {
       if (!proof.every(({ cardId, contentHash }) => hashes.get(cardId) === contentHash)) proofs.delete(id);
     }
@@ -807,7 +831,7 @@ export function createPostgresTopicStore({
         if (!proof) {
           proof = (async () => {
             const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
-            const sources = await visibleTitleSources(query, owner, visibility);
+            const sources = tx.readOnly ? await visibleTitleTopics(query, owner, visibility) : await visibleTitleSources(query, owner, visibility);
             const cards = await visibleCardProofs(query, owner);
             return { sources, cardTopics: [...cards.keys()] };
           })();
@@ -815,7 +839,7 @@ export function createPostgresTopicStore({
         }
         const { sources, cardTopics } = await proof;
         const { rows } = await query(`
-          SELECT * FROM (SELECT ${topicColumns("$2", "$5")} FROM topics t WHERE t.user_id = $1) catalog
+          SELECT * FROM (SELECT ${topicColumns("$2", "$5", false, tx.readOnly)} FROM topics t WHERE t.user_id = $1) catalog
           ORDER BY ${topicOrder} LIMIT $3 OFFSET $4`, [owner, sources, limit + 1, page.offset, cardTopics]);
         const { items, nextCursor } = page.slice(rows);
         return { items: items.map(toTopic), nextCursor, exhausted: nextCursor === null, indexRevision: page.indexRevision };
@@ -997,7 +1021,8 @@ export function createPostgresTopicStore({
           ORDER BY m.id COLLATE "C" LIMIT $3`, [owner, after?.id ?? null, size]));
         if ("finish" in page || !readFileableCards) {
           if (!members.length) return { items: [], nextCursor: null };
-          const sources = await visibleTitleSources(query, owner, visibility);
+          const byTopic = hosted && tx.readOnly;
+          const sources = byTopic ? await visibleTitleTopics(query, owner, visibility) : await visibleTitleSources(query, owner, visibility);
           const cardProofs = hosted ? undefined : await visibleCardProofs(query, owner);
           const { rows } = await query(`
             WITH direct AS (
@@ -1020,7 +1045,7 @@ export function createPostgresTopicStore({
               FROM ranked GROUP BY topic_id
             )
             SELECT * FROM (
-              SELECT ${topicColumns("$6", hosted ? undefined : "$7", hosted)}, s.member_count, s.newest_member_ids
+              SELECT ${topicColumns("$6", hosted ? undefined : "$7", hosted, byTopic)}, s.member_count, s.newest_member_ids
               FROM summary s JOIN topics t ON t.user_id = $1 AND t.id = s.topic_id
               WHERE ($2::smallint IS NULL OR t.level = $2) ${hosted ? `AND
                 ($4::bigint IS NULL OR s.member_count < $4 OR (s.member_count = $4 AND t.id > $7::text))` : ""}

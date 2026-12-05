@@ -530,22 +530,29 @@ export function createPostgresDocumentCardStore(options = {}) {
   /** @param {Query} query @param {string} owner @param {readonly string[]} ids
    * @param {Map<string, Links>} [sources] */
   async function readFileableCards(query, owner, ids, sources) {
-    const hashes = new Map();
-    if (!ids.length) return hashes;
-    const rows = await visibilityRows(query, owner, ids);
+    if (!ids.length) return new Map();
     const reader = visibility(query, { owner, namespace: null });
+    const { hashes, remaining } = await reader.simpleProofs(ids, sources);
+    if (!remaining.length) return hashes;
+    const rows = await visibilityRows(query, owner, remaining);
     const cards = [...rows.values()].flatMap(row => {
       const card = !hidden(row) && readCard(row, owner);
       return card ? [card] : [];
     });
     await reader.prime(cards);
-    for (const card of cards) {
-      const { id } = card;
-      const input = await visibilityInput(reader, card, false);
-      if (input && !documentCardStaleness({ card, memoryStates: input.memoryStates }) &&
-          (await reader.check(input)).visible) {
-        hashes.set(id, card.contentHash);
-        if (sources) sources.set(id, card.sourceMemories.filter(({ id, revision }) => {
+    // Digest work can overlap after all evidence has been loaded on this connection.
+    for (let offset = 0; offset < cards.length; offset += 128) {
+      const batch = cards.slice(offset, offset + 128);
+      const reviewed = await Promise.all(batch.map(async card => {
+        const input = await visibilityInput(reader, card, false);
+        return input && !documentCardStaleness({ card, memoryStates: input.memoryStates }) &&
+          await reader.checkFileable(input) ? input : null;
+      }));
+      for (const [i, input] of reviewed.entries()) {
+        if (!input) continue;
+        const { id, contentHash, sourceMemories } = batch[i];
+        hashes.set(id, contentHash);
+        if (sources) sources.set(id, sourceMemories.filter(({ id, revision }) => {
           const memory = input.memoryStates?.get(id);
           return memory?.status === "visible" && memory.revision === revision;
         }));
