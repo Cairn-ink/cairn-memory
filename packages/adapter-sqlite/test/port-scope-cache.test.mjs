@@ -69,6 +69,25 @@ test("the reader reuses the statement across transactions and sees a committed w
   assert.equal(prepares.filter(sql => sql === select).length, 1);
 });
 
+test("a new reader snapshot sees columns added by the writer", async t => {
+  const store = fixture(t);
+  const prepares = trackPrepares(t);
+  const sql = "SELECT * FROM test_rows ORDER BY value";
+  const rows = db => db.prepare(sql).all().map(row => ({ ...row }));
+  assert.deepEqual(await read(store, rows), [{ value: 1 }, { value: 2 }]);
+  await store.uow.run(owner, {}, tx => store.port(tx, owner, { write: true }, db => {
+    db.exec("ALTER TABLE test_rows ADD COLUMN detail TEXT DEFAULT 'added'");
+  }));
+  assert.deepEqual(await read(store, rows), [{ value: 1, detail: "added" }, { value: 2, detail: "added" }]);
+  await read(store, db => {
+    const statement = db.prepare(sql);
+    if (typeof statement.columns === "function") {
+      assert.deepEqual(statement.columns().map(column => column.name), ["value", "detail"]);
+    }
+  });
+  assert.equal(prepares.filter(text => text === sql).length, 2);
+});
+
 test("a nested port scope cannot borrow its caller's live statement", async t => {
   const store = fixture(t);
   const prepares = trackPrepares(t);
@@ -80,10 +99,65 @@ test("a nested port scope cannot borrow its caller's live statement", async t =>
       nested = store.port(tx, owner, {}, db => Array.from(db.prepare(select).iterate(), row => row.value));
       assert.deepEqual(Array.from(db.prepare(select).iterate(), row => row.value), [1, 2]);
       assert.deepEqual(Array.from(outer, row => row.value), [2]);
+      assert.equal(db.prepare(select).get().value, 1);
     });
     assert.deepEqual(await nested, [1, 2]);
   });
   assert.equal(prepares.filter(sql => sql === select).length, 3);
+});
+
+test("statement discovery preserves own methods and overrides", async t => {
+  const store = fixture(t);
+  const prepare = DatabaseSync.prototype.prepare;
+  const overrideSQL = "SELECT 1 AS value";
+  const ownOnlySQL = "SELECT 2 AS value";
+  const iterations = [];
+  t.mock.method(DatabaseSync.prototype, "prepare", function (sql) {
+    const statement = prepare.call(this, sql);
+    if (sql === overrideSQL || sql === ownOnlySQL) {
+      const iterate = statement.iterate.bind(statement);
+      const wrapped = function* (...args) {
+        iterations.push(sql);
+        yield* iterate(...args);
+      };
+      if (sql === ownOnlySQL) return { iterate: wrapped };
+      statement.iterate = wrapped;
+    }
+    return statement;
+  });
+  const rows = await read(store, db => {
+    const overridden = Array.from(db.prepare(overrideSQL).iterate(), row => row.value);
+    const ownOnly = db.prepare(ownOnlySQL);
+    return [overridden, typeof ownOnly.iterate === "function" ? Array.from(ownOnly.iterate(), row => row.value) : null];
+  });
+  assert.deepEqual({ rows, iterations }, { rows: [[1], [2]], iterations: [overrideSQL, ownOnlySQL] });
+});
+
+test("finalizing a reader wrapper invalidates its iterators without closing another wrapper", async t => {
+  const store = fixture(t);
+  const failure = await read(store, db => {
+    try {
+      for (const key of ["close", Symbol.dispose]) {
+        const statement = db.prepare(select);
+        if (typeof statement[key] !== "function") continue;
+        const other = db.prepare(select);
+        const iterator = statement.iterate();
+        const overlapping = statement.iterate();
+        assert.equal(iterator.next().value.value, 1);
+        assert.equal(overlapping.next().value.value, 1);
+        statement[key]();
+        for (const closed of [iterator, overlapping]) {
+          assert.throws(() => closed.next(), { code: "ERR_INVALID_STATE" });
+          assert.throws(() => closed.return(), { code: "ERR_INVALID_STATE" });
+        }
+        assert.equal(other.get().value, 1);
+      }
+    } catch (error) {
+      // Preserve the assertion details across the port's error normalization.
+      return error;
+    }
+  });
+  if (failure) throw failure;
 });
 
 test("a cached SQL text still passes the outer transaction control guard", t => {

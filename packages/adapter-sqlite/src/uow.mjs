@@ -152,6 +152,10 @@ function openUnitOfWork(filename, migration) {
   const pending = new Set();
   /** @type {Map<string, import("node:sqlite").StatementSync>} */
   const readerStatements = new Map();
+  /** @type {import("node:sqlite").StatementSync | undefined} */
+  let readSchemaVersion;
+  /** @type {number | undefined} */
+  let readerSchemaVersion;
   /** @type {Promise<void> | undefined} */
   let closing;
   let unusable = false;
@@ -203,8 +207,18 @@ function openUnitOfWork(filename, migration) {
         db.exec(readOnly ? "BEGIN" : "BEGIN IMMEDIATE");
         if (!readOnly && prepareVectorChange) vectorEpoch = vectorCacheEpoch(db);
         if (protectArrival) db.exec("SAVEPOINT capture_arrival");
-        // A deferred BEGIN alone does not establish a SQLite read snapshot.
-        if (readOnly) db.prepare("SELECT rootpage FROM main.sqlite_schema LIMIT 1").get();
+        if (readOnly) {
+          // Reading the schema cookie pins the main database snapshot after BEGIN.
+          readSchemaVersion ??= db.prepare("PRAGMA main.schema_version");
+          const version = readSchemaVersion.get()?.schema_version;
+          if (typeof version !== "number") throw new CoreError("storage_error");
+          if (version !== readerSchemaVersion) {
+            // Refresh SQLite's parsed schema before preparing any new statements.
+            db.prepare("SELECT rootpage FROM main.sqlite_schema LIMIT 1").get();
+            readerStatements.clear();
+            readerSchemaVersion = version;
+          }
+        }
         live.set(tx, run);
         let result;
         try {

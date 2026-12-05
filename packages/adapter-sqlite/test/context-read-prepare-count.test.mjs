@@ -42,8 +42,10 @@ test("compact Context Read prepares its distinct SQL plus transaction and writer
   const result = await api.readContext(readSet, { ...selection, raw: false, representation: "memory-compact-v1" });
   instrument.mock.restore();
   assert.equal(result.assembly.items.length, 32);
+  assert.ok(prepares.some(sql => sql.startsWith("SELECT * FROM cairn_raw_messages WHERE")),
+    "the trace must include a Raw message reader prepare");
   const distinct = new Set(prepares).size;
-  // Snapshot establishment and the small uncached lexical writer pass repeat SQL.
+  // The small uncached lexical writer pass can repeat SQL.
   t.diagnostic(`${prepares.length} prepares for ${distinct} distinct SQL texts`);
   assert.ok(prepares.length <= distinct + 8, `${prepares.length} prepares for ${distinct} distinct SQL texts`);
 });

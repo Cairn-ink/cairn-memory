@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createMemoryService } from "@cairn-ink/core/service";
 import { assemblyClock, fixtureCount, formatAssembly } from "@cairn-ink/conformance/context-assembly";
@@ -78,9 +79,24 @@ test("a memoized entry is immutable across ports in a single snapshot", async t 
   const { adapter, read, write } = await fixture(t);
   const body = "The brass sextant is wrapped in cloth.";
   const { id } = await write(tx => adapter.memories.insert(tx, scope, memory(body), [], 1));
+  const prepare = DatabaseSync.prototype.prepare;
+  let gets = 0;
+  t.mock.method(DatabaseSync.prototype, "prepare", function (sql) {
+    const statement = prepare.call(this, sql);
+    if (sql.includes("FROM cairn_memories WHERE") && sql.endsWith("AND id = ?")) {
+      const get = statement.get.bind(statement);
+      statement.get = (...args) => {
+        gets++;
+        return get(...args);
+      };
+    }
+    return statement;
+  });
   await read(async tx => {
     const first = await adapter.memories.get(tx, scope, id);
+    assert.equal(gets, 1);
     const second = await adapter.memories.get(tx, { ...scope }, id);
+    assert.equal(gets, 1);
     assert.strictEqual(first, second);
     assert.throws(() => { first.text = "changed"; }, TypeError);
     assert.throws(() => { first.scope.namespace = "changed"; }, TypeError);

@@ -23,9 +23,9 @@ const prototypeMembers = new WeakMap();
 /** @type {WeakSet<StatementSync>} */
 const busyReaderStatements = new WeakSet();
 
-/** @param {StatementSync} statement */
-function statementMembers(statement) {
-  const prototype = Object.getPrototypeOf(statement);
+/** @param {object | null} prototype */
+function inheritedStatementMembers(prototype) {
+  if (!prototype) return new Map();
   let members = prototypeMembers.get(prototype);
   if (members) return members;
   members = new Map();
@@ -98,13 +98,17 @@ export function sqlitePortScope(db, execute, cachedStatements) {
     });
   }
 
-  /** @param {RowIterator} iterator @param {StatementSync} statement @param {Set<RowIterator> | undefined} owned */
-  function scopedIterator(iterator, statement, owned) {
+  /**
+   * @param {RowIterator} iterator
+   * @param {StatementSync} statement
+   * @param {Set<RowIterator> | undefined} owned
+   * @param {() => void} assertNotFinalized
+   */
+  function scopedIterator(iterator, statement, owned, assertNotFinalized) {
     let done = false;
     /** @type {unknown} */
     let finalValue = null;
     const release = () => {
-      if (busy) done = true;
       busy?.delete(statement);
       owned?.delete(iterator);
       iterators.delete(iterator);
@@ -115,9 +119,11 @@ export function sqlitePortScope(db, execute, cachedStatements) {
     return Object.freeze({
       next() {
         return use(() => {
+          assertNotFinalized();
           if (done) return { done: true, value: finalValue };
           const result = iterator.next();
           if (result.done) {
+            done = busy !== undefined;
             finalValue = result.value;
             release();
           }
@@ -126,8 +132,10 @@ export function sqlitePortScope(db, execute, cachedStatements) {
       },
       return() {
         return use(() => {
+          assertNotFinalized();
           if (done) return { done: true, value: finalValue };
           const result = iterator.return?.() ?? { done: true, value: undefined };
+          done = busy !== undefined;
           finalValue = result.value;
           release();
           return result;
@@ -140,16 +148,22 @@ export function sqlitePortScope(db, execute, cachedStatements) {
   /** @param {string} sql @param {StatementSync} statement */
   function scopedStatement(sql, statement) {
     const scoped = {};
+    const original = statement;
     let shared = cachedStatements?.get(sql) === statement;
+    let finalized = false;
     /** @type {Set<RowIterator> | undefined} */
     let owned;
-    /** @type {Map<Function, unknown[]> | undefined} */
+    /** @type {Map<PropertyKey, unknown[]> | undefined} */
     let settings;
     /** @type {Parameters<StatementSync["iterate"]> | string | undefined} */
     let bindings;
     function preparePrivate() {
       guardPrepare(sql);
       return db.prepare(sql);
+    }
+    function assertNotFinalized() {
+      // The iterator may have borrowed a native statement that is still cached.
+      if (finalized) throw Object.assign(new Error("statement has been finalized"), { code: "ERR_INVALID_STATE" });
     }
     Object.defineProperties(scoped, {
       sourceSQL: { enumerable: true, get: () => use(() => statement.sourceSQL) },
@@ -166,15 +180,18 @@ export function sqlitePortScope(db, execute, cachedStatements) {
         }
       }) },
     });
-    for (const [key, descriptor] of statementMembers(statement)) {
+    /** @param {PropertyKey} key @param {PropertyDescriptor} descriptor @param {boolean} own */
+    function defineMember(key, descriptor, own) {
+      if (key === "constructor" || Object.hasOwn(scoped, key)) return;
       if (descriptor.get) {
         Object.defineProperty(scoped, key, {
           enumerable: descriptor.enumerable,
           get: () => use(() => Reflect.get(statement, key)),
         });
-        continue;
+        return;
       }
       const method = descriptor.value;
+      if (typeof method !== "function") return;
       const closing = key === "close" || key === Symbol.dispose;
       const setting = typeof key === "string" && key.startsWith("set");
       const iterating = key === "iterate";
@@ -191,9 +208,14 @@ export function sqlitePortScope(db, execute, cachedStatements) {
           if (!closing && !setting && busy?.has(target)) {
             // Two wrappers can be acquired before either starts an iterator.
             target = preparePrivate();
-            if (settings) for (const [configure, values] of settings) Reflect.apply(configure, target, values);
+            if (settings) {
+              for (const [settingKey, values] of settings) {
+                Reflect.apply(Reflect.get(target, settingKey), target, values);
+              }
+            }
           }
-          const result = Reflect.apply(method, target, args);
+          const invoke = own && target !== original ? Reflect.get(target, key) : method;
+          const result = Reflect.apply(invoke, target, args);
           if (binds && cachedStatements) {
             if (shared || target !== statement) {
               // Named parameters and buffers can be changed after the call.
@@ -203,11 +225,14 @@ export function sqlitePortScope(db, execute, cachedStatements) {
               bindings = undefined;
             }
           }
-          if (iterating) return scopedIterator(result, target, cachedStatements ? owned ??= new Set() : undefined);
-          if (setting && cachedStatements) (settings ??= new Map()).set(method, args);
+          if (iterating) {
+            return scopedIterator(result, target, cachedStatements ? owned ??= new Set() : undefined, assertNotFinalized);
+          }
+          if (setting && cachedStatements) (settings ??= new Map()).set(key, args);
           if (closing) {
+            finalized = true;
             bindings = undefined;
-            // Finalization invalidates the native iterators immediately.
+            // Release this wrapper's leases, including iterators using a shared statement.
             for (const [iterator, { statement: source, release }] of iterators) {
               if (source === target) release();
               else if (owned?.has(iterator)) {
@@ -219,6 +244,13 @@ export function sqlitePortScope(db, execute, cachedStatements) {
           return result;
         }),
       });
+    }
+    for (const key of Reflect.ownKeys(statement)) {
+      const descriptor = Object.getOwnPropertyDescriptor(statement, key);
+      if (descriptor) defineMember(key, descriptor, true);
+    }
+    for (const [key, descriptor] of inheritedStatementMembers(Object.getPrototypeOf(statement))) {
+      defineMember(key, descriptor, false);
     }
     return /** @type {PortStatement} */ (Object.freeze(scoped));
   }
