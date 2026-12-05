@@ -319,11 +319,11 @@ function mergeExtraction(outputs, requests, diagnostics, validate, documentMessa
     const { policy, sourceIndices } = requests[index];
     const candidates = hostedCandidates(outputs[index], policy, diagnostics, validate);
     if (!documentMessages) return candidates;
-    return candidates.filter(candidate => {
+    return candidates.map(candidate => {
       if ((candidate.kind !== "instruction" && candidate.kind !== "preference") ||
-          !candidate.sourceIndices.every(source => documentMessages[sourceIndices[source]].document === true)) return true;
-      emitDiagnostic(diagnostics, "extract", "core_validation", "document_instruction_withheld");
-      return false;
+          !candidate.sourceIndices.every(source => documentMessages[sourceIndices[source]].document === true)) return candidate;
+      emitDiagnostic(diagnostics, "extract", "core_validation", "document_instruction_as_context");
+      return { ...candidate, kind: /** @type {const} */ ("context") };
     });
   }
 

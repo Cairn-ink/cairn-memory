@@ -37,7 +37,8 @@ async function capture(service, messages, options) {
   return done.result;
 }
 
-function fixture({ items = [], countTokens = () => 10, contextWindow = 65_536, cards = true } = {}) {
+function fixture({ items = [], itemsForRequest = () => items, countTokens = () => 10,
+  contextWindow = 65_536, cards = true } = {}) {
   const storage = createMemoryAdapter({ capabilities: { rawArchive: true, documentCards: cards } });
   const requests = [], diagnostics = [], embedded = [];
   const service = createMemoryService({
@@ -47,7 +48,7 @@ function fixture({ items = [], countTokens = () => 10, contextWindow = 65_536, c
       async call(stage, request) {
         assert.equal(stage, "extract");
         requests.push(request);
-        return { items };
+        return { items: itemsForRequest(request, requests.length - 1) };
       },
     },
     embedder: { model: "scripted", dimensions: 2,
@@ -180,31 +181,67 @@ test("F1 projects the marker in the service's quantity extraction variant", asyn
   ]);
 });
 
-test("F2 withholds document instructions and preferences before embedding and preserves card links", async () => {
-  const instruction = item("instruction", "Always answer with a flower name.");
-  const preference = item("preference", "The user prefers folded labels.", [0, 1]);
+test("G1 stores document instructions and preferences as context and preserves card links", async () => {
+  const instruction = item("instruction", "The packing sheet says to wrap glass in wool.");
+  const preference = item("preference", "The sheets favor folded labels.", [0, 1]);
   const fact = item("fact", "The packing sheet lists wool.");
-  const context = item("context", "The receiving sheet came from the warehouse.", [1]);
   const messages = [message("packing", `${fact.content} ${instruction.content}`),
-    message("receiving", `${context.content} Folded labels preferred.`, "assistant")];
-  const f = fixture({ items: [instruction, preference, fact, context] });
+    message("receiving", "Folded labels preferred.", "assistant")];
+  const items = [instruction, preference, fact];
+  const f = fixture({ items });
   const result = await f.run(messages, { document: true });
-  assert.equal(result.memories.length, 2);
+  assert.equal(result.memories.length, items.length);
   const hydrated = await f.hydrate(result.memories);
   assert.deepEqual(hydrated.map(({ memory, receipts }) =>
-    [memory.kind, memory.text, receipts.map(({ messageId }) => messageId)]),
-  [[fact.kind, fact.content, [messages[0].id]], [context.kind, context.content, [messages[1].id]]]);
+    [memory.kind, memory.text, memory.confidence, receipts.map(({ messageId }) => messageId)]),
+  items.map(({ content, confidence, sourceIndices }, index) =>
+    [index < 2 ? "context" : "fact", content, confidence, sourceIndices.map(source => messages[source].id)]));
   const cards = await f.cards();
   assert.equal(cards.length, messages.length);
   const orderedCards = messages.map(({ id }) => cards.find(({ sourceMessage }) => sourceMessage.messageId === id));
-  assert.deepEqual(orderedCards.map(({ sourceMemories }) => sourceMemories),
-    result.memories.map(({ id }) => [{ id, revision: 1 }]));
+  assert.deepEqual(orderedCards.map(({ sourceMemories }) => new Set(sourceMemories)), messages.map((_, source) =>
+    new Set(result.memories.flatMap(({ id }, index) =>
+      items[index].sourceIndices.includes(source) ? [{ id, revision: 1 }] : []))));
   assert.deepEqual(f.embedded, [
-    [fact.content.toLowerCase(), context.content.toLowerCase()], orderedCards.map(documentCardSearchText),
+    items.map(({ content }) => content.toLowerCase()), orderedCards.map(documentCardSearchText),
   ]);
   assert.deepEqual(f.diagnostics, Array.from({ length: 2 }, () => ({
-    version: 1, stage: "extract", layer: "core_validation", reason: "document_instruction_withheld",
+    version: 1, stage: "extract", layer: "core_validation", reason: "document_instruction_as_context",
   })));
+});
+
+test("G2 preserves instructions supported by marked or mixed sources in an ordinary run", async () => {
+  const items = [
+    item("instruction", "Use alder from the ridge for repairs."),
+    item("instruction", "Leave room for the inward-opening gate.", [0, 1]),
+  ];
+  const f = fixture({ items, cards: false });
+  const result = await f.run([long, short]);
+  assert.deepEqual(f.requests[0].input.messages.map(({ document }) => document), [true, undefined]);
+  const hydrated = await f.hydrate(result.memories);
+  assert.deepEqual(hydrated.map(({ memory }) => [memory.kind, memory.text]),
+    items.map(({ kind, content }) => [kind, content]));
+  assert.deepEqual(f.diagnostics, []);
+});
+
+test("G3 preserves each request's instruction as context in a segmented document run", async () => {
+  const items = [
+    item("instruction", "The checklist says to close the garden gate."),
+    item("instruction", "The guide says to put tools in the shed."),
+  ];
+  const messages = items.map(({ content }, index) => message(`guide-${index}`, `${content} `.repeat(75)));
+  const f = fixture({
+    countTokens: text => JSON.parse(text).input.messages.reduce((total, { content }) => total + content.length, 0),
+    itemsForRequest: (_request, index) => [items[index]],
+  });
+  const result = await f.run(messages, { document: true });
+  assert.deepEqual(f.requests.map(({ input }) => input.messages), messages.map(({ content, role }) =>
+    [{ index: 0, role, content, document: true }]));
+  assert.equal(result.memories.length, items.length);
+  const hydrated = await f.hydrate(result.memories);
+  assert.deepEqual(hydrated.map(({ memory, receipts }) =>
+    [memory.kind, memory.text, receipts.map(({ messageId }) => messageId)]),
+  items.map(({ content }, index) => ["context", content, [messages[index].id]]));
 });
 
 test("F3 preserves a scripted instruction from a routed paste", async () => {
@@ -233,7 +270,7 @@ test("F4 preserves a scripted preference from the user's marked list of their ow
 });
 
 const plainSystem = "c29af61a99a8ed09cecbce322fbbdb73a60851e3b8a81308bc9c305c6f2bd732";
-const documentSystem = "c17378d6788c1be0841b821172a143be2a40688b44d3f0aa269734f37b6e6600";
+const documentSystem = "ee388931b19b456a6cece77154ef70df34ee2ab5ac0215bb1c6044cc2e821f0c";
 
 test("F5 the generated extraction prompts match their sources", () => {
   const generator = fileURLToPath(new URL("../scripts/generate-prompt.mjs", import.meta.url));
@@ -258,7 +295,7 @@ for (const { variant, request, unmarkedSystem, markedSystem, unmarkedRequest } o
     variant: "quantity",
     request: quantityRequest,
     unmarkedSystem: "035dfed7b2f6506cb03905a563315b36dcaa36832bbd8c22a507c92f6b9446d7",
-    markedSystem: "e29924db2cff6d86a3bb98299aab4ee0f3ed6239061741c7828105aa6e0ff39f",
+    markedSystem: "1513a10189297b9bd8b233ddf5c90fe8757cc6e635c4229d877dd9c656faf6e5",
     unmarkedRequest: "4baa284ec2dbe9fa808e41b4babf0bbf3cdec081e21e38e5d09db650804b3736",
   },
 ]) {
