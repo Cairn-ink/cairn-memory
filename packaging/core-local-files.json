@@ -31,6 +31,7 @@
   "packages/adapter-sqlite/src/raw-read.mjs",
   "packages/adapter-sqlite/src/raw-rows.mjs",
   "packages/adapter-sqlite/src/raw.mjs",
+  "packages/adapter-sqlite/src/read-memo.mjs",
   "packages/adapter-sqlite/src/receipt-identity.mjs",
   "packages/adapter-sqlite/src/receipt-read-safety.mjs",
   "packages/adapter-sqlite/src/retrieval-snapshot.mjs",
