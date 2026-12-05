@@ -535,7 +535,12 @@ export function writeMethods(deps) {
         const policy = targets.length
           ? await memories.readWritePolicy(tx, scope, [query], source, mode)
           : await memories.readWritePolicy(tx, scope, [query], source, mode, undefined, { approximateNear: true });
-        const decision = decide(policy, capabilities.nearDuplicate === true && embedding !== null);
+        const decisionPolicy = targets.length ? {
+          ...policy,
+          matches: [policy.matches[0].filter(match => !(match.kind === "stored" && match.match === "near" &&
+            targets.some(target => target.id === match.id)))],
+        } : policy;
+        const decision = decide(decisionPolicy, capabilities.nearDuplicate === true && embedding !== null);
         if (decision.status === "suppressed") return suppressed(tx);
         let id, written;
         let textHash = row.textHash;
