@@ -238,7 +238,7 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
     return access(tx, callerScope, {}, (db, scope) => {
       // Raw is always available on SQLite. Provider refreshes with
       // requireRaw: false still use the same live evidence for existing cards.
-      const build = visibility.inputReader(db, scope, forVectors);
+      const build = visibility.inputReader(db, scope);
       const withholds = forVectors ? visibility.vectorPayloadReader(db, scope) : undefined;
       return Array.from({ length: refs.length }, (_, i) => {
         if (stopped?.()) return null;
