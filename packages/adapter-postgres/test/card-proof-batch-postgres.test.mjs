@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { allDigests } from "../../core/src/index.mjs";
-import { buildDocumentCard, documentCardStaleness } from "../../core/src/routing/index.mjs";
-import { CARD_COLUMNS, PERSONAL_CARD, readCard } from "../src/document-card-rows.mjs";
-import { createCardVisibility } from "../src/document-card-visibility.mjs";
+import { buildDocumentCard } from "../../core/src/routing/index.mjs";
+import { CARD_COLUMNS } from "../src/document-card-rows.mjs";
 import { createPostgresDocumentCardStore, createPostgresSuppressionStore, createPostgresUnitOfWork } from "../src/index.mjs";
 import { runOperation } from "../src/uow.mjs";
+import { createPostgresDocumentCardStore as createOracleStore } from "./fixtures/card-proof-oracle/document-cards.mjs";
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 
 const owner = "owner";
@@ -17,54 +17,50 @@ const options = { lineageSecret: "fixture", hashSessionKey, sessionKey: hashSess
 const usualVector = [1, 0, ...Array(1534).fill(0)];
 const forgottenVector = [0, 1, ...Array(1534).fill(0)];
 
-// The original fileability loop, with the point reader for each card's evidence.
-async function readPerCard(query, ids, sources) {
-  const reader = createCardVisibility(options)(query, scope);
-  const hashes = new Map();
-  for (const id of new Set(ids)) {
-    const { rows: [row] } = await query(`SELECT ${CARD_COLUMNS} FROM document_cards c
-      WHERE ${PERSONAL_CARD} AND c.id = $2`, [owner, id]);
-    const card = row && row.hidden_reason === null && !row.tombstoned && readCard(row, owner);
-    if (!card) continue;
-    let input;
-    try {
-      input = await reader.input(card, false);
-      if (input.sourceWithheld === null || (!card.sourceMessage && input.sourceWithheld)) continue;
-    } catch {
-      continue;
-    }
-    if (!documentCardStaleness({ card, memoryStates: input.memoryStates }) && (await reader.check(input)).visible) {
-      hashes.set(id, card.contentHash);
-      sources.set(id, card.sourceMemories.filter(({ id, revision }) => {
-        const memory = input.memoryStates.get(id);
-        return memory?.status === "visible" && memory.revision === revision;
-      }));
-    }
-  }
-  return hashes;
-}
-
-test("Postgres batched card proofs preserve per-card verdicts, hashes, and placement sources", migrationDbTest, async t => {
+async function cardFixture(t) {
   const { pool, source } = await migrationDatabase(t);
   await pool.query("INSERT INTO users (id) VALUES ('owner'), ('other')");
   const { run } = createPostgresUnitOfWork(source);
   const suppressions = createPostgresSuppressionStore({ hashSessionKey });
   const store = createPostgresDocumentCardStore(options);
+  const { readFileableCards: readPerCard } = createOracleStore(options);
   const query = (sql, args) => pool.query(sql, args);
   const ids = [];
   const visible = new Map();
   const links = new Map();
 
-  const compare = () => run(owner, { readOnly: true }, tx => runOperation(tx, async read => {
-    const expectedLinks = new Map();
-    const expected = await readPerCard(read, ids, expectedLinks);
-    assert.deepEqual(expected, visible);
-    assert.deepEqual(expectedLinks, links);
-    const actualLinks = new Map();
-    const actual = await store.readFileableCards(read, owner, ids, actualLinks);
-    assert.deepEqual(actual, expected);
-    assert.deepEqual(actualLinks, expectedLinks);
-  }));
+  const compare = async (requestedIds = ids, { orderBatchRows = false } = {}) => {
+    const requested = new Set(requestedIds);
+    const comparison = await run(owner, { readOnly: true }, tx => runOperation(tx, async read => {
+      const expectedLinks = new Map();
+      const expected = await readPerCard(read, owner, requestedIds, expectedLinks);
+
+      // The card query has no ORDER BY. Pin only the returned row order so denied cards
+      // straddle the actual chunk split regardless of the Postgres query plan.
+      let ordered = false;
+      const readBatch = orderBatchRows ? async (sql, args) => {
+        const result = await read(sql, args);
+        if (sql.startsWith(`SELECT ${CARD_COLUMNS} FROM document_cards c`)) {
+          const rowsById = new Map(result.rows.map(row => [row.id, row]));
+          assert.equal(result.rows.length, requested.size);
+          assert.deepEqual(new Set(rowsById.keys()), requested);
+          result.rows = [...requested].map(id => rowsById.get(id));
+          ordered = true;
+        }
+        return result;
+      } : read;
+      const actualLinks = new Map();
+      const actual = await store.readFileableCards(readBatch, owner, requestedIds, actualLinks);
+      return { expected, expectedLinks, actual, actualLinks, ordered };
+    }));
+
+    const { expected, expectedLinks, actual, actualLinks, ordered } = comparison;
+    assert.deepEqual(expected, new Map([...visible].filter(([id]) => requested.has(id))), "oracle verdicts and hashes");
+    assert.deepEqual(expectedLinks, new Map([...links].filter(([id]) => requested.has(id))), "oracle placement links");
+    if (orderBatchRows) assert.ok(ordered, "the boundary cards went through the full matcher");
+    assert.deepEqual(actual, expected, "batched verdicts and hashes");
+    assert.deepEqual(actualLinks, expectedLinks, "batched placement links");
+  };
 
   async function seed(name, expected, config = {}) {
     const { cardOwner = owner, memoryOwner = owner, client = "fixture", sessionId = name,
@@ -107,6 +103,14 @@ test("Postgres batched card proofs preserve per-card verdicts, hashes, and place
     VALUES ($1, $2, $3, $4, $5, 'user', CASE WHEN $6 THEN now() END)`, [owner, id, ...address, forgotten]);
   const fact = (name, value) => run(owner, {}, tx => suppressions.writeFact(tx,
     { ...scope, ...value, origin: "forget", actionId: name }, hash(name)));
+  const forgetSpan = card => fact(card.messageId, { kind: "rawSpan", sessionKeyHash: hashSessionKey(card.client, card.sessionId),
+    messageKey: card.messageId, startUtf16: 0, endUtf16: 4, contentDigest: hash(card.content) });
+
+  return { query, ids, compare, seed, deny, receipt, fact, forgetSpan };
+}
+
+test("Postgres batched card proofs preserve per-card verdicts, hashes, and placement sources", migrationDbTest, async t => {
+  const { query, ids, compare, seed, deny, receipt, fact, forgetSpan } = await cardFixture(t);
 
   const live = await seed("live", true, { sessionId: "reused" });
   await seed("same-session", true, { sessionId: "reused" });
@@ -160,8 +164,7 @@ test("Postgres batched card proofs preserve per-card verdicts, hashes, and place
   } });
   for (const archive of [true, false]) {
     const card = await seed(`span-${archive}`, false, { archive });
-    await fact(card.messageId, { kind: "rawSpan", sessionKeyHash: hashSessionKey(card.client, card.sessionId),
-      messageKey: card.messageId, startUtf16: 0, endUtf16: 4, contentDigest: hash(card.content) });
+    await forgetSpan(card);
   }
   const tombstonedMemory = await seed("tombstoned-memory", false);
   await query("INSERT INTO memory_forget_log (user_id, memory_id) VALUES ($1, $2)", [owner, tombstonedMemory.memoryId]);
@@ -183,5 +186,30 @@ test("Postgres batched card proofs preserve per-card verdicts, hashes, and place
   await fact("overflow", { kind: "session", session: { client: withheld.client, sessionKeyHash: hashSessionKey(withheld.client, "missing") } });
 
   ids.push(live.id, "missing-id");
+  await compare();
+});
+
+test("Postgres batched card proofs preserve results at the 128-card boundary", migrationDbTest, async t => {
+  const { ids, compare, seed, deny } = await cardFixture(t);
+  for (let position = 1; position <= 257; position++) {
+    const denied = position === 128 || position === 129;
+    const card = await seed(`boundary-${position}`, !denied);
+    if (denied) await deny(card.address);
+  }
+
+  for (const count of [127, 128, 129, 257]) {
+    await t.test(`${count} cards`, () => compare(ids.slice(0, count), { orderBatchRows: true }));
+  }
+  await t.test("duplicate card ID across the boundary", () => {
+    const requested = [...ids.slice(0, 129), ids[126], ...ids.slice(129)];
+    return compare(requested, { orderBatchRows: true });
+  });
+});
+
+test("Postgres batched card proofs deny only the message with a forgotten span in a shared session", migrationDbTest, async t => {
+  const { compare, seed, forgetSpan } = await cardFixture(t);
+  const forgotten = await seed("shared-forgotten-span", false, { sessionId: "shared-span-session" });
+  await seed("shared-visible-message", true, { sessionId: "shared-span-session" });
+  await forgetSpan(forgotten);
   await compare();
 });
