@@ -1,120 +1,119 @@
 /** @import { Connection, ConnectionSource } from "./driver.mjs" */
+/** @typedef {{ user_id: string, id: string }} Cursor */
 
 const BATCH_SIZE = 512;
+const BATCH_ATTEMPTS = 4;
 
 /** @param {Connection} connection */
-async function assertBeforeCardPlacement(connection) {
+async function assertCertificationAllowed(connection) {
   let evidence;
   try {
-    // Fence writers through COMMIT. NOWAIT also rejects in-flight placement,
-    // and READ COMMITTED sees any placement that committed before these locks.
-    await connection.query(`LOCK TABLE public.card_placements, public.card_topics IN SHARE MODE NOWAIT`);
-    await connection.query(`LOCK TABLE public.topic_title_card_provenance IN SHARE ROW EXCLUSIVE MODE NOWAIT`);
     const { rows } = await connection.query(`
       SELECT CASE
-        WHEN EXISTS (SELECT 1 FROM public.card_placements) THEN 'card placement record'
-        WHEN EXISTS (SELECT 1 FROM public.card_topics) THEN 'card topic membership'
+        WHEN NOT EXISTS (SELECT 1 FROM public.core_schema_migrations
+          WHERE id = '0030_backfill_topic_title_card_provenance.sql') THEN 'migration 0030 is not recorded as applied'
         WHEN EXISTS (SELECT 1 FROM public.topic_title_card_provenance
-          WHERE card_sources <> '[]'::jsonb OR retired) THEN 'card-derived or retired title proof'
+          WHERE retired OR (jsonb_typeof(card_sources) = 'array' AND card_sources <> '[]'::jsonb))
+          THEN 'found a card-derived or retired title proof'
         ELSE '' END AS evidence`);
     evidence = rows[0]?.evidence;
-    if (typeof evidence !== "string") throw new Error("placement guard returned no result");
+    if (typeof evidence !== "string") throw new Error("certification guard returned no result");
   } catch (cause) {
-    throw new Error("Hosted legacy title certification stopped: could not verify absence of card placement", { cause });
+    throw new Error("Hosted legacy title certification stopped: could not verify migration 0030 and title provenance", { cause });
   }
-  if (evidence) throw new Error(`Hosted legacy title certification stopped: found ${evidence}`);
+  if (evidence) throw new Error(`Hosted legacy title certification stopped: ${evidence}`);
 }
 
-/** @param {Connection} connection @param {boolean} initialize */
-async function certifyBatch(connection, initialize) {
-  await assertBeforeCardPlacement(connection);
-  if (initialize) {
-    // Only this hosted operation owns this checkpoint. Keep the completion
-    // record so even a retry after the last COMMIT cannot re-certify a rename.
-    await connection.query(`CREATE TABLE IF NOT EXISTS public.hosted_legacy_topic_title_certification (
-      singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-      user_id text,
-      topic_id text,
-      completed boolean NOT NULL
-    )`);
-  }
-  const { rows: [checkpoint] } = await connection.query(`
-    SELECT user_id, topic_id, completed FROM public.hosted_legacy_topic_title_certification WHERE singleton`);
-  if (checkpoint?.completed) return { examined: 0, certified: 0, done: true };
+/** @param {Connection} connection @param {Cursor | null} cursor @param {boolean} dryRun */
+async function certifyBatch(connection, cursor, dryRun) {
+  await assertCertificationAllowed(connection);
 
-  // Use a separate query shape for the first batch so the continuation can
-  // seek on the composite primary key. A legacy rename waits on the topic row
-  // and subsequently overwrites this proof with NULL in its own transaction.
+  // Key share keeps the topic alive without locking its title against rewrites.
+  // Title writers commit their proof alongside the title. The unique key and
+  // conflict clause preserve that proof, including the legacy trigger's NULL.
   const { rows: [batch] } = await connection.query(`
     WITH titles AS MATERIALIZED (
       SELECT user_id, id, title FROM public.topics
-      ${checkpoint ? "WHERE (user_id, id) > ($1, $2)" : ""}
-      ORDER BY user_id, id LIMIT ${BATCH_SIZE} FOR NO KEY UPDATE NOWAIT
+      ${cursor ? "WHERE (user_id, id) > ($1, $2)" : ""}
+      ORDER BY user_id, id LIMIT ${BATCH_SIZE} ${dryRun ? "" : "FOR KEY SHARE"}
+    ), candidates AS (
+      SELECT t.user_id, t.id FROM titles t
+      WHERE t.title IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM public.topic_title_card_provenance p WHERE (p.user_id, p.topic_id) = (t.user_id, t.id)
+      )
     ), proofs AS (
-      INSERT INTO public.topic_title_card_provenance AS prior (user_id, topic_id, card_sources)
-      SELECT user_id, id, '[]'::jsonb FROM titles WHERE title IS NOT NULL
-      ON CONFLICT (user_id, topic_id) DO UPDATE SET card_sources = EXCLUDED.card_sources
-        WHERE prior.card_sources IS NULL AND NOT prior.retired
-      RETURNING 1
+      ${dryRun ? "SELECT 1 FROM candidates" : `
+        INSERT INTO public.topic_title_card_provenance (user_id, topic_id, card_sources)
+        SELECT user_id, id, '[]'::jsonb FROM candidates
+        ON CONFLICT (user_id, topic_id) DO NOTHING
+        RETURNING 1`}
     ), last_title AS (
       SELECT user_id, id FROM titles ORDER BY user_id DESC, id DESC LIMIT 1
     )
     SELECT (SELECT count(*)::int FROM titles) AS examined,
+           (SELECT count(*)::int FROM titles WHERE title IS NULL) AS untitled,
            (SELECT count(*)::int FROM proofs) AS certified, last_title.user_id, last_title.id
     FROM (VALUES (1)) AS singleton(n) LEFT JOIN last_title ON true`,
-  checkpoint ? [checkpoint.user_id, checkpoint.topic_id] : []);
-  const done = batch.examined < BATCH_SIZE;
-  await connection.query(`
-    INSERT INTO public.hosted_legacy_topic_title_certification (user_id, topic_id, completed)
-    VALUES ($1, $2, $3)
-    ON CONFLICT (singleton) DO UPDATE
-      SET user_id = EXCLUDED.user_id, topic_id = EXCLUDED.topic_id, completed = EXCLUDED.completed`,
-  [batch.user_id ?? checkpoint?.user_id ?? null, batch.id ?? checkpoint?.topic_id ?? null, done]);
-  return { examined: batch.examined, certified: batch.certified, done };
+  cursor ? [cursor.user_id, cursor.id] : []);
+  return batch;
+}
+
+/** @param {unknown} error */
+function retryableBatchError(error) {
+  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  return code === "55P03" || code === "40P01";
 }
 
 /**
- * Run on hosted production only, after the provenance migration and before
- * enabling any card placement. The acknowledgement attests to that cutover
- * state because current database records cannot prove placement never ran.
- * Use a database role with access to all placement rows and permission to
- * create the operation's checkpoint table.
- * Retry with the same option to resume from the last committed batch. Counts
- * cover this invocation, and batches counts committed nonempty batches.
+ * Run on hosted production only, after migration 0030 and before the new
+ * engine's first card placement. The acknowledgement attests that the legacy
+ * titles came from memory. Use a role that can see the entire ledger and title map.
+ * A retry scans from the first key and preserves previously committed proofs.
+ * With dryRun, certified counts the candidates seen by the read-only batches.
+ * The batches count includes each committed batch that examined topics.
  * @param {ConnectionSource} source
- * @param {{ acknowledgeHostedProductionBeforeCardPlacement: true }} options
+ * @param {{ acknowledgeHostedProductionBeforeCardPlacement: true, dryRun?: boolean }} options
  */
 export async function certifyPostgresLegacyTopicTitles(source, options) {
   if (options?.acknowledgeHostedProductionBeforeCardPlacement !== true) {
     throw new Error("Hosted legacy title certification requires acknowledgeHostedProductionBeforeCardPlacement: true");
   }
 
-  const counts = { examined: 0, certified: 0, skipped: { alreadyCertified: 0 }, batches: 0 };
+  const dryRun = options.dryRun === true;
+  const counts = { examined: 0, certified: 0, skipped: { existingProof: 0, noTitle: 0 }, batches: 0 };
   const connection = await source.connect();
+  /** @type {Cursor | null} */
+  let cursor = null;
   let destroy = false;
+  let attempts = 0;
   try {
-    for (let initialize = true;; initialize = false) {
+    for (;;) {
+      attempts++;
       try {
-        await connection.query("BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE");
+        await connection.query(`BEGIN ISOLATION LEVEL READ COMMITTED READ ${dryRun ? "ONLY" : "WRITE"}`);
         await connection.query("SET LOCAL search_path = pg_catalog, pg_temp");
         await connection.query("SET LOCAL row_security = off");
         await connection.query("SET LOCAL lock_timeout = '150ms'");
         await connection.query("SET LOCAL statement_timeout = '2s'");
         await connection.query("SET LOCAL idle_in_transaction_session_timeout = '3s'");
-        const { examined, certified, done } = await certifyBatch(connection, initialize);
+        const { examined, certified, untitled, user_id, id } = await certifyBatch(connection, cursor, dryRun);
         await connection.query("COMMIT");
         counts.examined += examined;
         counts.certified += certified;
-        counts.skipped.alreadyCertified += examined - certified;
+        counts.skipped.existingProof += examined - untitled - certified;
+        counts.skipped.noTitle += untitled;
         counts.batches += Number(examined > 0);
-        if (done) return counts;
+        if (examined < BATCH_SIZE) return counts;
+        cursor = { user_id, id };
+        attempts = 0;
       } catch (error) {
         try {
           await connection.query("ROLLBACK");
         } catch {
           destroy = true;
         }
-        throw error;
+        if (destroy || attempts >= BATCH_ATTEMPTS || !retryableBatchError(error)) throw error;
+        await new Promise(resolve => setTimeout(resolve, 25 * attempts));
       }
     }
   } finally {

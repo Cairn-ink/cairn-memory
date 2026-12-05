@@ -74,6 +74,9 @@ for (const evidence of ["membership", "placement", "personal card", "placed card
       [scope.owner, cardId]);
     }
     await applyMigrations(source, migrations);
+    assert.deepEqual((await pool.query(
+      "SELECT card_sources FROM topic_title_card_provenance WHERE user_id = $1 AND topic_id = 'legacy-card-title'",
+      [scope.owner])).rows, []);
     const before = catalogTitles(await topics.catalog()).get("legacy-card-title");
     if (live) {
       await topics.write(tx => adapter.documentCards.purgeById(tx, scope, cardId, "forget"));
