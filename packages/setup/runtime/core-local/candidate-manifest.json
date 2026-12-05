@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-addbd3489aa50511f52059c862cfab5c83142e8713edd1e81c522a76d6a1813f",
+  "engineId": "core-local-v1-a68fa04b8133a6404111eaba79265f54c5d8734efc542d5790b72213ea868ce1",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2997924,
-    "sha256": "3fe6317cc57be97d52030a57a9bfb56baf59acdcfad637febfa3a6d000a40d14"
+    "bytes": 2997995,
+    "sha256": "3e14fae325a99a1a71b90face655159beb17af573198bda060351c8b376a1ea9"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -104,7 +104,7 @@
     "packages/core/src/capture/wire.mjs": "8900c3dd59d84a76521e094165655fe53c6f1a66513613ad05502e40c632ccc6",
     "packages/core/src/decisions.mjs": "3cea8d936a77de56baabeaf4319ede9b10e57b8b9878104f0ad8bbc498843397",
     "packages/core/src/errors.mjs": "1ad08d7e4dbeec38d094e0b9cf7f8f97b119880adea3133fc517ffa9a728a0b7",
-    "packages/core/src/extraction/extraction.mjs": "20669ad212ddf36d0644292533c8374e1a69ab0b0267a91129a2d9d3da88e3b3",
+    "packages/core/src/extraction/extraction.mjs": "19b6b38e997013f668694b956570e527214da15b64cdae43128f2c7ef0ade06b",
     "packages/core/src/extraction/generated/extract-memories-prompt.mjs": "cb4d09b1ee055871536124edc5e352364be1f3f556af68c85fd9cff90ca23296",
     "packages/core/src/extraction/quantity-spec.mjs": "ffa85820958831d54833372c71ff2ad4201b4fe62d95a63069190f9c1251e3cd",
     "packages/core/src/extraction/redact.mjs": "5db7d6a5b020385cd2979e86b251bdf0346b6099de4e533ccf775deee8ccef76",
@@ -154,7 +154,7 @@
     "packages/core/src/routing/text.mjs": "c59b4c9281121a3f6c9a2da49b3d597fe92fd48707337f9de68c30098e45843a",
     "packages/core/src/routing/visibility.mjs": "8a87d5a7d79e6af7f5ee5d583a02eedc610d4aee39e224ca38f457fff266782f",
     "packages/core/src/service/capture-documents.mjs": "09f65f80f0dd2d76249b814e35e4204ff4f61a6787f45fbbe6da50524db593fe",
-    "packages/core/src/service/capture.mjs": "d1ac6c7e06c7445affd497f049c4c9f10f6875d36c64b039269f2e47979c24e7",
+    "packages/core/src/service/capture.mjs": "f998c3321c20004d0bfd7f84fd5b1f70a138cd986b32ef8ba851e4468bba16b2",
     "packages/core/src/service/context-read-assembly-evidence.mjs": "93ae279ddc5150ffe2db24012834bfc552385fb55c6431173a8ec5dd9e06b35d",
     "packages/core/src/service/context-read-evidence.mjs": "21281a521b09c529a59b7ded02fafe7c074b329d7b5bbf71ed4b7021a5294af8",
     "packages/core/src/service/context-read-fetch.mjs": "194b31ca0de4299c61c3ecacff3725626a600b9eb2c1a1931e7b013f5cb6f165",

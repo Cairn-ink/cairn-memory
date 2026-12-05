@@ -62,7 +62,7 @@ function boundedText(value, max) {
   return clean;
 }
 
-/** Validate the whole batch before the host binds source indices to receipts. */
+/** Validate the retained items before the host binds source indices to receipts. */
 export function validatePlainCandidates(output, policy) {
   return validateCandidates(output, policy, ['items']);
 }
@@ -85,7 +85,8 @@ function validateCandidates(output, { sourceCount, itemLimit }, allowed) {
   let reason = 'invalid_extraction_output_shape';
   try {
     object(output, allowed);
-    return denseArray(output.items, 0, itemLimit).map((item) => {
+    const items = denseArray(output.items, 0, Infinity);
+    return (items.length > itemLimit ? items.slice(0, itemLimit) : items).map((item) => {
       reason = 'invalid_extraction_item_shape';
       object(item, ['content', 'kind', 'confidence', 'sourceIndices']);
       if (Object.hasOwn(item, 'procedural') &&
