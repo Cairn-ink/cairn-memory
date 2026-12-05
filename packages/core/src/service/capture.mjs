@@ -294,6 +294,9 @@ function hostedCandidates(raw, policy, diagnostics, validate) {
     // Hosted ingest.ts:122–125 and index.ts:37 apply the inclusive confidence floor.
     const validated = (validate ?? validatePlainCandidates)(output, policy);
     const { items } = /** @type {{items: Array<{content: string}>}} */ (output);
+    if (items.length > policy.itemLimit) {
+      emitDiagnostic(diagnostics, "extract", "core_validation", "extraction_items_over_limit");
+    }
     return validated
       .map((candidate, index) => ({ ...candidate, rawContent: items[index].content }))
       .filter(candidate => candidate.confidence >= 0.5);
