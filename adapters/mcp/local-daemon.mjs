@@ -185,8 +185,8 @@ async function serve(directory, paths, identity, bootstrap, owner, { idleMs, gra
     configuration.path = identity.store.path;
     let model;
     if (bootstrap.environment.OPENAI_API_KEY) {
-      const { createOpenAIModel } = await import('../openai/index.mjs').catch(failedImport);
-      model = createOpenAIModel({ apiKey: bootstrap.environment.OPENAI_API_KEY });
+      const { createOpenAIModel, LEGACY_HOST_MODELS } = await import('../openai/index.mjs').catch(failedImport);
+      model = createOpenAIModel({ apiKey: bootstrap.environment.OPENAI_API_KEY, ...LEGACY_HOST_MODELS });
       if (configuration.contextRead) {
         const { prepareContextEmbedding, contextEmbeddingPort } = await import('./context-read-provider.mjs').catch(failedImport);
         embedding = await prepareContextEmbedding(undefined, bootstrap.environment);
