@@ -18,8 +18,9 @@ import { conversationSessions } from "./raw-session.mjs";
  * @param {readonly CaptureMessage[]} [admitted]
  * @param {{times: (number | null)[], proofs: Proof[]}} [lease]
  * @param {VisibilityFactReader} [readFact]
+ * @param {boolean} [retained] The address already passed the stored receipt delivery check.
  */
-export async function assertReceiptSource(query, scope, receipt, signer, hashSessionKey, admitted = [], lease, readFact) {
+export async function assertReceiptSource(query, scope, receipt, signer, hashSessionKey, admitted = [], lease, readFact, retained = false) {
   const { client, sessionId, messageId, role } = receipt;
   const source = { scope, client, sessionId };
   if (await hasRawFence(query, source)) throw new CoreError("lineage_fenced");
@@ -46,8 +47,21 @@ export async function assertReceiptSource(query, scope, receipt, signer, hashSes
     }
   }
   const times = [...messages.map(message => message.occurredAtMs), ...(lease?.times ?? [])];
+  if (!times.length && retained) times.push(receipt.occurredAtMs);
   if (!times.length) throw new CoreError("suppressed");
   const proofs = signer ? await signer(source, messages) : [];
   await filterSources(query, source, times, proofs && [...proofs, ...(lease?.proofs ?? [])],
     "assert", signer, hashSessionKey, false, messages, readFact);
+}
+
+/** @param {Query} query @param {Scope} scope @param {Receipt} receipt @param {Signer | undefined} signer
+ * @param {CaptureOptions["hashSessionKey"]} hashSessionKey @param {VisibilityFactReader} readFact */
+export async function retainedReceiptVisible(query, scope, receipt, signer, hashSessionKey, readFact) {
+  try {
+    await assertReceiptSource(query, scope, receipt, signer, hashSessionKey, undefined, undefined, readFact, true);
+    return true;
+  } catch (error) {
+    if (error instanceof CoreError && ["suppressed", "lineage_fenced", "raw_lineage_unavailable"].includes(error.code)) return false;
+    throw error;
+  }
 }

@@ -68,7 +68,7 @@ export function receiptProjector(db, scope, policy, receiptReadSafety) {
 /** @param {Connection} db @param {Scope} scope @param {string} id @param {ReceiptProjector} project
  * @param {{ time: bigint, id: string }} [after]
  */
-function* visibleReceipts(db, scope, id, project, after) {
+export function* visibleReceipts(db, scope, id, project, after) {
   const records = db.prepare(`SELECT i.id, i.memory_id, i.excerpt, i.position, CAST(i.created_at_us AS TEXT) AS time,
       r.body, r.legacy_receipt_key
     FROM cairn_inspect_receipts i JOIN cairn_receipts r USING (owner_id, namespace_key, memory_id, ordinal)

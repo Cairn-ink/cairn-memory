@@ -1,12 +1,14 @@
 import { compareSortKey, compareUtf8, CoreError, createBM25, rankScores, scoreBM25, termFrequencies, tokenizeT1 } from "@cairn-ink/core";
 import { contextDeadline } from "./context-read-state.mjs";
-import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS, readEntry, receiptSourceAddresses } from "./memory-rows.mjs";
+import { receiptProjector, visibleReceipts } from "./inspect.mjs";
+import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS, readEntry, readReceipts, receiptSourceAddresses } from "./memory-rows.mjs";
 import { compareNamespaces, compareStrings, createSnapshotToken, validateSnapshotToken, vectorCacheEpoch } from "./retrieval-snapshot.mjs";
 import { invalidInput, ownerKey, scopeKey } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
 import { scheduleVectorWarmup } from "./uow.mjs";
 
-/** @import { CallOptions, ContextReadStore, HydratedItem, ItemRef, MemoryRow, Namespace, RetrievalScope, StorageAdapter, UnitOfWork, VectorCandidates, VectorRow } from "@cairn-ink/core/ports" */
+/** @import { CallOptions, ContextReadStore, HydratedItem, ItemRef, MemoryRow, Namespace, RetrievalScope, Role, StorageAdapter, UnitOfWork, VectorCandidates, VectorRow } from "@cairn-ink/core/ports" */
+/** @import { ReceiptReadSafety } from "./inspect.mjs" */
 /** @import { Entry } from "./memory-rows.mjs" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @import { SessionHasher } from "./suppressions.mjs" */
@@ -575,10 +577,11 @@ function hydrateRow(db, { row }, denials, lineageHash) {
 /** @param {Port} port @param {SessionHasher} hashSession @param {string} storeKey
  * @param {ReturnType<typeof import("./raw-read.mjs").createRawReads>["visibleRawRows"]} visibleRawRows
  * @param {ReturnType<typeof createVectorCache> | undefined} cache @param {() => number} now @param {() => number} monotonicMs
+ * @param {ReceiptReadSafety} receiptReadSafety
  * @param {(tx: import("@cairn-ink/core/ports").Tx, scope: RetrievalScope, refs: readonly ItemRef[]) => Promise<ItemRef[]>} [visibleCardRefs]
- * @returns {Pick<StorageAdapter, "lexical" | "vector" | "fence" | "snapshot" | "hydrate" | "recent">}
+ * @returns {Pick<StorageAdapter, "lexical" | "vector" | "fence" | "snapshot" | "hydrate" | "recent" | "receiptRoles">}
  */
-export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows, cache, now, monotonicMs, visibleCardRefs) {
+export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows, cache, now, monotonicMs, receiptReadSafety, visibleCardRefs) {
   const stateToken = createSnapshotToken(storeKey);
   const memoryStateToken = createSnapshotToken(storeKey, true);
 
@@ -616,7 +619,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
     const namespaces = new Set(selection.namespaces);
     /** @type {Map<Namespace, ReturnType<typeof scopedSuppression>>} */
     const policies = new Map();
-    for (const ref of copyArray(refs)) {
+    for (const [position, ref] of copyArray(refs).entries()) {
       if (!ref || typeof ref !== "object") invalidInput();
       const { type, id, namespace } = ref;
       if ((type !== "memory" && type !== "raw" && type !== "card") ||
@@ -632,7 +635,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
         policy = scopedSuppression(db, scope, hashSession);
         policies.set(namespace, policy);
       }
-      if (!policy.hides(entry)) yield { entry, policy };
+      if (!policy.hides(entry)) yield { entry, policy, position };
     }
   }
 
@@ -761,6 +764,42 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
         return port(tx, scope?.owner, {}, db => {
           const selection = readSet(tx.owner, scope);
           return visibleRawRows(db, selection, copyArray(refs)).filter(row => matchesVersion(row));
+        });
+      },
+    },
+    receiptRoles: {
+      roles(tx, scope, refs) {
+        return port(tx, scope?.owner, {}, db => {
+          const selection = readSet(tx.owner, scope);
+          const seen = new Set();
+          /** @type {Map<number, Role[]>} */
+          const result = new Map();
+          for (const { entry: { row }, policy, position } of visibleRefs(db, selection, refs, false)) {
+            const { id, scope: target } = row;
+            const key = JSON.stringify([target.namespace, id]);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const project = receiptProjector(db, target, policy, receiptReadSafety);
+            const roles = new Set();
+            for (const { receipt } of visibleReceipts(db, target, id, project)) {
+              roles.add(receipt.role);
+              if (roles.size === 2) break;
+            }
+            if (roles.size < 2) {
+              // Captured sources can retain a bare address without an Inspect excerpt.
+              for (const address of readReceipts(db, target, id)) {
+                const receipt = /** @type {typeof address & import("./receipt-identity.mjs").StoredReceipt} */ (address);
+                const { receiptKey, legacyReceiptKey } = receipt;
+                if (receiptKey === undefined && receipt.excerpt === undefined &&
+                    receiptReadSafety(db, target, policy, receipt, legacyReceiptKey, legacyReceiptKey, receipt, id)) {
+                  roles.add(receipt.role);
+                }
+                if (roles.size === 2) break;
+              }
+            }
+            result.set(position, [...roles]);
+          }
+          return result;
         });
       },
     },
