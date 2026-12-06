@@ -41,6 +41,9 @@ export function readSupportedStoreVersion(db) {
   const app = db.prepare("PRAGMA application_id").get()?.application_id;
   const version = db.prepare("PRAGMA user_version").get()?.user_version;
   if (app === SQLITE_APPLICATION_ID && typeof version === "number" && version > SQLITE_PHYSICAL_VERSION) {
+    if (db.prepare("PRAGMA encoding").get()?.encoding !== "UTF-8") throw new CoreError("storage_error");
+    // Future layouts keep the store identity even when their tables change.
+    readStoreIdentity(db);
     throw new CoreError("store_newer_than_runtime");
   }
   return { app, version };

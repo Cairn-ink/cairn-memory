@@ -31,6 +31,7 @@ const refusalKeys = {
   sqlite_upgrade_backup_partial: 'local_sqlite_upgrade_backup_refused',
   sqlite_upgrade_backup_mismatch: 'local_sqlite_upgrade_backup_refused',
   sqlite_upgrade_foreign_fence: 'local_sqlite_upgrade_foreign_fence',
+  sqlite_upgrade_hot_journal: 'local_sqlite_upgrade_io',
   sqlite_upgrade_io: 'local_sqlite_upgrade_io',
 };
 const text = value => JSON.stringify(value) + '\n';
@@ -144,7 +145,7 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }, { 
     const fencePath = join(maintenance, 'repair.json');
     const backups = join(root, 'backups');
     const binding = { version: 1, activation: cutover.attemptId, storeId: expectedStoreId, target: receipt.target };
-    const { inspectSqliteUpgradeStore, upgradeSqliteStore, verifySqliteUpgradeBackup,
+    const { inspectSqliteUpgradeStore, recoverSqliteUpgradeJournal, upgradeSqliteStore, verifySqliteUpgradeBackup,
       SQLITE_PHYSICAL_VERSION, sqliteUpgradeSteps, vectorlessVersion } = await cutoverImport('upgrade');
     const steps = sqliteUpgradeSteps.map(step => {
       const operation = operationFor(step);
@@ -159,6 +160,8 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }, { 
     for (const step of steps) {
       step.journal = readJournal(await privateRead(step.journalPath, { missing: true }), binding, backups, step.backupFor);
     }
+    const intents = steps.filter(step => step.journal?.phase === 'intent');
+    const interrupted = intents.length === 1 && intents[0].fence === priorFence ? intents[0] : undefined;
 
     let fence = ownedFence ? priorFence : undefined;
     const checkFence = async () => {
@@ -181,6 +184,30 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }, { 
     }
 
     const inspect = () => inspectSqliteUpgradeStore({ path, expectedStoreId });
+    function inspectOrDeferRecovery() {
+      try { return inspect(); }
+      catch (error) {
+        if (error.code !== 'sqlite_upgrade_hot_journal' || !interrupted) throw error;
+        return undefined;
+      }
+    }
+    async function checkBackupParent(required) {
+      const backupParent = await checkedPath(backups, { directory: true, missing: true });
+      if (!backupParent && required) throw refusal('sqlite_upgrade_backup_partial', backupDirectory);
+      if (await canonicalPath(backups) !== backups) throw unsafe();
+    }
+    function verifyBackup({ from, to }) {
+      const proof = verifySqliteUpgradeBackup({ backupDirectory, expectedStoreId });
+      if (proof.from !== from || proof.to !== to) throw refusal('sqlite_upgrade_backup_mismatch', backupDirectory);
+    }
+    async function verifyCompletedBackups() {
+      for (const step of steps) {
+        if (step.journal?.phase !== 'complete') continue;
+        backupDirectory = step.journal.backupDirectory;
+        await checkBackupParent(true);
+        verifyBackup(step);
+      }
+    }
     function outcome(version) {
       const first = steps.find(step => step.journal?.phase === 'complete');
       return first ? { version, backupDirectory: first.journal.backupDirectory } : { version };
@@ -193,8 +220,8 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }, { 
       return steps.find(step => step.journal?.phase === 'intent' || step.from === version);
     }
 
-    let version = inspect();
-    let step = nextStep(version);
+    let version = inspectOrDeferRecovery();
+    let step = version === undefined ? interrupted : nextStep(version);
     if (priorFence !== undefined && !ownedFence) {
       if (!step && version === SQLITE_PHYSICAL_VERSION) return outcome(version);
       throw busy('cutover_repair_in_progress');
@@ -204,7 +231,7 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }, { 
       return outcome(version);
     }
 
-    let preserveFence = ownedFence || steps.some(step => step.journal?.phase === 'intent');
+    let preserveFence = ownedFence || intents.length !== 0;
     try {
       await setFence(step);
       await withCaptureLocks(root, async () => {
@@ -215,24 +242,29 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }, { 
         // capture setup remain fenced across all steps.
         await assertAuthority();
         if (!isDeepStrictEqual(companionFingerprint(path), before)) throw busy('cutover_companions_changed');
-        version = inspect();
+        version = inspectOrDeferRecovery();
+        await verifyCompletedBackups();
+        if (version === undefined) {
+          const { from, to, journal } = interrupted;
+          backupDirectory = journal.backupDirectory;
+          await checkBackupParent(true);
+          await assertAuthority();
+          await checkFence();
+          if (!isDeepStrictEqual(companionFingerprint(path), before)) throw busy('cutover_companions_changed');
+          recoverSqliteUpgradeJournal({ path, backupDirectory, expectedStoreId, from, to, quiescence });
+          version = inspect();
+        }
         for (step = nextStep(version); step; step = nextStep(version)) {
           const { from, to, backupFor, journalPath } = step;
           await setFence(step);
           backupDirectory = step.journal?.backupDirectory;
-          const backupParent = await checkedPath(backups, { directory: true, missing: true });
-          if (!backupParent && version === to) throw refusal('sqlite_upgrade_backup_partial', backupDirectory);
-          if (await canonicalPath(backups) !== backups) throw unsafe();
+          await checkBackupParent(version === to);
           async function recordIntent() {
             const attempt = randomUUID();
             backupDirectory = backupFor(attempt);
             step.journal = { ...binding, attempt, backupDirectory, phase: 'intent' };
             preserveFence = true;
             await privateWrite(journalPath, text(step.journal));
-          }
-          function verify() {
-            const proof = verifySqliteUpgradeBackup({ backupDirectory, expectedStoreId });
-            if (proof.from !== from || proof.to !== to) throw refusal('sqlite_upgrade_backup_mismatch', backupDirectory);
           }
           if (version === from) {
             await privateDirectory(backups);
@@ -246,12 +278,12 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }, { 
             try { await upgrade(); }
             catch (error) {
               if (error.code !== 'sqlite_upgrade_backup_exists') throw error;
-              verify();
+              verifyBackup(step);
               await recordIntent();
               await upgrade();
             }
           }
-          verify();
+          verifyBackup(step);
           await assertAuthority();
           await checkFence();
           step.journal = { ...step.journal, phase: 'complete' };

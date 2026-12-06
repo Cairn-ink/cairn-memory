@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { stateLock } from '../../../integrations/client/state-lock.mjs';
 import { upgradeSqliteStore, verifySqliteUpgradeBackup } from '../../adapter-sqlite/src/schema/upgrade.mjs';
 import { claude, confirm, installer, launch, legacyFixture, operator, prepare, providerFixture, readJSON, setup }
   from './local-cutover-fix-support.mjs';
@@ -21,8 +22,8 @@ function sqlite(path, work) {
 }
 const version = path => sqlite(path, db => db.prepare('PRAGMA user_version').get().user_version);
 
-async function active(t, layout) {
-  const f = await legacyFixture(t);
+async function active(t, layout, options) {
+  const f = await legacyFixture(t, options);
   operator(f, prepare);
   operator(f, confirm);
   const { migration: { cutover } } = readJSON(join(f.root, 'installation.json'));
@@ -40,6 +41,14 @@ async function active(t, layout) {
 
 const operation = (from, to) => `sqlite-v${from}-to-v${to}`;
 const journal = (f, from, to) => join(f.maintenance, operation(from, to) + '.json');
+
+function clearKilledSetupLock(f) {
+  const lock = join(f.root, '.setup.lock');
+  const { pid, child } = readJSON(lock);
+  assert.equal(child, null);
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  unlinkSync(lock);
+}
 
 function verified(f, from, to) {
   const receipt = readJSON(journal(f, from, to));
@@ -85,11 +94,7 @@ await withWriteObserver(({ path }) => {
 `;
   const crashed = launch(f, '--input-type=module', ['-e', script, '--', ...agree], { env });
   assert.equal(crashed.signal, 'SIGKILL', crashed.stdout + crashed.stderr);
-  const lock = join(f.root, '.setup.lock');
-  const { pid, child } = readJSON(lock);
-  assert.equal(child, null);
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
-  unlinkSync(lock);
+  clearKilledSetupLock(f);
   assert.equal(version(f.target), 10);
   assert.ok(existsSync(f.fence));
   assert.equal(existsSync(journal(f, 10, 11)), false);
@@ -102,8 +107,7 @@ await withWriteObserver(({ path }) => {
     [backup.split('/').at(-1)]);
 });
 
-test('setup recognizes the completed v9-to-v10 journal from the previous installer', supported, async t => {
-  const f = await active(t, 9);
+async function completeHistoricalUpgrade(f) {
   const attempt = f.cutover.attemptId;
   const backupDirectory = join(f.backups, operation(9, 10) + '-' + f.cutover.id + '-' + attempt);
   const storeId = f.cutover.source.storeId;
@@ -116,12 +120,135 @@ test('setup recognizes the completed v9-to-v10 journal from the previous install
   const path = journal(f, 9, 10);
   writeFileSync(path, receipt, { mode: 0o600 });
   assert.equal(version(f.target), 10);
+  return { path, receipt, backupDirectory };
+}
 
+test('setup recognizes the completed v9-to-v10 journal from the previous installer', supported, async t => {
+  const f = await active(t, 9);
+  const { path, receipt, backupDirectory } = await completeHistoricalUpgrade(f);
   finish(f, 10, operator(f, setup));
   assert.equal(readFileSync(path, 'utf8'), receipt);
   assert.deepEqual(readdirSync(f.backups).filter(name => name.startsWith(operation(9, 10))),
     [backupDirectory.split('/').at(-1)]);
 });
+
+for (const missing of [true, false]) {
+  test(`setup refuses a ${missing ? 'missing' : 'corrupt'} backup named by a completed step`, supported, async t => {
+    const f = await active(t, 9);
+    const { path, receipt, backupDirectory } = await completeHistoricalUpgrade(f);
+    if (missing) renameSync(backupDirectory, join(f.parent, 'saved-backup'));
+    else writeFileSync(join(backupDirectory, 'proof.json'), '{}\n');
+    const before = readFileSync(f.target);
+
+    const output = operator(f, setup, { code: 2 });
+    assert.ok(output.includes(backupDirectory), output);
+    assert.equal(readFileSync(path, 'utf8'), receipt);
+    assert.deepEqual(readFileSync(f.target), before);
+    assert.equal(existsSync(journal(f, 10, 11)), false);
+  });
+}
+
+// Kill inside SQLite after a database page is written. With cache_spill off,
+// that write occurs in COMMIT, after SQLite has synced the rollback journal.
+const interruptCommit = String.raw`
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+ssize_t pwrite64(int fd, const void *bytes, size_t size, off64_t offset) {
+  ssize_t (*write_page)(int, const void *, size_t, off64_t) = dlsym(RTLD_NEXT, "pwrite64");
+  ssize_t written = write_page(fd, bytes, size, offset);
+  const char *target = getenv("CAIRN_TEST_COMMIT_TARGET");
+  if (written > 0 && target) {
+    char link[64], path[PATH_MAX];
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t length = readlink(link, path, sizeof path - 1);
+    if (length >= 0) {
+      path[length] = 0;
+      if (strcmp(target, path) == 0) kill(getpid(), SIGKILL);
+    }
+  }
+  return written;
+}
+`;
+
+function crashDuringCommit(f, to) {
+  const source = join(f.parent, 'interrupt-commit.c');
+  const library = join(f.parent, 'interrupt-commit.so');
+  writeFileSync(source, interruptCommit);
+  const compiler = spawnSync('cc', ['-shared', '-fPIC', '-o', library, source, '-ldl'],
+    { encoding: 'utf8', timeout: 30_000 });
+  assert.ifError(compiler.error);
+  assert.equal(compiler.status, 0, compiler.stderr);
+  const script = `
+import { DatabaseSync } from 'node:sqlite';
+delete process.env.LD_PRELOAD;
+const exec = DatabaseSync.prototype.exec;
+DatabaseSync.prototype.exec = function (sql) {
+  if (sql === 'COMMIT' && this.prepare('PRAGMA user_version').get().user_version === ${to}) {
+    process.env.CAIRN_TEST_COMMIT_TARGET = ${JSON.stringify(f.target)};
+    try { return exec.call(this, sql); }
+    finally { delete process.env.CAIRN_TEST_COMMIT_TARGET; }
+  }
+  return exec.call(this, sql);
+};
+process.argv.splice(1, 0, ${JSON.stringify(installer)});
+await import(${JSON.stringify(new URL('../bin/memory.mjs', import.meta.url).href)});
+`;
+  const crashed = launch(f, '--input-type=module', ['-e', script, '--', ...agree],
+    { env: { ...env, LD_PRELOAD: library } });
+  assert.equal(crashed.signal, 'SIGKILL', crashed.stdout + crashed.stderr);
+  clearKilledSetupLock(f);
+}
+
+for (const to of [10, 11]) {
+  for (const detached of [false, true]) {
+    test(`setup ${detached ? 'reattaches' : 'repairs'} after a hot journal during v${to - 1} to v${to} COMMIT`,
+      { ...supported, skip: process.platform !== 'linux' }, async t => {
+        const f = await active(t, 9, { capture: to === 10 && !detached });
+        if (detached) operator(f, uninstall);
+        sqlite(f.target, db => assert.equal(db.prepare('PRAGMA journal_mode = DELETE').get().journal_mode, 'delete'));
+        crashDuringCommit(f, to);
+        const receipt = readJSON(journal(f, to - 1, to));
+        assert.equal(receipt.phase, 'intent');
+        const proof = verifySqliteUpgradeBackup({ backupDirectory: receipt.backupDirectory,
+          expectedStoreId: f.cutover.source.storeId });
+        assert.deepEqual([proof.from, proof.to], [to - 1, to]);
+        const reader = new DatabaseSync(f.target, { readOnly: true });
+        try {
+          assert.throws(() => reader.prepare('PRAGMA user_version').get(), { code: 'ERR_SQLITE_ERROR', errcode: 776 });
+        } finally { reader.close(); }
+
+        if (to === 10 && !detached) {
+          const before = [readFileSync(f.target), readFileSync(f.target + '-journal')];
+          const captureLock = join(f.root, 'capture', 'claude', '.setup.lock');
+          await stateLock(captureLock, () => operator(f, setup, { code: 2 }));
+          assert.deepEqual([readFileSync(f.target), readFileSync(f.target + '-journal')], before);
+          const saved = join(f.parent, 'saved-backup');
+          renameSync(receipt.backupDirectory, saved);
+          try {
+            operator(f, setup, { code: 2 });
+            assert.deepEqual([readFileSync(f.target), readFileSync(f.target + '-journal')], before);
+          } finally { renameSync(saved, receipt.backupDirectory); }
+          renameSync(f.fence, saved);
+          try {
+            operator(f, setup, { code: 2 });
+            assert.deepEqual([readFileSync(f.target), readFileSync(f.target + '-journal')], before);
+          } finally { renameSync(saved, f.fence); }
+        }
+
+        const output = operator(f, setup);
+        finish(f, to - 1, output);
+        if (to === 11) verified(f, 9, 10);
+        assert.equal(existsSync(f.target + '-journal'), false);
+      });
+  }
+}
 
 test('setup preserves a foreign fence for an unknown SQLite upgrade step', supported, async t => {
   const f = await active(t, 11);

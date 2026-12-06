@@ -108,8 +108,9 @@ export async function serveStdio(input, output, options, { shared, closed = () =
               toolReply = true;
             } catch (error) {
               if (error?.code === 'store_newer_than_runtime') {
-                await onNewerStore?.();
                 reply.result = textResult('This SQLite store requires a newer runtime. Run setup --local to update.');
+                // Send the reply before attempting the optional log write.
+                if (onNewerStore) void Promise.resolve().then(onNewerStore).catch(() => {});
               } else reply.error = rpcError(-32603, 'Internal error');
             }
           } else {

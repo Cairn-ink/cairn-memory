@@ -32,6 +32,7 @@ const proofName = "proof.json";
 const proofFormat = "sqlite-upgrade-backup-v1";
 const stagePrefix = ".sqlite-upgrade-";
 const digestPattern = /^[0-9a-f]{64}$/u;
+const sqliteReadOnlyRollback = 776; // SQLITE_READONLY_ROLLBACK
 const quiescenceFlags = /** @type {const} */ (["admissionsClosed", "writersStopped", "readersDrained", "oldHandlesClosed"]);
 
 /** @typedef {Partial<Record<typeof quiescenceFlags[number], boolean>>} Quiescence */
@@ -39,7 +40,8 @@ const quiescenceFlags = /** @type {const} */ (["admissionsClosed", "writersStopp
 /** @typedef {{ format: string, from: number, to: number, storeId: string, logicalDigest: string, byteDigest: string }} Proof */
 /** @typedef {"sqlite_upgrade_quiescence_required" | "sqlite_upgrade_busy" | "sqlite_upgrade_foreign_store" |
  * "sqlite_upgrade_unknown_version" | "sqlite_upgrade_unsafe_path" | "sqlite_upgrade_backup_exists" |
- * "sqlite_upgrade_backup_partial" | "sqlite_upgrade_backup_mismatch" | "sqlite_upgrade_io"} RefusalCode */
+ * "sqlite_upgrade_backup_partial" | "sqlite_upgrade_backup_mismatch" | "sqlite_upgrade_hot_journal" |
+ * "sqlite_upgrade_io"} RefusalCode */
 
 export class SqliteUpgradeRefusal extends Error {
   /** @param {RefusalCode} code */
@@ -113,6 +115,10 @@ export function inspectSqliteUpgradeStore({ path, expectedStoreId }) {
       db.close();
     }
   } catch (error) {
+    const { code, errcode } = /** @type {{ code?: unknown, errcode?: unknown }} */ (error ?? {});
+    if (code === "ERR_SQLITE_ERROR" && errcode === sqliteReadOnlyRollback) {
+      return refuse("sqlite_upgrade_hot_journal");
+    }
     return translate(error, "sqlite_upgrade_io");
   }
 }
@@ -167,6 +173,37 @@ export function verifySqliteUpgradeBackup({ backupDirectory, expectedStoreId }) 
   }
 }
 
+/** @param {string} path */
+function openUpgradeWriter(path) {
+  const uri = pathToFileURL(path);
+  uri.searchParams.set("mode", "rw");
+  return new DatabaseSync(uri.href);
+}
+
+/** Let SQLite recover a hot rollback journal at the already fenced, pinned target.
+ * The setup coordinator owns the quiescence barrier, including capture locks.
+ * @param {UpgradeInput & { from: number, to: number }} input
+ */
+export function recoverSqliteUpgradeJournal({ path, backupDirectory, expectedStoreId, quiescence, from, to }) {
+  if (quiescenceFlags.some(flag => quiescence?.[flag] !== true)) return refuse("sqlite_upgrade_quiescence_required");
+  const proof = verifySqliteUpgradeBackup({ backupDirectory, expectedStoreId });
+  if (proof.from !== from || proof.to !== to) return refuse("sqlite_upgrade_backup_mismatch");
+  try {
+    const db = openUpgradeWriter(path);
+    try {
+      db.exec("PRAGMA trusted_schema = OFF; BEGIN");
+      // The first read takes the lock that triggers SQLite's own rollback.
+      const identity = storeIdentity(db);
+      if (identity.storeId !== expectedStoreId) return refuse("sqlite_upgrade_foreign_store");
+      if (identity.version !== from) return refuse("sqlite_upgrade_backup_mismatch");
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    return translate(error, "sqlite_upgrade_io");
+  }
+}
+
 /** @param {DatabaseSync} source @param {ReturnType<typeof backupLocation>} destination
  * @param {string} storeId @param {string} logicalDigest @param {number} from @param {number} to
  */
@@ -195,9 +232,7 @@ function publishBackup(source, destination, storeId, logicalDigest, from, to) {
 
 /** @param {string} path @param {string} storeId @param {string} logicalDigest @param {number} from */
 function upgradeStore(path, storeId, logicalDigest, from) {
-  const uri = pathToFileURL(path);
-  uri.searchParams.set("mode", "rw");
-  const db = new DatabaseSync(uri.href);
+  const db = openUpgradeWriter(path);
   try {
     db.exec("PRAGMA trusted_schema = OFF; PRAGMA cache_spill = OFF; BEGIN IMMEDIATE");
     const identity = storeIdentity(db);

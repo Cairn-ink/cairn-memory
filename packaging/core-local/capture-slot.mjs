@@ -25,12 +25,12 @@ export function captureAdapter(binding, operation) {
     const db = new DatabaseSync(database, { readOnly: true, timeout: 2000 });
     try {
       db.exec('BEGIN');
-      readSupportedStoreVersion(db);
       const store = db.prepare(`SELECT s.store_id, s.session_hash_key, m.migration_id, m.attestation, m.checkpoint,
           json_type(m.source_evidence, '$.legacyRawHashing') = 'true' AS legacy
         FROM cairn_store s JOIN cairn_migration m USING (singleton)`).get();
       if (store?.store_id !== storeId || store.migration_id !== binding.migrationId ||
           store.attestation !== binding.attestation || store.checkpoint !== 3) throw new CoreError('revision_conflict');
+      readSupportedStoreVersion(db);
       const controls = readMigratedControls(db);
       migratedCaptureControls(controls, localAuthority).assertCapture({ scope, client });
       if (readPause(db, owner).paused) throw new CoreError('capture_paused');
