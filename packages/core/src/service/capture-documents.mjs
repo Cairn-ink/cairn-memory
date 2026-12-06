@@ -26,6 +26,7 @@ import { validWriteEmbedding } from "./writes.mjs";
 /** @typedef {ReturnType<typeof validatePlainExtraction>["items"][number] & {quantities?: ExtractedQuantity[]}} ExtractedCandidate */
 /** @typedef {Awaited<ReturnType<import("../ports/privacy.d.ts").FingerprintKeyProvider["userKey"]>>} FingerprintKey */
 /** @typedef {{status: "failed", code: "fingerprint_key_mismatch"}} KeyMismatch */
+/** @typedef {ReturnType<typeof import("./write-lock-retry.mjs").captureLockRetry>} CaptureWrite */
 /**
  * @typedef {{
  *   key: CaptureKey,
@@ -39,13 +40,14 @@ import { validWriteEmbedding } from "./writes.mjs";
  *     writeKey: FingerprintKey) => Promise<number[]>,
  *   abandonKeyMismatch: (tx: Tx) => Promise<KeyMismatch>,
  *   readEligible: (tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[]) => Promise<number[]>,
- *   runAtGeneration: <T>(work: (tx: Tx) => Promise<T>) => Promise<T | null>,
+ *   runAtGeneration: <T>(work: (tx: Tx) => Promise<T>, deadline?: CaptureDeadline) => Promise<T | null>,
  *   finish: (tx: Tx, items: readonly FinishItem[]) => Promise<FinishResult>,
  *   finishHook?: (tx: Tx, result: FinishResult, positions: readonly number[]) => Promise<void>,
- *   assertSendGeneration: () => Promise<void>,
+ *   assertSendGeneration: (deadline?: CaptureDeadline) => Promise<void>,
  *   generation: number,
  *   signal: AbortSignal | undefined,
  *   writtenCards: WrittenCards | undefined,
+ *   run: CaptureWrite,
  * }} CaptureContext
  */
 /** @typedef {ReturnType<typeof import("../capture/deadline.mjs").createCaptureDeadline>} CaptureDeadline */
@@ -77,7 +79,7 @@ const readScope = ({ owner, namespace }) => ({ owner, namespaces: [namespace] })
  * @param {Deps} deps
  * @param {<T>(signal: AbortSignal, pending: Promise<T>) => Promise<T>} untilAborted
  * @param {(signal: AbortSignal | undefined, deadline: CaptureDeadline) => {signal: AbortSignal, check(): void}} transportFor
- * @param {(signal: AbortSignal | undefined, deadline: CaptureDeadline) => void} checkAbort
+ * @param {(signal: AbortSignal | undefined, deadline?: CaptureDeadline) => void} checkAbort
  */
 export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbort) {
   const { storage, config, model, embedder, clock, gate, diagnostics } = deps;
@@ -93,12 +95,12 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
 
   /**
    * @template T
-   * @param {{signal: AbortSignal, check(): void}} transport
+   * @param {{check(): void}} transport
    * @param {() => Promise<T>} refresh
    */
   async function awaitRefresh(transport, refresh) {
     transport.check();
-    try { return await untilAborted(transport.signal, refresh()); }
+    try { return await refresh(); }
     finally { transport.check(); }
   }
 
@@ -301,11 +303,13 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
 
   /**
    * @param {CaptureKey} key @param {readonly CaptureMessage[]} messages @param {number} generation
-   * @param {() => Promise<void>} assertSendGeneration @param {AbortSignal | undefined} caller
+   * @param {(deadline?: CaptureDeadline) => Promise<void>} assertSendGeneration @param {AbortSignal | undefined} caller
    * @param {(tx: Tx, sources: readonly CaptureMessage[]) => Promise<boolean>} sourcesStillEligible
+   * @param {CaptureWrite} run
    */
-  async function amend(key, messages, generation, assertSendGeneration, caller, sourcesStillEligible) {
+  async function amend(key, messages, generation, assertSendGeneration, caller, sourcesStillEligible, run) {
     if (!cards || !config.documentCards?.amendments || !model || !messages.some(({ role }) => role === "user")) return;
+    const cardStore = cards;
     try {
       const { detectChanges, verifyChange } = model;
       if (typeof detectChanges !== "function" || typeof verifyChange !== "function") return;
@@ -316,11 +320,12 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       if (!dates.length) return;
       // A write-scoped key lookup must share the transaction that reads the withholding facts.
       const readOnly = !capabilities.fingerprintKey || !keys.userKeyForWrite;
-      const earlier = await uow.run(owner, { readOnly }, async tx => {
+      /** @param {Tx} tx */
+      async function readEarlier(tx) {
         const eligible = [];
         /** @type {ReturnType<typeof readTextWithholding> | undefined} */
         let textWithholding;
-        for (const card of await cards.list(tx, scope)) {
+        for (const card of await cardStore.list(tx, scope)) {
           const source = card.sourceMessage;
           if (!source || (source.client === client && source.sessionId === sessionId)) continue;
           const date = utcDate(card.date);
@@ -330,7 +335,9 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
           eligible.push({ ...card, date });
         }
         return eligible;
-      });
+      }
+      checkAbort(caller);
+      const earlier = readOnly ? await uow.run(owner, { readOnly }, readEarlier) : await run({ readOnly }, readEarlier);
       const byCard = new Map(earlier.map(card => [card.id, card]));
       const byMessage = new Map(messages.map(message => [message.id, message]));
       /** @type {CaptureMessage[]} */
@@ -374,24 +381,24 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
        * @template T
        * @param {AbortSignal | undefined} deadline
        * @param {(signal: AbortSignal) => Promise<T>} send
-       * @param {{eligible: () => Promise<boolean>, skip: () => T}} refresh
+       * @param {{eligible: (deadline: CaptureDeadline) => Promise<boolean>, skip: () => T}} refresh
        */
       async function guarded(deadline, send, refresh) {
         const signal = AbortSignal.any([...(caller ? [caller] : []), ...(deadline ? [deadline] : [])]);
-        const transport = transportFor(caller, createCaptureDeadline(timeoutMs, clock));
-        const refreshSignal = AbortSignal.any([signal, transport.signal]);
+        const refreshDeadline = createCaptureDeadline(timeoutMs, clock);
+        const transport = transportFor(caller, refreshDeadline);
 
         async function stillEligible() {
           const check = () => {
-            if (deadline?.aborted && refreshSignal.reason === deadline.reason) throw new CoreError("model_timeout");
+            if (deadline?.aborted) throw new CoreError("model_timeout");
             transport.check();
           };
-          return awaitRefresh({ signal: refreshSignal, check }, refresh.eligible);
+          return awaitRefresh({ check }, () => refresh.eligible(refreshDeadline));
         }
 
         signal.throwIfAborted();
         await gate.assertOpen(owner, "pre-send");
-        await assertSendGeneration();
+        await assertSendGeneration(refreshDeadline);
         signal.throwIfAborted();
         if (!await stillEligible()) return refresh.skip();
         await gate.assertOpen(owner, "dispatch");
@@ -433,7 +440,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
           countTokens: model.countTokens.bind(model),
           detectChanges: async (request, options) => {
             const result = await guarded(options?.signal, signal => detectChanges.call(model, request, { signal }), {
-              eligible: () => uow.run(owner, { pauseLock: true }, refreshDetection),
+              eligible: deadline => run({ pauseLock: true }, refreshDetection, { deadline }),
               skip: () => {
                 emitDiagnostic(diagnostics, "amendment", "core_call", "verify_skipped_ineligible");
                 return { changes: [] };
@@ -455,11 +462,11 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
               buildVerifyRequest({ ...candidate, sessionDate: capture.date }).input === request.input)
               .flatMap(({ quote, newValue }) => [quote, newValue]);
             return guarded(options?.signal, signal => verifyChange.call(model, request, { signal }), {
-              eligible: () => uow.run(owner, { pauseLock: true }, async tx => {
+              eligible: deadline => run({ pauseLock: true }, async tx => {
                 if (!card || !texts.length || !await refreshDetection(tx)) return false;
                 const withholds = await readTextWithholding(tx, scope, true);
                 return !await withholds([card.body, ...sentenceTexts(card), ...texts]);
-              }),
+              }, { deadline }),
               skip: () => {
                 emitDiagnostic(diagnostics, "amendment", "core_call", "verify_skipped_ineligible");
                 return { applies: false, line: "" };
@@ -475,7 +482,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       }
       if (amendments.length) {
         try {
-          await uow.run(owner, { pauseLock: true }, async tx => {
+          await run({ pauseLock: true }, async tx => {
             const state = pauseResult(await pause.get(tx, owner));
             if (state.paused || state.generation !== generation || caller?.aborted) return;
             if (!await detectionEligible(tx)) {
@@ -483,12 +490,15 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
               return;
             }
             const withholds = await readTextWithholding(tx, scope, true);
+            let publishing = false;
             for (const { cardId, amendment } of amendments) {
               const card = byCard.get(cardId);
               if (!card || await withholds([card.body, ...sentenceTexts(card), amendment.quote, amendment.sentence])) {
                 emitDiagnostic(diagnostics, "amendment", "core_finish", "amendment_text_withheld");
                 continue;
               }
+              if (!publishing) checkAbort(caller);
+              publishing = true;
               await cards.amend(tx, scope, cardId, amendment);
             }
           });
@@ -505,7 +515,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
   function forCapture(context) {
     const { key, messages, excludedSources, sourceKey, readSourcePassages, unchangedPositions, selectWriteKey,
       filterSources, abandonKeyMismatch, readEligible, runAtGeneration, finish, finishHook, assertSendGeneration, generation,
-      signal, writtenCards } = context;
+      signal, writtenCards, run } = context;
     const { capture } = storage;
     const archive = capabilities.rawArchive ? raw : undefined;
     // Candidate preparation and embedding preserve the receipts array through finish.
@@ -558,7 +568,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     async function embed(deadline, positions) {
       if (!cards || !embedder) return;
       const transport = transportFor(signal, deadline);
-      const screened = await awaitRefresh(transport, () => runAtGeneration(tx => screenEmbeddingSources(tx, positions)));
+      const screened = await awaitRefresh(transport, () => runAtGeneration(tx => screenEmbeddingSources(tx, positions), deadline));
       if (screened === null) return /** @type {const} */ ({ status: "paused" });
       if ("status" in screened) return screened;
       // Keep the router's input independent of the send-time payload checks.
@@ -579,7 +589,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
 
       const { owner } = scope;
       await gate.assertOpen(owner, "pre-send");
-      await assertSendGeneration();
+      await assertSendGeneration(deadline);
       /** @param {typeof candidates} batch
        * @returns {Promise<{survivors: typeof candidates, texts: string[]} | {status: "paused"} | KeyMismatch>}
        */
@@ -608,7 +618,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
             if (!await withholds(payload)) survivors.push({ message, card, text: payload[0] });
           }
           return survivors;
-        }));
+        }, deadline));
         if (survivors === null) return /** @type {const} */ ({ status: "paused" });
         if ("status" in survivors) return survivors;
         const sent = new Set(survivors.map(({ message }) => message));
@@ -662,7 +672,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
         return positions.every(position => eligible.has(position)) &&
           (await unchangedPositions(tx, positions)).length === positions.length &&
           (await currentSources(tx, positions))?.length === positions.length;
-      });
+      }, run);
     }
 
     /** @param {number[]} positions @param {CaptureDeadline} deadline */
@@ -670,7 +680,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       const preEmbed = await runAtGeneration(async tx => {
         const eligible = new Set(await readEligible(tx, key, messages));
         return positions.filter(position => eligible.has(position));
-      });
+      }, deadline);
       if (preEmbed === null) return /** @type {const} */ ({ status: "paused" });
       const embeddingStopped = await embed(deadline, preEmbed);
       if (embeddingStopped) return embeddingStopped;
@@ -694,7 +704,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
         }
         if (finishHook) await finishHook(tx, result, allowed);
         return result;
-      });
+      }, deadline);
       if (result === null) return /** @type {const} */ ({ status: "paused" });
       if ("status" in result) return result;
       await afterCommit();
