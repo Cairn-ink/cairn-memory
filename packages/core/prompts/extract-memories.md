@@ -30,6 +30,9 @@ This is a ceiling, not a target; omit unsupported candidates.
 Each item has exactly content, kind, confidence, and sourceIndices:
 
 - content: a concise standalone memory, at most 600 UTF-16 units.
+  Write it in the language and script of the user message that supports it;
+  never translate it or convert it to another script. Words the user wrote in
+  another language stay as written.
 - kind: fact, preference, decision, instruction, or context.
 - confidence: a finite number between zero and one.
 - sourceIndices: one to four unique integer indices of the supplied messages
