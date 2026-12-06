@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { contextReadTestService } from "@cairn-ink/conformance/context-read";
 import { createMemoryService } from "@cairn-ink/core/service";
@@ -31,17 +32,18 @@ async function open(t, path) {
 
 const windowReceipt = { ...receipt, client: "claude-code", messageId: "11111111-1111-4111-8111-111111111111" };
 
-async function migrateWindow(t, { occurredAtMs, marker } = {}) {
+async function migrateWindow(t, { occurredAtMs, marker, role = receipt.role, other } = {}) {
   const directory = scratch(t);
   const legacy = await fixture(directory, occurredAtMs === undefined ? 29 : 53, { localPrivacy: true });
   const input = prepareInput(directory, legacy);
   const engine = openMemoryCore({ path: input.path, raw: true, rawSearch: false });
-  let survivor;
+  let survivor, elsewhere;
   try {
-    const independent = { client: windowReceipt.client, sessionId, eventId: windowReceipt.messageId, role: receipt.role, excerpt: receipt.excerpt,
+    const independent = { client: windowReceipt.client, sessionId, eventId: windowReceipt.messageId, role, excerpt: receipt.excerpt,
       ...(occurredAtMs === undefined ? {} : { occurredAt: new Date(occurredAtMs).toISOString() }) };
     const forgotten = admit(engine, forgottenText, project);
     survivor = admit(engine, survivingText, project, [independent]);
+    if (other) elsewhere = admit(engine, survivingText, other, [independent]);
     ok(engine.forget({ namespace: project, memoryId: forgotten.id, expectedRevision: forgotten.revision }));
     assert.deepEqual(ok(engine.get({ namespace: project, memoryId: survivor.id })).receipts.map(r => r.excerpt), [receipt.excerpt]);
   } finally {
@@ -63,7 +65,7 @@ async function migrateWindow(t, { occurredAtMs, marker } = {}) {
   });
   assert.ok(windows.length > 0);
   if (occurredAtMs !== undefined) assert.ok(windows.some(([start, end]) => start <= occurredAtMs && occurredAtMs <= end));
-  return { path, survivor, windows };
+  return { path, survivor, elsewhere, windows };
 }
 
 async function assertWindowReceipt(adapter, survivor, visible) {
@@ -155,15 +157,15 @@ for (const [name, deny] of [
   });
 }
 
-const legacyAddressMarker = messageId => "rs1:a:" + sha256(JSON.stringify([
-  "receipt-source-address-v1", windowReceipt.client, sessionId, messageId, "assistant",
+const legacyAddressMarker = (role, messageId = windowReceipt.messageId) => "rs1:a:" + sha256(JSON.stringify([
+  "receipt-source-address-v1", windowReceipt.client, sessionId, messageId, role,
 ]));
 
-async function assertLegacyAddressDenial(t, { removeWindows = false } = {}) {
+async function assertLegacyAddressDenial(t, { denied, retained, removeWindows }) {
   // The legacy digest is role-bound. Migration must deny the retained address
-  // even when the independent user receipt passed the legacy canonical read.
-  const marker = legacyAddressMarker(windowReceipt.messageId);
-  const { path, survivor } = await migrateWindow(t, { marker });
+  // even when the independent receipt of the other role passed the legacy canonical read.
+  const marker = legacyAddressMarker(denied);
+  const { path, survivor } = await migrateWindow(t, { marker, role: retained });
   if (removeWindows) editFixture(path, db => db.prepare("DELETE FROM cairn_migrated_raw_privacy WHERE kind = 'window'").run());
   const adapter = await open(t, path);
   await assertWindowReceipt(adapter, survivor, false);
@@ -177,18 +179,64 @@ async function assertLegacyAddressDenial(t, { removeWindows = false } = {}) {
     assert.ok(denials.includes(marker));
     assert.ok(denials.includes(forgottenSharerReceiptDenial(windowReceipt)));
   });
+  await adapter.close();
+  for (const file of [path, path + "-wal"].filter(existsSync)) assert.equal(readFileSync(file).includes(receipt.excerpt), false, file);
 }
 
 test("legacy rs1 address denial still withholds a receipt attested to have no Raw ancestry", async t => {
-  await assertLegacyAddressDenial(t);
+  await assertLegacyAddressDenial(t, { denied: "assistant", retained: "user" });
 });
 
-test("legacy rs1 address denial still withholds the receipt without imported windows", async t => {
-  await assertLegacyAddressDenial(t, { removeWindows: true });
-});
+for (const [denied, retained, removeWindows] of [
+  ["assistant", "user", true], ["user", "assistant", false], ["user", "assistant", true],
+]) {
+  test(`a legacy ${denied} address denial withholds the ${retained} receipt ${removeWindows ? "without" : "with"} imported windows`, async t => {
+    await assertLegacyAddressDenial(t, { denied, retained, removeWindows });
+  });
+}
 
 test("a legacy rs1 address denial for another message leaves the receipt visible", async t => {
-  const marker = legacyAddressMarker("22222222-2222-4222-8222-222222222222");
+  const marker = legacyAddressMarker("assistant", "22222222-2222-4222-8222-222222222222");
   const { path, survivor } = await migrateWindow(t, { marker });
   await assertWindowReceipt(await open(t, path), survivor, true);
+  assert.equal(readFileSync(path).includes(receipt.excerpt), true);
+});
+
+test("a legacy rs1 address denial leaves the same address in another project visible", async t => {
+  const other = { ...project, projectId: "synthetic-other-project" };
+  const { path, survivor, elsewhere } = await migrateWindow(t, { marker: legacyAddressMarker("assistant"), other });
+  const adapter = await open(t, path);
+  await assertWindowReceipt(adapter, survivor, false);
+  const view = await contextReadTestService(adapter).inspect(coreScope(other), { memoryId: elsewhere.id });
+  assert.deepEqual(view.receipts.map(r => r.excerpt), [receipt.excerpt]);
+});
+
+test("a converted address denial hides only Cards that cite the denied message", async t => {
+  const { path, survivor } = await migrateWindow(t, { marker: legacyAddressMarker("assistant") });
+  // Conversion carries no Cards, so both are written afterwards through the storage port.
+  // The imported windows also hide Cards without a Raw row; remove them to isolate the address denial.
+  editFixture(path, db => {
+    assert.equal(db.prepare("SELECT count(*) AS n FROM cairn_document_cards").get().n, 0);
+    db.prepare("DELETE FROM cairn_migrated_raw_privacy WHERE kind = 'window'").run();
+  });
+  const cardFlags = { ...flags, documentCards: true };
+  const body = "A synthetic Card body about a lantern.";
+  const denied = { client: windowReceipt.client, sessionId, messageId: windowReceipt.messageId };
+  const control = { ...denied, messageId: "33333333-3333-4333-8333-333333333333" };
+  const first = await openSqliteAdapter(path, { capabilities: cardFlags });
+  try {
+    for (const [id, sourceMessage] of [["denied-card", denied], ["control-card", control]]) {
+      const put = await write(first, tx => first.documentCards.put(tx, scope, { id, scope, origin: "router", title: "Synthetic card",
+        body, contentHash: sha256(body), date: null, sourceMessage, sourceMemories: [],
+        sentences: [{ start: 0, end: body.length, source: sourceMessage }], stale: [] }));
+      assert.equal(put.status, "inserted");
+    }
+  } finally {
+    await first.close();
+  }
+  const adapter = await openSqliteAdapter(path, { capabilities: cardFlags });
+  t.after(() => adapter.close());
+  assert.equal(await read(adapter, tx => adapter.documentCards.get(tx, scope, "denied-card")), null);
+  assert.equal((await read(adapter, tx => adapter.documentCards.get(tx, scope, "control-card"))).body, body);
+  await assertWindowReceipt(adapter, survivor, false);
 });
