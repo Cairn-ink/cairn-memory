@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-addbd3489aa50511f52059c862cfab5c83142e8713edd1e81c522a76d6a1813f",
+  "engineId": "core-local-v1-ddfdc0a9a16befa89cb1b7acfbadc715011e1b6b182a9bf7a62e673d8cf9a3a9",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2997924,
-    "sha256": "3fe6317cc57be97d52030a57a9bfb56baf59acdcfad637febfa3a6d000a40d14"
+    "bytes": 2998660,
+    "sha256": "c0146a3b12b4ce155f2e524235ce28c6beb8642e7b810c9966947c1098de2320"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -133,8 +133,8 @@
     "packages/core/src/rationale/relate-placed.mjs": "bd8913f0859f792d75624fd762c6438596b6a72f9d147d711dd6304f08325630",
     "packages/core/src/rationale/relate.mjs": "e00c36b2f89947326940bc39998db12bc709177810ec5d31c6e4a1eff1d561f6",
     "packages/core/src/rationale/store-plan.mjs": "164b7e14b2694244d72ae1cd14f5dcf83bf62b5b5a6588e34d838a057bb8ebd3",
-    "packages/core/src/relations/generated/prompt.mjs": "3a88e39807a32633c080a2908173afb4652bee04d4a43927c834e0add3740f04",
-    "packages/core/src/relations/judge.mjs": "c57eabf19324c45c57800a571293f5b09180082a7b45435893a898dce8f62172",
+    "packages/core/src/relations/generated/prompt.mjs": "e2810afca1f6952a98ae6d750c21547be9da0a6ba57268e3a286f19e3e2cd11f",
+    "packages/core/src/relations/judge.mjs": "1806ba527cc57cbe850d8e802d5c6ef8cfd526c19a3b8bf442343baa9e2f7abd",
     "packages/core/src/retrieval/bm25.mjs": "5f59680dafd3b7e6bdf4abd53239915fed7a9a5213b647680a49c8030d520e40",
     "packages/core/src/retrieval/fusion.mjs": "ad8b9e7aa4ccfcf36f5019f534616629a07e069b04ce347b4c9bc96ec30def2a",
     "packages/core/src/retrieval/hosted-paging.mjs": "b835276c5ef9b1045a1fc31a4e8c2f3414036c324a40caa66eee101457bb7d26",
@@ -175,7 +175,7 @@
     "packages/core/src/service/pause.mjs": "772b3176027d6942cb0bdcd93c03f7e7c7d15061cd8c9ffe941def5c8547eb6c",
     "packages/core/src/service/reads.mjs": "cffddf8d5241340cd74fe8556155ebd230664a08687f041b7a445cdda172ff07",
     "packages/core/src/service/recall.mjs": "f37aacc85794bddfa4e6a6a09ffae55b8df19c2f97e5e623dd37b44e911c07a2",
-    "packages/core/src/service/relations-judge.mjs": "1cb7b04f836929a2198a8eebb22e69d3aebb3221df4ad1106a62ac6a1e29ff0e",
+    "packages/core/src/service/relations-judge.mjs": "0d524837d7379667d4e073b15f6d6a710921eb565015356ae7a369150994e10e",
     "packages/core/src/service/session-wire.mjs": "10713363562a3f4f34953f34aaea407eac9edf7ce50be6210e5e5a67342eb38f",
     "packages/core/src/service/signed-read-token.mjs": "33f3085097ffec7aa2795bef53fab2531e299da70980ff6f68fff65d61dcc075",
     "packages/core/src/service/undo-import.mjs": "07712cebd0987f85187d719478c2039ecfd68f21b9c4c07eef185e287bb91e83",
