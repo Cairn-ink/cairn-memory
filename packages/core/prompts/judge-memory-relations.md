@@ -56,6 +56,18 @@ it. Only evidence that states a further change to a different current value can
 supersede it. The evidence message is a stored memory, often written in the
 third person; treat it as the user's statement only as far as its words go.
 
+Retirement removes the whole candidate from current reads, so it is allowed
+only when nothing else in the candidate still holds. Report predecessorRemainder
+none when the evidence replaces or ends everything the candidate currently
+says, and other_content_holds when any other part of the candidate stays true,
+such as another member left on a list after one member is removed, another
+person, role, item or detail the candidate also records, or the edits and
+contents of a document after a statement that the work on that document, or
+all updates, is done. The candidate's own record of earlier values is not
+remaining content. A statement that work is done or complete can end an open
+task, but it never retires the edits, contents or deliverables that the
+candidate records.
+
 Use these relation values:
 - supersedes: a current user message explicitly adopts a different current value
   for the same lasting property, subject and scope, and states the change as
@@ -94,15 +106,17 @@ For every transition, first report statementKind for the candidate's claim:
 lasting_single_value, dated_record, collection_member, added_detail or other,
 using the kinds above. Then report changeStated: stated only when the
 evidence's own words state the change as described above, otherwise not_stated.
-Choose the relation after both. A supersedes verdict MUST have statementKind
-lasting_single_value and changeStated stated. A contradicts verdict MUST have
-statementKind lasting_single_value.
+Then report predecessorRemainder as described above. Choose the relation after
+all three. A supersedes verdict MUST have statementKind lasting_single_value,
+changeStated stated and predecessorRemainder none. A contradicts verdict MUST
+have statementKind lasting_single_value.
 
 Return only {"transitions":[{"replacementIndex":0,"predecessorIndex":0,
 "evidenceIndices":[0],"statementKind":"lasting_single_value",
-"changeStated":"stated","relation":"supersedes","valueChange":"changed",
-"adoption":"explicit"}]}. Every entry requires all eight fields. Use at most five
-transitions and each predecessor at most once, including nonretiring verdicts.
+"changeStated":"stated","predecessorRemainder":"none","relation":"supersedes",
+"valueChange":"changed","adoption":"explicit"}]}. Every entry requires all nine
+fields. Use at most five transitions and each predecessor at most once,
+including nonretiring verdicts.
 All indices must refer to the supplied arrays. Each evidenceIndices array selects
 one to four unique message indices from that replacement item's sourceIndices.
 For supersedes it must include a current user message supporting the adopted
