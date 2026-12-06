@@ -461,6 +461,7 @@ test('unsafe data on a published 0.7.1 home is explained and leaves the legacy i
 const languages = ['en', 'zh'];
 const abort = ['local-cutover', '--abort'];
 const abortHint = [/local-cutover --abort to return to legacy setup/u, /local-cutover --abort 回到舊版安裝流程/u];
+const rollbackIntro = [/You can go back before confirming with this command\./u, /確認前可以執行以下指令回到原本的版本。/u];
 const plain = output => output.replace(/\s+/gu, ' ');
 
 function localizedRefusal(f, args, lang, env) {
@@ -514,6 +515,7 @@ for (const [index, lang] of languages.entries()) {
       `Late refusal: ${late}\nResumed refusal: ${resumed}`);
     const retried = launch(f, installer, [...setup, '--lang', lang], { preload: f.preload });
     assert.equal(retried.status, 0, retried.stdout + retried.stderr);
+    assert.match(plain(retried.stdout), rollbackIntro[index]);
     assert.match(plain(retried.stdout), /npx @cairn-ink\/memory local-cutover --abort/u);
     assert.equal((await readDescriptor(f.root, { allowV2: true })).migration.state, 'verified');
     assert.match(operator(f, abort), /Local cutover aborted/u);
