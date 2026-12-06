@@ -2143,5 +2143,10 @@
     "path": "packaging/core-local/capture-lock.mjs",
     "source": "const boot = (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim();",
     "reason": "Reads the fixed procfs kernel boot identity for Linux capture lock liveness."
+  },
+  {
+    "path": "packaging/core-local/provider-status.mjs",
+    "source": "import { chmod, readdir } from 'node:fs/promises'",
+    "reason": "Sets the mode of the status socket it just created and lists the private daemon runtime directory; it opens no file and touches no database or lock path."
   }
 ]

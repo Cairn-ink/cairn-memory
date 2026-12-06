@@ -74,6 +74,14 @@ test('support command closure never opens SQLite or loads MCP SDK or core', () =
   }
 });
 
+// Functions that may write the stamp and descriptor. Every call to one must sit
+// inside withFileLock(paths.lock); both daemons drain their writers before the
+// lock callback returns.
+const lifetimeHolders = new Map([
+  ['adapters/mcp/local-daemon.mjs', new Set(['serve', 'reapEndpoint', 'cleanupTemps'])],
+  ['packaging/core-local/daemon-worker.mjs', new Set(['serve', 'reap'])],
+]);
+
 test('only lifetime-holder paths publish stamp and descriptor targets across tracked production', t => {
   const files = execFileSync('git', ['ls-files', '-z', 'adapters', 'core', 'packaging', 'packages', 'integrations'], { cwd: root, encoding: 'utf8' })
     .split('\0').filter(path => /\.(?:mjs|js)$/.test(path) && !/(?:^|\/)(?:test|tests|fixtures)\/|\.(?:test|spec)\./.test(path));
@@ -120,10 +128,10 @@ test('only lifetime-holder paths publish stamp and descriptor targets across tra
     const inLifetime = node => ancestors(node).some(parent => parent.type === 'CallExpression' && parent.callee.name === 'withFileLock' &&
       property(parent.arguments[0]) === 'lock' && parent.arguments[0].object.name === 'paths' &&
       node.start >= parent.arguments[1].start && node.end <= parent.arguments[1].end);
-    const holderFunctions = new Set(['serve', 'reapEndpoint', 'cleanupTemps']);
+    const holderFunctions = lifetimeHolders.get(path);
     for (const node of nodes) {
       if (node.type !== 'CallExpression') continue;
-      if (path === 'adapters/mcp/local-daemon.mjs' && holderFunctions.has(node.callee.name)) {
+      if (holderFunctions?.has(node.callee.name)) {
         const inServe = ancestors(node).some(parent => parent.type === 'FunctionDeclaration' && parent.id.name === 'serve');
         assert.ok(inLifetime(node) || node.callee.name === 'cleanupTemps' && inServe, 'holder entry must remain inside lifetime: ' + node.callee.name);
       }
@@ -134,8 +142,8 @@ test('only lifetime-holder paths publish stamp and descriptor targets across tra
       const fsWriter = /^(?:node:)?fs(?:\/promises)?$/.test(source) &&
         ['writeFile','appendFile','write','rename','link','open','unlink','rm'].includes(name) && node.arguments.some(isTarget);
       if (!privateWriter && !fsWriter) continue;
-      const insideHolder = path === 'adapters/mcp/local-daemon.mjs' && ancestors(node).some(parent => parent.type === 'FunctionDeclaration' && holderFunctions.has(parent.id.name));
-      if (!insideHolder && !(path === 'adapters/mcp/local-daemon.mjs' && inLifetime(node))) violations.push(path + ':' + (readFileSync(resolve(root, path), 'utf8').slice(0, node.start).split('\n').length));
+      const insideHolder = holderFunctions && ancestors(node).some(parent => parent.type === 'FunctionDeclaration' && holderFunctions.has(parent.id.name));
+      if (!insideHolder && !(holderFunctions && inLifetime(node))) violations.push(path + ':' + (readFileSync(resolve(root, path), 'utf8').slice(0, node.start).split('\n').length));
     }
   }
   assert.deepEqual(violations, [], 'endpoint writer outside lifetime holder');
