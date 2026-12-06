@@ -1,4 +1,5 @@
-import { coreRedactionMasks, redactV1 } from "../privacy/redact.mjs";
+import { redactSecrets } from "../extraction/redact.mjs";
+import { coreRedactionMasks } from "../privacy/redact.mjs";
 import { cleanContent } from "../privacy/text.mjs";
 import { normalizeDocumentText } from "./text.mjs";
 
@@ -144,7 +145,7 @@ function redactText(content, normalize, trimLines = false) {
     if (!traced) return null;
     const masks = [...originalMasks, ...traced.masks];
     const masked = masks.length === 0 ? body : maskBody(body, masks);
-    const cleaned = normalize(cleanContent(redactV1(masked)));
+    const cleaned = normalize(cleanContent(redactSecrets(masked)));
     const next = trimLines ? cleaned.split("\n").map(line => line.trimEnd()).join("\n") : cleaned;
     if (traced.stable && masked === body && next === body) return body;
     body = next;

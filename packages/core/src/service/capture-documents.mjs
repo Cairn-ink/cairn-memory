@@ -6,7 +6,7 @@ import { reconcileLedgerQuantities } from "../ledger/index.mjs";
 import { QUANTITY_TEXT_FIELDS } from "../ledger/quantities.mjs";
 import { readReceiptNumbers, roundReceiptNumber } from "../ledger/receipt-numbers.mjs";
 import { sha256Hex } from "../privacy/fingerprint.mjs";
-import { receiptExcerpt, maskMemoryText } from "../privacy/text.mjs";
+import { receiptExcerpt } from "../privacy/text.mjs";
 import { createTextWithholding } from "../privacy/withholds.mjs";
 import {
   buildDocumentCard, buildVerifyRequest, cardPassageTexts, checkChangeCandidates, detectCardAmendments, detectCardExcerpts,
@@ -264,17 +264,10 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
         const withholds = await (textWithholding ??= readTextWithholding(tx, scope));
         const permitted = [];
         for (const quantityRow of rows) {
-          const original = QUANTITY_TEXT_FIELDS.map(field => quantityRow[field]);
-          const masked = { ...quantityRow,
-            measure: maskMemoryText(quantityRow.measure),
-            unit: maskMemoryText(quantityRow.unit),
-            category: maskMemoryText(quantityRow.category),
-          };
-          const changed = QUANTITY_TEXT_FIELDS.filter(field => masked[field] !== quantityRow[field]);
-          if (await withholds([...original, ...changed.map(field => masked[field])])) {
+          if (await withholds(QUANTITY_TEXT_FIELDS.map(field => quantityRow[field]))) {
             emitDiagnostic(diagnostics, "extract", "core_finish", "ledger_text_withheld");
           } else {
-            permitted.push(masked);
+            permitted.push(quantityRow);
           }
         }
         if (permitted.length) await ledger.put(tx, scope, permitted);
