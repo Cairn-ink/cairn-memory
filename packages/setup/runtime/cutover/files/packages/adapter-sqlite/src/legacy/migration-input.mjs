@@ -92,15 +92,16 @@ export function readMigrationInput(input, { projectWithdrawals = true } = {}) {
     const visibleReceipts = receipts.filter(({ inspect_position: _position, ...receipt }) => {
       const memory = byId.get(receipt.memory_id);
       const namespace = scopeOf(memory);
-      const decision = memory.deleted !== 1n && receiptReadSafety(db, { namespace, receipt, memo, withheld });
+      const live = memory.deleted !== 1n;
+      const decision = live && receiptReadSafety(db, { namespace, receipt, memo, withheld });
       const allowed = decision && decision.allowed;
-      if (addressTokens.size && (allowed || withheld.has(receipt.id))) {
+      if (addressTokens.size && (live || withheld.has(receipt.id))) {
         const { client, session_id: sessionId, event_id: messageId, role } = receipt;
         const address = { client, sessionId, messageId };
         const key = scopedKey(memory);
-        // A retained receipt can pass the role-bound legacy check even when
-        // the other role at its address was denied.
-        const roles = allowed ? ["user", "assistant"] : [role];
+        // The legacy digest is role-bound and the replacement denies the whole
+        // address, so match either role even when the receipt is already withheld.
+        const roles = live ? ["user", "assistant"] : [role];
         if (roles.some(role => addressTokens.has(JSON.stringify([key, legacyReceiptAddressDenial({ ...address, role })])))) {
           const marker = forgottenSharerReceiptDenial(address);
           forgottenReceiptAddresses.set(JSON.stringify([key, marker]), {
