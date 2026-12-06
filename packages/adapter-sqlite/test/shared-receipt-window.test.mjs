@@ -6,7 +6,7 @@ import { openMemoryCore } from "../../../core/index.mjs";
 import { openSqliteAdapter } from "../src/index.mjs";
 import { migrateLegacyStore } from "../src/migrate/index.mjs";
 import { legacyRawHash } from "../src/migrate/raw-privacy.mjs";
-import { receiptAddressDenial, receiptIdentityDenial, receiptIdentityKey } from "../src/receipt-identity.mjs";
+import { forgottenSharerReceiptDenial, receiptAddressDenial, receiptIdentityDenial, receiptIdentityKey } from "../src/receipt-identity.mjs";
 import { scopeKey } from "../src/storage-values.mjs";
 import { editFixture, fixture, scratch } from "./legacy/fixtures.mjs";
 import { admit, coreScope, createLegacyBackup, ok, prepareInput, project, sha256 } from "./migration-fixtures.mjs";
@@ -31,7 +31,7 @@ async function open(t, path) {
 
 const windowReceipt = { ...receipt, client: "claude-code", messageId: "11111111-1111-4111-8111-111111111111" };
 
-async function migrateWindow(t, { occurredAtMs } = {}) {
+async function migrateWindow(t, { occurredAtMs, marker } = {}) {
   const directory = scratch(t);
   const legacy = await fixture(directory, occurredAtMs === undefined ? 29 : 53, { localPrivacy: true });
   const input = prepareInput(directory, legacy);
@@ -47,6 +47,8 @@ async function migrateWindow(t, { occurredAtMs } = {}) {
   } finally {
     await engine.close();
   }
+  if (marker) editFixture(input.path, db => db.prepare("INSERT INTO suppressed VALUES (?, ?, ?, ?)")
+    .run(project.ownerId, project.scope, project.projectId, marker));
   await createLegacyBackup(input);
   await migrateLegacyStore(input);
   const path = input.destination;
@@ -152,3 +154,41 @@ for (const [name, deny] of [
     await assertWindowReceipt(adapter, survivor, false);
   });
 }
+
+const legacyAddressMarker = messageId => "rs1:a:" + sha256(JSON.stringify([
+  "receipt-source-address-v1", windowReceipt.client, sessionId, messageId, "assistant",
+]));
+
+async function assertLegacyAddressDenial(t, { removeWindows = false } = {}) {
+  // The legacy digest is role-bound. Migration must deny the retained address
+  // even when the independent user receipt passed the legacy canonical read.
+  const marker = legacyAddressMarker(windowReceipt.messageId);
+  const { path, survivor } = await migrateWindow(t, { marker });
+  if (removeWindows) editFixture(path, db => db.prepare("DELETE FROM cairn_migrated_raw_privacy WHERE kind = 'window'").run());
+  const adapter = await open(t, path);
+  await assertWindowReceipt(adapter, survivor, false);
+  const ref = { type: "memory", id: survivor.id, namespace: scope.namespace };
+  const [hydrated] = await read(adapter, tx => adapter.hydrate.hydrate(tx, readSet, [ref], "export"));
+  assert.equal(hydrated.memory.text, survivingText);
+  assert.deepEqual(hydrated.receipts, []);
+  editFixture(path, db => {
+    const denials = db.prepare("SELECT fingerprint FROM cairn_legacy_denials WHERE owner_id = ? AND namespace_key = ?")
+      .all(...scopeKey(scope)).map(row => row.fingerprint);
+    assert.ok(denials.includes(marker));
+    assert.ok(denials.includes(forgottenSharerReceiptDenial(windowReceipt)));
+  });
+}
+
+test("legacy rs1 address denial still withholds a receipt attested to have no Raw ancestry", async t => {
+  await assertLegacyAddressDenial(t);
+});
+
+test("legacy rs1 address denial still withholds the receipt without imported windows", async t => {
+  await assertLegacyAddressDenial(t, { removeWindows: true });
+});
+
+test("a legacy rs1 address denial for another message leaves the receipt visible", async t => {
+  const marker = legacyAddressMarker("22222222-2222-4222-8222-222222222222");
+  const { path, survivor } = await migrateWindow(t, { marker });
+  await assertWindowReceipt(await open(t, path), survivor, true);
+});

@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test, { afterEach } from 'node:test';
-import { claude, confirm, launch, legacyFixture, linux, operator, rpc, setup, tool } from '../../packages/setup/test/local-cutover-fix-support.mjs';
+import { claude, confirm, launch, legacyFixture, linux, operator, rpc, setup, tool } from './local-cutover-fix-support.mjs';
 
 const timeoutFallback = 'cairn_daemon_fallback:daemon_connect_timeout';
 const children = new Set();

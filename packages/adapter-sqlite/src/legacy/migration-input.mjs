@@ -66,6 +66,7 @@ export function readMigrationInput(input, { projectWithdrawals = true } = {}) {
     const scopedKey = row => JSON.stringify(scopeOf(row));
     const withheld = new Set();
     const forgottenReceiptAddresses = new Map();
+    const addressTokens = new Set();
     if (projectWithdrawals) {
       const byScope = new Map();
       for (const receipt of receipts) {
@@ -74,19 +75,11 @@ export function readMigrationInput(input, { projectWithdrawals = true } = {}) {
         if (!byScope.has(key)) byScope.set(key, { namespace: scopeOf(memory), rows: [] });
         byScope.get(key).rows.push(receipt);
       }
-      const addressTokens = new Set(denials.filter(row => row.fingerprint.startsWith("rs1:a:"))
-        .map(row => JSON.stringify([scopedKey(row), row.fingerprint])));
-      for (const [key, { namespace, rows: candidates }] of byScope) {
+      for (const row of denials) {
+        if (row.fingerprint.startsWith("rs1:a:")) addressTokens.add(JSON.stringify([scopedKey(row), row.fingerprint]));
+      }
+      for (const { namespace, rows: candidates } of byScope.values()) {
         for (const id of withheldReceiptIdsInside(db, namespace, candidates)) withheld.add(id);
-        for (const { id, client, session_id: sessionId, event_id: messageId, role } of candidates) {
-          const address = { client, sessionId, messageId, role };
-          if (withheld.has(id) && addressTokens.has(JSON.stringify([key, legacyReceiptAddressDenial(address)]))) {
-            const marker = forgottenSharerReceiptDenial(address);
-            forgottenReceiptAddresses.set(JSON.stringify([key, marker]), {
-              owner_id: namespace.ownerId, scope: namespace.scope, project_id: namespace.projectId ?? "", fingerprint: marker,
-            });
-          }
-        }
       }
     }
     let withheldReceipts = 0;
@@ -101,6 +94,20 @@ export function readMigrationInput(input, { projectWithdrawals = true } = {}) {
       const namespace = scopeOf(memory);
       const decision = memory.deleted !== 1n && receiptReadSafety(db, { namespace, receipt, memo, withheld });
       const allowed = decision && decision.allowed;
+      if (addressTokens.size && (allowed || withheld.has(receipt.id))) {
+        const { client, session_id: sessionId, event_id: messageId, role } = receipt;
+        const address = { client, sessionId, messageId };
+        const key = scopedKey(memory);
+        // A retained receipt can pass the role-bound legacy check even when
+        // the other role at its address was denied.
+        const roles = allowed ? ["user", "assistant"] : [role];
+        if (roles.some(role => addressTokens.has(JSON.stringify([key, legacyReceiptAddressDenial({ ...address, role })])))) {
+          const marker = forgottenSharerReceiptDenial(address);
+          forgottenReceiptAddresses.set(JSON.stringify([key, marker]), {
+            owner_id: namespace.ownerId, scope: namespace.scope, project_id: namespace.projectId ?? "", fingerprint: marker,
+          });
+        }
+      }
       if (decision && decision.reason === "source_withheld") withdrawnLineage.add(receipt.id);
       if (!allowed) {
         withheldReceipts++;
