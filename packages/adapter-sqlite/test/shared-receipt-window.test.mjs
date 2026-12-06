@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
+import { assemblyClock, fixtureCount, formatAssembly } from "@cairn-ink/conformance/context-assembly";
 import { contextReadTestService } from "@cairn-ink/conformance/context-read";
 import { createMemoryService } from "@cairn-ink/core/service";
 import { openMemoryCore } from "../../../core/index.mjs";
@@ -268,3 +269,45 @@ test("a converted address denial hides only Cards that cite the denied message",
   assert.equal((await read(adapter, tx => adapter.documentCards.get(tx, scope, "control-card"))).body, body);
   await assertWindowReceipt(adapter, survivor, false);
 });
+
+for (const { layout, client, messageId, forgot, later } of [
+  { layout: 18, client: "claude-code", messageId: windowReceipt.messageId, forgot: "assistant", later: "user" },
+  { layout: 29, client: "manual", messageId: receipt.messageId, forgot: "user", later: "assistant" },
+]) {
+  test(`layout ${layout}: an address denial for the ${forgot} turn with no surviving receipt still hides a later ${later} turn`, async t => {
+    const directory = scratch(t);
+    const input = prepareInput(directory, await fixture(directory, layout, { localPrivacy: layout !== 18 }));
+    const engine = openMemoryCore({ path: input.path, ...(layout !== 18 && { raw: true, rawSearch: false }) });
+    try {
+      // The legacy forget deletes the only receipt, so conversion has none to project from.
+      const forgotten = admit(engine, forgottenText, project, [{ client, sessionId, eventId: messageId, role: forgot, excerpt: receipt.excerpt }]);
+      ok(engine.forget({ namespace: project, memoryId: forgotten.id, expectedRevision: forgotten.revision }));
+    } finally {
+      await engine.close();
+    }
+    await createLegacyBackup(input);
+    await migrateLegacyStore(input);
+    const adapter = await openSqliteAdapter(input.destination, { capabilities: { ...flags, contextRawRead: true } });
+    t.after(() => adapter.close());
+    const api = createMemoryService({ profile: "keyless-local", storage: adapter, clock: assemblyClock(),
+      contextReadCounter: { count: fixtureCount }, contextReadFormat: formatAssembly });
+    const occurredAtMs = Date.now() - 30 * 86_400_000;
+    const delivered = async (id, excerpt, text) => {
+      const address = { client, sessionId, messageId: id };
+      await write(adapter, tx => adapter.raw.importArchive(tx, scope, address, [{ id, role: later, content: excerpt, occurredAtMs }]));
+      const raw = await api.readContext(readSet, { query: excerpt, types: ["memory"], intent: "current", semantic: false, deadlineMs: 5000 });
+      const memory = await write(adapter, tx => adapter.memories.insert(tx, scope, { text, textHash: "sha256:" + sha256(text), kind: "fact",
+        origin: "explicit", source, confidence: 1, embedding: null }, [{ ...address, role: later, occurredAtMs, excerpt }], Date.now()));
+      const view = await contextReadTestService(adapter).inspect(scope, { memoryId: memory.id });
+      const ref = { type: "memory", id: memory.id, scope, revision: memory.revision };
+      const [evidence] = await read(adapter, tx => adapter.contextRead.evidence(tx, readSet, [ref], "current"));
+      assert.equal(evidence.text, text);
+      return { raw: raw.assembly.items.some(item => item.layer === "Raw" && item.body.includes(excerpt)),
+        inspect: view.receipts.map(row => row.excerpt), evidence: evidence.receipts.map(row => row.excerpt) };
+    };
+    assert.deepEqual(await delivered(messageId, receipt.excerpt, survivingText), { raw: false, inspect: [], evidence: [] });
+    const control = "A synthetic albatross folds a paper lantern.";
+    assert.deepEqual(await delivered("55555555-5555-4555-8555-555555555555", control, "The synthetic otter keeps a ledger."),
+      { raw: true, inspect: [control], evidence: [control] });
+  });
+}
