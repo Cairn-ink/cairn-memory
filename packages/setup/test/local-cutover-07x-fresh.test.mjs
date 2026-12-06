@@ -210,7 +210,7 @@ test('keyed setup and confirmation do not call global fetch in the installer pro
   t => assertCutover(t, '0.7.1', { published: true, keyed: true }));
 
 test('fresh 0.7.x setup with capture off defers until the legacy store exists', linux, async t => {
-  const f = await freshHome(t, '0.7.1', { published: true, capture: false });
+  const f = await freshHome(t, '0.7.0', { published: true, capture: false });
   const original = await readDescriptor(f.root);
   assert.equal(existsSync(f.database), false);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -303,25 +303,27 @@ for (const [version, moved] of [['0.7.1', true], ['0.6.12', true], ['0.7.1', fal
   });
 }
 
-test('client option adds Codex on an admitted 0.6.12 legacy store', linux, async t => {
-  const f = await freshHome(t, '0.6.12', { published: true });
-  const before = await readDescriptor(f.root);
-  assert.equal(before.clients.codex, null);
-  fakeCodex(f);
+for (const version of ['0.7.1', '0.6.12']) {
+  test(`client option adds Codex on a published ${version} legacy store`, linux, async t => {
+    const f = await freshHome(t, version, { published: true });
+    const before = await readDescriptor(f.root);
+    assert.equal(before.clients.codex, null);
+    fakeCodex(f);
 
-  const legacy = claude(f);
-  const added = operator(f, [...setup, '--client', 'codex'], { preload: f.preload });
-  assert.match(added, /Codex connected to local memory/u);
-  assert.match(added, /Codex format qualification: pending/u);
-  const repaired = await readDescriptor(f.root);
-  assert.equal(repaired.version, before.version);
-  assert.equal(repaired.clients.codex.vector.databasePath, f.database);
-  const registration = await codex({ ...f, inspection: { fallbackParent: f.parent, managedPaths: [] } });
-  assert.equal(registration.args[2], f.database);
-  assert.deepEqual(claude(f), legacy);
-  assert.equal(schemaVersion(f.database), 29);
-  assert.match(operator(f, setup, { preload: f.preload }), verified);
-});
+    const legacy = claude(f);
+    const added = operator(f, [...setup, '--client', 'codex'], { preload: f.preload });
+    assert.match(added, /Codex connected to local memory/u);
+    assert.match(added, /Codex format qualification: pending/u);
+    const repaired = await readDescriptor(f.root);
+    assert.equal(repaired.version, before.version);
+    assert.equal(repaired.clients.codex.vector.databasePath, f.database);
+    const registration = await codex({ ...f, inspection: { fallbackParent: f.parent, managedPaths: [] } });
+    assert.equal(registration.args[2], f.database);
+    assert.deepEqual(claude(f), legacy);
+    assert.equal(schemaVersion(f.database), 29);
+    assert.match(operator(f, setup, { preload: f.preload }), verified);
+  });
+}
 
 function fakeCodex(f, { qualified = false } = {}) {
   mkdirSync(f.env.CODEX_HOME, { mode: 0o700 });
@@ -415,21 +417,23 @@ syncBuiltinESMExports();
   });
 }
 
-test('no-capture option disables capture on an admitted 0.6.12 legacy store', linux, async t => {
-  const f = await freshHome(t, '0.6.12', { published: true });
-  assert.equal((await captureSettings(f.root)).clients.claude.enabled, true);
-  const legacy = claude(f);
-  assert.match(operator(f, [...setup, '--no-capture'], { preload: f.preload }), localSetupDone);
-  assert.equal((await captureSettings(f.root)).clients.claude.enabled, false);
-  assert.match(operator(f, ['status']), /Claude Code local capture: off/u);
-  assert.equal((await readDescriptor(f.root)).version, 'cairn-local-installation-v1');
-  // A newer installer installs its own legacy engine generation beside the published one.
-  const after = claude(f);
-  assert.deepEqual({ ...after, args: after.args.slice(1) }, { ...legacy, args: legacy.args.slice(1) });
-  assert.match(after.args[0], /\/engine\/[^/]+\/app\/node_modules\/cairn-memory-local-preview\/bin\/cairn-memory\.mjs$/u);
-  assert.equal(schemaVersion(f.database), 29);
-  assert.match(operator(f, setup, { preload: f.preload }), verified);
-});
+for (const version of ['0.7.1', '0.6.12']) {
+  test(`no-capture option disables capture on a published ${version} legacy store`, linux, async t => {
+    const f = await freshHome(t, version, { published: true });
+    assert.equal((await captureSettings(f.root)).clients.claude.enabled, true);
+    const legacy = claude(f);
+    assert.match(operator(f, [...setup, '--no-capture'], { preload: f.preload }), localSetupDone);
+    assert.equal((await captureSettings(f.root)).clients.claude.enabled, false);
+    assert.match(operator(f, ['status']), /Claude Code local capture: off/u);
+    assert.equal((await readDescriptor(f.root)).version, 'cairn-local-installation-v1');
+    // A newer installer installs its own legacy engine generation beside the published one.
+    const after = claude(f);
+    assert.deepEqual({ ...after, args: after.args.slice(1) }, { ...legacy, args: legacy.args.slice(1) });
+    assert.match(after.args[0], /\/engine\/[^/]+\/app\/node_modules\/cairn-memory-local-preview\/bin\/cairn-memory\.mjs$/u);
+    assert.equal(schemaVersion(f.database), 29);
+    assert.match(operator(f, setup, { preload: f.preload }), verified);
+  });
+}
 
 function inventory(path) {
   return readdirSync(path).sort().map(name => {
