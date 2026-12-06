@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-ad50acc26f36edc76379b038df92476657fddc8736f90672bad6c45acb354520",
+  "engineId": "core-local-v1-87f046b19504093c96511ddfade4fe2ba9ba3eccd58b8531eed6216bce0d25d6",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2992862,
-    "sha256": "4d73793b0de15780dbece96e76c7bb4e7abb3ce436434ef5c0c3548d2d2bc039"
+    "bytes": 2993426,
+    "sha256": "e1afcd76def24db707a884616849d3944886b7d4f6de608aaaab6e5a9c9f1712"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -63,7 +63,7 @@
     "packages/adapter-sqlite/src/migrate/capture-controls.mjs": "b25f42e3044ef9a94dbea9b833340cf095e46d90fd4fdd60d3e94ffce2856e98",
     "packages/adapter-sqlite/src/migrate/guard.mjs": "144bfa268d0ec7d12da332bfd2a75fc5369f0f6d852755c4e31f1ceaafc7e597",
     "packages/adapter-sqlite/src/migrate/layout.mjs": "c2c73c2be6ff49b18fcaa18478b75c8f6c36482c24f66ac1f7b2e02ef11b5000",
-    "packages/adapter-sqlite/src/migrate/raw-privacy.mjs": "5c183e75dd385a57bfad8007e87078bfdd1bbea33dbb7ee8079ceb46af1344fa",
+    "packages/adapter-sqlite/src/migrate/raw-privacy.mjs": "d9bbfb1928aa9c0a3a2272e0f3573bf1af1c4fbdef87f6d8bdc446cbbf6d354f",
     "packages/adapter-sqlite/src/pause.mjs": "bfddffdb59473c7fd319336f1bc83802c4e548ea29f470743232ae22c42b2198",
     "packages/adapter-sqlite/src/placement-input.mjs": "b33a4280c85427332a103c260732f1fa761c6189f3b7d5510f9fef79b4e62a3a",
     "packages/adapter-sqlite/src/placement-visibility.mjs": "149959807b29eac5fadc8c28dd26bab2bd9316b1384578561b32ad485af4c6cb",
@@ -76,7 +76,7 @@
     "packages/adapter-sqlite/src/raw-rows.mjs": "997b0244902246a4d77499e738c7b9435ad49f2fe4545ae49003b8162bd59583",
     "packages/adapter-sqlite/src/raw.mjs": "ac8f229b0ce606c593f6c38ab2fcc818a9894779087b3d26b6d100038e513802",
     "packages/adapter-sqlite/src/receipt-identity.mjs": "492cff1bd0349d643fc4c9cb7936aa83e41b37c4cbea5af39874355ee4ed297b",
-    "packages/adapter-sqlite/src/receipt-read-safety.mjs": "8c94fa4b0abb451f8f93153d472e89ac3e6862158a8330f2770f22776ba1b92f",
+    "packages/adapter-sqlite/src/receipt-read-safety.mjs": "005b22041d842fc037aedef18480dd0152a910b8b8e3d4af2d5c70236a97d4ca",
     "packages/adapter-sqlite/src/retrieval-snapshot.mjs": "653d5fa78aa0cb8f334abf00f7525c8fbc172dacbb5b96d33e3e7410b339e5a9",
     "packages/adapter-sqlite/src/retrieval.mjs": "e1c9758e1a6c234008f31a0bd29dc15553afce34a62635ce6b898f0f5e5b3824",
     "packages/adapter-sqlite/src/schema/context-read.mjs": "0ad5f7825103fd7954014753e78356f1d88bd66989ed5c8501f09fb76241b596",
@@ -86,7 +86,7 @@
     "packages/adapter-sqlite/src/schema/open.mjs": "9a791171454bb8ddda131aec90c27c5aa313218cb5e06740ee39d62ea0750130",
     "packages/adapter-sqlite/src/schema/placement-relations.mjs": "3ed9d6a459992b2498b1822b70394788c63c0150329212b0ed496416c89ad24b",
     "packages/adapter-sqlite/src/storage-values.mjs": "c9f6f628e737ad6456b97bce1fbf2d5937963193f8b76112cca2aacfda307a2a",
-    "packages/adapter-sqlite/src/suppressions.mjs": "4bfe530a1bb4ef6327074cb814cb83b9764e0a9669ee75b662bed511f94ea475",
+    "packages/adapter-sqlite/src/suppressions.mjs": "51a79b03e8ddf6bb16f9274714751ecc75cb22451ba43e1acdfcec42b4a183b3",
     "packages/adapter-sqlite/src/topic-card-placement.mjs": "99a561c9a4159eeef1d92369315b26ef622c57bbe3600665a7b18fea042389b0",
     "packages/adapter-sqlite/src/topics.mjs": "b715eb8aaf77fe79ee3d794609bc451a91e5951a7497f1a915a15d6c3cc19534",
     "packages/adapter-sqlite/src/uow.mjs": "1c4c49ca004e4d2feb7dd82c3126f7e14e74b2b5b4a8f061d15fefd34e6f4eee",
@@ -211,7 +211,7 @@
     "packaging/core-local/cli.mjs": "5911991c4661e8e4b7bb515bcdbc0d86c9673cdedc5fe41a4e9fbe5757333f9c",
     "packaging/core-local/continuations.mjs": "2b33a8c0f5a8826d4c06c0c05939c666dda25e2f75cafa3f798f57893e789a43",
     "packaging/core-local/daemon-authority.mjs": "2cf925380b34dfb038ecc177035b2c25b5d1dea07874f7e8c51c65712d69e3d1",
-    "packaging/core-local/daemon-entry.mjs": "31f6ebb603936d08b81f80934031617a6b2b63862d85e0f5a69ab7bda0d11df5",
+    "packaging/core-local/daemon-entry.mjs": "00776234c82d7c0b72babf0765ae611b57afe886b6a6ae3c591d3cf99b018ccc",
     "packaging/core-local/daemon-worker.mjs": "ea7c4af2a25890afe7f4ba86fe513872937468db71b1b6972ec79a8ede068b67",
     "packaging/core-local/host.mjs": "d21780de08fd004e2fcf8672cda2a082ce27bc4288bc25abfb14bf7b392a5f8d",
     "packaging/core-local/local-provider.mjs": "67df2a7eea583eafc75ba5e25f38fe10c69e75e3f2509cc337ec93df56124e12",
