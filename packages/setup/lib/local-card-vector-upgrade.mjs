@@ -243,6 +243,8 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }, { 
         await assertAuthority();
         if (!isDeepStrictEqual(companionFingerprint(path), before)) throw busy('cutover_companions_changed');
         version = inspectOrDeferRecovery();
+        // As root, SQLite resets the journal's owner on every open, which moves its ctime.
+        const inspected = companionFingerprint(path);
         await verifyCompletedBackups();
         if (version === undefined) {
           const { from, to, journal } = interrupted;
@@ -250,7 +252,7 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }, { 
           await checkBackupParent(true);
           await assertAuthority();
           await checkFence();
-          if (!isDeepStrictEqual(companionFingerprint(path), before)) throw busy('cutover_companions_changed');
+          if (!isDeepStrictEqual(companionFingerprint(path), inspected)) throw busy('cutover_companions_changed');
           recoverSqliteUpgradeJournal({ path, backupDirectory, expectedStoreId, from, to, quiescence });
           version = inspect();
         }

@@ -43,7 +43,12 @@ export function readSupportedStoreVersion(db) {
   if (app === SQLITE_APPLICATION_ID && typeof version === "number" && version > SQLITE_PHYSICAL_VERSION) {
     if (db.prepare("PRAGMA encoding").get()?.encoding !== "UTF-8") throw new CoreError("storage_error");
     // Future layouts keep the store identity even when their tables change.
-    readStoreIdentity(db);
+    try { readStoreIdentity(db); }
+    catch (error) {
+      // SQLITE_ERROR here means the identity table or one of its columns is missing.
+      if (/** @type {{ errcode?: unknown }} */ (error)?.errcode === 1) throw new CoreError("storage_error");
+      throw error;
+    }
     throw new CoreError("store_newer_than_runtime");
   }
   return { app, version };

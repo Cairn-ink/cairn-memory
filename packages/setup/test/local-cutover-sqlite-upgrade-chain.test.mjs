@@ -250,6 +250,28 @@ for (const to of [10, 11]) {
   }
 }
 
+test('setup recovers when SQLite resets the hot journal owner, as it does for root',
+  { ...supported, skip: process.platform !== 'linux' }, async t => {
+    const f = await active(t, 10);
+    sqlite(f.target, db => assert.equal(db.prepare('PRAGMA journal_mode = DELETE').get().journal_mode, 'delete'));
+    crashDuringCommit(f, 11);
+    const preload = join(f.parent, 'reset-journal-owner.mjs');
+    writeFileSync(preload, `
+import { chownSync, existsSync, realpathSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+const target = realpathSync(${JSON.stringify(f.target)});
+const prepare = DatabaseSync.prototype.prepare;
+DatabaseSync.prototype.prepare = function (sql) {
+  if (existsSync(target + '-journal') && prepare.call(this, 'PRAGMA database_list').get()?.file === target) {
+    chownSync(target + '-journal', process.getuid(), process.getgid());
+  }
+  return prepare.call(this, sql);
+};
+`);
+    finish(f, 10, operator(f, setup, { preload }));
+    assert.equal(existsSync(f.target + '-journal'), false);
+  });
+
 test('setup preserves a foreign fence for an unknown SQLite upgrade step', supported, async t => {
   const f = await active(t, 11);
   const foreign = '{"operation":"sqlite-v11-to-v12"}\n';
