@@ -195,6 +195,34 @@ for (const [denied, retained, removeWindows] of [
   });
 }
 
+test("an address denial for the other role refuses its Raw turn when the receipt was already withheld", async t => {
+  const directory = scratch(t);
+  const input = prepareInput(directory, await fixture(directory, 29, { localPrivacy: true }));
+  const engine = openMemoryCore({ path: input.path, raw: true, rawSearch: false });
+  let survivor;
+  try {
+    survivor = admit(engine, survivingText, project, [{ client: windowReceipt.client, sessionId,
+      eventId: windowReceipt.messageId, role: receipt.role, excerpt: receipt.excerpt }]);
+  } finally {
+    await engine.close();
+  }
+  editFixture(input.path, db => {
+    const { receipt_key } = db.prepare("SELECT receipt_key FROM receipts WHERE memory_id = ?").get(survivor.id);
+    const insert = db.prepare("INSERT INTO suppressed VALUES (?, ?, ?, ?)");
+    for (const marker of ["rs1:i:" + receipt_key, legacyAddressMarker("assistant")]) {
+      insert.run(project.ownerId, project.scope, project.projectId, marker);
+    }
+  });
+  await createLegacyBackup(input);
+  await migrateLegacyStore(input);
+  const adapter = await open(t, input.destination);
+  await assertWindowReceipt(adapter, survivor, false);
+  const turn = id => ({ id, role: receipt.role, content: receipt.excerpt, occurredAtMs: Date.now() });
+  const archive = id => write(adapter, tx => adapter.raw.importArchive(tx, scope, windowReceipt, [turn(id)]));
+  assert.deepEqual(await archive(windowReceipt.messageId), { archived: 0, existing: 0, withheld: 1 });
+  assert.deepEqual(await archive("44444444-4444-4444-8444-444444444444"), { archived: 1, existing: 0, withheld: 0 });
+});
+
 test("a legacy rs1 address denial for another message leaves the receipt visible", async t => {
   const marker = legacyAddressMarker("assistant", "22222222-2222-4222-8222-222222222222");
   const { path, survivor } = await migrateWindow(t, { marker });
