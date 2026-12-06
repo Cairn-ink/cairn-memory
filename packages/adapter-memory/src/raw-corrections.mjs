@@ -43,14 +43,16 @@ export function createMemoryRawCorrectionStore(port, captureProofs) {
         const { client, sessionId, messageId } = address;
         const proofs = await captureProofs(target, client, [{ id: messageId, content: raw.content }]);
         const proof = proofs?.[0];
-        if (!proof?.digest) throw new CoreError("raw_lineage_unavailable");
+        if (!proof || (raw.content !== "" && !proof.digest)) throw new CoreError("raw_lineage_unavailable");
         const rawDigest = await sha256Hex(raw.content);
-        const root = { address, rawId: raw.ref.id, rawDigest, messageMac: proof.id, contentMac: proof.digest };
+        const contentMac = raw.content === "" ? null : proof.digest;
+        const root = { address, rawId: raw.ref.id, rawDigest, messageMac: contentMac === null ? null : proof.id, contentMac };
         const members = [root];
+        if (contentMac === null) return { root, members };
         const sessions = state.rawAnchors.get(client);
         for (const anchor of [...(sessions?.values() ?? [])].sort((a, b) => compareUtf8(a.sessionId, b.sessionId))) {
           if (anchor.namespace !== target.namespace || anchor.sessionId === sessionId ||
-              !anchor.messages.get(proof.id)?.has(proof.digest)) continue;
+              !anchor.messages.get(proof.id)?.has(contentMac)) continue;
           const candidate = findRaw(state, target, { client, sessionId: anchor.sessionId, messageId });
           if (candidate && await sha256Hex(candidate.content) === rawDigest) {
             members.push({ ...root, address: rawAddress(candidate), rawId: candidate.ref.id });
@@ -197,9 +199,11 @@ export function createMemoryRawCorrectionStore(port, captureProofs) {
     async exportPage(tx, scope, cursor, limit) {
       const start = decodeCorrectionCursor(cursor);
       const size = correctionLimit(limit, 500);
+      const { namespace } = scope;
       return port.read(tx, scope, (getState) => {
         const page = [...getState().rawCorrections.rows.values()]
-          .filter(row => start === null || compareCorrections(row, start) > 0).sort(compareCorrections).slice(0, size + 1);
+          .filter(row => row.namespace === namespace && (start === null || compareCorrections(row, start) > 0))
+          .sort(compareCorrections).slice(0, size + 1);
         const items = page.slice(0, size).map(row => ({ ...stepFields(row), address: { ...row.address }, rawId: row.rawId }));
         return { items, cursor: page.length > size ? encodeCorrectionCursor(items[items.length - 1]) : null };
       });

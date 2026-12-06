@@ -1,8 +1,8 @@
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
 
-CREATE TABLE core_raw_corrections (
-  user_id text NOT NULL,
+CREATE TABLE IF NOT EXISTS core_raw_corrections (
+  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   correction_id uuid NOT NULL,
   group_id uuid NOT NULL,
   client text NOT NULL,
@@ -27,15 +27,15 @@ CREATE TABLE core_raw_corrections (
   CONSTRAINT core_raw_corrections_receipt_pair CHECK ((save_id IS NULL) = (receipt IS NULL))
 );
 
-CREATE UNIQUE INDEX core_raw_corrections_save_idx
+CREATE UNIQUE INDEX IF NOT EXISTS core_raw_corrections_save_idx
   ON core_raw_corrections (user_id, save_id) WHERE save_id IS NOT NULL;
-CREATE INDEX core_raw_corrections_raw_idx ON core_raw_corrections (user_id, raw_id);
-CREATE INDEX core_raw_corrections_address_idx ON core_raw_corrections (user_id, client, session_id, message_id);
-CREATE INDEX core_raw_corrections_lineage_idx
+CREATE INDEX IF NOT EXISTS core_raw_corrections_raw_idx ON core_raw_corrections (user_id, raw_id);
+CREATE INDEX IF NOT EXISTS core_raw_corrections_address_idx ON core_raw_corrections (user_id, client, session_id, message_id);
+CREATE INDEX IF NOT EXISTS core_raw_corrections_lineage_idx
   ON core_raw_corrections (user_id, client, message_mac, content_mac) WHERE message_mac IS NOT NULL;
 
-CREATE TABLE core_raw_applied_text (
-  user_id text NOT NULL,
+CREATE TABLE IF NOT EXISTS core_raw_applied_text (
+  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   raw_id text NOT NULL,
   client text NOT NULL,
   session_id text NOT NULL,
@@ -46,5 +46,5 @@ CREATE TABLE core_raw_applied_text (
   PRIMARY KEY (user_id, raw_id)
 );
 
-CREATE INDEX core_raw_applied_text_address_idx ON core_raw_applied_text (user_id, client, session_id, message_id);
+CREATE INDEX IF NOT EXISTS core_raw_applied_text_address_idx ON core_raw_applied_text (user_id, client, session_id, message_id);
 CREATE INDEX IF NOT EXISTS core_raw_applied_text_search_idx ON core_raw_applied_text USING pgroonga (applied_text);

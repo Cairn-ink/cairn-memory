@@ -104,6 +104,8 @@ export const RAW_CORRECTION_STORE_CASES = [
     const row = await entry(f);
     equal(row.applied?.text, "blue gate, west path", "Both spans use original coordinates");
     equal(row.version, 2, "Two history rows");
+    equal((await read(f, (tx) => f.store.applied(tx, scope, [root.rawId]))).get(root.rawId)?.version,
+      2, "Applied projection version after two writes");
   }),
   scenario(3, "rejects overlapping and no-change steps without storing them", async (f) => {
     const root = await seed(f);
@@ -119,26 +121,41 @@ export const RAW_CORRECTION_STORE_CASES = [
     await write(f, [member(root, step(1))]);
     await write(f, [member(root, step(2, { start: 10, end: 14, after: "west" }), 1)]);
     await rejects(() => write(f, [member(root, step(3, { start: 1, amends: uuid(1) }), 2)]), "invalid_input");
+    await rejects(() => write(f, [member(root, step(3, { end: 4, amends: uuid(1) }), 2)]), "invalid_input");
     const next = step(3, { after: "green", amends: uuid(1) });
     await write(f, [member(root, next, 2)]);
     const row = await entry(f);
     equal(row.steps.map(({ state }) => state), ["amended", "active", "active"], "Amended step and active steps");
     equal(row.steps[2], { ...next, groupId: uuid(300) }, "Amendment fields");
     equal([row.applied?.text, row.version], ["green gate, west path", 3], "Projection and history version");
+    equal((await read(f, (tx) => f.store.applied(tx, scope, [root.rawId]))).get(root.rawId)?.version,
+      3, "Applied projection version after three writes");
     await rejects(() => write(f, [member(root, step(4, { amends: uuid(1) }), 3)]), "invalid_input");
   }),
-  scenario(5, "withdraws the last active step and keeps the history version", async (f) => {
+  scenario(5, "retains other active spans through withdrawal and removes the last projection", async (f) => {
     const root = await seed(f);
     await write(f, [member(root, step(1))]);
-    const next = step(2, { after: "red", state: "withdrawn", amends: uuid(1) });
-    await rejects(() => write(f, [member(root, { ...next, state: "active" }, 1)]), "invalid_input");
-    equal(await write(f, [member(root, next, 1)]), {
-      status: "written", members: [{ rawId: root.rawId, version: 2, applied: null }],
-    }, "Withdrawal write result");
+    await write(f, [member(root, step(2, { start: 10, end: 14, after: "west" }), 1)]);
+    const next = step(3, { after: "red", state: "withdrawn", amends: uuid(1) });
+    await rejects(() => write(f, [member(root, { ...next, state: "active" }, 2)]), "invalid_input");
+    const text = "red gate, west path";
+    const applied = { text, hash: await hash(text) };
+    equal(await write(f, [member(root, next, 2)]), {
+      status: "written", members: [{ rawId: root.rawId, version: 3, applied }],
+    }, "Withdrawal retains the other active span");
+    equal((await entry(f)).applied, applied, "Address read retains the other active span");
+    equal((await read(f, (tx) => f.store.applied(tx, scope, [root.rawId]))).get(root.rawId),
+      { ...applied, version: 3 }, "Applied read retains the other active span");
+
+    const last = step(4, { start: 10, end: 14, after: "east", state: "withdrawn", amends: uuid(2) });
+    equal(await write(f, [member(root, last, 3)]), {
+      status: "written", members: [{ rawId: root.rawId, version: 4, applied: null }],
+    }, "Last withdrawal removes the projection");
     const row = await entry(f);
-    equal([row.version, row.applied, row.steps.map(({ state }) => state)], [2, null, ["amended", "withdrawn"]], "Withdrawal history");
+    equal([row.version, row.applied, row.steps.map(({ state }) => state)],
+      [4, null, ["amended", "amended", "withdrawn", "withdrawn"]], "Withdrawal history");
     equal((await read(f, (tx) => f.store.applied(tx, scope, [root.rawId]))).size, 0, "Projection is gone");
-    equal(await write(f, [member(root, step(3), 0)]), { status: "stale", index: 0 }, "Version cannot return to zero");
+    equal(await write(f, [member(root, step(5), 0)]), { status: "stale", index: 0 }, "Version cannot return to zero");
   }),
   scenario(6, "reports the first stale member without writing any member", async (f) => {
     const root = await seed(f);
@@ -155,6 +172,18 @@ export const RAW_CORRECTION_STORE_CASES = [
       { status: "stale", index: 1 }, "Second member is stale");
     await rejects(() => write(f, [member(root, step(1)), member(copy, step(2, { end: 999 }))]), "invalid_input");
     equal([(await entry(f)).version, (await entry(f, copyAddress)).version], [0, 0], "Both histories are empty");
+
+    await write(f, [member(root, step(1))]);
+    const before = [await entry(f), await entry(f, copyAddress)];
+    const disjoint = step(2, { start: 10, end: 14, after: "west" });
+    await f.subcase("rejects a reused correction id without writing the group", async () => {
+      await rejects(() => write(f, [member(root, disjoint, 1), member(copy, step(1))]), "invalid_input");
+      equal([await entry(f), await entry(f, copyAddress)], before, "Reusing an id leaves both messages unchanged");
+    });
+    await f.subcase("rejects the same Raw twice without writing the group", async () => {
+      await rejects(() => write(f, [member(copy, step(3)), member(copy, disjoint)]), "invalid_input");
+      equal([await entry(f), await entry(f, copyAddress)], before, "Repeating a message leaves both messages unchanged");
+    });
   }),
   scenario(7, "enforces replacement, UTF-16 and active-step bounds", async (f) => {
     const root = await seed(f, scope, rootAddress, "a".repeat(201) + "😀");
@@ -172,6 +201,11 @@ export const RAW_CORRECTION_STORE_CASES = [
     const before = await entry(f);
     await rejects(() => write(f, [member(root, step(201, { start: 200, end: 201 }), 200)]), "invalid_input");
     equal(await entry(f), before, "The 201st active step leaves existing rows unchanged");
+    const amended = await write(f, [member(root, step(201, { end: 1, after: "c", amends: uuid(1) }), 200)]);
+    check(amended.status === "written", "Amending one of 200 active spans succeeds");
+    const row = await entry(f);
+    equal([row.version, row.steps.filter(({ state }) => state === "active").length, row.applied?.text],
+      [201, 200, "c" + "b".repeat(199) + "a😀"], "Amendment adds history and keeps 200 active spans");
   }),
   scenario(8, "isolates rows, receipts and writes by owner", async (f) => {
     const root = await seed(f);
@@ -200,10 +234,23 @@ export const RAW_CORRECTION_STORE_CASES = [
     const rootEntry = await entry(f);
     equal([rootEntry.steps[0].groupId, (await entry(f, copyAddress)).steps[0].groupId],
       [uuid(300), uuid(300)], "Both writes share the group");
+    await record(f, uuid(2));
+    equal(await read(f, (tx) => f.store.bySaveId(tx, scope, saveId)), receipt, "Copy receipt exists before deletion");
     equal(await f.uow.run(scope.owner, {}, (tx) => f.store.deleteFor(tx, scope, [copy.rawId])),
       { corrections: 1, applied: 1 }, "One message's rows were deleted");
     equal(await entry(f), rootEntry, "Root retains its history and applied text");
     equal((await entry(f, copyAddress)).version, 0, "Copy retains Raw and has no correction history");
+    await f.subcase("deletes the copy receipt", async () => {
+      equal(await read(f, (tx) => f.store.bySaveId(tx, scope, saveId)), null, "Deleted copy has no receipt");
+    });
+    await f.subcase("omits the deleted copy from export", async () => {
+      const page = await read(f, (tx) => f.store.exportPage(tx, scope, null, 2));
+      equal([page.items.map(({ correctionId }) => correctionId), page.cursor], [[uuid(1)], null], "Export retains only the root");
+    });
+    await f.subcase("omits the deleted copy from session counts", async () => {
+      equal(await read(f, (tx) => f.store.countBySessions(tx, scope, [copyAddress, rootAddress])), [0, 1],
+        "Only the root session has an active correction");
+    });
   }),
   scenario(10, "requires keyed lineage and matching original text for membership", async (f) => {
     const first = { ...rootAddress, sessionId: "session-a" };
@@ -229,6 +276,16 @@ export const RAW_CORRECTION_STORE_CASES = [
       const result = await read(f, (tx) => withoutKey.component(tx, scope, rootAddress));
       equal(result?.members.map(({ address }) => address), [rootAddress], "Only root is a member");
     } : null, "Memory Raw always creates an internal lineage key");
+    await f.subcase("returns only the root with null proofs for empty content", async () => {
+      const empty = { ...rootAddress, messageId: "empty" };
+      await f.seed(scope, empty, "");
+      await f.seed(scope, { ...copyAddress, messageId: empty.messageId }, "");
+      const result = await read(f, (tx) => f.store.component(tx, scope, empty));
+      check(result !== null, "Empty Raw exists");
+      equal([result.root.address, result.root.messageMac, result.root.contentMac], [empty, null, null],
+        "Empty Raw has null proofs");
+      equal(result.members, [result.root], "Empty copies do not join the component");
+    });
   }),
   scenario(11, "stores a bounded receipt with an owner-unique save id", async (f) => {
     const root = await seed(f);
@@ -283,6 +340,15 @@ export const RAW_CORRECTION_STORE_CASES = [
       const named = await seed(f, target);
       await write(f, [member(named, step(2, { after: "green" }))], 300, target);
       equal((await entry(f, rootAddress, target)).applied?.text, "green gate, east path", "Named namespace uses its own Raw");
+      for (const [selection, expected] of /** @type {const} */ ([
+        [scope, [uuid(1)]],
+        [target, [uuid(2)]],
+        [{ ...scope, namespace: "unrelated" }, []],
+      ])) {
+        const page = await read(f, (tx) => f.store.exportPage(tx, selection, null, 1), selection);
+        equal([page.items.map(({ correctionId }) => correctionId), page.cursor], [expected, null],
+          "Export includes only rows from the requested namespace");
+      }
     } else {
       await read(f, async (tx) => {
         equal(await f.store.component(tx, target, rootAddress), null, "No component in a named namespace");
@@ -299,5 +365,24 @@ export const RAW_CORRECTION_STORE_CASES = [
         { corrections: 0, applied: 0 }, "Named namespace deletes no personal rows");
     }
     equal((await entry(f)).applied?.text, "blue gate, east path", "Personal correction remains intact");
+  }),
+  scenario(15, "rejects empty and oversized port batches and export pages", async (f) => {
+    for (const [size, label] of /** @type {const} */ ([[0, "empty"], [201, "oversized"]])) {
+      const addresses = Array.from({ length: size }, () => rootAddress);
+      const ids = Array.from({ length: size }, () => "raw");
+      await f.subcase(`forAddresses rejects an ${label} batch`, () =>
+        rejects(() => read(f, (tx) => f.store.forAddresses(tx, scope, addresses)), "invalid_input"));
+      await f.subcase(`applied rejects an ${label} batch`, () =>
+        rejects(() => read(f, (tx) => f.store.applied(tx, scope, ids)), "invalid_input"));
+      await f.subcase(`countBySessions rejects an ${label} batch`, () =>
+        rejects(() => read(f, (tx) => f.store.countBySessions(tx, scope, addresses)), "invalid_input"));
+    }
+    for (const [size, label] of /** @type {const} */ ([[0, "empty"], [501, "oversized"]])) {
+      const ids = Array.from({ length: size }, () => "raw");
+      await f.subcase(`deleteFor rejects an ${label} batch`, () =>
+        rejects(() => f.uow.run(scope.owner, {}, (tx) => f.store.deleteFor(tx, scope, ids)), "invalid_input"));
+      await f.subcase(`exportPage rejects an ${label} limit`, () =>
+        rejects(() => read(f, (tx) => f.store.exportPage(tx, scope, null, size)), "invalid_input"));
+    }
   }),
 ];

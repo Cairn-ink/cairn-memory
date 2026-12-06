@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { RAW_CORRECTION_STORE_CASES } from "@cairn-ink/conformance";
+import { RAW_CORRECTION_STORE_CASES } from "@cairn-ink/conformance/raw-correction-store";
 import { capabilities } from "../../core/src/capabilities.mjs";
 import { createPostgresRawCorrectionStore, createPostgresRawPorts, createPostgresUnitOfWork } from "../src/index.mjs";
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";

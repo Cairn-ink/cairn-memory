@@ -77,11 +77,14 @@ export function createPostgresRawCorrectionStore({ lineageSecret } = {}) {
         if (!row) return null;
         const proofs = await captureProofs?.({ scope: { owner, namespace }, client }, [{ id: messageId, content: row.content }]);
         const proof = proofs?.[0];
-        if (captureProofs && (!proof?.message_mac || !proof.content_mac)) throw new CoreError("raw_lineage_unavailable");
+        const contentMac = row.content === "" ? null : proof?.content_mac ?? null;
+        if (captureProofs && (!proof?.message_mac || (row.content !== "" && !contentMac))) {
+          throw new CoreError("raw_lineage_unavailable");
+        }
         /** @type {RawCorrectionMember} */
         const root = { address, rawId: row.id, rawDigest: await sha256Hex(row.content),
-          messageMac: proof?.message_mac ?? null, contentMac: proof?.content_mac ?? null };
-        if (!proof) return { root, members: [root] };
+          messageMac: contentMac === null ? null : proof?.message_mac ?? null, contentMac };
+        if (contentMac === null) return { root, members: [root] };
         const { rows: copies } = await query(`
           SELECT r.id, r.session_id, r.content FROM raw_messages r
           WHERE r.user_id = $1 AND r.client = $2 AND r.session_id <> $3 AND r.message_id = $4
@@ -202,7 +205,6 @@ export function createPostgresRawCorrectionStore({ lineageSecret } = {}) {
       const ids = correctionBatch(rawIds, 500, correctionText);
       if (scope.namespace !== null) return { corrections: 0, applied: 0 };
       return runOperation(tx, async (query) => {
-        await lockRaw(query, tx.owner, ids);
         const filters = "WHERE user_id = $1 AND raw_id = ANY($2::text[])";
         const params = [tx.owner, ids];
         const { rows: [corrections] } = await query(`WITH removed AS (

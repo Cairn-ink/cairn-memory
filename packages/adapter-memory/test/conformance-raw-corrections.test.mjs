@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { RAW_CORRECTION_STORE_CASES } from "@cairn-ink/conformance";
+import { RAW_CORRECTION_STORE_CASES } from "@cairn-ink/conformance/raw-correction-store";
 import { createMemoryAdapter } from "@cairn-ink/adapter-memory";
 
 for (const { id, title, needs, run } of RAW_CORRECTION_STORE_CASES) {

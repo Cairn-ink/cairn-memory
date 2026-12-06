@@ -19,12 +19,14 @@ test("Raw correction migration installs its constraints and a valid PGroonga ind
     ORDER BY c.conname`, [tables]);
   assert.deepEqual(Object.fromEntries(constraints.map(({ conname, contype }) => [conname, contype])), {
     core_raw_applied_text_pkey: "p",
+    core_raw_applied_text_user_id_fkey: "f",
     core_raw_applied_text_version: "c",
     core_raw_corrections_pkey: "p",
     core_raw_corrections_proof_pair: "c",
     core_raw_corrections_range: "c",
     core_raw_corrections_receipt_pair: "c",
     core_raw_corrections_state: "c",
+    core_raw_corrections_user_id_fkey: "f",
   });
 
   const { rows: indexes } = await pool.query(`
@@ -49,5 +51,27 @@ test("Raw correction migration installs its constraints and a valid PGroonga ind
     assert.equal(indisunique, relname.endsWith("_pkey") || relname.endsWith("_save_idx"), relname);
     assert.equal(amname, relname.endsWith("_search_idx") ? "pgroonga" : "btree", relname);
     assert.ok(definition.endsWith(indexDefs[relname]), definition);
+  }
+});
+
+test("deleting an account cascades to its Raw correction history and applied text", migrationDbTest, async (t) => {
+  const { pool } = await migrationDatabase(t);
+  await pool.query("INSERT INTO users (id) VALUES ('owner-a'), ('owner-b')");
+  const corrections = await pool.query(`
+    INSERT INTO core_raw_corrections (user_id, correction_id, group_id, client, session_id, message_id,
+      raw_id, raw_digest, start_utf16, end_utf16, after_text, created_at_ms, state)
+    SELECT id, '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002',
+      'client', 'session', 'message', 'raw', 'digest', 0, 1, 'replacement', 1, 'active' FROM users
+  `);
+  const applied = await pool.query(`
+    INSERT INTO core_raw_applied_text (user_id, raw_id, client, session_id, message_id, applied_text, applied_hash, version)
+    SELECT id, 'raw', 'client', 'session', 'message', 'replacement', 'hash', 1 FROM users
+  `);
+  assert.equal(corrections.rowCount, 2);
+  assert.equal(applied.rowCount, 2);
+  assert.equal((await pool.query("DELETE FROM users WHERE id = 'owner-a'")).rowCount, 1);
+  for (const table of ["core_raw_corrections", "core_raw_applied_text"]) {
+    const { rows } = await pool.query(`SELECT user_id FROM ${table} ORDER BY user_id`);
+    assert.deepEqual(rows, [{ user_id: "owner-b" }], table);
   }
 });

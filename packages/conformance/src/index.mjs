@@ -29,7 +29,6 @@ export { topicCases as TOPIC_CASES } from "./topics-cases.mjs";
 export { TOPIC_FOR_MEMORIES_CASES } from "./topics-for-memories-cases.mjs";
 export { TOPIC_HOSTED_UNFILED_CASES } from "./topics-hosted-unfiled-cases.mjs";
 export { RAW_CASES } from "./raw-cases.mjs";
-export { RAW_CORRECTION_STORE_CASES } from "./raw-correction-store-cases.mjs";
 export { SPAN_LINEAGE_CASES } from "./span-lineage-cases.mjs";
 export { RAW_LEDGER_CASES } from "./raw-ledger-cases.mjs";
 export { IMPORT_ARCHIVE_CASES } from "./import-archive-cases.mjs";
