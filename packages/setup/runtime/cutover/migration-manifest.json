@@ -1319,7 +1319,7 @@
     "packages/adapter-sqlite/src/legacy/inventory.mjs": "d040ddd316f6d139c248380cec533dd0f57266d1514d609cc0a5592455d66c87",
     "packages/adapter-sqlite/src/legacy/migration-archive.mjs": "ebbc268739585480733e3292888eac6bf0e7f9dd8a6437070832ff3764b2645b",
     "packages/adapter-sqlite/src/legacy/migration-bootstrap.mjs": "d7118eb50e5ea0fdf9931cdaca5eab79d3015b4ac711e2ad7035a9b35948d321",
-    "packages/adapter-sqlite/src/legacy/migration-input.mjs": "ed7d963d38537826bf7e5e9208d004f572a9915e3bd245de4c31fa14eea59f49",
+    "packages/adapter-sqlite/src/legacy/migration-input.mjs": "e219868dca965a296abf3009e327a20582385934a30a0cf4f0595ff2fb797adb",
     "packages/adapter-sqlite/src/legacy/migration-raw.mjs": "20e1eab14f8fd389884554cb6248cabe89bf432ba541947e9072316eb2275cee",
     "packages/adapter-sqlite/src/legacy/paths.mjs": "49b8cc29ae12568f37596ca5e5fb1e688f711ab9eb1be7d0d84a2f2139fb8a36",
     "packages/adapter-sqlite/src/legacy/refusal.mjs": "0f57f17691041d238c34dd94f8928274ede60a14eb92696be48b5d5b66cb4f23",
