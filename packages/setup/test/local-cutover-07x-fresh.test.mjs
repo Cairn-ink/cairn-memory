@@ -12,7 +12,7 @@ import { maintenanceFor } from '../lib/local-cutover-reclaim.mjs';
 import { beginActivation } from '../lib/local-cutover-retirement.mjs';
 import { readDescriptor, withLocalLock, writeDescriptor } from '../lib/local-descriptor.mjs';
 import { SERDE_MARKERS } from '../../../integrations/codex/schema-evidence.mjs';
-import { fixtureBinaryGuard } from './fixture-clients.mjs';
+import { assertFixtureClients, fixtureBinaryGuard } from './fixture-clients.mjs';
 import { claude, codex, confirm, installer, launch, legacyFixture, linux, operator, prepare, providerFixture, readJSON, setup, tool } from './local-cutover-fix-support.mjs';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
@@ -96,6 +96,7 @@ globalThis.fetch = async () => {
 `);
   const entry = published ? publishedEntry(f, version) : installer;
   const args = capture ? setup : [...setup, '--no-capture'];
+  assertFixtureClients(f.env, f.parent);
   const initial = launch(f, entry, [...args, '--lang', language], { preload: f.preload });
   assert.equal(initial.status, 0, initial.stdout + initial.stderr);
   if (language === 'en') assert.match(initial.stdout, localSetupDone);
@@ -394,9 +395,6 @@ fs.readdir = async (path, ...args) => {
     fakeCodex(f);
     assert.match(operator(f, [...setup, '--client', 'codex'], { preload: f.preload }), /Codex connected to local memory/u);
     assert.equal((await captureSettings(f.root)).clients.codex.enabled, true);
-    const descriptor = await readDescriptor(f.root);
-    descriptor.installerVersion = '0.6.12';
-    await withLocalLock(f.root, () => writeDescriptor(f.root, descriptor));
     const legacy = claude(f);
     const trace = join(f.parent, 'codex-check-fault');
     const preload = join(f.parent, 'fail-codex-check.mjs');
@@ -472,7 +470,7 @@ function localizedRefusal(f, args, lang, env) {
 }
 
 test('changed cutover candidate gives a working abort and restart command in en and zh', linux, async t => {
-  const f = await freshHome(t, '0.6.12', { published: true });
+  const f = await freshHome(t, currentVersion);
   const legacy = claude(f);
   assert.match(operator(f, setup, { preload: f.preload }), verified);
   const descriptor = await readDescriptor(f.root, { allowV2: true });
@@ -498,7 +496,7 @@ test('cutover with a missing installation root does not blame an option in en an
 
 for (const [index, lang] of languages.entries()) {
   test(`late and resumed paused-recovery refusals name abort in ${lang}`, linux, async t => {
-    const f = await freshHome(t, '0.6.12', { published: true });
+    const f = await freshHome(t, currentVersion);
     const legacy = claude(f);
     const db = new DatabaseSync(f.database, { readOnly: true });
     let late;
@@ -507,6 +505,7 @@ for (const [index, lang] of languages.entries()) {
       late = localizedRefusal(f, setup, lang);
     } finally { db.close(); }
     assert.equal((await readDescriptor(f.root, { allowV2: true })).migration.state, 'paused-recovery');
+    assert.match(localizedRefusal(f, confirm, lang), abortHint[index]);
     chmodSync(f.database, 0o644);
     let resumed;
     try { resumed = localizedRefusal(f, setup, lang); }
@@ -541,14 +540,40 @@ test('a refused prepare restores the exact live hook record and keeps the journa
   assert.match(operator(f, setup), verified);
 });
 
-test('prepare after confirmation has started points to confirmation in both languages', linux, async t => {
+async function begunConfirmation(t) {
   const f = await legacyFixture(t);
+  const legacy = claude(f);
   assert.match(operator(f, setup), verified);
   const { migration: { cutover } } = await readDescriptor(f.root, { allowV2: true });
   await beginActivation(maintenanceFor(f.root, cutover.id), cutover);
+  return { f, legacy };
+}
+
+test('prepare after this version began the confirmation points to confirmation in both languages', linux, async t => {
+  const { f } = await begunConfirmation(t);
   for (const language of languages) {
     const output = localizedRefusal(f, prepare, language);
     assert.match(output, /local-cutover --confirm/u);
     assert.doesNotMatch(output, /local-cutover --abort/u);
   }
+  assert.match(operator(f, confirm), /Local cutover active/u);
+  for (const language of languages) {
+    const output = localizedRefusal(f, prepare, language);
+    assert.match(output, /Local cutover active/u);
+    assert.doesNotMatch(output, /local-cutover --(?:confirm|abort)/u);
+  }
+});
+
+test('prepare after another version began the confirmation gives a working abort and restart command', linux, async t => {
+  const { f, legacy } = await begunConfirmation(t);
+  const descriptor = await readDescriptor(f.root, { allowV2: true });
+  descriptor.migration.targetEngineId = descriptor.migration.targetEngineId.replace(/[a-f0-9]$/u, digit => digit === '0' ? '1' : '0');
+  await withLocalLock(f.root, () => writeDescriptor(f.root, descriptor));
+  const outputs = languages.map(lang => localizedRefusal(f, prepare, lang));
+  for (const output of outputs) assert.doesNotMatch(output, /local-cutover --confirm/u);
+  assert.match(outputs[0], /local-cutover --abort, then setup --local/u);
+  assert.match(outputs[1], /local-cutover --abort，再執行 setup --local/u);
+  assert.match(operator(f, abort), /Local cutover aborted/u);
+  assert.deepEqual(claude(f), legacy);
+  assert.match(operator(f, setup), verified);
 });

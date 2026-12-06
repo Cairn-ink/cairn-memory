@@ -22,7 +22,6 @@ const prepareRefusals = {
   cutover_model_configured: 'cutover_model_configured',
   cutover_legacy_content_unrepresentable: 'cutover_legacy_content_unrepresentable',
   cutover_activation_confirmed: 'cutover_activation_confirmed',
-  cutover_activation_pending: 'local_cutover_finishing',
   cutover_platform: 'local_cutover_platform',
   cutover_arguments: 'local_cutover_prepare_failed',
   cutover_installation_required: 'local_cutover_installation_required',
@@ -132,7 +131,8 @@ async function installedCutoverState(root, descriptor) {
   return { state: receipt?.phase === 'active' ? 'active'
     : !receipt && migration.state === 'verified' && !cutover.aborting ? 'verified' : 'paused',
   canResumePrepare: !receipt && migration.state !== 'verified' && !cutover.aborting,
-  canResumeConfirm: (!!receipt || cutover.aborting) && receipt?.phase !== 'active', maintenance, cutover, target };
+  canResumeConfirm: (!!receipt || cutover.aborting) && receipt?.phase !== 'active', maintenance, cutover, target,
+  canAbortConfirm: ['staging', 'exchanging'].includes(receipt?.phase) };
 }
 
 const injectionNames = ['NODE_OPTIONS', 'NODE_PATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH'];
@@ -155,6 +155,26 @@ async function writePausedRecovery(root, descriptor, { write, t }, state) {
   if (state?.canResumePrepare && await unactivatedLegacySource(state).catch(() => false)) {
     write(t('local_cutover_paused_recovery'));
   }
+}
+
+// Prepare met an activation receipt. Only the installer that saved this
+// candidate can finish the confirmation. Another one can go back while the
+// receipt still allows it.
+async function writeActivationPending(root, { write, t }) {
+  let line = 'paused';
+  try {
+    const descriptor = await readDescriptor(root, { allowV2: true });
+    const current = await installedCutoverState(root, descriptor);
+    if (current.state === 'active') line = 'active';
+    else if (descriptor.migration.targetEngineId === (await readBundledCoreLocal()).engineId) {
+      write(t('local_cutover_finishing'));
+      return;
+    } else if (current.canAbortConfirm) {
+      write(t('local_cutover_stale_prepare'));
+      return;
+    }
+  } catch { /* An unreadable state keeps the general pause. */ }
+  write.literal(lines[line]);
 }
 
 // The refusal key for commands that need the active store while a cutover is
@@ -356,14 +376,15 @@ export async function runInstalledCutover(action, context, { requestModel = fals
       write(t('codex_lock_empty'));
       write.literal('rm -- ' + shellArgument(error.params.path));
     } else if (action === 'prepare-activation') {
-      writePrepareRefusal(error, context);
+      if ((error.cause ?? error).code === 'cutover_activation_pending') await writeActivationPending(root, context);
+      else writePrepareRefusal(error, context);
     } else {
       const refusal = error.params?.code ?? error.code;
       const status = Object.hasOwn(lines, refusal) ? refusal : 'paused';
       const line = lines[status];
       write.literal(typeof line === 'function' ? line(t) : line);
     }
-    if (root && action === 'prepare-activation' && (error.cause ?? error).code !== 'cutover_candidate_stale') {
+    if (root && (error.cause ?? error).code !== 'cutover_candidate_stale') {
       const descriptor = await readDescriptor(root, { allowV2: true }).catch(() => null);
       await writePausedRecovery(root, descriptor, context);
     }
