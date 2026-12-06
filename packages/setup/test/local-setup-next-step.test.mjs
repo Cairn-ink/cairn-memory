@@ -45,8 +45,8 @@ test('local cutover command hints follow the verified line', linux, async t => {
 });
 
 const disclosures = [
-  'The upgraded local engine sends memory text to OpenAI for embeddings when saving, correcting or importing memories. Semantic recall sends the recall query for embeddings. These requests require recorded consent and an OpenAI key in the Cairn MCP server’s environment. Conversation capture builds Cards locally. No saved conversation text is sent for extraction. Keyless installs send nothing to OpenAI. Run setup --local with OPENAI_API_KEY to record consent. If you add the key later, run setup --local again with the key to enable embeddings. Semantic search costs up to an estimated US$1 per day per running Cairn server.',
-  'The previous local engine uses a key from the MCP server’s environment. On that engine, saved conversations go to OpenAI only with --raw-semantic or an explicit --context-embedder configuration. On the previous engine, --no-context-semantic turns off embeddings only. With a key, recall and other model features can still send memory text to OpenAI.',
+  'The installed local engine uses a key from the MCP server’s environment. Saved conversations go to OpenAI only with --raw-semantic or an explicit --context-embedder configuration. The --no-context-semantic option turns off embeddings only. With a key, recall and other model features can still send memory text to OpenAI.',
+  'After you confirm the cutover, the upgraded local engine sends memory text to OpenAI for embeddings when saving, correcting or importing memories. Semantic recall sends the recall query for embeddings. These requests require recorded consent and an OpenAI key in the Cairn MCP server’s environment. Conversation capture builds Cards locally. No saved conversation text is sent for extraction. Keyless installs send nothing to OpenAI. Run setup --local with OPENAI_API_KEY to record consent. If you add the key later, run setup --local again with the key to enable embeddings. Semantic search costs up to an estimated US$1 per day per running Cairn server.',
 ];
 
 async function claudeOnlyFixture(t) {
@@ -93,6 +93,7 @@ process.exitCode = await main(process.argv.slice(2), {
     assert.notEqual(question, -1, output);
     const beforeQuestion = output.split('\n').slice(0, question).join(' ').replace(/\s+/gu, ' ');
     for (const paragraph of disclosures) assert.ok(beforeQuestion.includes(paragraph), paragraph);
+    assert.ok(beforeQuestion.indexOf(disclosures[0]) < beforeQuestion.indexOf(disclosures[1]));
     assert.deepEqual(disclosures.map(paragraph => flat.split(paragraph).length - 1), [1, 1]);
   });
   await t.test('the closing line names Claude Code alone', () => {
