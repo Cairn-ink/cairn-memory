@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CoreError } from "@cairn-ink/core";
 import { createMemoryService } from "@cairn-ink/core/service";
+import { createCaptureDeadline } from "../src/capture/deadline.mjs";
 import { admission, selection } from "./helpers/service-capture-trace.mjs";
 import { hostedScope as scope, serviceFake } from "./helpers/service-fake.mjs";
 
@@ -209,6 +210,36 @@ for (const reason of [timeLimit(), new Error("private reason")]) {
   });
 }
 
+for (const reason of [timeLimit(), new Error("private reason")]) {
+  test(`a final transaction that fails after its last check keeps its own code when aborted by ${reason.name}`, async () => {
+    const f = fixture();
+    await f.admit();
+    const caller = new AbortController();
+    const finish = f.storage.capture.finish;
+    f.storage.capture.finish = async (...args) => {
+      f.storage.capture.finish = finish;
+      caller.abort(reason);
+      throw new CoreError("storage_error");
+    };
+    assert.deepEqual(await f.run({ signal: caller.signal }), { status: "failed", code: "storage_error" });
+    assert.deepEqual(abandonedWith(f), [{ code: "storage_error", retryable: true }]);
+  });
+}
+
+test("a transport that came due during a lock wait is aborted as soon as the wait ends", () => {
+  let now = 0;
+  const deadline = createCaptureDeadline(40_000, { monotonicMs: () => now });
+  const due = deadline.transportTimeout();
+  now = 20_000;
+  const open = deadline.transportTimeout();
+  deadline.beginLockWait();
+  now = 35_000;
+  deadline.endLockWait(1_000, now);
+  assert.equal(due.aborted, true);
+  assert.equal(due.reason.name, "TimeoutError");
+  assert.equal(open.aborted, false);
+});
+
 test("abandon stops waiting at the post-abort limit and its late callback does no work", { timeout: 2_000 }, async t => {
   const f = fixture();
   await f.admit();
@@ -239,7 +270,7 @@ test("abandon stops waiting at the post-abort limit and its late callback does n
     caller.abort();
     assert.deepEqual(timers.mock.calls.at(-1).arguments, [5_000]);
     grace.abort();
-    assert.deepEqual(await work, { status: "failed", ...cancelled });
+    assert.deepEqual(await work, { status: "failed", code: "extraction_failed" });
   } finally {
     release.resolve();
     await settled.promise;
@@ -406,11 +437,11 @@ test("instant lock timeouts exhaust a finite attempt cap even with a frozen cloc
   const f = fixture();
   let attempts = 0;
   f.hooks.beforeRun = () => {
-    assert.ok(++attempts <= 10, "instant timeouts must leave the loop");
+    assert.ok(++attempts <= 8, "instant timeouts must leave the loop");
     lockTimeout();
   };
   await assert.rejects(f.enqueue(), { code: "lock_timeout" });
-  assert.ok(attempts >= 5);
+  assert.equal(attempts, 8);
 });
 
 test("uncontended capture preserves the transaction and clock trace", async () => {

@@ -177,10 +177,10 @@ function deriveCaptureSignal(signal) {
 /**
  * A host time limit (the reason `AbortSignal.timeout` sets) leaves the capture open for another run.
  * Any other abort reason closes it.
- * @param {AbortSignal} signal
+ * @param {AbortSignal | undefined} signal
  */
-function reachedTimeLimit({ reason }) {
-  return reason instanceof DOMException && reason.name === "TimeoutError";
+function reachedTimeLimit(signal) {
+  return signal?.reason instanceof DOMException && signal.reason.name === "TimeoutError";
 }
 
 /** @template T @param {AbortSignal} signal @param {Promise<T>} pending */
@@ -1074,18 +1074,11 @@ export function captureMethods(deps) {
           }
         }
         let paused = failure.kind === "paused";
-        let retryable = failure.kind === "retryable" || (failure.code === "extraction_failed" && retryableExtraction);
-        let closed = false;
-        function applyCancellation() {
-          if (hookFailure || paused || !signal?.aborted) return;
-          failure = new CoreError("model_cancelled");
-          retryable ||= reachedTimeLimit(signal);
-        }
+        const retryable = failure.kind === "retryable" || (failure.code === "extraction_failed" && retryableExtraction) ||
+          (failure.code === "model_cancelled" && reachedTimeLimit(signal));
         try {
           await run(lock, async tx => {
             if (!hookFailure) paused = await pauseChanged(tx) || paused;
-            applyCancellation();
-            closed = true;
             await capture.abandon(tx, token, paused ? { code: "capture_paused", retryable: false }
               : { code: failure.code, retryable });
           }, { cleanup: true });
@@ -1093,8 +1086,6 @@ export function captureMethods(deps) {
           if (!hookFailure && !signal?.aborted && entryError(cleanupError).code === "commit_outcome_unknown") return resolveUnknownCommit();
           // A stale or failed cleanup must not replace the original outcome or release a successor.
         }
-        // The answer matches what the cleanup recorded, even if the signal aborts afterwards.
-        if (!closed) applyCancellation();
         return paused ? { status: "paused" } : { status: "failed", code: failure.code };
       }
     }, undefined, ([scope, selection, options]) => {
