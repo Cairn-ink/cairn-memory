@@ -191,13 +191,17 @@ for (const [language, legacy, upgraded] of [
   ['en', 'The installed local engine', 'After you confirm the cutover'],
   ['zh', '目前安裝的本機引擎', '確認切換後，新版的本機引擎'],
 ]) {
-  test(`fresh setup describes installed legacy behavior first in ${language}`, linux, async t => {
+  test(`fresh setup and first capture opt-in describe installed legacy behavior first in ${language}`, linux, async t => {
     const f = await freshHome(t, currentVersion, { capture: false, language });
-    const normalized = f.initialOutput.replace(/\s+/gu, '');
-    const first = normalized.indexOf(legacy.replace(/\s+/gu, ''));
-    const second = normalized.indexOf(upgraded.replace(/\s+/gu, ''));
-    assert.ok(first >= 0 && second > first, f.initialOutput);
-    assert.match(normalized.slice(first, second), /--raw-semantic.*--no-context-semantic/u);
+    const capture = launch(f, installer, ['config', '--local-capture', 'on', '--lang', language], { preload: f.preload });
+    assert.equal(capture.status, 0, capture.stdout + capture.stderr);
+    for (const output of [f.initialOutput, capture.stdout]) {
+      const normalized = output.replace(/\s+/gu, '');
+      const first = normalized.indexOf(legacy.replace(/\s+/gu, ''));
+      const second = normalized.indexOf(upgraded.replace(/\s+/gu, ''));
+      assert.ok(first >= 0 && second > first, output);
+      assert.match(normalized.slice(first, second), /--raw-semantic.*--no-context-semantic/u);
+    }
   });
 }
 // The preload observes global fetch in the setup and confirm CLI processes.

@@ -14,6 +14,10 @@ const upgradedProviderDisclosure = {
   en: "sends memory text to OpenAI for embeddings when saving, correcting or importing memories. Semantic recall sends the recall query for embeddings. These requests require recorded consent and an OpenAI key in the Cairn MCP server’s environment. Conversation capture builds Cards locally. No saved conversation text is sent for extraction. Keyless installs send nothing to OpenAI. Run setup --local with OPENAI_API_KEY to record consent. If you add the key later, run setup --local again with the key to enable embeddings. Semantic search costs up to an estimated US$1 per day per running Cairn server.",
   zh: "在儲存、更正或匯入記憶時，會把記憶文字傳給 OpenAI 並轉成 embeddings。語意回想會傳送查詢文字來產生 embeddings。Cairn 必須已記錄你的同意，而且 MCP server 的環境中有 OpenAI 金鑰，才會送出這些請求。對話擷取會在本機建立卡片，不會把已保存的對話文字傳出去做擷取。無金鑰的安裝不會傳送任何資料給 OpenAI。在有設定 OPENAI_API_KEY 的環境執行 setup --local，就會記錄你的同意。如果事後才加上金鑰，請帶著金鑰再跑一次 setup --local 才能啟用 embeddings。語意搜尋的費用，每個執行中的 Cairn server 每天預估上限約 US$1。",
 };
+const legacyCutoverDisclosure = {
+  en: `${legacyProviderDisclosure.en}\nAfter you confirm the cutover, the upgraded local engine ${upgradedProviderDisclosure.en}`,
+  zh: `${legacyProviderDisclosure.zh}\n確認切換後，新版的本機引擎${upgradedProviderDisclosure.zh}`,
+};
 const localProviderDisclosure = {
   en: `The upgraded local engine ${upgradedProviderDisclosure.en}\nThe previous local engine uses a key from the MCP server’s environment. On that engine, saved conversations go to OpenAI only with --raw-semantic or an explicit --context-embedder configuration. On the previous engine, --no-context-semantic turns off embeddings only. With a key, recall and other model features can still send memory text to OpenAI.`,
   zh: `新版的本機引擎${upgradedProviderDisclosure.zh}\n舊版的本機引擎會使用 MCP server 環境中的金鑰。舊版只有在用 --raw-semantic 啟用，或明確設定 --context-embedder 時，才會把保存的對話傳給 OpenAI。在舊版引擎上，--no-context-semantic 只會關閉 embeddings。有金鑰時，回想和其他模型功能仍可能把記憶文字傳給 OpenAI。`,
@@ -1687,14 +1691,14 @@ Object.assign(messages, {
     zh: `${localPrivacyIntro.zh}\n${localProviderDisclosure.zh}`,
   },
   "local_legacy_privacy": {
-    en: `${localPrivacyIntro.en}\n${legacyProviderDisclosure.en}\nAfter you confirm the cutover, the upgraded local engine ${upgradedProviderDisclosure.en}`,
-    zh: `${localPrivacyIntro.zh}\n${legacyProviderDisclosure.zh}\n確認切換後，新版的本機引擎${upgradedProviderDisclosure.zh}`,
+    en: `${localPrivacyIntro.en}\n${legacyCutoverDisclosure.en}`,
+    zh: `${localPrivacyIntro.zh}\n${legacyCutoverDisclosure.zh}`,
   },
   "local_raw_arguments": {"en": "Use npx @cairn-ink/memory raw list [--client claude|codex] or raw delete <conversation-id> [--yes]. Give exactly one id, without wildcards. Delete previews unless --yes is given.", "zh": "請用 npx @cairn-ink/memory raw list [--client claude|codex] 或 raw delete <conversation-id> [--yes]。一次只能指定一個 id，不能用萬用字元；加上 --yes 才會刪除。"},
   "local_raw_unavailable": {"en": "Raw management requires an installed local client. It is unavailable in cloud mode or when local settings cannot be verified. Run setup --local for local storage.", "zh": "Raw 管理需要已安裝的本機工具。雲端模式或無法確認本機設定時不能使用；本機儲存請執行 setup --local。"},
   "local_capture_notice": {
-    en: localCaptureSetupNotice.en + " " + localProviderDisclosure.en,
-    zh: localCaptureSetupNotice.zh + localProviderDisclosure.zh,
+    en: `${localCaptureSetupNotice.en}\n${legacyCutoverDisclosure.en}`,
+    zh: `${localCaptureSetupNotice.zh}\n${legacyCutoverDisclosure.zh}`,
   },
   "local_capture_setup_notice": localCaptureSetupNotice,
   "local_capture_setup_off": {"en": "{client}: conversation saving is OFF ({reason}).", "zh": "{client}：對話儲存已關閉（{reason}）。"},
