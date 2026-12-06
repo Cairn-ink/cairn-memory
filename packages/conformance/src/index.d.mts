@@ -52,6 +52,7 @@ export declare const TOPIC_CASES: readonly ConformanceCase[];
 export declare const TOPIC_FOR_MEMORIES_CASES: readonly ConformanceCase[];
 export declare const TOPIC_HOSTED_UNFILED_CASES: readonly ConformanceCase[];
 export declare const RAW_CASES: readonly ConformanceCase[];
+export { RAW_CORRECTION_STORE_CASES } from "./raw-correction-store-cases.mjs";
 export declare const SPAN_LINEAGE_CASES: readonly ConformanceCase[];
 export declare const RAW_LEDGER_CASES: readonly ConformanceCase[];
 export declare const IMPORT_ARCHIVE_CASES: readonly ConformanceCase[];

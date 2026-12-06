@@ -12,6 +12,7 @@ export interface MemoryAdapterOptions {
   hostWriteHooks?: boolean;
   /** Enable card candidates with the documentCards capability. Off by default. */
   documentCardSearch?: boolean;
+  rawCorrections?: boolean;
   newId?: () => string;
   now?: () => number;
   topicRetryAfterMs?: number;
@@ -24,7 +25,7 @@ export interface MemoryAdapterOptions {
 type CapturePorts = StorageAdapter["capture"];
 
 export type MemoryAdapter = Pick<StorageAdapter<StoredDocumentCardRecord>, "capabilities" | "uow" | "memories" |
-  "lexical" | "vector" | "fence" | "snapshot" | "hydrate" | "recent" | "suppressions" | "pause" | "keys" | "raw" |
+  "lexical" | "vector" | "fence" | "snapshot" | "hydrate" | "recent" | "suppressions" | "pause" | "keys" | "raw" | "rawCorrections" |
   "supersession" | "conflicts" | "documentCards" | "documentCardCandidates" | "rationale" | "rationaleSourceText" | "inspect" |
   "proceduralTags" | "hostWriteHookPort"> & {
   readonly capture: CapturePorts & Required<Pick<CapturePorts, "admit" | "load" | "status">>;

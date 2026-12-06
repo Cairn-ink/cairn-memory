@@ -13,6 +13,7 @@ import { createFactStore, createFingerprintProvider, createPauseStore } from "./
 import { createProceduralTagStore } from "./procedural-tags.mjs";
 import { createRationaleStore } from "./rationale.mjs";
 import { createRationaleHarness } from "./rationale-harness.mjs";
+import { createMemoryRawCorrectionStore } from "./raw-corrections.mjs";
 import { createRawPorts } from "./raw.mjs";
 import { createReceiptReadSafety } from "./receipt-read-safety.mjs";
 import { createCardVisibility, createCardVisibilityInputs,
@@ -38,10 +39,11 @@ export function createMemoryAdapter(options = {}) {
     ...(options.hostWriteHooks !== undefined && { hostWriteHooks: options.hostWriteHooks }),
     ...(options.receiptAttachAdvancesRevision === true && { receiptAttachAdvancesRevision: true }),
     ...(options.proceduralTags === true && { proceduralTags: true }),
+    ...(options.rawCorrections !== undefined && { rawCorrections: options.rawCorrections }),
     ...(options.documentCardSearch !== undefined && { documentCardSearch: options.documentCardSearch }),
   });
   if ((flags.contextRead && flags.cards) || (flags.contextRawRead && (!flags.contextRead || !flags.rawArchive)) ||
-      (flags.documentCardSearch && !flags.documentCards)) {
+      (flags.documentCardSearch && !flags.documentCards) || (flags.rawCorrections && !flags.rawArchive)) {
     throw new CoreError("capability_unavailable");
   }
   const sessionRefs = options.sessionRefs ?? "plain";
@@ -122,6 +124,10 @@ export function createMemoryAdapter(options = {}) {
         raw: flags.contextRawRead, amendmentLineage: flags.documentCards ? cardRawSources?.lineageVisible : undefined,
       })
       : contextRead }),
+    ...(flags.rawCorrections && {
+      rawCorrections: handleWriteRejections(createMemoryRawCorrectionStore(port, rawPorts.captureProofs),
+        ["write", "recordReceipt", "deleteFor"]),
+    }),
     ...(archive && { raw: handleWriteRejections(archive.raw,
       ["recordLineage", "archive", "importArchive", "recordForgottenImportSources", "fenceSession", "purgeWithheld", "eraseSessions", "deleteConversation"]) }),
     ...(flags.supersession && { supersession: handleWriteRejections(supersession, ["record", "markHistorical"]) }),

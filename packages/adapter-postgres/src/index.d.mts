@@ -207,3 +207,4 @@ export { createPostgresDocumentCardStore } from "./document-cards.mjs";
 export { createPostgresDocumentCardCandidates } from "./document-card-candidates.mjs";
 export type { DocumentCardOptions } from "./document-card-visibility.mjs";
 export { createPostgresImportStore } from "./undo-import.mjs";
+export { createPostgresRawCorrectionStore } from "./raw-corrections.mjs";
