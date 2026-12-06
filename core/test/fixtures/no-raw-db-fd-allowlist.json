@@ -2147,6 +2147,6 @@
   {
     "path": "packaging/core-local/provider-status.mjs",
     "source": "import { chmod, readdir } from 'node:fs/promises'",
-    "reason": "Sets the mode of the status socket it just created and lists the private daemon runtime directory; neither call takes a database or lock path, and nothing is opened."
+    "reason": "Sets the mode of the status socket it just created and lists the private daemon runtime directory; neither call takes a database or lock path or returns a file descriptor."
   }
 ]

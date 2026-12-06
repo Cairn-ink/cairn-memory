@@ -133,6 +133,13 @@ test('only lifetime-holder paths publish stamp and descriptor targets across tra
       return awaited(node) && lock?.type === 'CallExpression' && lock.callee.name === 'withFileLock' && lock.arguments[1] === callback &&
         property(lock.arguments[0]) === 'lock' && lock.arguments[0].object.name === 'paths';
     };
+    // serve() joins startupTask on every exit, so its body may await cleanupTemps.
+    const inStartupTask = node => {
+      const around = ancestors(node), task = around.find(parent => /Function/.test(parent.type)), call = parents.get(task), assign = parents.get(call);
+      return awaited(node) && call?.type === 'CallExpression' && call.callee === task && assign?.type === 'AssignmentExpression' &&
+        assign.right === call && assign.left.name === 'startupTask' &&
+        around.filter(parent => /Function/.test(parent.type))[1]?.id?.name === 'serve';
+    };
     const holderFunctions = lifetimeHolders.get(path);
     for (const node of nodes) {
       if (node.type === 'Identifier' && holderFunctions?.has(node.name)) {
@@ -142,8 +149,7 @@ test('only lifetime-holder paths publish stamp and descriptor targets across tra
       }
       if (node.type !== 'CallExpression') continue;
       if (holderFunctions?.has(node.callee.name)) {
-        const inServe = ancestors(node).some(parent => parent.type === 'FunctionDeclaration' && parent.id.name === 'serve');
-        assert.ok(inLifetime(node) || node.callee.name === 'cleanupTemps' && inServe && awaited(node), 'holder entry must remain inside lifetime: ' + node.callee.name);
+        assert.ok(inLifetime(node) || node.callee.name === 'cleanupTemps' && inStartupTask(node), 'holder entry must remain inside lifetime: ' + node.callee.name);
       }
       const value = imported(node.callee);
       if (!value) continue;
