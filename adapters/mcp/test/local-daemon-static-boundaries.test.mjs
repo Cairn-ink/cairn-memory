@@ -74,9 +74,9 @@ test('support command closure never opens SQLite or loads MCP SDK or core', () =
   }
 });
 
-// Functions that may write the stamp and descriptor. Every call to one must sit
-// inside withFileLock(paths.lock); both daemons drain their writers before the
-// lock callback returns.
+// Functions that may write the stamp and descriptor. The lock is released when
+// its callback settles, so withFileLock(paths.lock)'s callback must itself await
+// every call to one. Each serve() drains its own writers before it returns.
 const lifetimeHolders = new Map([
   ['adapters/mcp/local-daemon.mjs', new Set(['serve', 'reapEndpoint', 'cleanupTemps'])],
   ['packaging/core-local/daemon-worker.mjs', new Set(['serve', 'reap'])],
@@ -125,15 +125,25 @@ test('only lifetime-holder paths publish stamp and descriptor targets across tra
       changed = count !== endpointObjects.size + endpointTargets.size;
     }
     const ancestors = node => { const values = []; for (let parent = parents.get(node); parent; parent = parents.get(parent)) values.push(parent); return values; };
-    const inLifetime = node => ancestors(node).some(parent => parent.type === 'CallExpression' && parent.callee.name === 'withFileLock' &&
-      property(parent.arguments[0]) === 'lock' && parent.arguments[0].object.name === 'paths' &&
-      node.start >= parent.arguments[1].start && node.end <= parent.arguments[1].end);
+    const awaited = node => parents.get(node)?.type === 'AwaitExpression';
+    // The nearest enclosing function must be the lock callback: a nested function
+    // can run, or keep running, after the callback has settled.
+    const inLifetime = node => {
+      const callback = ancestors(node).find(parent => /Function/.test(parent.type)), lock = parents.get(callback);
+      return awaited(node) && lock?.type === 'CallExpression' && lock.callee.name === 'withFileLock' && lock.arguments[1] === callback &&
+        property(lock.arguments[0]) === 'lock' && lock.arguments[0].object.name === 'paths';
+    };
     const holderFunctions = lifetimeHolders.get(path);
     for (const node of nodes) {
+      if (node.type === 'Identifier' && holderFunctions?.has(node.name)) {
+        const parent = parents.get(node);
+        assert.ok(parent.type === 'FunctionDeclaration' && parent.id === node || parent.type === 'CallExpression' && parent.callee === node,
+          'holder may only be declared or called by name: ' + node.name);
+      }
       if (node.type !== 'CallExpression') continue;
       if (holderFunctions?.has(node.callee.name)) {
         const inServe = ancestors(node).some(parent => parent.type === 'FunctionDeclaration' && parent.id.name === 'serve');
-        assert.ok(inLifetime(node) || node.callee.name === 'cleanupTemps' && inServe, 'holder entry must remain inside lifetime: ' + node.callee.name);
+        assert.ok(inLifetime(node) || node.callee.name === 'cleanupTemps' && inServe && awaited(node), 'holder entry must remain inside lifetime: ' + node.callee.name);
       }
       const value = imported(node.callee);
       if (!value) continue;

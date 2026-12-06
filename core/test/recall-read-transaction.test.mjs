@@ -208,8 +208,8 @@ function assertDeferredAllowlist(sources) {
     permit('core/database.mjs', start + text.indexOf('deferred'));
   }
   // Reviewed uses of the word that are not the transaction option: a local flag
-  // in the packaging import walker and a golden case name. Neither file opens a
-  // database or calls transaction().
+  // in the packaging import walker and a golden case name. Neither file may name
+  // transaction or its module outside a comment, so no alias can reach it.
   for (const [file, text] of [
     ['packaging/core-local/import-graph.mjs', 'let deferred = false, managed = false, check = false;'],
     ['packaging/core-local/import-graph.mjs', 'if (path === hostEntry && next === adapterSlot) deferred = true;'],
@@ -218,7 +218,9 @@ function assertDeferredAllowlist(sources) {
   ]) {
     const source = sources.get(file), start = source.indexOf(text);
     assert.ok(start >= 0 && source.indexOf(text, start + 1) < 0, 'unique reviewed word use: ' + file);
-    assert.doesNotMatch(source, /\btransaction\s*\(/, 'reviewed word use must stay away from transaction(): ' + file);
+    for (const line of source.split('\n')) if (!/^\s*(?:\/\/|\*)/.test(line)) {
+      assert.doesNotMatch(line, /\btransaction\b|\bdatabase\.mjs\b/, 'reviewed word use must stay away from transaction: ' + file);
+    }
     permit(file, start + text.indexOf('deferred'));
   }
   for (const [file, name, first, last, option] of deferredReaders) {
