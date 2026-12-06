@@ -1,7 +1,7 @@
 import { EXTRACT_MEMORIES_PROMPT } from './generated/extract-memories-prompt.mjs';
 import { validateQuantities } from '../ledger/quantities.mjs';
 import { withQuantityExtraction } from './quantity-spec.mjs';
-import { prepareExtractionText } from './redact.mjs';
+import { redactSecrets } from './redact.mjs';
 
 export { EXTRACT_MEMORIES_PROMPT };
 
@@ -55,10 +55,16 @@ function denseArray(value, min, max) {
   return value;
 }
 
+function normalizeBoundedText(value, rawMax = 20_000) {
+  if (typeof value !== 'string' || value.length > rawMax) fail('invalid_text');
+  const clean = redactSecrets(value.normalize('NFKC')).replace(/\s+/gu, ' ').trim();
+  if (!clean || clean === '[REDACTED]' || clean.includes('\0')) fail('invalid_text');
+  return clean;
+}
+
 function boundedText(value, max) {
-  if (typeof value !== 'string' || value.length > 20_000) fail('invalid_text');
-  const clean = prepareExtractionText(value, max);
-  if (clean === null) fail('invalid_text');
+  const clean = normalizeBoundedText(value);
+  if (clean.length > max) fail('invalid_text');
   return clean;
 }
 
