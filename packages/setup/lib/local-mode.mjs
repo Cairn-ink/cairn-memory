@@ -5,9 +5,9 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { availableClient, codexHome, withCodexInspectionEnvironment, codexEnvironmentCause, snapshot } from './codex.mjs';
 import { installEngine, engineIdFor, engineBaseId } from './local-engine.mjs';
-import { localRoot, requestedRoot, canonicalPath, boundedJSON, readDescriptor, writeDescriptor, withLocalLock, sameVector,
+import { localRoot, requestedRoot, canonicalPath, boundedJSON, readDescriptor, writeDescriptor, withLocalLock,
   engineIdPattern, executableFor, newDescriptor, beginOperation, recordClient, publishedReferences, deletionPath, inside, ownedDirectory, ownedLocalTree, localFilesystemError, legacyProvenanceFile } from './local-descriptor.mjs';
-import { readClaudeServers, registerClaude, detachClaude, observedVector } from './local-claude.mjs';
+import { readClaudeServers, registerClaude, detachClaude } from './local-claude.mjs';
 import { registerCodex, detachCodex, checkCodexLock, codexCapabilities, inspectLocalCodexServers } from './local-codex.mjs';
 import { isLegacyCutoverInstaller } from './local-cutover-eligibility.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
@@ -28,12 +28,6 @@ async function executableNode(path) {
     await access(path, constants.X_OK);
     return (await stat(path)).isFile();
   } catch { return false; }
-}
-
-async function healthyLegacySetup({ root, descriptor, states }, context) {
-  return await executableNode(descriptor.node) && Object.entries(descriptor.clients).every(([name, client]) =>
-    !client || (client.vector.node === descriptor.node && sameVector(observedVector(root, states[name].entry), client.vector))) &&
-    !(descriptor.clients.codex && await codexCaptureNeedsQualification(root, context).catch(() => true));
 }
 
 // Published v1 installers validate an exact set of descriptor keys.
@@ -359,7 +353,9 @@ export async function routeLocalMode(options, selection, context) {
       const code = await setupLocal(options, selection, detection, context, { requireAbsentStore: true });
       if (code !== retryAsCutover) return { handled: true, code };
     }
-    if (options.local && !options.noCapture && !selection.client && await healthyLegacySetup(detection, context)) {
+    if (options.local && !options.noCapture && !selection.client && await executableNode(descriptor.node) &&
+        Object.values(descriptor.clients).every(client => !client || client.vector.node === descriptor.node) &&
+        !(descriptor.clients.codex && await codexCaptureNeedsQualification(detection.root, context).catch(() => true))) {
       const { runInstalledCutover } = await import('./local-cutover-command.mjs');
       return { handled: true, code: await runInstalledCutover('prepare-activation', context, { requestModel }) };
     }

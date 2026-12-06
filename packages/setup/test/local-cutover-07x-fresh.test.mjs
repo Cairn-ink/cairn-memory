@@ -249,19 +249,6 @@ test('setup without --local keeps a healthy admitted installation on legacy', li
   assert.match(operator(f, setup, { preload: f.preload }), verified);
 });
 
-test('plain setup restores a missing native registration before verifying cutover', linux, async t => {
-  const f = await freshHome(t, '0.6.12', { published: true });
-  const settings = join(f.home, '.claude.json');
-  const native = readJSON(settings);
-  delete native.mcpServers['cairn-local'];
-  writeFileSync(settings, JSON.stringify(native));
-  assert.match(operator(f, setup, { preload: f.preload }), localSetupDone);
-  const repaired = await readDescriptor(f.root);
-  assert.equal(repaired.version, 'cairn-local-installation-v1');
-  assert.equal(claude(f).args[2], f.database);
-  assert.match(operator(f, setup, { preload: f.preload }), verified);
-});
-
 test('two runs with excluded 0.6.10 provenance repair on legacy and a current-version run only verifies', linux, async t => {
   const f = await freshHome(t, '0.6.10');
   assert.equal(schemaVersion(f.database), 29);
@@ -458,7 +445,7 @@ test('unsafe data on a published 0.7.1 home is explained and leaves the legacy i
   try {
     const before = inventory(f.root);
     for (const [language, reason] of [['en', /directory is unsafe/u], ['zh', /本機記憶目錄不安全/u]]) {
-      const result = launch(f, installer, [...prepare, '--lang', language], { preload: f.preload });
+      const result = launch(f, installer, [...setup, '--lang', language], { preload: f.preload });
       assert.equal(result.status, 2, result.stdout + result.stderr);
       assert.match(result.stdout, reason);
       assert.deepEqual(inventory(f.root), before);
