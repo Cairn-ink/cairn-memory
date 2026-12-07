@@ -711,7 +711,8 @@ export function captureMethods(deps) {
 
       /** @param {Tx} tx */
       async function abandonKeyMismatch(tx) {
-        await capture.abandon(tx, token, { code: "fingerprint_key_mismatch", retryable: true });
+        // A new run would start without the sources this run withheld; see the abandon after a failure.
+        await capture.abandon(tx, token, { code: "fingerprint_key_mismatch", retryable: excludedSources.size === 0 });
         return /** @type {const} */ ({ status: "failed", code: "fingerprint_key_mismatch" });
       }
 
@@ -1053,24 +1054,40 @@ export function captureMethods(deps) {
         let failure = entryError(error);
         let hookFailure = isHostWriteHookFailure(error);
         if (failure.code === "commit_outcome_unknown") return resolveUnknownCommit();
-        if (config.rawCapture?.onModelFailure === true && RAW_FALLBACK_FAILURE_CODES.has(failure.code) &&
-            !signal?.aborted) {
-          try {
-            const completed = await finishRaw?.(positions, false);
-            if (completed?.status === "done") return { ...completed, result: completedResult(completed.result), code: failure.code };
-          } catch (fallbackError) {
-            const fallback = entryError(fallbackError);
-            if (fallback.code === "commit_outcome_unknown") return resolveUnknownCommit();
-            if (isHostWriteHookFailure(fallbackError)) {
-              failure = fallback;
-              hookFailure = true;
+        // A Raw fallback skipped or stopped by the host's time limit, or failed by a transient error,
+        // leaves the capture open for another run. The capture still reports its original failure.
+        let fallbackRetryable = false;
+        let fallbackTerminal = false;
+        // Without a Raw archive the fallback cannot run, so the original failure stands.
+        if (config.rawCapture?.onModelFailure === true && archive !== undefined && RAW_FALLBACK_FAILURE_CODES.has(failure.code)) {
+          if (signal?.aborted) fallbackRetryable = reachedTimeLimit(signal);
+          else {
+            try {
+              const completed = await finishRaw?.(positions, false);
+              if (completed?.status === "done") return { ...completed, result: completedResult(completed.result), code: failure.code };
+            } catch (fallbackError) {
+              const fallback = entryError(fallbackError);
+              if (fallback.code === "commit_outcome_unknown") return resolveUnknownCommit();
+              if (isHostWriteHookFailure(fallbackError)) {
+                failure = fallback;
+                hookFailure = true;
+              } else {
+                fallbackRetryable = fallback.kind === "retryable" ||
+                  (fallback.code === "model_cancelled" && reachedTimeLimit(signal));
+                // A fallback refused by an error that will not pass closes the capture even when the
+                // original failure was transient.
+                fallbackTerminal = !fallbackRetryable;
+              }
+              // Other fallback failures abandon with the original capture failure.
             }
-            // Other fallback failures abandon with the original capture failure.
           }
         }
         let paused = failure.kind === "paused";
-        const retryable = failure.kind === "retryable" || (failure.code === "extraction_failed" && retryableExtraction) ||
-          (failure.code === "model_cancelled" && reachedTimeLimit(signal));
+        // A new run starts without the sources this run withheld because a candidate matched forgotten text,
+        // and its Raw fallback could archive them. A capture that withheld such a source closes instead.
+        const retryable = excludedSources.size === 0 && !fallbackTerminal && (failure.kind === "retryable" ||
+          (failure.code === "extraction_failed" && retryableExtraction) ||
+          (failure.code === "model_cancelled" && reachedTimeLimit(signal)) || fallbackRetryable);
         try {
           await run(lock, async tx => {
             if (!hookFailure) paused = await pauseChanged(tx) || paused;
