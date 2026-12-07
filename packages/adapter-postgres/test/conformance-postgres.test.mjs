@@ -476,6 +476,7 @@ const selected = new Set([
   "K-RELJ-7", "K-RELJ-8", "K-RELJ-9", "K-RELJ-10", "K-RELJ-11", "K-RELJ-12",
   "K-RELJ-13", "K-RELJ-14", "K-RELJ-15", "K-RELJ-16", "K-RELJ-17", "K-RELJ-18",
   "K-RELJ-19", "K-RELJ-20",
+  ...kit.RECEIPT_ROLE_CASES.map(({ id }) => id),
   "T-TFM-1", "T-TFM-2", "T-TFM-3", "T-TFM-4", "T-TFM-5", "T-TFM-6", "T-TFM-7", "T-TFM-8",
   "T-TOP-HU-1", "T-TOP-HU-2", "T-TOP-HU-3",
   "T-TOP-HU-4",
