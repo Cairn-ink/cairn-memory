@@ -36,7 +36,8 @@ export function createCaptureDeadline(milliseconds, clock) {
       // A lock retry can extend the deadline before the callback starts.
       if (waitingForLock) return;
       transports.delete(resume);
-      controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+      // A transport that came due during a lock wait ends now, before its replacement timer runs.
+      controller.abort(timer.aborted ? timer.reason : undefined);
     }
 
     /** @param {number} extension @param {number} now */

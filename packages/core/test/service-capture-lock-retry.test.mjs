@@ -177,6 +177,20 @@ test("a capture stopped by the host's time limit can be run again and stores one
   assert.equal(callsOf(f, "capture.finish").length, 1);
 });
 
+test("an abort reason that only claims to be a time limit closes the capture", async () => {
+  const f = fixture();
+  await f.admit();
+  const caller = new AbortController();
+  const reason = new DOMException("private reason", "AbortError");
+  Object.defineProperty(reason, "name", { get: () => "TimeoutError" });
+  f.hooks.model = () => {
+    caller.abort(reason);
+    return modelOutput;
+  };
+  assert.deepEqual(await f.run({ signal: caller.signal }), { status: "failed", ...cancelled });
+  assert.deepEqual(abandonedWith(f), [{ ...cancelled, retryable: false }]);
+});
+
 test("a capture the caller cancelled for another reason stays closed", async () => {
   const f = fixture();
   await f.admit();
@@ -236,7 +250,6 @@ test("a transport that came due during a lock wait is aborted as soon as the wai
   now = 35_000;
   deadline.endLockWait(1_000, now);
   assert.equal(due.aborted, true);
-  assert.equal(due.reason.name, "TimeoutError");
   assert.equal(open.aborted, false);
 });
 

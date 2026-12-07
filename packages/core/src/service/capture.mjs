@@ -163,13 +163,24 @@ function deriveCaptureSignal(signal) {
   catch { throw new CoreError("invalid_input"); }
 }
 
+// The local runtime's capability audit has no DOMException global. Take its prototype and
+// intrinsic name getter from a reason the runtime creates itself.
+const abortReasonPrototype = Object.getPrototypeOf(AbortSignal.abort().reason);
+const abortReasonName = Object.getOwnPropertyDescriptor(abortReasonPrototype, "name")?.get;
+
 /**
  * A host time limit (the reason `AbortSignal.timeout` sets) leaves the capture open for another run.
- * Any other abort reason closes it.
+ * Any other abort reason closes it. Own properties on the reason cannot change the answer.
  * @param {AbortSignal | undefined} signal
  */
 function reachedTimeLimit(signal) {
-  return signal?.reason instanceof DOMException && signal.reason.name === "TimeoutError";
+  try {
+    const reason = signal?.reason;
+    return typeof reason === "object" && reason !== null && abortReasonName !== undefined &&
+      Object.getPrototypeOf(reason) === abortReasonPrototype && Reflect.apply(abortReasonName, reason, []) === "TimeoutError";
+  } catch {
+    return false;
+  }
 }
 
 /** @template T @param {AbortSignal} signal @param {Promise<T>} pending */
