@@ -69,7 +69,7 @@ test("rationale off: a recorded root conflict leaves the Memory receipt visible"
   await expectMemory();
 });
 
-test("rationale on: a root conflict withholds the Memory receipt, an existing difference between the two adapters pending the privacy lead's decision", async t => {
+test("rationale on: a root conflict withholds the Memory receipt, an existing difference between the two adapters, not a privacy requirement", async t => {
   const f = await setupCardProofRootMarkers(t, withRationale);
   const expectMemory = await f.forkMemory();
   await expectMemory();
