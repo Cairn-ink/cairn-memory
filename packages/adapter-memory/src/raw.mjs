@@ -39,7 +39,7 @@ function hasRawFence(state, scope, session) {
 }
 
 /** @param {Scope} scope @param {Session} session @param {string} id */
-function rawId({ owner, namespace }, { client, sessionId }, id) {
+export function rawId({ owner, namespace }, { client, sessionId }, id) {
   return JSON.stringify([owner, namespace, client, sessionId, id]);
 }
 
@@ -471,8 +471,9 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     return visible;
   }
 
-  /** @param {State} state @param {Scope} scope @param {RawEvidence & Pick<RawEntry, "role">} archived */
-  async function sourceLineageVisible(state, scope, archived) {
+  /** @param {State} state @param {Scope} scope @param {RawEvidence & Pick<RawEntry, "role">} archived
+   * @param {(state: State, scope: Scope, row: RawEntry) => boolean} [cardRootWithheld] */
+  async function sourceLineageVisible(state, scope, archived, cardRootWithheld) {
     const { client, sessionId, messageId, role, content } = archived;
     const roots = state.rawAnchors.get(client);
     if (!roots) return true;
@@ -485,7 +486,8 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
       const source = { client, sessionId: root.sessionId, messageId };
       const row = await findVisibleSource(state, target, source);
       if (!row?.content || row.role !== role ||
-          (state.receiptDenials.size && state.receiptDenials.has(await receiptAddressKey(target.namespace, source)))) return false;
+          (state.receiptDenials.size && state.receiptDenials.has(await receiptAddressKey(target.namespace, source))) ||
+          cardRootWithheld?.(state, target, row)) return false;
     }
     return true;
   }
