@@ -208,13 +208,16 @@ function assertDeferredAllowlist(sources) {
     permit('core/database.mjs', start + text.indexOf('deferred'));
   }
   // Reviewed uses of the word that are not the transaction option: a local flag
-  // in the packaging import walker and a golden case name. Neither file may name
+  // in the packaging import walker, a golden case name and the setup flag for a
+  // cutover a legacy installer deferred. None of these files may name
   // transaction or its module outside a // line, so no alias can reach it.
   for (const [file, text] of [
     ['packaging/core-local/import-graph.mjs', 'let deferred = false, managed = false, check = false;'],
     ['packaging/core-local/import-graph.mjs', 'if (path === hostEntry && next === adapterSlot) deferred = true;'],
     ['packaging/core-local/import-graph.mjs', "if (!deferred) throw new Error('core_local_adapter_slot_missing');"],
     ['tools/goldens/capture-model.generate.mjs', "runCall('deferred freshness refuses',"],
+    ['packages/setup/lib/local-mode.mjs', 'const deferred = await hasDeferredCutover(root, descriptor);'],
+    ['packages/setup/lib/local-mode.mjs', 'if (!deferred) {'],
   ]) {
     const source = sources.get(file), start = source.indexOf(text);
     assert.ok(start >= 0 && source.indexOf(text, start + 1) < 0, 'unique reviewed word use: ' + file);
