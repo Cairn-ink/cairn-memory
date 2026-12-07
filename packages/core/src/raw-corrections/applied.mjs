@@ -48,6 +48,10 @@ export function appliedTextAtVersion(original, steps, version) {
   let applied = original;
   for (const step of [...steps].sort((a, b) => a.version - b.version)) {
     if (step.version !== ++current) throw new CoreError("invalid_input");
+    if (step.state === "withdrawn" &&
+        (step.amends === null || step.after !== original.slice(step.start, step.end))) {
+      throw new CoreError("invalid_input");
+    }
     if (step.amends !== null && !active.delete(step.amends)) throw new CoreError("invalid_input");
     // A row later marked amended was itself active when written.
     if (step.state !== "withdrawn") active.set(step.correctionId, step);
