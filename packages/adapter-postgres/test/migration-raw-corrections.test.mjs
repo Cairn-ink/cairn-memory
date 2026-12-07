@@ -8,7 +8,7 @@ test("Raw correction migration installs its constraints and a valid PGroonga ind
   await applyMigrations(source, migrations);
   const ledger = "SELECT id, applied_at FROM core_schema_migrations ORDER BY id";
   const before = (await pool.query(ledger)).rows;
-  assert.ok(before.some(({ id }) => id === "0039_core_raw_corrections.sql"));
+  assert.ok(before.some(({ id }) => id === "0029_core_raw_corrections.sql"));
   await applyMigrations(source, migrations);
   assert.deepEqual((await pool.query(ledger)).rows, before);
 
