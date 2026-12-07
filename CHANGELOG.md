@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **When setup converts an older local store, it removes the quoted source of a message you had already forgotten.** Other memories that cite that message keep their text.
+
 ## 0.6.12 — 2026-11-24
 
 - **Local recall, memory details and related views hide evidence that shares a forgotten source.** Evidence from independent sources can still appear.
