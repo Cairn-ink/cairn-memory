@@ -1053,10 +1053,11 @@ export function captureMethods(deps) {
         let failure = entryError(error);
         let hookFailure = isHostWriteHookFailure(error);
         if (failure.code === "commit_outcome_unknown") return resolveUnknownCommit();
-        // The host's time limit that skipped or stopped the Raw fallback leaves the capture open for another run.
-        let fallbackTimeLimited = false;
+        // A Raw fallback skipped or stopped by the host's time limit, or failed by a transient error,
+        // leaves the capture open for another run. The capture still reports its original failure.
+        let fallbackRetryable = false;
         if (config.rawCapture?.onModelFailure === true && RAW_FALLBACK_FAILURE_CODES.has(failure.code)) {
-          if (signal?.aborted) fallbackTimeLimited = reachedTimeLimit(signal);
+          if (signal?.aborted) fallbackRetryable = reachedTimeLimit(signal);
           else {
             try {
               const completed = await finishRaw?.(positions, false);
@@ -1067,14 +1068,17 @@ export function captureMethods(deps) {
               if (isHostWriteHookFailure(fallbackError)) {
                 failure = fallback;
                 hookFailure = true;
-              } else fallbackTimeLimited = fallback.code === "model_cancelled" && reachedTimeLimit(signal);
+              } else {
+                fallbackRetryable = fallback.kind === "retryable" ||
+                  (fallback.code === "model_cancelled" && reachedTimeLimit(signal));
+              }
               // Other fallback failures abandon with the original capture failure.
             }
           }
         }
         let paused = failure.kind === "paused";
         const retryable = failure.kind === "retryable" || (failure.code === "extraction_failed" && retryableExtraction) ||
-          (failure.code === "model_cancelled" && reachedTimeLimit(signal)) || fallbackTimeLimited;
+          (failure.code === "model_cancelled" && reachedTimeLimit(signal)) || fallbackRetryable;
         try {
           await run(lock, async tx => {
             if (!hookFailure) paused = await pauseChanged(tx) || paused;

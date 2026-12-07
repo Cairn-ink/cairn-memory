@@ -83,6 +83,25 @@ test("the host's time limit that ends before the Raw fallback starts leaves the 
   await assertRunsAgainOnce(f);
 });
 
+test("a Raw fallback that runs out of lock attempts leaves the capture open and a replay stores one copy", async () => {
+  const f = fixture();
+  await f.admit();
+  f.hooks.model = () => {
+    f.advance(10_000);
+    let attempts = 8;
+    f.hooks.beforeRun = () => {
+      if (--attempts === 0) f.hooks.beforeRun = undefined;
+      throw new CoreError("lock_timeout");
+    };
+    return modelOutput;
+  };
+  assert.deepEqual(await f.run(), timedOut);
+  assert.deepEqual(abandonedWith(f), [{ code: "model_timeout", retryable: true }]);
+  assert.equal(callsOf(f, "raw.archive").length, 0);
+  assert.equal(callsOf(f, "capture.finish").length, 0);
+  await assertRunsAgainOnce(f);
+});
+
 test("another abort that stops the Raw fallback closes the capture", async () => {
   const f = fixture();
   await f.admit();
