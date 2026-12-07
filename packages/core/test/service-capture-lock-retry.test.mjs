@@ -191,6 +191,23 @@ test("an abort reason that only claims to be a time limit closes the capture", a
   assert.deepEqual(abandonedWith(f), [{ ...cancelled, retryable: false }]);
 });
 
+for (const [label, reason, retryable] of [
+  ["a time limit with its own name property", Object.defineProperty(new DOMException("limit", "TimeoutError"), "name", { value: "TimeoutError" }), false],
+  ["a subclass of a time limit", new (class extends DOMException {})("limit", "TimeoutError"), true],
+]) {
+  test(`${label} ${retryable ? "leaves the capture open" : "closes the capture"}`, async () => {
+    const f = fixture();
+    await f.admit();
+    const caller = new AbortController();
+    f.hooks.model = () => {
+      caller.abort(reason);
+      return modelOutput;
+    };
+    assert.deepEqual(await f.run({ signal: caller.signal }), { status: "failed", ...cancelled });
+    assert.deepEqual(abandonedWith(f), [{ ...cancelled, retryable }]);
+  });
+}
+
 test("a capture the caller cancelled for another reason stays closed", async () => {
   const f = fixture();
   await f.admit();
