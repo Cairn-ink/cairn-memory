@@ -9,6 +9,7 @@ import { documentCardFindItem, documentCardVisible, visibleDocumentCardRows } fr
 import { entry, entryError, scopeOf } from "./entry.mjs";
 import { embedRecallQuery, prepareRecallSearch } from "./recall.mjs";
 import { readSet } from "./reads.mjs";
+import { readRawAppliedRows } from "./raw-correction-reads.mjs";
 import { isReadMac, signedReadToken } from "./signed-read-token.mjs";
 
 /** @typedef {import("../ports/host.d.ts").MemoryService} MemoryService */
@@ -160,7 +161,7 @@ function cardVersion({ version, card: ranked }, { title, body } = ranked) {
 
 /** @param {Omit<RawSegment, "score">} segment @param {string} [witness] */
 function rawVersion({ client, sessionId, messageId, role, occurredAtMs, content }, witness) {
-  return [client, sessionId, messageId, role, occurredAtMs, content, witness];
+  return [client, sessionId, messageId, role, occurredAtMs, witness === undefined ? content : undefined, witness];
 }
 
 /**
@@ -450,12 +451,19 @@ export function findMethod(deps) {
             layer,
             async deliver(tx) {
               if (!ranked.length) return [];
-              if (!fence.readVisibleRaw) throw new CoreError("capability_unavailable");
               const versions = new Map(ranked.map(({ ref, version }) => [canonicalKey(ref), version]));
-              const rows = await fence.readVisibleRaw(tx, readScope, ranked.map(({ ref }) => ref), (current, witness) => {
+              /** @type {import("../ports/retrieval.d.ts").RawVersionMatch} */
+              const matches = (current, witness) => {
                 const version = versions.get(canonicalKey(current.ref));
                 return version !== undefined && rawVersion(current, witness).every((value, i) => value === version[i]);
-              });
+              };
+              const rows = storage.rawCorrections
+                ? (await readRawAppliedRows(storage, tx, readScope, ranked.map(({ ref }) => ref.id))).flatMap(({ original, text, witness }) => {
+                  const current = { ...original, content: text };
+                  return matches(current, witness) ? [current] : [];
+                })
+                : await fence.readVisibleRaw?.(tx, readScope, ranked.map(({ ref }) => ref), matches);
+              if (!rows) throw new CoreError("capability_unavailable");
               const byRef = new Map(rows.map(row => [canonicalKey(row.ref), row]));
               const items = [];
               for (const { ref, score } of ranked) {

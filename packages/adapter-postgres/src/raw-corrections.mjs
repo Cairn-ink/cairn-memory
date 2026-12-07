@@ -14,12 +14,31 @@ import { runOperation } from "./uow.mjs";
 /** @import { Connection } from "./driver.mjs" */
 /** @typedef {Connection["query"]} Query */
 /** @typedef {{id: string, content: string, steps: (VersionedRawCorrectionStep & {groupId: string})[],
- * applied: {text: string, hash: string} | null}} RawWithCorrections */
+ * applied: {text: string, hash: string} | null, applied_version: number | null,
+ * original_digests: string[] | null}} RawWithCorrections */
 
 const RAW_ADDRESS = "r.user_id = $1 AND r.client = $2 AND r.session_id = $3 AND r.message_id = $4";
 const STEP_COLUMNS = `c.correction_id AS "correctionId", c.group_id AS "groupId", c.start_utf16 AS start,
   c.end_utf16 AS end, c.after_text AS after, c.created_at_ms AS "createdAtMs", c.amends, c.state, c.version`;
 
+const HISTORY_COLUMNS = `COALESCE(history.steps, '[]'::jsonb) AS steps, history.original_digests,
+    a.version AS applied_version,
+    CASE WHEN a.raw_id IS NOT NULL THEN jsonb_build_object('text', a.applied_text, 'hash', a.applied_hash) END AS applied`;
+const HISTORY_JOINS = `
+  LEFT JOIN LATERAL (
+    SELECT jsonb_agg(to_jsonb(step) - 'raw_digest' ORDER BY step.version) AS steps,
+      array_agg(DISTINCT step.raw_digest) AS original_digests
+    FROM (SELECT ${STEP_COLUMNS}, c.raw_digest FROM core_raw_corrections c
+      WHERE c.user_id = r.user_id AND c.raw_id = r.id) step
+  ) history ON true
+  LEFT JOIN core_raw_applied_text a ON a.user_id = r.user_id AND a.raw_id = r.id`;
+const READ_CORRECTION_HISTORY = `
+  SELECT r.id, r.content, ${HISTORY_COLUMNS}
+  FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS input(address, position)
+  LEFT JOIN raw_messages r ON r.user_id = $1 AND r.client = input.address->>'client'
+    AND r.session_id = input.address->>'sessionId' AND r.message_id = input.address->>'messageId'
+  ${HISTORY_JOINS}
+  ORDER BY input.position`;
 const RAW_WITH_CORRECTIONS = `
   SELECT r.id, r.content, COALESCE(history.steps, '[]'::jsonb) AS steps,
     CASE WHEN a.raw_id IS NOT NULL THEN jsonb_build_object('text', a.applied_text, 'hash', a.applied_hash) END AS applied
@@ -47,10 +66,29 @@ const UPSERT_APPLIED = `
     applied_hash = excluded.applied_hash, version = excluded.version`;
 
 /** @param {Query} query @param {Scope} scope @param {readonly RawCorrectionAddress[]} addresses
- * @returns {Promise<RawWithCorrections[]>} */
+ * @returns {Promise<Omit<RawWithCorrections, "applied_version" | "original_digests">[]>} */
 async function readRaw(query, scope, addresses) {
   const { rows } = await query(RAW_WITH_CORRECTIONS, [scope.owner, JSON.stringify(addresses)]);
   return rows;
+}
+
+/** @param {Query} query @param {Scope} scope @param {readonly RawCorrectionAddress[]} addresses */
+export async function readPostgresCorrectionHistory(query, scope, addresses) {
+  const { rows } = await query(READ_CORRECTION_HISTORY, [scope.owner, JSON.stringify(addresses)]);
+  return Promise.all(rows.map((row, index) => decodePostgresCorrectionHistory(row, addresses[index])));
+}
+
+/** @param {string} selection */
+export function selectPostgresCorrectionHistory(selection) {
+  return `SELECT r.*, ${HISTORY_COLUMNS} FROM (${selection}) r ${HISTORY_JOINS}`;
+}
+
+/** @param {RawWithCorrections} row @param {RawCorrectionAddress} address */
+export async function decodePostgresCorrectionHistory({ id, content, steps, applied, applied_version, original_digests }, address) {
+  if (id === null) return null;
+  const rawDigest = await sha256Hex(content);
+  if (original_digests?.some(digest => digest !== rawDigest) || (applied && applied_version !== steps.length)) return null;
+  return { address, rawId: id, rawDigest, version: steps.length, applied, steps };
 }
 
 /** @param {Query} query @param {string} owner @param {Iterable<string>} rawIds */
@@ -108,12 +146,7 @@ export function createPostgresRawCorrectionStore({ lineageSecret } = {}) {
       const inputs = correctionBatch(addresses, 200, correctionAddress);
       if (scope.namespace !== null) return inputs.map(() => null);
       const target = { ...scope };
-      return runOperation(tx, async (query) => {
-        const rows = await readRaw(query, target, inputs);
-        return Promise.all(rows.map(async ({ id, content, steps, applied }, index) => id === null ? null : ({
-          address: inputs[index], rawId: id, rawDigest: await sha256Hex(content), version: steps.length, applied, steps,
-        })));
-      });
+      return runOperation(tx, query => readPostgresCorrectionHistory(query, target, inputs));
     },
 
     async applied(tx, scope, rawIds) {

@@ -222,6 +222,8 @@ export function createRawVisibility({ lineageSecret, hashSessionKey, fingerprint
     return {
       sessions: JSON.stringify(sessions),
       withheldClients,
+      /** @param {Omit<RawSegment, "score">} segment */
+      async visible(segment) { return await verdict(segment) === "visible"; },
       /** @param {readonly RawSegment[]} segments */
       async visibleBatch(segments) {
         const result = [];

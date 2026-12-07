@@ -10,6 +10,41 @@ export interface RawCorrectionAddress extends RawCorrectionSession {
   messageId: string;
 }
 
+export type RawAppliedRef = string | RawCorrectionAddress;
+export type RawCorrectionState = RawCorrectionStep["state"];
+
+export interface RawCorrectionView {
+  id: string;
+  start: number;
+  end: number;
+  original: string;
+  after: string;
+  atMs: number;
+  history: { after: string; atMs: number; state: RawCorrectionState }[];
+}
+
+export type RawAppliedResult = { status: "not_found" } |
+  RawCorrectionAddress & {
+    status: "visible";
+    ref: string;
+    role: "user" | "assistant";
+    occurredAtMs: number | null;
+    text: string;
+    correctable: boolean;
+    version: number;
+    corrections: RawCorrectionView[];
+  };
+
+export interface RawCorrectionExportView {
+  raw: RawCorrectionAddress;
+  start: number;
+  end: number;
+  original: string;
+  after: string;
+  atMs: number;
+  state: RawCorrectionState;
+}
+
 export interface RawCorrectionMember {
   address: RawCorrectionAddress;
   rawId: string;
