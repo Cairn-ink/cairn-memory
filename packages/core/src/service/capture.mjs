@@ -149,13 +149,11 @@ function captureTransport(caller, deadline) {
   checkCaptureAbort(caller, deadline);
   const timeout = deadline.transportTimeout();
   const signal = caller ? AbortSignal.any([caller, timeout]) : timeout;
-  // The transport timer won the combined signal. Reading it needs no clock read.
-  const timedOut = () => timeout.aborted && signal.reason === timeout.reason;
   function check() {
-    if (timedOut()) throw new CoreError("model_timeout");
+    if (timeout.aborted && signal.reason === timeout.reason) throw new CoreError("model_timeout");
     checkCaptureAbort(caller, deadline);
   }
-  return { signal, check, timedOut };
+  return { signal, check };
 }
 
 /** @param {unknown} signal */
@@ -930,8 +928,9 @@ export function captureMethods(deps) {
             if (failure.code === "suppressed") throw new CoreError("ingest_inputs_changed");
             throw failure;
           }
-          // A transport timer that came due while the refresh waited ends the send here.
-          if (transport.timedOut()) throw new CoreError("model_timeout");
+          // The refresh no longer races the transport. A timer or host abort that arrived while it
+          // waited or ran ends the send here; an untouched transport needs no clock read.
+          if (transport.signal.aborted) transport.check();
         }
         await refreshExtraction();
         await gate.assertOpen(owner, "dispatch");

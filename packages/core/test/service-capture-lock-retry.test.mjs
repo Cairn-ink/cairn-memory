@@ -515,6 +515,30 @@ test("a transport timer that came due while the send-time refresh waited reports
   assert.equal(callsOf(f, "model.call").length, 0);
 });
 
+test("a host abort inside the send-time refresh ends the send before the dispatch gate answers", async () => {
+  const f = fixture({ deadlines: { extract: 10_000 } });
+  await f.admit();
+  const caller = new AbortController();
+  const pause = f.storage.pause.get;
+  let readsAfterPreSend;
+  f.hooks.gate = phase => {
+    if (phase === "pre-send") readsAfterPreSend = 0;
+  };
+  // The first pause read checks the send generation; the second runs inside the send-time refresh.
+  f.storage.pause.get = async (...args) => {
+    if (readsAfterPreSend !== undefined && ++readsAfterPreSend === 2) caller.abort();
+    return pause(...args);
+  };
+  const assertOpen = f.deps.gate.assertOpen;
+  f.deps.gate.assertOpen = async (owner, phase) => {
+    if (phase === "dispatch") throw new CoreError("capability_unavailable");
+    return assertOpen(owner, phase);
+  };
+  assert.deepEqual(await f.run({ signal: caller.signal }), { status: "failed", ...cancelled });
+  assert.equal(readsAfterPreSend >= 2, true);
+  assert.equal(callsOf(f, "model.call").length, 0);
+});
+
 for (const modelTime of [4_999, 5_000]) {
   test(`capture excludes retry wait and charges ${modelTime} ms spent on the model`, async () => {
     const f = fixture({ deadlines: { extract: 10_000 } });
