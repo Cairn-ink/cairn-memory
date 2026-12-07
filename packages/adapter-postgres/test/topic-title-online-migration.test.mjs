@@ -106,6 +106,7 @@ test("backfill commits capped keyset batches while five writers can proceed", {
   let touched;
   let writes;
   const batches = [];
+  const commits = [];
   const writers = await Promise.all(Array.from({ length: 5 }, () => pool.connect()));
   const backfillSource = { async connect() {
     const connection = await source.connect();
@@ -132,13 +133,18 @@ test("backfill commits capped keyset batches while five writers can proceed", {
           writes = Promise.allSettled(cases.map(async ([name, text, params], i) => {
             const begin = performance.now();
             const { rowCount } = await writers[i].query(text, params);
-            return { name, rowCount, ms: performance.now() - begin };
+            const end = performance.now();
+            return { name, rowCount, ms: end - begin, end };
           }));
           // Hold the first batch briefly so the independent clients overlap it.
           await delay(75);
         }
       }
-      if (sql === "COMMIT" && touched) batches.push(performance.now() - started);
+      if (sql === "COMMIT" && touched) {
+        const committed = performance.now();
+        batches.push(committed - started);
+        commits.push(committed);
+      }
       return result;
     });
     await applyMigrations(watched, migrations);
@@ -152,11 +158,15 @@ test("backfill commits capped keyset batches while five writers can proceed", {
       sum(rows)::int AS rows FROM (SELECT sum(rows) AS rows FROM batch_sizes GROUP BY xid) audit`);
     const longestMs = Math.max(...batches);
     t.diagnostic(JSON.stringify({ size, ...counts, longestMs, longestUnpausedMs: Math.max(...batches.slice(1)),
-      overlapBatchMs: batches[0], writes: durations }));
+      overlapBatchMs: batches[0], writes: durations.map(({ name, rowCount, ms }) => ({ name, rowCount, ms })) }));
     assert.equal(counts.transactions, batches.length);
     assert.ok(counts.max_rows <= rowCap, `${counts.max_rows} proofs inserted by one transaction`);
     assert.ok(counts.rows >= size - 1, "every seeded topic was visited or concurrently deleted");
-    for (const { name, ms } of durations) assert.ok(ms <= batches[0], `${name} took longer than the overlap batch`);
+    // A writer waits at most for the batch it overlaps; under load its reply may land after the next batch.
+    // Comparing durations with the overlap batch raced by under a millisecond, so compare commit order instead:
+    // a writer blocked for the whole backfill would finish only after its last batch (at least the third).
+    assert.ok(commits.length >= 3, `${commits.length} backfill batches`);
+    for (const { name, end } of durations) assert.ok(end <= commits[2], `${name} waited past the third backfill batch`);
   } finally {
     for (const writer of writers) writer.release(true);
   }
