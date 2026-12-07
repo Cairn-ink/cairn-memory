@@ -2,11 +2,11 @@
 
 ## 0.7.3 — 2026-12-08
 
-- **If you use local memory with an OpenAI key, upgrade and confirm before January 14.** This applies to 0.6.x installs, and to 0.7.x installs where you have not run `local-cutover --confirm`. OpenAI retires gpt-4.1-mini that day. Older local installs that use an OpenAI key then lose every model step: making memories from conversations, model-ranked recall, relation checks and card updates. Installs without a key are not affected. This version no longer uses that model.
-- **Local search can match by meaning in `find_memory_candidates` and `read_memory_context`, if you agree.** `setup --local` with an OpenAI key shows what is sent and asks first. Agreeing lets Cairn send card text and your search queries to OpenAI for embeddings. Without a key, or if you do not agree, nothing new is sent and these tools keep matching words. `--yes` does not count as agreeing; for scripts, use `--agree-card-embeddings`. Queries are sent when your memories or cards have stored vectors, once per search and once more for each further page of results.
+- **If you use local memory with an OpenAI key, upgrade and confirm before January 14.** This applies to 0.6.x installs, and to 0.7.x installs where you have not run `local-cutover --confirm`. OpenAI retires gpt-4.1-mini that day. Older local installs with an OpenAI key use that model, so the steps that call it stop working. Installs without a key are not affected. This version no longer uses that model. Run `npx @cairn-ink/memory@latest setup --local`. When it has prepared the upgrade, it prints the confirm command; run it as `npx @cairn-ink/memory@latest local-cutover --confirm`. Installs older than 0.6.11 can need a second `setup --local` before the upgrade is prepared.
+- **Local search can match by meaning in `find_memory_candidates` and `read_memory_context`, if you agree.** With an OpenAI key, `setup --local` shows what is sent and asks before turning this on, and asks again in later runs until you agree. For scripts, `--agree-card-embeddings` answers yes; a run that cannot ask leaves it off, and `--yes` does not count as agreeing. Agreeing lets Cairn send card text and your search queries to OpenAI for embeddings. Without a key, or if you do not agree, nothing new is sent and these tools keep matching words. A search sends its query only when it can use stored vectors: at most once per search, and once more for each further page of results.
 - On Linux, `daemon status --local` shows how many embedding requests each feature has sent.
 - `read_memory_context` fills more of its 3,000-token budget: up to 96 short items when no limit is given, instead of 64.
-- **One very long message no longer stops a conversation from being saved.** A message over 20,000 characters is skipped, the rest is saved, and `status` shows how many were skipped. Conversations that stopped for this reason in an earlier version resume.
+- **One very long message no longer stops a conversation from being saved.** A message over 20,000 characters is skipped, the rest is saved, and `status` shows how many were skipped. Conversations that stopped for this reason in an earlier version resume, unless that version had already tried to save the long message.
 - **An upgrade prepared by an older version is prepared again.** Run `npx @cairn-ink/memory@latest setup --local`. Use `@latest`, because `npx` can keep running an older cached version.
 - After preparing an upgrade, setup prints the commands that finish it or go back. It shows the OpenAI disclosure once instead of once per client.
 - **Forgetting reaches more places.**
@@ -15,7 +15,9 @@
   - When setup converts an older store, it removes the quoted source of a message you had already forgotten. Other memories that cite that message keep their text.
 - Known limits:
   - If a local upgrade is interrupted while you are confirming it (a crash or power loss) and you then run a newer version, the newer version may only say that the upgrade is paused. Finish it with the version you confirmed with, for example `npx @cairn-ink/memory@0.7.2 local-cutover --confirm`. Your data is kept.
-  - `local-cutover --abort` refuses while another Cairn session has the store open. Close it, then run the same command again.
+  - If confirming was interrupted, `local-cutover --abort` can refuse while another Cairn session has the store open. Close it, then run the same command again. If abort says the upgrade can no longer be aborted, finish it with `local-cutover --confirm`.
+  - If setup refuses to prepare the upgrade because local cutover is unavailable for model-configured installations, the older engine keeps running, and on January 14 its steps that call gpt-4.1-mini stop working.
+  - A single transcript line larger than 32 MiB still stops saving the rest of that conversation.
   - Hiding errs on the side of hiding more. If a message ID was refused as forgotten and different text is later archived under the same ID, that message and the memories citing it stay hidden.
 
 ## 0.7.2 — 2026-12-01
