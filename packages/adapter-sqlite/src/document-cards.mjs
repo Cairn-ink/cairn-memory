@@ -552,10 +552,11 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
         memories.forEach(validateId);
         cards.forEach(validateId);
         if (!memories.length || !cards.length) return [];
+        // Unary + keeps the session address index off the card side: the ranked ids bound it, not the session's card count.
         return db.prepare(`SELECT DISTINCT r.memory_id AS memoryId, s.card_id AS cardId
           FROM cairn_document_card_sources AS s
           JOIN cairn_receipts AS r ON r.owner_id = s.owner_id AND r.namespace_key = s.namespace_key
-            AND r.source_key -> 0 = s.client_key AND r.source_key -> 1 = s.session_key
+            AND r.source_key -> 0 = +s.client_key AND r.source_key -> 1 = +s.session_key
           WHERE s.owner_id = ? AND s.namespace_key = ? AND s.ordinal = 0
             AND s.card_id IN (SELECT value FROM json_each(?))
             AND r.memory_id IN (SELECT value FROM json_each(?))`)

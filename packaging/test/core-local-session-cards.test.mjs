@@ -3,10 +3,14 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import test from 'node:test';
 import { daemonVector } from '../../adapters/mcp/local-daemon-identity.mjs';
+import { openStorage } from '../core-local/adapter-slot.mjs';
+import { createContinuations } from '../core-local/continuations.mjs';
+import { createLocalProvider } from '../core-local/local-provider.mjs';
+import { callTool } from '../core-local/wire-tools.mjs';
 import { activeStore, seed } from '../../tools/testing/local-linked-card-fetch.qualification.mjs';
 import { createTestWorkspace } from '../../tools/testing/workspace.mjs';
 import { buildCoreLocalCandidate } from '../build-core-local.mjs';
-import { installCandidate, isolatedEnv, withStdio } from './fixtures/local-host-wire-replay.mjs';
+import { installCandidate, isolatedEnv, snapshotKey, withStdio } from './fixtures/local-host-wire-replay.mjs';
 
 const owner = 'synthetic-owner';
 const input = { query: 'west dome', types: ['memory', 'card'], intent: 'current', semantic: false, deadlineMs: 5000 };
@@ -65,4 +69,35 @@ test('only the installed host offers session attachment', async t => {
     assert.deepEqual(descriptors.map(item => item.identity.configuration.contextReadLinkedCards).sort(), ['on', 'session']);
     assert.equal(new Set(descriptors.map(item => item.prefix)).size, 2);
   });
+});
+
+test('the provider v2 reader keeps session attachment', async t => {
+  const workspace = createTestWorkspace(t);
+  const database = join(workspace.path, 'v2.sqlite');
+  await prepare(database);
+  const { embedder: { model, dimensions } } = createLocalProvider({});
+  let posts = 0;
+  const runtime = await openStorage(database, undefined, { contextReadLinkedCards: 'session', provider: {
+    owner, key: 'synthetic', authorize() {}, authorizeV2() {},
+    async request() {
+      posts++;
+      return Response.json({ object: 'list', model, data: [{ index: 0, embedding: [1, ...Array(dimensions - 1).fill(0)] }] });
+    },
+  } });
+  t.after(() => runtime.close());
+  const scope = { owner, namespace: 'personal\0' };
+  const handles = createContinuations();
+  const tool = async (name, args) => {
+    const reply = await callTool(runtime.service, scope, handles, name, args, undefined, runtime.recall, true);
+    assert.equal(reply.isError, false, reply.content[0].text);
+    return { value: JSON.parse(reply.content[0].text).value, meta: reply._meta };
+  };
+  const read = await tool('read_memory_context', input);
+  assert.equal(read.value.items.length, 2);
+  const { ref } = read.value.items[1];
+  assert.equal(typeof ref, 'string');
+  assert.equal((await tool('fetch_memory_candidate_evidence', { ref })).value.page.text, body);
+  const redeemed = await tool('fetch_memory_candidate_evidence', { snapshot: read.meta[snapshotKey] });
+  assert.equal(redeemed.value.items.filter(item => item.type === 'card').length, 1);
+  assert.equal(posts, 0);
 });

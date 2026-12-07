@@ -226,10 +226,13 @@ async function hydrateLinkedCards(cards, store, fence, tx, signer, readSet, refs
     active();
     const rows = structuredClone(await store.evidence(tx, readSet, requested, "current"));
     const lastFirst = ranked ? [...memories.values()].reverse() : [];
-    for (const [i, { id }] of requested.entries()) {
+    for (const [i, wanted] of requested.entries()) {
       active();
-      const row = rows[i];
+      const { id } = wanted, row = rows[i];
       if (row?.type !== "card" || row.item.ref.id !== id || namespaceSlot(readSet, row.item.ref.scope) !== slot) continue;
+      // A session pick delivers only the revision its ranking scored; an edited card waits for the next ranking.
+      if (ranked && (row.item.ref.type !== "card" || row.item.ref.revision !== wanted.revision ||
+        row.item.ref.bodyRevision !== wanted.bodyRevision)) continue;
       cardState ??= await store.snapshotState(tx, readSet, linkedTypes);
       active();
       const lineage = cardState[slot]?.lineage !== undefined;

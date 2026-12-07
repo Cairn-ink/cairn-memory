@@ -31,6 +31,7 @@ const representations = /** @type {const} */ (["representation-v2-dated", "repre
 const encoder = new TextEncoder();
 const refreshAssembly = new Error("refresh context assembly");
 const stopLinkedCards = new Error("linked card work stopped");
+const skipLinkedCards = new Error("linked card ranking unavailable");
 /** @param {string} text */
 const bytes = text => encoder.encode(text).length;
 // Legacy context-read-assembly.mjs:36–48. Subtract the exact transport
@@ -288,7 +289,12 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
           if (pickBySession && typeof storage.documentCards?.cardsForMemorySessions === "function") {
             active();
             const ranking = await find(readSet, { ...candidate, types: ["memory", "card"] },
-              { ...options, deadlineAtMs: deadline }, embedding, false, CONTEXT_HORIZON);
+              { ...options, deadlineAtMs: deadline }, embedding, false, CONTEXT_HORIZON).catch(error => {
+                // The mixed ranking is optional card work. An index that cannot serve it leaves the Memory pack as delivered.
+                // A stop keeps today's handling.
+                throw error instanceof CoreError && (error.code === "index_unavailable" || error.code === "evidence_unavailable") &&
+                  now() < deadline && !signal?.aborted ? skipLinkedCards : error;
+              });
             active();
             rankedCards = ranking.result.items.flatMap(({ ref }) => ref.type === "card" ? [ref] : []);
           }
@@ -303,9 +309,10 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
             packed = withCards;
           }
         } catch (error) {
-          if (hostedReadFailed(error) || error !== stopLinkedCards && now() < deadline && !signal?.aborted) throw error;
+          const skipped = error === skipLinkedCards;
+          if (!skipped && (hostedReadFailed(error) || error !== stopLinkedCards && now() < deadline && !signal?.aborted)) throw error;
           compactSnapshotRoom = memorySnapshotRoom;
-          if (includeCardFetchRefs && now() >= deadline) packed.diagnostics.stops.deadline = true;
+          if (!skipped && includeCardFetchRefs && now() >= deadline) packed.diagnostics.stops.deadline = true;
           // Cancellation of optional card work leaves the fixed memory delivery in place.
           if (signal?.aborted) signal = undefined;
         }

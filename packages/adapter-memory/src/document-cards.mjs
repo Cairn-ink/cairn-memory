@@ -349,12 +349,19 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
         const state = getState();
         const rows = state.rows.get(namespace);
         const entries = state.documentCards.get(namespace);
+        // One pass over the delivered Memories' receipts; each card is then a single lookup.
+        /** @type {Map<string, string[]>} */
+        const bySession = new Map();
+        for (const memoryId of memories) {
+          const sessions = new Set((rows?.get(memoryId)?.receipts ?? [])
+            .map(({ client, sessionId }) => JSON.stringify([client, sessionId])));
+          for (const key of sessions) bySession.set(key, [...(bySession.get(key) ?? []), memoryId]);
+        }
         return [...cards].flatMap(cardId => {
           const card = entries?.get(cardId)?.card;
           const source = card?.sourceMessage;
           if (!card || !source || card.scope.owner !== owner || card.scope.namespace !== namespace) return [];
-          return [...memories].flatMap(memoryId => rows?.get(memoryId)?.receipts.some(receipt =>
-            receipt.client === source.client && receipt.sessionId === source.sessionId) ? [{ memoryId, cardId }] : []);
+          return (bySession.get(JSON.stringify([source.client, source.sessionId])) ?? []).map(memoryId => ({ memoryId, cardId }));
         });
       });
     },

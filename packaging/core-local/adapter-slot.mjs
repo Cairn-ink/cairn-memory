@@ -14,6 +14,8 @@ import { compactBlockParts, formatBlock } from './wire-tools.mjs';
 export async function openStorage(database, localAuthority, { model = null, embedder = null, provider, captureMessageMaxUnits,
   contextReadLinkedCards } = {}) {
   if (provider && !documentCardsReady) throw new Error('cutover_model_configured');
+  // Every reader this host builds carries the same linked-card pick.
+  const sessionLinkedCards = contextReadLinkedCards === 'session';
   const storage = await openSqliteAdapter(database, {
     capabilities: { contextRead: true, contextRawRead: true, documentCards: documentCardsReady,
       semanticRetrieval: provider !== undefined }, legacyInspectPlacements: true,
@@ -45,7 +47,7 @@ export async function openStorage(database, localAuthority, { model = null, embe
       ...(config.documentCards && { documentCardSessionKey: ({ client, sessionId }) =>
         storage.hashSessionKey(localAuthority.scope, client, sessionId) }),
       contextReadCounter, contextReadFormat: formatBlock,
-      ...(contextReadLinkedCards === 'session' && { contextReadLinkedCards }),
+      ...(sessionLinkedCards && { contextReadLinkedCards }),
     });
     const withSource = provider?.withEmbeddingSource ?? ((_source, work) => work());
     if (provider?.withEmbeddingSource) {
@@ -63,7 +65,7 @@ export async function openStorage(database, localAuthority, { model = null, embe
         readContext: (readSet, input) => withSource('recall', async () => {
           let embedding, deadlineAtMs;
           const read = readContextMethod({ storage, clock, find: findForAssembly, fetch,
-            counter: contextReadCounter, format: formatBlock, includeCompactItemRank: true,
+            counter: contextReadCounter, format: formatBlock, includeCompactItemRank: true, sessionLinkedCards,
             startEmbedding(set, candidate, options) {
               if (deadlineAtMs === undefined) {
                 deadlineAtMs = options.deadlineAtMs;
@@ -107,7 +109,8 @@ export async function openStorage(database, localAuthority, { model = null, embe
         findCandidatesMethod({ storage, clock, gate, embedQuery, memoryQueryTarget: target,
           ...(supportsCardVectors && { cardQueryTarget: target }) });
       const readContext = readContextMethod({ storage, clock, find: findForAssembly,
-        startEmbedding: startAssemblyEmbedding, fetch: fetchForAssembly(storage), counter: contextReadCounter, format: formatBlock });
+        startEmbedding: startAssemblyEmbedding, fetch: fetchForAssembly(storage), counter: contextReadCounter, format: formatBlock,
+        sessionLinkedCards });
       service.findCandidates = (...args) => withSource('find_memory_candidates', () => findCandidates(...args));
       service.readContext = (...args) => withSource('read_memory_context', () => readContext(...args));
       if (supportsCardVectors) {

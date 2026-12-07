@@ -1,4 +1,4 @@
-import { coreDigest } from "@cairn-ink/core";
+import { CoreError, coreDigest } from "@cairn-ink/core";
 import { buildDocumentCard } from "@cairn-ink/core/routing";
 import { createMemoryService } from "@cairn-ink/core/service";
 import { assemblyClock, fixtureCount, formatAssembly } from "./context-assembly-cases.mjs";
@@ -41,6 +41,12 @@ async function fixture(ctx, options = {}) {
   let hydrated = false, mixedFinds = 0, monotonic = 0, embedCalls = 0;
   /** @type {(() => void) | undefined} */
   let stopRanking;
+  /** @type {(() => Promise<void>) | undefined} */
+  let afterRanking;
+  /** @typedef {"index_unavailable" | "evidence_unavailable"} RankingFailure */
+  /** @type {RankingFailure | undefined} */
+  let failRanking;
+  let rankedThisRead = false;
   const embedding = { model: "fixture", vector: Float32Array.of(1) };
   const hookedCards = new Proxy(documentCards, { get(target, key) {
     const value = Reflect.get(target, key, target);
@@ -58,6 +64,12 @@ async function fixture(ctx, options = {}) {
   } });
   /** @type {typeof uow} */
   const hookedUow = { run(owner, options, work) {
+    if (afterRanking && rankedThisRead) {
+      // The mixed ranking's transaction has closed; the next one hydrates its picks.
+      const edit = afterRanking;
+      afterRanking = undefined;
+      return edit().then(() => uow.run(owner, options, work));
+    }
     if (forgetBeforeDelivery?.packed) {
       check(options.readOnly, "The selected card must be followed by a read transaction");
       const { forget } = forgetBeforeDelivery;
@@ -79,7 +91,13 @@ async function fixture(ctx, options = {}) {
         async lexical(/** @type {Parameters<typeof lexical>} */ ...args) {
           if (args[2].types.includes("card")) {
             mixedFinds++;
+            rankedThisRead = true;
             stopRanking?.();
+            if (failRanking !== undefined) {
+              const code = failRanking;
+              failRanking = undefined;
+              throw new CoreError(code);
+            }
           }
           return lexical(...args);
         },
@@ -148,6 +166,7 @@ async function fixture(ctx, options = {}) {
   /** @param {"on" | "session"} [mode] @param {CallOptions} [options] */
   const read = (mode = "session", options) => {
     hydrated = false;
+    rankedThisRead = false;
     return (mode === "on" ? on : selected).readContext(set, compact, options);
   };
   const mixed = () => on.readContext(set, { query, types: ["memory", "card"], intent: "current", semantic: options.semantic ?? false, raw: false,
@@ -195,6 +214,16 @@ async function fixture(ctx, options = {}) {
     stopRanking(action = () => { monotonic = 1001; }) { stopRanking = action; },
     /** @param {string} id */
     purgeOnNextRead(id) { purgeAfterHydration = id; },
+    /** @param {StoredDocumentCardRecord} record */
+    replaceAfterRanking(record) {
+      afterRanking = async () => {
+        equal((await write(record.scope, tx => put(tx, record.scope, record))).status, "replaced", "Replaced the ranked card");
+      };
+    },
+    replacePending: () => afterRanking !== undefined,
+    /** @param {RankingFailure} code */
+    failNextRanking(code) { failRanking = code; },
+    failurePending: () => failRanking !== undefined,
     purgePending: () => purgeAfterHydration !== undefined,
   };
 }
@@ -400,6 +429,49 @@ export const CONTEXT_READ_SESSION_CARDS_CASES = [
       equal(f.mixedFinds(), 1, "The read ran the additional mixed find");
       equal(f.embedCalls(), 1, "The two finds share a query embedding");
       equal(result.diagnostics.candidates.channels.semantic.state, "ready", "The Memory ranking used the embedding");
+    },
+  },
+  {
+    id: "T-SESSION-CARDS-RANKED-REVISION", title: "delivers only the card revision that the mixed ranking scored", needs,
+    async run(ctx) {
+      const f = await fixture(ctx);
+      await f.memory("The west dome contains the telescope.");
+      const { record } = await f.card(text);
+      const [ranked] = (await f.mixed()).diagnostics.items.filter(({ ref }) => ref.type === "card");
+      check(ranked?.ref.type === "card" && ranked.ref.id === record.id, "The mixed ranking scores the card");
+      const body = "West dome\nThe west dome roof was repainted.";
+      f.replaceAfterRanking({ ...record, title: "West dome roof", body, contentHash: (await ctx.hash(body)).slice(7) });
+      const edited = await f.read();
+      check(!f.replacePending(), "The edit landed between the ranking and hydration");
+      equal(cardIds(edited), [], "A revision the ranking never scored is not delivered");
+      equal(signed(edited), [], "It gets no ref");
+      equal(edited.assembly.omissions, undefined, "It is not counted as an omission");
+      const next = await f.read();
+      const [current] = next.diagnostics.items.filter(({ ref }) => ref.type === "card");
+      check(current?.ref.type === "card" && current.ref.id === record.id && ranked.ref.type === "card" &&
+        current.ref.bodyRevision !== ranked.ref.bodyRevision, "The next read ranks and delivers the new revision");
+      const [ref] = signed(next);
+      equal((await f.fetch(ref)).page.text, body, "Its ref redeems the new text");
+    },
+  },
+  {
+    id: "T-SESSION-CARDS-RANKING-UNAVAILABLE", title: "an unavailable mixed ranking leaves the Memory-only read", needs,
+    async run(ctx) {
+      const f = await fixture(ctx);
+      await f.memory("The west dome contains the telescope.");
+      await f.card(text);
+      // The first read maintains the lexical index; compare reads that find nothing left to maintain.
+      await f.read("on");
+      const control = await f.read("on");
+      equal(cardIds(control), [], "The existing picker delivers no card");
+      for (const code of /** @type {const} */ (["index_unavailable", "evidence_unavailable"])) {
+        f.failNextRanking(code);
+        const result = await f.read();
+        check(!f.failurePending(), `${code}: the mixed ranking ran and failed`);
+        for (const part of /** @type {const} */ (["assembly", "diagnostics", "snapshot"])) {
+          equal(result[part], control[part], `${code}: the ${part} equals the Memory-only read`);
+        }
+      }
     },
   },
   {
