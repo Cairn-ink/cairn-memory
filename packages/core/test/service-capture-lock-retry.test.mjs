@@ -435,6 +435,61 @@ test("caller cancellation settles capture while the next lock wait is still pend
   assert.equal(callsOf(f, "capture.abandon").length, 1);
 });
 
+for (const [site, arm] of [
+  ["the send-time refresh", (f, wait) => {
+    f.hooks.gate = phase => {
+      if (phase === "dispatch") f.hooks.beforeRun = wait;
+    };
+  }],
+  ["the embedding batch refresh", (f, wait) => {
+    f.hooks.model = () => {
+      f.hooks.gate = phase => {
+        if (phase === "dispatch") f.hooks.beforeRun = wait;
+      };
+      return modelOutput;
+    };
+  }],
+]) {
+  test(`a time limit during ${site}'s lock wait leaves the capture open after the deadline passed`, async () => {
+    const f = fixture({ deadlines: { extract: 10_000 } });
+    await f.admit();
+    const caller = new AbortController();
+    arm(f, () => {
+      f.hooks.beforeRun = undefined;
+      f.advance(10_000);
+      caller.abort(timeLimit());
+      lockTimeout();
+    });
+    assert.deepEqual(await f.run({ signal: caller.signal }), { status: "failed", ...cancelled });
+    assert.deepEqual(abandonedWith(f), [{ ...cancelled, retryable: true }]);
+    assert.equal(callsOf(f, "capture.finish").length, 0);
+  });
+}
+
+test("a transport timer that fired before the host aborted reports model_timeout", { timeout: 5_000 }, async () => {
+  const f = fixture({ deadlines: { extract: 10_000 } });
+  await f.admit();
+  const caller = new AbortController();
+  f.hooks.gate = phase => {
+    if (phase === "pre-send") f.advance(9_950);
+  };
+  // The transport timer (50 ms) fires while the dispatch gate is pending, then the host aborts.
+  const assertOpen = f.deps.gate.assertOpen;
+  let delayed = false;
+  f.deps.gate.assertOpen = async (owner, phase) => {
+    if (phase === "dispatch" && !delayed) {
+      delayed = true;
+      await new Promise(resolve => setTimeout(resolve, 200));
+      caller.abort();
+    }
+    return assertOpen(owner, phase);
+  };
+  assert.deepEqual(await f.run({ signal: caller.signal }), { status: "failed", code: "model_timeout" });
+  assert.equal(delayed, true);
+  assert.equal(callsOf(f, "model.call").length, 0);
+  assert.equal(callsOf(f, "capture.finish").length, 0);
+});
+
 for (const modelTime of [4_999, 5_000]) {
   test(`capture excludes retry wait and charges ${modelTime} ms spent on the model`, async () => {
     const f = fixture({ deadlines: { extract: 10_000 } });

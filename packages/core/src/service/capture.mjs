@@ -150,7 +150,7 @@ function captureTransport(caller, deadline) {
   const timeout = deadline.transportTimeout();
   const signal = caller ? AbortSignal.any([caller, timeout]) : timeout;
   function check() {
-    if (!caller?.aborted && timeout.aborted) throw new CoreError("model_timeout");
+    if (timeout.aborted && signal.reason === timeout.reason) throw new CoreError("model_timeout");
     checkCaptureAbort(caller, deadline);
   }
   return { signal, check };
@@ -417,7 +417,12 @@ async function embedCaptureCandidates(prepared, owner, { storage, gate, embedder
     check();
     let current;
     try { current = await refresh(batch); }
-    finally { check(); }
+    catch (error) {
+      // An abort while the refresh waited for its lock keeps the lock retry's answer.
+      if (entryError(error).code !== "model_cancelled") check();
+      throw error;
+    }
+    check();
     if (current === null) return /** @type {const} */ ({ status: "paused" });
     if ("status" in current) return current;
     if (!current.texts.length) continue;
@@ -917,8 +922,9 @@ export function captureMethods(deps) {
               if (allowed?.length !== positions.length) throw new CoreError("ingest_inputs_changed");
             }, { deadline });
           } catch (error) {
-            transport.check();
             const failure = entryError(error);
+            // An abort while the refresh waited for its lock keeps the lock retry's answer.
+            if (failure.code !== "model_cancelled") transport.check();
             if (failure.code === "suppressed") throw new CoreError("ingest_inputs_changed");
             throw failure;
           }
