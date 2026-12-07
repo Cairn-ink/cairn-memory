@@ -1053,24 +1053,28 @@ export function captureMethods(deps) {
         let failure = entryError(error);
         let hookFailure = isHostWriteHookFailure(error);
         if (failure.code === "commit_outcome_unknown") return resolveUnknownCommit();
-        if (config.rawCapture?.onModelFailure === true && RAW_FALLBACK_FAILURE_CODES.has(failure.code) &&
-            !signal?.aborted) {
-          try {
-            const completed = await finishRaw?.(positions, false);
-            if (completed?.status === "done") return { ...completed, result: completedResult(completed.result), code: failure.code };
-          } catch (fallbackError) {
-            const fallback = entryError(fallbackError);
-            if (fallback.code === "commit_outcome_unknown") return resolveUnknownCommit();
-            if (isHostWriteHookFailure(fallbackError)) {
-              failure = fallback;
-              hookFailure = true;
+        // The host's time limit that skipped or stopped the Raw fallback leaves the capture open for another run.
+        let fallbackTimeLimited = false;
+        if (config.rawCapture?.onModelFailure === true && RAW_FALLBACK_FAILURE_CODES.has(failure.code)) {
+          if (signal?.aborted) fallbackTimeLimited = reachedTimeLimit(signal);
+          else {
+            try {
+              const completed = await finishRaw?.(positions, false);
+              if (completed?.status === "done") return { ...completed, result: completedResult(completed.result), code: failure.code };
+            } catch (fallbackError) {
+              const fallback = entryError(fallbackError);
+              if (fallback.code === "commit_outcome_unknown") return resolveUnknownCommit();
+              if (isHostWriteHookFailure(fallbackError)) {
+                failure = fallback;
+                hookFailure = true;
+              } else fallbackTimeLimited = fallback.code === "model_cancelled" && reachedTimeLimit(signal);
+              // Other fallback failures abandon with the original capture failure.
             }
-            // Other fallback failures abandon with the original capture failure.
           }
         }
         let paused = failure.kind === "paused";
         const retryable = failure.kind === "retryable" || (failure.code === "extraction_failed" && retryableExtraction) ||
-          (failure.code === "model_cancelled" && reachedTimeLimit(signal));
+          (failure.code === "model_cancelled" && reachedTimeLimit(signal)) || fallbackTimeLimited;
         try {
           await run(lock, async tx => {
             if (!hookFailure) paused = await pauseChanged(tx) || paused;
