@@ -1344,7 +1344,7 @@
     "packages/adapter-sqlite/src/raw-purge.mjs": "bca8f3721cfc01ae99c8ad328e14fce5bc144f2bbdeb25f11013bcdb6ab4f1fc",
     "packages/adapter-sqlite/src/raw-rows.mjs": "997b0244902246a4d77499e738c7b9435ad49f2fe4545ae49003b8162bd59583",
     "packages/adapter-sqlite/src/receipt-identity.mjs": "492cff1bd0349d643fc4c9cb7936aa83e41b37c4cbea5af39874355ee4ed297b",
-    "packages/adapter-sqlite/src/receipt-read-safety.mjs": "005b22041d842fc037aedef18480dd0152a910b8b8e3d4af2d5c70236a97d4ca",
+    "packages/adapter-sqlite/src/receipt-read-safety.mjs": "6d8daa172191b181cb309d6fba8ffbf71e0bd16cd0cf1d71f9f185ed87994088",
     "packages/adapter-sqlite/src/retrieval-snapshot.mjs": "653d5fa78aa0cb8f334abf00f7525c8fbc172dacbb5b96d33e3e7410b339e5a9",
     "packages/adapter-sqlite/src/schema/context-read.mjs": "0ad5f7825103fd7954014753e78356f1d88bd66989ed5c8501f09fb76241b596",
     "packages/adapter-sqlite/src/schema/document-cards.mjs": "9605fc9201072ff60c5984f1a5cacbcb088e8dd9ab0cca7c7b8da5a926b16612",
