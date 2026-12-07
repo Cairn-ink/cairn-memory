@@ -19,9 +19,10 @@ for (const version of ['0.6.11', '0.6.12']) {
   });
 }
 
-test('earlier, current and prerelease installer versions are outside the cutover list', () => {
+test('the running installer is admitted, while earlier and prerelease versions are excluded', () => {
   const current = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
-  for (const version of ['0.6.10', current, '0.6.12-preview.1']) {
+  assert.equal(isLegacyCutoverInstaller(current), true, current);
+  for (const version of ['0.6.10', '0.6.12-preview.1']) {
     assert.equal(isLegacyCutoverInstaller(version), false, version);
   }
 });
