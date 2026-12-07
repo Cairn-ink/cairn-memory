@@ -42,7 +42,7 @@ const digest = text => createHash('sha256').update(text).digest('hex');
 async function seed(storage) {
   const text = 'The west dome holds the telescope.';
   const body = 'The west dome shutters open at dusk.';
-  const session = { client: 'fixture', sessionId: 'observations' };
+  const session = { client: 'fixture', sessionId: crypto.randomUUID() };
   await storage.uow.run(scope.owner, { pauseLock: true }, async tx => {
     const archive = async (id, content) => {
       const message = { id, content, role: 'user', occurredAtMs: 1000 };

@@ -8,8 +8,10 @@ import { buildCoreLocalCandidate } from '../build-core-local.mjs';
 import { installCandidate, withStdio } from './fixtures/local-host-wire-replay.mjs';
 
 const input = { query: 'west dome', types: ['memory', 'card'], intent: 'current', semantic: false, deadlineMs: 5000 };
+const title = 'Observing log';
 const body = 'West dome\nThe shutters open at dusk.';
-const prepare = database => seed(database, { cards: [body], sessionCards: true });
+const cardText = title + '\n' + body;
+const prepare = database => seed(database, { cards: [body], titleText: title, sessionCards: true });
 const args = (database, mode) => ['--db', database, '--owner', 'synthetic-owner',
   ...(mode === undefined ? [] : ['--context-read-linked-cards', mode])];
 
@@ -35,7 +37,7 @@ test('default session through the installed CLI', async t => {
   await withStdio(direct.bin, args(database), directory.path, async request => {
     const result = await read(request);
     const { ref, body: attached } = result.items[1] ?? {};
-    assert.equal(attached, body);
+    assert.equal(attached, cardText);
     assert.equal(typeof ref, 'string');
     const fetch = await request('tools/call', { name: 'fetch_memory_candidate_evidence', arguments: { ref } });
     assert.equal(JSON.parse(fetch.result.content[0].text).value.page.text, body);
@@ -57,8 +59,8 @@ test('daemon identity separates off and coalesces both session spellings', { ski
   const defaults = await run();
   const [defaultDaemon] = await managed.descriptors();
   assert.equal(defaultDaemon.identity.configuration.contextReadLinkedCards, 'session');
-  assert.equal(defaults.items[1]?.body, body);
-  assert.equal((await run('session')).items[1]?.body, body);
+  assert.equal(defaults.items[1]?.body, cardText);
+  assert.equal((await run('session')).items[1]?.body, cardText);
   assert.deepEqual((await managed.descriptors()).map(item => item.prefix), [defaultDaemon.prefix]);
   const disabled = await run('off');
   assert.ok(disabled.items.every(item => typeof item.ref !== 'string'));
