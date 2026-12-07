@@ -1077,8 +1077,11 @@ export function captureMethods(deps) {
           }
         }
         let paused = failure.kind === "paused";
-        const retryable = failure.kind === "retryable" || (failure.code === "extraction_failed" && retryableExtraction) ||
-          (failure.code === "model_cancelled" && reachedTimeLimit(signal)) || fallbackRetryable;
+        // A new run starts without the sources this run withheld because a candidate matched forgotten text,
+        // and its Raw fallback could archive them. A capture that withheld such a source closes instead.
+        const retryable = excludedSources.size === 0 && (failure.kind === "retryable" ||
+          (failure.code === "extraction_failed" && retryableExtraction) ||
+          (failure.code === "model_cancelled" && reachedTimeLimit(signal)) || fallbackRetryable);
         try {
           await run(lock, async tx => {
             if (!hookFailure) paused = await pauseChanged(tx) || paused;

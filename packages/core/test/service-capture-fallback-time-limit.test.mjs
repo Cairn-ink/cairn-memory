@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CoreError } from "@cairn-ink/core";
 import { createMemoryService } from "@cairn-ink/core/service";
+import { allDigests, coreFingerprintLabels, fingerprintLegacyCapture } from "../src/privacy/fingerprint.mjs";
 import { admission, selection } from "./helpers/service-capture-trace.mjs";
 import { hostedScope as scope, serviceFake } from "./helpers/service-fake.mjs";
 
@@ -134,3 +135,46 @@ test("a Raw fallback refused by a privacy rule closes the capture even after the
   assert.notEqual((await f.run()).status, "done");
   assert.equal(callsOf(f, "capture.finish").length, 0);
 });
+
+const forgotten = "The lantern is stored beneath the western staircase.";
+const kept = "Log small purchases in the blue notebook.";
+
+async function withheldFixture() {
+  const fake = serviceFake({ writes: true, capture: true, rawArchive: true, forgetting: {}, compliantCapturePrefilter: true });
+  const key = await fake.storage.keys.userKey(scope.owner);
+  const { shingles } = await fingerprintLegacyCapture(forgotten, key, coreFingerprintLabels);
+  const fact = { ...scope, kind: "text", mode: "full", origin: "forget", actionId: "forget-lantern",
+    text: { digests: await allDigests(forgotten, key), shingles, keyId: key.id } };
+  fake.hooks.eligible = rows => rows.map((_, index) => index);
+  fake.deps.config = { rawCapture: { onModelFailure: true }, deadlines: { extract: 10_000 } };
+  const service = createMemoryService(fake.deps);
+  const sources = [
+    { id: "paraphrase", role: "user", content: "Where did the caretaker put the lamp? Under the west stairs.", occurredAtMs: 10 },
+    { id: "plain", role: "user", content: kept, occurredAtMs: 20 },
+  ];
+  const address = { client: "client", sessionId: "withheld-session", eventId: "event" };
+  assert.deepEqual(await service.enqueueCapture(scope, { ...address, messages: sources }), { status: "accepted" });
+  fake.seedFact(fact);
+  // One candidate restates the forgotten text from the paraphrasing source; the other survives.
+  fake.hooks.model = () => ({ items: [
+    { content: forgotten, kind: "fact", confidence: 0.9, sourceIndices: [0] },
+    { content: kept, kind: "fact", confidence: 0.9, sourceIndices: [1] },
+  ] });
+  fake.calls.length = 0;
+  return { ...fake, run: options => service.runCapture(scope, address, options) };
+}
+
+for (const [label, fail] of [
+  ["the host's time limit", (f, caller) => { f.hooks.embed = () => caller.abort(timeLimit()); }],
+  ["a transient storage failure", f => { f.hooks.embed = () => { throw new CoreError("storage_busy"); }; }],
+]) {
+  test(`a capture that withheld a source closes after ${label}`, async () => {
+    const f = await withheldFixture();
+    const caller = new AbortController();
+    fail(f, caller);
+    const result = await f.run({ signal: caller.signal });
+    assert.equal(result.status, "failed");
+    assert.deepEqual(abandonedWith(f).map(({ retryable }) => retryable), [false]);
+    assert.equal(callsOf(f, "capture.finish").length, 0);
+  });
+}
