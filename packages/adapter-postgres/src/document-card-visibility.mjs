@@ -1,12 +1,14 @@
-import { CoreError, factHidesRow, prepareRowMatchFact } from "../../core/src/index.mjs";
+import { CoreError, prepareRowMatchFact } from "../../core/src/index.mjs";
 import { prepareTrustedRowMatcher } from "../../core/src/privacy/fact-match.mjs";
-import { documentCardVisible } from "../../core/src/routing/index.mjs";
+import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
+import { buildDocumentCard, documentCardVisible } from "../../core/src/routing/index.mjs";
+import { LIVE_CARD, PERSONAL_CARD, unionLinks } from "./document-card-rows.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
-import { MEMORY_COLUMNS, readEntry, selectMemory, readReceipts, sourceAddressClientPredicates } from "./memory-rows.mjs";
+import { CREATED_MS, readCandidate, selectMemory, readReceipts, sourceAddressClientPredicates } from "./memory-rows.mjs";
 import { createRowFactCheck, readVisibility, readVisibilityFacts, rowFactCandidate, rowVisibilityPolicy } from "./memory-visibility.mjs";
 import { rawSpanFilter } from "./raw-import.mjs";
 import { RAW_READ_COLUMNS, RAW_READ_FILTER, decodeRawSegment } from "./raw-read.mjs";
-import { prepareRawTextMatcher, rawTextDefinitelyWithheld } from "./raw-purge.mjs";
+import { prepareRawTextMatcher } from "./raw-purge.mjs";
 import { conversationSessionBatch, conversationSessions, rawSession } from "./raw-session.mjs";
 import { createRawScanFingerprints, verifyForgetGrams } from "./raw-text-fingerprints.mjs";
 import { createRawVisibility } from "./raw-visibility.mjs";
@@ -17,7 +19,7 @@ import { createRawVisibility } from "./raw-visibility.mjs";
 /** @import { ForgetFactTexts } from "../../core/src/ports/privacy.d.ts" */
 /** @import { DocumentCardMemoryState, DocumentCardVisibilityInput } from "../../core/src/routing/visibility.mjs" */
 /** @import { CardWrite, Links } from "./document-card-rows.mjs" */
-/** @import { MemoryEntry, Query } from "./memory-rows.mjs" */
+/** @import { CandidateEntry, MemoryEntry, Query } from "./memory-rows.mjs" */
 /** @import { RawReadOptions } from "./raw-visibility.mjs" */
 /** @typedef {Partial<RawReadOptions> & {
  *   sessionKey?: (client: string, sessionId: string) => string,
@@ -25,6 +27,50 @@ import { createRawVisibility } from "./raw-visibility.mjs";
  * }} DocumentCardOptions */
 
 const MISSING_RAW = "missing_raw";
+
+/** @typedef {MemoryEntry | (CandidateEntry & {memory: {historical: boolean}})} LinkEntry */
+
+/** @param {Scope} scope @param {DocumentCardSourceMessage} source @param {string} session @param {number} revision */
+function routerIdentity({ owner, namespace }, { client, messageId }, session, revision) {
+  return JSON.stringify(["document-card", owner, namespace, client, session, messageId, revision]);
+}
+
+/** @param {unknown} sentences @param {number} bodyLength @param {DocumentCardSourceMessage} source */
+function singleSourceSentences(sentences, bodyLength, source) {
+  // Database JSON has ordinary arrays and objects. A SQL character count is a lower bound on UTF-16 length.
+  return Array.isArray(sentences) && sentences.every(sentence => {
+    const start = sentence?.start, end = sentence?.end, binding = sentence?.source;
+    return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && end > start && end <= bodyLength &&
+      binding?.client === source.client && binding.sessionId === source.sessionId && binding.messageId === source.messageId;
+  });
+}
+
+/** @type {Promise<number | null> | undefined} */
+let routerRevision;
+
+async function readRouterRevision() {
+  // Verify the builder's identity format once before moving its SHA-256 computation into the address query.
+  const scope = { owner: "card-proof", namespace: null };
+  const source = { client: "fixture", sessionId: "session", messageId: "message" };
+  const session = JSON.stringify([source.client, source.sessionId]);
+  const { card } = await buildDocumentCard({ id: source.messageId, role: "user", content: "." }, {
+    scope, client: source.client, canonicalSessionKey: session,
+  });
+  return card && card.id === await sha256Hex(routerIdentity(scope, source, session, card.revision)) ? card.revision : null;
+}
+
+/** @template {string | null} T @param {(client: string, sessionId: string) => T} makeKey */
+function memoizeSessionKeys(makeKey) {
+  /** @type {Map<string, Map<string, T>>} */
+  const clients = new Map();
+  return (/** @type {string} */ client, /** @type {string} */ sessionId) => {
+    let sessions = clients.get(client);
+    if (!sessions) clients.set(client, sessions = new Map());
+    let key = sessions.get(sessionId);
+    if (key === undefined) sessions.set(sessionId, key = makeKey(client, sessionId));
+    return key;
+  };
+}
 
 /** @param {CardWrite} card */
 function bindings(card) {
@@ -36,15 +82,23 @@ function textFacts(facts) {
   return /** @type {StoredFact<TextFact>[]} */ (facts.filter(({ fact }) => fact.kind === "text"));
 }
 
-/** @param {StoredFact[]} facts @param {Links[number]} link @param {MemoryEntry | null} entry */
+/** @param {StoredFact[]} facts @param {Links[number]} link @param {LinkEntry | null} entry */
 function hasCorrection(facts, link, entry) {
   return facts.some(({ fact }) => fact.kind === "text" && (fact.origin === "edit" || fact.origin === "correct") &&
     (!fact.sourceMemory || (fact.sourceMemory.id === link.id &&
       (!entry || fact.sourceMemory.createdAtMs === entry.memory.createdAtMs))));
 }
 
+/** @param {LinkEntry | null} entry @param {Links[number]} link @param {StoredFact[]} facts */
+function correctionEvidence(entry, link, facts) {
+  const revision = entry?.memory.revision;
+  const corrected = hasCorrection(facts, link, entry) && (revision === undefined || link.revision < revision);
+  return { correctedRevisions: revision !== undefined && (link.revision === 0 || corrected) ? [link.revision] : [],
+    unresolvedCorrection: corrected && revision === undefined };
+}
+
 /** @param {FactMatchRow} row @param {readonly Receipt[]} receipts
- * @param {MemoryEntry["memory"]} memory @param {ReturnType<typeof rowVisibilityPolicy>} policy */
+ * @param {LinkEntry["memory"]} memory @param {ReturnType<typeof rowVisibilityPolicy>} policy */
 function createDefiniteMemoryMatch(row, receipts, memory, policy) {
   const match = prepareTrustedRowMatcher(row, policy);
   const sources = receipts.length ? receipts : [memory.source];
@@ -91,6 +145,8 @@ export function createCardVisibility({
    * @param {{actionId: string, factIds: readonly string[], forgetTexts?: ForgetFactTexts}} [action] */
   function reader(query, scope, action) {
     const owner = scope.owner;
+    const hashSession = hashSessionKey && memoizeSessionKeys(hashSessionKey);
+    const canonicalSession = sessionKey === hashSessionKey && hashSession ? hashSession : memoizeSessionKeys(sessionKey);
     const actionIds = new Set(action?.factIds);
     /** @type {Promise<StoredFact[]> | undefined} */
     let allFacts;
@@ -104,16 +160,99 @@ export function createCardVisibility({
     let preparedFacts;
     const selectedMatches = () => preparedFacts ??= selected().then(rows =>
       rows.map(stored => ({ stored, prepared: prepareRowMatchFact(stored) })));
-    /** @type {Map<string, Promise<MemoryEntry | null>>} */
+    /** @type {Map<string, Promise<LinkEntry | null>>} */
     const memories = new Map();
     /** @type {Map<string, Promise<boolean | null | typeof MISSING_RAW>>} */
     const verdicts = new Map();
+    /** @type {Map<string, string>} */
+    const routerIds = new Map();
     /** @type {ReturnType<typeof readKeys> | undefined} */
     let keys;
     /** @type {ReturnType<NonNullable<typeof rawVisibility>> | undefined} */
     let raw;
     /** @type {ReturnType<typeof readVisibility> | undefined} */
     let memoryVisibility;
+
+    /** @param {readonly string[]} ids @param {Map<string, Links> | undefined} sources */
+    async function simpleProofs(ids, sources) {
+      /** @type {Map<string, string>} */
+      const hashes = new Map();
+      // An unavailable fact snapshot must be handled by the ordinary reader, including empty card sets.
+      if (!owner || (await facts().then(policy => policy.length > 0, () => true))) return { hashes, remaining: ids };
+      const revision = await (routerRevision ??= readRouterRevision().catch(() => null));
+      if (revision === null) return { hashes, remaining: ids };
+      const { rows: [policy] } = await query(`SELECT
+        NOT EXISTS (SELECT 1 FROM core_forgotten_sources WHERE user_id = $1 AND core_namespace IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM core_memory_receipts WHERE user_id = $1 AND forgotten_at IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM capture_raw_fences WHERE user_id = $1) AS clear`, [owner]);
+      if (!policy.clear) return { hashes, remaining: ids };
+
+      // Project just the proof for current router cards with one ordinary Raw address.
+      // Uncertain shapes and owners with privacy evidence go through the full matcher.
+      await query("SET LOCAL jit = off");
+      const { rows } = await query(`WITH wanted AS MATERIALIZED (
+        SELECT c.id, c.content_hash, c.source_client, c.source_session_id, c.source_message_id,
+          c.source_memories, c.origin, c.stale, c.date_ms, c.sentences, length(c.body) AS body_length
+        FROM document_cards c WHERE ${PERSONAL_CARD} AND ${LIVE_CARD} AND c.id = ANY($2::text[])
+      ), links AS (
+        SELECT w.id AS card_id, l.link
+        FROM wanted w CROSS JOIN LATERAL jsonb_array_elements(
+          CASE WHEN jsonb_typeof(w.source_memories) = 'array' THEN w.source_memories ELSE '[]'::jsonb END
+        ) AS l(link)
+      ), blocked AS MATERIALIZED (
+        SELECT l.card_id FROM links l
+        LEFT JOIN memories m ON m.user_id = $1 AND m.core_namespace IS NULL AND m.id = l.link->>'id'
+          WHERE m.id IS NULL OR m.revision <= 0 OR m.currentness = 'historical'
+            OR jsonb_typeof(l.link->'id') IS DISTINCT FROM 'string' OR l.link->>'id' = ''
+            OR to_jsonb(m.revision) IS DISTINCT FROM l.link->'revision'
+        UNION ALL
+        SELECT w.id FROM wanted w JOIN raw_messages r ON r.user_id = $1
+          AND (r.client, r.session_id, r.message_id) = (w.source_client, w.source_session_id, w.source_message_id)
+        WHERE NOT $3::boolean OR r.role <> 'user' OR r.content = ''
+      ) SELECT c.id, c.content_hash, c.source_client, c.source_session_id, c.source_message_id,
+        c.sentences, c.body_length,
+        CASE WHEN $4::boolean THEN c.source_memories END AS source_memories,
+        CASE WHEN c.origin = 'router' AND c.stale = '[]'::jsonb
+          AND c.id <> '' AND c.content_hash <> ''
+          AND c.source_client <> '' AND c.source_session_id <> '' AND c.source_message_id <> ''
+          AND NOT starts_with(c.source_session_id, 'mcp-save:')
+          AND (c.date_ms IS NULL OR c.date_ms BETWEEN -9007199254740991 AND 9007199254740991)
+          AND jsonb_typeof(c.source_memories) = 'array'
+        THEN NOT EXISTS (SELECT 1 FROM blocked WHERE card_id = c.id) ELSE false END AS checked
+      FROM wanted c`,
+      [owner, ids, rawVisibility !== null, sources !== undefined]);
+
+      const remaining = [];
+      const candidates = [];
+      const preimages = [];
+      for (const row of rows) {
+        const source = { client: row.source_client, sessionId: row.source_session_id, messageId: row.source_message_id };
+        if (!row.checked || !singleSourceSentences(row.sentences, row.body_length, source)) {
+          remaining.push(row.id);
+          continue;
+        }
+        try {
+          const session = canonicalSession(source.client, source.sessionId);
+          if (typeof session !== "string" || !session) continue;
+          const links = sources ? unionLinks(row.source_memories) : [];
+          candidates.push({ id: row.id, hash: row.content_hash, links });
+          preimages.push(routerIdentity(scope, source, session, revision));
+        } catch {
+          remaining.push(row.id);
+        }
+      }
+      if (candidates.length) {
+        const { rows: verified } = await query(`SELECT position::int FROM unnest($1::text[], $2::text[])
+          WITH ORDINALITY AS p(id, identity, position)
+          WHERE p.id = encode(sha256(convert_to(p.identity, 'UTF8')), 'hex')`, [candidates.map(({ id }) => id), preimages]);
+        for (const { position } of verified) {
+          const { id, hash, links } = candidates[position - 1];
+          hashes.set(id, hash);
+          sources?.set(id, links);
+        }
+      }
+      return { hashes, remaining };
+    }
 
     /** @param {string} id */
     function memory(id) {
@@ -146,13 +285,13 @@ export function createCardVisibility({
           }, { hashSessionKey });
           if (scoped.some(({ prepared }) => match(prepared) === true)) return true;
         }
-        if (await actionTextWithheld(content)) return true;
+        if (await cardTextWithheld(content)) return true;
       }
       return rows.some(row => row.client === physical.client && row.role === "user" && row.content) ? false : null;
     }
 
-    /** @param {DocumentCardSourceMessage[]} sources */
-    async function primeSources(sources) {
+    /** @param {DocumentCardSourceMessage[]} sources @param {Map<string, string>} [identities] */
+    async function primeSources(sources, identities) {
       if (!sources.length) return;
       /** @type {{source: DocumentCardSourceMessage, key: string, physical: string, clients: string[]}[]} */
       const addresses = [];
@@ -164,15 +303,19 @@ export function createCardVisibility({
         else verdicts.set(key, Promise.resolve(true));
       }
       if (!addresses.length) return;
-      const visibility = rawVisibility && await (raw ??= rawVisibility(query, owner, null));
+      const policy = await facts();
+      const visibility = rawVisibility && await (raw ??= rawVisibility(query, owner, null, {
+        facts: policy, hashSessionKey: hashSession, fingerprintKeys: async () => (await (keys ??= readKeys(owner))).keys,
+      }));
       const encoded = JSON.stringify(addresses.map(({ key, source, clients }) =>
-        ({ key, client: source.client, session_id: source.sessionId, message_id: source.messageId, clients })));
+        ({ key, client: source.client, session_id: source.sessionId, message_id: source.messageId, clients,
+          identity: identities?.get(key) })));
       /** @param {string} client */
       const relatedClient = client => [`${client} = ANY(a.clients)`,
         ...sourceAddressClientPredicates(client, "a.client", "a.session_id")].join(" OR ");
-      const addressesSql = `jsonb_to_recordset($2::jsonb)
-        AS a(key text, client text, session_id text, message_id text, clients text[])`;
-      const { rows: deniedRows } = await query(`SELECT a.key FROM ${addressesSql}
+      // The address covers denials for its own client. An archived alias may have additional denials.
+      const { rows: deniedRows } = await query(`SELECT a.key FROM jsonb_to_recordset($2::jsonb)
+        AS a(key text, client text, session_id text, message_id text, clients text[])
         WHERE EXISTS (SELECT 1 FROM core_memory_receipts f
           WHERE f.user_id = $1 AND f.session_id = a.session_id AND f.message_id = a.message_id
             AND f.forgotten_at IS NOT NULL AND (${relatedClient("f.client")}))
@@ -180,35 +323,59 @@ export function createCardVisibility({
           WHERE d.user_id = $1 AND d.core_namespace IS NULL AND d.session_id = a.session_id
             AND d.message_id = a.message_id AND (${relatedClient("d.client")}))`, [owner, encoded]);
       const denied = new Set(deniedRows.map(row => row.key));
-      const { rows } = await query(`SELECT a.key,
-        EXISTS (SELECT 1 FROM capture_raw_fences f WHERE f.user_id = $1 AND f.session_id = a.session_id
-          AND f.client = ANY(a.clients)) AS fenced,
-        ${RAW_READ_COLUMNS}, (${RAW_READ_FILTER}) AS allowed
-      FROM jsonb_to_recordset($8::jsonb) AS a(key text, client text, session_id text, message_id text, clients text[])
+      const { rows } = await query(`WITH addresses AS MATERIALIZED (
+        SELECT a.*, encode(sha256(convert_to(a.identity, 'UTF8')), 'hex') AS router_id,
+          EXISTS (SELECT 1 FROM capture_raw_fences f WHERE f.user_id = $1 AND f.session_id = a.session_id
+            AND f.client = ANY(a.clients)) AS fenced
+        FROM jsonb_to_recordset($8::jsonb)
+          AS a(key text, client text, session_id text, message_id text, clients text[], identity text)
+      ) SELECT a.key, a.fenced, a.router_id, ${RAW_READ_COLUMNS},
+        CASE WHEN r.client = a.client THEN true ELSE (${RAW_READ_FILTER}) END AS allowed
+      FROM addresses a
       LEFT JOIN raw_messages r ON r.user_id = $1 AND r.client = ANY(a.clients)
         AND r.session_id = a.session_id AND r.message_id = a.message_id`,
       [owner, null, false, null, null, visibility?.withheldClients ?? [], visibility?.sessions ?? "[]", encoded]);
       const byAddress = new Map();
       for (const row of rows) {
+        if (row.router_id !== null) routerIds.set(row.key, row.router_id);
         const matches = byAddress.get(row.key) ?? [];
         matches.push(row);
         byAddress.set(row.key, matches);
       }
-      const policy = await facts();
-      const withheldSessions = /** @type {{client: string, session_id: string}[]} */ (JSON.parse(visibility?.sessions ?? "[]"));
+      const sessions = policy.filter(({ fact }) => fact.kind === "session").map(prepareRowMatchFact);
+      const rawSpans = policy.filter(({ fact }) => fact.kind === "rawSpan");
+      const withheldClients = new Set(visibility?.withheldClients ?? []);
+      const withheldSessions = new Set(/** @type {{client: string, session_id: string}[]} */ (
+        JSON.parse(visibility?.sessions ?? "[]")).map(({ client, session_id }) => JSON.stringify([client, session_id])));
+      /** @type {Map<string, boolean>} */
+      const sessionVerdicts = new Map();
+      /** @type {Map<string, ReturnType<typeof rawSpanFilter>>} */
+      const spanFilters = new Map();
+      const candidates = new Map();
+      const segments = new Map();
       for (const { source, key, physical, clients } of addresses) {
         const matches = byAddress.get(key) ?? [];
         const present = matches.filter((/** @type {any} */ row) => row.id !== null);
         const { sessionId, messageId } = source;
         let verdict = true;
-        if (matches.length && !denied.has(key) && !matches[0].fenced && !clients.some(client =>
-          policy.some(stored => stored.fact.kind === "session" && factHidesRow(stored, {
-            type: "raw", scope, source: { client, sessionId }, messageKey: messageId,
-            sessionKeyHash: "", startUtf16: 0, endUtf16: 0,
-          }, { hashSessionKey }) !== false) ||
-          (!present.length && rawSpanFilter(policy, { scope, client, sessionId }, hashSessionKey)({ id: messageId })) ||
-          visibility?.withheldClients.includes(client) || withheldSessions.some(session =>
-            session.client === client && session.session_id === sessionId))) {
+        if (matches.length && !denied.has(key) && !matches[0].fenced && !clients.some(client => {
+          if (withheldClients.has(client)) return true;
+          if (!withheldSessions.size && !sessions.length && (present.length || !rawSpans.length)) return false;
+          const session = JSON.stringify([client, sessionId]);
+          let withheld = sessionVerdicts.get(session);
+          if (withheld === undefined) {
+            const match = prepareTrustedRowMatcher({
+              type: "raw", scope, source: { client, sessionId }, messageKey: messageId,
+              sessionKeyHash: "", startUtf16: 0, endUtf16: 0,
+            }, { hashSessionKey: hashSession });
+            withheld = withheldSessions.has(session) || sessions.some(fact => match(fact) !== false);
+            sessionVerdicts.set(session, withheld);
+          }
+          if (withheld || present.length) return withheld;
+          let spans = spanFilters.get(session);
+          if (!spans) spanFilters.set(session, spans = rawSpanFilter(rawSpans, { scope, client, sessionId }, hashSession));
+          return spans({ id: messageId });
+        })) {
           if (!present.length) {
             verdicts.set(key, Promise.resolve(MISSING_RAW));
             continue;
@@ -218,10 +385,21 @@ export function createCardVisibility({
             continue;
           }
           if (visibility && present.every((/** @type {any} */ row) => row.allowed && row.role === "user" && row.content)) {
-            verdict = (await visibility.visibleBatch(present.map(decodeRawSegment))).length !== present.length;
+            if (policy.length) {
+              candidates.set(key, present);
+              for (const row of present) if (!segments.has(row.id)) segments.set(row.id, decodeRawSegment(row));
+              continue;
+            }
+            verdict = false;
           }
         }
         verdicts.set(key, Promise.resolve(verdict));
+      }
+      if (visibility && segments.size) {
+        const visible = new Set((await visibility.visibleBatch([...segments.values()])).map(({ ref }) => ref.id));
+        for (const [key, rows] of candidates) {
+          verdicts.set(key, Promise.resolve(rows.some((/** @type {any} */ row) => !visible.has(row.id))));
+        }
       }
     }
 
@@ -231,15 +409,34 @@ export function createCardVisibility({
       const sources = new Map(cards.flatMap(bindings).map(source => [sourceKey(source), source]));
       const ids = [...new Set(cards.flatMap(({ sourceMemories }) => sourceMemories.map(({ id }) => id)))];
       if (ids.length) {
-        const { rows } = await query(`SELECT ${MEMORY_COLUMNS} FROM memories
+        const visibility = await (memoryVisibility ??= readVisibility(query, owner, hashSession));
+        const columns = visibility.candidateColumns([null]);
+        const { rows } = await query(`SELECT ${columns}, ${CREATED_MS}::text AS created_ms, currentness FROM memories
           WHERE user_id = $1 AND core_namespace IS NULL AND id = ANY($2::text[])`, [owner, ids]);
-        const entries = rows.map(row => readEntry(row, owner));
+        const entries = rows.map(row => {
+          const { memory, ...entry } = readCandidate(row, owner);
+          return { ...entry, memory: { ...memory, historical: row.currentness === "historical" } };
+        });
         const byId = new Map(entries.map(entry => [entry.memory.id, entry]));
         for (const id of ids) memories.set(id, Promise.resolve(byId.get(id) ?? null));
-        const visibility = await (memoryVisibility ??= readVisibility(query, owner, hashSessionKey));
         for (const { memory, hidden } of await visibility.check(entries)) memoryHidden.set(memory.id, hidden);
       }
-      await primeSources([...sources.values()]);
+      const identities = new Map();
+      const routed = cards.flatMap(({ sourceMessage }) => sourceMessage ? [sourceMessage] : []);
+      const revision = routed.length ? await (routerRevision ??= readRouterRevision().catch(() => null)) : null;
+      if (revision !== null) {
+        for (const source of routed) {
+          try {
+            const session = canonicalSession(source.client, source.sessionId);
+            if (typeof session === "string" && session) {
+              identities.set(sourceKey(source), routerIdentity(scope, source, session, revision));
+            }
+          } catch {
+            // The per-card input rejects an unavailable session key.
+          }
+        }
+      }
+      await primeSources([...sources.values()], identities);
     }
 
     /** @param {DocumentCardSourceMessage} source */
@@ -280,24 +477,14 @@ export function createCardVisibility({
     }
 
     /** @type {Promise<ReturnType<typeof preparedTextMatcher>> | undefined} */
-    let actionText;
+    let textMatcher;
     /** @param {string} content */
-    async function actionTextWithheld(content) {
-      actionText ??= selectedMatches().then(matches => {
+    async function cardTextWithheld(content) {
+      textMatcher ??= selectedMatches().then(matches => {
         const text = matches.filter(({ stored }) => stored.fact.kind === "text");
         return preparedTextMatcher(text.map(({ prepared }) => prepared), text.map(({ stored }) => stored));
       });
-      return (await actionText)(content);
-    }
-
-    /** @param {string} content @param {StoredFact[]} policy */
-    async function definitelyWithheld(content, policy) {
-      if (action) return actionTextWithheld(content);
-      const text = textFacts(policy);
-      if (!text.length) return false;
-      const { keys: available } = await (keys ??= readKeys(owner));
-      return rawTextDefinitelyWithheld(content, undefined,
-        available.flatMap(key => [{ key, pipeline: "core" }, { key, pipeline: "hosted-v1" }]), text, scope);
+      return (await textMatcher)(content);
     }
 
     /** @param {string} memoryId */
@@ -309,12 +496,7 @@ export function createCardVisibility({
 
     /** @param {Links[number]} link */
     async function correction(link) {
-      const entry = await memory(link.id);
-      const revision = entry?.memory.revision;
-      const evidence = hasCorrection(await facts(), link, entry);
-      const corrected = evidence && (revision === undefined || link.revision < revision);
-      return { correctedRevisions: revision !== undefined && (link.revision === 0 || corrected) ? [link.revision] : [],
-        unresolvedCorrection: corrected && revision === undefined };
+      return correctionEvidence(await memory(link.id), link, await facts());
     }
 
     /** @param {Links[number]} link @returns {Promise<DocumentCardMemoryState>} */
@@ -339,7 +521,7 @@ export function createCardVisibility({
         const matches = createRowFactCheck(row, receipts, matchPolicy, entry.memory);
         if (preparedFacts.some(({ stored, prepared }) => matches(stored, prepared))) return { status: "unknown" };
       } else if (!action) {
-        const visibility = await (memoryVisibility ??= readVisibility(query, owner, hashSessionKey));
+        const visibility = await (memoryVisibility ??= readVisibility(query, owner, hashSession));
         if ((memoryHidden.get(link.id) ?? (await visibility.check([entry]))[0].hidden) || (link.revision < entry.memory.revision &&
             policy.some(({ fact }) => fact.kind === "text" && fact.origin === "forget" &&
               fact.sourceMemory?.id === link.id && fact.sourceMemory.createdAtMs === entry.memory.createdAtMs))) {
@@ -348,7 +530,7 @@ export function createCardVisibility({
       }
       const { historical, text: content, createdAtMs: date } = entry.memory;
       return { status: historical ? "historical" : "visible", revision: entry.memory.revision, content, date,
-        ...await correction(link) };
+        ...correctionEvidence(entry, link, action ? await facts() : policy) };
     }
 
     /** @type {StoredFact<TextFact>[] | undefined} */
@@ -365,8 +547,8 @@ export function createCardVisibility({
       const text = selectedText ??= textFacts(policy);
       const verdicts = [];
       for (const source of bindings(card)) verdicts.push(await sourceEvidence(source));
-      const blocked = verdicts.includes(true) || (sourceMessage !== null &&
-        (await definitelyWithheld(title, policy) || await definitelyWithheld(body, policy)));
+      const blocked = verdicts.includes(true) || (sourceMessage !== null && text.length > 0 &&
+        (await cardTextWithheld(title) || await cardTextWithheld(body)));
       const sourceWithheld = blocked ? true :
         verdicts.includes(null) || (requireRaw && verdicts.includes(MISSING_RAW)) ? null : false;
       /** @type {Map<string, DocumentCardMemoryState>} */
@@ -375,7 +557,7 @@ export function createCardVisibility({
       const active = text.length ? (await (keys ??= readKeys(owner))).active : null;
       if (active) legacyFingerprint ??= { key: active, labels: HOSTED_FINGERPRINT_LABELS };
       return { card: { id, scope, origin, sourceMessage, title, body, sourceMemories,
-        canonicalSessionKey: sourceMessage ? sessionKey(sourceMessage.client, sourceMessage.sessionId) : null },
+        canonicalSessionKey: sourceMessage ? canonicalSession(sourceMessage.client, sourceMessage.sessionId) : null },
         requestedScope: scope, memoryStates, sourceWithheld, textFacts: sharedTextFacts ??= text.map(({ fact }) => fact),
         fingerprintKey: active, ...(legacyFingerprint && { legacyFingerprint }) };
     }
@@ -388,6 +570,18 @@ export function createCardVisibility({
       verifyRequest ??= documentCardVisible.forRequest(evidence);
       const { card, memoryStates, sourceWithheld } = evidence;
       return verifyRequest({ card, memoryStates, sourceWithheld });
+    }
+
+    /** The caller has validated the stored card and checked that every linked revision is current.
+     * @param {DocumentCardVisibilityInput} evidence */
+    async function checkFileable(evidence) {
+      const { card, memoryStates, sourceWithheld } = evidence;
+      const id = card.sourceMessage && routerIds.get(sourceKey(card.sourceMessage));
+      if (owner && id && sourceWithheld === false && memoryStates && [...memoryStates.values()].every(state =>
+        state.status === "visible" && !state.unresolvedCorrection && state.correctedRevisions.length === 0)) {
+        return card.id === id;
+      }
+      return (await check(evidence)).visible;
     }
 
     /** @param {CardWrite} card */
@@ -415,7 +609,7 @@ export function createCardVisibility({
       });
     }
 
-    return { input, visible, stored, check, withheld, memory, correction, erasedMemoryText, prime };
+    return { input, visible, stored, check, checkFileable, simpleProofs, withheld, memory, correction, erasedMemoryText, prime };
   }
 
   return reader;
