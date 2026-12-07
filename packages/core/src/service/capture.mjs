@@ -711,7 +711,8 @@ export function captureMethods(deps) {
 
       /** @param {Tx} tx */
       async function abandonKeyMismatch(tx) {
-        await capture.abandon(tx, token, { code: "fingerprint_key_mismatch", retryable: true });
+        // A new run would start without the sources this run withheld; see the abandon after a failure.
+        await capture.abandon(tx, token, { code: "fingerprint_key_mismatch", retryable: excludedSources.size === 0 });
         return /** @type {const} */ ({ status: "failed", code: "fingerprint_key_mismatch" });
       }
 
@@ -1056,7 +1057,9 @@ export function captureMethods(deps) {
         // A Raw fallback skipped or stopped by the host's time limit, or failed by a transient error,
         // leaves the capture open for another run. The capture still reports its original failure.
         let fallbackRetryable = false;
-        if (config.rawCapture?.onModelFailure === true && RAW_FALLBACK_FAILURE_CODES.has(failure.code)) {
+        let fallbackTerminal = false;
+        // Without a Raw archive the fallback cannot run, so the original failure stands.
+        if (config.rawCapture?.onModelFailure === true && archive !== undefined && RAW_FALLBACK_FAILURE_CODES.has(failure.code)) {
           if (signal?.aborted) fallbackRetryable = reachedTimeLimit(signal);
           else {
             try {
@@ -1071,6 +1074,9 @@ export function captureMethods(deps) {
               } else {
                 fallbackRetryable = fallback.kind === "retryable" ||
                   (fallback.code === "model_cancelled" && reachedTimeLimit(signal));
+                // A fallback refused by an error that will not pass closes the capture even when the
+                // original failure was transient.
+                fallbackTerminal = !fallbackRetryable;
               }
               // Other fallback failures abandon with the original capture failure.
             }
@@ -1079,7 +1085,7 @@ export function captureMethods(deps) {
         let paused = failure.kind === "paused";
         // A new run starts without the sources this run withheld because a candidate matched forgotten text,
         // and its Raw fallback could archive them. A capture that withheld such a source closes instead.
-        const retryable = excludedSources.size === 0 && (failure.kind === "retryable" ||
+        const retryable = excludedSources.size === 0 && !fallbackTerminal && (failure.kind === "retryable" ||
           (failure.code === "extraction_failed" && retryableExtraction) ||
           (failure.code === "model_cancelled" && reachedTimeLimit(signal)) || fallbackRetryable);
         try {

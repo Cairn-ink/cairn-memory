@@ -11,8 +11,8 @@ const modelOutput = { items: [{ content, kind: "preference", confidence: 0.9, so
 const timeLimit = () => new DOMException("The operation was aborted due to timeout", "TimeoutError");
 const timedOut = { status: "failed", code: "model_timeout" };
 
-function fixture() {
-  const fake = serviceFake({ writes: true, capture: true, rawArchive: true });
+function fixture({ rawArchive = true } = {}) {
+  const fake = serviceFake({ writes: true, capture: true, rawArchive });
   let now = 0;
   fake.deps.config = { rawCapture: { onModelFailure: true }, deadlines: { extract: 10_000 } };
   fake.hooks.monotonicMs = () => now;
@@ -139,7 +139,7 @@ test("a Raw fallback refused by a privacy rule closes the capture even after the
 const forgotten = "The lantern is stored beneath the western staircase.";
 const kept = "Log small purchases in the blue notebook.";
 
-async function withheldFixture() {
+async function withheldFixture({ forget = true } = {}) {
   const fake = serviceFake({ writes: true, capture: true, rawArchive: true, forgetting: {}, compliantCapturePrefilter: true });
   const key = await fake.storage.keys.userKey(scope.owner);
   const { shingles } = await fingerprintLegacyCapture(forgotten, key, coreFingerprintLabels);
@@ -154,7 +154,7 @@ async function withheldFixture() {
   ];
   const address = { client: "client", sessionId: "withheld-session", eventId: "event" };
   assert.deepEqual(await service.enqueueCapture(scope, { ...address, messages: sources }), { status: "accepted" });
-  fake.seedFact(fact);
+  if (forget) fake.seedFact(fact);
   // One candidate restates the forgotten text from the paraphrasing source; the other survives.
   fake.hooks.model = () => ({ items: [
     { content: forgotten, kind: "fact", confidence: 0.9, sourceIndices: [0] },
@@ -178,3 +178,45 @@ for (const [label, fail] of [
     assert.equal(callsOf(f, "capture.finish").length, 0);
   });
 }
+
+for (const forget of [true, false]) {
+  test(`a key change before the last write ${forget ? "closes a capture that withheld a source" : "leaves the capture open"}`, async () => {
+    const f = await withheldFixture({ forget });
+    const signingKey = await crypto.subtle.importKey("raw", new TextEncoder().encode("rotated key"),
+      { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    f.hooks.embed = () => {
+      f.hooks.userKey = async () => ({ id: "rotated-key", signingKey });
+    };
+    assert.deepEqual(await f.run(), { status: "failed", code: "fingerprint_key_mismatch" });
+    assert.deepEqual(abandonedWith(f), [{ code: "fingerprint_key_mismatch", retryable: !forget }]);
+    assert.equal(callsOf(f, "capture.finish").length, 0);
+  });
+}
+
+test("a Raw fallback refused by an error that will not pass closes a capture whose extraction may retry", async () => {
+  const f = fixture();
+  await f.admit();
+  f.hooks.model = () => {
+    f.hooks.assertEligible = () => {
+      f.hooks.assertEligible = undefined;
+      throw new CoreError("suppressed");
+    };
+    throw new CoreError("provider_error");
+  };
+  assert.deepEqual(await f.run(), { status: "failed", code: "extraction_failed" });
+  assert.deepEqual(abandonedWith(f), [{ code: "extraction_failed", retryable: false }]);
+  assert.equal(callsOf(f, "raw.archive").length, 0);
+});
+
+test("without a Raw archive the host's time limit does not reopen a timed-out capture", async () => {
+  const f = fixture({ rawArchive: false });
+  await f.admit();
+  const caller = new AbortController();
+  f.hooks.model = () => {
+    f.advance(10_000);
+    caller.abort(timeLimit());
+    return modelOutput;
+  };
+  assert.deepEqual(await f.run({ signal: caller.signal }), timedOut);
+  assert.deepEqual(abandonedWith(f), [{ code: "model_timeout", retryable: false }]);
+});
