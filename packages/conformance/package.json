@@ -39,6 +39,7 @@
     "./raw-correction-store": "./src/raw-correction-store-cases.mjs",
     "./raw-correction-versions": "./src/raw-correction-version-cases.mjs",
     "./raw-correction-read": "./src/raw-correction-read-cases.mjs",
+    "./raw-correction-withdrawn": "./src/raw-correction-withdrawn-case.mjs",
     "./raw-import-controls": "./src/raw-import-controls-case.mjs",
     "./node-test": { "types": "./src/node-test.d.mts", "default": "./src/node-test.mjs" }
   },
