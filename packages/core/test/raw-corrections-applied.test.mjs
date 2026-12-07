@@ -37,8 +37,8 @@ test("rebuild enforces both active count and replacement length in UTF-16 units"
 });
 
 test("step validation amends an active span without mutating history", () => {
-  const first = { correctionId: "a", start: 1, end: 3, after: "x", createdAtMs: 1, amends: null, state: "active" };
-  const next = { ...first, correctionId: "b", createdAtMs: 2, amends: "a" };
+  const first = { correctionId: "a", start: 1, end: 3, after: "x", createdAtMs: 1, amends: null, state: "active", version: 1 };
+  const next = { ...first, correctionId: "b", createdAtMs: 2, amends: "a", version: 2 };
   assert.equal(applyCorrectionStep("abcd", [first], { ...next, after: "y" }), "ayd");
   assert.equal(applyCorrectionStep("abcd", [first], { ...next, after: "bc", state: "withdrawn" }), null);
   assert.equal(first.state, "active");

@@ -9,15 +9,16 @@ import { createCaptureProofs } from "./capture-source.mjs";
 import { guardOwner, namespaceKey } from "./memory-input.mjs";
 import { runOperation } from "./uow.mjs";
 
-/** @import { RawCorrectionAddress, RawCorrectionMember, RawCorrectionStep, RawCorrectionStore, Scope } from "../../core/src/ports/index.d.ts" */
+/** @import { RawCorrectionAddress, RawCorrectionMember, RawCorrectionStore, Scope } from "../../core/src/ports/index.d.ts" */
+/** @import { VersionedRawCorrectionStep } from "../../core/src/ports/raw-corrections.d.ts" */
 /** @import { Connection } from "./driver.mjs" */
 /** @typedef {Connection["query"]} Query */
-/** @typedef {{id: string, content: string, steps: (RawCorrectionStep & {groupId: string})[],
+/** @typedef {{id: string, content: string, steps: (VersionedRawCorrectionStep & {groupId: string})[],
  * applied: {text: string, hash: string} | null}} RawWithCorrections */
 
 const RAW_ADDRESS = "r.user_id = $1 AND r.client = $2 AND r.session_id = $3 AND r.message_id = $4";
 const STEP_COLUMNS = `c.correction_id AS "correctionId", c.group_id AS "groupId", c.start_utf16 AS start,
-  c.end_utf16 AS end, c.after_text AS after, c.created_at_ms AS "createdAtMs", c.amends, c.state`;
+  c.end_utf16 AS end, c.after_text AS after, c.created_at_ms AS "createdAtMs", c.amends, c.state, c.version`;
 
 const RAW_WITH_CORRECTIONS = `
   SELECT r.id, r.content, COALESCE(history.steps, '[]'::jsonb) AS steps,
@@ -26,7 +27,7 @@ const RAW_WITH_CORRECTIONS = `
   LEFT JOIN raw_messages r ON r.user_id = $1 AND r.client = input.address->>'client'
     AND r.session_id = input.address->>'sessionId' AND r.message_id = input.address->>'messageId'
   LEFT JOIN LATERAL (
-    SELECT jsonb_agg(step ORDER BY step."createdAtMs", step."correctionId") AS steps
+    SELECT jsonb_agg(step ORDER BY step.version) AS steps
     FROM (SELECT ${STEP_COLUMNS} FROM core_raw_corrections c
       WHERE c.user_id = $1 AND c.raw_id = r.id) step
   ) history ON true
@@ -35,8 +36,8 @@ const RAW_WITH_CORRECTIONS = `
 
 const INSERT_CORRECTION = `
   INSERT INTO core_raw_corrections (user_id, correction_id, group_id, client, session_id, message_id,
-    raw_id, raw_digest, message_mac, content_mac, start_utf16, end_utf16, after_text, created_at_ms, amends, state)
-  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+    raw_id, raw_digest, message_mac, content_mac, start_utf16, end_utf16, after_text, created_at_ms, amends, state, version)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
   ON CONFLICT (user_id, correction_id) DO NOTHING RETURNING 1`;
 
 const UPSERT_APPLIED = `
@@ -152,7 +153,7 @@ export function createPostgresRawCorrectionStore({ lineageSecret } = {}) {
           version, applied } of plans) {
           const { correctionId, start, end, after, createdAtMs, amends, state } = step;
           const { rows } = await query(INSERT_CORRECTION, [owner, correctionId, groupId, client, sessionId, messageId,
-            rawId, rawDigest, messageMac, contentMac, start, end, after, createdAtMs, amends, state]);
+            rawId, rawDigest, messageMac, contentMac, start, end, after, createdAtMs, amends, state, version]);
           if (!rows.length) throw new CoreError("invalid_input");
           if (amends !== null) {
             await query("UPDATE core_raw_corrections SET state = 'amended' WHERE user_id = $1 AND correction_id = $2",
@@ -236,13 +237,13 @@ export function createPostgresRawCorrectionStore({ lineageSecret } = {}) {
       const size = correctionLimit(limit, 500);
       if (scope.namespace !== null) return { items: [], cursor: null };
       return runOperation(tx, async (query) => {
-        const continuation = start === null ? "" : "AND (c.created_at_ms, c.correction_id) > ($3, $4)";
-        const values = [tx.owner, size + 1, ...(start === null ? [] : [start.createdAtMs, start.correctionId])];
+        const continuation = start === null ? "" : "AND (c.version, c.correction_id) > ($3, $4)";
+        const values = [tx.owner, size + 1, ...(start === null ? [] : [start.version, start.correctionId])];
         const { rows } = await query(`
           SELECT ${STEP_COLUMNS}, c.raw_id AS "rawId",
             jsonb_build_object('client', c.client, 'sessionId', c.session_id, 'messageId', c.message_id) AS address
           FROM core_raw_corrections c WHERE c.user_id = $1 ${continuation}
-          ORDER BY c.created_at_ms, c.correction_id LIMIT $2`, values);
+          ORDER BY c.version, c.correction_id LIMIT $2`, values);
         const items = rows.slice(0, size).map(row => ({ ...row, createdAtMs: Number(row.createdAtMs) }));
         return { items, cursor: rows.length > size ? encodeCorrectionCursor(items[items.length - 1]) : null };
       });

@@ -91,7 +91,7 @@ export const RAW_CORRECTION_STORE_CASES = [
     }, "Write result");
     const row = await entry(f);
     equal(row, { address: rootAddress, rawId: root.rawId, rawDigest: await hash(original),
-      version: 1, applied, steps: [{ ...next, groupId: uuid(300) }] }, "Full address entry");
+      version: 1, applied, steps: [{ ...next, groupId: uuid(300), version: 1 }] }, "Full address entry");
     equal([...await read(f, (tx) => f.store.applied(tx, scope, [root.rawId]))],
       [[root.rawId, { ...applied, version: 1 }]], "Applied projection");
     equal(await read(f, (tx) => f.store.forAddresses(tx, scope, [missing, rootAddress, rootAddress])),
@@ -126,7 +126,7 @@ export const RAW_CORRECTION_STORE_CASES = [
     await write(f, [member(root, next, 2)]);
     const row = await entry(f);
     equal(row.steps.map(({ state }) => state), ["amended", "active", "active"], "Amended step and active steps");
-    equal(row.steps[2], { ...next, groupId: uuid(300) }, "Amendment fields");
+    equal(row.steps[2], { ...next, groupId: uuid(300), version: 3 }, "Amendment fields");
     equal([row.applied?.text, row.version], ["green gate, west path", 3], "Projection and history version");
     equal((await read(f, (tx) => f.store.applied(tx, scope, [root.rawId]))).get(root.rawId)?.version,
       3, "Applied projection version after three writes");
@@ -300,7 +300,7 @@ export const RAW_CORRECTION_STORE_CASES = [
     await rejects(() => record(f, uuid(2), "other-save", { text: "é".repeat(32 * 1024) }), "invalid_input");
     equal(await read(f, (tx) => f.store.bySaveId(tx, scope, "other-save")), null, "Invalid receipt was not recorded");
   }),
-  scenario(12, "pages history by time and id and counts only active rows", async (f) => {
+  scenario(12, "pages history by version and counts only active rows", async (f) => {
     const root = await seed(f);
     await write(f, [member(root, step(3, { createdAtMs: 2 }))]);
     await write(f, [member(root, step(2, { createdAtMs: 1, after: "green", amends: uuid(3) }), 1)]);
@@ -308,13 +308,14 @@ export const RAW_CORRECTION_STORE_CASES = [
     const page = await read(f, (tx) => f.store.exportPage(tx, scope, null, 2));
     check(page.cursor !== null, "First page supplies a continuation");
     equal(page.items, [
-      { ...step(1, { createdAtMs: 1, after: "red", amends: uuid(2), state: "withdrawn" }),
-        rawId: root.rawId, address: rootAddress, groupId: uuid(300) },
+      { ...step(3, { createdAtMs: 2, state: "amended" }),
+        rawId: root.rawId, address: rootAddress, groupId: uuid(300), version: 1 },
       { ...step(2, { createdAtMs: 1, after: "green", amends: uuid(3), state: "amended" }),
-        rawId: root.rawId, address: rootAddress, groupId: uuid(300) },
-    ], "First page contains both rows at the earlier timestamp in id order");
+        rawId: root.rawId, address: rootAddress, groupId: uuid(300), version: 2 },
+    ], "First page contains the earliest two versions in write order");
     const last = await read(f, (tx) => f.store.exportPage(tx, scope, page.cursor, 2));
-    equal([last.items.map(({ correctionId }) => correctionId), last.cursor], [[uuid(3)], null], "Final page");
+    equal([last.items, last.cursor], [[{ ...step(1, { createdAtMs: 1, after: "red", amends: uuid(2), state: "withdrawn" }),
+      rawId: root.rawId, address: rootAddress, groupId: uuid(300), version: 3 }], null], "Final page");
     const counts = () => read(f, (tx) => f.store.countBySessions(tx, scope, [copyAddress, rootAddress, rootAddress]));
     equal(await counts(), [0, 0, 0], "Amended and withdrawn rows are excluded");
     await write(f, [member(root, step(4), 3)]);

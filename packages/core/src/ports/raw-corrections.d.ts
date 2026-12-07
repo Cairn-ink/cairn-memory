@@ -28,6 +28,11 @@ export interface RawCorrectionStep {
   state: "active" | "amended" | "withdrawn";
 }
 
+export interface VersionedRawCorrectionStep extends RawCorrectionStep {
+  /** The per-message version produced by this write. */
+  version: number;
+}
+
 export interface RawCorrectionApplied {
   text: string;
   hash: string;
@@ -42,7 +47,7 @@ interface RawCorrectionVersion {
 interface RawCorrectionAddressEntry extends RawCorrectionVersion {
   address: RawCorrectionAddress;
   rawDigest: string;
-  steps: (RawCorrectionStep & { groupId: string })[];
+  steps: (VersionedRawCorrectionStep & { groupId: string })[];
 }
 
 export interface RawCorrectionWriteMember extends RawCorrectionMember {
@@ -50,7 +55,7 @@ export interface RawCorrectionWriteMember extends RawCorrectionMember {
   step: RawCorrectionStep;
 }
 
-export interface RawCorrectionExportItem extends RawCorrectionStep {
+export interface RawCorrectionExportItem extends VersionedRawCorrectionStep {
   groupId: string;
   address: RawCorrectionAddress;
   rawId: string;

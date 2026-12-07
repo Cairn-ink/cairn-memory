@@ -1,6 +1,6 @@
 import { CoreError } from "../errors.mjs";
 
-/** @import { RawCorrectionStep } from "../ports/raw-corrections.d.ts" */
+/** @import { RawCorrectionStep, VersionedRawCorrectionStep } from "../ports/raw-corrections.d.ts" */
 /** @typedef {Pick<RawCorrectionStep, "start" | "end" | "after">} Span */
 
 /** @param {string} text @param {number} offset */
@@ -37,11 +37,33 @@ export function rebuildAppliedText(original, activeSteps) {
 }
 
 /**
+ * Replays a prefix of one Raw message's correction history.
+ * @param {string} original @param {readonly VersionedRawCorrectionStep[]} steps @param {number} version
+ */
+export function appliedTextAtVersion(original, steps, version) {
+  if (!Number.isSafeInteger(version) || version < 0) throw new CoreError("invalid_input");
+  /** @type {Map<string, VersionedRawCorrectionStep>} */
+  const active = new Map();
+  let previous = 0;
+  for (const step of [...steps].sort((a, b) => a.version - b.version)) {
+    if (!Number.isSafeInteger(step.version) || step.version <= previous) throw new CoreError("invalid_input");
+    previous = step.version;
+    if (step.version > version) continue;
+
+    if (step.amends !== null) active.delete(step.amends);
+    // A row later marked amended was itself active when written.
+    if (step.state !== "withdrawn") active.set(step.correctionId, step);
+  }
+  return rebuildAppliedText(original, [...active.values()]);
+}
+
+/**
  * Validate a new history row and rebuild the projection it would produce.
- * @param {string} original @param {readonly RawCorrectionStep[]} current @param {RawCorrectionStep} step
+ * @param {string} original @param {readonly VersionedRawCorrectionStep[]} current @param {VersionedRawCorrectionStep} step
  * @returns {string | null}
  */
 export function applyCorrectionStep(original, current, step) {
+  if (step.version !== current.length + 1) throw new CoreError("invalid_input");
   validateSpan(original, step);
   const active = current.filter(row => row.state === "active");
   const restoresOriginal = step.after === original.slice(step.start, step.end);
