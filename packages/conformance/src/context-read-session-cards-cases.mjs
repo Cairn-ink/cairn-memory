@@ -468,9 +468,20 @@ export const CONTEXT_READ_SESSION_CARDS_CASES = [
         f.failNextRanking(code);
         const result = await f.read();
         check(!f.failurePending(), `${code}: the mixed ranking ran and failed`);
-        for (const part of /** @type {const} */ (["assembly", "diagnostics", "snapshot"])) {
+        for (const part of /** @type {const} */ (["assembly", "snapshot"])) {
           equal(result[part], control[part], `${code}: the ${part} equals the Memory-only read`);
         }
+        const { candidates } = control.diagnostics;
+        equal(result.diagnostics, {
+          ...control.diagnostics,
+          candidates: {
+            ...candidates,
+            coverage: { ...candidates.coverage, status: "partial" },
+            channels: { ...candidates.channels, lexical: {
+              ...candidates.channels.lexical, causes: [...candidates.channels.lexical.causes, "unavailable"],
+            } },
+          },
+        }, `${code}: only the ranking diagnostics change`);
       }
     },
   },
@@ -558,6 +569,9 @@ export const CONTEXT_READ_SESSION_CARDS_CASES = [
       equal(f.mixedFinds(), 1, "The stop happened inside the secondary find");
       equal(result.assembly, control.assembly, "The Memory pack survives untouched");
       equal(result.diagnostics.stops.deadline, true, "Diagnostics show the stop");
+      equal(result.diagnostics.candidates.coverage.status, control.diagnostics.candidates.coverage.status, "Coverage keeps its original status");
+      equal(result.diagnostics.candidates.channels.lexical.causes, control.diagnostics.candidates.channels.lexical.causes,
+        "The deadline adds no lexical cause");
     },
   },
   {
