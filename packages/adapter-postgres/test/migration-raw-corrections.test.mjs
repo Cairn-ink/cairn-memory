@@ -22,6 +22,7 @@ test("Raw correction migration installs its constraints and a valid PGroonga ind
     core_raw_applied_text_user_id_fkey: "f",
     core_raw_applied_text_version: "c",
     core_raw_corrections_pkey: "p",
+    core_raw_corrections_positive_version: "c",
     core_raw_corrections_proof_pair: "c",
     core_raw_corrections_range: "c",
     core_raw_corrections_receipt_pair: "c",
@@ -44,11 +45,13 @@ test("Raw correction migration installs its constraints and a valid PGroonga ind
     core_raw_corrections_pkey: key(tables[1], "user_id, correction_id"),
     core_raw_corrections_raw_idx: key(tables[1], "user_id, raw_id"),
     core_raw_corrections_save_idx: key(tables[1], "user_id, save_id", " WHERE (save_id IS NOT NULL)"),
+    core_raw_corrections_version_idx: key(tables[1], "user_id, raw_id, version"),
   };
   assert.deepEqual(indexes.map(({ relname }) => relname).sort(), Object.keys(indexDefs).sort());
   for (const { relname, indisvalid, indisunique, amname, definition } of indexes) {
     assert.equal(indisvalid, true, relname);
-    assert.equal(indisunique, relname.endsWith("_pkey") || relname.endsWith("_save_idx"), relname);
+    assert.equal(indisunique, relname.endsWith("_pkey") || relname.endsWith("_save_idx") ||
+      relname === "core_raw_corrections_version_idx", relname);
     assert.equal(amname, relname.endsWith("_search_idx") ? "pgroonga" : "btree", relname);
     assert.ok(definition.endsWith(indexDefs[relname]), definition);
   }
@@ -59,9 +62,9 @@ test("deleting an account cascades to its Raw correction history and applied tex
   await pool.query("INSERT INTO users (id) VALUES ('owner-a'), ('owner-b')");
   const corrections = await pool.query(`
     INSERT INTO core_raw_corrections (user_id, correction_id, group_id, client, session_id, message_id,
-      raw_id, raw_digest, start_utf16, end_utf16, after_text, created_at_ms, state)
+      raw_id, raw_digest, start_utf16, end_utf16, after_text, created_at_ms, state, version)
     SELECT id, '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002',
-      'client', 'session', 'message', 'raw', 'digest', 0, 1, 'replacement', 1, 'active' FROM users
+      'client', 'session', 'message', 'raw', 'digest', 0, 1, 'replacement', 1, 'active', 1 FROM users
   `);
   const applied = await pool.query(`
     INSERT INTO core_raw_applied_text (user_id, raw_id, client, session_id, message_id, applied_text, applied_hash, version)
