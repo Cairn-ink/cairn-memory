@@ -74,6 +74,14 @@ test('support command closure never opens SQLite or loads MCP SDK or core', () =
   }
 });
 
+// Functions that may write the stamp and descriptor. The lock is released when
+// its callback settles, so withFileLock(paths.lock)'s callback must itself await
+// every call to one. Each serve() drains its own writers before it returns.
+const lifetimeHolders = new Map([
+  ['adapters/mcp/local-daemon.mjs', new Set(['serve', 'reapEndpoint', 'cleanupTemps'])],
+  ['packaging/core-local/daemon-worker.mjs', new Set(['serve', 'reap'])],
+]);
+
 test('only lifetime-holder paths publish stamp and descriptor targets across tracked production', t => {
   const files = execFileSync('git', ['ls-files', '-z', 'adapters', 'core', 'packaging', 'packages', 'integrations'], { cwd: root, encoding: 'utf8' })
     .split('\0').filter(path => /\.(?:mjs|js)$/.test(path) && !/(?:^|\/)(?:test|tests|fixtures)\/|\.(?:test|spec)\./.test(path));
@@ -117,15 +125,31 @@ test('only lifetime-holder paths publish stamp and descriptor targets across tra
       changed = count !== endpointObjects.size + endpointTargets.size;
     }
     const ancestors = node => { const values = []; for (let parent = parents.get(node); parent; parent = parents.get(parent)) values.push(parent); return values; };
-    const inLifetime = node => ancestors(node).some(parent => parent.type === 'CallExpression' && parent.callee.name === 'withFileLock' &&
-      property(parent.arguments[0]) === 'lock' && parent.arguments[0].object.name === 'paths' &&
-      node.start >= parent.arguments[1].start && node.end <= parent.arguments[1].end);
-    const holderFunctions = new Set(['serve', 'reapEndpoint', 'cleanupTemps']);
+    const awaited = node => parents.get(node)?.type === 'AwaitExpression';
+    // The nearest enclosing function must be the lock callback: a nested function
+    // can run, or keep running, after the callback has settled.
+    const inLifetime = node => {
+      const callback = ancestors(node).find(parent => /Function/.test(parent.type)), lock = parents.get(callback);
+      return awaited(node) && lock?.type === 'CallExpression' && lock.callee.name === 'withFileLock' && lock.arguments[1] === callback &&
+        property(lock.arguments[0]) === 'lock' && lock.arguments[0].object.name === 'paths';
+    };
+    // serve() joins startupTask on every exit, so its body may await cleanupTemps.
+    const inStartupTask = node => {
+      const around = ancestors(node), task = around.find(parent => /Function/.test(parent.type)), call = parents.get(task), assign = parents.get(call);
+      return awaited(node) && call?.type === 'CallExpression' && call.callee === task && assign?.type === 'AssignmentExpression' &&
+        assign.right === call && assign.left.name === 'startupTask' &&
+        around.filter(parent => /Function/.test(parent.type))[1]?.id?.name === 'serve';
+    };
+    const holderFunctions = lifetimeHolders.get(path);
     for (const node of nodes) {
+      if (node.type === 'Identifier' && holderFunctions?.has(node.name)) {
+        const parent = parents.get(node);
+        assert.ok(parent.type === 'FunctionDeclaration' && parent.id === node || parent.type === 'CallExpression' && parent.callee === node,
+          'holder may only be declared or called by name: ' + node.name);
+      }
       if (node.type !== 'CallExpression') continue;
-      if (path === 'adapters/mcp/local-daemon.mjs' && holderFunctions.has(node.callee.name)) {
-        const inServe = ancestors(node).some(parent => parent.type === 'FunctionDeclaration' && parent.id.name === 'serve');
-        assert.ok(inLifetime(node) || node.callee.name === 'cleanupTemps' && inServe, 'holder entry must remain inside lifetime: ' + node.callee.name);
+      if (holderFunctions?.has(node.callee.name)) {
+        assert.ok(inLifetime(node) || node.callee.name === 'cleanupTemps' && inStartupTask(node), 'holder entry must remain inside lifetime: ' + node.callee.name);
       }
       const value = imported(node.callee);
       if (!value) continue;
@@ -134,8 +158,8 @@ test('only lifetime-holder paths publish stamp and descriptor targets across tra
       const fsWriter = /^(?:node:)?fs(?:\/promises)?$/.test(source) &&
         ['writeFile','appendFile','write','rename','link','open','unlink','rm'].includes(name) && node.arguments.some(isTarget);
       if (!privateWriter && !fsWriter) continue;
-      const insideHolder = path === 'adapters/mcp/local-daemon.mjs' && ancestors(node).some(parent => parent.type === 'FunctionDeclaration' && holderFunctions.has(parent.id.name));
-      if (!insideHolder && !(path === 'adapters/mcp/local-daemon.mjs' && inLifetime(node))) violations.push(path + ':' + (readFileSync(resolve(root, path), 'utf8').slice(0, node.start).split('\n').length));
+      const insideHolder = holderFunctions && ancestors(node).some(parent => parent.type === 'FunctionDeclaration' && holderFunctions.has(parent.id.name));
+      if (!insideHolder && !(holderFunctions && inLifetime(node))) violations.push(path + ':' + (readFileSync(resolve(root, path), 'utf8').slice(0, node.start).split('\n').length));
     }
   }
   assert.deepEqual(violations, [], 'endpoint writer outside lifetime holder');

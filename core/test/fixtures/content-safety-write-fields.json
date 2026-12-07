@@ -972,7 +972,7 @@
   "integrations/client/raw/local-worker.mjs": {
     "key:wireSessionId": 1,
     "literal:config_invalid": 2,
-    "literal:state_invalid": 4,
+    "literal:state_invalid": 5,
     "literal:store_invalid": 1
   },
   "integrations/client/raw/local-worker-input.mjs": {
@@ -986,7 +986,7 @@
     "key:messageId": 1,
     "key:projectId": 4,
     "key:sessionId": 1,
-    "literal:state_invalid": 3
+    "literal:state_invalid": 4
   },
   "integrations/client/raw/local-worker-source.mjs": {
     "key:sessionId": 2,
