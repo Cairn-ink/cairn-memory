@@ -741,7 +741,13 @@ export interface MemoryService {
     Promise<ReadContextResult<ContextCompactAssemblyItem, ContextCompactV2ItemDetails>>;
   readContext?(readSet: ContextReadSet, input: ReadContextInput, options?: CallOptions): Promise<ReadContextResult>;
   inspect?(scope: Scope, input: InspectListInput | InspectItemInput, options?: CallOptions): Promise<InspectListResult | InspectItemResult>;
-  enqueueCapture(scope: Scope, capture: { client: string; sessionId: string; eventId: string; messages: CaptureMessage[] }): Promise<{ status: "accepted" | "duplicate" | "paused" | "blocked" }>;
+  /**
+   * Pass one signal to `enqueueCapture` and `runCapture` to limit a whole save. An abort answers `model_cancelled`
+   * and stores no memory or Raw. A transaction that has passed its last check is awaited and reported as it ended.
+   * After an `AbortSignal.timeout` the capture can be run again. Any other abort reason closes a claimed capture.
+   */
+  enqueueCapture(scope: Scope, capture: { client: string; sessionId: string; eventId: string; messages: CaptureMessage[] },
+    options?: { signal?: AbortSignal }): Promise<{ status: "accepted" | "duplicate" | "paused" | "blocked" }>;
   /** Procedural and relation options require their corresponding storage ports. */
   save(scope: Scope, text: string, source: SourceRef, kind?: MemoryKind, options?: SaveOptions): Promise<
     { status: "saved" | "duplicate"; item: MemoryRow; indexRevision?: number;

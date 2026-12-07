@@ -5,7 +5,7 @@ import { decideWrite, planConflictInsert, planCorrect, planDuplicateMerge, planS
 import { addDigest, allDigests, coreDigest, coreFingerprintLabels, fingerprintMemoryPassages, legacyExactMac, passageShingles, textVariants, unkeyedForgetDigests } from "../privacy/fingerprint.mjs";
 import { legacyPassageMatcher } from "../privacy/legacy-passages.mjs";
 import { collectRedactedSecretValues, PRIVACY_REDACTION_VERSIONS, redactCore, redactHostedCurrent, redactV1 } from "../privacy/redact.mjs";
-import { cleanContent, normalizeForHash, prepareCoreText, receiptExcerpt, prepareMemoryText } from "../privacy/text.mjs";
+import { cleanContent, normalizeForHash, prepareCoreText, receiptExcerpt } from "../privacy/text.mjs";
 import { blocksSavePassages, withholdsAnyPassage, withSaveVisibility } from "../privacy/withholds.mjs";
 import { redactAmendmentText } from "../routing/redaction.mjs";
 import { factIncarnationBody, validateSuppressionFact } from "../suppression-fact.mjs";
@@ -98,20 +98,6 @@ export async function prepareWriteText(raw, text, key, sha256Hex, digesters) {
   const retained = passages[0].digests.filter(digest => digest.label !== undefined);
   if (retained.length) query.digests = [...(query.digests ?? []), ...retained];
   return { query, passages };
-}
-
-/** Prepare both spellings for suppression. Only masked aliases identify the new write.
- * @param {string} raw @param {string} text @param {FingerprintKey | null} key
- * @param {(text: string) => Promise<string>} sha256Hex @param {readonly RetainedDigester[]} [digesters]
- */
-export async function prepareMaskedWrite(raw, text, key, sha256Hex, digesters) {
-  const original = prepareCoreText(raw);
-  if (text === original) return { ...await prepareWriteText(raw, text, key, sha256Hex, digesters), before: null };
-  const [masked, before] = await Promise.all([
-    prepareWriteText(text, text, key, sha256Hex, digesters),
-    prepareWriteText(raw, original, key, sha256Hex, digesters),
-  ]);
-  return { query: masked.query, before: before.query, passages: [...before.passages, ...masked.passages] };
 }
 
 /** @param {TextDigest[]} digests @param {MemoryRow} row */
@@ -307,10 +293,10 @@ export function writeEmbedding({ storage: { keys, capabilities }, embedder, gate
 }
 
 /** @param {SuppressionStore} suppressions @param {Tx} tx @param {Scope} scope @param {SourceRef} source
- * @param {string} raw @param {string} text @param {PassageFingerprint[]} passages @param {FingerprintKey | null} key
+ * @param {string} raw @param {PassageFingerprint[]} passages @param {FingerprintKey | null} key
  * @param {TextFact["sourceMemory"]} [edit]
  */
-async function withheld(suppressions, tx, scope, source, raw, text, passages, key, edit) {
+async function withheld(suppressions, tx, scope, source, raw, passages, key, edit) {
   const snapshot = await writeSnapshot(suppressions, tx, scope, source, { passages });
   if (snapshot.blockedSession || snapshot.blockedMessages.length) return true;
   const passagesInSnapshot = snapshot.passages.map(({ fact }) => fact);
@@ -323,8 +309,7 @@ async function withheld(suppressions, tx, scope, source, raw, text, passages, ke
   }
   const facts = scopedPassageFacts(scope, passagesInSnapshot);
   // The explicit-save shingle exemption does not apply to legacy SHA passages.
-  const legacyWithholds = legacyPassageMatcher(scope, passagesInSnapshot);
-  return facts === null || legacyWithholds?.(raw) || (raw !== text && legacyWithholds?.(text)) ||
+  return facts === null || legacyPassageMatcher(scope, passagesInSnapshot)?.(raw) ||
     blocksSavePassages(tx, passages, facts, key, edit);
 }
 
@@ -379,7 +364,7 @@ export function writeMethods(deps) {
     return uow.run(scope.owner, { readOnly: true }, withSaveVisibility(key, async tx => {
       const row = await scopedRow(memories, scope, id, tx);
       if (row === null || row.revision !== revision || !await visible(scope, id, tx)) return null;
-      return { ...row, text: prepareMemoryText(row.text) };
+      return { ...row, text: prepareCoreText(row.text) };
     }));
   }
 
@@ -427,7 +412,7 @@ export function writeMethods(deps) {
       if (procedural !== undefined && (capabilities.proceduralTags !== true || !proceduralTags)) {
         throw new CoreError("capability_unavailable");
       }
-      const text = prepareMemoryText(raw);
+      const text = prepareCoreText(raw);
       const receipts = explicitReceipts(options?.receipt, text);
       if (options?.receipt !== undefined && receipts[0]?.role !== "user") return invalid();
       let spans;
@@ -481,7 +466,7 @@ export function writeMethods(deps) {
       if (!text) return invalid();
       const key = await keys?.userKey?.(owner) ?? null;
       const digesters = await keys?.retainedDigesters?.(owner);
-      const { query, passages, before } = await prepareMaskedWrite(raw, text, key, sha256Hex, digesters);
+      const { query, passages } = await prepareWriteText(raw, text, key, sha256Hex, digesters);
       const embedding = embedder === null ? null : await embed(owner, text, key);
       if (embedding) query.embedding = embedding.vector;
       const tag = spans && { spans, digest: await sha256Hex(receipts[0].excerpt) };
@@ -527,11 +512,7 @@ export function writeMethods(deps) {
           if (replaces) previous = rows[0];
         }
         if ((receipts.length && await withheldReceipt(tx, scope, receipts[0])) ||
-            await withheld(suppressions, tx, scope, source, raw, text, passages, key)) return suppressed(tx);
-        if (before) {
-          const beforePolicy = await memories.readWritePolicy(tx, scope, [before], source, mode);
-          if (decide(beforePolicy, false).status === "suppressed") return suppressed(tx);
-        }
+            await withheld(suppressions, tx, scope, source, raw, passages, key)) return suppressed(tx);
         const policy = targets.length
           ? await memories.readWritePolicy(tx, scope, [query], source, mode)
           : await memories.readWritePolicy(tx, scope, [query], source, mode, undefined, { approximateNear: true });
@@ -650,7 +631,7 @@ export function writeMethods(deps) {
       const { state: initialState, previous } = preflight;
 
       await gate.assertOpen(owner, "pre-send");
-      const text = prepareMemoryText(raw);
+      const text = prepareCoreText(raw);
       if (!text) throw new CoreError("invalid_text");
       const receipts = options?.receipt ? explicitReceipts(options.receipt, text) : null;
       const key = await keys?.userKey?.(owner) ?? null;
@@ -658,7 +639,7 @@ export function writeMethods(deps) {
         throw new CoreError("fingerprint_unavailable");
       }
       const digesters = await keys?.retainedDigesters?.(owner);
-      const { query, passages, before } = await prepareMaskedWrite(raw, text, key, sha256Hex, digesters);
+      const { query, passages } = await prepareWriteText(raw, text, key, sha256Hex, digesters);
       const unchanged = sameText(previous, query, text);
       const kindOverride = !unchanged && options?.kind !== undefined ? memoryKindOf(options.kind) : undefined;
       const embedding = unchanged || (embedder === null && capabilities.embeddingRequiredOnInsert !== true)
@@ -690,13 +671,8 @@ export function writeMethods(deps) {
             throw new CoreError("fingerprint_key_mismatch");
           }
           if ((receipts?.length && await withheldReceipt(tx, scope, receipts[0])) ||
-              await withheld(suppressions, tx, scope, source, raw, text, passages, key, { id, createdAtMs: current.createdAtMs })) {
+              await withheld(suppressions, tx, scope, source, raw, passages, key, { id, createdAtMs: current.createdAtMs })) {
             return /** @type {const} */ ({ status: "suppressed" });
-          }
-          if (before) {
-            const beforePolicy = await memories.readWritePolicy(tx, scope, [before], source, "full", id);
-            const beforeDecision = decide(beforePolicy, false, id);
-            if (beforeDecision.status === "suppressed") return beforeDecision;
           }
           const policy = await memories.readWritePolicy(tx, scope, [query], source, "full", id);
           const decision = decide(policy, false, id);
