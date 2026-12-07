@@ -155,7 +155,13 @@ export function createCardRawSourceChecks({ findVisibleSource, sourceLineageVisi
     const row = await findVisibleSource(state, scope, source);
     return !!row && !markersWithhold(state, scope, row) && await lineageVisible(state, scope, row);
   }
-  return { sourceVisible, lineageVisible };
+
+  /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source */
+  async function sentenceSourceMarked(state, scope, source) {
+    const row = await findVisibleSource(state, scope, source);
+    return !!row && markersWithhold(state, scope, row);
+  }
+  return { sourceVisible, lineageVisible, sentenceSourceMarked };
 }
 
 /** @param {ReturnType<typeof import("./unit-of-work.mjs").createUnitOfWork>} work
@@ -172,7 +178,7 @@ export function withContextRawRead({ port }, { findVisibleSource, sourceLineageV
     async documentCardAmendmentSource(tx, readSet, scope, { sourceMessage, quote }) {
       if (scope.owner !== readSet.owner || !readSet.namespaces.includes(scope.namespace)) return null;
       return port(tx, scope, false, state => amendmentSource(state, scope, sourceMessage, quote,
-        row => amendmentLineage(state, scope, row)));
+        async row => !markersWithhold(state, scope, row) && await amendmentLineage(state, scope, row)));
     },
   } : store;
   if (!rawEnabled) return context;

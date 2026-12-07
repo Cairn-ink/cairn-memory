@@ -98,6 +98,20 @@ export async function setupCardProofRootMarkers(t, open, { receiptFromSibling = 
   }
   const expectCard = await putCard(forkScope, fork);
 
+  async function putManualCard(id, body, source) {
+    const card = { id, scope: rootScope, origin: "manual", title: "Ridge notes", body, date: null,
+      contentHash: digest(body), sourceMessage: null, sourceMemories: [],
+      sentences: source ? [{ start: 0, end: body.length, source }] : [], stale: [] };
+    assert.equal((await write(rootScope, tx => storage.documentCards.put(tx, rootScope, card))).status, "inserted");
+  }
+
+  async function amendCard(id, quote) {
+    const result = await write(rootScope, tx => storage.documentCards.amend(tx, rootScope, id, {
+      amendmentId: "route-update", date: "2025-05-01", sentence: quote, quote, sourceMessage: root,
+    }));
+    assert.equal(result.status, "inserted");
+  }
+
   async function forkMemory() {
     const text = "A telescope is installed in the west dome.";
     const { id, revision } = await write(forkScope, tx => storage.memories.insert(tx, forkScope, content(text),
@@ -115,7 +129,8 @@ export async function setupCardProofRootMarkers(t, open, { receiptFromSibling = 
   }
 
   return { memory, captureRoot, conflict, replace, expectRoot, expectCard, forkMemory,
-    rootScope, root, rootReceipt: receipt(root), putRootCard: () => putCard(rootScope, root) };
+    rootScope, root, rootReceipt: receipt(root), putRootCard: () => putCard(rootScope, root),
+    api, archive, putManualCard, amendCard };
 }
 
 export function cardProofRootMarkerCases(test, open, { memoryReceiptCase = true } = {}) {
@@ -165,6 +180,51 @@ export function cardProofRootMarkerCases(test, open, { memoryReceiptCase = true 
     await f.expectRoot(other, ["card-conflict", "card-receipt-withdrawn"], 0);
     await f.expectRoot(rootScope, [], 1);
     await f.expectCard(true);
+  });
+
+  test("a withdrawn direct amendment source removes its quote from Context Read", async t => {
+    const f = await setupCardProofRootMarkers(t, open);
+    const id = "ridge-card", quote = "The shutters open at dusk.";
+    await f.putManualCard(id, "The ridge trail follows the river.");
+    await f.amendCard(id, quote);
+    const read = async () => {
+      const { assembly } = await f.api.readContext({ ...readSet, namespaces: [rootScope.namespace] },
+        { query: "ridge", types: ["card"], intent: "current" });
+      assert.deepEqual(assembly.items.map(({ ref }) => ref.id), [id]);
+      return assembly.items.flatMap(item => item.sources ?? []).map(({ excerpt }) => excerpt);
+    };
+
+    assert.deepEqual(await read(), [quote]);
+    await f.replace(rootScope, f.memory, "The maintenance log was revised.", []);
+    await f.expectRoot(rootScope, ["card-receipt-withdrawn"], 0);
+    assert.deepEqual(await read(), []);
+  });
+
+  test("a withdrawn sentence source withholds a manual card from public reads", async t => {
+    const f = await setupCardProofRootMarkers(t, open);
+    const id = "bound-card";
+    await f.putManualCard(id, "The shutters open at dusk.", root);
+    assert.equal((await f.api.readCard(rootScope, id)).status, "found");
+
+    await f.replace(rootScope, f.memory, "The maintenance log was revised.", []);
+    await f.expectRoot(rootScope, ["card-receipt-withdrawn"], 0);
+    assert.equal((await f.api.readCard(rootScope, id)).status, "not_found");
+  });
+
+  test("an unmarked sentence source leaves a manual card visible after an unrelated withdrawal", async t => {
+    const f = await setupCardProofRootMarkers(t, open);
+    const id = "unmarked-card";
+    const message = { ...turn, id: "ridge", content: "The ridge trail follows the river." };
+    const source = { ...root, messageId: message.id };
+    assert.deepEqual(await f.archive(rootScope, source, "ridge-turn", message), { archived: 1 });
+    await f.putManualCard(id, message.content, source);
+    assert.equal((await f.api.readCard(rootScope, id)).status, "found");
+
+    await f.replace(rootScope, f.memory, "The maintenance log was revised.", []);
+    await f.expectRoot(rootScope, ["card-receipt-withdrawn"], 0);
+    const result = await f.api.readCard(rootScope, id);
+    assert.equal(result.status, "found");
+    assert.equal(result.card.body, message.content);
   });
 }
 
