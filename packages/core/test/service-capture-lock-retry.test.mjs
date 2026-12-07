@@ -490,6 +490,31 @@ test("a transport timer that fired before the host aborted reports model_timeout
   assert.equal(callsOf(f, "capture.finish").length, 0);
 });
 
+test("a transport timer that came due while the send-time refresh waited reports model_timeout", { timeout: 5_000 }, async () => {
+  const f = fixture({ deadlines: { extract: 10_000 } });
+  await f.admit();
+  let runsAfterPreSend;
+  f.hooks.gate = phase => {
+    if (phase !== "pre-send") return;
+    f.advance(9_950);
+    runsAfterPreSend = 0;
+    // The first run checks the send generation; the second is the send-time refresh.
+    f.hooks.beforeRun = async () => {
+      if (++runsAfterPreSend < 2) return;
+      f.hooks.beforeRun = undefined;
+      await new Promise(resolve => setTimeout(resolve, 200));
+    };
+  };
+  const assertOpen = f.deps.gate.assertOpen;
+  f.deps.gate.assertOpen = async (owner, phase) => {
+    if (phase === "dispatch") throw new CoreError("capability_unavailable");
+    return assertOpen(owner, phase);
+  };
+  assert.deepEqual(await f.run(), { status: "failed", code: "model_timeout" });
+  assert.equal(runsAfterPreSend, 2);
+  assert.equal(callsOf(f, "model.call").length, 0);
+});
+
 for (const modelTime of [4_999, 5_000]) {
   test(`capture excludes retry wait and charges ${modelTime} ms spent on the model`, async () => {
     const f = fixture({ deadlines: { extract: 10_000 } });
