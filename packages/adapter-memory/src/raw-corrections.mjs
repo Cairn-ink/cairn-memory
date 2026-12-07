@@ -1,7 +1,7 @@
 import { compareUtf8, CoreError } from "@cairn-ink/core";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import {
-  compareCorrections, copyCorrectionMembers, correctionAddress, correctionBatch, correctionLimit, correctionSession,
+  compareCorrectionExportKeys, copyCorrectionMembers, correctionAddress, correctionBatch, correctionLimit, correctionSession,
   correctionText, correctionUuid, decodeCorrectionCursor, encodeCorrectionCursor, planCorrection, serializeCorrectionReceipt,
 } from "../../core/src/raw-corrections/storage.mjs";
 
@@ -24,8 +24,8 @@ function rawAddress({ client, sessionId, messageId }) {
 }
 
 /** @param {Row} row */
-function stepFields({ correctionId, groupId, start, end, after, createdAtMs, amends, state }) {
-  return { correctionId, groupId, start, end, after, createdAtMs, amends, state };
+function stepFields({ correctionId, groupId, start, end, after, createdAtMs, amends, state, version }) {
+  return { correctionId, groupId, start, end, after, createdAtMs, amends, state, version };
 }
 
 /** @param {import("./unit-of-work.mjs").Work["port"]} port
@@ -71,7 +71,7 @@ export function createMemoryRawCorrectionStore(port, captureProofs) {
           const raw = findRaw(state, scope, address);
           if (!raw) return null;
           const rawId = raw.ref.id;
-          const steps = (byRaw.get(rawId) ?? []).map(stepFields).sort(compareCorrections);
+          const steps = (byRaw.get(rawId) ?? []).map(stepFields).sort((a, b) => a.version - b.version);
           const projection = applied.get(rawId);
           return { address, rawId, rawDigest: await sha256Hex(raw.content), version: steps.length,
             applied: projection ? { text: projection.text, hash: projection.hash } : null, steps };
@@ -202,8 +202,8 @@ export function createMemoryRawCorrectionStore(port, captureProofs) {
       const { namespace } = scope;
       return port.read(tx, scope, (getState) => {
         const page = [...getState().rawCorrections.rows.values()]
-          .filter(row => row.namespace === namespace && (start === null || compareCorrections(row, start) > 0))
-          .sort(compareCorrections).slice(0, size + 1);
+          .filter(row => row.namespace === namespace && (start === null || compareCorrectionExportKeys(row, start) > 0))
+          .sort(compareCorrectionExportKeys).slice(0, size + 1);
         const items = page.slice(0, size).map(row => ({ ...stepFields(row), address: { ...row.address }, rawId: row.rawId }));
         return { items, cursor: page.length > size ? encodeCorrectionCursor(items[items.length - 1]) : null };
       });

@@ -3,7 +3,7 @@ import { sha256Hex } from "../privacy/fingerprint.mjs";
 import { compareUtf8 } from "../utf8.mjs";
 import { applyCorrectionStep } from "./applied.mjs";
 
-/** @import { RawCorrectionAddress, RawCorrectionStep, RawCorrectionWriteMember } from "../ports/raw-corrections.d.ts" */
+/** @import { RawCorrectionAddress, RawCorrectionWriteMember, VersionedRawCorrectionStep } from "../ports/raw-corrections.d.ts" */
 
 const encoder = new TextEncoder();
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -62,7 +62,7 @@ export function copyCorrectionMembers(members) {
   }));
 }
 
-/** @param {RawCorrectionWriteMember} member @param {string} original @param {readonly RawCorrectionStep[]} current */
+/** @param {RawCorrectionWriteMember} member @param {string} original @param {readonly VersionedRawCorrectionStep[]} current */
 export async function planCorrection(member, original, current) {
   const { messageMac, contentMac } = member;
   if ((messageMac === null) !== (contentMac === null)) throw new CoreError("invalid_input");
@@ -70,20 +70,21 @@ export async function planCorrection(member, original, current) {
   if (contentMac !== null) correctionText(contentMac);
   const { start, end, after, createdAtMs, state, amends, correctionId } = member.step;
   if (!Number.isSafeInteger(createdAtMs)) throw new CoreError("invalid_input");
-  /** @type {RawCorrectionStep} */
+  const version = current.length + 1;
+  /** @type {VersionedRawCorrectionStep} */
   const step = {
     correctionId: correctionUuid(correctionId), start, end, after: correctionText(after), createdAtMs,
-    state, amends: amends === null ? null : correctionUuid(amends),
+    state, amends: amends === null ? null : correctionUuid(amends), version,
   };
   const text = applyCorrectionStep(original, current, step);
-  return { ...member, step, version: current.length + 1,
+  return { ...member, step, version,
     applied: text === null ? null : { text, hash: await sha256Hex(text) } };
 }
 
-/** @typedef {Pick<RawCorrectionStep, "createdAtMs" | "correctionId">} SortKey */
-/** @param {SortKey} a @param {SortKey} b */
-export function compareCorrections(a, b) {
-  return a.createdAtMs - b.createdAtMs || compareUtf8(a.correctionId, b.correctionId);
+/** @typedef {Pick<VersionedRawCorrectionStep, "version" | "correctionId">} ExportKey */
+/** @param {ExportKey} a @param {ExportKey} b */
+export function compareCorrectionExportKeys(a, b) {
+  return a.version - b.version || compareUtf8(a.correctionId, b.correctionId);
 }
 
 /** @param {unknown} receipt */
@@ -101,22 +102,22 @@ export function serializeCorrectionReceipt(receipt) {
   }
 }
 
-/** @param {SortKey} item */
-export function encodeCorrectionCursor({ createdAtMs, correctionId }) {
-  return btoa(JSON.stringify([createdAtMs, correctionId]));
+/** @param {ExportKey} item */
+export function encodeCorrectionCursor({ version, correctionId }) {
+  return btoa(JSON.stringify(["version", version, correctionId]));
 }
 
 /** @param {string | null} cursor */
 export function decodeCorrectionCursor(cursor) {
   if (cursor === null) return null;
   try {
-    if (typeof cursor !== "string" || cursor.length > 80) throw new CoreError("invalid_cursor");
-    const [createdAtMs, id] = JSON.parse(atob(cursor));
+    if (typeof cursor !== "string" || cursor.length > 96) throw new CoreError("invalid_cursor");
+    const [, version, id] = JSON.parse(atob(cursor));
     const correctionId = correctionUuid(id);
-    if (!Number.isSafeInteger(createdAtMs) || encodeCorrectionCursor({ createdAtMs, correctionId }) !== cursor) {
+    if (!Number.isSafeInteger(version) || version < 1 || encodeCorrectionCursor({ version, correctionId }) !== cursor) {
       throw new CoreError("invalid_cursor");
     }
-    return { createdAtMs: /** @type {number} */ (createdAtMs), correctionId };
+    return { version: /** @type {number} */ (version), correctionId };
   } catch {
     throw new CoreError("invalid_cursor");
   }
