@@ -37,6 +37,7 @@
     "./host-forget-raw": "./src/host-forget-raw.mjs",
     "./host-write-hooks": "./src/host-write-hooks-cases.mjs",
     "./raw-import-controls": "./src/raw-import-controls-case.mjs",
+    "./receipt-role": "./src/receipt-role-cases.mjs",
     "./node-test": { "types": "./src/node-test.d.mts", "default": "./src/node-test.mjs" }
   },
   "files": ["src"],

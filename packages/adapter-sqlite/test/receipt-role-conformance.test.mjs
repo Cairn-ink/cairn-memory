@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runCase } from "@cairn-ink/conformance";
-import { RECEIPT_ROLE_CASES } from "../../conformance/src/receipt-role-cases.mjs";
+import { RECEIPT_ROLE_CASES, runCase } from "@cairn-ink/conformance";
 import { openSqliteAdapter } from "../src/index.mjs";
 import { scratch, seedFact } from "./storage-fixtures.mjs";
 

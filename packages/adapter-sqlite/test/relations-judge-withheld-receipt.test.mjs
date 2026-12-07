@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { captureReceiptRoleFixture } from "../../conformance/src/receipt-role-cases.mjs";
+import { captureReceiptRoleFixture } from "@cairn-ink/conformance/receipt-role";
 import { openSqliteAdapter } from "../src/index.mjs";
 import { scratch } from "./storage-fixtures.mjs";
 

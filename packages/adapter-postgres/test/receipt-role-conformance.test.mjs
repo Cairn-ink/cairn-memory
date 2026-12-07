@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { runCase } from "@cairn-ink/conformance";
-import { RECEIPT_ROLE_CASES } from "../../conformance/src/receipt-role-cases.mjs";
+import { RECEIPT_ROLE_CASES, runCase } from "@cairn-ink/conformance";
 import { capabilities } from "../../core/src/index.mjs";
 import {
   createPostgresCapturePorts, createPostgresConflictEdgeStore, createPostgresMemoryCandidates,
