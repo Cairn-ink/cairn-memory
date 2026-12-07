@@ -123,7 +123,7 @@ export function rawCorrectionReads(storage) {
       return uow.run(scope.owner, { readOnly: true }, async tx => {
         const totals = new Map(requested.map(session => [sessionKey(session), 0]));
         const candidates = await rawCorrections.countBySessions(tx, scope, requested);
-        if (candidates.some(Boolean)) {
+        if (candidates.some(candidate => candidate)) {
           let cursor = null;
           const seen = new Set();
           do {
