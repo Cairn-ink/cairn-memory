@@ -448,7 +448,7 @@ export async function main(argv, {
     // Unexpected exceptions may embed secret-bearing child data: do not log them.
     if (error.language) t = translator(error.language);
     if (signal.aborted) error = new AuthError('interrupted');
-    const writeError = error.key === 'local_sqlite_v10_foreign_fence' ? write.literal : write;
+    const writeError = error.key === 'local_sqlite_upgrade_foreign_fence' ? write.literal : write;
     writeError(error instanceof SetupError ? t(error.key, {...error.params,
       client:error.params.client === 'claude'?'Claude Code':error.params.client === 'codex'?'Codex':error.params.client}) : t('setup_failed'));
     if (progress.localOperation || (error instanceof SetupError && (/^(?:local_|claude_mcp_|codex_mcp_|lock_retry$)/u.test(error.key) || error.params.local))) {
@@ -461,7 +461,7 @@ export async function main(argv, {
       if (error.key === 'local_cutover_pending') write.literal('npx @cairn-ink/memory local-cutover --confirm');
       if (error.key === 'local_cutover_interrupted') write.literal('npx @cairn-ink/memory setup --local');
       if (['local_cutover_pending', 'local_cutover_interrupted'].includes(error.key)) write.literal('npx @cairn-ink/memory local-cutover --abort');
-      const recoveryOnly = ['local_lock_stale', 'lock_retry', 'codex_lock', 'codex_lock_stale', 'codex_lock_empty', 'local_recovery_required', 'local_cutover_pending', 'local_cutover_interrupted', 'local_root_invalid', 'local_option_invalid', 'local_sqlite_v10_foreign_fence'];
+      const recoveryOnly = ['local_lock_stale', 'lock_retry', 'codex_lock', 'codex_lock_stale', 'codex_lock_empty', 'local_recovery_required', 'local_cutover_pending', 'local_cutover_interrupted', 'local_root_invalid', 'local_option_invalid', 'local_sqlite_upgrade_foreign_fence'];
       if (progress.localAction === 'uninstall') {
         write(t('local_data_kept')); write.literal(progress.localUninstallCommand);
       } else if (/mcp_/u.test(error.key ?? '') || (progress.localOperation && !recoveryOnly.includes(error.key))) writeLocalResume(write, t);

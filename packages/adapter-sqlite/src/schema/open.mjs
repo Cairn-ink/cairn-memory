@@ -36,12 +36,29 @@ function readStoreIdentity(db) {
   return { storeId: identity.store_id, sessionHashKey: identity.session_hash_key };
 }
 
+/** @param {Reader} db */
+export function readSupportedStoreVersion(db) {
+  const app = db.prepare("PRAGMA application_id").get()?.application_id;
+  const version = db.prepare("PRAGMA user_version").get()?.user_version;
+  if (app === SQLITE_APPLICATION_ID && typeof version === "number" && version > SQLITE_PHYSICAL_VERSION) {
+    if (db.prepare("PRAGMA encoding").get()?.encoding !== "UTF-8") throw new CoreError("storage_error");
+    // Future layouts keep the store identity even when their tables change.
+    try { readStoreIdentity(db); }
+    catch (error) {
+      // SQLITE_ERROR here means the identity table or one of its columns is missing.
+      if (/** @type {{ errcode?: unknown }} */ (error)?.errcode === 1) throw new CoreError("storage_error");
+      throw error;
+    }
+    throw new CoreError("store_newer_than_runtime");
+  }
+  return { app, version };
+}
+
 /** Return the identity for an attested store, or null for an empty store.
  * @param {Reader} db
  */
 export function classifyStore(db) {
-  const app = db.prepare("PRAGMA application_id").get()?.application_id;
-  const version = db.prepare("PRAGMA user_version").get()?.user_version;
+  const { app, version } = readSupportedStoreVersion(db);
   if (db.prepare("PRAGMA encoding").get()?.encoding !== "UTF-8") throw new CoreError("storage_error");
   if (app === 0 && version === 0 && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) return null;
   if (app !== SQLITE_APPLICATION_ID || (version !== SQLITE_PHYSICAL_VERSION && version !== cardVectorVersion && version !== vectorlessVersion)) {
