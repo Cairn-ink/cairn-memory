@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-87f046b19504093c96511ddfade4fe2ba9ba3eccd58b8531eed6216bce0d25d6",
+  "engineId": "core-local-v1-a6475bc44652e42c4686725ad8f463880c2db5f54ab56cb2d70ba6afd9676689",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 2993426,
-    "sha256": "e1afcd76def24db707a884616849d3944886b7d4f6de608aaaab6e5a9c9f1712"
+    "bytes": 2993468,
+    "sha256": "1e6378dab4b38c833bc776efb7e27927fc9c20aef3002f918133a84d1a58a308"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -91,7 +91,7 @@
     "packages/adapter-sqlite/src/topics.mjs": "b715eb8aaf77fe79ee3d794609bc451a91e5951a7497f1a915a15d6c3cc19534",
     "packages/adapter-sqlite/src/uow.mjs": "1c4c49ca004e4d2feb7dd82c3126f7e14e74b2b5b4a8f061d15fefd34e6f4eee",
     "packages/core/package.json": "6c4003fb89631be2c61b2dfe26699ca9f653116ab59c1d062dd1979b914741b1",
-    "packages/core/src/capabilities.mjs": "44837ac9b939d44f44bc4aeca7a8bb5c37a0bbeac52e4261625803c3015c52c6",
+    "packages/core/src/capabilities.mjs": "c66bbfff906d44b5d931c8b4fa9060d5c86624cddfb1b48fba7cc65f103d2c45",
     "packages/core/src/capture/capture-input.mjs": "91c8f5d11202c1f63f66c5cf21aa9b0aa30b7dae418671164163b5f1460bb9a8",
     "packages/core/src/capture/deadline.mjs": "77890964ab7cd69849bed4daab73dbc8c5a89af498dd66ac8775493e3328034c",
     "packages/core/src/capture/generated/prompts.mjs": "e49d76340e0aa6398a1283edd6aa4bac91c58535d4403789329e90cfa9c39fc4",
