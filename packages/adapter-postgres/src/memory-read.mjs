@@ -106,6 +106,7 @@ function sourceDates(receipts) {
 export function createPostgresMemoryReads(options = {}) {
   const visibleRawRows = "lineageSecret" in options ? createRawRefReader(options) : undefined;
   const receiptProofs = "lineageSecret" in options ? createCaptureProofs(options.lineageSecret) : undefined;
+  const fingerprintKeys = "lineageSecret" in options ? options.fingerprintKeys : undefined;
   // Raw delivery accepts mixed scopes and returns only personal raw refs.
   const { hashSessionKey, allowNonNullNamespace = visibleRawRows !== undefined } = options;
 
@@ -188,7 +189,7 @@ export function createPostgresMemoryReads(options = {}) {
             const roles = new Set();
             for (const receipt of receipts.get(memory.id) ?? []) {
               if (!roles.has(receipt.role) &&
-                  await retainedReceiptVisible(query, memory.scope, receipt, receiptProofs, hashSessionKey, readFact)) {
+                  await retainedReceiptVisible(query, memory.scope, receipt, receiptProofs, hashSessionKey, readFact, fingerprintKeys)) {
                 roles.add(receipt.role);
               }
               if (roles.size === 2) break;

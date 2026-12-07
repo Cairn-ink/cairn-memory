@@ -1,11 +1,15 @@
-import { check, equal, row } from "./support.mjs";
+import { createMemoryService } from "@cairn-ink/core/service";
+import { assemblyClock, fixtureCount, formatAssembly } from "./context-assembly-cases.mjs";
+import { check, equal, row, source } from "./support.mjs";
 
 /** @import { ItemRef, Receipt, Role, Scope } from "@cairn-ink/core/ports" */
+/** @import { MemoryServiceDeps } from "@cairn-ink/core/service" */
 /** @import { CaseContext, ConformanceCase } from "./index.d.mts" */
 
 /** @param {Role} role @param {number} [occurredAtMs] @returns {Receipt} */
 function receipt(role, occurredAtMs = 1) {
-  return { client: "fixture-client", sessionId: crypto.randomUUID(), messageId: crypto.randomUUID(), role, occurredAtMs };
+  return { client: "fixture-client", sessionId: crypto.randomUUID(), messageId: crypto.randomUUID(), role, occurredAtMs,
+    excerpt: "The trail curves toward the lookout." };
 }
 
 /** @param {CaseContext} ctx */
@@ -45,6 +49,63 @@ function fixture(ctx) {
   }
 
   return { scope, insert, read, erase };
+}
+
+/** @param {CaseContext["adapter"]} adapter @param {Scope} scope @param {number} dimensions
+ * @param {NonNullable<MemoryServiceDeps["model"]>["call"]} [judge]
+ */
+export async function captureReceiptRoleFixture(adapter, scope, dimensions, judge) {
+  const inferred = "The east compass now points to the ridge.";
+  const older = "The east compass points to the valley.";
+  const content = "An amber flag marks the ridge. ".repeat(30).trimEnd();
+  const clock = assemblyClock();
+  /** @param {number} first @param {number} second */
+  function vector(first, second) {
+    const values = new Float32Array(dimensions);
+    values.set([first, second]);
+    return values;
+  }
+  const service = createMemoryService({
+    storage: { name: "receipt-role-fixture", ...adapter }, clock, config: {},
+    gate: { async assertOpen() {} }, tokens: { countTokens: fixtureCount },
+    model: { model: "fixture", contextWindow: 16_384, countTokens: fixtureCount,
+      async call(stage, request, options) {
+        if (stage === "extract") {
+          return { items: [{ content: inferred, kind: "fact", confidence: 0.9, sourceIndices: [0] }] };
+        }
+        check(stage === "reconcile" && judge, "Unexpected model stage");
+        return judge(stage, request, options);
+      },
+    },
+    embedder: { model: "fixture", dimensions,
+      async embed(texts) { return texts.map(text => text === inferred.toLowerCase() ? vector(1, 0) : vector(0, 1)); } },
+    contextReadCounter: { count: fixtureCount }, contextReadFormat: formatAssembly,
+  });
+  const { uow, memories } = adapter;
+  const textHash = `sha256:${await clock.sha256Hex(older)}`;
+  const previous = await uow.run(scope.owner, {}, tx => memories.insert(tx, scope, {
+    text: older, textHash, kind: "fact", confidence: 1, source, origin: "explicit",
+    embedding: { model: "fixture", vector: vector(0.8, 0.6) },
+  }, [], 1));
+  const event = { client: "fixture-client", sessionId: crypto.randomUUID(), eventId: crypto.randomUUID() };
+  const queued = await service.enqueueCapture(scope, { ...event, messages: [
+    { id: crypto.randomUUID(), role: "user", content, occurredAtMs: 2 },
+  ] });
+  check(queued.status === "accepted", "Expected capture admission");
+  const finished = await service.runCapture(scope, event);
+  check(finished.status === "done" && finished.result?.memories.length === 1, "Expected one captured memory");
+  const [{ id }] = finished.result.memories;
+  const captured = await uow.run(scope.owner, { readOnly: true }, tx => memories.get(tx, scope, id));
+  check(captured, "Expected the captured memory to be current");
+  const evidence = { id, revision: captured.revision };
+  const saved = await service.save(scope, content.slice(0, 800), source);
+  check(saved.status === "saved", "Expected the explicit prefix save");
+  return { service, previous, evidence, inferred,
+    async forgetPrefix() {
+      const forgotten = await service.forget(scope, saved.item.id, source);
+      check(forgotten.status === "forgotten", "Expected the explicit prefix save to be forgotten");
+    },
+  };
 }
 
 /** @type {readonly ConformanceCase[]} */
@@ -124,6 +185,21 @@ export const RECEIPT_ROLE_CASES = [
       await uow.run(ctx.owner, {}, tx => supersession.markHistorical(tx, f.scope, historical.id, 3));
       equal(await f.read([foreign, other, hidden, forgotten, historical, visible, { ...visible }]),
         [[5, ["assistant"]]], "Only the selected current memory contributes a role result");
+    },
+  },
+  {
+    id: "K-RROLE-5", title: "withholds a captured role after forgetting the derived excerpt",
+    needs: ["rawArchive"],
+    requests: { contextRead: true, semanticRetrieval: true },
+    async run(ctx) {
+      const { scope, read } = fixture(ctx);
+      const f = await captureReceiptRoleFixture(ctx.adapter, scope, ctx.embeddingDimensions ?? 2);
+      const ref = { type: /** @type {const} */ ("memory"), id: f.evidence.id, namespace: scope.namespace };
+      equal(await read([ref]), [[0, ["user"]]], "Control: captured user role is visible before forget");
+      await f.forgetPrefix();
+      const [[position, roles] = []] = await read([ref]);
+      check(position === 0 && Array.isArray(roles) && !roles.includes("user"),
+        "Forgetting the derived excerpt must withhold its role");
     },
   },
 ];

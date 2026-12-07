@@ -7,7 +7,7 @@ import { RECEIPT_ROLE_CASES } from "../../conformance/src/receipt-role-cases.mjs
 const factory = {
   name: "memory",
   async open({ capabilities }) {
-    const adapter = createMemoryAdapter({ capabilities });
+    const adapter = createMemoryAdapter({ capabilities: { ...capabilities, supersession: true, conflictEdges: true } });
     return {
       adapter, harness: adapter.harness, sessionRefs: "plain", embeddingDimensions: null,
       nativeErrorMap: adapter.nativeErrorMap, busyNativeCodes: [], async close() {},

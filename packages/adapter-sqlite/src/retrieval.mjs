@@ -1,7 +1,8 @@
 import { compareSortKey, compareUtf8, CoreError, createBM25, rankScores, scoreBM25, termFrequencies, tokenizeT1 } from "@cairn-ink/core";
+import { addressReceipt } from "./context-raw-read.mjs";
 import { contextDeadline } from "./context-read-state.mjs";
 import { receiptProjector, visibleReceipts } from "./inspect.mjs";
-import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS, readEntry, readReceipts, receiptSourceAddresses } from "./memory-rows.mjs";
+import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS, readEntry, receiptSourceAddresses } from "./memory-rows.mjs";
 import { compareNamespaces, compareStrings, createSnapshotToken, validateSnapshotToken, vectorCacheEpoch } from "./retrieval-snapshot.mjs";
 import { invalidInput, ownerKey, scopeKey } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
@@ -786,14 +787,13 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
               if (roles.size === 2) break;
             }
             if (roles.size < 2) {
-              // Captured sources can retain a bare address without an Inspect excerpt.
-              for (const address of readReceipts(db, target, id)) {
-                const receipt = /** @type {typeof address & import("./receipt-identity.mjs").StoredReceipt} */ (address);
-                const { receiptKey, legacyReceiptKey } = receipt;
-                if (receiptKey === undefined && receipt.excerpt === undefined &&
-                    receiptReadSafety(db, target, policy, receipt, legacyReceiptKey, legacyReceiptKey, receipt, id)) {
-                  roles.add(receipt.role);
-                }
+              const addresses = db.prepare(`SELECT i.id, CAST(i.created_at_us AS TEXT) AS time, r.body, r.legacy_receipt_key
+                FROM cairn_inspect_receipts i JOIN cairn_receipts r USING (owner_id, namespace_key, memory_id, ordinal)
+                WHERE i.owner_id = ? AND i.namespace_key = ? AND i.memory_id = ? AND i.excerpt IS NULL`)
+                .iterate(...scopeKey(target), id);
+              for (const address of addresses) {
+                const receipt = addressReceipt(db, target, id, policy, receiptReadSafety, address);
+                if (receipt) roles.add(receipt.role);
                 if (roles.size === 2) break;
               }
             }

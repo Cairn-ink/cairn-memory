@@ -11,7 +11,7 @@ const factory = {
     const { path, remove } = scratch();
     let adapter;
     try {
-      adapter = await openSqliteAdapter(path, { capabilities });
+      adapter = await openSqliteAdapter(path, { capabilities: { ...capabilities, supersession: true, conflictEdges: true } });
     } catch (error) {
       remove();
       throw error;
