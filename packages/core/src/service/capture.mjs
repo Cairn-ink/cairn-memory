@@ -140,8 +140,8 @@ async function filterScopedCaptureSources(scope, sources, positions, passages, p
 
 /** @param {AbortSignal | undefined} signal @param {CaptureDeadline} [deadline] */
 function checkCaptureAbort(signal, deadline) {
-  if (signal?.aborted) throw new CoreError("model_cancelled");
   deadline?.check();
+  if (signal?.aborted) throw new CoreError("model_cancelled");
 }
 
 /** @param {AbortSignal | undefined} caller @param {CaptureDeadline} deadline */
@@ -832,6 +832,8 @@ export function captureMethods(deps) {
             if (rawMessages.length && await archive.archiveAllowed(tx, key) === true) {
               await archive.archive(tx, key, rawMessages);
             }
+            // The fallback after a failed extraction rolls back when the host aborts while it archives.
+            if (!checkDeadline) checkCaptureAbort(signal);
             if (hooks) await finishHook(tx, result, allowedPositions);
             return { status: "done", result };
           }, deadline, checkDeadline);
