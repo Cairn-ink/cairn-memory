@@ -29,7 +29,7 @@ async function call(request, name, args) {
 
 async function exercise(path, bin, database, memory, { descriptors } = {}) {
   const baseArgs = ['--db', database, '--owner', owner];
-  const off = await withStdio(bin, baseArgs, path, async request => {
+  const off = await withStdio(bin, [...baseArgs, '--context-read-linked-cards', 'off'], path, async request => {
     const list = (await request('tools/list')).result.tools;
     assert.deepEqual(list, golden.toolsList);
     const ordinary = await call(request, readTool, mixed);
@@ -83,7 +83,7 @@ async function exercise(path, bin, database, memory, { descriptors } = {}) {
     } }));
     return { ref: excerpt.ref, cursor: nextCursor };
   });
-  if (descriptors) assert.equal((await descriptors()).length, 2, 'Opt-in and default run distinct daemons');
+  if (descriptors) assert.equal((await descriptors()).length, 2, 'Link-table and off modes run distinct daemons');
   await withStdio(bin, [...baseArgs, ...optIn], path, async request => {
     const response = await call(request, fetchTool, first);
     assert.equal(response.isError, false);

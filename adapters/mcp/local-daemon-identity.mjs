@@ -39,7 +39,7 @@ export function daemonVector(args, { allowLinkedCards = false } = {}) {
     const flag = args[i];
     if (values.has(flag)) return { eligible: false };
     if (switches.has(flag)) { values.set(flag, true); continue; }
-    if (flag === '--context-read-linked-cards' && allowLinkedCards && ['on', 'session'].includes(args[i + 1])) {
+    if (flag === '--context-read-linked-cards' && allowLinkedCards && ['off', 'on', 'session'].includes(args[i + 1])) {
       values.set(flag, args[++i]);
       continue;
     }
@@ -54,7 +54,8 @@ export function daemonVector(args, { allowLinkedCards = false } = {}) {
   return { eligible: true, configuration: {
     path, namespace: { ownerId: values.get('--owner'), scope: values.has('--project') ? 'project' : 'personal', projectId: values.get('--project') ?? null },
     raw: !values.has('--no-raw'), rawSearch: !values.has('--no-raw-search'), contextRead: values.has('--no-context-read') ? false : 'context-read-v1',
-    ...(values.has('--context-read-linked-cards') && { contextReadLinkedCards: values.get('--context-read-linked-cards') }),
+    // Bind the effective mode so the two ways to select session share a daemon.
+    ...(allowLinkedCards && { contextReadLinkedCards: values.get('--context-read-linked-cards') ?? 'session' }),
   } };
 }
 // Scope this probe to one connection attempt, never to a daemon's lifetime.

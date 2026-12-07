@@ -114,23 +114,30 @@ snapshot and response size limits. The read returns `snapshot:null` when the
 snapshot does not fit. Candidate diagnostics report a channel depth of 64 at
 every item budget.
 
-The installed local executable accepts the startup option
-`--context-read-linked-cards on`. When enabled, a current read that requests
-both `memory` and `card` and omits `representation` returns compact Memory
-items and up to two cards linked to those memories. The Memory pack defaults
-to 3,000 tokens and 96 items. Cards use a separate 3,000-token allowance.
+The installed local host uses session mode by default. A current read that
+requests both `memory` and `card` and omits `representation` returns compact
+Memory items and up to two cards. The Memory pack defaults to 3,000 tokens
+and 96 items. Cards use a separate 3,000-token allowance.
 Cards carry a signed `ref` and long cards also carry `"excerpt":"Card excerpt."`.
 When the read leaves out known items, the text includes
 `"omissions":"Some items were omitted."`.
 
-Use `--context-read-linked-cards session` to attach cards whose primary Raw
-source shares the exact owner, namespace, client and session of a delivered
-Memory receipt. It keeps the compact Memory pack and uses the ordinary
-24-item mixed ranking to choose up to two cards within the same allowance.
+Session mode, also available as `--context-read-linked-cards session`, attaches
+cards whose primary Raw source shares the exact owner, namespace, client and
+session of a delivered Memory receipt. It keeps the compact Memory pack and
+uses the ordinary 24-item mixed ranking to choose cards.
 Each card follows the last matching Memory in the rendered pack. The card
 can qualify without a direct Memory link when its Raw sources pass the
-same visibility proof used for whole-card fetch. Fetch these refs with the
-installed executable in session mode. The feature defaults to off.
+same visibility proof used for whole-card fetch.
+
+On a shared machine, a pack with cards grew from roughly 2,900 to 4,100 tokens,
+and the median warm read went from roughly 240 ms to 420 ms. With some reader
+models, answers to questions that do not depend on earlier assistant replies
+can be slightly less accurate.
+
+Add `--context-read-linked-cards off` to the local host's startup arguments to
+turn off card attachment. Use `--context-read-linked-cards on` to attach cards
+through the link table for the delivered memories.
 
 Pass `{ref}` to `fetch_memory_candidate_evidence` for the first page and
 `{ref,cursor}` for a continuation using the returned `nextCursor`. Each

@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { runCase } from "@cairn-ink/conformance";
 import { CONTEXT_READ_SESSION_CARDS_CASES } from "@cairn-ink/conformance/context-read-session-cards";
 import { openSqliteAdapter } from "../src/index.mjs";
+import { registerSessionCardDiagnostics } from "../../../tools/testing/session-card-diagnostics.qualification.mjs";
 import { scratch, seedFact } from "./storage-fixtures.mjs";
 
 function factoryFor() {
@@ -33,6 +34,8 @@ for (const candidate of CONTEXT_READ_SESSION_CARDS_CASES) {
     assert.equal(await runCase(factoryFor(), candidate), null);
   });
 }
+
+registerSessionCardDiagnostics(openSqliteAdapter);
 
 test("the session lookup reads cards by id and receipts by Memory, with or without statistics", async () => {
   const file = scratch();

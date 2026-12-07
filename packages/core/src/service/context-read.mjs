@@ -12,7 +12,7 @@ import { CONTEXT_VERSION } from "./context-read-tokens.mjs";
 import { entry } from "./entry.mjs";
 
 /** @import { CallOptions, ClockAndHash,
-  ContextLedgerDiagnostics, ContextLedgerErrorStage, ContextReadError, ContextReadRef, ContextReadSet,
+  ContextLedgerDiagnostics, ContextLedgerErrorStage, ContextReadChannel, ContextReadError, ContextReadRef, ContextReadSet,
   MemoryService, ReadCompactContextInput, ReadCompactContextV2Input, ReadContextInput, ReadContractStorage } from "../ports/index.d.ts" */
 /** @import { AssemblyDiagnostics, PackOptions, Projection } from "./context-read-pack.mjs" */
 /** @import { LedgerCheck, LedgerReading, LedgerSelection } from "./context-read-assembly-evidence.mjs" */
@@ -174,6 +174,19 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       ...(channels.semantic.state === "ready" && { ranks: items.map(({ channels }) => ({
         lexical: channels.lexical?.rank ?? null, semantic: channels.semantic?.rank ?? null,
       })) }) };
+    /** @param {ContextReadChannel["causes"]} causes */
+    const partialCandidates = causes => ({
+      ...candidates,
+      channels: { ...channels, lexical: { ...channels.lexical, causes } },
+      coverage: { ...coverage, status: /** @type {const} */ ("partial") },
+    });
+    let readCandidates = candidates;
+    const lexicalCauses = channels.lexical.causes;
+    const boundedCandidates = pickBySession ? partialCandidates([...lexicalCauses, "card_index_rebuilding"]) : candidates;
+    /** @param {ContextReadChannel["causes"][number]} cause */
+    const markPartialRanking = cause => {
+      readCandidates = partialCandidates(lexicalCauses.includes(cause) ? lexicalCauses : [...lexicalCauses, cause]);
+    };
     const rawRead = compact ? { turns: [], coverage: /** @type {const} */ ("unavailable") } : await (pendingRaw ?? readRaw());
     const ledgerRequest = !compact && includeLedger && storage.capabilities.quantityLedger === true && storage.quantityLedger && storage.memories &&
       candidate.types.includes("memory") && hasLedgerCue(candidate.query)
@@ -195,10 +208,10 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
 
     /** @param {import("./context-read-pack.mjs").PackDiagnostics} details @param {number} used
      * @returns {AssemblyDiagnostics} */
-    const diagnostics = (details, used) => ({
+    const diagnostics = (details, used, candidateDetails = candidates) => ({
       version: CONTEXT_VERSION, policy: { id: policy }, representation, counter: COUNTER, items: details.items,
       budget: { ...budget, used }, omitted: { ...details.omitted, unavailable }, dedup: details.dedup,
-      stops: details.stops, trace: details.trace, coverage: { raw: rawCoverage }, candidates,
+      stops: details.stops, trace: details.trace, coverage: { raw: rawCoverage }, candidates: candidateDetails,
       ...(ledgerDetails && Object.keys(ledgerDetails).length && { ledger: ledgerDetails }),
     });
     /** @type {PackOptions} */
@@ -210,7 +223,9 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       fitsBytes(assembly, text, details, selected) {
         // Bound the mutable diagnostic scalars, including the final clock
         // reading. The snapshot is measured without signing a trial token.
-        const bounded = diagnostics(details, budget.maxTokens);
+        // Only a nonempty memory pack can run the optional ranking. Reserve
+        // its longest diagnostic cause in every byte trial for such a pack.
+        const bounded = diagnostics(details, budget.maxTokens, selected.length ? boundedCandidates : candidates);
         const hasLinkedCards = compactRepresentation === COMPACT_CONTEXT_REPRESENTATION && selected.some(item => item.compact.type === "card");
         // Use the original byte allowance while fixing the memory pack.
         if (compact && !hasLinkedCards && !includeCardFetchRefs) bounded.representation = COMPACT_MEMORY_REPRESENTATION;
@@ -244,7 +259,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
     }
     /** @param {ReturnType<typeof packEvidence>} packed @param {string | null} snapshot */
     function response(packed, snapshot) {
-      return { assembly: packed.value, diagnostics: diagnostics(packed.diagnostics, packed.used), snapshot };
+      return { assembly: packed.value, diagnostics: diagnostics(packed.diagnostics, packed.used, readCandidates), snapshot };
     }
     async function finishOrdinary() {
       let packed = packEvidence();
@@ -296,6 +311,11 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
                   now() < deadline && !signal?.aborted ? skipLinkedCards : error;
               });
             active();
+            if (ranking.result.coverage.status === "partial") {
+              const { causes } = ranking.result.channels.lexical;
+              if (causes.includes("timeout")) markPartialRanking("timeout");
+              else if (causes.includes("card_index_rebuilding")) markPartialRanking("card_index_rebuilding");
+            }
             rankedCards = ranking.result.items.flatMap(({ ref }) => ref.type === "card" ? [ref] : []);
           }
           const memoryRefs = pickBySession ? packed.details.map(({ ref }) => ref)
@@ -311,6 +331,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
         } catch (error) {
           const skipped = error === skipLinkedCards;
           if (!skipped && (hostedReadFailed(error) || error !== stopLinkedCards && now() < deadline && !signal?.aborted)) throw error;
+          if (skipped) markPartialRanking("unavailable");
           compactSnapshotRoom = memorySnapshotRoom;
           if (!skipped && includeCardFetchRefs && now() >= deadline) packed.diagnostics.stops.deadline = true;
           // Cancellation of optional card work leaves the fixed memory delivery in place.

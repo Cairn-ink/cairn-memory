@@ -6,6 +6,8 @@ import { initialize, linkedCardTools, tools as defaultTools } from './profile.mj
 import { toolInputError } from './tool-input.mjs';
 import { callTool, missingAuthority, textResult } from './wire-tools.mjs';
 
+const linkedCardMode = options => options.contextReadLinkedCards ?? 'session';
+
 export async function openLocalService(storageOptions, shared) {
   if (typeof storageOptions?.database !== 'string' || !storageOptions.database || storageOptions.database.includes('\0')) {
     throw new Error('invalid_core_local_storage_options');
@@ -17,7 +19,7 @@ export async function openLocalService(storageOptions, shared) {
     for (;;) {
       try {
         return await openStorage(storageOptions.database, undefined, { provider: storageOptions.provider,
-          contextReadLinkedCards: storageOptions.contextReadLinkedCards });
+          contextReadLinkedCards: linkedCardMode(storageOptions) });
       }
       catch (error) {
         if (!shared || error?.code !== 'storage_busy' || performance.now() + backoff >= deadline) throw error;
@@ -45,7 +47,7 @@ export async function serveStdio(input, output, options, { shared, closed = () =
   const handles = createContinuations();
   const scope = options && { owner: options.owner,
     namespace: options.project === undefined ? 'personal\0' : 'project\0' + options.project };
-  const linkedCards = !!scope && ['on', 'session'].includes(options.contextReadLinkedCards);
+  const linkedCards = !!scope && ['on', 'session'].includes(linkedCardMode(options));
   const tools = linkedCards ? linkedCardTools : defaultTools;
   let runtime;
   const send = reply => { if (!closed()) output.write(JSON.stringify(reply) + '\n'); };

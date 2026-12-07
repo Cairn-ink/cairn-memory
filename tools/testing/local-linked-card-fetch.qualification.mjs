@@ -144,7 +144,7 @@ const summarize = (call, count) => ({
 });
 
 async function runWire(bin, directory, database, memory, cards, titleText, count, enabled) {
-  const args = ['--db', database, '--owner', owner, ...(enabled === 'session' ? [optIn[0], enabled] : enabled ? optIn : [])];
+  const args = ['--db', database, '--owner', owner, ...(typeof enabled === 'string' ? [optIn[0], enabled] : enabled ? optIn : [])];
   const started = performance.now();
   return withStdio(bin, args, directory, async request => {
     const initialize = await request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } });
@@ -324,7 +324,7 @@ async function qualify(baseRoot, candidateRoot) {
         return runWire(bin, workspace.path, database, memory, cards, titleText, count, enabled);
       };
       const baseline = await run(baseBin, false);
-      const off = await run(candidateBin, false);
+      const off = await run(candidateBin, 'off');
       const on = await run(candidateBin, true);
       assertRefs([baseline, off], on, refs);
       assert.deepEqual(off.list, baseline.list);
@@ -370,7 +370,7 @@ async function qualify(baseRoot, candidateRoot) {
         }
       };
       const baseline = await managed(base, baseOut, false);
-      const off = await managed(candidate, candidateOut, false);
+      const off = await managed(candidate, candidateOut, 'off');
       const on = await managed(candidate, candidateOut, true);
       assertRefs([baseline, off], on, 2);
       assert.deepEqual(off.list, baseline.list);

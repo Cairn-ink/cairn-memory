@@ -9,7 +9,7 @@ function config(args) {
     const field = fields.get(args[index]), value = args[index + 1];
     if (!field || Object.hasOwn(options, field) || !value || value.startsWith('--') || value.includes('\0') ||
         (field !== 'database' && (value.trim() !== value || value.length > 200))) return;
-    if (field === 'contextReadLinkedCards' && !['on', 'session'].includes(value)) return;
+    if (field === 'contextReadLinkedCards' && !['off', 'on', 'session'].includes(value)) return;
     options[field] = value;
   }
   if (options.database && options.owner) return options;

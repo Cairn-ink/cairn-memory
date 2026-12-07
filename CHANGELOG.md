@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — read_memory_context attaches session cards by default
+
+- **The installed local host attaches up to two session cards by default.** This applies when a current read asks for both Memory and cards without specifying a representation. A card can attach when its primary Raw source shares a session with a delivered Memory receipt.
+- On a shared machine, a pack with cards grew from roughly 2,900 to 4,100 tokens, and the median warm read went from roughly 240 ms to 420 ms. With some reader models, answers to questions that do not depend on earlier assistant replies can be slightly less accurate.
+- Add `--context-read-linked-cards off` to the local host's startup arguments to turn off card attachment. Use `--context-read-linked-cards on` to attach cards through the link table.
+
 ## 0.6.12 — 2026-11-24
 
 - **Local recall, memory details and related views hide evidence that shares a forgotten source.** Evidence from independent sources can still appear.

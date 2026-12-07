@@ -68,7 +68,7 @@ async function seed(root, database, n) {
 
 async function serve(root, database, mode, wire, signed) {
   const { openLocalService, serveStdio } = await import(installedModule(root, 'host'));
-  const options = { owner, database, ...(mode === 'on' && { contextReadLinkedCards: 'on' }) };
+  const options = { owner, database, contextReadLinkedCards: mode };
   const runtime = await openLocalService(options);
   // Keep the installed continuation handles on the wire and also record the
   // exact signed values they represent from the installed service.
