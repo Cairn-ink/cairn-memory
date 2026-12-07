@@ -2,7 +2,7 @@ import { lstat, mkdir, open, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { codexHome, inspectCodexServers, runCodex, snapshot, codexEnvironmentCause } from './codex.mjs';
 import { sameVector, vectorArguments, boundedJSON, pidIsDead, localFilesystemError } from './local-descriptor.mjs';
-import { observedVector } from './local-claude.mjs';
+import { observedVector, environmentNames } from './local-claude.mjs';
 import { tomlString } from './output.mjs';
 import { SetupError } from './errors.mjs';
 import { localClientEnvironment } from './local-client-environment.mjs';
@@ -98,6 +98,19 @@ export async function registerCodex({ root, checkpoint, env = process.env, write
         throw new SetupError('codex_changed', 2);
       }
       if (sameVector(observed, desired)) return 'done';
+    } else {
+      // `codex mcp add` rewrites the whole entry and drops its own env, env_vars and cwd. Codex takes env
+      // values only on argv, so the legacy route keeps an unchanged entry and otherwise stops before writing.
+      let current;
+      try { current = (await inspectCodexServers({ ...inspection, home, env, includeLaunchOptions: true })).find(entry => entry.name === 'cairn-local'); }
+      catch (error) {
+        const cause = codexEnvironmentCause(error);
+        manual(); if (cause) write(t(cause)); throw new SetupError('codex_mcp_unverified');
+      }
+      if (current?.customEnvironment) {
+        if (sameVector(observedVector(root, current, false), desired)) return 'done';
+        throw new SetupError('local_registration_environment', 2, { client: 'Codex', names: environmentNames(current.environmentKeys ?? []) });
+      }
     }
     const result = await runCodex(codexAddArguments(root, desired), { env: { ...env, CODEX_HOME: home }, onChild });
     let verified = false, environmentCause;
