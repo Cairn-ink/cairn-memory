@@ -545,6 +545,24 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
           .map(({ memoryId, cardId }) => ({ memoryId: String(memoryId), cardId: String(cardId) }));
       });
     },
+    cardsForMemorySessions(tx, callerScope, memoryIds, cardIds) {
+      return access(tx, callerScope, {}, (db, scope) => {
+        const memories = placementArray(memoryIds, 64);
+        const cards = placementArray(cardIds, 24);
+        memories.forEach(validateId);
+        cards.forEach(validateId);
+        if (!memories.length || !cards.length) return [];
+        return db.prepare(`SELECT DISTINCT r.memory_id AS memoryId, s.card_id AS cardId
+          FROM cairn_document_card_sources AS s
+          JOIN cairn_receipts AS r ON r.owner_id = s.owner_id AND r.namespace_key = s.namespace_key
+            AND r.source_key -> 0 = s.client_key AND r.source_key -> 1 = s.session_key
+          WHERE s.owner_id = ? AND s.namespace_key = ? AND s.ordinal = 0
+            AND s.card_id IN (SELECT value FROM json_each(?))
+            AND r.memory_id IN (SELECT value FROM json_each(?))`)
+          .all(...scopeKey(scope), JSON.stringify(cards), JSON.stringify(memories))
+          .map(({ memoryId, cardId }) => ({ memoryId: String(memoryId), cardId: String(cardId) }));
+      });
+    },
   };
 
   /** @param {Connection} db @param {Tx} tx @param {Scope} scope

@@ -341,6 +341,23 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
         return links;
       });
     },
+    async cardsForMemorySessions(tx, scope, memoryIds, cardIds) {
+      const memories = new Set(snapshotArray(memoryIds, { maxLength: 64 }).map(validateCardId));
+      const cards = new Set(snapshotArray(cardIds, { maxLength: 24 }).map(validateCardId));
+      return port.read(tx, scope, getState => {
+        const { owner, namespace } = copyScope(scope);
+        const state = getState();
+        const rows = state.rows.get(namespace);
+        const entries = state.documentCards.get(namespace);
+        return [...cards].flatMap(cardId => {
+          const card = entries?.get(cardId)?.card;
+          const source = card?.sourceMessage;
+          if (!card || !source || card.scope.owner !== owner || card.scope.namespace !== namespace) return [];
+          return [...memories].flatMap(memoryId => rows?.get(memoryId)?.receipts.some(receipt =>
+            receipt.client === source.client && receipt.sessionId === source.sessionId) ? [{ memoryId, cardId }] : []);
+        });
+      });
+    },
     async embeddingBacklog(tx, readSet, options) {
       const { model, dimensions, onlyCardIds } = options;
       /** @type {Map<Scope["namespace"], string[]>} */

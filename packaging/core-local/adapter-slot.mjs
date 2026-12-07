@@ -11,7 +11,8 @@ import { createLocalProvider, localClock } from './local-provider.mjs';
 import { documentCardsReady } from './provider-config.mjs';
 import { compactBlockParts, formatBlock } from './wire-tools.mjs';
 
-export async function openStorage(database, localAuthority, { model = null, embedder = null, provider, captureMessageMaxUnits } = {}) {
+export async function openStorage(database, localAuthority, { model = null, embedder = null, provider, captureMessageMaxUnits,
+  contextReadLinkedCards } = {}) {
   if (provider && !documentCardsReady) throw new Error('cutover_model_configured');
   const storage = await openSqliteAdapter(database, {
     capabilities: { contextRead: true, contextRawRead: true, documentCards: documentCardsReady,
@@ -44,6 +45,7 @@ export async function openStorage(database, localAuthority, { model = null, embe
       ...(config.documentCards && { documentCardSessionKey: ({ client, sessionId }) =>
         storage.hashSessionKey(localAuthority.scope, client, sessionId) }),
       contextReadCounter, contextReadFormat: formatBlock,
+      ...(contextReadLinkedCards === 'session' && { contextReadLinkedCards }),
     });
     const withSource = provider?.withEmbeddingSource ?? ((_source, work) => work());
     if (provider?.withEmbeddingSource) {

@@ -58,14 +58,15 @@ export function legacyContextCard(row, lineageEnabled = false) {
 
 /** @param {CardStore | undefined} cards @param {ContextReadStore} store @param {VisibilityFence} fence
  * @param {Tx} tx @param {ContextReadSet} readSet @param {Extract<ContextEvidenceRow, {type: "card"}>} row
- * @param {boolean} lineageEnabled @param {() => void} [active] @param {"ref" | "page"} [proof] */
-export async function linkedContextCard(cards, store, fence, tx, readSet, row, lineageEnabled, active, proof) {
+ * @param {boolean} lineageEnabled @param {() => void} [active] @param {"ref" | "page"} [proof]
+ * @param {boolean} [sessionPicked] */
+export async function linkedContextCard(cards, store, fence, tx, readSet, row, lineageEnabled, active, proof, sessionPicked) {
   const { ref } = row.item;
   // The record supplies the links, explicit staleness markers and projection date.
   const card = await cards?.get(tx, ref.scope, ref.id);
   active?.();
   if (card?.id !== ref.id || card.scope.owner !== ref.scope.owner || card.scope.namespace !== ref.scope.namespace ||
-      !card.sourceMemories.length) return null;
+      (!card.sourceMemories.length && !(sessionPicked && proof && (card.sourceMessage || card.sentences.length)))) return null;
   const refs = card.sourceMemories.map(({ id, revision }) => ({ type: /** @type {const} */ ("memory"), scope: ref.scope, id, revision }));
   if (hasContextCardLoader(cards)) {
     if ((proof ? card.title ?? "" : card.title) !== row.item.title || card.body !== row.item.body ||

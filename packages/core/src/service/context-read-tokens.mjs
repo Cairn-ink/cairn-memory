@@ -11,9 +11,10 @@ const TOKEN_LIMITS = { cursor: 8192, snapshot: 16384, "card-ref": 1024, "card-pa
 export const CARD_REF_LIFETIME_MS = 30 * 60 * 1000;
 export const newRankingId = () => globalThis.crypto.randomUUID();
 
-/** @param {ContextReadSet} readSet @param {number} slot */
-export function cardRefBinding(readSet, slot) {
-  return [readSet.owner, readSet.namespaces[slot], readSet.accessGenerations[slot], "current", "card"];
+/** @param {ContextReadSet} readSet @param {number} slot @param {boolean} [sessionPicked] */
+export function cardRefBinding(readSet, slot, sessionPicked) {
+  return [readSet.owner, readSet.namespaces[slot], readSet.accessGenerations[slot], "current", "card",
+    ...(sessionPicked ? ["session"] : [])];
 }
 
 /** @param {ReadTokenIdentity} identity */

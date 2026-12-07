@@ -15,7 +15,10 @@ export async function openLocalService(storageOptions, shared) {
     const deadline = performance.now() + 1_000;
     const backoff = 25;
     for (;;) {
-      try { return await openStorage(storageOptions.database, undefined, { provider: storageOptions.provider }); }
+      try {
+        return await openStorage(storageOptions.database, undefined, { provider: storageOptions.provider,
+          contextReadLinkedCards: storageOptions.contextReadLinkedCards });
+      }
       catch (error) {
         if (!shared || error?.code !== 'storage_busy' || performance.now() + backoff >= deadline) throw error;
         await delay(backoff);
@@ -42,7 +45,7 @@ export async function serveStdio(input, output, options, { shared, closed = () =
   const handles = createContinuations();
   const scope = options && { owner: options.owner,
     namespace: options.project === undefined ? 'personal\0' : 'project\0' + options.project };
-  const linkedCards = !!scope && options.contextReadLinkedCards === 'on';
+  const linkedCards = !!scope && ['on', 'session'].includes(options.contextReadLinkedCards);
   const tools = linkedCards ? linkedCardTools : defaultTools;
   let runtime;
   const send = reply => { if (!closed()) output.write(JSON.stringify(reply) + '\n'); };

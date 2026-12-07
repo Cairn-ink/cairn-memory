@@ -17,7 +17,7 @@ import { entry } from "./entry.mjs";
 /** @import { AssemblyDiagnostics, PackOptions, Projection } from "./context-read-pack.mjs" */
 /** @import { LedgerCheck, LedgerReading, LedgerSelection } from "./context-read-assembly-evidence.mjs" */
 /** @import { KeylessMemoryServiceDeps } from "./index.d.mts" */
-/** @typedef {KeylessMemoryServiceDeps["storage"] & Partial<Pick<ReadContractStorage, "quantityLedger" | "memories">>} KeylessStorage */
+/** @typedef {KeylessMemoryServiceDeps["storage"] & Partial<Pick<ReadContractStorage, "quantityLedger" | "memories" | "documentCards">>} KeylessStorage */
 /** @typedef {ReturnType<typeof import("./context-read-find.mjs").findCandidatesMethod>} CandidateMethods */
 /** @typedef {Awaited<ReturnType<CandidateMethods["findForAssembly"]>>} AssemblyCandidates */
 /** @typedef {{ witness: string, selection?: LedgerSelection }} RollingWitness */
@@ -123,11 +123,12 @@ async function beforeLedgerDeadline(now, deadline, signal, waitForStore, attempt
  * find: CandidateMethods["findForAssembly"], startEmbedding?: CandidateMethods["startAssemblyEmbedding"],
  * fetch: ReturnType<typeof import("./context-read-assembly-evidence.mjs").fetchForAssembly>,
  * includeCompactItemRank?: boolean,
+ * sessionLinkedCards?: boolean,
  * calendarReading?: boolean,
  * counter?: KeylessMemoryServiceDeps["contextReadCounter"], format?: KeylessMemoryServiceDeps["contextReadFormat"] }} deps
  * @returns {NonNullable<MemoryService["readContext"]>} */
 export function readContextMethod({ storage, clock, find, startEmbedding, fetch, counter, format, calendarReading = false,
-  includeCompactItemRank = false }) {
+  includeCompactItemRank = false, sessionLinkedCards = false }) {
   const compactBlockParts = counter?.compactBlockParts?.bind(counter);
   const compactMaxItems = compactBlockParts ? COMPACT_MEMORY_MAX_ITEMS : COMPACT_MEMORY_LEGACY_MAX_ITEMS;
   const now = () => clock.monotonicMs();
@@ -140,6 +141,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
    * @param {RollingWitness & { asOfMs: number, candidates: AssemblyCandidates }} [expectedRolling] */
   async function assemble(readSet, input, options, deadline, includeLedger, embedding, overlappingRaw, expectedRolling) {
     const { candidate, budget, policy, representation, raw, lexicalOnly, includeLinkedCards, includeCardFetchRefs } = input;
+    const pickBySession = sessionLinkedCards && includeCardFetchRefs && !hostedRead;
     const compactRepresentation = representation === COMPACT_MEMORY_REPRESENTATION || representation === COMPACT_CONTEXT_REPRESENTATION
       ? representation : undefined;
     const compact = compactRepresentation !== undefined;
@@ -176,7 +178,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       candidate.types.includes("memory") && hasLedgerCue(candidate.query)
       ? { query: candidate.query, asOfMs: expectedRolling?.asOfMs ?? clock.nowMs(), calendarReading } : undefined;
     const evidence = await fetch(readSet, candidate, found.generations, items.map(item => item.ref), ledgerRequest,
-      compactRepresentation, options.signal, includeCardFetchRefs);
+      compactRepresentation, options.signal, includeCardFetchRefs, pickBySession);
     const prepared = evidence.rows.flatMap((row, i) => row
       ? [prepareItem(row, readSet, items[i].rank, candidate.intent, candidate.query)] : []);
     let rawCoverage = rawRead.coverage;
@@ -282,9 +284,19 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
           if (now() >= deadline || signal?.aborted) throw stopLinkedCards;
         };
         try {
-          const linkedCards = await evidence.prepareLinkedCards(packed.selected.map(item => item.evidence.item.ref), active, issue);
+          let rankedCards;
+          if (pickBySession && typeof storage.documentCards?.cardsForMemorySessions === "function") {
+            active();
+            const ranking = await find(readSet, { ...candidate, types: ["memory", "card"] },
+              { ...options, deadlineAtMs: deadline }, embedding, false, CONTEXT_HORIZON);
+            active();
+            rankedCards = ranking.result.items.flatMap(({ ref }) => ref.type === "card" ? [ref] : []);
+          }
+          const memoryRefs = pickBySession ? packed.details.map(({ ref }) => ref)
+            : packed.selected.map(item => item.evidence.item.ref);
+          const linkedCards = await evidence.prepareLinkedCards(memoryRefs, active, issue, rankedCards);
           active();
-          if (linkedCards?.size) {
+          if (linkedCards?.length) {
             const withCards = packLinkedCards(packed, linkedCards, readSet, candidate.query, packing,
               linkedMeter ?? meter(packing), active, issue && (accepted => memoryOmitted || qualifiedCards.length > accepted));
             active();

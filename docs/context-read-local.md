@@ -123,6 +123,15 @@ Cards carry a signed `ref` and long cards also carry `"excerpt":"Card excerpt."`
 When the read leaves out known items, the text includes
 `"omissions":"Some items were omitted."`.
 
+Use `--context-read-linked-cards session` to attach cards whose primary Raw
+source shares the exact owner, namespace, client and session of a delivered
+Memory receipt. It keeps the compact Memory pack and uses the ordinary
+24-item mixed ranking to choose up to two cards within the same allowance.
+Each card follows the last matching Memory in the rendered pack. The card
+can qualify without a direct Memory link when its Raw sources pass the
+same visibility proof used for whole-card fetch. Fetch these refs with the
+installed executable in session mode. The feature defaults to off.
+
 Pass `{ref}` to `fetch_memory_candidate_evidence` for the first page and
 `{ref,cursor}` for a continuation using the returned `nextCursor`. Each
 page repeats the stored title and carries up to 8,192 UTF-16 units of the

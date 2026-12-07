@@ -3,10 +3,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { chmod, copyFile, mkdir, readdir, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { localProcessIdentity, startAwareAlive } from '../../adapters/mcp/local-daemon-liveness.mjs';
 import { readPrivate, runtimeDirectory } from '../../adapters/mcp/local-daemon-state.mjs';
+import { buildDocumentCard } from '../../packages/core/src/routing/card.mjs';
 import { createTestWorkspace } from './workspace.mjs';
 import { openStorage } from '../../packaging/core-local/adapter-slot.mjs';
 import { ownedRuntimeFiles, runtimeLease } from '../../packaging/test/fixtures/installed-daemon-runtime.mjs';
@@ -17,23 +19,41 @@ const scope = { owner, namespace: 'personal\0' };
 const title = 'Observing log';
 const body = 'The west dome opens at dusk.\r\n' + ' '.repeat(8162) + 'The dome closed.';
 const sha = text => createHash('sha256').update(text).digest('hex');
-export async function seed(database, { query = "west dome", cards = [body, "The equipment is ready.", "The shutters are open."], titleText = title } = {}) {
+export async function seed(database, { query = "west dome", cards = [body, "The equipment is ready.", "The shutters are open."],
+  titleText = title, sessionCards = false } = {}) {
   const runtime = await openStorage(database);
   try {
-    const { uow, memories, documentCards } = runtime.storage;
+    const { uow, memories, documentCards, raw, hashSessionKey } = runtime.storage;
     return await uow.run(owner, { pauseLock: true }, async tx => {
       const text = 'The telescope is in the ' + query + '.';
       const date = Date.UTC(2026, 11, 3, 2, 30);
+      const session = { client: 'fixture', sessionId: sessionCards ? randomUUID() : 'observations' };
+      const archive = async (messageId, content) => {
+        const message = { id: messageId, content, role: 'user', occurredAtMs: date };
+        const key = { ...session, scope, eventId: randomUUID(), payloadDigest: sha(content) };
+        assert.equal((await raw.archive(tx, key, [message])).archived, 1);
+        return message;
+      };
+      if (sessionCards) await archive('entry', text);
       const memory = await memories.insert(tx, scope, {
         text, textHash: 'sha256:' + sha(text), kind: 'fact', origin: 'explicit', confidence: 1,
         embedding: null, source: { kind: 'mcp', client: null, sessionId: null },
-      }, [{ client: 'fixture', sessionId: 'observations', messageId: 'entry', role: 'user', excerpt: text, occurredAtMs: date }], date);
+      }, [{ ...session, messageId: 'entry', role: 'user', excerpt: text, occurredAtMs: date }], date);
       for (const [index, cardBody] of cards.entries()) {
-        await documentCards.put(tx, scope, { id: sha(String(index)), scope, origin: 'manual',
-          title: titleText, body: cardBody, contentHash: sha(cardBody), date, sourceMessage: null,
-          sourceMemories: [{ id: memory.id, revision: memory.revision }], stale: [], sentences: [] });
+        const stored = { scope, title: titleText, body: cardBody, contentHash: sha(cardBody), date, stale: [], sentences: [] };
+        if (sessionCards) {
+          const message = await archive(String(index), cardBody);
+          const { card } = await buildDocumentCard(message, { scope, client: session.client,
+            canonicalSessionKey: hashSessionKey(scope, session.client, session.sessionId) });
+          assert.ok(card);
+          assert.equal((await documentCards.put(tx, scope, { ...stored, id: card.id, origin: 'router',
+            sourceMessage: { ...session, messageId: message.id }, sourceMemories: [] })).status, 'inserted');
+        } else {
+          await documentCards.put(tx, scope, { ...stored, id: sha(String(index)), origin: 'manual', sourceMessage: null,
+            sourceMemories: [{ id: memory.id, revision: memory.revision }] });
+        }
       }
-      return memory;
+      return sessionCards ? { ...memory, session } : memory;
     });
   } finally {
     await runtime.close();
@@ -124,7 +144,7 @@ const summarize = (call, count) => ({
 });
 
 async function runWire(bin, directory, database, memory, cards, titleText, count, enabled) {
-  const args = ['--db', database, '--owner', owner, ...(enabled ? optIn : [])];
+  const args = ['--db', database, '--owner', owner, ...(enabled === 'session' ? [optIn[0], enabled] : enabled ? optIn : [])];
   const started = performance.now();
   return withStdio(bin, args, directory, async request => {
     const initialize = await request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fixture', version: '1' } });
@@ -171,8 +191,19 @@ async function runWire(bin, directory, database, memory, cards, titleText, count
       }
       const { ref } = linked[0];
       const before = await call(request, fetchTool, { ref });
-      const forgotten = await call(request, 'forget_memory', { memoryId: memory.id, expectedRevision: memory.revision });
-      assert.equal(forgotten.response.value.forgotten, true);
+      if (enabled === 'session') {
+        const runtime = await openStorage(database);
+        try {
+          const { uow, raw } = runtime.storage;
+          const removed = await uow.run(owner, { pauseLock: true }, tx => raw.deleteConversation(tx, scope, memory.session));
+          assert.ok(removed.rawDeleted > 0);
+        } finally {
+          await runtime.close();
+        }
+      } else {
+        const forgotten = await call(request, 'forget_memory', { memoryId: memory.id, expectedRevision: memory.revision });
+        assert.equal(forgotten.response.value.forgotten, true);
+      }
       const cursor = before.response.value.page.nextCursor;
       for (const input of [{ ref }, ...(cursor ? [{ ref, cursor }] : [])]) {
         const result = await call(request, fetchTool, input);
@@ -188,6 +219,57 @@ async function runWire(bin, directory, database, memory, cards, titleText, count
   });
 }
 
+// Run the installed modules with the same clock and store identity in each arm.
+// Pass signed snapshot bytes through the handle slot so parity checks include them.
+async function measuredRead(root, database, mode, count) {
+  const load = path => import(pathToFileURL(join(root, path)));
+  const [{ openSqliteAdapter }, { findCandidatesMethod }, { readContextMethod }, { fetchForAssembly },
+    { fetchEvidenceMethod }, { callTool, compactBlockParts, formatBlock }, { localClock }] = await Promise.all([
+    load('packages/adapter-sqlite/src/adapter.mjs'),
+    load('packages/core/src/service/context-read-find.mjs'),
+    load('packages/core/src/service/context-read.mjs'),
+    load('packages/core/src/service/context-read-assembly-evidence.mjs'),
+    load('packages/core/src/service/context-read-fetch.mjs'),
+    load('packaging/core-local/wire-tools.mjs'),
+    load('packaging/core-local/local-provider.mjs'),
+  ]);
+  const clock = { ...localClock, nowMs: () => 1_800_000_000_000, monotonicMs: () => 0 };
+  const storage = await openSqliteAdapter(database, { capabilities: { contextRead: true, contextRawRead: true, documentCards: true },
+    monotonicMs: clock.monotonicMs, now: clock.nowMs, legacyInspectPlacements: true });
+  let findCalls = 0, statements = 0;
+  const { findForAssembly, startAssemblyEmbedding } = findCandidatesMethod({ storage, clock });
+  const readContext = readContextMethod({ storage, clock, fetch: fetchForAssembly(storage), counter: { count, compactBlockParts },
+    format: formatBlock, startEmbedding: startAssemblyEmbedding, sessionLinkedCards: mode === 'session',
+    find(...args) {
+      findCalls++;
+      return findForAssembly(...args);
+    },
+  });
+  const service = { readContext, fetchEvidence: fetchEvidenceMethod(storage, clock, mode === 'session') };
+  const handles = { issue: (_kind, token) => token };
+  const original = DatabaseSync.prototype.prepare;
+  try {
+    DatabaseSync.prototype.prepare = function (...args) {
+      statements++;
+      return original.apply(this, args);
+    };
+    const response = await callTool(service, scope, handles, readTool, search, undefined, undefined, mode !== 'off');
+    assert.equal(response.isError, false);
+    const readCost = { findCalls, statements };
+    const { items } = JSON.parse(response.content[0].text).value;
+    const pages = [];
+    for (const { ref } of items.filter(item => typeof item.ref === 'string')) {
+      const page = await callTool(service, scope, handles, fetchTool, { ref }, undefined, undefined, mode !== 'off');
+      assert.equal(page.isError, false);
+      pages.push(page);
+    }
+    return { bytes: JSON.stringify({ response, pages }), readCost };
+  } finally {
+    DatabaseSync.prototype.prepare = original;
+    await storage.close();
+  }
+}
+
 async function qualify(baseRoot, candidateRoot) {
   const workspace = createTestWorkspace(null, { prefix: 'linked-card-qualification-' });
   const require = createRequire(import.meta.url);
@@ -201,7 +283,24 @@ async function qualify(baseRoot, candidateRoot) {
     const base = buildBase(baseOut), candidate = buildCandidate(candidateOut);
     const install = (name, out, built) =>
       installCandidate(join(workspace.path, name), join(out, built.archive.filename), built.package.name);
-    const baseBin = install('base', baseOut, base).bin, candidateBin = install('candidate', candidateOut, candidate).bin;
+    const baseInstall = install('base', baseOut, base), candidateInstall = install('candidate', candidateOut, candidate);
+    const baseBin = baseInstall.bin, candidateBin = candidateInstall.bin;
+    const measure = async (pristine, root, mode) => {
+      const database = join(workspace.path, randomUUID() + '.sqlite');
+      await copyFile(pristine, database);
+      return measuredRead(root, database, mode, count);
+    };
+    const costs = async (pristine, label) => {
+      const baseOff = await measure(pristine, baseInstall.root, 'off');
+      const baseOn = await measure(pristine, baseInstall.root, 'on');
+      const off = await measure(pristine, candidateInstall.root, 'off');
+      const on = await measure(pristine, candidateInstall.root, 'on');
+      const session = await measure(pristine, candidateInstall.root, 'session');
+      assert.equal(off.bytes, baseOff.bytes, 'Flag-off reply, diagnostics and snapshot bytes');
+      assert.equal(on.bytes, baseOn.bytes, 'Existing flag reply, diagnostics, snapshot and page bytes');
+      assert.equal(session.readCost.findCalls - on.readCost.findCalls, 1, 'Exactly one additional find');
+      console.log(JSON.stringify({ label, fixedClockWireParity: true, on: on.readCost, session: session.readCost }));
+    };
     const short = 'The equipment is ready.', second = 'The shutters are open.';
     // Each corpus states how many card refs the enabled read must issue, so a zero-ref read cannot skip the page checks.
     const rows = [
@@ -234,10 +333,28 @@ async function qualify(baseRoot, candidateRoot) {
       assert.deepEqual(on.legacyWire, baseline.legacyWire);
       console.log(JSON.stringify({ host: 'direct', label, baseline: baseline.metrics, off: off.metrics, on: on.metrics,
         wireParity: true, ...((label === 'three cards' || label === 'empty body') && { samples: on.samples, denial: on.denial }) }));
+      await costs(pristine, label);
+    }
+    for (const [label, cards, refs] of [
+      ['session, no cards', [], 0],
+      ['session, one card', [body], 1],
+      ['session, two cards', [body, short], 2],
+      ['session, three cards', [body, short, second], 2],
+    ]) {
+      const titleText = 'West dome', pristine = join(workspace.path, randomUUID() + '.sqlite');
+      const memory = await seed(pristine, { cards, titleText, sessionCards: true });
+      await costs(pristine, label);
+      const onDatabase = join(workspace.path, randomUUID() + '.sqlite');
+      await copyFile(pristine, onDatabase);
+      const on = await runWire(candidateBin, workspace.path, onDatabase, memory, cards, titleText, count, true);
+      const session = await runWire(candidateBin, workspace.path, pristine, memory, cards, titleText, count, 'session');
+      assertRefs([on], session, refs);
+      console.log(JSON.stringify({ host: 'direct', label, expectedRefs: refs, refs: session.metrics.cold.cardsWithRefs }));
     }
     if (process.platform === 'linux') {
       const pristine = join(workspace.path, 'managed.sqlite'), cards = [body, short, second];
       const memory = await seed(pristine, { cards });
+      await costs(pristine, 'managed, three cards');
       const managed = async (built, output, enabled) => {
         const child = createTestWorkspace(null, { parent: workspace.path, prefix: 'managed-' });
         try {

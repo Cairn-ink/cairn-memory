@@ -20,14 +20,15 @@ export function snapshotRefs(readSet, refs) {
     ...(ref.type === "card" ? [ref.bodyRevision] : [])]);
 }
 
-/** @param {ContextReadSet} readSet @param {unknown} value @param {string} scope */
-function snapshotPayload(readSet, value, scope) {
+/** @param {ContextReadSet} readSet @param {unknown} value @param {string} scope @param {boolean} sessionLinkedCards */
+function snapshotPayload(readSet, value, scope, sessionLinkedCards) {
   try {
-    const data = validateObject(value, [...snapshotFields, "representation"]);
-    const { representation } = data;
+    const data = validateObject(value, [...snapshotFields, "representation", "linkedCardPick"]);
+    const { representation, linkedCardPick } = data;
     const linked = representation === COMPACT_CONTEXT_REPRESENTATION;
     const compact = linked || representation === COMPACT_MEMORY_REPRESENTATION;
-    if (Object.keys(data).length !== snapshotFields.length + Number(compact) ||
+    const sessionPicked = sessionLinkedCards && linked && linkedCardPick === "session";
+    if (Object.keys(data).length !== snapshotFields.length + Number(compact) + Number(sessionPicked) ||
         Object.hasOwn(data, "representation") !== compact || !snapshotFields.every(key => Object.hasOwn(data, key)) ||
         data.v !== 1 || data.scope !== scope ||
         JSON.stringify(data.access) !== JSON.stringify(readSet.accessGenerations)) throw new CoreError("snapshot_stale");
@@ -45,12 +46,13 @@ function snapshotPayload(readSet, value, scope) {
         ...(type === "card" && { bodyRevision }) };
     }), readSet, maximum);
     const cardCount = refs.filter(ref => ref.type === "card").length;
-    if (linked && (cardCount > COMPACT_CONTEXT_MAX_CARDS || refs.length - cardCount > COMPACT_MEMORY_MAX_ITEMS)) {
+    if (linked && (cardCount > COMPACT_CONTEXT_MAX_CARDS || refs.length - cardCount > COMPACT_MEMORY_MAX_ITEMS ||
+        (sessionPicked && !cardCount))) {
       throw new CoreError("snapshot_stale");
     }
     const fences = validateDenseArray(data.fences, refs.length, refs.length);
     if (!fences.every(isReadMac)) throw new CoreError("snapshot_stale");
-    return { intent, refs, fences, generations: data.generations, representation: compact ? representation : undefined };
+    return { intent, refs, fences, generations: data.generations, representation: compact ? representation : undefined, sessionPicked };
   } catch {
     throw new CoreError("snapshot_stale");
   }
@@ -171,11 +173,11 @@ function cardRefTarget(set, slot, id, revision, bodyRevision) {
 
 /** A signed card ref that a fetch can redeem, or null when the card cannot have one.
  * @param {Signer} signer @param {ContextReadSet} set @param {number} slot
- * @param {{ id: string, revision: number, bodyRevision: number }} card @param {number} expiresAt */
-export async function issueCardRef(signer, set, slot, { id, revision, bodyRevision }, expiresAt) {
+ * @param {{ id: string, revision: number, bodyRevision: number }} card @param {number} expiresAt @param {boolean} [sessionPicked] */
+export async function issueCardRef(signer, set, slot, { id, revision, bodyRevision }, expiresAt, sessionPicked) {
   if (!cardRefTarget(set, slot, id, revision, bodyRevision)) return null;
   try {
-    const token = await signer.encode("card-ref", [id, revision, bodyRevision, expiresAt], cardRefBinding(set, slot));
+    const token = await signer.encode("card-ref", [id, revision, bodyRevision, expiresAt], cardRefBinding(set, slot, sessionPicked));
     return token.length <= CARD_REF_MAX_LENGTH ? token : null;
   } catch (error) {
     if (!(error instanceof CoreError) || error.code !== "context_item_too_large") throw error;
@@ -183,17 +185,19 @@ export async function issueCardRef(signer, set, slot, { id, revision, bodyRevisi
   }
 }
 
-/** @param {Signer} signer @param {ContextReadSet} set @param {string} token @param {number} now */
-async function decodeCardRef(signer, set, token, now) {
-  for (const slot of set.namespaces.keys()) {
-    try {
-      const [id, revision, bodyRevision, expiresAt] =
-        validateDenseArray(await signer.decode("card-ref", token, cardRefBinding(set, slot)), 4, 4);
-      if (typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt) || now >= expiresAt) break;
-      const ref = cardRefTarget(set, slot, id, revision, bodyRevision);
-      if (ref) return { ref, expiresAt };
-    } catch (error) {
-      if (!unredeemable(error)) throw error;
+/** @param {Signer} signer @param {ContextReadSet} set @param {string} token @param {number} now @param {boolean} sessionLinkedCards */
+async function decodeCardRef(signer, set, token, now, sessionLinkedCards) {
+  for (const sessionPicked of sessionLinkedCards ? [false, true] : [false]) {
+    for (const slot of set.namespaces.keys()) {
+      try {
+        const [id, revision, bodyRevision, expiresAt] =
+          validateDenseArray(await signer.decode("card-ref", token, cardRefBinding(set, slot, sessionPicked)), 4, 4);
+        if (typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt) || now >= expiresAt) break;
+        const ref = cardRefTarget(set, slot, id, revision, bodyRevision);
+        if (ref) return { ref, expiresAt, sessionPicked };
+      } catch (error) {
+        if (!unredeemable(error)) throw error;
+      }
     }
   }
   throw new CoreError("evidence_unavailable");
@@ -210,9 +214,9 @@ async function cardPageOffset(signer, { ref, cursor }) {
 }
 
 /** @param {Pick<ReadContractStorage<StoredDocumentCardRecord>, "contextRead" | "capabilities" | "uow" | "fence" | "documentCards">} storage
- * @param {Pick<ClockAndHash, "nowMs">} [clock]
+ * @param {Pick<ClockAndHash, "nowMs">} [clock] @param {boolean} [sessionLinkedCards]
  * @returns {NonNullable<MemoryService["fetchEvidence"]>} */
-export function fetchEvidenceMethod({ contextRead: store, capabilities, uow, fence, documentCards }, clock) {
+export function fetchEvidenceMethod({ contextRead: store, capabilities, uow, fence, documentCards }, clock, sessionLinkedCards = false) {
   const cardsEnabled = hasContextCardLoader(documentCards);
   const fetchEvidence = entry(async (/** @type {ContextReadSet} */ value, /** @type {FetchEvidenceInput | FetchCardPageInput} */ args,
     /** @type {CallOptions} */ options = {}) => {
@@ -225,11 +229,11 @@ export function fetchEvidenceMethod({ contextRead: store, capabilities, uow, fen
         const signer = readTokenSigner(await store.identity(tx));
         const unavailable = () => { throw new CoreError("evidence_unavailable"); };
         if (options.signal?.aborted) return unavailable();
-        const { ref, expiresAt } = await decodeCardRef(signer, readSet, input.ref, clock.nowMs());
+        const { ref, expiresAt, sessionPicked } = await decodeCardRef(signer, readSet, input.ref, clock.nowMs(), sessionLinkedCards);
         const start = await cardPageOffset(signer, input);
         const [row] = await store.evidence(tx, readSet, [ref], "current");
         if (row?.type !== "card" || checkRow(ref, row)) return unavailable();
-        const card = await linkedContextCard(documentCards, store, fence, tx, readSet, row, false, undefined, "page");
+        const card = await linkedContextCard(documentCards, store, fence, tx, readSet, row, false, undefined, "page", sessionPicked);
         if (!card || (card.title !== null && !isWellFormedText(card.title)) || !isWellFormedText(card.body) ||
             (start !== 0 && (start >= card.body.length || !codePointBoundary(card.body, start)))) return unavailable();
         const page = await fittedCardPage(signer, input.ref, card, start);
@@ -245,7 +249,7 @@ export function fetchEvidenceMethod({ contextRead: store, capabilities, uow, fen
       const signer = readTokenSigner(await store.identity(tx));
       const scope = await signer.bind("snapshot-scope", readSetBinding(readSet));
       const previous = input.snapshot !== undefined ?
-        snapshotPayload(readSet, await signer.decode("snapshot", input.snapshot), scope) : null;
+        snapshotPayload(readSet, await signer.decode("snapshot", input.snapshot), scope, sessionLinkedCards) : null;
       if (input.representation !== undefined && input.representation !== previous?.representation) throw new CoreError("snapshot_stale");
       const { intent, refs } = previous ?? input;
       if (!refs || !intent) throw new CoreError("internal_error");
@@ -264,8 +268,10 @@ export function fetchEvidenceMethod({ contextRead: store, capabilities, uow, fen
         if (linked && row?.type === "card") {
           const failure = checkRow(ref, row);
           if (failure) return failure;
+          const sessionPicked = previous?.sessionPicked === true;
           return await linkedContextCard(documentCards, store, fence, tx, readSet, row,
-            current[namespaceSlot(readSet, ref.scope)].lineage !== undefined) ? undefined : "evidence_unavailable";
+            current[namespaceSlot(readSet, ref.scope)].lineage !== undefined, undefined, sessionPicked ? "ref" : undefined,
+            sessionPicked) ? undefined : "evidence_unavailable";
         }
         const legacy = !cardsEnabled && row &&
           legacyContextCard(row, generations[namespaceSlot(readSet, ref.scope)].lineage !== undefined);
@@ -294,6 +300,7 @@ export function fetchEvidenceMethod({ contextRead: store, capabilities, uow, fen
       const snapshot = await signer.encode("snapshot", {
         v: 1, scope, intent, refs: snapshotRefs(readSet, refs), generations, access: readSet.accessGenerations, fences,
         ...(previous?.representation && { representation: previous.representation }),
+        ...(previous?.sessionPicked && { linkedCardPick: "session" }),
       });
       const tooLarge = fetchResponseBytes(items, snapshot) > input.responseByteLimit;
       if (options.signal?.aborted) throw new CoreError(unavailable);
