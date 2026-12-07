@@ -41,20 +41,19 @@ export function rebuildAppliedText(original, activeSteps) {
  * @param {string} original @param {readonly VersionedRawCorrectionStep[]} steps @param {number} version
  */
 export function appliedTextAtVersion(original, steps, version) {
-  if (!Number.isSafeInteger(version) || version < 0) throw new CoreError("invalid_input");
+  if (!Number.isSafeInteger(version) || version < 0 || version > steps.length) throw new CoreError("invalid_input");
   /** @type {Map<string, VersionedRawCorrectionStep>} */
   const active = new Map();
-  let previous = 0;
+  let current = 0;
+  let applied = original;
   for (const step of [...steps].sort((a, b) => a.version - b.version)) {
-    if (!Number.isSafeInteger(step.version) || step.version <= previous) throw new CoreError("invalid_input");
-    previous = step.version;
-    if (step.version > version) continue;
-
-    if (step.amends !== null) active.delete(step.amends);
+    if (step.version !== ++current) throw new CoreError("invalid_input");
+    if (step.amends !== null && !active.delete(step.amends)) throw new CoreError("invalid_input");
     // A row later marked amended was itself active when written.
     if (step.state !== "withdrawn") active.set(step.correctionId, step);
+    if (current === version) applied = rebuildAppliedText(original, [...active.values()]);
   }
-  return rebuildAppliedText(original, [...active.values()]);
+  return applied;
 }
 
 /**

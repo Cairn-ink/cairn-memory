@@ -4,6 +4,7 @@ import type { CallOptions, Counters, MemoryKind, MemoryRow, Namespace, Origin, O
 import type { CaptureMessage } from "./capture.d.ts";
 import type { DocumentCardAmendment, StoredDocumentCardRecord } from "./document-card.d.ts";
 import type { RawSegment, RetrievalScope } from "./retrieval.d.ts";
+import type { RawAppliedRef, RawAppliedResult, RawCorrectionAddress, RawCorrectionExportView } from "./raw-corrections.d.ts";
 import type { Tx } from "./unit-of-work.d.ts";
 import type { StorageAdapter } from "./index.d.ts";
 import type { documentCardAmendmentVisible } from "../routing/amendments.mjs";
@@ -785,6 +786,11 @@ export interface MemoryService {
   exportMemories(scope: Scope, page: { cursor: string | null; limit: number }): Promise<{ items: MemoryRow[]; nextCursor: string | null }>;
   /** Paged export of visible raw messages (download, migration). */
   listRawMessages(scope: Scope, page: { cursor: string | null; limit: number }): Promise<{ items: RawSegment[]; nextCursor: string | null }>;
+  readRawApplied(scope: Scope, input: { refs: readonly RawAppliedRef[] }): Promise<RawAppliedResult[]>;
+  countRawCorrections(scope: Scope, input: { sessions: readonly Omit<RawCorrectionAddress, "messageId">[] }):
+    Promise<{ client: string; sessionId: string; corrections: number }[]>;
+  exportRawCorrections(scope: Scope, page: { cursor: string | null; limit: number }):
+    Promise<{ items: RawCorrectionExportView[]; nextCursor: string | null }>;
   /** Import goes through the FULL capture suppression policy and the pause check. */
   importMemories(scope: Scope, items: readonly ImportMemory[], source: SourceRef): Promise<ImportResult | ({ status: "paused" } & ImportResult)>;
   /** Raw import goes through the full capture suppression (session, window, lineage, text) and pause. */

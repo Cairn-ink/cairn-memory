@@ -28,6 +28,24 @@ function stepFields({ correctionId, groupId, start, end, after, createdAtMs, ame
   return { correctionId, groupId, start, end, after, createdAtMs, amends, state, version };
 }
 
+/** @param {State} state @param {Scope} scope @param {readonly RawCorrectionAddress[]} addresses */
+export function readMemoryCorrectionHistory(state, scope, addresses) {
+  const { byRaw, applied } = state.rawCorrections;
+  return Promise.all(addresses.map(async address => {
+    const raw = findRaw(state, scope, address);
+    if (!raw) return null;
+    const rawId = raw.ref.id;
+    const rawDigest = await sha256Hex(raw.content);
+    const stored = byRaw.get(rawId) ?? [];
+    if (stored.some(row => row.rawDigest !== rawDigest)) return null;
+    const steps = stored.map(stepFields).sort((a, b) => a.version - b.version);
+    const projection = applied.get(rawId);
+    if (projection && projection.version !== steps.length) return null;
+    return { address, rawId, rawDigest, version: steps.length,
+      applied: projection ? { text: projection.text, hash: projection.hash } : null, steps };
+  }));
+}
+
 /** @param {import("./unit-of-work.mjs").Work["port"]} port
  * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["captureProofs"]} captureProofs
  * @returns {RawCorrectionStore} */
@@ -64,19 +82,7 @@ export function createMemoryRawCorrectionStore(port, captureProofs) {
 
     async forAddresses(tx, scope, addresses) {
       const inputs = correctionBatch(addresses, 200, correctionAddress);
-      return port.read(tx, scope, async (getState) => {
-        const state = getState();
-        const { byRaw, applied } = state.rawCorrections;
-        return Promise.all(inputs.map(async (address) => {
-          const raw = findRaw(state, scope, address);
-          if (!raw) return null;
-          const rawId = raw.ref.id;
-          const steps = (byRaw.get(rawId) ?? []).map(stepFields).sort((a, b) => a.version - b.version);
-          const projection = applied.get(rawId);
-          return { address, rawId, rawDigest: await sha256Hex(raw.content), version: steps.length,
-            applied: projection ? { text: projection.text, hash: projection.hash } : null, steps };
-        }));
-      });
+      return port.read(tx, scope, getState => readMemoryCorrectionHistory(getState(), scope, inputs));
     },
 
     async applied(tx, scope, rawIds) {

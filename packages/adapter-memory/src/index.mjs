@@ -60,7 +60,7 @@ export function createMemoryAdapter(options = {}) {
   /** @type {ReturnType<typeof createCardEmbeddingEraser>} */
   const eraseDeniedVectors = (tx, scope, run) => eraseCardEmbeddings(tx, scope, run, false);
   const rawPorts = createRawPorts(work, keys, ringKeys, labels, options.hashSessionKey, flags.rationaleEdges, flags.documentCards,
-    flags.documentCards ? eraseDeniedVectors : undefined);
+    flags.documentCards ? eraseDeniedVectors : undefined, flags.rawCorrections);
   const archive = flags.rawArchive ? rawPorts : undefined;
   const hooks = flags.hostWriteHooks ? createMemoryHostWriteHooks(work, archive) : undefined;
   const { receiptReadSafety, receiptWithheld } = createReceiptReadSafety(ringKeys, archive?.receiptSourcesVisible);
@@ -118,7 +118,7 @@ export function createMemoryAdapter(options = {}) {
     }, ["writeFact"]),
     pause: handleWriteRejections(createPauseStore(port), ["set"]),
     keys,
-    ...createRetrievalPorts(port, flags, matchFacts, archive?.visibleRawRows, cardVisible),
+    ...createRetrievalPorts(port, flags, matchFacts, archive?.visibleRawRows, cardVisible, archive?.readVisibleRawApplied),
     ...(contextRead && { contextRead: archive && (flags.contextRawRead || flags.documentCards)
       ? withContextRawRead(work, archive, contextRead, matchFacts, receiptReadSafety, {
         raw: flags.contextRawRead, amendmentLineage: flags.documentCards ? cardRawSources?.lineageVisible : undefined,
