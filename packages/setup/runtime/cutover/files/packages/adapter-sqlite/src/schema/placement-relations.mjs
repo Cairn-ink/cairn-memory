@@ -126,3 +126,30 @@ export const PLACEMENT_RELATION_SCHEMA = `
         AND (previous_id = OLD.id OR replacement_id = OLD.id);
     END;
 `;
+
+export const TOPIC_TITLE_CARD_PROVENANCE_TABLE = "cairn_topic_title_card_provenance";
+export const TOPIC_TITLE_CARD_PROVENANCE_SCHEMA = `
+  CREATE TABLE cairn_topic_title_card_provenance (
+    owner_id TEXT NOT NULL,
+    namespace_key TEXT NOT NULL,
+    topic_id TEXT NOT NULL,
+    card_sources TEXT,
+    retired INTEGER NOT NULL DEFAULT 0 CHECK (retired IN (0, 1)),
+    PRIMARY KEY (owner_id, namespace_key, topic_id),
+    FOREIGN KEY (owner_id, namespace_key, topic_id) REFERENCES cairn_topics ON DELETE CASCADE
+  ) STRICT, WITHOUT ROWID;
+
+  CREATE TRIGGER cairn_retire_card_titles AFTER DELETE ON cairn_document_cards
+  BEGIN
+    UPDATE cairn_topic_title_card_provenance SET retired = 1
+    WHERE owner_id = OLD.owner_id AND namespace_key = OLD.namespace_key AND retired = 0 AND EXISTS (
+      SELECT 1 FROM json_each(CASE WHEN json_valid(card_sources) THEN card_sources ELSE 'null' END) source
+      WHERE CASE WHEN source.type = 'object' THEN source.value ->> 'cardId' END = OLD.id
+    );
+  END;
+`;
+
+// No released store used card text to make titles in cairn_topics.
+export function legacyTopicTitleCardSources() {
+  return "[]";
+}
