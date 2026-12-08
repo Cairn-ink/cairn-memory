@@ -28,8 +28,8 @@ function observe(source, query) {
 }
 
 for (const [migration, table, write] of [
-  ["0029", "topics", insertTopic],
-  ["0038", "document_cards", insertCard],
+  ["0031", "topics", insertTopic],
+  ["0033", "document_cards", insertCard],
 ]) {
   test(`${migration} leaves later ${table} writers unqueued`, migrationDbTest, async t => {
     const { pool, source, migrations } = await setup(t, migration);
@@ -85,10 +85,10 @@ test("backfill commits capped keyset batches while five writers can proceed", {
 }, async t => {
   const size = Number(process.env.CORE_PG_TOPIC_BACKFILL_ROWS ?? rowCap * 9);
   assert.ok(Number.isSafeInteger(size) && size > rowCap * 2);
-  const { pool, source, migrations } = await setup(t, "0029");
+  const { pool, source, migrations } = await setup(t, "0031");
   await seedTopics(pool, size);
   await pool.query(insertCard.replaceAll("'owner'", "'card-owner'"), ["delete-card"]);
-  await applyMigrations(source, migrations.filter(({ id }) => id < "0030"));
+  await applyMigrations(source, migrations.filter(({ id }) => id < "0032"));
   await pool.query(`
     CREATE TABLE batch_sizes (xid xid8, rows integer);
     CREATE FUNCTION count_batch_proofs() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -173,21 +173,21 @@ test("backfill commits capped keyset batches while five writers can proceed", {
 });
 
 test("backfill commits its checkpoint before a later failure and resumes without recording early", migrationDbTest, async t => {
-  const { pool, source, migrations } = await setup(t, "0029");
+  const { pool, source, migrations } = await setup(t, "0031");
   await seedTopics(pool, rowCap + 1);
-  await applyMigrations(source, migrations.filter(({ id }) => id < "0030"));
+  await applyMigrations(source, migrations.filter(({ id }) => id < "0032"));
   let batches = 0;
   const interrupted = observe(source, (connection, sql, values) => {
     if (isBackfill(sql) && ++batches === 2) throw new Error("interrupted after a committed batch");
     return connection.query(sql, values);
   });
   await assert.rejects(applyMigrations(interrupted, migrations), {
-    migrationId: migrations.find(({ id }) => id.startsWith("0030")).id,
+    migrationId: migrations.find(({ id }) => id.startsWith("0032")).id,
   });
-  assert.equal((await pool.query("SELECT id FROM core_schema_migrations WHERE id LIKE '0030%'")).rowCount, 0);
+  assert.equal((await pool.query("SELECT id FROM core_schema_migrations WHERE id LIKE '0032%'")).rowCount, 0);
   assert.deepEqual((await pool.query("SELECT user_id, topic_id FROM topic_title_backfill_checkpoint")).rows,
     [{ user_id: "owner", topic_id: "000000000512" }]);
   await applyMigrations(source, migrations);
   assert.equal((await pool.query("SELECT count(*)::int AS total FROM topic_title_card_provenance")).rows[0].total, rowCap + 1);
-  assert.equal((await pool.query("SELECT id FROM core_schema_migrations WHERE id LIKE '0030%'")).rowCount, 1);
+  assert.equal((await pool.query("SELECT id FROM core_schema_migrations WHERE id LIKE '0032%'")).rowCount, 1);
 });

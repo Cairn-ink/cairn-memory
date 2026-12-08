@@ -37,10 +37,10 @@ for (const kind of ["join", "full", "rename", "alias"]) {
   test("regroup title provenance: " + kind, migrationDbTest, async t => verifyRegroupCardEvidence(await fixture(t), kind));
 }
 
-test("0029 certifies legacy titles; missing and malformed new proofs mask", migrationDbTest, async t => {
+test("0031 certifies legacy titles; missing and malformed new proofs mask", migrationDbTest, async t => {
   const adapter = await fixture(t, false);
   const { pool, source, migrations } = adapter;
-  const before = migrations.filter(({ id }) => id < "0029");
+  const before = migrations.filter(({ id }) => id < "0031");
   await applyMigrations(source, before);
   const topics = topicRegroupFixture({ ...adapter, regroup: regroupTopics });
   const { memoryId, revision } = await topics.save("Legacy title evidence");
@@ -66,14 +66,14 @@ test("stale regroup cannot restore a purged card island alias", migrationDbTest,
 
 test("legacy title backfill releases the topic and card DDL locks", migrationDbTest, async t => {
   const { pool, source, migrations } = await fixture(t, false);
-  await applyMigrations(source, migrations.filter(({ id }) => id < "0029"));
+  await applyMigrations(source, migrations.filter(({ id }) => id < "0031"));
   const insertTopic = "INSERT INTO topics (user_id, id, level, title, title_key) VALUES ($1, $2, 1, $2, $2)";
   const insertCard = `INSERT INTO document_cards (user_id, scope_id, id, content_hash, title, body, origin,
     source_memories, sentences, stale) VALUES ('card-owner', 'card-owner', $1, $1, $1, $1, 'import', '[]', '[]', '[]')`;
   await pool.query("INSERT INTO users (id) VALUES ('card-owner')");
   await pool.query(insertTopic, [scope.owner, "legacy"]);
   await pool.query(insertCard, ["delete-me"]);
-  await applyMigrations(source, migrations.filter(({ id }) => id < "0030"));
+  await applyMigrations(source, migrations.filter(({ id }) => id < "0032"));
   await pool.query(insertTopic, [scope.owner, "other-writer"]);
 
   let writers;

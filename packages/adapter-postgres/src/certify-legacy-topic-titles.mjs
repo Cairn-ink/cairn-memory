@@ -11,7 +11,7 @@ async function assertCertificationAllowed(connection) {
     const { rows } = await connection.query(`
       SELECT CASE
         WHEN NOT EXISTS (SELECT 1 FROM public.core_schema_migrations
-          WHERE id = '0030_backfill_topic_title_card_provenance.sql') THEN 'migration 0030 is not recorded as applied'
+          WHERE id = '0032_backfill_topic_title_card_provenance.sql') THEN 'migration 0032 is not recorded as applied'
         WHEN EXISTS (SELECT 1 FROM public.topic_title_card_provenance
           WHERE retired OR (jsonb_typeof(card_sources) = 'array' AND card_sources <> '[]'::jsonb))
           THEN 'found a card-derived or retired title proof'
@@ -19,7 +19,7 @@ async function assertCertificationAllowed(connection) {
     evidence = rows[0]?.evidence;
     if (typeof evidence !== "string") throw new Error("certification guard returned no result");
   } catch (cause) {
-    throw new Error("Hosted legacy title certification stopped: could not verify migration 0030 and title provenance", { cause });
+    throw new Error("Hosted legacy title certification stopped: could not verify migration 0032 and title provenance", { cause });
   }
   if (evidence) throw new Error(`Hosted legacy title certification stopped: ${evidence}`);
 }
@@ -65,7 +65,7 @@ function retryableBatchError(error) {
 }
 
 /**
- * Run on hosted production only, after migration 0030 and before the new
+ * Run on hosted production only, after migration 0032 and before the new
  * engine's first card placement. The acknowledgement attests that the legacy
  * titles came from memory. Use a role that can see the entire ledger and title map.
  * A retry scans from the first key and preserves previously committed proofs.

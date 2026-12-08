@@ -12,13 +12,13 @@ const counts = (examined, certified, existingProof, batches = 1, noTitle = 0) =>
   examined, certified, skipped: { existingProof, noTitle }, batches,
 });
 const batchQuery = sql => sql.includes("WITH titles AS MATERIALIZED");
-const backfillId = "0030_backfill_topic_title_card_provenance.sql";
+const backfillId = "0032_backfill_topic_title_card_provenance.sql";
 const cardSources = [{ cardId: "placed", contentHash: "hash" }];
 
 async function setup(t) {
   const database = await migrationDatabase(t, { migrate: false });
   const { pool, source, migrations } = database;
-  await postgres.applyMigrations(source, migrations.filter(({ id }) => id < "0029"));
+  await postgres.applyMigrations(source, migrations.filter(({ id }) => id < "0031"));
   await pool.query("INSERT INTO users (id) VALUES ('owner'), ('no-card-owner')");
   const documentCards = postgres.createPostgresDocumentCardStore();
   const placement = postgres.createPostgresTopicStore({ documentCards });
@@ -112,7 +112,7 @@ async function waitForBlock(query, blockedPid, blockingPid) {
   assert.fail("writer and certification never overlapped on a lock");
 }
 
-test("0030 leaves a card-evidence legacy title masked without a row, and certifies a no-evidence owner", migrationDbTest, async t => {
+test("0032 leaves a card-evidence legacy title masked without a row, and certifies a no-evidence owner", migrationDbTest, async t => {
   const { pool, titles } = await legacyMap(t);
   assert.deepEqual(await proofRows(pool), [
     { topic_id: "proven", card_sources: [], retired: false },
@@ -174,10 +174,10 @@ test("the hosted acknowledgement is mandatory and refusal leaves all proof bytes
 });
 
 for (const [label, write, reason] of [
-  ["the 0030 ledger entry is missing", pool => pool.query("DELETE FROM core_schema_migrations WHERE id = $1", [backfillId]),
-    /migration 0030 is not recorded as applied/],
+  ["the 0032 ledger entry is missing", pool => pool.query("DELETE FROM core_schema_migrations WHERE id = $1", [backfillId]),
+    /migration 0032 is not recorded as applied/],
   ["the ledger cannot be read", pool => pool.query("ALTER TABLE core_schema_migrations RENAME TO unreadable_ledger"),
-    /could not verify migration 0030 and title provenance/],
+    /could not verify migration 0032 and title provenance/],
   ["a card proof exists", pool => writeCardProof(pool.query.bind(pool), "marker"), /card-derived or retired title proof/],
   ["a marker is retired", pool => pool.query("UPDATE topic_title_card_provenance SET retired = true WHERE topic_id = 'marker'"),
     /card-derived or retired title proof/],
@@ -208,8 +208,8 @@ test("existing placement and membership rows and their active writers permit cer
 
 for (const [label, write, reason] of [
   ["new card proof", pool => writeCardProof(pool.query.bind(pool), "0513"), /card-derived or retired title proof/],
-  ["0030 ledger row disappears", pool => pool.query("DELETE FROM core_schema_migrations WHERE id = $1", [backfillId]),
-    /migration 0030 is not recorded as applied/],
+  ["0032 ledger row disappears", pool => pool.query("DELETE FROM core_schema_migrations WHERE id = $1", [backfillId]),
+    /migration 0032 is not recorded as applied/],
 ]) {
   test(`the next batch refuses after ${label}, keeping the first batch`, migrationDbTest, async t => {
     const { pool, source } = await seedBatchAndTail(t);

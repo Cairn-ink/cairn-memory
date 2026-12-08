@@ -12,7 +12,7 @@ const scope = { owner: "owner", namespace: null };
 async function setup(t, migrate = false) {
   const database = await migrationDatabase(t, { migrate });
   const { pool, source, migrations } = database;
-  if (!migrate) await applyMigrations(source, migrations.filter(({ id }) => id < "0029"));
+  if (!migrate) await applyMigrations(source, migrations.filter(({ id }) => id < "0031"));
   await pool.query("INSERT INTO users (id) VALUES ($1)", [scope.owner]);
   const documentCards = createPostgresDocumentCardStore();
   const adapter = { scope, documentCards, embeddingDimensions: 1536,
@@ -31,12 +31,12 @@ function catalogTitles(catalog) {
   return new Map(catalog.items.map(({ id, title }) => [id, title]));
 }
 
-test("0029 masks old-engine inserts and renames through the backfill", migrationDbTest, async t => {
+test("0031 masks old-engine inserts and renames through the backfill", migrationDbTest, async t => {
   const { pool, source, migrations, topics } = await setup(t);
   const memory = await topics.save("The memory stays available");
   await insertTitle(pool, "legacy-rename", memory);
   await insertTitle(pool, "legacy-memory", memory);
-  await applyMigrations(source, migrations.filter(({ id }) => id < "0030"));
+  await applyMigrations(source, migrations.filter(({ id }) => id < "0032"));
   await insertTitle(pool, "legacy-new", memory);
   await pool.query("INSERT INTO topic_title_card_provenance VALUES ($1, 'legacy-rename', '[]', false)", [scope.owner]);
   await pool.query("UPDATE topics SET title = 'unchecked rename' WHERE id = 'legacy-rename'");

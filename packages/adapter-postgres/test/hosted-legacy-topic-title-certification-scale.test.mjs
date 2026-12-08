@@ -7,7 +7,7 @@ test("hosted certification commits 100,000 topics in capped transactions", {
   ...migrationDbTest, timeout: 120_000,
 }, async t => {
   const { pool, source, migrations } = await migrationDatabase(t, { migrate: false });
-  await postgres.applyMigrations(source, migrations.filter(({ id }) => id < "0029"));
+  await postgres.applyMigrations(source, migrations.filter(({ id }) => id < "0031"));
   await pool.query(`
     INSERT INTO users (id) VALUES ('owner-a'), ('owner-b');
     INSERT INTO topics (user_id, id, level, title, title_key)
