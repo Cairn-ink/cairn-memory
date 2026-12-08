@@ -62,7 +62,7 @@ function refAddress({ owner, namespace }, id) {
   }
 }
 
-/** A candidate carries the original comparison and any deferred comparison for
+/** A candidate carries the original comparison and any postponed comparison for
  * this exact message version. The policy has already captured the scoped facts.
  * @param {ReturnType<typeof rawFactPolicy>} policy
  * @param {RawRow["message"]} message

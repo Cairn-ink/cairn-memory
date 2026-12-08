@@ -124,11 +124,11 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
       if (!textFacts.length) return checkMask ? await resolveMask(() => checkMask(content, []), queue) : "visible";
       if (content.length > MAX_MESSAGE_UNITS) return "unavailable";
       // The text checks depend only on the content for a Raw row, so equal copies share one verdict.
-      const deferred = queue && checkMask;
-      const memoKey = recover ? undefined : (deferred ? "deferred:" : "") + (positiveOnly ? "positive:" : "any:") + content;
+      const queuedMask = queue && checkMask;
+      const memoKey = recover ? undefined : (queuedMask ? "queued:" : "") + (positiveOnly ? "positive:" : "any:") + content;
       const remembered = memoKey === undefined ? undefined : textVerdicts.get(memoKey);
       if (remembered !== undefined) {
-        if (remembered === "visible" && deferred) queue(() => Promise.resolve(keys ?? []).then(active => deferred(content, active)));
+        if (remembered === "visible" && queuedMask) queue(() => Promise.resolve(keys ?? []).then(active => queuedMask(content, active)));
         return remembered;
       }
       const result = await (async () => {
@@ -295,7 +295,7 @@ function rawVisibilityReader({ lineageSecret, hashSessionKey, fingerprintKeys, o
   };
 }
 
-/** Read visibility for every delivery read. Masking is always on and is never deferred.
+/** Read visibility for every delivery read. Masking is always on and is never postponed.
  * @param {RawReadOptions} options */
 export function createRawVisibility(options) {
   return rawVisibilityReader(options, READ);
