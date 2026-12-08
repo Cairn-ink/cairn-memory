@@ -15,6 +15,7 @@ const ANN_POOL_SIZE = 400;
 const MAX_VECTOR_PAGES = 8;
 const MAX_VECTOR_OVERFETCH = 512;
 const VECTOR_DIMENSION = 1536;
+const MAX_COVERAGE_DENIAL_CHECKS = 1000;
 const SUPPRESSION_CUTOFF = SUPPRESSION_DISTANCE + SUPPRESSION_DISTANCE_TOLERANCE;
 const NEWEST = 'updated_at DESC, id COLLATE "C" DESC';
 
@@ -86,6 +87,7 @@ export function createPostgresMemoryCandidates({ hashSessionKey, allowNonNullNam
             FROM memories WHERE ${MEMORY_FILTER}`, [...params, matchesDimension, model]);
           let eligible = Number(counts.eligible);
           let embedded = Number(counts.embedded);
+          const gap = eligible - embedded;
 
           const identities = facts.flatMap(({ fact }) => fact.kind === "identity" ? [{
             id: fact.memoryId, namespace: fact.namespace == null ? null : JSON.stringify(fact.namespace),
@@ -106,6 +108,17 @@ export function createPostgresMemoryCandidates({ hashSessionKey, allowNonNullNam
               eligible--;
               if (matchesDimension && row.embedding_model === model) embedded--;
             }
+          }
+          // A larger gap may conservatively leave coverage incomplete. Bounding the
+          // receipt probes keeps this fallback from making a broad read expensive.
+          if (gap > 0 && gap <= MAX_COVERAGE_DENIAL_CHECKS) {
+            // FILTER applies the correlated receipt probe only to the uncovered rows.
+            // Count denials without sending forgotten-source text for embedding.
+            const { rows: [count] } = await query(`SELECT count(*) FILTER (WHERE ${memorySourceDenied("memories")})::text AS denied_unembedded
+              FROM memories WHERE ${MEMORY_FILTER}
+                AND ($7::boolean AND embedding_model = $8) IS NOT TRUE
+                AND id <> ALL ($9::text[])`, [...params, matchesDimension, model, [...hiddenIds]]);
+            eligible -= Number(count.denied_unembedded);
           }
           if (!embedded) return { rows: [], coverage: { eligible, embedded, complete: eligible === 0 } };
 
