@@ -1,0 +1,52 @@
+name: Published installer walkthrough
+
+# Installs the published npm package on fresh macOS and Linux runners and walks through it without a key or login.
+# Runs only when this branch is pushed.
+on:
+  push:
+    branches: [ci/published-walkthrough]
+
+permissions:
+  contents: read
+
+jobs:
+  walkthrough:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+        node: [22.16.0, 24.22.1]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CAIRN_VERSION: 0.7.3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Prepare a fresh home and the walkthrough tools
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d /tmp/cw.XXXXXX)
+          echo "WORK=$work" >> "$GITHUB_ENV"
+          npm install --prefix "$work/cli" --no-audit --no-fund @anthropic-ai/claude-code
+          npm install --prefix "$work/walk" --no-audit --no-fund @modelcontextprotocol/sdk@1
+          cp .github/published-walkthrough/walk.mjs "$work/walk/walk.mjs"
+      - name: Install from npm and walk through
+        run: bash .github/published-walkthrough/run.sh "$CAIRN_VERSION" "$WORK" "$WORK/walk"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.os }} Node ${{ matrix.node }}"
+            echo '```'
+            cat "$WORK/logs/versions.txt" "$WORK/logs/steps.txt" 2> /dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: walkthrough-${{ matrix.os }}-node-${{ matrix.node }}
+          path: ${{ env.WORK }}/logs
+          if-no-files-found: warn
