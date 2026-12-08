@@ -32,7 +32,8 @@ globalThis.fetch = async url => {
       try { buildInstalledDocumentCards(f, entry); }
       finally { f.environment = environment; }
       // Each hook process loaded the observer, so a request could not go unseen.
-      assert.ok(readFileSync(log + '.loaded', 'utf8').split('\n').filter(Boolean).length >= 2, 'the fetch observer did not load');
+      // 3 topics x (SessionStart + Stop) = 6 hook processes; every one must load the observer.
+      assert.ok(readFileSync(log + '.loaded', 'utf8').split('\n').filter(Boolean).length >= 6, 'the fetch observer did not load in every hook');
       assert.deepEqual(readFileSync(log, 'utf8').split('\n').filter(Boolean), [], 'capture sent a provider request');
       assert.equal(scalar(database, 'SELECT count(*) FROM cairn_document_cards'), 3);
       assert.equal(scalar(database, 'SELECT count(*) FROM cairn_document_card_amendments'), 0);

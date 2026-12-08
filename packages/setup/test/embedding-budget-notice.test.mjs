@@ -7,9 +7,8 @@ import { wrapLine, columns } from '../lib/output.mjs';
 for (const lang of ['en', 'zh']) test(`daily server embedding allowance in setup and capture notices (${lang})`, () => {
   const snapshot = readFileSync(new URL(`./snapshots/local-setup-${lang}.txt`, import.meta.url), 'utf8');
   const unit = lang === 'en' ? 'up to an estimated US$1 per day per running Cairn server' : '每個執行中的 Cairn server 每天預估上限約 US$1';
-  // Setup shows the disclosure once (local_privacy) and then the capture-only notice;
-  // the full local_capture_notice is for callers that have not shown local_privacy.
-  for (const [key, params, disclosure, onScreen] of [['local_privacy', {}, true, true],
+  // Legacy setup shows its provider disclosure once and then the capture-only notice.
+  for (const [key, params, disclosure, onScreen] of [['local_legacy_privacy', {}, true, true], ['local_privacy', {}, true, false],
     ['local_capture_notice', { client: 'Claude Code' }, true, false], ['local_capture_notice', { client: 'Codex' }, true, false],
     ['local_capture_setup_notice', { client: 'Claude Code' }, false, true], ['local_capture_setup_notice', { client: 'Codex' }, false, true]]) {
     const text = message(lang, key, params);

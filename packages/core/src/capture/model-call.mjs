@@ -9,7 +9,7 @@ import { buildModelRequest, decodeModelOutput } from './wire.mjs';
 /** @typedef {Parameters<typeof buildModelRequest>[0]} Method */
 /** @typedef {Parameters<typeof buildModelRequest>[1]} Request */
 /** @typedef {NonNullable<Parameters<typeof buildModelRequest>[2]>['qualificationInputMode']} InputMode */
-/** @typedef {ReturnType<typeof createCaptureDeadline>} Deadline */
+/** @typedef {Pick<ReturnType<typeof createCaptureDeadline>, 'expired' | 'check' | 'remainingMs'>} Deadline */
 /** @typedef {ConstructorParameters<typeof CoreError>[0]} ErrorCode */
 /** @typedef {{
  *   failureCode?: ErrorCode, deadline?: Deadline, validateFresh?: () => void,

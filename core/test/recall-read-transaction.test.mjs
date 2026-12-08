@@ -188,6 +188,10 @@ const deferredReaders = [
     ['core/runtime.mjs', name, '  function ' + name + '(', '\n  }', '}, undefined, { deferred: true });']),
 ];
 
+// Setup ships copies of production modules here. A copy has no reviewed sites of
+// its own: it must equal its original, whose reviewed sites then cover it.
+const cutoverCopies = 'packages/setup/runtime/cutover/files/';
+
 function assertDeferredAllowlist(sources) {
   const allowed = new Map(), sites = [];
   const permit = (file, offset) => {
@@ -202,6 +206,25 @@ function assertDeferredAllowlist(sources) {
     const start = database.indexOf(text);
     assert.ok(start >= 0 && database.indexOf(text, start + 1) < 0, 'unique transaction mode implementation');
     permit('core/database.mjs', start + text.indexOf('deferred'));
+  }
+  // Reviewed uses of the word that are not the transaction option: a local flag
+  // in the packaging import walker, a golden case name and the setup flag for a
+  // cutover a legacy installer deferred. None of these files may name
+  // transaction or its module outside a // line, so no alias can reach it.
+  for (const [file, text] of [
+    ['packaging/core-local/import-graph.mjs', 'let deferred = false, managed = false, check = false;'],
+    ['packaging/core-local/import-graph.mjs', 'if (path === hostEntry && next === adapterSlot) deferred = true;'],
+    ['packaging/core-local/import-graph.mjs', "if (!deferred) throw new Error('core_local_adapter_slot_missing');"],
+    ['tools/goldens/capture-model.generate.mjs', "runCall('deferred freshness refuses',"],
+    ['packages/setup/lib/local-mode.mjs', 'const deferred = await hasDeferredCutover(root, descriptor);'],
+    ['packages/setup/lib/local-mode.mjs', 'if (!deferred) {'],
+  ]) {
+    const source = sources.get(file), start = source.indexOf(text);
+    assert.ok(start >= 0 && source.indexOf(text, start + 1) < 0, 'unique reviewed word use: ' + file);
+    for (const line of source.split('\n')) if (!/^\s*\/\//.test(line)) {
+      assert.doesNotMatch(line, /\btransaction\b|\bdatabase\.mjs\b/, 'reviewed word use must stay away from transaction: ' + file);
+    }
+    permit(file, start + text.indexOf('deferred'));
   }
   for (const [file, name, first, last, option] of deferredReaders) {
     const source = sources.get(file), start = source.indexOf(first);
@@ -219,7 +242,9 @@ function assertDeferredAllowlist(sources) {
   for (const [file, source] of sources) for (const match of source.matchAll(/\bdeferred\b/g)) {
     const line = source.slice(source.lastIndexOf('\n', match.index) + 1, match.index);
     if (/^\s*(?:\/\/|\*)/.test(line)) continue; // prose comments are not option uses
-    assert.ok(allowed.get(file)?.has(match.index), 'unreviewed deferred transaction use: ' + file + ':' +
+    const original = file.startsWith(cutoverCopies) ? file.slice(cutoverCopies.length) : file;
+    assert.ok(source === sources.get(original), 'cutover copy differs from its original: ' + file);
+    assert.ok(allowed.get(original)?.has(match.index), 'unreviewed deferred transaction use: ' + file + ':' +
       source.slice(0, match.index).split('\n').length);
   }
   return sites;
@@ -246,6 +271,14 @@ export function write(db) { return transaction(db, () => db.exec('DELETE FROM me
     t.diagnostic('rejected injected extra deferred site: ' + file + ':' + name);
     sources.set(file, original);
   }
+  const copy = cutoverCopies + 'core/database.mjs', copied = sources.get(copy);
+  for (const [path, source] of [[copy, copied + '\n'], [cutoverCopies + 'core/unreviewed-writer.mjs', copied]]) {
+    const before = sources.get(path);
+    sources.set(path, source);
+    assert.throws(() => assertDeferredAllowlist(sources), /cutover copy differs from its original/, path);
+    if (before === undefined) sources.delete(path); else sources.set(path, before);
+  }
+  assertDeferredAllowlist(sources);
 });
 
 test('recall and all seven helpers proceed under RESERVED without waiting for the busy timeout', async t => {

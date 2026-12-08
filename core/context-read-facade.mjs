@@ -78,9 +78,9 @@ function metadata(port) {
 const rankingPartition = new AsyncLocalStorage();
 const maintenanceObservation = new AsyncLocalStorage();
 // Private upkeep seam. A host retains only a fence checker for its enum view;
-// ordinary reads/refreshes do not acquire or retain an observation.
-export async function observeContextMaintenance(work, { host = false, previous } = {}) {
-  const observation = { host, previous };
+// ordinary reads/refreshes do not acquire or retain an observation. vectors: false keeps a host refresh lexical-only.
+export async function observeContextMaintenance(work, { host = false, previous, vectors = true } = {}) {
+  const observation = { host, previous, vectors };
   const result = await maintenanceObservation.run(observation, work);
   return { result, current: observation.current };
 }
@@ -698,7 +698,7 @@ function initializeContextFacade(path, options, { readOnly, database }) {
           ...(options.localStatus ? { trace: { localEmbedder: diagnostics.trace.localEmbedder } } : {}) });
       }
       diagnostics.channels.lexical = channel('ready');
-      if (options.embedder) {
+      if (options.embedder && maintenanceObservation.getStore()?.vectors !== false) {
         controller = new AbortController(); controllers.add(controller);
         const remainingItems = input.budget.maxItems - maintenance.metrics.transformed, remainingMs = Math.floor(deadlineAt - performance.now());
         try {

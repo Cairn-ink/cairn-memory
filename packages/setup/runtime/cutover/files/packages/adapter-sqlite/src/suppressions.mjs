@@ -362,7 +362,8 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
   function hasReceiptDenial(receipt, key, legacyKey) {
     return legacy.has(forgottenSharerReceiptDenial(receipt)) || legacy.has(receiptAddressDenial(receipt)) ||
       (key !== undefined && (legacy.has(receiptIdentityDenial(key)) || legacy.has("rs1:i:" + key))) ||
-      blocksReceipts([{ ...receipt, legacyReceiptKey: legacyKey }]);
+      blocksReceipts([{ ...receipt, legacyReceiptKey: legacyKey },
+        { ...receipt, role: receipt.role === "user" ? "assistant" : "user" }]);
   }
 
   /** @param {Entry} entry @param {boolean} [definiteOnly] */
