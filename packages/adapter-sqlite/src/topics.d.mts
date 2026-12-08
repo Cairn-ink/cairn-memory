@@ -6,6 +6,8 @@ import type { createTopicCardPlacement } from "./topic-card-placement.mjs";
 
 export type TopicOptions = { topicRetryAfterMs?: number; topicMaxAttempts?: number };
 
+export const MAX_ISLANDS: number;
+
 export function createTopicStore(port: Port, index: ReturnType<typeof createIndexRevisions>,
   visibility: PlacementVisibility, now: () => number, options: TopicOptions, legacyFiling: boolean,
   cardVisibility?: Parameters<typeof createTopicCardPlacement>[2]): TopicStore & HostedTopicReads & TopicRegroupStore;

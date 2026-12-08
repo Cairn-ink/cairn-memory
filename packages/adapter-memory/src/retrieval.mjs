@@ -136,9 +136,10 @@ async function passage(text, key) {
  * @param {ReturnType<typeof import("./context-raw-read.mjs").createCardRawSourceChecks>["sourceVisible"]} [rawSourceVisible]
  * @param {RawSourceWithholding} [rawSourceWithholding]
  * @param {ReturnType<typeof import("./document-cards.mjs").createForgottenReceiptCheck>} [forgottenReceiptCheck]
- * @param {ReturnType<typeof import("./privacy.mjs").createFingerprintProvider>["retainedDigestersForFacts"]} [retainedDigestersForFacts] */
+ * @param {ReturnType<typeof import("./privacy.mjs").createFingerprintProvider>["retainedDigestersForFacts"]} [retainedDigestersForFacts]
+ * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["maskedStoredTextReader"]} [maskedStoredTextReader] */
 export function createCardVisibilityInputs(matchFacts, keys, rawSourceVisible, rawSourceWithholding, forgottenReceiptCheck,
-  retainedDigestersForFacts) {
+  retainedDigestersForFacts, maskedStoredTextReader) {
   /** @type {WeakMap<Tx, Promise<FingerprintKey | null>>} */
   const fingerprintKeys = new WeakMap();
   /** @param {Tx} tx */
@@ -229,6 +230,16 @@ export function createCardVisibilityInputs(matchFacts, keys, rawSourceVisible, r
             sourceWithheld = definiteOnly ? null : true;
           }
         }
+      } else if (!definiteOnly && rawSourceVisible && card.sentences?.length &&
+          hasMaskedCardFacts(state, scope, [{ card }])) {
+        const sources = card.sentences.map(({ source }) => source);
+        sourceDisposition = async () => {
+          for (const source of sources) {
+            const verdict = await rawSourceVisible(state, scope, source);
+            const disposition = typeof verdict === "function" ? await verdict() : undefined;
+            if (disposition) return disposition;
+          }
+        };
       }
     } catch {
       return null;
@@ -281,11 +292,28 @@ export function createCardVisibilityInputs(matchFacts, keys, rawSourceVisible, r
       policy ??= matchFacts(state.facts, scope, state.forgottenSources));
   }
 
-  return { cardVisibilityInput: Object.assign(cardVisibilityInput, { forScope }), amendmentWithheld };
+  /** @param {State} state @param {Scope} scope */
+  function amendmentMaskReader(state, scope) {
+    if (![...state.facts.values()].some(({ fact }) =>
+      fact.owner === scope.owner && fact.kind === "text" && hasMaskEvidence(fact))) return;
+    const read = maskedStoredTextReader?.(state, scope);
+    /** @param {Pick<import("@cairn-ink/core/ports").DocumentCardAmendment, "sourceMessage" | "sentence" | "quote">} amendment */
+    return async ({ sourceMessage, sentence, quote }) => {
+      try {
+        const source = await rawSourceVisible?.(state, scope, sourceMessage);
+        if (typeof source === "function" && await source()) return false;
+        return !read || (await read(sentence) === "clear" && await read(quote) === "clear");
+      } catch {
+        return false;
+      }
+    };
+  }
+
+  return { cardVisibilityInput: Object.assign(cardVisibilityInput, { forScope }), amendmentWithheld, amendmentMaskReader };
 }
 
 /** @param {State} state @param {Scope} scope
- * @param {Iterable<{card: Pick<CardWrite, "sourceMessage"> | null}>} candidates */
+ * @param {Iterable<{card: Pick<CardWrite, "sourceMessage" | "sentences"> | null}>} candidates */
 export function hasMaskedCardFacts(state, { owner, namespace }, candidates) {
   /** @type {Set<Scope["namespace"]>} */
   const marked = new Set();
@@ -298,10 +326,12 @@ export function hasMaskedCardFacts(state, { owner, namespace }, candidates) {
   if (!marked.size) return false;
   // A matching Raw ancestor can carry masked evidence from its own namespace.
   for (const { card } of candidates) {
-    const source = card?.sourceMessage;
-    if (!source) continue;
-    for (const anchor of state.rawAnchors.get(source.client)?.values() ?? []) {
-      if (marked.has(anchor.namespace) && anchor.messages.has(source.messageId)) return true;
+    if (!card) continue;
+    const sources = card.sourceMessage ? [card.sourceMessage] : (card.sentences ?? []).map(({ source }) => source);
+    for (const { client, messageId } of sources) {
+      for (const anchor of state.rawAnchors.get(client)?.values() ?? []) {
+        if (marked.has(anchor.namespace) && anchor.messages.has(messageId)) return true;
+      }
     }
   }
   return false;

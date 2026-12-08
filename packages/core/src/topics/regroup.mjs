@@ -79,8 +79,9 @@ function regroupRequest(model, snapshot, mode, candidates, allowNewIsland, nameL
     const coveredTopicIds = candidates.slice(0, size).map(({ id }) => id);
     const covered = new Map(coveredTopicIds.map((id, index) => [id, sent[index].id]));
     const protectedIds = mode === 'full' ? protectedParents(snapshot, new Set(coveredTopicIds)) : new Set();
-    const newIslands = mode === 'join' ? Number(allowNewIsland && snapshot.islands.length < MAX_ISLANDS) :
-      Math.max(0, MAX_ISLANDS - protectedIds.size);
+    const hiddenIslands = snapshot.hiddenIslands ?? 0;
+    const newIslands = mode === 'join' ? Number(allowNewIsland && snapshot.islands.length + hiddenIslands < MAX_ISLANDS) :
+      Math.max(0, MAX_ISLANDS - protectedIds.size - hiddenIslands);
     let shown = existing;
     if (protectedIds.size >= MAX_ISLANDS) {
       // Show the same first eight protected destinations that apply accepts.

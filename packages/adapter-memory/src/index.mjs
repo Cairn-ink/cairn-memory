@@ -74,19 +74,20 @@ export function createMemoryAdapter(options = {}) {
     rawPorts.denyForgottenTextSources);
   const cardRawSources = archive && createCardRawSourceChecks(archive, matchFacts, receiptReadSafety);
   const forgottenReceiptCheck = createForgottenReceiptCheck(matchFacts, ringKeys);
-  const { cardVisibilityInput, amendmentWithheld } = createCardVisibilityInputs(matchFacts, keys, cardRawSources?.sourceVisible,
-    archive?.sourceWithholding, forgottenReceiptCheck, retainedDigestersForFacts);
+  const { cardVisibilityInput, amendmentWithheld, amendmentMaskReader } = createCardVisibilityInputs(matchFacts, keys,
+    cardRawSources?.sourceVisible, archive?.sourceWithholding, forgottenReceiptCheck, retainedDigestersForFacts,
+    rawPorts.maskedStoredTextReader);
   const cardVisible = createCardVisibility(cardVisibilityInput);
   const documentCards = flags.documentCards ? handleWriteRejections(
     createDocumentCardStore(port, now, cardVisibilityInput, amendmentWithheld, flags.documentCardSearch,
-      readCardEmbeddingWithholding, forgottenReceiptCheck),
+      readCardEmbeddingWithholding, forgottenReceiptCheck, amendmentMaskReader),
     ["put", "putEmbedding", "linkMemories", "amend", "hideAmendment", "hide", "hideWhere", "purgeById", "markStale"]) : undefined;
   const contextRead = flags.contextRead
     ? createContextReadStore(work, matchFacts, ringKeys, readCardEmbeddingWithholding, archive, documentCards,
       archive && flags.contextRawRead ? createContextRawEvidence(archive) : undefined) : undefined;
   const rationale = flags.rationaleEdges ? createRationaleStore(port, matchFacts, ringKeys, archive?.findVisibleSource) : undefined;
   const placement = flags.placement ? handleWriteRejections(
-    createTopicStore(port, flags, newId, now, matchFacts, options, cardVisible),
+    createTopicStore(port, flags, newId, now, matchFacts, options, cardVisible, rawPorts.maskedTopicSourceReader),
     ["applyRegroup", "applyPlacement", "markFailed", "dropMemory", "applyCardPlacement", "markCardsFailed", "dropCard"]) : undefined;
   const proceduralTags = flags.proceduralTags === true ? handleWriteRejections(
     createProceduralTagStore(port, matchFacts, receiptReadSafety), ["write", "clear"]) : undefined;

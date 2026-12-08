@@ -261,13 +261,15 @@ export function createForgottenReceiptCheck(matchFacts, ringKeys) {
  * @param {boolean} searchEnabled
  * @param {CardEmbeddingWithholding} readWithholding
  * @param {ReturnType<typeof createForgottenReceiptCheck>} forgottenReceiptCheck
+ * @param {CardVisibilityInputs["amendmentMaskReader"]} [amendmentMaskReader]
  * @returns {DocumentCardStore<StoredDocumentCardRecord> & CardPlacementVisibility} */
 export function createDocumentCardStore(port, now, buildVisibilityInput, amendmentWithheld, searchEnabled, readWithholding,
-  forgottenReceiptCheck) {
+  forgottenReceiptCheck, amendmentMaskReader) {
   const cardVisible = createCardVisibility(buildVisibilityInput);
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {CardEntry | undefined} entry
+   * @param {ReturnType<CardVisibilityInputs["amendmentMaskReader"]> | undefined} readAmendment
    * @param {ReturnType<typeof cardVisible.forScope>} [check] */
-  async function readStoredCard(tx, state, scope, entry, check) {
+  async function readStoredCard(tx, state, scope, entry, readAmendment, check) {
     const card = entry?.card;
     if (!card || hasFutureCitation(state, scope.namespace, card.sourceMemories)) return null;
     if (hasReplacedCitation(state, card)) {
@@ -286,7 +288,13 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
       const disposition = await cardVisible.dispositionForScope?.(tx, state, scope)?.(card);
       if (disposition === "masked-only" || disposition === "unavailable") return null;
     }
-    return readCard(entry);
+    const record = readCard(entry);
+    if (record && readAmendment) {
+      const amendments = [];
+      for (const amendment of record.amendments) if (await readAmendment(amendment)) amendments.push(amendment);
+      record.amendments = amendments;
+    }
+    return record;
   }
 
   /** @param {Tx} tx @param {Scope} scope @param {() => HideMatcher} prepare */
@@ -634,14 +642,15 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
 
     async get(tx, scope, cardId) {
       return port(tx, scope, false, state =>
-        readStoredCard(tx, state, scope, state.documentCards.get(scope.namespace)?.get(cardId)));
+        readStoredCard(tx, state, scope, state.documentCards.get(scope.namespace)?.get(cardId), amendmentMaskReader?.(state, scope)));
     },
 
     async list(tx, scope) {
       return port(tx, scope, false, async state => {
         const entries = state.documentCards.get(scope.namespace)?.values() ?? [];
         const check = cardVisible.forScope(tx, state, scope);
-        const cards = await Promise.all(Array.from(entries, entry => readStoredCard(tx, state, scope, entry, check)));
+        const readAmendment = amendmentMaskReader?.(state, scope);
+        const cards = await Promise.all(Array.from(entries, entry => readStoredCard(tx, state, scope, entry, readAmendment, check)));
         return cards.filter(card => card !== null);
       });
     },

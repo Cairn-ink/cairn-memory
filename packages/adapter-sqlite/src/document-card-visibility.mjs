@@ -297,8 +297,13 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
 
       // Draft amendments can precede the archive. Presentation further requires
       // a qualified whole user turn and an exact quote in the Context Read layer.
+      const amendmentText = maskedTextReader(scope, policy.facts, true);
       /** @param {DocumentCardAmendment} amendment @param {MaskCheck[]} checks */
-      const amendmentVisible = (amendment, checks) => withheld(amendment.sourceMessage, checks) !== true;
+      function amendmentVisible({ sourceMessage, sentence, quote }, checks) {
+        if (withheld(sourceMessage, checks) === true) return false;
+        if (amendmentText) checks.push(() => amendmentText(sentence), () => amendmentText(quote));
+        return true;
+      }
       return {
         masked,
         card: cardCheck(false, false, cardVisible, masked),

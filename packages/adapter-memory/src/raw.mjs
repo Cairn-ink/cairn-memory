@@ -456,8 +456,9 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     };
   }
 
-  /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {ReturnType<typeof maskedKeyLoader>} loadKeys */
-  function maskedRawWithholding(scope, facts, loadKeys) {
+  /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {ReturnType<typeof maskedKeyLoader>} loadKeys
+   * @param {boolean} [allOrigins] */
+  function maskedRawWithholding(scope, facts, loadKeys, allOrigins = false) {
     const textFacts = facts.flatMap(({ fact, factId, incarnation }) =>
       fact.kind === "text" && hasMaskEvidence(fact) ? [{ ...fact, factId, incarnation }] : []);
     if (!textFacts.length) return undefined;
@@ -465,12 +466,12 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     let reader;
     /** @type {ReturnType<typeof readTimeMaskedPassageWithholding> | undefined} */
     let unplannedPassage;
-    return async (/** @type {RawEvidence} */ row) => {
+    return async (/** @type {string} */ content) => {
       try {
         const readText = await (reader ??= readTimeMaskedTextWithholding(
           scope, textFacts, loadKeys, { allOrigins: true, legacyPassages: false },
         ));
-        const texts = [row.content];
+        const texts = [content];
         const detailed = await readText.detailed?.(texts);
         if (detailed && detailed.outcome !== "clear") return detailed.outcome;
         const legacy = detailed ? undefined : await readText.withAnchorPlan(texts);
@@ -478,11 +479,39 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
         const plan = detailed?.plan ?? legacy?.plan;
         const { fingerprintKey } = await loadKeys();
         // The SHA reader selects forget facts. A plan binds skips to these specific inputs.
-        const passage = plan ? readTimeMaskedPassageWithholding(scope, textFacts, { fingerprintKey, plan })
-          : unplannedPassage ??= readTimeMaskedPassageWithholding(scope, textFacts, { fingerprintKey });
+        const passage = plan ? readTimeMaskedPassageWithholding(scope, textFacts, { fingerprintKey, plan, allOrigins })
+          : unplannedPassage ??= readTimeMaskedPassageWithholding(scope, textFacts, { fingerprintKey, allOrigins });
         return passage.detailed?.(texts) ?? (passage(texts) ? "masked" : "clear");
       } catch {
         return "unavailable";
+      }
+    };
+  }
+
+  /** @param {State} state @param {Scope} scope */
+  function maskedStoredTextReader(state, scope) {
+    return maskedRawWithholding(scope, scopedFacts(state, scope), maskedKeyLoader(scope.owner), true);
+  }
+
+  /** @param {State} state @param {Scope} scope */
+  function maskedTopicSourceReader(state, scope) {
+    if (![...state.facts.values()].some(({ fact }) =>
+      fact.owner === scope.owner && fact.kind === "text" && hasMaskEvidence(fact))) return;
+    const request = createRawReadRequest(scope.owner);
+    const readExcerpt = maskedRawWithholding(scope, scopedFacts(state, scope), request.loadKeys, true);
+    /** @param {readonly import("./receipt-read-safety.mjs").StoredReceipt[]} receipts */
+    return async receipts => {
+      try {
+        for (const receipt of receipts) {
+          if (readExcerpt && receipt.excerpt !== undefined && await readExcerpt(receipt.excerpt) !== "clear") return false;
+          /** @type {SourceMaskCheck[]} */
+          const checks = [];
+          await receiptSourcesVisible(state, scope, receipt, undefined, { request, queueMaskCheck: check => checks.push(check) });
+          for (const check of checks) if (await check() !== "clear") return false;
+        }
+        return true;
+      } catch {
+        return false;
       }
     };
   }
@@ -500,7 +529,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     const originalHides = rawWithholds(scope, facts);
     const maskedHides = request.maskedReader(scope.namespace, () => maskedRawWithholding(scope, facts, request.loadKeys));
     return maskedHides ? async (/** @type {RawEvidence} */ row) =>
-      await originalHides(row) || await hideMaskedRaw(() => maskedHides(row), queueMaskCheck) : originalHides;
+      await originalHides(row) || await hideMaskedRaw(() => maskedHides(row.content), queueMaskCheck) : originalHides;
   }
 
   /** @param {State} state @param {StoredFact<TextFact>} stored */
@@ -550,7 +579,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
       const facts = match.facts;
       const maskedHides = selection.maskedRead !== false
         ? request.maskedReader(scope.namespace, () => maskedRawWithholding(scope, facts, request.loadKeys)) : undefined;
-      if (maskedHides && await hideMaskedRaw(() => maskedHides(row), selection.queueMaskCheck)) continue;
+      if (maskedHides && await hideMaskedRaw(() => maskedHides(row.content), selection.queueMaskCheck)) continue;
       rows.push(row);
       if (selection.page && rows.length > selection.page.limit) break;
     }
@@ -685,7 +714,27 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
         ? ref : rawId({ owner: selection.owner, namespace }, ref, ref.messageId) })));
     const request = createRawReadRequest(selection.owner);
     const rows = await visibleRawRows(state, { ...selection, request }, selected);
-    return corrections ? appliedRows(state, selection.owner, rows, undefined, request) : rows.map(originalRaw);
+    if (!corrections) return rows.map(originalRaw);
+    const applied = await appliedRows(state, selection.owner, rows, undefined, request);
+    /** @type {typeof applied} */
+    const delivered = [];
+    for (const row of applied) {
+      const { ref: { namespace }, content } = row.original;
+      const scope = { owner: selection.owner, namespace };
+      const read = row.steps.length && request.maskedReader(namespace,
+        () => maskedRawWithholding(scope, scopedFacts(state, scope), request.loadKeys));
+      let visible = true;
+      if (read) {
+        for (const { start, end, after } of row.steps) {
+          if (await read(after) !== "clear" || await read(content.slice(start, end)) !== "clear") {
+            visible = false;
+            break;
+          }
+        }
+      }
+      if (visible) delivered.push(row);
+    }
+    return delivered;
   }
 
   /** @param {RawSourceTuple} row */
@@ -1097,6 +1146,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
   }
 
   return { raw, createRawReadRequest, denyForgottenTextSources, cardSourceForgotten, findVisibleSource, visibleRawRows, appliedRows, readVisibleRawApplied,
+    maskedStoredTextReader, maskedTopicSourceReader,
     captureProofs, hasRawFence, lineageFenced, sourceWithholding, sourceLineageVisible,
     amendmentSource, receiptSourcesVisible, seedClientlessRaw,
     counters: () => ({ rawKeyConflict, rawArchiveRefused }) };

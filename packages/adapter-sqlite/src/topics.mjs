@@ -1,4 +1,4 @@
-import { readMaskedProjection } from "./masked-read.mjs";
+import { hasOwnerMaskedFacts, readMaskedProjection } from "./masked-read.mjs";
 import { randomUUID } from "node:crypto";
 import {
   coalesceNewTopics, compareCatalogTopics, compareHostedTopicIds, compareHostedTopicMembers, compareHostedTopics,
@@ -22,6 +22,8 @@ import { cardTopicMembers, createTopicCardPlacement, visibleCardTopicMembers } f
 /** @typedef {{ id: string, placedAtUs: bigint }} Member */
 /** @typedef {PlacementItem | CardPlacementProposal["items"][number]} Item */
 /** @typedef {{ code: string, attempts: number, failedAtMs: number }} MemoryFailure */
+
+export const MAX_ISLANDS = 8;
 
 const write = { write: true };
 const currentPersonalMemory = "m.owner_id = ? AND m.namespace_key = ? AND m.deleted = 0 AND m.historical = 0";
@@ -128,8 +130,8 @@ function catalogTopics(db, scope, visible) {
   return topics;
 }
 
-/** @param {Connection} db @param {Scope} scope @param {ScopedVisibility} visible */
-function membersByTopic(db, scope, visible) {
+/** @param {Connection} db @param {Scope} scope @param {ScopedVisibility} visible @param {Set<string>} [protectedMembers] */
+function membersByTopic(db, scope, visible, protectedMembers) {
   /** @type {Map<string, Member[]>} */
   const groups = new Map();
   const rows = db.prepare(`SELECT topic_id, memory_id, CAST(placed_at_us AS TEXT) AS time, revision
@@ -137,8 +139,13 @@ function membersByTopic(db, scope, visible) {
     WHERE ${exactScope} ORDER BY placed_at_us DESC, memory_id DESC`).iterate(...scopeKey(scope));
   for (const { topic_id, memory_id, time, revision } of rows) {
     const id = String(memory_id);
-    if (current(visible, id)?.revision !== revision) continue;
     const topic = String(topic_id);
+    if (current(visible, id)?.revision !== revision) {
+      if (protectedMembers && current(memoryId => visible(memoryId, false), id)?.revision === revision) {
+        protectedMembers.add(topic);
+      }
+      continue;
+    }
     const member = { id, placedAtUs: BigInt(String(time)) };
     const group = groups.get(topic);
     if (group) group.push(member);
@@ -256,6 +263,47 @@ function bumpTopics(db, scope, createdTopics, affected, retiredTitles = new Set(
   for (const id of affected) if (!created.has(id)) bump.run(Number(retiredTitles.has(id)), ...keys, id);
 }
 
+
+/** @param {import("@cairn-ink/core/ports").TopicRegroupSnapshot} snapshot
+ * @param {import("@cairn-ink/core/ports").TopicRegroupProposal} proposal @param {() => string} newId
+ * @param {Set<string>} protectedIslands @param {Set<string>} protectedMembers
+ * @param {() => ReadonlyMap<string, string>} islandKeys
+ */
+function regroupWritePlan(snapshot, proposal, newId, protectedIslands, protectedMembers, islandKeys) {
+  const plan = planTopicRegroup(snapshot, proposal, newId);
+  if (!protectedIslands.size && !protectedMembers.size) return plan;
+
+  const storedKeys = islandKeys();
+  const previous = new Map(snapshot.topics.map(({ id, parentIds }) => [id, parentIds]));
+  const droppedTitles = new Set(protectedIslands);
+  // Keep the incoming and outgoing edges of protected islands and the edges of masked members.
+  let assignments = plan.assignments.filter(({ id, parentIds }) => !protectedMembers.has(id) &&
+    !parentIds.some(parent => protectedIslands.has(parent)) && !previous.get(id)?.some(parent => protectedIslands.has(parent)));
+  while (true) {
+    const changed = new Map(assignments.map(({ id, parentIds }) => [id, parentIds]));
+    const occupied = new Set(snapshot.topics.flatMap(({ id, parentIds }) => changed.get(id) ?? parentIds));
+    const deleted = plan.deleted.filter(id => !protectedIslands.has(id) && !occupied.has(id));
+    const titles = plan.titles.filter(({ id }) => !droppedTitles.has(id) && occupied.has(id));
+    const replaced = new Set([...deleted, ...titles.map(({ id }) => id)]);
+    const reservedKeys = new Set([...storedKeys].filter(([id]) => !replaced.has(id)).map(([, key]) => key));
+    const creates = titles.filter(({ create }) => create);
+    const conflicts = new Set(titles.filter(({ title }) => reservedKeys.has(sha256(titleKey(title)))));
+    const freeSlots = Math.max(0, MAX_ISLANDS - storedKeys.size + deleted.length);
+    const blocked = [...conflicts, ...creates.filter(change => !conflicts.has(change)).slice(freeSlots)];
+    if (!blocked.length) {
+      return { titles, assignments, deleted, counts: {
+        topicsChanged: assignments.length, islandsCreated: creates.length,
+        islandsRenamed: titles.length - creates.length, islandsDeleted: deleted.length,
+      } };
+    }
+
+    // Restored edges can keep more islands and reserve more titles.
+    const blockedCreates = new Set(blocked.filter(({ create }) => create).map(({ id }) => id));
+    for (const { id } of blocked) droppedTitles.add(id);
+    assignments = assignments.filter(({ parentIds }) => parentIds.every(parent => !blockedCreates.has(parent)));
+  }
+}
+
 /** @type {typeof import("./topics.d.mts").createTopicStore} */
 export function createTopicStore(port, index, visibility, now, options, legacyFiling, cardVisibility) {
   const { topicRetryAfterMs = 3_600_000, topicMaxAttempts = 3 } = options;
@@ -281,16 +329,46 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
         list.push({ memoryId: String(memory_id), revision: Number(revision) });
         sources.set(id, list);
       }
-      const groups = membersByTopic(db, scope, visible);
-      return { indexRevision: index.start(db, tx), catalog: catalogTopics(db, scope, visible), sources,
+      /** @type {Set<string>} */
+      const protectedMembers = new Set();
+      const hasMaskedFacts = hasOwnerMaskedFacts(db, scope.owner);
+      const groups = membersByTopic(db, scope, visible, hasMaskedFacts ? protectedMembers : undefined);
+      const catalog = catalogTopics(db, scope, visible);
+      /** @type {Set<string>} */
+      const frozenIslands = new Set();
+      if (hasMaskedFacts && catalog.some(({ level, title }) => level === "L2" && title === null)) {
+        const original = new Map(catalogTopics(db, scope, id => visible(id, false)).map(({ id, title }) => [id, title]));
+        for (const { level, id, title } of catalog) {
+          const stored = original.get(id);
+          if (level === "L2" && title === null && stored != null) frozenIslands.add(id);
+        }
+      }
+      return { indexRevision: index.start(db, tx), catalog, sources, frozenIslands, protectedMembers,
         counts: new Map([...groups].map(([id, members]) => [id, members.length])),
         cards: cardVisibility ? cardTopicMembers(db, scope, cardVisibility) : [] };
     });
+    const { indexRevision, catalog, sources, frozenIslands, protectedMembers, counts, cards } = snapshot;
     if (cardVisibility) {
-      const cards = await visibleCardTopicMembers(snapshot.cards, cardVisibility);
-      for (const [id, members] of cards) snapshot.counts.set(id, (snapshot.counts.get(id) ?? 0) + members.length);
+      const groups = await visibleCardTopicMembers(cards, cardVisibility, protectedMembers);
+      for (const [id, members] of groups) counts.set(id, (counts.get(id) ?? 0) + members.length);
     }
-    return topicRegroupSnapshot(snapshot.indexRevision, snapshot.catalog, snapshot.counts, snapshot.sources);
+
+    if (frozenIslands.size || protectedMembers.size) {
+      const islandIds = new Set(catalog.filter(({ level }) => level === "L2").map(({ id }) => id));
+      let frozenCount;
+      // Follow stored edges in both directions until no new island is frozen.
+      do {
+        frozenCount = frozenIslands.size;
+        for (const { id, level, parentIds } of catalog) {
+          if (level !== "L1" || (!protectedMembers.has(id) && !parentIds.some(parent => frozenIslands.has(parent)))) continue;
+          protectedMembers.add(id);
+          for (const parent of parentIds) if (islandIds.has(parent)) frozenIslands.add(parent);
+        }
+      } while (frozenIslands.size !== frozenCount);
+    }
+    const visible = catalog.filter(({ id }) => !frozenIslands.has(id) && !protectedMembers.has(id));
+    return { snapshot: topicRegroupSnapshot(indexRevision, visible, counts, sources, frozenIslands.size),
+      protectedIslands: frozenIslands, protectedMembers };
   }
 
   /**
@@ -419,7 +497,9 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       });
     },
 
-    regroupSnapshot,
+    async regroupSnapshot(tx, scope) {
+      return (await regroupSnapshot(tx, scope)).snapshot;
+    },
 
     async applyRegroup(tx, callerScope, indexRevision, callerProposal) {
       const scope = { owner: callerScope.owner, namespace: callerScope.namespace };
@@ -428,15 +508,20 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       await access(tx, scope, write, db => {
         if (index.start(db, tx) !== indexRevision) throw new CoreError("topic_index_moved");
       });
-      const snapshot = await regroupSnapshot(tx, scope);
+      const { snapshot, protectedIslands, protectedMembers } = await regroupSnapshot(tx, scope);
       return access(tx, scope, write, db => {
-        const { titles, assignments, deleted, counts } = planTopicRegroup(snapshot, proposal, randomUUID);
-        if (!titles.length && !assignments.length && !deleted.length) return counts;
         const keys = scopeKey(scope);
+        /** @type {Map<string, string> | undefined} */
+        let storedKeys;
+        const islandKeys = () => storedKeys ??= new Map(
+          db.prepare(`SELECT id, title_hash FROM cairn_topics WHERE ${exactScope} AND level = 'L2'`)
+            .all(...keys).map(({ id, title_hash }) => [String(id), String(title_hash)]));
+        const { titles, assignments, deleted, counts } =
+          regroupWritePlan(snapshot, proposal, randomUUID, protectedIslands, protectedMembers, islandKeys);
+        if (!titles.length && !assignments.length && !deleted.length) return counts;
+        const protectedRows = new Set([...protectedIslands, ...protectedMembers]);
         const replaced = new Set([...deleted, ...titles.map(({ id }) => id)]);
-        const unchanged = db.prepare(`SELECT id, title_hash FROM cairn_topics WHERE ${exactScope} AND level = 'L2'`)
-          .all(...keys).filter(({ id }) => !replaced.has(String(id)));
-        const names = new Set(unchanged.map(({ title_hash }) => title_hash));
+        const names = new Set([...islandKeys()].filter(([id]) => !replaced.has(id)).map(([, key]) => key));
         const named = titles.map(change => {
           const hash = sha256(titleKey(change.title));
           if (names.has(hash)) throw new CoreError("moc_title_conflict");
@@ -455,7 +540,7 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
           WHERE ${exactScope} AND id = ?`);
         const removeSources = db.prepare(`DELETE FROM cairn_topic_sources WHERE ${exactScope} AND topic_id = ?`);
         const addSource = db.prepare("INSERT INTO cairn_topic_sources VALUES (?, ?, ?, ?, ?)");
-        const ordered = db.prepare(`SELECT title, wire_order FROM cairn_topics WHERE ${exactScope} AND id <> ?
+        const ordered = db.prepare(`SELECT id, title, wire_order FROM cairn_topics WHERE ${exactScope} AND id <> ?
           ORDER BY wire_order`);
         const shift = db.prepare(`UPDATE cairn_topics SET wire_order = wire_order + 1
           WHERE ${exactScope} AND id <> ? AND wire_order >= ?`);
@@ -464,7 +549,9 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
           const rows = ordered.all(...keys, id);
           const key = titleKey(title);
           const following = rows.find(row => typeof row.title === "string" && compareUtf8(titleKey(row.title), key) > 0);
-          const order = following?.wire_order ?? Number(rows.at(-1)?.wire_order ?? 0) + 1;
+          const shiftsProtected = following && rows.some(row =>
+            protectedRows.has(String(row.id)) && Number(row.wire_order) >= Number(following.wire_order));
+          const order = following && !shiftsProtected ? following.wire_order : Number(rows.at(-1)?.wire_order ?? 0) + 1;
           shift.run(...keys, id, order);
           if (create) {
             add.run(...keys, id, title, hash, order);

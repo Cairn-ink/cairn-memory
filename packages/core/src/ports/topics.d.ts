@@ -74,6 +74,8 @@ export interface TopicRegroupSnapshot {
   indexRevision: Revision;
   topics: Array<Omit<Topic, "level"> & { members: number; titleSources: TopicTitleSource[] }>;
   islands: Array<Pick<Topic, "id" | "title"> & { topicIds: string[]; titleSources: TopicTitleSource[] }>;
+  /** Non-negative safe integer counting stored islands omitted because of masking. */
+  hiddenIslands?: number;
 }
 
 export interface TopicRegroupIslandName {
