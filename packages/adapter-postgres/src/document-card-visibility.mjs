@@ -6,6 +6,8 @@ import { createCaptureProofs, hasRawFence } from "./capture-source.mjs";
 import { FORGOTTEN_RECEIPT, selectMemory, readReceipts, sourceAddressClientPredicates } from "./memory-rows.mjs";
 import { createRowFactCheck, readVisibility, readVisibilityFacts, rowFactCandidate, rowVisibilityPolicy } from "./memory-visibility.mjs";
 import { rawSpanFilter } from "./raw-import.mjs";
+import { rawCorrectionAddress, visibleRawCorrection } from "../../core/src/service/raw-correction-verdict.mjs";
+import { decodePostgresCorrectionHistory, selectPostgresCorrectionHistory } from "./raw-corrections.mjs";
 import { RAW_READ_COLUMNS, RAW_READ_FILTER, decodeRawSegment } from "./raw-read.mjs";
 import { prepareRawTextMatcher, rawTextDefinitelyWithheld } from "./raw-purge.mjs";
 import { conversationSessions, rawSession } from "./raw-session.mjs";
@@ -181,12 +183,16 @@ export function createCardVisibility({
       if (related.some(ref => visibility.withheldClients.includes(ref.client) || withheldSessions.some(session =>
         session.client === ref.client && session.session_id === ref.sessionId))) return true;
       if (!physicalPresent) return rows.length === 0 ? MISSING_RAW : null;
-      const { rows: allowed } = await query(`SELECT ${RAW_READ_COLUMNS} FROM raw_messages r
-        WHERE ${RAW_READ_FILTER} AND r.client = ANY($8::text[]) AND r.session_id = $9 AND r.message_id = $10`,
+      const { rows: allowed } = await query(selectPostgresCorrectionHistory(`SELECT ${RAW_READ_COLUMNS}, r.user_id FROM raw_messages r
+        WHERE ${RAW_READ_FILTER} AND r.client = ANY($8::text[]) AND r.session_id = $9 AND r.message_id = $10`),
       [owner, null, false, null, null, visibility.withheldClients, visibility.sessions, ...address.slice(1)]);
       if (allowed.length !== rows.length || allowed.some(row => row.role !== "user" || !row.content)) return true;
       const segments = await visibility.visibleBatch(allowed.map(decodeRawSegment));
       if (segments.length !== rows.length) return true;
+      for (const [index, original] of segments.entries()) {
+        const history = await decodePostgresCorrectionHistory(allowed[index], rawCorrectionAddress(original));
+        if (!await visibleRawCorrection(original, history, visibility.visible)) return true;
+      }
       // A session fence can cross the whole component. A source denial follows only its own turn.
       for (const { client, sessionId, messageId, content } of segments) {
         const proofs = await captureProofs({ scope, client }, [{ id: messageId, content }]);

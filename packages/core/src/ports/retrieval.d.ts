@@ -1,5 +1,6 @@
 import type { CallOptions, ItemRef, MemoryRow, Namespace, OwnerId, Receipt, SortKeyUs } from "./common.d.ts";
 import type { Tx } from "./unit-of-work.d.ts";
+import type { RawAppliedRef, VersionedRawCorrectionStep } from "./raw-corrections.d.ts";
 
 /**
  * A read set: one owner, one or more namespaces fused into one ranking (engine: personal +
@@ -82,6 +83,15 @@ export interface RawCandidates {
 
 export type RawVersionMatch = (current: Omit<RawSegment, "score">, witness?: string) => boolean;
 
+/** Original Raw and its visible projection, in the same read snapshot. */
+export interface VisibleRawCorrection {
+  original: Omit<RawSegment, "score">;
+  text: string;
+  steps: readonly VersionedRawCorrectionStep[];
+  appliedVersion: number;
+  witness?: string;
+}
+
 /** Final fence: re-checks refs in the same snapshot right before delivery; drops anything now hidden. */
 export interface VisibilityFence {
   /** The "read" intent includes historical memories that pass the other visibility checks. */
@@ -89,6 +99,9 @@ export interface VisibilityFence {
   /** Return current visible Raw rows whose versions match in this transaction. */
   readVisibleRaw?(tx: Tx, scope: RetrievalScope, refs: readonly ItemRef[],
     matchesVersion: RawVersionMatch): Promise<Omit<RawSegment, "score">[]>;
+  /** Return only messages for which the original and all corrected versions are visible. */
+  readVisibleRawApplied?(tx: Tx, scope: RetrievalScope, refs: readonly RawAppliedRef[],
+    corrections: boolean): Promise<VisibleRawCorrection[]>;
 }
 
 export interface ReadSnapshot {
