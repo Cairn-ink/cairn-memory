@@ -346,21 +346,30 @@ export async function routeLocalMode(options, selection, context) {
   for (const client of clientNames) if (states[client].changedHome) return refusal('local_client_home_changed', detection, context,
     { client, ...states[client].changedHome });
   if (descriptor?.operation && descriptor.operation.kind !== 'setup') return refusal('local_recovery_required', detection, context);
-  if (descriptor?.state === 'installed' && descriptor.version === 'cairn-local-installation-v1' &&
-      (context.platform ?? process.platform) === process.platform && ['linux', 'darwin'].includes(process.platform) &&
-      (isLegacyCutoverInstaller(descriptor.installerVersion) || await hasDeferredCutover(detection.root, descriptor))) {
+  const cutoverPlatform = (context.platform ?? process.platform) === process.platform && ['linux', 'darwin'].includes(process.platform);
+  const legacyInstall = cutoverPlatform && descriptor?.state === 'installed' && descriptor.version === 'cairn-local-installation-v1';
+  const cutoverEligible = legacyInstall &&
+    (isLegacyCutoverInstaller(descriptor.installerVersion) || await hasDeferredCutover(detection.root, descriptor));
+  if (cutoverEligible) {
     if (await absentCutoverStore(descriptor.database.path)) {
       const code = await setupLocal(options, selection, detection, context, { requireAbsentStore: true });
       if (code !== retryAsCutover) return { handled: true, code };
     }
-    if (options.local && !options.noCapture && !selection.client && await executableNode(descriptor.node) &&
-        Object.values(descriptor.clients).every(client => !client || client.vector.node === descriptor.node) &&
-        !(descriptor.clients.codex && await codexCaptureNeedsQualification(detection.root, context).catch(() => true))) {
+    if (options.local && !options.noCapture && !selection.client && await cutoverRoutable(detection.root, descriptor, context)) {
       const { runInstalledCutover } = await import('./local-cutover-command.mjs');
       return { handled: true, code: await runInstalledCutover('prepare-activation', context, { requestModel }) };
     }
   }
-  return { handled: true, code: await setupLocal(options, selection, detection, context) };
+  // A new install, or an install from before the cutover installers, gets a plain setup first. This setup
+  // records the current installer, so the next setup --local can prepare the upgrade.
+  const finishUpgrade = cutoverPlatform && (!descriptor || (legacyInstall && !cutoverEligible));
+  return { handled: true, code: await setupLocal(options, selection, detection, context, { finishUpgrade }) };
+}
+// The installed-state half of the cutover route in routeLocalMode.
+async function cutoverRoutable(root, descriptor, context) {
+  return await executableNode(descriptor.node) &&
+    Object.values(descriptor.clients).every(client => !client || client.vector.node === descriptor.node) &&
+    !(descriptor.clients.codex && await codexCaptureNeedsQualification(root, context).catch(() => true));
 }
 async function codexPrecheck(detection, context, { add = false, dryRun = false } = {}) {
   const { env, inspection, write, t } = context;
@@ -400,7 +409,7 @@ async function localDryRun(options, selection, detection, context) {
   if (descriptor?.operation) writeLocalResume(write, t, 'local_resume_hint');
   return 0;
 }
-async function setupLocal(options, selection, detection, context, { requireAbsentStore = false } = {}) {
+async function setupLocal(options, selection, detection, context, { requireAbsentStore = false, finishUpgrade = false } = {}) {
   const { write, t, prompt, interactive, env, runClaude, installerVersion, progress = {} } = context;
   write(t('local_legacy_privacy'));
   let selected = detection.descriptor?.operation?.clients;
@@ -536,7 +545,10 @@ async function setupLocal(options, selection, detection, context, { requireAbsen
     const capture = await configureCapture(root, descriptor, descriptor.operation.clients, { ...context, onChild: updateChild },
       { enabled: options.noCapture ? false : undefined, privacyShown: true });
     descriptor.state = 'installed'; descriptor.operation = null; await writeDescriptor(root, descriptor);
-    return finishCaptureSetup(capture, context) || (manual ? 1 : 0);
+    // Said only when the next setup --local prepares the upgrade (see routeLocalMode).
+    const upgrade = finishUpgrade && !manual && isLegacyCutoverInstaller(descriptor.installerVersion) &&
+      !await absentCutoverStore(descriptor.database.path) && await cutoverRoutable(root, descriptor, context);
+    return finishCaptureSetup(capture, context, { upgrade }) || (manual ? 1 : 0);
   });
 }
 export async function localStatus(detection, { write, t, env = process.env, platform = process.platform, verbose, emittedEnvironmentCauses = new Set() }) {
