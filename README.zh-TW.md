@@ -176,7 +176,8 @@ Codex 的規則，以及外掛的隱私約定。
   直接按 Enter 就會維持關閉。在腳本中可以用 `--agree-card-embeddings` 表示同意。非互動式
   安裝會維持關閉。`setup --local` 不接受 `--yes`。同意後如果想停止傳送，請從工具的環境
   移除 `OPENAI_API_KEY`，再重新啟動工具。這一版沒有保留金鑰、單獨撤回同意的開關；
-  移除金鑰後，同意紀錄仍會保留。
+  移除金鑰後，同意紀錄仍會保留；用 `npx @cairn-ink/memory uninstall --local --purge-config`
+  解除安裝會刪掉這份紀錄。
 
   確認升級之前，舊引擎（全新安裝一開始用的就是它）照舊運作：如果記憶 server 看得到
   `OPENAI_API_KEY`，你的記憶和搜尋文字會送到 OpenAI 做語意搜尋，這些 embedding 請求

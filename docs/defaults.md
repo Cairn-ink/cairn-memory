@@ -252,7 +252,7 @@ until you explicitly agree. `setup --local` does not accept `--yes`. To stop
 future requests after agreeing, remove `OPENAI_API_KEY` from your tools'
 environment and restart them. This release has no separate switch to withdraw
 consent while keeping the key. Removing the key leaves the recorded consent in
-place.
+place; `npx @cairn-ink/memory uninstall --local --purge-config` deletes it.
 
 ## Embeddings in the previous Local engine and standalone server
 

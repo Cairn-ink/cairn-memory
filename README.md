@@ -200,6 +200,7 @@ hosted MCP endpoint, the Codex rules and the plugin's privacy contract.
   agreeing, remove `OPENAI_API_KEY` from your tools' environment and restart
   them. This release has no separate switch to withdraw consent while keeping
   the key, and removing the key leaves the recorded consent in place.
+  `npx @cairn-ink/memory uninstall --local --purge-config` deletes the record.
 
   Before you confirm the upgrade, the previous engine (which a fresh install
   starts on) works as before: if the memory server can see an `OPENAI_API_KEY`,
