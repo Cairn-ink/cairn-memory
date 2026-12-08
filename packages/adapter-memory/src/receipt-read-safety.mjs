@@ -6,6 +6,7 @@ import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 /** @import { InspectReceipt, Receipt, Scope } from "@cairn-ink/core/ports" */
 /** @import { State } from "./unit-of-work.mjs" */
 /** @typedef {Receipt & { createdAtMs?: number, captureEventId?: string, includeUnknownTime?: true }} StoredReceipt */
+/** @import { RawReadOptions } from "./raw.mjs" */
 /** @typedef {ReturnType<ReturnType<typeof import("./fact-match.mjs").createFactMatcher>>} Policy */
 
 /** @param {Pick<Receipt, "client" | "sessionId" | "messageId" | "role" | "excerpt">} receipt */
@@ -68,9 +69,10 @@ export function receiptExcerptDenial(namespace, excerpt) {
  */
 export function createReceiptReadSafety(ringKeys, rawSourcesVisible) {
   /** @param {State} state @param {Scope} scope @param {StoredReceipt & { excerpt: string }} receipt
-   * @param {Policy} policy @param {string} [key] @param {string} [admittedContent]
+   * @param {Policy} policy @param {string} [key] @param {string} [admittedContent] @param {RawReadOptions} [options]
    */
-  async function receiptWithheld(state, scope, receipt, policy, key, admittedContent) {
+  async function receiptWithheld(state, scope, receipt, policy, key, admittedContent,
+    { maskedRead = true, queueMaskCheck, request } = {}) {
     const { excerpt } = receipt;
     if (state.receiptDenials.size) {
       const { namespace } = scope;
@@ -84,17 +86,17 @@ export function createReceiptReadSafety(ringKeys, rawSourcesVisible) {
       for (const fingerprintKey of await ringKeys(scope.owner)) digests.push(await coreDigest(excerpt, fingerprintKey));
     }
     return policy.withholdsRaw(receipt, digests) ||
-      (rawSourcesVisible ? !await rawSourcesVisible(state, scope, receipt, admittedContent) : false);
+      (rawSourcesVisible ? !await rawSourcesVisible(state, scope, receipt, admittedContent, { maskedRead, queueMaskCheck, request }) : false);
   }
 
   /** @param {State} state @param {Scope} scope @param {StoredReceipt} receipt
-   * @param {string | undefined} key @param {Policy} policy @returns {Promise<InspectReceipt | null>}
+   * @param {string | undefined} key @param {Policy} policy @param {RawReadOptions} [options] @returns {Promise<InspectReceipt | null>}
    */
-  async function receiptReadSafety(state, scope, receipt, key, policy) {
+  async function receiptReadSafety(state, scope, receipt, key, policy, options) {
     const { client, sessionId, messageId, role, occurredAtMs, id, excerpt, createdAtMs } = receipt;
     if (!client || !sessionId || !messageId || (role !== "user" && role !== "assistant") ||
         !id || !excerpt || createdAtMs === undefined || !key || key !== await receiptIdentityKey(receipt) ||
-        await receiptWithheld(state, scope, { ...receipt, excerpt }, policy, key)) return null;
+        await receiptWithheld(state, scope, { ...receipt, excerpt }, policy, key, undefined, options)) return null;
     return { client, sessionId, messageId, eventId: messageId, role, occurredAtMs, id, excerpt, createdAtMs };
   }
 

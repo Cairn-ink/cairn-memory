@@ -103,9 +103,10 @@ function projectionKey(readSet, { types, intent }) {
  * @param {import("./document-cards.mjs").CardEmbeddingWithholding} readWithholding
  * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>} [archive]
  * @param {DocumentCardStore<StoredDocumentCardRecord>} [documentCards]
+ * @param {ReturnType<typeof import("./context-raw-read.mjs").createContextRawEvidence>} [enrichEvidence]
  * @returns {ContextReadStore} */
 export function createContextReadStore({ port, uow, enableContextEpochs, readTokenIdentity, identityForFind }, matchFacts, ringKeys,
-  readWithholding, archive, documentCards) {
+  readWithholding, archive, documentCards, enrichEvidence) {
   enableContextEpochs();
   const { receiptReadSafety } = createReceiptReadSafety(ringKeys, archive?.receiptSourcesVisible);
   const loadCardInputs = documentCards?.visibilityInputs?.bind(documentCards);
@@ -290,6 +291,10 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
         }
         /** @type {(ContextEvidenceRow | null)[]} */
         const rows = [];
+        const request = archive?.createRawReadRequest(readSet.owner);
+        /** @type {ReceiptReadSafety} */
+        const readReceipt = (state, scope, receipt, key, policy) =>
+          receiptReadSafety(state, scope, receipt, key, policy, { request });
         for (const ref of refs) {
           const { scope, id, type } = ref;
           if (type === "card") {
@@ -314,10 +319,10 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
             qualification: null,
             attribution: { status: "unassessed", commitment: "unknown" },
             sourceAccess: historical ? "unavailable-for-noncurrent-memory" : "available",
-            ...await receiptEvidence(state, scope, entry, policy, receiptReadSafety),
+            ...await receiptEvidence(state, scope, entry, policy, readReceipt),
           });
         }
-        return structuredClone(rows);
+        return structuredClone(enrichEvidence && request ? await enrichEvidence(state, request, rows) : rows);
       });
     },
   };

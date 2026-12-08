@@ -2,12 +2,12 @@ import { allDigests, coreDigest, CoreError, compareUtf8 } from "@cairn-ink/core"
 import { collectCardEmbeddingBacklog, createTextWithholding, DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardEmbeddingPayload, documentCardVisible,
   usableCardEmbedding, validateCardEmbeddingTarget } from "@cairn-ink/core/routing";
 import { hasReplacedCitation, memoryCorrectionEvidence } from "./privacy.mjs";
-import { createCardVisibility } from "./retrieval.mjs";
+import { createCardVisibility, hasMaskedCardFacts } from "./retrieval.mjs";
 import { dropCardMemberships, dropCardPlacement } from "./topics.mjs";
 import { recordCardWrite } from "./unit-of-work.mjs";
 import { copyScope, readEmbedding, snapshotArray, validateCardId, validateTime, writeNamespace, writeTime } from "./validation.mjs";
 
-/** @import { DocumentCardAmendment, DocumentCardHideOptions, DocumentCardHideSelector, DocumentCardSourceMessage,
+/** @import { CardPlacementVisibility, DocumentCardAmendment, DocumentCardHideOptions, DocumentCardHideSelector, DocumentCardSourceMessage,
  * DocumentCardStore, Scope, StoredDocumentCardRecord, Tx } from "@cairn-ink/core/ports" */
 /** @typedef {ReturnType<typeof import("./unit-of-work.mjs").createUnitOfWork>["port"]} Port */
 /** @typedef {Parameters<DocumentCardStore<StoredDocumentCardRecord>["put"]>[2]} CardWrite */
@@ -261,7 +261,7 @@ export function createForgottenReceiptCheck(matchFacts, ringKeys) {
  * @param {boolean} searchEnabled
  * @param {CardEmbeddingWithholding} readWithholding
  * @param {ReturnType<typeof createForgottenReceiptCheck>} forgottenReceiptCheck
- * @returns {DocumentCardStore<StoredDocumentCardRecord>} */
+ * @returns {DocumentCardStore<StoredDocumentCardRecord> & CardPlacementVisibility} */
 export function createDocumentCardStore(port, now, buildVisibilityInput, amendmentWithheld, searchEnabled, readWithholding,
   forgottenReceiptCheck) {
   const cardVisible = createCardVisibility(buildVisibilityInput);
@@ -282,6 +282,10 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
         }
       }
     }
+    if (hasMaskedCardFacts(state, scope, [{ card }])) {
+      const disposition = await cardVisible.dispositionForScope?.(tx, state, scope)?.(card);
+      if (disposition === "masked-only" || disposition === "unavailable") return null;
+    }
     return readCard(entry);
   }
 
@@ -300,6 +304,12 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
 
   /** @type {NonNullable<DocumentCardStore<StoredDocumentCardRecord>["visibilityInputs"]>} */
   async function visibilityInputs(tx, scope, refs, { requireRaw = true, newCard } = {}) {
+    /** @param {NonNullable<typeof newCard>} input */
+    function copyInput(input) {
+      const { maskedTextKeys, sourceDisposition, ...evidence } = input;
+      return { ...structuredClone(evidence), ...(maskedTextKeys !== undefined && { maskedTextKeys }),
+        ...(sourceDisposition !== undefined && { sourceDisposition }) };
+    }
     return port.read(tx, scope, getState => {
       const requestedScope = copyScope(scope);
       const state = getState();
@@ -310,12 +320,14 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
               typeof ref.id !== "string" || !ref.id) return null;
           const entry = cards?.get(ref.id);
           if (!entry && newCard?.card.id === ref.id && newCard.card.scope.owner === requestedScope.owner &&
-              newCard.card.scope.namespace === requestedScope.namespace) return structuredClone(newCard);
+              newCard.card.scope.namespace === requestedScope.namespace) return copyInput(newCard);
           const card = entry?.card;
           if (!entry || !card || card.scope.owner !== requestedScope.owner ||
               card.scope.namespace !== requestedScope.namespace) return null;
           const input = await buildVisibilityInput(tx, state, requestedScope, card, requireRaw);
-          return input && structuredClone({ ...input, version: { revision: entry.revision, bodyRevision: entry.bodyRevision } });
+          if (!input) return null;
+          return { ...copyInput(input),
+            version: { revision: entry.revision, bodyRevision: entry.bodyRevision } };
         } catch {
           return null;
         }
@@ -325,6 +337,16 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
 
   return {
     visibilityInputs,
+    async hasMaskedCardFacts(tx, scope, refs) {
+      return port.read(tx, scope, getState => {
+        const state = getState();
+        const cards = state.documentCards.get(scope.namespace);
+        return hasMaskedCardFacts(state, scope, refs.flatMap(({ id }) => {
+          const entry = cards?.get(id);
+          return entry ? [entry] : [];
+        }));
+      });
+    },
     async cardsForMemories(tx, scope, memoryIds) {
       const ids = new Set(snapshotArray(memoryIds, { maxLength: 64 }).map(validateCardId));
       return port.read(tx, scope, getState => {

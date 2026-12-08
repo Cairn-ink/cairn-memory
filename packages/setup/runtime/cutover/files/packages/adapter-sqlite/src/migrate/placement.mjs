@@ -53,7 +53,7 @@ export function convertPlacement(db, source, sessionKey) {
     const row = byId.get(id);
     if (!row || row.deleted !== 0n || withheld.has(id) || !sameScope(scope, fromNamespace(row))) return;
     const key = JSON.stringify(scopeKey(scope));
-    const read = scopes.get(key) ?? visibility(db, scope);
+    const read = scopes.get(key) ?? visibility(db, scope, undefined, { maskedRead: false });
     scopes.set(key, read);
     return read(id) ? row : undefined;
   }

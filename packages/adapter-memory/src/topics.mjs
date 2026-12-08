@@ -9,6 +9,7 @@ import { documentCardStaleness } from "@cairn-ink/core/routing";
 import { decodePayload, encodePayload, newestFirst } from "./cursor.mjs";
 import { writeTime } from "./memory-store.mjs";
 import { hasReplacedCitation, memoryCorrectionEvidence } from "./privacy.mjs";
+import { hasMaskedCardFacts } from "./retrieval.mjs";
 import { dropMemoryPlacement } from "./unit-of-work.mjs";
 import { snapshotArray, validateCardId, validateLimit, validateMemoryId, validateTime, writeNamespace } from "./validation.mjs";
 
@@ -266,7 +267,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
 
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {string} cardId @param {string} contentHash
    * @param {ReturnType<typeof visibility>["current"]} current
-   * @param {ReturnType<typeof cardVisible.forScope>} [check] */
+   * @param {ReturnType<NonNullable<typeof cardVisible.forScope>>} [check] */
   async function visibleCardAt(tx, state, scope, cardId, contentHash, current, check) {
     const card = state.documentCards.get(scope.namespace)?.get(cardId)?.card;
     if (card?.contentHash === contentHash &&
@@ -472,10 +473,17 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
           })
           .sort((a, b) => a.retry - b.retry || a.createdAtMs - b.createdAtMs || compareUtf8(a.card.id, b.card.id));
         const pending = [];
-        const check = cardVisibilityForScope(tx, state, selection);
+        const check = hasMaskedCardFacts(state, selection, candidates) && cardVisible.dispositionForScope?.(tx, state, selection);
+        const legacyCheck = check ? undefined : cardVisibilityForScope(tx, state, selection);
         for (const { card, offerState } of candidates) {
           if (pending.length >= limit) break;
-          if (hasReplacedCitation(state, card) && !await check(card)) continue;
+          const replaced = hasReplacedCitation(state, card);
+          if (replaced && legacyCheck && !await legacyCheck(card)) continue;
+          if (check) {
+            const disposition = await check(card);
+            if (disposition === "masked-only" || disposition === "unavailable" ||
+                (replaced && disposition === "original-hidden")) continue;
+          }
           pending.push({ cardId: card.id, contentHash: card.contentHash,
             ...(includeOfferState && { offerState }),
             ...(includeTitleSources && { titleSources: cardTitleSources(card, current) }) });
@@ -657,19 +665,28 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
           if (indexRevision !== state.indexRevision) throw new CoreError("topic_index_moved");
           const previous = state.topics.get(namespace);
           const { current, topic } = view(state, tx.owner, namespace);
-          const check = cardVisibilityForScope(tx, state, selection);
+          const check = cardVisible.dispositionForScope?.(tx, state, selection);
+          const legacyCheck = check ? undefined : cardVisibilityForScope(tx, state, selection);
           const stale = new Set();
+          const skipped = new Set();
           const cards = [];
           for (const [id, { contentHash, offerState }] of guards) {
             const outcome = previous?.cardOutcomes.get(id);
             if (outcome?.contentHash === contentHash && outcome.status === "dropped") throw new CoreError("revision_conflict");
-            const card = await visibleCardAt(tx, state, selection, id, contentHash, current, check);
-            if (!card) throw new CoreError("revision_conflict");
+            const card = state.documentCards.get(namespace)?.get(id)?.card;
+            if (card?.contentHash !== contentHash || cardIsStale(card, current, state)) throw new CoreError("revision_conflict");
+            const disposition = check ? await check(card) : await legacyCheck?.(card) ? "visible" : "original-hidden";
+            if (disposition === "original-hidden") throw new CoreError("revision_conflict");
+            if (disposition !== "visible") {
+              skipped.add(id);
+              continue;
+            }
             if (offerState !== undefined && cardOfferState(outcome, contentHash) !== offerState) stale.add(id);
             else cards.push(card);
           }
           if (stale.size === items.length) throw new CoreError("revision_conflict");
-          const fresh = items.filter(({ cardId }) => !stale.has(cardId));
+          const fresh = items.filter(({ cardId }) => !stale.has(cardId) && !skipped.has(cardId));
+          if (!fresh.length && skipped.size) return { placed: [], createdTopics: [], skipped: [...skipped] };
           /** @type {Map<string, StoredTopic["sources"][number]>} */
           const sources = new Map();
           if (fresh.some(({ newL1 }) => newL1)) {
@@ -721,6 +738,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
             else run.stateWritten = true;
           }
           return { placed, createdTopics: created.map(topic),
+            ...(skipped.size && { skipped: [...skipped] }),
             ...(stale.size && { stale: [...stale].map(cardId => ({ cardId, code: /** @type {const} */ ("revision_conflict") })) }) };
         };
       });
@@ -731,9 +749,15 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         const namespace = writeNamespace(scope);
         const ids = failureIds(cardIds, code);
         const guards = observed && snapshotCardGuards(observed, ids);
-        return (getState, _markDirty, run) => {
+        return async (getState, _markDirty, run) => {
           const state = getState();
+          const selection = { owner: tx.owner, namespace };
           const cards = state.documentCards.get(namespace);
+          const candidates = [...ids].flatMap(id => {
+            const entry = cards?.get(id);
+            return entry ? [entry] : [];
+          });
+          const check = hasMaskedCardFacts(state, selection, candidates) && cardVisible.dispositionForScope?.(tx, state, selection);
           /** @type {number | undefined} */
           let failedAtMs;
           for (const id of ids) {
@@ -745,6 +769,14 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
             if (guard && (guard.contentHash !== contentHash ||
                 (guard.offerState !== undefined && cardOfferState(outcome, contentHash) !== guard.offerState))) continue;
             if (outcome?.contentHash === contentHash && cardOutcomeStatus(outcome) !== "unfiled") continue;
+            if (check) {
+              try {
+                const disposition = await check(card);
+                if (disposition === "masked-only" || disposition === "unavailable") continue;
+              } catch {
+                continue;
+              }
+            }
             const { cardFailures } = ensureTopicState(state, namespace);
             const previous = cardFailures.get(id);
             const attempts = previous?.contentHash === contentHash ? previous.attempts + 1 : 1;

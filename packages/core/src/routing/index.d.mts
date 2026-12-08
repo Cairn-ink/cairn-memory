@@ -82,7 +82,10 @@ export declare function documentCardEmbeddingText(card: { title: string | null; 
 type CardText = { title: string | null; body: string; sentences: readonly { start: number; end: number }[] };
 export declare function cardPassageTexts(card: CardText): string[];
 export declare function documentCardEmbeddingPayload(card: CardText): [string, string, ...string[]];
-export { createTextWithholding, createUnkeyedTextWithholding } from "../privacy/withholds.mjs";
+export { readTimeMaskedPassageWithholding } from "../privacy/legacy-passages.mjs";
+export { hasMaskEvidence } from "../privacy/mask-evidence.mjs";
+export { createTextWithholding, createUnkeyedTextWithholding, readTimeMaskedTextWithholding } from "../privacy/withholds.mjs";
+export type { MaskedReadOutcome } from "../privacy/withholds.mjs";
 
 export interface DocumentCardFindItem {
   type: "card";

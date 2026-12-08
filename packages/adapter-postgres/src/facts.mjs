@@ -117,6 +117,9 @@ const digestFields = {
 const textFields = {
   digests: arrayOf((value, trusted) => copyObject(value, digestFields, trusted)),
   preimageByteLengths: copyPreimageByteLengths,
+  maskedSpans: optional(copyNumber),
+  bracketGrams: optional(copyNumber),
+  exactAnchors: optional(copyNumber),
   shingles: optional(nullable(arrayOf(copyString))),
   embedding: optional(nullable(arrayOf(copyNumber))),
   keyId: optional(nullable(copyString)),
