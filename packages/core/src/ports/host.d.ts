@@ -701,6 +701,9 @@ export interface ReceiptRoleStore {
   /** Distinct visible receipt roles for each current memory, keyed by its first input position.
    * A visible memory without visible receipts has an empty array. All other refs are omitted. */
   roles(tx: Tx, selection: RetrievalScope, refs: readonly ItemRef[]): Promise<ReadonlyMap<number, readonly Role[]>>;
+  /** The same visible roles and positions as roles(), plus the latest finite source time, if any. */
+  statements(tx: Tx, selection: RetrievalScope, refs: readonly ItemRef[]):
+    Promise<ReadonlyMap<number, { roles: readonly Role[]; latestAtMs: number | null }>>;
 }
 
 export interface ReadContractStorage<Card extends StoredDocumentCardRecord = StoredDocumentCardRecord> extends StorageAdapter<Card> {

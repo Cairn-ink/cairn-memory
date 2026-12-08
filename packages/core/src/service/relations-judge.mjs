@@ -10,7 +10,7 @@ import { compareSortKey, compareUtf8 } from "../utf8.mjs";
 import { entry, scopeOf } from "./entry.mjs";
 import { validWriteEmbedding } from "./writes.mjs";
 
-/** @import { ItemRef, MemoryRow, MemoryService, Scope, Tx } from "../ports/index.d.ts" */
+/** @import { ItemRef, MemoryRow, MemoryService, Role, Scope, Tx } from "../ports/index.d.ts" */
 /** @import { MemoryServiceDeps } from "./index.d.mts" */
 /** @typedef {NonNullable<MemoryService["judgeRelations"]>} JudgeRelations */
 
@@ -27,6 +27,15 @@ const memoryRef = ({ namespace }, id) => ({ type: "memory", namespace, id });
 /** @param {MemoryRow} row */
 const endpoint = ({ id, revision }) => ({ id, revision });
 
+/** @param {MemoryRow} memory @param {number | null} [latestAtMs] */
+function statementTime(memory, latestAtMs = null) {
+  if (memory.origin !== "explicit") return latestAtMs;
+  return latestAtMs === null ? memory.createdAtMs : Math.max(memory.createdAtMs, latestAtMs);
+}
+
+/** @type {readonly Role[]} */
+const speakerOrder = ["user", "assistant"];
+
 /** @param {"stale" | "no_candidates" | "incomplete_coverage"} reason */
 const skippedResult = reason => /** @type {const} */ ({ status: "skipped", reason });
 const pausedResult = Object.freeze({ status: "paused" });
@@ -39,7 +48,8 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
 
   /** @type {JudgeRelations} */
   const judgeRelations = entry(async (scope, { id, revision: expectedRevision }, options = {}) => {
-    if (!model || !supersession || !conflicts || !vector || !embedder || !receiptRoles || capabilities.semanticRetrieval !== true) {
+    if (!model || !supersession || !conflicts || !vector || !embedder ||
+        typeof receiptRoles?.statements !== "function" || capabilities.semanticRetrieval !== true) {
       throw new CoreError("capability_unavailable");
     }
 
@@ -47,12 +57,6 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
     const selection = { owner, namespaces: [namespace] };
     const ref = memoryRef(scope, id);
     const embeddingModel = embedder.model;
-
-    /** @param {Tx} tx @param {MemoryRow} memory */
-    const evidenceRoleFor = async (tx, memory) => {
-      const roles = (await receiptRoles.roles(tx, selection, [ref])).get(0);
-      return memory.origin === "explicit" || roles?.includes("user") ? "user" : "assistant";
-    };
 
     /** @param {Tx} tx @param {ItemRef[]} refs */
     async function currentRows(tx, refs) {
@@ -103,8 +107,16 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
         return row ? [row] : [];
       });
       if (!candidates.length) return skippedResult("no_candidates");
-      const evidenceRole = await evidenceRoleFor(tx, memory);
-      return /** @type {const} */ ({ status: "ready", memory, candidates, evidenceRole, generation: state.generation });
+      const statements = await receiptRoles.statements(tx, selection, [ref, ...candidates.map(row => memoryRef(scope, row.id))]);
+      const times = [memory, ...candidates].map((row, position) => statementTime(row, statements.get(position)?.latestAtMs));
+      const ordered = [...new Set(times.filter(time => time !== null))].sort((a, b) => a - b);
+      const [statedOrder, ...candidateOrders] = times.map(time => time === null ? null : ordered.indexOf(time) + 1);
+      const evidenceRole = memory.origin === "explicit" || statements.get(0)?.roles.includes("user") ? "user" : "assistant";
+      return /** @type {const} */ ({
+        status: "ready", memory: { ...memory, statedOrder }, evidenceRole, generation: state.generation,
+        candidates: candidates.map((row, index) => ({ ...row, statedOrder: candidateOrders[index],
+          speakers: speakerOrder.filter(role => statements.get(index + 1)?.roles.includes(role)) })),
+      });
     });
 
     let discovery = await discover();
@@ -144,17 +156,20 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
     return uow.run(owner, { pauseLock: true }, async tx => {
       const state = await pause.get(tx, owner);
       if (state.paused || state.generation !== generation) return pausedResult;
-      const rows = await currentRows(tx, [ref, ...verdicts.map(({ predecessorIndex }) =>
-        memoryRef(scope, candidates[predecessorIndex].id))]);
+      const refs = [ref, ...verdicts.map(({ predecessorIndex }) => memoryRef(scope, candidates[predecessorIndex].id))];
+      const rows = await currentRows(tx, refs);
       const replacement = rows.get(id);
       if (replacement?.revision !== expectedRevision) return skippedResult("stale");
-      const replacementRole = await evidenceRoleFor(tx, replacement);
+      const statements = await receiptRoles.statements(tx, selection, refs);
+      const replacementStatement = statements.get(0);
+      const replacementIsUser = replacement.origin === "explicit" || replacementStatement?.roles.includes("user");
+      const replacementTime = statementTime(replacement, replacementStatement?.latestAtMs);
 
       const superseded = [];
       const contradicts = [];
       let skipped = 0;
       for (const relation of /** @type {const} */ (["supersedes", "contradicts"])) {
-        for (const verdict of verdicts) {
+        for (const [position, verdict] of verdicts.entries()) {
           if (verdict.relation !== relation) continue;
           const original = candidates[verdict.predecessorIndex];
           const candidate = rows.get(original.id);
@@ -165,7 +180,8 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
           if (relation === "supersedes") {
             // Every verdict is relative to the judged row as the replacement. Reversing
             // one would retire that row while other verdicts still use it as current.
-            if (replacementRole !== "user" || replacement.createdAtMs < candidate.createdAtMs) {
+            const candidateTime = statementTime(candidate, statements.get(position + 1)?.latestAtMs);
+            if (!replacementIsUser || replacementTime === null || candidateTime === null || replacementTime <= candidateTime) {
               skipped++;
               continue;
             }

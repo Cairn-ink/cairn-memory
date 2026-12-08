@@ -586,6 +586,51 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
   const stateToken = createSnapshotToken(storeKey);
   const memoryStateToken = createSnapshotToken(storeKey, true);
 
+  /** @param {import("@cairn-ink/core/ports").Tx} tx @param {RetrievalScope} scope @param {readonly ItemRef[]} refs
+   * @param {boolean} includeTime */
+  function readStatements(tx, scope, refs, includeTime) {
+    return port(tx, scope?.owner, {}, db => {
+      const selection = readSet(tx.owner, scope);
+      const seen = new Set();
+      /** @type {Map<number, { roles: Role[]; latestAtMs: number | null }>} */
+      const result = new Map();
+      for (const { entry: { row }, policy, position } of visibleRefs(db, selection, refs, false)) {
+        const { id, scope: target } = row;
+        const key = JSON.stringify([target.namespace, id]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const project = receiptProjector(db, target, policy, receiptReadSafety);
+        const roles = new Set();
+        /** @type {number | null} */
+        let latestAtMs = null;
+        /** @param {import("@cairn-ink/core/ports").Receipt} receipt */
+        function addReceipt({ role, occurredAtMs }) {
+          roles.add(role);
+          if (includeTime && occurredAtMs !== null && Number.isFinite(occurredAtMs)) {
+            latestAtMs = Math.max(latestAtMs ?? -Infinity, occurredAtMs);
+          }
+        }
+        for (const { receipt } of visibleReceipts(db, target, id, project)) {
+          addReceipt(receipt);
+          if (!includeTime && roles.size === 2) break;
+        }
+        if (includeTime || roles.size < 2) {
+          const addresses = db.prepare(`SELECT i.id, CAST(i.created_at_us AS TEXT) AS time, r.body, r.legacy_receipt_key
+                FROM cairn_inspect_receipts i JOIN cairn_receipts r USING (owner_id, namespace_key, memory_id, ordinal)
+                WHERE i.owner_id = ? AND i.namespace_key = ? AND i.memory_id = ? AND i.excerpt IS NULL`)
+                .iterate(...scopeKey(target), id);
+          for (const address of addresses) {
+            const receipt = addressReceipt(db, target, id, policy, receiptReadSafety, address);
+            if (receipt) addReceipt(receipt);
+            if (!includeTime && roles.size === 2) break;
+          }
+        }
+        result.set(position, { roles: [...roles], latestAtMs });
+      }
+      return result;
+    });
+  }
+
   /** @param {Connection} db @param {RetrievalScope} selection @param {RecentKey | null} after
    * @param {number} perNamespaceLimit
    */
@@ -769,38 +814,12 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
       },
     },
     receiptRoles: {
-      roles(tx, scope, refs) {
-        return port(tx, scope?.owner, {}, db => {
-          const selection = readSet(tx.owner, scope);
-          const seen = new Set();
-          /** @type {Map<number, Role[]>} */
-          const result = new Map();
-          for (const { entry: { row }, policy, position } of visibleRefs(db, selection, refs, false)) {
-            const { id, scope: target } = row;
-            const key = JSON.stringify([target.namespace, id]);
-            if (seen.has(key)) continue;
-            seen.add(key);
-            const project = receiptProjector(db, target, policy, receiptReadSafety);
-            const roles = new Set();
-            for (const { receipt } of visibleReceipts(db, target, id, project)) {
-              roles.add(receipt.role);
-              if (roles.size === 2) break;
-            }
-            if (roles.size < 2) {
-              const addresses = db.prepare(`SELECT i.id, CAST(i.created_at_us AS TEXT) AS time, r.body, r.legacy_receipt_key
-                FROM cairn_inspect_receipts i JOIN cairn_receipts r USING (owner_id, namespace_key, memory_id, ordinal)
-                WHERE i.owner_id = ? AND i.namespace_key = ? AND i.memory_id = ? AND i.excerpt IS NULL`)
-                .iterate(...scopeKey(target), id);
-              for (const address of addresses) {
-                const receipt = addressReceipt(db, target, id, policy, receiptReadSafety, address);
-                if (receipt) roles.add(receipt.role);
-                if (roles.size === 2) break;
-              }
-            }
-            result.set(position, [...roles]);
-          }
-          return result;
-        });
+      async roles(tx, scope, refs) {
+        const statements = await readStatements(tx, scope, refs, false);
+        return new Map([...statements].map(([position, { roles }]) => [position, roles]));
+      },
+      statements(tx, scope, refs) {
+        return readStatements(tx, scope, refs, true);
       },
     },
     hydrate: {

@@ -114,6 +114,43 @@ export function createPostgresMemoryReads(options = {}) {
   const rawIds = references => references.flatMap(({ ref }) =>
     ref.type === "raw" && ref.namespace === null ? [ref.id] : []);
 
+  /** @param {Tx} tx @param {import("../../core/src/ports/index.d.ts").RetrievalScope} scope @param {readonly import("../../core/src/ports/index.d.ts").ItemRef[]} refs
+   * @param {boolean} includeTime */
+  async function readStatements(tx, scope, refs, includeTime) {
+    guardOwner(tx, scope);
+    const selection = copyReadScope(tx.owner, scope, allowNonNullNamespace);
+    const references = copyRefs(refs);
+    const positions = new Map(references.map(({ ref }, position) => [ref, position]));
+    return runOperation(tx, async (query, run) => {
+      const readFact = visibilityFactReader(tx, run);
+      const rows = await visibleRefs(query, selection, references, false, hashSessionKey, undefined, readFact);
+      const receipts = await readReceipts(query, tx.owner, [...new Set(rows.map(({ memory }) => memory.id))], undefined, true);
+      const seen = new Set();
+      /** @type {Map<number, { roles: Receipt["role"][]; latestAtMs: number | null }>} */
+      const result = new Map();
+      for (const { ref, memory } of rows) {
+        const position = positions.get(ref);
+        if (position === undefined || seen.has(memory.id)) continue;
+        seen.add(memory.id);
+        const roles = new Set();
+        let latestAtMs = null;
+        for (const receipt of receipts.get(memory.id) ?? []) {
+          if ((includeTime || !roles.has(receipt.role)) &&
+              await retainedReceiptVisible(query, memory.scope, receipt, receiptProofs, hashSessionKey, readFact, fingerprintKeys)) {
+            roles.add(receipt.role);
+            const { occurredAtMs } = receipt;
+            if (includeTime && occurredAtMs !== null && Number.isFinite(occurredAtMs)) {
+              latestAtMs = Math.max(latestAtMs ?? -Infinity, occurredAtMs);
+            }
+          }
+          if (!includeTime && roles.size === 2) break;
+        }
+        result.set(position, { roles: [...roles], latestAtMs });
+      }
+      return result;
+    });
+  }
+
   /** @type {ReadSnapshot["stateToken"]} */
   async function memoryStateToken(tx, scope) {
     guardOwner(tx, scope);
@@ -171,33 +208,11 @@ export function createPostgresMemoryReads(options = {}) {
     },
     receiptRoles: {
       async roles(tx, scope, refs) {
-        guardOwner(tx, scope);
-        const selection = copyReadScope(tx.owner, scope, allowNonNullNamespace);
-        const references = copyRefs(refs);
-        const positions = new Map(references.map(({ ref }, position) => [ref, position]));
-        return runOperation(tx, async (query, run) => {
-          const readFact = visibilityFactReader(tx, run);
-          const rows = await visibleRefs(query, selection, references, false, hashSessionKey, undefined, readFact);
-          const receipts = await readReceipts(query, tx.owner, [...new Set(rows.map(({ memory }) => memory.id))], undefined, true);
-          const seen = new Set();
-          /** @type {Map<number, Receipt["role"][]>} */
-          const result = new Map();
-          for (const { ref, memory } of rows) {
-            const position = positions.get(ref);
-            if (position === undefined || seen.has(memory.id)) continue;
-            seen.add(memory.id);
-            const roles = new Set();
-            for (const receipt of receipts.get(memory.id) ?? []) {
-              if (!roles.has(receipt.role) &&
-                  await retainedReceiptVisible(query, memory.scope, receipt, receiptProofs, hashSessionKey, readFact, fingerprintKeys)) {
-                roles.add(receipt.role);
-              }
-              if (roles.size === 2) break;
-            }
-            result.set(position, [...roles]);
-          }
-          return result;
-        });
+        const statements = await readStatements(tx, scope, refs, false);
+        return new Map([...statements].map(([position, { roles }]) => [position, roles]));
+      },
+      statements(tx, scope, refs) {
+        return readStatements(tx, scope, refs, true);
       },
     },
     hydrate: {
