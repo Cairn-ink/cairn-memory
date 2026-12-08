@@ -28,7 +28,7 @@ function scheduleWarmup(work, ms) {
 }
 
 export function createCardVectorSweep({ cards, uow, pause, scope, target, authorize, embed,
-  withState, now, wallTime, schedule = scheduleWarmup, jitter, contextRead,
+  withState, now, wallTime, schedule = target ? undefined : scheduleWarmup, jitter, contextRead,
   authorizeLexical, hasMemories, warmNow = now, warmQuietMs = 1_500 }) {
   const { owner, namespace } = scope;
   const readSet = { owner, namespaces: [namespace], accessGenerations: [0] };
