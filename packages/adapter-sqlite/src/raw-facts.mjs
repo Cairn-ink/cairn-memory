@@ -28,6 +28,21 @@ function appendDigest(digests, next) {
   if (!digests.some(existing => existing.value === next.value)) digests.push(next);
 }
 
+/** @param {TextFact} fact */
+function hasUnkeyedDigestEvidence({ text }) {
+  return text.keyId == null && text.shingles == null &&
+    text.digests.every(({ alg, keyId, label }) => alg === "sha256" && keyId === null && label === undefined);
+}
+
+/** @param {string} content */
+function plainSentenceDigest(content) {
+  // One ASCII sentence, with no syntax for historical secret rules other than
+  // Bearer and AKIA. All exact pipelines and sentence runs hash the same text.
+  if (content.length > 4000 || !/^[A-Za-z0-9 ]+\.?$/u.test(content) || /bearer|akia/iu.test(content)) return;
+  const normalized = normalizeForHash(content);
+  if (normalized) return sha256(normalized);
+}
+
 /** Synchronous counterpart of Core's unkeyed allDigests.
  * @param {string} content
  */
@@ -103,6 +118,12 @@ export function rawFactPolicy(scope, session, facts, hashSession) {
     /** @param {CaptureMessage} message @param {{definiteOnly?: boolean}} [options] */
     hides(message, { definiteOnly = false } = {}) {
       if (facts.length === 0) return false;
+      if (!definiteOnly && facts.every(({ fact }) => fact.kind === "text" &&
+          fact.owner === scope.owner && (fact.namespace ?? null) === scope.namespace && hasUnkeyedDigestEvidence(fact))) {
+        const value = plainSentenceDigest(message.content);
+        if (value !== undefined) return facts.some(({ fact }) =>
+          fact.kind === "text" && fact.text.digests.some(digest => digest.value === value));
+      }
       const candidate = evidence(scope, session, message, sessionKeyHash, withText);
       if (facts.some(stored => {
         const result = factHidesRow(stored, candidate, { rowShingles: false }, message.content, { definiteOnly });
@@ -178,6 +199,11 @@ export function rawFactPolicy(scope, session, facts, hashSession) {
 export function importTextBlocked(facts, content, legacy, retirementHash, failClosed = true) {
   const texts = facts.map(({ fact }) => fact).filter(fact => fact.kind === "text");
   if (!texts.length && !legacy?.size) return false;
+  if (texts.every(hasUnkeyedDigestEvidence)) {
+    const value = plainSentenceDigest(content);
+    if (value !== undefined) return (value !== retirementHash && legacy?.has(value) === true) ||
+      texts.some(({ text }) => text.digests.some(digest => digest.value === value));
+  }
   const original = cleanContent(content);
   const normalized = original.normalize("NFKC");
   const prepared = redactCore(normalized);
