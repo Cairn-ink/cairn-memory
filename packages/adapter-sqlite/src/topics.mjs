@@ -14,7 +14,7 @@ import { cardTopicMembers, createTopicCardPlacement, visibleCardTopicMembers } f
 /** @import { PlacementItem } from "@cairn-ink/core" */
 /** @import { SQLOutputValue } from "node:sqlite" */
 
-/** @import { CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, Scope, Topic, TopicMemberPage, TopicPage, TopicTitleSource, Tx } from "@cairn-ink/core/ports" */
+/** @import { CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, Scope, Topic, TopicMemberPage, TopicPage, TopicRegroupSnapshot, TopicTitleSource, Tx } from "@cairn-ink/core/ports" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @import { PlacementVisibility, ScopedVisibility } from "./placement-visibility.mjs" */
 /** @typedef {ReturnType<typeof import("./index-revisions.mjs").createIndexRevisions>} IndexRevisions */
@@ -264,7 +264,21 @@ function bumpTopics(db, scope, createdTopics, affected, retiredTitles = new Set(
 }
 
 
-/** @param {import("@cairn-ink/core/ports").TopicRegroupSnapshot} snapshot
+/** @param {Topic[]} catalog @param {ReadonlyMap<string, number>} counts @param {boolean} keepStoredEdges
+ * @returns {NonNullable<TopicRegroupSnapshot['modeBasis']>} */
+function regroupModeBasis(catalog, counts, keepStoredEdges) {
+  const ordered = [...catalog].sort((a, b) => compareUtf8(a.id, b.id));
+  const islands = ordered.filter(({ level }) => level === "L2").map(({ id, title }) => ({ id, named: title !== null }));
+  const islandIds = new Set(islands.map(({ id }) => id));
+  return {
+    islands,
+    topics: ordered.filter(({ level }) => level === "L1").map(({ id, title, parentIds }) =>
+      ({ id, named: title !== null, parentIds: parentIds.filter(parent => keepStoredEdges || islandIds.has(parent)).sort(compareUtf8),
+        members: counts.get(id) ?? 0 })),
+  };
+}
+
+/** @param {TopicRegroupSnapshot} snapshot
  * @param {import("@cairn-ink/core/ports").TopicRegroupProposal} proposal @param {() => string} newId
  * @param {Set<string>} protectedIslands @param {Set<string>} protectedMembers
  * @param {() => ReadonlyMap<string, string>} islandKeys
@@ -274,6 +288,8 @@ function regroupWritePlan(snapshot, proposal, newId, protectedIslands, protected
   if (!protectedIslands.size && !protectedMembers.size) return plan;
 
   const storedKeys = islandKeys();
+  const hiddenKeys = new Set([...protectedIslands].map(id => storedKeys.get(id)));
+  if (plan.titles.some(({ title }) => hiddenKeys.has(sha256(titleKey(title))))) throw new CoreError("moc_title_conflict");
   const previous = new Map(snapshot.topics.map(({ id, parentIds }) => [id, parentIds]));
   const droppedTitles = new Set(protectedIslands);
   // Keep the incoming and outgoing edges of protected islands and the edges of masked members.
@@ -284,12 +300,9 @@ function regroupWritePlan(snapshot, proposal, newId, protectedIslands, protected
     const occupied = new Set(snapshot.topics.flatMap(({ id, parentIds }) => changed.get(id) ?? parentIds));
     const deleted = plan.deleted.filter(id => !protectedIslands.has(id) && !occupied.has(id));
     const titles = plan.titles.filter(({ id }) => !droppedTitles.has(id) && occupied.has(id));
-    const replaced = new Set([...deleted, ...titles.map(({ id }) => id)]);
-    const reservedKeys = new Set([...storedKeys].filter(([id]) => !replaced.has(id)).map(([, key]) => key));
     const creates = titles.filter(({ create }) => create);
-    const conflicts = new Set(titles.filter(({ title }) => reservedKeys.has(sha256(titleKey(title)))));
     const freeSlots = Math.max(0, MAX_ISLANDS - storedKeys.size + deleted.length);
-    const blocked = [...conflicts, ...creates.filter(change => !conflicts.has(change)).slice(freeSlots)];
+    const blocked = creates.slice(freeSlots);
     if (!blocked.length) {
       return { titles, assignments, deleted, counts: {
         topicsChanged: assignments.length, islandsCreated: creates.length,
@@ -297,7 +310,7 @@ function regroupWritePlan(snapshot, proposal, newId, protectedIslands, protected
       } };
     }
 
-    // Restored edges can keep more islands and reserve more titles.
+    // Restored edges can keep more islands and use more slots.
     const blockedCreates = new Set(blocked.filter(({ create }) => create).map(({ id }) => id));
     for (const { id } of blocked) droppedTitles.add(id);
     assignments = assignments.filter(({ parentIds }) => parentIds.every(parent => !blockedCreates.has(parent)));
@@ -334,22 +347,27 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       const hasMaskedFacts = hasOwnerMaskedFacts(db, scope.owner);
       const groups = membersByTopic(db, scope, visible, hasMaskedFacts ? protectedMembers : undefined);
       const catalog = catalogTopics(db, scope, visible);
+      /** @type {ScopedVisibility} */
+      const originalVisible = id => visible(id, false);
+      const original = hasMaskedFacts ? catalogTopics(db, scope, originalVisible) : undefined;
+      const originalGroups = hasMaskedFacts ? membersByTopic(db, scope, originalVisible) : undefined;
       /** @type {Set<string>} */
       const frozenIslands = new Set();
-      if (hasMaskedFacts && catalog.some(({ level, title }) => level === "L2" && title === null)) {
-        const original = new Map(catalogTopics(db, scope, id => visible(id, false)).map(({ id, title }) => [id, title]));
+      if (original) {
+        const titles = new Map(original.map(({ id, title }) => [id, title]));
         for (const { level, id, title } of catalog) {
-          const stored = original.get(id);
+          const stored = titles.get(id);
           if (level === "L2" && title === null && stored != null) frozenIslands.add(id);
         }
       }
-      return { indexRevision: index.start(db, tx), catalog, sources, frozenIslands, protectedMembers,
+      return { indexRevision: index.start(db, tx), catalog, sources, frozenIslands, protectedMembers, original,
         counts: new Map([...groups].map(([id, members]) => [id, members.length])),
+        originalCounts: originalGroups && new Map([...originalGroups].map(([id, members]) => [id, members.length])),
         cards: cardVisibility ? cardTopicMembers(db, scope, cardVisibility) : [] };
     });
-    const { indexRevision, catalog, sources, frozenIslands, protectedMembers, counts, cards } = snapshot;
+    const { indexRevision, catalog, sources, frozenIslands, protectedMembers, counts, cards, original, originalCounts } = snapshot;
     if (cardVisibility) {
-      const groups = await visibleCardTopicMembers(cards, cardVisibility, protectedMembers);
+      const groups = await visibleCardTopicMembers(cards, cardVisibility, protectedMembers, originalCounts);
       for (const [id, members] of groups) counts.set(id, (counts.get(id) ?? 0) + members.length);
     }
 
@@ -367,7 +385,12 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       } while (frozenIslands.size !== frozenCount);
     }
     const visible = catalog.filter(({ id }) => !frozenIslands.has(id) && !protectedMembers.has(id));
-    return { snapshot: topicRegroupSnapshot(indexRevision, visible, counts, sources),
+    let modeBasis;
+    if (original && originalCounts) {
+      const originalBasis = regroupModeBasis(original, originalCounts, true);
+      if (JSON.stringify(originalBasis) !== JSON.stringify(regroupModeBasis(visible, counts, false))) modeBasis = originalBasis;
+    }
+    return { snapshot: topicRegroupSnapshot(indexRevision, visible, counts, sources, modeBasis),
       protectedIslands: frozenIslands, protectedMembers };
   }
 

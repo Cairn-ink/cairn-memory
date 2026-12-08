@@ -101,8 +101,8 @@ export function cardTopicMembers(db, scope, visibility) {
 }
 
 /** @param {ReturnType<typeof cardTopicMembers>} rows @param {CardVisibility} visibility
- * @param {Set<string>} [protectedMembers] */
-export async function visibleCardTopicMembers(rows, visibility, protectedMembers) {
+ * @param {Set<string>} [protectedMembers] @param {Map<string, number>} [originalCounts] */
+export async function visibleCardTopicMembers(rows, visibility, protectedMembers, originalCounts) {
   /** @type {Map<string, CardMember[]>} */
   const groups = new Map();
   const check = protectedMembers && visibility.dispositionBatch?.();
@@ -115,6 +115,10 @@ export async function visibleCardTopicMembers(rows, visibility, protectedMembers
     if (!seen.has(id)) seen.set(id, check ? await check(input, card) : await fileable?.(input, card) ? "visible" : null);
     const disposition = seen.get(id);
     if (disposition === "masked-only" || disposition === "unavailable") protectedMembers?.add(topic);
+    // Both transient dispositions require the card to pass original visibility.
+    if (originalCounts && (disposition === "visible" || disposition === "masked-only" || disposition === "unavailable")) {
+      originalCounts.set(topic, (originalCounts.get(topic) ?? 0) + 1);
+    }
     if (disposition !== "visible") continue;
     const group = groups.get(topic) ?? [];
     if (group.length === 0) groups.set(topic, group);
