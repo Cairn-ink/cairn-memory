@@ -7,8 +7,8 @@ Cairn.ink Memory 安裝程式 <version>
   或明確設定 --context-embedder 時，才會把保存的對話傳給
   OpenAI。--no-context-semantic 只會關閉
   embeddings。有金鑰時，回想和其他模型功能仍可能把記憶文字傳給 OpenAI。
-確認切換後，新版的本機引擎在儲存、更正或匯入記憶時，會把記憶文字傳給 OpenAI
-  並轉成 embeddings。語意回想會傳送查詢文字來產生 embeddings。Cairn
+確認切換後，新版的本機引擎在儲存或更正記憶時，會把記憶文字傳給 OpenAI 並轉成
+  embeddings。語意回想會傳送查詢文字來產生 embeddings。Cairn
   必須已記錄你的同意，而且 MCP server 的環境中有 OpenAI
   金鑰，才會送出這些請求。對話擷取會在本機建立卡片，不會把已保存的對話文字傳出去
   做擷取。無金鑰的安裝不會傳送任何資料給 OpenAI。在有設定 OPENAI_API_KEY
