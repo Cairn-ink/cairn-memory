@@ -9,3 +9,5 @@ export * from './classify.mjs';
 export * from './cards.mjs';
 export { compareHostedTopicIds, compareHostedTopicMembers, compareHostedTopics, hostedTopicListPage,
   hostedTopicMemberPage, validHostedTopicId } from './hosted-page.mjs';
+export { regroupTopics } from './regroup.mjs';
+export { topicRegroupSnapshot, planTopicRegroup } from './regroup-plan.mjs';

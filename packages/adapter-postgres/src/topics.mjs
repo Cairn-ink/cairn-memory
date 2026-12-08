@@ -1,6 +1,6 @@
 import {
   CoreError, REOFFERS, TOPIC_RETRYABLE_CODES, coalesceNewTopics, compareUtf8, hostedTopicListPage, hostedTopicMemberPage,
-  isErrorCode, memoryGuards, placementOfferState, placementProposal, placementTopic, titleKey, validHostedTopicId,
+  isErrorCode, memoryGuards, placementOfferState, placementProposal, placementTopic, planTopicRegroup, titleKey, topicRegroupSnapshot, validHostedTopicId,
 } from "../../core/src/index.mjs";
 import { decodeCursor, encodeCursor, readUnfiledCursor, unfiledPage } from "../../core/src/retrieval/hosted-paging.mjs";
 import { LIVE_CARD, nonempty, PERSONAL_CARD } from "./document-card-rows.mjs";
@@ -9,14 +9,14 @@ import { readVisibility } from "./memory-visibility.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
 
 /** @import { NewPlacementTopic, PlacementProposal } from "../../core/src/index.mjs" */
-/** @import { CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, HostedTopicReads, Scope, Topic, TopicCardPlacementGuard, TopicMemberPage, TopicPage, TopicStore, Tx } from "../../core/src/ports/index.d.ts" */
+/** @import { CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, HostedTopicReads, Scope, Topic, TopicCardPlacementGuard, TopicMemberPage, TopicPage, TopicRegroupStore, TopicStore, TopicTitleSource, Tx } from "../../core/src/ports/index.d.ts" */
 /** @import { FactMatchPolicy, StoredFact } from "../../core/src/index.mjs" */
 /** @import { Run } from "./uow.mjs" */
 /** @import { Links } from "./document-card-rows.mjs" */
 /** @typedef {import("./driver.mjs").Connection["query"]} Query */
 /** @typedef {Pick<Required<TopicStore>, "pending" | "catalog" | "applyPlacement" | "markFailed" |
  * "list" | "members" | "forMemory" | "forMemories" | "dropMemory"> & HostedTopicReads} MemoryPlacement */
-/** @typedef {TopicStore & MemoryPlacement} Placement */
+/** @typedef {TopicStore & MemoryPlacement & TopicRegroupStore} Placement */
 /** @typedef {PlacementProposal["items"][number] | CardPlacementProposal["items"][number]} PlacementItem */
 
 const BATCH_LIMIT = 5;
@@ -516,6 +516,53 @@ export function createPostgresTopicStore({
     return rows.filter(row => hashes.get(row[idField]) === row.content_hash);
   }
 
+  /** @param {Query} query @param {string} owner @param {Run} run @param {number} indexRevision */
+  async function regroupSnapshot(query, owner, run, indexRevision) {
+    const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
+    const sourceIds = await visibleTitleSources(query, owner, visibility);
+    const { rows: catalog } = await query(
+      `SELECT ${topicColumns("$2")} FROM topics t WHERE t.user_id = $1`, [owner, sourceIds]);
+    if (!catalog.length) return topicRegroupSnapshot(indexRevision, [], new Map(), new Map());
+
+    const columns = visibility.candidateColumns([null]);
+    const members = await visiblePage(visibility, owner, (after, size) => query(`
+      SELECT ${columns} FROM memories m ${currentPlacementJoin}
+      WHERE m.user_id = $1 AND ${currentMemory("m")} AND p.status = 'filed'
+        AND ($2::text IS NULL OR m.id COLLATE "C" > $2)
+        AND EXISTS (SELECT 1 FROM memory_topics mt WHERE mt.user_id = m.user_id
+          AND mt.memory_id = m.id AND mt.memory_revision = m.revision)
+      ORDER BY m.id COLLATE "C" LIMIT $3`, [owner, after?.id ?? null, size]));
+    const cards = readFileableCards ? await filteredPage((after, size) => query(`
+      SELECT c.id, c.content_hash FROM document_cards c
+      WHERE ${PERSONAL_CARD} AND ${LIVE_CARD} AND ($2::text IS NULL OR c.id COLLATE "C" > $2)
+        AND EXISTS (SELECT 1 FROM card_topics ct JOIN card_placements p ON
+          (p.user_id, p.card_id, p.content_hash) = (ct.user_id, ct.card_id, ct.content_hash) AND p.status = 'filed'
+        WHERE (ct.user_id, ct.card_id, ct.content_hash) = (c.user_id, c.id, c.content_hash))
+      ORDER BY c.id COLLATE "C" LIMIT $3`, [owner, after?.id ?? null, size]),
+    rows => visibleCardRows(query, owner, rows)) : [];
+    const { rows: memberCounts } = await query(`
+      SELECT topic_id, sum(count)::text AS count FROM (
+        SELECT mt.topic_id, count(*) FROM memory_topics mt ${currentMemberJoin}
+        WHERE mt.user_id = $1 AND m.id = ANY($2::text[]) AND ${currentMemory("m")} GROUP BY mt.topic_id
+        UNION ALL
+        SELECT ct.topic_id, count(*) FROM card_topics ct ${currentCardMemberJoin}
+        WHERE ct.user_id = $1 AND ct.card_id = ANY($3::text[]) GROUP BY ct.topic_id
+      ) AS counts GROUP BY topic_id`, [owner, members.map(row => row.id), cards.map(row => row.id)]);
+
+    const { rows: bindings } = await query(`SELECT topic_id, memory_id, memory_revision FROM topic_title_sources
+      WHERE user_id = $1 AND topic_id = ANY($2::text[])`, [owner, catalog.filter(row => row.title !== null)
+      .map(row => row.id)]);
+    /** @type {Map<string, TopicTitleSource[]>} */
+    const sources = new Map();
+    for (const { topic_id, memory_id, memory_revision } of bindings) {
+      const current = sources.get(topic_id) ?? [];
+      current.push({ memoryId: memory_id, revision: memory_revision });
+      sources.set(topic_id, current);
+    }
+    return topicRegroupSnapshot(indexRevision, catalog.map(toTopic),
+      new Map(memberCounts.map(({ topic_id, count }) => [topic_id, Number(count)])), sources);
+  }
+
   /**
    * @overload
    * @param {Tx} tx @param {Scope} scope @param {string} topicId @param {HostedTopicPage} options
@@ -723,6 +770,65 @@ export function createPostgresTopicStore({
           ORDER BY ${topicOrder} LIMIT $3 OFFSET $4`, [owner, sources, limit + 1, page.offset]);
         const { items, nextCursor } = page.slice(rows);
         return { items: items.map(toTopic), nextCursor, exhausted: nextCursor === null, indexRevision: page.indexRevision };
+      });
+    },
+
+    async regroupSnapshot(tx, scope) {
+      const owner = personalOwner(tx, scope);
+      return runOperation(tx, async (query, run) =>
+        regroupSnapshot(query, owner, run, await readIndexRevision(query, owner, run)));
+    },
+
+    async applyRegroup(tx, scope, indexRevision, callerProposal) {
+      const owner = personalOwner(tx, scope, true);
+      const proposal = structuredClone(callerProposal);
+      if (!Number.isSafeInteger(indexRevision) || indexRevision < 0) throw new CoreError("invalid_input");
+      return runOperation(tx, async (query, run) => {
+        if (await readIndexRevision(query, owner, run) !== indexRevision) throw new CoreError("topic_index_moved");
+        const snapshot = await regroupSnapshot(query, owner, run, indexRevision);
+        const { titles, assignments, deleted, counts } = planTopicRegroup(snapshot, proposal, () => crypto.randomUUID());
+        if (!titles.length && !assignments.length && !deleted.length) return counts;
+
+        if (titles.length) {
+          const { rows: conflicts } = await query(`SELECT 1 FROM topics WHERE user_id = $1 AND level = 2
+            AND title_key = ANY($2::text[]) AND NOT (id = ANY($3::text[])) LIMIT 1`, [
+            owner, titles.map(({ title }) => titleKey(title)), [...deleted, ...titles.map(({ id }) => id)],
+          ]);
+          if (conflicts.length) throw new CoreError("moc_title_conflict");
+        }
+        if (deleted.length) await query("DELETE FROM topics WHERE user_id = $1 AND id = ANY($2::text[])", [owner, deleted]);
+
+        const renamed = titles.filter(({ create }) => !create).map(({ id }) => id);
+        if (renamed.length) {
+          // Release the renames' old unique keys together, including title swaps.
+          await query("UPDATE topics SET title_key = chr(1) || id WHERE user_id = $1 AND id = ANY($2::text[])",
+            [owner, renamed]);
+          await query("DELETE FROM topic_title_sources WHERE user_id = $1 AND topic_id = ANY($2::text[])",
+            [owner, renamed]);
+        }
+        for (const { id, title, sources, create } of titles) {
+          if (create) {
+            await insertTopic(query, owner, { id, level: "L2", title, parentIds: [] },
+              sources.map(({ memoryId }) => memoryId), sources.map(({ revision }) => revision));
+          } else {
+            await query("UPDATE topics SET title = $3, title_key = $4 WHERE user_id = $1 AND id = $2",
+              [owner, id, title, titleKey(title)]);
+            await query(`INSERT INTO topic_title_sources (user_id, topic_id, memory_id, memory_revision)
+              SELECT $1, $2, memory_id, revision FROM unnest($3::text[], $4::integer[]) AS batch(memory_id, revision)`,
+            [owner, id, sources.map(({ memoryId }) => memoryId), sources.map(({ revision }) => revision)]);
+          }
+        }
+
+        if (assignments.length) {
+          await query("DELETE FROM topic_edges WHERE user_id = $1 AND child_id = ANY($2::text[])",
+            [owner, assignments.map(({ id }) => id)]);
+          const edges = assignments.flatMap(({ id, parentIds }) => parentIds.map(parent => ({ parent, child: id })));
+          await query(`INSERT INTO topic_edges (user_id, parent_id, child_id)
+            SELECT $1, parent, child FROM unnest($2::text[], $3::text[]) AS batch(parent, child)`,
+          [owner, edges.map(({ parent }) => parent), edges.map(({ child }) => child)]);
+        }
+        await advanceIndex(query, owner, run);
+        return counts;
       });
     },
 
