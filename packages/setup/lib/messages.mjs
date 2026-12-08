@@ -1,9 +1,26 @@
 // All user-facing installer text. Approved 0.5.0 copy with verified safety adjustments.
 import { DEFAULT_ENDPOINT } from './constants.mjs';
 import { shellArgument } from './output.mjs';
+const legacyProviderDisclosure = {
+  en: "The installed local engine uses a key from the MCP server’s environment. Saved conversations go to OpenAI only with --raw-semantic or an explicit --context-embedder configuration. The --no-context-semantic option turns off embeddings only. With a key, recall and other model features can still send memory text to OpenAI.",
+  zh: "目前安裝的本機引擎會使用 MCP server 環境中的金鑰。只有使用 --raw-semantic 或明確設定 --context-embedder 時，才會把保存的對話傳給 OpenAI。--no-context-semantic 只會關閉 embeddings。有金鑰時，回想和其他模型功能仍可能把記憶文字傳給 OpenAI。",
+};
+
+const localPrivacyIntro = {
+  en: "Memory stays on this computer. Setup sends no user data.",
+  zh: "記憶留在這台電腦，安裝程式不會傳送你的資料。",
+};
+const upgradedProviderDisclosure = {
+  en: "sends memory text to OpenAI for embeddings when saving or correcting memories. Semantic recall sends the recall query for embeddings. These requests require recorded consent and an OpenAI key in the Cairn MCP server’s environment. Conversation capture builds Cards locally. No saved conversation text is sent for extraction. Keyless installs send nothing to OpenAI. Run setup --local with OPENAI_API_KEY to record consent. If you add the key later, run setup --local again with the key to enable embeddings. Semantic search costs up to an estimated US$1 per day per running Cairn server.",
+  zh: "在儲存或更正記憶時，會把記憶文字傳給 OpenAI 並轉成 embeddings。語意回想會傳送查詢文字來產生 embeddings。Cairn 必須已記錄你的同意，而且 MCP server 的環境中有 OpenAI 金鑰，才會送出這些請求。對話擷取會在本機建立卡片，不會把已保存的對話文字傳出去做擷取。無金鑰的安裝不會傳送任何資料給 OpenAI。在有設定 OPENAI_API_KEY 的環境執行 setup --local，就會記錄你的同意。如果事後才加上金鑰，請帶著金鑰再跑一次 setup --local 才能啟用 embeddings。語意搜尋的費用，每個執行中的 Cairn server 每天預估上限約 US$1。",
+};
+const legacyCutoverDisclosure = {
+  en: `${legacyProviderDisclosure.en}\nAfter you confirm the cutover, the upgraded local engine ${upgradedProviderDisclosure.en}`,
+  zh: `${legacyProviderDisclosure.zh}\n確認切換後，新版的本機引擎${upgradedProviderDisclosure.zh}`,
+};
 const localProviderDisclosure = {
-  en: "The upgraded local engine sends memory text to OpenAI for embeddings when saving, correcting or importing memories. Semantic recall sends the recall query for embeddings. These requests require recorded consent and an OpenAI key in the Cairn MCP server’s environment. Conversation capture builds Cards locally. No saved conversation text is sent for extraction. Keyless installs send nothing to OpenAI. Run setup --local with OPENAI_API_KEY to record consent. If you add the key later, run setup --local again with the key to enable embeddings. Semantic search costs up to an estimated US$1 per day per running Cairn server.\nThe previous local engine uses a key from the MCP server’s environment. On that engine, saved conversations go to OpenAI only with --raw-semantic or an explicit --context-embedder configuration. On the previous engine, --no-context-semantic turns off embeddings only. With a key, recall and other model features can still send memory text to OpenAI.",
-  zh: "新版的本機引擎在儲存、更正或匯入記憶時，會把記憶文字傳給 OpenAI 並轉成 embeddings。語意回想會傳送查詢文字來產生 embeddings。Cairn 必須已記錄你的同意，而且 MCP server 的環境中有 OpenAI 金鑰，才會送出這些請求。對話擷取會在本機建立卡片，不會把已保存的對話文字傳出去做擷取。無金鑰的安裝不會傳送任何資料給 OpenAI。在有設定 OPENAI_API_KEY 的環境執行 setup --local，就會記錄你的同意。如果事後才加上金鑰，請帶著金鑰再跑一次 setup --local 才能啟用 embeddings。語意搜尋的費用，每個執行中的 Cairn server 每天預估上限約 US$1。\n舊版的本機引擎會使用 MCP server 環境中的金鑰。舊版只有在用 --raw-semantic 啟用，或明確設定 --context-embedder 時，才會把保存的對話傳給 OpenAI。在舊版引擎上，--no-context-semantic 只會關閉 embeddings。有金鑰時，回想和其他模型功能仍可能把記憶文字傳給 OpenAI。",
+  en: `The upgraded local engine ${upgradedProviderDisclosure.en}\nThe previous local engine uses a key from the MCP server’s environment. On that engine, saved conversations go to OpenAI only with --raw-semantic or an explicit --context-embedder configuration. On the previous engine, --no-context-semantic turns off embeddings only. With a key, recall and other model features can still send memory text to OpenAI.`,
+  zh: `新版的本機引擎${upgradedProviderDisclosure.zh}\n舊版的本機引擎會使用 MCP server 環境中的金鑰。舊版只有在用 --raw-semantic 啟用，或明確設定 --context-embedder 時，才會把保存的對話傳給 OpenAI。在舊版引擎上，--no-context-semantic 只會關閉 embeddings。有金鑰時，回想和其他模型功能仍可能把記憶文字傳給 OpenAI。`,
 };
 const localCaptureSetupNotice = {
   en: "{client} local capture: on by default. Conversation text from this tool's sessions on this computer is saved as plaintext Raw in the local store, without a key or model calls. Shared Raw cap: 200,000,000 bytes. Forgetting or correcting a memory hides conversations with messages within 30 minutes of its save time; this can include unrelated conversations and miss other conversations about the same subject. To remove one, use raw list, then raw delete <conversation-id> (preview); add --yes to delete. Turn off with setup --local --no-capture or config --local-capture off; turn on with config --local-capture on.",
@@ -1622,6 +1639,39 @@ Object.assign(messages, {
   "local_keyless_provider_ready": {"en": "An OpenAI key is set. This install runs keyless. Run setup --local to turn on keyed local features.", "zh": "你已設定 OpenAI 金鑰，這套安裝目前仍以無金鑰模式執行。執行 setup --local 就能開啟需要金鑰的本機功能。"},
   "local_cutover_timeless_raw_one": {"en": "Local cutover paused. Found {count} Raw session without event times. Legacy service remains active until a follow-up release addresses this.", "zh": "本機切換已暫停。發現 {count} 個 Raw 工作階段缺少事件時間。舊版服務會繼續運作，直到後續版本解決此限制。"},
   "local_cutover_timeless_raw_many": {"en": "Local cutover paused. Found {count} Raw sessions without event times. Legacy service remains active until a follow-up release addresses this.", "zh": "本機切換已暫停。發現 {count} 個 Raw 工作階段缺少事件時間。舊版服務會繼續運作，直到後續版本解決此限制。"},
+  "cutover_model_configured": {"en": "Local cutover is unavailable for model-configured installations. Legacy service remains active. To keep it working after January 14, update it in place. If an upgrade is already prepared, first run npx @cairn-ink/memory@latest local-cutover --abort. Then run npx @cairn-ink/memory@latest setup --local --client claude (or --client codex).", "zh": "已設定模型的安裝目前無法切換本機引擎。舊版服務會繼續運作。要讓它在 1 月 14 日之後繼續正常運作，請原地更新。如果已經準備好升級，先執行 npx @cairn-ink/memory@latest local-cutover --abort。再執行 npx @cairn-ink/memory@latest setup --local --client claude（或 --client codex）。"},
+  "cutover_legacy_content_unrepresentable": {"en": "Local cutover cannot migrate all data in this installation. Legacy service remains active.", "zh": "本機切換無法搬移這套安裝的所有資料。舊版服務會繼續運作。"},
+  "cutover_activation_confirmed": {"en": "Local cutover can no longer be aborted. Run local-cutover --confirm to finish.", "zh": "本機切換已無法取消。請執行 local-cutover --confirm 完成切換。"},
+  "local_cutover_store_busy": {"en": "Local cutover paused. The legacy store is in use. Close local Cairn sessions, then retry.", "zh": "本機切換已暫停。舊版資料庫正在使用中，請關閉本機 Cairn 工作階段後再試。"},
+  "local_cutover_daemon_busy": {"en": "Local cutover paused. The legacy daemon is still running. Close local Cairn sessions, then retry.", "zh": "本機切換已暫停。舊版背景服務仍在執行，請關閉本機 Cairn 工作階段後再試。"},
+  "local_cutover_daemon_unavailable": {"en": "Local cutover paused. Setup could not verify that the legacy daemon stopped.", "zh": "本機切換已暫停。安裝程式無法確認舊版背景服務已停止。"},
+  "local_cutover_exclusion_unavailable": {"en": "Local cutover paused. Setup could not secure exclusive access to the legacy store.", "zh": "本機切換已暫停。安裝程式無法取得舊版資料庫的獨佔存取權。"},
+  "local_cutover_store_changed": {"en": "Local cutover paused. The legacy store changed during verification. Retry with local Cairn sessions closed.", "zh": "本機切換已暫停。舊版資料庫在驗證期間發生變更，請關閉本機 Cairn 工作階段後再試。"},
+  "local_cutover_store_missing": {"en": "Local cutover paused. The legacy store file could not be found.", "zh": "本機切換已暫停。找不到舊版資料庫檔案。"},
+  "local_cutover_unsafe_store": {"en": "Local cutover paused. The legacy store path is unsafe. Check its path, owner and permissions.", "zh": "本機切換已暫停。舊版資料庫路徑不安全，請檢查路徑、擁有者和權限。"},
+  "local_cutover_unsafe_state": {"en": "Local cutover paused. A required local file or directory could not be verified as safe.", "zh": "本機切換已暫停。無法確認切換所需的本機檔案或目錄是否安全。"},
+  "local_cutover_unsupported_store": {"en": "Local cutover paused. This legacy database layout is unsupported.", "zh": "本機切換已暫停。目前不支援這個舊版資料庫格式。"},
+  "local_cutover_invalid_store": {"en": "Local cutover paused. The legacy store did not pass the data integrity checks.", "zh": "本機切換已暫停。舊版資料庫未通過資料完整性檢查。"},
+  "local_cutover_backup_unverified": {"en": "Local cutover paused. Setup could not create or verify the migration backup.", "zh": "本機切換已暫停。安裝程式無法建立或驗證搬移備份。"},
+  "local_cutover_target_unverified": {"en": "Local cutover paused. The migrated store could not be verified.", "zh": "本機切換已暫停。無法驗證搬移後的資料庫。"},
+  "local_cutover_client_unavailable": {"en": "Local cutover paused. A registered MCP client is unavailable or lacks the required commands.", "zh": "本機切換已暫停。有已註冊的 MCP 工具目前無法使用，或不支援必要指令。"},
+  "local_cutover_client_changed": {"en": "Local cutover paused. A registered MCP entry differs from the local installation record.", "zh": "本機切換已暫停。有已註冊的 MCP 項目與本機安裝紀錄不符。"},
+  "local_cutover_capture_unverified": {"en": "Local cutover paused. The legacy capture settings or migration records could not be verified.", "zh": "本機切換已暫停。無法驗證舊版擷取設定或搬移紀錄。"},
+  "local_cutover_state_busy": {"en": "Local cutover paused. Another local operation holds the setup lock. Wait for it to finish, then retry.", "zh": "本機切換已暫停。另一項本機作業持有安裝鎖，請等它結束後再試。"},
+  "local_cutover_installation_required": {"en": "Local cutover paused. An installed local engine is required.", "zh": "本機切換已暫停。必須先安裝本機引擎。"},
+  "local_cutover_platform": {"en": "Local cutover is available on supported Linux and macOS hosts.", "zh": "本機切換適用於受支援的 Linux 和 macOS 主機。"},
+  "local_cutover_prepare_failed": {"en": "Local cutover paused. An unexpected error interrupted preparation.", "zh": "本機切換已暫停。準備切換時發生未預期的錯誤。"},
+  "local_cutover_stale_prepare": {
+    "en": "The saved cutover targets a different local engine. To return to legacy setup and retry the cutover, run local-cutover --abort, then setup --local.",
+    "zh": "先前準備的切換使用了不同的本機引擎。要回到舊版安裝流程並重試切換，請先執行 local-cutover --abort，再執行 setup --local。"
+  },
+  "local_cutover_paused_recovery": {
+    "en": "Run local-cutover --abort to return to legacy setup.",
+    "zh": "執行 local-cutover --abort 回到舊版安裝流程。"
+  },
+  "local_cutover_candidate_unverified": {"en": "Local cutover paused. The candidate engine could not be verified.", "zh": "本機切換已暫停。無法驗證候選引擎。"},
+  "local_mcp_in_process": {"en": "MCP clients started with this environment are served in-process (daemon skipped: daemon_node_injection).", "zh": "用這個環境啟動的 MCP 工具會在自己的程序裡服務（略過背景服務：daemon_node_injection）。"},
+  "local_cutover_finishing": {"en": "A local upgrade is already being confirmed. Run local-cutover --confirm to finish it.", "zh": "本機升級已開始確認。請執行 local-cutover --confirm 完成升級。"},
   "local_cutover_pending": {"en": "A local upgrade is waiting for confirmation. Run local-cutover --confirm to finish it, or local-cutover --abort to go back, then run this command again.", "zh": "本機升級正在等你確認。執行 local-cutover --confirm 完成升級，或執行 local-cutover --abort 回到原本的版本，然後再執行一次這個指令。"},
   "local_cutover_abort_before_confirm": {
     "en": "You can go back before confirming with this command.",
@@ -1630,21 +1680,27 @@ Object.assign(messages, {
   "local_cutover_interrupted": {"en": "A local upgrade was interrupted. Run setup --local to continue it, or local-cutover --abort to go back, then run this command again.", "zh": "本機升級中途中斷了。執行 setup --local 繼續升級，或執行 local-cutover --abort 回到原本的版本，然後再執行一次這個指令。"},
   "local_cutover_reprepare": {"en": "The waiting local upgrade was prepared by an older version of Cairn. Preparing it again with this version.", "zh": "等待確認的本機升級是用舊版 Cairn 準備的，現在用這一版重新準備。"},
   "local_cutover_candidate_changed": {"en": "The waiting local upgrade was prepared by an older version of Cairn. Run npx @cairn-ink/memory@latest setup --local to prepare it again.", "zh": "等待確認的本機升級是用舊版 Cairn 準備的。請執行 npx @cairn-ink/memory@latest setup --local 重新準備。"},
-  "local_provider_consent_v2": {"en": "If you agree, Cairn may send card text and the queries you enter in find_memory_candidates and read_memory_context to OpenAI to create embeddings. Cairn sends card text when a card is built or updated. Cards are built on this computer from your saved conversations and can contain sentences from them. Cairn sends up to about 8 KB per card to text-embedding-3-small. Queries are sent when your memories or cards have stored vectors, once per search and once more for each further page of results. Keyless installs and installs that have not agreed to v2 send neither. Forgetting or deleting a card, or forgetting its source, removes its vector in the same transaction. If embedding fails or times out, the tools return word matches without an error or extra wait. This setup step backs up an existing v9 store before upgrading it to v10 and prints the verified backup location.", "zh": "如果你同意，Cairn 會將卡片文字，以及你在 find_memory_candidates 和 read_memory_context 輸入的查詢，傳給 OpenAI 產生 embeddings。卡片建好或更新後才會傳送卡片文字。卡片是在這台電腦上從你存下的對話整理出來的，可能含有對話裡的句子。每張最多傳送約 8 KB 給 text-embedding-3-small。記憶或卡片有已存的向量時就會傳送查詢，每次搜尋一次，往下翻頁時每頁再傳一次。沒有金鑰或尚未同意 v2 的安裝，這兩種內容都不會傳送。忘掉或刪掉卡片，或忘掉卡片的來源時，卡片向量會在同一個交易裡刪掉。如果產生 embeddings 失敗或逾時，這兩個工具會回傳字詞比對的結果，不報錯，也不會多等。這一步會先備份既有的 v9 記憶庫，再升級到 v10，並印出已驗證的備份位置。"},
+  "local_cutover_not_prepared": {"en": "Nothing to confirm yet. Run npx @cairn-ink/memory setup --local; it prints local-cutover --confirm when the upgrade is ready.", "zh": "目前還沒有可以確認的升級。請先執行 npx @cairn-ink/memory setup --local，準備好時它會印出 local-cutover --confirm。"},
+  "local_next_finish_upgrade": {"en": "Next: run setup --local again. It starts the upgrade, or says why it cannot.", "zh": "接下來：再執行一次 setup --local。它會開始升級，或說明為什麼不能升級。"},
+  "local_provider_consent_v2": {"en": "If you agree, Cairn may send card text and the queries you enter in find_memory_candidates and read_memory_context to OpenAI to create embeddings. Cairn sends card text when a card is built or updated. A card's text is one message from your saved conversations, yours or the assistant's. Cairn sends its beginning, up to about 8 KB, to text-embedding-3-small. Keys, tokens and passwords in a format Cairn recognizes are replaced with [REDACTED] first; everything else is sent as written. Queries are sent when your memories or cards have stored vectors, once per search and once more for each further page of results. Keyless installs and installs that have not agreed to v2 send neither. Forgetting or deleting a card, or forgetting its source, removes its vector in the same transaction. If embedding fails or times out, the tools return word matches without an error or extra wait. This setup step backs up an existing v9 store before upgrading it to v10 and prints the verified backup location.", "zh": "如果你同意，Cairn 會將卡片文字，以及你在 find_memory_candidates 和 read_memory_context 輸入的查詢，傳給 OpenAI 產生 embeddings。卡片建好或更新後才會傳送卡片文字。卡片文字是你存下的對話裡的某一則訊息，可能是你說的，也可能是助理回的。Cairn 會把它的開頭一段，最多約 8 KB，傳給 text-embedding-3-small。認得出格式的金鑰、token、密碼會先換成 [REDACTED]，其他內容照原文。記憶或卡片有已存的向量時就會傳送查詢，每次搜尋一次，往下翻頁時每頁再傳一次。沒有金鑰或尚未同意 v2 的安裝，這兩種內容都不會傳送。忘掉或刪掉卡片，或忘掉卡片的來源時，卡片向量會在同一個交易裡刪掉。如果產生 embeddings 失敗或逾時，這兩個工具會回傳字詞比對的結果，不報錯，也不會多等。這一步會先備份既有的 v9 記憶庫，再升級到 v10，並印出已驗證的備份位置。"},
   "local_provider_restart": {"en": "Restart your MCP clients.", "zh": "請重新開啟你的 MCP 用戶端。"},
   "local_provider_agree_prompt": {"en": "Agree? (y/N) ", "zh": "同意嗎？(y/N) "},
   "local_provider_agree_hint": {"en": "To agree, rerun setup --local with --agree-card-embeddings.", "zh": "要同意，請加上 --agree-card-embeddings 再執行一次 setup --local。"},
   "local_provider_agree_needs_key": {"en": "--agree-card-embeddings needs OPENAI_API_KEY.", "zh": "使用 --agree-card-embeddings 需要設定 OPENAI_API_KEY。"},
   "local_provider_agree_after_upgrade": {"en": "The upgrade finished. To turn on card embeddings, rerun setup --local --agree-card-embeddings.", "zh": "升級已完成。要開啟卡片 embeddings，請再執行一次 setup --local --agree-card-embeddings。"},
   "local_privacy": {
-    en: "Memory stays on this computer. Setup sends no user data.\n" + localProviderDisclosure.en,
-    zh: "記憶留在這台電腦，安裝程式不會傳送你的資料。\n" + localProviderDisclosure.zh,
+    en: `${localPrivacyIntro.en}\n${localProviderDisclosure.en}`,
+    zh: `${localPrivacyIntro.zh}\n${localProviderDisclosure.zh}`,
+  },
+  "local_legacy_privacy": {
+    en: `${localPrivacyIntro.en}\n${legacyCutoverDisclosure.en}`,
+    zh: `${localPrivacyIntro.zh}\n${legacyCutoverDisclosure.zh}`,
   },
   "local_raw_arguments": {"en": "Use npx @cairn-ink/memory raw list [--client claude|codex] or raw delete <conversation-id> [--yes]. Give exactly one id, without wildcards. Delete previews unless --yes is given.", "zh": "請用 npx @cairn-ink/memory raw list [--client claude|codex] 或 raw delete <conversation-id> [--yes]。一次只能指定一個 id，不能用萬用字元；加上 --yes 才會刪除。"},
   "local_raw_unavailable": {"en": "Raw management requires an installed local client. It is unavailable in cloud mode or when local settings cannot be verified. Run setup --local for local storage.", "zh": "Raw 管理需要已安裝的本機工具。雲端模式或無法確認本機設定時不能使用；本機儲存請執行 setup --local。"},
   "local_capture_notice": {
-    en: localCaptureSetupNotice.en + " " + localProviderDisclosure.en,
-    zh: localCaptureSetupNotice.zh + localProviderDisclosure.zh,
+    en: `${localCaptureSetupNotice.en}\n${legacyCutoverDisclosure.en}`,
+    zh: `${localCaptureSetupNotice.zh}\n${legacyCutoverDisclosure.zh}`,
   },
   "local_capture_setup_notice": localCaptureSetupNotice,
   "local_capture_setup_off": {"en": "{client}: conversation saving is OFF ({reason}).", "zh": "{client}：對話儲存已關閉（{reason}）。"},
@@ -1675,6 +1731,10 @@ Object.assign(messages, {
   "local_client_home_changed": {"zh": "{client} 的設定目錄變了，請使用原本的環境重新執行。", "en": "The {client} configuration home changed. Rerun with the original environment."},
   "claude_mcp_required": {"zh": "Claude Code 尚不支援所需的 MCP 指令，請手動加入。", "en": "Claude Code lacks the required MCP commands. Add the entry manually."},
   "claude_mcp_drifted": {"zh": "Claude Code 的本機記憶項目被改過，請先檢查，這次沒有移除它。", "en": "The Claude Code local entry changed. Check it before replacing it."},
+  "local_registration_environment": {"en": "The {client} cairn-local entry has its own launch settings ({names}). Setup would remove them, so it stopped before changing the entry. In that entry, set the values shown above and keep its other settings. Then run setup again.", "zh": "{client} 的 cairn-local 項目有自己的啟動設定（{names}）。繼續會把它們刪掉，所以 setup 在改動項目前先停下來。請在這個項目裡設定上面列出的值，其他設定保留，再跑一次 setup。"},
+  "local_registration_environment_terminal": {"en": "The {client} cairn-local entry has its own environment settings ({names}). Setup can keep them only when it runs from a terminal outside Claude Code, with Claude Code 2.1.327 or later, so it stopped before changing the entry. Run setup again from such a terminal.", "zh": "{client} 的 cairn-local 項目有自己的環境設定（{names}）。只有在 Claude Code 外面的終端機執行、而且 Claude Code 是 2.1.327 以後的版本，setup 才能保留它們，所以這次在改動項目前先停下來。請在這樣的終端機再跑一次 setup。"},
+  "local_registration_environment_restored": {"en": "Setup could not update the {client} cairn-local entry, so it put the entry back as it was, with its own launch settings ({names}). In that entry, set the values shown above and keep its other settings. Then run setup again.", "zh": "setup 沒辦法更新 {client} 的 cairn-local 項目，所以把項目放回原本的樣子，連同它自己的啟動設定（{names}）。請在這個項目裡設定上面列出的值，其他設定保留，再跑一次 setup。"},
+  "local_registration_environment_lost": {"en": "Check these environment settings in the {client} cairn-local entry and add back any that are missing or changed: {names}.", "zh": "請檢查 {client} 的 cairn-local 項目裡的這些環境設定，少了或被改掉的請加回去：{names}。"},
   "claude_mcp_restore_failed": {"zh": "Claude Code 的原本項目還原失敗，請執行還原指令。", "en": "Restoring the previous Claude Code entry failed. Run the restore command."},
   "claude_mcp_unverified": {"zh": "無法確認 Claude Code 的本機記憶項目，請檢查設定後再試。", "en": "The Claude Code local entry could not be verified. Check it and retry."},
   "codex_mcp_required": {"zh": "Codex 尚不支援所需的 MCP 指令，請手動加入。", "en": "Codex lacks the required MCP commands. Add the entry manually."},

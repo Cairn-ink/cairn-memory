@@ -28,6 +28,8 @@ const allowlist = {
     "Read only after contextCardVerdict (fresh visibilityInputs + documentCardVisible in the same Tx); the card's id and scope are rechecked, and each amendment is gated by documentCardAmendmentVisible on its own Raw source before delivery.",
   "service/find.mjs: documentCards.get(tx, scope, ref.id)":
     "Ranking reads the card only to record its version; nothing read here is delivered. Delivery rereads it through readVisibleCard (fresh visibilityInputs + documentCardVisible) in the final read-only transaction and delivers it only if that version still matches.",
+  "service/raw-correction-reads.mjs: documentCards.list(tx, scope)":
+    "Lists cards only to find the router cards of requested explicit-save Raw messages; each candidate passes fresh visibilityInputs + documentCardVisible in the same Tx, and only the derived correctable flag is returned. No card content is delivered.",
 };
 
 function walk(node, visit, parent) {

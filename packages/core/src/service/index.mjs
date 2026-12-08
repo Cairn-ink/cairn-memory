@@ -18,6 +18,7 @@ import { inspectMethod } from "./inspect.mjs";
 import { pauseMethods } from "./pause.mjs";
 import { recallMethod } from "./recall.mjs";
 import { listRawMessagesMethod, readMethods } from "./reads.mjs";
+import { rawCorrectionReads } from "./raw-correction-reads.mjs";
 import { relationJudgeMethods } from "./relations-judge.mjs";
 import { writeMethods } from "./writes.mjs";
 
@@ -251,6 +252,7 @@ export function createMemoryService(input) {
       read: readMethod(deps.storage),
       readCard: readCardMethod(deps.storage),
       listRawMessages: listRawMessagesMethod(deps.storage),
+      ...rawCorrectionReads(deps.storage),
       importMemories: importMethod(deps),
       importRawMessages: importRawMethod(deps),
       undoImport: undoImportMethod(deps.storage),
