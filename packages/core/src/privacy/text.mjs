@@ -474,12 +474,29 @@ function memoryMaskPasses(raw, mask) {
   return { normalized, first, collapsed, second };
 }
 
+// Every slice and whitespace-collapsed spelling in this alphabet stays in it.
+const outsidePlainText = /[^A-Za-z0-9 .,!?]/u;
+const plainTextMaskCue = /bearer|eyj|akia|asia|aiza|password|passwd|pwd|(?:[0-9][^0-9]*){6}[0-9]/iu;
+
+/** @param {string} text @param {number | undefined} workLimit */
+function cannotChangeComparisonSpelling(text, workLimit) {
+  // In v1, the plain alphabet excludes email and URL syntax and all secret
+  // rules except the prefixes/cues above. A phone needs seven decimal digits.
+  // Slicing can change boundaries, so the cue test omits boundary assertions.
+  // Up to 80 units, even charging each of at most 81 * 82 / 2 runs and the
+  // whole text three times is below the keyless budget.
+  return MEMORY_MASK_RULES.length === 1 && text.length <= 80 &&
+    (workLimit === undefined || workLimit >= KEYLESS_MASK_WORK_UNITS) &&
+    !outsidePlainText.test(text) && !plainTextMaskCue.test(text);
+}
+
 /** @param {string} text
  * @param {Set<string>} [wholeSpellings] Collects the existing whole-text spellings for callers that use them separately.
  * @param {number} [workLimit] Read-time budget. A null result withholds the whole Raw message.
  */
 export function maskedComparisonTexts(text, wholeSpellings, workLimit) {
   try {
+    if (cannotChangeComparisonSpelling(text, workLimit)) return [];
     return comparisonSpellings(text, wholeSpellings, workLimit);
   } catch (error) {
     if (error !== maskWorkExhausted) throw error;
