@@ -30,18 +30,22 @@ import { createRawVisibility } from "./raw-visibility.mjs";
  * }} DocumentCardOptions */
 
 const MISSING_RAW = "missing_raw";
-const FORGOTTEN_LINEAGE_SOURCES = `SELECT DISTINCT a.key FROM jsonb_to_recordset($2::jsonb)
+const LINEAGE_SOURCE_SESSIONS = `SELECT DISTINCT a.key, a.client, a.message_id, l.session_id
+  FROM jsonb_to_recordset($2::jsonb)
   AS a(key text, client text, session_id text, message_id text, content text, message_mac text, content_mac text)
+  JOIN capture_raw_lineage l ON l.user_id = $1 AND l.client = a.client
+    AND l.session_id <> a.session_id AND l.message_mac = a.message_mac
+  WHERE l.content_mac = a.content_mac OR (l.content_mac IS NULL AND EXISTS (
+    SELECT 1 FROM raw_messages root
+    WHERE (root.user_id, root.client, root.session_id, root.message_id) =
+      (l.user_id, l.client, l.session_id, a.message_id) AND root.content = a.content))`;
+const FORGOTTEN_LINEAGE_SOURCES = `SELECT DISTINCT linked.key FROM jsonb_to_recordset($2::jsonb)
+  AS linked(key text, client text, message_id text, session_id text)
   WHERE EXISTS (
-    SELECT 1 FROM capture_raw_lineage l
-    JOIN core_forgotten_sources d ON d.user_id = l.user_id AND d.session_id = l.session_id
-      AND COALESCE(':' || d.core_namespace, '') = '' AND d.message_id = a.message_id
-      AND (${sourceAddressClientPredicates("d.client", "a.client", "l.session_id").join(" OR ")})
-    WHERE l.user_id = $1 AND l.client = a.client AND l.session_id <> a.session_id AND l.message_mac = a.message_mac
-      AND (l.content_mac = a.content_mac OR (l.content_mac IS NULL AND EXISTS (
-        SELECT 1 FROM raw_messages root
-        WHERE (root.user_id, root.client, root.session_id, root.message_id) =
-          (l.user_id, l.client, l.session_id, a.message_id) AND root.content = a.content)))
+    SELECT 1 FROM core_forgotten_sources d
+    WHERE d.user_id = $1 AND d.session_id = linked.session_id
+      AND COALESCE(':' || d.core_namespace, '') = '' AND d.message_id = linked.message_id
+      AND (${sourceAddressClientPredicates("d.client", "linked.client", "linked.session_id").join(" OR ")})
   )`;
 
 /** @typedef {MemoryEntry | (CandidateEntry & {memory: {historical: boolean}})} LinkEntry */
@@ -433,8 +437,11 @@ export function createCardVisibility({
         }
         // A session fence can cross the whole component. A source denial follows only its own turn.
         if (lineage.length) {
-          const { rows: forgotten } = await query(FORGOTTEN_LINEAGE_SOURCES, [owner, JSON.stringify(lineage)]);
-          for (const { key } of forgotten) blocked.add(key);
+          const { rows: linked } = await query(LINEAGE_SOURCE_SESSIONS, [owner, JSON.stringify(lineage)]);
+          if (linked.length) {
+            const { rows: forgotten } = await query(FORGOTTEN_LINEAGE_SOURCES, [owner, JSON.stringify(linked)]);
+            for (const { key } of forgotten) blocked.add(key);
+          }
         }
         for (const key of candidates.keys()) verdicts.set(key, Promise.resolve(blocked.has(key)));
       }
