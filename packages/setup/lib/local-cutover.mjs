@@ -349,6 +349,12 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
         await reclaimPastAttempts(root, descriptor.database.path, null, onCheckpoint);
         return { state: 'aborted' };
       }
+      if (action === 'confirm-activation' && !migration) {
+        // Nothing is prepared: say so before any check of the legacy store, which may not exist yet.
+        const { activationModelConfigured } = await import('./local-cutover-release.mjs');
+        await activationModelConfigured(root, descriptor, env, requestModel);
+        throw refuse('cutover_not_prepared');
+      }
       const releaseAction = action === 'prepare-activation' || action === 'confirm-activation';
       const receipt = migration ? await readActivation(maintenanceFor(root, migration.cutover.id), migration.cutover) : null;
       const { engine, database: { path } } = descriptor;

@@ -13,6 +13,7 @@ const lines = {
   aborted: 'Local cutover aborted. Legacy service restored.',
   paused: 'Local cutover paused. Close local Cairn sessions, then retry.',
   cutover_candidate_stale: t => t('local_cutover_candidate_changed'),
+  cutover_not_prepared: t => t('local_cutover_not_prepared'),
   cutover_activation_confirmed: 'Local cutover can no longer be aborted. Run local-cutover --confirm to finish.',
   cutover_model_configured: 'Local cutover is unavailable for model-configured installations. Legacy service remains active. To keep it working after January 14, update it in place. If an upgrade is already prepared, first run npx @cairn-ink/memory@latest local-cutover --abort. Then run npx @cairn-ink/memory@latest setup --local --client claude (or --client codex).',
   cutover_legacy_content_unrepresentable: 'Local cutover cannot migrate all data in this installation. Legacy service remains active.',
