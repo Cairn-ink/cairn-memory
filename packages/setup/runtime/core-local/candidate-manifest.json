@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-1c98da08f54c3f4766db87a4c1b57aa848f3c02ca83dc6a4976f4a1def27fa31",
+  "engineId": "core-local-v1-9d66aa5a37b8862a7359ec8a40b28e77d075df5c55bb779596bc03335d31bb9f",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3013157,
-    "sha256": "07076699a753925aa1be5e0e49323a0ca27172dca7fc6dac02d9a472fc63ccbb"
+    "bytes": 3013230,
+    "sha256": "e547341f03beeed2f2ee744589234ad442854fc01b468f68ec4b7130bb7b7e67"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -184,7 +184,7 @@
     "packages/core/src/service/signed-read-token.mjs": "33f3085097ffec7aa2795bef53fab2531e299da70980ff6f68fff65d61dcc075",
     "packages/core/src/service/undo-import.mjs": "07712cebd0987f85187d719478c2039ecfd68f21b9c4c07eef185e287bb91e83",
     "packages/core/src/service/write-lock-retry.mjs": "e5ef2337a8d6c4fdcd02f0f3110d5d63d55a4393014f9e6ee8c8a3c851f7e1e7",
-    "packages/core/src/service/writes.mjs": "b91944a2a056117d761fad9222cbd32a544f22602f658b5c157823e1d99a4d96",
+    "packages/core/src/service/writes.mjs": "9054d0b73cc923f5e876b027fd9be41485f04142bef7f546f575eeb5f9d4487f",
     "packages/core/src/suppression-fact.mjs": "f2948acc5dd7915b029a5a541fcbc94edde97b666a3c8c700a970c9bf8d27254",
     "packages/core/src/topics/batch.mjs": "2c76cb5ad0c30ff0e4c106412188d3aeb4a3352f344519005be9a80eea9ecafa",
     "packages/core/src/topics/cards.mjs": "381274c4a19903272fa9d485ea091f6c4a4e4f7707be7a14025b06c5bb585136",
