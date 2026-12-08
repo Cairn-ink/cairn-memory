@@ -13,8 +13,26 @@ const NEAR_CANDIDATE_LIMIT = 32;
 // Overfetch 4× so relaxed scans can recover the closest rows and resolve ties before the final limit.
 const NEAR_INDEX_LIMIT = 4 * NEAR_CANDIDATE_LIMIT;
 
-const NEAR_FILTER = `AND ($4::text IS NULL OR id <> $4) AND text_hash <> ALL($5::text[])
+/** @param {number} excluded @param {number} hashes */
+const nearFilter = (excluded, hashes) => `AND ($${excluded}::text IS NULL OR id <> $${excluded}) AND text_hash <> ALL($${hashes}::text[])
           AND currentness IS DISTINCT FROM 'historical'`;
+const NEAR_FILTER = nearFilter(4, 5);
+
+/** @param {string | null} columns @param {string} [distance] */
+const exactNearSql = (columns, distance = "embedding <=> $3::vector") => `SELECT ${columns},
+        embedding <=> $3::vector AS distance FROM memories
+        WHERE user_id = $1 AND core_namespace IS NOT DISTINCT FROM $2
+          ${NEAR_FILTER}
+        ORDER BY ${distance}, updated_at DESC, id COLLATE "C" DESC LIMIT $6`;
+// With sorting disabled for the index scan, the planner can still read the HNSW index for the first sort
+// key and finish with an incremental sort. Adding zero gives an order the index cannot supply.
+const UNINDEXED_DISTANCE = "(embedding <=> $3::vector) + 0";
+
+// Counts the owner's rows an approximate read could return, up to a limit. It reads no vectors.
+const ELIGIBLE_NEAR_ROWS = `SELECT count(*)::int AS eligible FROM (SELECT 1 FROM memories
+        WHERE user_id = $1 AND core_namespace IS NOT DISTINCT FROM $2
+          ${nearFilter(3, 4)}
+        LIMIT $5) AS eligible_rows`;
 
 /** @param {DuplicateQuery} query */
 export function exactHashes({ textHash, legacyHash }) {
@@ -85,16 +103,24 @@ export async function duplicateMatches(query, scope, ns, visibility, batch, near
       if (approximateNear && restoreSort === undefined) restoreSort = await setupNearIndexScan(query);
       const params = [scope.owner, ns, vector, excluded ?? null, key];
       // The explicit null branch lets the planner estimate the namespace using column statistics.
-      const { rows } = approximateNear
+      let { rows } = approximateNear
         ? await query(`SELECT ${nearColumns}, embedding <=> $3::vector AS distance FROM memories
         WHERE user_id = $1 AND (($2::text IS NULL AND core_namespace IS NULL) OR core_namespace = $2)
           ${NEAR_FILTER}
         ORDER BY embedding <=> $3::vector LIMIT $6`, [...params, NEAR_INDEX_LIMIT])
-        : await query(`SELECT ${nearColumns},
-        embedding <=> $3::vector AS distance FROM memories
-        WHERE user_id = $1 AND core_namespace IS NOT DISTINCT FROM $2
-          ${NEAR_FILTER}
-        ORDER BY embedding <=> $3::vector, updated_at DESC, id COLLATE "C" DESC LIMIT $6`, [...params, NEAR_CANDIDATE_LIMIT]);
+        : await query(exactNearSql(nearColumns), [...params, NEAR_CANDIDATE_LIMIT]);
+      // A graph scan can stop without reaching the owner's nearest rows, for example when the vector sits
+      // among hundreds of identical index entries. It then returns no rows or very few. Fewer rows than the
+      // candidate limit are complete only if the owner has no more eligible rows. Otherwise an exact read
+      // decides. A scan that ends at its tuple cap with more rows than that is left as it is: owners with a
+      // small share of the table end there routinely, and their nearest rows come first.
+      if (approximateNear && rows.length < NEAR_CANDIDATE_LIMIT) {
+        const { rows: [{ eligible }] } = await query(ELIGIBLE_NEAR_ROWS,
+          [scope.owner, ns, excluded ?? null, key, NEAR_CANDIDATE_LIMIT]);
+        if (eligible > rows.length) {
+          ({ rows } = await query(exactNearSql(nearColumns, UNINDEXED_DISTANCE), [...params, NEAR_CANDIDATE_LIMIT]));
+        }
+      }
       const withinThreshold = rows.filter(row => Number.isFinite(row.distance) && row.distance <= threshold);
       const ranked = approximateNear ? withinThreshold.sort((a, b) => a.distance - b.distance ||
         compareSortKey(BigInt(b.updated_us), BigInt(a.updated_us)) || compareUtf8(b.id, a.id)).slice(0, NEAR_CANDIDATE_LIMIT)
