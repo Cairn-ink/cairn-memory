@@ -11,6 +11,7 @@
       "types": "./src/topics-hosted-cases.d.mts",
       "default": "./src/topics-hosted-cases.mjs"
     },
+    "./topics-regroup": "./src/topics-regroup-cases.mjs",
     "./inspect": { "types": "./src/inspect-cases.d.mts", "default": "./src/inspect-cases.mjs" },
     "./context-read": { "default": "./src/context-read-cases.mjs" },
     "./context-read-card-vector": "./src/context-read-card-vector-cases.mjs",

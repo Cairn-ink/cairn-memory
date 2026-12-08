@@ -86,7 +86,7 @@ export function createMemoryAdapter(options = {}) {
   const rationale = flags.rationaleEdges ? createRationaleStore(port, matchFacts, ringKeys, archive?.findVisibleSource) : undefined;
   const placement = flags.placement ? handleWriteRejections(
     createTopicStore(port, flags, newId, now, matchFacts, options, cardVisible),
-    ["applyPlacement", "markFailed", "dropMemory", "applyCardPlacement", "markCardsFailed", "dropCard"]) : undefined;
+    ["applyRegroup", "applyPlacement", "markFailed", "dropMemory", "applyCardPlacement", "markCardsFailed", "dropCard"]) : undefined;
   const proceduralTags = flags.proceduralTags === true ? handleWriteRejections(
     createProceduralTagStore(port, matchFacts, receiptReadSafety), ["write", "clear"]) : undefined;
   const inspect = flags.inspect ? createInspectStore({ placement,
