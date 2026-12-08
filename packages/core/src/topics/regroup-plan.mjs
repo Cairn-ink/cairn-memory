@@ -11,8 +11,9 @@ export const MAX_PARENTS = 3;
 export const MAX_NAME_TOPICS = 5;
 
 /** @param {number} indexRevision @param {Topic[]} catalog @param {ReadonlyMap<string, number>} counts
- * @param {ReadonlyMap<string, TopicTitleSource[]>} sources @param {number} [hiddenIslands] @returns {TopicRegroupSnapshot} */
-export function topicRegroupSnapshot(indexRevision, catalog, counts, sources, hiddenIslands = 0) {
+ * @param {ReadonlyMap<string, TopicTitleSource[]>} sources
+ * @param {TopicRegroupSnapshot['modeBasis']} [modeBasis] @returns {TopicRegroupSnapshot} */
+export function topicRegroupSnapshot(indexRevision, catalog, counts, sources, modeBasis) {
   /** @param {string} id @param {string | null} title */
   const titleSources = (id, title) => title === null ? [] :
     [...(sources.get(id) ?? [])].sort((a, b) => compareUtf8(a.memoryId, b.memoryId));
@@ -24,7 +25,7 @@ export function topicRegroupSnapshot(indexRevision, catalog, counts, sources, hi
     return { id, title, parentIds: parents, members: counts.get(id) ?? 0,
       titleSources: titleSources(id, title) };
   });
-  return { indexRevision, topics, islands: [...islands.values()].sort(byId), ...(hiddenIslands !== 0 && { hiddenIslands }) };
+  return { indexRevision, topics, islands: [...islands.values()].sort(byId), ...(modeBasis !== undefined && { modeBasis }) };
 }
 
 /** @param {{id: string}} a @param {{id: string}} b */
@@ -85,10 +86,10 @@ export function fullRegroupCandidates(snapshot) {
 }
 
 /** @param {TopicRegroupSnapshot} snapshot @param {ReadonlySet<string>} [newTopicIds] @returns {'idle' | 'join' | 'full'} */
-export function regroupMode(snapshot, newTopicIds) {
+function laneMode(snapshot, newTopicIds) {
   const visible = regroupCandidates(snapshot, 'full');
   const { islands } = snapshot;
-  if (!islands.length && !snapshot.hiddenIslands) {
+  if (!islands.length) {
     return visible.filter(({ members }) => members > 0).length >= 2 ? 'full' : 'idle';
   }
   if (repairableIslandNames(snapshot).length) return 'full';
@@ -101,6 +102,20 @@ export function regroupMode(snapshot, newTopicIds) {
     }
   }
   return newTopicIds?.size && visible.some(({ id, parentIds }) => newTopicIds.has(id) && !parentIds.length) ? 'join' : 'idle';
+}
+
+/** @param {TopicRegroupSnapshot} snapshot @param {ReadonlySet<string>} [newTopicIds] */
+export function regroupMode(snapshot, newTopicIds) {
+  const masked = laneMode(snapshot, newTopicIds);
+  const { modeBasis, indexRevision } = snapshot;
+  if (!modeBasis) return masked;
+  const original = laneMode({
+    indexRevision,
+    islands: modeBasis.islands.map(({ id, named }) => ({ id, title: named ? 'named' : null, topicIds: [], titleSources: [] })),
+    topics: modeBasis.topics.map(({ id, named, parentIds, members }) =>
+      ({ id, title: named ? 'named' : null, parentIds, members, titleSources: [] })),
+  }, newTopicIds);
+  return masked === 'idle' || original === 'idle' ? 'idle' : masked === 'join' || original === 'join' ? 'join' : 'full';
 }
 
 /** @returns {never} */
@@ -143,7 +158,8 @@ export function validateRegroupProposal(snapshot, mode, output, decodeId = id =>
     });
     uniqueIds(assigned.map(row => row.topicId), topics.size);
     if (newIsland === undefined) return { mode, ...batch, assignments: assigned };
-    if (snapshot.islands.length + (snapshot.hiddenIslands ?? 0) >= MAX_ISLANDS) return invalid();
+    const stored = Math.max(snapshot.islands.length, snapshot.modeBasis?.islands.length ?? 0);
+    if (stored >= MAX_ISLANDS) return invalid();
     const { title, topicIds, nameFrom } = validateObject(newIsland, ['title', 'topicIds', 'nameFrom']);
     const group = namedGroup(title, topicIds, nameFrom);
     const existingAssignments = new Set(assigned.filter(({ islandIds }) => islandIds.length).map(({ topicId }) => topicId));
@@ -224,8 +240,10 @@ export function planTopicRegroup(snapshot, callerProposal, newId) {
     }
   } else {
     const targets = new Set(protectedTargets(snapshot, protectedIds).map(({ id }) => id));
-    let free = Math.max(0, MAX_ISLANDS - protectedIds.size - (snapshot.hiddenIslands ?? 0));
-    const destinations = protectedIds.size < MAX_ISLANDS ? shown : new Set([...targets].filter(id => shown.has(id)));
+    const stored = Math.max(snapshot.islands.length, snapshot.modeBasis?.islands.length ?? 0);
+    const hidden = stored - snapshot.islands.length;
+    let free = Math.max(0, MAX_ISLANDS - protectedIds.size - hidden);
+    const destinations = free ? shown : new Set([...targets].filter(id => shown.has(id)));
     const groups = matchIslands(snapshot, proposal.islands, covered, destinations);
     const grouped = new Set(proposal.islands.flatMap(({ topicIds }) => topicIds));
     const retained = new Set(targets);

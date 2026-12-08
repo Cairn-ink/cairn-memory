@@ -421,7 +421,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
     const visible = catalog.filter(({ id }) => !frozenIslands.has(id) && !protectedMembers.has(id));
     const sources = new Map(visible.map(({ id }) => [id,
       scoped?.topics.get(id)?.sources.map(source => ({ ...source })) ?? []]));
-    const snapshot = topicRegroupSnapshot(state.indexRevision, visible, counts, sources, frozenIslands.size);
+    const snapshot = topicRegroupSnapshot(state.indexRevision, visible, counts, sources);
     return { snapshot, protectedIslands: frozenIslands, protectedMembers };
   }
 

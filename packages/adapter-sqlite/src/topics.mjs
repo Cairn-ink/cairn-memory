@@ -367,7 +367,7 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       } while (frozenIslands.size !== frozenCount);
     }
     const visible = catalog.filter(({ id }) => !frozenIslands.has(id) && !protectedMembers.has(id));
-    return { snapshot: topicRegroupSnapshot(indexRevision, visible, counts, sources, frozenIslands.size),
+    return { snapshot: topicRegroupSnapshot(indexRevision, visible, counts, sources),
       protectedIslands: frozenIslands, protectedMembers };
   }
 
