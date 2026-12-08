@@ -51,7 +51,7 @@ const noSecretError = error => {
 
 // A model of the Claude Code CLI for the commands setup runs, writing ~/.claude.json like the real one.
 function fakeClaude(home, { stdinHelp = true, inSession = false, failAddJson = 0, existsScope = 'user', overwrite = false,
-  removeFailsAfterDelete = false, corruptAfterAdd = false } = {}) {
+  removeFailsAfterDelete = false, corruptAfterAdd = false, writeAndFail = false, unknownFailure = false } = {}) {
   const calls = [];
   const path = join(home, '.claude.json');
   const read = async () => JSON.parse(await readFile(path, 'utf8'));
@@ -72,6 +72,8 @@ function fakeClaude(home, { stdinHelp = true, inSession = false, failAddJson = 0
     if (args[0] === 'mcp' && args[1] === 'add-json') {
       // Failing answers echo the JSON they received, so a printed client output would leak the values.
       if (inSession) return result(1, input, 'Reading the JSON from stdin is refused inside a Claude Code session. ' + input);
+      if (unknownFailure) return result(1, input, 'synthetic add-json failure ' + input);
+      if (writeAndFail) { config.mcpServers['cairn-local'] = JSON.parse(input); await save(config); return result(1, input, 'synthetic partial failure ' + input); }
       if (Object.hasOwn(config.mcpServers, 'cairn-local') && !overwrite) return result(1, input, `MCP server cairn-local already exists in ${existsScope} config ` + input);
       if (failAddJson > 0) { failAddJson--; return result(1, input, 'synthetic add-json failure ' + input); }
       config.mcpServers['cairn-local'] = JSON.parse(input);
@@ -210,8 +212,36 @@ test('Claude legacy route restores the previous entry with its env when add-json
   const f = await claudeFixture(t, ({ previous, root }) => claudeEntry(root, previous, environment));
   const claude = fakeClaude(f.home, { failAddJson: 1 }), { write, lines } = output();
   await assert.rejects(registerClaude({ root: f.root, home: f.home, checkpoint: { previous: f.previous, desired: f.desired },
-    run: claude.run, write, t: translator('en') }), { key: 'claude_mcp_unverified' });
+    run: claude.run, write, t: translator('en') }), { key: 'local_registration_environment_restored',
+    params: { client: 'Claude Code', names: 'CAIRN_SYNTHETIC_MARKER, CAIRN_SYNTHETIC_OTHER' } });
   assert.deepEqual((await claude.read()).mcpServers['cairn-local'], claudeEntry(f.root, f.previous, environment));
+  // Only the values to set in the restored entry: no remove-and-add that would drop its env.
+  assert.deepEqual(lines, claudeEntryLines(f.root, f.desired));
+  assert.ok(noSecret(lines.join('\n')));
+});
+
+const phrase = { CAIRN_SYNTHETIC_MARKER: 'MCP server cairn-local already exists in user config' };
+for (const [name, options, key] of [['inside a Claude Code session', { inSession: true }, 'local_registration_environment_terminal'],
+  ['with an unknown failure', { unknownFailure: true }, 'local_registration_environment']]) {
+  test(`Claude legacy route does not take an env value that quotes the exists diagnostic as one (${name})`, async t => {
+    const f = await claudeFixture(t, ({ previous, root }) => claudeEntry(root, previous, phrase));
+    const before = await f.bytes(), claude = fakeClaude(f.home, options), { write } = output();
+    await assert.rejects(registerClaude({ root: f.root, home: f.home, checkpoint: { previous: f.previous, desired: f.desired },
+      run: claude.run, write, t: translator('en') }), { key });
+    assert.equal(await f.bytes(), before);
+    assert.equal(claude.calls.some(call => call.args[1] === 'remove' && !call.args.includes('--help')), false);
+  });
+}
+
+test('Claude legacy route reads the entry back after a probe that wrote it and still answered 1', async t => {
+  const f = await claudeFixture(t, ({ previous, root }) => claudeEntry(root, previous, environment));
+  const claude = fakeClaude(f.home, { writeAndFail: true }), { write, lines } = output();
+  await assert.rejects(registerClaude({ root: f.root, home: f.home, checkpoint: { previous: f.previous, desired: f.desired },
+    run: claude.run, write, t: translator('en') }), { key: 'claude_mcp_unverified' });
+  const lost = translator('en')('local_registration_environment_lost', { client: 'Claude Code', names: 'CAIRN_SYNTHETIC_MARKER, CAIRN_SYNTHETIC_OTHER' });
+  assert.ok(lines.includes(lost), lines.join('\n'));
+  assert.equal(lines.includes(translator('en')('local_registration_environment', { client: 'Claude Code', names: 'CAIRN_SYNTHETIC_MARKER, CAIRN_SYNTHETIC_OTHER' })), false);
+  assert.equal(claude.calls.some(call => call.args[1] === 'remove' && !call.args.includes('--help')), false);
   assert.ok(noSecret(lines.join('\n')));
 });
 

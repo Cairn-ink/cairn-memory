@@ -53,10 +53,11 @@ export const claudeJsonArguments = ['mcp', 'add-json', '--scope', 'user', 'cairn
 export const claudeJsonEntry = (root, vector, environment) => JSON.stringify({ type: 'stdio', command: vector.node,
   args: vectorArguments(root, vector), env: environment });
 // Claude Code reads add-json from stdin only outside a Claude Code session (2.1.327+). Help alone cannot show
-// that, so a probe sends the desired entry while cairn-local still exists. Answers: 'usable' (the measured
-// "already exists in user config", nothing changed), 'written' (this Claude Code replaced the entry itself),
-// 'terminal' (inside a Claude Code session, or a Claude Code without the stdin form), 'manual' (anything else).
-// The probe's output is matched only, never printed.
+// that, so a probe sends the desired entry while cairn-local still exists. Answers: 'usable' (exit 1 with the
+// measured "already exists in user config" diagnostic as its own line), 'written' (exit 0: this Claude Code
+// replaced the entry itself), 'terminal' (inside a Claude Code session, or a Claude Code without the stdin
+// form; checked first, so a refusal always stops), 'manual' (anything else). The caller re-reads the entry
+// after every probe. The probe's output is matched only, never printed.
 async function claudeJsonProbe(run, root, vector, environment) {
   const help = await run(['mcp', 'add-json', '--help']);
   if (help.error) return 'manual';
@@ -65,8 +66,8 @@ async function claudeJsonProbe(run, root, vector, environment) {
   if (probe.error) return 'manual';
   if (probe.status === 0) return 'written';
   const output = (probe.stdout ?? '') + '\n' + (probe.stderr ?? '');
-  if (/\balready exists in user config\b/u.test(output)) return 'usable';
   if (/\binside a Claude Code session\b/u.test(output)) return 'terminal';
+  if (probe.status === 1 && /^[^\S\n]*(?:Error:[^\S\n]*)?MCP server cairn-local already exists in user config\b/mu.test(output)) return 'usable';
   return 'manual';
 }
 // The values to set by hand in the cairn-local entry of ~/.claude.json, without its env.
@@ -134,6 +135,8 @@ async function replaceWithEnvironment({ root, home, run, write, t, manual, entry
     if (await registered(desired)) return 'done';
     manual(); lost(); throw new SetupError('claude_mcp_unverified');
   }
+  // Every other answer claims the entry is untouched: confirm it before saying so or removing anything.
+  if (!await registered(previous)) { manual(); lost(); throw new SetupError('claude_mcp_unverified'); }
   if (probe === 'terminal') throw new SetupError('local_registration_environment_terminal', 2, params);
   if (probe !== 'usable') refuseManual();
   const add = vector => run(claudeJsonArguments, claudeJsonEntry(root, vector, environment));
@@ -153,8 +156,10 @@ async function replaceWithEnvironment({ root, home, run, write, t, manual, entry
   }
   const added = await add(desired);
   if (added.error || added.status !== 0) {
+    // The restored entry carries its env: show only the values to set in it, never a remove-and-add.
     await restore();
-    manual(true); throw new SetupError('claude_mcp_unverified');
+    for (const line of claudeEntryLines(root, desired)) write.literal(line);
+    throw new SetupError('local_registration_environment_restored', 1, params);
   }
   if (!await registered(desired)) { manual(); lost(); throw new SetupError('claude_mcp_unverified'); }
   return 'done';
