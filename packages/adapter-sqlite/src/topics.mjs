@@ -106,19 +106,28 @@ export function topicMembershipReader(db, scope, visible) {
 export function inspectTopics(db, scope, visible, ids) {
   if (!ids.length) return [];
   const keys = scopeKey(scope);
-  const topics = new Map(catalogTopics(db, scope, visible).map(topic => [topic.id, topic]));
-  return db.prepare(`SELECT id, revision FROM cairn_topics WHERE ${exactScope}
-    AND id IN (SELECT value FROM json_each(?)) ORDER BY wire_order, id`).all(...keys, JSON.stringify(ids))
-    .map(({ id, revision }) => ({ id: String(id), mocRevision: Number(revision),
-      title: topics.get(String(id))?.title ?? null }));
+  const rows = db.prepare(`SELECT id, revision, title FROM cairn_topics WHERE ${exactScope}
+    AND id IN (SELECT value FROM json_each(?)) ORDER BY wire_order, id`).all(...keys, JSON.stringify(ids));
+  if (!rows.length) return [];
+  const hidden = hiddenTopicTitles(db, scope, visible, rows.map(({ id }) => String(id)));
+  return rows.map(({ id, revision, title }) => ({ id: String(id), mocRevision: Number(revision),
+    title: hidden.has(id) || title === null ? null : String(title) }));
+}
+
+/** @param {Connection} db @param {Scope} scope @param {ScopedVisibility} visible @param {string[]} [ids] */
+function hiddenTopicTitles(db, scope, visible, ids) {
+  const keys = scopeKey(scope);
+  const restriction = ids === undefined ? "" : " AND topic_id IN (SELECT value FROM json_each(?))";
+  const bindings = ids === undefined ? [] : [JSON.stringify(ids)];
+  return new Set(db.prepare(`SELECT topic_id, memory_id, revision FROM cairn_topic_sources WHERE ${exactScope}${restriction}`)
+    .all(...keys, ...bindings).filter(({ memory_id, revision }) => current(visible, String(memory_id))?.revision !== revision)
+    .map(({ topic_id }) => topic_id));
 }
 
 /** @param {Connection} db @param {Scope} scope @param {ScopedVisibility} visible */
 function catalogTopics(db, scope, visible) {
   const keys = scopeKey(scope);
-  const hidden = new Set(db.prepare(`SELECT topic_id, memory_id, revision FROM cairn_topic_sources WHERE ${exactScope}`)
-    .all(...keys).filter(({ memory_id, revision }) => current(visible, String(memory_id))?.revision !== revision)
-    .map(({ topic_id }) => topic_id));
+  const hidden = hiddenTopicTitles(db, scope, visible);
   /** @type {Topic[]} */
   const topics = db.prepare(`SELECT id, level, title, parent_ids FROM cairn_topics WHERE ${exactScope}`)
     .all(...keys).map(({ id, level, title, parent_ids }) => ({
