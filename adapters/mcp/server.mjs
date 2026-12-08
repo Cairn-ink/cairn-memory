@@ -1,4 +1,5 @@
 import { withRawSearchRequestScope } from '../../core/raw-search-request-scope.mjs';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { withContextReadBudgetScope } from '../../core/context-read-budget.mjs';
 import { withContextReadRankingPartition, observeContextMaintenance } from '../../core/context-read-facade.mjs';
 import { createLocalAuthorityRouter } from './local-authority-router.mjs';
@@ -226,16 +227,23 @@ export function createLocalCairnRuntime(options = {}, { dispatcher, signal, shar
         run: maintenanceRun, demand: contextDemand, host: scopedBudget }) : null);
   if (rawSearch) inMaintenance(() => rawSearch.start());
   else if (core.getRawSearchStatus) inMaintenance(() => { void core.getRawSearchStatus({ namespace: binding }); });
+  // A shared host's first read would otherwise open the context-read sidecar
+  // (creating it when missing) and rebuild its projection inside that read's
+  // deadline. Do it once at start, after open returns; tool calls wait for it.
+  // The passes are lexical-only: document embeddings and their maintenance
+  // allowance stay with the upkeep loop, as before.
+  const warmed = dispatcher && context ? Promise.resolve().then(() =>
+    inMaintenance(() => warmContextViews(maintenance.route.core(core), context, maintenanceRun))).catch(() => {}) : undefined;
   const hasRawManager = Boolean(rawSearch || core.maintainRawSearch);
   function close() {
     if (closing) return closing;
     closed = true; maintenance.route.revoke();
     for (const port of [cards, methods, assets, context, roles]) port?.revoke();
-    return closing = Promise.resolve(refresh?.close()).then(() => core.close()).then(() => { disposed = true; });
+    return closing = Promise.resolve(refresh?.close()).then(() => warmed).then(() => core.close()).then(() => { disposed = true; });
   }
   return {
     close,
-    ready: contextCounterReady ?? Promise.resolve(true),
+    ready: warmed ? Promise.all([contextCounterReady ?? true, warmed]).then(([counted]) => counted) : contextCounterReady ?? Promise.resolve(true),
     inspect: () => ({ state: disposed ? 'closed' : closed ? 'closing' : 'active', cores: disposed ? 0 : 1,
       rawManagers: !disposed && hasRawManager ? 1 : 0,
       rawMaintenanceTimers: !disposed && hasRawManager && path !== ':memory:' && (rawUpkeep?.enabled ?? true) ? 1 : 0,
@@ -701,6 +709,34 @@ function reportConsolidationFailure() {
 /** Bounded embedding refresh; no provider call holds up capture or tool delivery. */
 // Coordinator 11-14 (A): demand probes and idle skipping belong to hosts.
 // Keep main's ordinary upkeep body verbatim, including refusal and read order.
+// Bounded start-up build of each current-intent view. A pass that is still
+// rebuilding continues; a failed pass is retried once, then the view is left
+// to the reads' own maintenance, as before. Every pass starts on a new turn
+// of the event loop, so connections, capture hooks and the liveness stamp on
+// this daemon are served between passes; small passes keep each wait short.
+const WARM_PASS_ITEMS = 256, WARM_PASS_MS = 250, WARM_TOTAL_MS = 10000;
+async function warmContextViews(core, access, run) {
+  const capabilities = core.getContextReadCapabilities?.();
+  const types = capabilities?.ok ? capabilities.value.types : ['memory'];
+  const views = types.length > 1 ? [types, ...types.map(type => [type])] : [types];
+  const end = performance.now() + WARM_TOTAL_MS;
+  for (const view of views) {
+    for (let failures = 0; failures < 2;) {
+      await nextTurn();
+      const left = Math.floor(end - performance.now());
+      if (left < 1) return;
+      const maxMs = Math.min(WARM_PASS_MS, left);
+      const refresh = () => access.call(core, 'refreshContextIndex', {
+        readSet: access.readSet, types: view, intent: 'current', budget: { maxItems: WARM_PASS_ITEMS, maxMs },
+      });
+      const { result } = await observeContextMaintenance(() => run ? run(refresh, maxMs) : refresh(), { host: true, vectors: false });
+      if (result?.ok && result.value.status !== 'rebuilding') break;
+      if (!result?.ok) failures++;
+      if (result?.error?.code === 'authority_required' || result?.error?.code === 'store_closed') return;
+    }
+  }
+}
+
 export function startContextMaintenance(core, access, options = {}) {
   return options.host ? startHostContextMaintenance(core, access, options)
     : startUnboundContextMaintenance(core, access, options);
