@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFileSync } from 'node:fs';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
+import { setImmediate as turn } from 'node:timers/promises';
 import { openSqliteAdapter } from '../../packages/adapter-sqlite/src/adapter.mjs';
 import { scratch, sha256 } from '../../packages/adapter-sqlite/test/storage-fixtures.mjs';
 import { compareCardWarmup } from '../../tools/testing/local-card-warmup.qualification.mjs';
@@ -19,12 +21,15 @@ const { embedder: { model, dimensions } } = createLocalProvider({});
 const coordinates = [1, ...Array(dimensions - 1).fill(0)];
 
 function scheduler() {
-  let time = performance.now();
+  let time = Math.ceil(performance.now());
   const tasks = new Set();
+  const scheduled = [];
   return {
+    scheduled,
     now: () => time,
     advance(ms) { time += ms; },
     schedule(work, delay) {
+      scheduled.push(delay);
       const task = { work, at: time + delay };
       tasks.add(task);
       return () => tasks.delete(task);
@@ -37,6 +42,7 @@ function scheduler() {
       await task.work();
     },
     get pending() { return tasks.size; },
+    get delays() { return [...tasks].map(task => task.at - time).sort((a, b) => a - b); },
   };
 }
 
@@ -48,7 +54,7 @@ async function seed(t, size, card = false) {
   try {
     await storage.uow.run(scope.owner, {}, async tx => {
       for (let i = 0; i < size; i++) {
-        const text = 'A petrel returns to coastal marker ' + i + '.';
+        const text = i === 0 ? 'A petrel returns to the fulgurite.' : 'A petrel returns to coastal marker ' + i + '.';
         const row = await storage.memories.insert(tx, scope, {
           text, textHash: 'sha256:' + sha256(text.toLowerCase()), kind: 'fact', origin: 'explicit',
           confidence: 1, source: { kind: 'import', client: null, sessionId: null }, embedding: null,
@@ -67,14 +73,17 @@ async function seed(t, size, card = false) {
   return { database: file.path, first };
 }
 
-function keyed(timer, requests) {
+function keyed(timer, requests, actions = []) {
   let state = { after: null, failures: 0, nextAt: 0 };
   return {
     owner: scope.owner, key: 'synthetic', clock: { ...localClock, monotonicMs: timer.now },
     authorize() {}, authorizeV2() {},
     sweep: { scope, callbacks: () => ({
       now: timer.now, wallTime: timer.now, schedule: timer.schedule, jitter: () => 0,
-      withState: async (_options, work) => work(state, async next => { state = next; }),
+      withState: async (_options, work) => {
+        actions.push('sweep-state');
+        await work(state, async next => { state = next; });
+      },
     }) },
     async request(url, options) {
       assert.equal(url, localProviderProfile.endpoint + 'embeddings');
@@ -87,8 +96,7 @@ function keyed(timer, requests) {
   };
 }
 
-function recordActions(t, storage) {
-  const actions = [];
+function recordActions(t, storage, actions = []) {
   function record(port, method, describe) {
     const original = port[method];
     t.mock.method(port, method, (...args) => {
@@ -99,6 +107,9 @@ function recordActions(t, storage) {
   }
   record(storage.contextRead, 'prepareLexical', (_set, { types, intent }, options) =>
     options.background && 'lexical:' + intent + ':' + types.join(','));
+  record(storage.contextRead, 'snapshotState', (_tx, _set, types) => 'snapshot:' + types.join(','));
+  record(storage.contextRead, 'observeIndex', (_tx, _set, { types, intent }) => 'observe:' + intent + ':' + types.join(','));
+  record(storage.pause, 'get', () => 'pause');
   if (storage.contextRead.cardVector) {
     record(storage.contextRead, 'cardVector', (_tx, _set, _query, _model, limit) => 'vector:' + limit);
   }
@@ -153,7 +164,7 @@ async function withHost(t, database, timer, provider, run) {
     assert.equal(shared.runtime, undefined);
     await call('inspect_memory', {});
     const { storage, sweep } = await shared.runtime;
-    await run({ storage, sweep, call });
+    await run({ storage, sweep, call, shared });
   } finally {
     input.end();
     try { await serving; }
@@ -172,44 +183,71 @@ test('a keyless host publishes both current memory projections before a search',
   });
 });
 
+test('the keyless adapter and scheduler compare deadlines on the same clock', async t => {
+  const { database } = await seed(t, count);
+  const timer = scheduler();
+  await withHost(t, database, timer, undefined, async ({ storage }) => {
+    // A scheduled deadline based on this clock is already past on the live clock.
+    timer.advance(-10_000);
+    const prepared = await storage.contextRead.prepareLexical(readSet, memory,
+      { background: true, deadlineAtMs: timer.now() + 75 });
+    assert.equal(prepared.progressed, 1, 'the adapter uses the scheduler clock');
+    timer.advance(10_000);
+    await publish(storage, timer, count);
+  });
+});
+
 test('a keyed host with only memories warms lexically without card vector work or requests', async t => {
   const { database } = await seed(t, count);
-  const timer = scheduler(), requests = [];
-  await withHost(t, database, timer, keyed(timer, requests), async ({ storage }) => {
-    const actions = recordActions(t, storage);
+  const timer = scheduler(), requests = [], actions = [];
+  await withHost(t, database, timer, keyed(timer, requests, actions), async ({ storage }) => {
+    recordActions(t, storage, actions);
     await publish(storage, timer, count);
-    timer.advance(60_000);
-    await timer.step();
-    assert.ok(actions.length >= 4, 'publication needed multiple bounded slices');
-    assert.ok(actions.every(action => action.startsWith('lexical:')), JSON.stringify(actions));
+    for (let step = 0; !timer.scheduled.includes(2_000) && timer.pending && step < 20; step++) await timer.step();
+    assert.ok(timer.scheduled.includes(2_000), 'the vector-capable sweep reached its first tick');
+    assert.ok(actions.filter(action => action.startsWith('lexical:')).length >= 4, 'publication needed multiple bounded slices');
+    assert.ok(!actions.some(action => /^(vector|backlog|store-vector)/u.test(action)), JSON.stringify(actions));
     assert.deepEqual(requests, []);
   });
 });
 
 test('the keyed card warm-up preserves the prior actions and request count alongside keyless warm-up', async t => {
   const { database } = await seed(t, 1, true);
-  async function run(open, database) {
-    const timer = scheduler(), requests = [];
-    const runtime = await open({ database, owner: scope.owner, provider: keyed(timer, requests) });
+  async function run(open, database, clock = localClock) {
+    const timer = scheduler(), requests = [], actions = [];
+    t.mock.method(clock, 'monotonicMs', timer.now);
+    const runtime = await open({ database, owner: scope.owner, provider: keyed(timer, requests, actions) });
     try {
-      const actions = recordActions(t, runtime.storage);
-      for (let step = 0; timer.pending && step < 20; step++) await timer.step();
-      assert.equal(timer.pending, 0);
+      recordActions(t, runtime.storage, actions);
       runtime.sweep.afterReply();
+      const finish = runtime.sweep.enter();
+      await timer.step(); // The first warm timer fires while the call is active.
+      timer.advance(995);
+      finish();
+      const beforeTick = { actions: [...actions], delays: timer.delays };
+      timer.advance(505); // End the quiet period, retaining the order of due tasks.
       await timer.step();
-      return { actions, requests };
+      const afterTick = { actions: [...actions], delays: timer.delays, scheduled: [...timer.scheduled] };
+      for (let step = 0; timer.pending === 2 && step < 20; step++) await timer.step();
+      assert.equal(timer.pending, 1);
+      return { beforeTick, afterTick, actions, requests };
     } finally { await runtime.close(); }
   }
-  await compareCardWarmup(run, openLocalService, database, path => {
+  function copySeed(path) {
     const copy = scratch();
     t.after(() => copy.remove());
     copyFileSync(path, copy.path);
     return copy.path;
-  });
+  }
+  const keylessDatabase = copySeed(database);
+  await compareCardWarmup(run, openLocalService, database, copySeed);
 
   // A write invalidates the same store's projections after reopening without a provider.
   const keyless = scheduler();
-  await withHost(t, database, keyless, undefined, async ({ storage, call }) => {
+  await withHost(t, keylessDatabase, keyless, undefined, async ({ storage, call }) => {
+    await publish(storage, keyless, 1);
+    for (let step = 0; keyless.pending && step < 30; step++) await keyless.step();
+    assert.equal(keyless.pending, 0);
     await call('remember_memory', { content: 'A second petrel rests near the inlet.' });
     await publish(storage, keyless, 2);
   });
@@ -233,5 +271,114 @@ test('forgetting on a keyless host triggers a second publication without a searc
     const reply = await call('forget_memory', { memoryId: first.id, expectedRevision: first.revision });
     assert.equal(reply.forgotten, true);
     await publish(storage, timer, count - 1);
+    const result = await call('find_memory_candidates', { ...memory, query: 'fulgurite' });
+    assert.equal(result.items.length, 0);
   });
+});
+
+test('a keyed version-one host warms lexically without vector work or requests', async t => {
+  const { database } = await seed(t, count, true);
+  const timer = scheduler(), requests = [];
+  const { sweep: _sweep, authorizeV2: _authorizeV2, ...provider } = keyed(timer, requests);
+  await withHost(t, database, timer, provider, async ({ storage }) => {
+    const actions = recordActions(t, storage);
+    await publish(storage, timer, count);
+    assert.ok(!actions.some(action => /^(vector|backlog|store-vector)/u.test(action)), JSON.stringify(actions));
+    assert.deepEqual(requests, []);
+  });
+});
+
+test('a card added by another process is seen without rearming from a memory reply', async t => {
+  const { database } = await seed(t, 2);
+  const timer = scheduler(), requests = [];
+  await withHost(t, database, timer, keyed(timer, requests), async ({ storage, call }) => {
+    const actions = recordActions(t, storage);
+    await publish(storage, timer, 2);
+    for (let step = 0; timer.pending === 2 && step < 20; step++) await timer.step();
+    assert.equal(timer.pending, 1);
+    execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import { openSqliteAdapter } from ${JSON.stringify(new URL('../../packages/adapter-sqlite/src/adapter.mjs', import.meta.url).href)};
+      const storage = await openSqliteAdapter(process.argv[1], { capabilities: { documentCards: true } });
+      const scope = JSON.parse(process.argv[2]);
+      await storage.uow.run(scope.owner, {}, tx => storage.documentCards.put(tx, scope, {
+        id: 'other', scope, origin: 'manual', title: 'Arrival', body: 'A new card.', contentHash: process.argv[3],
+        date: null, sourceMessage: null, sourceMemories: [], sentences: [], stale: [],
+      }));
+      await storage.close();
+    `, database, JSON.stringify(scope), sha256('A new card.')], { timeout: 10_000 });
+    const delays = timer.delays;
+    actions.length = 0;
+    await call('remember_memory', { content: 'Another petrel returns.' });
+    assert.deepEqual(timer.delays, delays, 'a memory reply adds no timer before the already-armed vector tick');
+    assert.ok(actions.every(action => action === 'pause'), JSON.stringify(actions));
+    const foregroundRequests = requests.length;
+    timer.advance(1_500);
+    await timer.step();
+    assert.equal(requests.length, foregroundRequests + 1);
+  });
+});
+
+test('foreground entry cancels the wait for background authorization', async t => {
+  const { database } = await seed(t, 1);
+  const timer = scheduler();
+  await withHost(t, database, timer, undefined, async ({ storage, call, shared }) => {
+    const actions = recordActions(t, storage);
+    const held = Promise.withResolvers();
+    let entered = false;
+    let backgroundSignal;
+    shared.authorize = signal => {
+      if (!entered) { entered = true; backgroundSignal = signal; return held.promise; }
+    };
+    const warming = timer.step();
+    let foreground;
+    try {
+      await turn();
+      assert.equal(entered, true);
+      foreground = call('inspect_memory', {});
+      const completed = await Promise.race([foreground.then(() => true), turn(false)]);
+      assert.equal(completed, true, 'foreground replied without releasing the background check');
+      assert.equal(backgroundSignal?.aborted, true);
+      assert.deepEqual(actions, []);
+    } finally {
+      held.resolve();
+      await warming;
+      await foreground;
+    }
+  });
+});
+
+test('refused warm-up authorization backs off on the pending delay', async t => {
+  const { database } = await seed(t, 1);
+  const timer = scheduler();
+  await withHost(t, database, timer, undefined, async ({ storage, shared }) => {
+    const actions = recordActions(t, storage);
+    shared.authorize = () => { throw new Error('authority withdrawn'); };
+    await timer.step();
+    assert.deepEqual(timer.delays, [15_000]);
+    assert.deepEqual(actions, []);
+  });
+});
+
+test('a pending quiet-period delay lets the process exit', async t => {
+  const { database } = await seed(t, 1);
+  const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import timers from 'node:timers/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const delay = timers.setTimeout;
+    timers.setTimeout = (ms, value, options) => {
+      process.stdout.write('quiet\\n');
+      return delay(ms, value, options).then(result => {
+        process.stdout.write('elapsed\\n');
+        return result;
+      });
+    };
+    syncBuiltinESMExports();
+    const { openLocalService } = await import(${JSON.stringify(new URL('../core-local/host.mjs', import.meta.url).href)});
+    let work;
+    const runtime = await openLocalService({ database: process.argv[1], owner: 'owner',
+      warmSchedule(step) { work = step; return () => {}; } });
+    runtime.sweep?.afterReply();
+    void work?.();
+  `, database], { encoding: 'utf8', timeout: 10_000 });
+  assert.equal(output, 'quiet\n');
 });

@@ -23,7 +23,7 @@ export async function openLocalService(storageOptions, shared) {
         return await openStorage(storageOptions.database, undefined, {
           provider: storageOptions.provider,
           ...(storageOptions.owner !== undefined && { lexicalWarmup: {
-            scope: hostScope(storageOptions), authorize: shared && (() => shared.authorize()),
+            scope: hostScope(storageOptions), authorize: shared && (signal => shared.authorize(signal)),
             schedule: storageOptions.warmSchedule,
           } }),
         });
@@ -36,16 +36,25 @@ export async function openLocalService(storageOptions, shared) {
     }
   };
   if (!shared) return open();
-  shared.open ??= () => {
+  const openShared = verify => {
     if (shared.runtime != null) return shared.runtime;
-    const pending = open().catch(error => {
+    const opening = open();
+    const verified = verify ? opening.then(async runtime => {
+      const release = runtime.sweep?.enter();
+      try { await verify(); }
+      catch (error) { await runtime.close(); throw error; }
+      finally { release?.(); }
+      return runtime;
+    }) : opening;
+    const pending = verified.catch(error => {
       if (shared.runtime === pending) shared.runtime = undefined;
       throw error;
     });
     shared.runtime = pending;
     return pending;
   };
-  return shared.open();
+  if (shared.afterForget) shared.reopenLocalService ??= openShared;
+  return openShared();
 }
 
 const rpcError = (code, message) => ({ code, message });

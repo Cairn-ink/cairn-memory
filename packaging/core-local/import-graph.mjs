@@ -17,6 +17,7 @@ const hostEntry = 'packaging/core-local/host.mjs';
 const providerCheck = 'packaging/core-local/provider-check.mjs';
 const daemonEntry = 'packaging/core-local/daemon-entry.mjs';
 const daemonWorker = 'packaging/core-local/daemon-worker.mjs';
+const sharedStorage = 'packaging/core-local/shared-storage.mjs';
 const rawEntry = 'packaging/core-local/raw-cli.mjs';
 const walCheckpoint = 'packaging/core-local/wal-checkpoint.mjs';
 const deferredCliEntries = new Set([daemonEntry, rawEntry]);
@@ -76,6 +77,7 @@ const adapterMembers = {
   'suppressions.mjs': { Buffer: ['from'] },
 };
 const compositionEntry = 'openLocalService';
+const reopenMember = 'reopenLocalService';
 export const cliEntry = 'packaging/core-local/cli.mjs';
 export const captureInventoryPath = 'packaging/core-local-capture-files.json';
 export const daemonInventoryPath = 'packaging/core-local-daemon-files.json';
@@ -342,6 +344,9 @@ function target(from, specifier, node, parent, parents) {
   if (path === hostEntry && (![cliEntry, daemonEntry, daemonWorker].includes(from) || !namedImport(node, 'serveStdio'))) {
     throw new Error(`invalid_core_local_host_edge: ${from}`);
   }
+  if (path === sharedStorage && (from !== daemonWorker || !namedImport(node, 'sharedStorage'))) {
+    throw new Error(`invalid_core_local_shared_storage_edge: ${from}`);
+  }
   return path;
 }
 
@@ -369,6 +374,29 @@ function dispatchedCall(node, parents) {
   return false;
 }
 
+function enclosingFunction(node, parents) {
+  for (let parent = parents.get(node); parent; parent = parents.get(parent)) {
+    if (functionTypes.has(parent.type)) return parent;
+  }
+}
+
+// The guarded tool route registers one shared opener. The only allowed reuse
+// is the awaited reopen in the daemon's post-forget admission.
+function permittedReopen(path, node, parents, composition) {
+  const member = parents.get(node);
+  if (member?.object?.name !== 'shared' || dotMember(member.object, member) !== reopenMember ||
+      member.property !== node) return false;
+  const use = parents.get(member);
+  if (path === hostEntry) {
+    return use.type === 'AssignmentExpression' && use.operator === '??=' && use.left === member &&
+      use.right.name === 'openShared' && enclosingFunction(use, parents) === composition;
+  }
+  const reopen = enclosingFunction(use, parents);
+  return path === sharedStorage && use.type === 'CallExpression' && use.callee === member &&
+    parents.get(use)?.type === 'AwaitExpression' && reopen?.id?.name === 'reopenAfterForget' &&
+    enclosingFunction(reopen, parents)?.id?.name === 'sharedStorage';
+}
+
 function imports(root, path) {
   const source = readFileSync(regularFile(root, path), 'utf8');
   const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
@@ -379,6 +407,7 @@ function imports(root, path) {
       node.id.name === compositionEntry) : undefined;
   const edges = new Set();
   const parents = new WeakMap();
+  let observedReopen = false;
   walk(ast, null, (node, parent) => {
     parents.set(node, parent);
     if (node.type === 'MetaProperty' && node.meta.name === 'import' &&
@@ -390,6 +419,13 @@ function imports(root, path) {
     if (path === hostEntry && node.type === 'Identifier' && node.name === compositionEntry &&
         node !== composition?.id && !dispatchedCall(node, parents)) {
       throw new Error(`eager_core_local_composition_reference: ${path}`);
+    }
+    if (node.type === 'Identifier' && node.name === reopenMember ||
+        computedString(node) === reopenMember) {
+      if (observedReopen || !permittedReopen(path, node, parents, composition)) {
+        throw new Error(`unlisted_core_local_reopen_reference: ${path}`);
+      }
+      observedReopen = true;
     }
     const dynamic = node.type === 'ImportExpression';
     if (dynamic || ['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration'].includes(node.type)) {

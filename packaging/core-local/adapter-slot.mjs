@@ -14,10 +14,11 @@ import { compactBlockParts, formatBlock } from './wire-tools.mjs';
 export async function openStorage(database, localAuthority,
   { model = null, embedder = null, provider, captureMessageMaxUnits, lexicalWarmup } = {}) {
   if (provider && !documentCardsReady) throw new Error('cutover_model_configured');
+  const storageClock = provider?.clock ?? (lexicalWarmup && localClock);
   const storage = await openSqliteAdapter(database, {
     capabilities: { contextRead: true, contextRawRead: true, documentCards: documentCardsReady,
       semanticRetrieval: provider !== undefined }, legacyInspectPlacements: true,
-    ...(provider?.clock && { monotonicMs: () => provider.clock.monotonicMs() }),
+    ...(storageClock && { monotonicMs: () => storageClock.monotonicMs() }),
     ...(localAuthority && { localAuthority }),
   });
   let encoding;

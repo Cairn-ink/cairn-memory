@@ -45,24 +45,44 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
   let cancelWarm;
   let warmController;
   let warming;
-  let hasCards;
+  let hasSeenCards = false;
   let emptyCardQuery;
   const read = work => uow.run(owner, { readOnly: true }, work);
   const cardGenerations = () => read(tx => contextRead.snapshotState(tx, readSet, ['card']));
   const containsCards = generations => generations.some(({ card }) => card !== 0);
+
+  async function authorized(signal) {
+    if (!authorizeLexical) return true;
+    // Authority I/O may not support cancellation. Aborting the turn detaches
+    // it from that I/O, with no path from a late approval to storage.
+    const abort = Promise.withResolvers();
+    const stopped = () => abort.resolve(false);
+    signal.addEventListener('abort', stopped, { once: true });
+    try {
+      if (signal.aborted) return false;
+      const verdict = (async () => {
+        try { await authorizeLexical(signal); return true; }
+        catch { return false; }
+      })();
+      return await Promise.race([verdict, abort.promise]);
+    } finally {
+      signal.removeEventListener('abort', stopped);
+    }
+  }
 
   async function warmStep(signal) {
     const deadlineAtMs = warmNow() + warmStepMs;
     const writeDeadlineAtMs = warmNow() + warmWriteMs;
     const options = { signal, deadlineAtMs };
     const active = () => !signal.aborted && warmNow() < deadlineAtMs;
-    if (!target) await authorizeLexical?.();
+    if (!target && !await authorized(signal)) return signal.aborted ? undefined : pendingDelay;
     if (signal.aborted) return;
     const generations = await cardGenerations();
     if (signal.aborted) return;
-    hasCards = containsCards(generations);
+    const hasCards = containsCards(generations);
     const warmVectors = target && hasCards;
-    if (target && !hasCards) await authorizeLexical?.();
+    if (warmVectors) hasSeenCards = true;
+    if (target && !hasCards && !await authorized(signal)) return signal.aborted ? undefined : pendingDelay;
     if (signal.aborted) return;
     // An untouched namespace can still hold migrated memories at the initial epoch.
     if (!hasCards && generations.every(({ memory }) => memory === 1) && hasMemories &&
@@ -82,7 +102,7 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
           if (now < warmWriteAfter || now >= writeDeadlineAtMs) return;
           const quietRemaining = warmQuietAfter - localClock.monotonicMs();
           if (quietRemaining > 0) {
-            await delay(Math.ceil(quietRemaining), undefined, { signal });
+            await delay(Math.ceil(quietRemaining), undefined, { ref: false, signal });
             signal.throwIfAborted();
             return warmStep(signal);
           }
@@ -150,8 +170,6 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
     let nextDelay = pendingDelay;
 
     try {
-      // A card can arrive from another process between sweeps.
-      if (warmEnabled && hasCards !== true && !containsCards(await cardGenerations())) return idleDelay;
       await withState({ deadline: Math.min(deadline, now() + 25), signal }, async (state, save) => {
         admit();
         if (state.nextAt > wallTime()) {
@@ -161,13 +179,21 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
         if (foreground) return;
         const backlog = onlyCardIds => uow.run(owner, { readOnly: true, pauseLock: true }, async tx => {
           admit();
-          if ((await pause.get(tx, owner)).paused) throw new Error('capture_paused');
+          // Check for the first card in the tick's existing pause read.
+          // A zero generation is only valid for this transaction.
+          const checkNamespace = warmEnabled && !hasSeenCards && onlyCardIds === undefined;
+          const { paused, cardGeneration } = checkNamespace
+            ? await pause.get(tx, owner, namespace) : await pause.get(tx, owner);
+          if (paused) throw new Error('capture_paused');
+          if (cardGeneration === 0) return;
+          if (cardGeneration > 0) hasSeenCards = true;
           return cards.embeddingBacklog(tx, readSet, { ...target, limit: 8, after: state.after, onlyCardIds });
         });
         try {
           await authorize();
           const page = await backlog();
           admit();
+          if (!page) { nextDelay = idleDelay; return; }
           if (page.cards.length) {
             const current = await backlog(page.cards.map(card => card.ref.id));
             admit();
@@ -265,7 +291,7 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
     waitForWarmup() { return warming; },
     afterReply(toolReply = true, memoryWrite = false) {
       warmQuietAfter = localClock.monotonicMs() + warmQuietMs;
-      if (memoryWrite && (!target || hasCards === false)) {
+      if (memoryWrite && !target) {
         warmSelection = 0;
         armWarm();
       }
