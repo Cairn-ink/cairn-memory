@@ -41,6 +41,7 @@ test("pool totals preserve the ANN coverage rule", async t => {
                 assert.equal(excluded.length, hidden);
                 return rowsOf(Array.from({ length: ann }, (_, i) => candidate(`ann-${i}`, 0.5)));
               }
+              if (sql.startsWith("SELECT count(*) FILTER")) return rowsOf([{ denied_unembedded: "0" }]);
               if (sql.startsWith("SELECT count(*)::text AS zeros")) return rowsOf([{ zeros }]);
               if (sql.includes("vector_norm(embedding) = 0")) {
                 return rowsOf(Array.from({ length: Math.min(zeros, values[8]) }, (_, i) => candidate(`zero-${i}`, 1)));
