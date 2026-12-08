@@ -386,23 +386,32 @@ for (const kind of ["full create", "join create", "full rename"]) {
     };
     const run = async (select, stub) => {
       const results = [];
+      const calls = [];
       for (let round = 0; round < 3; round++) {
         const current = await select();
+        const sent = stub.requests.length;
         // Each placement tick only passes IDs created during that tick.
         results.push(await current.regroup(stub.model, { newTopicIds: join && round === 0 ? [fresh.id] : [] }));
+        calls.push(stub.requests.length - sent);
       }
-      return results;
+      return { results, calls };
     };
+    const conflict = { status: "failed", mode: join ? "join" : "full",
+      error: { code: "moc_title_conflict", retryable: false } };
+    // One store object keeps its stalled map key, so the later rounds make no call.
     const stub = counting(respond);
-    const results = await run(() => store, stub);
-    const rebuilt = counting(respond);
-    const rebuiltResults = await run(rebuild, rebuilt);
-    t.diagnostic(`same_store_calls=${stub.requests.length} rebuilt_calls=${rebuilt.requests.length}`);
+    const same = await run(() => store, stub);
+    t.diagnostic(`same_store_calls=${same.calls.join(",")}`);
     assert.ok(stub.requests.length <= 1);
-    assert.deepEqual(results[0], { status: "failed", mode: join ? "join" : "full",
-      error: { code: "moc_title_conflict", retryable: false } });
-    assert.deepEqual(results.slice(1), [idle, idle]);
-    assert.deepEqual(rebuiltResults[0], results[0]);
+    assert.deepEqual(same.results, [conflict, idle, idle]);
+    assert.deepEqual(await rows(), before);
+    // A store rebuilt for every round, as a hosted placement run does, loses that key:
+    // each round makes at most one failed call and still writes nothing.
+    const rebuilt = await run(rebuild, counting(respond));
+    t.diagnostic(`rebuilt_calls=${rebuilt.calls.join(",")}`);
+    assert.ok(rebuilt.calls.every(count => count <= 1));
+    assert.deepEqual(rebuilt.results[0], conflict);
+    for (const result of rebuilt.results) assert.deepEqual(result, result.status === "failed" ? conflict : idle);
     assert.deepEqual(await rows(), before);
   });
 }
