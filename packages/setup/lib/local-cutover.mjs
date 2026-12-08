@@ -365,7 +365,7 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
         if (action === 'prepare-activation') {
           await checkActivationClients({ root, descriptor, env, context });
           if (consent && model.recordConsent) publishConsent = recordProviderConsent;
-        } else if (migration?.state !== 'verified') throw refuse('cutover_capture_not_verified');
+        } else if (migration?.state !== 'verified') throw refuse(migration ? 'cutover_capture_not_verified' : 'cutover_not_prepared');
       }
       if (action === 'activate-capture' && migration?.state !== 'verified') throw refuse('cutover_capture_not_verified');
       if (migration && ['prepare', 'prepare-activation', 'confirm-activation'].includes(action) && !receipt) {

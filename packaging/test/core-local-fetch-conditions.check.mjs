@@ -250,7 +250,7 @@ test('installed local cutover keeps keyed fetch in process and gives keyless ope
         assert.deepEqual(registration(f), legacy);
         const disclosure = operator(f, probe, [...setup, '--agree-card-embeddings'], { env: keyed }).replace(/\s+/gu, ' ');
         assert.ok(disclosure.includes(
-          'The upgraded local engine sends memory text to OpenAI for embeddings when saving, correcting or importing memories. ' +
+          'The upgraded local engine sends memory text to OpenAI for embeddings when saving or correcting memories. ' +
           'Semantic recall sends the recall query for embeddings. These requests require recorded consent ' +
           'and an OpenAI key in the Cairn MCP server’s environment.'));
         assert.equal(disclosure.split(
