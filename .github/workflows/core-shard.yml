@@ -38,6 +38,25 @@ jobs:
           SHARD: ${{ inputs.shard }}
         run: |
           set -euo pipefail
+          # Test stores live on tmpfs, as in local runs. On the runner's disk, the
+          # fsync in store creation can wait seconds behind other files' writeback.
+          shm_tmp=$(mktemp -d /dev/shm/cairn-core-shard.XXXXXX)
+          shm_size=$(df --output=size -B1M /dev/shm | tail -n 1 | tr -d ' ')
+          shm_log="$RUNNER_TEMP/shm-used-mib.txt"
+          (while df --output=used -B1M /dev/shm | tail -n 1 | tr -d ' '; do sleep 1; done) > "$shm_log" 2>/dev/null &
+          shm_sampler=$!
+          shm_report() {
+            kill "$shm_sampler" 2>/dev/null || true
+            peak=$(sort -n "$shm_log" | tail -n 1)
+            peak=${peak:-0}
+            echo "::notice title=/dev/shm peak::shard $SHARD used at most $peak MiB of $shm_size MiB"
+            if [ $((peak * 2)) -gt "$shm_size" ]; then
+              echo "::warning title=/dev/shm over half::shard $SHARD peaked at $peak of $shm_size MiB"
+            fi
+            rm -rf "$shm_tmp"
+          }
+          trap shm_report EXIT
+          export TMPDIR="$shm_tmp"
           file_count=$(ls core/test/*.test.mjs | wc -l)
           printf 'Directory file count (ls): %s\n' "$file_count"
           node tools/testing/core-shards.mjs --shard "$SHARD" --of 6 --expect-count "$file_count"
