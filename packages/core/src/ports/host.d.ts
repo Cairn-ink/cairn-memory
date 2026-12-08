@@ -4,6 +4,7 @@ import type { CallOptions, Counters, MemoryKind, MemoryRow, Namespace, Origin, O
 import type { CaptureMessage } from "./capture.d.ts";
 import type { DocumentCardAmendment, StoredDocumentCardRecord } from "./document-card.d.ts";
 import type { RawSegment, RetrievalScope } from "./retrieval.d.ts";
+import type { RawAppliedRef, RawAppliedResult, RawCorrectionAddress, RawCorrectionExportView } from "./raw-corrections.d.ts";
 import type { Tx } from "./unit-of-work.d.ts";
 import type { StorageAdapter } from "./index.d.ts";
 import type { documentCardAmendmentVisible } from "../routing/amendments.mjs";
@@ -515,13 +516,21 @@ export interface ContextReadError extends Error {
 /** Host-injected, synchronous tokenizer for the exact formatted Context Read block. */
 export interface ContextReadTokenCounter {
   count(text: string): number;
+  /** Exact boundaries for the paired compact formatter. Counting the parts must sum to counting the block. */
+  compactBlockParts?(text: string): Iterable<string>;
 }
 
-/** Pure synchronous formatter for the exact block the host delivers. */
-/** Render an included ledger digest before the ranked items. */
-/** A host opting into compact reads supplies a formatter that handles compact items. */
+export interface ContextReadFormatRef {
+  readonly id: string;
+  readonly scope: Readonly<Scope>;
+}
+
+/** Pure synchronous formatter for the exact block the host delivers.
+ * Render an included ledger digest before the ranked items.
+ * For compact representations, refs align with items in every trial and final format call. */
 export type ContextReadBlockFormatter = {
-  format(value: ContextAssemblyValue<ContextAssemblyItem | ContextCompactAssemblyItem>): string;
+  format(value: ContextAssemblyValue<ContextAssemblyItem | ContextCompactAssemblyItem>,
+    refs?: readonly ContextReadFormatRef[]): string;
 }["format"];
 
 /** Context Read and inspect share this store identity and key, independent of model and fingerprint keys. */
@@ -733,7 +742,13 @@ export interface MemoryService {
     Promise<ReadContextResult<ContextCompactAssemblyItem, ContextCompactV2ItemDetails>>;
   readContext?(readSet: ContextReadSet, input: ReadContextInput, options?: CallOptions): Promise<ReadContextResult>;
   inspect?(scope: Scope, input: InspectListInput | InspectItemInput, options?: CallOptions): Promise<InspectListResult | InspectItemResult>;
-  enqueueCapture(scope: Scope, capture: { client: string; sessionId: string; eventId: string; messages: CaptureMessage[] }): Promise<{ status: "accepted" | "duplicate" | "paused" | "blocked" }>;
+  /**
+   * Pass one signal to `enqueueCapture` and `runCapture` to limit a whole save. An abort answers `model_cancelled`
+   * and stores no memory or Raw. A transaction that has passed its last check is awaited and reported as it ended.
+   * After an `AbortSignal.timeout` the capture can be run again. Any other abort reason closes a claimed capture.
+   */
+  enqueueCapture(scope: Scope, capture: { client: string; sessionId: string; eventId: string; messages: CaptureMessage[] },
+    options?: { signal?: AbortSignal }): Promise<{ status: "accepted" | "duplicate" | "paused" | "blocked" }>;
   /** Procedural and relation options require their corresponding storage ports. */
   save(scope: Scope, text: string, source: SourceRef, kind?: MemoryKind, options?: SaveOptions): Promise<
     { status: "saved" | "duplicate"; item: MemoryRow; indexRevision?: number;
@@ -771,6 +786,11 @@ export interface MemoryService {
   exportMemories(scope: Scope, page: { cursor: string | null; limit: number }): Promise<{ items: MemoryRow[]; nextCursor: string | null }>;
   /** Paged export of visible raw messages (download, migration). */
   listRawMessages(scope: Scope, page: { cursor: string | null; limit: number }): Promise<{ items: RawSegment[]; nextCursor: string | null }>;
+  readRawApplied(scope: Scope, input: { refs: readonly RawAppliedRef[] }): Promise<RawAppliedResult[]>;
+  countRawCorrections(scope: Scope, input: { sessions: readonly Omit<RawCorrectionAddress, "messageId">[] }):
+    Promise<{ client: string; sessionId: string; corrections: number }[]>;
+  exportRawCorrections(scope: Scope, page: { cursor: string | null; limit: number }):
+    Promise<{ items: RawCorrectionExportView[]; nextCursor: string | null }>;
   /** Import goes through the FULL capture suppression policy and the pause check. */
   importMemories(scope: Scope, items: readonly ImportMemory[], source: SourceRef): Promise<ImportResult | ({ status: "paused" } & ImportResult)>;
   /** Raw import goes through the full capture suppression (session, window, lineage, text) and pause. */

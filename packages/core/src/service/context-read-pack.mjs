@@ -6,7 +6,7 @@ import { canReplaceCitedMemory, cardHits, citesMemory, compareDates, FRAMING, pr
 
 /** @import { ContextAssemblyDiagnostics, ContextAssemblyItem, ContextAssemblyPolicy,
   ContextAssemblySource, ContextAssemblyValue, ContextCompactAssemblyItem, ContextCompactV2ItemDetails, ContextLedgerDiagnostics, ContextLedgerDigest,
-  ContextReadSet } from "../ports/index.d.ts" */
+  ContextReadBlockFormatter, ContextReadSet } from "../ports/index.d.ts" */
 /** @import { LedgerReading, LinkedCards } from "./context-read-assembly-evidence.mjs" */
 /** @import { LedgerLine } from "../ledger/digest.mjs" */
 /** @import { PreparedItem, Source } from "./context-read-projection.mjs" */
@@ -17,7 +17,8 @@ import { canReplaceCitedMemory, cardHits, citesMemory, compareDates, FRAMING, pr
 /** @typedef {{ value: AssemblyValue, details: PackDiagnostics["items"], selected: PreparedItem[], amendmentSourceCount?: number }} Projection */
 /** @typedef {{ budget: Budget, policy: ContextAssemblyPolicy, representation: Exclude<ContextAssemblyDiagnostics["representation"], "context-compact-v2">,
  * now: () => number, deadline: number, ledger?: ContextLedgerDigest, includeCompactItemRank?: boolean,
- * format: (value: AssemblyValue) => string, count: (text: string) => number,
+ * format: ContextReadBlockFormatter, count: (text: string) => number,
+ * compactBlockParts?: (text: string) => Iterable<string>,
  * fitsBytes: (value: AssemblyValue, text: string, details: PackDiagnostics, selected: PreparedItem[], used: number) => boolean }} PackOptions */
 /** @typedef {{ tokens: number, sources: { source: Source, tokens: number }[],
  * body?: string, amendmentSources?: Source[] }} Choice */
@@ -68,7 +69,7 @@ export function packLinkedCards(packed, linkedCards, readSet, query, { fitsBytes
         [item, ...(attached.get(assemblyRefKey(item.evidence.item.ref)) ?? []).map(entry => entry.card)]);
       const diagnostics = { ...packed.diagnostics, items: details, trace: trace() };
       active();
-      const formatted = block(value);
+      const formatted = block(value, details);
       active();
       if (!fitsBytes(value, formatted, diagnostics, selected, packed.used)) {
         attached.set(key, previous);
@@ -110,20 +111,21 @@ export function fitCardAmendments(item, bareTokens, budget, trySuffix) {
   return selected.value;
 }
 
-/** @param {object} value */
+/** @template {object} T @param {T} value */
 function freezeTree(value) {
   for (const inner of Object.values(value)) if (inner && typeof inner === "object" && !Object.isFrozen(inner)) freezeTree(inner);
   return Object.freeze(value);
 }
 
 /** @param {PackOptions} options */
-export function meter({ budget, now, deadline, format, count, fitsBytes }) {
+export function meter({ budget, now, deadline, format, count, compactBlockParts, fitsBytes, representation }) {
   const started = now(), stops = { budget: false, items: false, deadline: false };
   let counterCalls = 0;
+  /** @type {Map<string, number> | undefined} */
+  let partCounts;
   const expired = () => stops.deadline ||= now() >= deadline;
   /** @param {string} text */
-  function tokens(text) {
-    counterCalls++;
+  function validatedCount(text) {
     try {
       /** @type {unknown} */
       const total = count(text);
@@ -131,17 +133,42 @@ export function meter({ budget, now, deadline, format, count, fitsBytes }) {
       if (total instanceof Promise) void total.catch(() => {});
     } catch {
       // Keep host error details out of the service error.
-    } finally {
-      expired();
     }
     throw new CoreError("token_count_unavailable");
   }
-  /** @param {AssemblyValue} value */
-  function block(value) {
+  /** @param {string} text */
+  function tokens(text, countText = validatedCount) {
+    // Count the logical operation even when all of its block slices are cached.
+    counterCalls++;
+    try {
+      return countText(text);
+    } finally {
+      expired();
+    }
+  }
+  /** @param {string} text */
+  function countBlock(text) {
+    if (!compactBlockParts) return validatedCount(text);
+    const cached = partCounts ??= new Map();
+    let used = 0;
+    for (const part of compactBlockParts(text)) {
+      let cost = cached.get(part);
+      if (cost === undefined) {
+        cost = validatedCount(part);
+        cached.set(part, cost);
+      }
+      used += cost;
+    }
+    return used;
+  }
+  /** @param {AssemblyValue} value @param {PackDiagnostics["items"]} [details] */
+  function block(value, details) {
     try {
       freezeTree(value);
       /** @type {unknown} */
-      const text = format(value);
+      const text = details
+        ? format(value, freezeTree(details.map(({ ref: { id, scope } }) => ({ id, scope: { ...scope } }))))
+        : format(value);
       if (isWellFormedText(text)) return text;
       if (text instanceof Promise) void text.catch(() => {});
     } catch {
@@ -154,9 +181,18 @@ export function meter({ budget, now, deadline, format, count, fitsBytes }) {
    * @param {{ required?: boolean, reusedCount?: number }} [options] */
   function check(projection, diagnostics, { required = false, reusedCount } = {}) {
     if (expired() && !required) return null;
-    const text = block(projection.value);
+    const text = block(projection.value, representation === COMPACT_MEMORY_REPRESENTATION ? projection.details : undefined);
     if (expired() && !required) return null;
-    const used = reusedCount ?? tokens(text);
+    const used = reusedCount ?? tokens(text, countBlock);
+    if (compactBlockParts && used > budget.maxTokens) {
+      // Keep the expiry checks before and after formatting and after counting.
+      // A rejected trial (including its minimum check) also read now() through
+      // diagnostics before measuring bytes. Take that read without setting a
+      // stop flag, so the next expiry check sees the same clock position.
+      // The required final check measures the accepted pack's byte allowance.
+      now();
+      return { used, fits: false };
+    }
     const bytes = fitsBytes(projection.value, text, diagnostics(projection), projection.selected, used);
     return { used, fits: used <= budget.maxTokens && bytes };
   }

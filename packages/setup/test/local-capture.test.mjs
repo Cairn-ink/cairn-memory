@@ -280,7 +280,7 @@ for (const interactive of [false, true]) test(`packed default capture, notice on
   }
   const before = await Promise.all(clients.map(client => f.native(client)));
   const keys = await Promise.all(clients.map(client => readFile(join(f.root, 'capture', client, 'identity.key'))));
-  assert.doesNotMatch(await f.setup(), /Conversation text from this tool/);
+  assert.doesNotMatch(await f.setup(['setup']), /Conversation text from this tool/);
   assert.deepEqual(await Promise.all(clients.map(client => f.native(client))), before);
   assert.deepEqual(await Promise.all(clients.map(client => readFile(join(f.root, 'capture', client, 'identity.key')))), keys);
   const probeCount = clients.includes('codex') ? (await readFile(f.calls.codex, 'utf8')).split('\n').filter(line => line.includes('generate-json-schema')).length : 0;

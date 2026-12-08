@@ -122,6 +122,36 @@ const cli = (root, receipt) => join(engineRoot(root, receipt), 'integrations/cli
 async function invoke(root, receipt, args, context) {
   return engineChild(receipt.node, [cli(root, receipt), ...args], context);
 }
+export async function codexCaptureNeedsQualification(root, context) {
+  if ((context.platform ?? process.platform) !== 'linux') return false;
+  const receipt = (await captureSettings(root)).clients.codex;
+  if (!receipt?.enabled) return false;
+  const packageRoot = engineRoot(root, receipt);
+  const qualification = pathToFileURL(join(packageRoot, 'integrations/codex/qualification.mjs')).href;
+  const status = pathToFileURL(join(packageRoot, 'integrations/client/raw/local-codex-qualification.mjs')).href;
+  const support = join(root, 'capture-support/codex');
+  const verdicts = (await readdir(join(support, 'qualification')).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  })).filter(name => /^[a-f0-9]{64}\.json$/u.test(name)).map(name => name.slice(0, -5));
+  // A first qualification can remain pending during cutover. A newer pending
+  // or failed observation after a successful verdict sends setup to repair.
+  const script = `const config = ${JSON.stringify(join(support, 'installation.json'))};
+    const { localCodexQualificationStatus } = await import(${JSON.stringify(status)});
+    const q = await import(${JSON.stringify(qualification)});
+    const current = await localCodexQualificationStatus(config);
+    const [host] = await q.observedHosts(config);
+    let needsRepair = false;
+    if (host && ['pending', 'failed'].includes(current.status)) {
+      for (const identity of ${JSON.stringify(verdicts)}) {
+        const verdict = await q.cachedQualification(config, { ...host, identity });
+        if (verdict.status === 'qualified') { needsRepair = true; break; }
+      }
+    }
+    console.log(JSON.stringify({ status: needsRepair ? 'requalify' : 'unchanged' }));`;
+  const result = await engineChild(receipt.node, ['--input-type=module', '-e', script], { ...context, timeout: 10000 });
+  return result.exitCode !== 0 || result.status !== 'unchanged';
+}
 async function qualification(root, receipt, context) {
   const module = pathToFileURL(join(engineRoot(root, receipt), 'integrations/codex/qualification.mjs')).href;
   const config = join(root, 'capture-support/codex/installation.json');
@@ -244,11 +274,17 @@ export async function configureCapture(root, descriptor, selected, context, { en
   }
   return outcomes;
 }
-export function finishCaptureSetup(outcomes, { write, t, progress }) {
+// upgrade: the next setup --local prepares the local upgrade, so it is the next step instead of reopening.
+export function finishCaptureSetup(outcomes, { write, t, progress }, { upgrade = false } = {}) {
   const inactive = outcomes.filter(value => value.requested && value.state !== 'on');
   const operatedOn = client => progress?.['local_' + client] || outcomes.some(outcome => outcome.client === client);
   const claude = operatedOn('claude'), codex = operatedOn('codex');
   if (!inactive.length) write(t('local_done'));
+  if (upgrade && !inactive.length) {
+    write(t('local_next_finish_upgrade'));
+    write.literal('npx @cairn-ink/memory setup --local');
+    return 0;
+  }
   if (claude && codex) write(t('next_reopen'));
   else if (claude || codex) write(t('local_next_reopen', { client: claude ? 'Claude Code' : 'Codex' }));
   if (!inactive.length) return 0;

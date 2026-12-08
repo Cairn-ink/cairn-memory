@@ -75,14 +75,34 @@ const invalidVectors = [
   ['corrupt bytes', { bytes: Buffer.from([1, 2, 3]) }],
 ];
 
-// The sweep runs in the installed server's child process. Under CI load it has
-// taken more than 4 s, so the bound only catches a sweep that never finishes.
 async function until(check) {
   const deadline = performance.now() + 30_000;
   while (!check()) {
     assert.ok(performance.now() < deadline, 'sweep did not complete');
     await wait(10);
   }
+}
+
+// A permitted installed sweep tick can end without writing state: it loses the
+// 25 ms state-lock window, reaches its 2 s deadline, or yields to a foreground
+// call. It then re-arms a permit-gated timer, so grant one more permit once the
+// last one was consumed and no state write followed within 2.5 s.
+async function untilSwept(observer, check) {
+  observer.tick();
+  const deadline = performance.now() + 30_000;
+  let consumedAt;
+  while (!check()) {
+    assert.ok(performance.now() < deadline, 'sweep did not complete');
+    if (observer.permitted()) consumedAt = undefined;
+    else if ((consumedAt ??= performance.now()) + 2_500 < performance.now()) {
+      observer.tick();
+      consumedAt = undefined;
+    }
+    await wait(10);
+  }
+  // A retry granted just before a late write would otherwise start a sweep in
+  // the next sampled window.
+  observer.withdraw();
 }
 
 for (const refusal of ['v2 authority', 'fresh key', 'pause']) {
@@ -274,7 +294,9 @@ registerHooks({ load(url, context, next) {
   const lines = file => readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
   return { preload, requests: () => lines(log), resets: () => lines(resets),
     delay(ms) { writeFileSync(providerDelay, String(ms)); },
-    tick() { writeFileSync(permit, '', { mode: 0o600 }); } };
+    tick() { writeFileSync(permit, '', { mode: 0o600 }); },
+    permitted() { return existsSync(permit); },
+    withdraw() { try { unlinkSync(permit); } catch (error) { if (error.code !== 'ENOENT') throw error; } } };
 }
 
 async function latency(t, start, consent, v2, observer) {
@@ -399,8 +421,7 @@ test('installed negative matrix, live consent revocation and locked sweep-state 
           writeFileSync(state, invalid, { mode: 0o600 });
           const observed = observer.resets().length;
           const before = observer.requests().length;
-          observer.tick();
-          await until(() => observer.resets().length >= observed + 2);
+          await untilSwept(observer, () => observer.resets().length >= observed + 2);
           assert.deepEqual(observer.resets()[observed], { held: true, state: { binding, after: null, failures: 0, nextAt: 0 } });
           assert.equal(observer.requests().length, before + 1);
           assert.equal(observer.requests()[before].inputs.length, 2);
@@ -409,8 +430,8 @@ test('installed negative matrix, live consent revocation and locked sweep-state 
         const observed = observer.resets().length;
         const stored = readJSON(state);
         writeFileSync(state, JSON.stringify({ ...stored, nextAt: 0 }) + '\n');
-        observer.tick();
-        await until(() => observer.resets().length > observed);
+        await untilSwept(observer, () => observer.resets().length > observed);
+        assert.equal(observer.resets().at(-1).state.failures, 0);
         assert.equal(observer.requests().length, before);
       });
       await t.test('lexical and hybrid cursor continuation share the same dispatch gate', async () => {
@@ -465,6 +486,10 @@ test('installed negative matrix, live consent revocation and locked sweep-state 
       const db = new DatabaseSync(database);
       try { db.exec('DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9'); }
       finally { db.close(); }
-      await start(tool => verify(tool, 0));
+      const requests = observer.requests().length;
+      const resets = observer.resets().length;
+      await start(tool => verify(tool, memoryQuery, queryKinds));
+      assert.equal(observer.requests().length, requests + wireMethods.length * kinds.length);
+      assert.equal(observer.resets().length, resets);
     });
   });

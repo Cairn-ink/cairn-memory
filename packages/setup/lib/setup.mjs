@@ -98,6 +98,9 @@ function execute(command, args, { input, timeout = 120000, discard = false, sign
   });
 }
 
+// The local route's Claude runner. Its input is the add-json entry for stdin; dropping it would send an empty stdin.
+export const localClaudeRunner = (run, env) => (args, input) => run(args, input, { env: localClientEnvironment(env) });
+
 function runClaude(args, input, options) {
   // Never forward child output: MCP details, configure errors and even plugin
   // lists can contain credentials. Never put a token in argv or the environment.
@@ -245,7 +248,7 @@ export async function main(argv, {
         write(t(selection.argv[0] === 'status' ? 'status_header' : 'installer_version', { version: installerVersion }));
     };
     if (!coordinated && !disableLocalMode) {
-      const runLocalClaude = args => run(args, undefined, { env: localClientEnvironment(env) });
+      const runLocalClaude = localClaudeRunner(run, env);
       const routed = await routeLocalMode(options, selection, { write, prompt, interactive, env, t, verbose,
         agreeCardEmbeddings: options.agreeCardEmbeddings,
         runClaude: runLocalClaude, nodeVersion, supportedNode, installerVersion: localInstallerVersion, platform, progress, beforeRouting, inspection });
@@ -462,7 +465,8 @@ export async function main(argv, {
       if (error.key === 'local_cutover_interrupted') write.literal('npx @cairn-ink/memory setup --local');
       if (['local_cutover_pending', 'local_cutover_interrupted'].includes(error.key)) write.literal('npx @cairn-ink/memory local-cutover --abort');
       const recoveryOnly = ['local_lock_stale', 'lock_retry', 'codex_lock', 'codex_lock_stale', 'codex_lock_empty', 'local_recovery_required', 'local_cutover_pending', 'local_cutover_interrupted', 'local_root_invalid', 'local_option_invalid', 'local_sqlite_upgrade_foreign_fence'];
-      if (progress.localAction === 'uninstall') {
+      // The pending cutover messages already give the recovery commands.
+      if (progress.localAction === 'uninstall' && !['local_cutover_pending', 'local_cutover_interrupted'].includes(error.key)) {
         write(t('local_data_kept')); write.literal(progress.localUninstallCommand);
       } else if (/mcp_/u.test(error.key ?? '') || (progress.localOperation && !recoveryOnly.includes(error.key))) writeLocalResume(write, t);
       if (verbose && /^local_engine_/u.test(error.key ?? '')) {

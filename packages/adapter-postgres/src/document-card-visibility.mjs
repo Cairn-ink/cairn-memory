@@ -4,9 +4,12 @@ import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { buildDocumentCard, documentCardVisible } from "../../core/src/routing/index.mjs";
 import { LIVE_CARD, PERSONAL_CARD, unionLinks } from "./document-card-rows.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
+import { createCaptureProofs } from "./capture-source.mjs";
 import { CREATED_MS, readCandidate, selectMemory, readReceipts, sourceAddressClientPredicates } from "./memory-rows.mjs";
 import { createRowFactCheck, readVisibility, readVisibilityFacts, rowFactCandidate, rowVisibilityPolicy } from "./memory-visibility.mjs";
 import { rawSpanFilter } from "./raw-import.mjs";
+import { rawCorrectionAddress, visibleRawCorrection } from "../../core/src/service/raw-correction-verdict.mjs";
+import { decodePostgresCorrectionHistory, selectPostgresCorrectionHistory } from "./raw-corrections.mjs";
 import { RAW_READ_COLUMNS, RAW_READ_FILTER, decodeRawSegment } from "./raw-read.mjs";
 import { prepareRawTextMatcher } from "./raw-purge.mjs";
 import { conversationSessionBatch, conversationSessions, rawSession } from "./raw-session.mjs";
@@ -27,6 +30,19 @@ import { createRawVisibility } from "./raw-visibility.mjs";
  * }} DocumentCardOptions */
 
 const MISSING_RAW = "missing_raw";
+const FORGOTTEN_LINEAGE_SOURCES = `SELECT DISTINCT a.key FROM jsonb_to_recordset($2::jsonb)
+  AS a(key text, client text, session_id text, message_id text, content text, message_mac text, content_mac text)
+  WHERE EXISTS (
+    SELECT 1 FROM capture_raw_lineage l
+    JOIN core_forgotten_sources d ON d.user_id = l.user_id AND d.session_id = l.session_id
+      AND COALESCE(':' || d.core_namespace, '') = '' AND d.message_id = a.message_id
+      AND (${sourceAddressClientPredicates("d.client", "a.client", "l.session_id").join(" OR ")})
+    WHERE l.user_id = $1 AND l.client = a.client AND l.session_id <> a.session_id AND l.message_mac = a.message_mac
+      AND (l.content_mac = a.content_mac OR (l.content_mac IS NULL AND EXISTS (
+        SELECT 1 FROM raw_messages root
+        WHERE (root.user_id, root.client, root.session_id, root.message_id) =
+          (l.user_id, l.client, l.session_id, a.message_id) AND root.content = a.content)))
+  )`;
 
 /** @typedef {MemoryEntry | (CandidateEntry & {memory: {historical: boolean}})} LinkEntry */
 
@@ -137,6 +153,7 @@ export function createCardVisibility({
     const active = fingerprintKey ? await fingerprintKey(owner) : keys[0] ?? null;
     return { active, keys: active ? [active, ...keys.filter(key => key.id !== active.id)] : keys };
   }
+  const captureProofs = lineageSecret === undefined ? null : createCaptureProofs(lineageSecret);
   const rawVisibility = lineageSecret === undefined ? null : createRawVisibility({
     lineageSecret, hashSessionKey, onLineageOverflow, fingerprintKeys: async owner => (await readKeys(owner)).keys,
   });
@@ -208,10 +225,10 @@ export function createCardVisibility({
         UNION ALL
         SELECT w.id FROM wanted w JOIN raw_messages r ON r.user_id = $1
           AND (r.client, r.session_id, r.message_id) = (w.source_client, w.source_session_id, w.source_message_id)
-        WHERE NOT $3::boolean OR r.role <> 'user' OR r.content = ''
+        -- Raw-backed cards need the correction and lineage checks in primeSources.
       ) SELECT c.id, c.content_hash, c.source_client, c.source_session_id, c.source_message_id,
         c.sentences, c.body_length,
-        CASE WHEN $4::boolean THEN c.source_memories END AS source_memories,
+        CASE WHEN $3::boolean THEN c.source_memories END AS source_memories,
         CASE WHEN c.origin = 'router' AND c.stale = '[]'::jsonb
           AND c.id <> '' AND c.content_hash <> ''
           AND c.source_client <> '' AND c.source_session_id <> '' AND c.source_message_id <> ''
@@ -220,7 +237,7 @@ export function createCardVisibility({
           AND jsonb_typeof(c.source_memories) = 'array'
         THEN NOT EXISTS (SELECT 1 FROM blocked WHERE card_id = c.id) ELSE false END AS checked
       FROM wanted c`,
-      [owner, ids, rawVisibility !== null, sources !== undefined]);
+      [owner, ids, sources !== undefined]);
 
       const remaining = [];
       const candidates = [];
@@ -323,17 +340,17 @@ export function createCardVisibility({
           WHERE d.user_id = $1 AND d.core_namespace IS NULL AND d.session_id = a.session_id
             AND d.message_id = a.message_id AND (${relatedClient("d.client")}))`, [owner, encoded]);
       const denied = new Set(deniedRows.map(row => row.key));
-      const { rows } = await query(`WITH addresses AS MATERIALIZED (
+      const { rows } = await query(selectPostgresCorrectionHistory(`WITH addresses AS MATERIALIZED (
         SELECT a.*, encode(sha256(convert_to(a.identity, 'UTF8')), 'hex') AS router_id,
           EXISTS (SELECT 1 FROM capture_raw_fences f WHERE f.user_id = $1 AND f.session_id = a.session_id
             AND f.client = ANY(a.clients)) AS fenced
         FROM jsonb_to_recordset($8::jsonb)
           AS a(key text, client text, session_id text, message_id text, clients text[], identity text)
-      ) SELECT a.key, a.fenced, a.router_id, ${RAW_READ_COLUMNS},
-        CASE WHEN r.client = a.client THEN true ELSE (${RAW_READ_FILTER}) END AS allowed
+      ) SELECT a.key, a.fenced, a.router_id, ${RAW_READ_COLUMNS}, r.user_id,
+        (${RAW_READ_FILTER}) AS allowed
       FROM addresses a
       LEFT JOIN raw_messages r ON r.user_id = $1 AND r.client = ANY(a.clients)
-        AND r.session_id = a.session_id AND r.message_id = a.message_id`,
+        AND r.session_id = a.session_id AND r.message_id = a.message_id`),
       [owner, null, false, null, null, visibility?.withheldClients ?? [], visibility?.sessions ?? "[]", encoded]);
       const byAddress = new Map();
       for (const row of rows) {
@@ -357,7 +374,6 @@ export function createCardVisibility({
         const matches = byAddress.get(key) ?? [];
         const present = matches.filter((/** @type {any} */ row) => row.id !== null);
         const { sessionId, messageId } = source;
-        let verdict = true;
         if (matches.length && !denied.has(key) && !matches[0].fenced && !clients.some(client => {
           if (withheldClients.has(client)) return true;
           if (!withheldSessions.size && !sessions.length && (present.length || !rawSpans.length)) return false;
@@ -384,22 +400,43 @@ export function createCardVisibility({
             verdicts.set(key, Promise.resolve(null));
             continue;
           }
-          if (visibility && present.every((/** @type {any} */ row) => row.allowed && row.role === "user" && row.content)) {
-            if (policy.length) {
-              candidates.set(key, present);
-              for (const row of present) if (!segments.has(row.id)) segments.set(row.id, decodeRawSegment(row));
-              continue;
-            }
-            verdict = false;
+          if (visibility && captureProofs &&
+              present.every((/** @type {any} */ row) => row.allowed && row.role === "user" && row.content)) {
+            candidates.set(key, present);
+            for (const row of present) if (!segments.has(row.id)) segments.set(row.id, decodeRawSegment(row));
+            continue;
           }
         }
-        verdicts.set(key, Promise.resolve(verdict));
+        verdicts.set(key, Promise.resolve(true));
       }
-      if (visibility && segments.size) {
+      if (visibility && captureProofs && segments.size) {
         const visible = new Set((await visibility.visibleBatch([...segments.values()])).map(({ ref }) => ref.id));
+        const lineage = [];
+        const blocked = new Set(candidates.keys());
         for (const [key, rows] of candidates) {
-          verdicts.set(key, Promise.resolve(rows.some((/** @type {any} */ row) => !visible.has(row.id))));
+          if (rows.some((/** @type {any} */ row) => !visible.has(row.id))) continue;
+          const originals = rows.map((/** @type {any} */ row) => segments.get(row.id));
+          const corrections = await Promise.all(rows.map(async (/** @type {any} */ row, /** @type {number} */ i) => {
+            const original = originals[i];
+            const history = await decodePostgresCorrectionHistory(row, rawCorrectionAddress(original));
+            return visibleRawCorrection(original, history, visibility.visible);
+          }));
+          if (corrections.some(result => !result)) continue;
+          const proofs = await Promise.all(originals.map(async (/** @type {ReturnType<typeof decodeRawSegment>} */ original) => {
+            const { client, sessionId, messageId, content } = original;
+            const signed = await captureProofs({ scope, client }, [{ id: messageId, content }]);
+            return signed && { key, client, session_id: sessionId, message_id: messageId, content, ...signed[0] };
+          }));
+          if (proofs.some(proof => !proof)) continue;
+          blocked.delete(key);
+          lineage.push(...proofs);
         }
+        // A session fence can cross the whole component. A source denial follows only its own turn.
+        if (lineage.length) {
+          const { rows: forgotten } = await query(FORGOTTEN_LINEAGE_SOURCES, [owner, JSON.stringify(lineage)]);
+          for (const { key } of forgotten) blocked.add(key);
+        }
+        for (const key of candidates.keys()) verdicts.set(key, Promise.resolve(blocked.has(key)));
       }
     }
 
