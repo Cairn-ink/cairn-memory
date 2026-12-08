@@ -11,7 +11,8 @@ import { createLocalProvider, localClock } from './local-provider.mjs';
 import { documentCardsReady } from './provider-config.mjs';
 import { compactBlockParts, formatBlock } from './wire-tools.mjs';
 
-export async function openStorage(database, localAuthority, { model = null, embedder = null, provider, captureMessageMaxUnits } = {}) {
+export async function openStorage(database, localAuthority,
+  { model = null, embedder = null, provider, captureMessageMaxUnits, lexicalWarmup } = {}) {
   if (provider && !documentCardsReady) throw new Error('cutover_model_configured');
   const storage = await openSqliteAdapter(database, {
     capabilities: { contextRead: true, contextRawRead: true, documentCards: documentCardsReady,
@@ -83,6 +84,12 @@ export async function openStorage(database, localAuthority, { model = null, embe
       };
     }
     let sweep;
+    const warmNow = () => ports.clock.monotonicMs();
+    const sweepStorage = {
+      uow: storage.uow, contextRead: storage.contextRead, warmNow, authorizeLexical: lexicalWarmup?.authorize,
+    };
+    const hasMemories = scope => async tx =>
+      (await storage.memories.exportPage(tx, scope, { cursor: null, limit: 1 })).items.length > 0;
     if (ports.embedV2) {
       const { owner, authorizeV2, sweep: cardSweep } = provider;
       const supportsCardVectors = cardSweep && storage.contextRead?.cardVectorsStoredForTarget && storage.contextRead.cardVector &&
@@ -110,10 +117,13 @@ export async function openStorage(database, localAuthority, { model = null, embe
       service.readContext = (...args) => withSource('read_memory_context', () => readContext(...args));
       if (supportsCardVectors) {
         sweep = createCardVectorSweep({ ...cardSweep.callbacks(target), scope: cardSweep.scope, target, cards: storage.documentCards,
-          uow: storage.uow, pause: storage.pause, authorize: authorizeV2, contextRead: storage.contextRead,
-          warmNow: () => clock.monotonicMs(),
+          ...sweepStorage, pause: storage.pause, authorize: authorizeV2, hasMemories: hasMemories(cardSweep.scope),
           embed: (texts, options) => withSource('sweep', () => embed(texts, options)) });
       }
+    }
+    if (!sweep && lexicalWarmup) {
+      const { scope, schedule } = lexicalWarmup;
+      sweep = createCardVectorSweep({ ...sweepStorage, scope, schedule, hasMemories: hasMemories(scope) });
     }
     return { service, storage, recall, sweep, async close() {
       await sweep?.close();

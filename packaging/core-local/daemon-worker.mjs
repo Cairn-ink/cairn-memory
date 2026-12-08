@@ -88,7 +88,7 @@ async function checkpointWal(database) {
 }
 
 function sharedStorage(authorize, database) {
-  let active = 0, becameIdle, checkpoint = Promise.resolve();
+  let active = 0, becameIdle, checkpoint = Promise.resolve(), reopening;
   const shared = {
     authorize,
     async enter() {
@@ -115,7 +115,22 @@ function sharedStorage(authorize, database) {
         await done;
       };
     },
+    afterForget() {
+      if (shared.runtime || reopening) return;
+      reopening = (async () => {
+        const release = await shared.enter();
+        try {
+          if (shared.runtime) return;
+          await authorize();
+          // The first tool call registered this opener. Reuse it only after
+          // the forget checkpoint has closed the old writer.
+          const runtime = await shared.open();
+          runtime.sweep?.afterReply();
+        } finally { await release(); }
+      })().catch(() => {}).finally(() => { reopening = undefined; });
+    },
     async close() {
+      await reopening;
       await checkpoint.catch(() => {});
       await closeRuntime();
     },

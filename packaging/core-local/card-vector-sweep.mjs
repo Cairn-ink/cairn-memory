@@ -19,8 +19,17 @@ const types = input.types.items.enum;
 const selections = input.intent.enum.flatMap(intent =>
   [types, ...types.map(type => [type])].map(types => ({ types, intent })));
 
+function scheduleWarmup(work, ms) {
+  const timer = new AbortController();
+  void delay(ms, undefined, { ref: false, signal: timer.signal }).then(work, error => {
+    if (!timer.signal.aborted) throw error;
+  });
+  return () => timer.abort();
+}
+
 export function createCardVectorSweep({ cards, uow, pause, scope, target, authorize, embed,
-  withState, now, wallTime, schedule, jitter, contextRead, warmNow = now, warmQuietMs = 1_500 }) {
+  withState, now, wallTime, schedule = scheduleWarmup, jitter, contextRead,
+  authorizeLexical, hasMemories, warmNow = now, warmQuietMs = 1_500 }) {
   const { owner, namespace } = scope;
   const readSet = { owner, namespaces: [namespace], accessGenerations: [0] };
   const shutdown = new AbortController();
@@ -29,25 +38,35 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
   let running;
   const warmEnabled = typeof schedule === 'function' && typeof warmNow === 'function' &&
     typeof contextRead?.prepareLexical === 'function' && typeof contextRead?.observeIndex === 'function' &&
-    typeof contextRead?.snapshotState === 'function' && typeof contextRead?.cardVector === 'function';
+    typeof contextRead?.snapshotState === 'function' && (!target || typeof contextRead?.cardVector === 'function');
   let warmSelection = 0;
   let warmWriteAfter = -Infinity;
   let warmQuietAfter = -Infinity;
   let cancelWarm;
   let warmController;
   let warming;
-  const unusedQuery = warmEnabled && new Float32Array(target.dimensions);
+  let hasCards;
+  let emptyCardQuery;
+  const read = work => uow.run(owner, { readOnly: true }, work);
+  const cardGenerations = () => read(tx => contextRead.snapshotState(tx, readSet, ['card']));
+  const containsCards = generations => generations.some(({ card }) => card !== 0);
 
   async function warmStep(signal) {
     const deadlineAtMs = warmNow() + warmStepMs;
     const writeDeadlineAtMs = warmNow() + warmWriteMs;
     const options = { signal, deadlineAtMs };
     const active = () => !signal.aborted && warmNow() < deadlineAtMs;
-    const read = work => uow.run(owner, { readOnly: true }, work);
-    const generations = await read(tx => contextRead.snapshotState(tx, readSet, ['card']));
+    if (!target) await authorizeLexical?.();
     if (signal.aborted) return;
-    // A namespace that has never stored a card has no card data to warm.
-    if (generations.every(({ card }) => card === 0)) {
+    const generations = await cardGenerations();
+    if (signal.aborted) return;
+    hasCards = containsCards(generations);
+    const warmVectors = target && hasCards;
+    if (target && !hasCards) await authorizeLexical?.();
+    if (signal.aborted) return;
+    // An untouched namespace can still hold migrated memories at the initial epoch.
+    if (!hasCards && generations.every(({ memory }) => memory === 1) && hasMemories &&
+        !await read(hasMemories)) {
       warmSelection = selections.length + 1;
       return;
     }
@@ -74,15 +93,23 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
           index = await observe();
           if (signal.aborted) return;
           if (!index.ready || index.cardPending) {
-            // The next sweep rechecks a checkpoint that could not advance.
-            if (!progressed) warmSelection = selections.length + 1;
+            if (!progressed) {
+              // Recheck a stalled checkpoint on the sweep cadence.
+              if (!target) return pendingDelay;
+              warmSelection = selections.length + 1;
+            }
             return;
           }
         }
         warmSelection++;
       }
+      if (warmSelection === selections.length && !warmVectors) {
+        warmSelection++;
+        return;
+      }
       if (!active()) return;
-      const result = await read(tx => contextRead.cardVector(tx, readSet, unusedQuery, target.model, 0, options));
+      emptyCardQuery ??= new Float32Array(target.dimensions);
+      const result = await read(tx => contextRead.cardVector(tx, readSet, emptyCardQuery, target.model, 0, options));
       // A finished scan can prove that some vectors are missing. The next
       // tick checks whether the snapshot has changed. A timed-out scan resumes.
       if (!signal.aborted && (result.coverage.complete || active())) warmSelection++;
@@ -94,7 +121,7 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
 
   function warmOnce() {
     warmController = new AbortController();
-    warming = warmStep(warmController.signal).then(() => warmDelay, () => warmStepMs).finally(() => {
+    warming = warmStep(warmController.signal).then(next => next ?? warmDelay, () => warmStepMs).finally(() => {
       warmController = undefined;
       warming = undefined;
     });
@@ -123,6 +150,8 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
     let nextDelay = pendingDelay;
 
     try {
+      // A card can arrive from another process between sweeps.
+      if (warmEnabled && hasCards !== true && !containsCards(await cardGenerations())) return idleDelay;
       await withState({ deadline: Math.min(deadline, now() + 25), signal }, async (state, save) => {
         admit();
         if (state.nextAt > wallTime()) {
@@ -234,9 +263,13 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
       return () => { foreground--; armWarm(); };
     },
     waitForWarmup() { return warming; },
-    afterReply(toolReply = true) {
+    afterReply(toolReply = true, memoryWrite = false) {
       warmQuietAfter = localClock.monotonicMs() + warmQuietMs;
-      if (toolReply) arm(initialDelay);
+      if (memoryWrite && (!target || hasCards === false)) {
+        warmSelection = 0;
+        armWarm();
+      }
+      if (toolReply && target) arm(initialDelay);
     },
     async close() {
       shutdown.abort();
