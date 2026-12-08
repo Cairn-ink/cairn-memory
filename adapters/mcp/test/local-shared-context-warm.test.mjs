@@ -206,10 +206,10 @@ test('daemon stop right after start, with a read waiting for the build, exits wi
   const a = w.forward(); a.release(); const descriptor = await w.connect(a);
   const pending = a.request('tools/call', { name: 'read_memory_context', arguments: daemonQuery }).catch(error => ({ error }));
   await new Promise(resolve => setTimeout(resolve, 300));
-  // One second is shorter than the build here and longer than one pass plus
-  // the close: a stop that waited for the build would report still_running.
+  // The product's default grace, which cutover also relies on. The release
+  // itself is pinned by the closing-connection test above.
   let stdout = '';
-  assert.equal(await runDaemonCommand(['stop', '--db', w.path], { root: join(w.root, 'run'), graceMs: 1000, write: text => { stdout += text; } }), 0);
+  assert.equal(await runDaemonCommand(['stop', '--db', w.path], { root: join(w.root, 'run'), write: text => { stdout += text; } }), 0);
   assert.deepEqual(JSON.parse(stdout), { stopped: 1, still_running: 0 });
   assert.equal(startAwareAlive(descriptor.owner), false);
   await pending;
