@@ -9,6 +9,10 @@ const privacy = new URL("../privacy/text.mjs", import.meta.resolve("@cairn-ink/c
 const edits = new Map([
   [privacy.href, ["if (cannotChangeComparisonSpelling(text, workLimit)) return [];",
     "if (!parityProbe.full && cannotChangeComparisonSpelling(text, workLimit)) return [];"]],
+  [new URL("../src/raw-facts.mjs", import.meta.url).href, [
+    "function plainSentenceDigest(content) {",
+    "function plainSentenceDigest(content) { if (parityProbe.full) return;",
+  ]],
   [new URL("../src/raw-read.mjs", import.meta.url).href, [
     "export function rawContentCandidate(policy, message, masked) {",
     "export function rawContentCandidate(policy, message, masked) { parityProbe.candidates++;",

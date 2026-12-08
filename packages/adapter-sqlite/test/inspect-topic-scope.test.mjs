@@ -27,10 +27,11 @@ const hooks = registerHooks({
     `) };
   },
 });
-const [{ createSqliteAdapter }, { openStorage }, { convertPlacement }, { scratch, seedFact, sha256 }, { coreDigest }] =
+const [{ createSqliteAdapter }, { openStorage }, { convertPlacement }, { scratch, seedFact, sha256 }, { coreDigest },
+  { archivedReceiptExcerpt }] =
   await Promise.all([
     import("../src/adapter.mjs"), import("../src/schema/open.mjs"), import("../src/migrate/placement.mjs"),
-    import("./storage-fixtures.mjs"), import("@cairn-ink/core"),
+    import("./storage-fixtures.mjs"), import("@cairn-ink/core"), import("../src/storage-values.mjs"),
   ]).finally(() => hooks.deregister());
 
 const scope = { owner: "owner", namespace: "personal\0" };
@@ -66,11 +67,11 @@ test("every migrated inspect item matches the full catalog in both marked states
     await adapter.raw.archive(tx, { ...session, scope, eventId: "archive", payloadDigest: sha256("archive") }, turns);
     for (const [i, turn] of turns.entries()) {
       const text = `Studio memory number ${i} records the inventory.`;
-      const receipt = { ...session, messageId: turn.id, role: turn.role, excerpt: turn.content, occurredAtMs: turn.occurredAtMs };
+      const receipt = { ...session, messageId: turn.id, role: turn.role, excerpt: archivedReceiptExcerpt(turn.content), occurredAtMs: turn.occurredAtMs };
       const created = await adapter.memories.insert(tx, scope, {
         text, textHash: "sha256:" + sha256(text.toLowerCase()), source, origin: "explicit",
         kind: "fact", confidence: 1, embedding: null,
-      }, i === 9 ? [] : [receipt], time + i);
+      }, [receipt], time + i);
       memories.push({ ...legacy, id: created.id, revision: BigInt(created.revision), deleted: 0n,
         currentness: "current", filing_status: "filed", updated_at: new Date(created.updatedAtMs).toISOString() });
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -81,7 +82,7 @@ test("every migrated inspect item matches the full catalog in both marked states
       const { session_hash_key } = db.prepare("SELECT session_hash_key FROM cairn_store").get();
       const group = { ...links[1], moc_id: topics[7].id, moc_revision: topics[7].revision };
       return convertPlacement(db, { rawPrivacy: null, memories, history: [], inspect: { evidence: [] },
-        placement: { topics, edges: [], sources: links.filter((_, i) => i !== 9), members: [...links, group],
+        placement: { topics, edges: [], sources: links, members: [...links, group],
           completed: [], conflicts: [], withheld: new Set() } }, session_hash_key);
     });
     await storage.port(tx, scope.owner, { write: true }, db => {
@@ -91,7 +92,7 @@ test("every migrated inspect item matches the full catalog in both marked states
         for (const row of rows) insert.run(...row);
       }
       const sourceCount = db.prepare("SELECT count(*) AS n FROM cairn_topic_sources").get().n;
-      assert.equal(sourceCount, memories.length - 1);
+      assert.equal(sourceCount, memories.length);
       assert.equal(db.prepare("PRAGMA foreign_key_check").get(), undefined);
     });
   });
@@ -118,6 +119,8 @@ test("every migrated inspect item matches the full catalog in both marked states
       probe.full = false;
     }
     assert.equal(actual[0].item.placements[0].title, marked ? null : topics[0].title);
+    assert.equal(actual[1].item.placements[0].title, marked ? null : topics[1].title);
+    assert.equal(actual[9].item.receipts.length, marked ? 0 : 1);
     assert.deepEqual(actual[1].item.placements.map(({ id }) => id), [topics[1].id, topics[7].id]);
   }
 });
