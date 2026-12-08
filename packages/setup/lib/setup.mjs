@@ -98,6 +98,9 @@ function execute(command, args, { input, timeout = 120000, discard = false, sign
   });
 }
 
+// The local route's Claude runner. Its input is the add-json entry for stdin; dropping it would send an empty stdin.
+export const localClaudeRunner = (run, env) => (args, input) => run(args, input, { env: localClientEnvironment(env) });
+
 function runClaude(args, input, options) {
   // Never forward child output: MCP details, configure errors and even plugin
   // lists can contain credentials. Never put a token in argv or the environment.
@@ -245,7 +248,7 @@ export async function main(argv, {
         write(t(selection.argv[0] === 'status' ? 'status_header' : 'installer_version', { version: installerVersion }));
     };
     if (!coordinated && !disableLocalMode) {
-      const runLocalClaude = args => run(args, undefined, { env: localClientEnvironment(env) });
+      const runLocalClaude = localClaudeRunner(run, env);
       const routed = await routeLocalMode(options, selection, { write, prompt, interactive, env, t, verbose,
         agreeCardEmbeddings: options.agreeCardEmbeddings,
         runClaude: runLocalClaude, nodeVersion, supportedNode, installerVersion: localInstallerVersion, platform, progress, beforeRouting, inspection });
