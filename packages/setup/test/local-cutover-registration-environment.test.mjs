@@ -251,6 +251,24 @@ test('Claude legacy route accepts the exists diagnostic only as the whole line',
   assert.equal(claude.calls.some(call => call.args[1] === 'remove' && !call.args.includes('--help')), false);
 });
 
+// JavaScript's multiline anchors also break lines at U+2028 and U+2029; stderr lines end only at LF.
+for (const separator of [' ', ' ']) {
+  const label = separator === ' ' ? 'U+2028' : 'U+2029';
+  for (const [name, env, options, key] of [
+    ['the exists diagnostic continued after a ' + label, environment, { existsSuffix: separator + ' (synthetic unrelated failure)' }, 'local_registration_environment'],
+    ['an echoed exists diagnostic between two ' + label, { CAIRN_SYNTHETIC_MARKER: separator + duplicateLine('user') + separator }, { unknownFailure: true }, 'local_registration_environment'],
+    ['an echoed session refusal between two ' + label, { CAIRN_SYNTHETIC_MARKER: separator + sessionRefusalLine + separator }, { unknownFailure: true }, 'local_registration_environment']]) {
+    test(`Claude legacy route does not take ${name} as a whole stderr line`, async t => {
+      const f = await claudeFixture(t, ({ previous, root }) => claudeEntry(root, previous, env));
+      const before = await f.bytes(), claude = fakeClaude(f.home, options), { write } = output();
+      await assert.rejects(registerClaude({ root: f.root, home: f.home, checkpoint: { previous: f.previous, desired: f.desired },
+        run: claude.run, write, t: translator('en') }), { key });
+      assert.equal(await f.bytes(), before);
+      assert.equal(claude.calls.some(call => call.args[1] === 'remove' && !call.args.includes('--help')), false);
+    });
+  }
+}
+
 test('Claude legacy route treats a session refusal as final even with exit 0, and names the keys if the entry changed', async t => {
   const f = await claudeFixture(t, ({ previous, root }) => claudeEntry(root, previous, environment));
   const claude = fakeClaude(f.home, { refusalWithWrite: true }), { write, lines } = output();
