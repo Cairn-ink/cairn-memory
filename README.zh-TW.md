@@ -116,7 +116,7 @@ Cairn.ink Memory 把 agent 學到的東西分成三層存放，就像一座石�
 | --- | --- | --- | --- |
 | **對話** | 講過的內容，以可搜尋的文字保存 | 自動存在你的電腦上（Linux 和 WSL；macOS 上的 Claude Code） | 送到 cairn.ink |
 | **記憶** | 值得留下的偏好、決定和事實，每筆都附 Source Receipt | 你或 agent 開口才存 | 從對話自動整理出來，也可以開口存 |
-| **卡片** | 把相關記憶整理在一起的主題頁，連成一張地圖 | 預設不會建立 | 你在 cairn.ink 上瀏覽的地圖 |
+| **卡片** | 用你存下的內容做成、可以搜尋的頁面 | 確認 0.7.3 升級後，會在你的電腦上用選出的已保存訊息建立卡片 | 把相關記憶整理成主題頁，連成你在 cairn.ink 上瀏覽的地圖 |
 
 在本機模式，查詢時會回傳記憶；背後的對話已經建好索引時，也會附上那些對話裡帶
 日期的片段，讓答案可以帶著依據一起回來。
@@ -150,20 +150,42 @@ Codex 的規則，以及外掛的隱私約定。
   放搜尋用的索引，同樣是明文。不會傳任何東西給 Cairn，也不需要 Cairn 帳號。
   安裝時會從 npm 下載引擎需要的套件。
 - **已保存的對話。** 在 Linux 和 WSL 上，本機模式會自動把你和 Claude Code、Codex 的對話文字存進
-  這個資料庫，上限 200 MB。在 macOS 上會存 Claude Code 的對話。保存不需要帳號、不需要金鑰，也不呼叫模型。要關掉，跑
+  這個資料庫，上限 200 MB。在 macOS 上會存 Claude Code 的對話。保存對話本身不需要帳號、不需要金鑰，也不呼叫模型。要關掉，跑
   `npx @cairn-ink/memory config --local-capture off`，或安裝時用
   `npx @cairn-ink/memory setup --local --no-capture`。
   `npx @cairn-ink/memory raw list` 會列出已保存的對話，不顯示內容。
   `npx @cairn-ink/memory raw delete <conversation-id>` 會先預覽要刪掉什麼，
   加上 `--yes` 才真的刪除。從那段對話存下來的記憶會留著，要另外叫它忘記。
 - **模型金鑰。** 保存對話不會呼叫模型，關鍵字搜尋、查看、修改、忘記也都不呼叫
-  模型。如果記憶 server 看得到 `OPENAI_API_KEY`，你的記憶和搜尋文字會送到 OpenAI
-  做語意搜尋，這些 embedding 請求每個執行中的 Cairn server 每天預估上限約 US$1。`recall_memory`
-  也會送出它挑選的文字，它呼叫模型的費用不算在這個估計裡。暫停或關閉保存，目前還
-  不會停止這些請求。已保存的對話只有在你用
-  `--raw-semantic` 選擇開啟、或自己設定 `--context-embedder` 時才會送出。要讓所有
-  資料都留在電腦上，請不要給 server 金鑰。`--no-context-semantic` 會關掉語意搜尋和
-  它的請求，但只要 server 看得到金鑰，agent 每次使用 `recall_memory` 仍會呼叫模型。
+  模型。沒有金鑰時，Cairn 不會傳任何資料給 OpenAI。
+
+  確認升級到新引擎之後，Cairn 只把 OpenAI 用來產生 embeddings，而且要同時有金鑰，
+  以及在有設定 `OPENAI_API_KEY` 的環境跑 `setup --local` 時記下的同意。兩者都有時，
+  你儲存記憶或更改記憶文字，Cairn 會送出記憶文字；`recall_memory` 只送出查詢文字。
+
+  卡片 embeddings（安裝程式 0.7.3 起）要另外同意才會開啟。一張本機卡片收錄從已保存
+  對話中選出的一則訊息的文字。Cairn 會送出標題（如果有）和內文開頭最多 4,000 個
+  UTF-16 單位，UTF-8 文字合計最多 8,176 位元組。Cairn 會遮蔽卡片文字和查詢裡疑似
+  機密的內容，但遮蔽是盡力而為。背景作業也可能送出你同意之前就已保存的訊息做成的卡片。
+  同意後，`find_memory_candidates` 和 `read_memory_context` 只有在搜尋能用上已存的
+  記憶或卡片向量時才送出查詢：每次搜尋最多一次，`find_memory_candidates` 的結果每往下
+  翻一頁最多再一次。記憶、卡片和查詢的請求共用每個執行中 Cairn server 的額度，每天
+  預估上限約 US$1。
+
+  有金鑰時，互動式的 `setup --local` 會問你是否同意，之後再跑也會問，直到你同意為止。
+  直接按 Enter 就會維持關閉。在腳本中可以用 `--agree-card-embeddings` 表示同意。非互動式
+  安裝會維持關閉。`setup --local` 不接受 `--yes`。同意後如果想停止傳送，請從工具的環境
+  移除 `OPENAI_API_KEY`，再重新啟動工具。這一版沒有保留金鑰、單獨撤回同意的開關；
+  移除金鑰後，同意紀錄仍會保留；用 `npx @cairn-ink/memory uninstall --local --purge-config`
+  解除安裝會刪掉這份紀錄。
+
+  確認升級之前，舊引擎（全新安裝一開始用的就是它）照舊運作：如果記憶 server 看得到
+  `OPENAI_API_KEY`，你的記憶和搜尋文字會送到 OpenAI 做語意搜尋，這些 embedding 請求
+  每個執行中的 Cairn server 每天預估上限約 US$1。`recall_memory` 也會送出它挑選的文字，
+  它呼叫模型的費用不算在這個估計裡。暫停或關閉保存，目前還不會停止這些請求。已保存的
+  對話只有在你用 `--raw-semantic` 選擇開啟、或自己設定 `--context-embedder` 時才會送出。
+  `--no-context-semantic` 會關掉語意搜尋和它的請求，但只要 server 看得到金鑰，agent
+  每次使用 `recall_memory` 仍會呼叫模型。要讓所有資料都留在電腦上，請不要給 server 金鑰。
   細節見[預設功能、成本與開關（英文）](docs/defaults.md)。
 - **雲端。** 對話文字和提問會在盡力遮蔽後送到 cairn.ink。Claude Code 外掛預設
   會傳不含內容的使用統計，可以關閉。Codex 的登入資訊存在未加密、只有你的
