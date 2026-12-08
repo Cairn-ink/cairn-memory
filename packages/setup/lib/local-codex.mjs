@@ -1,6 +1,6 @@
 import { lstat, mkdir, open, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { codexHome, inspectCodexServers, runCodex, snapshot, codexEnvironmentCause } from './codex.mjs';
+import { codexHome, inspectCodexServers, runCodex, snapshot, unchanged, codexEnvironmentCause } from './codex.mjs';
 import { sameVector, vectorArguments, boundedJSON, pidIsDead, localFilesystemError } from './local-descriptor.mjs';
 import { observedVector, environmentNames } from './local-claude.mjs';
 import { tomlString } from './output.mjs';
@@ -88,7 +88,7 @@ export async function registerCodex({ root, checkpoint, env = process.env, write
   const manual = () => { write(t('local_manual_codex')); write.literal(codexSnippet(root, desired)); };
   if (!(capable ?? await codexCapabilities(env))) { write(t('codex_mcp_required')); manual(); return 'manual'; }
   return withCodexLock(home, async onChild => {
-    await snapshot(join(home, 'config.toml'));
+    const before = await snapshot(join(home, 'config.toml'));
     if (allowCoreLocal) {
       const entries = await inspectCodexServers({ ...inspection, home, env, includeLaunchOptions: true });
       const current = entries.find(entry => entry.name === 'cairn-local');
@@ -108,9 +108,12 @@ export async function registerCodex({ root, checkpoint, env = process.env, write
         manual(); if (cause) write(t(cause)); throw new SetupError('codex_mcp_unverified');
       }
       if (current?.customEnvironment) {
-        if (sameVector(observedVector(root, current, false), desired)) return 'done';
+        if (current.enabled !== false && sameVector(observedVector(root, current, false), desired)) return 'done';
+        write.literal(codexSnippet(root, desired) + (current.enabled === false ? '\nenabled = true' : ''));
         throw new SetupError('local_registration_environment', 2, { client: 'Codex', names: environmentNames(current.environmentKeys ?? []) });
       }
+      // An edit after the inspection could add env that the add below would drop.
+      if (!unchanged(before, await snapshot(join(home, 'config.toml')))) throw new SetupError('codex_changed', 2);
     }
     const result = await runCodex(codexAddArguments(root, desired), { env: { ...env, CODEX_HOME: home }, onChild });
     let verified = false, environmentCause;

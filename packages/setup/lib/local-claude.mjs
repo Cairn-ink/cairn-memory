@@ -6,7 +6,7 @@ import { coreLocalEngineIdPattern } from './local-engine-generation.mjs';
 
 // Only the two named registrations are projected out. In particular, sibling
 // entries and all authentication fields are discarded, including on failure.
-// includeEnvironment keeps the entry's own env values in memory only, so the
+// includeEnvironment keeps cairn-local's own env values in memory only, so the
 // legacy route can re-add them through stdin; they are never written out.
 export async function readClaudeServers(home, { includeLaunchOptions = false, includeEnvironment = false } = {}) {
   let config;
@@ -23,7 +23,7 @@ export async function readClaudeServers(home, { includeLaunchOptions = false, in
     result[name] = entry && typeof entry === 'object' ? { type: entry.type, command: entry.command,
       args: Array.isArray(entry.args) && entry.args.every(arg => typeof arg === 'string') ? entry.args : null,
       ...((includeLaunchOptions || includeEnvironment) && { customEnvironment: entry.env != null && Object.keys(entry.env).length > 0 }),
-      ...(includeEnvironment && { environment: plainEnvironment(entry.env), environmentKeys: environmentKeys(entry.env) }) } : {};
+      ...(includeEnvironment && name === 'cairn-local' && { environment: plainEnvironment(entry.env), environmentKeys: environmentKeys(entry.env) }) } : {};
   }
   return result;
 }
@@ -53,15 +53,25 @@ export const claudeJsonArguments = ['mcp', 'add-json', '--scope', 'user', 'cairn
 export const claudeJsonEntry = (root, vector, environment) => JSON.stringify({ type: 'stdio', command: vector.node,
   args: vectorArguments(root, vector), env: environment });
 // Claude Code reads add-json from stdin only outside a Claude Code session (2.1.327+). Help alone cannot show
-// that, so a non-destructive probe sends the desired entry while cairn-local still exists: a working stdin path
-// answers "already exists" and changes nothing; any other answer means the entry cannot be re-added with its env.
-async function claudeJsonUsable(run, root, vector, environment) {
+// that, so a probe sends the desired entry while cairn-local still exists. Answers: 'usable' (the measured
+// "already exists in user config", nothing changed), 'written' (this Claude Code replaced the entry itself),
+// 'terminal' (inside a Claude Code session, or a Claude Code without the stdin form), 'manual' (anything else).
+// The probe's output is matched only, never printed.
+async function claudeJsonProbe(run, root, vector, environment) {
   const help = await run(['mcp', 'add-json', '--help']);
-  if (help.error || help.status !== 0 || !/\bor\s+-\s+to\s+read\s+it\s+from\s+stdin\b/u.test(help.stdout) ||
-      !/--scope/u.test(help.stdout)) return false;
+  if (help.error) return 'manual';
+  if (help.status !== 0 || !/--scope/u.test(help.stdout) || !/\bor\s+-\s+to\s+read\s+it\s+from\s+stdin\b/u.test(help.stdout)) return 'terminal';
   const probe = await run(claudeJsonArguments, claudeJsonEntry(root, vector, environment));
-  return !probe.error && probe.status !== 0 && /\balready exists\b/u.test((probe.stdout ?? '') + '\n' + (probe.stderr ?? ''));
+  if (probe.error) return 'manual';
+  if (probe.status === 0) return 'written';
+  const output = (probe.stdout ?? '') + '\n' + (probe.stderr ?? '');
+  if (/\balready exists in user config\b/u.test(output)) return 'usable';
+  if (/\binside a Claude Code session\b/u.test(output)) return 'terminal';
+  return 'manual';
 }
+// The values to set by hand in the cairn-local entry of ~/.claude.json, without its env.
+export const claudeEntryLines = (root, vector) => [`"command": ${JSON.stringify(vector.node)},`,
+  `"args": ${JSON.stringify(vectorArguments(root, vector))}`];
 export async function claudeCapabilities(run) {
   for (const [args, patterns] of [[['mcp', 'add', '--help'], [/--transport/u, /--scope/u]],
     [['mcp', 'remove', '--help'], [/--scope/u]]]) {
@@ -81,33 +91,72 @@ export async function registerClaude({ root, home, checkpoint, run, write, t, al
   if (entry && (!previous || !sameVector(observed, previous))) {
     manual(true); throw new SetupError('claude_mcp_drifted', 2);
   }
-  // The legacy route replaces the entry. Its own env goes back with it, or setup stops before removing anything.
-  const environment = entry?.customEnvironment ? entry.environment : undefined;
-  if (entry?.customEnvironment && !(environment && await claudeJsonUsable(run, root, desired, environment))) {
-    throw new SetupError('local_registration_environment', 2, { client: 'Claude Code', names: environmentNames(entry.environmentKeys) });
-  }
-  const add = vector => environment ? run(claudeJsonArguments, claudeJsonEntry(root, vector, environment)) : run(claudeAddArguments(root, vector));
-  const current = async () => (await readClaudeServers(home, { includeEnvironment: true }))['cairn-local'];
-  const registered = (found, vector) => sameVector(observedVector(root, found, allowCoreLocal), vector) &&
-    (!environment || sameEnvironment(found?.environment, environment));
+  if (entry?.customEnvironment) return replaceWithEnvironment({ root, home, run, write, t, manual, entry, previous, desired });
   if (entry) await detachClaude({ home, run });
-  const added = await add(desired);
+  const added = await run(claudeAddArguments(root, desired));
   if (added.error || added.status !== 0) {
     if (entry && previous) {
-      const restored = await add(previous);
-      if (restored.error || restored.status !== 0 || !registered(await current(), previous)) {
-        write.literal(claudeSnippet(root, previous));
-        if (environment) write(t('local_registration_environment_lost', { client: 'Claude Code', names: environmentNames(entry.environmentKeys) }));
-        throw new SetupError('claude_mcp_restore_failed');
+      const restored = await run(claudeAddArguments(root, previous));
+      if (restored.error || restored.status !== 0 || !sameVector(observedVector(root,
+        (await readClaudeServers(home))['cairn-local'], allowCoreLocal), previous)) {
+        write.literal(claudeSnippet(root, previous)); throw new SetupError('claude_mcp_restore_failed');
       }
     }
     manual(Boolean(entry)); throw new SetupError('claude_mcp_unverified');
   }
-  if (!registered(await current(), desired)) {
-    manual();
-    if (environment) write(t('local_registration_environment_lost', { client: 'Claude Code', names: environmentNames(entry.environmentKeys) }));
-    throw new SetupError('claude_mcp_unverified');
+  if (!sameVector(observedVector(root, (await readClaudeServers(home))['cairn-local'], allowCoreLocal), desired)) {
+    manual(); throw new SetupError('claude_mcp_unverified');
   }
+  return 'done';
+}
+// Legacy route, entry with its own env (and observed === previous). The entry goes back with the same env
+// through stdin, or setup stops before removing anything. Whenever the env's survival cannot be confirmed
+// afterwards, the key names are printed (never the values).
+async function replaceWithEnvironment({ root, home, run, write, t, manual, entry, previous, desired }) {
+  const params = { client: 'Claude Code', names: environmentNames(entry.environmentKeys) };
+  const environment = entry.environment;
+  const lost = () => write(t('local_registration_environment_lost', params));
+  // undefined: no cairn-local entry; null: the file could not be read.
+  const current = async () => {
+    try { return (await readClaudeServers(home, { includeEnvironment: true }))['cairn-local']; } catch { return null; }
+  };
+  const registered = async vector => {
+    const found = await current();
+    return Boolean(found) && sameVector(observedVector(root, found, false), vector) && sameEnvironment(found.environment, environment);
+  };
+  const refuseManual = () => {
+    for (const line of claudeEntryLines(root, desired)) write.literal(line);
+    throw new SetupError('local_registration_environment', 2, params);
+  };
+  if (!environment) refuseManual();
+  const probe = await claudeJsonProbe(run, root, desired, environment);
+  if (probe === 'written') {
+    if (await registered(desired)) return 'done';
+    manual(); lost(); throw new SetupError('claude_mcp_unverified');
+  }
+  if (probe === 'terminal') throw new SetupError('local_registration_environment_terminal', 2, params);
+  if (probe !== 'usable') refuseManual();
+  const add = vector => run(claudeJsonArguments, claudeJsonEntry(root, vector, environment));
+  const restore = async () => {
+    const restored = await add(previous);
+    if (restored.error || restored.status !== 0 || !await registered(previous)) {
+      write.literal(claudeSnippet(root, previous)); lost(); throw new SetupError('claude_mcp_restore_failed');
+    }
+  };
+  try { await detachClaude({ home, run }); }
+  catch (error) {
+    // A remove can delete the entry and still report a failure.
+    const found = await current();
+    if (found === undefined) await restore();
+    else if (!await registered(previous)) lost();
+    throw error;
+  }
+  const added = await add(desired);
+  if (added.error || added.status !== 0) {
+    await restore();
+    manual(true); throw new SetupError('claude_mcp_unverified');
+  }
+  if (!await registered(desired)) { manual(); lost(); throw new SetupError('claude_mcp_unverified'); }
   return 'done';
 }
 export async function detachClaude({ home, run }) {

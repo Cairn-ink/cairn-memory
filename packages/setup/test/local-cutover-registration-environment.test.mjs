@@ -1,13 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
-import { registerClaude, claudeJsonArguments } from '../lib/local-claude.mjs';
-import { registerCodex } from '../lib/local-codex.mjs';
+import { registerClaude, claudeJsonArguments, claudeEntryLines } from '../lib/local-claude.mjs';
+import { registerCodex, codexSnippet } from '../lib/local-codex.mjs';
 import { vectorArguments } from '../lib/local-descriptor.mjs';
 import { translator } from '../lib/messages.mjs';
+import { fixtureBinaryGuard } from './fixture-clients.mjs';
+import { engineCacheComplete, skipMissingEngineCache } from './engine-cache.mjs';
+import { localClaudeRunner } from '../lib/setup.mjs';
+import { claude as legacyClaude, installer, launch, legacyFixture, linux } from './local-cutover-fix-support.mjs';
 
 // The legacy repair route (`setup --local --client …`) replaces the cairn-local entry. An entry with its own
 // environment keeps it (Claude, through add-json on stdin) or setup stops before changing anything.
@@ -37,10 +42,16 @@ async function assertNoSecretFiles(directory, allowed) {
     assert.ok(noSecret(await readFile(path, 'latin1')), 'env value found in ' + path);
   }
 }
-const noSecretError = error => noSecret(JSON.stringify({ key: error.key, params: error.params, message: error.message }));
+const noSecretError = error => {
+  for (let current = error; current; current = current.cause) {
+    if (!noSecret(JSON.stringify({ key: current.key, params: current.params, message: current.message, stack: current.stack }))) return false;
+  }
+  return true;
+};
 
 // A model of the Claude Code CLI for the commands setup runs, writing ~/.claude.json like the real one.
-function fakeClaude(home, { stdinHelp = true, inSession = false, failAddJson = 0 } = {}) {
+function fakeClaude(home, { stdinHelp = true, inSession = false, failAddJson = 0, existsScope = 'user', overwrite = false,
+  removeFailsAfterDelete = false, corruptAfterAdd = false } = {}) {
   const calls = [];
   const path = join(home, '.claude.json');
   const read = async () => JSON.parse(await readFile(path, 'utf8'));
@@ -59,15 +70,19 @@ function fakeClaude(home, { stdinHelp = true, inSession = false, failAddJson = 0
     const config = await read();
     config.mcpServers ??= {};
     if (args[0] === 'mcp' && args[1] === 'add-json') {
-      if (inSession) return result(1, '', 'Reading the JSON from stdin is refused inside a Claude Code session.');
-      if (Object.hasOwn(config.mcpServers, 'cairn-local')) return result(1, '', 'MCP server cairn-local already exists in user config');
-      if (failAddJson > 0) { failAddJson--; return result(1, '', 'synthetic add-json failure'); }
+      // Failing answers echo the JSON they received, so a printed client output would leak the values.
+      if (inSession) return result(1, input, 'Reading the JSON from stdin is refused inside a Claude Code session. ' + input);
+      if (Object.hasOwn(config.mcpServers, 'cairn-local') && !overwrite) return result(1, input, `MCP server cairn-local already exists in ${existsScope} config ` + input);
+      if (failAddJson > 0) { failAddJson--; return result(1, input, 'synthetic add-json failure ' + input); }
       config.mcpServers['cairn-local'] = JSON.parse(input);
-      await save(config); return result(0, 'Added stdio MCP server cairn-local to user config');
+      await save(config);
+      if (corruptAfterAdd) await writeFile(path, '{ not json', { mode: 0o600 });
+      return result(0, 'Added stdio MCP server cairn-local to user config');
     }
     if (command === 'mcp remove --scope user cairn-local') {
       if (!Object.hasOwn(config.mcpServers, 'cairn-local')) return result(1, 'No MCP server named "cairn-local" in user scope');
-      delete config.mcpServers['cairn-local']; await save(config); return result(0);
+      delete config.mcpServers['cairn-local']; await save(config);
+      return removeFailsAfterDelete ? result(1, '', 'synthetic remove failure') : result(0);
     }
     if (args[0] === 'mcp' && args[1] === 'add') {
       const vector = args.slice(args.indexOf('--') + 1);
@@ -114,31 +129,72 @@ for (const [name, options] of [['inside a Claude Code session', { inSession: tru
     const before = await f.bytes(), claude = fakeClaude(f.home, options), { write, lines } = output();
     await assert.rejects(registerClaude({ root: f.root, home: f.home, checkpoint: { previous: f.previous, desired: f.desired },
       run: claude.run, write, t: translator('en') }), error => {
-      assert.equal(error.key, 'local_registration_environment'); assert.equal(error.code, 2);
+      assert.equal(error.key, 'local_registration_environment_terminal'); assert.equal(error.code, 2);
       assert.deepEqual(error.params, { client: 'Claude Code', names: 'CAIRN_SYNTHETIC_MARKER, CAIRN_SYNTHETIC_OTHER' });
       assert.ok(noSecretError(error));
       return true;
     });
+    assert.deepEqual(lines, []);
     assert.equal(await f.bytes(), before);
     assert.equal(claude.calls.some(call => call.args.join(' ') === 'mcp remove --scope user cairn-local'), false);
     assert.equal(claude.calls.some(call => call.args[1] === 'add' && !call.args.includes('--help')), false);
     if (options.stdinHelp === false) assert.equal(claude.calls.some(call => call.args[1] === 'add-json' && call.args.at(-1) === '-'), false);
     for (const call of claude.calls) assert.ok(noSecret(call.args.join(' ')));
     assert.ok(noSecret(lines.join('\n')));
-    const message = translator('en')('local_registration_environment', { client: 'Claude Code', names: 'CAIRN_SYNTHETIC_MARKER, CAIRN_SYNTHETIC_OTHER' });
-    assert.ok(noSecret(message) && message.includes('CAIRN_SYNTHETIC_MARKER'));
+    const message = translator('en')('local_registration_environment_terminal', { client: 'Claude Code', names: 'CAIRN_SYNTHETIC_MARKER, CAIRN_SYNTHETIC_OTHER' });
+    assert.ok(noSecret(message) && message.includes('CAIRN_SYNTHETIC_MARKER') && message.includes('outside Claude Code'));
     await assertNoSecretFiles(f.ws, [f.config]);
   });
 }
 
 test('Claude legacy route refuses an env it cannot copy, naming the keys only', async t => {
   const f = await claudeFixture(t, ({ previous, root }) => claudeEntry(root, previous, { CAIRN_SYNTHETIC_NUMBER: 7, CAIRN_SYNTHETIC_MARKER: SECRET_A }));
-  const before = await f.bytes(), claude = fakeClaude(f.home), { write } = output();
+  const before = await f.bytes(), claude = fakeClaude(f.home), { write, lines } = output();
   await assert.rejects(registerClaude({ root: f.root, home: f.home, checkpoint: { previous: f.previous, desired: f.desired },
     run: claude.run, write, t: translator('en') }), { key: 'local_registration_environment',
     params: { client: 'Claude Code', names: 'CAIRN_SYNTHETIC_MARKER, CAIRN_SYNTHETIC_NUMBER' } });
+  assert.deepEqual(lines, claudeEntryLines(f.root, f.desired));
   assert.equal(await f.bytes(), before);
   assert.equal(claude.calls.some(call => !call.args.includes('--help')), false);
+});
+
+test('Claude legacy route stops when the probe answers for another scope, showing the values to set', async t => {
+  const f = await claudeFixture(t, ({ previous, root }) => claudeEntry(root, previous, environment));
+  const before = await f.bytes(), claude = fakeClaude(f.home, { existsScope: 'local' }), { write, lines } = output();
+  await assert.rejects(registerClaude({ root: f.root, home: f.home, checkpoint: { previous: f.previous, desired: f.desired },
+    run: claude.run, write, t: translator('en') }), { key: 'local_registration_environment' });
+  assert.deepEqual(lines, claudeEntryLines(f.root, f.desired));
+  assert.equal(await f.bytes(), before);
+  assert.equal(claude.calls.some(call => call.args[1] === 'remove' && !call.args.includes('--help')), false);
+});
+
+test('Claude legacy route accepts a probe that replaced the entry itself only after reading it back', async t => {
+  const f = await claudeFixture(t, ({ previous, root }) => claudeEntry(root, previous, environment));
+  const claude = fakeClaude(f.home, { overwrite: true }), { write, lines } = output();
+  assert.equal(await registerClaude({ root: f.root, home: f.home, checkpoint: { previous: f.previous, desired: f.desired },
+    run: claude.run, write, t: translator('en') }), 'done');
+  assert.deepEqual((await claude.read()).mcpServers['cairn-local'], claudeEntry(f.root, f.desired, environment));
+  assert.deepEqual(claude.calls.filter(call => !call.args.includes('--help')).map(call => call.args.join(' ')), [claudeJsonArguments.join(' ')]);
+  assert.deepEqual(lines, []);
+});
+
+test('Claude legacy route puts the entry back with its env when remove deletes it and still fails', async t => {
+  const f = await claudeFixture(t, ({ previous, root }) => claudeEntry(root, previous, environment));
+  const claude = fakeClaude(f.home, { removeFailsAfterDelete: true }), { write, lines } = output();
+  await assert.rejects(registerClaude({ root: f.root, home: f.home, checkpoint: { previous: f.previous, desired: f.desired },
+    run: claude.run, write, t: translator('en') }), { key: 'claude_mcp_unverified' });
+  assert.deepEqual((await claude.read()).mcpServers['cairn-local'], claudeEntry(f.root, f.previous, environment));
+  assert.ok(noSecret(lines.join('\n')));
+});
+
+test('Claude legacy route names the env keys when the entry cannot be read back after add-json', async t => {
+  const f = await claudeFixture(t, ({ previous, root }) => claudeEntry(root, previous, environment));
+  const claude = fakeClaude(f.home, { corruptAfterAdd: true }), { write, lines } = output();
+  await assert.rejects(registerClaude({ root: f.root, home: f.home, checkpoint: { previous: f.previous, desired: f.desired },
+    run: claude.run, write, t: translator('en') }), { key: 'claude_mcp_unverified' });
+  const lost = translator('en')('local_registration_environment_lost', { client: 'Claude Code', names: 'CAIRN_SYNTHETIC_MARKER, CAIRN_SYNTHETIC_OTHER' });
+  assert.ok(lines.includes(lost), lines.join('\n'));
+  assert.ok(noSecret(lines.join('\n')));
 });
 
 test('Claude legacy route leaves an entry with env alone when it already runs the desired engine', async t => {
@@ -204,7 +260,7 @@ if (command === 'mcp list --json') {
   const table = text.slice(start);
   const value = key => { const m = table.match(new RegExp('^' + key + ' = (.+)$', 'm')); return m ? JSON.parse(m[1]) : undefined; };
   const env = value('env');
-  process.stdout.write(JSON.stringify([{ name: 'cairn-local', enabled: true, transport: { type: 'stdio', command: value('command'),
+  process.stdout.write(JSON.stringify([{ name: 'cairn-local', enabled: value('enabled') ?? true, transport: { type: 'stdio', command: value('command'),
     args: value('args'), env: env ?? null, env_vars: value('env_vars') ?? [], cwd: value('cwd') ?? null } }]));
   process.exit(0);
 }
@@ -249,8 +305,18 @@ test('Codex legacy route stops before writing over an entry with its own env, en
   });
   assert.equal(await f.bytes(), before);
   assert.deepEqual((await f.calls()).filter(args => args[1] === 'add' && !args.includes('--help')), []);
+  assert.deepEqual(lines, [codexSnippet(f.root, f.desired)]);
   assert.ok(noSecret(lines.join('\n')));
   await assertNoSecretFiles(f.ws, [f.config]);
+});
+
+test('Codex legacy route does not report a disabled entry with env as connected', async t => {
+  const f = await codexFixture(t, ({ desired, root }) => codexTable(root, desired, codexExtra + 'enabled = false\n'));
+  const before = await f.bytes(), { write, lines } = output();
+  await assert.rejects(codexRegister(f, write), { key: 'local_registration_environment' });
+  assert.deepEqual(lines, [codexSnippet(f.root, f.desired) + '\nenabled = true']);
+  assert.equal(await f.bytes(), before);
+  assert.deepEqual((await f.calls()).filter(args => args[1] === 'add' && !args.includes('--help')), []);
 });
 
 test('Codex legacy route leaves an entry with env alone when it already runs the desired engine', async t => {
@@ -297,8 +363,8 @@ const config = JSON.parse(readFileSync(path, 'utf8'));
 if (args[1] === 'add-json') {
   let input = ''; process.stdin.setEncoding('utf8');
   process.stdin.on('data', chunk => { input += chunk; }).on('end', () => {
-    if (options.inSession) { process.stderr.write('Reading the JSON from stdin is refused inside a Claude Code session.'); process.exit(1); }
-    if (config.mcpServers['cairn-local']) { process.stderr.write('MCP server cairn-local already exists in user config'); process.exit(1); }
+    if (options.inSession) { process.stdout.write(input); process.stderr.write('Reading the JSON from stdin is refused inside a Claude Code session. ' + input); process.exit(1); }
+    if (config.mcpServers['cairn-local']) { process.stdout.write(input); process.stderr.write('MCP server cairn-local already exists in user config ' + input); process.exit(1); }
     config.mcpServers['cairn-local'] = JSON.parse(input); writeFileSync(path, JSON.stringify(config), { mode: 0o600 }); process.exit(0);
   });
 } else if (command === 'mcp remove --scope user cairn-local') {
@@ -332,7 +398,7 @@ for (const inSession of [false, true]) {
     const entry = JSON.parse(await f.bytes()).mcpServers['cairn-local'];
     if (inSession) {
       assert.equal(code, 2, stdout + stderr);
-      assert.match(stderr, /has its own environment settings \(CAIRN_SYNTHETIC_MARKER, CAIRN_SYNTHETIC_OTHER\)/u);
+      assert.match(stderr, /has its own environment settings \(CAIRN_SYNTHETIC_MARKER, CAIRN_SYNTHETIC_OTHER\)\. Setup can keep them only when it runs from a terminal outside Claude Code/u);
       assert.deepEqual(entry, claudeEntry(f.root, f.previous, environment));
     } else {
       assert.equal(code, 0, stdout + stderr); assert.match(stdout, /^done$/mu);
@@ -340,5 +406,67 @@ for (const inSession of [false, true]) {
     }
     assert.ok(noSecret(stdout + stderr), stdout + stderr);
     await assertNoSecretFiles(f.ws, [f.config]);
+  });
+}
+
+// The public entry: `npx … setup --local --client claude` through bin/memory.mjs and setup's own runner, with a
+// spawned claude that reads and validates stdin before anything else (empty stdin is invalid JSON there).
+const addJsonPreamble = optionsPath => `
+const __edArgs = process.argv.slice(2);
+if (__edArgs[0] === 'mcp' && __edArgs[1] === 'add-json') {
+  const __edOptions = JSON.parse(readFileSync(${JSON.stringify(optionsPath)}, 'utf8'));
+  appendFileSync(process.env.FAKE_CALLS, JSON.stringify({ args: __edArgs }) + '\\n');
+  if (__edArgs.at(-1) === '--help') { writeSync(1, 'Add an MCP server with a JSON string, or - to\\nread it from stdin\\n  -s, --scope <scope>\\n'); process.exit(0); }
+  const __edInput = readFileSync(0, 'utf8');
+  if (__edOptions.inSession) { writeSync(1, __edInput); writeSync(2, 'Reading the JSON from stdin is refused inside a Claude Code session. ' + __edInput + '\\n'); process.exit(1); }
+  let __edEntry;
+  try { __edEntry = JSON.parse(__edInput); } catch { writeSync(2, 'Invalid configuration\\n'); process.exit(1); }
+  const __edPath = join(process.env.HOME, '.claude.json'), __edConfig = JSON.parse(readFileSync(__edPath, 'utf8'));
+  if (Object.hasOwn(__edConfig.mcpServers ?? {}, 'cairn-local')) { writeSync(1, __edInput); writeSync(2, 'MCP server cairn-local already exists in user config ' + __edInput + '\\n'); process.exit(1); }
+  (__edConfig.mcpServers ??= {})['cairn-local'] = __edEntry;
+  writeFileSync(__edPath, JSON.stringify(__edConfig), { mode: 0o600 });
+  writeSync(1, 'Added stdio MCP server cairn-local to user config\\n'); process.exit(0);
+}
+`;
+test('the local route hands the add-json entry to the Claude runner as stdin', async () => {
+  const seen = [];
+  const run = localClaudeRunner(async (args, input, options) => { seen.push({ args, input, options }); return { status: 0 }; }, { PATH: '/synthetic/bin', HOME: '/synthetic/home' });
+  await run(claudeJsonArguments, '{"synthetic":true}');
+  assert.deepEqual(seen.map(call => [call.args, call.input]), [[claudeJsonArguments, '{"synthetic":true}']]);
+  assert.equal(typeof seen[0].options.env, 'object');
+});
+
+for (const inSession of [false, true]) {
+  test(`setup --local --client claude through the public entry ${inSession ? 'stops inside a Claude Code session' : 'keeps the entry env'}`, linux, async t => {
+    const cache = process.env.CAIRN_SETUP_NPM_CACHE;
+    if (!engineCacheComplete(cache)) { skipMissingEngineCache(t, 'Repair setup installs the bundled engine from a primed offline CAIRN_SETUP_NPM_CACHE.'); return; }
+    const f = await legacyFixture(t);
+    f.env.CAIRN_SETUP_NPM_CACHE = cache;
+    const original = legacyClaude(f), config = join(f.home, '.claude.json'), calls = join(f.parent, 'claude-calls.jsonl');
+    writeFileSync(config, JSON.stringify({ mcpServers: { 'cairn-local': { ...original, env: environment } } }), { mode: 0o600 });
+    const options = join(f.parent, 'add-json-options.json');
+    writeFileSync(options, JSON.stringify({ inSession }));
+    writeFileSync(join(f.env.PATH, 'claude'), `#!${process.execPath}\n${fixtureBinaryGuard(f.parent)}` +
+      `process.env.FAKE_STATE = ${JSON.stringify(join(f.parent, 'claude-state.json'))};\n` +
+      `process.env.FAKE_CALLS = ${JSON.stringify(calls)};\n` +
+      addJsonPreamble(options) + readFileSync(new URL('./fake-claude.mjs', import.meta.url), 'utf8'), { mode: 0o755 });
+    const result = launch(f, installer, ['setup', '--local', '--client', 'claude', '--no-capture', '--lang', 'en']);
+    const text = result.stdout + result.stderr, entry = legacyClaude(f);
+    const recorded = readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line).args.join(' '));
+    if (inSession) {
+      assert.equal(result.status, 2, text);
+      assert.ok(text.replace(/\s+/gu, ' ').includes(translator('en')('local_registration_environment_terminal',
+        { client: 'Claude Code', names: 'CAIRN_SYNTHETIC_MARKER, CAIRN_SYNTHETIC_OTHER' })), text);
+      assert.deepEqual(entry, { ...original, env: environment });
+      assert.equal(recorded.includes('mcp remove --scope user cairn-local'), false);
+    } else {
+      assert.equal(result.status, 0, text);
+      assert.deepEqual(entry.env, environment);
+      assert.notDeepEqual(entry.args, original.args);
+      assert.ok(recorded.filter(line => line === claudeJsonArguments.join(' ')).length === 2, recorded.join('\n'));
+    }
+    assert.ok(noSecret(text), text);
+    for (const line of recorded) assert.ok(noSecret(line));
+    await assertNoSecretFiles(f.parent, [config]);
   });
 }
