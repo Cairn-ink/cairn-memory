@@ -133,7 +133,7 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
         const visible = visibility(db, selection, {});
         /** @type {Map<string, Conversation>} */
         const conversations = new Map();
-        /** @type {Map<Conversation, {check: MaskCheck, rows: RawRow[]}>} */
+        /** @type {Map<Conversation, {checks: MaskCheck[], rows: RawRow[]}>} */
         const pending = new Map();
         const encodeText = new TextEncoder();
         /** @type {Map<unknown, Map<unknown, string>>} */
@@ -165,20 +165,30 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
           summary.byteCount += encodeText.encode(message.content).length;
           if (!summary.hidden) continue;
           const deferred = pending.get(summary);
-          if (deferred) {
+          // A writable transaction can change its own facts during masking.
+          if (deferred && tx.readOnly) {
             deferred.rows.push(row);
             continue;
           }
           const candidate = visible(row);
-          if (candidate === true) summary.hidden = false;
-          else if (candidate) pending.set(summary, { check: candidate, rows: [] });
+          if (candidate === true) {
+            summary.hidden = false;
+            pending.delete(summary);
+          } else if (candidate) {
+            if (deferred) deferred.checks.push(candidate);
+            else pending.set(summary, { checks: [candidate], rows: [] });
+          }
         }
         return { summaries: [...conversations.values()], pending };
       });
       let needsFallback = false;
-      for (const [summary, { check, rows }] of pending) {
-        if (await check() === "clear") summary.hidden = false;
-        else if (rows.length) needsFallback = true;
+      for (const [summary, { checks, rows }] of pending) {
+        for (const check of checks) {
+          if (await check() !== "clear") continue;
+          summary.hidden = false;
+          break;
+        }
+        if (summary.hidden && rows.length) needsFallback = true;
       }
       if (needsFallback) {
         // The first eligible row usually proves visibility. Continue in the

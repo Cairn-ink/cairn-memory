@@ -31,7 +31,7 @@ const hooks = registerHooks({
     return { ...loaded, source: 'const parityProbe = globalThis[Symbol.for("cairn.test.sqlite-masked-verdicts")];\n' + source };
   },
 });
-const [{ createSqliteAdapter }, { openStorage }, { scratch, seedFact, sha256 }, { coreDigest }, { buildDocumentCard },
+const [{ createSqliteAdapter }, { openStorage }, { scratch, seedFact, sha256 }, { coreDigest, factIncarnationBody }, { buildDocumentCard },
   { archivedReceiptExcerpt }] =
   await Promise.all([
     import("../src/adapter.mjs"), import("../src/schema/open.mjs"), import("./storage-fixtures.mjs"),
@@ -170,4 +170,17 @@ test("seeded Raw, receipt, card and amendment decisions agree with full comparis
       probe.originalOnly = false;
     }
   }
+
+  // A caller can write within this transaction while masking is pending.
+  // The conversation read captures its suppression evidence at invocation.
+  const target = initial.find(row => row.sessionId === "studio-0");
+  const fact = { ...scope, actionId: "retire-inventory", kind: "text", origin: "edit", mode: "exact",
+    text: { digests: await Promise.all(groups[0].slice(1).map(text => coreDigest(text))) } };
+  await write(async tx => {
+    const pending = adapter.raw.conversations(tx, scope, target.id);
+    await adapter.suppressions.writeFact(tx, fact, sha256(factIncarnationBody(fact)));
+    assert.equal((await pending)[0].hidden, false);
+    assert.equal((await adapter.raw.conversations(tx, scope, target.id))[0].hidden, true);
+  });
+
 });
