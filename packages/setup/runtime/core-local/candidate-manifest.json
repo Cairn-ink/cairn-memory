@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-4c3d56b920824de2355997a0f8e7d5f0038f4387e11b4f0e3a09d830624b6bf2",
+  "engineId": "core-local-v1-ebb754d1f99eaa41e48ac79e6c55695bf05bbc625b6623a9b837be35ce645d1f",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3040591,
-    "sha256": "c855f44cc8f87c7cb0bb82867b1413e50dad425ee990e21db8dbb9affbf80f0c"
+    "bytes": 3040590,
+    "sha256": "1c17ed40d65dcfe956cfe833a9210812d5076b14b61d53d2fb4f8af08c79c522"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -73,7 +73,7 @@
     "packages/adapter-sqlite/src/raw-facts.mjs": "037b8216b16fb9c3f1dbfd16fee125780bbdd7dc448b5c8389255cccebc6a746",
     "packages/adapter-sqlite/src/raw-lineage.mjs": "29341b4b45e95cfc6d1c8d5ce7a8c1c326081a3033551214a31fd6fa78a9648f",
     "packages/adapter-sqlite/src/raw-purge.mjs": "bca8f3721cfc01ae99c8ad328e14fce5bc144f2bbdeb25f11013bcdb6ab4f1fc",
-    "packages/adapter-sqlite/src/raw-read.mjs": "cd859807073c9a2d93dc6c637fd027e8dbe0e5445cc626fbeb6bd722b1042716",
+    "packages/adapter-sqlite/src/raw-read.mjs": "34d1f54bb06b66308bc2badd46ffa75f31c0625cb4a5e832ce782a3d5d478766",
     "packages/adapter-sqlite/src/raw-rows.mjs": "997b0244902246a4d77499e738c7b9435ad49f2fe4545ae49003b8162bd59583",
     "packages/adapter-sqlite/src/raw.mjs": "ac8f229b0ce606c593f6c38ab2fcc818a9894779087b3d26b6d100038e513802",
     "packages/adapter-sqlite/src/receipt-identity.mjs": "492cff1bd0349d643fc4c9cb7936aa83e41b37c4cbea5af39874355ee4ed297b",
