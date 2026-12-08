@@ -474,6 +474,19 @@ export const scenarios = {
     assert.deepEqual(await f.run(), { status: "failed", code: "model_timeout" });
     assert.equal(f.finish.mock.callCount(), 1);
     assert.equal(f.archive.mock.callCount(), 1);
+    assertAbandoned(f, "model_timeout", true);
+    await f.assertStored([]);
+  },
+  "closes the capture when the fallback fails with an error that will not pass": async (t, storage) => {
+    const { archive } = storage.raw;
+    const f = fixture(t, storage);
+    await f.admit();
+    f.archive.mock.mockImplementation(async (...args) => {
+      await archive(...args);
+      throw new CoreError("suppressed");
+    });
+    assert.deepEqual(await f.run(), { status: "failed", code: "model_timeout" });
+    assert.equal(f.archive.mock.callCount(), 1);
     assertAbandoned(f, "model_timeout");
     await f.assertStored([]);
   },

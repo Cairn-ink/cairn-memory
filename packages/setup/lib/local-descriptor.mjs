@@ -281,7 +281,9 @@ export async function deletionPath(root, name, { purge = false, databasePath, re
   const path = join(root, name);
   if (databasePath && inside(path, await canonicalPath(databasePath))) throw recovery(root);
   if (name.startsWith('engine/')) await ownedDirectory(join(root, 'engine'), { key: 'local_recovery_required' });
-  try { const stat = await lstat(path); if (stat.isSymbolicLink()) throw recovery(root);
+  try { const stat = await lstat(path);
+    // Purge may unlink a symlinked provenance sidecar: removal never follows the link.
+    if (stat.isSymbolicLink() && !(purge && name === legacyProvenanceFile)) throw recovery(root);
     if (stat.isDirectory()) await ownedDirectory(path, { key: 'local_recovery_required' });
     if (name.startsWith('engine/')) await ownedDirectory(join(path, 'app'), { missing: true, key: 'local_recovery_required' });
     if (name === 'engine') await ownedLocalTree(root);
@@ -321,7 +323,10 @@ export async function withLocalLock(root, work, { cutover = false } = {}) {
       catch (error) { throw localFilesystemError(error, 'local_root_invalid'); }
     };
     await updateChild(null); locks.set(root, file); return await work(updateChild);
-  } catch (error) { throw localFilesystemError(error, 'local_root_invalid');
+  } catch (error) {
+    const refusal = localFilesystemError(error, 'local_root_invalid');
+    if (cutover && refusal !== error) refusal.cause = error;
+    throw refusal;
   } finally {
     locks.delete(root);
     try { await file.close(); await rm(await deletionPath(root, '.setup.lock')); }

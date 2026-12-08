@@ -5,9 +5,11 @@ import { forgetPassageMatcher } from "../../core/src/privacy/legacy-passages.mjs
 import { passageWithholding, requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
 import { redactDocumentText } from "../../core/src/routing/redaction.mjs";
 import { prepareMessageContent } from "../../core/src/service/capture.mjs";
+import { originalRaw, visibleRawCorrectionBatch } from "../../core/src/service/raw-correction-verdict.mjs";
 import { decodePayload, encodePayload } from "./cursor.mjs";
 import { purgeDeletedDocumentSources } from "./document-cards.mjs";
 import { addKeyedDigest, validateFact } from "./privacy.mjs";
+import { readMemoryCorrectionHistory } from "./raw-corrections.mjs";
 import { invalidateRationaleSources } from "./rationale.mjs";
 import { denyForgottenSource, hasForgottenSource, receiptAddressKey } from "./receipt-read-safety.mjs";
 import { withinWindow } from "./retrieval-window.mjs";
@@ -17,7 +19,8 @@ import { admissionScope, copyCaptureMessages, copyReadScope, guardCaptureScope, 
   writeNamespace } from "./validation.mjs";
 
 /** @import { FactMatchPolicy, FactMatchRow, StoredFact, TextDigest, TextFact } from "@cairn-ink/core" */
-/** @import { CaptureKey, CaptureMessage, DocumentCardSourceMessage, FingerprintKeyProvider, ItemRef, Namespace, RawSegment, RawSourceTuple, RetrievalScope, Scope, StorageAdapter, Tx } from "@cairn-ink/core/ports" */
+/** @import { CaptureKey, CaptureMessage, DocumentCardSourceMessage, FingerprintKeyProvider, ItemRef, Namespace, RawAppliedRef,
+ * RawSegment, RawSourceTuple, RetrievalScope, Scope, StorageAdapter, Tx, VisibleRawCorrection } from "@cairn-ink/core/ports" */
 /** @import { IssuedRun, State } from "./unit-of-work.mjs" */
 /** @typedef {Omit<RawSegment, "score">} RawEntry */
 /** @typedef {Pick<RawEntry, "client" | "sessionId">} Session */
@@ -187,9 +190,10 @@ function publicSegment(segment) {
  * @param {boolean} [rationaleEdges]
  * @param {boolean} [documentCards]
  * @param {ReturnType<typeof import("./document-cards.mjs").createCardEmbeddingEraser>} [eraseDeniedVectors]
+ * @param {boolean} [rawCorrections]
  */
 export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSessionKey,
-  rationaleEdges = false, documentCards = false, eraseDeniedVectors) {
+  rationaleEdges = false, documentCards = false, eraseDeniedVectors, rawCorrections = false) {
   const cursorBinding = crypto.randomUUID();
   const policy = { hashSessionKey, rowShingles: false };
   let rawKeyConflict = 0;
@@ -461,6 +465,31 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     return rows;
   }
 
+  /** @param {State} state @param {Scope["owner"]} owner @param {readonly RawEntry[]} rows */
+  async function appliedRows(state, owner, rows) {
+    if (!rawCorrections) return rows.map(originalRaw);
+    /** @type {Map<Namespace, RawEntry[]>} */
+    const groups = new Map();
+    for (const row of rows) {
+      if (state.receiptDenials.has(receiptAddressKey(row.ref.namespace, row))) continue;
+      let group = groups.get(row.ref.namespace);
+      if (!group) groups.set(row.ref.namespace, group = []);
+      group.push(row);
+    }
+    /** @type {VisibleRawCorrection[]} */
+    const result = [];
+    for (const [namespace, group] of groups) {
+      const scope = { owner, namespace };
+      const withholds = rawWithholds(scope, scopedFacts(state, scope));
+      const visible = await visibleRawCorrectionBatch(group, addresses => readMemoryCorrectionHistory(state, scope, addresses),
+        async row => !await withholds(row));
+      for (const row of visible) {
+        result.push({ ...row, witness: await sha256Hex(JSON.stringify([row.original.content, row.steps.length])) });
+      }
+    }
+    return result;
+  }
+
   /** @param {State} state @param {Scope} scope @param {Session & {messageId: string}} receipt */
   async function findVisibleSource(state, scope, receipt) {
     const id = rawId(scope, receipt, receipt.messageId);
@@ -551,6 +580,15 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     }
     if (!rawRows.size) return [];
     return visibleRows({ ...state, rawRows }, selection);
+  }
+
+  /** @param {State} state @param {RetrievalScope} selection @param {readonly RawAppliedRef[]} refs @param {boolean} corrections */
+  async function readVisibleRawApplied(state, selection, refs, corrections) {
+    const selected = selection.namespaces.flatMap(namespace =>
+      refs.map(ref => ({ type: /** @type {const} */ ("raw"), namespace, id: typeof ref === "string"
+        ? ref : rawId({ owner: selection.owner, namespace }, ref, ref.messageId) })));
+    const rows = await visibleRawRows(state, selection, selected);
+    return corrections ? appliedRows(state, selection.owner, rows) : rows.map(originalRaw);
   }
 
   /** @param {RawSourceTuple} row */
@@ -799,15 +837,21 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
         const terms = tokenizeT1(query);
         const coverage = { complete: true };
         if (terms.length === 0) return { segments: [], coverage };
-        const rows = await visibleRows(getState(), selection);
-        const documents = rows.map((row) => ({ ...row, text: row.content }));
+        const snapshot = getState();
+        const rows = await visibleRows(snapshot, selection);
+        const projections = await appliedRows(snapshot, selection.owner, rows);
+        const documents = projections.map(({ original, text }) => ({ ...original, content: text, text }));
+        const witnesses = rawCorrections ? new Map(projections.flatMap(({ original, witness }) =>
+          witness === undefined ? [] : [[original.ref.id, witness]])) : undefined;
         if (offset !== undefined) {
           const pool = rankLexical(documents, terms, RAW_FIND_DEPTH).map(publicSegment);
-          const members = rows.map(({ ref }) => ref.id).sort();
-          const state = await sha256Hex(JSON.stringify([members, pool]));
-          return { segments: pool.slice(offset, offset + limit), coverage, page: { state, hasMore: offset + limit < pool.length } };
+          const members = documents.map(({ ref }) => ref.id).sort();
+          const state = await sha256Hex(JSON.stringify(witnesses ? [members, pool, pool.map(({ ref }) => witnesses.get(ref.id))]
+            : [members, pool]));
+          return { segments: pool.slice(offset, offset + limit), coverage, ...(witnesses && { witnesses }),
+            page: { state, hasMore: offset + limit < pool.length } };
         }
-        return { segments: rankLexical(documents, terms, limit).map(publicSegment), coverage };
+        return { segments: rankLexical(documents, terms, limit).map(publicSegment), coverage, ...(witnesses && { witnesses }) };
       });
     },
     async listRaw(tx, scope, page) {
@@ -954,7 +998,8 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     }));
   }
 
-  return { raw, denyForgottenTextSources, cardSourceForgotten, findVisibleSource, visibleRawRows, captureProofs, hasRawFence, lineageFenced, sourceWithholding, sourceLineageVisible,
+  return { raw, denyForgottenTextSources, cardSourceForgotten, findVisibleSource, visibleRawRows, appliedRows, readVisibleRawApplied,
+    captureProofs, hasRawFence, lineageFenced, sourceWithholding, sourceLineageVisible,
     amendmentSource, receiptSourcesVisible, seedClientlessRaw,
     counters: () => ({ rawKeyConflict, rawArchiveRefused }) };
 }

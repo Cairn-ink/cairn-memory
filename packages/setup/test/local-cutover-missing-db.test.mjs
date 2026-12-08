@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmod, cp, lstat, mkdir, readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import setupPackage from '../package.json' with { type: 'json' };
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openMemoryCore } from '../../../core/index.mjs';
@@ -42,7 +43,7 @@ for (const [label, relativePath] of [['missing parent', 'external/store.sqlite']
     await stageEngineForReuse(fixture.root);
     assert.match(operator(fixture, [...setup, '--no-capture']), /Local memory setup complete/u);
     const descriptor = await readDescriptor(fixture.root);
-    assert.equal(descriptor.installerVersion, '0.7.0');
+    assert.equal(descriptor.installerVersion, setupPackage.version);
     assert.deepEqual({ ...descriptor.database }, { path: fixture.database, external: true });
     await assert.rejects(lstat(join(fixture.parent, 'external')), { code: 'ENOENT' });
 
@@ -99,7 +100,7 @@ async function reinstallWithoutCapture(fixture, options = []) {
 }
 
 async function installWithoutCaptureReceipt(t) {
-  const fixture = await unopenedInstall(t, '0.7.0');
+  const fixture = await unopenedInstall(t, setupPackage.version);
   await unlink(join(fixture.root, 'capture-settings.json'));
   return fixture;
 }
@@ -114,8 +115,12 @@ for (const [label, bytes, mode] of [['invalid JSON', '{', 0o600], ['unsafe mode'
     operator(fixture, ['uninstall', '--local', '--yes', '--purge-config']);
 
     await reinstallWithoutCapture(fixture);
-    assert.match(operator(fixture, setup), /Local memory setup complete/u);
     await assert.rejects(lstat(sidecar), { code: 'ENOENT' });
+    assert.match(operator(fixture, setup), /Local memory setup complete/u);
+    const { createdAt, ownerId, database } = await readDescriptor(fixture.root);
+    assert.deepEqual(JSON.parse(await readFile(sidecar, 'utf8')), {
+      installerVersion: setupPackage.version, createdAt, ownerId, databasePath: database.path,
+    });
   });
 }
 
@@ -130,6 +135,11 @@ test('purge removes a foreign sidecar and an older leftover does not route repai
   await assert.rejects(lstat(sidecar), { code: 'ENOENT' });
 
   await reinstallWithoutCapture(fixture, ['--db', database.path]);
+  await withLocalLock(fixture.root, async () => {
+    const descriptor = await readDescriptor(fixture.root);
+    descriptor.installerVersion = '0.6.10';
+    await writeDescriptor(fixture.root, descriptor);
+  });
   // Simulate a valid foreign marker that survived an older purge.
   await writeFile(sidecar, foreign, { mode: 0o600 });
   const core = openMemoryCore({ path: database.path, raw: false });
@@ -143,7 +153,7 @@ async function stageEngineForReuse(root) {
   const runtime = new URL('../runtime/engine/', import.meta.url);
   const manifestBytes = await readFile(new URL('manifest.json', runtime));
   const { package: engine } = JSON.parse(manifestBytes);
-  const id = engineIdFor('0.7.0', manifestBytes);
+  const id = engineIdFor(setupPackage.version, manifestBytes);
   const modules = join(root, 'engine', id, 'app', 'node_modules');
   await mkdir(modules, { recursive: true, mode: 0o700 });
   const archive = fileURLToPath(new URL(`${engine.name}-${engine.version}.tgz`, runtime));
@@ -197,7 +207,7 @@ for (const version of ['0.6.11', '0.6.12']) {
       assert.match(operator(fixture, setup), /Local memory setup complete/u);
       const descriptor = await readDescriptor(fixture.root);
       assert.equal(descriptor.state, 'installed');
-      assert.equal(descriptor.installerVersion, '0.7.0');
+      assert.equal(descriptor.installerVersion, setupPackage.version);
       assert.equal(descriptor.engine.id, engineId);
       assert.equal(descriptor.database.path, fixture.database);
       assert.equal((await captureSettings(fixture.root)).clients.claude.enabled, false);
