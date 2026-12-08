@@ -53,21 +53,22 @@ export const claudeJsonArguments = ['mcp', 'add-json', '--scope', 'user', 'cairn
 export const claudeJsonEntry = (root, vector, environment) => JSON.stringify({ type: 'stdio', command: vector.node,
   args: vectorArguments(root, vector), env: environment });
 // Claude Code reads add-json from stdin only outside a Claude Code session (2.1.327+). Help alone cannot show
-// that, so a probe sends the desired entry while cairn-local still exists. Answers: 'usable' (exit 1 with the
-// measured "already exists in user config" diagnostic as its own line), 'written' (exit 0: this Claude Code
-// replaced the entry itself), 'terminal' (inside a Claude Code session, or a Claude Code without the stdin
-// form; checked first, so a refusal always stops), 'manual' (anything else). The caller re-reads the entry
-// after every probe. The probe's output is matched only, never printed.
+// that, so a probe sends the desired entry while cairn-local still exists. Answers: 'terminal' (inside a
+// Claude Code session, whatever the exit code, or a Claude Code without the stdin form), 'usable' (exit 1 with
+// the duplicate diagnostic), 'written' (exit 0: this Claude Code replaced the entry itself), 'manual' (anything
+// else). Both diagnostics are matched as whole stderr lines, as Claude Code 2.1.339 prints them; other wording
+// stops without removing anything. The caller re-reads the entry after every probe. Output is never printed.
+const sessionRefusal = /^Reading the JSON from stdin is refused inside a Claude Code session, because its permission prompt would not show the server\. Run the command outside the session\.\r?$/mu;
+const duplicateEntry = /^MCP server cairn-local already exists in user config\r?$/mu;
 async function claudeJsonProbe(run, root, vector, environment) {
   const help = await run(['mcp', 'add-json', '--help']);
   if (help.error) return 'manual';
   if (help.status !== 0 || !/--scope/u.test(help.stdout) || !/\bor\s+-\s+to\s+read\s+it\s+from\s+stdin\b/u.test(help.stdout)) return 'terminal';
   const probe = await run(claudeJsonArguments, claudeJsonEntry(root, vector, environment));
   if (probe.error) return 'manual';
+  if (sessionRefusal.test(probe.stderr ?? '')) return 'terminal';
   if (probe.status === 0) return 'written';
-  const output = (probe.stdout ?? '') + '\n' + (probe.stderr ?? '');
-  if (/\binside a Claude Code session\b/u.test(output)) return 'terminal';
-  if (probe.status === 1 && /^[^\S\n]*(?:Error:[^\S\n]*)?MCP server cairn-local already exists in user config\b/mu.test(output)) return 'usable';
+  if (probe.status === 1 && duplicateEntry.test(probe.stderr ?? '')) return 'usable';
   return 'manual';
 }
 // The values to set by hand in the cairn-local entry of ~/.claude.json, without its env.

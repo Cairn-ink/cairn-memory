@@ -50,8 +50,12 @@ const noSecretError = error => {
 };
 
 // A model of the Claude Code CLI for the commands setup runs, writing ~/.claude.json like the real one.
+// Claude Code 2.1.339's measured stderr lines (12-08, throwaway home, synthetic entry).
+const sessionRefusalLine = 'Reading the JSON from stdin is refused inside a Claude Code session, because its permission prompt would not show the server. Run the command outside the session.';
+const duplicateLine = scope => `MCP server cairn-local already exists in ${scope} config`;
 function fakeClaude(home, { stdinHelp = true, inSession = false, failAddJson = 0, existsScope = 'user', overwrite = false,
-  removeFailsAfterDelete = false, corruptAfterAdd = false, writeAndFail = false, unknownFailure = false } = {}) {
+  removeFailsAfterDelete = false, corruptAfterAdd = false, writeAndFail = false, unknownFailure = false, existsSuffix = '',
+  refusalWithWrite = false } = {}) {
   const calls = [];
   const path = join(home, '.claude.json');
   const read = async () => JSON.parse(await readFile(path, 'utf8'));
@@ -71,11 +75,12 @@ function fakeClaude(home, { stdinHelp = true, inSession = false, failAddJson = 0
     config.mcpServers ??= {};
     if (args[0] === 'mcp' && args[1] === 'add-json') {
       // Failing answers echo the JSON they received, so a printed client output would leak the values.
-      if (inSession) return result(1, input, 'Reading the JSON from stdin is refused inside a Claude Code session. ' + input);
-      if (unknownFailure) return result(1, input, 'synthetic add-json failure ' + input);
-      if (writeAndFail) { config.mcpServers['cairn-local'] = JSON.parse(input); await save(config); return result(1, input, 'synthetic partial failure ' + input); }
-      if (Object.hasOwn(config.mcpServers, 'cairn-local') && !overwrite) return result(1, input, `MCP server cairn-local already exists in ${existsScope} config ` + input);
-      if (failAddJson > 0) { failAddJson--; return result(1, input, 'synthetic add-json failure ' + input); }
+      if (inSession) return result(1, input + '\n', sessionRefusalLine + '\n' + input + '\n');
+      if (refusalWithWrite) { config.mcpServers['cairn-local'] = JSON.parse(input); await save(config); return result(0, input + '\n', sessionRefusalLine + '\n'); }
+      if (unknownFailure) return result(1, input + '\n', 'synthetic add-json failure\n' + input + '\n');
+      if (writeAndFail) { config.mcpServers['cairn-local'] = JSON.parse(input); await save(config); return result(1, input + '\n', 'synthetic partial failure\n' + input + '\n'); }
+      if (Object.hasOwn(config.mcpServers, 'cairn-local') && !overwrite) return result(1, input + '\n', duplicateLine(existsScope) + existsSuffix + '\n' + input + '\n');
+      if (failAddJson > 0) { failAddJson--; return result(1, input + '\n', 'synthetic add-json failure\n' + input + '\n'); }
       config.mcpServers['cairn-local'] = JSON.parse(input);
       await save(config);
       if (corruptAfterAdd) await writeFile(path, '{ not json', { mode: 0o600 });
@@ -220,11 +225,14 @@ test('Claude legacy route restores the previous entry with its env when add-json
   assert.ok(noSecret(lines.join('\n')));
 });
 
-const phrase = { CAIRN_SYNTHETIC_MARKER: 'MCP server cairn-local already exists in user config' };
-for (const [name, options, key] of [['inside a Claude Code session', { inSession: true }, 'local_registration_environment_terminal'],
-  ['with an unknown failure', { unknownFailure: true }, 'local_registration_environment']]) {
-  test(`Claude legacy route does not take an env value that quotes the exists diagnostic as one (${name})`, async t => {
-    const f = await claudeFixture(t, ({ previous, root }) => claudeEntry(root, previous, phrase));
+const duplicatePhrase = { CAIRN_SYNTHETIC_MARKER: 'MCP server cairn-local already exists in user config' };
+const sessionPhrase = { CAIRN_SYNTHETIC_MARKER: 'refused inside a Claude Code session' };
+for (const [name, env, options, key] of [
+  ['the exists diagnostic, inside a Claude Code session', duplicatePhrase, { inSession: true }, 'local_registration_environment_terminal'],
+  ['the exists diagnostic, with an unknown failure', duplicatePhrase, { unknownFailure: true }, 'local_registration_environment'],
+  ['the session refusal, with an unknown failure', sessionPhrase, { unknownFailure: true }, 'local_registration_environment']]) {
+  test(`Claude legacy route does not take an echoed env value that quotes ${name}`, async t => {
+    const f = await claudeFixture(t, ({ previous, root }) => claudeEntry(root, previous, env));
     const before = await f.bytes(), claude = fakeClaude(f.home, options), { write } = output();
     await assert.rejects(registerClaude({ root: f.root, home: f.home, checkpoint: { previous: f.previous, desired: f.desired },
       run: claude.run, write, t: translator('en') }), { key });
@@ -232,6 +240,27 @@ for (const [name, options, key] of [['inside a Claude Code session', { inSession
     assert.equal(claude.calls.some(call => call.args[1] === 'remove' && !call.args.includes('--help')), false);
   });
 }
+
+test('Claude legacy route accepts the exists diagnostic only as the whole line', async t => {
+  const f = await claudeFixture(t, ({ previous, root }) => claudeEntry(root, previous, environment));
+  const before = await f.bytes(), claude = fakeClaude(f.home, { existsSuffix: ' (synthetic unrelated failure)' }), { write, lines } = output();
+  await assert.rejects(registerClaude({ root: f.root, home: f.home, checkpoint: { previous: f.previous, desired: f.desired },
+    run: claude.run, write, t: translator('en') }), { key: 'local_registration_environment' });
+  assert.deepEqual(lines, claudeEntryLines(f.root, f.desired));
+  assert.equal(await f.bytes(), before);
+  assert.equal(claude.calls.some(call => call.args[1] === 'remove' && !call.args.includes('--help')), false);
+});
+
+test('Claude legacy route treats a session refusal as final even with exit 0, and names the keys if the entry changed', async t => {
+  const f = await claudeFixture(t, ({ previous, root }) => claudeEntry(root, previous, environment));
+  const claude = fakeClaude(f.home, { refusalWithWrite: true }), { write, lines } = output();
+  await assert.rejects(registerClaude({ root: f.root, home: f.home, checkpoint: { previous: f.previous, desired: f.desired },
+    run: claude.run, write, t: translator('en') }), { key: 'claude_mcp_unverified' });
+  const lost = translator('en')('local_registration_environment_lost', { client: 'Claude Code', names: 'CAIRN_SYNTHETIC_MARKER, CAIRN_SYNTHETIC_OTHER' });
+  assert.ok(lines.includes(lost), lines.join('\n'));
+  assert.equal(claude.calls.some(call => call.args[1] === 'remove' && !call.args.includes('--help')), false);
+  assert.ok(noSecret(lines.join('\n')));
+});
 
 test('Claude legacy route reads the entry back after a probe that wrote it and still answered 1', async t => {
   const f = await claudeFixture(t, ({ previous, root }) => claudeEntry(root, previous, environment));
@@ -393,8 +422,8 @@ const config = JSON.parse(readFileSync(path, 'utf8'));
 if (args[1] === 'add-json') {
   let input = ''; process.stdin.setEncoding('utf8');
   process.stdin.on('data', chunk => { input += chunk; }).on('end', () => {
-    if (options.inSession) { process.stdout.write(input); process.stderr.write('Reading the JSON from stdin is refused inside a Claude Code session. ' + input); process.exit(1); }
-    if (config.mcpServers['cairn-local']) { process.stdout.write(input); process.stderr.write('MCP server cairn-local already exists in user config ' + input); process.exit(1); }
+    if (options.inSession) { process.stdout.write(input); process.stderr.write(${JSON.stringify(sessionRefusalLine)} + '\\n' + input + '\\n'); process.exit(1); }
+    if (config.mcpServers['cairn-local']) { process.stdout.write(input); process.stderr.write(${JSON.stringify(duplicateLine('user'))} + '\\n' + input + '\\n'); process.exit(1); }
     config.mcpServers['cairn-local'] = JSON.parse(input); writeFileSync(path, JSON.stringify(config), { mode: 0o600 }); process.exit(0);
   });
 } else if (command === 'mcp remove --scope user cairn-local') {
@@ -448,11 +477,11 @@ if (__edArgs[0] === 'mcp' && __edArgs[1] === 'add-json') {
   appendFileSync(process.env.FAKE_CALLS, JSON.stringify({ args: __edArgs }) + '\\n');
   if (__edArgs.at(-1) === '--help') { writeSync(1, 'Add an MCP server with a JSON string, or - to\\nread it from stdin\\n  -s, --scope <scope>\\n'); process.exit(0); }
   const __edInput = readFileSync(0, 'utf8');
-  if (__edOptions.inSession) { writeSync(1, __edInput); writeSync(2, 'Reading the JSON from stdin is refused inside a Claude Code session. ' + __edInput + '\\n'); process.exit(1); }
+  if (__edOptions.inSession) { writeSync(1, __edInput); writeSync(2, ${JSON.stringify(sessionRefusalLine)} + '\\n' + __edInput + '\\n'); process.exit(1); }
   let __edEntry;
   try { __edEntry = JSON.parse(__edInput); } catch { writeSync(2, 'Invalid configuration\\n'); process.exit(1); }
   const __edPath = join(process.env.HOME, '.claude.json'), __edConfig = JSON.parse(readFileSync(__edPath, 'utf8'));
-  if (Object.hasOwn(__edConfig.mcpServers ?? {}, 'cairn-local')) { writeSync(1, __edInput); writeSync(2, 'MCP server cairn-local already exists in user config ' + __edInput + '\\n'); process.exit(1); }
+  if (Object.hasOwn(__edConfig.mcpServers ?? {}, 'cairn-local')) { writeSync(1, __edInput); writeSync(2, ${JSON.stringify(duplicateLine('user'))} + '\\n' + __edInput + '\\n'); process.exit(1); }
   (__edConfig.mcpServers ??= {})['cairn-local'] = __edEntry;
   writeFileSync(__edPath, JSON.stringify(__edConfig), { mode: 0o600 });
   writeSync(1, 'Added stdio MCP server cairn-local to user config\\n'); process.exit(0);
