@@ -12,6 +12,7 @@ export type * from "./host.d.ts";
 export type * from "./topics.d.ts";
 export type * from "./rationale.d.ts";
 export type * from "./imports.d.ts";
+export type * from "./raw-corrections.d.ts";
 
 import type { Capabilities } from "../capabilities.mjs";
 import type { CaptureClaim, CaptureFinish, CausalStream, RawCapture, SourceFilter, StagedEvidence } from "./capture.d.ts";
@@ -21,6 +22,7 @@ import type { HydrateItems, LexicalCandidates, ListRawMessages, ListRecent, RawC
 import type { FingerprintKeyProvider, ForgetLog, PauseStore, RawStore, SessionLineageStore, SpanLineageStore, SuppressionStore } from "./privacy.d.ts";
 import type { ProceduralTagStore } from "./procedural-tag.d.ts";
 import type { RationaleEdgeStore, RationaleSourceText } from "./rationale.d.ts";
+import type { RawCorrectionStore } from "./raw-corrections.d.ts";
 import type { TopicStore } from "./topics.d.ts";
 import type { UnitOfWork } from "./unit-of-work.d.ts";
 import type { QuantityLedgerStore } from "./quantity-ledger.d.ts";
@@ -53,6 +55,7 @@ export interface StorageAdapter<Card extends StoredDocumentCardRecord = Document
   readonly recent: ListRecent;
   readonly vector?: VectorCandidates; // semanticRetrieval
   readonly raw?: RawCapture & RawCandidates & RawStore & ListRawMessages; // rawArchive
+  readonly rawCorrections?: RawCorrectionStore; // rawCorrections
   readonly sessionLineage?: SessionLineageStore; // sessionLineage
   readonly spanLineage?: SpanLineageStore; // spanLineage
   readonly staged?: StagedEvidence; // stagedEvidence

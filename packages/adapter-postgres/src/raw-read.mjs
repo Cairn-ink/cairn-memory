@@ -1,12 +1,14 @@
 import { CoreError, RAW_FIND_DEPTH, tokenizeT1 } from "../../core/src/index.mjs";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
+import { originalRaw, visibleRawCorrectionBatch } from "../../core/src/service/raw-correction-verdict.mjs";
 import { copyReadScope, guardOwner, inputText, invalid, pgText } from "./memory-input.mjs";
 import { sourceAddressClientPredicates, timestampUs } from "./memory-rows.mjs";
 import { createRawVisibility } from "./raw-visibility.mjs";
+import { readPostgresCorrectionHistory } from "./raw-corrections.mjs";
 import { decode, encode, readStateToken, validateToken } from "./read-snapshot.mjs";
 import { runOperation } from "./uow.mjs";
 
-/** @import { ListRawMessages, RawCandidates, RawSegment, RawVersionMatch } from "../../core/src/ports/index.d.ts" */
+/** @import { ListRawMessages, RawAppliedRef, RawCandidates, RawSegment, RawVersionMatch } from "../../core/src/ports/index.d.ts" */
 /** @import { RawReadOptions } from "./raw-visibility.mjs" */
 /** @import { Query } from "./memory-rows.mjs" */
 /** @typedef {ReturnType<typeof copyReadScope>} ReadSet */
@@ -35,6 +37,40 @@ const FILTER = `${SELECTED}
   AND NOT EXISTS (
     ${DENIED_ADDRESSES}
   )`;
+
+const APPLIED_ADDRESS = "a.user_id = r.user_id AND a.raw_id = r.id";
+const SEARCH_ORDER = 'score DESC, occurred_at DESC NULLS LAST, id COLLATE "C" DESC';
+const RANKED_RAW = `
+  WITH originals AS (
+    SELECT ${COLUMNS}, r.occurred_at, r.xmin::text AS xmin, 0 AS applied_version,
+      pgroonga_score(r.tableoid, r.ctid) AS score
+    FROM raw_messages r WHERE ${FILTER} AND r.content &@~ pgroonga_query_escape($8)
+      AND NOT EXISTS (SELECT 1 FROM core_raw_applied_text a WHERE ${APPLIED_ADDRESS})
+    ORDER BY ${SEARCH_ORDER} LIMIT $9 OFFSET $10
+  ), corrected AS (
+    SELECT ${COLUMNS}, r.occurred_at, r.xmin::text AS xmin, a.version AS applied_version,
+      pgroonga_score(a.tableoid, a.ctid) AS score
+    FROM core_raw_applied_text a JOIN raw_messages r ON ${APPLIED_ADDRESS}
+    WHERE ${FILTER} AND a.applied_text &@~ pgroonga_query_escape($8)
+    ORDER BY ${SEARCH_ORDER} LIMIT $9 OFFSET $10
+  )
+  SELECT * FROM (
+    SELECT *, 0 AS arm, row_number() OVER (ORDER BY ${SEARCH_ORDER}) AS rank FROM originals
+    UNION ALL
+    SELECT *, 1 AS arm, row_number() OVER (ORDER BY ${SEARCH_ORDER}) AS rank FROM corrected
+  ) AS arms ORDER BY rank, arm`;
+
+/** @param {string} xmin @param {number} version */
+function rawWitness(xmin, version) {
+  return JSON.stringify([xmin, version]);
+}
+
+/** @param {Query} query @param {string} owner @param {readonly RawSegment[]} originals
+ * @param {Awaited<ReturnType<ReturnType<typeof createRawVisibility>>>} visibility */
+export function visiblePostgresRawCorrections(query, owner, originals, visibility) {
+  const scope = { owner, namespace: null };
+  return visibleRawCorrectionBatch(originals, addresses => readPostgresCorrectionHistory(query, scope, addresses), visibility.visible);
+}
 
 /** @param {ReadSet} scope @param {{withheldClients: string[], sessions: string}} visibility */
 function params({ owner, clients, hasWindow, since, until }, { withheldClients, sessions }) {
@@ -89,15 +125,19 @@ export function createPostgresRawReads(options) {
       const depth = start === undefined ? limit : RAW_FIND_DEPTH;
       const batchSize = Math.min(BATCH_SIZE, limit);
       for (let offset = 0; segments.length < depth; offset += batchSize) {
-        const { rows } = await query(`SELECT ${COLUMNS}, r.xmin::text AS witness, pgroonga_score(r.tableoid, r.ctid) AS score
-          FROM raw_messages r WHERE ${FILTER} AND r.content &@~ pgroonga_query_escape($8)
-          ORDER BY score DESC, r.occurred_at DESC NULLS LAST, r.id COLLATE "C" DESC LIMIT $9 OFFSET $10`,
-        [...params(selection, visibility), text, batchSize, offset]);
-        const batch = new Map(rows.map(row => [segment(row), row.witness]));
-        const visible = (await visibility.visibleBatch([...batch.keys()])).slice(0, depth - segments.length);
-        for (const item of visible) witnesses.set(item.ref.id, batch.get(item));
-        segments.push(...visible);
-        if (rows.length < batchSize) break;
+        const { rows } = await query(RANKED_RAW, [...params(selection, visibility), text, batchSize, offset]);
+        const byId = new Map(rows.map(row => [row.id, row]));
+        const originals = await visibility.visibleBatch(rows.map(segment));
+        const checked = await visiblePostgresRawCorrections(query, selection.owner, originals, visibility);
+        for (const { original, text: content, appliedVersion } of checked) {
+          const stored = byId.get(original.ref.id);
+          if (stored.applied_version !== appliedVersion) continue;
+          witnesses.set(original.ref.id, rawWitness(stored.xmin, appliedVersion));
+          segments.push({ ...original, content, score: stored.score });
+          if (segments.length === depth) break;
+        }
+        const originalsCount = rows.filter(row => row.arm === 0).length;
+        if (originalsCount < batchSize && rows.length - originalsCount < batchSize) break;
       }
       let version;
       if (start !== undefined && (start > 0 || segments.length > limit)) {
@@ -177,12 +217,34 @@ export function createRawRefReader(options) {
     const { rows } = await query(`SELECT ${COLUMNS}, r.xmin::text AS witness
       FROM raw_messages r WHERE ${FILTER} AND r.id = ANY($8::text[])`,
       [...params(scope, visibility), ids]);
-    const witnesses = matchesVersion && new Map(rows.map(row => [row.id, row.witness]));
+    const witnesses = matchesVersion && new Map(rows.map(row => [row.id, rawWitness(row.witness, 0)]));
     for (const item of await visibility.visibleBatch(rows.map(segment))) {
       const { id } = item.ref;
       if (!matchesVersion || matchesVersion(item, witnesses?.get(id))) visible.set(id, item);
     }
     return visible;
+  };
+}
+
+/** @param {RawReadOptions} options */
+export function createRawAppliedRefReader(options) {
+  const readVisibility = createRawVisibility(options);
+  /** @param {Query} query @param {ReadSet} scope @param {readonly RawAppliedRef[]} refs @param {boolean} corrections */
+  return async function readApplied(query, scope, refs, corrections) {
+    if (!scope.keys.includes(null) || !refs.length) return [];
+    const visibility = await readVisibility(query, scope.owner, scope.clients);
+    const ids = refs.filter(ref => typeof ref === "string");
+    const addresses = refs.filter(ref => typeof ref !== "string");
+    const { rows } = await query(`SELECT ${COLUMNS}, r.xmin::text AS xmin
+      FROM raw_messages r WHERE ${FILTER} AND (r.id = ANY($8::text[]) OR
+        (r.client, r.session_id, r.message_id) IN (SELECT a.client, a."sessionId", a."messageId"
+          FROM jsonb_to_recordset($9::jsonb) AS a(client text, "sessionId" text, "messageId" text)))`,
+    [...params(scope, visibility), ids, JSON.stringify(addresses)]);
+    const originals = await visibility.visibleBatch(rows.map(segment));
+    const visible = corrections ? await visiblePostgresRawCorrections(query, scope.owner, originals, visibility)
+      : originals.map(originalRaw);
+    const byId = new Map(rows.map(row => [row.id, row.xmin]));
+    return visible.map(row => ({ ...row, witness: rawWitness(byId.get(row.original.ref.id), row.appliedVersion) }));
   };
 }
 

@@ -4,7 +4,7 @@ import { runCase } from "@cairn-ink/conformance";
 import { CONTEXT_READ_CASES } from "@cairn-ink/conformance/context-read";
 import { CONTEXT_ASSEMBLY_CASES } from "@cairn-ink/conformance/context-assembly";
 import { CONTEXT_READ_SEMANTIC_CASES } from "@cairn-ink/conformance/context-read-semantic";
-import { openRanking, selection } from "./hosted-ranking-fixture.mjs";
+import { hostedConformanceAdapterClock, openRanking, selection } from "./hosted-ranking-fixture.mjs";
 import { migrationDbTest } from "./migration-database.mjs";
 
 const applicable = new Set([
@@ -17,9 +17,11 @@ for (const candidate of [...CONTEXT_READ_CASES, ...CONTEXT_ASSEMBLY_CASES, ...CO
   if (!applicable.has(candidate.id)) continue;
   test(`${candidate.id} ${candidate.title}`, migrationDbTest, async t => {
     const factory = { name: "hosted personal context", async open({ capabilities }) {
-      // The assembly deadline case's kit clock starts at zero for its first read.
-      const monotonicMs = candidate.id === "T-CONTEXT-ASSEMBLY-3" ? () => 0 : undefined;
-      const f = await openRanking(t, { fingerprintKey: capabilities.fingerprintKey, monotonicMs });
+      // The kit clock starts at zero; the adapter clock leaves each bounded statement a real time budget.
+      const f = await openRanking(t, {
+        fingerprintKey: capabilities.fingerprintKey,
+        monotonicMs: hostedConformanceAdapterClock(candidate.id),
+      });
       return { adapter: f.storage, embeddingDimensions: 1536, sessionRefs: "plain", nativeErrorMap: {}, busyNativeCodes: [],
         harness: { seedOwners: f.seedOwners, seedFact: f.seedFact }, async close() {} };
     } };
