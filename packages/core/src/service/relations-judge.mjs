@@ -59,6 +59,17 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
     const embeddingModel = embedder.model;
 
     /** @param {Tx} tx @param {ItemRef[]} refs */
+    const statementsById = async (tx, refs) => {
+      const statements = await receiptRoles.statements(tx, selection, refs);
+      /** @type {Map<string, ReturnType<typeof statements.get>>} */
+      const byId = new Map();
+      refs.forEach(({ id }, position) => {
+        if (!byId.has(id)) byId.set(id, statements.get(position));
+      });
+      return byId;
+    };
+
+    /** @param {Tx} tx @param {ItemRef[]} refs */
     async function currentRows(tx, refs) {
       const rows = await hydrate.hydrate(tx, selection, refs, "read");
       const visible = new Set((await fence.assertVisible(tx, selection, refs, "read"))
@@ -107,15 +118,15 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
         return row ? [row] : [];
       });
       if (!candidates.length) return skippedResult("no_candidates");
-      const statements = await receiptRoles.statements(tx, selection, [ref, ...candidates.map(row => memoryRef(scope, row.id))]);
-      const times = [memory, ...candidates].map((row, position) => statementTime(row, statements.get(position)?.latestAtMs));
+      const statements = await statementsById(tx, [ref, ...candidates.map(row => memoryRef(scope, row.id))]);
+      const times = [memory, ...candidates].map(row => statementTime(row, statements.get(row.id)?.latestAtMs));
       const ordered = [...new Set(times.filter(time => time !== null))].sort((a, b) => a - b);
       const [statedOrder, ...candidateOrders] = times.map(time => time === null ? null : ordered.indexOf(time) + 1);
-      const evidenceRole = memory.origin === "explicit" || statements.get(0)?.roles.includes("user") ? "user" : "assistant";
+      const evidenceRole = memory.origin === "explicit" || statements.get(id)?.roles.includes("user") ? "user" : "assistant";
       return /** @type {const} */ ({
         status: "ready", memory: { ...memory, statedOrder }, evidenceRole, generation: state.generation,
         candidates: candidates.map((row, index) => ({ ...row, statedOrder: candidateOrders[index],
-          speakers: speakerOrder.filter(role => statements.get(index + 1)?.roles.includes(role)) })),
+          speakers: speakerOrder.filter(role => statements.get(row.id)?.roles.includes(role)) })),
       });
     });
 
@@ -160,8 +171,8 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
       const rows = await currentRows(tx, refs);
       const replacement = rows.get(id);
       if (replacement?.revision !== expectedRevision) return skippedResult("stale");
-      const statements = await receiptRoles.statements(tx, selection, refs);
-      const replacementStatement = statements.get(0);
+      const statements = await statementsById(tx, refs);
+      const replacementStatement = statements.get(id);
       const replacementIsUser = replacement.origin === "explicit" || replacementStatement?.roles.includes("user");
       const replacementTime = statementTime(replacement, replacementStatement?.latestAtMs);
 
@@ -169,7 +180,7 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
       const contradicts = [];
       let skipped = 0;
       for (const relation of /** @type {const} */ (["supersedes", "contradicts"])) {
-        for (const [position, verdict] of verdicts.entries()) {
+        for (const verdict of verdicts) {
           if (verdict.relation !== relation) continue;
           const original = candidates[verdict.predecessorIndex];
           const candidate = rows.get(original.id);
@@ -180,7 +191,7 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
           if (relation === "supersedes") {
             // Every verdict is relative to the judged row as the replacement. Reversing
             // one would retire that row while other verdicts still use it as current.
-            const candidateTime = statementTime(candidate, statements.get(position + 1)?.latestAtMs);
+            const candidateTime = statementTime(candidate, statements.get(candidate.id)?.latestAtMs);
             if (!replacementIsUser || replacementTime === null || candidateTime === null || replacementTime <= candidateTime) {
               skipped++;
               continue;

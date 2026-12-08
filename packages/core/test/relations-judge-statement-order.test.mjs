@@ -34,12 +34,21 @@ const supersedes = {
   changeStated: "stated", predecessorRemainder: "none", relation: "supersedes", valueChange: "changed", adoption: "explicit",
 };
 
-async function fixture({ before = {}, after = {}, missing = false, reply = () => [supersedes] } = {}) {
+async function fixture({ before = {}, after = {}, missing = false, repeatVectorRows = false, reply = () => [supersedes] } = {}) {
   const adapter = createMemoryAdapter({ capabilities: { semanticRetrieval: true, supersession: true, conflictEdges: true } });
   const { uow, memories, supersession, receiptRoles } = adapter;
   const requests = [];
   const service = createMemoryService({
-    storage: { ...adapter, receiptRoles: missing ? { roles: receiptRoles.roles } : receiptRoles },
+    storage: {
+      ...adapter,
+      receiptRoles: missing ? { roles: receiptRoles.roles } : receiptRoles,
+      vector: repeatVectorRows ? {
+        async vector(...args) {
+          const result = await adapter.vector.vector(...args);
+          return { ...result, rows: result.rows.flatMap(row => [row, row]) };
+        },
+      } : adapter.vector,
+    },
     clock: { nowMs: () => 90, monotonicMs: () => 0, sha256Hex, hmacHex: () => assert.fail("Unexpected HMAC") },
     gate: { async assertOpen() {} },
     model: {
@@ -115,6 +124,27 @@ test("a later visible restatement keeps a candidate current", async () => {
   const f = await fixture();
   await f.restate(receipt("user", 30));
   await assertRetirement(f, false);
+});
+
+test("both verdicts honor the statement time of a repeated vector ref", async () => {
+  const f = await fixture({
+    repeatVectorRows: true,
+    before: { at: 10, origin: "explicit", receipts: [receipt("user", 30)] },
+    after: { at: 20, origin: "explicit" },
+    reply: () => f.requests[0].candidates.map(({ index }) => ({ ...supersedes, predecessorIndex: index })),
+  });
+  const result = await f.judge();
+  const { candidates } = f.requests[0];
+  assert.deepEqual(candidates.map(({ index }) => index), [0, 1]);
+  assert.equal(result.status, "judged");
+  assert.deepEqual(result.superseded, []);
+  assert.equal(result.skipped, candidates.length);
+  assert.equal(await f.historical(), false);
+  assert.equal(await f.replaced(), false);
+  assert.deepEqual(candidates.map(({ speakers, statedOrder }) => ({ speakers, statedOrder })), [
+    { speakers: ["user"], statedOrder: 2 },
+    { speakers: ["user"], statedOrder: 2 },
+  ]);
 });
 
 test("forgetting a later restatement during the model call permits retirement", async () => {
