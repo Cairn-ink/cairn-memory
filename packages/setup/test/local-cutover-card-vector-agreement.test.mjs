@@ -39,7 +39,7 @@ async function activeV9(t, { v1 = true } = {}) {
   operator(f, confirm);
   const target = claude(f).args[2];
   const db = new DatabaseSync(target);
-  try { db.exec('DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9'); }
+  try { db.exec('DROP TRIGGER cairn_retire_card_titles; DROP TABLE cairn_topic_title_card_provenance; DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9'); }
   finally { db.close(); }
   const paths = files(f);
   if (v1) writeFileSync(paths.consent, paths.text(1), { mode: 0o600 });
@@ -118,7 +118,7 @@ for (const row of [
     const provider = guard(f);
     const output = run(f, { ...row, ...provider, beforeQuestion: [fence, intent] });
     messages(output, row.lang, { prompt: row.question, hint: row.hint });
-    assert.equal(version(target), row.desired === 2 ? 10 : 9);
+    assert.equal(version(target), row.desired === 2 ? 11 : 9);
     assert.equal(readFileSync(consent, 'utf8'), text(row.desired));
     assert.equal(existsSync(intent), row.desired === 2);
     assert.equal(existsSync(fence), false);
@@ -195,7 +195,7 @@ test('keyed rerun completes a v9 engine switch before prompting and upgrading', 
   messages(run(f, { ...provider, interactive: true, answer: 'y', beforeQuestion: [fence, intent] }),
     'en', { prompt: true });
   assert.equal(readJSON(join(f.root, 'installation.json')).migration.targetEngineId, current);
-  assert.equal(version(target), 10);
+  assert.equal(version(target), 11);
   assert.equal(readFileSync(consent, 'utf8'), text(2));
   assert.equal(existsSync(fence), false);
   provider.assertNoPosts();
@@ -225,7 +225,7 @@ registerHooks({ load(url, context, next) {
       assert.equal(version(target), 9);
       const output = run(f, { ...provider, args: keyed ? [...setup, flag] : setup, keyed, interactive: true });
       messages(output, 'en', { disclosure: false });
-      assert.equal(version(target), 10);
+      assert.equal(version(target), 11);
       assert.equal(readJSON(intent).phase, 'complete');
       assert.equal(existsSync(fence), false);
       assert.equal(readFileSync(consent, 'utf8'), text(1));

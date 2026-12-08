@@ -32,7 +32,7 @@ function sqlite(path, work) {
 }
 
 const version = path => sqlite(path, db => db.prepare('PRAGMA user_version').get().user_version);
-const toV9 = path => sqlite(path, db => db.exec('DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9'));
+const toV9 = path => sqlite(path, db => db.exec('DROP TRIGGER cairn_retire_card_titles; DROP TABLE cairn_topic_title_card_provenance; DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9'));
 
 function active(f) {
   const descriptor = readJSON(join(f.root, 'installation.json'));
@@ -47,7 +47,7 @@ async function installedV9(t, options) {
   operator(f, prepare);
   operator(f, confirm);
   active(f);
-  assert.equal(version(f.target), 10);
+  assert.equal(version(f.target), 11);
   toV9(f.target);
   return f;
 }
@@ -101,7 +101,7 @@ function assertRefusal(f, key, code, fault = '') {
   const result = launch(f, '--input-type=module', ['-e', driver, f.root, fault]);
   assert.equal(result.status, 2, result.stdout + result.stderr);
   const row = JSON.parse(result.stdout);
-  assert.equal(row.key, 'local_sqlite_v10_' + key);
+  assert.equal(row.key, 'local_sqlite_upgrade_' + key);
   assert.equal(row.code, 'sqlite_upgrade_' + code);
   return row;
 }
@@ -111,7 +111,7 @@ function assertVerified(f, directory) {
   assert.equal(statSync(directory).mode & 0o777, 0o700);
   assert.deepEqual(readdirSync(directory).sort(), ['proof.json', 'store.sqlite']);
   assert.equal(version(join(directory, 'store.sqlite')), 9);
-  assert.equal(version(f.target), 10);
+  assert.equal(version(f.target), 11);
   assert.equal(existsSync(f.fence), false);
   assert.equal(readJSON(f.journal).phase, 'complete');
 }
@@ -176,7 +176,7 @@ test('packed setup upgrades an installed v9, verifies and prints the English bac
     const lines = [];
     const upgrade = () => withLocalLock(f.root, async () => upgradeLocalCardVectors(f.root,
       await readDescriptor(f.root, { allowV2: true }), { t: translator('en'), write: terminalWriter(line => lines.push(line)) }));
-    assert.deepEqual(await upgrade(), { version: 10 });
+    assert.deepEqual(await upgrade(), { version: 11 });
     assert.deepEqual(lines, []);
     assert.equal(existsSync(f.journal), false);
 
@@ -194,8 +194,9 @@ test('packed setup upgrades an installed v9, verifies and prints the English bac
     f.run(candidate, setup);
     assert.equal(version(f.target), 9);
     const result = await upgrade();
-    assert.equal(result.version, 10);
-    assert.deepEqual(lines, ['Verified SQLite v9 backup: ' + result.backupDirectory]);
+    assert.equal(result.version, 11);
+    const nextReceipt = readJSON(join(f.maintenance, 'sqlite-v10-to-v11.json'));
+    assert.deepEqual(lines, [result.backupDirectory, nextReceipt.backupDirectory].map(path => 'Verified SQLite v9 backup: ' + path));
     assertVerified(f, result.backupDirectory);
     assert.equal(statSync(f.target, { bigint: true }).ino, inode);
     assert.equal(readFileSync(consent, 'utf8'), v2);
@@ -218,10 +219,12 @@ test('Chinese backup output is literal and a rerun retains the original receipt,
   assertVerified(f, first.backupDirectory);
   const bytes = readFileSync(f.target), receipt = readFileSync(f.journal);
   assert.deepEqual(await directUpgrade(f, output, 'zh'), first);
-  assert.deepEqual(output, ['已驗證的 SQLite v9 備份：' + first.backupDirectory]);
+  const next = readJSON(join(f.maintenance, 'sqlite-v10-to-v11.json')).backupDirectory;
+  assert.deepEqual(output, [first.backupDirectory, next].map(path => '已驗證的 SQLite v9 備份：' + path));
   assert.deepEqual(readFileSync(f.target), bytes);
   assert.deepEqual(readFileSync(f.journal), receipt);
-  assert.deepEqual(readdirSync(dirname(first.backupDirectory)), [first.backupDirectory.split('/').at(-1)]);
+  assert.deepEqual(readdirSync(dirname(first.backupDirectory)).sort(),
+    [first.backupDirectory, next].map(path => path.split('/').at(-1)).sort());
 });
 
 test('a completed receipt is reused while a capture setup lock is held', supported, async t => {
@@ -330,7 +333,7 @@ test('keyless setup resumes the journaled upgrade, keeps consent and refuses a f
   writeFileSync(consent, v1, { mode: 0o600 });
   await assert.rejects(withWriteObserver(({ path }) => {
     if (path === f.journal) throw new Error('synthetic interruption after intent');
-  }, () => directUpgrade(f)), { key: 'local_sqlite_v10_io', code: 2 });
+  }, () => directUpgrade(f)), { key: 'local_sqlite_upgrade_io', code: 2 });
   const fence = readFileSync(f.fence);
   assert.equal(readJSON(f.journal).phase, 'intent');
   assert.equal(version(f.target), 9);
@@ -339,7 +342,7 @@ test('keyless setup resumes the journaled upgrade, keeps consent and refuses a f
   assert.doesNotMatch(output, /Detach and purge/u);
   assert.equal(readJSON(f.journal).phase, 'complete');
   assert.equal(existsSync(f.fence), false);
-  assert.equal(version(f.target), 10);
+  assert.equal(version(f.target), 11);
   assert.equal(readFileSync(consent, 'utf8'), v1);
 
   const foreign = JSON.stringify({ ...JSON.parse(fence), target: '0:0' }) + '\n';
@@ -351,7 +354,7 @@ test('keyless setup resumes the journaled upgrade, keeps consent and refuses a f
     f.fence + '\n'), refusal);
   assert.equal(readFileSync(f.fence, 'utf8'), foreign);
   assert.equal(readJSON(f.journal).phase, 'complete');
-  assert.equal(version(f.target), 10);
+  assert.equal(version(f.target), 11);
   assert.equal(readFileSync(consent, 'utf8'), v1);
 });
 
@@ -388,7 +391,7 @@ test('an interrupted intent stays fenced for MCP, Raw and capture, then resumes 
   assert.equal(await admitted(), true);
   await assert.rejects(withWriteObserver(({ path }) => {
     if (path === f.journal) throw new Error('synthetic interruption after intent');
-  }, () => directUpgrade(f)), { key: 'local_sqlite_v10_io', code: 2 });
+  }, () => directUpgrade(f)), { key: 'local_sqlite_upgrade_io', code: 2 });
   const { backupDirectory, phase } = readJSON(f.journal);
   assert.equal(phase, 'intent');
   assert.equal(version(f.target), 9);
@@ -417,7 +420,7 @@ for (const committed of [false, true]) {
       if (committed) original.call(this, sql);
       throw new Error('synthetic interruption in adapter commit');
     };
-    try { await assert.rejects(directUpgrade(f), { key: 'local_sqlite_v10_io', code: 2 }); }
+    try { await assert.rejects(directUpgrade(f), { key: 'local_sqlite_upgrade_io', code: 2 }); }
     finally { DatabaseSync.prototype.exec = original; }
     assert.equal(reached, true);
     const pending = readJSON(f.journal);
@@ -429,7 +432,8 @@ for (const committed of [false, true]) {
     const { backupDirectory } = await directUpgrade(f, output);
     assert.equal(backupDirectory === pending.backupDirectory, committed);
     assert.deepEqual(readFileSync(join(pending.backupDirectory, 'proof.json')), oldProof);
-    assert.deepEqual(output, ['Verified SQLite v9 backup: ' + backupDirectory]);
+    const next = readJSON(join(f.maintenance, 'sqlite-v10-to-v11.json')).backupDirectory;
+    assert.deepEqual(output, [backupDirectory, next].map(path => 'Verified SQLite v9 backup: ' + path));
     assertVerified(f, backupDirectory);
   });
 }
