@@ -273,18 +273,32 @@ function initializeContextFacade(path, options, { readOnly, database }) {
       }
     } };
   }
-  function canonicalFence(readSet, types) {
+  const noWithheldEvidence = { cards: new Set(), receipts: new Set() };
+  function canonicalFence(readSet, types, unmarkedScopes) {
+    // Check the receipt-marker prefix in the same snapshot as the namespace
+    // epoch. A fresh check is required for each evidence delivery transaction.
+    const receiptMarkers = unmarkedScopes ? `, EXISTS(SELECT 1 FROM suppressed
+      WHERE owner_id=? AND scope=? AND project_id=? AND fingerprint GLOB 'rs1:*') AS receipt_markers` : '';
     return readSet.map(ns=>{
+      const scope = [ns.ownerId, ns.scope, ns.projectId ?? ''];
+      const markerArgs = unmarkedScopes ? scope : [];
       const proof=cachedContentSuppressionRequestInside(db,ns.ownerId);
       let memory;
       if(proof?.layout.suppressionRevision){
-        const row=db.prepare(`SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo
+        const row=db.prepare(`SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo${receiptMarkers}
           FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=?
-          LEFT JOIN owner_suppression_epochs f ON f.owner_id=?`).get(ns.ownerId,ns.scope,ns.projectId??'',ns.ownerId);
+          LEFT JOIN owner_suppression_epochs f ON f.owner_id=?`).get(...markerArgs,...scope,ns.ownerId);
         if(`${row.epoch_hi}:${row.epoch_lo}`!==proof.epoch)fail('evidence_unavailable');
         memory=row.epoch??1;
+        if (unmarkedScopes && !row.receipt_markers) unmarkedScopes.add(namespaceKey(ns));
+      }else if (unmarkedScopes) {
+        const row = db.prepare(`SELECT n.epoch${receiptMarkers}
+          FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=?`)
+          .get(...markerArgs, ...scope);
+        memory = row.epoch ?? 1;
+        if (!row.receipt_markers) unmarkedScopes.add(namespaceKey(ns));
       }else memory=db.prepare('SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?')
-        .get(ns.ownerId,ns.scope,ns.projectId??'')?.epoch??1;
+        .get(...scope)?.epoch??1;
       return {memory,...(types.includes('card')?{card:db.prepare('SELECT generation FROM card_epochs WHERE owner_id=? AND scope=? AND project_id=?')
         .get(ns.ownerId,ns.scope,ns.projectId??'')?.generation??1,...cardLineageNamespaceInside(db,ns)}:{})};
     });
@@ -794,7 +808,8 @@ function initializeContextFacade(path, options, { readOnly, database }) {
           deadline = true;
           return { generations: [], items: [], unavailable: candidates.items.length };
         }
-        const generations = canonicalFence(input.readSet, input.types), items = [], dateEntries = [];
+        const unmarkedScopes = options.product ? undefined : new Set();
+        const generations = canonicalFence(input.readSet, input.types, unmarkedScopes), items = [], dateEntries = [];
         const safetyMemo=cachedContentLayout(db)?.suppressionRevision&&!options.sources?createContentReadMemo(db):undefined;
         const dated = input.representation === 'representation-v2-dated' || compact;
         if (safetyMemo && dated) safetyMemo.sourceDates = true;
@@ -813,7 +828,8 @@ function initializeContextFacade(path, options, { readOnly, database }) {
               catch (error) { if (error.code === 'evidence_unavailable') { unavailable++; continue; } throw error; }
             }
             if (dependencyAware && performance.now() >= deadlineAt) { deadline = true; unavailable++; continue; }
-            item = evidence.itemsInside(candidate.ref.namespace, [candidate.ref], input.intent, input.readSet, { deadlineAt: dependencyAware ? deadlineAt : Infinity, legacyEvidence:Boolean(options.sources), ...(safetyMemo?{safetyMemo,batchRefs:candidates.items.map(candidate=>candidate.ref)}:{}) })[0];
+            const withheld = unmarkedScopes?.has(namespaceKey(candidate.ref.namespace)) ? noWithheldEvidence : undefined;
+            item = evidence.itemsInside(candidate.ref.namespace, [candidate.ref], input.intent, input.readSet, { deadlineAt: dependencyAware ? deadlineAt : Infinity, legacyEvidence:Boolean(options.sources), withheld, ...(safetyMemo?{safetyMemo,batchRefs:candidates.items.map(candidate=>candidate.ref)}:{}) })[0];
             if (dependencyAware && performance.now() >= deadlineAt) { deadline = true; unavailable++; continue; }
           }
           catch (error) {
@@ -925,11 +941,14 @@ function initializeContextFacade(path, options, { readOnly, database }) {
           for (const path of searched.sourceState.witnesses) if (delivered.some(item => same(item.ref, path.ref)))
             witnessInside(input, path, 'snapshot_stale', witnessBudget);
         }
-        if (delivered.length && !same(canonicalFence(input.readSet, [...new Set(delivered.map(item => item.type))]), generationsFor(delivered))) fail('snapshot_stale');
+        const unmarkedScopes = options.product ? undefined : new Set();
+        if (delivered.length && !same(canonicalFence(input.readSet, [...new Set(delivered.map(item => item.type))], unmarkedScopes), generationsFor(delivered))) fail('snapshot_stale');
         const safetyMemo=cachedContentLayout(db)?.suppressionRevision&&!options.sources?createContentReadMemo(db):undefined;
         for (const item of delivered) {
           let current;
-          try { current = evidence.itemsInside(item.ref.namespace, [item.ref], input.intent, input.readSet,safetyMemo?{safetyMemo,batchRefs:delivered.map(item=>item.ref)}:options.sources?{legacyEvidence:true}:undefined)[0]; }
+          const withheld = unmarkedScopes?.has(namespaceKey(item.ref.namespace)) ? noWithheldEvidence : undefined;
+          try { current = evidence.itemsInside(item.ref.namespace, [item.ref], input.intent, input.readSet,
+            { withheld, ...(safetyMemo ? { safetyMemo, batchRefs: delivered.map(item => item.ref) } : { legacyEvidence: Boolean(options.sources) }) })[0]; }
           catch (error) {
             if (['evidence_unavailable', 'revision_conflict'].includes(error.code)) fail('snapshot_stale');
             throw error;
@@ -965,17 +984,19 @@ function initializeContextFacade(path, options, { readOnly, database }) {
       }
       const types = [...new Set(refs.map(ref => ref.type))];
       function fetchInside() {
-        const generations = canonicalFence(input.readSet, types);
+        const unmarkedScopes = options.product ? undefined : new Set();
+        const generations = canonicalFence(input.readSet, types, unmarkedScopes);
         if (previous && (!same(previous.generations, generations) || !same(previous.access, access.accessGenerations))) fail('snapshot_stale');
         const safetyMemo=cachedContentLayout(db)?.suppressionRevision&&!options.sources?createContentReadMemo(db):undefined;
         const withholdPrivacy = Boolean(options.product && safetyMemo && !previous && refs.length > 1);
         const items = [], positions = [];
         for (const [index, ref] of refs.entries()) {
+          const withheld = unmarkedScopes?.has(namespaceKey(ref.namespace)) ? noWithheldEvidence : undefined;
           const [item] = evidence.itemsInside(ref.namespace, [ref], intent, input.readSet,
-            safetyMemo ? { safetyMemo, batchRefs: refs, visibleReceiptCoverage: options.product,
+            { withheld, ...(safetyMemo ? { safetyMemo, batchRefs: refs, visibleReceiptCoverage: options.product,
               withholdPrivacy: withholdPrivacy && input.fences?.[index] == null,
               checkExistingFence: Boolean(previous || input.fences) }
-              : options.sources ? { legacyEvidence: true } : undefined);
+              : { legacyEvidence: Boolean(options.sources) }) });
           if (item === null) continue;
           items.push(item);
           positions.push(index);
