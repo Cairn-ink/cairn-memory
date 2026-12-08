@@ -7,30 +7,36 @@ const catalog = ['clay', 'glaze'].map(id => ({ id, level: 'L1', title: id, paren
 const counts = new Map(catalog.map(({ id }) => [id, 1]));
 const sources = new Map();
 
+const basis = (hidden, visible = []) => ({
+  islands: [...visible.map(({ id, title }) => ({ id, named: title !== null })),
+    ...Array.from({ length: hidden }, (_, index) => ({ id: 'hidden-' + index, named: true }))],
+  topics: catalog.map(({ id }) => ({ id, named: true, parentIds: [], members: 1 })),
+});
+
 test('an island hidden by masking prevents an empty-map regroup', () => {
   const empty = topicRegroupSnapshot(1, catalog, counts, sources);
-  const hidden = topicRegroupSnapshot(1, catalog, counts, sources, 1);
+  const hidden = topicRegroupSnapshot(1, catalog, counts, sources, basis(1));
   assert.equal(regroupMode(empty), 'full');
   assert.equal(regroupMode(hidden), 'idle');
   assert.equal(regroupMode(hidden, new Set(['clay'])), 'join');
-  assert.equal(hidden.hiddenIslands, 1);
+  assert.deepEqual(hidden.modeBasis, basis(1));
 });
 
-test('zero hidden islands preserve the snapshot shape and serialization', () => {
+test('omitting the mode basis preserves the snapshot shape and serialization', () => {
   const defaultSnapshot = topicRegroupSnapshot(1, catalog, counts, sources);
-  const explicitZero = topicRegroupSnapshot(1, catalog, counts, sources, 0);
-  assert.deepEqual(defaultSnapshot, explicitZero);
-  assert.equal(JSON.stringify(defaultSnapshot), JSON.stringify(explicitZero));
-  assert.equal(Object.hasOwn(defaultSnapshot, 'hiddenIslands'), false);
+  const explicitUndefined = topicRegroupSnapshot(1, catalog, counts, sources, undefined);
+  assert.deepEqual(defaultSnapshot, explicitUndefined);
+  assert.equal(JSON.stringify(defaultSnapshot), JSON.stringify(explicitUndefined));
+  assert.equal(Object.hasOwn(defaultSnapshot, 'modeBasis'), false);
 });
 
 test('hidden islands consume join and full regroup slots', () => {
   const group = id => ({ title: id, topicIds: [id], nameFrom: [id] });
-  const full = topicRegroupSnapshot(1, catalog, counts, sources, MAX_ISLANDS);
+  const full = topicRegroupSnapshot(1, catalog, counts, sources, basis(MAX_ISLANDS));
   assert.throws(() => planTopicRegroup(full, { mode: 'join', assignments: [], newIsland: group('clay') },
     () => 'new-island'), { code: 'invalid_input' });
 
-  const oneSlot = topicRegroupSnapshot(1, catalog, counts, sources, MAX_ISLANDS - 1);
+  const oneSlot = topicRegroupSnapshot(1, catalog, counts, sources, basis(MAX_ISLANDS - 1));
   let next = 0;
   const plan = planTopicRegroup(oneSlot, { mode: 'full', islands: catalog.map(({ id }) => ({
     keepId: null, ...group(id),
@@ -41,7 +47,7 @@ test('hidden islands consume join and full regroup slots', () => {
 for (const mode of ['join', 'full']) {
   test(`the ${mode} request accounts for hidden slots without exposing the field`, async () => {
     const island = { id: 'visible', level: 'L2', title: mode === 'full' ? null : 'Workshop', parentIds: [] };
-    const snapshot = topicRegroupSnapshot(1, [...catalog, island], counts, sources, MAX_ISLANDS - 1);
+    const snapshot = topicRegroupSnapshot(1, [...catalog, island], counts, sources, basis(MAX_ISLANDS - 1, [island]));
     const requests = [];
     const result = await regroupTopics({
       scope: { owner: 'owner', namespace: null }, memories: {},
@@ -60,6 +66,6 @@ for (const mode of ['join', 'full']) {
     assert.equal(result.mode, mode);
     assert.equal(requests.length, 1);
     assert.equal(requests[0].newIslands, mode === 'full' ? 1 : 0);
-    assert.equal(Object.hasOwn(requests[0], 'hiddenIslands'), false);
+    assert.equal(Object.hasOwn(requests[0], 'modeBasis'), false);
   });
 }

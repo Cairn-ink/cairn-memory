@@ -111,6 +111,7 @@ const masked = [
   "document-card-visibility.mjs:resolve → maskedOutcome",
   "document-card-visibility.mjs:sources → createMaskReaders",
   "document-card-visibility.mjs:storedReader → maskedForRequest",
+  "document-card-visibility.mjs:storedReader → maskedTextReader",
   "document-card-visibility.mjs:vectorPayloadReader → maskedTextReader",
   "document-cards.mjs:put → maskedOutcome",
   "document-cards.mjs:visibilityInputs → sourceDisposition",

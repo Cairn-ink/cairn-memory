@@ -148,7 +148,8 @@ test("mask-only idle stays idle across three rebuilds and restores the same read
 
   const next = await rebuild();
   const masked = await next.snapshot();
-  assert.equal(masked.hiddenIslands, 1);
+  assert.deepEqual(masked.modeBasis.islands.filter(({ id }) => !masked.islands.some(island => island.id === id)),
+    [{ id: frozen.islandId, named: true }]);
   assert.deepEqual(masked.islands, []);
   assert.ok(masked.topics.every(({ id, parentIds, members }) => id !== frozen.id && !parentIds.length && members === 1));
   assert.equal((await next.catalog()).items.find(({ id }) => id === frozen.islandId).title, null);
@@ -177,7 +178,8 @@ test("a triggered full regroup preserves mixed-source frozen rows and can repair
 
   await store.mask();
   const masked = await store.snapshot();
-  assert.equal(masked.hiddenIslands, 1);
+  assert.deepEqual(masked.modeBasis.islands.filter(({ id }) => !masked.islands.some(island => island.id === id)),
+    [{ id: frozen, named: true }]);
   assert.deepEqual(masked.islands.map(({ id, title }) => [id, title]), [[repair, null]]);
   assert.ok(masked.topics.every(({ id }) => !ids.includes(id)));
   assert.deepEqual(await rows(), before);
@@ -216,7 +218,7 @@ test("an original-lane forget still repairs an island while an unrelated marked 
   await store.mask("The library contact is [REDACTED].");
   const repair = await seedRepair(store);
   const before = await store.snapshot();
-  assert.equal(Object.hasOwn(before, "hiddenIslands"), false);
+  assert.equal(Object.hasOwn(before, "modeBasis"), false);
   assert.deepEqual(before.islands.map(({ id, title }) => [id, title]), [[repair, null]]);
   const result = await store.run(({ topics, islands }) => ({
     islands: [group("Glaze room", topics.map(({ id }) => id), islands[0].id)],
@@ -239,7 +241,12 @@ test("a real full regroup preserves an island with a topic filed only by a maske
   const masked = await store.snapshot();
   assert.equal(await card.read(), null);
   assert.equal(masked.topics.some(({ id }) => id === card.id), false);
-  assert.deepEqual(masked.islands.find(({ id }) => id === card.islandId).topicIds, []);
+  assert.deepEqual(masked.modeBasis.islands.filter(({ id }) => !masked.islands.some(island => island.id === id)),
+    [{ id: card.islandId, named: true }]);
+  assert.deepEqual(masked.modeBasis.topics.find(({ id }) => id === card.id),
+    { id: card.id, named: true, parentIds: [card.islandId], members: 1 });
+  assert.ok(masked.islands.every(({ id }) => id !== card.islandId));
+  assert.deepEqual(before.topics.find(({ id }) => id === card.id)?.parentIds, [card.islandId]);
   const result = await store.run(({ topics, islands }) => ({
     islands: [group("Glaze room", topics.map(({ id }) => id), islands.find(({ title }) => title === null).id)],
   }));
@@ -257,18 +264,25 @@ test("a real full regroup preserves an island with a topic filed only by a maske
   assert.deepEqual(await rows(), after);
 });
 
-test("a frozen title collision drops its moves without leaving an empty island or topic", async t => {
+test("a frozen title collision aborts all writes without leaving an empty island or topic", async t => {
   const { store, rows } = await fixture(t);
   const frozen = await store.hiddenTopic("Workshop");
   const clash = await store.topic("Kilns");
   const clear = await store.topic("Glazing");
   await store.mask();
   const before = await store.snapshot();
-  assert.equal(before.hiddenIslands, 1);
+  assert.deepEqual(before.modeBasis.islands, [{ id: frozen.islandId, named: true }]);
+  assert.deepEqual(before.modeBasis.topics.find(({ id }) => id === frozen.id),
+    { id: frozen.id, named: true, parentIds: [frozen.islandId], members: 1 });
   const previous = await rows();
-  const counts = await store.apply(before.indexRevision, { mode: "full", islands: [
-    group("workshop", [clash.id]), group("Glaze room", [clear.id]),
-  ] });
+  const independent = group("Glaze room", [clear.id]);
+  await assert.rejects(store.apply(before.indexRevision, { mode: "full", islands: [
+    group("workshop", [clash.id]), independent,
+  ] }), { code: "moc_title_conflict" });
+  assert.deepEqual(await rows(), previous);
+  assert.deepEqual(await store.snapshot(), before);
+
+  const counts = await store.apply(before.indexRevision, { mode: "full", islands: [independent] });
   assert.deepEqual(counts, { ...zero, topicsChanged: 1, islandsCreated: 1 });
   const after = await rows();
   const added = after.topics.find(({ title }) => title === "Glaze room");
@@ -306,8 +320,7 @@ test("seeded regroup proposals preserve frozen and protected stored rows", async
   const frozen = await store.hiddenTopic("Workshop", [member.id]);
   const child = await store.topic("Workbench", { parentIds: [frozen.islandId] });
   const card = await store.cardTopic();
-  const topics = [];
-  for (const title of ["Clay", "Paint", "Glaze"]) topics.push(await store.topic(title));
+  for (const title of ["Clay", "Paint", "Glaze"]) await store.topic(title);
   const ids = [frozen.id, frozen.islandId, child.id, member.id, member.islandId, card.id, card.islandId];
   const before = await rows();
   await store.mask();
@@ -324,18 +337,30 @@ test("seeded regroup proposals preserve frozen and protected stored rows", async
   let writes = 0;
   for (let i = 0; i < proposals; i++) {
     const snapshot = await store.snapshot();
-    assert.equal(snapshot.hiddenIslands, 1);
+    const omitted = new Set([frozen.islandId, member.islandId, card.islandId]);
+    assert.deepEqual(snapshot.modeBasis.islands.filter(({ id }) => !snapshot.islands.some(row => row.id === id)),
+      [...omitted].sort().map(id => ({ id, named: true })));
+    assert.ok(snapshot.islands.every(({ id }) => !ids.includes(id)));
     assert.ok(snapshot.topics.every(({ id }) => !ids.includes(id)));
+    const topics = snapshot.topics.filter(({ title }) => title !== null);
+    const available = [null, ...snapshot.islands.map(({ id }) => id)];
     const groups = Array.from({ length: next(5) }, (_, j) => {
-      const mask = 1 + next(7);
+      const mask = 1 + next((1 << topics.length) - 1);
       const members = topics.filter((_, index) => mask & (1 << index)).map(({ id }) => id);
-      const keepId = j === 0 ? [null, member.islandId, card.islandId][next(3)] : null;
+      const keepId = j === 0 ? available[next(available.length)] : null;
       const title = j === 0 && next(3) === 0 ? "workshop" : "Collection " + i + "-" + j;
       return group(title, members, keepId);
     });
-    const counts = await store.apply(snapshot.indexRevision, { mode: "full", islands: groups,
-      coveredTopicIds: topics.map(({ id }) => id) });
-    writes += counts.topicsChanged;
+    const previous = await rows();
+    try {
+      const counts = await store.apply(snapshot.indexRevision, { mode: "full", islands: groups,
+        coveredTopicIds: topics.map(({ id }) => id) });
+      writes += counts.topicsChanged;
+    } catch (error) {
+      assert.equal(error.code, "moc_title_conflict");
+      assert.deepEqual(await rows(), previous, "colliding proposal " + i);
+      assert.deepEqual(await store.snapshot(), snapshot);
+    }
     const after = await rows();
     assert.deepEqual(selectedRows(after, ids), selectedRows(before, ids), "protected rows at proposal " + i);
     assert.deepEqual(after.memberships, before.memberships);
@@ -344,4 +369,20 @@ test("seeded regroup proposals preserve frozen and protected stored rows", async
   }
   assert.ok(writes > 0);
   t.diagnostic(`seed=0x${seed.toString(16)} proposals=${proposals} duration_ms=${(performance.now() - started).toFixed(1)}`);
+
+  const snapshot = await store.snapshot();
+  const protectedRows = await rows();
+  const omittedIslands = [frozen.islandId, member.islandId, card.islandId];
+  const omittedTopics = [frozen.id, child.id, member.id, card.id];
+  state = seed;
+  for (let i = 0; i < 128; i++) {
+    const targetsIsland = next(2) === 0;
+    const keepId = targetsIsland ? omittedIslands[next(omittedIslands.length)] : null;
+    const topicId = targetsIsland ? snapshot.topics[next(snapshot.topics.length)].id
+      : omittedTopics[next(omittedTopics.length)];
+    await assert.rejects(store.apply(snapshot.indexRevision,
+      { mode: "full", islands: [group("Invalid group", [topicId], keepId)] }), { code: "invalid_input" });
+    assert.deepEqual(await rows(), protectedRows, "rejected proposal " + i);
+    assert.deepEqual(await store.snapshot(), snapshot);
+  }
 });

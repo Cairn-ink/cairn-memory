@@ -333,10 +333,16 @@ for (const marked of [false, true]) {
       const { items } = await read(tx => adapter.placement.catalog(tx, scope, { limit: 10, cursor: null }));
       assert.equal(items.find(topic => topic.id === createdTopics[0].id)?.title, marked ? null : "Kiln upkeep");
       // Regroup sends topic titles to the model, so its snapshot uses the same masked projection.
-      const { topics } = await read(tx => adapter.placement.regroupSnapshot(tx, scope));
+      const { topics, modeBasis } = await read(tx => adapter.placement.regroupSnapshot(tx, scope));
       const regrouped = topics.find(topic => topic.id === createdTopics[0].id);
-      assert.equal(regrouped?.title, marked ? null : "Kiln upkeep");
-      assert.deepEqual(regrouped?.titleSources, marked ? [] : [{ memoryId: id, revision }]);
+      if (marked) {
+        assert.equal(regrouped, undefined);
+        assert.deepEqual(modeBasis.topics.find(topic => topic.id === createdTopics[0].id),
+          { id: createdTopics[0].id, named: true, parentIds: [], members: 1 });
+      } else {
+        assert.equal(regrouped?.title, "Kiln upkeep");
+        assert.deepEqual(regrouped?.titleSources, [{ memoryId: id, revision }]);
+      }
     });
     // Positive tag admission and linking both use original receipt evidence.
     await write(tx => adapter.proceduralTags.write(tx, scope, id, tag));

@@ -144,7 +144,10 @@ test("omitting a protected child leaves an already idle map and its unrelated is
   await store.mask();
   await assertIdle(store, rows, before);
   const masked = await store.snapshot();
-  assert.equal(masked.hiddenIslands, 1);
+  assert.deepEqual(masked.modeBasis.islands.filter(({ id }) => !masked.islands.some(row => row.id === id)),
+    [{ id: protectedTopic.islandId, named: false }]);
+  assert.deepEqual(masked.modeBasis.topics.find(({ id }) => id === protectedTopic.topicId),
+    { id: protectedTopic.topicId, named: false, parentIds: [protectedTopic.islandId], members: 1 });
   assert.ok(masked.islands.every(({ id }) => id !== protectedTopic.islandId));
   assert.ok(masked.topics.every(({ id }) => id !== protectedTopic.topicId));
   await removeMask();
@@ -167,7 +170,10 @@ test("both stored parents of a protected topic are frozen, including a parent bl
   await store.mask();
   await assertIdle(store, rows, before);
   const masked = await store.snapshot();
-  assert.equal(masked.hiddenIslands, 2);
+  assert.deepEqual(masked.modeBasis.islands,
+    [{ id: bridge.islandId, named: false }, { id: second.islandId, named: true }].sort((a, b) => a.id.localeCompare(b.id)));
+  assert.deepEqual(masked.modeBasis.topics.find(({ id }) => id === bridge.topicId),
+    { id: bridge.topicId, named: false, parentIds: [bridge.islandId, second.islandId].sort(), members: 1 });
   assert.deepEqual(masked.islands, []);
   assert.deepEqual(masked.topics, []);
 });
@@ -187,7 +193,8 @@ test("an unavailable island title freezes its connected islands until the masked
   assert.ok(fault.mock.callCount() > 0);
   assert.equal((await store.catalog()).items.find(({ id }) => id === islandId).title, null);
   await assertIdle(store, rows, before);
-  assert.equal(masked.hiddenIslands, 2);
+  assert.deepEqual(masked.modeBasis.islands,
+    [islandId, second.islandId].sort().map(id => ({ id, named: true })));
   assert.deepEqual(masked.islands, []);
   assert.deepEqual(masked.topics, []);
 

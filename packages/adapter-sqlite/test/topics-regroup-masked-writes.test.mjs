@@ -72,14 +72,24 @@ test("full regroup preserves the title, source and membership of a masked-only i
   const before = await stored();
   const hiddenIsland = current => current.islands.find(({ id }) => id === hidden.island.id);
   const hiddenSnapshot = await snapshot();
-  assert.deepEqual([hiddenIsland(hiddenSnapshot).title, hiddenIsland(hiddenSnapshot).titleSources], [null, []]);
+  assert.deepEqual(hiddenSnapshot.modeBasis.islands, [{ id: hidden.island.id, named: true }]);
+  for (const topic of [hidden.topic, visible.topic]) {
+    assert.deepEqual(hiddenSnapshot.modeBasis.topics.find(({ id }) => id === topic.id),
+      { id: topic.id, named: true, parentIds: [hidden.island.id], members: 1 });
+  }
+  assert.equal(hiddenIsland(hiddenSnapshot), undefined);
+  assert.ok(hiddenSnapshot.topics.every(({ id }) => id !== hidden.topic.id && id !== visible.topic.id));
+  const catalogTitle = async () => {
+    const { items } = await read(tx => placement.catalog(tx, scope, page));
+    return items.find(({ id }) => id === hidden.island.id)?.title;
+  };
+  assert.equal(await catalogTitle(), null);
 
   async function regroup() {
     const state = await snapshot();
     return write(tx => observeWrites(tx, () => placement.applyRegroup(tx, scope, state.indexRevision, {
       mode: "full",
       islands: [
-        { keepId: hidden.island.id, title: "A title that must be skipped", topicIds: [visible.topic.id], nameFrom: [visible.topic.id] },
         { keepId: state.islands.find(({ title }) => title === "Glazing station")?.id ?? null, title: "Glazing station",
           topicIds: [detached.topic.id], nameFrom: [detached.topic.id] },
       ],
@@ -103,7 +113,8 @@ test("full regroup preserves the title, source and membership of a masked-only i
     assert.deepEqual(after.sources.filter(({ topicId }) => topicId !== created.id), before.sources);
     assert.equal(first.counts.islandsCreated, 1);
     assert.equal(first.counts.islandsRenamed, 0);
-    assert.equal(hiddenIsland(await snapshot()).title, null);
+    assert.equal(await catalogTitle(), null);
+    assert.equal(hiddenIsland(await snapshot()), undefined);
   });
 
   const afterFirst = await stored();
