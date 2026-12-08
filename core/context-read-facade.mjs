@@ -758,6 +758,7 @@ function initializeContextFacade(path, options, { readOnly, database }) {
     createHmac('sha256', info.cursorSecret).update(JSON.stringify([purpose, [info.storeId, value]])).digest('base64url'));
   // context-read facade: memo receipt projection
   const evidence = memoryOnly ? null : createPrivateEvidenceStorage({ db, identity,
+    projectSharedSources: !options.product,
     memoReceiptEventTime: receiptEventTimeEnabled(cachedContentLayout(db)),
     cardDetailInside: (ns, id, readSet, options) => cards.cardDetailInside(ns, id, readSet, options), receiptRefInside: (ns, memory, row) => receipt.refInside(ns, memory, row) });
   // context-read facade: end memo receipt projection
@@ -819,6 +820,7 @@ function initializeContextFacade(path, options, { readOnly, database }) {
             if (!['evidence_unavailable', 'revision_conflict'].includes(error.code)) throw error;
             unavailable++; continue;
           }
+          if (item === null) { unavailable++; continue; }
           const { type, ref, state, origin } = item;
           const memoryKey = JSON.stringify([[ref.namespace.ownerId,ref.namespace.scope,ref.namespace.projectId??''],ref.memoryId]);
           const sourceRows = type === 'memory' && item.provenance.sourceAccess === 'available' ?
@@ -932,7 +934,7 @@ function initializeContextFacade(path, options, { readOnly, database }) {
             if (['evidence_unavailable', 'revision_conflict'].includes(error.code)) fail('snapshot_stale');
             throw error;
           }
-          if (bind('snapshot-item', cardLineageItemInside(db,current)) !== item.fence) fail('snapshot_stale');
+          if (current === null || bind('snapshot-item', cardLineageItemInside(db,current)) !== item.fence) fail('snapshot_stale');
         }
         return result;
       });
@@ -954,11 +956,11 @@ function initializeContextFacade(path, options, { readOnly, database }) {
         try {
           ownData(previous, ['v', 'scope', 'intent', 'refs', 'generations', 'access', 'fences']);
           if (previous.v !== 1 || previous.scope !== scope || !['current', 'history'].includes(previous.intent) || !Array.isArray(previous.refs)) fail('invalid_snapshot');
-          refs = previous.refs.length === 0 && options.product ? [] : contextRefs(previous.refs.map(value => {
+          refs = previous.refs.length ? contextRefs(previous.refs.map(value => {
             if (!Array.isArray(value) || value.length !== (value[1] === 'card' ? 5 : 4) || !Number.isInteger(value[0]) || !input.readSet[value[0]]) fail('invalid_snapshot');
             return { namespace: input.readSet[value[0]], type: value[1], [value[1] === 'memory' ? 'memoryId' : 'cardId']: value[2], revision: value[3],
               ...(value[1] === 'card' ? { bodyRevision: value[4] } : {}) };
-          }), input.readSet, supportedTypes); intent = previous.intent;
+          }), input.readSet, supportedTypes) : []; intent = previous.intent;
         } catch { fail('invalid_snapshot'); }
       }
       const types = [...new Set(refs.map(ref => ref.type))];
@@ -1004,10 +1006,14 @@ function initializeContextFacade(path, options, { readOnly, database }) {
         if (!same(current.generations, prepared.generations) || !same(current.fences, prepared.fences) ||
             !same(current.positions, prepared.positions)) fail('snapshot_stale');
         const visible = current.positions.map(index => refs[index]);
+        // Keep the request fence through final delivery, then bind the legacy
+        // continuation to the types its surviving refs will replay.
+        const generations = !options.product && types.includes('card') && !visible.some(ref => ref.type === 'card')
+          ? current.generations.map(({ memory }) => ({ memory })) : current.generations;
         const result = { items: current.items, snapshot: encode('snapshot', { v: 1, scope, intent,
           refs: visible.map(ref => [input.readSet.findIndex(ns => namespaceKey(ns) === namespaceKey(ref.namespace)), ref.type,
             ref.memoryId ?? ref.cardId, ref.revision, ...(ref.type === 'card' ? [ref.bodyRevision] : [])]),
-          generations: current.generations, access: access.accessGenerations, fences: current.fences }, 16384) };
+          generations, access: access.accessGenerations, fences: current.fences }, 16384) };
         if (bytes(success(result)) > input.responseByteLimit) fail('context_item_too_large');
         return success(result);
       });
