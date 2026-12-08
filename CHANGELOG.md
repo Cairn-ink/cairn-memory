@@ -1,5 +1,79 @@
 # Changelog
 
+## 0.7.3 — 2026-12-08
+
+- **If you use local memory with an OpenAI key, upgrade and confirm before January 14.** This applies to 0.6.x installs, and to 0.7.x installs where you have not run `local-cutover --confirm`. OpenAI retires gpt-4.1-mini that day. Older local installs with an OpenAI key use that model, so the steps that call it stop working. Installs without a key are not affected. This version no longer uses that model. Run `npx @cairn-ink/memory@latest setup --local`. When it has prepared the upgrade, it prints the confirm command; run it as `npx @cairn-ink/memory@latest local-cutover --confirm`. Installs older than 0.6.11 can need a second `setup --local` before the upgrade is prepared.
+- **Local search can match by meaning in `find_memory_candidates` and `read_memory_context`, if you agree.** With an OpenAI key, `setup --local` shows what is sent and asks before turning this on, and asks again in later runs until you agree. For scripts, `--agree-card-embeddings` answers yes; a run that cannot ask leaves it off, and `--yes` does not count as agreeing. Agreeing lets Cairn send card text and your search queries to OpenAI for embeddings. Without a key, or if you do not agree, nothing new is sent and these tools keep matching words. A search sends its query only when it can use stored vectors: at most once per search, and once more for each further page of results.
+- On Linux, `daemon status --local` shows how many embedding requests each feature has sent.
+- `read_memory_context` fills more of its 3,000-token budget: up to 96 short items when no limit is given, instead of 64.
+- **One very long message no longer stops a conversation from being saved.** A message over 20,000 characters is skipped, the rest is saved, and `status` shows how many were skipped. Conversations that stopped for this reason in an earlier version resume, unless that version had already tried to save the long message.
+- **An upgrade prepared by an older version is prepared again.** Run `npx @cairn-ink/memory@latest setup --local`. Use `@latest`, because `npx` can keep running an older cached version.
+- After preparing an upgrade, setup prints the commands that finish it or go back. It shows the OpenAI disclosure once instead of once per client.
+- **Forgetting reaches more places.**
+  - A conversation message hidden by a forget stays hidden, even when Cairn can no longer recheck why it was hidden.
+  - A card built from the same message in a resumed or forked conversation is hidden too.
+  - When setup converts an older store, it removes the quoted source of a message you had already forgotten. Other memories that cite that message keep their text.
+- Known limits:
+  - If a local upgrade is interrupted while you are confirming it (a crash or power loss) and you then run a newer version, the newer version may only say that the upgrade is paused. Finish it with the version you confirmed with, for example `npx @cairn-ink/memory@0.7.2 local-cutover --confirm`. Your data is kept.
+  - If confirming was interrupted, `local-cutover --abort` can refuse while another Cairn session has the store open. Close it, then run the same command again. If abort says the upgrade can no longer be aborted, finish it with `local-cutover --confirm`.
+  - If setup refuses to prepare the upgrade because local cutover is unavailable for model-configured installations, the older engine keeps running, and on January 14 its steps that call gpt-4.1-mini stop working.
+  - A single transcript line larger than 32 MiB still stops saving the rest of that conversation.
+  - Hiding errs on the side of hiding more. If a message ID was refused as forgotten and different text is later archived under the same ID, that message and the memories citing it stay hidden.
+
+## 0.7.2 — 2026-12-01
+
+- **Local installs first set up with installer 0.7.0 or 0.7.1 now move to the new memory engine.** Before, these installs stayed on the previous engine even after you ran `setup --local` again. Now a second plain `npx @cairn-ink/memory setup --local` checks the store and migrates a copy, as it already did for installs from 0.6.11 and 0.6.12. The existing store keeps serving until you run `cairn-memory local-cutover --confirm`. Installs first set up with this version follow the same path.
+- **A plain `setup --local` starts the upgrade only when the existing install is healthy.** "Healthy" means its recorded Node still runs and every connected client uses it. In every other case, setup repairs or changes the existing install on the previous engine, as before, and the next plain `setup --local` offers the upgrade. That covers:
+  - Node has moved;
+  - you add a client with `--client`;
+  - you turn capture off with `--no-capture`;
+  - Codex needs requalifying;
+  - the Codex check fails.
+- **When setup cannot start the upgrade, it now says why**, in English and Traditional Chinese. Before, it said only "Local cutover paused. Close local Cairn sessions, then retry." An unsafe data directory is still reported as unsafe. When an upgrade is left paused, the message names `cairn-memory local-cutover --abort` to return to the previous engine.
+- The privacy notice from a fresh local setup now describes the installed engine first. It then describes what the new engine sends once you confirm the upgrade. What each engine sends is unchanged.
+- Known limits:
+  - If setup refuses the upgrade after it has already stopped the previous engine's background server, that server stays stopped until the next client connection starts it again. Your data and client registrations are unchanged.
+  - While an upgrade is paused, `uninstall --local`, `config --local-capture` and the capture controls refuse with a message to detach and purge. You don't need to purge: run `cairn-memory local-cutover --abort` first, then run the command again.
+
+## 0.7.1 — 2026-11-30
+
+- **Forgetting reaches conversations imported later in two more cases.**
+  - A forgotten sentence that comes right after a hidden password or key now also hides memories that already cite that conversation.
+  - On import, a copy refused for another reason (window, span, receipt tombstone or fence) is now checked for forgotten text. Memories citing a forgotten turn inside it are hidden.
+- **If the background server cannot start, or refuses a session before the session attaches, that session is served in-process.** For example, this happens when the server does not start in time. The client keeps its Cairn tools. The engine prints `cairn_daemon_fallback:` and the reason to its error output. A store that another active background server already serves is still refused. A session that fails after it attached still ends, because a tool call may be in flight.
+- If you run `uninstall --local` or `config --local-capture off` while a local upgrade waits for confirmation or was interrupted, the command now stops without changing anything. It names the next commands: `local-cutover --confirm` or `--abort` for a waiting upgrade, and `setup --local` or `local-cutover --abort` for an interrupted one. It no longer suggests purging your configuration.
+- If `.legacy-cutover.json` was restored as a symbolic link, `uninstall --purge-config` now removes it. Before, setup kept recommending a purge that then refused.
+- The `status` line for sessions served in-process is now also shown in Traditional Chinese.
+- Known limits:
+  - Forgotten text is not matched when it is paraphrased. Text longer than eight sentences is caught only as a whole line or a whole turn.
+  - A legacy (pre-core) memory forget never hides the same text in another conversation; only its source session stays fenced.
+  - Hiding errs on the side of hiding more. If a message ID was refused as forgotten and different text is later archived under the same ID, the memories citing it stay hidden.
+  - Local installs whose capture was set up by hand to interpret conversations with a model (not through `npx @cairn-ink/memory setup`) stay on the previous local engine for now. Nothing is lost, and the previous engine keeps working.
+  - Known issue: if confirmation is interrupted just as it takes the Codex configuration lock, it can leave an empty Codex lock file, and later setup runs refuse until you remove it. Make sure no other Cairn setup is running, run the `rm` command that setup prints, then run `setup --local` again.
+
+## 0.7.0 — 2026-11-29
+
+- **Local installs on Linux and macOS move to the new memory engine.** Rerunning `npx @cairn-ink/memory setup --local` on an install from 0.6.11 or 0.6.12 checks the store and migrates a copy. The existing store keeps serving until you confirm. `cairn-memory local-cutover --activate` runs the same check explicitly. `cairn-memory local-cutover --confirm` switches the registered clients, then removes the previous store, its migration backup and the old search indexes. Before you confirm, `cairn-memory local-cutover --abort` returns you to the previous engine. While an upgrade waits for confirmation, commands that need the new store say so and point to `--confirm` or `--abort`.
+- Saved conversation IDs change once, at the upgrade. Run `raw list` to see the new IDs.
+- **Keyed recall returns a compact set of whole memories.** With an OpenAI key and recorded consent, `recall_memory` returns up to 24 memories in rank order when no limit is given. The allowed range is 1 to 24. Only the recall query is sent, for embeddings. Without a key or consent, the reply is unchanged.
+- **What the upgraded local engine sends to OpenAI.** With recorded consent and a key, it sends memory text when you save, correct or import, and recall query text, both for embeddings. Conversation capture builds Cards locally, and no saved conversation text is sent for extraction. Keyless installs send nothing. Running `setup --local` with `OPENAI_API_KEY` set records consent; if you add a key later, run setup again.
+- Keyless capture creates word-matched Cards, without amendments or Card embeddings.
+- **The MCP server starts when your client sets Node or loader variables.** If `NODE_OPTIONS`, `NODE_PATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH` or a `DYLD_*` variable is set, the session is served in-process instead of by the shared background server, as in 0.6.12. `status` says so.
+- **Forgetting reaches more places.**
+  - Text you forget is hidden inside saved conversations, including ones saved more than 30 minutes from the forget. It is matched as a whole turn, a whole line, or a run of up to eight consecutive sentences. The saved row stays stored but is hidden from reads.
+  - Forgetting a saved conversation message also hides memories built from it, on every read path, even when those memories have other sources. Every path that archives saved conversations records this, including archive imports.
+  - A forget acknowledged by the background server leaves no forgotten text in the database's write-ahead log, even while another session has the store open.
+- The previous engine, bundled for installs that stay on it, carries the 0.6.12 fixes.
+- Installs older than 0.6.11 keep the previous engine in this release. A later release moves them.
+- Known limits:
+  - Forgotten text is not matched when it is paraphrased. Text longer than eight sentences is caught only as a whole line or a whole turn.
+  - A legacy (pre-core) memory forget never hides the same text in another conversation; only its source session stays fenced.
+  - A forgotten sentence that comes right after a hidden password or key, in a conversation imported later, may not hide memories that already cite that conversation. The conversation itself stays hidden. A fix is planned for 0.7.1.
+  - On import, a copy refused for another reason (window, span, receipt tombstone or fence) is not checked again for forgotten text. A forgotten text inside such a turn may not hide memories that already cite it. This is planned for the next release.
+  - Hiding errs on the side of hiding more. If a message ID was refused as forgotten and different text is later archived under the same ID, the memories citing it stay hidden.
+  - Local installs whose capture was set up by hand to interpret conversations with a model (not through `npx @cairn-ink/memory setup`) stay on the previous local engine for now. Nothing is lost, and the previous engine keeps working.
+  - Known issue: if confirmation is interrupted just as it takes the Codex configuration lock, it can leave an empty Codex lock file, and later setup runs refuse until you remove it. Make sure no other Cairn setup is running, run the `rm` command that setup prints, then run `setup --local` again.
+
 ## 0.6.12 — 2026-11-24
 
 - **Local recall, memory details and related views hide evidence that shares a forgotten source.** Evidence from independent sources can still appear.

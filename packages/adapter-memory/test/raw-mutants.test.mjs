@@ -133,7 +133,7 @@ async function changingRevision(ctx) {
 const visibleDecision = "match.facts.some((stored) => factHidesRow(stored, candidate, policy) !== false)";
 const refusal = "rawArchiveRefused++;";
 const purgeKinds = '(fact.kind === "text" || fact.kind === "rawSpan") && fact.owner === target.owner';
-const rawSearchRows = "const rows = await visibleRows(getState(), selection);";
+const rawSearchRows = "const rows = await visibleRows(snapshot, selection);";
 const rawSearchRank = "rankLexical(documents, terms, limit).map(publicSegment)";
 const insertion = "state.rawRows.set(entry.ref.id, entry);";
 
@@ -165,7 +165,7 @@ const mutants = [
   ["raw search reveals ineligible rows", "K-RAW-3c", ordinaryWindow, /Ineligible client-specific window visibility must be enforced by raw search/, [
     ["async function visibleRows(state, selection)", "async function visibleRows(state, selection, search = false)"],
     [visibleDecision, "match.facts.some((stored) => { const result = factHidesRow(stored, candidate, policy); return search ? result === true : result !== false; })"],
-    [rawSearchRows, "const rows = await visibleRows(getState(), selection, true);"],
+    [rawSearchRows, "const rows = await visibleRows(snapshot, selection, true);"],
   ]],
   ["window end is inclusive", "K-RAW-3w", ordinaryWindow, /Half-open window visibility/, changeWindow(
     "(fact) => ({ ...fact, window: { ...fact.window, endMs: fact.window.endMs + 1 } })",

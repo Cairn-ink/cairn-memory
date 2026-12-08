@@ -12,7 +12,8 @@ import { registerCodex, detachCodex, checkCodexLock, codexCapabilities, inspectL
 import { isLegacyCutoverInstaller } from './local-cutover-eligibility.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 import { shellArgument } from './output.mjs';
-import { configureCapture, captureStatus, captureSettings, retainedCapture, clientConfigDirectory, captureRequested, finishCaptureSetup, engineOperatorEnvironment } from './local-capture.mjs';
+import { configureCapture, captureStatus, captureSettings, retainedCapture, clientConfigDirectory, captureRequested,
+  finishCaptureSetup, engineOperatorEnvironment, codexCaptureNeedsQualification } from './local-capture.mjs';
 import { SetupError } from './errors.mjs';
 import { rawLocal, validateRawOptions } from './local-raw.mjs';
 
@@ -21,6 +22,14 @@ const controls = ['disable', 'pause', 'resume', 'prompt-recall-on', 'prompt-reca
 const yes = value => /^(?:y|yes)$/iu.test(value.trim());
 const exists = path => lstat(path).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
 const retryAsCutover = Symbol('retryAsCutover');
+async function executableNode(path) {
+  if (!path) return false;
+  try {
+    await access(path, constants.X_OK);
+    return (await stat(path)).isFile();
+  } catch { return false; }
+}
+
 // Published v1 installers validate an exact set of descriptor keys.
 async function hasDeferredCutover(root, descriptor) {
   try {
@@ -31,6 +40,17 @@ async function hasDeferredCutover(root, descriptor) {
     if (error.code === 'ENOENT') return false;
     throw localFilesystemError(error);
   }
+}
+// The refusal for a v2 or changed descriptor seen under the lock: the pending or
+// interrupted cutover message when one applies, otherwise recovery with the
+// installation path, as the v1-only reread reported it.
+async function pendingRefusal(root, current) {
+  if (current?.migration?.cutover) {
+    const { pendingCutover } = await import('./local-cutover-command.mjs');
+    const key = await pendingCutover(root, current);
+    if (key) return new SetupError(key, 2);
+  }
+  return new SetupError('local_recovery_required', 2, { path: join(root, 'installation.json') });
 }
 async function absentCutoverStore(path) {
   try {
@@ -273,7 +293,10 @@ export async function routeLocalMode(options, selection, context) {
     const selected = clientNames.filter(client => descriptor.clients[client] && (!selection.client || selection.client === client));
     if (!selected.length) throw new SetupError('local_option_invalid', 2);
     await withLocalLock(detection.root, async onChild => {
-      const current = await readDescriptor(detection.root);
+      const current = await readDescriptor(detection.root, { allowV2: true });
+      // Capture config serves v1 only. A v2 descriptor (for example a cutover
+      // prepared while this command waited for the lock) is refused as before.
+      if (current?.version === 'cairn-local-installation-v2') throw await pendingRefusal(detection.root, current);
       if (JSON.stringify(current) !== JSON.stringify(descriptor)) throw new SetupError('local_recovery_required', 2);
       await configureCapture(detection.root, current, selected, { ...context, onChild }, { enabled: options.localCapture });
     });
@@ -330,9 +353,12 @@ export async function routeLocalMode(options, selection, context) {
       const code = await setupLocal(options, selection, detection, context, { requireAbsentStore: true });
       if (code !== retryAsCutover) return { handled: true, code };
     }
-    if (options.noCapture || selection.client) throw new SetupError('local_option_invalid', 2);
-    const { runInstalledCutover } = await import('./local-cutover-command.mjs');
-    return { handled: true, code: await runInstalledCutover('prepare-activation', context, { requestModel }) };
+    if (options.local && !options.noCapture && !selection.client && await executableNode(descriptor.node) &&
+        Object.values(descriptor.clients).every(client => !client || client.vector.node === descriptor.node) &&
+        !(descriptor.clients.codex && await codexCaptureNeedsQualification(detection.root, context).catch(() => true))) {
+      const { runInstalledCutover } = await import('./local-cutover-command.mjs');
+      return { handled: true, code: await runInstalledCutover('prepare-activation', context, { requestModel }) };
+    }
   }
   return { handled: true, code: await setupLocal(options, selection, detection, context) };
 }
@@ -376,7 +402,7 @@ async function localDryRun(options, selection, detection, context) {
 }
 async function setupLocal(options, selection, detection, context, { requireAbsentStore = false } = {}) {
   const { write, t, prompt, interactive, env, runClaude, installerVersion, progress = {} } = context;
-  write(t('local_privacy'));
+  write(t('local_legacy_privacy'));
   let selected = detection.descriptor?.operation?.clients;
   if (!selected) {
     selected = [];
@@ -437,11 +463,14 @@ async function setupLocal(options, selection, detection, context, { requireAbsen
       if (descriptor.operation.checkpoints[client].destination !== detection.destinations[client]) throw new SetupError('local_client_home_changed', 2);
     }
     if (requireAbsentStore && isLegacyCutoverInstaller(descriptor.installerVersion)) {
+      const deferred = await hasDeferredCutover(root, descriptor);
       const { privateWrite } = await cutoverImport('state');
       if (!await absentCutoverStore(descriptor.database.path)) return retryAsCutover;
-      const provenance = { installerVersion: descriptor.installerVersion, createdAt: descriptor.createdAt,
-        ownerId: descriptor.ownerId, databasePath: descriptor.database.path };
-      await privateWrite(join(root, legacyProvenanceFile), JSON.stringify(provenance) + '\n');
+      if (!deferred) {
+        const provenance = { installerVersion: descriptor.installerVersion, createdAt: descriptor.createdAt,
+          ownerId: descriptor.ownerId, databasePath: descriptor.database.path };
+        await privateWrite(join(root, legacyProvenanceFile), JSON.stringify(provenance) + '\n');
+      }
     }
     descriptor.installerVersion = installerVersion;
     await writeDescriptor(root, descriptor);
@@ -531,8 +560,7 @@ export async function localStatus(detection, { write, t, env = process.env, plat
       'local_status_detached' : 'local_status_stale_registration'));
     else {
       write(t(descriptor.engine && await exists(executableFor(root, descriptor.engine.id)) ? 'local_status_engine' : 'local_status_unverified', { version: descriptor.installerVersion }));
-      let nodeOK = false;
-      if (descriptor.node) { try { await access(descriptor.node, constants.X_OK); nodeOK = (await stat(descriptor.node)).isFile(); } catch { /* Missing or non-executable Node. */ } }
+      const nodeOK = await executableNode(descriptor.node);
       write(t(nodeOK ? 'local_status_node_ok' : 'local_status_node_missing'));
     }
     write(t(descriptor.database.external || root !== join(detection.destinations.claude, '.cairn-memory') ? 'local_status_data_private' : 'local_status_data'));
@@ -618,7 +646,9 @@ async function uninstallLocal(options, selection, detection, context) {
   const root = await localRoot(env, { create: true });
   return withLocalLock(root, async onChild => {
     const active = detection.descriptor?.migration?.cutover;
-    let descriptor = detection.descriptorError ? null : await readDescriptor(root, { allowV2: !!active });
+    let descriptor = detection.descriptorError ? null : await readDescriptor(root, { allowV2: true });
+    // A cutover prepared while this command waited for the lock gets the pending refusal.
+    if (!active && descriptor?.version === 'cairn-local-installation-v2') throw await pendingRefusal(root, descriptor);
     let activeTarget, activeDaemon, disableCapture;
     if (active) {
       if (JSON.stringify(descriptor) !== JSON.stringify(detection.descriptor)) throw new SetupError('local_recovery_required', 2);
