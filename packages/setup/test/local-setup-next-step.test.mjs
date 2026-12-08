@@ -98,7 +98,7 @@ process.exitCode = await main(process.argv.slice(2), {
   });
   await t.test('a fresh setup closes with the step that finishes the upgrade', () => {
     assert.deepEqual(output.split('\n').filter(line => line.startsWith('Next: ')), [
-      'Next: run setup --local again to finish upgrading to the new local engine.',
+      'Next: run setup --local again. It starts the upgrade, or says why it cannot.',
     ]);
     assert.equal(output.trimEnd().split('\n').at(-1).trim(), 'npx @cairn-ink/memory setup --local');
   });

@@ -106,6 +106,10 @@ test('the new lines are plain text in both languages', () => {
   }
   assert.match(en('local_cutover_not_prepared'), /setup --local.*local-cutover --confirm/u);
   assert.match(zh('local_cutover_not_prepared'), /setup --local.*local-cutover --confirm/u);
+  // The next run can still refuse the upgrade, so the hint names the run without promising the result.
+  for (const t of [en, zh]) assert.match(t('local_next_finish_upgrade'), /setup --local/u);
+  assert.doesNotMatch(en('local_next_finish_upgrade'), /finish|complete/iu);
+  assert.doesNotMatch(zh('local_next_finish_upgrade'), /完成/u);
 });
 
 test('confirm with no prepared upgrade says to run setup --local instead of the pause line', linux, async t => {
@@ -120,6 +124,14 @@ test('confirm with no prepared upgrade says to run setup --local instead of the 
   assert.equal(chinese.status, 2, chinese.stdout + chinese.stderr);
   assert.deepEqual(lines(chinese.stdout).slice(-1), [zh('local_cutover_not_prepared')], chinese.stdout);
   assert.equal(JSON.stringify(await readDescriptor(fixture.root)), before);
+});
+
+test('confirm after a fresh --no-capture setup, before any store exists, says nothing is prepared', linux, async t => {
+  const f = freshHome(t);
+  operator(f, [...setup, '--no-capture'], { preload: f.preload });
+  const output = operator(f, confirm, { code: 2, preload: f.preload });
+  assert.deepEqual(lines(output).slice(-1), [en('local_cutover_not_prepared')], output);
+  assert.ok(!output.includes(paused), output);
 });
 
 test('a 0.6.6 install: setup --local says to run it again, and the second run prepares the upgrade', linux, async t => {
