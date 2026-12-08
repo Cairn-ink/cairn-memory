@@ -139,6 +139,9 @@ for one namespace size at a time. The writer is unpaced by default;
 `--writer-pause-ms N` sets an explicit pause between write calls for comparison.
 The helper prints failed samples before returning a nonzero exit code.
 
+The table covers the previous Local engine and standalone or embedded servers.
+For the confirmed 0.7.3 engine, see [keys and embeddings in installer 0.7.3](#keys-and-embeddings-in-installer-073).
+
 | Capability | What it does | Default | Cost | Programmatic option / CLI switch |
 | --- | --- | --- | --- | --- |
 | Raw retention | Saves submitted capture messages through the Raw journal, with lineage and existing exclusion/forgetting controls | On in MCP and the installer; off in the library | Local plaintext disk, default 200,000,000-byte owner cap; no extra model call | MCP `raw:false` / `--no-raw` disables retention. Library callers enable it with `raw:true`; omit or use `raw:false` to disable. For a custom cap, sealing port or policy, use `rawConversations:{mode:'raw-v1',capBytes,port,readPolicy}`. `mode:'off'` disables saving while retaining management APIs. |
@@ -214,6 +217,44 @@ sidecars and backups private. Excluded, suppressed, forgotten or unauthorized
 Raw must never be delivered; owner and namespace boundaries apply to both Raw
 and Memory. Turning a feature off stops future work and does not erase retained
 files or backups.
+
+## Keys and embeddings in installer 0.7.3
+
+These defaults apply after you confirm the 0.7.3 upgrade. Memory embeddings
+require a key and consent recorded by running `setup --local` with
+`OPENAI_API_KEY`. With that consent and the key, Cairn sends memory text to
+OpenAI for embeddings when you save a memory or change its text. `recall_memory`
+sends only the query for embeddings. Without a key, Cairn sends no data to OpenAI.
+
+Card embeddings are off until you agree separately. Cairn builds cards on your
+computer, each from the text of one selected saved message. Cairn sends its
+title, if it has one, and up to the first 4,000 UTF-16 units of its body to
+OpenAI for embeddings. The total is capped at 8,176 bytes of UTF-8 text. Cairn
+masks likely secrets in card text and search queries. Masking is best-effort.
+Background work can also send text from eligible cards made from messages saved
+before you agreed.
+
+After you agree, `find_memory_candidates` and `read_memory_context` send the
+query to OpenAI for embeddings only if the search can use stored memory or card
+vectors. They send it at most once per search, with at most one more request per
+further page of `find_memory_candidates` results. You can set `semantic: false`
+for a keyword-only search in either tool.
+
+The memory, card and query requests all use `text-embedding-3-small` and share
+one embedding allowance per running Cairn server. The estimated cost limit is
+US$1 per day per server. The allowance resets at UTC midnight or when that
+server restarts.
+
+With a key, interactive `setup --local` asks you to agree and asks again on
+later runs until you do. Press Enter to leave card embeddings off. In scripts,
+use `--agree-card-embeddings` to opt in. Non-interactive setup leaves them off
+until you explicitly agree. `setup --local` does not accept `--yes`. To stop
+future requests after agreeing, remove `OPENAI_API_KEY` from your tools'
+environment and restart them. This release has no separate switch to withdraw
+consent while keeping the key. Removing the key leaves the recorded consent in
+place.
+
+## Embeddings in the previous Local engine and standalone server
 
 With `OPENAI_API_KEY` available to the Cairn MCP server, memories and search text
 go to OpenAI for semantic search, up to an estimated US$1 per day per running Cairn server. Sessions

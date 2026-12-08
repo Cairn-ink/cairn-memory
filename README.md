@@ -124,7 +124,7 @@ stones of a cairn.
 | --- | --- | --- | --- |
 | **Conversations** | What was said, as searchable text | Saved automatically on your computer (Linux and WSL; Claude Code on macOS) | Sent to cairn.ink |
 | **Memories** | The preferences, decisions and facts worth keeping, each with its Source Receipt | Saved when you or your agent ask | Extracted from your conversations automatically, or saved on request |
-| **Cards** | Topic pages that pull related memories together into a map | Not built by default | The map you browse on cairn.ink |
+| **Cards** | Searchable pages built from what you saved | Built on your computer from selected saved messages after you confirm the 0.7.3 upgrade | Topic pages that pull related memories together into the map you browse on cairn.ink |
 
 In Local mode, a lookup returns memories and, where the saved conversations
 behind them are already indexed, dated excerpts from those conversations, so
@@ -164,8 +164,8 @@ hosted MCP endpoint, the Codex rules and the plugin's privacy contract.
   packages from npm.
 - **Saved conversations.** On Linux and WSL, Local mode saves the text of your
   Claude Code and Codex conversations into that database automatically, up to
-  200 MB. On macOS it saves Claude Code conversations. Saving needs no account,
-  no key and no model calls. Turn it off with
+  200 MB. On macOS it saves Claude Code conversations. Saving the conversation
+  itself needs no account, no key and no model calls. Turn it off with
   `npx @cairn-ink/memory config --local-capture off`,
   or install with `npx @cairn-ink/memory setup --local --no-capture`.
   `npx @cairn-ink/memory raw list` lists saved conversations without their text.
@@ -173,16 +173,46 @@ hosted MCP endpoint, the Codex rules and the plugin's privacy contract.
   removed, and adding `--yes` deletes it. Memories saved from that conversation
   stay until you forget them.
 - **Model keys.** Saving conversations never calls a model, and keyword search,
-  inspecting, correcting and forgetting use no model either. If the memory
-  server can see an `OPENAI_API_KEY`, your memories and search text are sent to
-  OpenAI for semantic search, up to an estimated US$1 per day per running Cairn server. `recall_memory` also sends the text it selects,
-  and its model calls are not counted in that estimate. Pausing or turning off
-  saving does not stop these requests yet. Saved conversations are sent only if
-  you opt in with `--raw-semantic` or configure `--context-embedder` yourself.
-  To keep everything on your computer, do not give the server a key.
-  `--no-context-semantic` turns off semantic search and its requests, but with
-  a key present `recall_memory` still calls the model whenever your agent uses
-  it. [Defaults, costs and off switches](docs/defaults.md) has the details.
+  inspecting, correcting and forgetting use no model either. Without a key,
+  Cairn sends no data to OpenAI.
+
+  After you confirm the upgrade to the new engine, Cairn uses OpenAI only for
+  embeddings, and only with a key and the consent that `setup --local` records
+  when it runs with `OPENAI_API_KEY`. With both, Cairn sends memory text when
+  you save a memory or change its text, and `recall_memory` sends only the query.
+
+  Card embeddings (installer 0.7.3 and later) are off until you agree
+  separately. A Local card holds text from one selected saved message. Cairn
+  sends its title, if it has one, and up to the first 4,000 UTF-16 units of its
+  body. The total is capped at 8,176 bytes of UTF-8 text. Cairn masks likely
+  secrets in card text and search queries; masking is best-effort. Background
+  work can also send cards made from messages saved before you agreed. After you
+  agree, `find_memory_candidates` and `read_memory_context` send the query only
+  if the search can use stored memory or card vectors: at most once per search,
+  and at most once more per further page of `find_memory_candidates` results.
+  Memory, card and query requests share one allowance per running Cairn server,
+  an estimated US$1 per day.
+
+  With a key, interactive `setup --local` asks you to agree and asks again on
+  later runs until you do. Press Enter to leave card embeddings off. In scripts,
+  use `--agree-card-embeddings` to opt in. Non-interactive setup leaves them off.
+  `setup --local` does not accept `--yes`. To stop future requests after
+  agreeing, remove `OPENAI_API_KEY` from your tools' environment and restart
+  them. This release has no separate switch to withdraw consent while keeping
+  the key, and removing the key leaves the recorded consent in place.
+
+  Before you confirm the upgrade, the previous engine (which a fresh install
+  starts on) works as before: if the memory server can see an `OPENAI_API_KEY`,
+  your memories and search text are sent to OpenAI for semantic search, up to an
+  estimated US$1 per day per running Cairn server. `recall_memory` also sends
+  the text it selects, and its model calls are not counted in that estimate.
+  Pausing or turning off saving does not stop these requests yet. Saved
+  conversations are sent only if you opt in with `--raw-semantic` or configure
+  `--context-embedder` yourself. `--no-context-semantic` turns off semantic
+  search and its requests, but with a key present `recall_memory` still calls
+  the model whenever your agent uses it. To keep everything on your computer,
+  do not give the server a key.
+  [Defaults, costs and off switches](docs/defaults.md) has the details.
 - **Cloud.** Conversation text and prompts go to cairn.ink after best-effort
   masking. The Claude Code plugin sends content-free usage statistics by
   default, and you can turn them off. Codex keeps its sign-in in an unencrypted
