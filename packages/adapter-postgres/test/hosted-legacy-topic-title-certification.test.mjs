@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { topicTitleProvenanceFixture } from "../../conformance/src/topic-title-provenance-cases.mjs";
+import { topicTitleProvenanceFixture } from "@cairn-ink/conformance/topic-title-provenance";
 import * as postgres from "../src/index.mjs";
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { topicTitleProvenanceFixture, verifyRegroupCardEvidence } from "../../conformance/src/topic-title-provenance-cases.mjs";
+import { topicTitleProvenanceFixture, verifyRegroupCardEvidence } from "@cairn-ink/conformance/topic-title-provenance";
 import {
   applyMigrations, createPostgresDocumentCardStore, createPostgresMemoryStore, createPostgresTopicStore,
   createPostgresUnitOfWork,

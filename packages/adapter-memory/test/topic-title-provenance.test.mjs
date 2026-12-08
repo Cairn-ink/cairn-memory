@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { capabilities } from "@cairn-ink/core";
-import { verifyCardTitleReaders, verifyRegroupCardEvidence, verifyStaleRegroupAlias } from "../../conformance/src/topic-title-provenance-cases.mjs";
+import { verifyCardTitleReaders, verifyRegroupCardEvidence, verifyStaleRegroupAlias } from "@cairn-ink/conformance/topic-title-provenance";
 import { createMemoryAdapter } from "../src/index.mjs";
 import { createFactMatcher } from "../src/fact-match.mjs";
 import { createMemoryStore } from "../src/memory-store.mjs";

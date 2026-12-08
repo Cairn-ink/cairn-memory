@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { regroupTopics } from "../../core/src/index.mjs";
-import { topicRegroupFixture } from "../../conformance/src/topics-regroup-cases.mjs";
-import { verifyCardTitleReaders, verifyRegroupCardEvidence, verifyStaleRegroupAlias } from "../../conformance/src/topic-title-provenance-cases.mjs";
+import { topicRegroupFixture } from "@cairn-ink/conformance/topics-regroup";
+import { verifyCardTitleReaders, verifyRegroupCardEvidence, verifyStaleRegroupAlias } from "@cairn-ink/conformance/topic-title-provenance";
 import {
   applyMigrations, createPostgresDocumentCardStore, createPostgresMemoryStore, createPostgresRawPorts,
   createPostgresSuppressionStore, createPostgresTopicStore, createPostgresUnitOfWork,
