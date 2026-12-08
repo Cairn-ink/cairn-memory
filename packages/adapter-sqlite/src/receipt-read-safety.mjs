@@ -71,7 +71,11 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
       if (legacyKey && ((!attested && !migratedRaw.receiptAncestryEmpty(db, stored?.legacyRawAncestryEmpty)) ||
           migratedRaw.blocksSpan(db, scope, receipt, messageId) ||
           migratedRaw.blocksEvent(db, { scope, client, eventId: messageId }))) return false;
-      if ((legacyKey || !archived) && migratedRaw.blocks(db, scope, receipt, [{ id: messageId, occurredAtMs }])) return false;
+      // The cold snapshot already proved that this retained receipt had no
+      // Raw ancestry. Legacy Raw time windows never applied to that excerpt.
+      const independent = attested && stored?.legacyRawAncestryEmpty === true && !archived;
+      if ((legacyKey || !archived) &&
+          migratedRaw.blocks(db, scope, receipt, [{ id: messageId, occurredAtMs }], !independent)) return false;
     }
     if (!archived) return attested || !lineage.hasPossibleReceiptSource(db, scope, receipt, addressOnly);
 
@@ -100,7 +104,7 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
   }
 
   /** @param {Connection} db @param {Scope} scope @param {Policy} policy @param {Receipt} address */
-  receiptReadSafety.cardVectorSourceVisible = (db, scope, policy, address) =>
+  receiptReadSafety.cardSourceVisible = (db, scope, policy, address) =>
     checkReceipt(true, db, scope, policy, address, undefined, undefined);
 
   /** @param {[Connection, Scope, Policy, Receipt, string | undefined, string | undefined,

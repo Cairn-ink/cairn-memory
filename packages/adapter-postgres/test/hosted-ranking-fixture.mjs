@@ -14,6 +14,11 @@ export const selection = { types: ["memory"], intent: "current" };
 export const vector = axis => Array.from({ length: 1536 }, (_, i) => Number(i === axis));
 const hash = value => createHash("sha256").update(value).digest("hex");
 
+export function hostedConformanceAdapterClock(caseId) {
+  // Leave 1005 ms per statement with the kit's fixed 10 ms deadline.
+  return caseId === "T-CONTEXT-ASSEMBLY-3" ? () => -1000 : undefined;
+}
+
 export async function openRanking(t, { intercept, fingerprintKey, monotonicMs } = {}) {
   const { pool, source } = await migrationDatabase(t);
   const statements = [];

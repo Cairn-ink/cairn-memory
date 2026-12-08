@@ -2,10 +2,12 @@ import { CoreError, factHidesRow, prepareRowMatchFact } from "../../core/src/ind
 import { prepareTrustedRowMatcher } from "../../core/src/privacy/fact-match.mjs";
 import { documentCardVisible } from "../../core/src/routing/index.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
-import { hasRawFence } from "./capture-source.mjs";
-import { FORGOTTEN_RECEIPT, selectMemory, readReceipts } from "./memory-rows.mjs";
+import { createCaptureProofs, hasRawFence } from "./capture-source.mjs";
+import { FORGOTTEN_RECEIPT, selectMemory, readReceipts, sourceAddressClientPredicates } from "./memory-rows.mjs";
 import { createRowFactCheck, readVisibility, readVisibilityFacts, rowFactCandidate, rowVisibilityPolicy } from "./memory-visibility.mjs";
 import { rawSpanFilter } from "./raw-import.mjs";
+import { rawCorrectionAddress, visibleRawCorrection } from "../../core/src/service/raw-correction-verdict.mjs";
+import { decodePostgresCorrectionHistory, selectPostgresCorrectionHistory } from "./raw-corrections.mjs";
 import { RAW_READ_COLUMNS, RAW_READ_FILTER, decodeRawSegment } from "./raw-read.mjs";
 import { prepareRawTextMatcher, rawTextDefinitelyWithheld } from "./raw-purge.mjs";
 import { conversationSessions, rawSession } from "./raw-session.mjs";
@@ -26,6 +28,16 @@ import { createRawVisibility } from "./raw-visibility.mjs";
  * }} DocumentCardOptions */
 
 const MISSING_RAW = "missing_raw";
+const LINEAGE_SOURCE_SESSIONS = `SELECT DISTINCT l.session_id FROM capture_raw_lineage l
+  WHERE l.user_id = $1 AND l.client = $2 AND l.session_id <> $3 AND l.message_mac = $4
+    AND (l.content_mac = $6 OR (l.content_mac IS NULL AND EXISTS (
+      SELECT 1 FROM raw_messages root
+      WHERE (root.user_id, root.client, root.session_id, root.message_id) = (l.user_id, l.client, l.session_id, $5)
+        AND root.content = $7)))`;
+const FORGOTTEN_LINEAGE_SOURCE = `SELECT 1 FROM core_forgotten_sources d
+  JOIN unnest($3::text[]) AS linked(session_id) ON linked.session_id = d.session_id
+  WHERE d.user_id = $1 AND COALESCE(':' || d.core_namespace, '') = '' AND d.message_id = $4
+    AND (${sourceAddressClientPredicates("d.client", "$2", "linked.session_id").join(" OR ")}) LIMIT 1`;
 
 /** @param {CardWrite} card */
 function bindings(card) {
@@ -84,6 +96,7 @@ export function createCardVisibility({
     const active = fingerprintKey ? await fingerprintKey(owner) : keys[0] ?? null;
     return { active, keys: active ? [active, ...keys.filter(key => key.id !== active.id)] : keys };
   }
+  const captureProofs = lineageSecret === undefined ? null : createCaptureProofs(lineageSecret);
   const rawVisibility = lineageSecret === undefined ? null : createRawVisibility({
     lineageSecret, hashSessionKey, onLineageOverflow, fingerprintKeys: async owner => (await readKeys(owner)).keys,
   });
@@ -164,17 +177,35 @@ export function createCardVisibility({
         }
       }
       const physicalPresent = rows.some(row => row.client === physical.client);
-      if (!rawVisibility) return rows.length === 0 ? MISSING_RAW : physicalPresent ? true : null;
+      if (!rawVisibility || !captureProofs) return rows.length === 0 ? MISSING_RAW : physicalPresent ? true : null;
       const visibility = await (raw ??= rawVisibility(query, owner, null));
       const withheldSessions = /** @type {{client: string, session_id: string}[]} */ (JSON.parse(visibility.sessions));
       if (related.some(ref => visibility.withheldClients.includes(ref.client) || withheldSessions.some(session =>
         session.client === ref.client && session.session_id === ref.sessionId))) return true;
       if (!physicalPresent) return rows.length === 0 ? MISSING_RAW : null;
-      const { rows: allowed } = await query(`SELECT ${RAW_READ_COLUMNS} FROM raw_messages r
-        WHERE ${RAW_READ_FILTER} AND r.client = ANY($8::text[]) AND r.session_id = $9 AND r.message_id = $10`,
+      const { rows: allowed } = await query(selectPostgresCorrectionHistory(`SELECT ${RAW_READ_COLUMNS}, r.user_id FROM raw_messages r
+        WHERE ${RAW_READ_FILTER} AND r.client = ANY($8::text[]) AND r.session_id = $9 AND r.message_id = $10`),
       [owner, null, false, null, null, visibility.withheldClients, visibility.sessions, ...address.slice(1)]);
       if (allowed.length !== rows.length || allowed.some(row => row.role !== "user" || !row.content)) return true;
-      return (await visibility.visibleBatch(allowed.map(decodeRawSegment))).length !== rows.length;
+      const segments = await visibility.visibleBatch(allowed.map(decodeRawSegment));
+      if (segments.length !== rows.length) return true;
+      for (const [index, original] of segments.entries()) {
+        const history = await decodePostgresCorrectionHistory(allowed[index], rawCorrectionAddress(original));
+        if (!await visibleRawCorrection(original, history, visibility.visible)) return true;
+      }
+      // A session fence can cross the whole component. A source denial follows only its own turn.
+      for (const { client, sessionId, messageId, content } of segments) {
+        const proofs = await captureProofs({ scope, client }, [{ id: messageId, content }]);
+        if (!proofs) return true;
+        const [{ message_mac, content_mac }] = proofs;
+        const { rows: linked } = await query(LINEAGE_SOURCE_SESSIONS,
+          [owner, client, sessionId, message_mac, messageId, content_mac, content]);
+        if (!linked.length) continue;
+        const { rows: denied } = await query(FORGOTTEN_LINEAGE_SOURCE,
+          [owner, client, linked.map(row => row.session_id), messageId]);
+        if (denied.length) return true;
+      }
+      return false;
     }
 
     /** @param {DocumentCardSourceMessage} source */
