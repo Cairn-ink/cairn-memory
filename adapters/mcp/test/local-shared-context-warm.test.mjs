@@ -14,6 +14,8 @@ import { createFakeEmbedder } from '../../../core/context-read-embedder.mjs';
 import { observeContextMaintenance } from '../../../core/context-read-facade.mjs';
 import { createContextReadAccess } from '../context-read-access.mjs';
 import { ns, counter, query, ok, streams, connect, context } from './local-shared-support.mjs';
+import { workspace as daemonWorkspace, ns as daemonNs, query as daemonQuery } from './local-daemon-support.mjs';
+import { runDaemonCommand, startAwareAlive } from '../local-daemon-liveness.mjs';
 
 // A shared host builds the context-read index when it starts, so the first
 // read neither creates the sidecar nor rebuilds the projection inside its own
@@ -23,6 +25,11 @@ const sidecarOf = path => path + '.context-read-v1.sqlite';
 
 async function seed(t, count) {
   const w = createTestWorkspace(t), path = join(w.path, 'synthetic-warm.sqlite');
+  await seedStore(path, count, ns);
+  assert.equal(existsSync(sidecarOf(path)), false, 'the seeded store starts without a context-read sidecar');
+  return { w, path };
+}
+async function seedStore(path, count, namespace) {
   // Fixture preparation only: the seeding handle skips fsync on each commit.
   // The hosts under test open their own handles with default durability.
   const nativePrepare = DatabaseSync.prototype.prepare, opened = new Set();
@@ -32,12 +39,10 @@ async function seed(t, count) {
   finally { DatabaseSync.prototype.prepare = nativePrepare; }
   for (const db of opened) if (db.isOpen && nativePrepare.call(db, 'PRAGMA database_list').all().some(row => row.file === path)) db.exec('PRAGMA synchronous=OFF');
   try {
-    for (let i = 0; i < count; i++) ok(await core.admit({ namespace: ns,
+    for (let i = 0; i < count; i++) ok(await core.admit({ namespace,
       memory: { content: 'Synthetic cobalt telescope note ' + i, kind: 'fact' },
       receipts: [{ client: 'synthetic', sessionId: 'warm', eventId: String(i), role: 'user', excerpt: 'Synthetic receipt ' + i }] }));
   } finally { core.close(); }
-  assert.equal(existsSync(sidecarOf(path)), false, 'the seeded store starts without a context-read sidecar');
-  return { w, path };
 }
 const maintenanceOf = read => read.diagnostics.candidates.trace.maintenance;
 
@@ -147,7 +152,65 @@ test('closing right after start waits for the start-up build and closes cleanly'
 test('a store that cannot hold a sidecar still becomes ready', { timeout: 20000 }, async () => {
   const dispatcher = createCommitDispatcher({ strict: true });
   const runtime = dispatcher.open(() => createLocalCairnRuntime({ path: ':memory:', namespace: ns, contextCounter: counter, raw: false }, { dispatcher }));
-  try { assert.equal(await runtime.ready, true); }
+  try { assert.equal(await runtime.ready, true); await runtime.warmed; }
   finally { await runtime.close(); }
   assert.equal(runtime.inspect().state, 'closed');
+});
+
+// Large enough that the start-up build is still running when the calls below
+// arrive (about 2.5 s on a developer machine); the assertions are about order.
+const LARGE = 5000;
+const settled = promise => { const state = { done: false }; state.promise = promise.finally(() => { state.done = true; state.at = performance.now(); }); return state; };
+
+test('a save during the start-up build does not wait for it; a context read does', { timeout: 120000 }, async t => {
+  const { w, path } = await seed(t, LARGE);
+  const host = createLocalSharedRuntime({ path, namespace: ns, contextCounter: counter });
+  w.defer(() => host.close());
+  const { client } = await connect(t, host);
+  const started = performance.now();
+  const read = settled(client.callTool({ name: 'read_memory_context', arguments: query }));
+  const save = await client.callTool({ name: 'remember_memory', arguments: { content: 'Synthetic save during the start-up build', kind: 'fact' } });
+  const saved = performance.now();
+  assert.equal(save.isError ?? false, false, JSON.stringify(save));
+  assert.equal(read.done, false, 'the read still waits for the build after the save returned in ' + Math.round(saved - started) + ' ms');
+  await read.promise;
+  assert.ok(read.at - saved > 500, 'the save returned well before the build: ' + JSON.stringify({ save: saved - started, read: read.at - started }));
+});
+
+// The daemon's shutdown order: close every connection, wait for in-flight calls
+// to drain, then close the host (which ends the start-up build at its next pass).
+test('closing the connection releases a read that waits for the start-up build', { timeout: 120000 }, async t => {
+  const { w, path } = await seed(t, LARGE);
+  const host = createLocalSharedRuntime({ path, namespace: ns, contextCounter: counter });
+  w.defer(() => host.close());
+  const { client, handle } = await connect(t, host);
+  const read = settled(client.callTool({ name: 'read_memory_context', arguments: query }).catch(error => ({ error })));
+  while (host.inspect().inFlight === 0) await new Promise(resolve => setTimeout(resolve, 5));
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(read.done, false, 'the read is waiting for the build');
+  const closedAt = performance.now();
+  await handle.close();
+  while (host.inspect().inFlight > 0) {
+    assert.ok(performance.now() - closedAt < 1000, 'the waiting call is released when its connection closes');
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  const drained = performance.now();
+  await host.close();
+  assert.ok(performance.now() - drained < 2000, 'closing the host ends the build within about one pass');
+  assert.equal(host.inspect().runtime.state, 'closed');
+});
+
+test('daemon stop right after start, with a read waiting for the build, exits within the grace', { timeout: 120000 }, async t => {
+  const w = await daemonWorkspace(t);
+  await seedStore(w.path, LARGE, daemonNs);
+  const a = w.forward(); a.release(); const descriptor = await w.connect(a);
+  const pending = a.request('tools/call', { name: 'read_memory_context', arguments: daemonQuery }).catch(error => ({ error }));
+  await new Promise(resolve => setTimeout(resolve, 300));
+  // One second is shorter than the build here and longer than one pass plus
+  // the close: a stop that waited for the build would report still_running.
+  let stdout = '';
+  assert.equal(await runDaemonCommand(['stop', '--db', w.path], { root: join(w.root, 'run'), graceMs: 1000, write: text => { stdout += text; } }), 0);
+  assert.deepEqual(JSON.parse(stdout), { stopped: 1, still_running: 0 });
+  assert.equal(startAwareAlive(descriptor.owner), false);
+  await pending;
 });

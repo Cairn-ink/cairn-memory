@@ -229,9 +229,10 @@ export function createLocalCairnRuntime(options = {}, { dispatcher, signal, shar
   else if (core.getRawSearchStatus) inMaintenance(() => { void core.getRawSearchStatus({ namespace: binding }); });
   // A shared host's first read would otherwise open the context-read sidecar
   // (creating it when missing) and rebuild its projection inside that read's
-  // deadline. Do it once at start, after open returns; tool calls wait for it.
-  // The passes are lexical-only: document embeddings and their maintenance
-  // allowance stay with the upkeep loop, as before.
+  // deadline. Do it once at start, after open returns. Only the context-read
+  // tools wait for it (`warmed`); `ready` stays the counter, so saves, captures
+  // and every other tool are not held by the build. The passes are lexical-only:
+  // document embeddings and their maintenance allowance stay with the upkeep loop.
   const warmed = dispatcher && context ? Promise.resolve().then(() =>
     inMaintenance(() => warmContextViews(maintenance.route.core(core), context, maintenanceRun))).catch(() => {}) : undefined;
   const hasRawManager = Boolean(rawSearch || core.maintainRawSearch);
@@ -243,7 +244,8 @@ export function createLocalCairnRuntime(options = {}, { dispatcher, signal, shar
   }
   return {
     close,
-    ready: warmed ? Promise.all([contextCounterReady ?? true, warmed]).then(([counted]) => counted) : contextCounterReady ?? Promise.resolve(true),
+    ready: contextCounterReady ?? Promise.resolve(true),
+    warmed: warmed ?? Promise.resolve(),
     inspect: () => ({ state: disposed ? 'closed' : closed ? 'closing' : 'active', cores: disposed ? 0 : 1,
       rawManagers: !disposed && hasRawManager ? 1 : 0,
       rawMaintenanceTimers: !disposed && hasRawManager && path !== ':memory:' && (rawUpkeep?.enabled ?? true) ? 1 : 0,
@@ -263,7 +265,7 @@ export function createLocalCairnRuntime(options = {}, { dispatcher, signal, shar
         const invoke = () => withContextReadBudgetScope(key, () => withContextReadRankingPartition(key, () => connection.route.run(() => dispatcher
           ? dispatcher.run(work, { signal: AbortSignal.any([signal, lifecycle.signal, connection.route.signal, request.signal].filter(Boolean)),
             check: connection.route.check, deadlineAt }) : work())), scopedBudget);
-        return lifecycle.run ? lifecycle.run(invoke) : invoke();
+        return lifecycle.run ? lifecycle.run(invoke, request) : invoke();
       }, revoke() { connection.route.revoke(); lifecycle.revoke?.(); },
       dispose() { lifecycle.dispose?.(); if (ownsRuntime) return close(); } } });
       if (context) Object.defineProperty(server, 'contextCounterReady', { value: contextCounterReady });
@@ -712,8 +714,10 @@ function reportConsolidationFailure() {
 // Bounded start-up build of each current-intent view. A pass that is still
 // rebuilding continues; a failed pass is retried once, then the view is left
 // to the reads' own maintenance, as before. Every pass starts on a new turn
-// of the event loop, so connections, capture hooks and the liveness stamp on
-// this daemon are served between passes; small passes keep each wait short.
+// of the event loop, so connection accepts, heartbeat frames, the liveness
+// stamp and tool calls that do not read the context views run between passes;
+// small passes keep each wait short. Closing revokes the route, which ends the
+// build at its next pass.
 const WARM_PASS_ITEMS = 256, WARM_PASS_MS = 250, WARM_TOTAL_MS = 10000;
 async function warmContextViews(core, access, run) {
   const capabilities = core.getContextReadCapabilities?.();
