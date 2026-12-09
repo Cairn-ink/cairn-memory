@@ -1,7 +1,7 @@
 import { CoreError } from "../errors.mjs";
 import { sentencesOf } from "./legacy-passages.mjs";
 import {
-  applyMasks, MEMORY_SECRET_TRIGGERS_V1, memorySecretMasks, mergeMasks, redactCore, redactHostedCurrent, redactV1,
+  applyMasks, mayHaveMemorySecretV1, MEMORY_SECRET_TRIGGERS_V1, memorySecretMasks, mergeMasks, redactCore, redactHostedCurrent, redactV1,
   urlCredentialMasks,
 } from "./redact.mjs";
 
@@ -149,7 +149,15 @@ const COUNTING_GROUPS = /^[0-9０-９]{1,2}(?: +[0-9０-９]{1,2}){3,}$/u;
 const WHOLE_LITERAL = new RegExp(LITERAL_TOKEN, "iyu");
 const AFTER_PHONE = new RegExp(`${CLOSE}?(?:${EXTENSION})`, "iyu");
 const WHITESPACE = /\s+/gu;
-const PHONE_DIGITS = /\p{Nd}{7}/u;
+const MIN_PHONE_DIGITS = 7;
+const PHONE_DIGITS = new RegExp(`${DIGIT}{${MIN_PHONE_DIGITS}}`, "u");
+// Only PHONE, CONTACT_LITERAL and YEAR_RANGE can supply the accepted run.
+// In each, digit gaps contain no letters except the range connector to/至/到.
+const PHONE_CANDIDATE = new RegExp(
+  String.raw`${DIGIT}(?:(?:[^\p{L}\p{Nd}]|[to至到])*${DIGIT}){${MIN_PHONE_DIGITS - 1}}`, "iu",
+);
+const LAST_PHONE_DIGIT = /\p{Nd}(\P{Nd}*)$/u;
+const PHONE_STOP = /[。！？!?、]/u;
 const AREA_CODE_BEFORE_YEAR = /(?:^|\s)(?:[(（][0-9０-９]{1,4}[)）]|[0-9０-９]{1,4})$/u;
 
 /** @param {string} text @param {number} start */
@@ -179,6 +187,7 @@ function isYearRange(match, text, cue, extension) {
 const EMAIL_ATOM = /[\p{L}\p{M}\p{N}.．!#$%&'*+/=?^_`{|}~-]/u.source;
 const EMAIL_DOMAIN = /[\p{L}\p{M}\p{N}-]+(?:[.．][\p{L}\p{M}\p{N}-]+)*|\[(?:\d{1,3}(?:\.\d{1,3}){3}|IPv6:[0-9a-f:.]+)\]/u.source;
 const EMAIL_AT = "[@＠]";
+const HAS_EMAIL_AT = new RegExp(EMAIL_AT, "u");
 const ADDRESS_DOMAIN = `${EMAIL_AT}(?:${EMAIL_DOMAIN})`;
 const UNQUOTED_EMAIL = `${EMAIL_ATOM}+${ADDRESS_DOMAIN}`;
 const QUOTE = /(?<!\\)\\*"/u.source;
@@ -188,6 +197,7 @@ const ADJACENT_EMAIL = new RegExp(UNQUOTED_EMAIL, "iyu");
 const NUMERIC_DOMAIN_END = /[@＠.．]\p{Nd}+$/u;
 /** @param {string} text @returns {Iterable<ContactSpan>} */
 function emails(text) {
+  if (!HAS_EMAIL_AT.test(text)) return [];
   const tokens = new RegExp(EMAIL_OR_QUOTE);
   const domain = new RegExp(QUOTED_DOMAIN);
   const adjacent = new RegExp(ADJACENT_EMAIL);
@@ -283,7 +293,13 @@ function isCountingSequence(run) {
 
 /** @param {string} text @param {number} from @param {number} to */
 function* phones(text, from, to) {
-  const chunk = text.slice(from, to);
+  let chunk = text.slice(from, to);
+  if (!PHONE_CANDIDATE.test(chunk)) return;
+  // Keep the first hard stop after the final digit in the regex input. No
+  // phone token, literal, extension or bound can consume or look past it.
+  const tail = LAST_PHONE_DIGIT.exec(chunk)?.[1];
+  const stop = tail?.search(PHONE_STOP) ?? -1;
+  if (tail !== undefined && stop >= 0) chunk = chunk.slice(0, chunk.length - tail.length + stop + 1);
   const tokens = new RegExp(TOKEN);
   const literal = new RegExp(WHOLE_LITERAL);
   const identifier = new RegExp(IDENTIFIER_CUE);
@@ -465,13 +481,20 @@ export function exceedsMaskedMemoryLimit(raw) {
   return unmasked.length > MASKED_MEMORY_MAX_UNITS && normalizeMemoryText(cleaned) !== unmasked;
 }
 
-/** @param {string} raw @param {(text: string) => string} mask */
-function memoryMaskPasses(raw, mask) {
-  const normalized = raw.normalize("NFKC");
+/** @param {string} normalized @param {(text: string) => string} mask
+ * @param {string} [unmasked] The already collapsed normalized input, when available.
+ */
+function normalizedMemoryMaskPasses(normalized, mask, unmasked) {
   const first = mask(normalized);
-  const collapsed = first.replace(/\s+/gu, " ").trim();
+  const collapsed = first === normalized && unmasked !== undefined
+    ? unmasked : first.replace(/\s+/gu, " ").trim();
   const second = collapsed === normalized ? first : mask(collapsed);
   return { normalized, first, collapsed, second };
+}
+
+/** @param {string} raw @param {(text: string) => string} mask */
+function memoryMaskPasses(raw, mask) {
+  return normalizedMemoryMaskPasses(raw.normalize("NFKC"), mask);
 }
 
 // Every slice and whitespace-collapsed spelling in this alphabet stays in it.
@@ -504,8 +527,42 @@ export function maskedComparisonTexts(text, wholeSpellings, workLimit) {
   }
 }
 
+/** @param {string} text */
+function hasPossibleV1Mask(text) {
+  return HAS_EMAIL_AT.test(text) || PHONE_CANDIDATE.test(text) || mayHaveMemorySecretV1(text);
+}
+
+/** @param {string} text @param {string} source @param {ReturnType<typeof sentencesOf>} sentences
+ * @param {number | undefined} remaining
+ */
+function canSkipComparisonMasks(text, source, sentences, remaining) {
+  // With no cleaning or preserved fullwidth stops, source is NFKC. Its
+  // substrings remain NFKC, and collapsing whitespace cannot add any of the
+  // necessary mask syntax tested here.
+  if (MEMORY_MASK_RULES.length !== 1 || MEMORY_MASK_RULES[0].mask !== maskMemoryTextV1 || source.includes("．") || cleanContent(text) !== text ||
+      hasPossibleV1Mask(text) || (source !== text && hasPossibleV1Mask(source))) return false;
+  if (remaining === undefined) return true;
+
+  // The whole pass charges raw, normalized and collapsed spellings at
+  // most once each. A run charges its original span and at most two masks
+  // at that same length or shorter. Include runs that would break or dedupe.
+  let bound = text.length + 2 * source.length;
+  let starts = 0;
+  let ends = 0;
+  for (const { start, end } of sentences ?? []) {
+    ends++;
+    starts += start;
+    bound += 3 * (ends * end - starts);
+  }
+  return remaining >= bound;
+}
+
 /** @param {string} text @param {Set<string> | undefined} wholeSpellings @param {number} [remaining] */
 function comparisonSpellings(text, wholeSpellings, remaining) {
+  const sentences = sentencesOf(text);
+  // Use the same source spelling as sentencesOf, which preserves fullwidth periods.
+  const source = text.split("．").map(part => part.normalize("NFKC")).join("．");
+  if (canSkipComparisonMasks(text, source, sentences, remaining)) return [];
   /** @param {string} input */
   function charge(input) {
     if (remaining === undefined) return;
@@ -516,6 +573,7 @@ function comparisonSpellings(text, wholeSpellings, remaining) {
   const spellings = new Set();
   const masks = MEMORY_MASK_RULES.map(({ mask, triggers }) =>
     (/** @type {string} */ input) => {
+      if (mask === maskMemoryTextV1 && !/[@＠\p{Nd}]/u.test(input) && !mayHaveMemorySecretV1(input)) return input;
       if (!triggers.some(trigger => trigger.test(input))) return input;
       charge(input);
       return mask(input);
@@ -534,21 +592,19 @@ function comparisonSpellings(text, wholeSpellings, remaining) {
   if (wholeSpellings) {
     for (const spelling of spellings) wholeSpellings.add(spelling);
   }
-  const sentences = sentencesOf(text);
   if (!sentences?.length) return [...spellings];
-  // Use the same source spelling as sentencesOf, which preserves fullwidth periods.
-  const source = text.split("．").map(part => part.normalize("NFKC")).join("．");
   const runs = new Set([text]);
   for (let first = 0; first < sentences.length; first++) {
     for (let last = first; last < sentences.length; last++) {
       const run = source.slice(sentences[first].start, sentences[last].end);
-      const cleaned = cleanContent(run);
-      if (unmaskedMemoryText(cleaned).length > MASKED_MEMORY_MAX_UNITS) break;
+      const normalized = cleanContent(run).normalize("NFKC");
+      const unmasked = normalized.replace(/\s+/gu, " ").trim();
+      if (unmasked.length > MASKED_MEMORY_MAX_UNITS) break;
       charge(run);
       if (runs.has(run)) continue;
       runs.add(run);
       for (const mask of masks) {
-        const { normalized, first, collapsed, second } = memoryMaskPasses(cleaned, mask);
+        const { first, collapsed, second } = normalizedMemoryMaskPasses(normalized, mask, unmasked);
         if (second !== run && (first !== normalized || second !== collapsed)) spellings.add(second);
       }
     }

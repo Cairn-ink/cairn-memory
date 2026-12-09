@@ -27,6 +27,9 @@ const COMMON_SUFFIX = [
 // Frozen v1. Keep the patterns and their order for historical fingerprints.
 const V1_RULES = [PEM, API_KEY, V1_PAT, ...COMMON_SUFFIX];
 const HOSTED_RULES = [QUOTED_OAUTH, PEM, API_KEY, WEB_PAT, CLI_PAT, ...COMMON_SUFFIX];
+// A necessary literal from each historical rule. Underscore covers PATs,
+// OAuth names, and assignment prefixes without reproducing word boundaries.
+const HISTORICAL_SECRET_CUE = /-----BEGIN|(?:sk|rk|pk)-|_|akia|eyj|bearer|api|access|auth|client|password/iu;
 
 /** @param {RegExp} rule */
 function replacementFor(rule) {
@@ -38,7 +41,9 @@ function replacementFor(rule) {
 /** @param {unknown} text @param {RegExp[]} rules */
 function redact(text, rules) {
   if (typeof text !== "string") throw new CoreError("invalid_input");
-  return rules.reduce((value, rule) => value.replace(rule, replacementFor(rule)), text);
+  return HISTORICAL_SECRET_CUE.test(text)
+    ? rules.reduce((value, rule) => value.replace(rule, replacementFor(rule)), text)
+    : text;
 }
 
 /** @param {unknown} text */
@@ -142,6 +147,7 @@ function traceMasks(text, rules, secrets) {
 
 /** @param {string} text @param {Set<string>} [secrets] @returns {Mask[]} */
 function unionMasks(text, secrets) {
+  if (!HISTORICAL_SECRET_CUE.test(text)) return [];
   return mergeMasks([...traceMasks(text, V1_RULES, secrets), ...traceMasks(text, HOSTED_RULES, secrets)]);
 }
 
@@ -210,6 +216,16 @@ const PASSWORD_PUNCTUATION = new RegExp(`(?<!["${PASSWORD_PUNCTUATION_MARKS}])["
 const PASSWORD_FALLBACK_CLOSE = new RegExp(`[${PASSWORD_QUOTE_MARKS}](?=[${PASSWORD_PUNCTUATION_MARKS}]*$)`, "u");
 const PASSWORD_SHAPE = new RegExp(String.raw`[^\p{L}\p{M}\s${PASSWORD_QUOTE_MARKS}\p{Pd}\u2212]`, "u");
 
+// The extra V1 memory rules require a token prefix, a password cue, or a
+// URL separator. These search needles also survive whitespace collapse.
+const EXTRA_MEMORY_SECRET_CUE = /xox|asia|aiza|passwd|pwd|密碼|口令|token|secret|key/iu;
+
+/** @param {string} text */
+export function mayHaveMemorySecretV1(text) {
+  return HISTORICAL_SECRET_CUE.test(text) || EXTRA_MEMORY_SECRET_CUE.test(text) ||
+    text.includes(URL_SCHEME_SEPARATOR);
+}
+
 export const MEMORY_SECRET_TRIGGERS_V1 = Object.freeze([
   new RegExp(PEM_START, "u"),
   new RegExp(URL_SCHEME_SEPARATOR, "u"),
@@ -219,6 +235,7 @@ export const MEMORY_SECRET_TRIGGERS_V1 = Object.freeze([
 
 /** @param {string} text @returns {import("./redact.mjs").Mask[]} */
 export function memorySecretMasks(text) {
+  if (!mayHaveMemorySecretV1(text)) return [];
   const masks = coreRedactionMasks(text);
   for (const token of SECRET_TOKENS) {
     for (const { index, 0: value } of text.matchAll(token)) {
