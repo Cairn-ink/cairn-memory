@@ -1,7 +1,7 @@
 import { CoreError } from "../errors.mjs";
 import { sentencesOf } from "./legacy-passages.mjs";
 import {
-  applyMasks, mayHaveHistoricalSecret, mayHaveMemorySecretV1, MEMORY_SECRET_TRIGGERS_V1, memorySecretMasks, mergeMasks, redactCore, redactHostedCurrent, redactV1,
+  applyMasks, mayHaveMemorySecretV1, MEMORY_SECRET_TRIGGERS_V1, memorySecretMasks, mergeMasks, redactCore, redactHostedCurrent, redactV1,
   urlCredentialMasks,
 } from "./redact.mjs";
 
@@ -41,43 +41,6 @@ export function prepareHostedCaptureText(text) {
 /** @param {string} text */
 export function normalizeForHash(text) {
   return text.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
-}
-
-/**
- * Prepare a common, exact SHA preimage for each nonempty span bounded by offsets.
- * Return undefined if cleaning, redaction, or normalization can distinguish the
- * core, hosted and engine pipelines for those spans.
- * @param {string} text @param {readonly number[]} offsets Sorted, unique endpoints.
- */
-export function prepareUnkeyedDigestSpans(text, offsets) {
-  if (cleanContent(text) !== text || mayHaveHistoricalSecret(text)) return;
-  const normalized = text.normalize("NFKC");
-  // Final sigma is the contextual default lowercase mapping. The aliases
-  // lowercase on different sides of whitespace collapse.
-  if (normalized.includes("Σ") || mayHaveHistoricalSecret(normalized)) return;
-  const lowercase = normalized.toLowerCase();
-  const noncanonicalSpace = /[^\S ]| {2}/u.test(lowercase);
-  /** @type {Map<number, number>} */
-  const positions = new Map();
-  let start = 0;
-  let normalizedStart = 0;
-  let lowerStart = 0;
-  for (const end of offsets) {
-    const part = text.slice(start, end).normalize("NFKC");
-    // A confirmed partition into substrings of the NFKC text also proves
-    // that every concatenation of adjacent parts is already NFKC.
-    if (!normalized.startsWith(part, normalizedStart)) return;
-    normalizedStart += part.length;
-    lowerStart += part.toLowerCase().length;
-    positions.set(end, lowerStart);
-    start = end;
-  }
-  if (normalizedStart !== normalized.length) return;
-
-  return (/** @type {number} */ from, /** @type {number} */ to) => {
-    const slice = lowercase.slice(positions.get(from), positions.get(to));
-    return (noncanonicalSpace ? slice.replace(/\s+/gu, " ") : slice).trim();
-  };
 }
 
 /** New-content pipeline. NFKC exposes fullwidth credential syntax before masking.

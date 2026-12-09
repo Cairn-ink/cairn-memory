@@ -1,6 +1,5 @@
-import { hash } from "node:crypto";
 import {
-  boundedText, cleanContent, CoreError, factHidesRow, normalizeForHash, passageWithholding, prepareCoreText, prepareUnkeyedDigestSpans,
+  boundedText, cleanContent, CoreError, factHidesRow, normalizeForHash, passageWithholding, prepareCoreText,
   PRIVACY_REDACTION_VERSIONS, redactCore, redactHostedCurrent, redactV1, validateSuppressionFact,
 } from "@cairn-ink/core";
 import { sha256 } from "./storage-values.mjs";
@@ -21,7 +20,7 @@ export function forgetTextFacts(facts) {
  * @returns {TextDigest}
  */
 function digest(value, pipeline, redactionVersion) {
-  return { alg: "sha256", value: hash("sha256", value), pipeline, redactionVersion, keyId: null };
+  return { alg: "sha256", value: sha256(value), pipeline, redactionVersion, keyId: null };
 }
 
 /** @param {TextDigest[]} digests @param {TextDigest} next */
@@ -73,6 +72,48 @@ function evidence(scope, session, { id, content = "", occurredAtMs }, sessionKey
     type: "raw", scope, source: { client: session.client, sessionKeyHash, occurredAtMs },
     sessionKeyHash, messageKey: id, startUtf16: 0, endUtf16: content.length,
     digests: withText ? exactDigests(content) : undefined,
+  };
+}
+
+// Necessary literal syntax for the frozen v1, hosted-current 2 and core 3
+// redactors. No word boundary is assumed because a sentence slice can add one.
+const HISTORICAL_ALIAS_CUE = /-----BEGIN|(?:sk|rk|pk)-|_|akia|eyj|bearer|api|access|auth|client|password/iu;
+
+/**
+ * Prepare a common, exact SHA preimage for each nonempty span bounded by offsets.
+ * Return undefined if cleaning, redaction, or normalization can distinguish the
+ * core, hosted and engine pipelines for those spans.
+ * @param {string} text @param {readonly number[]} offsets Sorted, unique endpoints.
+ */
+function prepareUnkeyedDigestSpans(text, offsets) {
+  if (v1 !== 1 || hostedCurrent !== 2 || core !== 3 ||
+      cleanContent(text) !== text || HISTORICAL_ALIAS_CUE.test(text)) return;
+  const normalized = text.normalize("NFKC");
+  // Final sigma is the contextual default lowercase mapping. The aliases
+  // lowercase on different sides of whitespace collapse.
+  if (normalized.includes("Σ") || HISTORICAL_ALIAS_CUE.test(normalized)) return;
+  const lowercase = normalized.toLowerCase();
+  const noncanonicalSpace = /[^\S ]| {2}/u.test(lowercase);
+  /** @type {Map<number, number>} */
+  const positions = new Map();
+  let start = 0;
+  let normalizedStart = 0;
+  let lowerStart = 0;
+  for (const end of offsets) {
+    const part = text.slice(start, end).normalize("NFKC");
+    // A confirmed partition into substrings of the NFKC text also proves
+    // that every concatenation of adjacent parts is already NFKC.
+    if (!normalized.startsWith(part, normalizedStart)) return;
+    normalizedStart += part.length;
+    lowerStart += part.toLowerCase().length;
+    positions.set(end, lowerStart);
+    start = end;
+  }
+  if (normalizedStart !== normalized.length) return;
+
+  return (/** @type {number} */ from, /** @type {number} */ to) => {
+    const slice = lowercase.slice(positions.get(from), positions.get(to));
+    return (noncanonicalSpace ? slice.replace(/\s+/gu, " ") : slice).trim();
   };
 }
 
@@ -168,7 +209,7 @@ export function rawFactPolicy(scope, session, facts, hashSession) {
         seen.add(span);
         if (spell) {
           const preimage = spell(start, end);
-          return preimage !== "" && digests.has(hash("sha256", preimage));
+          return preimage !== "" && digests.has(sha256(preimage));
         }
         // A span that normalizes to nothing (for example only control characters) never matches.
         return !!normalizeForHash(cleanContent(span)) &&
