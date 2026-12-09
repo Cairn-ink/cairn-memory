@@ -68,7 +68,7 @@ export function clearCardPlacement(db, scope, id) {
 }
 
 /** @param {Connection} db @param {Scope} scope @param {CardVisibility} visibility */
-function cardReader(db, scope, visibility) {
+export function cardReader(db, scope, visibility) {
   const input = visibility.inputReader(db, scope);
   /** @param {Row | undefined} row */
   return row => {
@@ -117,9 +117,9 @@ export async function visibleCardTopicMembers(rows, visibility) {
 
 /** @param {Port} port @param {Index} index @param {CardVisibility} visibility @param {() => number} now
  * @param {TopicOptions} options
- * @param {{catalog(db: Connection, scope: Scope): Topic[],
+ * @param {{catalog(db: Connection, scope: Scope): ReturnType<typeof import("./topics.mjs").prepareTopicCatalog>,
  *   titleSourceReader(db: Connection, scope: Scope): (links: CardSources) => CardSources,
- *   create(db: Connection, scope: Scope, items: CardPlacementProposal["items"], cards: CardWrite[]): {
+ *   create(db: Connection, scope: Scope, items: CardPlacementProposal["items"], cards: CardWrite[], contributors: CardWrite[]): {
  *     createdTopics: Topic[], topicIds(item: CardPlacementProposal["items"][number]): string[],
  *   }}} topics @returns {CardPlacement}
  */
@@ -137,7 +137,7 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
 
   /** @param {Tx} tx @param {Scope} callerScope @param {readonly string[]} ids */
   async function annotations(tx, callerScope, ids) {
-    const candidates = await access(tx, callerScope, {}, (db, scope) => {
+    const { candidates, catalogView } = await access(tx, callerScope, {}, (db, scope) => {
       const batch = placementArray(ids, 100);
       validateLimit(batch.length);
       if (batch.some(id => typeof id !== "string")) invalidInput();
@@ -145,8 +145,9 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
       const load = cardReader(db, scope, visibility);
       const outcome = db.prepare(`SELECT content_hash FROM cairn_document_card_outcomes WHERE ${cardWhere}`);
       const membership = db.prepare(`SELECT topic_id FROM cairn_document_card_memberships WHERE ${cardWhere} ORDER BY topic_id`);
-      const titles = new Map(catalog(db, scope).filter(topic => topic.level === "L1").map(({ id, title }) => [id, { id, title }]));
-      return [...new Set(batch)].flatMap(cardId => {
+      const catalogView = catalog(db, scope);
+      const titles = new Map(catalogView.topics.filter(topic => topic.level === "L1").map(topic => [topic.id, topic]));
+      const candidates = [...new Set(batch)].flatMap(cardId => {
         if (!cardId || /[\u0000\uD800-\uDFFF]/u.test(cardId)) return [];
         const row = readCardRow(db, scope, cardId);
         const evidence = row?.state === "active" && row.content_hash === outcome.get(...keys, cardId)?.content_hash && load(row);
@@ -154,11 +155,13 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
         const topics = membership.all(...keys, cardId).flatMap(({ topic_id }) => titles.get(String(topic_id)) ?? []);
         return [{ cardId, evidence, topics }];
       });
+      return { candidates, catalogView };
     });
+    await catalogView.verify();
     const result = [];
     const fileable = visibility.fileableBatch();
     for (const { cardId, evidence, topics } of candidates) {
-      if (await fileable(evidence.input, evidence.card)) result.push({ cardId, topics });
+      if (await fileable(evidence.input, evidence.card)) result.push({ cardId, topics: topics.map(({ id, title }) => ({ id, title })) });
     }
     return result;
   }
@@ -250,7 +253,7 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
           return [{ item, card, before }];
         });
         if (!fresh.length) throw new CoreError("revision_conflict");
-        const { createdTopics, topicIds } = create(db, scope, fresh.map(({ item }) => item), fresh.map(({ card }) => card));
+        const { createdTopics, topicIds } = create(db, scope, fresh.map(({ item }) => item), fresh.map(({ card }) => card), evidence.map(({ card }) => card));
         const placed = fresh.map(({ item }) => ({ cardId: item.cardId, topicIds: topicIds(item) }));
         const put = putOutcome(db);
         const clearRetry = db.prepare(`DELETE FROM cairn_document_card_failures WHERE ${cardWhere}`);

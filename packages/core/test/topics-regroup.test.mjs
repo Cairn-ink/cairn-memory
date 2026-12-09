@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { planTopicRegroup, regroupMode, validateRegroupProposal } from "../src/topics/regroup-plan.mjs";
+import { bindTopicRegroupProposal, planTopicRegroup, regroupMode, validateRegroupProposal } from "../src/topics/regroup-plan.mjs";
 import { regroupNameLanguage } from "../src/topics/regroup.mjs";
 
 const topic = (id, parentIds = [], title = id, members = 1) => ({ id, title, parentIds, members, titleSources: [] });
@@ -66,7 +66,7 @@ test("exact memberships keep their IDs even when the model swaps overlapping isl
     group(["a", "b", "c"], { keepId: "j", title: "New title" }),
     group(["a", "b"], { keepId: "i", title: "Other title" }),
   ] };
-  assert.deepEqual(planTopicRegroup(view, proposal, () => assert.fail("unexpected new island")), {
+  assert.deepEqual(planTopicRegroup(view, bindTopicRegroupProposal(view, proposal), () => assert.fail("unexpected new island")), {
     titles: [], assignments: [], deleted: [],
     counts: { topicsChanged: 0, islandsCreated: 0, islandsRenamed: 0, islandsDeleted: 0 },
   });
@@ -77,8 +77,9 @@ test("a full pass can repair masked names across multiple ticks when parents are
   const islands = hidden.map(({ id, parentIds }) => island(parentIds[0], [id], null));
   const view = snapshot([topic("a"), ...hidden], islands);
   assert.equal(regroupMode(view), "full");
-  const plan = planTopicRegroup(view, { mode: "full", islands: islands.slice(0, 3).map(({ id }) =>
-    group(["a"], { keepId: id, title: "Region " + id })) }, () => assert.fail("unexpected new island"));
+  const plan = planTopicRegroup(view, bindTopicRegroupProposal(view, {
+    mode: "full", islands: islands.slice(0, 3).map(({ id }) => group(["a"], { keepId: id, title: "Region " + id })),
+  }), () => assert.fail("unexpected new island"));
   assert.deepEqual(plan.counts, { topicsChanged: 1, islandsCreated: 0, islandsRenamed: 3, islandsDeleted: 0 });
   assert.deepEqual(plan.assignments, [{ id: "a", parentIds: ["i0", "i1", "i2"] }]);
 });

@@ -1,7 +1,8 @@
+import { bindTopicRegroupProposal } from "../../core/src/topics/regroup-plan.mjs";
 import { check, equal, rejects } from "./support.mjs";
 
 /** @import { RegroupOptions, regroupTopics } from "@cairn-ink/core" */
-/** @import { DocumentCardStore, ModelPort, SourceLessDocumentCardRecord, StoredDocumentCardRecord, TopicRegroupProposal, TopicStore } from "@cairn-ink/core/ports" */
+/** @import { DocumentCardStore, ModelPort, SourceLessDocumentCardRecord, StoredDocumentCardRecord, TopicRegroupProposal, TopicRegroupSnapshot, TopicStore } from "@cairn-ink/core/ports" */
 /** @import { PlacementItem } from "@cairn-ink/core" */
 
 /** @typedef {Pick<RegroupOptions, "uow" | "scope"> & {
@@ -110,9 +111,9 @@ export function topicRegroupFixture({ uow, scope, memories, placement, documentC
     /** @param {string} id */
     members: id => uow.run(owner, { readOnly: true }, tx =>
       placement.members(tx, scope, id, { ...page, projection: "hosted" })),
-    /** @param {number} indexRevision @param {TopicRegroupProposal} proposal */
-    apply: (indexRevision, proposal) => uow.run(owner, {}, tx =>
-      applyRegroup.call(placement, tx, scope, indexRevision, proposal)),
+    /** @param {TopicRegroupSnapshot} observed @param {TopicRegroupProposal} proposal */
+    apply: (observed, proposal) => uow.run(owner, {}, tx =>
+      applyRegroup.call(placement, tx, scope, observed.indexRevision, bindTopicRegroupProposal(observed, proposal))),
     calls: () => calls,
     /** @param {Respond} respond @param {readonly string[]} [newTopicIds] @param {number} [maxTopics]
      * @param {(text: string) => number} [countTokens] @param {RegroupOptions["onDiagnostic"]} [onDiagnostic] */
@@ -163,7 +164,7 @@ export const TOPIC_REGROUP_CASES = [
     equal(grouped.indexRevision, before.indexRevision + 1, "Advance the index once");
     const [island] = grouped.islands;
     check(grouped.topics.every(({ parentIds }) => parentIds.length === 1 && parentIds[0] === island.id), "Cover every topic");
-    equal(await store.apply(grouped.indexRevision, {
+    equal(await store.apply(grouped, {
       mode: "full", islands: [{ keepId: null, title: "Renaming attempt", topicIds: island.topicIds, nameFrom: island.topicIds }],
     }), zero, "Keep stable IDs and names even if the model proposes replacing them");
     equal(await store.snapshot(), grouped, "Identical membership must leave the map and revision unchanged");
@@ -426,10 +427,10 @@ TOPIC_REGROUP_CASES.push(
       { newIsland: group, assignments: [{ topicId: ids[0], islandIds: [islands[0].id] }] },
     ]) {
       const proposal = /** @type {TopicRegroupProposal} */ (/** @type {unknown} */ ({ ...join, ...mutation }));
-      await rejects(() => store.apply(before.indexRevision, proposal), "invalid_input");
+      await rejects(() => store.apply(before, proposal), "invalid_input");
       equal(await store.snapshot(), before, "A rejected join does not write");
     }
-    equal(await store.apply(before.indexRevision, join), zero, "An unchanged join may decline every topic");
+    equal(await store.apply(before, join), zero, "An unchanged join may decline every topic");
   }),
 
   regroupCase("join cannot create a ninth island", async store => {
@@ -445,7 +446,7 @@ TOPIC_REGROUP_CASES.push(
     const proposal = {
       mode: /** @type {const} */ ("join"), assignments: [], newIsland: { title: "Art", topicIds: [id], nameFrom: [id] },
     };
-    await rejects(() => store.apply(before.indexRevision, proposal), "invalid_input");
+    await rejects(() => store.apply(before, proposal), "invalid_input");
     equal((await store.snapshot()).islands, islands, "All eight islands remain");
     equal(await store.snapshot(), before, "Neither rejection changes the index");
   }),
