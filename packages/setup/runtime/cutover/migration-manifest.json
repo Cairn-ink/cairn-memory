@@ -1373,7 +1373,7 @@
     "packages/adapter-sqlite/src/schema/layout.mjs": "57e3c370aaaab0d218a2e0311b086037bd1ffd8f4b62756aade98f7e3c282dd0",
     "packages/adapter-sqlite/src/schema/open.mjs": "e9ac887102fc0b3d57dd5e41a01c9d5d840b8ed6bfafa136e2b513b0578c5c05",
     "packages/adapter-sqlite/src/schema/placement-relations.mjs": "148d4b97c682572313b0a617ff6d0a675af5d1ca44adfffb2cfff09cb56893b2",
-    "packages/adapter-sqlite/src/schema/upgrade.mjs": "912a23160a0e0c514a173d37cb7151e556a7c4be5b9b36b718221cb3280d1c9b",
+    "packages/adapter-sqlite/src/schema/upgrade.mjs": "caa9e17bf90e55bec999263e4af3155343a5298c0503394ba2e6728553eb9d60",
     "packages/adapter-sqlite/src/storage-values.mjs": "2b715686f7d58ece6413237fd66cb410ab3c809f8b0a71c74f4c3ebf538eb215",
     "packages/adapter-sqlite/src/suppressions.mjs": "51a79b03e8ddf6bb16f9274714751ecc75cb22451ba43e1acdfcec42b4a183b3",
     "packages/adapter-sqlite/src/topic-card-placement.mjs": "ba0d026ea8d1c8a6637fc62b84e014293da676558fae06958721c36ecec60883",
