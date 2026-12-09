@@ -509,10 +509,10 @@
     "open:33": "dd5d19a05cc94529e1ccee40dd64496435c1ac707c775e79b5eb21a4dea668c9",
     "open:52": "d5eb8ce3dff9d76c60cddfeedb911b2f62d87907e46f29767328e9cfa0cce973",
     "open:53": "7a647c9fb1a2993f0874fa1c71a5eb079dc98f21317f084ba600445bcd4158a9",
-    "workload:23": "6d17e386f6f8e77d57a5e00f3528bd6bfb292bfe8808b30fec32b7ab0dcc52db",
-    "workload:33": "272cc7ba9353bb4ebb11a692bb7c435858e18230caaac695de46a3d9111000c4",
-    "workload:52": "78df76824e80d0781215268745dbcafa2a2084fc93a0f6f32d5cae53e271bc85",
-    "workload:53": "ad5db7c4483828902fbe09a77160c71d3dd8a8015002d79d7e58ed008b0d998b"
+    "workload:23": "931f42cdd1186ebeaefd3a7dc8ce4d45f631f77710cda1750ecc18e50f8de9d3",
+    "workload:33": "2e850bacdb85bffb0b758e99b65cab35820e4835fa02e977a7fb9058d85b5be4",
+    "workload:52": "c884411ce194359cd47eea65ebdd590aa28ac933abd0e288fcf15896905150b5",
+    "workload:53": "78b32a5c12b427ac37aacfbe0967c974e7cba764d47a7029b1af4af012ce52b0"
   },
   "currentCensus": {
     "open:23": {
@@ -623,7 +623,7 @@
     },
     "workload:23": {
       "statements": 3910,
-      "sql": "104b24467350b61f139c14d2ac2e336cc02abe57de65908ce221d7aa483806d1",
+      "sql": "8792a34e6f6a95dcf3c4037a2e072aa141dce7e4c67f317de28099f869c17166",
       "callOffsets": "4ece5c7a57e49289664f9fec9d0cf68c5f532922974666ff166beb7dd87f54a3",
       "openers": [
         {
@@ -637,7 +637,7 @@
     },
     "workload:33": {
       "statements": 11382,
-      "sql": "8a9f9e1f2cc1342756f24060480b728bc839c313d1984d54ba2a203b8aa5095a",
+      "sql": "5097a830823b223a3f5d18990096e5c0d4fb70c99ec74f23762469bf7e29df7c",
       "callOffsets": "077d1673a75e971f46d36b3ef1a62b33c7d383ddb45c5d37e6ffaf650210a10d",
       "openers": [
         {
@@ -658,7 +658,7 @@
     },
     "workload:52": {
       "statements": 8695,
-      "sql": "f88e3bafddd174a6023950c61752fc4db0c5c54b03de146a35c86ef887d4040a",
+      "sql": "0b9ccf137d5139db83a33e716e49140664f228a40da80e74e69f2cd850770a86",
       "callOffsets": "47d7b8113e98d76ada4df1057e4218c8cd351a3073c56212ea6ff4816429286c",
       "openers": [
         {
@@ -672,7 +672,7 @@
     },
     "workload:53": {
       "statements": 20711,
-      "sql": "27f0c4ad4deb047f5e3603e5ca415044b9cff1a964eb1138181d93905aae4a74",
+      "sql": "6da53f6528b6494fb85bb4a833d97d5c4c02a0dfb0a14ea2c6ae615593a17e74",
       "callOffsets": "26d2a9bb02ef5ecfad4959b94949a1dda09af9583f1bd584c47799ab426e3e79",
       "openers": [
         {
