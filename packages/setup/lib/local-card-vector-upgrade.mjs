@@ -27,6 +27,7 @@ const refusalKeys = {
   sqlite_upgrade_unsafe_path: 'local_sqlite_upgrade_unsafe_path',
   sqlite_upgrade_foreign_store: 'local_sqlite_upgrade_store_refused',
   sqlite_upgrade_unknown_version: 'local_sqlite_upgrade_store_refused',
+  sqlite_upgrade_store_newer: 'local_sqlite_upgrade_store_newer',
   sqlite_upgrade_backup_exists: 'local_sqlite_upgrade_backup_refused',
   sqlite_upgrade_backup_partial: 'local_sqlite_upgrade_backup_refused',
   sqlite_upgrade_backup_mismatch: 'local_sqlite_upgrade_backup_refused',
