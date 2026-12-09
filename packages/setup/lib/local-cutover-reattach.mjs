@@ -1,12 +1,12 @@
 import { SetupError } from './errors.mjs';
-import { registerClaude } from './local-claude.mjs';
+import { observedVector, registerClaude } from './local-claude.mjs';
 import { checkCodexLock, registerCodex } from './local-codex.mjs';
 import { dirname, join } from 'node:path';
-import { beginOperation, readDescriptor, recordClient, withLocalLock, writeDescriptor } from './local-descriptor.mjs';
+import { beginOperation, readDescriptor, recordClient, sameVector, withLocalLock, writeDescriptor } from './local-descriptor.mjs';
 import { finishCaptureSetup } from './local-capture.mjs';
 import { engineBaseId, installEngine, readBundledCoreLocal } from './local-engine.mjs';
 import { coreLocalEngineIdPattern } from './local-engine-generation.mjs';
-import { activeCutoverTarget } from './local-cutover-command.mjs';
+import { activeCutoverTarget, activeDaemonStopped, runActiveDaemon } from './local-cutover-command.mjs';
 import { maintenanceFor } from './local-cutover-reclaim.mjs';
 import { assertTombstone } from './local-cutover-retirement.mjs';
 import { repairActiveCapture } from './local-cutover-capture-repair.mjs';
@@ -17,6 +17,15 @@ import { cutoverImport } from './local-cutover-runtime.mjs';
 const clients = ['claude', 'codex'];
 const label = client => client === 'claude' ? 'Claude Code' : 'Codex';
 const recovery = () => new SetupError('local_recovery_required', 2);
+
+function previousRegistration(checkpoint, intent, observed) {
+  const { previous } = checkpoint;
+  if (previous && intent?.to === checkpoint.desired.engineId) {
+    const beforeSwitch = { ...previous, engineId: intent.from };
+    if (sameVector(observed, beforeSwitch)) return beforeSwitch;
+  }
+  return previous;
+}
 
 export async function reattachActiveLocal(options, selection, { root, descriptor, destinations, states }, context, requestModel = false) {
   const { write, t, interactive, prompt, env, runClaude, inspection, progress = {} } = context;
@@ -72,39 +81,79 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
         !coreLocalEngineIdPattern.test(intent.from) || !coreLocalEngineIdPattern.test(intent.to) ||
         (intent.from !== old && intent.to !== old))) throw recovery();
     const preferred = intent?.to ?? old;
+    const references = new Set([old, ...(intent ? [intent.from, intent.to] : [])]);
+    const observed = {};
+    if (current.operation) for (const client of clients) {
+      const checkpoint = current.operation.checkpoints[client];
+      observed[client] = observedVector(root, states[client].entry, true);
+      for (const vector of [checkpoint?.previous, checkpoint?.desired, current.clients[client]?.vector, observed[client]]) {
+        if (vector) references.add(vector.engineId);
+      }
+    }
     let installed;
     try {
       installed = await installEngine({ root, node: process.execPath, candidate: true,
         engineId: engineBaseId(preferred) === manifest.engineId ? preferred : manifest.engineId,
-        references: [old, ...(intent ? [intent.from, intent.to] : [])],
+        references,
         env, write, t, onChild: ({ kind, pid }) => onChild(kind === 'npm' ? pid : null) });
     } finally { await onChild(null); }
     progress.local_engine = true;
-    if (current.operation && (current.node !== process.execPath || installed.engineId !== old)) throw recovery();
+    const next = installed.engineId;
+    const restart = current.operation && (current.node !== process.execPath || next !== old);
+    const desired = { engineId: next, node: process.execPath, databasePath: target,
+      ownerId: current.ownerId, projectId: current.projectId };
+    const previous = {};
+    let switchIntent = intent;
+    if (restart) {
+      const expected = { ...desired, engineId: old, node: current.node };
+      if (pendingUpgrade || clients.some(client => current.clients[client] && !selected.includes(client))) throw recovery();
+      for (const client of selected) {
+        const checkpoint = current.operation.checkpoints[client];
+        const receipt = current.clients[client];
+        if (!sameVector(checkpoint.desired, expected) ||
+            (receipt && (!sameVector(receipt.vector, expected) || (receipt.home ?? receipt.configPath) !== checkpoint.destination)) ||
+            (checkpoint.previous && (intent?.to !== old ||
+              !sameVector(checkpoint.previous, { ...expected, node: checkpoint.previous.node })))) throw recovery();
+        const prior = previousRegistration(checkpoint, intent, observed[client]);
+        previous[client] = sameVector(observed[client], prior) ? prior : expected;
+      }
+      const from = Object.values(previous).map(vector => vector.engineId).find(id => id !== old) ?? old;
+      // A fence must stay bound to the descriptor on either side of publication.
+      if (from !== old && next !== old) throw new SetupError('local_operation_pending', 2);
+      switchIntent = { version: 1, from, to: next };
+    }
     if (!intent) {
       await upgradeLocalCardVectors(root, current, context, { resumeOnly: consent !== 2 });
       if (pendingUpgrade) await showProviderAgreementAfterUpgrade(root, current, context, requestModel);
     }
     const maintenance = maintenanceFor(root, migration.cutover.id);
     const intentPath = join(maintenance, 'repair.json');
-    // Only the setup checkpoint publishes intent. Both serving paths refuse
-    // admission until the descriptor finishes reattachment.
-    if (!current.operation) {
-      if (intent && installed.engineId !== intent.to) {
+    if (!current.operation || restart) {
+      if (restart || (intent && next !== intent.to)) {
         const { privateWrite } = await cutoverImport('state');
-        await privateWrite(intentPath, JSON.stringify({ version: 1, from: old, to: installed.engineId }) + '\n');
+        switchIntent = restart ? switchIntent : { version: 1, from: old, to: next };
+        await privateWrite(intentPath, JSON.stringify(switchIntent) + '\n');
       }
+      if (restart && !activeDaemonStopped(await runActiveDaemon('stop', root, current))) {
+        throw new SetupError('local_cutover_daemon_busy', 2);
+      }
+      if (restart) for (const client of selected) current.clients[client] = null;
       current.node = process.execPath;
-      migration.targetEngineId = installed.engineId;
-      current.engine = { id: installed.engineId, package: manifest.package.name,
+      migration.targetEngineId = next;
+      current.engine = { id: next, package: manifest.package.name,
         packageVersion: manifest.package.version, sha256: installed.sha256 };
-      beginOperation(current, 'setup', selected, destinations, { engineId: installed.engineId,
-        node: current.node, databasePath: target, ownerId: current.ownerId, projectId: current.projectId });
+      beginOperation(current, 'setup', selected, destinations, desired);
+      // Descriptor vectors must use the current target engine. The fence keeps
+      // the previous engine while the checkpoint keeps its exact Node path.
+      if (restart) for (const client of selected) {
+        current.operation.checkpoints[client].previous = { ...previous[client], engineId: next };
+      }
       await writeDescriptor(root, current);
     }
     let manual = false;
     for (const client of selected) {
-      const checkpoint = current.operation.checkpoints[client];
+      const saved = current.operation.checkpoints[client];
+      const checkpoint = { ...saved, previous: previousRegistration(saved, switchIntent, observed[client]) };
       const state = client === 'claude'
         ? await registerClaude({ root, home: checkpoint.destination, checkpoint, run: runClaude, write, t, allowCoreLocal: true })
         : await registerCodex({ root, checkpoint, env, inspection, write, t, allowCoreLocal: true });
@@ -125,11 +174,11 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
     current.operation = null;
     current.installerVersion = context.installerVersion;
     await writeDescriptor(root, current);
-    if (intent) {
+    if (switchIntent) {
       const { privateRemove, syncDirectory } = await cutoverImport('state');
       await privateRemove(intentPath);
       await syncDirectory(maintenance);
-      return { descriptor: current, capture };
+      if (intent) return { descriptor: current, capture };
     }
     return finishCaptureSetup(capture, context);
   });
