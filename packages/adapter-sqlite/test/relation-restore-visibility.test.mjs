@@ -22,7 +22,7 @@ async function migratedPair(t) {
     previous = admit(engine, "The supply room closes at noon.");
     replacement = ok(engine.supersede({
       namespace: personal, memoryId: previous.id, expectedRevision: previous.revision,
-      replacement: { content: "The supply room closes at dusk.", kind: "fact" },
+      replacement: { content: "Access to the supply room ends at dusk.", kind: "fact" },
       receipts: [{ client: "manual", sessionId: "fixture", eventId: "new-hours", role: "user", excerpt: "New hours" }],
     })).memory;
   } finally {

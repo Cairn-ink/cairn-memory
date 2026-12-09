@@ -1,7 +1,9 @@
 import { detach, isWellFormedText } from "../capture/validate.mjs";
-import { SUPPRESSION_DISTANCE } from "../decisions.mjs";
+import { CONTAINMENT_THRESHOLD, SUPPRESSION_DISTANCE } from "../decisions.mjs";
 import { CoreError } from "../errors.mjs";
+import { shingleGrams } from "../privacy/fingerprint.mjs";
 import { FORGET_STEP_CAPABILITIES } from "../privacy/forget-steps.mjs";
+import { normalizeForHash } from "../privacy/text.mjs";
 import { documentCardVisible } from "../routing/visibility.mjs";
 import { factIncarnationBody, validateSuppressionFact } from "../suppression-fact.mjs";
 import { compareUtf8 } from "../utf8.mjs";
@@ -47,9 +49,16 @@ function sourceId(value) {
   return isWellFormedText(value) && value.length > 0 && !value.includes("\0");
 }
 
-/** @param {string} _previousId @param {string} _replacementId @param {Scope} _scope */
-export function autoRestorable(_previousId, _replacementId, _scope) {
-  return true;
+/** @param {string} previousText @param {string} forgottenText */
+function autoRestorable(previousText, forgottenText) {
+  const passage = shingleGrams(normalizeForHash(previousText));
+  const reference = shingleGrams(normalizeForHash(forgottenText));
+  if (passage.size === 0 || reference.size === 0) return false;
+
+  let shared = 0;
+  for (const shingle of reference) if (passage.has(shingle)) shared++;
+  // Match compareShingles in withholds.mjs, using the forgotten text as the reference.
+  return !(shared > 0 && shared / reference.size >= CONTAINMENT_THRESHOLD - 1e-12);
 }
 
 /** @param {Pick<StorageAdapter, "memories" | "capabilities">} storage @param {Tx} tx @param {Scope} scope @param {MemoryRow} row
@@ -367,9 +376,8 @@ export function forgetMethod({ storage, clock, config, hooks }) {
         const selection = { owner, namespaces: [namespace] };
         const nowMs = clock.nowMs();
         for (const previousId of predecessors) {
-          if (!autoRestorable(previousId, id, scope)) continue;
           const previous = await scopedRow(memories, scope, previousId, tx);
-          if (!previous?.historical) continue;
+          if (!previous?.historical || !autoRestorable(previous.text, row.text)) continue;
           const visible = await fence.assertVisible(tx, selection, [{ type: "memory", id: previousId, namespace }], "read");
           if (visible.some(ref => ref.type === "memory" && ref.id === previousId && ref.namespace === namespace)) {
             const result = await restoreVisible(restore, fence, tx, scope, previousId, previous.revision, nowMs);

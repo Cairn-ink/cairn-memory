@@ -91,6 +91,41 @@ async function forgetAndRestore(ctx, fixture) {
     [false, retiredRevision + 1, null], "Forget did not restore the predecessor at its next revision");
 }
 
+/** @param {CaseContext} ctx @param {string} replacementText @param {boolean} staysHistorical */
+async function checkReplacementForget(ctx, replacementText, staysHistorical) {
+  const api = service(ctx);
+  const scope = ctx.scope(null);
+  const previous = await save(api, scope, "I live at 12 Oak St.");
+  const replacement = await save(api, scope, replacementText, { replaces: hint(previous) });
+  const { rows: [retired] } = await state(ctx, scope, previous.id);
+  check(retired.item?.historical && retired.links.supersededBy === replacement.id,
+    "Expected the saved replacement to retire the predecessor");
+
+  equal((await api.forget(scope, replacement.id, source)).status, "forgotten", "Expected to forget the replacement");
+  const { rows: [after] } = await state(ctx, scope, previous.id);
+  equal([after.item?.historical, after.item?.revision],
+    [staysHistorical, retired.item.revision + (staysHistorical ? 0 : 1)], "Unexpected predecessor state after forget");
+
+  const { uow, fence, hydrate } = ctx.adapter;
+  const selection = { owner: scope.owner, namespaces: [scope.namespace] };
+  const refs = [ref(scope, previous.id)];
+  const { visible, hydrated } = await uow.run(scope.owner, { readOnly: true }, async tx => ({
+    visible: await fence.assertVisible(tx, selection, refs),
+    hydrated: await hydrate.hydrate(tx, selection, refs, "recall"),
+  }));
+  const page = { limit: 10, cursor: null };
+  const recall = await api.recall(scope, "Oak", { ...page, mode: "search" });
+  const find = await api.find(scope, "Oak", { kinds: ["memory"] });
+  equal(find.layers.memory.status, "ok", "Find could not search memories");
+  const exported = await api.exportMemories(scope, page);
+  const expected = staysHistorical ? [] : [previous.id];
+  equal(recall.items.map(({ id }) => id), expected, "Unexpected predecessor in recall search");
+  equal(find.memories.map(({ id }) => id), expected, "Unexpected predecessor in find");
+  equal(visible.map(({ id }) => id), expected, "Unexpected predecessor at the default fence");
+  equal(hydrated.map(({ memory }) => memory?.id), expected, "Unexpected predecessor in recall hydration");
+  equal(exported.items.map(({ id }) => id), expected, "Unexpected predecessor in service export");
+}
+
 /** @param {CaseContext} ctx @param {Scope} scope @param {MemoryRow} replacement
  * @param {{ id: string, revision: number }} previous */
 async function retire(ctx, scope, replacement, previous) {
@@ -465,6 +500,18 @@ export const RELATION_RESTORE_CASES = [
       equal(await state(ctx, scope, a.id, b.id), before, "Forget committed partial changes after restore failed");
       equal(await visible(ctx, scope, b.id), [ref(scope, b.id)], "The failed forget left a suppression behind");
       await forgetAndRestore(ctx, fixture);
+    },
+  },
+  {
+    id: "K-RESTORE-21", title: "forgetting a near-identical replacement keeps its predecessor historical", needs,
+    async run(ctx) {
+      await checkReplacementForget(ctx, "I live at 12 Oak Street.", true);
+    },
+  },
+  {
+    id: "K-RESTORE-22", title: "forgetting a different replacement restores its predecessor to default reads", needs,
+    async run(ctx) {
+      await checkReplacementForget(ctx, "My new address is 88 Pine Avenue.", false);
     },
   },
 ];

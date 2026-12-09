@@ -41,7 +41,7 @@ async function windowedPair(t) {
   const previous = await api.save(scope, "The supply room closes at noon.", web, "fact");
   assert.equal(previous.status, "saved");
   now = 1_700_000_001_000;
-  const replacement = await api.save(scope, "The supply room closes at dusk.", manual, "fact",
+  const replacement = await api.save(scope, "Access to the supply room ends at dusk.", manual, "fact",
     { relations: { replaces: { id: previous.item.id, expectedRevision: previous.item.revision } } });
   assert.equal(replacement.status, "saved");
   const fact = { owner: scope.owner, kind: "window", origin: "forget", actionId: "fixture-window", client: web.client,
