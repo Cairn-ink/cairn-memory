@@ -276,24 +276,26 @@ function initializeContextFacade(path, options, { readOnly, database }) {
   function canonicalFence(readSet, types, unmarkedScopes) {
     // Check the receipt-marker prefix in the same snapshot as the namespace
     // epoch. A fresh check is required for each evidence delivery transaction.
+    // Numbered parameters let the marker check reuse the namespace arguments,
+    // so the statement binds the same values as the plain epoch read.
     const receiptMarkers = unmarkedScopes ? `, EXISTS(SELECT 1 FROM suppressed
-      WHERE owner_id=? AND scope=? AND project_id=? AND fingerprint GLOB 'rs1:*') AS receipt_markers` : '';
+      WHERE owner_id=?1 AND scope=?2 AND project_id=?3 AND fingerprint GLOB 'rs1:*') AS receipt_markers` : '';
+    const [ownerParam, scopeParam, projectParam, fenceOwnerParam] = unmarkedScopes ? ['?1', '?2', '?3', '?4'] : ['?', '?', '?', '?'];
     return readSet.map(ns=>{
       const scope = [ns.ownerId, ns.scope, ns.projectId ?? ''];
-      const markerArgs = unmarkedScopes ? scope : [];
       const proof=cachedContentSuppressionRequestInside(db,ns.ownerId);
       let memory;
       if(proof?.layout.suppressionRevision){
         const row=db.prepare(`SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo${receiptMarkers}
-          FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=?
-          LEFT JOIN owner_suppression_epochs f ON f.owner_id=?`).get(...markerArgs,...scope,ns.ownerId);
+          FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=${ownerParam} AND n.scope=${scopeParam} AND n.project_id=${projectParam}
+          LEFT JOIN owner_suppression_epochs f ON f.owner_id=${fenceOwnerParam}`).get(...scope,ns.ownerId);
         if(`${row.epoch_hi}:${row.epoch_lo}`!==proof.epoch)fail('evidence_unavailable');
         memory=row.epoch??1;
         if (unmarkedScopes && !row.receipt_markers) unmarkedScopes.add(namespaceKey(ns));
       }else if (unmarkedScopes) {
         const row = db.prepare(`SELECT n.epoch${receiptMarkers}
-          FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=?`)
-          .get(...markerArgs, ...scope);
+          FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=?1 AND n.scope=?2 AND n.project_id=?3`)
+          .get(...scope);
         memory = row.epoch ?? 1;
         if (!row.receipt_markers) unmarkedScopes.add(namespaceKey(ns));
       }else memory=db.prepare('SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?')
