@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-4221e862018c40e63ea3fe8b8223ff59c5a89c8a57b43a5b83713b5204df0019",
+  "engineId": "core-local-v1-2778a43bcc0e3518a7e94ff2bd64202c8df6cbe997e31019a48a2d7ec67f1f4b",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3019614,
-    "sha256": "fde3f19dcc8ea58602aa392319257ca2217294035120a9d7086737540d2ed4c6"
+    "bytes": 3020443,
+    "sha256": "7d075e35f9e6d2d85082c047763f7e3f047cfd3f2da34538212a86d8a64fce69"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -105,8 +105,8 @@
     "packages/core/src/capture/wire.mjs": "8900c3dd59d84a76521e094165655fe53c6f1a66513613ad05502e40c632ccc6",
     "packages/core/src/decisions.mjs": "3cea8d936a77de56baabeaf4319ede9b10e57b8b9878104f0ad8bbc498843397",
     "packages/core/src/errors.mjs": "82d5abd19842ea010c4e50c77f89321cc0fa68d7758adf217165c8cd151eca17",
-    "packages/core/src/extraction/extraction.mjs": "5b199195788aab1762de9074247f27772f8317a7f4d29557f2e3f0efcc1d85da",
-    "packages/core/src/extraction/generated/extract-memories-prompt.mjs": "cb4d09b1ee055871536124edc5e352364be1f3f556af68c85fd9cff90ca23296",
+    "packages/core/src/extraction/extraction.mjs": "065a094f72aeb1be9357d5b022bc9d1f43dacaa488a96c3945055613ce767257",
+    "packages/core/src/extraction/generated/extract-memories-prompt.mjs": "4bc1042a3715ceeb072c6329a537e0fa95e79a3de54c3dd34239e03757135a6c",
     "packages/core/src/extraction/quantity-spec.mjs": "ffa85820958831d54833372c71ff2ad4201b4fe62d95a63069190f9c1251e3cd",
     "packages/core/src/extraction/redact.mjs": "7c17e79f0440d937e3db722761e64b1e95e7a9ed80907067ab60adcb97e53247",
     "packages/core/src/index.mjs": "8072e56ce4bae4927fa454561c480585924e4a44ffdaf3c3661be59a84337e1b",
@@ -148,8 +148,8 @@
     "packages/core/src/routing/amendments.mjs": "041d732bf712784a511b9f6d6be04854face3c44982463524f72120e8858b847",
     "packages/core/src/routing/card-embedding.mjs": "850d92dbb143ebb8d02bb0dfb20c13b8950d8006c518b4ec851c89d4316e3bcc",
     "packages/core/src/routing/card.mjs": "ef7ab86d06cb49eec9b05abdfce24ba58a082710e3ddf0113123156e94ced364",
-    "packages/core/src/routing/decision.mjs": "30d7d1ae19bf1471a61bb35bcd540697705d8e5061ad5fbca3b6250ea8bc8156",
-    "packages/core/src/routing/index.mjs": "4b223a55476bc256d6c62a7fff7b7d8f4c1e5a6bbe1842e4327af41ee767efd0",
+    "packages/core/src/routing/decision.mjs": "a92e22875ac04830d029923ea1e08a76e302eb5dbde3e517cc324fc19b49125c",
+    "packages/core/src/routing/index.mjs": "e9dd81bea94cf05a7e2cf59d992b22813fde7f0ea5fad2f99bd05d93e14126a6",
     "packages/core/src/routing/memory-links.mjs": "2f88cb8c32ba2b668cfe806e5ebe7538991cb6bd21a5a7834d77c8ce5c789491",
     "packages/core/src/routing/piece.mjs": "8a8e83f10ab4d82bd253e82a6bc92e26918f59deb9c8d2ea4288d237751c8d1b",
     "packages/core/src/routing/rank.mjs": "2b58d9d73610651282efa2f1a1d7b237bce4468eaf4e7362bf8540a00cab7b93",
@@ -157,7 +157,7 @@
     "packages/core/src/routing/text.mjs": "c59b4c9281121a3f6c9a2da49b3d597fe92fd48707337f9de68c30098e45843a",
     "packages/core/src/routing/visibility.mjs": "8a87d5a7d79e6af7f5ee5d583a02eedc610d4aee39e224ca38f457fff266782f",
     "packages/core/src/service/capture-documents.mjs": "33ec10a40ff8f9d66b81733e22cd8b7986a5efec6613c68c5e3b34b3a697472e",
-    "packages/core/src/service/capture.mjs": "3d708ad28a535d18066c228b8185017ef327b1176cf1ad56f93be3b95ae6523f",
+    "packages/core/src/service/capture.mjs": "83c647aa1d7bae18966d0b59607432e4adb9f74828483535edf65f5b6626e201",
     "packages/core/src/service/context-read-assembly-evidence.mjs": "93ae279ddc5150ffe2db24012834bfc552385fb55c6431173a8ec5dd9e06b35d",
     "packages/core/src/service/context-read-evidence.mjs": "21281a521b09c529a59b7ded02fafe7c074b329d7b5bbf71ed4b7021a5294af8",
     "packages/core/src/service/context-read-fetch.mjs": "194b31ca0de4299c61c3ecacff3725626a600b9eb2c1a1931e7b013f5cb6f165",
