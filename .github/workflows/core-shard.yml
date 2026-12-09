@@ -38,6 +38,32 @@ jobs:
           SHARD: ${{ inputs.shard }}
         run: |
           set -euo pipefail
+          # Test stores live on tmpfs, as in local runs. On the runner's disk, the
+          # fsync in store creation can wait seconds behind other files' writeback.
+          shm_tmp=$(mktemp -d /dev/shm/cairn-core-shard.XXXXXX)
+          shm_log="$RUNNER_TEMP/shm-used-mib.txt"
+          shm_sampler=
+          # Usage reporting and cleanup never change the shard's exit status.
+          shm_report() {
+            status=$?
+            set +e
+            if [ -n "$shm_sampler" ]; then kill "$shm_sampler" 2>/dev/null; wait "$shm_sampler" 2>/dev/null; fi
+            shm_size=$(df --output=size -B1M /dev/shm 2>/dev/null | tail -n 1 | tr -d ' ')
+            peak=$(sort -n "$shm_log" 2>/dev/null | tail -n 1)
+            echo "::notice title=/dev/shm sampled peak::shard $SHARD sampled at most ${peak:-0} MiB of ${shm_size:-unknown} MiB, once per second"
+            case "${peak:-x}:${shm_size:-x}" in
+              *[!0-9:]*) ;;
+              *) if [ $((peak * 2)) -gt "$shm_size" ]; then
+                   echo "::warning title=/dev/shm over half::shard $SHARD sampled $peak of $shm_size MiB"
+                 fi ;;
+            esac
+            rm -rf "$shm_tmp"
+            exit "$status"
+          }
+          trap shm_report EXIT
+          (while df --output=used -B1M /dev/shm | tail -n 1 | tr -d ' '; do sleep 1; done) 2>/dev/null > "$shm_log" &
+          shm_sampler=$!
+          export TMPDIR="$shm_tmp"
           file_count=$(ls core/test/*.test.mjs | wc -l)
           printf 'Directory file count (ls): %s\n' "$file_count"
           node tools/testing/core-shards.mjs --shard "$SHARD" --of 6 --expect-count "$file_count"

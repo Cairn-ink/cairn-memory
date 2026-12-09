@@ -4,7 +4,7 @@ import { detach } from './validate.mjs';
 import { buildModelRequest, decodeModelOutput } from './wire.mjs';
 
 /** @import { CallOptions, DiagnosticEvent, OwnerId } from '../ports/common.d.ts' */
-/** @import { ModelGate, ModelPort, ModelRequest, ModelStage } from '../ports/model.d.ts' */
+/** @import { ModelDispatchOptions, ModelGate, ModelPort, ModelRequest, ModelStage } from '../ports/model.d.ts' */
 /** @import { createCaptureDeadline } from './deadline.mjs' */
 /** @typedef {Parameters<typeof buildModelRequest>[0]} Method */
 /** @typedef {Parameters<typeof buildModelRequest>[1]} Request */
@@ -16,7 +16,7 @@ import { buildModelRequest, decodeModelOutput } from './wire.mjs';
  *   beforeDispatch?: () => void, gate?: ModelGate, owner?: OwnerId,
  *   signal?: AbortSignal, onDiagnostic?: CallOptions['onDiagnostic'], qualificationInputMode?: InputMode,
  * }} ModelCallOptions */
-/** @typedef {ModelCallOptions & { refresh?: () => Promise<void> }} BuiltModelCallOptions */
+/** @typedef {ModelCallOptions & { refresh?: () => Promise<void>, startSend?: ModelDispatchOptions['startSend'] }} BuiltModelCallOptions */
 /** The guarded call uses its method as the diagnostic stage. */
 /** @typedef {(stage: string, layer: string, reason: string) => void} DiagnosticReport */
 /**
@@ -29,7 +29,7 @@ import { buildModelRequest, decodeModelOutput } from './wire.mjs';
 export const MIN_CONTEXT_WINDOW = 8192;
 const MAX_OUTPUT_UNITS = 40_000;
 const DEFAULT_TIMEOUT_MS = 30_000;
-const MODEL_STAGES = ['extract', 'qualify', 'reconcile', 'classify', 'rationale'];
+const MODEL_STAGES = ['extract', 'qualify', 'reconcile', 'classify', 'rationale', 'regroup'];
 
 /** @param {CallOptions['onDiagnostic']} observer @param {DiagnosticEvent} event */
 function notify(observer, event) {
@@ -285,8 +285,16 @@ async function call(model, method, request, options, capture) {
   let output;
   let providerError;
   let failed = false;
-  /** @type {CallOptions} */
-  const portOptions = { signal, onDiagnostic: onDiagnostic && (event => notify(onDiagnostic, event)) };
+  const startSend = capture ? undefined : options.startSend;
+  /** @type {ModelDispatchOptions} */
+  const portOptions = {
+    signal, onDiagnostic: onDiagnostic && (event => notify(onDiagnostic, event)),
+    ...(startSend && { startSend: send => startSend(() => {
+      checkAbort();
+      checkDispatch();
+      return send();
+    }) }),
+  };
   if (gate) {
     try { await gate.assertOpen(gateOwner, 'dispatch'); }
     catch (error) { throw modelError(error, failureCode); }
@@ -327,6 +335,7 @@ async function call(model, method, request, options, capture) {
     } catch { return reject(failureCode, 'provider_failure'); }
     if (code === 'model_timeout') reject('model_timeout');
     if (name === 'AbortError') reject('model_cancelled');
+    if (startSend && adapterError && code === 'topic_index_moved') throw adapterError;
     if (adapterError && (code === 'context_budget_exceeded' || code === 'token_count_unavailable' ||
         code === 'invalid_model_output')) {
       report(method, 'core_call', code === 'invalid_model_output' ? 'adapter_output_invalid' : code);
