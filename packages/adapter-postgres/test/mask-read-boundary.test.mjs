@@ -56,7 +56,7 @@ const eraseFunctions = [
   "raw-purge.mjs:prepareRawTextMatcher", "raw-purge.mjs:purgeRawText",
   "raw-import.mjs:createImportTextFilter",
 ];
-const protectedFunctions = ["erasedMemoryText", "cardTextWithheld", "preparedTextMatcher", "purgeCards"];
+const protectedFunctions = ["erasedMemoryText", "cardTextWithheld", "preparedTextMatcher", "purgeCards", "actionSourceVerdict"];
 const maskWiring = /\b(?:maskedRead|createMaskedRawRead|createMaskedTextJudgment|createMaskedFactCheck|queueMaskCheck|cardMaskKeys|createDeferredRawVisibility|maskedClear)\b/u;
 const maskErasureWiring = new RegExp(maskWiring.source +
   "|\\b(?:maskedTextKeys|maskedForRequest|sourceDisposition|sourceDispositionFor|hasMarkedCardFacts)\\b", "u");
@@ -274,6 +274,12 @@ test("masked comparison is restricted to reads and the classified Raw callers", 
     const sourceEvidence = functions.get(`${cardVisibility}:sourceEvidence`);
     assert.match(sourceText(sourceEvidence),
       /action \? actionSourceVerdict\(source\) : primeSources\(\[source\]\)\.then\(async \(\) =>\s*await verdicts\.get\(key\) \?\? null\)/u);
+    const actionVerdict = functions.get(`${cardVisibility}:actionSourceVerdict`);
+    const actionRows = actionVerdict.body.statements.find(node => node.kind === SyntaxKind.ForOfStatement &&
+      sourceText(node.expression) === "rows");
+    assert.ok(actionRows?.statement.statements?.some(node => node.kind === SyntaxKind.IfStatement &&
+      sourceText(node.expression) === "await cardTextWithheld(content)" && sourceText(node.thenStatement) === "return true;"),
+      "actionSourceVerdict must withhold Raw sources that match the original-text forget check");
     assert.match(cardSource, /const sourceDisposition = sourceWithheld === true \? undefined : sourceDispositionFor\(verdicts\);/u);
     assert.match(cardSource, /sourceWithheld === null && original\.reason === "uncertain" \? await source\?\.\(\) : undefined/u);
 
