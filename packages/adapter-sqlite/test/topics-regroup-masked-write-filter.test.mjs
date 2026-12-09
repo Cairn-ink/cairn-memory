@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { topicRegroupFixture } from "@cairn-ink/conformance/topics-regroup";
 import { planTopicRegroup } from "@cairn-ink/core";
+import { bindTopicRegroupProposal } from "../../core/src/topics/regroup-plan.mjs";
 import { coreDigest, hostedV1Digest } from "../../core/src/privacy/fingerprint.mjs";
 import { MAX_ISLANDS } from "../../core/src/topics/regroup-plan.mjs";
 import { createSqliteAdapter } from "../src/adapter.mjs";
@@ -142,7 +143,7 @@ test("a retained masked member uses one island slot and drops only the over-cap 
   const fitting = [...kept.map((topic, i) => group("Island " + i, [topic], topic.islandId)),
     group("Clay station", [first])];
   const overCap = { mode: "full", islands: [...fitting, group("Glazing station", [overflow])] };
-  const planned = planTopicRegroup(before, overCap, () => crypto.randomUUID());
+  const planned = planTopicRegroup(before, bindTopicRegroupProposal(before, overCap), () => crypto.randomUUID());
   assert.equal(planned.counts.islandsCreated, 1);
   assert.ok(planned.titles.every(({ title }) => title !== "Glazing station"));
   // Ask for an extra parent for Clay so the cap has a move to drop.
@@ -194,7 +195,7 @@ test("fallback naming uses the masked snapshot without reserving protected islan
     ...titles.map(title => group(title, [shared])),
     group("Mixed firing", [shared, fallback]),
   ] };
-  const planned = planTopicRegroup(before, proposal, () => crypto.randomUUID());
+  const planned = planTopicRegroup(before, bindTopicRegroupProposal(before, proposal), () => crypto.randomUUID());
   assert.ok(planned.titles.some(({ title, create }) => create && title === "Kiln"));
 
   await assert.rejects(store.apply(before, proposal), { code: "moc_title_conflict" });

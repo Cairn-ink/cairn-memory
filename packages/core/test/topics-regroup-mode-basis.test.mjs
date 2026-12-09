@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CoreError } from '../src/errors.mjs';
-import { planTopicRegroup, regroupMode, topicRegroupSnapshot } from '../src/topics/regroup-plan.mjs';
+import { bindTopicRegroupProposal, planTopicRegroup, regroupMode, topicRegroupSnapshot } from '../src/topics/regroup-plan.mjs';
 import { regroupTopics } from '../src/topics/regroup.mjs';
 
 const island = (id, title = id, topicIds = []) => ({ id, title, titleSources: [], topicIds });
@@ -80,12 +80,12 @@ test('the factory appends the basis and join and full count stored islands', () 
   assert.deepEqual(filled.modeBasis, stored(8));
   assert.equal(Object.keys(filled).at(-1), 'modeBasis');
   const { keepId, ...newIsland } = group('a');
-  assert.throws(() => planTopicRegroup(filled, { mode: 'join', assignments: [], newIsland }, () => 'allocated'),
-    { code: 'invalid_input' });
+  const join = bindTopicRegroupProposal(filled, { mode: 'join', assignments: [], newIsland });
+  assert.throws(() => planTopicRegroup(filled, join, () => 'allocated'), { code: 'invalid_input' });
   const oneSlot = topicRegroupSnapshot(1, catalog, counts, sources, stored(7));
   let allocated = 0;
-  const plan = planTopicRegroup(oneSlot, { mode: 'full', islands: [group('a'), group('b')] },
-    () => 'allocated-' + allocated++);
+  const full = bindTopicRegroupProposal(oneSlot, { mode: 'full', islands: [group('a'), group('b')] });
+  const plan = planTopicRegroup(oneSlot, full, () => 'allocated-' + allocated++);
   assert.equal(plan.counts.islandsCreated, 1);
   assert.equal(allocated, 1);
 });
@@ -101,9 +101,10 @@ test('five protected destinations and three hidden islands use every slot', () =
   snapshot.modeBasis = basis(view([
     ...snapshot.islands, island('hidden-0'), island('hidden-1'), island('hidden-2'),
   ], topics));
-  const plan = planTopicRegroup(snapshot, { mode: 'full', islands: [
+  const full = bindTopicRegroupProposal(snapshot, { mode: 'full', islands: [
     group('new', fallback.id), group('new', 'i1'), group('other', 'i2'),
-  ] }, () => assert.fail('no new slot'));
+  ] });
+  const plan = planTopicRegroup(snapshot, full, () => assert.fail('no new slot'));
   assert.deepEqual(plan.assignments, [{ id: 'new', parentIds: ['i1'] }, { id: 'other', parentIds: ['i2'] }]);
   assert.deepEqual(plan.deleted, [fallback.id]);
   assert.equal(plan.counts.islandsCreated, 0);

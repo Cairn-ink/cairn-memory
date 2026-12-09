@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MAX_ISLANDS, planTopicRegroup, regroupMode, topicRegroupSnapshot } from '../src/topics/regroup-plan.mjs';
+import { bindTopicRegroupProposal, MAX_ISLANDS, planTopicRegroup, regroupMode, topicRegroupSnapshot } from '../src/topics/regroup-plan.mjs';
 import { regroupTopics } from '../src/topics/regroup.mjs';
 
 const catalog = ['clay', 'glaze'].map(id => ({ id, level: 'L1', title: id, parentIds: [] }));
@@ -33,14 +33,15 @@ test('omitting the mode basis preserves the snapshot shape and serialization', (
 test('hidden islands consume join and full regroup slots', () => {
   const group = id => ({ title: id, topicIds: [id], nameFrom: [id] });
   const full = topicRegroupSnapshot(1, catalog, counts, sources, basis(MAX_ISLANDS));
-  assert.throws(() => planTopicRegroup(full, { mode: 'join', assignments: [], newIsland: group('clay') },
-    () => 'new-island'), { code: 'invalid_input' });
+  const join = bindTopicRegroupProposal(full, { mode: 'join', assignments: [], newIsland: group('clay') });
+  assert.throws(() => planTopicRegroup(full, join, () => 'new-island'), { code: 'invalid_input' });
 
   const oneSlot = topicRegroupSnapshot(1, catalog, counts, sources, basis(MAX_ISLANDS - 1));
   let next = 0;
-  const plan = planTopicRegroup(oneSlot, { mode: 'full', islands: catalog.map(({ id }) => ({
+  const proposal = bindTopicRegroupProposal(oneSlot, { mode: 'full', islands: catalog.map(({ id }) => ({
     keepId: null, ...group(id),
-  })) }, () => 'new-island-' + next++);
+  })) });
+  const plan = planTopicRegroup(oneSlot, proposal, () => 'new-island-' + next++);
   assert.equal(plan.counts.islandsCreated, 1);
 });
 
