@@ -146,16 +146,11 @@ test("Postgres full regroup preserves stored card titles hidden only by masking"
             assert.equal(stage, "regroup");
             assert.ok(request.schema.properties.islands, "the request must be for full regroup");
             const { input } = request;
-            const child = input.topics.find(({ title }) => title === childTitle)?.id;
+            const child = input.topics.find(({ title }) => title === childTitle).id;
             const extra = input.topics.find(({ title }) => title === extraTitle).id;
-            const target = input.islands.find(({ id }) => id === originalIsland.id);
-            if (lane === "masked") {
-              assert.deepEqual([child, target], [undefined, undefined], "the frozen island and its child stay out of the request");
-            } else {
-              assert.ok(target.topicIds.includes(child));
-              assert.equal(target.title, lane === "clear" ? cardTitle : null);
-              assert.equal(target.protected, undefined, "the ordinary planner must be able to drop the island");
-            }
+            const target = input.islands.find(({ topicIds }) => topicIds.includes(child));
+            assert.equal(target.title, lane === "clear" ? cardTitle : null);
+            assert.equal(target.protected, undefined, "the ordinary planner must be able to drop the island");
             if (lane !== "clear") {
               const serialized = JSON.stringify(request);
               for (const text of [cardTitle, ...cardText, original, masked]) {
@@ -166,14 +161,15 @@ test("Postgres full regroup preserves stored card titles hidden only by masking"
               .filter(({ title }) => title !== "Storage section 1")
               .map(({ id, title, topicIds }) => ({ i: id, n: title, t: topicIds, h: topicIds }));
             assert.equal(islands.length, MAX_ISLANDS - 1);
-            if (proposal === "rename" && target) islands.push({ i: target.id, n: newTitle, t: [child, extra], h: [child] });
+            if (proposal === "rename") islands.push({ i: target.id, n: newTitle, t: [child, extra], h: [child] });
             return { islands };
           },
         },
       });
-      assert.deepEqual(result, { status: "applied", mode: "full", topicsChanged: lane === "masked" ? 1 : 2,
-        islandsCreated: 0, islandsRenamed: lane === "masked" ? 0 : 1, islandsDeleted: 1 });
-      assert.equal(calls, 1);
+      // Without the frozen island the masked lane is within the island cap, so masking alone stays idle.
+      assert.deepEqual(result, lane === "masked" ? { status: "idle", mode: "idle" } : { status: "applied", mode: "full",
+        topicsChanged: 2, islandsCreated: 0, islandsRenamed: 1, islandsDeleted: 1 });
+      assert.equal(calls, lane === "masked" ? 0 : 1);
 
       const after = await f.islandRows();
       const delivered = await f.readIsland();
