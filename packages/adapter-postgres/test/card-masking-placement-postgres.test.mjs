@@ -273,7 +273,7 @@ test("Postgres card masking keeps transient cards pending", { ...migrationDbTest
     const digests = t.mock.method(crypto.subtle, "digest").mock;
     assert.deepEqual((await f.round()).placed, [{ cardId: card.id, topicIds: [] }]);
     const after = f.counters();
-    assert.equal(after.queries - before.queries, 44);
+    assert.equal(after.queries - before.queries, 52);
     assert.deepEqual([after.keyLoads - before.keyLoads, signs.callCount(), digests.callCount()], [0, 0, 0]);
   });
 

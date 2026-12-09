@@ -113,14 +113,17 @@ export function topicMembershipReader(db, scope, visible) {
 export function inspectTopics(db, scope, visible, ids, cardVisibility) {
   if (!ids.length) return async () => [];
   const keys = scopeKey(scope);
-  const catalog = prepareTopicCatalog(db, scope, visible, cardVisibility, ids);
-  const topics = new Map(catalog.topics.map(topic => [topic.id, topic]));
-  const rows = db.prepare(`SELECT id, revision FROM cairn_topics WHERE ${exactScope}
+  const rows = db.prepare(`SELECT id, revision, title FROM cairn_topics WHERE ${exactScope}
     AND id IN (SELECT value FROM json_each(?)) ORDER BY wire_order, id`).all(...keys, JSON.stringify(ids));
+  if (!rows.length) return async () => [];
+  const hidden = hiddenTopicTitles(db, keys, visible, rows.map(({ id }) => String(id)));
+  const topics = rows.map(({ id, revision, title }) => ({
+    id: String(id), mocRevision: Number(revision), title: hidden.has(id) || title === null ? null : String(title),
+  }));
+  const { verify } = prepareTopicTitleProofs(db, scope, topics, cardVisibility);
   return async () => {
-    await catalog.verify();
-    return rows.map(({ id, revision }) => ({ id: String(id), mocRevision: Number(revision),
-      title: topics.get(String(id))?.title ?? null }));
+    await verify();
+    return topics;
   };
 }
 
@@ -137,15 +140,24 @@ function writeCardProvenance(db, scope, id, sources) {
     .run(...scopeKey(scope), id, JSON.stringify(sources));
 }
 
+/** @param {Connection} db @param {ReturnType<typeof scopeKey>} keys
+ * @param {ScopedVisibility} visible @param {string[]} [ids]
+ */
+function hiddenTopicTitles(db, keys, visible, ids) {
+  const selection = ids ? " AND topic_id IN (SELECT value FROM json_each(?))" : "";
+  return new Set(db.prepare(`SELECT topic_id, memory_id, revision FROM cairn_topic_sources WHERE ${exactScope}${selection}`)
+    .all(...keys, ...(ids ? [JSON.stringify(ids)] : []))
+    .filter(({ memory_id, revision }) => current(visible, String(memory_id))?.revision !== revision)
+    .map(({ topic_id }) => topic_id));
+}
+
 /** Prepare all SQL evidence inside the scoped read snapshot.
  * @param {Connection} db @param {Scope} scope @param {ScopedVisibility} visible
  * @param {CardVisibility} [cardVisibility] @param {string[]} [ids] @param {boolean} [originalOnly]
  */
 export function prepareTopicCatalog(db, scope, visible, cardVisibility, ids, originalOnly = false) {
   const keys = scopeKey(scope);
-  const hidden = new Set(db.prepare(`SELECT topic_id, memory_id, revision FROM cairn_topic_sources WHERE ${exactScope}`)
-    .all(...keys).filter(({ memory_id, revision }) => current(visible, String(memory_id))?.revision !== revision)
-    .map(({ topic_id }) => topic_id));
+  const hidden = hiddenTopicTitles(db, keys, visible);
   const selection = ids ? " AND id IN (SELECT value FROM json_each(?))" : "";
   /** @type {Topic[]} */
   const topics = db.prepare(`SELECT id, level, title, parent_ids FROM cairn_topics WHERE ${exactScope}${selection}`)
@@ -153,6 +165,15 @@ export function prepareTopicCatalog(db, scope, visible, cardVisibility, ids, ori
       id: String(id), level: level === "L1" ? "L1" : "L2",
       title: hidden.has(id) || title === null ? null : String(title), parentIds: decodeJson(parent_ids),
     }));
+  return { topics, ...prepareTopicTitleProofs(db, scope, topics, cardVisibility, originalOnly) };
+}
+
+/** @param {Connection} db @param {Scope} scope
+ * @param {Array<{ id: string, title: string | null }>} topics @param {CardVisibility} [cardVisibility]
+ * @param {boolean} [originalOnly]
+ */
+function prepareTopicTitleProofs(db, scope, topics, cardVisibility, originalOnly = false) {
+  const keys = scopeKey(scope);
   const titled = topics.filter(({ title }) => title !== null);
   const legacy = !hasCardProvenance(db);
   const rawProofs = new Map(!legacy && titled.length ? db.prepare(`
@@ -181,7 +202,6 @@ export function prepareTopicCatalog(db, scope, visible, cardVisibility, ids, ori
       .all(...keys, JSON.stringify([...cardIds])).map(load);
   })() : [];
   return {
-    topics,
     proofs,
     async verify() {
       const fileable = cardVisibility?.fileableBatch();

@@ -124,11 +124,11 @@ export function createPrivateEvidenceStorage({ db, identity, cardDetailInside, r
       (!card.support.currentDependency || card.support.currentDependency.status === 'current') }).allowed);
   const memoryEligible = (ns, row, intent) => Boolean(row && contentReadSafety(db, { identity, namespace: ns, intent,
     ref: { type: 'memory', namespace: ns, memoryId: row.id, revision: row.revision } }).allowed);
-  function item(ns, ref, intent, readSet, options, memo = createContentReadMemo(db)) {
+  function item(ns, ref, intent, readSet, options, memo = createContentReadMemo(db), project = projectSharedSources) {
     const withhold = reason => options?.withholdPrivacy && CONTENT_SUPPRESSION_REASONS.includes(reason);
     if (ref.type === 'card') {
       const card = cardDetailInside(ns, ref.cardId, readSet, { ...options, safetyMemo: memo,
-        projectSharedSources: projectSharedSources && !options?.withheld });
+        projectSharedSources: project && !options?.withheld });
       if (!cardEligible(ns, card, intent, memo)) fail('evidence_unavailable');
       if (card.revision !== ref.revision || card.bodyRevision !== ref.bodyRevision) fail('revision_conflict');
       if (options?.withheld?.cards.has(ref.cardId)) return null;
@@ -163,7 +163,7 @@ export function createPrivateEvidenceStorage({ db, identity, cardDetailInside, r
     const projected=safety;
     const selectedReceipts=projected?JSON.parse(row.batch_receipts):undefined;
     const allReceiptRows = selectedReceipts ?? db.prepare('SELECT * FROM receipts WHERE memory_id=? ORDER BY created_at,id LIMIT 17').all(row.id);
-    const withheld = projectSharedSources ? options?.withheld?.receipts ?? withheldReceiptIdsInside(db, ns, allReceiptRows) : undefined;
+    const withheld = project ? options?.withheld?.receipts ?? withheldReceiptIdsInside(db, ns, allReceiptRows) : undefined;
     const visibleReceipt = (receipt, denials) => receiptReadSafety(db, { namespace: ns, receipt, memo, withheld: denials,
       rawAncestryEmpty:projected && row.empty_raw_ancestry===1 && !contentSuppressionMayMatchInside(db,ns,{kind:'receipt',key:receipt.id}) }).allowed;
     const receiptRows = allReceiptRows.filter(receipt => visibleReceipt(receipt, withheld));
@@ -174,7 +174,7 @@ export function createPrivateEvidenceStorage({ db, identity, cardDetailInside, r
       let offset = 17;
       while (receiptRows.length < 17) {
         const batch = page.all(row.id, offset);
-        const denials = projectSharedSources ? withheldReceiptIdsInside(db, ns, batch) : undefined;
+        const denials = project ? withheldReceiptIdsInside(db, ns, batch) : undefined;
         projectedSharedSources ||= Boolean(denials?.size);
         for (const receipt of batch) {
           if (!visibleReceipt(receipt, denials)) continue;
@@ -206,7 +206,7 @@ export function createPrivateEvidenceStorage({ db, identity, cardDetailInside, r
     const projection = projected && row.has_qualification===0 ? null : qualification.inspect(row,
       { withholdDenied: options?.withholdPrivacy });
     if (projection === false) return null;
-    const assessed = projection && anchoredReadSafety(db, { namespace: ns, memoryId: row.id, anchors: projection.anchors, memo, project: projectSharedSources }).allowed ? projection : null;
+    const assessed = projection && anchoredReadSafety(db, { namespace: ns, memoryId: row.id, anchors: projection.anchors, memo, project }).allowed ? projection : null;
     const qualified = assessed ? { ...assessed, sourceText: 'read-separately',
       anchors: assessed.anchors.map(({ text, ...anchor }) => anchor) } : null;
     const originalCoverage = { status: scannedCount > 16 || visiblePrefix !== scannedCount ? 'budget_exhausted' : 'complete',
@@ -380,8 +380,8 @@ export function createPrivateEvidenceStorage({ db, identity, cardDetailInside, r
         accessGeneration, after, turn }, 8192),
       snapshot: makeSnapshot(ns, input.intent, refs, items, accessGeneration) };
   }
-  function projectionOptions(ns, refs, options) {
-    if (!projectSharedSources || options?.withheld) return options;
+  function projectionOptions(ns, refs, options, project = projectSharedSources) {
+    if (!project || options?.withheld) return options;
     const cards = refs.filter(ref => ref.type === 'card').map(ref => ref.cardId);
     const memories = refs.filter(ref => ref.type === 'memory').map(ref => ref.memoryId);
     return { ...options, withheld: withheldEvidenceInside(db, ns, cards, [], memories) };
@@ -393,8 +393,9 @@ export function createPrivateEvidenceStorage({ db, identity, cardDetailInside, r
     itemsInside(ns, refs, intent, readSet, options) {
       const memo = options?.safetyMemo ?? createContentReadMemo(db);
       if(!options?.legacyEvidence)memoryBatchInside(ns,options?.batchRefs??refs,memo);
-      const projection = projectionOptions(ns,refs,options);
-      return refs.map(ref => item(ns, ref, intent, readSet, projection, memo));
+      const project = options?.projectSharedSources ?? projectSharedSources;
+      const projection = projectionOptions(ns, refs, options, project);
+      return refs.map(ref => item(ns, ref, intent, readSet, projection, memo, project));
     },
     call(method, ns, original, accessGeneration) {
     const input = evidenceInput(method, original, ns);
