@@ -855,7 +855,7 @@
         ]
       ],
       "statements": 3873,
-      "sql": "b2b9d97c891919dfd19d734a93adc769ccf6b42b6e03b0d8158cae35647b031b",
+      "sql": "679cb28bb8e55631e88c78f3b1f311dfd64df00f6ea64bbf70c9557d0960e8ae",
       "tables": [
         [
           "admission_claims",
@@ -2042,7 +2042,7 @@
         ]
       ],
       "statements": 8660,
-      "sql": "e0703338b0bd207dd606510ea15fe258d30a33428bdd06f339a64fe08384e3f8",
+      "sql": "2eaf1c2af4a18e5ef763fb2a33ad0cf61f06e376d5f104cfa89363069e277c03",
       "tables": [
         [
           "admission_claims",
@@ -3820,7 +3820,7 @@
         ]
       ],
       "statements": 11334,
-      "sql": "6ad1e17012f1e014cd0c9de675a9f6294289d94b0d36edc4bcc2e6671c33bdec",
+      "sql": "f19d55deb9b2b8cca4a130fc8f7deea4a157136e2ace94d4334536e3bcb50475",
       "tables": [
         [
           "admission_claims",
@@ -5951,7 +5951,7 @@
         ]
       ],
       "statements": 20693,
-      "sql": "d65e80fb0a6d8cbf631a668ae13d286284feb7e0aa4379be372f80fd3ea95927",
+      "sql": "2fd5400be49dfba48f6c4b132692f57c47ba988eb8b96492a276bbab6503bfa3",
       "tables": [
         [
           "admission_claims",
@@ -6583,6 +6583,294 @@
       "index": 19852,
       "old": "SELECT id, revision, content, deleted, currentness,owner_id,scope,project_id,review_state,EXISTS( SELECT 1 FROM receipts ar JOIN raw_receipt_lineage al ON al.receipt_id=ar.id LEFT JOIN raw_conversations ac ON ac.id=al.conversation_id WHERE ar.memory_id=memories.id AND (ac.owner_id IS NOT memories.owner_id OR ac.scope IS NOT memories.scope OR ac.project_id IS NOT memories.project_id)) AS invalid_raw_ancestry FROM memories INDEXED BY capture_current_memories WHERE owner_id = ? AND scope = ? AND project_id = ? AND deleted = 0 AND review_state != 'awaiting' AND currentness = 'current' ORDER BY id LIMIT ?",
       "new": "SELECT id, revision, content, deleted, currentness,owner_id,scope,project_id,review_state,EXISTS( SELECT 1 FROM receipts ar JOIN raw_receipt_lineage al ON al.receipt_id=ar.id LEFT JOIN raw_conversations ac ON ac.id=al.conversation_id WHERE ar.memory_id=memories.id AND (ac.owner_id IS NOT memories.owner_id OR ac.scope IS NOT memories.scope OR ac.project_id IS NOT memories.project_id)) AS invalid_raw_ancestry, updated_at FROM memories INDEXED BY namespace_memories WHERE owner_id = ? AND scope = ? AND project_id = ? AND deleted = 0 AND review_state != 'awaiting' AND currentness = 'current' ORDER BY updated_at DESC, id ASC LIMIT ?"
+    },
+    {
+      "key": "workload:23",
+      "index": 1949,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:23",
+      "index": 2000,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:23",
+      "index": 2049,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:23",
+      "index": 2069,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:23",
+      "index": 2089,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:23",
+      "index": 2138,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:23",
+      "index": 2615,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:23",
+      "index": 2666,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:23",
+      "index": 2715,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:23",
+      "index": 2764,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:23",
+      "index": 2813,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:23",
+      "index": 2833,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:33",
+      "index": 3474,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:33",
+      "index": 3601,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:33",
+      "index": 3726,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:33",
+      "index": 3769,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:33",
+      "index": 3812,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:33",
+      "index": 3937,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:33",
+      "index": 7813,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:33",
+      "index": 7978,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:33",
+      "index": 8140,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:33",
+      "index": 8302,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:33",
+      "index": 8464,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:33",
+      "index": 8507,
+      "old": "SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?",
+      "new": "SELECT n.epoch, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p"
+    },
+    {
+      "key": "workload:52",
+      "index": 4766,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:52",
+      "index": 4809,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:52",
+      "index": 4842,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:52",
+      "index": 4862,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:52",
+      "index": 4886,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:52",
+      "index": 4915,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:52",
+      "index": 5368,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:52",
+      "index": 5411,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:52",
+      "index": 5444,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:52",
+      "index": 5473,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:52",
+      "index": 5506,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:52",
+      "index": 5526,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:53",
+      "index": 7495,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:53",
+      "index": 7585,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:53",
+      "index": 7665,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:53",
+      "index": 7708,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:53",
+      "index": 7755,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:53",
+      "index": 7831,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:53",
+      "index": 13502,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:53",
+      "index": 13621,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:53",
+      "index": 13724,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:53",
+      "index": 13823,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:53",
+      "index": 13926,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
+    },
+    {
+      "key": "workload:53",
+      "index": 13969,
+      "old": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=? LEFT JOIN owner_suppression_epochs f ON f.owner_id=?",
+      "new": "SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo, EXISTS(SELECT 1 FROM suppressed WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers FROM (SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p LEFT JOIN owner_suppression_epochs f ON f.owner_id=?"
     }
   ],
   "sqlAdditionMethods": [
@@ -8092,7 +8380,7 @@
         ]
       ],
       "statements": 3910,
-      "sql": "104b24467350b61f139c14d2ac2e336cc02abe57de65908ce221d7aa483806d1",
+      "sql": "8792a34e6f6a95dcf3c4037a2e072aa141dce7e4c67f317de28099f869c17166",
       "tables": [
         [
           "admission_claims",
@@ -9332,7 +9620,7 @@
         ]
       ],
       "statements": 11382,
-      "sql": "8a9f9e1f2cc1342756f24060480b728bc839c313d1984d54ba2a203b8aa5095a",
+      "sql": "5097a830823b223a3f5d18990096e5c0d4fb70c99ec74f23762469bf7e29df7c",
       "tables": [
         [
           "admission_claims",
