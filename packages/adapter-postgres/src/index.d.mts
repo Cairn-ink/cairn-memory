@@ -50,6 +50,7 @@ export function applyMigrations(
   migrations: readonly Migration[],
   options?: ApplyMigrationsOptions,
 ): Promise<void>;
+export { certifyPostgresLegacyTopicTitles } from "./certify-legacy-topic-titles.mjs";
 export function canonicalDigests(digests: readonly TextDigest[]): TextDigest[];
 /** Snapshot and validate a suppression fact before computing its storage slot. */
 export function factSlot(fact: SuppressionFact): string;

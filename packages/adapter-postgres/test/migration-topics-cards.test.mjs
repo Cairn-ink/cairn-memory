@@ -240,10 +240,11 @@ test("Postgres records preexisting topics and cards while writes are open", migr
       UPDATE document_cards SET body = 'Updated' WHERE user_id = 'owner' AND id = 'card'
     `)).rowCount, 1);
 
-    // The runner must commit the ledger while both write locks are still held.
-    await applyMigrations(boundedSource, migrations);
+    // Existing hosted topics and cards can be adopted with both write locks held.
+    const adoption = migrations.filter(({ id }) => id < "0031");
+    await applyMigrations(boundedSource, adoption);
     const { rows } = await query(writer, readLedger);
-    assert.deepEqual(rows.map(({ id }) => id), migrations.map(({ id }) => id));
+    assert.deepEqual(rows.map(({ id }) => id), adoption.map(({ id }) => id));
   } finally {
     try {
       await query(writer, "ROLLBACK");
@@ -251,6 +252,8 @@ test("Postgres records preexisting topics and cards while writes are open", migr
       writer.release(true);
     }
   }
+  await applyMigrations(boundedSource, migrations);
+  assert.deepEqual((await query(pool, readLedger)).rows.map(({ id }) => id), migrations.map(({ id }) => id));
 });
 
 test("Postgres topics and cards reject invalid rows and cascade when an owner is deleted", migrationDbTest, async (t) => {

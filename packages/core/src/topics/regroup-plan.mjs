@@ -4,25 +4,45 @@ import { compareUtf8 } from '../utf8.mjs';
 import { titleKey } from './plan.mjs';
 import { placementTitle, uniqueIds } from './proposal.mjs';
 
-/** @import { Topic, TopicRegroupProposal, TopicRegroupSnapshot, TopicTitleSource } from '../ports/topics.d.ts' */
+/** @import { BoundTopicRegroupProposal, Topic, TopicRegroupProposal, TopicRegroupSnapshot, TopicTitleSource, TopicTitleCardSource } from '../ports/topics.d.ts' */
+
+/** @param {readonly TopicTitleCardSource[]} sources */
+export function uniqueTitleCardSources(sources) {
+  return [...new Map(sources.map(source => [JSON.stringify([source.cardId, source.contentHash]), source])).values()]
+    .sort((a, b) => compareUtf8(a.cardId, b.cardId) || compareUtf8(a.contentHash, b.contentHash));
+}
+
+/** @param {unknown} value @returns {TopicTitleCardSource[] | null} */
+export function parseTitleCardSources(value) {
+  if (!Array.isArray(value)) return null;
+  const sources = [];
+  for (const source of value) {
+    if (!source || typeof source !== 'object' || Object.keys(source).length !== 2 ||
+        typeof source.cardId !== 'string' || !source.cardId ||
+        typeof source.contentHash !== 'string' || !source.contentHash) return null;
+    sources.push({ cardId: source.cardId, contentHash: source.contentHash });
+  }
+  return uniqueTitleCardSources(sources);
+}
 
 export const MAX_ISLANDS = 8;
 export const MAX_PARENTS = 3;
 export const MAX_NAME_TOPICS = 5;
 
 /** @param {number} indexRevision @param {Topic[]} catalog @param {ReadonlyMap<string, number>} counts
- * @param {ReadonlyMap<string, TopicTitleSource[]>} sources @returns {TopicRegroupSnapshot} */
-export function topicRegroupSnapshot(indexRevision, catalog, counts, sources) {
+ * @param {ReadonlyMap<string, TopicTitleSource[]>} sources
+ * @param {ReadonlyMap<string, TopicTitleCardSource[]>} [cards] @returns {TopicRegroupSnapshot} */
+export function topicRegroupSnapshot(indexRevision, catalog, counts, sources, cards = new Map()) {
   /** @param {string} id @param {string | null} title */
   const titleSources = (id, title) => title === null ? [] :
     [...(sources.get(id) ?? [])].sort((a, b) => compareUtf8(a.memoryId, b.memoryId));
   const islands = new Map(catalog.filter(({ level }) => level === 'L2')
-    .map(({ id, title }) => [id, { id, title, titleSources: titleSources(id, title), topicIds: /** @type {string[]} */ ([]) }]));
+    .map(({ id, title }) => [id, { id, title, titleSources: titleSources(id, title), cardSources: title === null ? [] : cards.get(id) ?? [], topicIds: /** @type {string[]} */ ([]) }]));
   const topics = catalog.filter(({ level }) => level === 'L1').sort(byId).map(({ id, title, parentIds }) => {
     const parents = parentIds.filter(parent => islands.has(parent)).sort(compareUtf8);
     for (const parent of parents) islands.get(parent)?.topicIds.push(id);
     return { id, title, parentIds: parents, members: counts.get(id) ?? 0,
-      titleSources: titleSources(id, title) };
+      titleSources: titleSources(id, title), cardSources: title === null ? [] : cards.get(id) ?? [] };
   });
   return { indexRevision, topics, islands: [...islands.values()].sort(byId) };
 }
@@ -193,11 +213,35 @@ function matchIslands(snapshot, groups, covered, shown) {
   });
 }
 
-/** @param {TopicRegroupSnapshot} snapshot @param {TopicRegroupProposal} callerProposal @param {() => string} newId */
+/** @param {TopicRegroupSnapshot} snapshot @param {TopicRegroupProposal} proposal */
+function regroupTitleEvidence(snapshot, { mode, coveredTopicIds, shownIslandIds }) {
+  const covered = Array.isArray(coveredTopicIds) ? new Set(coveredTopicIds) : null;
+  const shown = Array.isArray(shownIslandIds) ? new Set(shownIslandIds) : null;
+  const topics = covered
+    ? snapshot.topics.filter(({ id }) => covered.has(id))
+    : regroupCandidates(snapshot, mode);
+  const islands = shown
+    ? snapshot.islands.filter(({ id }) => shown.has(id))
+    : mode === 'join' ? regroupTargets(snapshot) : snapshot.islands;
+  return JSON.stringify([topics, islands].map(rows => [...rows].sort(byId).map(
+    ({ id, title, titleSources, cardSources }) => [id, title,
+      titleSources?.map(({ memoryId, revision }) => [memoryId, revision]),
+      cardSources?.map(({ cardId, contentHash }) => [cardId, contentHash])],
+  )));
+}
+
+/** @param {TopicRegroupSnapshot} snapshot @param {TopicRegroupProposal} proposal @returns {BoundTopicRegroupProposal} */
+export function bindTopicRegroupProposal(snapshot, proposal) {
+  return { ...proposal, titleEvidence: regroupTitleEvidence(snapshot, proposal) };
+}
+
+/** @param {TopicRegroupSnapshot} snapshot @param {BoundTopicRegroupProposal} callerProposal @param {() => string} newId */
 export function planTopicRegroup(snapshot, callerProposal, newId) {
   const input = detach(callerProposal, 'invalid_input');
   if (!input || typeof input !== 'object' || Array.isArray(input)) return invalid();
-  const { mode, coveredTopicIds, shownIslandIds, ...output } = input;
+  const { mode, coveredTopicIds, shownIslandIds, titleEvidence, ...output } = input;
+  // The transaction's start revision can still match after a write masks a shown title.
+  if (titleEvidence !== regroupTitleEvidence(snapshot, input)) throw new CoreError('topic_index_moved');
   const proposal = validateRegroupProposal(snapshot, mode, output, undefined, coveredTopicIds, shownIslandIds);
   const topics = new Map(snapshot.topics.map(topic => [topic.id, topic]));
   const covered = new Set(proposal.coveredTopicIds ?? regroupCandidates(snapshot, mode).map(({ id }) => id));
@@ -268,21 +312,25 @@ export function planTopicRegroup(snapshot, callerProposal, newId) {
       members.set(parent, children);
     }
   }
-  const requestSources = proposedNames.size ? [
-    ...snapshot.topics.filter(({ id }) => covered.has(id)),
+  const shownTitles = [
+    ...snapshot.topics.filter(({ id, title }) => covered.has(id) && title !== null),
     ...snapshot.islands.filter(({ id, title }) => shown.has(id) && title !== null),
-  ].flatMap(({ titleSources }) => titleSources ?? []) : [];
+  ];
+  const requestSources = shownTitles.flatMap(({ titleSources }) => titleSources ?? []);
+  const requestCards = shownTitles.flatMap(({ cardSources }) => cardSources ?? []);
   const modelSources = [...new Map(requestSources.map(source => [source.memoryId, source])).values()];
-  /** @type {Map<string, {id: string; title: string; create: boolean; sources: TopicTitleSource[]}>} */
+  /** @type {Map<string, {id: string; title: string; create: boolean; sources: TopicTitleSource[]; cardSources: TopicTitleCardSource[]}>} */
   const namesToWrite = new Map();
   const names = new Set(snapshot.islands.flatMap(({ id, title }) =>
     title !== null && (proposal.mode === 'join' || members.has(id)) && !proposedNames.has(id) ? [titleKey(title)] : []));
-  /** @param {string} id @param {string} title @param {boolean} create @param {TopicTitleSource[]} sources */
-  const writeName = (id, title, create, sources) => {
+  /** @param {string} id @param {string} title @param {boolean} create @param {TopicTitleSource[]} sources @param {TopicTitleCardSource[]} [copiedCards] */
+  const writeName = (id, title, create, sources, copiedCards = []) => {
     const key = titleKey(title);
     if (names.has(key)) throw new CoreError('moc_title_conflict');
     names.add(key);
-    namesToWrite.set(id, { id, title, create, sources });
+    namesToWrite.set(id, { id, title, create,
+      sources: [...new Map([...modelSources, ...sources].map(source => [source.memoryId, source])).values()],
+      cardSources: uniqueTitleCardSources([...requestCards, ...copiedCards]) });
   };
   /** @param {string} title */
   const memberName = title => {
@@ -295,13 +343,13 @@ export function planTopicRegroup(snapshot, callerProposal, newId) {
   };
   for (const [id, { title, create, proposedMembers }] of proposedNames) {
     const actual = new Set(members.get(id)?.map(({ id }) => id));
-    if (proposedMembers.every(member => actual.has(member))) writeName(id, title, create, modelSources);
+    if (proposedMembers.every(member => actual.has(member))) writeName(id, title, create, []);
   }
   for (const [id, { create }] of proposedNames) {
     if (namesToWrite.has(id)) continue;
     // The model may have used members whose excess edges were removed.
     const source = members.get(id)?.find(({ title }) => title !== null);
-    if (source?.title) writeName(id, memberName(source.title), create, source.titleSources);
+    if (source?.title) writeName(id, memberName(source.title), create, source.titleSources, source.cardSources);
   }
   if (proposal.mode === 'full') {
     const masked = repairableIslandNames(snapshot);
@@ -328,7 +376,7 @@ export function planTopicRegroup(snapshot, callerProposal, newId) {
               namesToWrite.delete(removed);
               names.delete(titleKey(prior.title));
               const evidence = remaining.find(({ title }) => title !== null);
-              if (evidence?.title) writeName(removed, memberName(evidence.title), prior.create, evidence.titleSources);
+              if (evidence?.title) writeName(removed, memberName(evidence.title), prior.create, evidence.titleSources, evidence.cardSources);
             }
           }
         }
@@ -338,7 +386,7 @@ export function planTopicRegroup(snapshot, callerProposal, newId) {
         }
       }
       if (!source?.title) continue;
-      writeName(id, memberName(source.title), false, source.titleSources);
+      writeName(id, memberName(source.title), false, source.titleSources, source.cardSources);
       madeProgress = true;
     }
   }

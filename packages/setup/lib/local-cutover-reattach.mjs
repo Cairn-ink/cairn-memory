@@ -81,8 +81,8 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
     } finally { await onChild(null); }
     progress.local_engine = true;
     if (current.operation && (current.node !== process.execPath || installed.engineId !== old)) throw recovery();
-    if (pendingUpgrade || consent === 2) {
-      await upgradeLocalCardVectors(root, current, context, { resumeOnly: pendingUpgrade });
+    if (!intent) {
+      await upgradeLocalCardVectors(root, current, context, { resumeOnly: consent !== 2 });
       if (pendingUpgrade) await showProviderAgreementAfterUpgrade(root, current, context, requestModel);
     }
     const maintenance = maintenanceFor(root, migration.cutover.id);
@@ -140,10 +140,10 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
   if (repair.fence !== undefined || repair.pendingUpgrade) throw recovery();
   const choice = await chooseProviderConsent(root, result.descriptor, context, requestModel);
   if (!choice) showProviderDisclosure(context, false);
-  if (choice) await withLocalLock(root, async () => {
+  await withLocalLock(root, async () => {
     const current = await readCurrent(result.descriptor);
-    if (choice === 2) await upgradeLocalCardVectors(root, current, context);
-    await recordProviderConsent(root, current, context, choice);
+    await upgradeLocalCardVectors(root, current, context, { resumeOnly: choice !== 2 });
+    if (choice) await recordProviderConsent(root, current, context, choice);
   });
   return finishCaptureSetup(result.capture, context);
 }
