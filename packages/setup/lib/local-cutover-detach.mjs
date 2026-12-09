@@ -50,8 +50,8 @@ function mergePublishedHooks(current, published, events, binding, directory, nod
     if (preSwitch) {
       previous.push(command(preSwitch.node, preSwitch.executable, directory, event));
     }
+    if (node) previous.push(command(node, binding.executable, directory, event));
     if (!preSwitch || !next) {
-      if (node) previous.push(command(node, binding.executable, directory, event));
       if (next) {
         previous.push(command(desired.node, binding.executable, directory, event));
         if (node) previous.push(command(node, desired.executable, directory, event));

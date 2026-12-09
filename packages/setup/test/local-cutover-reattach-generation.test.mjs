@@ -159,6 +159,60 @@ test('P1-3 a Node change finishes reattach after an interrupted capture re-arm',
   assert.equal(existsSync(fence), false);
 });
 
+test('a capture reattach interrupted after its client receipt finishes on the earlier Node', linux, async t => {
+  const f = await legacyFixture(t, { capture: true });
+  operator(f, prepare);
+  operator(f, confirm);
+  const descriptorPath = join(f.root, 'installation.json');
+  const active = readJSON(descriptorPath);
+  const settings = join(f.home, '.claude', 'settings.json');
+  const originalHooks = readFileSync(settings, 'utf8');
+  const captureRoot = join(f.root, 'capture', 'claude');
+  const bindingPath = join(captureRoot, readdirSync(captureRoot).find(name => name.startsWith('core-')), 'binding.json');
+  writeFileSync(join(f.root, 'capture-settings.json'), JSON.stringify({
+    version: 1, clients: { claude: { enabled: true, noticed: true,
+      engineId: active.migration.sourceEngineId, node: process.execPath } },
+  }), { mode: 0o600 });
+  operator(f, uninstall);
+  const olderNode = join(f.parent, 'previous-node');
+  copyFileSync(process.execPath, olderNode);
+  killAfterPublish(f, olderNode, bindingPath, "binding => binding.phase === 'armed'");
+  assert.ok(readFileSync(settings, 'utf8').includes(olderNode));
+
+  // Make that interrupted run belong to an older engine generation: its
+  // descriptor, capture binding and native hooks name the older engine.
+  const pending = readJSON(descriptorPath);
+  const bundled = pending.migration.targetEngineId;
+  const captureCli = id => join(dirname(executableFor(f.root, id)), 'capture-cli.mjs');
+  mkdirSync(dirname(captureCli(olderEngine)), { recursive: true, mode: 0o700 });
+  copyFileSync(captureCli(bundled), captureCli(olderEngine));
+  pending.migration.targetEngineId = pending.engine.id = olderEngine;
+  pending.operation.checkpoints.claude.desired.engineId = olderEngine;
+  if (pending.clients.claude) {
+    pending.clients.claude.vector.engineId = olderEngine;
+    putEntry(f, 'claude', pending.clients.claude.vector);
+  }
+  await withLocalLock(f.root, () => writeDescriptor(f.root, pending));
+  const binding = readJSON(bindingPath);
+  assert.equal(binding.executable, captureCli(bundled));
+  writeFileSync(bindingPath, JSON.stringify({ ...binding, executable: captureCli(olderEngine) }), { mode: 0o600 });
+  writeFileSync(settings, readFileSync(settings, 'utf8').replaceAll(captureCli(bundled), captureCli(olderEngine)));
+  assert.ok(readFileSync(settings, 'utf8').includes(captureCli(olderEngine)));
+
+  // This run moves the MCP entry and records its receipt, then stops before
+  // capture reconciliation rewrites the hooks armed on the earlier Node.
+  killAfterPublish(f, process.execPath, descriptorPath,
+    `descriptor => descriptor.node === process.execPath && descriptor.state === 'pending' && descriptor.clients.claude`);
+  assert.ok(readFileSync(settings, 'utf8').includes(olderNode));
+  operator(f, setup, { node: olderNode });
+  const installed = readJSON(descriptorPath);
+  assert.equal(installed.state, 'installed');
+  assert.equal(installed.node, olderNode);
+  assert.equal(readJSON(bindingPath).phase, 'armed');
+  assert.equal(readFileSync(settings, 'utf8'), originalHooks.replaceAll(active.node, olderNode));
+  assert.equal(existsSync(join(f.root, '.cutover-' + active.migration.cutover.id, 'repair.json')), false);
+});
+
 test('P1-4 selective setup preserves the store when another client uses the outgoing engine', linux, async t => {
   const fixture = await pendingReattach(t, { both: true });
   const { f, descriptorPath, target, pending, fence, dev, ino, bundled } = fixture;
