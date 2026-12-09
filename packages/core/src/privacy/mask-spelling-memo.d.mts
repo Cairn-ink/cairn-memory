@@ -6,6 +6,6 @@ export type MaskedSpellingMemo = Readonly<{ [memoBrand]: true }>;
 export function rememberMaskSpellings(
   spellings: ReadonlyMap<string, { variants: string[] | null }>, limit: number | undefined,
 ): MaskedSpellingMemo;
-export function memoizedMaskSpellings(
+export function lookupMaskSpellings(
   text: string, limit: number | undefined, memo?: MaskedSpellingMemo,
-): string[] | null;
+): string[] | null | undefined;

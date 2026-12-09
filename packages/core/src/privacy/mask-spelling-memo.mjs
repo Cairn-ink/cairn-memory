@@ -1,5 +1,3 @@
-import { maskedComparisonTexts } from "./text.mjs";
-
 /** @typedef {import("./mask-spelling-memo.mjs").MaskedSpellingMemo} MaskedSpellingMemo */
 
 /** @type {WeakMap<MaskedSpellingMemo, {
@@ -16,9 +14,8 @@ export function rememberMaskSpellings(spellings, limit) {
 }
 
 /** @param {string} text @param {number | undefined} limit @param {MaskedSpellingMemo | undefined} memo */
-export function memoizedMaskSpellings(text, limit, memo) {
+export function lookupMaskSpellings(text, limit, memo) {
   const saved = memo && memos.get(memo);
   const match = saved?.limit === limit ? saved?.spellings.get(text) : undefined;
-  // Null is the work-limit outcome. Only a missing result runs a new scan.
-  return match ? match.variants : maskedComparisonTexts(text, undefined, limit);
+  return match?.variants;
 }
