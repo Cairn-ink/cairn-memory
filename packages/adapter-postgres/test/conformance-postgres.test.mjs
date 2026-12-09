@@ -472,6 +472,8 @@ const selected = new Set([
   "K-REL-7", "K-REL-8", "K-REL-9", "K-REL-10", "K-REL-11", "K-REL-12",
   "K-RELH-1", "K-RELH-2", "K-RELH-3", "K-RELH-4", "K-RELH-5", "K-RELH-6",
   "K-RELH-7", "K-RELH-8", "K-RELH-9",
+  "K-RELNEAR-1", "K-RELNEAR-2", "K-RELNEAR-3", "K-RELNEAR-4", "K-RELNEAR-5", "K-RELNEAR-6",
+  "K-RELNEAR-7", "K-RELNEAR-8", "K-RELNEAR-9", "K-RELNEAR-10", "K-RELNEAR-11",
   "K-RELJ-1", "K-RELJ-2", "K-RELJ-3", "K-RELJ-4", "K-RELJ-5", "K-RELJ-6",
   "K-RELJ-7", "K-RELJ-8", "K-RELJ-9", "K-RELJ-10", "K-RELJ-11", "K-RELJ-12",
   "K-RELJ-13", "K-RELJ-14", "K-RELJ-15", "K-RELJ-16", "K-RELJ-17", "K-RELJ-18",
