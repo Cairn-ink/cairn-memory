@@ -70,10 +70,12 @@ export interface TopicTitleSource {
   revision: Revision;
 }
 
+export type TopicTitleCardSource = { cardId: string; contentHash: string };
+
 export interface TopicRegroupSnapshot {
   indexRevision: Revision;
-  topics: Array<Omit<Topic, "level"> & { members: number; titleSources: TopicTitleSource[] }>;
-  islands: Array<Pick<Topic, "id" | "title"> & { topicIds: string[]; titleSources: TopicTitleSource[] }>;
+  topics: Array<Omit<Topic, "level"> & { members: number; titleSources: TopicTitleSource[]; cardSources?: TopicTitleCardSource[] }>;
+  islands: Array<Pick<Topic, "id" | "title"> & { topicIds: string[]; titleSources: TopicTitleSource[]; cardSources?: TopicTitleCardSource[] }>;
 }
 
 export interface TopicRegroupIslandName {
@@ -86,6 +88,9 @@ export interface TopicRegroupIslandName {
 export type TopicRegroupProposal = { coveredTopicIds?: string[]; shownIslandIds?: string[] } & (
   | { mode: "join"; assignments: Array<{ topicId: string; islandIds: string[] }>; newIsland?: TopicRegroupIslandName }
   | { mode: "full"; islands: Array<TopicRegroupIslandName & { keepId: string | null }> });
+
+/** Engine-side binding for the titles and their proofs at proposal time. */
+export type BoundTopicRegroupProposal = TopicRegroupProposal & { titleEvidence: string };
 
 export interface TopicRegroupCounts {
   topicsChanged: number;
@@ -134,11 +139,11 @@ export interface TopicStore {
     }>;
   /** Reads the entire scoped map, with current member counts and visible L1 title evidence. */
   regroupSnapshot?(tx: Tx, scope: Scope): Promise<TopicRegroupSnapshot>;
-  /** Checks the owner index under the write lock and atomically applies a regroup.
+  /** Checks the owner index and the shown title evidence under the write lock and atomically applies a regroup.
    * Only visible L1s may receive replacement parents or supply title evidence.
    * A join only adds parents to unparented topics. Omitted join assignments stay unparented.
    * A no-op leaves the index revision unchanged. */
-  applyRegroup?(tx: Tx, scope: Scope, indexRevision: Revision, proposal: TopicRegroupProposal): Promise<TopicRegroupCounts>;
+  applyRegroup?(tx: Tx, scope: Scope, indexRevision: Revision, proposal: BoundTopicRegroupProposal): Promise<TopicRegroupCounts>;
   /** Records the original failure code at each memory's current revision, even if the index has moved.
    * The batch leaves items pending without a receipt when its freshness check or apply detects a moved index.
    * Supplied guards identify the same memories and skip any changed revision or observed offer state. */

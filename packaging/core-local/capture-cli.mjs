@@ -36,9 +36,12 @@ async function hook(args, stdin) {
   timer.unref();
   try {
     const payload = await readHookInput(stdin, controller.signal);
-    await runBoundCapture({ directory: args[2], event: args[4], payload, executable: fileURLToPath(import.meta.url),
+    const result = await runBoundCapture({ directory: args[2], event: args[4], payload, executable: fileURLToPath(import.meta.url),
       headless: /^sdk-/u.test(process.env.CLAUDE_CODE_ENTRYPOINT ?? '') }, controller.signal);
-  } catch { /* A native hook supplies no stdout or diagnostic text on refusal. */ }
+    if (result.reason === 'store_newer_than_runtime') {
+      process.stderr.write('store_newer_than_runtime: Run setup --local to update.\n');
+    }
+  } catch { /* Malformed native hook input stays silent. */ }
   finally {
     clearTimeout(timer);
     for (const signal of signals) process.removeListener(signal, cancel);

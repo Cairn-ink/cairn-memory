@@ -46,6 +46,7 @@ export const ERROR_CODES = Object.freeze({
   model_unavailable: "unavailable",
   host_write_hook_failed: "unavailable",
   commit_outcome_unknown: "unavailable",
+  store_newer_than_runtime: "unavailable",
   storage_busy: "retryable",
   storage_error: "retryable",
   provider_error: "retryable",

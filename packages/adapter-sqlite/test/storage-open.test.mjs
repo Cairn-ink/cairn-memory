@@ -20,10 +20,10 @@ function legacyClassification(file) {
   }
 }
 
-async function assertRefusedWithoutChange(file) {
+async function assertRefusedWithoutChange(file, code = "storage_error") {
   const before = legacyClassification(file);
   const digest = sha256(readFileSync(file));
-  await assert.rejects(openSqliteAdapter(file).then(adapter => adapter.close()), { code: "storage_error" });
+  await assert.rejects(openSqliteAdapter(file).then(adapter => adapter.close()), { code });
   assert.equal(sha256(readFileSync(file)), digest);
   assert.deepEqual(legacyClassification(file), before);
 }
@@ -44,11 +44,11 @@ function writeSchemaFixture(file, schema) {
   chmodSync(file, 0o600);
 }
 
-for (const [label, setup] of [
+for (const [label, setup, code] of [
   ["foreign application", currentSchema + "PRAGMA application_id = 7;"],
   ["unmarked nonempty database", "CREATE TABLE example (value INTEGER);"],
   ["core-next version 2", currentSchema + "PRAGMA user_version = 2;"],
-  ["unsupported core-next version", currentSchema + `PRAGMA user_version = ${SQLITE_PHYSICAL_VERSION + 1};`],
+  ["unsupported core-next version", currentSchema + `PRAGMA user_version = ${SQLITE_PHYSICAL_VERSION + 1};`, "store_newer_than_runtime"],
   ["missing table", currentSchema + "DROP TABLE cairn_pause;"],
   ["extra table", currentSchema + "CREATE TABLE extra (value INTEGER);"],
   ["missing identity row", currentSchema + "DELETE FROM cairn_store;"],
@@ -57,7 +57,7 @@ for (const [label, setup] of [
   test(`refuses ${label} without changing bytes or inventory`, async t => {
     const file = join(scratch(t), "store.sqlite");
     writeSchemaFixture(file, setup);
-    await assertRefusedWithoutChange(file);
+    await assertRefusedWithoutChange(file, code);
   });
 }
 
