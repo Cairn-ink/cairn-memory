@@ -273,7 +273,6 @@ function initializeContextFacade(path, options, { readOnly, database }) {
       }
     } };
   }
-  const noWithheldEvidence = { cards: new Set(), receipts: new Set() };
   function canonicalFence(readSet, types, unmarkedScopes) {
     // Check the receipt-marker prefix in the same snapshot as the namespace
     // epoch. A fresh check is required for each evidence delivery transaction.
@@ -374,6 +373,8 @@ function initializeContextFacade(path, options, { readOnly, database }) {
     return read(() => {
       const result = page(ranking, position, limit);
       const safetyMemo=cachedContentLayout(db)?.suppressionRevision&&!options.sources?createContentReadMemo(db):undefined;
+      // The page returns ranked refs. The evidence returned for those refs
+      // is projected against receipt markers in its own delivery snapshot.
       for (const candidate of result.items) evidence.itemsInside(candidate.ref.namespace, [candidate.ref], input.intent, input.readSet,
         safetyMemo?{safetyMemo,batchRefs:result.items.map(candidate=>candidate.ref)}:options.sources?{legacyEvidence:true}:undefined);
       if (!options.sources) return result;
@@ -772,7 +773,6 @@ function initializeContextFacade(path, options, { readOnly, database }) {
     createHmac('sha256', info.cursorSecret).update(JSON.stringify([purpose, [info.storeId, value]])).digest('base64url'));
   // context-read facade: memo receipt projection
   const evidence = memoryOnly ? null : createPrivateEvidenceStorage({ db, identity,
-    projectSharedSources: !options.product,
     memoReceiptEventTime: receiptEventTimeEnabled(cachedContentLayout(db)),
     cardDetailInside: (ns, id, readSet, options) => cards.cardDetailInside(ns, id, readSet, options), receiptRefInside: (ns, memory, row) => receipt.refInside(ns, memory, row) });
   // context-read facade: end memo receipt projection
@@ -828,8 +828,8 @@ function initializeContextFacade(path, options, { readOnly, database }) {
               catch (error) { if (error.code === 'evidence_unavailable') { unavailable++; continue; } throw error; }
             }
             if (dependencyAware && performance.now() >= deadlineAt) { deadline = true; unavailable++; continue; }
-            const withheld = unmarkedScopes?.has(namespaceKey(candidate.ref.namespace)) ? noWithheldEvidence : undefined;
-            item = evidence.itemsInside(candidate.ref.namespace, [candidate.ref], input.intent, input.readSet, { deadlineAt: dependencyAware ? deadlineAt : Infinity, legacyEvidence:Boolean(options.sources), withheld, ...(safetyMemo?{safetyMemo,batchRefs:candidates.items.map(candidate=>candidate.ref)}:{}) })[0];
+            const projectSharedSources = unmarkedScopes !== undefined && !unmarkedScopes.has(namespaceKey(candidate.ref.namespace));
+            item = evidence.itemsInside(candidate.ref.namespace, [candidate.ref], input.intent, input.readSet, { deadlineAt: dependencyAware ? deadlineAt : Infinity, legacyEvidence:Boolean(options.sources), projectSharedSources, ...(safetyMemo?{safetyMemo,batchRefs:candidates.items.map(candidate=>candidate.ref)}:{}) })[0];
             if (dependencyAware && performance.now() >= deadlineAt) { deadline = true; unavailable++; continue; }
           }
           catch (error) {
@@ -946,9 +946,9 @@ function initializeContextFacade(path, options, { readOnly, database }) {
         const safetyMemo=cachedContentLayout(db)?.suppressionRevision&&!options.sources?createContentReadMemo(db):undefined;
         for (const item of delivered) {
           let current;
-          const withheld = unmarkedScopes?.has(namespaceKey(item.ref.namespace)) ? noWithheldEvidence : undefined;
+          const projectSharedSources = unmarkedScopes !== undefined && !unmarkedScopes.has(namespaceKey(item.ref.namespace));
           try { current = evidence.itemsInside(item.ref.namespace, [item.ref], input.intent, input.readSet,
-            { withheld, ...(safetyMemo ? { safetyMemo, batchRefs: delivered.map(item => item.ref) } : { legacyEvidence: Boolean(options.sources) }) })[0]; }
+            { projectSharedSources, ...(safetyMemo ? { safetyMemo, batchRefs: delivered.map(item => item.ref) } : { legacyEvidence: Boolean(options.sources) }) })[0]; }
           catch (error) {
             if (['evidence_unavailable', 'revision_conflict'].includes(error.code)) fail('snapshot_stale');
             throw error;
@@ -991,9 +991,9 @@ function initializeContextFacade(path, options, { readOnly, database }) {
         const withholdPrivacy = Boolean(options.product && safetyMemo && !previous && refs.length > 1);
         const items = [], positions = [];
         for (const [index, ref] of refs.entries()) {
-          const withheld = unmarkedScopes?.has(namespaceKey(ref.namespace)) ? noWithheldEvidence : undefined;
+          const projectSharedSources = unmarkedScopes !== undefined && !unmarkedScopes.has(namespaceKey(ref.namespace));
           const [item] = evidence.itemsInside(ref.namespace, [ref], intent, input.readSet,
-            { withheld, ...(safetyMemo ? { safetyMemo, batchRefs: refs, visibleReceiptCoverage: options.product,
+            { projectSharedSources, ...(safetyMemo ? { safetyMemo, batchRefs: refs, visibleReceiptCoverage: options.product,
               withholdPrivacy: withholdPrivacy && input.fences?.[index] == null,
               checkExistingFence: Boolean(previous || input.fences) }
               : { legacyEvidence: Boolean(options.sources) }) });
