@@ -180,7 +180,7 @@ test('the capture CLI writes one stderr diagnostic for a newer store', linux, as
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, '');
   assert.deepEqual(storeBytes(f.target), f.before);
-  assert.deepEqual(result.stderr.trim().split('\n'), ['store_newer_than_runtime: Run setup --local to update.']);
+  assert.deepEqual(result.stderr.trim().split('\n'), ['store_newer_than_runtime: Run npx @cairn-ink/memory@latest setup --local to update.']);
 });
 
 test('the capture CLI stays quiet when a newer store has a different migration binding', linux, async t => {

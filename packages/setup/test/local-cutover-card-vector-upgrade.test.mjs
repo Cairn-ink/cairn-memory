@@ -517,7 +517,7 @@ test('physical identity, SQLite store ID and unknown schema version each refuse'
     db.prepare('UPDATE cairn_store SET store_id = ?').run(f.expectedStoreId);
     db.exec('PRAGMA user_version = 99');
   });
-  assertRefusal(f, 'store_refused', 'unknown_version');
+  assertRefusal(f, 'store_newer', 'store_newer');
   assert.equal(existsSync(f.journal), false);
 });
 
