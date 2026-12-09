@@ -29,7 +29,7 @@ test("a v9 store serves cards and forget operations with its original schema", a
     await initial.close();
     let expectedStoreId;
     editFixture(path, db => {
-      db.exec("DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9");
+      db.exec("DROP TRIGGER cairn_retire_card_titles; DROP TABLE cairn_topic_title_card_provenance; DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9");
       expectedStoreId = db.prepare("SELECT store_id FROM cairn_store").get().store_id;
     });
     const before = schema(path);
