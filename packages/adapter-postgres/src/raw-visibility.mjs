@@ -208,16 +208,20 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
 export function createRawVisibility({ lineageSecret, hashSessionKey, fingerprintKeys, onLineageOverflow }) {
   if (!inputText(lineageSecret)) invalid();
   const captureProofs = createCaptureProofs(lineageSecret);
-  /** @param {Query} query @param {string} owner @param {string[] | null} clients */
-  return async function rawVisibility(query, owner, clients) {
+  /** @param {Query} query @param {string} owner @param {string[] | null} clients
+   * @param {Pick<RawReadOptions, "hashSessionKey" | "fingerprintKeys"> & {facts: StoredFact[]}} [request] */
+  return async function rawVisibility(query, owner, clients, request) {
     const scope = { owner, namespace: null };
-    const facts = (await readVisibilityFacts(query, owner, { rawSpans: true }))
+    const sessionHash = request?.hashSessionKey ?? hashSessionKey;
+    const facts = request?.facts ?? (await readVisibilityFacts(query, owner, { rawSpans: true }))
       .filter(({ fact }) => fact.namespace == null);
     const sessionFacts = facts.flatMap(({ fact }) => fact.kind === "session" ? [fact.session] : []);
     const { sessions, withheldClients, overflowSessions } =
-      await readLineageFence(query, owner, clients, captureProofs, sessionFacts, hashSessionKey);
+      await readLineageFence(query, owner, clients, captureProofs, sessionFacts, sessionHash);
     if (overflowSessions) onLineageOverflow?.(overflowSessions);
-    const verdict = createRawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys });
+    const verdict = createRawFactVerdict(scope, facts, {
+      hashSessionKey: sessionHash, fingerprintKeys: request?.fingerprintKeys ?? fingerprintKeys,
+    });
 
     return {
       sessions: JSON.stringify(sessions),

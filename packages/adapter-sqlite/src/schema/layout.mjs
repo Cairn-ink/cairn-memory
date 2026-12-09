@@ -1,5 +1,5 @@
 import { DOCUMENT_CARD_SCHEMA } from "./document-cards.mjs";
-import { PLACEMENT_RELATION_SCHEMA } from "./placement-relations.mjs";
+import { PLACEMENT_RELATION_SCHEMA, TOPIC_TITLE_CARD_PROVENANCE_SCHEMA } from "./placement-relations.mjs";
 
 // ASCII "CNXT" identifies core-next stores. Their user_version starts a
 // separate schema version sequence from the legacy engine. Version 5 adds
@@ -7,8 +7,9 @@ import { PLACEMENT_RELATION_SCHEMA } from "./placement-relations.mjs";
 // Version 6 adds procedural tags. Version 7 adds memory placement and relations.
 // Version 8 adds migrated placement evidence. Version 9 adds document cards and their source bindings.
 // Version 10 adds content-bound document card vectors.
+// Version 11 adds title provenance for document cards.
 export const SQLITE_APPLICATION_ID = 0x434e5854;
-export const SQLITE_PHYSICAL_VERSION = 10;
+export const SQLITE_PHYSICAL_VERSION = 11;
 
 export const STORAGE_SCHEMA = `
   PRAGMA encoding = 'UTF-8';
@@ -229,6 +230,7 @@ export const STORAGE_SCHEMA = `
   ) STRICT, WITHOUT ROWID;
 ${PLACEMENT_RELATION_SCHEMA}
 ${DOCUMENT_CARD_SCHEMA}
+${TOPIC_TITLE_CARD_PROVENANCE_SCHEMA}
 `;
 
 export const INITIALIZE_STORE = `

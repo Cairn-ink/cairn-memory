@@ -274,11 +274,17 @@ export async function configureCapture(root, descriptor, selected, context, { en
   }
   return outcomes;
 }
-export function finishCaptureSetup(outcomes, { write, t, progress }) {
+// upgrade: the next setup --local prepares the local upgrade, so it is the next step instead of reopening.
+export function finishCaptureSetup(outcomes, { write, t, progress }, { upgrade = false } = {}) {
   const inactive = outcomes.filter(value => value.requested && value.state !== 'on');
   const operatedOn = client => progress?.['local_' + client] || outcomes.some(outcome => outcome.client === client);
   const claude = operatedOn('claude'), codex = operatedOn('codex');
   if (!inactive.length) write(t('local_done'));
+  if (upgrade && !inactive.length) {
+    write(t('local_next_finish_upgrade'));
+    write.literal('npx @cairn-ink/memory setup --local');
+    return 0;
+  }
   if (claude && codex) write(t('next_reopen'));
   else if (claude || codex) write(t('local_next_reopen', { client: claude ? 'Claude Code' : 'Codex' }));
   if (!inactive.length) return 0;
