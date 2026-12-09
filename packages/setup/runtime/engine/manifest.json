@@ -4,8 +4,8 @@
     "name": "cairn-memory-local-preview",
     "version": "0.0.0-preview.1"
   },
-  "sha256": "8b41a119f33aa3d472ca830fe6ebcc003001a34adfea0795e6d3d1921f565dbd",
-  "bytes": 1502523,
+  "sha256": "67b1cd290a8fa301aa540627cc737fdc32ae77f87f59daad5e881e5f08832c91",
+  "bytes": 1502543,
   "files": [
     "LICENSE",
     "README.md",
@@ -602,10 +602,10 @@
     "adapters/mcp/local-context-continuations.mjs": "ad824cc65a83e60a71b97f9fa1418807fd7acbc429afa731c73edb87fd1d5e38",
     "adapters/mcp/local-daemon.mjs": "9612ebb020492984ff13dc1f9c4af365b3e0581e4fb318698f70b743ec5ef8cd",
     "adapters/mcp/local-daemon-identity.mjs": "6dad217779df9004da166cecf91ff4eb84ffc81ef860ff88eb770cd77bf9e963",
-    "adapters/mcp/local-daemon-liveness.mjs": "c3d69b1875215476d8ddc20f02f2b691028ed9f7b0ab53aef540659c245e9dfa",
+    "adapters/mcp/local-daemon-liveness.mjs": "fe8b6f7886cf329b0e8587e06c72a01acf07fd85ac7e947a2b10099e4994441d",
     "adapters/mcp/local-daemon-state.mjs": "68d5eee43973abe3754e7409fc3646fb1f220f0ad39afcb35d5bea6a0ad8925e",
     "adapters/mcp/local-daemon-wire.mjs": "c11f78b561651d2eaf9546d172f5ff53ba08bdda6a620723e4847260e537e7ec",
-    "adapters/mcp/local-forwarder.mjs": "efb24e0c8a094698c0f27f827dd87effd51df21e877b91fc9ddfb5e46cd240e1",
+    "adapters/mcp/local-forwarder.mjs": "94d0af77cfa1e6fafef3045df5a7789a3c8bda10452d8327e0afa3d9634b894c",
     "adapters/mcp/local-shared-runtime.mjs": "197887a9513a7f2197904dd9237c1dbc2383b01695b47c330eeaac142f7ccf4e",
     "adapters/mcp/server.mjs": "29ee26b5965cd5f19e1c99841f0f840523a17613d85465a205766879195092aa",
     "adapters/mcp/private-card-access.mjs": "fc95ae394d96a945d6d6ecd2e8ec8f182d36ac8094977a6b6ed42932f2ee7cca",
@@ -838,6 +838,6 @@
   "generatedHashes": {
     "package.json": "e255ff4d23e921de9bed8e058c64e57aed3e1bc6a8ed242cee52a716add2d69c",
     "npm-shrinkwrap.json": "1bcaa3995fdde15843828c31616051431ce95fff4bf5350f887f5bf2a66e9dc8",
-    "engine-build.json": "914a7dffcc869d6d4c3a254517883220339fe225b80ab0f0180695783630b18c"
+    "engine-build.json": "569caf845e7832ac2fa61854f105700b11b5c51dc74c59f2dc340760c9b20ed9"
   }
 }
