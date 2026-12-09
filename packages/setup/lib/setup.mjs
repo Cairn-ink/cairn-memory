@@ -454,6 +454,8 @@ export async function main(argv, {
     const writeError = error.key === 'local_sqlite_upgrade_foreign_fence' ? write.literal : write;
     writeError(error instanceof SetupError ? t(error.key, {...error.params,
       client:error.params.client === 'claude'?'Claude Code':error.params.client === 'codex'?'Codex':error.params.client}) : t('setup_failed'));
+    // This message ends by introducing its command, so the command comes next, before any progress lines.
+    if (error.key === 'local_sqlite_upgrade_store_newer') write.literal('npx @cairn-ink/memory@latest setup --local');
     if (progress.localOperation || (error instanceof SetupError && (/^(?:local_|claude_mcp_|codex_mcp_|lock_retry$)/u.test(error.key) || error.params.local))) {
       const params = error.params ?? {};
       for (const stage of ['local_engine', 'local_claude', 'local_codex']) if (progress[stage]) write(t('progress_' + stage));
@@ -464,7 +466,7 @@ export async function main(argv, {
       if (error.key === 'local_cutover_pending') write.literal('npx @cairn-ink/memory local-cutover --confirm');
       if (error.key === 'local_cutover_interrupted') write.literal('npx @cairn-ink/memory setup --local');
       if (['local_cutover_pending', 'local_cutover_interrupted'].includes(error.key)) write.literal('npx @cairn-ink/memory local-cutover --abort');
-      const recoveryOnly = ['local_lock_stale', 'lock_retry', 'codex_lock', 'codex_lock_stale', 'codex_lock_empty', 'local_recovery_required', 'local_cutover_pending', 'local_cutover_interrupted', 'local_root_invalid', 'local_option_invalid', 'local_sqlite_upgrade_foreign_fence'];
+      const recoveryOnly = ['local_lock_stale', 'lock_retry', 'codex_lock', 'codex_lock_stale', 'codex_lock_empty', 'local_recovery_required', 'local_cutover_pending', 'local_cutover_interrupted', 'local_root_invalid', 'local_option_invalid', 'local_sqlite_upgrade_foreign_fence', 'local_sqlite_upgrade_store_newer'];
       // The pending cutover messages already give the recovery commands.
       if (progress.localAction === 'uninstall' && !['local_cutover_pending', 'local_cutover_interrupted'].includes(error.key)) {
         write(t('local_data_kept')); write.literal(progress.localUninstallCommand);

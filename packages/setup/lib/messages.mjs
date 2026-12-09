@@ -1725,6 +1725,7 @@ Object.assign(messages, {
   "local_sqlite_upgrade_foreign_fence": {"en": "This SQLite upgrade is blocked by an unrecognized repair file. It is safe to remove this file only when no Cairn MCP server is running. Then rerun setup --local.\n{fencePath}", "zh": "SQLite 升級因無法辨識的修復檔而停止。只有在沒有任何 Cairn MCP 伺服器執行時，才可以安全刪除這個檔案。刪除後請再執行一次 setup --local。\n{fencePath}"},
   "local_sqlite_upgrade_unsafe_path": {"en": "SQLite upgrade refused an unsafe database or backup path. Check the path, permissions and hard links.", "zh": "SQLite 升級拒絕了不安全的資料庫或備份路徑。請檢查路徑、權限與硬連結。"},
   "local_sqlite_upgrade_store_refused": {"en": "SQLite store identity or schema does not match this installation.", "zh": "SQLite 資料庫的身分或版本與這套安裝不符。"},
+  "local_sqlite_upgrade_store_newer": {"en": "This store was upgraded by a newer version of Cairn. Run the latest setup:", "zh": "這個資料庫已經被較新版的 Cairn 升級過。請執行最新版的 setup："},
   "local_sqlite_upgrade_backup_refused": {"en": "SQLite upgrade could not verify the backup ({code}): {path}", "zh": "SQLite 升級無法驗證備份（{code}）：{path}"},
   "local_sqlite_upgrade_io": {"en": "SQLite upgrade could not finish. Check storage and permissions, then rerun setup --local.", "zh": "SQLite 升級未能完成。請檢查儲存空間與權限，再跑一次 setup --local。"},
   "local_orphan": {"zh": "找到本機記憶，但沒有有效的安裝紀錄，請先解除連接。", "en": "Local memory has no valid installation record. Detach it first."},
