@@ -5,6 +5,7 @@ import { regroupTopics } from "../../core/src/index.mjs";
 import { planTopicRegroup, regroupMode } from "../../core/src/topics/regroup-plan.mjs";
 import { coreDigest, coreFingerprintLabels, sha256Hex, userFingerprintKey } from "../../core/src/privacy/fingerprint.mjs";
 import { factIncarnationBody } from "../../core/src/suppression-fact.mjs";
+import { createCardVisibility } from "../src/document-card-visibility.mjs";
 import {
   createPostgresDocumentCardStore, createPostgresMemoryStore, createPostgresRawPorts, createPostgresRawReads, createPostgresSuppressionStore,
   createPostgresTopicStore, createPostgresUnitOfWork,
@@ -129,8 +130,8 @@ async function regroupFixture(pool, source, owner, seed = true) {
   const snapshot = (store = placement) => read(tx => store.regroupSnapshot(tx, scope));
   await pool.query("INSERT INTO users (id) VALUES ($1)", [owner]);
   await pool.query("INSERT INTO core_owner_state (user_id, legacy_facts_ready) VALUES ($1, true)", [owner]);
-  async function archiveReceipt(content, id) {
-    const address = { client: "fixture", sessionId: id, messageId: id };
+  async function archiveReceipt(content, id, client = "fixture") {
+    const address = { client, sessionId: id, messageId: id };
     await write(tx => raw.archive(tx, {
       scope, client: address.client, sessionId: id, eventId: id, payloadDigest: "a".repeat(64),
     }, [{ id, role: "user", content, occurredAtMs: 1 }]));
@@ -518,10 +519,10 @@ test("Postgres regroup projects the original structure and preserves protected c
   });
 });
 
-async function authoredCard(f, body, topicId, address = f.address) {
+async function authoredCard(f, body, topicId, addresses = [f.address]) {
   const card = { id: randomUUID(), scope: f.scope, origin: "manual", title: "Authored glaze notes", body,
     contentHash: "sha256:" + await sha256Hex(body), date: null, sourceMessage: null, sourceMemories: [],
-    sentences: [{ start: 0, end: 4, source: address }], stale: [] };
+    sentences: addresses.map((source, index) => ({ start: 5 * index, end: 5 * index + 4, source })), stale: [] };
   assert.equal((await f.write(tx => f.documentCards.put(tx, f.scope, card, { model: "fixture", vector }))).status, "inserted");
   const { indexRevision } = await f.snapshot();
   const result = await f.write(tx => f.placement.applyCardPlacement(tx, f.scope, { indexRevision,
@@ -530,6 +531,61 @@ async function authoredCard(f, body, topicId, address = f.address) {
   assert.deepEqual(result.placed, [{ cardId: card.id, topicIds: [topicId] }]);
   return card;
 }
+
+test("Postgres regroup counts masked-only authored cards only when visible on original evidence", {
+  ...migrationDbTest, timeout: 120_000,
+}, async t => {
+  const { pool, source } = await migrationDatabase(t);
+  for (const originalVisible of [false, true]) {
+    await t.test(`a masked-only card with ${originalVisible ? "visible" : "uncertain"} original evidence`, async () => {
+      const f = await regroupFixture(pool, source, `masked-card-original-${originalVisible}`, false);
+      const [, firstIsland] = await f.topic("Kiln maintenance", [], "Kiln room");
+      const [, secondIsland] = await f.topic("Glaze mixing", [], "Glaze room");
+      const [child] = await f.topic("Shared card topic", [firstIsland, secondIsland]);
+      const [firstClear, , draftMemory] = await f.topic("Shelf inventory", []);
+      const [secondClear] = await f.topic("Clay suppliers", []);
+      await pool.query("DELETE FROM memory_topics WHERE user_id = $1 AND topic_id = $2", [f.scope.owner, child]);
+      const draftText = "Draft notes about the shelves.";
+      const draft = await f.archiveReceipt(draftText, "mcp-save:draft");
+      const card = await authoredCard(f, "An authored glaze inventory.", child, [f.address, draft]);
+
+      // Explicit-save provenance makes the reader look under MCP for the physical Raw copy.
+      // With only the alternate copy, this binding is unresolved while the contact binding can still be checked.
+      await pool.query("UPDATE memories SET source_client = $3, source_session_id = $4 WHERE user_id = $1 AND id = $2",
+        [f.scope.owner, draftMemory.memoryId, draft.client, draft.sessionId]);
+      if (originalVisible) await f.archiveReceipt(draftText, draft.sessionId, "mcp");
+      const original = await f.snapshot();
+      const expectedMembers = Number(originalVisible);
+      assert.equal(original.topics.find(({ id }) => id === child).members, expectedMembers);
+      assert.equal(regroupMode(original), "idle");
+
+      await f.forget(maskedContact, true);
+      // Check both parts of the verdict before testing how regroup uses them.
+      const reader = createCardVisibility(f.options)((...args) => pool.query(...args), f.scope);
+      const evidence = await reader.input(card, false);
+      assert.equal(evidence.sourceWithheld, originalVisible ? false : null);
+      const verdict = await reader.check(evidence);
+      assert.deepEqual([verdict.visible, verdict.reason, verdict.disposition],
+        [false, originalVisible ? "source_withheld" : "uncertain", "masked-only"]);
+
+      const masked = await f.snapshot();
+      assert.deepEqual(masked.islands, []);
+      assert.deepEqual(masked.topics.map(({ id }) => id).sort(), [firstClear, secondClear].sort());
+      assert.equal(masked.modeBasis.topics.find(({ id }) => id === child).members, expectedMembers,
+        "the original member count must follow original card visibility");
+      assert.deepEqual(masked.modeBasis, basis(original));
+      const { modeBasis, ...maskedLane } = masked;
+      assert.equal(regroupMode(maskedLane), "full");
+      assert.equal(regroupMode(masked), "idle");
+
+      const before = await f.rows();
+      const attempt = engine(f, empty);
+      assert.deepEqual(await attempt.run(), idle);
+      assert.deepEqual(attempt.requests, []);
+      assert.deepEqual(await f.rows(), before);
+    });
+  }
+});
 
 test("Postgres regroup protects filed authored cards and follows stored parent edges to a fixpoint", {
   ...migrationDbTest, timeout: 240_000,
