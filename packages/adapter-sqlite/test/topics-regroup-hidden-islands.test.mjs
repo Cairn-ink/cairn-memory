@@ -172,7 +172,7 @@ test("a triggered full regroup preserves mixed-source frozen rows and can repair
   const hidden = await store.hiddenTopic();
   const clear = await store.topic("Furnaces");
   const initial = await store.snapshot();
-  await store.apply(initial.indexRevision, { mode: "full", islands: [group("Workshop", [hidden.id, clear.id])] });
+  await store.apply(initial, { mode: "full", islands: [group("Workshop", [hidden.id, clear.id])] });
   const frozen = (await store.snapshot()).islands[0].id;
   const extra = await store.topic("Workbench", { parentIds: [frozen] });
   const repair = await seedRepair(store);
@@ -207,7 +207,7 @@ test("a triggered full regroup preserves mixed-source frozen rows and can repair
   const [visible] = regrouped.islands;
   const topicIds = regrouped.topics.filter(({ title, parentIds }) => title !== null && parentIds.includes(visible.id))
     .map(({ id }) => id);
-  assert.deepEqual(await store.apply(regrouped.indexRevision, { mode: "full",
+  assert.deepEqual(await store.apply(regrouped, { mode: "full",
     islands: [group(visible.title, topicIds, visible.id)] }), zero);
   assert.deepEqual(await store.snapshot(), regrouped);
   assert.deepEqual(await rows(), after);
@@ -282,13 +282,13 @@ test("a frozen title collision aborts all writes without leaving an empty island
     { id: frozen.id, named: true, parentIds: [frozen.islandId], members: 1 });
   const previous = await rows();
   const independent = group("Glaze room", [clear.id]);
-  await assert.rejects(store.apply(before.indexRevision, { mode: "full", islands: [
+  await assert.rejects(store.apply(before, { mode: "full", islands: [
     group("workshop", [clash.id]), independent,
   ] }), { code: "moc_title_conflict" });
   assert.deepEqual(await rows(), previous);
   assert.deepEqual(await store.snapshot(), before);
 
-  const counts = await store.apply(before.indexRevision, { mode: "full", islands: [independent] });
+  const counts = await store.apply(before, { mode: "full", islands: [independent] });
   assert.deepEqual(counts, { ...zero, topicsChanged: 1, islandsCreated: 1 });
   const after = await rows();
   const added = after.topics.find(({ title }) => title === "Glaze room");
@@ -382,7 +382,7 @@ test("seeded regroup proposals preserve frozen and protected stored rows", async
     });
     const previous = await rows();
     try {
-      const counts = await store.apply(snapshot.indexRevision, { mode: "full", islands: groups,
+      const counts = await store.apply(snapshot, { mode: "full", islands: groups,
         coveredTopicIds: topics.map(({ id }) => id) });
       writes += counts.topicsChanged;
     } catch (error) {
@@ -409,7 +409,7 @@ test("seeded regroup proposals preserve frozen and protected stored rows", async
     const keepId = targetsIsland ? omittedIslands[next(omittedIslands.length)] : null;
     const topicId = targetsIsland ? snapshot.topics[next(snapshot.topics.length)].id
       : omittedTopics[next(omittedTopics.length)];
-    await assert.rejects(store.apply(snapshot.indexRevision,
+    await assert.rejects(store.apply(snapshot,
       { mode: "full", islands: [group("Invalid group", [topicId], keepId)] }), { code: "invalid_input" });
     assert.deepEqual(await rows(), protectedRows, "rejected proposal " + i);
     assert.deepEqual(await store.snapshot(), snapshot);

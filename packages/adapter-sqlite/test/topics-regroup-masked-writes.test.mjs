@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { bindTopicRegroupProposal } from "../../core/src/topics/regroup-plan.mjs";
 import { coreDigest, hostedV1Digest } from "../../core/src/privacy/fingerprint.mjs";
 import { createSqliteAdapter } from "../src/adapter.mjs";
 import { openStorage } from "../src/schema/open.mjs";
@@ -87,13 +88,13 @@ test("full regroup preserves the title, source and membership of a masked-only i
 
   async function regroup() {
     const state = await snapshot();
-    return write(tx => observeWrites(tx, () => placement.applyRegroup(tx, scope, state.indexRevision, {
+    return write(tx => observeWrites(tx, () => placement.applyRegroup(tx, scope, state.indexRevision, bindTopicRegroupProposal(state, {
       mode: "full",
       islands: [
         { keepId: state.islands.find(({ title }) => title === "Glazing station")?.id ?? null, title: "Glazing station",
           topicIds: [detached.topic.id], nameFrom: [detached.topic.id] },
       ],
-    })));
+    }))));
   }
   const first = await regroup();
   await t.test("the stored rows differ only by the independent group", async () => {

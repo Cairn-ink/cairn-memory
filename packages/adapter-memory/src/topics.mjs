@@ -250,7 +250,7 @@ function regroupModeBasis(catalog, counts, keepStoredEdges) {
 }
 
 /** @param {TopicRegroupSnapshot} snapshot
- * @param {import("@cairn-ink/core/ports").TopicRegroupProposal} proposal @param {() => string} newId
+ * @param {BoundTopicRegroupProposal} proposal @param {() => string} newId
  * @param {Set<string>} protectedIslands @param {Set<string>} protectedMembers
  * @param {() => ReadonlyMap<string, string>} islandKeys
  */
