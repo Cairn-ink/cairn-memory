@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-8d3b46aa5fa559c46e548ca9a75ce4df8f42c8e83577fcb4eae315dc58318ac3",
+  "engineId": "core-local-v1-a6b93df692e65f8b0e14a9f872c0bf40e4a8630cd57b8f637c54a3aa11e40fa8",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3016404,
-    "sha256": "6171369f07b0347aa148251ed91981e54be408410f53c5af0547d7962d315f66"
+    "bytes": 3016432,
+    "sha256": "f95974e247f5b6ecdf288507af95422a924d7429cfc8b9e1bb43c74b303288d2"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -203,7 +203,7 @@
     "packages/core/src/utf8.mjs": "fa464162e80801ea62e83dda9ebd60132cedec86004c8e7d2ee28d51c9e6e4e4",
     "packaging/core-local/adapter-slot.mjs": "02bf4944905f2662775a11d0564089ba8f24d8eda318eade3f59f28c531b6882",
     "packaging/core-local/capture-binding.mjs": "7de8e73119e91ed4eb135bf7f549270e40ad71040215f91e625d9f16f98bd5e8",
-    "packaging/core-local/capture-cli.mjs": "234ce7c66d051bc7ef8df8263bdc0cb54d5ea4ff1945644263e57b6a69f09285",
+    "packaging/core-local/capture-cli.mjs": "fe069f99a4ba2d75d6e762ae0f332ba461a04b93ed8134eaef2156c24bba4b0a",
     "packaging/core-local/capture-codex-qualification.mjs": "4b1c6f4400a5be51f21ec5bad10a52346b5e4118eb2f698a3aacfe5ad8215799",
     "packaging/core-local/capture-dispatch.mjs": "7cec9b1b447945d2d65f39e32a433b7edeed957f6e8ca9a3dd8ba1201647f0e9",
     "packaging/core-local/capture-hook.mjs": "abbcef335586c15a2fbc23eb6566f7664638a7d410e9f41fa8242cf847509460",
@@ -220,7 +220,7 @@
     "packaging/core-local/daemon-authority.mjs": "2cf925380b34dfb038ecc177035b2c25b5d1dea07874f7e8c51c65712d69e3d1",
     "packaging/core-local/daemon-entry.mjs": "00776234c82d7c0b72babf0765ae611b57afe886b6a6ae3c591d3cf99b018ccc",
     "packaging/core-local/daemon-worker.mjs": "2bd8ed7c97e98b50bdfbeb8ff2084b22fce23a39a1574f3a9b011091c9761d1e",
-    "packaging/core-local/host.mjs": "690380d8631b7db429ef9cb102701f285250049664418f42c06b0fd9ca8e398f",
+    "packaging/core-local/host.mjs": "f65d32289711370655f7a3da2530a33a987827426003611c936db9248c03ac87",
     "packaging/core-local/local-provider.mjs": "67df2a7eea583eafc75ba5e25f38fe10c69e75e3f2509cc337ec93df56124e12",
     "packaging/core-local/profile.mjs": "29326fa993df6070857bb22158cd18052ef99e7e2501975503a6bc74bf1a32d5",
     "packaging/core-local/provider-check.mjs": "1a991faf5dd73e3bd02fbf423a4319f66183c14b2c12d9fcbe41d70b6b420aea",

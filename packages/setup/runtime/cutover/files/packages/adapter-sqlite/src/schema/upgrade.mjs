@@ -39,7 +39,7 @@ const quiescenceFlags = /** @type {const} */ (["admissionsClosed", "writersStopp
 /** @typedef {{ path: string, backupDirectory: string, expectedStoreId: string, quiescence: Quiescence }} UpgradeInput */
 /** @typedef {{ format: string, from: number, to: number, storeId: string, logicalDigest: string, byteDigest: string }} Proof */
 /** @typedef {"sqlite_upgrade_quiescence_required" | "sqlite_upgrade_busy" | "sqlite_upgrade_foreign_store" |
- * "sqlite_upgrade_unknown_version" | "sqlite_upgrade_unsafe_path" | "sqlite_upgrade_backup_exists" |
+ * "sqlite_upgrade_unknown_version" | "sqlite_upgrade_store_newer" | "sqlite_upgrade_unsafe_path" | "sqlite_upgrade_backup_exists" |
  * "sqlite_upgrade_backup_partial" | "sqlite_upgrade_backup_mismatch" | "sqlite_upgrade_hot_journal" |
  * "sqlite_upgrade_io"} RefusalCode */
 
@@ -108,6 +108,7 @@ export function inspectSqliteUpgradeStore({ path, expectedStoreId }) {
   try {
     const db = sqliteReader(path);
     try {
+      refuseNewerStore(db, expectedStoreId);
       const { version, storeId } = storeIdentity(db);
       if (storeId !== expectedStoreId) refuse("sqlite_upgrade_foreign_store");
       return version;
@@ -121,6 +122,31 @@ export function inspectSqliteUpgradeStore({ path, expectedStoreId }) {
     }
     return translate(error, "sqlite_upgrade_io");
   }
+}
+
+/** A newer Cairn upgraded this store past the layouts this runtime knows. Say so, so setup can ask for the latest version.
+ * The identity checks match the engine's open (readSupportedStoreVersion), so both name the same stores as newer.
+ * @param {DatabaseSync} db @param {string} expectedStoreId
+ */
+function refuseNewerStore(db, expectedStoreId) {
+  const version = db.prepare("PRAGMA user_version").get()?.user_version;
+  if (!(typeof version === "number" && version > SQLITE_PHYSICAL_VERSION) ||
+      db.prepare("PRAGMA application_id").get()?.application_id !== SQLITE_APPLICATION_ID) return;
+  if (db.prepare("PRAGMA encoding").get()?.encoding !== "UTF-8") refuse("sqlite_upgrade_unknown_version");
+  let identities;
+  try { identities = db.prepare("SELECT singleton, store_id, session_hash_key FROM cairn_store LIMIT 2").all(); }
+  catch (error) {
+    // SQLITE_ERROR here means the identity table or one of its columns is missing. Other faults keep their own refusal.
+    if (/** @type {{ errcode?: unknown }} */ (error)?.errcode === 1) refuse("sqlite_upgrade_unknown_version");
+    throw error;
+  }
+  const [identity] = identities;
+  if (identities.length !== 1 || identity.singleton !== 1 ||
+      typeof identity.store_id !== "string" || !identity.store_id ||
+      typeof identity.session_hash_key !== "string" || !/^[0-9a-f]{64}$/u.test(identity.session_hash_key)) {
+    refuse("sqlite_upgrade_unknown_version");
+  }
+  refuse(identity.store_id === expectedStoreId ? "sqlite_upgrade_store_newer" : "sqlite_upgrade_foreign_store");
 }
 
 /** @param {unknown} error @param {RefusalCode} fallback */
