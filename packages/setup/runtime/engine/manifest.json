@@ -4,8 +4,8 @@
     "name": "cairn-memory-local-preview",
     "version": "0.0.0-preview.1"
   },
-  "sha256": "9f030e89cd4b03c9d247f67e95075c87bbaa231e8f2485df7a18f70d3a9ee280",
-  "bytes": 1501892,
+  "sha256": "8b41a119f33aa3d472ca830fe6ebcc003001a34adfea0795e6d3d1921f565dbd",
+  "bytes": 1502523,
   "files": [
     "LICENSE",
     "README.md",
@@ -467,7 +467,7 @@
     "core/card-receipt-sources.mjs": "4ad576521d539e1bd7b82a88549007c942fa0843b80eec240af9a8e2871d0a3e",
     "core/private-evidence-input.mjs": "07e3569de2ecdfc27aeb4183b1ef98d7c5b402f9dd8c2a4e2e61555af68a1c72",
     "core/private-evidence-schema.mjs": "b3929d42f296fce535b7691e3ed946e1828d74224f58db4cb17c1e940746ca6c",
-    "core/private-evidence-storage.mjs": "f427376edd0ecfe9e13c8a0dff1fc49b6847117b810173065a05e22b55d22756",
+    "core/private-evidence-storage.mjs": "b7b95cc08c2041df561da1a7c5f5a7babb79d4313992b1de2b8bf4eb9a0a0b8c",
     "core/private-organization-input.mjs": "0850ebf916a064bced8966e1510d2476d32a52ac3c2bfd8aa6fb4fc6687ead84",
     "core/private-organization-schema.mjs": "384df00afd9fff4e652a0ef65bd88df36b64c87eac745d7902e5eaa174e916f7",
     "core/private-organization-storage.mjs": "48fd44297af65c56a4f6907d30441eddee34de36b7dfc626cd8babcbaabf8300",
@@ -492,7 +492,7 @@
     "core/context-read-bm25.mjs": "a8174fe0b187063048e386d871caba1c55b65d4d28ea5e408b2abb7eb34ee6e4",
     "core/context-read-budget.mjs": "6cfc74c62834cae31903f18b5a472b23d807f011f8be4b0f979862f9ccaa2781",
     "core/context-read-embedder.mjs": "5852e65bb1b01cae14b94536b6872ef1003707501791d38a5b7d7dbf0aedc1ec",
-    "core/context-read-facade.mjs": "0df9d8bccd101a116eecd9638fc58c1e11a00d86e3b180e5ea5d426f44558fd3",
+    "core/context-read-facade.mjs": "615467f6aefcc6041996e8496ca0728d49561df960b39c3c9bf71a6a9bd16cf7",
     "core/context-read-fusion.mjs": "6a9fe68c31a55b0b3081733ddf55407cda8ad6542317e5ba5c9b2ca495c871bd",
     "core/context-read-input.mjs": "2df188db9c2598f546dec91fd98154d192e1ddd46872f4b72bc534d4504a2171",
     "core/context-read-sidecar.mjs": "ebcb37891b562edeaa180c0c6ad60000107a0ccc24813d1dc05770576c398773",
@@ -838,6 +838,6 @@
   "generatedHashes": {
     "package.json": "e255ff4d23e921de9bed8e058c64e57aed3e1bc6a8ed242cee52a716add2d69c",
     "npm-shrinkwrap.json": "1bcaa3995fdde15843828c31616051431ce95fff4bf5350f887f5bf2a66e9dc8",
-    "engine-build.json": "937b1ab0a77c6c45855b12bee662a8ea32d6ef137dbdb2c8cf35a41c5a0a8536"
+    "engine-build.json": "914a7dffcc869d6d4c3a254517883220339fe225b80ab0f0180695783630b18c"
   }
 }
