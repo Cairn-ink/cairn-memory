@@ -131,8 +131,12 @@ function documentWriter(db, key, state) {
   const insert = db.prepare("INSERT INTO cairn_context_documents VALUES (?, ?, ?, ?, ?, ?)");
   const terms = db.prepare(`INSERT INTO cairn_context_terms (projection, namespace_key, id, term, frequency)
     SELECT ?, ?, ?, key, value FROM json_each(?)`);
-  const remove = db.prepare("DELETE FROM cairn_context_documents WHERE projection = ? AND namespace_key = ? AND id = ?");
   const address = "projection = ? AND namespace_key = ? AND id = ?";
+  const remove = db.prepare(`DELETE FROM cairn_context_documents WHERE ${address}`);
+  const update = db.prepare(`UPDATE cairn_context_documents SET revision = ?, sequence = ?, token_length = ?
+    WHERE ${address}`);
+  /** @type {ReturnType<Connection["prepare"]> | undefined} */
+  let clearTerms;
 
   /** @param {string} ns @param {string} id @param {PostingBudget} budget */
   function discardCard(ns, id, budget) {
@@ -153,8 +157,19 @@ function documentWriter(db, key, state) {
   return {
     /** @param {string} ns @param {string} id @param {number} revision @param {number} length @param {string} postings */
     put(ns, id, revision, length, postings) {
-      const replaced = Number(remove.run(key, ns, id).changes);
-      insert.run(key, ns, id, revision, state.sequence, length);
+      // Updating metadata in place avoids the term scans of a parent-row cascade.
+      const replaced = Number(update.run(revision, state.sequence, length, key, ns, id).changes);
+      if (replaced) {
+        if (!clearTerms) {
+          // Older planners can choose the primary key on projection alone.
+          // Open also accepts stores whose secondary index has been dropped.
+          const byDocument = db.prepare(`SELECT 1 FROM sqlite_schema WHERE type = 'index'
+            AND tbl_name = 'cairn_context_terms' AND name = 'cairn_context_terms_by_document'`).get();
+          const index = byDocument ? " INDEXED BY cairn_context_terms_by_document" : "";
+          clearTerms = db.prepare(`DELETE FROM cairn_context_terms${index} WHERE ${address}`);
+        }
+        clearTerms.run(key, ns, id);
+      } else insert.run(key, ns, id, revision, state.sequence, length);
       terms.run(key, ns, id, postings);
       return replaced;
     },
