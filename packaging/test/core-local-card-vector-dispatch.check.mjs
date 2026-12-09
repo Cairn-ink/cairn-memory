@@ -484,7 +484,7 @@ test('installed negative matrix, live consent revocation and locked sweep-state 
     });
     await t.test('physical v9 with v2', async () => {
       const db = new DatabaseSync(database);
-      try { db.exec('DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9'); }
+      try { db.exec('DROP TRIGGER cairn_retire_card_titles; DROP TABLE cairn_topic_title_card_provenance; DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9'); }
       finally { db.close(); }
       const requests = observer.requests().length;
       const resets = observer.resets().length;

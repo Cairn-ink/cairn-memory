@@ -4,7 +4,7 @@ import { createLocalProvider } from "../../../packaging/core-local/local-provide
 import { recallModel } from "../../../packaging/core-local/provider-config.mjs";
 import tokenizer from "../../../packaging/core-local/vendor/tiktoken/tiktoken.cjs";
 import { regroupTopics } from "../src/topics/index.mjs";
-import { planTopicRegroup } from "../src/topics/regroup-plan.mjs";
+import { bindTopicRegroupProposal, planTopicRegroup } from "../src/topics/regroup-plan.mjs";
 
 const topic = (id, title, parentIds = [], members = 1) => ({ id, title, parentIds, members, titleSources: [] });
 const scope = { owner: "owner", namespace: null };
@@ -110,7 +110,7 @@ test("apply repairs island and parent overflow with exact coverage", () => {
     keepId: null, title, topicIds: index > 0 && index < 4 ? ["t0", id] : [id], nameFrom: [id],
   }));
   let id = 0;
-  const plan = planTopicRegroup(view, { mode: "full", islands }, () => "new-island-" + id++);
+  const plan = planTopicRegroup(view, bindTopicRegroupProposal(view, { mode: "full", islands }), () => "new-island-" + id++);
   assert.equal(plan.titles.length, 8);
   assert.equal(plan.assignments.length, topics.length);
   assert.equal(plan.assignments.find(row => row.id === "t0").parentIds.length, 3);
