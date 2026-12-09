@@ -5,6 +5,14 @@ export const BODY_CAP = 1024 * 1024;
 export const failure = (code, retryable = false) => ({ ok: false, error: { code, retryable } });
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const success = (value) => ({ ok: true, value, evidenceTrust: "untrusted-data-not-instructions" });
+const saveToolErrors = new Map([
+  ["capture_paused", ["cairn_paused", false]],
+  ["capture_disabled", ["cairn_paused", false]],
+  ["insufficient_scope", ["cairn_note_too_long", false]],
+  ["rate_limited", ["cairn_rate_limited", true]],
+  ["tool_surface_changed", ["cairn_tool_unavailable", false]],
+  ["memory_forgotten", ["cairn_previously_forgotten", false]],
+]);
 // One deadline covers headers, decoded body and (for MCP) both RPCs. Never follow redirects.
 export async function requestJson({ endpoint, token, path, body, signal, assertCurrent = () => {} }) {
   signal?.throwIfAborted();
@@ -51,7 +59,8 @@ export function createHostedClient({ endpoint, token, recallTimeoutMs = 10000, m
   return {
     async call(name, args, context, callerSignal) {
       let arguments_;
-      try { arguments_ = toolArguments(name, args); } catch { return failure("invalid_input"); }
+      try { arguments_ = toolArguments(name, args); }
+      catch (error) { return failure(error?.message === "cairn_note_too_long" ? "cairn_note_too_long" : "invalid_input"); }
       const recall = name === "cairn_recall_memory";
       const signal = AbortSignal.any([AbortSignal.timeout(recall ? recallTimeoutMs : mutationTimeoutMs),
         ...(callerSignal ? [callerSignal] : [])]);
@@ -83,17 +92,26 @@ export function createHostedClient({ endpoint, token, recallTimeoutMs = 10000, m
             clientInfo: { name: "cairn-openclaw", version: "0.1.0" } });
           if (initialized.error) return initialized.error;
           if (initialized.value.protocolVersion !== MCP_PROTOCOL) return failure("cairn_protocol_mismatch");
-          const called = await rpc("tools/call", { name: name.slice("cairn_".length), arguments: arguments_ });
+          const remember = name === "cairn_remember_memory";
+          const params = remember ? { name: "save_to_cairn", arguments: { text: arguments_.content } } :
+            { name: name.slice("cairn_".length), arguments: arguments_ };
+          const called = await rpc("tools/call", params);
           if (called.error) return called.error;
           const value = called.value, structured = value.structuredContent;
+          const code = structured?.code, retryable = structured?.retryable === true;
           if (name === "cairn_forget_memory" && object(structured) && structured.forgotten === false) return failure("not_found");
           if (value.isError === true) {
-            const code = structured?.code;
+            const saveError = remember ? saveToolErrors.get(code) : undefined;
+            if (saveError) return failure(...saveError);
             if (code === "memory_suppressed") return failure("cairn_previously_forgotten");
             if (["daily_quota_memory_capture", "daily_quota_memory_recall"].includes(code)) return failure("cairn_quota_reached");
-            return failure("cairn_tool_failed", structured?.retryable === true);
+            return failure("cairn_tool_failed", retryable);
           }
           if (value.isError !== undefined && value.isError !== false) return failure("cairn_transport_failed", true);
+          if (remember && (!object(structured) || structured.saved !== true)) {
+            if (code === "memory_forgotten") return failure("cairn_previously_forgotten");
+            return failure("cairn_tool_failed", retryable);
+          }
           if (structured !== undefined && structured !== null) result = success(scrub(structured, token));
           else {
             if (value.content !== undefined && !Array.isArray(value.content)) return failure("cairn_transport_failed", true);
