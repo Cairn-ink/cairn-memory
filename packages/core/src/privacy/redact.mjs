@@ -31,6 +31,11 @@ const HOSTED_RULES = [QUOTED_OAUTH, PEM, API_KEY, WEB_PAT, CLI_PAT, ...COMMON_SU
 // OAuth names, and assignment prefixes without reproducing word boundaries.
 const HISTORICAL_SECRET_CUE = /-----BEGIN|(?:sk|rk|pk)-|_|akia|eyj|bearer|api|access|auth|client|password/iu;
 
+/** @param {string} text */
+export function mayHaveHistoricalSecret(text) {
+  return HISTORICAL_SECRET_CUE.test(text);
+}
+
 /** @param {RegExp} rule */
 function replacementFor(rule) {
   if (rule === QUOTED_OAUTH) return `$1$3${REPLACEMENT}$3`;

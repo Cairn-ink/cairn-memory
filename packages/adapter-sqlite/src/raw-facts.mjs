@@ -1,5 +1,6 @@
+import { hash } from "node:crypto";
 import {
-  boundedText, cleanContent, CoreError, factHidesRow, normalizeForHash, passageWithholding, prepareCoreText,
+  boundedText, cleanContent, CoreError, factHidesRow, normalizeForHash, passageWithholding, prepareCoreText, prepareUnkeyedDigestSpans,
   PRIVACY_REDACTION_VERSIONS, redactCore, redactHostedCurrent, redactV1, validateSuppressionFact,
 } from "@cairn-ink/core";
 import { sha256 } from "./storage-values.mjs";
@@ -20,7 +21,7 @@ export function forgetTextFacts(facts) {
  * @returns {TextDigest}
  */
 function digest(value, pipeline, redactionVersion) {
-  return { alg: "sha256", value: sha256(value), pipeline, redactionVersion, keyId: null };
+  return { alg: "sha256", value: hash("sha256", value), pipeline, redactionVersion, keyId: null };
 }
 
 /** @param {TextDigest[]} digests @param {TextDigest} next */
@@ -47,10 +48,15 @@ function plainSentenceDigest(content) {
  * @param {string} content
  */
 function exactDigests(content) {
-  const digests = [digest(normalizeForHash(prepareCoreText(content)), "core", core)];
-  appendDigest(digests, digest(normalizeForHash(redactV1(cleanContent(content))), "hosted-v1", v1));
+  const coreInput = normalizeForHash(prepareCoreText(content));
+  const hostedInput = normalizeForHash(redactV1(cleanContent(content)));
+  const digests = [digest(coreInput, "core", core)];
+  if (hostedInput !== coreInput) appendDigest(digests, digest(hostedInput, "hosted-v1", v1));
   try {
-    appendDigest(digests, digest(boundedText(content, 4000).toLowerCase(), "engine-legacy", v1));
+    const engineInput = boundedText(content, 4000).toLowerCase();
+    if (engineInput !== coreInput && engineInput !== hostedInput) {
+      appendDigest(digests, digest(engineInput, "engine-legacy", v1));
+    }
   } catch (error) {
     if (!(error instanceof CoreError) || error.code !== "invalid_text") throw error;
   }
@@ -74,12 +80,16 @@ function evidence(scope, session, { id, content = "", occurredAtMs }, sessionKey
 const MAX_SENTENCE_RUN = 8;
 
 /** Sentence spans in order, using the document-card boundaries within each line.
- * @param {string} content @returns {Array<[number, number]>} */
+ * @param {string} content @returns {{ lines: Array<[number, number]>, spans: Array<[number, number]> }} */
 function sentenceSpans(content) {
   /** @type {Array<[number, number]>} */
   const spans = [];
+  /** @type {Array<[number, number]>} */
+  const lines = [];
   /** @param {number} start @param {number} end */
   const addLine = (start, end) => {
+    if (start === end) return;
+    lines.push([start, end]);
     let from = start;
     for (const match of content.slice(start, end).matchAll(/[。！？!?]|\.(?= )/gu)) {
       const cut = start + match.index + match[0].length;
@@ -94,7 +104,7 @@ function sentenceSpans(content) {
     start = match.index + match[0].length;
   }
   addLine(start, content.length);
-  return spans;
+  return { lines, spans };
 }
 
 /** @param {Scope} scope @param {Session} session @param {readonly StoredFact[]} facts @param {SessionHasher} hashSession */
@@ -144,27 +154,34 @@ export function rawFactPolicy(scope, session, facts, hashSession) {
       const digests = forgottenDigests;
       if (!digests.size) return false;
 
-      const seen = new Set([message.content]);
-      /** @param {string} text */
-      const matchesSpan = (text) => {
-        const span = text.trim();
-        if (!span || seen.has(span)) return false;
-        // A span that normalizes to nothing (for example only control characters) never matches.
-        if (!normalizeForHash(cleanContent(span))) return false;
-        seen.add(span);
-        return exactDigests(span).some(({ value }) => digests.has(value));
-      };
       const { content } = message;
-      for (const line of content.split(/\r\n?|[\n\u2028\u2029]/u)) {
-        if (matchesSpan(line)) return true;
+      const { lines, spans } = sentenceSpans(content);
+      const endpoints = new Set([0, content.length]);
+      for (const [start, end] of lines) endpoints.add(start).add(end);
+      for (const [start, end] of spans) endpoints.add(start).add(end);
+      const spell = prepareUnkeyedDigestSpans(content, [...endpoints].sort((a, b) => a - b));
+      const seen = new Set([content]);
+      /** @param {number} start @param {number} end */
+      const matchesSpan = (start, end) => {
+        const span = content.slice(start, end).trim();
+        if (!span || seen.has(span)) return false;
+        seen.add(span);
+        if (spell) {
+          const preimage = spell(start, end);
+          return preimage !== "" && digests.has(hash("sha256", preimage));
+        }
+        // A span that normalizes to nothing (for example only control characters) never matches.
+        return !!normalizeForHash(cleanContent(span)) &&
+          exactDigests(span).some(({ value }) => digests.has(value));
+      };
+      for (const [start, end] of lines) {
+        if (matchesSpan(start, end)) return true;
       }
-      // Single sentences, then runs of consecutive sentences (also across line
-      // breaks), so a forgotten text of several sentences is still matched.
-      // A run stops at MAX_SENTENCE_RUN sentences; its length is not capped.
-      const spans = sentenceSpans(content);
+      // Runs may cross line breaks and keep the historic eight-sentence limit.
+      // Their length is not capped.
       for (let first = 0; first < spans.length; first++) {
         for (let last = first; last < spans.length && last - first < MAX_SENTENCE_RUN; last++) {
-          if (matchesSpan(content.slice(spans[first][0], spans[last][1]))) return true;
+          if (matchesSpan(spans[first][0], spans[last][1])) return true;
         }
       }
       return false;

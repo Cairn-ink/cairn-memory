@@ -10,6 +10,9 @@ export declare function prepareHostedCaptureText(text: string): string;
 export declare function normalizeForHash(text: string): string;
 /** New-content pipeline: clean, NFKC, mask, collapse whitespace, then trim. */
 export declare function prepareCoreText(raw: string): string;
+/** @internal Prepares common unkeyed alias inputs for the supplied span boundaries. */
+export declare function prepareUnkeyedDigestSpans(text: string, offsets: readonly number[]):
+  ((from: number, to: number) => string) | undefined;
 export declare function receiptExcerpt(text: string): string;
 
 /** Mask contacts and secrets without changing other text. */
