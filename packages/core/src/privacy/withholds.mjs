@@ -596,17 +596,19 @@ function withoutMaskInteriors(interior, keyId, shingles) {
 
 /** @param {readonly TextFact[]} facts @param {Map<string, Set<string>>} interior */
 function maskedPassageComparison(facts, interior) {
-  const compare = preparePassageWithholding(facts.map(fact => {
+  const comparable = facts.map(fact => {
     const { exactAnchors: _exactAnchors, ...text } = fact.text;
     return { ...fact, text: { ...text, shingles: withoutMaskInteriors(interior, text.keyId, text.shingles) } };
-  }));
-  return (/** @type {readonly PassageFingerprint[]} */ passages) => compare(passages.map(passage => ({
+  });
+  const compare = preparePassageWithholding(comparable);
+  const masked = (/** @type {readonly PassageFingerprint[]} */ passages) => compare(passages.map(passage => ({
     ...passage,
     shingles: withoutMaskInteriors(interior, passage.keyId, passage.shingles) ?? null,
     retainedShingles: passage.retainedShingles?.map(({ keyId, shingles }) => ({
       keyId, shingles: withoutMaskInteriors(interior, keyId, [...shingles]) ?? [],
     })),
   })));
+  return { masked, exactOnly: comparable.every(fact => fact.mode === "exact") };
 }
 
 /**
@@ -617,7 +619,7 @@ function maskedPassageComparison(facts, interior) {
 export async function prepareMaskedPassageWithholding(facts, key, digesters) {
   const marked = facts.filter(hasMaskEvidence);
   if (marked.length === 0) return () => /** @type {const} */ (false);
-  return maskedPassageComparison(marked, await maskedInteriorMacs(marked, key, digesters));
+  return maskedPassageComparison(marked, await maskedInteriorMacs(marked, key, digesters)).masked;
 }
 
 /** @param {TextFact} fact @param {string} keyId @param {ReadonlySet<string>} interior */
@@ -704,7 +706,7 @@ async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrig
     if (comparedFacts.length === 0) return "clear";
 
     const legacyMatch = legacyPassages ? legacyPassageMatcher(scope, comparedFacts, { failClosed: false }) : undefined;
-    const comparePassages = maskedPassageComparison(comparedFacts, interior);
+    const { masked: comparePassages, exactOnly } = maskedPassageComparison(comparedFacts, interior);
     /** @type {Map<string, { whole: Set<string>, variants: string[] | null }>} */
     const spellings = new Map();
     /** @param {string} text */
@@ -720,7 +722,8 @@ async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrig
     /** @param {Iterable<string>} inputs */
     async function compareSpellings(inputs) {
       const passages = await Promise.all(Array.from(inputs, text =>
-        fingerprintMemoryPassages(text, prepareCoreText(text), fingerprintKey, undefined, digesters, { requireRetainedEvidence: true })));
+        fingerprintMemoryPassages(text, prepareCoreText(text), fingerprintKey, undefined, digesters,
+          { requireRetainedEvidence: true, exactOnly })));
       return comparePassages(passages.flat());
     }
     if (legacyMatch) for (const text of legacyTexts) {
