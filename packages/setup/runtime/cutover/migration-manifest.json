@@ -1249,7 +1249,7 @@
   "files": {
     "adapters/local/configuration.mjs": "d4ba512a295bf0ddc267a6ee3eb5bf0f407d6835372e68cfb94a7f94e526a93a",
     "adapters/mcp/local-daemon-identity.mjs": "6dad217779df9004da166cecf91ff4eb84ffc81ef860ff88eb770cd77bf9e963",
-    "adapters/mcp/local-daemon-liveness.mjs": "c3d69b1875215476d8ddc20f02f2b691028ed9f7b0ab53aef540659c245e9dfa",
+    "adapters/mcp/local-daemon-liveness.mjs": "fe8b6f7886cf329b0e8587e06c72a01acf07fd85ac7e947a2b10099e4994441d",
     "adapters/mcp/local-daemon-state.mjs": "68d5eee43973abe3754e7409fc3646fb1f220f0ad39afcb35d5bea6a0ad8925e",
     "adapters/mcp/local-daemon-wire.mjs": "c11f78b561651d2eaf9546d172f5ff53ba08bdda6a620723e4847260e537e7ec",
     "core/asset-identity.mjs": "09037c22c57c27e339edc535073346577b2e8a445287480c640d2fbd6acffea7",
