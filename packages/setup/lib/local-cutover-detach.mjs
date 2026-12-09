@@ -30,7 +30,7 @@ async function activeCaptureRecord(root, maintenance, descriptor, client) {
   return { journal, legacy, directory, request: original.request, target: captureTargetFor(cutover.sourcePath, cutover.attemptId) };
 }
 
-function mergePublishedHooks(current, published, events, binding, directory, node, desired) {
+function mergePublishedHooks(current, published, events, binding, directory, node, desired, preSwitch) {
   const original = parseStrictJSON(published).hooks;
   const config = current ? parseStrictJSON(current) : {};
   if (!Object.hasOwn(config, 'hooks')) {
@@ -45,11 +45,17 @@ function mergePublishedHooks(current, published, events, binding, directory, nod
     const expected = original[event]?.flatMap(group => group.hooks).filter(hook => hook.command?.endsWith(suffix));
     if (expected?.length !== 1) throw recovery();
     const previous = [expected[0].command];
-    if (node) previous.push(command(node, binding.executable, directory, event));
     const next = desired && command(desired.node, desired.executable, directory, event);
-    if (next) {
-      previous.push(next, command(desired.node, binding.executable, directory, event));
-      if (node) previous.push(command(node, desired.executable, directory, event));
+    if (next) previous.push(next);
+    if (preSwitch) {
+      previous.push(command(preSwitch.node, preSwitch.executable, directory, event));
+    }
+    if (!preSwitch || !next) {
+      if (node) previous.push(command(node, binding.executable, directory, event));
+      if (next) {
+        previous.push(command(desired.node, binding.executable, directory, event));
+        if (node) previous.push(command(node, desired.executable, directory, event));
+      }
     }
     const groups = config.hooks[event] ?? [];
     if (!Array.isArray(groups)) throw recovery();
@@ -90,7 +96,7 @@ function mergePublishedHooks(current, published, events, binding, directory, nod
   return changed ? JSON.stringify(config, null, 2) + '\n' : current;
 }
 
-export async function reconcileActiveCapture(root, maintenance, descriptor, client, { enabled, desired, nativePath }) {
+export async function reconcileActiveCapture(root, maintenance, descriptor, client, { enabled, desired, nativePath, previous }) {
   const record = await activeCaptureRecord(root, maintenance, descriptor, client);
   if (!record) return { status: 'disabled' };
   const { journal, request, directory, target, legacy } = record;
@@ -115,7 +121,7 @@ export async function reconcileActiveCapture(root, maintenance, descriptor, clie
       let after;
       try {
         after = mergePublishedHooks(before.text, journal.published, events(request.client), binding, directory,
-          descriptor.node, enable ? desired : undefined);
+          descriptor.node, enable ? desired : undefined, previous);
       } catch (error) {
         if (enable && binding.phase === 'armed') error.reason = 'configuration_changed';
         throw error;
