@@ -5,6 +5,7 @@ import { coreFingerprintLabels, fingerprintMemoryPassages, fingerprintUnkeyedMem
 import { legacyPassageMatcher } from "./legacy-passages.mjs";
 import { anchorPlanBinding, hasMaskEvidence, interiorMaskGrams, maskedAnchorFloor, rawAnchorGrams,
   rememberAnchorPlan } from "./mask-evidence.mjs";
+import { rememberMaskSpellings } from "./mask-spelling-memo.mjs";
 import { PRIVACY_REDACTION_VERSIONS } from "./redact.mjs";
 import { KEYLESS_MASK_WORK_UNITS, maskedComparisonTexts, prepareCoreText } from "./text.mjs";
 
@@ -656,7 +657,7 @@ export async function prepareMaskedTextRead(scope, textFacts, loadKeys, options)
 }
 
 /** @type {typeof prepareMaskedTextRead} */
-async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrigins = false, legacyPassages = true } = {}) {
+async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrigins = false, legacyPassages = true, shareSpellings = false } = {}) {
   /** @param {TextFact} fact */
   const eligible = fact => fact.kind === "text" && (allOrigins || fact.origin === "forget") && hasMaskEvidence(fact);
   const marked = textFacts.filter(eligible);
@@ -674,11 +675,15 @@ async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrig
   const canFilter = fingerprintKey && filters.some(filter => filter !== undefined);
   const binding = canFilter ? bindPreparedFacts(scope, textFacts, marked, eligible) : undefined;
 
+  /** @typedef {Map<string, { whole: Set<string>, variants: string[] | null }>} ComparisonSpellings */
+  const workLimit = fingerprintKey ? undefined : KEYLESS_MASK_WORK_UNITS;
+
   /** @param {readonly string[]} texts @param {readonly string[]} legacyTexts
+   * @param {ComparisonSpellings} spellings
    * @param {ReadonlySet<string>} [boundInputs] @param {Set<number>} [skips]
    * @returns {Promise<MaskedReadOutcome>}
    */
-  async function compare(texts, legacyTexts, boundInputs, skips) {
+  async function compare(texts, legacyTexts, spellings, boundInputs, skips) {
     let comparedFacts = marked;
     if (fingerprintKey && canFilter) {
       // Use the complete Raw spelling as the window for every run. This
@@ -707,15 +712,13 @@ async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrig
 
     const legacyMatch = legacyPassages ? legacyPassageMatcher(scope, comparedFacts, { failClosed: false }) : undefined;
     const { masked: comparePassages, exactOnly } = maskedPassageComparison(comparedFacts, interior);
-    /** @type {Map<string, { whole: Set<string>, variants: string[] | null }>} */
-    const spellings = new Map();
     /** @param {string} text */
     function masked(text) {
       const cached = spellings.get(text);
       if (cached) return cached;
       /** @type {Set<string>} */
       const whole = new Set();
-      const result = { whole, variants: maskedComparisonTexts(text, whole, fingerprintKey ? undefined : KEYLESS_MASK_WORK_UNITS) };
+      const result = { whole, variants: maskedComparisonTexts(text, whole, workLimit) };
       spellings.set(text, result);
       return result;
     }
@@ -745,10 +748,14 @@ async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrig
     try {
       const inputs = withPlan && binding !== undefined ? new Set([...texts, ...legacyTexts]) : undefined;
       const skips = inputs && new Set();
-      const outcome = await compare(texts, legacyTexts, inputs, skips);
+      /** @type {ComparisonSpellings} */
+      const spellings = new Map();
+      const outcome = await compare(texts, legacyTexts, spellings, inputs, skips);
       const plan = inputs && binding !== undefined && fingerprintKey && skips?.size && binding === anchorPlanBinding(scope, textFacts)
         ? rememberAnchorPlan(binding, fingerprintKey, inputs, skips) : undefined;
-      return { outcome, plan };
+      const memo = shareSpellings && outcome === "clear" && spellings.size ?
+        rememberMaskSpellings(spellings, workLimit) : undefined;
+      return { outcome, plan, ...(memo && { memo }) };
     } catch {
       return { outcome: "unavailable", plan: undefined };
     }

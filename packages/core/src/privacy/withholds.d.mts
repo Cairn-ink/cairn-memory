@@ -1,3 +1,4 @@
+import type { MaskedSpellingMemo } from "./mask-spelling-memo.mjs";
 import type { Scope } from "../ports/common.d.ts";
 import type { PassageFingerprint, RetainedDigester, RetainedShingles } from "../ports/privacy.d.ts";
 import type { Tx } from "../ports/unit-of-work.d.ts";
@@ -74,10 +75,16 @@ export declare function prepareMaskedPassageWithholding(
 export declare const readTimeTextWithholding: typeof createTextWithholding;
 export type MaskedReadOutcome = "clear" | "masked" | "unavailable";
 export type MaskedTextRead = (texts: readonly string[], legacyTexts?: readonly string[], withPlan?: boolean) =>
-  Promise<{ outcome: MaskedReadOutcome; plan: MaskedAnchorPlan | undefined }>;
+  Promise<{ outcome: MaskedReadOutcome; plan: MaskedAnchorPlan | undefined; memo?: MaskedSpellingMemo }>;
+interface MaskedTextOptions {
+  allOrigins?: boolean;
+  legacyPassages?: boolean;
+  /** Share spelling results with the SHA comparison of the same read. */
+  shareSpellings?: boolean;
+}
 export declare function prepareMaskedTextRead(scope: Scope, facts: readonly MaskedReadFact[],
   loadKeys: Parameters<typeof createTextWithholding>[2],
-  options?: { allOrigins?: boolean; legacyPassages?: boolean }): Promise<MaskedTextRead>;
+  options?: MaskedTextOptions): Promise<MaskedTextRead>;
 export interface MaskedTextWithholding {
   detailed: MaskedTextRead;
   (texts: readonly string[], legacyTexts?: readonly string[]): Promise<boolean>;
@@ -88,6 +95,6 @@ export interface MaskedTextWithholding {
 /** Read-time comparison of additional masked spellings for marked facts. Defaults to forget facts with legacy passages enabled. */
 export declare function readTimeMaskedTextWithholding(scope: Scope, facts: readonly MaskedReadFact[],
   loadKeys: Parameters<typeof createTextWithholding>[2],
-  options?: { allOrigins?: boolean; legacyPassages?: boolean }): Promise<MaskedTextWithholding>;
+  options?: MaskedTextOptions): Promise<MaskedTextWithholding>;
 export declare function createUnkeyedTextWithholding(scope: Scope, facts: readonly TextFact[],
   hash: (text: string) => string): (texts: readonly string[]) => boolean;
