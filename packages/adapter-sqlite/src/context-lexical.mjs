@@ -360,10 +360,8 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
           if (stopped()) { ended = false; break; }
           const id = String(row.id);
           const text = documentCardSearchText({ title: String(row.title), body: String(row.body) });
-          if (!bounded && textUnits > 0 && textUnits + text.length > textLimit) { ended = false; break; }
           candidates.push({ ref: { type: "card", namespace, id }, revision: Number(row.revision), text });
           lastId = id;
-          if (!bounded) textUnits += text.length;
         }
         return { candidates, lastId, ended: ended && candidates.length < limit };
       });
@@ -373,27 +371,29 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
       const written = await port(tx, readSet.owner, { write: true }, db => {
         beginCheckpoint(db);
         const documents = documentWriter(db, key, state);
-        const carry = bounded ? db.prepare(`UPDATE cairn_context_documents SET sequence = ?
-          WHERE projection = ? AND namespace_key = ? AND id = ? AND revision = ? RETURNING token_length`) : null;
+        const carry = db.prepare(`UPDATE cairn_context_documents SET sequence = ?
+          WHERE projection = ? AND namespace_key = ? AND id = ? AND revision = ? RETURNING token_length`);
         for (const { ref, revision, text } of rows) {
           if (stopped()) return false;
-          const carried = carry?.get(state.sequence, key, ns, ref.id, revision);
+          const carried = carry.get(state.sequence, key, ns, ref.id, revision);
           if (carried) {
             metrics.sidecarRows++;
             state.eligible++;
             state.total_length += Number(carried.token_length);
-          } else if (budget) {
-            if (budget.remaining === 0) return false;
+          } else {
+            if (budget?.remaining === 0) return false;
             if (textUnits > 0 && textUnits + text.length > textLimit) return false;
             textUnits += text.length;
-            metrics.textRows++;
-            metrics.textUnits += text.length;
-            const { length, frequencies } = termFrequencies(text);
-            if (stopped() || !documents.putCard(ns, ref.id, revision, length, frequencies, termKey, budget, metrics)) return false;
-            metrics.transformed++;
-            state.eligible++;
-            state.total_length += length;
-          } else indexText(documents, state, metrics, ns, ref.id, revision, text);
+            if (budget) {
+              metrics.textRows++;
+              metrics.textUnits += text.length;
+              const { length, frequencies } = termFrequencies(text);
+              if (stopped() || !documents.putCard(ns, ref.id, revision, length, frequencies, termKey, budget, metrics)) return false;
+              metrics.transformed++;
+              state.eligible++;
+              state.total_length += length;
+            } else indexText(documents, state, metrics, ns, ref.id, revision, text);
+          }
           state.last_id = ref.id;
         }
         return true;
