@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { topicRegroupFixture } from "@cairn-ink/conformance/topics-regroup";
 import { planTopicRegroup } from "@cairn-ink/core";
+import { bindTopicRegroupProposal } from "../../core/src/topics/regroup-plan.mjs";
 import { coreDigest, hostedV1Digest } from "../../core/src/privacy/fingerprint.mjs";
 import { MAX_ISLANDS } from "../../core/src/topics/regroup-plan.mjs";
 import { createSqliteAdapter } from "../src/adapter.mjs";
@@ -101,13 +102,13 @@ for (const protection of ["title", "member"]) {
     const stored = await storedTopics(store);
     const original = await store.rows();
     const independentGroup = group("Glazing station", [clear]);
-    await assert.rejects(store.apply(before.indexRevision, { mode: "full", islands: [
+    await assert.rejects(store.apply(before, { mode: "full", islands: [
       group("workshop", [clash]), independentGroup,
     ] }), { code: "moc_title_conflict" });
     assert.deepEqual(await store.rows(), original);
     assert.deepEqual(await store.snapshot(), before);
 
-    const counts = await store.apply(before.indexRevision, { mode: "full", islands: [independentGroup] });
+    const counts = await store.apply(before, { mode: "full", islands: [independentGroup] });
     assert.deepEqual(counts, { topicsChanged: 1, islandsCreated: 1, islandsRenamed: 0, islandsDeleted: 0 });
     const after = await store.snapshot();
     assert.equal(island(after, islandId), undefined);
@@ -142,12 +143,12 @@ test("a retained masked member uses one island slot and drops only the over-cap 
   const fitting = [...kept.map((topic, i) => group("Island " + i, [topic], topic.islandId)),
     group("Clay station", [first])];
   const overCap = { mode: "full", islands: [...fitting, group("Glazing station", [overflow])] };
-  const planned = planTopicRegroup(before, overCap, () => crypto.randomUUID());
+  const planned = planTopicRegroup(before, bindTopicRegroupProposal(before, overCap), () => crypto.randomUUID());
   assert.equal(planned.counts.islandsCreated, 1);
   assert.ok(planned.titles.every(({ title }) => title !== "Glazing station"));
   // Ask for an extra parent for Clay so the cap has a move to drop.
   const proposal = { mode: "full", islands: [...fitting, group("Glazing station", [first])] };
-  assert.deepEqual(await store.apply(before.indexRevision, proposal),
+  assert.deepEqual(await store.apply(before, proposal),
     { topicsChanged: 2, islandsCreated: 1, islandsRenamed: 0, islandsDeleted: 1 });
   const after = await store.snapshot();
   assert.deepEqual(after.modeBasis.islands.filter(({ id }) => !after.islands.some(row => row.id === id)),
@@ -181,10 +182,10 @@ test("fallback naming uses the masked snapshot without reserving protected islan
   assert.ok(before.topics.every(({ id }) => id !== bench.id));
   assert.equal((await store.catalog()).items.find(({ id }) => id === islandId)?.title, null);
   const stored = await store.rows();
-  await assert.rejects(store.apply(before.indexRevision, { mode: "full", islands: [
+  await assert.rejects(store.apply(before, { mode: "full", islands: [
     group("Workshop repair", [shared], islandId),
   ] }), { code: "invalid_input" });
-  await assert.rejects(store.apply(before.indexRevision, { mode: "full", islands: [
+  await assert.rejects(store.apply(before, { mode: "full", islands: [
     group("Workshop repair", [bench]),
   ] }), { code: "invalid_input" });
   assert.deepEqual(await store.rows(), stored);
@@ -194,14 +195,14 @@ test("fallback naming uses the masked snapshot without reserving protected islan
     ...titles.map(title => group(title, [shared])),
     group("Mixed firing", [shared, fallback]),
   ] };
-  const planned = planTopicRegroup(before, proposal, () => crypto.randomUUID());
+  const planned = planTopicRegroup(before, bindTopicRegroupProposal(before, proposal), () => crypto.randomUUID());
   assert.ok(planned.titles.some(({ title, create }) => create && title === "Kiln"));
 
-  await assert.rejects(store.apply(before.indexRevision, proposal), { code: "moc_title_conflict" });
+  await assert.rejects(store.apply(before, proposal), { code: "moc_title_conflict" });
   assert.deepEqual(await store.rows(), stored);
   assert.deepEqual(await store.snapshot(), before);
 
-  assert.deepEqual(await store.apply(before.indexRevision, { ...proposal, islands: proposal.islands.slice(0, -1) }),
+  assert.deepEqual(await store.apply(before, { ...proposal, islands: proposal.islands.slice(0, -1) }),
     { topicsChanged: 1, islandsCreated: 3, islandsRenamed: 0, islandsDeleted: 0 });
   const after = await store.snapshot();
   assert.equal(island(after, islandId), undefined);

@@ -27,7 +27,7 @@ async function versionNine(path, mode = "DELETE") {
   }
   let expectedStoreId;
   editFixture(path, db => {
-    db.exec(`PRAGMA journal_mode = ${mode}; DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9`);
+    db.exec(`PRAGMA journal_mode = ${mode}; DROP TRIGGER cairn_retire_card_titles; DROP TABLE cairn_topic_title_card_provenance; DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9`);
     expectedStoreId = db.prepare("SELECT store_id FROM cairn_store").get().store_id;
   });
   return { path, backupDirectory: join(dirname(path), "backup"), expectedStoreId, quiescence };
@@ -122,10 +122,10 @@ for (const mode of ["WAL", "DELETE"]) {
   });
 }
 
-for (const [name, sql] of [
+for (const [name, sql, code = "storage_error"] of [
   ["extra table", "CREATE TABLE extra (value INTEGER)"],
   ["missing table", "DROP TABLE cairn_document_card_failures"],
-  ["unknown version", "PRAGMA user_version = 11"],
+  ["unknown version", "PRAGMA user_version = 99", "store_newer_than_runtime"],
   ["older version", "PRAGMA user_version = 8"],
 ]) {
   test(`v9 rejection preserves bytes with ${name}`, async () => {
@@ -134,7 +134,7 @@ for (const [name, sql] of [
       await versionNine(path);
       editFixture(path, db => db.exec(`PRAGMA journal_mode = DELETE; ${sql}`));
       const bytes = readFileSync(path);
-      await assert.rejects(open(path), { code: "storage_error" });
+      await assert.rejects(open(path), { code });
       assert.ok(readFileSync(path).equals(bytes));
     } finally {
       remove();
@@ -280,7 +280,7 @@ test("upgrade refuses missing quiescence, wrong identity and unknown physical ve
     }
     await assert.rejects(upgradeSqliteStore({ ...input, expectedStoreId: "wrong" }), { code: "sqlite_upgrade_foreign_store" });
     assert.deepEqual(readFileSync(path), bytes);
-    editFixture(path, db => db.exec("PRAGMA user_version = 11"));
+    editFixture(path, db => db.exec("PRAGMA user_version = 99"));
     const unknownBytes = readFileSync(path);
     await assert.rejects(upgradeSqliteStore(input), { code: "sqlite_upgrade_unknown_version" });
     assert.deepEqual(readFileSync(path), unknownBytes);
@@ -333,7 +333,7 @@ test("verify rejects a foreign store, non-private copy and mismatched proof", as
   }
 });
 
-test("legacy conversion creates layout v10 directly", async () => {
+test("legacy conversion creates layout v11 directly", async () => {
   const { path, remove } = scratch();
   try {
     const directory = dirname(path);
@@ -341,7 +341,14 @@ test("legacy conversion creates layout v10 directly", async () => {
     const input = prepareInput(directory, source);
     await createLegacyBackup(input);
     await migrateLegacyStore(input);
-    checkVersionTen(input.destination);
+    const converted = new DatabaseSync(input.destination, { readOnly: true });
+    try {
+      assert.equal(converted.prepare("PRAGMA user_version").get().user_version, 11);
+      assert.equal(converted.prepare("SELECT count(*) AS total FROM cairn_document_card_vectors").get().total, 0);
+      assert.equal(converted.prepare("SELECT count(*) AS total FROM cairn_topic_title_card_provenance").get().total, 0);
+    } finally {
+      converted.close();
+    }
   } finally {
     remove();
   }

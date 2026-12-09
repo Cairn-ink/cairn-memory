@@ -94,7 +94,8 @@ function helpers(adapter) {
       mode: "exact", text: { digests: [await hostedV1Digest(text)], maskedSpans: 1 } }, digest));
   }
 
-  return { ...store, archive, putCard, fileCard, citedTopic, mask };
+  const unfileCard = id => write(tx => placement.dropCard(tx, scope, id));
+  return { ...store, archive, putCard, fileCard, unfileCard, citedTopic, mask };
 }
 
 async function blankParent(store, parentIds = []) {
@@ -123,7 +124,8 @@ test("omitting a protected child leaves an already idle map and its unrelated is
   const card = await store.putCard("independent", source);
   const { createdTopics } = await store.fileCard(card, { parentIds: [],
     newL1: { title: "Samples", parentL2Ids: [], newL2Title: "Samples room" } });
-  await store.putCard(card.id, source, false, "Revised glaze samples.");
+  // Remove the membership while keeping the card proof valid at its recorded hash.
+  assert.equal((await store.unfileCard(card.id)).dropped, 1);
   const original = await store.snapshot();
   assert.equal(original.islands.find(({ id }) => id === protectedTopic.islandId).title, null);
   assert.deepEqual(original.topics.filter(({ id }) => id === protectedTopic.topicId)

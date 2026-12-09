@@ -3,14 +3,19 @@ import { randomUUID } from "node:crypto";
 import {
   coalesceNewTopics, compareCatalogTopics, compareHostedTopicIds, compareHostedTopicMembers, compareHostedTopics,
   compareSortKey, compareUnfiled, compareUtf8, CoreError, REOFFERS, TOPIC_RETRYABLE_CODES, hostedTopicListPage, hostedTopicMemberPage,
-  isErrorCode, planTopicRegroup, readUnfiledCursor, titleKey, topicRegroupSnapshot, unfiledDigestInput, unfiledPage, validHostedTopicId,
+  isErrorCode, parseTitleCardSources, planTopicRegroup, uniqueTitleCardSources, readUnfiledCursor, titleKey, topicRegroupSnapshot, unfiledDigestInput, unfiledPage, validHostedTopicId,
 } from "@cairn-ink/core";
 import { decodeJson } from "./memory-rows.mjs";
 import { placementArray, placementBatchLimit, placementInput, placementMemoryGuards, topicPage, validateLimit } from "./placement-input.mjs";
 import { exactScope, placementPort } from "./placement-visibility.mjs";
-import { invalidInput, scopeKey, sha256, writeTime } from "./storage-values.mjs";
-import { cardTopicMembers, createTopicCardPlacement, visibleCardTopicMembers } from "./topic-card-placement.mjs";
+import { invalidInput, scopeKey, sha256, writeFence, writeTime } from "./storage-values.mjs";
+import { cardReader, cardTopicMembers, createTopicCardPlacement, visibleCardTopicMembers } from "./topic-card-placement.mjs";
 
+import { SQLITE_PHYSICAL_VERSION } from "./schema/layout.mjs";
+import { legacyTopicTitleCardSources } from "./schema/placement-relations.mjs";
+
+/** @typedef {Parameters<typeof createTopicCardPlacement>[2]} CardVisibility */
+/** @import { TopicTitleCardSource } from "@cairn-ink/core/ports" */
 /** @import { PlacementItem } from "@cairn-ink/core" */
 /** @import { SQLOutputValue } from "node:sqlite" */
 
@@ -104,30 +109,97 @@ export function topicMembershipReader(db, scope, visible) {
   };
 }
 
-/** @param {Connection} db @param {Scope} scope @param {ScopedVisibility} visible @param {string[]} ids */
-export function inspectTopics(db, scope, visible, ids) {
-  if (!ids.length) return [];
+/** @param {Connection} db @param {Scope} scope @param {ScopedVisibility} visible @param {string[]} ids @param {CardVisibility} [cardVisibility] */
+export function inspectTopics(db, scope, visible, ids, cardVisibility) {
+  if (!ids.length) return async () => [];
   const keys = scopeKey(scope);
-  const topics = new Map(catalogTopics(db, scope, visible).map(topic => [topic.id, topic]));
-  return db.prepare(`SELECT id, revision FROM cairn_topics WHERE ${exactScope}
-    AND id IN (SELECT value FROM json_each(?)) ORDER BY wire_order, id`).all(...keys, JSON.stringify(ids))
-    .map(({ id, revision }) => ({ id: String(id), mocRevision: Number(revision),
+  const catalog = prepareTopicCatalog(db, scope, visible, cardVisibility, ids);
+  const topics = new Map(catalog.topics.map(topic => [topic.id, topic]));
+  const rows = db.prepare(`SELECT id, revision FROM cairn_topics WHERE ${exactScope}
+    AND id IN (SELECT value FROM json_each(?)) ORDER BY wire_order, id`).all(...keys, JSON.stringify(ids));
+  return async () => {
+    await catalog.verify();
+    return rows.map(({ id, revision }) => ({ id: String(id), mocRevision: Number(revision),
       title: topics.get(String(id))?.title ?? null }));
+  };
 }
 
-/** @param {Connection} db @param {Scope} scope @param {ScopedVisibility} visible */
-function catalogTopics(db, scope, visible) {
+/** @param {Connection} db */
+function hasCardProvenance(db) {
+  return db.prepare("PRAGMA user_version").get()?.user_version === SQLITE_PHYSICAL_VERSION;
+}
+
+/** @param {Connection} db @param {Scope} scope @param {string} id @param {TopicTitleCardSource[]} sources */
+function writeCardProvenance(db, scope, id, sources) {
+  if (!hasCardProvenance(db)) throw new CoreError("capability_unavailable");
+  db.prepare(`INSERT INTO cairn_topic_title_card_provenance (owner_id, namespace_key, topic_id, card_sources) VALUES (?, ?, ?, ?)
+    ON CONFLICT (owner_id, namespace_key, topic_id) DO UPDATE SET card_sources = excluded.card_sources, retired = 0`)
+    .run(...scopeKey(scope), id, JSON.stringify(sources));
+}
+
+/** Prepare all SQL evidence inside the scoped read snapshot.
+ * @param {Connection} db @param {Scope} scope @param {ScopedVisibility} visible
+ * @param {CardVisibility} [cardVisibility] @param {string[]} [ids] @param {boolean} [originalOnly]
+ */
+export function prepareTopicCatalog(db, scope, visible, cardVisibility, ids, originalOnly = false) {
   const keys = scopeKey(scope);
   const hidden = new Set(db.prepare(`SELECT topic_id, memory_id, revision FROM cairn_topic_sources WHERE ${exactScope}`)
     .all(...keys).filter(({ memory_id, revision }) => current(visible, String(memory_id))?.revision !== revision)
     .map(({ topic_id }) => topic_id));
+  const selection = ids ? " AND id IN (SELECT value FROM json_each(?))" : "";
   /** @type {Topic[]} */
-  const topics = db.prepare(`SELECT id, level, title, parent_ids FROM cairn_topics WHERE ${exactScope}`)
-    .all(...keys).map(({ id, level, title, parent_ids }) => ({
+  const topics = db.prepare(`SELECT id, level, title, parent_ids FROM cairn_topics WHERE ${exactScope}${selection}`)
+    .all(...keys, ...(ids ? [JSON.stringify(ids)] : [])).map(({ id, level, title, parent_ids }) => ({
       id: String(id), level: level === "L1" ? "L1" : "L2",
       title: hidden.has(id) || title === null ? null : String(title), parentIds: decodeJson(parent_ids),
     }));
-  return topics;
+  const titled = topics.filter(({ title }) => title !== null);
+  const legacy = !hasCardProvenance(db);
+  const rawProofs = new Map(!legacy && titled.length ? db.prepare(`
+    SELECT topic_id, card_sources FROM cairn_topic_title_card_provenance WHERE ${exactScope} AND retired = 0
+      AND topic_id IN (SELECT value FROM json_each(?))`)
+    .all(...keys, JSON.stringify(titled.map(({ id }) => id))).map(row => [String(row.topic_id), row.card_sources]) : []);
+  /** @type {Map<string, TopicTitleCardSource[]>} */
+  const proofs = new Map();
+  const cardIds = new Set();
+  for (const topic of titled) {
+    try {
+      const raw = legacy ? legacyTopicTitleCardSources() : rawProofs.get(topic.id);
+      const proof = typeof raw === "string" && parseTitleCardSources(JSON.parse(raw));
+      if (proof) {
+        proofs.set(topic.id, proof);
+        for (const { cardId } of proof) cardIds.add(cardId);
+        continue;
+      }
+    } catch { /* Malformed provenance cannot certify a title. */ }
+    topic.title = null;
+  }
+  const evidence = cardVisibility && cardIds.size ? (() => {
+    const load = cardReader(db, scope, cardVisibility, originalOnly);
+    return db.prepare(`SELECT * FROM cairn_document_cards WHERE ${exactScope}
+      AND id IN (SELECT value FROM json_each(?))`)
+      .all(...keys, JSON.stringify([...cardIds])).map(load);
+  })() : [];
+  return {
+    topics,
+    proofs,
+    async verify() {
+      const fileable = cardVisibility?.fileableBatch();
+      const hashes = new Map();
+      for (const candidate of evidence) {
+        if (candidate && await fileable?.(candidate.input, candidate.card)) {
+          hashes.set(candidate.card.id, candidate.card.contentHash);
+        }
+      }
+      for (const topic of titled) {
+        const proof = proofs.get(topic.id);
+        if (!proof?.every(({ cardId, contentHash }) => hashes.get(cardId) === contentHash)) {
+          topic.title = null;
+          proofs.delete(topic.id);
+        }
+      }
+    },
+  };
 }
 
 /** @param {Connection} db @param {Scope} scope @param {ScopedVisibility} visible @param {Set<string>} [protectedMembers] */
@@ -207,8 +279,8 @@ function checkTopicParents(db, scope, items) {
 }
 
 /** @param {Connection} db @param {Scope} scope @param {Item[]} items
- * @param {Array<{ memoryId: string, revision: number }>} sources */
-function createTopics(db, scope, items, sources) {
+ * @param {TopicTitleSource[]} sources @param {TopicTitleCardSource[]} [cardSources] */
+function createTopics(db, scope, items, sources, cardSources = []) {
   const keys = scopeKey(scope);
   const { newL1, newL2 } = coalesceNewTopics(items);
   /** @type {Map<string, Topic>} */
@@ -232,6 +304,7 @@ function createTopics(db, scope, items, sources) {
       shift.run(...keys, order);
       add.run(...keys, id, level, title, titleHash, order, JSON.stringify(parentIds));
       for (const { memoryId, revision } of sources) addSource.run(...keys, id, memoryId, revision);
+      writeCardProvenance(db, scope, id, cardSources);
       const topic = { id, level, title, parentIds };
       createdTopics.push(topic);
       return topic;
@@ -279,7 +352,7 @@ function regroupModeBasis(catalog, counts, keepStoredEdges) {
 }
 
 /** @param {TopicRegroupSnapshot} snapshot
- * @param {import("@cairn-ink/core/ports").TopicRegroupProposal} proposal @param {() => string} newId
+ * @param {import("@cairn-ink/core/ports").BoundTopicRegroupProposal} proposal @param {() => string} newId
  * @param {Set<string>} protectedIslands @param {Set<string>} protectedMembers
  * @param {() => ReadonlyMap<string, string>} islandKeys
  */
@@ -346,29 +419,37 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       const protectedMembers = new Set();
       const hasMaskedFacts = hasOwnerMaskedFacts(db, scope.owner);
       const groups = membersByTopic(db, scope, visible, hasMaskedFacts ? protectedMembers : undefined);
-      const catalog = catalogTopics(db, scope, visible);
+      const catalog = prepareTopicCatalog(db, scope, visible, cardVisibility);
       /** @type {ScopedVisibility} */
       const originalVisible = id => visible(id, false);
-      const original = hasMaskedFacts ? catalogTopics(db, scope, originalVisible) : undefined;
+      const original = hasMaskedFacts ? prepareTopicCatalog(db, scope, originalVisible, cardVisibility, undefined, true) : undefined;
       const originalGroups = hasMaskedFacts ? membersByTopic(db, scope, originalVisible) : undefined;
-      /** @type {Set<string>} */
-      const frozenIslands = new Set();
-      if (original) {
-        const titles = new Map(original.map(({ id, title }) => [id, title]));
-        for (const { level, id, title } of catalog) {
-          const stored = titles.get(id);
-          if (level === "L2" && title === null && stored != null) frozenIslands.add(id);
-        }
-      }
-      return { indexRevision: index.start(db, tx), catalog, sources, frozenIslands, protectedMembers, original,
+      return { indexRevision: index.start(db, tx), catalog, sources, protectedMembers, original,
         counts: new Map([...groups].map(([id, members]) => [id, members.length])),
         originalCounts: originalGroups && new Map([...originalGroups].map(([id, members]) => [id, members.length])),
-        cards: cardVisibility ? cardTopicMembers(db, scope, cardVisibility) : [] };
+        cards: cardVisibility ? cardTopicMembers(db, scope, cardVisibility) : [],
+        originalCards: hasMaskedFacts && cardVisibility ? cardTopicMembers(db, scope, cardVisibility, true) : [] };
     });
-    const { indexRevision, catalog, sources, frozenIslands, protectedMembers, counts, cards, original, originalCounts } = snapshot;
+    const { indexRevision, catalog: delivered, sources, protectedMembers, counts, cards,
+      original: originalCatalog, originalCounts, originalCards } = snapshot;
+    await delivered.verify();
+    await originalCatalog?.verify();
+    const catalog = delivered.topics;
+    const original = originalCatalog?.topics;
+    const frozenIslands = new Set();
+    if (original) {
+      const titles = new Map(original.map(({ id, title }) => [id, title]));
+      for (const { level, id, title } of catalog) {
+        if (level === "L2" && title === null && titles.get(id) != null) frozenIslands.add(id);
+      }
+    }
     if (cardVisibility) {
-      const groups = await visibleCardTopicMembers(cards, cardVisibility, protectedMembers, originalCounts);
+      const groups = await visibleCardTopicMembers(cards, cardVisibility, protectedMembers);
       for (const [id, members] of groups) counts.set(id, (counts.get(id) ?? 0) + members.length);
+      if (originalCounts) {
+        const originalGroups = await visibleCardTopicMembers(originalCards, cardVisibility);
+        for (const [id, members] of originalGroups) originalCounts.set(id, (originalCounts.get(id) ?? 0) + members.length);
+      }
     }
 
     if (frozenIslands.size || protectedMembers.size) {
@@ -390,7 +471,7 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       const originalBasis = regroupModeBasis(original, originalCounts, true);
       if (JSON.stringify(originalBasis) !== JSON.stringify(regroupModeBasis(visible, counts, false))) modeBasis = originalBasis;
     }
-    return { snapshot: topicRegroupSnapshot(indexRevision, visible, counts, sources, modeBasis),
+    return { snapshot: topicRegroupSnapshot(indexRevision, visible, counts, sources, delivered.proofs, modeBasis),
       protectedIslands: frozenIslands, protectedMembers };
   }
 
@@ -417,16 +498,17 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       const revision = index.start(db, tx);
       const seek = hosted ? hostedTopicMemberPage(query, scope, topicId, revision) : null;
       const visible = visibility(db, scope, undefined, { maskedRead });
-      const catalog = catalogTopics(db, scope, visible);
-      const topic = catalog.find(({ id }) => id === topicId);
-      const memories = topic ? topicMembers(topic, catalog, membersByTopic(db, scope, visible), hosted) : [];
+      const catalog = prepareTopicCatalog(db, scope, visible, cardVisibility);
+      const topic = catalog.topics.find(({ id }) => id === topicId);
+      const memories = topic ? topicMembers(topic, catalog.topics, membersByTopic(db, scope, visible), hosted) : [];
       const cards = topic && cardVisibility && (!hosted || (!memories.length && topic.title !== null))
         ? cardTopicMembers(db, scope, cardVisibility) : undefined;
       return { catalog, topic, memories, cards, seek, scope, revision };
     });
     const { catalog, topic, memories, cards, seek, scope, revision } = snapshot;
+    await catalog.verify();
     const cardMembers = cards && topic && cardVisibility
-      ? topicMembers(topic, catalog, await visibleCardTopicMembers(cards, cardVisibility)) : [];
+      ? topicMembers(topic, catalog.topics, await visibleCardTopicMembers(cards, cardVisibility)) : [];
     const header = topic && { id: topic.id, level: topic.level, title: memories.length || cardMembers.length ? topic.title : null };
     if (seek) {
       if (!header) throw new CoreError("internal_error");
@@ -511,13 +593,15 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       });
     },
 
-    catalog(tx, callerScope, query) {
-      return readPlacement(tx, callerScope, (db, scope, maskedRead) => {
-        const indexRevision = index.start(db, tx);
-        const topics = catalogTopics(db, scope, visibility(db, scope, undefined, { maskedRead })).sort(compareCatalogTopics);
-        const result = topicPage(topics, query, scope, "catalog", null, indexRevision);
-        return { ...result, exhausted: result.nextCursor === null, indexRevision };
-      });
+    async catalog(tx, callerScope, query) {
+      const { indexRevision, catalog, scope } = await readPlacement(tx, callerScope, (db, scope, maskedRead) => ({
+        indexRevision: index.start(db, tx),
+        catalog: prepareTopicCatalog(db, scope, visibility(db, scope, undefined, { maskedRead }), cardVisibility),
+        scope,
+      }));
+      await catalog.verify();
+      const result = topicPage(catalog.topics.sort(compareCatalogTopics), query, scope, "catalog", null, indexRevision);
+      return { ...result, exhausted: result.nextCursor === null, indexRevision };
     },
 
     async regroupSnapshot(tx, scope) {
@@ -528,11 +612,13 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       const scope = { owner: callerScope.owner, namespace: callerScope.namespace };
       const proposal = structuredClone(callerProposal);
       if (!Number.isSafeInteger(indexRevision) || indexRevision < 0) invalidInput();
-      await access(tx, scope, write, db => {
+      const fence = await access(tx, scope, write, db => {
         if (index.start(db, tx) !== indexRevision) throw new CoreError("topic_index_moved");
+        return writeFence(db);
       });
       const { snapshot, protectedIslands, protectedMembers } = await regroupSnapshot(tx, scope);
       return access(tx, scope, write, db => {
+        if (writeFence(db) !== fence) throw new CoreError("topic_index_moved");
         const keys = scopeKey(scope);
         /** @type {Map<string, string> | undefined} */
         let storedKeys;
@@ -568,7 +654,7 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
         const shift = db.prepare(`UPDATE cairn_topics SET wire_order = wire_order + 1
           WHERE ${exactScope} AND id <> ? AND wire_order >= ?`);
         const affected = new Set();
-        for (const { id, title, hash, sources, create } of named) {
+        for (const { id, title, hash, sources, cardSources, create } of named) {
           const rows = ordered.all(...keys, id);
           const key = titleKey(title);
           const following = rows.find(row => typeof row.title === "string" && compareUtf8(titleKey(row.title), key) > 0);
@@ -583,6 +669,7 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
             removeSources.run(...keys, id);
             affected.add(id);
           }
+          writeCardProvenance(db, scope, id, cardSources);
           for (const { memoryId, revision } of sources) addSource.run(...keys, id, memoryId, revision);
         }
 
@@ -727,14 +814,15 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
         if (level !== undefined && level !== "L1" && level !== "L2") invalidInput();
         const visible = visibility(db, scope, undefined, { maskedRead });
         const seek = projection === "hosted" ? hostedTopicListPage(query, scope, level ?? null, index.start(db, tx)) : null;
-        return { catalog: catalogTopics(db, scope, visible), groups: membersByTopic(db, scope, visible),
+        return { catalog: prepareTopicCatalog(db, scope, visible, cardVisibility), groups: membersByTopic(db, scope, visible),
           cards: !seek && cardVisibility ? cardTopicMembers(db, scope, cardVisibility) : undefined,
           scope, revision: index.start(db, tx), level, seek };
       });
+      await catalog.verify();
       const cardGroups = cards && cardVisibility && await visibleCardTopicMembers(cards, cardVisibility);
-      const rows = catalog.filter(topic => !level || topic.level === level).flatMap(topic => {
-        const members = topicMembers(topic, catalog, groups, seek !== null);
-        const cardCount = cardGroups && topicMembers(topic, catalog, cardGroups).length;
+      const rows = catalog.topics.filter(topic => !level || topic.level === level).flatMap(topic => {
+        const members = topicMembers(topic, catalog.topics, groups, seek !== null);
+        const cardCount = cardGroups && topicMembers(topic, catalog.topics, cardGroups).length;
         if (seek) topic.parentIds.sort(compareHostedTopicIds);
         return members.length || cardCount ? [{ ...topic, memberCount: members.length,
           newestMemberIds: members.slice(0, 3).map(({ id }) => id), ...(cardCount !== undefined && { cardCount }) }] : [];
@@ -749,24 +837,25 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       return readPlacement(tx, callerScope, (db, scope, maskedRead) => topicMembershipReader(db, scope, visibility(db, scope, undefined, { maskedRead }))(memoryId) ?? []);
     },
 
-    forMemories(tx, callerScope, memoryIds) {
-      return readPlacement(tx, callerScope, (db, scope, maskedRead) => {
+    async forMemories(tx, callerScope, memoryIds) {
+      const { annotations, catalog } = await readPlacement(tx, callerScope, (db, scope, maskedRead) => {
         const ids = placementArray(memoryIds, 100);
         validateLimit(ids.length);
         if (ids.some(id => typeof id !== "string")) invalidInput();
         const visible = visibility(db, scope, undefined, { maskedRead });
         const memberships = topicMembershipReader(db, scope, visible);
-        /** @type {Map<string, {id: string, title: string | null}> | undefined} */
-        let titles;
-        return [...new Set(ids)].flatMap(memoryId => {
+        const annotations = [...new Set(ids)].flatMap(memoryId => {
           const topicIds = memberships(memoryId);
-          if (topicIds === null) return [];
-          titles ??= new Map(catalogTopics(db, scope, visible).filter(topic => topic.level === "L1")
-            .map(({ id, title }) => [id, { id, title }]));
-          const catalog = titles;
-          return [{ memoryId, topics: topicIds.flatMap(id => catalog.get(id) ?? []) }];
+          return topicIds === null ? [] : [{ memoryId, topicIds }];
         });
+        const topicIds = [...new Set(annotations.flatMap(row => row.topicIds))];
+        return { annotations, catalog: prepareTopicCatalog(db, scope, visible, cardVisibility, topicIds) };
       });
+      await catalog.verify();
+      const titles = new Map(catalog.topics.filter(topic => topic.level === "L1")
+        .map(({ id, title }) => [id, { id, title }]));
+      return annotations.map(({ memoryId, topicIds }) =>
+        ({ memoryId, topics: topicIds.flatMap(id => titles.get(id) ?? []) }));
     },
 
     dropMemory(tx, callerScope, memoryId) {
@@ -802,12 +891,12 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       return access(tx, callerScope, write, unavailableCardPlacement);
     },
     ...(cardVisibility && createTopicCardPlacement(port, index, cardVisibility, now, options, {
-      catalog: (db, scope, maskedRead) => catalogTopics(db, scope, visibility(db, scope, undefined, { maskedRead })),
+      catalog: (db, scope, maskedRead) => prepareTopicCatalog(db, scope, visibility(db, scope, undefined, { maskedRead }), cardVisibility),
       titleSourceReader(db, scope, maskedRead) {
         const visible = visibility(db, scope, undefined, { maskedRead });
         return links => cardTitleSources(links, visible);
       },
-      create(db, scope, items, cards) {
+      create(db, scope, items, cards, contributors) {
         /** @type {Map<string, {memoryId: string, revision: number}>} */
         const sources = new Map();
         if (items.some(({ newL1 }) => newL1)) {
@@ -819,7 +908,8 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
           }
         }
         checkTopicParents(db, scope, items);
-        const result = createTopics(db, scope, items, [...sources.values()]);
+        const result = createTopics(db, scope, items, [...sources.values()], uniqueTitleCardSources(
+          contributors.map(({ id: cardId, contentHash }) => ({ cardId, contentHash }))));
         bumpTopics(db, scope, result.createdTopics, new Set());
         return result;
       },

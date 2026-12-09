@@ -2,7 +2,7 @@ import {
   CoreError, REOFFERS, TOPIC_RETRYABLE_CODES, coalesceNewTopics, compareCatalogTopics, compareHostedTopicIds, compareHostedTopics,
   compareSortKey, compareUnfiled, compareUtf8, hostedTopicListPage, hostedTopicMemberPage, isErrorCode,
   memoryGuards, placementOfferState, placementProposal, placementTopic, planTopicRegroup, readUnfiledCursor, titleKey, topicRegroupSnapshot, unfiledDigestInput, unfiledPage, uniqueIds,
-  validHostedTopicId,
+  parseTitleCardSources, uniqueTitleCardSources, validHostedTopicId,
 } from "@cairn-ink/core";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { MAX_ISLANDS } from "../../core/src/topics/regroup-plan.mjs";
@@ -15,7 +15,7 @@ import { dropMemoryPlacement } from "./unit-of-work.mjs";
 import { snapshotArray, validateCardId, validateLimit, validateMemoryId, validateTime, writeNamespace } from "./validation.mjs";
 
 /** @import {NewPlacementTopic, PlacementProposal} from "@cairn-ink/core" */
-/** @import {CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, Scope, StoredDocumentCardRecord, Topic, TopicCardPlacementGuard, TopicPage, TopicRegroupProposal, TopicRegroupSnapshot, TopicStore, Tx} from "@cairn-ink/core/ports" */
+/** @import {CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, Scope, StoredDocumentCardRecord, Topic, TopicCardPlacementGuard, TopicPage, BoundTopicRegroupProposal, TopicRegroupSnapshot, TopicStore, Tx} from "@cairn-ink/core/ports" */
 /** @import {DocumentCardMemoryState} from "@cairn-ink/core/routing" */
 /** @import {State} from "./unit-of-work.mjs" */
 /** @import {CardOutcome, Failure, Outcome, StoredTopic, TopicState} from "./topics.d.mts" */
@@ -48,6 +48,26 @@ function visibility(state, scope, matchFacts) {
       return { id, level, title: visible ? title : null, parentIds: [...parentIds] };
     },
   };
+}
+
+/** Certify a pre-change state before it can accept title writes.
+ * @param {State["topics"]} topics
+ */
+export function certifyLegacyTopicTitles(topics) {
+  for (const scope of topics.values()) {
+    for (const topic of scope.topics.values()) {
+      topic.cardSources = [];
+      delete topic.cardSourcesRetired;
+    }
+  }
+  return topics;
+}
+
+/** @param {State} state @param {Scope["namespace"]} namespace @param {string} cardId */
+export function retireCardTitles(state, namespace, cardId) {
+  for (const topic of state.topics.get(namespace)?.topics.values() ?? []) {
+    if (parseTitleCardSources(topic.cardSources)?.some(source => source.cardId === cardId)) topic.cardSourcesRetired = true;
+  }
 }
 
 /** @param {TopicState} scoped @param {StoredTopic} topic */
@@ -230,7 +250,7 @@ function regroupModeBasis(catalog, counts, keepStoredEdges) {
 }
 
 /** @param {TopicRegroupSnapshot} snapshot
- * @param {import("@cairn-ink/core/ports").TopicRegroupProposal} proposal @param {() => string} newId
+ * @param {BoundTopicRegroupProposal} proposal @param {() => string} newId
  * @param {Set<string>} protectedIslands @param {Set<string>} protectedMembers
  * @param {() => ReadonlyMap<string, string>} islandKeys
  */
@@ -311,8 +331,8 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
 
   /** @param {State} state @param {Scope["namespace"]} namespace
    * @param {Array<PlacementProposal["items"][number] | CardPlacementProposal["items"][number]>} items
-   * @param {StoredTopic["sources"]} sources */
-  function planTopics(state, namespace, items, sources) {
+   * @param {StoredTopic["sources"]} sources @param {NonNullable<StoredTopic["cardSources"]>} [cardSources] */
+  function planTopics(state, namespace, items, sources, cardSources = []) {
     const existing = state.topics.get(namespace)?.topics;
     for (const item of items) {
       const { parentIds, newL1 } = item;
@@ -336,7 +356,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
       const id = newId();
       if (typeof id !== "string" || !id || allocated.has(id)) throw new CoreError("internal_error");
       allocated.add(id);
-      return { id, level, title, parentIds, sources };
+      return { id, level, title, parentIds, sources, cardSources };
     }
     const l2s = new Map([...newL2].map(([key, plan]) => [key, create("L2", plan.title, [])]));
     const l1s = new Map([...newL1].map(([key, plan]) => [key, create("L1", plan.title, [
@@ -361,10 +381,42 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
       (check ? await check(card) : await cardVisible(tx, state, scope, card))) return card;
   }
 
-  /** @param {Tx} tx @param {State} state @param {Scope} scope */
-  function cardVisibilityForScope(tx, state, scope) {
-    return cardVisible.forScope?.(tx, state, scope) ??
+  /** @param {Tx} tx @param {State} state @param {Scope} scope @param {boolean} [originalOnly] */
+  function cardVisibilityForScope(tx, state, scope, originalOnly = false) {
+    return cardVisible.forScope?.(tx, state, scope, originalOnly) ??
       (/** @type {Parameters<typeof cardVisible>[3]} */ card => cardVisible(tx, state, scope, card));
+  }
+
+  /** @param {Tx} tx @param {State} state @param {Scope} scope @param {StoredTopic[]} rows
+   * @param {boolean} [originalOnly] */
+  async function visibleTitles(tx, state, scope, rows, originalOnly = false) {
+    const { current, topic, originalTopic } = titleReader(state, scope);
+    const projected = originalOnly ? rows.map(originalTopic) : await Promise.all(rows.map(topic));
+    /** @type {Map<string, NonNullable<StoredTopic["cardSources"]>>} */
+    const proofs = new Map();
+    /** @type {Map<string, string | undefined>} */
+    const hashes = new Map();
+    const check = flags.documentCards ? cardVisibilityForScope(tx, state, scope, originalOnly) : undefined;
+    for (const [i, row] of rows.entries()) {
+      const sources = row.cardSourcesRetired ? null : parseTitleCardSources(row.cardSources);
+      if (projected[i].title === null) continue;
+      let visible = sources !== null;
+      for (const { cardId, contentHash } of sources ?? []) {
+        if (!hashes.has(cardId)) {
+          const hash = state.documentCards.get(scope.namespace)?.get(cardId)?.card.contentHash;
+          const card = check && hash !== undefined
+            ? await visibleCardAt(tx, state, scope, cardId, hash, current, check) : undefined;
+          hashes.set(cardId, card?.contentHash);
+        }
+        if (hashes.get(cardId) !== contentHash) {
+          visible = false;
+          break;
+        }
+      }
+      if (visible && sources) proofs.set(row.id, sources);
+      else projected[i].title = null;
+    }
+    return { projected, proofs };
   }
 
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {TopicState} scoped
@@ -373,11 +425,11 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
     const { current } = visibility(state, scope, matchFacts);
     const ids = new Set();
     const disposition = protectedMembers && cardVisible.dispositionForScope?.(tx, state, scope);
+    const original = originalCards && cardVisibilityForScope(tx, state, scope, true);
     const check = disposition ? async (/** @type {Parameters<typeof cardVisible>[3]} */ card) => {
       const result = await disposition(card);
       if (result === "masked-only" || result === "unavailable") {
-        // These dispositions are returned after the original visibility check succeeds.
-        originalCards?.add(card.id);
+        if (await original?.(card)) originalCards?.add(card.id);
         for (const id of scoped.cardOutcomes.get(card.id)?.memberships.keys() ?? []) protectedMembers?.add(id);
       }
       return result === "visible";
@@ -391,7 +443,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
   /** @param {Tx} tx @param {State} state @param {Scope} scope */
   async function regroupSnapshot(tx, state, scope) {
     const scoped = state.topics.get(scope.namespace);
-    const { current, source, topic, originalTopic } = titleReader(state, scope);
+    const { current, source } = titleReader(state, scope);
     const rows = [...(scoped?.topics.values() ?? [])];
     /** @type {Set<string>} */
     const protectedMembers = new Set();
@@ -421,8 +473,8 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         }
       }
     }
-    const catalog = await Promise.all(rows.map(topic));
-    const original = rows.map(originalTopic);
+    const { projected: catalog, proofs } = await visibleTitles(tx, state, scope, rows);
+    const { projected: original } = await visibleTitles(tx, state, scope, rows, true);
     /** @type {Set<string>} */
     const frozenIslands = new Set();
     let withheldTitle = false;
@@ -453,7 +505,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
       const originalBasis = regroupModeBasis(original, originalCounts, true);
       if (JSON.stringify(originalBasis) !== JSON.stringify(regroupModeBasis(visible, counts, false))) modeBasis = originalBasis;
     }
-    const snapshot = topicRegroupSnapshot(state.indexRevision, visible, counts, sources, modeBasis);
+    const snapshot = topicRegroupSnapshot(state.indexRevision, visible, counts, sources, proofs, modeBasis);
     return { snapshot, protectedIslands: frozenIslands, protectedMembers };
   }
 
@@ -479,7 +531,8 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
       const scoped = state.topics.get(namespace);
       const topic = scoped?.topics.get(topicId);
       const selection = { owner: tx.owner, namespace };
-      const { current, topic: visibleTopic } = titleReader(state, selection);
+      const { current } = view(state, tx.owner, namespace);
+      const { projected: [visibleTopic] } = await visibleTitles(tx, state, selection, topic ? [topic] : []);
       const children = scoped && topic ? memberTopics(scoped, topic) : [];
       /** @param {string} id @param {Outcome} outcome */
       const memoryVisible = (id, outcome) => current(id)?.revision === outcome.revision;
@@ -493,7 +546,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         const page = hostedTopicMemberPage(query, selection, topicId, state.indexRevision);
         const rows = visibleMembers(scoped.outcomes, children, memoryVisible, hostedNewestFirst)
           .map(({ id, updatedAtUs }) => ({ id, placedAtUs: updatedAtUs }));
-        const { id, level, title } = await visibleTopic(topic);
+        const { id, level, title } = visibleTopic;
         const { items, nextCursor } = page.seek(rows);
         const hasMembers = rows.length > 0 || (title !== null && (await cardRows()).length > 0);
         return { topic: { id, level, title: hasMembers ? title : null },
@@ -506,7 +559,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         ...cards.map(card => ({ ...card, kind: /** @type {const} */ ("card") }))];
       if (cards.length) rows.sort((a, b) => newestFirst(a, b) || compareUtf8(b.kind, a.kind));
       const result = page(rows, query, selection, "members", topicId, state.indexRevision);
-      const header = topic ? { id: topic.id, level: topic.level, title: rows.length ? (await visibleTopic(topic)).title : null } : undefined;
+      const header = topic ? { id: topic.id, level: topic.level, title: rows.length ? visibleTopic.title : null } : undefined;
       return { ...result, ...(header && { topic: header }),
         items: result.items.map(({ kind, id, updatedAtUs }) => ({ kind, id, placedAtUs: updatedAtUs })) };
     });
@@ -645,9 +698,9 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         const namespace = writeNamespace(scope);
         const state = getState();
         const { indexRevision } = state;
-        const { topic } = titleReader(state, { owner: tx.owner, namespace });
-        const topics = (await Promise.all([...(state.topics.get(namespace)?.topics.values() ?? [])].map(topic)))
-          .sort(compareCatalogTopics);
+        const { projected } = await visibleTitles(tx, state, { owner: tx.owner, namespace },
+          [...(state.topics.get(namespace)?.topics.values() ?? [])]);
+        const topics = projected.sort(compareCatalogTopics);
         const result = page(topics, query, { owner: tx.owner, namespace }, "catalog", null, indexRevision);
         return { ...result, exhausted: result.nextCursor === null, indexRevision };
       });
@@ -661,7 +714,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
     async applyRegroup(tx, scope, indexRevision, callerProposal) {
       return port.write(tx, scope, "conditional", () => {
         const namespace = writeNamespace(scope);
-        /** @type {TopicRegroupProposal} */
+        /** @type {BoundTopicRegroupProposal} */
         const proposal = structuredClone(callerProposal);
         if (!Number.isSafeInteger(indexRevision) || indexRevision < 0) throw new CoreError("invalid_input");
         return async (getState, markDirty) => {
@@ -690,7 +743,9 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
             names.add(name);
           }
           for (const id of deleted) scoped.topics.delete(id);
-          for (const { id, title, sources } of titles) scoped.topics.set(id, { id, level: "L2", title, parentIds: [], sources });
+          for (const { id, title, sources, cardSources } of titles) {
+            scoped.topics.set(id, { id, level: "L2", title, parentIds: [], sources, cardSources });
+          }
           for (const { id, parentIds } of assignments) {
             const topic = scoped.topics.get(id);
             if (topic) topic.parentIds = parentIds;
@@ -850,7 +905,8 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
               for (const { id: memoryId, revision } of live) sources.set(memoryId, { memoryId, revision });
             }
           }
-          const { created, topicIds } = planTopics(state, namespace, fresh, [...sources.values()]);
+          const { created, topicIds } = planTopics(state, namespace, fresh, [...sources.values()], uniqueTitleCardSources(
+            [...guards].map(([cardId, { contentHash }]) => ({ cardId, contentHash }))));
           const placed = fresh.map((item) => ({ cardId: item.cardId, topicIds: topicIds(item) }));
 
           /** @type {Map<string, CardOutcome>} */
@@ -951,23 +1007,25 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         const state = getState();
         const scoped = state.topics.get(namespace);
         const selection = { owner: tx.owner, namespace };
-        const { current, topic } = titleReader(state, selection);
+        const { current } = titleReader(state, selection);
         const seek = hosted ? hostedTopicListPage(query, selection, level ?? null, state.indexRevision) : null;
         const cards = !hosted && flags.documentCards && scoped ? await visibleFiledCards(tx, state, selection, scoped) : null;
         /** @param {string} id @param {Outcome} outcome */
         const isVisible = (id, outcome) => current(id)?.revision === outcome.revision;
         const outcomes = hosted && scoped
           ? new Map([...scoped.outcomes].filter(([id, outcome]) => isVisible(id, outcome))) : scoped?.outcomes;
+        const selected = [...(scoped?.topics.values() ?? [])].filter(row => !level || row.level === level);
+        const { projected } = await visibleTitles(tx, state, selection, selected);
+        const titles = new Map(projected.map(row => [row.id, row]));
         const rows = [];
         if (scoped && outcomes) {
-          for (const row of scoped.topics.values()) {
-            if (level && row.level !== level) continue;
+          for (const row of selected) {
             const children = memberTopics(scoped, row);
             const members = visibleMembers(outcomes, children, hosted ? () => true : isVisible,
               hosted ? hostedNewestFirst : newestFirst);
             const cardCount = cards ? visibleMembers(scoped.cardOutcomes, children, (id) => cards.has(id)).length : 0;
             if (!members.length && !cardCount) continue;
-            const header = await topic(row);
+            const header = /** @type {Topic} */ (titles.get(row.id));
             if (hosted) header.parentIds.sort(compareHostedTopicIds);
             rows.push({
               ...header, memberCount: members.length, newestMemberIds: members.slice(0, 3).map(({ id }) => id),
@@ -1007,14 +1065,19 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         const state = getState();
         const scoped = state.topics.get(namespace);
         if (!scoped) return [];
-        const { current, topic } = titleReader(state, selection);
+        const { current } = view(state, tx.owner, namespace);
         const check = cardVisibilityForScope(tx, state, selection);
+        const candidates = [...new Set(ids)].flatMap(id => {
+          const outcome = scoped.cardOutcomes.get(id);
+          return outcome ? cardTopics(scoped, outcome) : [];
+        });
+        const { projected } = await visibleTitles(tx, state, selection, [...new Set(candidates)]);
+        const titles = new Map(projected.map(({ id, title }) => [id, title]));
         const rows = [];
         for (const cardId of new Set(ids)) {
           const outcome = scoped.cardOutcomes.get(cardId);
           if (!outcome || !await visibleCardAt(tx, state, selection, cardId, outcome.contentHash, current, check)) continue;
-          const topics = await Promise.all(cardTopics(scoped, outcome).map(async stored =>
-            ({ id: stored.id, title: (await topic(stored)).title })));
+          const topics = cardTopics(scoped, outcome).map((stored) => ({ id: stored.id, title: titles.get(stored.id) ?? null }));
           rows.push({ cardId, topics });
         }
         return rows;
@@ -1066,19 +1129,23 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         const state = getState();
         const scoped = state.topics.get(namespace);
         if (!scoped) return [];
-        const { current, topic } = titleReader(state, { owner: tx.owner, namespace });
-        const rows = [];
-        for (const memoryId of new Set(ids)) {
+        const { current } = view(state, tx.owner, namespace);
+        const linked = new Set(ids.flatMap(id => [...(scoped.outcomes.get(id)?.memberships.keys() ?? [])]));
+        const candidates = [...linked].flatMap(id => {
+          const row = scoped.topics.get(id);
+          return row?.level === "L1" ? [row] : [];
+        });
+        const { projected } = await visibleTitles(tx, state, { owner: tx.owner, namespace }, candidates);
+        const titles = new Map(projected.map(({ id, title }) => [id, title]));
+        return [...new Set(ids)].flatMap((memoryId) => {
           const outcome = scoped.outcomes.get(memoryId);
-          if (!outcome || current(memoryId)?.revision !== outcome.revision) continue;
-          const topics = [];
-          for (const id of [...outcome.memberships.keys()].sort(compareUtf8)) {
+          if (!outcome || current(memoryId)?.revision !== outcome.revision) return [];
+          const topics = [...outcome.memberships.keys()].sort(compareUtf8).flatMap(id => {
             const stored = scoped.topics.get(id);
-            if (stored?.level === "L1") topics.push({ id, title: (await topic(stored)).title });
-          }
-          rows.push({ memoryId, topics });
-        }
-        return rows;
+            return stored?.level === "L1" ? [{ id, title: titles.get(id) ?? null }] : [];
+          });
+          return [{ memoryId, topics }];
+        });
       });
     },
 

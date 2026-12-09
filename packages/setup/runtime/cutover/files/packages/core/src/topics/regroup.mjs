@@ -79,10 +79,10 @@ function regroupRequest(model, snapshot, mode, candidates, allowNewIsland, nameL
     const coveredTopicIds = candidates.slice(0, size).map(({ id }) => id);
     const covered = new Map(coveredTopicIds.map((id, index) => [id, sent[index].id]));
     const protectedIds = mode === 'full' ? protectedParents(snapshot, new Set(coveredTopicIds)) : new Set();
-    const stored = Math.max(snapshot.islands.length, snapshot.modeBasis?.islands.length ?? 0);
-    const hidden = stored - snapshot.islands.length;
-    const newIslands = mode === 'join' ? Number(allowNewIsland && stored < MAX_ISLANDS) :
-      Math.max(0, MAX_ISLANDS - protectedIds.size - hidden);
+    // The request reads only the masked snapshot: an allowance from stored islands would reveal
+    // how many are hidden. Planning and validation still enforce the stored limit.
+    const newIslands = mode === 'join' ? Number(allowNewIsland && snapshot.islands.length < MAX_ISLANDS) :
+      Math.max(0, MAX_ISLANDS - protectedIds.size);
     let shown = existing;
     if (protectedIds.size >= MAX_ISLANDS) {
       // Show the same first eight protected destinations that apply accepts.

@@ -63,8 +63,8 @@ export async function repairActiveLocal(options, selection, detection, context, 
         (intent.from !== old && intent.to !== old))) throw recovery();
 
     const installed = await install(intent?.to, [old, ...(intent ? [intent.from, intent.to] : [])]);
-    if (pendingUpgrade || consent === 2) {
-      await upgradeLocalCardVectors(root, current, context, { resumeOnly: pendingUpgrade });
+    if (!intent) {
+      await upgradeLocalCardVectors(root, current, context, { resumeOnly: consent !== 2 });
       if (pendingUpgrade) await showProviderAgreementAfterUpgrade(root, current, context, requestModel);
     }
     progress.local_engine = true;
@@ -125,9 +125,9 @@ export async function repairActiveLocal(options, selection, detection, context, 
   if (repair.fence !== undefined || repair.pendingUpgrade) throw recovery();
   const choice = await chooseProviderConsent(root, result.descriptor, context, requestModel);
   if (!choice) showProviderDisclosure(context, false);
-  if (choice) await withCurrent(result.descriptor, async current => {
-    if (choice === 2) await upgradeLocalCardVectors(root, current, context);
-    await recordProviderConsent(root, current, context, choice);
+  await withCurrent(result.descriptor, async current => {
+    await upgradeLocalCardVectors(root, current, context, { resumeOnly: choice !== 2 });
+    if (choice) await recordProviderConsent(root, current, context, choice);
   });
   return finishCaptureSetup(result.capture, context);
 }

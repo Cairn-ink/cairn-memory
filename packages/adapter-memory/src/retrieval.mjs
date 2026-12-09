@@ -344,24 +344,25 @@ export function createCardVisibility(buildInput) {
     return (await dispositionForScope(tx, state, scope)(card, requireRaw)) === "visible";
   }
 
-  /** @param {Tx} tx @param {State} state @param {Scope} scope */
-  function dispositionForScope(tx, state, scope) {
+  /** @param {Tx} tx @param {State} state @param {Scope} scope @param {boolean} [originalOnly] */
+  function dispositionForScope(tx, state, scope, originalOnly = false) {
     const inputFor = tx.readOnly ? buildInput.forScope?.(tx, state, scope) : undefined;
     /** @type {ReturnType<typeof documentCardVisible.forRequest> | undefined} */
     let check;
     /** @param {CardWrite} card @param {boolean} [requireRaw] */
     return async (card, requireRaw) => {
-      const input = inputFor ? await inputFor(card, requireRaw) : await buildInput(tx, state, scope, card, requireRaw);
-      if (!input) return "original-hidden";
+      const evidence = inputFor ? await inputFor(card, requireRaw) : await buildInput(tx, state, scope, card, requireRaw);
+      if (!evidence) return "original-hidden";
+      const input = originalOnly ? { ...evidence, sourceDisposition: undefined, maskedTextKeys: undefined } : evidence;
       if (tx.readOnly) check ??= documentCardVisible.forRequest(input);
       const verdict = await (check ?? documentCardVisible)(input);
       return verdict.disposition ?? (verdict.visible ? "visible" : "original-hidden");
     };
   }
 
-  /** @param {Tx} tx @param {State} state @param {Scope} scope */
-  function forScope(tx, state, scope) {
-    const check = dispositionForScope(tx, state, scope);
+  /** @param {Tx} tx @param {State} state @param {Scope} scope @param {boolean} [originalOnly] */
+  function forScope(tx, state, scope, originalOnly = false) {
+    const check = dispositionForScope(tx, state, scope, originalOnly);
     /** @param {CardWrite} card @param {boolean} [requireRaw] */
     return async (card, requireRaw) => (await check(card, requireRaw)) === "visible";
   }

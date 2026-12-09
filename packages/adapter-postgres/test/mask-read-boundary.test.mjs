@@ -56,7 +56,7 @@ const eraseFunctions = [
   "raw-purge.mjs:prepareRawTextMatcher", "raw-purge.mjs:purgeRawText",
   "raw-import.mjs:createImportTextFilter",
 ];
-const protectedFunctions = ["erasedMemoryText", "actionTextWithheld", "preparedTextMatcher", "purgeCards"];
+const protectedFunctions = ["erasedMemoryText", "cardTextWithheld", "preparedTextMatcher", "purgeCards"];
 const maskWiring = /\b(?:maskedRead|createMaskedRawRead|createMaskedTextJudgment|createMaskedFactCheck|queueMaskCheck|cardMaskKeys|createDeferredRawVisibility|maskedClear)\b/u;
 const maskErasureWiring = new RegExp(maskWiring.source +
   "|\\b(?:maskedTextKeys|maskedForRequest|sourceDisposition|sourceDispositionFor|hasMarkedCardFacts)\\b", "u");
@@ -118,13 +118,16 @@ test("masked comparison is restricted to reads and the classified Raw callers", 
             for (const entry of bindings) exports.set(nameOf(entry.name), [file, nameOf(entry.propertyName ?? entry.name)]);
           }
         }
-        if ((kind === SyntaxKind.PropertyAssignment || kind === SyntaxKind.ShorthandPropertyAssignment) &&
+        if ((kind === SyntaxKind.PropertyAssignment || kind === SyntaxKind.ShorthandPropertyAssignment ||
+            kind === SyntaxKind.MethodDeclaration) &&
             name === "queueMaskCheck") queues.push(file);
         if (kind === SyntaxKind.CallExpression) {
           // A second argument to a Raw visibility check is where a deferral queue travels.
           const method = nameOf(node.expression.name);
-          if ((method === "visible" || method === "visibleBatch") && node.arguments.length > 1) {
-            queueArguments.push(`${file}:${caller}`);
+          const buildsQueue = calleeOf(node) === "queueSourceChecks";
+          if (buildsQueue || ((method === "visible" || method === "visibleBatch") && node.arguments.length > 1)) {
+            const queue = node.arguments[buildsQueue ? 0 : 1];
+            queueArguments.push([`${file}:${caller}`, calleeOf(node), queue && content.slice(queue.pos, queue.end).trim()]);
           }
           if (node.expression.kind === SyntaxKind.ImportKeyword && coreMasked.test(nameOf(node.arguments[0]) ?? "")) {
             assert.equal(file, judgment);
@@ -173,7 +176,12 @@ test("masked comparison is restricted to reads and the classified Raw callers", 
       assert.deepEqual(imported.map(({ file, caller }) => `${file}:${caller}`).sort(), expected, factory);
     }
     assert.deepEqual(queues, [cardVisibility]);
-    assert.deepEqual(queueArguments, [`${cardVisibility}:sourceVerdict`, `${cardVisibility}:sourceVerdict`]);
+    assert.deepEqual(queueArguments, [
+      [`${cardVisibility}:primeSources`, "visible", "queueSourceChecks(checks)"],
+      [`${cardVisibility}:primeSources`, "queueSourceChecks", "checks"],
+      [`${cardVisibility}:primeSources`, "queueSourceChecks", "checks"],
+      [`${cardVisibility}:primeSources`, "visible", "queue"],
+    ]);
 
     // Entry importers: resolve every import and re-export binding to its source.
     for (const [entry, allowed] of Object.entries(entryImporters)) {
@@ -214,40 +222,110 @@ test("masked comparison is restricted to reads and the classified Raw callers", 
     assert.deepEqual(modeParam.name.elements.map(element => nameOf(element.name)), ["masked", "deferrable"]);
     assert.deepEqual(rawInvocations, ["captureSources"]);
 
-    // A queue allocated by the card source reader is consumed on every exit that is not a definite original hide.
-    const sourceVerdict = functions.get(`${cardVisibility}:sourceVerdict`);
-    const allocation = [];
-    const exits = [];
-    (function walk(node) {
-      if (node !== sourceVerdict && (node.kind === SyntaxKind.FunctionDeclaration ||
-          node.kind === SyntaxKind.ArrowFunction || node.kind === SyntaxKind.FunctionExpression)) return;
-      if (node.kind === SyntaxKind.VariableDeclaration && node.initializer?.kind === SyntaxKind.ArrayLiteralExpression) {
-        allocation.push({ name: nameOf(node.name), pos: node.pos });
-      }
-      if (node.kind === SyntaxKind.ReturnStatement) exits.push(node);
-      node.forEachChild(walk);
-    })(sourceVerdict);
-    const queueOwner = sources.get(cardVisibility).slice(sourceVerdict.pos, sourceVerdict.end);
-    const [queued] = allocation.filter(({ name }) => new RegExp(`${name}\\.push\\(`, "u").test(queueOwner));
-    assert.ok(queued, "the card source reader allocates its queued checks");
-    for (const exit of exits.filter(exit => exit.pos > queued.pos)) {
-      const text = exit.expression ? sources.get(cardVisibility).slice(exit.expression.pos, exit.expression.end).trim() : "";
-      assert.ok(exit.expression?.kind === SyntaxKind.TrueKeyword || new RegExp(`\\b${queued.name}\\b`, "u").test(text),
-        `sourceVerdict drops its queued checks at: return ${text}`);
-    }
+    const textOf = (content, node) => node && content.slice(node.pos, node.end).trim();
+    const declaration = (block, name) => block.statements.flatMap(node => node.declarationList?.declarations ?? [])
+      .find(node => nameOf(node.name) === name);
     const cardSource = sources.get(cardVisibility);
+    const sourceText = node => textOf(cardSource, node);
+    const queue = functions.get(`${cardVisibility}:queueSourceChecks`);
+    assert.match(sourceText(queue), /checks\.push\(\(\) => result \?\?= check\(\)\);/u);
+
+    // Each source address keeps its original and correction checks unless original evidence blocks it.
+    const primeSources = functions.get(`${cardVisibility}:primeSources`);
+    const sourceBatch = primeSources.body.statements.find(node => node.kind === SyntaxKind.IfStatement &&
+      sourceText(node.expression) === "visibility && captureProofs && segments.size").thenStatement;
+    const sourceLoops = sourceBatch.statements.filter(node => node.kind === SyntaxKind.ForOfStatement);
+    assert.deepEqual(sourceLoops.map(node => sourceText(node.expression)), ["segments", "candidates", "candidates.keys()"]);
+    const [segmentLoop, candidateLoop, verdictLoop] = sourceLoops;
+    assert.equal(sourceText(declaration(sourceBatch, "blocked").initializer), "new Set(candidates.keys())");
+    const perSegment = segmentLoop.statement;
+    const perAddress = candidateLoop.statement;
+    assert.equal(sourceText(declaration(perSegment, "checks").initializer), "[]");
+    assert.equal(sourceText(declaration(perSegment, "allowed").initializer), "await visibility.visible(segment, queueSourceChecks(checks))");
+    const rememberChecks = perSegment.statements.find(node => node.kind === SyntaxKind.IfStatement);
+    assert.equal(sourceText(rememberChecks), "if (allowed) visible.set(id, checks);");
+    const originalChecks = declaration(perAddress, "checks").initializer;
+    assert.equal(sourceText(originalChecks.expression), "rows.flatMap");
+    assert.equal(sourceText(originalChecks.arguments[0].body), "visible.get(row.id) ?? []");
+    assert.equal(sourceText(declaration(perAddress, "queue").initializer), "queueSourceChecks(checks)");
+    assert.match(sourceText(declaration(perAddress, "corrections").initializer),
+      /return visibleRawCorrection\(original, history, segment => visibility\.visible\(segment, queue\)\);/u);
+    assert.match(sourceText(perAddress), /blocked\.delete\(key\);\s*if \(checks\.length\) maskChecks\.set\(key, checks\);/u,
+      "keep the original and correction checks for each allowed address");
+    assert.match(sourceText(sourceBatch), /for \(const \{ key \} of forgotten\) blocked\.add\(key\);/u);
+    assert.deepEqual(verdictLoop.statement.statements.map(sourceText), [
+      "verdicts.set(key, Promise.resolve(blocked.has(key) ? true : maskChecks.get(key) ?? false));",
+    ], "each address keeps its queued check unless the original evidence blocks it");
+    const sourceExits = [];
+    (function walk(node, parent) {
+      if (node.kind === SyntaxKind.FunctionDeclaration || node.kind === SyntaxKind.ArrowFunction ||
+          node.kind === SyntaxKind.FunctionExpression) return;
+      if ([SyntaxKind.ReturnStatement, SyntaxKind.BreakStatement, SyntaxKind.ContinueStatement].includes(node.kind)) {
+        const condition = sourceText(parent.expression)?.replace(/\/\*\*[^*]*\*\/\s*/gu, "");
+        sourceExits.push([node.kind, condition]);
+      }
+      node.forEachChild(child => walk(child, node));
+    })(sourceBatch);
+    assert.deepEqual(sourceExits, [
+      [SyntaxKind.ContinueStatement, "rows.some((row) => !visible.has(row.id))"],
+      [SyntaxKind.ContinueStatement, "corrections.some(result => !result)"],
+      [SyntaxKind.ContinueStatement, "proofs.some(proof => !proof)"],
+    ], "only original evidence failures can skip an address after queues are allocated");
+    const sourceEvidence = functions.get(`${cardVisibility}:sourceEvidence`);
+    assert.match(sourceText(sourceEvidence),
+      /action \? actionSourceVerdict\(source\) : primeSources\(\[source\]\)\.then\(async \(\) =>\s*await verdicts\.get\(key\) \?\? null\)/u);
     assert.match(cardSource, /const sourceDisposition = sourceWithheld === true \? undefined : sourceDispositionFor\(verdicts\);/u);
     assert.match(cardSource, /sourceWithheld === null && original\.reason === "uncertain" \? await source\?\.\(\) : undefined/u);
+
     const fileable = functions.get("document-cards.mjs:readFileableCards");
     const cardStore = sources.get("document-cards.mjs");
-    const checks = fileable.body.statements.find(node => node.kind === SyntaxKind.ForOfStatement).statement.statements;
-    const checkIndex = checks.findIndex(node => cardStore.slice(node.pos, node.end).includes("await reader.check(input)"));
-    assert.ok(checkIndex > 0);
-    const earlyExits = checks.slice(0, checkIndex).filter(node => node.kind === SyntaxKind.IfStatement);
-    assert.deepEqual(earlyExits.map(node => cardStore.slice(node.expression.pos, node.expression.end).trim()), [
-      "!card",
-      "!input || documentCardStaleness({ card, memoryStates: input.memoryStates })",
-    ], "fileability must pass unresolved evidence to the masked check");
+    const cardText = node => textOf(cardStore, node);
+    const cards = declaration(fileable.body, "cards").initializer;
+    assert.equal(cardText(cards.expression), "[...rows.values()].flatMap");
+    assert.deepEqual(cards.arguments[0].body.statements.map(cardText), [
+      "const card = !hidden(row) && readCard(row, owner);",
+      "return card ? [card] : [];",
+    ]);
+    const batchLoop = fileable.body.statements.find(node => node.kind === SyntaxKind.ForStatement);
+    assert.deepEqual([batchLoop.initializer, batchLoop.condition, batchLoop.incrementor].map(cardText),
+      ["let offset = 0", "offset < cards.length", "offset += 128"]);
+    const batchBody = batchLoop.statement;
+    assert.equal(batchBody.statements.length, 3);
+    assert.equal(cardText(declaration(batchBody, "batch").initializer), "cards.slice(offset, offset + 128)");
+    const review = declaration(batchBody, "reviewed").initializer;
+    assert.equal(review.kind, SyntaxKind.AwaitExpression);
+    const parallel = review.expression;
+    assert.equal(cardText(parallel.expression), "Promise.all");
+    assert.equal(parallel.arguments.length, 1);
+    const map = parallel.arguments[0];
+    assert.equal(cardText(map.expression), "batch.map");
+    assert.equal(map.arguments.length, 1);
+    const callback = map.arguments[0];
+    assert.deepEqual(callback.parameters.map(node => nameOf(node.name)), ["card"]);
+    const checks = callback.body.statements;
+    assert.equal(checks.length, 6, "fileability review must check every eligible input");
+    const [evidence, input, stale, checked, transient, delivered] = checks;
+    assert.equal(cardText(evidence.declarationList.declarations[0].initializer), "reader.input(card, false)");
+    assert.equal(cardText(input), "const input = await (options?.throwOnError ? evidence : evidence.catch(() => null));");
+    assert.equal(cardText(stale), "if (!input || documentCardStaleness({ card, memoryStates: input.memoryStates })) return null;",
+      "fileability must pass unresolved evidence to the masked check");
+    assert.equal(cardText(checked), "const verdict = await reader.checkFileable(input);", "each eligible card needs its own verdict");
+    assert.equal(cardText(transient.expression),
+      '"disposition" in verdict && (verdict.disposition === "masked-only" || verdict.disposition === "unavailable")');
+    assert.equal(cardText(delivered), "return verdict.visible ? input : null;", "masked-only and unavailable verdicts cannot be filed");
+    const publish = batchBody.statements[2];
+    assert.equal(publish.kind, SyntaxKind.ForOfStatement);
+    assert.equal(cardText(publish.initializer), "const [i, input]");
+    assert.equal(cardText(publish.expression), "reviewed.entries()");
+    assert.deepEqual(publish.statement.statements.slice(0, 3).map(cardText), [
+      "if (!input) continue;",
+      "const { id, contentHash, sourceMemories } = batch[i];",
+      "hashes.set(id, contentHash);",
+    ], "the batch can publish only a card with a visible verdict");
+    const fileabilityReader = functions.get(`${cardVisibility}:checkFileable`);
+    const shortcut = fileabilityReader.body.statements.find(node => node.kind === SyntaxKind.IfStatement);
+    assert.match(sourceText(shortcut.expression), /sourceWithheld === false && !evidence\.sourceDisposition && !evidence\.maskedTextKeys/u);
+    assert.equal(sourceText(fileabilityReader.body.statements.at(-1)), "return check(evidence);");
     assert.match(cardStore.slice(fileable.pos, fileable.end), /const evidence = reader\.input\(card, false\);/u);
     assert.equal([...sources.get(hostHooks).matchAll(/\braw\s*\(/gu)].length, rawInvocations.length);
 
