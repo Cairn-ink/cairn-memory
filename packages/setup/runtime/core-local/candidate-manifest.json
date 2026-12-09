@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-4b83850aa728cd0bc20810307d0e49071cd5bac9a27ecf7e890fc11ad19c41ea",
+  "engineId": "core-local-v1-5101e7d201186cebe816b3016317370b372dbd4a380963387549077e633dc359",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3019604,
-    "sha256": "1d48e3d6ae3c5a1f443983a447ddf067923f43e8f73a1ee586c79402adb58764"
+    "bytes": 3020696,
+    "sha256": "a11f47a6516a026ba3945c1728342f0c5c2362434a88ff76c7143e9034c0fe0e"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -44,7 +44,7 @@
     "integrations/codex/source.mjs": "6bf982b4227d6a7834c02faa74690340c72b269ccf1e9a1242358135de37b580",
     "licenses/tiktoken-LICENSE": "1432b164b5be63a7fe11b89a5b5ca87a26153d0db1d6855cd89ef27c728f433b",
     "package.json": "499bcbe370b0627500482aa05754637531a7ef56b94f2bf06212d8df5e8e0399",
-    "packages/adapter-sqlite/src/adapter.mjs": "969d3b2b45f3f971ce12ec3a2490d33ae6a16f7b7e5d3c1583d12915b23f0701",
+    "packages/adapter-sqlite/src/adapter.mjs": "97d5a41ff143ff9c2084442070026e80bb59d65f0d8b9f0137d679fbfccaa281",
     "packages/adapter-sqlite/src/capture-finish.mjs": "77a94077e2cc6957c582787d57dae9b595affe62318edcd7c63a26f33b1d66df",
     "packages/adapter-sqlite/src/capture.mjs": "6052d7e1e3c01ffae4a211f7c2e94071d35f7fa0748c615ff2f73750e8fd91f8",
     "packages/adapter-sqlite/src/context-lexical.mjs": "da0fe75ad0cfc88c5a251ef9976cd4869fff1026ec763db7ff4f97ca6c594b8c",
@@ -58,7 +58,7 @@
     "packages/adapter-sqlite/src/index-revisions.mjs": "9548268ca7747b17bf0270a525037b55e78d591a6b2083a28d3fd08d5fb24b94",
     "packages/adapter-sqlite/src/inspect.mjs": "f514d57f19df5cc88a52ef78aa491aba2b502e7daf29c21fe9c999997807b670",
     "packages/adapter-sqlite/src/memories.mjs": "7a6c643e23661e846e205cabd074b0effe363dd365eb8f25e68a6f100410d56a",
-    "packages/adapter-sqlite/src/memory-relations.mjs": "9dea2250ea462335b455cb499f6ba939e3de1ef3a5ad031ca009397a60f0f1a6",
+    "packages/adapter-sqlite/src/memory-relations.mjs": "d6bae83895c00106ac856e54d45711758f13fd13e3bcf27c84591030b1f7fada",
     "packages/adapter-sqlite/src/memory-rows.mjs": "864ae973d77183575fc0123fbfd62d857e57a247eeb23bbcdaaf87e6e70bfa9e",
     "packages/adapter-sqlite/src/migrate/capture-controls.mjs": "b25f42e3044ef9a94dbea9b833340cf095e46d90fd4fdd60d3e94ffce2856e98",
     "packages/adapter-sqlite/src/migrate/guard.mjs": "144bfa268d0ec7d12da332bfd2a75fc5369f0f6d852755c4e31f1ceaafc7e597",
@@ -170,7 +170,7 @@
     "packages/core/src/service/context-read.mjs": "4dda7745e820e1e9cf1c594a32890feb050eb835f5d0d492d0c7f774625c8820",
     "packages/core/src/service/entry.mjs": "55cecfc6216cfddc02d4157358d75a5018c4e35c1e09066c5862005d6e78b21f",
     "packages/core/src/service/find.mjs": "73fbdad92960e6ce49666deb8f2a30e0852de95bf80b37af2f0f7758202ffb71",
-    "packages/core/src/service/forget.mjs": "af925c38e365ba8e1fa17e7cd4c639575e765e8950c21ce82e42c5543dfd2675",
+    "packages/core/src/service/forget.mjs": "9a98ba2d9be226058206b03d135b83db65cdb7337bce8f02f14ef2b36d830632",
     "packages/core/src/service/import.mjs": "19cd49e44821c095e612f5897b14503806abb34cb2b4e9053c6504bdb81c3c2f",
     "packages/core/src/service/index.mjs": "8ec4190b3af9b9bd5326d451b4958096c1f754162121cbef40837116d1636d94",
     "packages/core/src/service/inspect-cursor.mjs": "48eb7c4b2e261606d522b10b7fea98b3ed21de0c97ef8485d3a7db9d0403b19c",
@@ -185,7 +185,7 @@
     "packages/core/src/service/signed-read-token.mjs": "33f3085097ffec7aa2795bef53fab2531e299da70980ff6f68fff65d61dcc075",
     "packages/core/src/service/undo-import.mjs": "07712cebd0987f85187d719478c2039ecfd68f21b9c4c07eef185e287bb91e83",
     "packages/core/src/service/write-lock-retry.mjs": "e5ef2337a8d6c4fdcd02f0f3110d5d63d55a4393014f9e6ee8c8a3c851f7e1e7",
-    "packages/core/src/service/writes.mjs": "9054d0b73cc923f5e876b027fd9be41485f04142bef7f546f575eeb5f9d4487f",
+    "packages/core/src/service/writes.mjs": "d6d606b0af0b817dbe505680126e9dbed2fddd11071c0d083c76b2fe053fae28",
     "packages/core/src/suppression-fact.mjs": "f2948acc5dd7915b029a5a541fcbc94edde97b666a3c8c700a970c9bf8d27254",
     "packages/core/src/topics/batch.mjs": "2c76cb5ad0c30ff0e4c106412188d3aeb4a3352f344519005be9a80eea9ecafa",
     "packages/core/src/topics/cards.mjs": "381274c4a19903272fa9d485ea091f6c4a4e4f7707be7a14025b06c5bb585136",
