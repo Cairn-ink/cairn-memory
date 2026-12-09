@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { regroupTopics } from "../../core/src/index.mjs";
 import { coreDigest, coreFingerprintLabels, sha256Hex, userFingerprintKey } from "../../core/src/privacy/fingerprint.mjs";
 import { factIncarnationBody } from "../../core/src/suppression-fact.mjs";
+import { bindTopicRegroupProposal } from "../../core/src/topics/regroup-plan.mjs";
 import {
   createPostgresMemoryStore, createPostgresRawPorts, createPostgresRawReads, createPostgresSuppressionStore,
   createPostgresTopicStore, createPostgresUnitOfWork,
@@ -157,10 +158,10 @@ async function regroupFixture(pool, source, owner) {
   ].map(async table => [table, (await pool.query(
     `SELECT to_jsonb(t) AS row, t.xmin::text AS xmin, t.ctid::text AS ctid FROM ${table} t
       WHERE user_id = $1 ORDER BY to_jsonb(t)::text`, [owner])).rows])));
-  const apply = async (changes = proposal) => {
-    const { indexRevision } = await snapshot();
-    return write(tx => placement.applyRegroup(tx, scope, indexRevision, changes));
-  };
+  const apply = (changes = proposal) => write(async tx => {
+    const observed = await placement.regroupSnapshot(tx, scope);
+    return placement.applyRegroup(tx, scope, observed.indexRevision, bindTopicRegroupProposal(observed, changes));
+  });
   return { i, j, t1, t2, t3, m1, proposal, forget, snapshot, rows, apply, uow, scope, placement, memories,
     openPlacement: () => createPostgresTopicStore(options) };
 }

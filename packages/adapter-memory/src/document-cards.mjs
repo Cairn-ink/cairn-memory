@@ -3,7 +3,7 @@ import { collectCardEmbeddingBacklog, createTextWithholding, DOCUMENT_CARD_SEARC
   usableCardEmbedding, validateCardEmbeddingTarget } from "@cairn-ink/core/routing";
 import { hasReplacedCitation, memoryCorrectionEvidence } from "./privacy.mjs";
 import { createCardVisibility, hasMaskedCardFacts } from "./retrieval.mjs";
-import { dropCardMemberships, dropCardPlacement } from "./topics.mjs";
+import { dropCardMemberships, dropCardPlacement, retireCardTitles } from "./topics.mjs";
 import { recordCardWrite } from "./unit-of-work.mjs";
 import { copyScope, readEmbedding, snapshotArray, validateCardId, validateTime, writeNamespace, writeTime } from "./validation.mjs";
 
@@ -119,6 +119,7 @@ function hideMatching(state, namespace, match, reason, { purge = false, retainTe
         dropCardMemberships(state, namespace, id);
       }
       if (purge) {
+        retireCardTitles(state, namespace, id);
         entry.hiddenReason = reason;
         delete entry.hiddenCard;
       } else if (retainText) {

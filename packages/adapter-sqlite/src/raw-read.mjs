@@ -164,10 +164,10 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
           summary.messageCount++;
           summary.byteCount += encodeText.encode(message.content).length;
           if (!summary.hidden) continue;
-          const deferred = pending.get(summary);
+          const waiting = pending.get(summary);
           // A writable transaction can change its own facts during masking.
-          if (deferred && tx.readOnly) {
-            deferred.rows.push(row);
+          if (waiting && tx.readOnly) {
+            waiting.rows.push(row);
             continue;
           }
           const candidate = visible(row);
@@ -175,7 +175,7 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
             summary.hidden = false;
             pending.delete(summary);
           } else if (candidate) {
-            if (deferred) deferred.checks.push(candidate);
+            if (waiting) waiting.checks.push(candidate);
             else pending.set(summary, { checks: [candidate], rows: [] });
           }
         }

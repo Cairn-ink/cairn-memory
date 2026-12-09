@@ -3,9 +3,9 @@ import { createHash, createHmac } from "node:crypto";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { serveStdio } from "../../../packaging/core-local/host.mjs";
-import { createMemoryAdapter } from "../../adapter-memory/src/index.mjs";
-import { createMemoryService } from "../src/service/index.mjs";
-import { snapshotReader } from "../src/privacy/withholds.mjs";
+import { createMemoryAdapter } from "../src/index.mjs";
+import { createMemoryService } from "../../core/src/service/index.mjs";
+import { snapshotReader } from "../../core/src/privacy/withholds.mjs";
 
 const owner = "fixture";
 const scope = { owner, namespace: "personal\0" };

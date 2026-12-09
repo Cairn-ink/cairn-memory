@@ -5,6 +5,7 @@ import { coreFingerprintLabels, fingerprintMemoryPassages, fingerprintUnkeyedMem
 import { legacyPassageMatcher } from "./legacy-passages.mjs";
 import { anchorPlanBinding, hasMaskEvidence, interiorMaskGrams, maskedAnchorFloor, rawAnchorGrams,
   rememberAnchorPlan } from "./mask-evidence.mjs";
+import { rememberMaskSpellings } from "./mask-spelling-memo.mjs";
 import { PRIVACY_REDACTION_VERSIONS } from "./redact.mjs";
 import { KEYLESS_MASK_WORK_UNITS, maskedComparisonTexts, prepareCoreText } from "./text.mjs";
 
@@ -596,17 +597,19 @@ function withoutMaskInteriors(interior, keyId, shingles) {
 
 /** @param {readonly TextFact[]} facts @param {Map<string, Set<string>>} interior */
 function maskedPassageComparison(facts, interior) {
-  const compare = preparePassageWithholding(facts.map(fact => {
+  const comparable = facts.map(fact => {
     const { exactAnchors: _exactAnchors, ...text } = fact.text;
     return { ...fact, text: { ...text, shingles: withoutMaskInteriors(interior, text.keyId, text.shingles) } };
-  }));
-  return (/** @type {readonly PassageFingerprint[]} */ passages) => compare(passages.map(passage => ({
+  });
+  const compare = preparePassageWithholding(comparable);
+  const masked = (/** @type {readonly PassageFingerprint[]} */ passages) => compare(passages.map(passage => ({
     ...passage,
     shingles: withoutMaskInteriors(interior, passage.keyId, passage.shingles) ?? null,
     retainedShingles: passage.retainedShingles?.map(({ keyId, shingles }) => ({
       keyId, shingles: withoutMaskInteriors(interior, keyId, [...shingles]) ?? [],
     })),
   })));
+  return { masked, exactOnly: comparable.every(fact => fact.mode === "exact") };
 }
 
 /**
@@ -617,7 +620,7 @@ function maskedPassageComparison(facts, interior) {
 export async function prepareMaskedPassageWithholding(facts, key, digesters) {
   const marked = facts.filter(hasMaskEvidence);
   if (marked.length === 0) return () => /** @type {const} */ (false);
-  return maskedPassageComparison(marked, await maskedInteriorMacs(marked, key, digesters));
+  return maskedPassageComparison(marked, await maskedInteriorMacs(marked, key, digesters)).masked;
 }
 
 /** @param {TextFact} fact @param {string} keyId @param {ReadonlySet<string>} interior */
@@ -654,7 +657,7 @@ export async function prepareMaskedTextRead(scope, textFacts, loadKeys, options)
 }
 
 /** @type {typeof prepareMaskedTextRead} */
-async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrigins = false, legacyPassages = true } = {}) {
+async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrigins = false, legacyPassages = true, shareSpellings = false } = {}) {
   /** @param {TextFact} fact */
   const eligible = fact => fact.kind === "text" && (allOrigins || fact.origin === "forget") && hasMaskEvidence(fact);
   const marked = textFacts.filter(eligible);
@@ -672,11 +675,15 @@ async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrig
   const canFilter = fingerprintKey && filters.some(filter => filter !== undefined);
   const binding = canFilter ? bindPreparedFacts(scope, textFacts, marked, eligible) : undefined;
 
+  /** @typedef {Map<string, { whole: Set<string>, variants: string[] | null }>} ComparisonSpellings */
+  const workLimit = fingerprintKey ? undefined : KEYLESS_MASK_WORK_UNITS;
+
   /** @param {readonly string[]} texts @param {readonly string[]} legacyTexts
+   * @param {ComparisonSpellings} spellings
    * @param {ReadonlySet<string>} [boundInputs] @param {Set<number>} [skips]
    * @returns {Promise<MaskedReadOutcome>}
    */
-  async function compare(texts, legacyTexts, boundInputs, skips) {
+  async function compare(texts, legacyTexts, spellings, boundInputs, skips) {
     let comparedFacts = marked;
     if (fingerprintKey && canFilter) {
       // Use the complete Raw spelling as the window for every run. This
@@ -704,23 +711,22 @@ async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrig
     if (comparedFacts.length === 0) return "clear";
 
     const legacyMatch = legacyPassages ? legacyPassageMatcher(scope, comparedFacts, { failClosed: false }) : undefined;
-    const comparePassages = maskedPassageComparison(comparedFacts, interior);
-    /** @type {Map<string, { whole: Set<string>, variants: string[] | null }>} */
-    const spellings = new Map();
+    const { masked: comparePassages, exactOnly } = maskedPassageComparison(comparedFacts, interior);
     /** @param {string} text */
     function masked(text) {
       const cached = spellings.get(text);
       if (cached) return cached;
       /** @type {Set<string>} */
       const whole = new Set();
-      const result = { whole, variants: maskedComparisonTexts(text, whole, fingerprintKey ? undefined : KEYLESS_MASK_WORK_UNITS) };
+      const result = { whole, variants: maskedComparisonTexts(text, whole, workLimit) };
       spellings.set(text, result);
       return result;
     }
     /** @param {Iterable<string>} inputs */
     async function compareSpellings(inputs) {
       const passages = await Promise.all(Array.from(inputs, text =>
-        fingerprintMemoryPassages(text, prepareCoreText(text), fingerprintKey, undefined, digesters, { requireRetainedEvidence: true })));
+        fingerprintMemoryPassages(text, prepareCoreText(text), fingerprintKey, undefined, digesters,
+          { requireRetainedEvidence: true, exactOnly })));
       return comparePassages(passages.flat());
     }
     if (legacyMatch) for (const text of legacyTexts) {
@@ -742,10 +748,14 @@ async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrig
     try {
       const inputs = withPlan && binding !== undefined ? new Set([...texts, ...legacyTexts]) : undefined;
       const skips = inputs && new Set();
-      const outcome = await compare(texts, legacyTexts, inputs, skips);
+      /** @type {ComparisonSpellings} */
+      const spellings = new Map();
+      const outcome = await compare(texts, legacyTexts, spellings, inputs, skips);
       const plan = inputs && binding !== undefined && fingerprintKey && skips?.size && binding === anchorPlanBinding(scope, textFacts)
         ? rememberAnchorPlan(binding, fingerprintKey, inputs, skips) : undefined;
-      return { outcome, plan };
+      const memo = shareSpellings && outcome === "clear" && spellings.size ?
+        rememberMaskSpellings(spellings, workLimit) : undefined;
+      return { outcome, plan, ...(memo && { memo }) };
     } catch {
       return { outcome: "unavailable", plan: undefined };
     }

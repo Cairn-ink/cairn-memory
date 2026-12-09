@@ -152,9 +152,10 @@ function supersession(db, scope, policy, project, stored, current, visible) {
 }
 
 /** @param {Port} port @param {SessionHasher} hashSession @param {ReceiptReadSafety} receiptReadSafety
- * @param {PlacementVisibility} visibility @param {Readonly<Record<string, boolean>>} flags @returns {InspectStore}
+ * @param {PlacementVisibility} visibility @param {Readonly<Record<string, boolean>>} flags @param {boolean} [legacyInspectPlacements]
+ * @param {ReturnType<typeof import("./document-card-visibility.mjs").createCardVisibility>} [cardVisibility] @returns {InspectStore}
  */
-export function createInspectStore(port, hashSession, receiptReadSafety, visibility, flags, legacyInspectPlacements = false) {
+export function createInspectStore(port, hashSession, receiptReadSafety, visibility, flags, legacyInspectPlacements = false, cardVisibility) {
   return {
     async identity(tx) {
       return port(tx, tx.owner, {}, db => {
@@ -195,7 +196,7 @@ export function createInspectStore(port, hashSession, receiptReadSafety, visibil
     },
 
     async item(tx, callerScope, memoryId, { limit, after, expectedEpoch, includeQualification }) {
-      return readMaskedProjection(maskedRead => port(tx, callerScope.owner, {}, db => {
+      const result = await readMaskedProjection(maskedRead => port(tx, callerScope.owner, {}, db => {
         const scope = { owner: tx.owner, namespace: callerScope.namespace };
         const epoch = readEpoch(db, scope, expectedEpoch);
         const policy = scopedSuppression(db, scope, hashSession);
@@ -225,12 +226,13 @@ export function createInspectStore(port, hashSession, receiptReadSafety, visibil
         const linkVisible = flags.supersession && entry.row.historical && visible?.(memoryId);
         const link = linkVisible ? storedSupersession(db, scope, memoryId) : undefined;
         const legacyLink = !flags.supersession || linkVisible ? stored?.supersession : undefined;
+        const topicDetails = legacyInspectPlacements && visible
+          ? inspectTopics(db, scope, visible, placed ?? [], cardVisibility) : undefined;
         return {
-          epoch, nextAnchor,
+          epoch, nextAnchor, topicDetails,
           item: {
             memory, receipts: rows.slice(0, limit).map(({ receipt }) => receipt),
-            placements: legacyInspectPlacements && visible
-              ? inspectTopics(db, scope, visible, placed ?? []) : (placed ?? []).map(id => ({ id })),
+            placements: (placed ?? []).map(id => ({ id })),
             conflicts: conflicts.map(edge => ({ ...edge })),
             ...(includeQualification && { qualification: qualification &&
               anchorsVisible(db, scope, memoryId, project, qualification.anchors) ? qualification : null }),
@@ -240,6 +242,9 @@ export function createInspectStore(port, hashSession, receiptReadSafety, visibil
           },
         };
       }));
+      const { topicDetails, ...page } = result;
+      if (page.item && topicDetails) page.item.placements = await topicDetails();
+      return page;
     },
   };
 }

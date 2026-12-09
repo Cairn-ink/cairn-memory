@@ -156,7 +156,7 @@ async function assertCutover(t, version, { published = false, keyed = false } = 
   const installed = claude(f);
   assert.match(installed.args[0], /\/core-local-v1-/u);
   assert.notDeepEqual(installed, legacy);
-  assert.equal(schemaVersion(installed.args[2]), 10);
+  assert.equal(schemaVersion(installed.args[2]), 11);
   assert.ok(clientCall(f, 'read_memory_context', { query: 'zircon', types: ['memory'], intent: 'current',
     semantic: false }).includes(phrase));
   if (keyed) {

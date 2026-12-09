@@ -46,6 +46,8 @@ for (const [name, sourceRef, sourceFact] of cases) {
 
     await pool.query("INSERT INTO topics (user_id, id, level, title, title_key) VALUES ($1, 'child', 1, $2, lower($2))",
       [owner, title]);
+    await pool.query(`INSERT INTO topic_title_card_provenance (user_id, topic_id, card_sources)
+      VALUES ($1, 'child', '[]'::jsonb) ON CONFLICT (user_id, topic_id) DO UPDATE SET card_sources = EXCLUDED.card_sources`, [owner]);
     await seed("title-source", { hidden: true, member: true, placedAt: 3 });
     await pool.query(`INSERT INTO topic_title_sources (user_id, topic_id, memory_id, memory_revision)
       VALUES ($1, 'child', 'title-source', 1)`, [owner]);

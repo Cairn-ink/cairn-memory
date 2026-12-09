@@ -32,14 +32,14 @@ export function maskedTextReader(scope, facts, allPassageOrigins = false) {
   return async content => {
     try {
       const text = await (reader ??= readTimeMaskedTextWithholding(scope, textFacts, keyless,
-        { allOrigins: true, legacyPassages: false }));
+        { allOrigins: true, legacyPassages: false, shareSpellings: true }));
       const texts = [content];
-      const { outcome, plan } = await text.detailed(texts);
+      const { outcome, plan, memo } = await text.detailed(texts);
       if (outcome !== "clear") return outcome;
       const passage = plan
         ? readTimeMaskedPassageWithholding(scope, textFacts, { fingerprintKey: null, plan, allOrigins: allPassageOrigins })
         : (keylessPassage ??= readTimeMaskedPassageWithholding(scope, textFacts, { allOrigins: allPassageOrigins }));
-      return passage.detailed(texts);
+      return passage.detailed(texts, memo);
     } catch {
       return "unavailable";
     }

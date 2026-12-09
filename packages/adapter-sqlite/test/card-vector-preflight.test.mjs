@@ -21,7 +21,7 @@ async function fixture(t, { v9 = false } = {}) {
     const initial = await openStorage(path);
     await initial.close();
     const raw = new DatabaseSync(path);
-    try { raw.exec('DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9'); }
+    try { raw.exec('DROP TRIGGER cairn_retire_card_titles; DROP TABLE cairn_topic_title_card_provenance; DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9'); }
     finally { raw.close(); }
   }
   let now = 0;
