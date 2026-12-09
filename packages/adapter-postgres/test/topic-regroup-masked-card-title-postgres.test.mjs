@@ -128,7 +128,9 @@ test("Postgres full regroup preserves stored card titles hidden only by masking"
         assert.deepEqual(await f.cardVerdict(), lane === "masked"
           ? [true, false, "source_withheld", "masked-only"]
           : [false, false, "source_withheld", "original-hidden"]);
-        assert.deepEqual(await f.readIsland(), { ...originalIsland, title: null, titleSources: [], cardSources: [] });
+        // A title hidden only by masking freezes the island out of the shown snapshot.
+        assert.deepEqual(await f.readIsland(), lane === "masked"
+          ? undefined : { ...originalIsland, title: null, titleSources: [], cardSources: [] });
       }
       const before = await f.islandRows();
       for (const [table, rows] of Object.entries(before)) assert.equal(rows.length, 1, table);
@@ -144,11 +146,16 @@ test("Postgres full regroup preserves stored card titles hidden only by masking"
             assert.equal(stage, "regroup");
             assert.ok(request.schema.properties.islands, "the request must be for full regroup");
             const { input } = request;
-            const child = input.topics.find(({ title }) => title === childTitle).id;
+            const child = input.topics.find(({ title }) => title === childTitle)?.id;
             const extra = input.topics.find(({ title }) => title === extraTitle).id;
-            const target = input.islands.find(({ topicIds }) => topicIds.includes(child));
-            assert.equal(target.title, lane === "clear" ? cardTitle : null);
-            assert.equal(target.protected, undefined, "the ordinary planner must be able to drop the island");
+            const target = input.islands.find(({ id }) => id === originalIsland.id);
+            if (lane === "masked") {
+              assert.deepEqual([child, target], [undefined, undefined], "the frozen island and its child stay out of the request");
+            } else {
+              assert.ok(target.topicIds.includes(child));
+              assert.equal(target.title, lane === "clear" ? cardTitle : null);
+              assert.equal(target.protected, undefined, "the ordinary planner must be able to drop the island");
+            }
             if (lane !== "clear") {
               const serialized = JSON.stringify(request);
               for (const text of [cardTitle, ...cardText, original, masked]) {
@@ -159,7 +166,7 @@ test("Postgres full regroup preserves stored card titles hidden only by masking"
               .filter(({ title }) => title !== "Storage section 1")
               .map(({ id, title, topicIds }) => ({ i: id, n: title, t: topicIds, h: topicIds }));
             assert.equal(islands.length, MAX_ISLANDS - 1);
-            if (proposal === "rename") islands.push({ i: target.id, n: newTitle, t: [child, extra], h: [child] });
+            if (proposal === "rename" && target) islands.push({ i: target.id, n: newTitle, t: [child, extra], h: [child] });
             return { islands };
           },
         },
@@ -172,7 +179,7 @@ test("Postgres full regroup preserves stored card titles hidden only by masking"
       const delivered = await f.readIsland();
       if (lane === "masked") {
         assert.deepEqual(after, before, "the frozen island and its edges and proof rows must keep their bytes and tuples");
-        assert.deepEqual(delivered, { ...originalIsland, title: null, titleSources: [], cardSources: [] });
+        assert.equal(delivered, undefined);
       } else {
         assert.equal(rowData(after.topics[0]).title, newTitle);
         assert.equal(delivered.title, newTitle);

@@ -212,7 +212,8 @@ async function regroupFixture(pool, source, owner, seed = true) {
 const idle = { status: "idle", mode: "idle" };
 const noChanges = { topicsChanged: 0, islandsCreated: 0, islandsRenamed: 0, islandsDeleted: 0 };
 const full = { status: "applied", mode: "full", ...noChanges };
-const countsFrom = (snapshot, proposal) => planTopicRegroup(snapshot, proposal, randomUUID).counts;
+const countsFrom = (snapshot, proposal) =>
+  planTopicRegroup(snapshot, bindTopicRegroupProposal(snapshot, proposal), randomUUID).counts;
 const empty = ({ schema }) => "assignments" in schema.properties
   ? { assignments: [], newIsland: null } : { islands: [] };
 
