@@ -78,6 +78,7 @@ const adapterMembers = {
 };
 const compositionEntry = 'openLocalService';
 const reopenMember = 'reopenLocalService';
+const sharedOpener = 'openShared';
 export const cliEntry = 'packaging/core-local/cli.mjs';
 export const captureInventoryPath = 'packaging/core-local-capture-files.json';
 export const daemonInventoryPath = 'packaging/core-local-daemon-files.json';
@@ -389,7 +390,7 @@ function permittedReopen(path, node, parents, composition) {
   const use = parents.get(member);
   if (path === hostEntry) {
     return use.type === 'AssignmentExpression' && use.operator === '??=' && use.left === member &&
-      use.right.name === 'openShared' && enclosingFunction(use, parents) === composition;
+      use.right.name === sharedOpener && enclosingFunction(use, parents) === composition;
   }
   const reopen = enclosingFunction(use, parents);
   return path === sharedStorage && use.type === 'CallExpression' && use.callee === member &&
@@ -397,7 +398,22 @@ function permittedReopen(path, node, parents, composition) {
     enclosingFunction(reopen, parents)?.id?.name === 'sharedStorage';
 }
 
-function imports(root, path) {
+// Keep the callable itself confined to its binding, registration and return call.
+function sharedOpenerUse(node, parents, composition) {
+  const use = parents.get(node);
+  if (use.type === 'VariableDeclarator' && use.id === node && use.init?.type === 'ArrowFunctionExpression') {
+    const declaration = parents.get(use);
+    if (declaration.kind === 'const' && parents.get(declaration) === composition?.body) return 'binding';
+  }
+  if (use.type === 'AssignmentExpression' && use.right === node &&
+      permittedReopen(hostEntry, use.left.property, parents, composition)) return 'registration';
+  if (use.type === 'CallExpression' && use.callee === node && !use.optional && use.arguments.length === 0) {
+    const statement = parents.get(use);
+    if (statement.type === 'ReturnStatement' && parents.get(statement) === composition?.body) return 'call';
+  }
+}
+
+function imports(root, path, includeDaemon) {
   const source = readFileSync(regularFile(root, path), 'utf8');
   const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
   const composition = path === hostEntry ? ast.body
@@ -407,6 +423,8 @@ function imports(root, path) {
       node.id.name === compositionEntry) : undefined;
   const edges = new Set();
   const parents = new WeakMap();
+  const openerUses = new Set();
+  const unlistedReopen = () => new Error(`unlisted_core_local_reopen_reference: ${path}`);
   let observedReopen = false;
   walk(ast, null, (node, parent) => {
     parents.set(node, parent);
@@ -420,10 +438,15 @@ function imports(root, path) {
         node !== composition?.id && !dispatchedCall(node, parents)) {
       throw new Error(`eager_core_local_composition_reference: ${path}`);
     }
+    if (path === hostEntry && node.type === 'Identifier' && node.name === sharedOpener) {
+      const use = sharedOpenerUse(node, parents, composition);
+      if (!use || openerUses.has(use)) throw unlistedReopen();
+      openerUses.add(use);
+    }
     if (node.type === 'Identifier' && node.name === reopenMember ||
         computedString(node) === reopenMember) {
       if (observedReopen || !permittedReopen(path, node, parents, composition)) {
-        throw new Error(`unlisted_core_local_reopen_reference: ${path}`);
+        throw unlistedReopen();
       }
       observedReopen = true;
     }
@@ -450,6 +473,8 @@ function imports(root, path) {
       }
     }
   });
+  if (path === hostEntry && (includeDaemon || observedReopen || openerUses.size) && openerUses.size !== 3 ||
+      path === sharedStorage && !observedReopen) throw unlistedReopen();
   auditCapabilities(ast, path, parents);
   return edges;
 }
@@ -493,6 +518,7 @@ export function coreRuntimeManifest(root) {
 
 export function deriveRuntimeGraph(root, { checkStartup, includeCapture, includeDaemon } = {}) {
   root = realpathSync(root);
+  const managedRuntime = includeDaemon ?? existsSync(join(root, daemonInventoryPath));
   const { exports } = coreRuntimeManifest(root);
   const coreEntries = Object.values(exports).map(({ default: entry }) => posix.join(coreRoot, entry));
   // Audit unbundled core modules too. Only modules reachable from the runtime
@@ -500,7 +526,7 @@ export function deriveRuntimeGraph(root, { checkStartup, includeCapture, include
   const graph = new Map();
   for (const path of coreModules(root)) graph.set(path, imports(root, path));
   const edges = path => {
-    if (!graph.has(path)) graph.set(path, imports(root, path));
+    if (!graph.has(path)) graph.set(path, imports(root, path, managedRuntime));
     return graph.get(path);
   };
   const startup = new Set();
@@ -526,7 +552,7 @@ export function deriveRuntimeGraph(root, { checkStartup, includeCapture, include
   const required = new Set(startup);
   const pending = [adapterSlot];
   if (check) pending.push(providerCheck);
-  if (includeDaemon ?? existsSync(join(root, daemonInventoryPath))) {
+  if (managedRuntime) {
     if (!managed) throw new Error('core_local_daemon_entry_missing');
     pending.push(daemonEntry, daemonWorker, rawEntry);
   }

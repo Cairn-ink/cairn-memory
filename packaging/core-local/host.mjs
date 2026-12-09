@@ -19,6 +19,7 @@ export async function openLocalService(storageOptions, shared) {
     const deadline = performance.now() + 1_000;
     const backoff = 25;
     for (;;) {
+      if (shared?.stopped?.()) throw new Error('daemon_draining');
       try {
         return await openStorage(storageOptions.database, undefined, {
           provider: storageOptions.provider,

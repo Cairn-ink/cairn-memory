@@ -30,7 +30,13 @@ export async function compareCardWarmup(run, open, database, copy) {
   const entry = reference && import.meta.resolve(reference);
   const before = entry && await run((await import(entry)).openLocalService, copy(database),
     (await import(new URL('./local-provider.mjs', entry))).localClock);
-  const after = await run(open, database);
-  if (before) assert.deepEqual(after, before);
+  const { firstPauseReads, nextPauseReads, ...after } = await run(open, database);
+  const owner = ['cairn_pause'];
+  const baseFirstPauseReads = [owner, owner, owner, owner];
+  // When the vector tick wins the race with warm-up, its first pause read
+  // also checks the card generation. Subsequent reads use only the owner row.
+  assert.deepEqual(firstPauseReads, [['cairn_pause', 'cairn_document_card_generations'], owner, owner, owner]);
+  assert.deepEqual(nextPauseReads, [owner]);
+  if (before) assert.deepEqual({ ...after, firstPauseReads: baseFirstPauseReads, nextPauseReads: [owner] }, before);
   assertCardWarmupBaseline(after);
 }

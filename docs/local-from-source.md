@@ -126,6 +126,10 @@ scheduled sweep can discover a first card written by another process.
 Foreground calls cancel background authorization waits and let any admitted
 SQLite work finish.
 
+After acknowledging a forget, the daemon can reopen the store for background
+maintenance. Once daemon shutdown begins, pending reopen retries stop before
+the next storage open attempt.
+
 ## Local privacy and control
 
 - Memory, receipts and organization persist in your selected SQLite database.

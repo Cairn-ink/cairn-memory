@@ -31,4 +31,25 @@ test('the daemon reopen is listed and an additional opener reference is refused'
       message: 'unlisted_core_local_reopen_reference: ' + worker,
     });
   }
+  writeFileSync(candidate, source);
+
+  const host = 'packaging/core-local/host.mjs';
+  const hostFile = join(path, host);
+  const hostSource = readFileSync(hostFile, 'utf8');
+  const openerReturn = '  return openShared();';
+  assert.ok(hostSource.includes(openerReturn));
+  const refused = { message: 'unlisted_core_local_reopen_reference: ' + host };
+  const sharedFile = join(path, 'packaging/core-local/shared-storage.mjs');
+  const sharedSource = readFileSync(sharedFile, 'utf8');
+  const preOpenCheck = '      await authorize();';
+  assert.ok(sharedSource.includes(preOpenCheck));
+  writeFileSync(sharedFile, sharedSource.replace(preOpenCheck, '      await shared.openForMaintenance();\n' + preOpenCheck));
+  writeFileSync(hostFile, hostSource.replace(openerReturn, '  shared.openForMaintenance = openShared;\n' + openerReturn));
+  assert.throws(() => deriveRuntimeGraph(path, options), refused);
+  writeFileSync(sharedFile, sharedSource);
+
+  for (const reference of ['const alias = openShared;', 'await openShared();']) {
+    writeFileSync(hostFile, hostSource.replace(openerReturn, '  ' + reference + '\n' + openerReturn));
+    assert.throws(() => deriveRuntimeGraph(path, options), refused);
+  }
 });

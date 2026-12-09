@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { setImmediate as turn } from 'node:timers/promises';
@@ -8,7 +9,7 @@ import { serveStdio } from '../core-local/host.mjs';
 import { sharedStorage } from '../core-local/shared-storage.mjs';
 import { truncateWal } from '../core-local/wal-checkpoint.mjs';
 
-async function fixture(t, { authorize = () => {}, truncate, closing } = {}) {
+async function fixture(t, { authorize = () => {}, truncate, closing, serve = serveStdio } = {}) {
   const file = scratch();
   const shared = sharedStorage(authorize, file.path, { truncate: truncate && (() => truncate(file.path)), closing });
   const input = new PassThrough(), output = new PassThrough();
@@ -19,7 +20,7 @@ async function fixture(t, { authorize = () => {}, truncate, closing } = {}) {
   });
   const afterForget = shared.afterForget;
   if (afterForget) t.mock.method(shared, 'afterForget', () => { reopening = afterForget(); });
-  const serving = serveStdio(input, output, { database: file.path, owner: 'owner', warmSchedule: () => () => {} }, { shared });
+  const serving = serve(input, output, { database: file.path, owner: 'owner', warmSchedule: () => () => {} }, { shared });
   t.after(async () => {
     input.end();
     try { await serving; }
@@ -85,6 +86,50 @@ test('two forgets reopen only after each checkpoint and leave a single live writ
   await assert.rejects(async () => {
     await (await openSqliteAdapter(host.database)).close();
   }, { code: 'storage_busy' });
+});
+
+test('a stop during storage_busy back-off prevents another open attempt', async t => {
+  const adapter = new URL('../core-local/adapter-slot.mjs', import.meta.url);
+  const hostEntry = new URL('../core-local/host.mjs?observe-open', import.meta.url);
+  const opener = 'data:text/javascript,' + encodeURIComponent(`
+    import { openStorage as open } from ${JSON.stringify(adapter.href)};
+    export let attempts = 0;
+    export const busy = Promise.withResolvers();
+    export async function openStorage(...args) {
+      attempts++;
+      try { return await open(...args); }
+      catch (error) {
+        if (error.code === 'storage_busy') setImmediate(() => busy.resolve(attempts));
+        throw error;
+      }
+    }
+  `);
+  const hook = registerHooks({ resolve(specifier, context, next) {
+    if (context.parentURL === hostEntry.href && specifier === './adapter-slot.mjs') return next(opener, context);
+    return next(specifier, context);
+  } });
+  let writer;
+  try {
+    const { serveStdio: serve } = await import(hostEntry.href);
+    const observer = await import(opener);
+    const host = await fixture(t, { serve, async truncate(database) {
+      await truncateWal(database);
+      writer = await openSqliteAdapter(database);
+    } });
+    assert.equal(observer.attempts, 1);
+    assert.equal((await host.forget(host.memories[0])).forgotten, true);
+    assert.equal(await Promise.race([observer.busy.promise, host.reopening.then(() => undefined)]), 2,
+      'the competing writer made the first reopen attempt busy');
+    const stopping = host.shared.close();
+    await writer.close();
+    writer = undefined;
+    await stopping;
+    assert.equal(observer.attempts, 2, 'stop prevents a second reopen attempt');
+    assert.equal(host.shared.runtime, undefined);
+  } finally {
+    hook.deregister();
+    await writer?.close();
+  }
 });
 
 test('authority withdrawn before or after the reopen leaves no writer', async t => {

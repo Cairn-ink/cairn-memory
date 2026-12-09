@@ -28,6 +28,7 @@ export function sharedStorage(authorize, database, {
   let active = 0, becameIdle, checkpoint = Promise.resolve(), reopening;
   const shared = {
     authorize,
+    stopped,
     async enter() {
       for (;;) {
         const observed = checkpoint;

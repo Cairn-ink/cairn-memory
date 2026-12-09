@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFileSync } from 'node:fs';
+import { StatementSync } from 'node:sqlite';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { setImmediate as turn } from 'node:timers/promises';
@@ -217,6 +218,13 @@ test('the keyed card warm-up preserves the prior actions and request count along
     const timer = scheduler(), requests = [], actions = [];
     t.mock.method(clock, 'monotonicMs', timer.now);
     const runtime = await open({ database, owner: scope.owner, provider: keyed(timer, requests, actions) });
+    const reads = [];
+    const get = StatementSync.prototype.get;
+    const pauseStatements = t.mock.method(StatementSync.prototype, 'get', function (...args) {
+      const tables = Array.from(this.sourceSQL.matchAll(/\b(?:FROM|JOIN)\s+(\w+)/giu), match => match[1]);
+      if (tables.includes('cairn_pause')) reads.push(tables);
+      return get.apply(this, args);
+    });
     try {
       recordActions(t, runtime.storage, actions);
       runtime.sweep.afterReply();
@@ -230,8 +238,13 @@ test('the keyed card warm-up preserves the prior actions and request count along
       const afterTick = { actions: [...actions], delays: timer.delays, scheduled: [...timer.scheduled] };
       for (let step = 0; timer.pending === 2 && step < 20; step++) await timer.step();
       assert.equal(timer.pending, 1);
-      return { beforeTick, afterTick, actions, requests };
-    } finally { await runtime.close(); }
+      const trace = { beforeTick, afterTick, actions: [...actions], requests: [...requests], firstPauseReads: reads.splice(0) };
+      await timer.step();
+      return { ...trace, nextPauseReads: reads };
+    } finally {
+      pauseStatements.mock.restore();
+      await runtime.close();
+    }
   }
   function copySeed(path) {
     const copy = scratch();
