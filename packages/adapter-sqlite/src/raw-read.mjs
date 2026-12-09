@@ -128,13 +128,13 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
    * }} */
   const reads = {
     async conversations(tx, scope, id) {
-      const { summaries, checks } = await port(tx, scope?.owner, {}, db => {
+      const { summaries, pending } = await port(tx, scope?.owner, {}, db => {
         const selection = { owner: tx.owner, namespace: scope.namespace };
         const visible = visibility(db, selection, {});
         /** @type {Map<string, Conversation>} */
         const conversations = new Map();
-        /** @type {Map<Conversation, MaskCheck[]>} */
-        const checks = new Map();
+        /** @type {Map<Conversation, {checks: MaskCheck[], rows: RawRow[]}>} */
+        const pending = new Map();
         const encodeText = new TextEncoder();
         /** @type {Map<unknown, Map<unknown, string>>} */
         const addresses = new Map();
@@ -164,23 +164,60 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
           summary.messageCount++;
           summary.byteCount += encodeText.encode(message.content).length;
           if (!summary.hidden) continue;
+          const waiting = pending.get(summary);
+          // A writable transaction can change its own facts during masking.
+          if (waiting && tx.readOnly) {
+            waiting.rows.push(row);
+            continue;
+          }
           const candidate = visible(row);
           if (candidate === true) {
             summary.hidden = false;
-            checks.delete(summary);
+            pending.delete(summary);
           } else if (candidate) {
-            let pending = checks.get(summary);
-            if (!pending) checks.set(summary, pending = []);
-            pending.push(candidate);
+            if (waiting) waiting.checks.push(candidate);
+            else pending.set(summary, { checks: [candidate], rows: [] });
           }
         }
-        return { summaries: [...conversations.values()], checks };
+        return { summaries: [...conversations.values()], pending };
       });
-      for (const [summary, pending] of checks) {
-        for (const check of pending) {
+      let needsFallback = false;
+      for (const [summary, { checks, rows }] of pending) {
+        for (const check of checks) {
           if (await check() !== "clear") continue;
           summary.hidden = false;
           break;
+        }
+        if (summary.hidden && rows.length) needsFallback = true;
+      }
+      if (needsFallback) {
+        // The first eligible row usually proves visibility. Continue in the
+        // same snapshot only for conversations it could not prove.
+        const fallback = await port(tx, scope.owner, {}, db => {
+          const visible = visibility(db, { owner: tx.owner, namespace: scope.namespace }, {});
+          /** @type {Map<Conversation, MaskCheck[]>} */
+          const checks = new Map();
+          for (const [summary, { rows }] of pending) {
+            if (!summary.hidden) continue;
+            const candidates = [];
+            for (const row of rows) {
+              const candidate = visible(row);
+              if (candidate === true) {
+                summary.hidden = false;
+                break;
+              }
+              if (candidate) candidates.push(candidate);
+            }
+            if (summary.hidden && candidates.length) checks.set(summary, candidates);
+          }
+          return checks;
+        });
+        for (const [summary, candidates] of fallback) {
+          for (const check of candidates) {
+            if (await check() !== "clear") continue;
+            summary.hidden = false;
+            break;
+          }
         }
       }
       return summaries.sort((left, right) => compareUtf8(left.id, right.id));
