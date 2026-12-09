@@ -39,7 +39,7 @@ async function hook(args, stdin) {
     const result = await runBoundCapture({ directory: args[2], event: args[4], payload, executable: fileURLToPath(import.meta.url),
       headless: /^sdk-/u.test(process.env.CLAUDE_CODE_ENTRYPOINT ?? '') }, controller.signal);
     if (result.reason === 'store_newer_than_runtime') {
-      process.stderr.write('store_newer_than_runtime: Run setup --local to update.\n');
+      process.stderr.write('store_newer_than_runtime: Run npx @cairn-ink/memory@latest setup --local to update.\n');
     }
   } catch { /* Malformed native hook input stays silent. */ }
   finally {
