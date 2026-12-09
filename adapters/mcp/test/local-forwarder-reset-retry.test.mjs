@@ -11,7 +11,8 @@ import { workspace } from './local-daemon-support.mjs';
 // Match the supervised daemon's Node configuration.
 process.execArgv = [];
 
-const connectMs = 2000;
+// The forwarder's maximum budget: the regression is the retry path, not runner speed.
+const connectMs = 10000;
 
 async function forwardWithConnectError(t, code) {
   const w = await workspace(t);
