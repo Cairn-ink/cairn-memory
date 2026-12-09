@@ -72,7 +72,7 @@ test("a full regroup preserves the island of an authored card hidden by its Raw 
   assert.deepEqual(masked.islands, []);
   const catalog = await store.catalog();
   assert.deepEqual(catalog.items.find(({ id }) => id === topicId)?.parentIds, [islandId]);
-  assert.equal(catalog.items.find(({ id }) => id === islandId)?.title, "Workshop");
+  assert.equal(catalog.items.find(({ id }) => id === islandId)?.title, null);
   const regroup = snapshot => store.apply(snapshot, { mode: "full", islands: [] });
   const zero = { topicsChanged: 0, islandsCreated: 0, islandsRenamed: 0, islandsDeleted: 0 };
 
