@@ -11,7 +11,7 @@ import { readVisibility } from "./memory-visibility.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
 
 /** @import { NewPlacementTopic, PlacementProposal } from "../../core/src/index.mjs" */
-/** @import { CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, HostedTopicReads, Scope, Topic, TopicCardPlacementGuard, TopicMemberPage, TopicPage, TopicRegroupStore, TopicStore, TopicTitleSource, Tx } from "../../core/src/ports/index.d.ts" */
+/** @import { CardPlacementProposal, HostedTopicMemberPage, HostedTopicPage, HostedTopicReads, Scope, Topic, TopicCardPlacementGuard, TopicMemberPage, TopicPage, TopicRegroupSnapshot, TopicRegroupStore, TopicStore, TopicTitleSource, Tx } from "../../core/src/ports/index.d.ts" */
 /** @import { FactMatchPolicy, StoredFact } from "../../core/src/index.mjs" */
 /** @import { Run } from "./uow.mjs" */
 /** @import { Links } from "./document-card-rows.mjs" */
@@ -217,22 +217,36 @@ async function visibleTitleSources(query, owner, visibility, topicIds = null) {
   return rows.map(({ id }) => id);
 }
 
-/** Keep the stored state of islands whose titles are visible only in the original view.
- * @param {ReturnType<typeof topicRegroupSnapshot>} snapshot
+/** @param {TopicRegroupSnapshot} snapshot @returns {NonNullable<TopicRegroupSnapshot["modeBasis"]>} */
+function regroupModeBasis({ islands, topics }) {
+  return {
+    islands: islands.map(({ id, title }) => ({ id, named: title !== null })),
+    topics: topics.map(({ id, title, parentIds, members }) => ({ id, named: title !== null, parentIds, members })),
+  };
+}
+
+/** Keep the stored state of islands and topics protected from regroup.
+ * @param {TopicRegroupSnapshot} snapshot
  * @param {ReturnType<typeof planTopicRegroup>} plan
  * @param {ReadonlySet<string>} frozen
+ * @param {ReadonlySet<string>} protectedTopics
  * @param {ReadonlyMap<string, string>} storedKeys
  * @param {ReadonlySet<string>} delivered */
-function regroupWrites(snapshot, plan, frozen, storedKeys, delivered) {
+function regroupWrites(snapshot, plan, frozen, protectedTopics, storedKeys, delivered) {
   const filteredTitles = plan.titles.map(title => ({
     ...title, sources: title.sources.filter(({ memoryId }) => delivered.has(memoryId)),
   }));
-  if (!frozen.size) return { ...plan, titles: filteredTitles };
+  if (!frozen.size && !protectedTopics.size) return { ...plan, titles: filteredTitles };
+
+  const hiddenKeys = new Set([...frozen].map(id => storedKeys.get(id)));
+  if (filteredTitles.some(({ title }) => hiddenKeys.has(titleKey(title)))) throw new CoreError("moc_title_conflict");
 
   const originalParents = new Map(snapshot.topics.map(({ id, parentIds }) => [id, parentIds]));
-  const maxIslands = Math.max(MAX_ISLANDS, snapshot.islands.length);
+  const stored = Math.max(snapshot.islands.length, snapshot.modeBasis?.islands.length ?? 0);
+  const maxIslands = Math.max(MAX_ISLANDS, stored);
   const droppedTitles = new Set(frozen);
   let assignments = plan.assignments.filter(({ id, parentIds }) => {
+    if (protectedTopics.has(id)) return false;
     const before = originalParents.get(id) ?? [];
     // Skip the move as a unit when it would add or remove a frozen parent.
     return before.every(parent => !frozen.has(parent) || parentIds.includes(parent)) &&
@@ -247,7 +261,7 @@ function regroupWrites(snapshot, plan, frozen, storedKeys, delivered) {
     const retained = new Set([...droppedTitles, ...plan.deleted.filter(id => !deleted.includes(id))]);
     const keys = new Set([...retained].map(id => storedKeys.get(id)));
     const creates = titles.filter(({ create }) => create);
-    const available = Math.max(0, maxIslands - snapshot.islands.length + deleted.length);
+    const available = Math.max(0, maxIslands - stored + deleted.length);
     const conflicts = new Set(titles.filter(({ title }) => keys.has(titleKey(title))));
     const blocked = [...conflicts, ...creates.filter(title => !conflicts.has(title)).slice(available)];
     if (!blocked.length) {
@@ -569,10 +583,11 @@ export function createPostgresTopicStore({
   const readFileableCards = documentCards?.readFileableCards;
 
   /** @param {Query} query @param {string} owner @param {any[]} rows @param {string} [idField]
-   * @param {Map<string, Links>} [sources] */
-  async function visibleCardRows(query, owner, rows, idField = "id", sources) {
+   * @param {Map<string, Links>} [sources]
+   * @param {Parameters<NonNullable<typeof readFileableCards>>[4]} [transient] */
+  async function visibleCardRows(query, owner, rows, idField = "id", sources, transient) {
     if (!readFileableCards || !rows.length) return [];
-    const hashes = await readFileableCards(query, owner, rows.map(row => row[idField]), sources);
+    const hashes = await readFileableCards(query, owner, rows.map(row => row[idField]), sources, transient);
     return rows.filter(row => hashes.get(row[idField]) === row.content_hash);
   }
 
@@ -620,21 +635,24 @@ export function createPostgresTopicStore({
     return visible.size === ids.length ? ids : [...visible];
   }
 
-  /** @param {Query} query @param {string} owner @param {Run} run @param {number} indexRevision
-   * @param {boolean} [forApply] */
-  async function regroupSnapshot(query, owner, run, indexRevision, forApply = false) {
+  /** @param {Query} query @param {string} owner @param {Run} run @param {number} indexRevision */
+  async function regroupSnapshot(query, owner, run, indexRevision) {
     const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
     const originalIds = await visibleTitleSources(query, owner, visibility);
     const sourceIds = await maskTitleSources(query, owner, visibility, originalIds);
-    const compareOriginal = forApply && originalIds !== sourceIds;
+    const compareOriginal = originalIds !== sourceIds;
     const { rows: catalog } = await query(
-      `SELECT ${topicColumns("$2")}${compareOriginal ? `, ${visibleTopicTitle("$3")} AS original_title, t.title_key` : ""}
+      `SELECT ${topicColumns("$2")}${compareOriginal ? `, ${visibleTopicTitle("$3")} AS original_title` : ""}, t.title_key
       FROM topics t WHERE t.user_id = $1`, compareOriginal ? [owner, sourceIds, originalIds] : [owner, sourceIds]);
     const delivered = new Set(sourceIds);
+    /** @type {Set<string>} */
     const frozen = new Set(catalog.filter(row => compareOriginal && row.level === 2 && row.title === null && row.original_title !== null)
       .map(row => row.id));
-    const storedKeys = new Map(compareOriginal ? catalog.map(row => [row.id, row.title_key]) : []);
-    if (!catalog.length) return { snapshot: topicRegroupSnapshot(indexRevision, [], new Map(), new Map()), delivered, frozen, storedKeys };
+    /** @type {Set<string>} */
+    const protectedTopics = new Set();
+    if (!catalog.length) {
+      return { snapshot: topicRegroupSnapshot(indexRevision, [], new Map(), new Map()), delivered, frozen, protectedTopics, storedKeys: new Map() };
+    }
 
     const columns = visibility.candidateColumns([null]);
     const members = await visiblePage(visibility, owner, (after, size) => query(`
@@ -644,6 +662,10 @@ export function createPostgresTopicStore({
         AND EXISTS (SELECT 1 FROM memory_topics mt WHERE mt.user_id = m.user_id
           AND mt.memory_id = m.id AND mt.memory_revision = m.revision)
       ORDER BY m.id COLLATE "C" LIMIT $3`, [owner, after?.id ?? null, size]));
+    /** @type {Set<string>} */
+    const skipped = new Set();
+    /** @type {Set<string>} */
+    const originalCards = new Set();
     const cards = readFileableCards ? await filteredPage((after, size) => query(`
       SELECT c.id, c.content_hash FROM document_cards c
       WHERE ${PERSONAL_CARD} AND ${LIVE_CARD} AND ($2::text IS NULL OR c.id COLLATE "C" > $2)
@@ -651,7 +673,7 @@ export function createPostgresTopicStore({
           (p.user_id, p.card_id, p.content_hash) = (ct.user_id, ct.card_id, ct.content_hash) AND p.status = 'filed'
         WHERE (ct.user_id, ct.card_id, ct.content_hash) = (c.user_id, c.id, c.content_hash))
       ORDER BY c.id COLLATE "C" LIMIT $3`, [owner, after?.id ?? null, size]),
-    rows => visibleCardRows(query, owner, rows)) : [];
+    rows => visibleCardRows(query, owner, rows, "id", undefined, { skipped, originalCards })) : [];
     const { rows: memberCounts } = await query(`
       SELECT topic_id, sum(count)::text AS count FROM (
         SELECT mt.topic_id, count(*) FROM memory_topics mt ${currentMemberJoin}
@@ -660,9 +682,34 @@ export function createPostgresTopicStore({
         SELECT ct.topic_id, count(*) FROM card_topics ct ${currentCardMemberJoin}
         WHERE ct.user_id = $1 AND ct.card_id = ANY($3::text[]) GROUP BY ct.topic_id
       ) AS counts GROUP BY topic_id`, [owner, members.map(row => row.id), cards.map(row => row.id)]);
+    const counts = new Map(memberCounts.map(({ topic_id, count }) => [topic_id, Number(count)]));
+    const originalCounts = skipped.size ? new Map(counts) : counts;
+    if (skipped.size) {
+      const { rows: protectedMembers } = await query(`
+        SELECT ct.topic_id, count(*) FILTER (WHERE ct.card_id = ANY($3::text[]))::text AS original_count
+        FROM card_topics ct ${currentCardMemberJoin}
+        WHERE ct.user_id = $1 AND ct.card_id = ANY($2::text[]) GROUP BY ct.topic_id`, [owner, [...skipped], [...originalCards]]);
+      for (const { topic_id, original_count } of protectedMembers) {
+        protectedTopics.add(topic_id);
+        originalCounts.set(topic_id, (counts.get(topic_id) ?? 0) + Number(original_count));
+      }
+    }
 
+    if (frozen.size || protectedTopics.size) {
+      let frozenCount;
+      // Follow stored edges in both directions until no new parent island is found.
+      do {
+        frozenCount = frozen.size;
+        for (const { id, level, parent_ids } of catalog) {
+          if (level !== 1 || (!protectedTopics.has(id) && !parent_ids.some(parent => frozen.has(parent)))) continue;
+          protectedTopics.add(id);
+          for (const parent of parent_ids) frozen.add(parent);
+        }
+      } while (frozen.size !== frozenCount);
+    }
+    const visible = catalog.filter(({ id }) => !frozen.has(id) && !protectedTopics.has(id));
     const { rows: bindings } = await query(`SELECT topic_id, memory_id, memory_revision FROM topic_title_sources
-      WHERE user_id = $1 AND topic_id = ANY($2::text[])`, [owner, catalog.filter(row => row.title !== null)
+      WHERE user_id = $1 AND topic_id = ANY($2::text[])`, [owner, visible.filter(row => row.title !== null)
       .map(row => row.id)]);
     /** @type {Map<string, TopicTitleSource[]>} */
     const sources = new Map();
@@ -671,9 +718,17 @@ export function createPostgresTopicStore({
       current.push({ memoryId: memory_id, revision: memory_revision });
       sources.set(topic_id, current);
     }
-    const snapshot = topicRegroupSnapshot(indexRevision, catalog.map(toTopic),
-      new Map(memberCounts.map(({ topic_id, count }) => [topic_id, Number(count)])), sources);
-    return { snapshot, delivered, frozen, storedKeys };
+    const shown = visible.map(toTopic);
+    let modeBasis;
+    if (compareOriginal || skipped.size) {
+      const original = catalog.map(row => toTopic(compareOriginal ? { ...row, title: row.original_title } : row));
+      const originalBasis = regroupModeBasis(topicRegroupSnapshot(indexRevision, original, originalCounts, new Map()));
+      const shownBasis = regroupModeBasis(topicRegroupSnapshot(indexRevision, shown, counts, new Map()));
+      if (JSON.stringify(originalBasis) !== JSON.stringify(shownBasis)) modeBasis = originalBasis;
+    }
+    const snapshot = topicRegroupSnapshot(indexRevision, shown, counts, sources, modeBasis);
+    const storedKeys = new Map(frozen.size ? catalog.filter(row => row.level === 2).map(row => [row.id, row.title_key]) : []);
+    return { snapshot, delivered, frozen, protectedTopics, storedKeys };
   }
 
   /**
@@ -898,9 +953,9 @@ export function createPostgresTopicStore({
       if (!Number.isSafeInteger(indexRevision) || indexRevision < 0) throw new CoreError("invalid_input");
       return runOperation(tx, async (query, run) => {
         if (await readIndexRevision(query, owner, run) !== indexRevision) throw new CoreError("topic_index_moved");
-        const { snapshot, delivered, frozen, storedKeys } = await regroupSnapshot(query, owner, run, indexRevision, true);
+        const { snapshot, delivered, frozen, protectedTopics, storedKeys } = await regroupSnapshot(query, owner, run, indexRevision);
         const plan = planTopicRegroup(snapshot, proposal, () => crypto.randomUUID());
-        const { titles, assignments, deleted, counts } = regroupWrites(snapshot, plan, frozen, storedKeys, delivered);
+        const { titles, assignments, deleted, counts } = regroupWrites(snapshot, plan, frozen, protectedTopics, storedKeys, delivered);
         if (!titles.length && !assignments.length && !deleted.length) return counts;
 
         if (titles.length) {

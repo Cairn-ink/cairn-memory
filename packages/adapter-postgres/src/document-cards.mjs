@@ -544,7 +544,7 @@ export function createPostgresDocumentCardStore(options = {}) {
   // and any subsequent placement write stay in the same serialized operation.
   /** @param {Query} query @param {string} owner @param {readonly string[]} ids
    * @param {Map<string, Links>} [sources]
-   * @param {{ skipped: Set<string>, throwOnError?: boolean }} [transient] */
+   * @param {{ skipped: Set<string>, throwOnError?: boolean, originalCards?: Set<string> }} [transient] */
   async function readFileableCards(query, owner, ids, sources, transient) {
     const hashes = new Map();
     if (!ids.length) return hashes;
@@ -558,7 +558,11 @@ export function createPostgresDocumentCardStore(options = {}) {
       const input = await (transient?.throwOnError ? evidence : evidence.catch(() => null));
       if (!input || documentCardStaleness({ card, memoryStates: input.memoryStates })) continue;
       const verdict = await reader.check(input);
-      if (verdict.disposition === "masked-only" || verdict.disposition === "unavailable") transient?.skipped.add(id);
+      if (verdict.disposition === "masked-only" || verdict.disposition === "unavailable") {
+        transient?.skipped.add(id);
+        // Only transient hides following a successful original verdict count on the original side.
+        if (verdict.reason !== "uncertain") transient?.originalCards?.add(id);
+      }
       if (verdict.visible) {
         hashes.set(id, card.contentHash);
         if (sources) sources.set(id, card.sourceMemories.filter(({ id, revision }) => {
