@@ -64,7 +64,7 @@ test('cleanup leaves nonmatches, other identities and invalid temps; reports onl
   await fs.chmod(join(directory, names[2]), 0o644);
   await serve(w, bootstrap);
   for (const name of names) assert.equal(await fs.readFile(join(directory, name), 'utf8'), 'synthetic');
-  await until(async () => (await fs.readFile(join(directory, base + '.log'), 'utf8')).includes('daemon_temp_invalid'), 'invalid-temp code is logged');
+  await until(async () => (await fs.readFile(join(directory, base + '.log'), 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; })).includes('daemon_temp_invalid'), 'invalid-temp code is logged');
   let output = '';
   await runDaemonCommand(['status'], { root: join(w.root, 'run'), write: text => { output += text; } });
   assert.ok(!output.includes('daemon_temp_')); assert.ok(!output.includes(directory));
@@ -81,7 +81,7 @@ test('257 matching temps stop at the 256-match bound, log overflow and serve', {
   await serve(w, bootstrap, { observeTempScan: true, tempScanClock: true, holdTempScanClose: true }, async () => {
     assert.equal((await fs.readdir(directory)).filter(name => pattern.test(name)).length, 1);
   });
-  await until(async () => (await fs.readFile(join(directory, base + '.log'), 'utf8')).includes('daemon_temp_overflow'), 'overflow code is logged');
+  await until(async () => (await fs.readFile(join(directory, base + '.log'), 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; })).includes('daemon_temp_overflow'), 'overflow code is logged');
 });
 
 test('directory scan streams at most 4096 entries and awaits close before serving', { timeout: 18000 }, async t => {
@@ -91,7 +91,7 @@ test('directory scan streams at most 4096 entries and awaits close before servin
   await until(w.descriptor, 'bounded scan still publishes');
   assert.equal(candidate.messages.find(message => message.kind === 'temp-scan-closed')?.reads, 4096);
   assert.equal((await fs.readdir(directory)).filter(name => name.startsWith('synthetic-')).length, 4097);
-  await until(async () => (await fs.readFile(join(directory, base + '.log'), 'utf8')).includes('daemon_temp_overflow'), 'directory-entry overflow is logged');
+  await until(async () => (await fs.readFile(join(directory, base + '.log'), 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; })).includes('daemon_temp_overflow'), 'directory-entry overflow is logged');
 });
 
 test('one-second scheduling budget never abandons an outstanding unlink or directory close', { timeout: 18000 }, async t => {
@@ -107,7 +107,7 @@ test('one-second scheduling budget never abandons an outstanding unlink or direc
   await until(w.descriptor, 'cleanup settles before publication');
   assert.ok(candidate.messages.some(message => message.kind === 'temp-scan-closed'));
   await assert.rejects(fs.lstat(path), { code: 'ENOENT' });
-  await until(async () => (await fs.readFile(join(directory, base + '.log'), 'utf8')).includes('daemon_temp_budget'), 'expired scheduling budget is logged');
+  await until(async () => (await fs.readFile(join(directory, base + '.log'), 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; })).includes('daemon_temp_budget'), 'expired scheduling budget is logged');
 });
 
 async function scanFailureCandidate(t, w, bootstrap, mode) {
@@ -140,7 +140,7 @@ for (const mode of ['opendir', 'read', 'close']) test('scan ' + mode + ' failure
   if (mode === 'read') assert.equal(candidate.events.find(event => event.kind === 'scan-error').reads, 1, 'read fails mid-stream');
   const session = w.forward(); session.release(); await w.connect(session);
   ok(await session.tool('remember_memory', { content: 'synthetic scan failure recovery', kind: 'fact' }));
-  await until(async () => (await fs.readFile(join(directory, base + '.log'), 'utf8')).includes('daemon_temp_scan'), 'scan code logged');
+  await until(async () => (await fs.readFile(join(directory, base + '.log'), 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; })).includes('daemon_temp_scan'), 'scan code logged');
   let status = '';
   assert.equal(await runDaemonCommand(['status'], { root: join(w.root, 'run'), write: value => { status += value; } }), 0);
   assert.equal(status.includes('daemon_temp_scan'), false, 'cleanup scan code stays log-only');
