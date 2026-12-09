@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { regroupTopics } from "../../core/src/index.mjs";
-import { planTopicRegroup, regroupMode } from "../../core/src/topics/regroup-plan.mjs";
+import { bindTopicRegroupProposal, planTopicRegroup, regroupMode } from "../../core/src/topics/regroup-plan.mjs";
 import { coreDigest, coreFingerprintLabels, sha256Hex, userFingerprintKey } from "../../core/src/privacy/fingerprint.mjs";
 import { factIncarnationBody } from "../../core/src/suppression-fact.mjs";
 import { createCardVisibility } from "../src/document-card-visibility.mjs";
@@ -186,10 +186,10 @@ async function regroupFixture(pool, source, owner, seed = true) {
   ].map(async table => [table, (await pool.query(
     `SELECT to_jsonb(t) AS row, t.xmin::text AS xmin, t.ctid::text AS ctid FROM ${table} t
       WHERE user_id = $1 ORDER BY to_jsonb(t)::text`, [owner])).rows])));
-  const apply = async changes => {
-    const { indexRevision } = await snapshot();
-    return write(tx => placement.applyRegroup(tx, scope, indexRevision, changes));
-  };
+  const apply = changes => write(async tx => {
+    const observed = await placement.regroupSnapshot(tx, scope);
+    return placement.applyRegroup(tx, scope, observed.indexRevision, bindTopicRegroupProposal(observed, changes));
+  });
   const fixture = { file, topic, nameFrom, contactSource, forget, removeFact, snapshot, rows, apply, uow, scope, placement,
     memories, documentCards, read, write, address, archiveReceipt, options, openPlacement };
   if (!seed) return fixture;
