@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-a2ef20fcadbc3a8e23d2c338f067584702c1def42e1ffde8bdf54279510159f2",
+  "engineId": "core-local-v1-95a3a283fa60792f6cababbd9cd37669ac31f406a88592226f8c4a2a7d485bd5",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3042753,
-    "sha256": "37761e3a1070c1b03fe4fa1197268300b4f5aaebfa270a532488188835f3fd00"
+    "bytes": 3042840,
+    "sha256": "1ca48a252031829ce0ff164c049af947859123ac114872f7810ecc4673283ab3"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -200,7 +200,7 @@
     "packages/core/src/topics/plan.mjs": "7408a7ecff087875b5250f88cc42d8518ecca6e20daebdddd0fccdc40c9c9caa",
     "packages/core/src/topics/proposal.mjs": "8c392bbf56ae48760296dbfd15efa7890d7b6f6d632878502e2a821506cca21d",
     "packages/core/src/topics/regroup-plan.mjs": "0cef4e1d21a600152e83d299e2816f7bd6e63432c4340d5cc9d216f87955996f",
-    "packages/core/src/topics/regroup.mjs": "3da0a7f31fcb3f63b0f7ed30c5cb13b58be1677aaa6fddff31209240cb581967",
+    "packages/core/src/topics/regroup.mjs": "5ce51e472341fb426bc2638291af594432e53b5bddfda1c130b1f3d72b1efee2",
     "packages/core/src/topics/wire.mjs": "8683d13857df9716ea83bdee3ba7bd305c2c6f0e64b9402a5f144176916a258c",
     "packages/core/src/utf8.mjs": "fa464162e80801ea62e83dda9ebd60132cedec86004c8e7d2ee28d51c9e6e4e4",
     "packaging/core-local/adapter-slot.mjs": "02bf4944905f2662775a11d0564089ba8f24d8eda318eade3f59f28c531b6882",

@@ -1463,7 +1463,7 @@
     "packages/core/src/topics/plan.mjs": "7408a7ecff087875b5250f88cc42d8518ecca6e20daebdddd0fccdc40c9c9caa",
     "packages/core/src/topics/proposal.mjs": "8c392bbf56ae48760296dbfd15efa7890d7b6f6d632878502e2a821506cca21d",
     "packages/core/src/topics/regroup-plan.mjs": "0cef4e1d21a600152e83d299e2816f7bd6e63432c4340d5cc9d216f87955996f",
-    "packages/core/src/topics/regroup.mjs": "3da0a7f31fcb3f63b0f7ed30c5cb13b58be1677aaa6fddff31209240cb581967",
+    "packages/core/src/topics/regroup.mjs": "5ce51e472341fb426bc2638291af594432e53b5bddfda1c130b1f3d72b1efee2",
     "packages/core/src/topics/wire.mjs": "8683d13857df9716ea83bdee3ba7bd305c2c6f0e64b9402a5f144176916a258c",
     "packages/core/src/utf8.mjs": "fa464162e80801ea62e83dda9ebd60132cedec86004c8e7d2ee28d51c9e6e4e4",
     "packaging/core-local/capture-binding.mjs": "7de8e73119e91ed4eb135bf7f549270e40ad71040215f91e625d9f16f98bd5e8",
