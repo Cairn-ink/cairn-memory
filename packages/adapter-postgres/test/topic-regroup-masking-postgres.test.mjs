@@ -96,6 +96,23 @@ const maskedContact = "The kiln contact is [REDACTED].";
 const originalContact = variants[0][1];
 const clearTitleEvidence = "The glaze recipe uses feldspar.";
 
+/** The adapter's write filter stays as a second guard. With protected components omitted from the
+ * snapshot it must write exactly the plan core makes on that snapshot, so every applied regroup in
+ * these fixtures compares the written counts with the planner's counts. */
+function guardedWrites(store) {
+  return { ...store, async applyRegroup(tx, scope, indexRevision, proposal) {
+    let planned;
+    try {
+      planned = planTopicRegroup(await store.regroupSnapshot(tx, scope), proposal, randomUUID).counts;
+    } catch (error) {
+      planned = error;
+    }
+    const counts = await store.applyRegroup(tx, scope, indexRevision, proposal);
+    assert.deepEqual(counts, planned, "the write filter dropped part of the plan");
+    return counts;
+  } };
+}
+
 async function regroupFixture(pool, source, owner, seed = true) {
   const scope = { owner, namespace: null };
   const key = await userFingerprintKey(randomUUID(), owner, coreFingerprintLabels);
@@ -103,7 +120,7 @@ async function regroupFixture(pool, source, owner, seed = true) {
   const uow = createPostgresUnitOfWork(source);
   const memories = createPostgresMemoryStore(options);
   const documentCards = createPostgresDocumentCardStore(options);
-  const openPlacement = () => createPostgresTopicStore({ ...options, documentCards });
+  const openPlacement = () => guardedWrites(createPostgresTopicStore({ ...options, documentCards }));
   const placement = openPlacement();
   const suppressions = createPostgresSuppressionStore(options);
   const { raw } = createPostgresRawPorts(options);
@@ -327,6 +344,9 @@ test("Postgres full regroup keeps islands and assignments hidden only by masking
       assert.deepEqual(frozenRows(after, ids), before);
       assert.ok(after.topic_title_sources.filter(({ row }) => row.topic_id === repair.island)
         .every(({ row }) => row.memory_id !== f.m1.memoryId));
+      // No written title binds the masked-only memory; only the frozen island keeps its stored binding.
+      assert.ok(after.topic_title_sources.every(({ row }) => row.memory_id !== f.m1.memoryId || row.topic_id === f.i));
+      assert.equal((await f.read(async tx => (await f.placement.members(tx, f.scope, f.i, page)).topic)).title, null);
       assert.equal((await f.snapshot()).islands.find(({ id }) => id === repair.island).title, name + " mended room");
     }
     await f.removeFact(factId);
@@ -424,6 +444,44 @@ test("Postgres regroup projects the original structure and preserves protected c
     assert.equal((await f.read(async tx => (await f.placement.members(tx, f.scope, island, page)).topic)).title, null);
     await f.removeFact(factId);
     assert.deepEqual(await f.snapshot(), { ...original, indexRevision: masked.indexRevision });
+    assert.deepEqual(await f.rows(), before);
+  });
+
+  await t.test("an unavailable title source freezes its island and the island it shares a child with", async t => {
+    const f = await regroupFixture(pool, source, "unavailable-title", false);
+    const { island, child } = await hiddenIsland(f);
+    const [furnace, second] = await f.topic("Furnace notes", [], "Furnace room");
+    const [shared] = await f.topic("Shared equipment", [island, second]);
+    const original = await f.snapshot();
+    assert.equal(Object.hasOwn(original, "modeBasis"), false);
+    assert.equal(regroupMode(original), "idle");
+    // A marked fact under a key the owner cannot load leaves the masked comparison unavailable.
+    const unknown = await userFingerprintKey(randomUUID(), f.scope.owner, coreFingerprintLabels);
+    const suppressions = createPostgresSuppressionStore(f.options);
+    const fact = { ...f.scope, actionId: "unknown-title-key", origin: "forget", kind: "text", mode: "exact",
+      text: { digests: [await coreDigest(maskedContact, unknown), await coreDigest("Another spelling.")],
+        keyId: unknown.id, maskedSpans: 1 } };
+    const { factId } = await f.write(async tx => suppressions.writeFact(tx, fact, await sha256Hex(factIncarnationBody(fact))));
+    const before = await f.rows();
+    for (let round = 0; round < 3; round++) {
+      const attempt = engine(f, empty, { store: f.openPlacement() });
+      assert.deepEqual(await attempt.run(), idle);
+      assert.equal(attempt.requests.length, 0);
+      assert.deepEqual(await f.rows(), before);
+    }
+    t.diagnostic("unavailable_title_model_calls=0,0,0");
+    const masked = await f.snapshot();
+    assert.deepEqual(masked.islands, []);
+    assert.deepEqual(masked.topics, []);
+    assert.deepEqual(masked.modeBasis, basis(original));
+    assert.deepEqual(masked.modeBasis.topics.map(({ id }) => id).sort(), [child, furnace, shared].sort());
+    const titleOf = async id => (await f.read(tx => f.placement.catalog(tx, f.scope, page))).items
+      .find(row => row.id === id).title;
+    assert.equal(await titleOf(island), null);
+    assert.equal(await titleOf(second), "Furnace room");
+    await f.removeFact(factId);
+    assert.deepEqual(await f.snapshot(), { ...original, indexRevision: masked.indexRevision });
+    assert.equal(await titleOf(island), "Workshop");
     assert.deepEqual(await f.rows(), before);
   });
 
@@ -556,6 +614,43 @@ test("Postgres regroup protects filed authored cards and follows stored parent e
     assert.equal((await attempt.run()).status, "applied");
     assert.equal(attempt.requests.length, 1);
     assert.equal((await f.snapshot()).islands.find(({ id }) => id === retired.island).title, "Repaired room");
+  });
+
+  await t.test("an originally idle unnamed island keeps its empty sibling island when a masked card omits its child", async t => {
+    const f = await regroupFixture(pool, source, "card-closure-idle", false);
+    const [child, island] = await f.topic("Blank child", [], "Blank room");
+    const [other, otherIsland] = await f.topic("Visible empty sibling", [], "Other room");
+    await pool.query("DELETE FROM memory_topics WHERE user_id = $1 AND topic_id = $2", [f.scope.owner, other]);
+    const card = await authoredCard(f, "Authored kiln repair notes.", child);
+    // An original forget of their shared title source leaves both the island and its child unnamed.
+    await f.forget("Notes on Blank child", false);
+    const original = await f.snapshot();
+    assert.equal(Object.hasOwn(original, "modeBasis"), false);
+    assert.equal(original.islands.find(({ id }) => id === island).title, null);
+    assert.deepEqual(original.topics.filter(({ id }) => [child, other].includes(id)).map(({ id, title, members }) =>
+      [id, title === null, members]).sort(), [[child, true, 1], [other, false, 0]].sort());
+    assert.equal(regroupMode(original), "idle");
+    // Omitting only the child would leave the unnamed island repairable.
+    const unclosed = { ...original, topics: original.topics.filter(({ id }) => id !== child),
+      islands: original.islands.map(row => ({ ...row, topicIds: row.topicIds.filter(id => id !== child) })) };
+    assert.equal(regroupMode(unclosed), "full");
+    const { factId } = await f.forget(maskedContact, true);
+    const before = await f.rows();
+    for (let round = 0; round < 3; round++) {
+      const attempt = engine(f, empty, { store: f.openPlacement() });
+      assert.deepEqual(await attempt.run(), idle);
+      assert.equal(attempt.requests.length, 0);
+      assert.deepEqual(await f.rows(), before);
+    }
+    t.diagnostic("originally_idle_closure_model_calls=0,0,0");
+    const masked = await f.snapshot();
+    assert.deepEqual(masked.islands.map(({ id }) => id), [otherIsland]);
+    assert.deepEqual(masked.topics.map(({ id }) => id), [other]);
+    assert.deepEqual(masked.modeBasis, basis(original));
+    assert.ok(before.card_topics.some(({ row }) => row.card_id === card.id && row.topic_id === child));
+    await f.removeFact(factId);
+    assert.deepEqual(await f.snapshot(), { ...original, indexRevision: masked.indexRevision });
+    assert.deepEqual(await f.rows(), before);
   });
 });
 
@@ -737,10 +832,23 @@ test("Postgres regroup enforces hidden title keys and the stored island cap", {
     assert.deepEqual(first.requests, second.requests);
     assert.deepEqual(diagnostics, otherDiagnostics);
     assert.ok(!JSON.stringify([first.requests, diagnostics]).includes(island));
+    // Replacing the original structure with the masked one omits the basis; the mode stays full.
+    const strip = ({ modeBasis, ...current }) => current;
+    assert.equal(regroupMode(strip(projected)), regroupMode(projected));
+    const strippedDiagnostics = [];
+    const third = engine(f, response, { project: strip, diagnostics: strippedDiagnostics });
+    assert.deepEqual(await third.run(), conflict("full"));
+    assert.equal(JSON.stringify(await f.rows()), before);
+    assert.equal(hashed.length, 3);
+    assert.equal(hashed[2], hashed[0]);
+    assert.deepEqual(third.requests, first.requests);
+    assert.deepEqual(strippedDiagnostics, diagnostics);
     assert.deepEqual(await first.run(), idle);
     assert.deepEqual(await second.run(), idle);
+    assert.deepEqual(await third.run(), idle);
     assert.equal(first.requests.length, 1);
     assert.equal(second.requests.length, 1);
+    assert.equal(third.requests.length, 1);
   });
 });
 
