@@ -32,8 +32,6 @@ const hooks = registerHooks({
         "return (scanProbe.full || HISTORICAL_SECRET_CUE.test(text))")
         .replace("if (!HISTORICAL_SECRET_CUE.test(text)) return [];",
           "if (!scanProbe.full && !HISTORICAL_SECRET_CUE.test(text)) return [];")
-        .replace("if (!mayHaveMemorySecretV1(text)) return [];",
-          "if (!scanProbe.full && !mayHaveMemorySecretV1(text)) return [];")
         .replace("function traceMasks(text, rules, secrets) {",
           "function traceMasks(text, rules, secrets) { scanProbe.traceScans++;");
     }

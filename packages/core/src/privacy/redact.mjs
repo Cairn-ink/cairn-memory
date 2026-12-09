@@ -235,7 +235,6 @@ export const MEMORY_SECRET_TRIGGERS_V1 = Object.freeze([
 
 /** @param {string} text @returns {import("./redact.mjs").Mask[]} */
 export function memorySecretMasks(text) {
-  if (!mayHaveMemorySecretV1(text)) return [];
   const masks = coreRedactionMasks(text);
   for (const token of SECRET_TOKENS) {
     for (const { index, 0: value } of text.matchAll(token)) {
