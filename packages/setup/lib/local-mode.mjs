@@ -322,6 +322,9 @@ async function routeLocalCommand(options, selection, context) {
       if (union === 'mixed' || union === 'cloud') return refusal(union === 'mixed' ? 'mode_mixed' : 'mode_conflict_cloud', detection, context);
       if (union === 'unknown') return refusal('mode_unknown', detection, context);
       if (flags.includes('--dry-run')) return { handled: true, code: await localDryRun(options, selection, detection, context) };
+      // Reattaching needs a proven active store. Without one, give the issue advice before any
+      // client-specific guidance, which could name a command that would then refuse.
+      if (!target) return refusal('local_recovery_required', detection, context);
       if (descriptor.operation && selection.client && descriptor.operation.clients.some(client => client !== selection.client) &&
           target) {
         return refusal('local_reattach_resume', detection, context);
