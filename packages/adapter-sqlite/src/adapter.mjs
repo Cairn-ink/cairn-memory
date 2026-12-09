@@ -49,14 +49,14 @@ export async function openSqliteAdapter(filename, options) {
 
 /** @param {Awaited<ReturnType<typeof openStorage>>} storage @param {Options} [options] */
 export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRawHashing, controls,
-  preserveArrivalRefusal, watchVectorChanges, supportsCardVectors, identityForFind },
+  preserveArrivalRefusal, watchVectorChanges, supportsCardVectors, supportsTopicTitleProvenance, identityForFind },
   { now, localAuthority, monotonicMs = () => performance.now(), capabilities: requested, legacyInspectPlacements, ...topicOptions } = {}) {
   const { topicMaxAttempts = 3 } = topicOptions;
   validateLimit(topicMaxAttempts, 3);
   const flags = capabilities({ rawArchive: true, rawSpans: true, rawWindowHide: true, spanLineage: true, inspect: true,
     contextRead: requested?.contextRead ?? false, contextRawRead: requested?.contextRawRead ?? false,
     documentCards: requested?.documentCards ?? false,
-    placement: requested?.placement ?? false, supersession: requested?.supersession ?? false,
+    placement: supportsTopicTitleProvenance && requested?.placement === true, supersession: requested?.supersession ?? false,
     conflictEdges: requested?.conflictEdges ?? false, semanticRetrieval: requested?.semanticRetrieval ?? false,
     embeddingRequiredOnInsert: false, receiptAttachAdvancesRevision: true, proceduralTags: true });
   if (flags.contextRawRead && !flags.contextRead) throw new CoreError("capability_unavailable");
@@ -98,7 +98,8 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
   // enabled the optional placement and relation mutation ports.
   const inspectFlags = legacyInspectPlacements || controls?.evidence.placementConversion === true
     ? { placement: true, supersession: true, conflictEdges: true } : flags;
-  const inspect = { ...createInspectStore(port, hashSessionKey, receiptReadSafety, visibility, inspectFlags, legacyInspectPlacements),
+  const inspect = { ...createInspectStore(port, hashSessionKey, receiptReadSafety, visibility, inspectFlags, legacyInspectPlacements,
+    flags.documentCards ? cardVisibility : undefined),
     identityForFind };
   const proceduralTags = createProceduralTagStore(port, hashSessionKey, (db, scope, policy, id, anchors, maskedRead) =>
     withMaskRead(maskedRead, mode => anchorsVisible(db, scope, id, receiptProjector(db, scope, policy, receiptReadSafety, mode),

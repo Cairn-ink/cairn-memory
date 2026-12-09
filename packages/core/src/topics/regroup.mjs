@@ -6,7 +6,7 @@ import { sha256Hex } from '../privacy/fingerprint.mjs';
 import { REGROUP_TOPICS_PROMPT } from './generated/regroup-prompt.mjs';
 import {
   MAX_ISLANDS, MAX_NAME_TOPICS, MAX_PARENTS, fullRegroupCandidates, protectedParents, protectedTargets,
-  regroupCandidates, regroupMode, regroupTargets, repairableIslandNames, validateRegroupProposal,
+  bindTopicRegroupProposal, regroupCandidates, regroupMode, regroupTargets, repairableIslandNames, validateRegroupProposal,
 } from './regroup-plan.mjs';
 
 /** @import { BuiltModelRequest } from '../capture/model-call.mjs' */
@@ -224,10 +224,11 @@ async function applyBatch({ uow, scope, placement, model, gate, deadline, signal
     });
   }
   deadline?.check();
+  const bound = bindTopicRegroupProposal(snapshot, proposal);
   const counts = await uow.run(scope.owner, {}, async tx => {
     await validateSnapshot(tx);
     if (signal?.aborted) throw new CoreError('model_cancelled');
-    return applyRegroup.call(placement, tx, scope, snapshot.indexRevision, proposal);
+    return applyRegroup.call(placement, tx, scope, snapshot.indexRevision, bound);
   });
   const offered = proposal.coveredTopicIds ?? [];
   const grouped = proposal.mode === 'full' ? new Set(proposal.islands.flatMap(({ topicIds }) => topicIds)) : null;

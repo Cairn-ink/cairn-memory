@@ -70,9 +70,9 @@ export function clearCardPlacement(db, scope, id) {
   db.prepare(`DELETE FROM cairn_document_card_failures WHERE ${cardWhere}`).run(...keys);
 }
 
-/** @param {Connection} db @param {Scope} scope @param {CardVisibility} visibility */
-function cardReader(db, scope, visibility) {
-  const input = visibility.inputReader(db, scope);
+/** @param {Connection} db @param {Scope} scope @param {CardVisibility} visibility @param {boolean} [originalOnly] */
+export function cardReader(db, scope, visibility, originalOnly = false) {
+  const input = visibility.inputReader(db, scope, originalOnly);
   /** @param {Row | undefined} row */
   return row => {
     if (row?.state !== "active") return null;
@@ -83,9 +83,10 @@ function cardReader(db, scope, visibility) {
 
 /** Prepare same-snapshot evidence before releasing the port's synchronous SQL scope.
  * @param {Connection} db @param {Scope} scope @param {CardVisibility} visibility
+ * @param {boolean} [originalOnly]
  */
-export function cardTopicMembers(db, scope, visibility) {
-  const load = cardReader(db, scope, visibility);
+export function cardTopicMembers(db, scope, visibility, originalOnly = false) {
+  const load = cardReader(db, scope, visibility, originalOnly);
   /** @type {Map<string, ReturnType<typeof load>>} */
   const cards = new Map();
   return db.prepare(`SELECT m.topic_id, m.card_id, CAST(m.placed_at_us AS TEXT) AS time
@@ -101,8 +102,8 @@ export function cardTopicMembers(db, scope, visibility) {
 }
 
 /** @param {ReturnType<typeof cardTopicMembers>} rows @param {CardVisibility} visibility
- * @param {Set<string>} [protectedMembers] @param {Map<string, number>} [originalCounts] */
-export async function visibleCardTopicMembers(rows, visibility, protectedMembers, originalCounts) {
+ * @param {Set<string>} [protectedMembers] */
+export async function visibleCardTopicMembers(rows, visibility, protectedMembers) {
   /** @type {Map<string, CardMember[]>} */
   const groups = new Map();
   const check = protectedMembers && visibility.dispositionBatch?.();
@@ -115,10 +116,6 @@ export async function visibleCardTopicMembers(rows, visibility, protectedMembers
     if (!seen.has(id)) seen.set(id, check ? await check(input, card) : await fileable?.(input, card) ? "visible" : null);
     const disposition = seen.get(id);
     if (disposition === "masked-only" || disposition === "unavailable") protectedMembers?.add(topic);
-    // Both transient dispositions require the card to pass original visibility.
-    if (originalCounts && (disposition === "visible" || disposition === "masked-only" || disposition === "unavailable")) {
-      originalCounts.set(topic, (originalCounts.get(topic) ?? 0) + 1);
-    }
     if (disposition !== "visible") continue;
     const group = groups.get(topic) ?? [];
     if (group.length === 0) groups.set(topic, group);
@@ -129,9 +126,9 @@ export async function visibleCardTopicMembers(rows, visibility, protectedMembers
 
 /** @param {Port} port @param {Index} index @param {CardVisibility} visibility @param {() => number} now
  * @param {TopicOptions} options
- * @param {{catalog(db: Connection, scope: Scope, maskedRead: import("./masked-read.mjs").MaskRead): Topic[],
+ * @param {{catalog(db: Connection, scope: Scope, maskedRead: import("./masked-read.mjs").MaskRead): ReturnType<typeof import("./topics.mjs").prepareTopicCatalog>,
  *   titleSourceReader(db: Connection, scope: Scope, maskedRead: import("./masked-read.mjs").MaskRead): (links: CardSources) => CardSources,
- *   create(db: Connection, scope: Scope, items: CardPlacementProposal["items"], cards: CardWrite[]): {
+ *   create(db: Connection, scope: Scope, items: CardPlacementProposal["items"], cards: CardWrite[], contributors: CardWrite[]): {
  *     createdTopics: Topic[], topicIds(item: CardPlacementProposal["items"][number]): string[],
  *   }}} topics @returns {CardPlacement}
  */
@@ -149,7 +146,7 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
 
   /** @param {Tx} tx @param {Scope} callerScope @param {readonly string[]} ids */
   async function annotations(tx, callerScope, ids) {
-    const candidates = await readMaskedProjection(maskedRead => access(tx, callerScope, {}, (db, scope) => {
+    const { candidates, catalogView } = await readMaskedProjection(maskedRead => access(tx, callerScope, {}, (db, scope) => {
       const batch = placementArray(ids, 100);
       validateLimit(batch.length);
       if (batch.some(id => typeof id !== "string")) invalidInput();
@@ -157,8 +154,9 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
       const load = cardReader(db, scope, visibility);
       const outcome = db.prepare(`SELECT content_hash FROM cairn_document_card_outcomes WHERE ${cardWhere}`);
       const membership = db.prepare(`SELECT topic_id FROM cairn_document_card_memberships WHERE ${cardWhere} ORDER BY topic_id`);
-      const titles = new Map(catalog(db, scope, maskedRead).filter(topic => topic.level === "L1").map(({ id, title }) => [id, { id, title }]));
-      return [...new Set(batch)].flatMap(cardId => {
+      const catalogView = catalog(db, scope, maskedRead);
+      const titles = new Map(catalogView.topics.filter(topic => topic.level === "L1").map(topic => [topic.id, topic]));
+      const candidates = [...new Set(batch)].flatMap(cardId => {
         if (!cardId || /[\u0000\uD800-\uDFFF]/u.test(cardId)) return [];
         const row = readCardRow(db, scope, cardId);
         const evidence = row?.state === "active" && row.content_hash === outcome.get(...keys, cardId)?.content_hash && load(row);
@@ -166,11 +164,13 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
         const topics = membership.all(...keys, cardId).flatMap(({ topic_id }) => titles.get(String(topic_id)) ?? []);
         return [{ cardId, evidence, topics }];
       });
+      return { candidates, catalogView };
     }));
+    await catalogView.verify();
     const result = [];
     const fileable = visibility.fileableBatch();
     for (const { cardId, evidence, topics } of candidates) {
-      if (await fileable(evidence.input, evidence.card)) result.push({ cardId, topics });
+      if (await fileable(evidence.input, evidence.card)) result.push({ cardId, topics: topics.map(({ id, title }) => ({ id, title })) });
     }
     return result;
   }
@@ -277,7 +277,7 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
         });
         if (!fresh.length && skipped.length) return { placed: [], createdTopics: [], skipped };
         if (!fresh.length) throw new CoreError("revision_conflict");
-        const { createdTopics, topicIds } = create(db, scope, fresh.map(({ item }) => item), fresh.map(({ card }) => card));
+        const { createdTopics, topicIds } = create(db, scope, fresh.map(({ item }) => item), fresh.map(({ card }) => card), evidence.map(({ card }) => card));
         const placed = fresh.map(({ item }) => ({ cardId: item.cardId, topicIds: topicIds(item) }));
         const put = putOutcome(db);
         const clearRetry = db.prepare(`DELETE FROM cairn_document_card_failures WHERE ${cardWhere}`);
