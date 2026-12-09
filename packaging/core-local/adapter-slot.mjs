@@ -11,6 +11,24 @@ import { createLocalProvider, localClock } from './local-provider.mjs';
 import { documentCardsReady } from './provider-config.mjs';
 import { compactBlockParts, formatBlock } from './wire-tools.mjs';
 
+export function createRegroupLocalProvider(options) {
+  const ports = createLocalProvider(options);
+  const { model } = ports;
+  return { ...ports, model: { ...model, call(stage, input, callOptions) {
+    const { startSend } = callOptions ?? {};
+    if (stage !== 'regroup' || !startSend) return model.call(stage, input, callOptions);
+
+    const { request } = options;
+    // The provider authorizes each request before invoking its transport. Scope
+    // this wrapper to the call so concurrent regroup send fences cannot mix.
+    const guarded = createLocalProvider({ ...options, request: (url, init) => startSend(() => {
+      init.signal.throwIfAborted();
+      return request(url, init);
+    }) });
+    return guarded.model.call(stage, input, callOptions);
+  } } };
+}
+
 export async function openStorage(database, localAuthority,
   { model = null, embedder = null, provider, captureMessageMaxUnits, lexicalWarmup } = {}) {
   if (provider && !documentCardsReady) throw new Error('cutover_model_configured');
@@ -26,7 +44,7 @@ export async function openStorage(database, localAuthority,
     encoding = tokenizer.get_encoding('o200k_base');
     const countTokens = text => encoding.encode(text, [], []).length;
     const contextReadCounter = { count: countTokens, compactBlockParts };
-    const ports = provider ? createLocalProvider({ ...provider, countTokens }) : {
+    const ports = provider ? createRegroupLocalProvider({ ...provider, countTokens }) : {
       model, embedder: model ? embedder : null, clock: localClock, tokens: { countTokens },
       gate: { assertOpen() {} },
     };

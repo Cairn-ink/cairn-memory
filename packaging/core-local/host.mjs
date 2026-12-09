@@ -62,7 +62,7 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
 const supportedProtocols = new Set(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']);
 const memoryWrites = new Set(['remember_memory', 'correct_memory', 'forget_memory']);
 
-export async function serveStdio(input, output, options, { shared, closed = () => false, signal } = {}) {
+export async function serveStdio(input, output, options, { shared, closed = () => false, signal, onNewerStore } = {}) {
   const lines = createInterface({ input, crlfDelay: Infinity, terminal: false, signal });
   const handles = createContinuations();
   const scope = options && hostScope(options);
@@ -130,8 +130,12 @@ export async function serveStdio(input, output, options, { shared, closed = () =
               await shared?.authorize();
               reply.result = result;
               toolReply = true;
-            } catch {
-              reply.error = rpcError(-32603, 'Internal error');
+            } catch (error) {
+              if (error?.code === 'store_newer_than_runtime') {
+                reply.result = textResult('This SQLite store requires a newer runtime. Run npx @cairn-ink/memory@latest setup --local to update.');
+                // Send the reply before attempting the optional log write.
+                if (onNewerStore) void Promise.resolve().then(onNewerStore).catch(() => {});
+              } else reply.error = rpcError(-32603, 'Internal error');
             }
           } else {
             reply.result = error ? textResult(error) : missingAuthority(tool.name);

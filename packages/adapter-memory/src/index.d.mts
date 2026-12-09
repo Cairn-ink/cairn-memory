@@ -1,5 +1,5 @@
 import type { Capability, ErrorCode, FactMatchPolicy, FingerprintLabels } from "@cairn-ink/core";
-import type { HostedTopicReads, StorageAdapter, StoredDocumentCardRecord, TopicStore } from "@cairn-ink/core/ports";
+import type { HostedTopicReads, StorageAdapter, StoredDocumentCardRecord, TopicRegroupStore, TopicStore } from "@cairn-ink/core/ports";
 import type { TestHarness } from "@cairn-ink/conformance/factory";
 
 export type { CaptureClaim, CaptureFinish, CaptureKey, CaptureMessage, ClaimResult, FinishItem, FinishResult,
@@ -29,7 +29,7 @@ export type MemoryAdapter = Pick<StorageAdapter<StoredDocumentCardRecord>, "capa
   "supersession" | "conflicts" | "documentCards" | "documentCardCandidates" | "rationale" | "rationaleSourceText" | "inspect" |
   "proceduralTags" | "hostWriteHookPort"> & {
   readonly capture: CapturePorts & Required<Pick<CapturePorts, "admit" | "load" | "status">>;
-  readonly placement?: TopicStore & HostedTopicReads;
+  readonly placement?: TopicStore & HostedTopicReads & TopicRegroupStore;
   readonly contextRead?: import("@cairn-ink/core/ports").ContextReadStore;
   name: "memory";
   nativeErrorMap: Readonly<Record<string, ErrorCode>>;
