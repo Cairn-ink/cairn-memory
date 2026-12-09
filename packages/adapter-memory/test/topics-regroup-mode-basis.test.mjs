@@ -427,13 +427,15 @@ for (const kind of ["full create", "join create", "full rename"]) {
 
 test("T8: a hidden island uses the eighth stored slot", async t => {
   const { store, rows } = await fixture(t);
-  await store.hiddenTopic("Workshop");
   for (let i = 1; i < MAX_ISLANDS; i++) await store.topic("Child " + i, { newIsland: "Room " + i });
   const fresh = await store.topic("Fresh subject");
+  const control = counting();
+  await store.regroup(control.model, { newTopicIds: [fresh.id], dryRun: true });
+
+  await store.hiddenTopic("Workshop");
   await store.mask();
   const before = await rows();
   const stub = counting(({ input }) => {
-    assert.equal(input.newIslands, 0);
     const t = [input.topics[0].id];
     return { assignments: [], newIsland: { n: "Over cap", t, h: t } };
   });
@@ -441,9 +443,12 @@ test("T8: a hidden island uses the eighth stored slot", async t => {
   assert.equal(stub.requests.length, 1);
   assert.deepEqual(outcome, { status: "failed", mode: "join", error: { code: "invalid_model_output", retryable: false } });
   const after = await store.snapshot();
-  assert.equal(after.islands.length, 7);
-  assert.equal(after.modeBasis.islands.length, 8);
+  assert.equal(after.islands.length, MAX_ISLANDS - 1);
+  assert.equal(after.modeBasis.islands.length, MAX_ISLANDS);
   assert.deepEqual(await rows(), before);
+  assert.equal(control.requests.length, 1);
+  assert.equal(JSON.stringify(stub.requests[0]), JSON.stringify(control.requests[0]));
+  assert.equal(stub.requests[0].input.newIslands, 1);
 });
 
 test("T9: the same masked map has the same stalled key with either basis", async t => {

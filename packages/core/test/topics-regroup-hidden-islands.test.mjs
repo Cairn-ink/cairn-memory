@@ -45,27 +45,33 @@ test('hidden islands consume join and full regroup slots', () => {
 });
 
 for (const mode of ['join', 'full']) {
-  test(`the ${mode} request accounts for hidden slots without exposing the field`, async () => {
+  test(`the ${mode} request is identical with and without hidden slots`, async () => {
     const island = { id: 'visible', level: 'L2', title: mode === 'full' ? null : 'Workshop', parentIds: [] };
-    const snapshot = topicRegroupSnapshot(1, [...catalog, island], counts, sources, basis(MAX_ISLANDS - 1, [island]));
-    const requests = [];
-    const result = await regroupTopics({
-      scope: { owner: 'owner', namespace: null }, memories: {},
-      uow: { async run(_owner, _options, action) { return action({}); } },
-      placement: {
-        async regroupSnapshot() { return snapshot; },
-        async applyRegroup() { return { topicsChanged: 0, islandsCreated: 0, islandsRenamed: 0, islandsDeleted: 0 }; },
-      },
-      gate: { async assertOpen() {} },
-      newTopicIds: mode === 'join' ? ['clay'] : [],
-      model: { contextWindow: 8192, countTokens: () => 1, async call(_stage, { input }) {
-        requests.push(input);
-        return mode === 'full' ? { islands: [] } : { assignments: [], newIsland: null };
-      } },
-    });
-    assert.equal(result.mode, mode);
-    assert.equal(requests.length, 1);
-    assert.equal(requests[0].newIslands, mode === 'full' ? 1 : 0);
-    assert.equal(Object.hasOwn(requests[0], 'modeBasis'), false);
+    const capture = async modeBasis => {
+      const snapshot = topicRegroupSnapshot(1, [...catalog, island], counts, sources, modeBasis);
+      const requests = [];
+      const result = await regroupTopics({
+        scope: { owner: 'owner', namespace: null }, memories: {},
+        uow: { async run(_owner, _options, action) { return action({}); } },
+        placement: {
+          async regroupSnapshot() { return snapshot; },
+          async applyRegroup() { return { topicsChanged: 0, islandsCreated: 0, islandsRenamed: 0, islandsDeleted: 0 }; },
+        },
+        gate: { async assertOpen() {} },
+        newTopicIds: mode === 'join' ? ['clay'] : [],
+        model: { contextWindow: 8192, countTokens: () => 1, async call(_stage, request) {
+          requests.push(request);
+          return mode === 'full' ? { islands: [] } : { assignments: [], newIsland: null };
+        } },
+      });
+      assert.equal(result.mode, mode);
+      assert.equal(requests.length, 1);
+      return requests[0];
+    };
+    const control = await capture();
+    const masked = await capture(basis(MAX_ISLANDS - 1, [island]));
+    assert.equal(JSON.stringify(masked), JSON.stringify(control));
+    assert.equal(masked.input.newIslands, mode === 'full' ? MAX_ISLANDS : 1);
+    assert.equal(Object.hasOwn(masked.input, 'modeBasis'), false);
   });
 }

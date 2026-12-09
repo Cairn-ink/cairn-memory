@@ -114,7 +114,13 @@ function helpers(adapter) {
       kind: "text", mode: "exact", text: { digests: [digest], maskedSpans: 1 } }, block));
   }
 
-  return { ...store, hiddenTopic, cardTopic, mask };
+  return {
+    ...store, hiddenTopic, cardTopic, mask,
+    join: (newTopicId, respond) => regroupTopics({
+      uow, scope, placement, memories, newTopicIds: [newTopicId], gate: { async assertOpen() {} },
+      model: { contextWindow: 8192, countTokens: () => 1, async call(_stage, request) { return respond(request); } },
+    }),
+  };
 }
 
 function group(title, topicIds, keepId = null) {
@@ -312,14 +318,35 @@ test("a frozen title collision aborts all writes without leaving an empty island
 });
 
 test("a frozen island still consumes a stored slot when a new topic joins", async t => {
-  const { store, rows } = await fixture(t);
+  const { store: control, rebuild, rows } = await fixture(t);
+  for (let i = 1; i < MAX_ISLANDS; i++) await control.topic("Subject " + i, { newIsland: "Room " + i });
+  const fresh = await control.topic("Fresh topic");
+  const requests = [];
+  await control.join(fresh.id, request => {
+    requests.push(request);
+    return { assignments: [], newIsland: null };
+  });
+
+  const store = await rebuild();
   const frozen = await store.hiddenTopic("Workshop");
-  for (let i = 1; i < MAX_ISLANDS; i++) await store.topic("Subject " + i, { newIsland: "Room " + i });
-  const fresh = await store.topic("Fresh topic");
   await store.mask();
+  const before = await rows();
+  const rejected = await store.join(fresh.id, request => {
+    requests.push(request);
+    const topics = [request.input.topics[0].id];
+    return { assignments: [], newIsland: { n: "Over cap", t: topics, h: topics } };
+  });
+  assert.deepEqual(rejected, {
+    status: "failed", mode: "join", error: { code: "invalid_model_output", retryable: false },
+  });
+  assert.deepEqual(await rows(), before);
+  assert.equal(requests.length, 2);
+  assert.equal(JSON.stringify(requests[1]), JSON.stringify(requests[0]));
+  assert.equal(requests[1].input.newIslands, 1);
+
   const result = await store.run(({ topics, islands, newIslands }) => {
     assert.equal(islands.length, MAX_ISLANDS - 1);
-    assert.equal(newIslands, 0);
+    assert.equal(newIslands, 1);
     return { assignments: [{ topicId: topics[0].id, islandIds: [islands[0].id] }] };
   }, [fresh.id]);
   assert.deepEqual(result, { ...zero, status: "applied", mode: "join", topicsChanged: 1 });
@@ -327,6 +354,8 @@ test("a frozen island still consumes a stored slot when a new topic joins", asyn
   assert.equal(after.topics.filter(({ level }) => level === "L2").length, MAX_ISLANDS);
   assert.equal(after.topics.find(({ id }) => id === frozen.islandId).title, "Workshop");
   assert.equal(after.topics.find(({ id }) => id === fresh.id).parentIds.length, 1);
+  const hiddenIds = [frozen.id, frozen.islandId];
+  assert.deepEqual(selectedRows(after, hiddenIds), selectedRows(before, hiddenIds));
 });
 
 test("seeded regroup proposals preserve frozen and protected stored rows", async t => {
