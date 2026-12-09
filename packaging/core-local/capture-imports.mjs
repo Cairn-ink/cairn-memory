@@ -183,6 +183,7 @@ export const captureImports = {
       "exitCode",
       "once",
       "removeListener",
+      "stderr",
       "stdin",
       "stdout"
     ],
@@ -282,4 +283,5 @@ export const captureAdapterImports = {
   'raw-lineage.mjs': 'allowsRawSession',
   'suppressions.mjs': 'sessionHasher',
   'pause.mjs': 'readPause',
+  'schema/open.mjs': 'readSupportedStoreVersion',
 };

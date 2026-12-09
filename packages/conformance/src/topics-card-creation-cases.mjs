@@ -396,8 +396,8 @@ export const TOPIC_CARD_CREATION_CASES = [
     equal(await read(tx => documentCards.get(tx, scope, card.cardId)), null, "The opening card was deleted");
     equal((await read(tx => memories.get(tx, scope, source.id)))?.revision, source.revision, "The source remains current");
     equal(await read(tx => placement.forMemory(tx, scope, source.id)), [], "The source was never filed");
-    equal((await store.catalog()).items.find(({ id }) => id === opened.id), opened,
-      "The surviving source still authorizes the catalog title");
+    equal((await store.catalog()).items.find(({ id }) => id === opened.id), { ...opened, title: null },
+      "A surviving memory source cannot authorize the deleted card's title");
     for (const members of [store.hostedMembers, store.members]) {
       equal(await members(opened.id), { topic: { ...topic, title: null }, items: [], nextCursor: null },
         "The deleted card leaves an empty header with no title");

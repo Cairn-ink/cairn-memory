@@ -532,7 +532,7 @@ test('detach and reattach before the old tick settles keeps exactly one fresh su
   // slot. Moving this to an awaited callback can let the tick settle first.
   t.mock.method(DatabaseSync.prototype, 'prepare', function(sql, ...args) {
     const statement = native.call(this, sql, ...args);
-    if (onOpening && sql.startsWith('SELECT 1 FROM sqlite_master')) {
+    if (onOpening && sql.startsWith("SELECT 1 FROM sqlite_master WHERE (lower(name) GLOB 'card_current_*'")) {
       const observe = onOpening; onOpening = null; observe();
     }
     return statement;

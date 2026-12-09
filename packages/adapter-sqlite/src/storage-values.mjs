@@ -18,6 +18,12 @@ export function invalidInput() {
   throw new CoreError("invalid_input");
 }
 
+/** Detect writes through this connection while a check awaits outside the storage port.
+ * @param {Connection} db */
+export function writeFence(db) {
+  return db.prepare("SELECT CAST(total_changes() AS TEXT) AS fence").get()?.fence;
+}
+
 /** @param {string} owner */
 export function ownerKey(owner) {
   // Reject ill-formed Unicode before SQLite can coalesce it with a literal U+FFFD.
