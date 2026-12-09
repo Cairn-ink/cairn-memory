@@ -7,7 +7,8 @@ import { contextReadTestService } from "@cairn-ink/conformance/context-read";
 import { createTestWorkspace } from "../../../tools/testing/workspace.mjs";
 import { createSqliteAdapter } from "../src/adapter.mjs";
 import { migrateLegacyStore } from "../src/migrate/index.mjs";
-import { openStorage } from "../src/schema/open.mjs";
+import { SQLITE_PHYSICAL_VERSION } from "../src/schema/layout.mjs";
+import { cardVectorVersion, openStorage, vectorlessVersion } from "../src/schema/open.mjs";
 import { fixture as legacyFixture } from "./legacy/fixtures.mjs";
 import { createLegacyBackup, prepareInput } from "./migration-fixtures.mjs";
 import { sha256 } from "./storage-fixtures.mjs";
@@ -289,18 +290,26 @@ async function assertStoreLayouts(dir) {
   const input = prepareInput(dir, await legacyFixture(dir, 29));
   await createLegacyBackup(input);
   await migrateLegacyStore(input);
+  const dropTitleProvenance = `
+    DROP TRIGGER cairn_retire_card_titles;
+    DROP TABLE cairn_topic_title_card_provenance;`;
+  const priorLayouts = [
+    [cardVectorVersion, dropTitleProvenance],
+    [vectorlessVersion, `${dropTitleProvenance} DROP TABLE cairn_document_card_vectors;`],
+  ];
   for (const [path, converted] of [[fresh, false], [input.destination, true]]) {
-    const prior = join(dir, converted ? "converted-v9.db" : "fresh-v9.db");
-    copyFileSync(path, prior);
-    // The previous physical layout lacks the card-vector table.
-    inspect(prior, db => db.exec("DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9"));
-    await assertStoreCanRebuild(path, 10, converted);
-    await assertStoreCanRebuild(prior, 9, converted);
+    for (const [version, dropSql] of priorLayouts) {
+      const prior = join(dir, `${converted ? "converted" : "fresh"}-v${version}.db`);
+      copyFileSync(path, prior);
+      inspect(prior, db => db.exec(`${dropSql} PRAGMA user_version = ${version}`));
+      await assertStoreCanRebuild(prior, version, converted);
+    }
+    await assertStoreCanRebuild(path, SQLITE_PHYSICAL_VERSION, converted);
   }
   const unindexed = join(dir, "unindexed.db");
   await (await open(unindexed)).close();
   inspect(unindexed, db => db.exec("DROP INDEX cairn_context_terms_by_document"));
-  const fallback = await assertStoreCanRebuild(unindexed, 10, false, false);
+  const fallback = await assertStoreCanRebuild(unindexed, SQLITE_PHYSICAL_VERSION, false, false);
   assert.ok(fallback.some(({ sql }) => sql === "DELETE FROM cairn_context_terms " + address));
 }
 
