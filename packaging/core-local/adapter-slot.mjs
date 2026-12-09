@@ -106,6 +106,7 @@ export async function openStorage(database, localAuthority,
     const warmNow = () => ports.clock.monotonicMs();
     const sweepStorage = {
       uow: storage.uow, contextRead: storage.contextRead, warmNow, authorizeLexical: lexicalWarmup?.authorize,
+      cardWarmup: lexicalWarmup?.cardWarmup,
     };
     const hasMemories = scope => async tx =>
       (await storage.memories.exportPage(tx, scope, { cursor: null, limit: 1 })).items.length > 0;

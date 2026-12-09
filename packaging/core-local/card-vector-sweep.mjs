@@ -29,7 +29,7 @@ function scheduleWarmup(work, ms) {
 
 export function createCardVectorSweep({ cards, uow, pause, scope, target, authorize, embed,
   withState, now, wallTime, schedule = target ? undefined : scheduleWarmup, jitter, contextRead,
-  authorizeLexical, hasMemories, warmNow = now, warmQuietMs = 1_500 }) {
+  authorizeLexical, hasMemories, warmNow = now, warmQuietMs = 1_500, cardWarmup = { hasSeenCards: false } }) {
   const { owner, namespace } = scope;
   const readSet = { owner, namespaces: [namespace], accessGenerations: [0] };
   const shutdown = new AbortController();
@@ -45,7 +45,6 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
   let cancelWarm;
   let warmController;
   let warming;
-  let hasSeenCards = false;
   let emptyCardQuery;
   const read = work => uow.run(owner, { readOnly: true }, work);
   const cardGenerations = () => read(tx => contextRead.snapshotState(tx, readSet, ['card']));
@@ -78,10 +77,10 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
     if (!target && !await authorized(signal)) return signal.aborted ? undefined : pendingDelay;
     if (signal.aborted) return;
     const generations = await cardGenerations();
-    if (signal.aborted) return;
     const hasCards = containsCards(generations);
+    if (hasCards) cardWarmup.hasSeenCards = true;
+    if (signal.aborted) return;
     const warmVectors = target && hasCards;
-    if (warmVectors) hasSeenCards = true;
     if (target && !hasCards && !await authorized(signal)) return signal.aborted ? undefined : pendingDelay;
     if (signal.aborted) return;
     // An untouched namespace can still hold migrated memories at the initial epoch.
@@ -181,12 +180,12 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
           admit();
           // Check for the first card in the tick's existing pause read.
           // A zero generation is only valid for this transaction.
-          const checkNamespace = warmEnabled && !hasSeenCards && onlyCardIds === undefined;
+          const checkNamespace = warmEnabled && !cardWarmup.hasSeenCards && onlyCardIds === undefined;
           const { paused, cardGeneration } = checkNamespace
             ? await pause.get(tx, owner, namespace) : await pause.get(tx, owner);
+          if (cardGeneration > 0) cardWarmup.hasSeenCards = true;
           if (paused) throw new Error('capture_paused');
           if (cardGeneration === 0) return;
-          if (cardGeneration > 0) hasSeenCards = true;
           return cards.embeddingBacklog(tx, readSet, { ...target, limit: 8, after: state.after, onlyCardIds });
         });
         try {

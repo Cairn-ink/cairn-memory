@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createTestWorkspace } from '../../tools/testing/workspace.mjs';
 import { candidateSourcePath, deriveRuntimeGraph } from '../core-local/import-graph.mjs';
 
-test('the daemon reopen is listed and an additional opener reference is refused', t => {
+test('the daemon reopen is listed and an additional opener reference is refused', async t => {
   const repo = fileURLToPath(new URL('../../', import.meta.url));
   const { path } = createTestWorkspace(t);
   const options = { includeCapture: true, includeDaemon: true };
@@ -39,7 +39,8 @@ test('the daemon reopen is listed and an additional opener reference is refused'
   const openerReturn = '  return openShared();';
   assert.ok(hostSource.includes(openerReturn));
   const refused = { message: 'unlisted_core_local_reopen_reference: ' + host };
-  const sharedFile = join(path, 'packaging/core-local/shared-storage.mjs');
+  const sharedModule = 'packaging/core-local/shared-storage.mjs';
+  const sharedFile = join(path, sharedModule);
   const sharedSource = readFileSync(sharedFile, 'utf8');
   const preOpenCheck = '      await authorize();';
   assert.ok(sharedSource.includes(preOpenCheck));
@@ -52,4 +53,34 @@ test('the daemon reopen is listed and an additional opener reference is refused'
     writeFileSync(hostFile, hostSource.replace(openerReturn, '  ' + reference + '\n' + openerReturn));
     assert.throws(() => deriveRuntimeGraph(path, options), refused);
   }
+  writeFileSync(hostFile, hostSource);
+
+  await t.test('the inner opener cannot register another shared member', () => {
+    writeFileSync(sharedFile, sharedSource.replace(preOpenCheck,
+      '      await shared.openForMaintenance();\n' + preOpenCheck));
+    writeFileSync(hostFile, hostSource.replace(openerReturn, '  shared.openForMaintenance = open;\n' + openerReturn));
+    try { assert.throws(() => deriveRuntimeGraph(path, options), refused); }
+    finally {
+      writeFileSync(hostFile, hostSource);
+      writeFileSync(sharedFile, sharedSource);
+    }
+  });
+
+  await t.test('the imported storage opener cannot be aliased', () => {
+    const importLine = "    const { openStorage } = await import('./adapter-slot.mjs');";
+    assert.ok(hostSource.includes(importLine));
+    writeFileSync(hostFile, hostSource.replace(importLine, importLine + '\n    const alias = openStorage;'));
+    try { assert.throws(() => deriveRuntimeGraph(path, options), refused); }
+    finally { writeFileSync(hostFile, hostSource); }
+  });
+
+  await t.test('a variable template cannot name a shared member', () => {
+    writeFileSync(sharedFile, sharedSource.replace(preOpenCheck,
+      "      const prefix = 'reopen';\n" + '      await shared[`${prefix}LocalService`]();\n' + preOpenCheck));
+    try {
+      assert.throws(() => deriveRuntimeGraph(path, options), {
+        message: 'unlisted_core_local_reopen_reference: ' + sharedModule,
+      });
+    } finally { writeFileSync(sharedFile, sharedSource); }
+  });
 });

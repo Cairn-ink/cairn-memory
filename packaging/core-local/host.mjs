@@ -25,7 +25,7 @@ export async function openLocalService(storageOptions, shared) {
           provider: storageOptions.provider,
           ...(storageOptions.owner !== undefined && { lexicalWarmup: {
             scope: hostScope(storageOptions), authorize: shared && (signal => shared.authorize(signal)),
-            schedule: storageOptions.warmSchedule,
+            schedule: storageOptions.warmSchedule, cardWarmup: shared?.cardWarmup,
           } }),
         });
       }

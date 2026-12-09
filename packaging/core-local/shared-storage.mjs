@@ -29,6 +29,7 @@ export function sharedStorage(authorize, database, {
   const shared = {
     authorize,
     stopped,
+    cardWarmup: { hasSeenCards: false },
     async enter() {
       for (;;) {
         const observed = checkpoint;

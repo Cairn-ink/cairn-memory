@@ -2,17 +2,19 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFileSync } from 'node:fs';
-import { StatementSync } from 'node:sqlite';
 import { PassThrough } from 'node:stream';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import { setImmediate as turn } from 'node:timers/promises';
 import { openSqliteAdapter } from '../../packages/adapter-sqlite/src/adapter.mjs';
 import { scratch, sha256 } from '../../packages/adapter-sqlite/test/storage-fixtures.mjs';
-import { compareCardWarmup } from '../../tools/testing/local-card-warmup.qualification.mjs';
+import { compareCardWarmup, installPauseReadRecorder, joinedPauseTables,
+  ownerPauseTables } from '../../tools/testing/local-card-warmup.qualification.mjs';
 import { openLocalService, serveStdio } from '../core-local/host.mjs';
 import { createLocalProvider, localClock } from '../core-local/local-provider.mjs';
 import { localProviderProfile } from '../core-local/provider-config.mjs';
+import { sharedStorage } from '../core-local/shared-storage.mjs';
 
+const recordPauseReads = installPauseReadRecorder(mock);
 const scope = { owner: 'owner', namespace: 'personal\0' };
 const readSet = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [0] };
 const memory = { types: ['memory'], intent: 'current' };
@@ -138,10 +140,9 @@ async function publish(storage, timer, size) {
   }
 }
 
-async function withHost(t, database, timer, provider, run) {
+async function withHost(t, database, timer, provider, run, shared = { authorize() {} }) {
   t.mock.method(localClock, 'monotonicMs', timer.now);
   const input = new PassThrough(), output = new PassThrough();
-  const shared = { authorize() {} };
   const serving = serveStdio(input, output, { owner: scope.owner, database, provider,
     warmSchedule: timer.schedule }, { shared });
   let id = 0;
@@ -171,7 +172,8 @@ async function withHost(t, database, timer, provider, run) {
     try { await serving; }
     finally {
       output.end();
-      await (await shared.runtime)?.close();
+      if (shared.close) await shared.close();
+      else await (await shared.runtime)?.close();
     }
   }
 }
@@ -219,12 +221,7 @@ test('the keyed card warm-up preserves the prior actions and request count along
     t.mock.method(clock, 'monotonicMs', timer.now);
     const runtime = await open({ database, owner: scope.owner, provider: keyed(timer, requests, actions) });
     const reads = [];
-    const get = StatementSync.prototype.get;
-    const pauseStatements = t.mock.method(StatementSync.prototype, 'get', function (...args) {
-      const tables = Array.from(this.sourceSQL.matchAll(/\b(?:FROM|JOIN)\s+(\w+)/giu), match => match[1]);
-      if (tables.includes('cairn_pause')) reads.push(tables);
-      return get.apply(this, args);
-    });
+    const stopRecording = recordPauseReads(reads);
     try {
       recordActions(t, runtime.storage, actions);
       runtime.sweep.afterReply();
@@ -242,7 +239,7 @@ test('the keyed card warm-up preserves the prior actions and request count along
       await timer.step();
       return { ...trace, nextPauseReads: reads };
     } finally {
-      pauseStatements.mock.restore();
+      stopRecording();
       await runtime.close();
     }
   }
@@ -263,6 +260,107 @@ test('the keyed card warm-up preserves the prior actions and request count along
     assert.equal(keyless.pending, 0);
     await call('remember_memory', { content: 'A second petrel rests near the inlet.' });
     await publish(storage, keyless, 2);
+  });
+});
+
+async function vectorFirst(timer, sweep) {
+  const release = sweep.enter();
+  try {
+    await timer.step(); // Consume the warm timer during foreground work.
+    assert.deepEqual(timer.delays, [1_000]);
+    timer.advance(995);
+  } finally { release(); }
+  assert.deepEqual(timer.delays, [5, 25]);
+  timer.advance(505);
+  await timer.step();
+}
+
+test('the first card observation survives a forget and reopen in the daemon', async t => {
+  const { database, first } = await seed(t, 1, true);
+  const timer = scheduler(), requests = [];
+  const shared = sharedStorage(() => {}, database);
+  const afterForget = shared.afterForget;
+  let reopening;
+  t.mock.method(shared, 'afterForget', () => { reopening = afterForget(); });
+  await withHost(t, database, timer, keyed(timer, requests), async ({ sweep, call }) => {
+    const reads = [];
+    const stopRecording = recordPauseReads(reads);
+    try {
+      await vectorFirst(timer, sweep);
+      assert.deepEqual(reads.splice(0), [joinedPauseTables, ownerPauseTables, ownerPauseTables, ownerPauseTables]);
+      assert.equal(requests.length, 1);
+      timer.advance(15_000); // Make the persisted vector state due again.
+      const reply = await call('forget_memory', { memoryId: first.id, expectedRevision: first.revision });
+      assert.equal(reply.forgotten, true);
+      assert.ok(reopening);
+      await reopening;
+      const { sweep: reopened } = await shared.runtime;
+      assert.notEqual(reopened, sweep);
+      reads.length = 0;
+      await vectorFirst(timer, reopened);
+      assert.deepEqual(reads, [ownerPauseTables], 'the new sweep remembers the card observation');
+      assert.equal(requests.length, 1);
+    } finally { stopRecording(); }
+  }, shared);
+});
+
+test('a paused first vector tick records the card generation for the next tick', async t => {
+  const { database } = await seed(t, 1, true);
+  const timer = scheduler(), requests = [];
+  await withHost(t, database, timer, keyed(timer, requests), async ({ storage, sweep }) => {
+    await storage.uow.run(scope.owner, { pauseLock: true }, tx => storage.pause.set(tx, scope.owner, true));
+    const get = storage.pause.get;
+    let release;
+    t.mock.method(storage.pause, 'get', async (...args) => {
+      const result = await get(...args);
+      assert.equal(result.paused, true);
+      // Hold foreground through the end of the first tick. The next tick
+      // must rely on the pause read, without an intervening lexical observation.
+      release ??= sweep.enter();
+      return result;
+    });
+    const reads = [];
+    const stopRecording = recordPauseReads(reads);
+    try {
+      await vectorFirst(timer, sweep);
+      assert.deepEqual(reads.splice(0), [joinedPauseTables]);
+      assert.deepEqual(timer.delays, [15_000]);
+      timer.advance(14_995);
+      release();
+      assert.deepEqual(timer.delays, [5, 25]);
+      timer.advance(505);
+      await timer.step();
+      assert.deepEqual(reads, [ownerPauseTables], 'a paused positive generation is retained');
+      assert.deepEqual(requests, []);
+    } finally { stopRecording(); }
+  });
+});
+
+test('an interrupted lexical turn retains the card generation it read', async t => {
+  const { database } = await seed(t, 1, true);
+  const timer = scheduler(), requests = [];
+  await withHost(t, database, timer, keyed(timer, requests), async ({ storage, sweep }) => {
+    const snapshotState = storage.contextRead.snapshotState;
+    let release;
+    const snapshot = t.mock.method(storage.contextRead, 'snapshotState', async (...args) => {
+      const result = await snapshotState(...args);
+      release = sweep.enter();
+      return result;
+    });
+    await timer.step();
+    snapshot.mock.restore();
+    assert.ok(release, 'foreground aborted the turn as its card observation returned');
+    timer.advance(995);
+    release();
+    assert.deepEqual(timer.delays, [5, 25]);
+    timer.advance(505);
+    const reads = [];
+    const stopRecording = recordPauseReads(reads);
+    try {
+      await timer.step();
+      assert.deepEqual(reads, Array(4).fill(ownerPauseTables));
+      assert.equal(requests.length, 1);
+    } finally { stopRecording(); }
   });
 });
 
