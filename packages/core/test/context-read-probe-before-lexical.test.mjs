@@ -18,9 +18,23 @@ const lexicalRefs = { memory: memoryRef(lexicalMemory), card: lexicalCard };
 const memories = new Map([lexicalMemory, semanticMemory].map(row => [row.id, row]));
 const maintenance = { available: true, state: "ready", buildState: "ready", reason: null, progress: null };
 
-function fixture(storedVectors = true) {
+// The injected monotonic clock drives deadlines, including during runner stalls.
+mock.method(AbortSignal, "timeout", () => new AbortController().signal);
+
+function fixture(storedVectors = true, waitForProbe) {
   let now = 0;
   const clock = { nowMs: () => 0, monotonicMs: () => now };
+  const timers = new Map();
+  const scheduleProbeWait = (callback, delayMs) => {
+    timers.set(callback, now + delayMs);
+    return () => timers.delete(callback);
+  };
+  const advanceTo = time => {
+    now = time;
+    for (const [callback, due] of timers) {
+      if (due <= now) callback();
+    }
+  };
   const { storage, hooks } = serviceFake({ rows: [...memories.values()], recall: true, semantic: true });
   hooks.vectorDistance = ({ id }) => id === semanticMemory.id ? 0 : undefined;
   Object.assign(storage.capabilities, { contextRead: true, documentCards: true });
@@ -60,12 +74,14 @@ function fixture(storedVectors = true) {
     },
     async cardVectorsStoredForTarget(_tx, _readSet, { deadlineAtMs }) {
       await nextTurn();
+      await waitForProbe?.();
       return storedVectors && now < deadlineAtMs;
     },
     async memoryVectorsStoredForTarget(_tx, _readSet, { deadlineAtMs }) {
       const started = now;
       const slice = Math.min(250, Math.max(0, deadlineAtMs - started) / 3);
       await nextTurn();
+      await waitForProbe?.();
       return storedVectors && now < started + slice;
     },
     async cardVector() {
@@ -74,11 +90,11 @@ function fixture(storedVectors = true) {
   };
   const embedQuery = mock.fn(async () => ({ model: target.model, vector: Float32Array.of(1) }));
   const { findCandidates, findForAssembly, startAssemblyEmbedding } = findCandidatesMethod({ storage, clock,
-    embedQuery: { embedQuery }, memoryQueryTarget: target, cardQueryTarget: target });
+    embedQuery: { embedQuery }, memoryQueryTarget: target, cardQueryTarget: target, scheduleProbeWait });
   const readContext = readContextMethod({ storage, clock, find: findForAssembly, startEmbedding: startAssemblyEmbedding,
     fetch: fetchForAssembly(storage), counter: { count: text => Math.ceil(Buffer.byteLength(text) / 8) },
     format: JSON.stringify });
-  return { findCandidates, readContext, embedQuery, prepareLexical };
+  return { findCandidates, readContext, embedQuery, prepareLexical, advanceTo, timers };
 }
 
 function assertSemantic(f, { channels, items }, semanticId) {
@@ -86,6 +102,7 @@ function assertSemantic(f, { channels, items }, semanticId) {
   assert.equal(channels.semantic.state, "ready");
   assert.ok(items.some(({ ref }) => ref.id === semanticId), "includes the vector-only row");
   assert.equal(f.prepareLexical.mock.callCount(), 1, "lexical maintenance calls");
+  assert.equal(f.timers.size, 0, "probe wait timer cleared");
 }
 
 test("card-only find checks stored vectors before lexical maintenance", async () => {
@@ -123,3 +140,50 @@ test("mixed find with no stored vectors returns lexical results without embeddin
   assert.deepEqual(items.map(({ ref }) => ref.id).sort(), [lexicalCard.id, lexicalMemory.id]);
   assert.equal(f.prepareLexical.mock.callCount(), 1, "lexical maintenance calls");
 });
+
+const singleTypeReads = [
+  ["card-only find", 1000, 1000 / 6, (f, deadlineMs) => f.findCandidates(readSet, { ...input, deadlineMs, types: ["card"] }),
+    lexicalCard.id],
+  ["memory-only find", 3000, 250, (f, deadlineMs) => f.findCandidates(readSet, { ...input, deadlineMs, types: ["memory"] }),
+    lexicalMemory.id],
+  ["memory-only assembly", 1000, 1000 / 6, async (f, deadlineMs) => {
+    const { assembly, diagnostics } = await f.readContext(readSet, { ...input, deadlineMs, types: ["memory"],
+      representation: "memory-compact-v1", raw: false });
+    return { channels: diagnostics.candidates.channels, items: diagnostics.items, assembly };
+  }, lexicalMemory.id],
+];
+
+for (const [name, deadlineMs, cap, read, lexicalId] of singleTypeReads) {
+  test(`${name} starts lexical maintenance at the stored-vector wait cap`, async () => {
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const f = fixture(true, () => {
+      started.resolve();
+      return release.promise;
+    });
+    const result = read(f, deadlineMs);
+    try {
+      await started.promise;
+      f.advanceTo(cap - 1);
+      await nextTurn();
+      assert.equal(f.prepareLexical.mock.callCount(), 0, "lexical maintenance before the cap");
+      f.advanceTo(cap);
+      await nextTurn();
+      assert.equal(f.prepareLexical.mock.callCount(), 1, "lexical maintenance at the cap with the check still pending");
+      assert.equal(f.timers.size, 0, "probe wait timer cleared");
+    } finally {
+      release.resolve();
+      await result;
+    }
+  });
+
+  test(`${name} with no stored vectors returns lexical results without embedding`, async () => {
+    const f = fixture(false);
+    const { channels, items, assembly } = await read(f, input.deadlineMs);
+    assert.equal(f.embedQuery.mock.callCount(), 0, "query embedding calls");
+    assert.deepEqual(items.map(({ ref }) => ref.id), [lexicalId]);
+    assert.equal(channels.lexical.state, "ready");
+    assert.deepEqual(channels.semantic, { state: "unavailable", causes: ["unavailable"] });
+    if (assembly) assert.deepEqual(assembly.items.map(({ body }) => body), [lexicalMemory.text]);
+  });
+}

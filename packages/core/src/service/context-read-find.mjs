@@ -185,11 +185,20 @@ async function page({ items, diagnostics, token }, position, limit, signer) {
   throw new CoreError("context_item_too_large");
 }
 
+/** @param {() => void} callback @param {number} delayMs */
+function scheduleUnrefTimeout(callback, delayMs) {
+  const timeout = setTimeout(callback, delayMs);
+  (/** @type {{unref?: () => void}} */ (/** @type {unknown} */ (timeout))).unref?.();
+  return () => clearTimeout(timeout);
+}
+
 /** @param {{storage: Storage, clock: ClockAndHash, embedQuery?: EmbedQuery, gate?: ModelGate,
  * memoryQueryTarget?: {model: string, dimensions: number},
- * cardQueryTarget?: {model: string, dimensions: number}}} deps
+ * cardQueryTarget?: {model: string, dimensions: number},
+ * scheduleProbeWait?: typeof scheduleUnrefTimeout}} deps
  */
-export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQueryTarget, cardQueryTarget }) {
+export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQueryTarget, cardQueryTarget,
+  scheduleProbeWait = scheduleUnrefTimeout }) {
   const { contextRead: store, fence, uow, documentCards } = storage;
   const cardsEnabled = hasContextCardLoader(documentCards);
   const documentCardsOnly = storage.capabilities.documentCards && !storage.capabilities.cards;
@@ -425,14 +434,29 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
     const optional = queryTarget ? new AbortController() : undefined;
     const optionalSignal = optional && (options.signal ? AbortSignal.any([options.signal, optional.signal]) : optional.signal);
     async function prepareFirstPage() {
+      const started = now();
+      const cap = Math.min(250, (deadlineAtMs - started) / 6);
       if (semanticRequested && !embedQuery) return { diagnostics, code: /** @type {const} */ ("invalid_input") };
       const prepared = queryTarget && queryEmbedder ? undefined : prepareLexical();
       if (queryTarget && queryEmbedder) {
         const attempt = startEmbedding(memo, queryEmbedder, readSet.owner, query,
           { ...portOptions, signal: optionalSignal }, qualifiedPreflight);
         // A synchronous lexical commit can consume the stored-vector check's slice.
-        // Let qualification finish and continue lexical work during dispatch.
-        if (!prepared && memo.preflight) await Promise.race([memo.preflight, attempt]);
+        // Give qualification a head start before continuing lexical work.
+        if (!prepared && memo.preflight) {
+          const delayMs = cap - (now() - started);
+          if (delayMs > 0) {
+            let clear = () => {};
+            const capped = new Promise(resolve => {
+              clear = scheduleProbeWait(() => resolve(undefined), delayMs);
+            });
+            try {
+              await Promise.race([memo.preflight, attempt, capped]);
+            } finally {
+              clear();
+            }
+          }
+        }
       }
       if (!await (prepared ?? prepareLexical())) return unavailable();
       if (!queryTarget && queryEmbedder && (!forAssembly || !memo.result) &&
