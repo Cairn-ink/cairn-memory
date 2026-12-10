@@ -20,7 +20,13 @@ const content = text => ({
   source: { kind: "mcp", client: null, sessionId: null },
 });
 
-export async function setupCardProofRootMarkers(t, open, { receiptFromSibling = false } = {}) {
+export async function setupCardProofRootMarkers(t, open, {
+  receiptFromSibling = false,
+  rootAnchorOnly = false,
+  forkReadSet = readSet,
+  scopes = { root: rootScope, fork: forkScope },
+} = {}) {
+  const { root: rootScope, fork: forkScope } = scopes;
   const { storage, rootState } = await open(t);
   const sibling = { ...turn, id: "sibling", content: "The maintenance log is in the cabinet." };
   const monotonicMs = () => 0;
@@ -69,9 +75,18 @@ export async function setupCardProofRootMarkers(t, open, { receiptFromSibling = 
     return { id: memory.id, revision: result.revision };
   }
 
-  const memory = await captureRoot(rootScope);
+  if (rootAnchorOnly) {
+    await write(rootScope, tx => storage.raw.recordLineage(tx, {
+      scope: rootScope, client: root.client, sessionId: root.sessionId,
+      eventId: "anchor", payloadDigest: digest(turn.content),
+    }, [turn]));
+  }
+  const memory = rootAnchorOnly ? undefined : await captureRoot(rootScope);
   assert.deepEqual(await archive(forkScope, fork, "fork", turn), { archived: 1 });
-  async function putCard(scope, source) {
+  if (rootAnchorOnly) {
+    assert.deepEqual(await rootState(rootScope, root), { raw: undefined, markers: [], receipts: 0 });
+  }
+  async function putCard(scope, source, selection) {
     const { card } = await buildDocumentCard(turn, {
       scope, client: source.client,
       canonicalSessionKey: storage.hashSessionKey?.(scope, source.client, source.sessionId) ?? source.sessionId,
@@ -81,7 +96,6 @@ export async function setupCardProofRootMarkers(t, open, { receiptFromSibling = 
       date: card.date, contentHash: digest(card.body), sourceMessage: source, sourceMemories: [], sentences: [], stale: [] };
     assert.equal((await write(scope, tx => storage.documentCards.put(tx, scope, record))).status, "inserted");
     const ref = { id: card.id, scope, type: "card", revision: 1, bodyRevision: 1 };
-    const selection = { ...readSet, namespaces: [scope.namespace] };
     return async visible => {
       const [read, evidence] = await Promise.all([
         api.readCard(scope, ref.id),
@@ -96,9 +110,9 @@ export async function setupCardProofRootMarkers(t, open, { receiptFromSibling = 
         : { status: "not_found", body: undefined, evidence: "evidence_unavailable" });
     };
   }
-  const expectCard = await putCard(forkScope, fork);
+  const expectCard = await putCard(forkScope, fork, forkReadSet);
 
-  async function putManualCard(id, body, source) {
+  async function putManualCard(id, body, source, rootScope = scopes.root) {
     const card = { id, scope: rootScope, origin: "manual", title: "Ridge notes", body, date: null,
       contentHash: digest(body), sourceMessage: null, sourceMemories: [],
       sentences: source ? [{ start: 0, end: body.length, source }] : [], stale: [] };
@@ -129,11 +143,12 @@ export async function setupCardProofRootMarkers(t, open, { receiptFromSibling = 
   }
 
   return { memory, captureRoot, conflict, replace, expectRoot, expectCard, forkMemory,
-    rootScope, root, rootReceipt: receipt(root), putRootCard: () => putCard(rootScope, root),
+    rootScope, root, rootReceipt: receipt(root),
+    putRootCard: () => putCard(rootScope, root, { ...readSet, namespaces: [rootScope.namespace] }),
     api, archive, putManualCard, amendCard };
 }
 
-export function cardProofRootMarkerCases(test, open, { memoryReceiptCase = true } = {}) {
+export function cardProofRootMarkerCases(test, open, { memoryReceiptCase = true, missingRootRowCase = false } = {}) {
   test("a conflict marker on the exact root withholds the forked card", async t => {
     const f = await setupCardProofRootMarkers(t, open);
     await f.expectCard(true);
@@ -225,6 +240,58 @@ export function cardProofRootMarkerCases(test, open, { memoryReceiptCase = true 
     const result = await f.api.readCard(rootScope, id);
     assert.equal(result.status, "found");
     assert.equal(result.card.body, message.content);
+  });
+
+  test("a root withdrawal withholds a forked card with both namespaces in the read set", async t => {
+    const personalScope = { ...rootScope, namespace: "personal\0" };
+    const forkReadSet = { ...readSet, namespaces: [personalScope.namespace, forkScope.namespace], accessGenerations: [1, 1] };
+    const f = await setupCardProofRootMarkers(t, open, { scopes: { root: personalScope, fork: forkScope }, forkReadSet });
+    await f.expectRoot(personalScope, [], 1);
+    await f.expectCard(true);
+    await f.replace(personalScope, f.memory, "The maintenance log was revised.", []);
+    await f.expectRoot(personalScope, ["card-receipt-withdrawn"], 0);
+    await f.expectCard(false);
+  });
+
+  test("a replay conflict at the sentence source withholds a manual card", async t => {
+    const f = await setupCardProofRootMarkers(t, open);
+    const id = "conflicted-sentence";
+    await f.putManualCard(id, "The shutters open at dusk.", root);
+    assert.equal((await f.api.readCard(rootScope, id)).status, "found");
+    await f.conflict(rootScope);
+    await f.expectRoot(rootScope, ["card-conflict"], 1);
+    assert.equal((await f.api.readCard(rootScope, id)).status, "not_found");
+  });
+
+  test("a withdrawn root withholds a manual card bound to a forked sentence source", async t => {
+    const f = await setupCardProofRootMarkers(t, open);
+    const id = "withdrawn-fork-sentence";
+    await f.putManualCard(id, "The shutters open at dusk.", fork, forkScope);
+    assert.equal((await f.api.readCard(forkScope, id)).status, "found");
+    await f.replace(rootScope, f.memory, "The maintenance log was revised.", []);
+    await f.expectRoot(rootScope, ["card-receipt-withdrawn"], 0);
+    assert.equal((await f.api.readCard(forkScope, id)).status, "not_found");
+  });
+
+  test("an unmarked root with a receipt leaves a forked sentence visible", async t => {
+    const f = await setupCardProofRootMarkers(t, open);
+    const id = "visible-fork-sentence";
+    const body = "The shutters open at dusk.";
+    await f.putManualCard(id, body, fork, forkScope);
+    await f.expectRoot(rootScope, [], 1);
+    const result = await f.api.readCard(forkScope, id);
+    assert.equal(result.status, "found");
+    assert.equal(result.card.body, body);
+  });
+
+  if (missingRootRowCase) test("an unmarked root anchor without a Raw row leaves a forked sentence visible", async t => {
+    const f = await setupCardProofRootMarkers(t, open, { rootAnchorOnly: true });
+    const id = "anchor-only-fork-sentence";
+    const body = "The shutters open at dusk.";
+    await f.putManualCard(id, body, fork, forkScope);
+    const result = await f.api.readCard(forkScope, id);
+    assert.equal(result.status, "found");
+    assert.equal(result.card.body, body);
   });
 }
 

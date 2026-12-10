@@ -56,8 +56,9 @@ function open(rationaleEdges) {
 
 const withoutRationale = () => open(false);
 const withRationale = () => open(true);
-cardProofRootMarkerCases((name, run) => test(`rationale off: ${name}`, run), withoutRationale);
-cardProofRootMarkerCases((name, run) => test(`rationale on: ${name}`, run), withRationale, { memoryReceiptCase: false });
+cardProofRootMarkerCases((name, run) => test(`rationale off: ${name}`, run), withoutRationale, { missingRootRowCase: true });
+cardProofRootMarkerCases((name, run) => test(`rationale on: ${name}`, run), withRationale,
+  { memoryReceiptCase: false, missingRootRowCase: true });
 cardProofReceiptWithoutEventCase(test, withoutRationale);
 
 test("rationale off: a recorded root conflict leaves the Memory receipt visible", async t => {

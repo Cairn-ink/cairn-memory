@@ -1,5 +1,6 @@
 import { compareUtf8, rankScores, scoreBM25, termFrequencies, tokenizeT1 } from "@cairn-ink/core";
 import { currentMemoryReceipts } from "./context-read.mjs";
+import { rawId } from "./raw.mjs";
 import { receiptAddressKey } from "./receipt-read-safety.mjs";
 
 /** @import { ContextEvidenceRow, ContextMemoryRef, ContextRawReadStore, ContextRawTurn, ContextReadSet, ContextReadStore,
@@ -118,21 +119,31 @@ function checkLineage(state, links, sourceLineageVisible, readQualified, retains
   };
 }
 
-/** @param {State} state @param {Scope} scope @param {RawEntry} row */
-function markersWithhold(state, { namespace }, row) {
-  if (state.rawConflicts.has(row.ref.id)) return true;
-  if (!state.cardReceiptWithdrawals.size || !state.cardReceiptWithdrawals.has(receiptAddressKey(namespace, row))) return false;
+/** @param {State} state @param {Scope} scope
+ * @param {DocumentCardSourceMessage} source @param {boolean} hasRow */
+function addressMarkersWithhold(state, scope, source, hasRow) {
+  if (state.rawConflicts.has(rawId(scope, source, source.messageId))) return true;
+  const { namespace } = scope;
+  if (!state.cardReceiptWithdrawals.size ||
+      !state.cardReceiptWithdrawals.has(receiptAddressKey(namespace, source))) return false;
+  if (!hasRow) return true;
   for (const { receipts } of state.rows.get(namespace)?.values() ?? []) {
-    if (receipts.some(receipt => receipt.client === row.client && receipt.sessionId === row.sessionId &&
-        receipt.messageId === row.messageId)) return false;
+    if (receipts.some(receipt => receipt.client === source.client && receipt.sessionId === source.sessionId &&
+        receipt.messageId === source.messageId)) return false;
   }
   return true;
+}
+
+/** @param {State} state @param {Scope} scope @param {RawEntry} row */
+function markersWithhold(state, scope, row) {
+  return addressMarkersWithhold(state, scope, row, true);
 }
 
 /** @param {Archive} archive
  * @param {ReturnType<typeof import("./fact-match.mjs").createFactMatcher>} matchFacts
  * @param {Parameters<typeof currentMemoryReceipts>[3]} receiptReadSafety */
-export function createCardRawSourceChecks({ findVisibleSource, sourceLineageVisible, appliedRows }, matchFacts, receiptReadSafety) {
+export function createCardRawSourceChecks({ findVisibleSource, sourceLineageVisible, lineageRootAddresses, appliedRows },
+  matchFacts, receiptReadSafety) {
   /** @param {State} state @param {Scope} scope @param {RawEntry} row */
   async function lineageVisible(state, scope, row) {
     const links = receiptLinks(state, { owner: scope.owner, namespaces: [scope.namespace] },
@@ -161,7 +172,12 @@ export function createCardRawSourceChecks({ findVisibleSource, sourceLineageVisi
   /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source */
   async function sentenceSourceMarked(state, scope, source) {
     const row = await findVisibleSource(state, scope, source);
-    return !!row && markersWithhold(state, scope, row);
+    if (addressMarkersWithhold(state, scope, source, !!row)) return true;
+    if (!row) return false;
+    for await (const { target, source: root, hasRow } of lineageRootAddresses(state, scope, row)) {
+      if (addressMarkersWithhold(state, target, root, hasRow)) return true;
+    }
+    return false;
   }
   return { sourceVisible, lineageVisible, sentenceSourceMarked };
 }
