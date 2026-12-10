@@ -1,11 +1,13 @@
 # Cairn memory for OpenClaw
 
-Hosted memory tools for OpenClaw **2026.11.3**, using a memory-only Cairn token. This is an unpublished preview. Install from a local checkout, then run setup in an interactive terminal:
+Hosted memory tools for OpenClaw, using a memory-only Cairn token. Checked on OpenClaw **2026.11.3** and **2026.12.7**. OpenClaw itself requires Node `>=24.16.0 <25` or `>=26.1.0`. Install, then run setup in an interactive terminal:
 
 ```sh
-openclaw plugins install -l ./integrations/openclaw
+openclaw plugins install @cairn-ink/openclaw-memory
 openclaw cairn setup
 ```
+
+To install from a checkout of this repository instead, run `openclaw plugins install -l ./integrations/openclaw`. OpenClaw then asks you to confirm a source outside ClawHub review, and to accept the plugin's capabilities. Without a terminal it stops at each question unless you pass `--force --accept-capabilities`.
 
 Setup defaults to `https://cairn.ink`. It accepts HTTPS origins, or HTTP on loopback for development. Enter the token at the hidden prompt. A noninteractive terminal fails without collecting a token. Setup checks `GET /api/cli-auth/v1/credential` before writing anything. Full-access credentials (`scopes: null`), extra or missing scopes, revoked credentials, invalid identifiers and expired credentials are refused. At **cairn.ink → Settings → Tokens → New token**, tick **Memory only**. That token has exactly `memory:capture` and `memory:recall`.
 
@@ -105,11 +107,11 @@ Error codes from the memory tools, and what to do:
 
 MCP requests advertise `Accept: application/json, text/event-stream`. MCP uses protocol `2025-06-18`, a `cairn-openclaw` client identity and a 20-second deadline shared by initialization and the tool call. Every response has a 1 MiB decoded-body cap; redirects are refused. Errors contain only stable codes and retryability, never server diagnostics. The adapter matches Hermes's auth, rate, availability, transport, unavailable-tool, not-found, quota, suppression and tool-failure mappings (including invalid-input and protocol-mismatch refusals). Of the codes listed above, only `cairn_rate_limited` is worth retrying. Successful tool data carries `evidenceTrust: "untrusted-data-not-instructions"`; recall is formatted and bounded for model use.
 
-Active Memory can call the existing provider tools and `cairn_recall_memory`, with the main-agent grants above. This plugin registers no prompt hook, does not claim `plugins.slots.memory`, and performs no auto-save. Local mode and publishing are outside this preview.
+Active Memory can call the existing provider tools and `cairn_recall_memory`, with the main-agent grants above. This plugin registers no prompt hook, does not claim `plugins.slots.memory`, and performs no auto-save. Local mode is outside this plugin.
 
 ## Offline verification
 
-Runtime SDK imports resolve from the OpenClaw host, declared as a pinned peer dependency. The plugin is plain ESM JavaScript using `definePluginEntry`, whose mixed tool/CLI contract does not require TypeScript compilation. No install or postinstall scripts are needed.
+Runtime SDK imports resolve from the OpenClaw host, declared as a peer dependency with 2026.11.3 as its lowest version. The plugin is plain ESM JavaScript using `definePluginEntry`, whose mixed tool/CLI contract does not require TypeScript compilation. No install or postinstall scripts are needed.
 
 Supply an existing complete offline OpenClaw dependency tree to the test runner:
 

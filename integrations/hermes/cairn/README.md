@@ -3,7 +3,8 @@
 ## Hosted mode (v0)
 
 Verified on Linux with Hermes v0.23.0, commit
-`2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19`.
+`2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19`, and with Hermes v1.0.0, commit
+`2e0157dd930767521e3f9ed1a7f61a7b59a0576d`.
 Hosted mode uses Hermes's core `httpx` dependency; no MCP SDK or Node is needed.
 
 Install the plugin:
