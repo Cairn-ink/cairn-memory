@@ -23,11 +23,13 @@ export const exactScope = "owner_id = ? AND namespace_key = ?";
 export function createPlacementVisibility(hashSession, receiptReadSafety, migratedRaw) {
   /** @param {Connection} db @param {Scope} scope @param {ReturnType<typeof scopedSuppression>} [policy]
    * @template {ReceiptMaskRead | undefined} [M=undefined]
-   * @param {{ allowCorrectedReceipts?: boolean, maskedRead?: M }} [options]
+   * @param {{ allowCorrectedReceipts?: boolean, maskedRead?: M, reuseOriginal?: boolean }} [options]
    * @returns {M extends undefined ? DefaultVisibility : ScopedVisibility} */
-  return (db, scope, policy = scopedSuppression(db, scope, hashSession), { allowCorrectedReceipts = false, maskedRead } = {}) => {
+  return (db, scope, policy = scopedSuppression(db, scope, hashSession), { allowCorrectedReceipts = false, maskedRead, reuseOriginal = false } = {}) => {
     /** @type {Map<string, MemoryRow | undefined>} */
     const seen = new Map();
+    /** @type {Map<string, MemoryRow | undefined> | undefined} */
+    const original = reuseOriginal ? new Map() : undefined;
     const keys = scopeKey(scope);
     const receipts = db.prepare(`SELECT r.body, r.legacy_receipt_key, i.excerpt
       FROM cairn_receipts r LEFT JOIN cairn_inspect_receipts i USING (owner_id, namespace_key, memory_id, ordinal)
@@ -36,6 +38,7 @@ export function createPlacementVisibility(hashSession, receiptReadSafety, migrat
     function read(id, readMask) {
       const cached = readMask === maskedRead;
       if (cached && seen.has(id)) return seen.get(id);
+      if (readMask === false && original?.has(id)) return original.get(id);
       const entry = readEntry(db, scope, id);
       let row = entry && !policy.hides(entry) ? entry.row : undefined;
       if (row) {
@@ -63,7 +66,10 @@ export function createPlacementVisibility(hashSession, receiptReadSafety, migrat
           return receiptReadSafety.withholdReason(db, scope, policy, receipt, key, legacyKey, stored, id,
             fact => isReceiptCorrection(fact, entry.row, receipt, hashSession), collect) === "withheld";
         });
-        if (withheld || (readMask && pending.some(args => readMask(...args)))) row = undefined;
+        if (withheld) row = undefined;
+        // Both lanes use this projection's same original receipt and lineage evidence.
+        original?.set(id, row);
+        if (row && readMask && pending.some(args => readMask(...args))) row = undefined;
       }
       if (cached) seen.set(id, row);
       return row;

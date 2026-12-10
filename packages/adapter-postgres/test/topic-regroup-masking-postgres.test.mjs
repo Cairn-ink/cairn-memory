@@ -79,8 +79,12 @@ test("Postgres regroup projects titles and provenance through masked Raw receipt
       for (const store of [placement, ...(key ? [createPostgresTopicStore()] : [])]) {
         const titles = store === placement ? expectedTitles : [null, null];
         const snapshot = await read(tx => store.regroupSnapshot(tx, scope));
-        assert.deepEqual(projected(snapshot), topics.map((topic, index) =>
-          titles[index] === null ? { ...topic, title: null, titleSources: [] } : topic));
+        assert.deepEqual(snapshot.topics.map(({ id, title, titleSources }) => ({ id, title, titleSources })),
+          store === placement ? [clear] : []);
+        for (const [index, { id }] of topics.entries()) {
+          if (titles[index] === null) assert.deepEqual(snapshot.modeBasis.topics.find(topic => topic.id === id),
+            { id, named: true, parentIds: [], members: 1 });
+        }
         assert.deepEqual(titlesIn(await read(tx => store.catalog(tx, scope, page))), titles);
         assert.deepEqual(titlesIn(await read(tx => store.list(tx, scope, page))), titles);
         const headers = await Promise.all(topics.map(({ id }) =>

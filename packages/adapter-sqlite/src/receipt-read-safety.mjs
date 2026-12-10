@@ -83,19 +83,22 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
       if ((legacyKey || !archived) &&
           migratedRaw.blocks(db, scope, receipt, [{ id: messageId, occurredAtMs }], !independent)) return false;
     }
-    /** @type {Array<[Scope, readonly StoredFact[], string]> | undefined} */
+    /** @type {Array<[Scope, readonly StoredFact[], RawRow]> | undefined} */
     const sources = maskedRead ? [] : undefined;
 
     function maskHides() {
-      return maskedRead && ((excerpt !== undefined && maskedRead(scope, textFacts, excerpt, true)) ||
-        sources?.some(([target, facts, content]) => maskedRead(target, facts, content)));
+      if (!maskedRead) return false;
+      const receiptId = [scope.namespace, memoryId, client, sessionId, messageId, key, legacyKey];
+      return (excerpt !== undefined && maskedRead(scope, textFacts, excerpt, true, ["excerpt", receiptId])) ||
+        sources?.some(([target, facts, { client, sessionId, message }]) =>
+          maskedRead(target, facts, message.content, false, ["raw", receiptId, client, sessionId, message.id]));
     }
 
     if (!archived) {
       if (!attested && lineage.hasPossibleReceiptSource(db, scope, receipt, addressOnly)) return false;
       return maskHides() ? "masked" : true;
     }
-    if (sameSource) sources?.push([scope, textFacts, archived.message.content]);
+    if (sameSource) sources?.push([scope, textFacts, archived]);
 
     /** @param {Scope} target @param {RawRow} row @param {Policy} facts */
     function visible(target, row, facts) {
@@ -108,7 +111,7 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
         !(withholdForgottenSource && facts.withholdsForgottenSource(address)) && !facts.withholdsReceipt(address) &&
         !rawPolicy.hides(message) && !importTextBlocked([], message.content, facts.legacy) &&
         !migratedRaw?.blocks(db, target, row, [message]);
-      if (allowed) sources?.push([target, scopedFacts, message.content]);
+      if (allowed) sources?.push([target, scopedFacts, row]);
       return allowed;
     }
 

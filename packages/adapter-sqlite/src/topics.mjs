@@ -1,4 +1,4 @@
-import { hasOwnerMaskedFacts, readMaskedProjection } from "./masked-read.mjs";
+import { createRegroupMaskCache, hasOwnerMaskedFacts, readMaskedProjection } from "./masked-read.mjs";
 import { randomUUID } from "node:crypto";
 import {
   coalesceNewTopics, compareCatalogTopics, compareHostedTopicIds, compareHostedTopicMembers, compareHostedTopics,
@@ -15,6 +15,7 @@ import { SQLITE_PHYSICAL_VERSION } from "./schema/layout.mjs";
 import { legacyTopicTitleCardSources } from "./schema/placement-relations.mjs";
 
 /** @typedef {Parameters<typeof createTopicCardPlacement>[2]} CardVisibility */
+/** @import { RegroupMaskCache } from "./masked-read.mjs" */
 /** @import { TopicTitleCardSource } from "@cairn-ink/core/ports" */
 /** @import { PlacementItem } from "@cairn-ink/core" */
 /** @import { SQLOutputValue } from "node:sqlite" */
@@ -153,9 +154,9 @@ function hiddenTopicTitles(db, keys, visible, ids) {
 
 /** Prepare all SQL evidence inside the scoped read snapshot.
  * @param {Connection} db @param {Scope} scope @param {ScopedVisibility} visible
- * @param {CardVisibility} [cardVisibility] @param {string[]} [ids] @param {boolean} [originalOnly]
+ * @param {CardVisibility} [cardVisibility] @param {string[]} [ids] @param {boolean} [originalOnly] @param {RegroupMaskCache} [cache]
  */
-export function prepareTopicCatalog(db, scope, visible, cardVisibility, ids, originalOnly = false) {
+export function prepareTopicCatalog(db, scope, visible, cardVisibility, ids, originalOnly = false, cache) {
   const keys = scopeKey(scope);
   const hidden = hiddenTopicTitles(db, keys, visible);
   const selection = ids ? " AND id IN (SELECT value FROM json_each(?))" : "";
@@ -165,14 +166,14 @@ export function prepareTopicCatalog(db, scope, visible, cardVisibility, ids, ori
       id: String(id), level: level === "L1" ? "L1" : "L2",
       title: hidden.has(id) || title === null ? null : String(title), parentIds: decodeJson(parent_ids),
     }));
-  return { topics, ...prepareTopicTitleProofs(db, scope, topics, cardVisibility, originalOnly) };
+  return { topics, ...prepareTopicTitleProofs(db, scope, topics, cardVisibility, originalOnly, cache) };
 }
 
 /** @param {Connection} db @param {Scope} scope
  * @param {Array<{ id: string, title: string | null }>} topics @param {CardVisibility} [cardVisibility]
- * @param {boolean} [originalOnly]
+ * @param {boolean} [originalOnly] @param {RegroupMaskCache} [cache]
  */
-function prepareTopicTitleProofs(db, scope, topics, cardVisibility, originalOnly = false) {
+function prepareTopicTitleProofs(db, scope, topics, cardVisibility, originalOnly = false, cache) {
   const keys = scopeKey(scope);
   const titled = topics.filter(({ title }) => title !== null);
   const legacy = !hasCardProvenance(db);
@@ -196,7 +197,7 @@ function prepareTopicTitleProofs(db, scope, topics, cardVisibility, originalOnly
     topic.title = null;
   }
   const evidence = cardVisibility && cardIds.size ? (() => {
-    const load = cardReader(db, scope, cardVisibility, originalOnly);
+    const load = cardReader(db, scope, cardVisibility, originalOnly, cache);
     return db.prepare(`SELECT * FROM cairn_document_cards WHERE ${exactScope}
       AND id IN (SELECT value FROM json_each(?))`)
       .all(...keys, JSON.stringify([...cardIds])).map(load);
@@ -204,7 +205,7 @@ function prepareTopicTitleProofs(db, scope, topics, cardVisibility, originalOnly
   return {
     proofs,
     async verify() {
-      const fileable = cardVisibility?.fileableBatch();
+      const fileable = cardVisibility?.fileableBatch(cache);
       const hashes = new Map();
       for (const candidate of evidence) {
         if (candidate && await fileable?.(candidate.input, candidate.card)) {
@@ -414,17 +415,23 @@ function regroupWritePlan(snapshot, proposal, newId, protectedIslands, protected
 export function createTopicStore(port, index, visibility, now, options, legacyFiling, cardVisibility) {
   const { topicRetryAfterMs = 3_600_000, topicMaxAttempts = 3 } = options;
   const access = placementPort(port);
+  const regroupCache = createRegroupMaskCache();
+  // The read-only snapshot refreshes verdicts for the later locked validations.
+  const refreshRegroupCache = { ...regroupCache, get: () => undefined };
 
   /** @template T @param {Tx} tx @param {Scope} scope
-   * @param {(db: Connection, scope: Scope, maskedRead: import("./masked-read.mjs").MaskRead) => T} project */
-  function readPlacement(tx, scope, project) {
-    return readMaskedProjection(maskedRead => access(tx, scope, {}, (db, scope) => project(db, scope, maskedRead)));
+   * @param {(db: Connection, scope: Scope, maskedRead: import("./masked-read.mjs").MaskRead) => T} project
+   * @param {RegroupMaskCache} [cache] */
+  function readPlacement(tx, scope, project, cache) {
+    return readMaskedProjection(maskedRead => access(tx, scope, {}, (db, scope) => project(db, scope, maskedRead)), cache);
   }
 
   /** @param {Tx} tx @param {Scope} callerScope */
   async function regroupSnapshot(tx, callerScope) {
+    const cache = tx.readOnly ? refreshRegroupCache : regroupCache;
     const snapshot = await readPlacement(tx, callerScope, (db, scope, maskedRead) => {
-      const visible = visibility(db, scope, undefined, { maskedRead });
+      const hasMaskedFacts = hasOwnerMaskedFacts(db, scope.owner);
+      const visible = visibility(db, scope, undefined, { maskedRead, reuseOriginal: hasMaskedFacts });
       /** @type {Map<string, TopicTitleSource[]>} */
       const sources = new Map();
       for (const { topic_id, memory_id, revision } of db.prepare(
@@ -437,9 +444,8 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       }
       /** @type {Set<string>} */
       const protectedMembers = new Set();
-      const hasMaskedFacts = hasOwnerMaskedFacts(db, scope.owner);
       const groups = membersByTopic(db, scope, visible, hasMaskedFacts ? protectedMembers : undefined);
-      const catalog = prepareTopicCatalog(db, scope, visible, cardVisibility);
+      const catalog = prepareTopicCatalog(db, scope, visible, cardVisibility, undefined, false, cache);
       /** @type {ScopedVisibility} */
       const originalVisible = id => visible(id, false);
       const original = hasMaskedFacts ? prepareTopicCatalog(db, scope, originalVisible, cardVisibility, undefined, true) : undefined;
@@ -447,9 +453,9 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       return { indexRevision: index.start(db, tx), catalog, sources, protectedMembers, original,
         counts: new Map([...groups].map(([id, members]) => [id, members.length])),
         originalCounts: originalGroups && new Map([...originalGroups].map(([id, members]) => [id, members.length])),
-        cards: cardVisibility ? cardTopicMembers(db, scope, cardVisibility) : [],
+        cards: cardVisibility ? cardTopicMembers(db, scope, cardVisibility, false, cache) : [],
         originalCards: hasMaskedFacts && cardVisibility ? cardTopicMembers(db, scope, cardVisibility, true) : [] };
-    });
+    }, cache);
     const { indexRevision, catalog: delivered, sources, protectedMembers, counts, cards,
       original: originalCatalog, originalCounts, originalCards } = snapshot;
     await delivered.verify();
@@ -464,7 +470,7 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       }
     }
     if (cardVisibility) {
-      const groups = await visibleCardTopicMembers(cards, cardVisibility, protectedMembers);
+      const groups = await visibleCardTopicMembers(cards, cardVisibility, protectedMembers, cache);
       for (const [id, members] of groups) counts.set(id, (counts.get(id) ?? 0) + members.length);
       if (originalCounts) {
         const originalGroups = await visibleCardTopicMembers(originalCards, cardVisibility);

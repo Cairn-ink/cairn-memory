@@ -1,11 +1,64 @@
 import { hasMaskEvidence, readTimeMaskedPassageWithholding, readTimeMaskedTextWithholding } from "@cairn-ink/core/routing";
-import { ownerKey } from "./storage-values.mjs";
+import { ownerKey, sha256 } from "./storage-values.mjs";
 
 /** @import { StoredFact } from "@cairn-ink/core" */
 /** @import { Scope } from "@cairn-ink/core/ports" */
 /** @import { MaskedReadOutcome } from "@cairn-ink/core/routing" */
 /** @typedef {() => Promise<MaskedReadOutcome>} MaskCheck */
-/** @typedef {(scope: Scope, facts: readonly StoredFact[], content: string, allPassageOrigins?: boolean) => boolean} MaskRead */
+/** @typedef {(scope: Scope, facts: readonly StoredFact[], content: string, allPassageOrigins?: boolean, evidence?: readonly unknown[]) => boolean} MaskRead */
+
+// Leave room for multiple facts and sources per topic while bounding owner retention.
+export const REGROUP_MASK_OWNERS = 16;
+export const REGROUP_MASK_ENTRIES = 16_384;
+
+/** @param {unknown} value */
+export function maskDigest(value) {
+  return sha256(JSON.stringify(value, (_, part) => typeof part === "bigint" ? part.toString() : part));
+}
+
+export function createRegroupMaskCache() {
+  /** @type {Map<string, Map<string, MaskedReadOutcome>>} */
+  const owners = new Map();
+
+  /** @param {string} owner */
+  function ownerEntries(owner) {
+    const entries = owners.get(owner);
+    if (entries) {
+      owners.delete(owner);
+      owners.set(owner, entries);
+    }
+    return entries;
+  }
+
+  return {
+    /** @param {string} owner @param {string} key */
+    get(owner, key) {
+      return ownerEntries(owner)?.get(key);
+    },
+    /** @param {string} owner @param {string} key @param {MaskedReadOutcome} verdict */
+    set(owner, key, verdict) {
+      let entries = ownerEntries(owner);
+      if (!entries) {
+        if (owners.size === REGROUP_MASK_OWNERS) owners.delete(owners.keys().next().value ?? "");
+        owners.set(owner, entries = new Map());
+      }
+      if (!entries.has(key) && entries.size === REGROUP_MASK_ENTRIES) entries.delete(entries.keys().next().value ?? "");
+      entries.set(key, verdict);
+    },
+  };
+}
+
+/** @typedef {ReturnType<typeof createRegroupMaskCache>} RegroupMaskCache */
+
+/** @param {RegroupMaskCache} cache @param {string} owner @param {string} key
+ * @param {() => Promise<MaskedReadOutcome>} compare */
+export async function cachedMaskVerdict(cache, owner, key, compare) {
+  const prior = cache.get(owner, key);
+  if (prior !== undefined) return prior;
+  const verdict = await compare();
+  cache.set(owner, key, verdict);
+  return verdict;
+}
 
 const keyless = async () => ({ fingerprintKey: null });
 
@@ -68,14 +121,30 @@ export async function maskedOutcome(checks) {
   return "clear";
 }
 
+/** Prepare a fact digest once for each selected fact array in this SQL projection. */
+export function createReceiptMaskKey() {
+  /** @type {WeakMap<readonly StoredFact[], string>} */
+  const digests = new WeakMap();
+  /** @type {(...args: Parameters<MaskRead>) => string} */
+  return (scope, facts, content, allOrigins = false, evidence) => {
+    let factKey = digests.get(facts);
+    if (factKey === undefined) digests.set(facts, factKey = maskDigest(facts));
+    return maskDigest(["receipt", scope.namespace, allOrigins, factKey, evidence, maskDigest(content)]);
+  };
+}
+
 /** Collect comparisons in the synchronous SQL scope and run them only after it closes.
  * @param {MaskCheck[]} checks @param {ReturnType<typeof createMaskReaders>} readers
+ * @param {RegroupMaskCache} [cache] @param {ReturnType<typeof createReceiptMaskKey>} [keyFor]
  * @returns {MaskRead}
  */
-export function collectMaskedReads(checks, readers) {
-  return (scope, facts, content, allOrigins = false) => {
+export function collectMaskedReads(checks, readers, cache, keyFor) {
+  return (scope, facts, content, allOrigins = false, evidence) => {
     const read = readers(scope, facts, allOrigins);
-    if (read) checks.push(() => read(content));
+    if (read) {
+      const key = keyFor?.(scope, facts, content, allOrigins, evidence);
+      checks.push(cache && key ? () => cachedMaskVerdict(cache, scope.owner, key, () => read(content)) : () => read(content));
+    }
     return false;
   };
 }
@@ -98,22 +167,33 @@ export function withMaskRead(mode, evaluate, hidden) {
 /** The projection can stop at a visible quota. Revisit it in the same transaction
  * when a hidden candidate frees a slot, using only results for the same evidence.
  * @template T @param {(masked: MaskRead) => Promise<T>} project
- * @returns {Promise<T>}
+ * @param {RegroupMaskCache} [cache] @returns {Promise<T>}
  */
-export async function readMaskedProjection(project) {
+export async function readMaskedProjection(project, cache) {
   const readers = createMaskReaders();
+  const keyFor = cache && createReceiptMaskKey();
   /** @type {Map<string, boolean>} */
   const resolved = new Map();
   /** @type {Map<string, MaskCheck>} */
   const pending = new Map();
   /** @type {MaskRead} */
-  const masked = (scope, facts, content, allOrigins = false) => {
+  const masked = (scope, facts, content, allOrigins = false, evidence) => {
     const read = readers(scope, facts, allOrigins);
     if (!read) return false;
-    const key = JSON.stringify([scope.owner, scope.namespace, allOrigins, facts.map(({ factId, incarnation, fact }) =>
-      [factId, incarnation, fact.kind === "text" ? fact.text : null]), content]);
+    const factKey = keyFor?.(scope, facts, content, allOrigins, evidence);
+    if (cache && factKey) {
+      const prior = cache.get(scope.owner, factKey);
+      if (prior !== undefined) return prior !== "clear";
+    }
+    const key = factKey ? JSON.stringify([scope.owner, factKey]) :
+      JSON.stringify([scope.owner, scope.namespace, allOrigins, facts.map(({ factId, incarnation, fact }) =>
+        [factId, incarnation, fact.kind === "text" ? fact.text : null]), content]);
     if (resolved.has(key)) return resolved.get(key) === true;
-    if (!pending.has(key)) pending.set(key, () => read(content));
+    if (!pending.has(key)) pending.set(key, async () => {
+      const verdict = await read(content);
+      if (cache && factKey) cache.set(scope.owner, factKey, verdict);
+      return verdict;
+    });
     return false;
   };
   while (true) {

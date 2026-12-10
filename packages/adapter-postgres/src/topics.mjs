@@ -6,8 +6,9 @@ import { decodeCursor, encodeCursor, readUnfiledCursor, unfiledPage } from "../.
 import { MAX_ISLANDS } from "../../core/src/topics/regroup-plan.mjs";
 import { LIVE_CARD, nonempty, PERSONAL_CARD } from "./document-card-rows.mjs";
 import { advanceIndex, CREATED_AT_US, memorySourceDenied, readCandidate, sourceAddressClientPredicates, timestampUs } from "./memory-rows.mjs";
-import { createMaskedFactCheck, hasMarkedCardFacts, MARKED_CARD_FACTS } from "./masked-judgment.mjs";
+import { createMaskedFactCheck, createRegroupReceiptCheck, hasMarkedCardFacts, MARKED_CARD_FACTS } from "./masked-judgment.mjs";
 import { readVisibility } from "./memory-visibility.mjs";
+import { createRegroupMaskCache } from "./regroup-mask-cache.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
 
 /** @import { NewPlacementTopic, PlacementProposal } from "../../core/src/index.mjs" */
@@ -625,6 +626,9 @@ export function createPostgresTopicStore({
   validateLimit(topicMaxAttempts, 3);
   if (!Number.isSafeInteger(topicRetryAfterMs) || topicRetryAfterMs < 0) throw new CoreError("invalid_input");
   const readFileableCards = documentCards?.readFileableCards;
+  const regroupCache = createRegroupMaskCache();
+  // The read-only snapshot refreshes verdicts for the later locked validations.
+  const refreshRegroupCache = { ...regroupCache, get: () => undefined };
   /** @type {WeakMap<Run, Promise<{ sources: string[], cardTopics: string[] }>>} */
   const catalogProofs = new WeakMap();
 
@@ -654,41 +658,59 @@ export function createPostgresTopicStore({
     const scope = { owner, namespace: null };
     const check = createMaskedFactCheck(scope, visibility.selectedFacts([null]), () => fingerprintKeys?.(owner) ?? [], "raw");
     if (!check) return ids;
-    const visible = new Set(ids);
+    const hidden = await hiddenReceiptMemories(query, owner, ids, check);
+    return hidden.size ? ids.filter(id => !hidden.has(id)) : ids;
+  }
+
+  /** @param {Query} query @param {string} owner @param {string[]} ids
+   * @param {(texts: readonly string[], evidence: unknown) => Promise<import("./masked-judgment.mjs").MaskedTextVerdict>} check
+   * @param {boolean} [keyed] */
+  async function hiddenReceiptMemories(query, owner, ids, check, keyed = false) {
+    /** @type {Set<string>} */
+    const hidden = new Set();
     for (let offset = 0; offset < ids.length; offset += TITLE_SOURCE_BATCH) {
       const batch = ids.slice(offset, offset + TITLE_SOURCE_BATCH);
-      /** @type {Map<string, string[]>} */
-      const texts = new Map();
+      /** @type {Map<string, { texts: string[], evidence: unknown[], lastRawId?: string }>} */
+      const byMemory = new Map();
       let after = null;
       while (true) {
-        // Fetch each archived address once per batch, preserving aliases and the full evidence per memory.
-        const { rows } = await query(`SELECT r.id, r.content, array_agg(DISTINCT receipt.memory_id) AS memory_ids
+        // Fetch each archived address once per batch. Receipt identity is its primary-key tuple.
+        const { rows } = await query(`SELECT r.id, r.content,
+            CASE WHEN $5::boolean THEN encode(sha256(convert_to(r.content, 'UTF8')), 'hex') END AS content_digest,
+            jsonb_agg(DISTINCT jsonb_build_array(receipt.memory_id, receipt.client, receipt.session_id, receipt.message_id)
+              ORDER BY jsonb_build_array(receipt.memory_id, receipt.client, receipt.session_id, receipt.message_id)) AS receipts
           FROM core_memory_receipts receipt JOIN raw_messages r ON r.user_id = receipt.user_id
             AND r.session_id = receipt.session_id AND r.message_id = receipt.message_id AND (${titleReceiptClients})
           WHERE receipt.user_id = $1 AND receipt.memory_id = ANY($2::text[])
             AND receipt.forgotten_at IS NULL AND r.content <> ''
             AND ($3::text IS NULL OR r.id COLLATE "C" > $3)
-          GROUP BY r.id ORDER BY r.id COLLATE "C" LIMIT $4`, [owner, batch, after, TITLE_RECEIPT_PAGE]);
-        for (const { content, memory_ids } of rows) {
-          for (const id of memory_ids) {
-            const joined = texts.get(id);
-            if (joined) joined.push(content);
-            else texts.set(id, [content]);
+          GROUP BY r.id ORDER BY r.id COLLATE "C" LIMIT $4`, [owner, batch, after, TITLE_RECEIPT_PAGE, keyed]);
+        for (const { id: rawId, content, content_digest, receipts } of rows) {
+          for (const receipt of receipts) {
+            const [id] = receipt;
+            let joined = byMemory.get(id);
+            if (!joined) byMemory.set(id, joined = { texts: [], evidence: [] });
+            if (joined.lastRawId !== rawId) {
+              joined.texts.push(content);
+              joined.lastRawId = rawId;
+            }
+            if (keyed) joined.evidence.push([rawId, content_digest, receipt]);
           }
         }
         if (rows.length < TITLE_RECEIPT_PAGE) break;
         after = rows.at(-1).id;
       }
-      for (const [id, evidence] of texts) {
-        if (await check(evidence) !== "clear") visible.delete(id);
+      for (const [id, { texts, evidence }] of byMemory) {
+        if (await check(texts, evidence) !== "clear") hidden.add(id);
       }
     }
-    return visible.size === ids.length ? ids : [...visible];
+    return hidden;
   }
 
   /** @param {Query} query @param {string} owner @param {string[] | null} [ids]
-   * @param {Set<string>} [originalTopics] */
-  async function visibleCardProofs(query, owner, ids = null, originalTopics) {
+   * @param {Set<string>} [originalTopics]
+   * @param {import("./regroup-mask-cache.mjs").RegroupMaskCache} [cache] */
+  async function visibleCardProofs(query, owner, ids = null, originalTopics, cache) {
     /** @type {Map<string, TopicTitleCardSource[]>} */
     const proofs = new Map();
     if (ids?.length === 0) return proofs;
@@ -704,7 +726,7 @@ export function createPostgresTopicStore({
     /** @type {Map<string, string> | undefined} */
     const originalHashes = originalTopics && new Map();
     const hashes = cardIds.size && readFileableCards
-      ? await readFileableCards(query, owner, [...cardIds], undefined, { originalHashes }) : new Map();
+      ? await readFileableCards(query, owner, [...cardIds], undefined, { originalHashes, regroupCache: cache }) : new Map();
     for (const [id, proof] of proofs) {
       if (originalTopics && proof.every(({ cardId, contentHash }) => originalHashes?.get(cardId) === contentHash)) {
         originalTopics.add(id);
@@ -714,14 +736,18 @@ export function createPostgresTopicStore({
     return proofs;
   }
 
-  /** @param {Query} query @param {string} owner @param {Run} run @param {number} indexRevision */
-  async function regroupSnapshot(query, owner, run, indexRevision) {
+  /** @param {Query} query @param {string} owner @param {Run} run @param {number} indexRevision
+   * @param {import("./regroup-mask-cache.mjs").RegroupMaskCache} [cache] */
+  async function regroupSnapshot(query, owner, run, indexRevision, cache = regroupCache) {
     const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
     const originalIds = await visibleTitleSources(query, owner, visibility);
-    const sourceIds = await maskTitleSources(query, owner, visibility, originalIds);
+    const check = createRegroupReceiptCheck({ owner, namespace: null }, visibility.selectedFacts([null]),
+      () => fingerprintKeys?.(owner) ?? [], cache);
+    const hiddenSources = check && await hiddenReceiptMemories(query, owner, originalIds, check, true);
+    const sourceIds = hiddenSources?.size ? originalIds.filter(id => !hiddenSources.has(id)) : originalIds;
     /** @type {Set<string>} */
     const originalCardTopics = new Set();
-    const cardProofs = await visibleCardProofs(query, owner, null, originalCardTopics);
+    const cardProofs = await visibleCardProofs(query, owner, null, originalCardTopics, cache);
     // Card-proof titles hidden only by masking also need the original side.
     const compareOriginal = originalIds !== sourceIds || originalCardTopics.size !== cardProofs.size;
     const params = [owner, sourceIds, [...cardProofs.keys()]];
@@ -746,6 +772,11 @@ export function createPostgresTopicStore({
         AND EXISTS (SELECT 1 FROM memory_topics mt WHERE mt.user_id = m.user_id
           AND mt.memory_id = m.id AND mt.memory_revision = m.revision)
       ORDER BY m.id COLLATE "C" LIMIT $3`, [owner, after?.id ?? null, size]));
+    const sourceSet = new Set(check ? originalIds : []);
+    const extraHidden = check && await hiddenReceiptMemories(query, owner,
+      members.flatMap(({ id }) => sourceSet.has(id) ? [] : [id]), check, true);
+    const hiddenMembers = new Set(check ? members.flatMap(({ id }) =>
+      hiddenSources?.has(id) || extraHidden?.has(id) ? [id] : []) : []);
     /** @type {Set<string>} */
     const skipped = new Set();
     /** @type {Set<string>} */
@@ -757,7 +788,7 @@ export function createPostgresTopicStore({
           (p.user_id, p.card_id, p.content_hash) = (ct.user_id, ct.card_id, ct.content_hash) AND p.status = 'filed'
         WHERE (ct.user_id, ct.card_id, ct.content_hash) = (c.user_id, c.id, c.content_hash))
       ORDER BY c.id COLLATE "C" LIMIT $3`, [owner, after?.id ?? null, size]),
-    rows => visibleCardRows(query, owner, rows, "id", undefined, { skipped, originalCards })) : [];
+    rows => visibleCardRows(query, owner, rows, "id", undefined, { skipped, originalCards, regroupCache: cache })) : [];
     const { rows: memberCounts } = await query(`
       SELECT topic_id, sum(count)::text AS count FROM (
         SELECT mt.topic_id, count(*) FROM memory_topics mt ${currentMemberJoin}
@@ -765,9 +796,18 @@ export function createPostgresTopicStore({
         UNION ALL
         SELECT ct.topic_id, count(*) FROM card_topics ct ${currentCardMemberJoin}
         WHERE ct.user_id = $1 AND ct.card_id = ANY($3::text[]) GROUP BY ct.topic_id
-      ) AS counts GROUP BY topic_id`, [owner, members.map(row => row.id), cards.map(row => row.id)]);
+      ) AS counts GROUP BY topic_id`, [owner, members.flatMap(({ id }) => hiddenMembers.has(id) ? [] : [id]), cards.map(row => row.id)]);
     const counts = new Map(memberCounts.map(({ topic_id, count }) => [topic_id, Number(count)]));
-    const originalCounts = skipped.size ? new Map(counts) : counts;
+    const originalCounts = skipped.size || hiddenMembers.size ? new Map(counts) : counts;
+    if (hiddenMembers.size) {
+      const { rows } = await query(`
+        SELECT mt.topic_id, count(*)::text AS original_count FROM memory_topics mt ${currentMemberJoin}
+        WHERE mt.user_id = $1 AND m.id = ANY($2::text[]) AND ${currentMemory("m")} GROUP BY mt.topic_id`, [owner, [...hiddenMembers]]);
+      for (const { topic_id, original_count } of rows) {
+        protectedTopics.add(topic_id);
+        originalCounts.set(topic_id, (originalCounts.get(topic_id) ?? 0) + Number(original_count));
+      }
+    }
     if (skipped.size) {
       const { rows: protectedMembers } = await query(`
         SELECT ct.topic_id, count(*) FILTER (WHERE ct.card_id = ANY($3::text[]))::text AS original_count
@@ -775,7 +815,7 @@ export function createPostgresTopicStore({
         WHERE ct.user_id = $1 AND ct.card_id = ANY($2::text[]) GROUP BY ct.topic_id`, [owner, [...skipped], [...originalCards]]);
       for (const { topic_id, original_count } of protectedMembers) {
         protectedTopics.add(topic_id);
-        originalCounts.set(topic_id, (counts.get(topic_id) ?? 0) + Number(original_count));
+        originalCounts.set(topic_id, (originalCounts.get(topic_id) ?? 0) + Number(original_count));
       }
     }
 
@@ -804,7 +844,7 @@ export function createPostgresTopicStore({
     }
     const shown = visible.map(toTopic);
     let modeBasis;
-    if (compareOriginal || skipped.size) {
+    if (compareOriginal || skipped.size || hiddenMembers.size) {
       const original = catalog.map(row => toTopic(compareOriginal ? { ...row, title: row.original_title } : row));
       const originalBasis = regroupModeBasis(topicRegroupSnapshot(indexRevision, original, originalCounts, new Map()));
       const shownBasis = regroupModeBasis(topicRegroupSnapshot(indexRevision, shown, counts, new Map()));
@@ -1038,8 +1078,9 @@ export function createPostgresTopicStore({
 
     async regroupSnapshot(tx, scope) {
       const owner = personalOwner(tx, scope);
+      const cache = tx.readOnly ? refreshRegroupCache : regroupCache;
       return runOperation(tx, async (query, run) =>
-        (await regroupSnapshot(query, owner, run, await readIndexRevision(query, owner, run))).snapshot);
+        (await regroupSnapshot(query, owner, run, await readIndexRevision(query, owner, run), cache)).snapshot);
     },
 
     async applyRegroup(tx, scope, indexRevision, callerProposal) {
