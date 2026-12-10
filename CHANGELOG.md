@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The local word index rebuilds faster after memory and card changes.
+
 ## 0.7.3 — 2026-12-08
 
 - **If you use local memory with an OpenAI key, upgrade and confirm before January 14.** This applies to 0.6.x installs, and to 0.7.x installs where you have not run `local-cutover --confirm`. OpenAI retires gpt-4.1-mini that day. Older local installs with an OpenAI key use that model, so the steps that call it stop working. Installs without a key are not affected. This version no longer uses that model. Run `npx @cairn-ink/memory@latest setup --local`. When it has prepared the upgrade, it prints the confirm command; run it as `npx @cairn-ink/memory@latest local-cutover --confirm`. Installs older than 0.6.11 can need a second `setup --local` before the upgrade is prepared.
