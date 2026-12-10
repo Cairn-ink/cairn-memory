@@ -19,9 +19,13 @@ const scope = { owner, namespace: 'personal\0' };
 const title = 'Observing log';
 const body = 'The west dome opens at dusk.\r\n' + ' '.repeat(8162) + 'The dome closed.';
 const sha = text => createHash('sha256').update(text).digest('hex');
-export async function seed(database, { query = "west dome", cards = [body, "The equipment is ready.", "The shutters are open."],
+export async function seed(database, options) {
+  return seedWithStorage(openStorage, database, options);
+}
+
+async function seedWithStorage(open, database, { query = "west dome", cards = [body, "The equipment is ready.", "The shutters are open."],
   titleText = title, sessionCards = false } = {}) {
-  const runtime = await openStorage(database);
+  const runtime = await open(database);
   try {
     const { uow, memories, documentCards, raw, hashSessionKey } = runtime.storage;
     return await uow.run(owner, { pauseLock: true }, async tx => {
@@ -285,14 +289,37 @@ async function qualify(baseRoot, candidateRoot) {
       installCandidate(join(workspace.path, name), join(out, built.archive.filename), built.package.name);
     const baseInstall = install('base', baseOut, base), candidateInstall = install('candidate', candidateOut, candidate);
     const baseBin = baseInstall.bin, candidateBin = candidateInstall.bin;
+    const { openStorage: openBaseStorage } = await import(pathToFileURL(join(baseInstall.root, 'packaging/core-local/adapter-slot.mjs')));
+    const { SQLITE_PHYSICAL_VERSION, upgradeSqliteStore } = await import(pathToFileURL(
+      join(candidateRoot, 'packages/adapter-sqlite/src/schema/upgrade.mjs')));
+    const seedStores = async options => {
+      const baseline = join(workspace.path, randomUUID() + '.sqlite');
+      const candidate = join(workspace.path, randomUUID() + '.sqlite');
+      const memory = await seedWithStorage(openBaseStorage, baseline, options);
+      // Preserve the IDs and signing secrets that the byte comparisons cover.
+      await copyFile(baseline, candidate);
+      const db = new DatabaseSync(candidate, { readOnly: true });
+      let version, storeId;
+      try {
+        ({ user_version: version } = db.prepare('PRAGMA user_version').get());
+        ({ store_id: storeId } = db.prepare('SELECT store_id FROM cairn_store').get());
+      } finally {
+        db.close();
+      }
+      if (version < SQLITE_PHYSICAL_VERSION) {
+        await upgradeSqliteStore({ path: candidate, backupDirectory: candidate + '-backup', expectedStoreId: storeId,
+          quiescence: { admissionsClosed: true, writersStopped: true, readersDrained: true, oldHandlesClosed: true } });
+      }
+      return { baseline, candidate, memory };
+    };
     const measure = async (pristine, root, mode) => {
       const database = join(workspace.path, randomUUID() + '.sqlite');
       await copyFile(pristine, database);
       return measuredRead(root, database, mode, count);
     };
-    const costs = async (pristine, label) => {
-      const baseOff = await measure(pristine, baseInstall.root, 'off');
-      const baseOn = await measure(pristine, baseInstall.root, 'on');
+    const costs = async ({ baseline, candidate: pristine }, label) => {
+      const baseOff = await measure(baseline, baseInstall.root, 'off');
+      const baseOn = await measure(baseline, baseInstall.root, 'on');
       const off = await measure(pristine, candidateInstall.root, 'off');
       const on = await measure(pristine, candidateInstall.root, 'on');
       const session = await measure(pristine, candidateInstall.root, 'session');
@@ -316,16 +343,15 @@ async function qualify(baseRoot, candidateRoot) {
       assert.equal(on.metrics.cold.cardsWithRefs, refs, 'The enabled read issues the expected card refs');
     };
     for (const [label, cards, titleText, refs] of rows) {
-      const pristine = join(workspace.path, randomUUID() + '.sqlite');
-      const memory = await seed(pristine, { cards, titleText });
-      const run = async (bin, enabled) => {
+      const stores = await seedStores({ cards, titleText });
+      const run = async (pristine, bin, enabled) => {
         const database = join(workspace.path, randomUUID() + '.sqlite');
         await copyFile(pristine, database);
-        return runWire(bin, workspace.path, database, memory, cards, titleText, count, enabled);
+        return runWire(bin, workspace.path, database, stores.memory, cards, titleText, count, enabled);
       };
-      const baseline = await run(baseBin, false);
-      const off = await run(candidateBin, 'off');
-      const on = await run(candidateBin, true);
+      const baseline = await run(stores.baseline, baseBin, false);
+      const off = await run(stores.candidate, candidateBin, 'off');
+      const on = await run(stores.candidate, candidateBin, true);
       assertRefs([baseline, off], on, refs);
       assert.deepEqual(off.list, baseline.list);
       assert.equal(off.mixedText, baseline.mixedText);
@@ -333,7 +359,7 @@ async function qualify(baseRoot, candidateRoot) {
       assert.deepEqual(on.legacyWire, baseline.legacyWire);
       console.log(JSON.stringify({ host: 'direct', label, baseline: baseline.metrics, off: off.metrics, on: on.metrics,
         wireParity: true, ...((label === 'three cards' || label === 'empty body') && { samples: on.samples, denial: on.denial }) }));
-      await costs(pristine, label);
+      await costs(stores, label);
     }
     for (const [label, cards, refs] of [
       ['session, no cards', [], 0],
@@ -341,9 +367,10 @@ async function qualify(baseRoot, candidateRoot) {
       ['session, two cards', [body, short], 2],
       ['session, three cards', [body, short, second], 2],
     ]) {
-      const titleText = 'West dome', pristine = join(workspace.path, randomUUID() + '.sqlite');
-      const memory = await seed(pristine, { cards, titleText, sessionCards: true });
-      await costs(pristine, label);
+      const titleText = 'West dome';
+      const stores = await seedStores({ cards, titleText, sessionCards: true });
+      const { candidate: pristine, memory } = stores;
+      await costs(stores, label);
       const onDatabase = join(workspace.path, randomUUID() + '.sqlite');
       await copyFile(pristine, onDatabase);
       const on = await runWire(candidateBin, workspace.path, onDatabase, memory, cards, titleText, count, true);
@@ -352,26 +379,26 @@ async function qualify(baseRoot, candidateRoot) {
       console.log(JSON.stringify({ host: 'direct', label, expectedRefs: refs, refs: session.metrics.cold.cardsWithRefs }));
     }
     if (process.platform === 'linux') {
-      const pristine = join(workspace.path, 'managed.sqlite'), cards = [body, short, second];
-      const memory = await seed(pristine, { cards });
-      await costs(pristine, 'managed, three cards');
-      const managed = async (built, output, enabled) => {
+      const cards = [body, short, second];
+      const stores = await seedStores({ cards });
+      await costs(stores, 'managed, three cards');
+      const managed = async (pristine, built, output, enabled) => {
         const child = createTestWorkspace(null, { parent: workspace.path, prefix: 'managed-' });
         try {
           const active = await activeStore(child, built, output, async database => {
             await copyFile(pristine, database);
-            return memory;
+            return stores.memory;
           });
-          const wire = await runWire(active.bin, child.path, active.database, memory, cards, title, count, enabled);
+          const wire = await runWire(active.bin, child.path, active.database, active.memory, cards, title, count, enabled);
           assert.equal((await active.descriptors()).length, 1);
           return wire;
         } finally {
           await child.cleanup();
         }
       };
-      const baseline = await managed(base, baseOut, false);
-      const off = await managed(candidate, candidateOut, 'off');
-      const on = await managed(candidate, candidateOut, true);
+      const baseline = await managed(stores.baseline, base, baseOut, false);
+      const off = await managed(stores.candidate, candidate, candidateOut, 'off');
+      const on = await managed(stores.candidate, candidate, candidateOut, true);
       assertRefs([baseline, off], on, 2);
       assert.deepEqual(off.list, baseline.list);
       assert.equal(off.mixedText, baseline.mixedText);
