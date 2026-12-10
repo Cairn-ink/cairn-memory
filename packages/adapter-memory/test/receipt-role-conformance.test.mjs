@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createMemoryAdapter } from "@cairn-ink/adapter-memory";
 import { RECEIPT_ROLE_CASES, runCase } from "@cairn-ink/conformance";
+import { judgeWithheldReceipt } from "@cairn-ink/conformance/receipt-role";
 
 const factory = {
   name: "memory",
@@ -19,3 +20,10 @@ for (const testCase of RECEIPT_ROLE_CASES) {
     assert.equal(await runCase(factory, testCase), null);
   });
 }
+
+test("memory judge cannot retire a predecessor using an address-only receipt", async () => {
+  assert.equal(await runCase(factory, {
+    needs: ["rawArchive", "contextRead", "contextRawRead", "semanticRetrieval"],
+    run: ctx => judgeWithheldReceipt(ctx, "address-only"),
+  }), null);
+});

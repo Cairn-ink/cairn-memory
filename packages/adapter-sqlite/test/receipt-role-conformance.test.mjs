@@ -28,7 +28,9 @@ const factory = {
 };
 
 for (const testCase of RECEIPT_ROLE_CASES) {
-  test(`sqlite ${testCase.id} ${testCase.title}`, async () => {
+  test(`sqlite ${testCase.id} ${testCase.title}`, {
+    skip: testCase.needs.includes("rawCorrections") && "SQLite has no Raw correction store",
+  }, async () => {
     assert.equal(await runCase(factory, testCase), null);
   });
 }

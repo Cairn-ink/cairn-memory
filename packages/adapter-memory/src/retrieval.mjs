@@ -513,7 +513,7 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
             for (const receipt of entry.receipts) {
               if (receiptAddressWithdrawn(state, target.namespace, receipt)) continue;
               const key = entry.receiptKeys?.get(receipt);
-              const visible = receipt.excerpt !== undefined && (capabilities.inspect || capabilities.contextRead)
+              const visible = capabilities.inspect || capabilities.contextRead
                 ? await receiptSafety.receiptReadSafety(state, target, receipt, key, policy)
                 : !await receiptSafety.receiptWithheld(state, target, receipt, policy, key);
               if (visible) roles.add(receipt.role);
