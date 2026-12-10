@@ -3,7 +3,7 @@
 Hosted memory tools for OpenClaw, using a memory-only Cairn token. Checked on OpenClaw **2026.11.3** and **2026.12.7**. OpenClaw itself requires Node `>=24.16.0 <25` or `>=26.1.0`. Install, then run setup in an interactive terminal:
 
 ```sh
-openclaw plugins install @cairn-ink/openclaw-memory
+openclaw plugins install clawhub:@cairn-ink/openclaw-memory
 openclaw cairn setup
 ```
 
