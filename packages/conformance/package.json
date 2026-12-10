@@ -34,6 +34,7 @@
       "default": "./src/document-card-visibility-input-cases.mjs"
     },
     "./document-card-embedding": "./src/document-card-embedding-cases.mjs",
+    "./card-proof-root-markers": "./src/card-proof-root-marker-cases.mjs",
     "./capture-documents-support": "./src/capture-documents-support.mjs",
     "./forgotten-source-memories": "./src/forgotten-source-memories-cases.mjs",
     "./host-forget-raw": "./src/host-forget-raw.mjs",
