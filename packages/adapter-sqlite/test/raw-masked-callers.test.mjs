@@ -105,6 +105,7 @@ const masked = [
   "context-raw-read.mjs:visibility → createMaskReaders",
   "context-read.mjs:evidence → readMaskedProjection",
   "document-card-visibility.mjs:compute → collectMaskedReads",
+  "document-card-visibility.mjs:dispositionBatch → maskedForRequest",
   "document-card-visibility.mjs:dispositionBatch → sourceDisposition",
   "document-card-visibility.mjs:inputReader → sourceDisposition",
   "document-card-visibility.mjs:readMemory → collectMaskedReads",
