@@ -11,6 +11,7 @@ import { redactCore } from "../privacy/redact.mjs";
 import { cleanContent, normalizeForHash, prepareCoreText } from "../privacy/text.mjs";
 import { passageWithholding, requiresLegacyMacDomain, withholdsAnyPassage } from "../privacy/withholds.mjs";
 import { RAW_MESSAGE_MAX_UNITS } from "../routing/card.mjs";
+import { classifyDocumentMessage, isExplicitSaveRequest } from "../routing/decision.mjs";
 import { captureDocumentSteps } from "./capture-documents.mjs";
 import { entry, entryError, scopeOf, isHostWriteHookFailure, writeHookResult } from "./entry.mjs";
 import { pauseResult } from "./pause.mjs";
@@ -25,6 +26,7 @@ import { prepareWriteText, validWriteEmbedding } from "./writes.mjs";
 /** @typedef {Awaited<ReturnType<import("../ports/privacy.d.ts").FingerprintKeyProvider["userKey"]>>} FingerprintKey */
 /** @typedef {import("./index.d.mts").MemoryServiceDeps} Deps */
 /** @typedef {ReturnType<typeof prepareMessage>} CaptureSource */
+/** @typedef {CaptureMessage & {document?: true}} ExtractionMessage */
 
 // Engine core/capture.mjs:144 gives a plain capture a 125-second admission lease.
 const DEFAULT_LEASE_MS = 125_000;
@@ -196,9 +198,9 @@ async function untilAborted(signal, pending) {
 
 /** @typedef {{request: ModelRequest, sourceIndices: number[], policy: {sourceCount: number, itemLimit: number}}} ExtractionRequest */
 /**
- * @param {CaptureMessage[]} messages
+ * @param {ExtractionMessage[]} messages
  * @param {ModelPort} model
- * @param {(messages: CaptureMessage[]) => ReturnType<typeof plainExtractionSpec>} spec
+ * @param {(messages: ExtractionMessage[]) => ReturnType<typeof plainExtractionSpec>} spec
  */
 function planExtraction(messages, model, spec) {
   /** @param {ReturnType<typeof spec>} specification */
@@ -325,13 +327,27 @@ function hostedCandidates(raw, policy, diagnostics, validate) {
  * @param {ExtractionRequest[]} requests
  * @param {CallOptions["onDiagnostic"]} diagnostics
  * @param {NonNullable<ReturnType<typeof captureDocumentSteps>>["validateExtraction"]} validate
+ * @param {ExtractionMessage[]} [documentMessages]
  */
-function mergeExtraction(outputs, requests, diagnostics, validate) {
-  if (requests.length === 1) return hostedCandidates(outputs[0], requests[0].policy, diagnostics, validate);
+function mergeExtraction(outputs, requests, diagnostics, validate, documentMessages) {
+  /** @param {number} index */
+  function candidatesFor(index) {
+    const { policy, sourceIndices } = requests[index];
+    const candidates = hostedCandidates(outputs[index], policy, diagnostics, validate);
+    if (!documentMessages) return candidates;
+    return candidates.map(candidate => {
+      if ((candidate.kind !== "instruction" && candidate.kind !== "preference") ||
+          !candidate.sourceIndices.every(source => documentMessages[sourceIndices[source]].document === true)) return candidate;
+      emitDiagnostic(diagnostics, "extract", "core_validation", "document_instruction_as_context");
+      return { ...candidate, kind: /** @type {const} */ ("context") };
+    });
+  }
+
+  if (requests.length === 1) return candidatesFor(0);
   /** @type {Map<string, ReturnType<typeof hostedCandidates>[number]>} */
   const merged = new Map();
-  for (const [index, { policy, sourceIndices }] of requests.entries()) {
-    for (const candidate of hostedCandidates(outputs[index], policy, diagnostics, validate)) {
+  for (const [index, { sourceIndices }] of requests.entries()) {
+    for (const candidate of candidatesFor(index)) {
       const indices = candidate.sourceIndices.map(source => sourceIndices[source]);
       const key = JSON.stringify([normalizeForHash(candidate.content), [...indices].sort((a, b) => a - b)]);
       if (!merged.has(key)) merged.set(key, { ...candidate, sourceIndices: indices });
@@ -861,7 +877,7 @@ export function captureMethods(deps) {
             filterCaptureSources(sources, positions, passages, null, sourceEvidence, writeKey),
           abandonKeyMismatch, readEligible, runAtGeneration, finish, finishHook: hooks ? finishHook : undefined, assertSendGeneration,
           generation: preflight.generation, signal, writtenCards, run });
-        /** @type {{requests: ExtractionRequest[], messages: CaptureMessage[]} | undefined} */
+        /** @type {{requests: ExtractionRequest[], messages: ExtractionMessage[]} | undefined} */
         let extraction;
         for (;;) {
           const dispatch = await runAtGeneration(async tx => {
@@ -900,7 +916,16 @@ export function captureMethods(deps) {
             return completed === null ? { status: "paused" } : completed;
           }
           if (model === null) throw new CoreError("capability_unavailable");
-          const messages = positions.map(position => admittedMessages[position]);
+          const messages = positions.map(position => {
+            const message = admittedMessages[position];
+            if (document) return { ...message, document: /** @type {const} */ (true) };
+            if (message.role !== "user") return message;
+            const { reason } = classifyDocumentMessage(message);
+            if ((reason === "long_any" || reason?.startsWith("structured:")) && !isExplicitSaveRequest(message)) {
+              return { ...message, document: /** @type {const} */ (true) };
+            }
+            return message;
+          });
           extraction = { messages, requests: planExtraction(messages, model, documents?.extractionSpec ?? plainExtractionSpec) };
         }
         if (!extraction || model === null) throw new CoreError("internal_error");
@@ -968,7 +993,8 @@ export function captureMethods(deps) {
           if (pending.length) await gate.assertOpen(owner, "post-send");
         }
         transport.check();
-        const candidates = mergeExtraction(outputs, requests, diagnostics, documents?.validateExtraction);
+        const candidates = mergeExtraction(outputs, requests, diagnostics, documents?.validateExtraction,
+          document ? messages : undefined);
         const fingerprintKey = candidates.length ? await keys.userKey(owner) : null;
         const prepared = await prepareCaptureCandidates(candidates, messages, key, fingerprintKey, clock, digesters);
         supplemental?.trackQuantities(candidates, prepared);
