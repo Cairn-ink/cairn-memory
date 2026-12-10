@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { RECEIPT_ROLE_CASES, runCase } from "@cairn-ink/conformance";
-import { judgeWithheldReceipt } from "@cairn-ink/conformance/receipt-role";
+import { runCase } from "@cairn-ink/conformance";
+import { judgeWithheldReceipt, RECEIPT_ROLE_CASES, RECEIPT_ROLE_READ_PATH_CASES } from "@cairn-ink/conformance/receipt-role";
 import { capabilities } from "../../core/src/index.mjs";
 import {
   createPostgresCapturePorts, createPostgresConflictEdgeStore, createPostgresMemoryCandidates,
@@ -46,12 +46,9 @@ async function runPostgresCase(t, testCase) {
   }), null);
 }
 
-for (const testCase of RECEIPT_ROLE_CASES) {
-  test(`postgres ${testCase.id} ${testCase.title}`, {
-    ...migrationDbTest,
-    skip: migrationDbTest.skip || (testCase.needs.includes("contextRawRead") &&
-      "Hosted Postgres Context Read has no receipt or Raw turn delivery"),
-  }, async t => runPostgresCase(t, testCase));
+const hostedReadPathCases = RECEIPT_ROLE_READ_PATH_CASES.filter(({ needs }) => !needs.includes("contextRawRead"));
+for (const testCase of [...RECEIPT_ROLE_CASES, ...hostedReadPathCases]) {
+  test(`postgres ${testCase.id} ${testCase.title}`, migrationDbTest, async t => runPostgresCase(t, testCase));
 }
 
 test("postgres judge cannot retire a predecessor using forgotten applied Raw", migrationDbTest, async t => {

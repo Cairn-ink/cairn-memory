@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { RECEIPT_ROLE_CASES, runCase } from "@cairn-ink/conformance";
+import { runCase } from "@cairn-ink/conformance";
+import { RECEIPT_ROLE_CASES, RECEIPT_ROLE_READ_PATH_CASES } from "@cairn-ink/conformance/receipt-role";
 import { openSqliteAdapter } from "../src/index.mjs";
 import { scratch, seedFact } from "./storage-fixtures.mjs";
 
@@ -27,7 +28,7 @@ const factory = {
   },
 };
 
-for (const testCase of RECEIPT_ROLE_CASES) {
+for (const testCase of [...RECEIPT_ROLE_CASES, ...RECEIPT_ROLE_READ_PATH_CASES]) {
   test(`sqlite ${testCase.id} ${testCase.title}`, {
     skip: testCase.needs.includes("rawCorrections") && "SQLite has no Raw correction store",
   }, async () => {

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createMemoryAdapter } from "@cairn-ink/adapter-memory";
-import { RECEIPT_ROLE_CASES, runCase } from "@cairn-ink/conformance";
-import { judgeWithheldReceipt } from "@cairn-ink/conformance/receipt-role";
+import { runCase } from "@cairn-ink/conformance";
+import { judgeWithheldReceipt, RECEIPT_ROLE_CASES, RECEIPT_ROLE_READ_PATH_CASES } from "@cairn-ink/conformance/receipt-role";
 
 const factory = {
   name: "memory",
@@ -15,7 +15,7 @@ const factory = {
   },
 };
 
-for (const testCase of RECEIPT_ROLE_CASES) {
+for (const testCase of [...RECEIPT_ROLE_CASES, ...RECEIPT_ROLE_READ_PATH_CASES]) {
   test(`memory ${testCase.id} ${testCase.title}`, async () => {
     assert.equal(await runCase(factory, testCase), null);
   });

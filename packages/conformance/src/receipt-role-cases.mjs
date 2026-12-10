@@ -295,6 +295,10 @@ export const RECEIPT_ROLE_CASES = [
         "Forgetting the derived excerpt must withhold its role");
     },
   },
+];
+
+/** @type {readonly ConformanceCase[]} */
+export const RECEIPT_ROLE_READ_PATH_CASES = [
   {
     id: "K-RROLE-6", title: "withholds an address-only role with no archived turn",
     needs: ["rawArchive", "contextRead", "contextRawRead"],
