@@ -45,6 +45,7 @@ import { addKeyedDigest, createFactStore, digestDomain, liveKeyedDomains } from 
  * rationaleMessages: Map<Namespace, Map<string, RationaleMessage>>,
  * rawRows: Map<string, import("./raw.mjs").RawEntry>, rawFences: Set<string>, rawConflicts: Set<string>,
  * rawAnchors: Map<string, Map<string, import("./raw.mjs").AnchorSession>>,
+ * rawCorrections: import("./raw-corrections.mjs").CorrectionState,
  * claims: Map<string, ClaimRecord>, activeTokens: Map<string, string>, abandonedTokens: Set<string>, relations: Map<Namespace, RelationState>}} State */
 /** @typedef {{state: State, run: {readonly ended: boolean}, startIndexRevision: number, startFactEpoch: bigint, indexDirty: boolean, stateWritten: boolean, pauseLock: boolean,
  * poisoned: boolean, writeErrorCode: ErrorCode, finishes: Set<FinishResult>, writingFinishes: number, cardWrites: number,
@@ -156,6 +157,7 @@ class Owner {
     cardReceiptWithdrawals: new Set(),
     claims: new Map(), activeTokens: new Map(), abandonedTokens: new Set(), rawRows: new Map(), rawFences: new Set(),
     rawAnchors: new Map(), relations: new Map(),
+    rawCorrections: { rows: new Map(), byRaw: new Map(), bySave: new Map(), applied: new Map() },
     rawConflicts: new Set(), rationale: new Map(), rationaleMessages: new Map(),
   };
   pause = new Mutex();
@@ -179,6 +181,8 @@ function jsonSafe(value) {
   }
   throw new TypeError("Unsupported value in memory snapshot");
 }
+
+/** @typedef {ReturnType<typeof createUnitOfWork>} Work */
 
 /** @param {Readonly<Record<string, ErrorCode>>} nativeErrorMap @param {() => number} [now] @param {boolean} [includeTopics] */
 export function createUnitOfWork(nativeErrorMap, now = Date.now, includeTopics = false) {

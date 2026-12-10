@@ -132,7 +132,7 @@ function markersWithhold(state, { namespace }, row) {
 /** @param {Archive} archive
  * @param {ReturnType<typeof import("./fact-match.mjs").createFactMatcher>} matchFacts
  * @param {Parameters<typeof currentMemoryReceipts>[3]} receiptReadSafety */
-export function createCardRawSourceChecks({ findVisibleSource, sourceLineageVisible }, matchFacts, receiptReadSafety) {
+export function createCardRawSourceChecks({ findVisibleSource, sourceLineageVisible, appliedRows }, matchFacts, receiptReadSafety) {
   /** @param {State} state @param {Scope} scope @param {RawEntry} row */
   async function lineageVisible(state, scope, row) {
     const links = receiptLinks(state, { owner: scope.owner, namespaces: [scope.namespace] },
@@ -153,7 +153,9 @@ export function createCardRawSourceChecks({ findVisibleSource, sourceLineageVisi
   /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source */
   async function sourceVisible(state, scope, source) {
     const row = await findVisibleSource(state, scope, source);
-    return !!row && !markersWithhold(state, scope, row) && await lineageVisible(state, scope, row);
+    // Conflict and withdrawal markers invalidate whole-message evidence for cards.
+    return !!row && !markersWithhold(state, scope, row) && await lineageVisible(state, scope, row) &&
+      (await appliedRows(state, scope.owner, [row])).length === 1;
   }
 
   /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source */
@@ -170,7 +172,7 @@ export function createCardRawSourceChecks({ findVisibleSource, sourceLineageVisi
  * @param {Parameters<typeof createCardRawSourceChecks>[2]} receiptReadSafety
  * @param {{ raw: boolean, amendmentLineage?: ReturnType<typeof createCardRawSourceChecks>["lineageVisible"] }} options
  * @returns {ContextReadStore} */
-export function withContextRawRead({ port }, { findVisibleSource, sourceLineageVisible, amendmentSource }, store, matchFacts, receiptReadSafety,
+export function withContextRawRead({ port }, { findVisibleSource, sourceLineageVisible, amendmentSource, appliedRows }, store, matchFacts, receiptReadSafety,
   { raw: rawEnabled, amendmentLineage }) {
   /** @type {ContextReadStore} */
   const context = amendmentLineage ? {
@@ -197,9 +199,27 @@ export function withContextRawRead({ port }, { findVisibleSource, sourceLineageV
         const partial = { turns: [], coverage: "partial" };
         /** @type {ReturnType<typeof currentLineage> | undefined} */
         let current;
+        /** @type {{ref: RawEntry["ref"], row: RawEntry, scope: Scope, tokens: ReturnType<typeof termFrequencies>}[]} */
         const documents = [];
         const df = new Map(), terms = tokenizeT1(query);
         let textUnits = 0, complete = true, totalLength = 0;
+        /** @type {RawEntry[]} */
+        const batch = [];
+        async function appendVisible() {
+          const shown = await appliedRows(state, readSet.owner, batch.splice(0));
+          for (const { original, text } of shown) {
+            if (expired()) return false;
+            textUnits += text.length;
+            if (documents.length >= MAX_INVENTORY || textUnits > MAX_TEXT_UNITS) return false;
+            const row = { ...original, content: text };
+            const scope = { owner: readSet.owner, namespace: row.ref.namespace };
+            const tokens = termFrequencies(text);
+            totalLength += tokens.length;
+            for (const term of tokens.frequencies.keys()) df.set(term, (df.get(term) ?? 0) + 1);
+            documents.push({ ref: row.ref, row, scope, tokens });
+          }
+          return true;
+        }
         for (const row of state.rawRows.values()) {
           if (expired()) return partial;
           if (!readSet.namespaces.includes(row.ref.namespace)) continue;
@@ -212,16 +232,13 @@ export function withContextRawRead({ port }, { findVisibleSource, sourceLineageV
             current = currentLineage(state, links);
           }
           if (!await current(scope, visible)) continue;
-          textUnits += visible.content.length;
-          if (documents.length >= MAX_INVENTORY || textUnits > MAX_TEXT_UNITS) {
+          batch.push(visible);
+          if (batch.length >= 128 && !await appendVisible()) {
             complete = false;
             break;
           }
-          const tokens = termFrequencies(visible.content);
-          totalLength += tokens.length;
-          for (const term of tokens.frequencies.keys()) df.set(term, (df.get(term) ?? 0) + 1);
-          documents.push({ ref: row.ref, row: visible, scope, tokens });
         }
+        if (complete && batch.length) complete = await appendVisible();
         const ranked = [];
         for (const doc of documents) {
           if (expired()) return partial;
@@ -252,10 +269,17 @@ export function withContextRawRead({ port }, { findVisibleSource, sourceLineageV
         const links = receiptLinks(state, readSet, new Set(requested.map(({ slot }) => slot)), () => false);
         if (!links) return false;
         const current = currentLineage(state, links);
+        const originals = [];
         for (const { turn, source } of requested) {
           const row = await findVisibleSource(state, turn.scope, source);
-          if (!row || !await current(turn.scope, row) ||
-              JSON.stringify(await rawTurn(turn.scope, row)) !== JSON.stringify(turn)) return false;
+          if (!row || !await current(turn.scope, row)) return false;
+          originals.push(row);
+        }
+        const visible = await appliedRows(state, readSet.owner, originals);
+        const byId = new Map(visible.map(({ original, text }) => [original.ref.id, { ...original, content: text }]));
+        for (const [index, { turn }] of requested.entries()) {
+          const row = byId.get(originals[index].ref.id);
+          if (!row || JSON.stringify(await rawTurn(turn.scope, row)) !== JSON.stringify(turn)) return false;
         }
         return true;
       });

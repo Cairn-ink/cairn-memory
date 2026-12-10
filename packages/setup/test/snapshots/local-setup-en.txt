@@ -9,8 +9,8 @@ The installed local engine uses a key from the MCP server’s environment. Saved
   embeddings only. With a key, recall and other model features can still send
   memory text to OpenAI.
 After you confirm the cutover, the upgraded local engine sends memory text to
-  OpenAI for embeddings when saving, correcting or importing memories. Semantic
-  recall sends the recall query for embeddings. These requests require recorded
+  OpenAI for embeddings when saving or correcting memories. Semantic recall
+  sends the recall query for embeddings. These requests require recorded
   consent and an OpenAI key in the Cairn MCP server’s environment. Conversation
   capture builds Cards locally. No saved conversation text is sent for
   extraction. Keyless installs send nothing to OpenAI. Run setup --local with

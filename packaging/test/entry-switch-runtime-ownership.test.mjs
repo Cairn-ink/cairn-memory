@@ -145,7 +145,7 @@ async function runtimeOwnershipFixture(t, options = {}) {
     try { await response; } finally { clearTimeout(timer); child.stdin.end(); }
     assert.deepEqual(await done, { code: 0, signal: null }, stderr);
     assert.equal(JSON.parse(stdout.trim()).result.serverInfo.name.length > 0, true);
-    assert.equal(stderr.includes('cairn_daemon_fallback:'), fallback);
+    assert.equal(stderr.includes('cairn_daemon_fallback:'), fallback, `launch fallback expected ${fallback}; stderr ${JSON.stringify(stderr)}`);
   }
   return { workspace, root, runtime, session, launch, diagnostics };
 }

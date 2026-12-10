@@ -98,6 +98,9 @@ function execute(command, args, { input, timeout = 120000, discard = false, sign
   });
 }
 
+// The local route's Claude runner. Its input is the add-json entry for stdin; dropping it would send an empty stdin.
+export const localClaudeRunner = (run, env) => (args, input) => run(args, input, { env: localClientEnvironment(env) });
+
 function runClaude(args, input, options) {
   // Never forward child output: MCP details, configure errors and even plugin
   // lists can contain credentials. Never put a token in argv or the environment.
@@ -245,7 +248,7 @@ export async function main(argv, {
         write(t(selection.argv[0] === 'status' ? 'status_header' : 'installer_version', { version: installerVersion }));
     };
     if (!coordinated && !disableLocalMode) {
-      const runLocalClaude = args => run(args, undefined, { env: localClientEnvironment(env) });
+      const runLocalClaude = localClaudeRunner(run, env);
       const routed = await routeLocalMode(options, selection, { write, prompt, interactive, env, t, verbose,
         agreeCardEmbeddings: options.agreeCardEmbeddings,
         runClaude: runLocalClaude, nodeVersion, supportedNode, installerVersion: localInstallerVersion, platform, progress, beforeRouting, inspection });
@@ -448,23 +451,31 @@ export async function main(argv, {
     // Unexpected exceptions may embed secret-bearing child data: do not log them.
     if (error.language) t = translator(error.language);
     if (signal.aborted) error = new AuthError('interrupted');
-    const writeError = error.key === 'local_sqlite_v10_foreign_fence' ? write.literal : write;
+    if (error instanceof SetupError && error.key === 'local_recovery_required') {
+      write(t(error.key, { diagnostic: `${error.key} ${installerVersion}` }));
+      return Math.max(localStatusCode, error.code);
+    }
+    const writeError = error.key === 'local_sqlite_upgrade_foreign_fence' ? write.literal : write;
     writeError(error instanceof SetupError ? t(error.key, {...error.params,
       client:error.params.client === 'claude'?'Claude Code':error.params.client === 'codex'?'Codex':error.params.client}) : t('setup_failed'));
+    // This message ends by introducing its command, so the command comes next, before any progress lines.
+    if (error.key === 'local_sqlite_upgrade_store_newer') write.literal('npx @cairn-ink/memory@latest setup --local');
     if (progress.localOperation || (error instanceof SetupError && (/^(?:local_|claude_mcp_|codex_mcp_|lock_retry$)/u.test(error.key) || error.params.local))) {
       const params = error.params ?? {};
       for (const stage of ['local_engine', 'local_claude', 'local_codex']) if (progress[stage]) write(t('progress_' + stage));
       if (error.key === 'codex_lock') write(t('lock_retry'));
       if (params.path) write.literal(shellArgument(params.path));
       if (['local_lock_stale', 'codex_lock_stale', 'codex_lock_empty'].includes(error.key)) write.literal('rm -- ' + shellArgument(params.path));
-      if (error.key === 'local_recovery_required') write.literal('npx @cairn-ink/memory uninstall --local --purge-config');
+      if (error.key === 'local_legacy_recovery_required') write.literal('npx @cairn-ink/memory uninstall --local --purge-config');
+      if (error.key === 'local_operation_pending') write.literal('npx @cairn-ink/memory uninstall --local');
       if (error.key === 'local_cutover_pending') write.literal('npx @cairn-ink/memory local-cutover --confirm');
       if (error.key === 'local_cutover_interrupted') write.literal('npx @cairn-ink/memory setup --local');
       if (['local_cutover_pending', 'local_cutover_interrupted'].includes(error.key)) write.literal('npx @cairn-ink/memory local-cutover --abort');
-      const recoveryOnly = ['local_lock_stale', 'lock_retry', 'codex_lock', 'codex_lock_stale', 'codex_lock_empty', 'local_recovery_required', 'local_cutover_pending', 'local_cutover_interrupted', 'local_root_invalid', 'local_option_invalid', 'local_sqlite_v10_foreign_fence'];
+      const recoveryOnly = ['local_lock_stale', 'lock_retry', 'codex_lock', 'codex_lock_stale', 'codex_lock_empty', 'local_legacy_recovery_required', 'local_operation_pending', 'local_cutover_pending', 'local_cutover_interrupted', 'local_root_invalid', 'local_option_invalid', 'local_sqlite_upgrade_foreign_fence', 'local_sqlite_upgrade_store_newer'];
       // The pending cutover messages already give the recovery commands.
       if (progress.localAction === 'uninstall' && !['local_cutover_pending', 'local_cutover_interrupted'].includes(error.key)) {
-        write(t('local_data_kept')); write.literal(progress.localUninstallCommand);
+        if (!progress.localCutover) write(t('local_data_kept'));
+        write.literal(progress.localUninstallCommand);
       } else if (/mcp_/u.test(error.key ?? '') || (progress.localOperation && !recoveryOnly.includes(error.key))) writeLocalResume(write, t);
       if (verbose && /^local_engine_/u.test(error.key ?? '')) {
         write(t('phase_details', { phase: 'local engine', code: params.exitCode ?? params.spawnError ?? 'unknown' }));
