@@ -1,8 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.7.4 — 2026-12-11
 
 - The local word index rebuilds faster after memory and card changes.
+- Forgetting a memory that replaced an older one now makes the older memory current again. If the two texts are mostly the same (for example, only a few words changed), the older one stays an earlier version and does not come back. There is no way yet to bring an older memory back by hand.
+- Fixed: when a newer Cairn session took over the local memory service, an already-open session could briefly fail to connect to memory. It now retries that connection.
+- Fixed: if an earlier installer left reconnecting your local memory unfinished, running setup after the upgrade now finishes it, even when the memory engine changed in between. If you pick only one tool while the reconnection is still unfinished, setup stops and shows the command to run instead, so the two tools never end up on different versions.
+- Fixed: when your local memories are still in use but setup cannot confirm the store, Cairn no longer suggests clearing its settings, which could send setup into the same error again. It now says your memories are still on this computer and asks you to open an issue. `uninstall --local --purge-config` also refuses while the settings point to a store in use.
+- Known limits:
+  - Known limitation: if you forgot a memory with installer 0.6.9 or earlier, other memories saved from the same message may still show that message as their source. This mainly affects memories saved with the capture tool. A fix is planned for a later release. Until then, forgetting those other memories as well removes the source.
+  - Known limitation: if you followed an earlier installer's advice to purge the local configuration (`uninstall --local --purge-config`) while your memories were still in use, your memories are still on this computer, but this release cannot reconnect them. Setup and uninstall now say so and ask you to open an issue. Issues are public: include only the line setup prints, not your memories or file paths. Don't delete any Cairn files. A later release will reconnect them.
+  - Known limitation: if your local memory was upgraded to the new engine and you then disconnected only one tool (for example with `uninstall --local --client claude`), setup does not reconnect that tool, even though it says setup is complete. Your memories are kept. To reconnect it, run `npx @cairn-ink/memory uninstall --local`, then `npx @cairn-ink/memory setup --local`; neither command deletes your memories. A fix is planned for a later release.
 
 ## 0.7.3 — 2026-12-08
 
