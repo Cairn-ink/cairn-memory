@@ -6,6 +6,10 @@ import { initialize, tools } from './profile.mjs';
 import { toolInputError } from './tool-input.mjs';
 import { callTool, missingAuthority, textResult } from './wire-tools.mjs';
 
+const hostScope = ({ owner, project }) => ({
+  owner, namespace: project === undefined ? 'personal\0' : 'project\0' + project,
+});
+
 export async function openLocalService(storageOptions, shared) {
   if (typeof storageOptions?.database !== 'string' || !storageOptions.database || storageOptions.database.includes('\0')) {
     throw new Error('invalid_core_local_storage_options');
@@ -15,7 +19,16 @@ export async function openLocalService(storageOptions, shared) {
     const deadline = performance.now() + 1_000;
     const backoff = 25;
     for (;;) {
-      try { return await openStorage(storageOptions.database, undefined, { provider: storageOptions.provider }); }
+      if (shared?.stopped?.()) throw new Error('daemon_draining');
+      try {
+        return await openStorage(storageOptions.database, undefined, {
+          provider: storageOptions.provider,
+          ...(storageOptions.owner !== undefined && { lexicalWarmup: {
+            scope: hostScope(storageOptions), authorize: shared && (signal => shared.authorize(signal)),
+            schedule: storageOptions.warmSchedule, cardWarmup: shared?.cardWarmup,
+          } }),
+        });
+      }
       catch (error) {
         if (!shared || error?.code !== 'storage_busy' || performance.now() + backoff >= deadline) throw error;
         await delay(backoff);
@@ -24,24 +37,36 @@ export async function openLocalService(storageOptions, shared) {
     }
   };
   if (!shared) return open();
-  if (shared.runtime != null) return shared.runtime;
-  const pending = open().catch(error => {
-    if (shared.runtime === pending) shared.runtime = undefined;
-    throw error;
-  });
-  shared.runtime = pending;
-  return pending;
+  const openShared = verify => {
+    if (shared.runtime != null) return shared.runtime;
+    const opening = open();
+    const verified = verify ? opening.then(async runtime => {
+      const release = runtime.sweep?.enter();
+      try { await verify(); }
+      catch (error) { await runtime.close(); throw error; }
+      finally { release?.(); }
+      return runtime;
+    }) : opening;
+    const pending = verified.catch(error => {
+      if (shared.runtime === pending) shared.runtime = undefined;
+      throw error;
+    });
+    shared.runtime = pending;
+    return pending;
+  };
+  if (shared.afterForget) shared.reopenLocalService ??= openShared;
+  return openShared();
 }
 
 const rpcError = (code, message) => ({ code, message });
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const supportedProtocols = new Set(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']);
+const memoryWrites = new Set(['remember_memory', 'correct_memory', 'forget_memory']);
 
 export async function serveStdio(input, output, options, { shared, closed = () => false, signal, onNewerStore } = {}) {
   const lines = createInterface({ input, crlfDelay: Infinity, terminal: false, signal });
   const handles = createContinuations();
-  const scope = options && { owner: options.owner,
-    namespace: options.project === undefined ? 'personal\0' : 'project\0' + options.project };
+  const scope = options && hostScope(options);
   let runtime;
   const send = reply => { if (!closed()) output.write(JSON.stringify(reply) + '\n'); };
   try {
@@ -123,7 +148,11 @@ export async function serveStdio(input, output, options, { shared, closed = () =
       }
       try { send(reply); }
       finally { finishForeground?.(); }
-      if (request.method === 'tools/call' && !closed()) runtime?.sweep?.afterReply(toolReply);
+      if (request.method === 'tools/call' && !closed()) {
+        const name = request.params?.name;
+        runtime?.sweep?.afterReply(toolReply, toolReply && !reply.result?.isError && memoryWrites.has(name));
+        if (toolReply && name === 'forget_memory') shared?.afterForget?.();
+      }
     }
   } finally {
     handles.close();

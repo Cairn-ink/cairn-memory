@@ -95,7 +95,7 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
       return uow.run(readSet.owner, {}, async tx => {
         const { metrics, progressed } = await port(tx, readSet.owner, { write: true }, db => {
           const epochs = contextEpochs(db, readSet);
-          const result = index.reconcile(db, readSet, selection, epochs, stopped);
+          const result = index.reconcile(db, readSet, selection, epochs, stopped, options.background === true);
           if (raw) reconcileRawInventory(db, readSet, epochs, storeKey, stopped);
           return result;
         });

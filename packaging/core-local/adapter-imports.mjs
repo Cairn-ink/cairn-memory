@@ -38,5 +38,6 @@ export const adapterImports = {
   "suppressions.mjs": { crypto: "createHmac", core: "compareUtf8 CoreError factBlocksIncoming factBody factHidesRow hasLegacyPassageDigest validateSuppressionFact" },
   "topic-card-placement.mjs": { core: "CoreError REOFFERS TOPIC_RETRYABLE_CODES isErrorCode" },
   "topics.mjs": { crypto: "randomUUID", core: "coalesceNewTopics compareCatalogTopics compareHostedTopicIds compareHostedTopicMembers compareHostedTopics compareSortKey compareUnfiled compareUtf8 CoreError REOFFERS TOPIC_RETRYABLE_CODES hostedTopicListPage hostedTopicMemberPage isErrorCode parseTitleCardSources planTopicRegroup readUnfiledCursor titleKey topicRegroupSnapshot uniqueTitleCardSources unfiledDigestInput unfiledPage validHostedTopicId" },
-  "uow.mjs": { async_hooks: "AsyncLocalStorage", fs: "realpathSync statSync", sqlite: "DatabaseSync", url: "pathToFileURL", util: "types", core: "CoreError" },
+  "uow.mjs": { async_hooks: "AsyncLocalStorage", fs: "realpathSync statSync", perf_hooks: "performance", sqlite: "DatabaseSync",
+    "timers/promises": "setTimeout", url: "pathToFileURL", util: "types", core: "CoreError" },
 };
