@@ -1,9 +1,7 @@
 // port is scoped to accidental misuse in first-party adapter code.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { realpathSync, statSync } from "node:fs";
-import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
-import { setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { types } from "node:util";
 import { CoreError } from "../../core/src/index.mjs";
@@ -21,26 +19,6 @@ import { vectorCacheEpoch } from "./retrieval-snapshot.mjs";
 
 /** @type {AsyncLocalStorage<Tx>} */
 const runContext = new AsyncLocalStorage();
-
-// Wait out one background write slice from another local process.
-const WRITE_LOCK_BACKOFF_MS = 25;
-const WRITE_LOCK_BUDGET_MS = 250;
-
-/** @param {DatabaseSync} db */
-async function beginWrite(db) {
-  const deadline = performance.now() + WRITE_LOCK_BUDGET_MS;
-  for (;;) {
-    try {
-      db.exec("BEGIN IMMEDIATE");
-      return;
-    } catch (error) {
-      const { errcode } = /** @type {{ errcode?: unknown }} */ (error ?? {});
-      const remaining = deadline - performance.now();
-      if (typeof errcode !== "number" || ![5, 6].includes(errcode & 0xff) || remaining <= 0) throw error;
-      await setTimeout(Math.min(WRITE_LOCK_BACKOFF_MS, remaining));
-    }
-  }
-}
 
 class Mutex {
   #tail = Promise.resolve();
@@ -226,8 +204,7 @@ function openUnitOfWork(filename, migration) {
       /** @type {bigint | null} */
       let vectorEpoch = null;
       try {
-        if (readOnly) db.exec("BEGIN");
-        else await beginWrite(db);
+        db.exec(readOnly ? "BEGIN" : "BEGIN IMMEDIATE");
         if (!readOnly && prepareVectorChange) vectorEpoch = vectorCacheEpoch(db);
         if (protectArrival) db.exec("SAVEPOINT capture_arrival");
         if (readOnly) {
