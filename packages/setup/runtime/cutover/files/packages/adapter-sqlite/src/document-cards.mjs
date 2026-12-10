@@ -12,6 +12,7 @@ import { invalidInput, ownerKey, scopeKey, validateId, writeFence, writeTime } f
 import { memoryCorrectionEvidence, readFacts } from "./suppressions.mjs";
 import { eraseContextDocuments } from "./context-lexical.mjs";
 import { clearCardPlacement } from "./topic-card-placement.mjs";
+import { isNativeSqliteError } from "./errors.mjs";
 
 /** @import { DocumentCardHideSelector, DocumentCardSourceMessage, DocumentCardStore, ItemRef, Scope, StoredDocumentCardRecord, Tx } from "@cairn-ink/core/ports" */
 /** @import { CardWrite } from "./document-card-rows.mjs" */
@@ -229,7 +230,7 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
   }
 
   /** @param {Tx} tx @param {Scope} callerScope @param {readonly ItemRef[]} refs @param {VisibilityOptions} [options] */
-  function visibilityInputs(tx, callerScope, refs, { newCard, stopped, forVectors } = {}) {
+  function visibilityInputs(tx, callerScope, refs, { newCard, stopped, forVectors, linkedCardProof } = {}) {
     return access(tx, callerScope, {}, (db, scope) => {
       // Raw is always available on SQLite. Provider refreshes with
       // requireRaw: false still use the same live evidence for existing cards.
@@ -246,8 +247,26 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
               newCard.card.scope.namespace === scope.namespace) return structuredClone(newCard);
           if (row?.state !== "active") return null;
           const card = decodeCard(db, scope, row);
-          return withholds?.(card) ? null : build(card);
-        } catch {
+          if (linkedCardProof === "page") {
+            // Some drivers truncate TEXT at a stored NUL. Compare the
+            // projected strings with the actual bytes before returning them.
+            // Node can bind an empty Uint8Array as SQL NULL.
+            const encode = new TextEncoder();
+            const exact = db.prepare(`SELECT instr(CAST(title AS BLOB), x'00') = 0
+              AND instr(CAST(body AS BLOB), x'00') = 0
+              AND CAST(title AS BLOB) = COALESCE(?, x'')
+              AND CAST(body AS BLOB) = COALESCE(?, x'') AS verified
+              FROM cairn_document_cards WHERE ${exactScope} AND id = ?`).get(
+              encode.encode(card.title), encode.encode(card.body), ...scopeKey(scope), ref.id);
+            if (exact?.verified !== 1) return null;
+          }
+          if (withholds?.(card)) return null;
+          const input = build(card);
+          return linkedCardProof && input ? { ...input,
+            version: { revision: Number(row.revision), bodyRevision: Number(row.body_revision) },
+          } : input;
+        } catch (error) {
+          if (linkedCardProof && isNativeSqliteError(error)) throw error;
           return null;
         }
       });
@@ -518,6 +537,25 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
           JOIN cairn_document_cards AS c ON c.owner_id = m.owner_id AND c.namespace_key = m.namespace_key AND c.id = m.card_id
           WHERE m.owner_id = ? AND m.namespace_key = ? AND m.memory_id IN (${ids.map(() => "?").join(", ")})
             AND c.state = 'active'`).all(...scopeKey(scope), ...ids)
+          .map(({ memoryId, cardId }) => ({ memoryId: String(memoryId), cardId: String(cardId) }));
+      });
+    },
+    cardsForMemorySessions(tx, callerScope, memoryIds, cardIds) {
+      return access(tx, callerScope, {}, (db, scope) => {
+        const memories = placementArray(memoryIds, 64);
+        const cards = placementArray(cardIds, 24);
+        memories.forEach(validateId);
+        cards.forEach(validateId);
+        if (!memories.length || !cards.length) return [];
+        // Unary + keeps the session address index off the card side: the ranked ids bound it, not the session's card count.
+        return db.prepare(`SELECT DISTINCT r.memory_id AS memoryId, s.card_id AS cardId
+          FROM cairn_document_card_sources AS s
+          JOIN cairn_receipts AS r ON r.owner_id = s.owner_id AND r.namespace_key = s.namespace_key
+            AND r.source_key -> 0 = +s.client_key AND r.source_key -> 1 = +s.session_key
+          WHERE s.owner_id = ? AND s.namespace_key = ? AND s.ordinal = 0
+            AND s.card_id IN (SELECT value FROM json_each(?))
+            AND r.memory_id IN (SELECT value FROM json_each(?))`)
+          .all(...scopeKey(scope), JSON.stringify(cards), JSON.stringify(memories))
           .map(({ memoryId, cardId }) => ({ memoryId: String(memoryId), cardId: String(cardId) }));
       });
     },
