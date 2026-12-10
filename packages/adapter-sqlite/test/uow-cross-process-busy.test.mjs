@@ -32,15 +32,18 @@ async function holdWriter(t, filename, holdMs) {
     import { setTimeout } from "node:timers/promises";
     const [filename, holdMs] = process.argv.slice(1);
     const db = new DatabaseSync(filename);
-    db.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('child released')");
-    const start = once(process, "message");
+    db.exec("BEGIN IMMEDIATE");
+    const lockedAt = performance.now();
+    db.exec("INSERT INTO events VALUES ('child released')");
+    const release = once(process, "message");
     process.send("locked");
-    await start;
-    await setTimeout(Number(holdMs));
+    await release;
+    if (holdMs !== "") await setTimeout(Number(holdMs));
     db.exec("COMMIT");
+    process.send(performance.now() - lockedAt);
     db.close();
     process.disconnect();
-  `, filename, String(holdMs)], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  `, filename, holdMs === undefined ? "" : String(holdMs)], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
   const exited = once(child, "exit");
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill();
@@ -50,8 +53,18 @@ async function holdWriter(t, filename, holdMs) {
     assert.fail(`writer exited before taking the lock (${code ?? signal})`);
   })]);
   assert.equal(status, "locked");
-  child.send("start");
-  return async () => assert.deepEqual(await exited, [0, null]);
+  let heldMs;
+  child.once("message", duration => { heldMs = duration; });
+  const release = () => child.send("release");
+  if (holdMs !== undefined) release();
+  return {
+    release,
+    async released() {
+      assert.deepEqual(await exited, [0, null]);
+      assert.equal(typeof heldMs, "number");
+      return heldMs;
+    },
+  };
 }
 
 function events(store, tx) {
@@ -60,29 +73,46 @@ function events(store, tx) {
 
 test("a write waits for another process to commit a short transaction", { timeout: 5000 }, async t => {
   const store = fixture(t);
-  const released = await holdWriter(t, store.filename, 100);
-  await store.uow.run(owner, {}, async tx => {
+  const { release, released } = await holdWriter(t, store.filename);
+  const exec = DatabaseSync.prototype.exec;
+  let attempted = false;
+  t.mock.method(DatabaseSync.prototype, "exec", function (sql) {
+    try {
+      return exec.call(this, sql);
+    } finally {
+      if (sql === "BEGIN IMMEDIATE" && !attempted) {
+        attempted = true;
+        release();
+      }
+    }
+  });
+  const written = store.uow.run(owner, {}, async tx => {
     // This signal from the child becomes visible only after its commit releases the lock.
     assert.deepEqual(await events(store, tx), ["child released"]);
     await store.port(tx, owner, { write: true }, db => db.exec("INSERT INTO events VALUES ('parent wrote')"));
-  });
-  await released();
+  }).then(() => ({ ok: true }), error => ({ ok: false, error }));
+  const heldMs = await released();
+  assert.deepEqual(await written, { ok: true }, `child held the write lock for ${heldMs.toFixed(1)} ms`);
   assert.deepEqual(await store.uow.run(owner, { readOnly: true }, tx => events(store, tx)),
     ["child released", "parent wrote"]);
 });
 
 test("a write reports storage_busy when another process holds the lock past the budget", { timeout: 5000 }, async t => {
   const store = fixture(t);
-  const released = await holdWriter(t, store.filename, 400);
+  const { release, released } = await holdWriter(t, store.filename);
+  const started = performance.now();
   await assert.rejects(store.uow.run(owner, {}, () => assert.fail("writer callback ran")), {
     code: "storage_busy", retryable: true,
   });
+  const waitedMs = performance.now() - started;
+  release();
   await released();
+  assert.ok(waitedMs >= 250, `write returned storage_busy after ${waitedMs.toFixed(1)} ms`);
 });
 
 test("a WAL reader completes while another process holds the write lock", { timeout: 5000 }, async t => {
   const store = fixture(t);
-  const released = await holdWriter(t, store.filename, 400);
+  const { released } = await holdWriter(t, store.filename, 400);
   const read = () => store.uow.run(owner, { readOnly: true }, tx => events(store, tx));
   assert.deepEqual(await read(), []);
   await released();

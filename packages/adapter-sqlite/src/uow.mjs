@@ -38,7 +38,6 @@ async function beginWrite(db) {
       const remaining = deadline - performance.now();
       if (typeof errcode !== "number" || ![5, 6].includes(errcode & 0xff) || remaining <= 0) throw error;
       await setTimeout(Math.min(WRITE_LOCK_BACKOFF_MS, remaining));
-      if (performance.now() >= deadline) throw error;
     }
   }
 }
