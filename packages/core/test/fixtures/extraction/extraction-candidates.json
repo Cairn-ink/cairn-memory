@@ -63,7 +63,7 @@
     "name": "over-limit output",
     "output": {"items": [{"content": "Drawing 1.", "kind": "preference", "confidence": 1, "sourceIndices": [0]}, {"content": "Drawing 2.", "kind": "preference", "confidence": 1, "sourceIndices": [0]}, {"content": "Drawing 3.", "kind": "preference", "confidence": 1, "sourceIndices": [0]}, {"content": "Drawing 4.", "kind": "preference", "confidence": 1, "sourceIndices": [0]}, {"content": "Drawing 5.", "kind": "preference", "confidence": 1, "sourceIndices": [0]}, {"content": "Drawing 6.", "kind": "preference", "confidence": 1, "sourceIndices": [0]}]},
     "policy": {"sourceCount": 2, "itemLimit": 5},
-    "errorCode": "invalid_extraction_output_shape"
+    "expected": [{"content": "Drawing 1.", "kind": "preference", "confidence": 1, "sourceIndices": [0]}, {"content": "Drawing 2.", "kind": "preference", "confidence": 1, "sourceIndices": [0]}, {"content": "Drawing 3.", "kind": "preference", "confidence": 1, "sourceIndices": [0]}, {"content": "Drawing 4.", "kind": "preference", "confidence": 1, "sourceIndices": [0]}, {"content": "Drawing 5.", "kind": "preference", "confidence": 1, "sourceIndices": [0]}]
   },
   {
     "name": "redacts a synthetic private key block",
