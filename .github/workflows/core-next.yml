@@ -9,6 +9,9 @@ permissions:
 jobs:
   core:
     runs-on: ubuntu-latest
+    # A test process that never exits would otherwise hold the job until the
+    # 6-hour default. Successful core jobs have taken at most about 13 minutes.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
