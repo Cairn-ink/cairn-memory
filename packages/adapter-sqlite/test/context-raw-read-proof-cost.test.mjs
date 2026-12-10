@@ -179,14 +179,16 @@ test("Real-size Raw inventory keeps cited proof inside the default Context Read 
     raw.search = (...args) => {
       const { deadlineAtMs, signal } = args[3], started = performance.now();
       const pending = original(...args);
-      searched = pending.then(() => {}, () => {}).then(() => {
-        // The read judges the search right after this callback, so `finished`
-        // is no later than its clock reading and signal.aborted is unchanged.
-        // Read the clock again once that judgement has run.
+      const settled = () => {
+        // This callback is attached to `pending` before the read awaits it, so
+        // it runs just before the read judges the search: `finished` is no later
+        // than the read's clock reading, and signal.aborted is the same. Read the
+        // clock again once that judgement has run.
         const finished = performance.now(), aborted = signal.aborted;
         return new Promise(resolve => setImmediate(() => resolve({ ms: finished - started, window: deadlineAtMs - started,
           early: !aborted && finished < deadlineAtMs, late: aborted || performance.now() >= deadlineAtMs })));
-      });
+      };
+      searched = pending.then(settled, settled);
       return pending;
     };
     t.after(() => { raw.search = original; });
