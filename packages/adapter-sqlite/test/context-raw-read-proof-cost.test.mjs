@@ -167,6 +167,7 @@ test("Real-size Raw inventory keeps cited proof inside the default Context Read 
   await publish(adapter);
 
   await t.test("a keyless default-deadline read includes the cited turn and covers Raw", async t => {
+    const subtestStarted = performance.now();
     const raw = adapter.contextRead.raw, original = raw.search;
     let elapsed;
     raw.search = async (...args) => {
@@ -176,7 +177,9 @@ test("Real-size Raw inventory keeps cited proof inside the default Context Read 
     };
     t.after(() => { raw.search = original; });
     const result = await read(service, "heliotrope");
-    assert.deepEqual(rawItems(result).map(({ messageId }) => messageId), ["turn-0"]);
+    const timing = `Raw coverage ${result.diagnostics?.coverage?.raw}; Raw search ${elapsed === undefined ? "not called" : `${elapsed.toFixed(1)} ms`}; subtest ${(performance.now() - subtestStarted).toFixed(1)} ms`;
+    t.diagnostic(timing);
+    assert.deepEqual(rawItems(result).map(({ messageId }) => messageId), ["turn-0"], timing);
     assert.equal(result.diagnostics.coverage.raw, "included");
     assert.ok(elapsed < 400, `Raw search took ${elapsed?.toFixed(1)} ms`);
     t.diagnostic(`Raw search took ${elapsed.toFixed(1)} ms`);
