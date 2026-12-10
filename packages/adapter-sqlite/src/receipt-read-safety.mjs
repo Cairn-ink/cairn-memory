@@ -8,7 +8,7 @@ import { receiptExcerptDenial, receiptIdentityKey } from "./receipt-identity.mjs
 import { sha256 } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
 
-/** @import { Receipt, Scope } from "@cairn-ink/core/ports" */
+/** @import { DocumentCardSourceMessage, Receipt, Scope } from "@cairn-ink/core/ports" */
 /** @import { StoredFact } from "@cairn-ink/core" */
 /** @import { RawRow } from "./raw-rows.mjs" */
 /** @import { Connection } from "./storage-values.mjs" */
@@ -18,6 +18,7 @@ import { scopedSuppression } from "./suppressions.mjs";
 /** @import { MaskRead } from "./masked-read.mjs" */
 /** @typedef {MaskRead | false} ReceiptMaskRead */
 /** @typedef {ReturnType<typeof scopedSuppression>} Policy */
+/** @typedef {(scope: Scope, policy: Policy, address: DocumentCardSourceMessage, row: RawRow) => boolean} CardRootWithhold */
 /** @typedef {Pick<StoredReceipt, "legacy" | "legacyRawAncestryEmpty">} LegacyAttestation */
 /** @template {ReceiptMaskRead | undefined} M
  * @typedef {[Connection, Scope, Policy, Receipt, string | undefined, string | undefined,
@@ -29,7 +30,7 @@ import { scopedSuppression } from "./suppressions.mjs";
  * @param {MigratedRawPolicy} [migratedRaw]
  */
 export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
-  /** @param {boolean} withholdForgottenSource
+  /** @param {CardRootWithhold | undefined} cardRootWithheld
    * @param {Connection} db @param {Scope} scope @param {Policy} policy @param {Receipt} receipt
    * @param {string | undefined} key @param {string | undefined} legacyKey
    * @param {LegacyAttestation} [stored]
@@ -40,7 +41,7 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
    * @param {ReceiptMaskRead} [maskedRead]
    * @returns {boolean | "masked"}
    */
-  function checkReceipt(withholdForgottenSource, db, scope, policy, receipt, key, legacyKey, stored, memoryId,
+  function checkReceipt(cardRootWithheld, db, scope, policy, receipt, key, legacyKey, stored, memoryId,
     correctionFacts, onVisibleArchive, visibleSource, maskedRead) {
     const { client, sessionId, messageId, role, excerpt, occurredAtMs } = receipt;
     const textFacts = correctionFacts ? policy.facts.filter(stored => !correctionFacts.has(stored)) : policy.facts;
@@ -52,7 +53,7 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
       ? readEntry(db, scope, memoryId) : undefined;
     const retirement = historical?.row.historical && historical.row.text === excerpt &&
       historical.legacyHash === "sha256:" + historical.historyHash ? historical.historyHash : undefined;
-    if ((withholdForgottenSource && policy.withholdsForgottenSource(receipt)) ||
+    if ((cardRootWithheld && policy.withholdsForgottenSource(receipt)) ||
         policy.withholdsReceipt(receipt, key, legacyKey) || (excerpt !== undefined &&
         ((excerpt.length >= 799 && policy.legacy.has(receiptExcerptDenial(excerpt))) ||
         importTextBlocked(textFacts, excerpt, policy.legacy, retirement)))) return false;
@@ -105,7 +106,7 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
       const rawPolicy = rawFactPolicy(target, row, scopedFacts, hashSession);
       const address = { ...row, messageId, role, occurredAtMs: message.occurredAtMs };
       const allowed = !hasRawFence(db, target, rawPolicy.sessionKeyHash) &&
-        !(withholdForgottenSource && facts.withholdsForgottenSource(address)) && !facts.withholdsReceipt(address) &&
+        !(cardRootWithheld && facts.withholdsForgottenSource(address)) && !facts.withholdsReceipt(address) &&
         !rawPolicy.hides(message) && !importTextBlocked([], message.content, facts.legacy) &&
         !migratedRaw?.blocks(db, target, row, [message]);
       if (allowed) sources?.push([target, scopedFacts, message.content]);
@@ -113,8 +114,12 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
     }
 
     const allowed = sameSource || visible(scope, archived, policy) &&
-      lineage.receiptRootsVisible(db, scope, archived, (target, row) =>
-        visible(target, row, target.namespace === scope.namespace ? policy : scopedSuppression(db, target, hashSession)));
+      lineage.receiptRootsVisible(db, scope, archived, (target, row) => {
+        const rootPolicy = target.namespace === scope.namespace ? policy : scopedSuppression(db, target, hashSession);
+        return visible(target, row, rootPolicy) && !cardRootWithheld?.(target, rootPolicy, {
+          client: row.client, sessionId: row.sessionId, messageId: row.message.id,
+        }, row);
+      });
     if (!allowed) return false;
     if (maskHides()) return "masked";
     onVisibleArchive?.(archived);
@@ -128,7 +133,7 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
       maskedRead = /** @type {M} */ (undefined)] = args;
     /** @type {RawRow | undefined} */
     let archive;
-    const visible = withMaskRead(maskedRead, mode => checkReceipt(false, db, scope, policy, receipt, key, legacyKey, stored,
+    const visible = withMaskRead(maskedRead, mode => checkReceipt(undefined, db, scope, policy, receipt, key, legacyKey, stored,
       memoryId, correctionFacts, row => { archive = row; }, visibleSource, mode) === true, false);
     /** @param {boolean} allowed */
     const deliver = allowed => {
@@ -140,9 +145,10 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
   }
 
   /** @param {Connection} db @param {Scope} scope @param {Policy} policy @param {Receipt} address
+   * @param {CardRootWithhold} rootWithheld
    * @template {ReceiptMaskRead | undefined} [M=undefined] @param {M} maskedRead */
-  receiptReadSafety.cardSourceVisible = (db, scope, policy, address, maskedRead = /** @type {M} */ (undefined)) =>
-    withMaskRead(maskedRead, mode => checkReceipt(true, db, scope, policy, address, undefined, undefined, undefined, undefined,
+  receiptReadSafety.cardSourceVisible = (db, scope, policy, address, rootWithheld, maskedRead = /** @type {M} */ (undefined)) =>
+    withMaskRead(maskedRead, mode => checkReceipt(rootWithheld, db, scope, policy, address, undefined, undefined, undefined, undefined,
       undefined, undefined, undefined, mode) === true, false);
 
   /** @template {ReceiptMaskRead | undefined} [M=undefined]
@@ -152,13 +158,13 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
     const [db, scope, policy, receipt, key, legacyKey, stored, memoryId, isCorrection,
       maskedRead = /** @type {M} */ (undefined)] = args;
     return withMaskRead(maskedRead, mode => {
-      const original = checkReceipt(false, db, scope, policy, receipt, key, legacyKey, stored, memoryId,
+      const original = checkReceipt(undefined, db, scope, policy, receipt, key, legacyKey, stored, memoryId,
         undefined, undefined, undefined, mode);
       if (original === true) return null;
       if (original === "masked") return "withheld";
       // If any independent check still withholds, the receipt stays ineligible.
       const corrections = new Set(policy.facts.filter(isCorrection));
-      return corrections.size && checkReceipt(false, db, scope, policy, receipt, key, legacyKey, stored, memoryId, corrections,
+      return corrections.size && checkReceipt(undefined, db, scope, policy, receipt, key, legacyKey, stored, memoryId, corrections,
         undefined, undefined, mode) === true
         ? "correction" : "withheld";
     }, /** @type {const} */ ("withheld"));

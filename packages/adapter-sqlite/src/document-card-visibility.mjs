@@ -24,6 +24,7 @@ import { memoryCorrectionEvidence, readFacts, scopedSuppression } from "./suppre
 /** @import { ReceiptMaskRead } from "./receipt-read-safety.mjs" */
 /** @import { RawRow } from "./raw-rows.mjs" */
 /** @import { StoredReceipt } from "./receipt-identity.mjs" */
+/** @import { Policy } from "./receipt-read-safety.mjs" */
 /** @typedef {ReturnType<typeof import("./receipt-read-safety.mjs").createReceiptReadSafety>} ReceiptReadSafety */
 
 /** @param {DocumentCardSourceMessage} source */
@@ -109,31 +110,45 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
     /** @type {Map<string, {hidden: boolean | null, checks: MaskCheck[]}>} */
     const verdicts = new Map();
 
+    /** @param {DocumentCardSourceMessage} source */
+    function sourceKey({ client, sessionId, messageId }) {
+      return JSON.stringify([client, sessionId, messageId]);
+    }
+
+    /** @param {Scope} target @param {Policy} facts
+     * @param {DocumentCardSourceMessage} source @param {RawRow} [row]
+     */
+    function markersWithhold(target, facts, source, row) {
+      if (facts.legacy.has(cardSourceConflictKey(source))) return true;
+      // A migrated card can cite a logical address while Raw is stored under an alias.
+      if (row && (row.client !== source.client || row.sessionId !== source.sessionId) &&
+          facts.legacy.has(cardSourceConflictKey({
+            client: row.client, sessionId: row.sessionId, messageId: source.messageId,
+          }))) return true;
+      return facts.legacy.has(cardReceiptWithdrawalKey(source)) &&
+        (!row || receipts.get(...scopeKey(target), sourceKey(source), 1) === undefined);
+    }
+
     /** @param {DocumentCardSourceMessage} source @param {RawRow | undefined} row @param {MaskCheck[]} checks */
     function compute(source, row, checks) {
       /** @type {ReceiptMaskRead} */
       const maskedRead = readers ? collectMaskedReads(checks, readers) : false;
       const project = receiptProjector(db, scope, policy, receiptReadSafety, maskedRead);
       const sessionHash = hashSession(scope, source.client, source.sessionId);
-      /** @param {DocumentCardSourceMessage} address */
-      const withheldAddress = address => policy.withholdsForgottenSource(address) ||
-        policy.legacy.has(cardSourceConflictKey(address));
-      if (withheldAddress(source) || (row && withheldAddress({
+      if (policy.withholdsForgottenSource(source) || (row && policy.withholdsForgottenSource({
         client: row.client, sessionId: row.sessionId, messageId: source.messageId,
-      })) || hasRawFence(db, scope, sessionHash) ||
+      })) || markersWithhold(scope, policy, source, row) || hasRawFence(db, scope, sessionHash) ||
           controls?.rawReadable(scope) === false ||
           migratedRaw?.blocksSpan(db, scope, source, source.messageId) ||
           migratedRaw?.reservesMessage(db, scope, source, source.messageId)) return true;
       const address = { ...source, role: row?.message.role ?? /** @type {const} */ ("user"),
         occurredAtMs: row?.message.occurredAtMs ?? null };
       // Card text comes from its source turn, so a forgotten source withholds it through every lineage root.
-      const addressVisible = receiptReadSafety.cardSourceVisible(db, scope, policy, address, maskedRead);
+      const addressVisible = receiptReadSafety.cardSourceVisible(db, scope, policy, address, markersWithhold, maskedRead);
       if (!addressVisible) return true;
-      const withdrawn = policy.legacy.has(cardReceiptWithdrawalKey(source));
-      if (!row) return withdrawn ? true : null;
-      const sourceKey = JSON.stringify([source.client, source.sessionId, source.messageId]);
+      if (!row) return null;
       let count = 0;
-      for (const record of receipts.iterate(...scopeKey(scope), sourceKey, maxLinks + 1)) {
+      for (const record of receipts.iterate(...scopeKey(scope), sourceKey(source), maxLinks + 1)) {
         if (++count > maxLinks) return true;
         const memoryId = String(record.memory_id), current = checkedMemory(memoryId, false, checks);
         if (!current || current.historical) return true;
@@ -152,12 +167,12 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
         if (!receipt || receipt.client !== source.client || receipt.sessionId !== source.sessionId ||
             receipt.messageId !== source.messageId || !exactReceiptTurn(db, scope, memoryId, receipt, row)) return true;
       }
-      return count === 0 && withdrawn;
+      return false;
     }
 
     /** @param {DocumentCardSourceMessage} source @param {MaskCheck[]} [checks] */
     function withheld(source, checks) {
-      const key = JSON.stringify([source.client, source.sessionId, source.messageId]);
+      const key = sourceKey(source);
       let verdict = verdicts.get(key);
       if (!verdict) {
         /** @type {MaskCheck[]} */

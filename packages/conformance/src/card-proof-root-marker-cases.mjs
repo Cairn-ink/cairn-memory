@@ -1,0 +1,160 @@
+// @ts-nocheck -- Node-only test helper shared by adapter suites.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { receiptExcerpt } from "@cairn-ink/core";
+import { buildDocumentCard } from "@cairn-ink/core/routing";
+import { createMemoryService } from "@cairn-ink/core/service";
+import { assemblyClock, fixtureCount, formatAssembly } from "./context-assembly-cases.mjs";
+
+const now = 100_000;
+const turn = { id: "turn", role: "user", content: "West dome\nThe shutters open at dusk.", occurredAtMs: 60_000 };
+const root = { client: "fixture", sessionId: "root", messageId: turn.id };
+const fork = { ...root, sessionId: "fork" };
+const rootScope = { owner: "owner", namespace: "project\0root" };
+const forkScope = { ...rootScope, namespace: "project\0fork" };
+const readSet = { owner: forkScope.owner, namespaces: [forkScope.namespace], accessGenerations: [1] };
+const digest = text => createHash("sha256").update(text).digest("hex");
+const receipt = address => ({ ...address, role: turn.role, occurredAtMs: turn.occurredAtMs });
+const content = text => ({
+  kind: "fact", origin: "explicit", text, textHash: "sha256:" + digest(text), confidence: 0.9, embedding: null,
+  source: { kind: "mcp", client: null, sessionId: null },
+});
+
+async function setup(t, open) {
+  const { storage, rootState } = await open(t);
+  const monotonicMs = () => 0;
+  const api = createMemoryService({
+    storage, clock: { ...assemblyClock(monotonicMs), nowMs: () => now },
+    contextReadCounter: { count: fixtureCount }, contextReadFormat: formatAssembly, config: {},
+    model: {
+      model: "fixture", contextWindow: 16_384, countTokens: () => 1,
+      async call(stage) {
+        assert.equal(stage, "extract");
+        return { items: [{ content: "The shutters are opened in the evening.", kind: "fact", confidence: 0.9,
+          sourceIndices: [0] }] };
+      },
+    },
+    gate: { async assertOpen() {} }, tokens: { countTokens: () => 1 },
+    embedder: { model: "fixture", dimensions: 1, async embed(inputs) { return inputs.map(() => Float32Array.of(1)); } },
+  });
+  const write = (scope, work) => storage.uow.run(scope.owner, { pauseLock: true }, work);
+  const archive = (scope, { client, sessionId }, eventId, message) => write(scope, tx =>
+    storage.raw.archive(tx, { scope, client, sessionId, eventId, payloadDigest: digest(message.content) }, [message]));
+
+  async function captureRoot(scope) {
+    const event = { client: root.client, sessionId: root.sessionId, eventId: "capture" };
+    assert.deepEqual(await api.enqueueCapture(scope, { ...event, messages: [turn] }), { status: "accepted" });
+    const finish = await api.runCapture(scope, event);
+    assert.equal(finish.status, "done");
+    assert.equal(finish.result.memories.length, 1);
+    await expectRoot(scope, [], 1);
+    return finish.result.memories[0];
+  }
+
+  async function expectRoot(scope, markers, receipts) {
+    assert.deepEqual(await rootState(scope, root), { raw: turn.content, markers, receipts });
+  }
+
+  async function conflict(scope) {
+    assert.deepEqual(await archive(scope, root, "replay", { ...turn, content: "Different wording for the same turn." }),
+      { archived: 0 });
+  }
+
+  async function replace(scope, memory, text, receipts) {
+    const result = await write(scope, tx =>
+      storage.memories.replaceContent(tx, scope, memory.id, memory.revision, content(text), receipts, now + 1));
+    assert.equal(result.outcome, "changed");
+    return { id: memory.id, revision: result.revision };
+  }
+
+  const memory = await captureRoot(rootScope);
+  assert.deepEqual(await archive(forkScope, fork, "fork", turn), { archived: 1 });
+  const { card } = await buildDocumentCard(turn, {
+    scope: forkScope, client: fork.client, canonicalSessionKey: storage.hashSessionKey(forkScope, fork.client, fork.sessionId),
+  });
+  assert.ok(card);
+  const record = { id: card.id, scope: forkScope, origin: "router", title: card.title, body: card.body,
+    date: card.date, contentHash: digest(card.body), sourceMessage: fork, sourceMemories: [], sentences: [], stale: [] };
+  assert.equal((await write(forkScope, tx => storage.documentCards.put(tx, forkScope, record))).status, "inserted");
+  const ref = { id: card.id, scope: forkScope, type: "card", revision: 1, bodyRevision: 1 };
+
+  async function expectCard(visible) {
+    const [read, evidence] = await Promise.all([
+      api.readCard(forkScope, ref.id),
+      api.fetchEvidence(readSet, { refs: [ref], intent: "current" }).then(
+        ({ items }) => items[0]?.body, error => {
+          if (error.code !== "evidence_unavailable") throw error;
+          return error.code;
+        }),
+    ]);
+    assert.deepEqual({ status: read.status, body: read.card?.body, evidence }, visible
+      ? { status: "found", body: record.body, evidence: record.body }
+      : { status: "not_found", body: undefined, evidence: "evidence_unavailable" });
+  }
+
+  async function forkMemory() {
+    const text = "A telescope is installed in the west dome.";
+    const { id, revision } = await write(forkScope, tx => storage.memories.insert(tx, forkScope, content(text),
+      [{ ...receipt(fork), excerpt: receiptExcerpt(turn.content) }], now));
+    return async () => {
+      const { items } = await api.fetchEvidence(readSet, { refs: [{ id, revision, scope: forkScope, type: "memory" }],
+        intent: "current" });
+      assert.equal(items.length, 1);
+      assert.equal(items[0].text, text);
+      assert.equal(items[0].provenance.sources.length, 1);
+      assert.deepEqual(items[0].provenance.coverage, { status: "complete", included: 1, omitted: 0 });
+    };
+  }
+
+  return { memory, captureRoot, conflict, replace, expectRoot, expectCard, forkMemory };
+}
+
+export function cardProofRootMarkerCases(test, open) {
+  test("a conflict marker on the exact root withholds the forked card", async t => {
+    const f = await setup(t, open);
+    await f.expectCard(true);
+    await f.conflict(rootScope);
+    await f.expectRoot(rootScope, ["card-conflict"], 1);
+    await f.expectCard(false);
+  });
+
+  test("a withdrawal marker withholds the forked card when the last root receipt is replaced", async t => {
+    const f = await setup(t, open);
+    await f.expectCard(true);
+    const updated = await f.replace(rootScope, f.memory, "The shutters have a revised schedule.", [receipt(root)]);
+    await f.expectRoot(rootScope, ["card-receipt-withdrawn"], 1);
+    await f.expectCard(true);
+    await f.replace(rootScope, updated, "The maintenance log was revised.", []);
+    await f.expectRoot(rootScope, ["card-receipt-withdrawn"], 0);
+    await f.expectCard(false);
+  });
+
+  test("an unmarked exact root leaves the forked card visible", async t => {
+    const f = await setup(t, open);
+    await f.expectRoot(rootScope, [], 1);
+    await f.expectCard(true);
+  });
+
+  test("card-only root markers leave a Memory and its receipt visible", async t => {
+    const f = await setup(t, open);
+    const expectMemory = await f.forkMemory();
+    await expectMemory();
+    await f.conflict(rootScope);
+    await f.expectRoot(rootScope, ["card-conflict"], 1);
+    await expectMemory();
+    await f.replace(rootScope, f.memory, "The maintenance log was revised.", []);
+    await f.expectRoot(rootScope, ["card-conflict", "card-receipt-withdrawn"], 0);
+    await expectMemory();
+  });
+
+  test("root markers in another owner's store leave the forked card visible", async t => {
+    const f = await setup(t, open);
+    const other = { ...rootScope, owner: "other-owner" };
+    const otherMemory = await f.captureRoot(other);
+    await f.conflict(other);
+    await f.replace(other, otherMemory, "The maintenance log was revised.", []);
+    await f.expectRoot(other, ["card-conflict", "card-receipt-withdrawn"], 0);
+    await f.expectRoot(rootScope, [], 1);
+    await f.expectCard(true);
+  });
+}
