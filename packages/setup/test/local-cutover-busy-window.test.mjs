@@ -36,7 +36,7 @@ function client(t, f, env = {}) {
   };
 }
 
-test('direct reads succeed around daemon index warm-up after a forget', linux, async t => {
+test('direct reads succeed right after a daemon forget and during the warm-up that follows', linux, async t => {
   const f = await legacyFixture(t);
   assert.match(operator(f, setup), /Local cutover verified/u);
   operator(f, confirm);
@@ -54,7 +54,10 @@ test('direct reads succeed around daemon index warm-up after a forget', linux, a
     }
   }
 
-  for (let delay = 1400; delay <= 2000; delay += 50) {
+  // The failure seen in CI came from a read right after the daemon acknowledged
+  // a forget, so most cycles read at once; the rest cover the warm-up after it.
+  const delays = [...Array(16).fill(0), 100, 250, 500, 1000, 1500, 1750, 2000];
+  for (const delay of delays) {
     const marker = 'Synthetic-forget-marker-' + randomBytes(8).toString('hex');
     const saved = await daemon.call('remember_memory', { content: marker + ' is a synthetic note.' });
     assert.equal(saved.ok, true, JSON.stringify(saved));
