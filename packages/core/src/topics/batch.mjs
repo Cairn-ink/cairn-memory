@@ -111,10 +111,8 @@ async function runPendingBatch({ uow, scope, placement, memories, catalogLimit =
     }
   };
 
-  let phase = /** @type {'model' | 'apply'} */ ('model');
   try {
     const proposal = await classify(snapshot, catalogView, validateFresh);
-    phase = 'apply';
     const result = await uow.run(scope.owner, {}, async (tx) => {
       try {
         return await placement.applyPlacement(tx, scope, basedOn, proposal);
@@ -140,6 +138,6 @@ async function runPendingBatch({ uow, scope, placement, memories, catalogLimit =
         // A failed receipt write cannot replace the original error.
       }
     }
-    return { status: 'failed', phase, error: { code, retryable } };
+    return { status: 'failed', error: { code, retryable } };
   }
 }

@@ -24,10 +24,11 @@ export type PlacePendingOptions = Omit<PlacePendingBatchOptions, 'classify'> &
 export type PlacePendingBatchResult =
   | { status: 'idle' }
   | ({ status: 'applied' } & Awaited<ReturnType<TopicStore['applyPlacement']>>)
+  | { status: 'failed'; error: { code: ErrorCode; retryable: boolean } }
   | ({
     status: 'failed';
     error: { code: ErrorCode; retryable: boolean };
-    phase: 'snapshot' | 'pre_model' | 'model' | 'apply';
+    phase: 'snapshot';
   } & (
     | { blame: 'batch'; memories: TopicMemoryGuard[]; receipt?: never }
     | { blame?: 'none'; memories?: never; receipt?: true }

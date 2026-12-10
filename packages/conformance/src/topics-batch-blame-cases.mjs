@@ -20,9 +20,9 @@ async function digest(text) {
   return [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** @param {ErrorCode} code @param {"snapshot" | "model" | "apply"} [phase] */
-function failure(code, phase = "snapshot") {
-  return { status: "failed", phase, error: { code, retryable: new CoreError(code).retryable } };
+/** @param {ErrorCode} code */
+function failure(code) {
+  return { status: "failed", phase: "snapshot", error: { code, retryable: new CoreError(code).retryable } };
 }
 
 /** @param {Adapter} adapter @param {Kind} kind @param {number} count */
@@ -208,16 +208,19 @@ for (const kind of /** @type {const} */ (["card", "memory"])) {
       await f.unchanged();
     }],
   );
-  for (const phase of /** @type {const} */ (["model", "apply"])) {
-    topicBatchBlameCases.push([kind + " " + phase + " fault retains the existing receipt behavior", async adapter => {
+  for (const fault of /** @type {const} */ (["model", "apply"])) {
+    topicBatchBlameCases.push([kind + " " + fault + " fault retains the existing receipt behavior", async adapter => {
       const f = await fixture(adapter, kind, 1);
-      const code = phase === "model" ? "classification_failed" : "invalid_input";
-      const result = await f.run({ fault: phase });
+      const code = fault === "model" ? "classification_failed" : "invalid_input";
+      const result = await f.run({ fault });
       equal(f.receipts, [{ ids: f.ids, code, guards: f.picked, options: undefined }], "Existing guarded write is preserved");
       equal(await f.attempts(), [f.originalAttempts[0] + 1], "Exactly one failed attempt was persisted");
       equal(await f.pending(), [], "Terminal failure removed the item from the queue");
       equal(await f.indexRevision(), f.originalIndex, "Failure receipt did not advance the index");
-      equal(result, failure(code, phase), "Failure includes its phase");
+      equal(result, { status: "failed", error: { code, retryable: new CoreError(code).retryable } },
+        "Model and apply failures retain the exact result shape");
+      equal(await f.run({ fault: "pending" }), { ...failure("internal_error"), blame: "none" },
+        "A subsequent snapshot failure includes its attribution");
     }]);
   }
 }

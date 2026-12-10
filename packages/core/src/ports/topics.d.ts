@@ -147,8 +147,8 @@ export interface TopicStore {
   /** Records the original failure code at each memory's current revision, even if the index has moved.
    * The batch leaves items pending without a receipt when its freshness check or apply detects a moved index.
    * Supplied guards identify the same memories and skip any changed revision or observed offer state.
-   * With guardsOnly, write using the supplied guards and the current row's revision and offer state only.
-   * Do not re-read source evidence or visibility. */
+   * With guardsOnly, the store must not re-read a card's source evidence (its linked memories and their proofs).
+   * Checks on the memory's own current row still apply, including revision, offer state, liveness, and visibility. */
   markFailed(tx: Tx, scope: Scope, memoryIds: readonly string[], code: ErrorCode,
     guards?: readonly TopicMemoryGuard[], options?: { guardsOnly?: boolean }): Promise<void>;
   /** Oldest unhidden, untombstoned cards in this exact scope with no outcome at their content hash.
@@ -175,8 +175,8 @@ export interface TopicStore {
   /** Records the original code at each card's current hash using the same index-move and retry rules as markFailed.
    * Supplied guards identify the same cards and skip any changed hash or observed offer state.
    * When the receipt check excludes a source, source_excluded takes precedence for the excluded card.
-   * With guardsOnly, write using the supplied guards and the current row's hash and offer state only.
-   * Do not re-read source evidence or visibility. */
+   * With guardsOnly, the store must not re-read a card's source evidence (its linked memories and their proofs).
+   * Checks on the card's own current row still apply, including content hash, offer state, and liveness. */
   markCardsFailed(tx: Tx, scope: Scope, cardIds: readonly string[], code: ErrorCode,
     guards?: readonly TopicCardPlacementGuard[], options?: { guardsOnly?: boolean }): Promise<void>;
   /** Returns memberships only while the card and its sources are visible at their recorded versions. */

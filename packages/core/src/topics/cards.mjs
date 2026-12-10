@@ -238,10 +238,8 @@ async function runPendingCards({
     }
   };
 
-  let phase = /** @type {'model' | 'apply'} */ ('model');
   try {
     const proposal = await classify(snapshot, catalogView, { validateFresh }, basedOn.indexRevision, owner, allowNewTopics);
-    phase = 'apply';
     const result = await uow.run(owner, {}, async (tx) => {
       try {
         return await placement.applyCardPlacement(tx, scope, basedOn, proposal);
@@ -288,6 +286,6 @@ async function runPendingCards({
         // A failed receipt write cannot replace the original error.
       }
     }
-    return { status: 'failed', phase, error: { code, retryable } };
+    return { status: 'failed', error: { code, retryable } };
   }
 }

@@ -24,10 +24,11 @@ export type PlacePendingCardsOptions = Omit<PlacePendingCardsBatchOptions, 'clas
 export type PlacePendingCardsResult =
   | { status: 'idle' }
   | ({ status: 'applied' } & Awaited<ReturnType<TopicStore['applyCardPlacement']>>)
+  | { status: 'failed'; error: { code: ErrorCode; retryable: boolean } }
   | ({
     status: 'failed';
     error: { code: ErrorCode; retryable: boolean };
-    phase: 'snapshot' | 'pre_model' | 'model' | 'apply';
+    phase: 'snapshot' | 'pre_model';
   } & (
     | { blame: 'batch'; cards: TopicCardPlacementGuard[]; receipt?: never }
     | { blame?: 'none'; cards?: never; receipt?: true }
