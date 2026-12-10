@@ -120,17 +120,19 @@ test("L2 rejects sparse arrays and invalid reply shapes", async () => {
 });
 
 test("L3 applies the limit independently to each segmented request", async () => {
-  const parts = ["## Cabinet inventory\n", "## Drawer inventory\n"].map(heading =>
-    heading.padEnd(5999, "x") + "\n");
-  const untouched = facts(2, "Drawer");
+  const parts = [
+    "## Cabinet inventory\n".padEnd(5999, "x") + "\n",
+    "## Drawer inventory\n".padEnd(5399, "x") + "\n",
+  ];
+  const replies = [facts(14), facts(12, "Drawer")];
   const f = fixture((request, index) => {
     assert.equal(request.input.messages[0].content, parts[index]);
-    return { items: index === 0 ? facts(limitOf(request) + 1) : untouched };
+    return { items: replies[index] };
   });
   const result = await f.run(parts.join(""));
-  assert.equal(f.limits.length, 2);
-  assert.deepEqual(await f.stored(result), contents([...facts(f.limits[0]), ...untouched]));
-  assert.deepEqual(f.diagnostics, [overLimit]);
+  assert.deepEqual(f.limits, [13, 11]);
+  assert.deepEqual(await f.stored(result), contents([...replies[0].slice(0, 13), ...replies[1].slice(0, 11)]));
+  assert.deepEqual(f.diagnostics, [overLimit, overLimit]);
 });
 
 test("L4 keeps the quantity for a retained item and drops the quantity for a dropped item", async () => {
