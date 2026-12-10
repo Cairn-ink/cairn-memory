@@ -3,7 +3,7 @@ import { createCaptureProofs } from "./capture-source.mjs";
 import { copyReadScope, copyRefs, guardOwner, invalid, namespaceKey, pgText } from "./memory-input.mjs";
 import { MEMORY_COLUMNS, memorySourceDenied, readEntry, readReceipts, timestampUs } from "./memory-rows.mjs";
 import { readVisibility, visibilityFactReader } from "./memory-visibility.mjs";
-import { createRawRefReader } from "./raw-read.mjs";
+import { createRawAppliedRefReader, createRawRefReader } from "./raw-read.mjs";
 import { decode, encode, readStateToken, validateToken } from "./read-snapshot.mjs";
 import { retainedReceiptVisible } from "./receipt-source.mjs";
 import { MEMORY_FILTER, memoryScopeParams } from "./retrieval-scope.mjs";
@@ -107,6 +107,7 @@ export function createPostgresMemoryReads(options = {}) {
   const visibleRawRows = "lineageSecret" in options ? createRawRefReader(options) : undefined;
   const receiptProofs = "lineageSecret" in options ? createCaptureProofs(options.lineageSecret) : undefined;
   const fingerprintKeys = "lineageSecret" in options ? options.fingerprintKeys : undefined;
+  const visibleAppliedRows = "lineageSecret" in options ? createRawAppliedRefReader(options) : undefined;
   // Raw delivery accepts mixed scopes and returns only personal raw refs.
   const { hashSessionKey, allowNonNullNamespace = visibleRawRows !== undefined } = options;
 
@@ -230,6 +231,13 @@ export function createPostgresMemoryReads(options = {}) {
       },
     },
     fence: {
+      ...(visibleAppliedRows && {
+        async readVisibleRawApplied(tx, scope, refs, corrections) {
+          guardOwner(tx, scope);
+          const selection = copyReadScope(tx.owner, scope, allowNonNullNamespace);
+          return runOperation(tx, query => visibleAppliedRows(query, selection, refs, corrections));
+        },
+      }),
       async assertVisible(tx, scope, refs, intent) {
         guardOwner(tx, scope);
         const selection = copyReadScope(tx.owner, scope, allowNonNullNamespace);

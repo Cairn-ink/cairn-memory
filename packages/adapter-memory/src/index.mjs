@@ -13,6 +13,7 @@ import { createFactStore, createFingerprintProvider, createPauseStore } from "./
 import { createProceduralTagStore } from "./procedural-tags.mjs";
 import { createRationaleStore } from "./rationale.mjs";
 import { createRationaleHarness } from "./rationale-harness.mjs";
+import { createMemoryRawCorrectionStore } from "./raw-corrections.mjs";
 import { createRawPorts } from "./raw.mjs";
 import { createReceiptReadSafety } from "./receipt-read-safety.mjs";
 import { createCardVisibility, createCardVisibilityInputs,
@@ -38,10 +39,11 @@ export function createMemoryAdapter(options = {}) {
     ...(options.hostWriteHooks !== undefined && { hostWriteHooks: options.hostWriteHooks }),
     ...(options.receiptAttachAdvancesRevision === true && { receiptAttachAdvancesRevision: true }),
     ...(options.proceduralTags === true && { proceduralTags: true }),
+    ...(options.rawCorrections !== undefined && { rawCorrections: options.rawCorrections }),
     ...(options.documentCardSearch !== undefined && { documentCardSearch: options.documentCardSearch }),
   });
   if ((flags.contextRead && flags.cards) || (flags.contextRawRead && (!flags.contextRead || !flags.rawArchive)) ||
-      (flags.documentCardSearch && !flags.documentCards)) {
+      (flags.documentCardSearch && !flags.documentCards) || (flags.rawCorrections && !flags.rawArchive)) {
     throw new CoreError("capability_unavailable");
   }
   const sessionRefs = options.sessionRefs ?? "plain";
@@ -58,7 +60,7 @@ export function createMemoryAdapter(options = {}) {
   /** @type {ReturnType<typeof createCardEmbeddingEraser>} */
   const eraseDeniedVectors = (tx, scope, run) => eraseCardEmbeddings(tx, scope, run, false);
   const rawPorts = createRawPorts(work, keys, ringKeys, labels, options.hashSessionKey, flags.rationaleEdges, flags.documentCards,
-    flags.documentCards ? eraseDeniedVectors : undefined);
+    flags.documentCards ? eraseDeniedVectors : undefined, flags.rawCorrections);
   const archive = flags.rawArchive ? rawPorts : undefined;
   const hooks = flags.hostWriteHooks ? createMemoryHostWriteHooks(work, archive) : undefined;
   const { receiptReadSafety, receiptWithheld } = createReceiptReadSafety(ringKeys, archive?.receiptSourcesVisible);
@@ -84,7 +86,7 @@ export function createMemoryAdapter(options = {}) {
   const rationale = flags.rationaleEdges ? createRationaleStore(port, matchFacts, ringKeys, archive?.findVisibleSource) : undefined;
   const placement = flags.placement ? handleWriteRejections(
     createTopicStore(port, flags, newId, now, matchFacts, options, cardVisible),
-    ["applyPlacement", "markFailed", "dropMemory", "applyCardPlacement", "markCardsFailed", "dropCard"]) : undefined;
+    ["applyRegroup", "applyPlacement", "markFailed", "dropMemory", "applyCardPlacement", "markCardsFailed", "dropCard"]) : undefined;
   const proceduralTags = flags.proceduralTags === true ? handleWriteRejections(
     createProceduralTagStore(port, matchFacts, receiptReadSafety), ["write", "clear"]) : undefined;
   const inspect = flags.inspect ? createInspectStore({ placement,
@@ -116,15 +118,20 @@ export function createMemoryAdapter(options = {}) {
     }, ["writeFact"]),
     pause: handleWriteRejections(createPauseStore(port), ["set"]),
     keys,
-    ...createRetrievalPorts(port, flags, matchFacts, archive?.visibleRawRows, cardVisible, { receiptReadSafety, receiptWithheld }),
+    ...createRetrievalPorts(port, flags, matchFacts, archive?.visibleRawRows, cardVisible, archive?.readVisibleRawApplied,
+      { receiptReadSafety, receiptWithheld }),
     ...(contextRead && { contextRead: archive && (flags.contextRawRead || flags.documentCards)
       ? withContextRawRead(work, archive, contextRead, matchFacts, receiptReadSafety, {
         raw: flags.contextRawRead, amendmentLineage: flags.documentCards ? cardRawSources?.lineageVisible : undefined,
       })
       : contextRead }),
+    ...(flags.rawCorrections && {
+      rawCorrections: handleWriteRejections(createMemoryRawCorrectionStore(port, rawPorts.captureProofs),
+        ["write", "recordReceipt", "deleteFor"]),
+    }),
     ...(archive && { raw: handleWriteRejections(archive.raw,
       ["recordLineage", "archive", "importArchive", "recordForgottenImportSources", "fenceSession", "purgeWithheld", "eraseSessions", "deleteConversation"]) }),
-    ...(flags.supersession && { supersession: handleWriteRejections(supersession, ["record", "markHistorical"]) }),
+    ...(flags.supersession && { supersession: handleWriteRejections(supersession, ["record", "markHistorical", "restore"]) }),
     ...(flags.conflictEdges && { conflicts: handleWriteRejections(conflicts, ["insert", "invalidate"]) }),
     ...(proceduralTags && { proceduralTags }),
     ...(rationale && { ...rationale, rationale: handleWriteRejections(rationale.rationale, ["insert", "invalidate"]) }),

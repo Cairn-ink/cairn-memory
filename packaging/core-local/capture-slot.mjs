@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { CoreError } from '../../packages/core/src/index.mjs';
 import { readMigratedControls, migratedCaptureControls } from '../../packages/adapter-sqlite/src/migrate/capture-controls.mjs';
 import { createMigratedRawPolicy } from '../../packages/adapter-sqlite/src/migrate/raw-privacy.mjs';
+import { readSupportedStoreVersion } from '../../packages/adapter-sqlite/src/schema/open.mjs';
 import { allowsRawSession } from '../../packages/adapter-sqlite/src/raw-lineage.mjs';
 import { sessionHasher } from '../../packages/adapter-sqlite/src/suppressions.mjs';
 import { readPause } from '../../packages/adapter-sqlite/src/pause.mjs';
@@ -29,6 +30,7 @@ export function captureAdapter(binding, operation) {
         FROM cairn_store s JOIN cairn_migration m USING (singleton)`).get();
       if (store?.store_id !== storeId || store.migration_id !== binding.migrationId ||
           store.attestation !== binding.attestation || store.checkpoint !== 3) throw new CoreError('revision_conflict');
+      readSupportedStoreVersion(db);
       const controls = readMigratedControls(db);
       migratedCaptureControls(controls, localAuthority).assertCapture({ scope, client });
       if (readPause(db, owner).paused) throw new CoreError('capture_paused');

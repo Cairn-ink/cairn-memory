@@ -381,13 +381,14 @@ export function createDocumentCardCandidates(port, cardVisible, readWithholding)
  * @param {ReturnType<typeof createFactMatcher>} [matchFacts]
  * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["visibleRawRows"]} [visibleRawRows]
  * @param {ReturnType<typeof createCardVisibility>} [cardVisible]
+ * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["readVisibleRawApplied"]} [readVisibleRawApplied]
  * @param {ReturnType<typeof import("./receipt-read-safety.mjs").createReceiptReadSafety>} [receiptSafety]
  * @returns {Pick<StorageAdapter, "lexical" | "vector" | "fence" | "snapshot" | "hydrate" | "recent" | "receiptRoles">}
  */
 export function createRetrievalPorts(port, capabilities, matchFacts = createFactMatcher(capabilities.vectorSuppression),
   visibleRawRows, cardVisible = createCardVisibility(createCardVisibilityInputs(matchFacts, {
     async userKey() { return null; },
-  }).cardVisibilityInput), receiptSafety) {
+  }).cardVisibilityInput), readVisibleRawApplied, receiptSafety) {
   /** @param {State} state @param {RetrievalScope} scope */
   function policies(state, scope) {
     return new Map(scope.namespaces.map((namespace) =>
@@ -540,6 +541,12 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
       },
     },
     fence: {
+      ...(readVisibleRawApplied && {
+        async readVisibleRawApplied(tx, scope, refs, corrections) {
+          return await port.read(tx, scope, getState =>
+            readVisibleRawApplied(getState(), copyReadScope(tx.owner, scope), refs, corrections));
+        },
+      }),
       async assertVisible(tx, scope, refs, intent) {
         return port.read(tx, scope, (getState) => {
           const selection = copyReadScope(tx.owner, scope);

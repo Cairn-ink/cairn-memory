@@ -421,7 +421,7 @@ export function createVectorCache(uow, port, hashSession, now) {
     let current;
     try {
       if (closed || (generation && generation.status !== "building")) return;
-      await uow.run(warmOwner, { readOnly: true }, tx => port(tx, warmOwner, { cachedStatements: true }, db => {
+      await uow.run(warmOwner, { readOnly: true }, tx => port(tx, warmOwner, {}, db => {
         current = generationFor(db);
         if (current?.status === "building") {
           const stopAt = now() + warmSliceMs;
@@ -760,6 +760,17 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
         const cards = await visibleCardRefs(tx, selection, references);
         const qualified = new Set([...visible, ...cards].map(({ type, namespace, id }) => JSON.stringify([type, namespace, id])));
         return [...references.filter(({ type, namespace, id }) => qualified.has(JSON.stringify([type, namespace, id]))), ...raw];
+      },
+      readVisibleRawApplied(tx, scope, refs) {
+        return port(tx, scope?.owner, {}, db => {
+          const selection = readSet(tx.owner, scope);
+          const references = selection.namespaces.flatMap(namespace => refs.map(ref => ({
+            type: /** @type {const} */ ("raw"), namespace,
+            id: typeof ref === "string" ? ref : JSON.stringify([tx.owner, namespace, ref.client, ref.sessionId, ref.messageId]),
+          })));
+          return visibleRawRows(db, selection, references).map(original =>
+            ({ original, text: original.content, steps: [], appliedVersion: 0 }));
+        });
       },
       readVisibleRaw(tx, scope, refs, matchesVersion) {
         return port(tx, scope?.owner, {}, db => {

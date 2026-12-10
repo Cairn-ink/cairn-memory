@@ -3,6 +3,7 @@ import { legacyIdentifier } from "../legacy/migration-input.mjs";
 import { createPlacementVisibility } from "../placement-visibility.mjs";
 import { createRawLineage } from "../raw-lineage.mjs";
 import { createReceiptReadSafety } from "../receipt-read-safety.mjs";
+import { legacyTopicTitleCardSources } from "../schema/placement-relations.mjs";
 import { scopeKey, sha256 } from "../storage-values.mjs";
 import { sessionHasher } from "../suppressions.mjs";
 import { fromNamespace, timestamp } from "./plan.mjs";
@@ -34,10 +35,10 @@ function receiptIds(json) {
  * @param {Connection} db @param {LegacyInput} source @param {string} sessionKey
  */
 export function convertPlacement(db, source, sessionKey) {
-  /** @type {Record<"cairn_topics" | "cairn_topic_sources" | "cairn_topic_outcomes" |
+  /** @type {Record<"cairn_topic_title_card_provenance" | "cairn_topics" | "cairn_topic_sources" | "cairn_topic_outcomes" |
    * "cairn_topic_memberships" | "cairn_topic_failures" | "cairn_supersessions" | "cairn_conflicts", SQLInputValue[][]>} */
   const tables = {
-    cairn_topics: [], cairn_topic_sources: [], cairn_topic_outcomes: [],
+    cairn_topics: [], cairn_topic_title_card_provenance: [], cairn_topic_sources: [], cairn_topic_outcomes: [],
     cairn_topic_memberships: [], cairn_topic_failures: [], cairn_supersessions: [], cairn_conflicts: [],
   };
   const { topics, edges, sources, members, completed, conflicts, withheld } = source.placement;
@@ -98,6 +99,8 @@ export function convertPlacement(db, source, sessionKey) {
     tables.cairn_topics.push([...scopeKey(fromNamespace(topic)), legacyIdentifier(id), level === 1n ? "L1" : "L2",
       hasSource.has(id) && !hiddenTitles.has(id) ? title : null,
       sha256(titleKey(title)), revision, index + 1, JSON.stringify(parents.get(id) ?? [])]);
+    tables.cairn_topic_title_card_provenance.push([...scopeKey(fromNamespace(topic)),
+      legacyIdentifier(id), legacyTopicTitleCardSources(), 0]);
   }
 
   /** @type {Map<string, SQLInputValue[]>} */

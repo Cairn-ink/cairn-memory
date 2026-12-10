@@ -4,6 +4,7 @@ import type { CallOptions, Counters, ItemRef, MemoryKind, MemoryRow, Namespace, 
 import type { CaptureMessage } from "./capture.d.ts";
 import type { DocumentCardAmendment, StoredDocumentCardRecord } from "./document-card.d.ts";
 import type { RawSegment, RetrievalScope } from "./retrieval.d.ts";
+import type { RawAppliedRef, RawAppliedResult, RawCorrectionAddress, RawCorrectionExportView } from "./raw-corrections.d.ts";
 import type { Tx } from "./unit-of-work.d.ts";
 import type { StorageAdapter } from "./index.d.ts";
 import type { documentCardAmendmentVisible } from "../routing/amendments.mjs";
@@ -747,7 +748,13 @@ export interface MemoryService {
     Promise<ReadContextResult<ContextCompactAssemblyItem, ContextCompactV2ItemDetails>>;
   readContext?(readSet: ContextReadSet, input: ReadContextInput, options?: CallOptions): Promise<ReadContextResult>;
   inspect?(scope: Scope, input: InspectListInput | InspectItemInput, options?: CallOptions): Promise<InspectListResult | InspectItemResult>;
-  enqueueCapture(scope: Scope, capture: { client: string; sessionId: string; eventId: string; messages: CaptureMessage[] }): Promise<{ status: "accepted" | "duplicate" | "paused" | "blocked" }>;
+  /**
+   * Pass one signal to `enqueueCapture` and `runCapture` to limit a whole save. An abort answers `model_cancelled`
+   * and stores no memory or Raw. A transaction that has passed its last check is awaited and reported as it ended.
+   * After an `AbortSignal.timeout` the capture can be run again. Any other abort reason closes a claimed capture.
+   */
+  enqueueCapture(scope: Scope, capture: { client: string; sessionId: string; eventId: string; messages: CaptureMessage[] },
+    options?: { signal?: AbortSignal }): Promise<{ status: "accepted" | "duplicate" | "paused" | "blocked" }>;
   /** Procedural and relation options require their corresponding storage ports. */
   save(scope: Scope, text: string, source: SourceRef, kind?: MemoryKind, options?: SaveOptions): Promise<
     { status: "saved" | "duplicate"; item: MemoryRow; indexRevision?: number;
@@ -757,6 +764,10 @@ export interface MemoryService {
   correct(scope: Scope, id: string, expectedRevision: Revision, text: string, source: SourceRef, options?: CorrectOptions): Promise<
     { status: "saved" | "unchanged"; item: MemoryRow; indexRevision?: number } |
     { status: "suppressed" | "paused" | "not_found" | "conflict" | "invalid"; indexRevision?: number }
+  >;
+  restore(scope: Scope, id: string, expectedRevision: Revision, source: SourceRef): Promise<
+    { status: "restored" | "unchanged"; item: MemoryRow; indexRevision?: number } |
+    { status: "not_found" | "conflict" | "paused" | "invalid"; indexRevision?: number }
   >;
   /** The optional guard compares the memory row revision. */
   forget(scope: Scope, id: string, source: SourceRef, options: { expectedRevision?: Revision }): Promise<
@@ -785,6 +796,11 @@ export interface MemoryService {
   exportMemories(scope: Scope, page: { cursor: string | null; limit: number }): Promise<{ items: MemoryRow[]; nextCursor: string | null }>;
   /** Paged export of visible raw messages (download, migration). */
   listRawMessages(scope: Scope, page: { cursor: string | null; limit: number }): Promise<{ items: RawSegment[]; nextCursor: string | null }>;
+  readRawApplied(scope: Scope, input: { refs: readonly RawAppliedRef[] }): Promise<RawAppliedResult[]>;
+  countRawCorrections(scope: Scope, input: { sessions: readonly Omit<RawCorrectionAddress, "messageId">[] }):
+    Promise<{ client: string; sessionId: string; corrections: number }[]>;
+  exportRawCorrections(scope: Scope, page: { cursor: string | null; limit: number }):
+    Promise<{ items: RawCorrectionExportView[]; nextCursor: string | null }>;
   /** Import goes through the FULL capture suppression policy and the pause check. */
   importMemories(scope: Scope, items: readonly ImportMemory[], source: SourceRef): Promise<ImportResult | ({ status: "paused" } & ImportResult)>;
   /** Raw import goes through the full capture suppression (session, window, lineage, text) and pause. */
