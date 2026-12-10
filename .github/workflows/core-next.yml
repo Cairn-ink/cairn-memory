@@ -9,6 +9,9 @@ permissions:
 jobs:
   core:
     runs-on: ubuntu-latest
+    # A test process that never exits would otherwise hold the job until the
+    # 6-hour default. Successful core jobs have taken at most about 13 minutes.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -21,14 +24,26 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+      # Test stores live on tmpfs, as in the core shards (core-shard.yml). On the
+      # runner's disk, the fsync in store creation can wait seconds behind other
+      # files' writeback. Only the four npm test steps below use this TMPDIR.
+      - name: Make a tmpfs directory for test stores
+        working-directory: .
+        run: |
+          test_tmp=$(mktemp -d /dev/shm/cairn-core-job.XXXXXX)
+          echo "CAIRN_TEST_TMPDIR=$test_tmp" >> "$GITHUB_ENV"
       - run: npm ci --ignore-scripts
       - run: npm test
+        env:
+          TMPDIR: ${{ env.CAIRN_TEST_TMPDIR }}
       - run: npm run typecheck
       - run: npm run check:prompt
       - run: npm ci --ignore-scripts
         working-directory: packages/adapter-postgres
       - run: npm test
         working-directory: packages/adapter-postgres
+        env:
+          TMPDIR: ${{ env.CAIRN_TEST_TMPDIR }}
       - run: npm run typecheck
         working-directory: packages/adapter-postgres
       - run: npm ci --ignore-scripts
@@ -36,6 +51,8 @@ jobs:
       # The conformance kit's own cases and regression mutants run here, against the memory adapter.
       - run: npm test
         working-directory: packages/adapter-memory
+        env:
+          TMPDIR: ${{ env.CAIRN_TEST_TMPDIR }}
       - run: npm run typecheck
         working-directory: packages/adapter-memory
       - name: Continuation case fixture
@@ -47,6 +64,8 @@ jobs:
         working-directory: packages/adapter-sqlite
       - run: npm test
         working-directory: packages/adapter-sqlite
+        env:
+          TMPDIR: ${{ env.CAIRN_TEST_TMPDIR }}
       - run: npm run typecheck
         working-directory: packages/adapter-sqlite
       - run: npm ci --ignore-scripts
@@ -56,6 +75,20 @@ jobs:
       - run: node --test packaging/test/core-local-candidate.check.mjs packaging/test/core-local-inventory.check.mjs
         working-directory: .
       - run: node --test ../../packaging/test/local-host-wire.check.mjs
+      # Reporting and cleanup never change the job's result.
+      - name: Report and remove the tmpfs directory
+        if: always()
+        working-directory: .
+        run: |
+          set +e
+          if [ -n "${CAIRN_TEST_TMPDIR:-}" ] && [ -d "$CAIRN_TEST_TMPDIR" ]; then
+            left=$(du -sm "$CAIRN_TEST_TMPDIR" 2>/dev/null | cut -f1)
+            used=$(df --output=used -B1M /dev/shm 2>/dev/null | tail -n 1 | tr -d ' ')
+            size=$(df --output=size -B1M /dev/shm 2>/dev/null | tail -n 1 | tr -d ' ')
+            echo "::notice title=/dev/shm at job end::${left:-?} MiB left in the test directory; /dev/shm used ${used:-?} of ${size:-?} MiB"
+            rm -rf "$CAIRN_TEST_TMPDIR"
+          fi
+          exit 0
   macos-cutover:
     runs-on: macos-latest
     strategy:
