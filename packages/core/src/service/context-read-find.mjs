@@ -426,11 +426,11 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
     const optionalSignal = optional && (options.signal ? AbortSignal.any([options.signal, optional.signal]) : optional.signal);
     async function prepareFirstPage() {
       if (semanticRequested && !embedQuery) return { diagnostics, code: /** @type {const} */ ("invalid_input") };
-      const prepared = mixed && queryTarget && queryEmbedder ? undefined : prepareLexical();
+      const prepared = queryTarget && queryEmbedder ? undefined : prepareLexical();
       if (queryTarget && queryEmbedder) {
         const attempt = startEmbedding(memo, queryEmbedder, readSet.owner, query,
           { ...portOptions, signal: optionalSignal }, qualifiedPreflight);
-        // A synchronous lexical commit can consume the card probe's slice.
+        // A synchronous lexical commit can consume the stored-vector check's slice.
         // Let qualification finish and continue lexical work during dispatch.
         if (!prepared && memo.preflight) await Promise.race([memo.preflight, attempt]);
       }
