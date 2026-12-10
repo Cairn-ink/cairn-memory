@@ -6,16 +6,14 @@ import {
 } from "../privacy/fingerprint.mjs";
 import { PRIVACY_REDACTION_VERSIONS } from "../privacy/redact.mjs";
 import { normalizeForHash, prepareCoreText, prepareHostedCaptureText } from "../privacy/text.mjs";
-import { hasMaskEvidence, withProjectedDigests } from "../privacy/mask-evidence.mjs";
-import { prepareMaskedShaRead } from "../privacy/legacy-passages.mjs";
-import { passageWithholding, prepareMaskedTextRead, preparePassageWithholding, requiresLegacyMacDomain, snapshotReader } from "../privacy/withholds.mjs";
+import { passageWithholding, preparePassageWithholding, requiresLegacyMacDomain, snapshotReader } from "../privacy/withholds.mjs";
 import { validateSuppressionFact } from "../suppression-fact.mjs";
 import { buildDocumentCard } from "./card.mjs";
 
 /** @import { ItemRef, Scope } from "../ports/common.d.ts" */
 /** @import { PassageFingerprint } from "../ports/privacy.d.ts" */
 /** @import { TextDigest, TextFact } from "../suppression-fact.mjs" */
-/** @import { DocumentCardFingerprintCache, DocumentCardHiddenReason, DocumentCardRowDropReason, DocumentCardSourceWithheldInput, DocumentCardStalenessInput, DocumentCardTransientDisposition, DocumentCardVisibility, DocumentCardVisibilityCardInput, DocumentCardVisibilityInput, DocumentCardVisibilityOptions, DocumentCardVisibilityRequest, LoadDocumentCardVisibility, PreparedDocumentCardVisibility, StaleReplacement, StaleReplacementInput } from "./visibility.mjs" */
+/** @import { DocumentCardFingerprintCache, DocumentCardHiddenReason, DocumentCardRowDropReason, DocumentCardSourceWithheldInput, DocumentCardStalenessInput, DocumentCardVisibility, DocumentCardVisibilityCardInput, DocumentCardVisibilityInput, DocumentCardVisibilityOptions, DocumentCardVisibilityRequest, LoadDocumentCardVisibility, PreparedDocumentCardVisibility, StaleReplacement, StaleReplacementInput } from "./visibility.mjs" */
 
 /** @param {unknown} value @returns {value is string} */
 const nonempty = (value) => typeof value === "string" && value.length > 0;
@@ -26,15 +24,8 @@ const validScope = (scope) => nonempty(scope?.owner) && (scope.namespace === nul
 /** @param {unknown} value @returns {value is number} */
 const natural = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
-/** @param {DocumentCardHiddenReason} reason @param {Exclude<NonNullable<DocumentCardVisibility["disposition"]>, "visible">} [disposition]
- * @returns {DocumentCardVisibility} */
-const hidden = (reason, disposition = "original-hidden") =>
-  Object.defineProperty({ visible: false, reason }, "disposition", { value: disposition });
-
-/** @returns {DocumentCardVisibility} */
-const shown = () => Object.defineProperty({ visible: true, reason: null }, "disposition", { value: "visible" });
-
-/** @typedef {ReturnType<typeof documentCardVisible.maskedForRequest>} MaskedCardCheck */
+/** @param {DocumentCardHiddenReason} reason @returns {DocumentCardVisibility} */
+const hidden = (reason) => ({ visible: false, reason });
 
 /** @typedef {NonNullable<DocumentCardVisibilityInput["legacyFingerprint"]>} LegacyFingerprint */
 
@@ -259,15 +250,14 @@ export function createDocumentCardFingerprintCache({ maxEntries = 10_000, maxByt
   return cache;
 }
 
-/** @typedef {{ scope: Scope; plans: ReturnType<typeof prepareTextPlans>; masked?: MaskedCardCheck }} PreparedRequest */
+/** @typedef {{ scope: Scope; plans: ReturnType<typeof prepareTextPlans> }} PreparedRequest */
 
 /** @param {DocumentCardVisibilityRequest} request @returns {PreparedRequest | undefined} */
 function snapshotVisibilityRequest(request) {
   try {
     const { requestedScope } = request;
     const scope = { owner: requestedScope.owner, namespace: requestedScope.namespace };
-    const plans = prepareTextPlans(request, scope);
-    return { scope, plans, masked: maskedCardCheck(request, scope, plans?.facts) };
+    return { scope, plans: prepareTextPlans(request, scope) };
   } catch { /* A missing scope has no definite verdict. */ }
 }
 
@@ -293,12 +283,7 @@ export function documentCardVisible(input, options) {
 async function evaluateCardVisibility(input, { definiteOnly = false, fingerprints } = {}, request) {
   const memo = (fingerprints && fingerprintCaches.get(fingerprints)) || fingerprintText;
   const verdict = await readCardVisibility(input, false, request, memo);
-  if (!definiteOnly) {
-    return verdict.visible
-      ? maskedCardVisibility(input, request ? request.masked : documentCardVisible.maskedForRequest(/** @type {DocumentCardVisibilityRequest} */ (input)))
-      : verdict;
-  }
-  if (verdict.visible) return verdict;
+  if (!definiteOnly || verdict.visible) return verdict;
   const evidence = await readCardVisibility(input, true, request, memo);
   if (evidence.reason === "text_withheld") return evidence;
   if (verdict.reason === "source_memory_corrected") {
@@ -327,62 +312,8 @@ documentCardVisible.forRequest = function forRequest(/** @type {DocumentCardVisi
       return authoredTextVisibility(input, false, prepared, memo);
     },
   };
-  /** @type {MaskedCardCheck | undefined} */
-  let masked;
   /** @param {DocumentCardVisibilityCardInput} input */
-  return async input => {
-    const verdict = await readCardVisibility(input, false, undefined, fingerprintText, batch);
-    if (!verdict.visible) return verdict;
-    masked ??= documentCardVisible.maskedForRequest(request);
-    return maskedCardVisibility(input, masked);
-  };
-};
-
-/** @param {DocumentCardVisibilityCardInput} input @param {MaskedCardCheck} [check] */
-async function maskedCardVisibility({ card, sourceDisposition }, check) {
-  const messageBacked = card.origin === "router" || card.origin === undefined;
-  if (sourceDisposition) {
-    try {
-      const disposition = typeof sourceDisposition === "function" ? await sourceDisposition() : sourceDisposition;
-      if (disposition && (messageBacked || disposition === "masked-only" || disposition === "unavailable")) {
-        return hidden("source_withheld", disposition);
-      }
-    } catch {
-      return hidden("source_withheld", "unavailable");
-    }
-  }
-  const disposition = await check?.(card);
-  return disposition ? hidden(messageBacked ? "source_withheld" : "text_withheld", disposition) : shown();
-}
-
-/** @param {DocumentCardVisibilityRequest} request @param {Scope} scope @param {readonly TextFact[] | null} [facts] */
-function maskedCardCheck(request, scope, facts = request.maskedTextKeys ? validateScopedTextFacts(request.textFacts, scope) : null) {
-  const loadKeys = request.maskedTextKeys;
-  if (!loadKeys || !facts?.some(hasMaskEvidence)) return undefined;
-  /** @type {ReturnType<typeof loadKeys> | undefined} */
-  let keys;
-  /** @type {ReturnType<typeof prepareMaskedTextRead> | undefined} */
-  let prepared;
-  /** @type {MaskedCardCheck} */
-  return async ({ title, body }) => {
-    if (typeof body !== "string") return;
-    const texts = typeof title === "string" ? [title, body] : [body];
-    try {
-      const read = await (prepared ??= prepareMaskedTextRead(scope, facts, () => keys ??= loadKeys(),
-        { allOrigins: true, legacyPassages: false }));
-      const { outcome, plan } = await read(texts);
-      const result = outcome === "clear"
-        ? prepareMaskedShaRead(scope, facts, { fingerprintKey: (await keys)?.fingerprintKey, plan, allOrigins: true })(texts)
-        : outcome;
-      if (result !== "clear") return result === "masked" ? "masked-only" : "unavailable";
-    } catch {
-      return "unavailable";
-    }
-  };
-}
-
-documentCardVisible.maskedForRequest = function maskedForRequest(/** @type {DocumentCardVisibilityRequest} */ request) {
-  return maskedCardCheck(request, request.requestedScope) ?? (async () => undefined);
+  return input => readCardVisibility(input, false, undefined, fingerprintText, batch);
 };
 
 /** @typedef {{ requestedScope: Scope; authored: (input: DocumentCardVisibilityCardInput, scope: Scope) => Promise<DocumentCardVisibility> }} VisibilityBatch */
@@ -466,7 +397,7 @@ async function readCardVisibility(input, definiteOnly, request, memo, batch) {
       if (batch) return await batch.authored(input, requestedScope);
       return textEvidence ?? await authoredTextVisibility(input, false, request, memo);
     }
-    return shown();
+    return { visible: true, reason: null };
   } catch {
     return hidden("uncertain");
   }
@@ -508,9 +439,10 @@ function splitTextFacts(facts, legacy, definiteOnly) {
       if (!definiteOnly) return null;
       uncertain = true;
     }
-    if (comparable.length > 0) legacyFacts.push(withProjectedDigests(fact, comparable));
+    const { preimageByteLengths: _lengths, ...text } = fact.text;
+    if (comparable.length > 0) legacyFacts.push({ ...fact, text: { ...text, digests: comparable } });
     const coreDigests = fact.text.digests.filter(digest => !isLegacyMac(digest));
-    if (coreDigests.length > 0) coreFacts.push(withProjectedDigests(fact, coreDigests));
+    if (coreDigests.length > 0) coreFacts.push({ ...fact, text: { ...text, digests: coreDigests } });
   }
   return { coreFacts, legacyFacts, uncertain };
 }
@@ -550,9 +482,9 @@ function prepareTextPlans(request, scope) {
       if (fingerprintKey != null) key = { id: fingerprintKey.id, signingKey: fingerprintKey.signingKey };
     } catch {
       // Key fields are only needed when computing core fingerprints.
-      return { facts, legacy, normal, definite, get key() { throw new TypeError("Unreadable fingerprint key"); } };
+      return { legacy, normal, definite, get key() { throw new TypeError("Unreadable fingerprint key"); } };
     }
-    return { facts, legacy, normal, definite, key };
+    return { legacy, normal, definite, key };
   } catch {
     return null;
   }
@@ -599,7 +531,7 @@ async function authoredTextVisibility(input, definiteOnly, request, memo) {
       if (match === "ineligible") uncertain = true;
     }
     if (uncertain) return hidden("uncertain");
-    return shown();
+    return { visible: true, reason: null };
   } catch {
     return hidden("uncertain");
   }

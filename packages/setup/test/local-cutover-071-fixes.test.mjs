@@ -51,7 +51,7 @@ test('uninstall --yes and config --local-capture get the pending message when a 
       const output = result.stdout + result.stderr;
       assert.equal(result.status, 2, output);
       assert.ok(flat(output).includes(pending), output);
-      assert.doesNotMatch(output, /purge-config|cannot be read safely/u, output);
+      assert.doesNotMatch(output, /purge-config|cannot be read safely|memories are still on this computer/u, output);
     });
   }
   writeFileSync(descriptorPath, readFileSync(verifiedBytes), { mode: 0o600 });

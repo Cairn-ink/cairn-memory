@@ -15,7 +15,7 @@ import { validWriteEmbedding } from "./writes.mjs";
 /** @typedef {NonNullable<MemoryService["judgeRelations"]>} JudgeRelations */
 
 export const RELATION_JUDGE_MIN_DISTANCE = NEAR_DUPLICATE_DISTANCE;
-export const RELATION_JUDGE_MAX_DISTANCE = 0.45;
+export const RELATION_JUDGE_MAX_DISTANCE = 0.55;
 export const RELATION_JUDGE_CANDIDATES = RELATION_LIMIT;
 export const RELATION_JUDGE_DEPTH = 16;
 

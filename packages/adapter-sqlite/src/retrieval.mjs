@@ -419,7 +419,7 @@ export function createVectorCache(uow, port, hashSession, now) {
     let current;
     try {
       if (closed || (generation && generation.status !== "building")) return;
-      await uow.run(warmOwner, { readOnly: true }, tx => port(tx, warmOwner, { cachedStatements: true }, db => {
+      await uow.run(warmOwner, { readOnly: true }, tx => port(tx, warmOwner, {}, db => {
         current = generationFor(db);
         if (current?.status === "building") {
           const stopAt = now() + warmSliceMs;

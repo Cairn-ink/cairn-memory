@@ -13,6 +13,7 @@ import { redactCore } from "../privacy/redact.mjs";
 import { cleanContent, exceedsMaskedMemoryLimit, normalizeForHash, prepareCoreText, prepareMemoryText } from "../privacy/text.mjs";
 import { passageWithholding, prepareMaskedTextRead, requiresLegacyMacDomain, withholdsAnyPassage } from "../privacy/withholds.mjs";
 import { RAW_MESSAGE_MAX_UNITS } from "../routing/card.mjs";
+import { classifyDocumentMessage, isExplicitSaveRequest } from "../routing/decision.mjs";
 import { captureDocumentSteps } from "./capture-documents.mjs";
 import { entry, entryError, scopeOf, isHostWriteHookFailure, writeHookResult } from "./entry.mjs";
 import { pauseResult } from "./pause.mjs";
@@ -27,6 +28,7 @@ import { prepareMaskedWrite, validWriteEmbedding } from "./writes.mjs";
 /** @typedef {Awaited<ReturnType<import("../ports/privacy.d.ts").FingerprintKeyProvider["userKey"]>>} FingerprintKey */
 /** @typedef {import("./index.d.mts").MemoryServiceDeps} Deps */
 /** @typedef {ReturnType<typeof prepareMessage>} CaptureSource */
+/** @typedef {CaptureMessage & {document?: true}} ExtractionMessage */
 
 // Engine core/capture.mjs:144 gives a plain capture a 125-second admission lease.
 const DEFAULT_LEASE_MS = 125_000;
@@ -220,9 +222,9 @@ async function untilAborted(signal, pending) {
 
 /** @typedef {{request: ModelRequest, sourceIndices: number[], policy: {sourceCount: number, itemLimit: number}}} ExtractionRequest */
 /**
- * @param {CaptureMessage[]} messages
+ * @param {ExtractionMessage[]} messages
  * @param {ModelPort} model
- * @param {(messages: CaptureMessage[]) => ReturnType<typeof plainExtractionSpec>} spec
+ * @param {(messages: ExtractionMessage[]) => ReturnType<typeof plainExtractionSpec>} spec
  */
 function planExtraction(messages, model, spec) {
   /** @param {ReturnType<typeof spec>} specification */
@@ -334,6 +336,9 @@ function hostedCandidates(raw, policy, diagnostics, validate) {
     // Hosted ingest.ts:122–125 and index.ts:37 apply the inclusive confidence floor.
     const validated = (validate ?? validatePlainCandidates)(output, policy);
     const { items } = /** @type {{items: Array<{content: string}>}} */ (output);
+    if (items.length > policy.itemLimit) {
+      emitDiagnostic(diagnostics, "extract", "core_validation", "extraction_items_over_limit");
+    }
     return validated
       .map((candidate, index) => ({ ...candidate, rawContent: items[index].content }))
       .filter(candidate => candidate.confidence >= 0.5);
@@ -349,20 +354,32 @@ function hostedCandidates(raw, policy, diagnostics, validate) {
  * @param {ExtractionRequest[]} requests
  * @param {CallOptions["onDiagnostic"]} diagnostics
  * @param {NonNullable<ReturnType<typeof captureDocumentSteps>>["validateExtraction"]} validate
+ * @param {ExtractionMessage[]} [documentMessages] Messages in the extraction plan's index space.
  */
-function mergeExtraction(outputs, requests, diagnostics, validate) {
-  if (requests.length === 1) {
-    const { policy, sourceIndices } = requests[0];
-    return hostedCandidates(outputs[0], policy, diagnostics, validate)
-      .map(candidate => ({ ...candidate, sourceIndices: candidate.sourceIndices.map(index => sourceIndices[index]) }));
+function mergeExtraction(outputs, requests, diagnostics, validate, documentMessages) {
+  /** @param {number} index */
+  function candidatesFor(index) {
+    const { policy, sourceIndices } = requests[index];
+    const candidates = hostedCandidates(outputs[index], policy, diagnostics, validate);
+    return candidates.map(candidate => {
+      const indices = candidate.sourceIndices.map(source => sourceIndices[source]);
+      let { kind } = candidate;
+      if (documentMessages && (kind === "instruction" || kind === "preference") &&
+          indices.every(source => documentMessages[source].document === true)) {
+        emitDiagnostic(diagnostics, "extract", "core_validation", "document_instruction_as_context");
+        kind = "context";
+      }
+      return { ...candidate, kind, sourceIndices: indices };
+    });
   }
+
+  if (requests.length === 1) return candidatesFor(0);
   /** @type {Map<string, ReturnType<typeof hostedCandidates>[number]>} */
   const merged = new Map();
-  for (const [index, { policy, sourceIndices }] of requests.entries()) {
-    for (const candidate of hostedCandidates(outputs[index], policy, diagnostics, validate)) {
-      const indices = candidate.sourceIndices.map(source => sourceIndices[source]);
-      const key = JSON.stringify([normalizeForHash(prepareCoreText(candidate.rawContent)), [...indices].sort((a, b) => a - b)]);
-      if (!merged.has(key)) merged.set(key, { ...candidate, sourceIndices: indices });
+  for (const index of requests.keys()) {
+    for (const candidate of candidatesFor(index)) {
+      const key = JSON.stringify([normalizeForHash(prepareCoreText(candidate.rawContent)), [...candidate.sourceIndices].sort((a, b) => a - b)]);
+      if (!merged.has(key)) merged.set(key, candidate);
     }
   }
   return [...merged.values()];
@@ -917,7 +934,7 @@ export function captureMethods(deps) {
           filterSources: screenSourceText,
           abandonKeyMismatch, readEligible, runAtGeneration, finish, finishHook: hooks ? finishHook : undefined, assertSendGeneration,
           generation: preflight.generation, signal, writtenCards, run });
-        /** @type {{requests: ExtractionRequest[], messages: CaptureMessage[], positions: number[]} | undefined} */
+        /** @type {{requests: ExtractionRequest[], messages: ExtractionMessage[], positions: number[]} | undefined} */
         let extraction;
         const extractionSpec = documents?.extractionSpec ?? plainExtractionSpec;
         for (;;) {
@@ -960,7 +977,16 @@ export function captureMethods(deps) {
             return completed === null ? { status: "paused" } : completed;
           }
           if (model === null) throw new CoreError("capability_unavailable");
-          const messages = modelPositions.map(position => admittedMessages[position]);
+          const messages = modelPositions.map(position => {
+            const message = admittedMessages[position];
+            if (document) return { ...message, document: /** @type {const} */ (true) };
+            if (message.role !== "user") return message;
+            const { reason } = classifyDocumentMessage(message);
+            if ((reason === "long_any" || reason?.startsWith("structured:")) && !isExplicitSaveRequest(message)) {
+              return { ...message, document: /** @type {const} */ (true) };
+            }
+            return message;
+          });
           extraction = { messages, positions: modelPositions, requests: planExtraction(messages, model, extractionSpec) };
         }
         if (!extraction || model === null) throw new CoreError("internal_error");
@@ -1044,7 +1070,8 @@ export function captureMethods(deps) {
           if (pending.length) await gate.assertOpen(owner, "post-send");
         }
         transport.check();
-        const candidates = mergeExtraction(outputs, sentRequests, diagnostics, documents?.validateExtraction);
+        const candidates = mergeExtraction(outputs, sentRequests, diagnostics, documents?.validateExtraction,
+          document ? messages : undefined);
         const fingerprintKey = candidates.length ? await keys.userKey(owner) : null;
         const preparedByPosition = await prepareCaptureCandidates(candidates, messages, key, fingerprintKey, clock, digesters);
         const prepared = preparedByPosition.filter(candidate => candidate !== null);
