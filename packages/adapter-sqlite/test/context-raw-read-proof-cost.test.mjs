@@ -141,7 +141,15 @@ async function fullCorpus(adapter, count) {
 }
 
 test("Real-size Raw inventory keeps cited proof inside the default Context Read deadline", async t => {
-  const fixture = await open(t);
+  // The read and the adapter share this clock, so the first subtest can see
+  // the reading by which the read judges its Raw search.
+  /** @type {((now: number) => void) | null} */
+  let onReading = null;
+  const fixture = await open(t, () => {
+    const now = performance.now();
+    onReading?.(now);
+    return now;
+  });
   const { adapter, service } = fixture;
   const prefix = ("archive wave ".repeat(63)).slice(0, 800);
   const forgotten = message("turn-2", prefix + " quartzspire");
@@ -169,40 +177,52 @@ test("Real-size Raw inventory keeps cited proof inside the default Context Read 
   // The Raw channel gets until its cutoff: 40% of the time left when Raw starts,
   // and at least 50 ms before the read deadline (context-read-raw.mjs). A slow
   // machine can reach it; the read must then report Raw as partial and add no
-  // wrong Raw item. A partial before the cutoff, a complete read without the
-  // cited turn, or an error still fails.
+  // wrong Raw item. A partial judged before the cutoff, a failed Raw search, a
+  // complete read without the cited turn, or an error still fails.
   await t.test("a keyless default-deadline read includes the cited turn, or reports Raw partial past its cutoff", async t => {
     const subtestStarted = performance.now();
     const raw = adapter.contextRead.raw, original = raw.search;
-    /** @type {Promise<{ ms: number, window: number, early: boolean, late: boolean }> | undefined} */
+    /** @type {Promise<{ fulfilled: boolean, ms: number, window: number, judged: number | undefined,
+      early: boolean, late: boolean }> | undefined} */
     let searched;
     raw.search = (...args) => {
       const { deadlineAtMs, signal } = args[3], started = performance.now();
       const pending = original(...args);
-      const settled = () => {
-        // This callback is attached to `pending` before the read awaits it, so
-        // it runs just before the read judges the search: `finished` is no later
-        // than the read's clock reading, and signal.aborted is the same. Read the
-        // clock again once that judgement has run.
-        const finished = performance.now(), aborted = signal.aborted;
-        return new Promise(resolve => setImmediate(() => resolve({ ms: finished - started, window: deadlineAtMs - started,
-          early: !aborted && finished < deadlineAtMs, late: aborted || performance.now() >= deadlineAtMs })));
-      };
-      searched = pending.then(settled, settled);
+      searched = new Promise(resolve => {
+        /** @param {boolean} fulfilled */
+        const settled = fulfilled => () => {
+          // Attached to `pending` before the read awaits it, so this runs just
+          // before the read judges the search, and the read's next clock
+          // reading is that judgement. With no reading, neither flag is set.
+          const ms = performance.now() - started, window = deadlineAtMs - started;
+          /** @param {number | undefined} judgedAt */
+          const judge = judgedAt => {
+            onReading = null;
+            const aborted = signal.aborted, judged = judgedAt === undefined ? undefined : judgedAt - started;
+            resolve({ fulfilled, ms, window, judged, early: judgedAt !== undefined && !aborted && judgedAt < deadlineAtMs,
+              late: judgedAt !== undefined && (aborted || judgedAt >= deadlineAtMs) });
+          };
+          onReading = judge;
+          setImmediate(() => { if (onReading === judge) judge(undefined); });
+        };
+        pending.then(settled(true), settled(false));
+      });
       return pending;
     };
     t.after(() => { raw.search = original; });
     const result = await read(service, "heliotrope");
     const search = await searched;
     const coverage = result.diagnostics.coverage.raw, ids = rawItems(result).map(({ messageId }) => messageId);
-    const timing = `Raw coverage ${coverage}; Raw search ${search ? `${search.ms.toFixed(1)} ms` : "not called"}; subtest ${(performance.now() - subtestStarted).toFixed(1)} ms; Raw window ${search?.window.toFixed(1) ?? "-"} ms; Raw items ${JSON.stringify(ids)}`;
+    const timing = `Raw coverage ${coverage}; Raw search ${search ? `${search.ms.toFixed(1)} ms${search.fulfilled ? "" : " (failed)"}` : "not called"}; subtest ${(performance.now() - subtestStarted).toFixed(1)} ms; Raw window ${search?.window.toFixed(1) ?? "-"} ms; Raw judged at ${search?.judged?.toFixed(1) ?? "-"} ms; Raw items ${JSON.stringify(ids)}`;
     t.diagnostic(timing);
     if (coverage === "partial") {
-      assert.ok(search?.late, `Raw partial, not shown past its cutoff: ${timing}`);
+      assert.ok(search, `Raw partial without a Raw search: ${timing}`);
+      assert.ok(search.fulfilled, `Raw partial after a failed Raw search: ${timing}`);
+      assert.ok(search.late, `Raw partial judged before its cutoff: ${timing}`);
       assert.deepEqual(ids, ids.length ? ["turn-0"] : [], timing);
     } else {
       assert.equal(coverage, "included", timing);
-      assert.ok(search?.early, `Raw included after its cutoff: ${timing}`);
+      assert.ok(search?.fulfilled && search.early, `Raw included without a search judged before its cutoff: ${timing}`);
       assert.deepEqual(ids, ["turn-0"], timing);
     }
   });
