@@ -10,14 +10,15 @@ const maximumBackoff = 900_000;
 const warmStepMs = 250;
 const warmDelay = 25;
 const warmWriteMs = 75;
-const warmWriteGap = 250;
+const warmWriteGap = 100;
 
 // Both context tools require intent and types. Core normalizes mixed types
 // to this order before choosing the persistent lexical projection.
 const input = tools.find(({ name }) => name === 'find_memory_candidates').inputSchema.properties;
 const types = input.types.items.enum;
+const [memory, card] = types.map(type => [type]);
 const selections = input.intent.enum.flatMap(intent =>
-  [types, ...types.map(type => [type])].map(types => ({ types, intent })));
+  (intent === 'current' ? [memory, types, card] : [types, memory, card]).map(types => ({ types, intent })));
 
 function scheduleWarmup(work, ms) {
   const timer = new AbortController();

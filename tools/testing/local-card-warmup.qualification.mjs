@@ -34,7 +34,8 @@ export function installPauseReadRecorder(mock) {
 }
 
 // The recorded trace also lets a shallow checkout verify the behavior.
-export function assertCardWarmupBaseline({ beforeTick, afterTick, actions, requests }) {
+export function assertCardWarmupBaseline({ beforeTick, afterTick, actions, requests },
+  currentTypes = ['memory', 'memory,card', 'card']) {
   assert.deepEqual(beforeTick, { actions: [], delays: [5, 25] });
   const firstTick = [
     'sweep-state',
@@ -46,7 +47,7 @@ export function assertCardWarmupBaseline({ beforeTick, afterTick, actions, reque
     'pause',
     'store-vector',
     'snapshot:card',
-    ...['current', 'history'].flatMap(intent => ['memory,card', 'memory', 'card'].flatMap(types => {
+    ...['current', 'history'].flatMap(intent => (intent === 'current' ? currentTypes : ['memory,card', 'memory', 'card']).flatMap(types => {
       const selection = intent + ':' + types;
       return ['observe:' + selection, 'lexical:' + selection, 'observe:' + selection];
     })),
@@ -70,6 +71,11 @@ export async function compareCardWarmup(run, open, database, copy) {
   // also checks the card generation. Subsequent reads use only the owner row.
   assert.deepEqual(firstPauseReads, [joinedPauseTables, owner, owner, owner]);
   assert.deepEqual(nextPauseReads, [owner]);
-  if (before) assert.deepEqual({ ...after, firstPauseReads: baseFirstPauseReads, nextPauseReads: [owner] }, before);
+  if (before) {
+    assertCardWarmupBaseline(before, ['memory,card', 'memory', 'card']);
+    assert.deepEqual(before.firstPauseReads, baseFirstPauseReads);
+    assert.deepEqual(before.nextPauseReads, [owner]);
+    assert.deepEqual(after.requests, before.requests);
+  }
   assertCardWarmupBaseline(after);
 }

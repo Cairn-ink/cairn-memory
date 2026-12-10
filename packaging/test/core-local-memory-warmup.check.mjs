@@ -129,11 +129,12 @@ async function publish(storage, timer, size) {
   assert.equal((await observe(storage, memory)).ready, false, 'the projection starts unpublished');
   timer.advance(1_500);
   for (let step = 0; step < 60; step++) {
-    if ((await observe(storage, memory)).ready) break;
+    const { ready, cardPending } = await observe(storage, mixed);
+    if (ready && !cardPending) break;
     if (!timer.pending) break;
     await timer.step();
   }
-  for (const selection of [mixed, memory]) {
+  for (const selection of [memory, mixed]) {
     const projection = await observe(storage, selection);
     assert.equal(projection.byType.memory?.indexed, size, 'background published ' + selection.types.join(','));
     assert.equal(projection.cardPending, undefined);
@@ -183,6 +184,7 @@ test('a keyless host publishes both current memory projections before a search',
   const timer = scheduler();
   await withHost(t, database, timer, undefined, async ({ storage }) => {
     await publish(storage, timer, count);
+    assert.ok(timer.scheduled.includes(100), 'bounded warm-up reschedules after a 100 ms write gap');
   });
 });
 
