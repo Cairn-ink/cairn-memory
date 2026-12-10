@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { copyFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { before } from 'node:test';
 import { activeStore, seed } from '../../tools/testing/local-linked-card-fetch.qualification.mjs';
-import { readLocalWire } from '../../tools/testing/local-session-default.qualification.mjs';
+import { assertOffWireParity } from '../../tools/testing/local-session-default.qualification.mjs';
 import { createTestWorkspace } from '../../tools/testing/workspace.mjs';
 import { buildCoreLocalCandidate } from '../build-core-local.mjs';
 import { installCandidate, withStdio } from './fixtures/local-host-wire-replay.mjs';
@@ -46,10 +47,11 @@ test('default session through the installed CLI', async t => {
 
 test('off wire equality with the previous no-flag host', async t => {
   const directory = createTestWorkspace(t, { prefix: 'lh-' });
-  const database = join(directory.path, 'db');
-  await prepare(database);
-  const baseline = readLocalWire(direct.bin, args(database), directory.path, input, { previousDefault: true });
-  assert.equal(readLocalWire(direct.bin, args(database, 'off'), directory.path, input), baseline);
+  const control = join(directory.path, 'db');
+  const off = join(directory.path, 'off.db');
+  await prepare(control);
+  copyFileSync(control, off);
+  assertOffWireParity(direct.bin, args(off, 'off'), args(control), directory.path, input);
 });
 
 test('daemon identity separates off and coalesces both session spellings', { skip: process.platform !== 'linux' }, async t => {

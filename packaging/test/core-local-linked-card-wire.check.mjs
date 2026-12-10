@@ -68,7 +68,14 @@ async function seed(root, database, n) {
 
 async function serve(root, database, mode, wire, signed) {
   const { openLocalService, serveStdio } = await import(installedModule(root, 'host'));
-  const options = { owner, database, contextReadLinkedCards: mode };
+  let warmup;
+  const options = {
+    owner, database, contextReadLinkedCards: mode,
+    warmSchedule(work) {
+      warmup = work;
+      return () => { warmup = undefined; };
+    },
+  };
   const runtime = await openLocalService(options);
   // Keep the installed continuation handles on the wire and also record the
   // exact signed values they represent from the installed service.
@@ -82,6 +89,12 @@ async function serve(root, database, mode, wire, signed) {
   }
   const output = { write(line) { appendFileSync(wire, line); process.stdout.write(line); } };
   try {
+    // Finish startup lexical preparation before accepting any wire requests.
+    const work = warmup;
+    assert.equal(typeof work, 'function', 'startup warm-up was scheduled');
+    warmup = undefined;
+    await work();
+    assert.equal(warmup, undefined, 'startup warm-up finished for the fixture');
     await serveStdio(process.stdin, output, options, { shared: { runtime, async authorize() {} } });
   } finally {
     await runtime.close();
