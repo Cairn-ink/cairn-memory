@@ -73,7 +73,7 @@ function deleteConflicts(db, scope, id) {
 export function createRelationStores(port, index, visibility) {
   const access = placementPort(port);
 
-  /** @type {SupersessionStore} */
+  /** @type {SupersessionStore & Required<Pick<SupersessionStore, "restore">>} */
   const supersession = {
     record(tx, callerScope, edge, receiptIds, nowMs) {
       return access(tx, callerScope, write, (db, scope) => {
@@ -96,6 +96,24 @@ export function createRelationStores(port, index, visibility) {
         const { changes } = db.prepare(`UPDATE cairn_memories SET historical = 1, revision = revision + 1, updated_at_us = ?
           WHERE ${LIVE_SCOPE} AND id = ?`).run(updatedAtUs, ...scopeKey(scope), id);
         if (changes || removed) index.markDirty(db, tx);
+      });
+    },
+    restore(tx, callerScope, id, expectedRevision, nowMs) {
+      return access(tx, callerScope, write, (db, scope) => {
+        validateId(id);
+        const { updatedAtUs } = writeTime(nowMs);
+        if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) invalidInput();
+        const keys = scopeKey(scope);
+        const row = db.prepare(`SELECT historical, revision FROM cairn_memories WHERE ${LIVE_SCOPE} AND id = ?`)
+          .get(...keys, id);
+        if (!row) return { outcome: "not_found" };
+        if (row.revision !== expectedRevision) return { outcome: "conflict" };
+        if (!row.historical) return { outcome: "unchanged", revision: expectedRevision };
+        db.prepare(`DELETE FROM cairn_supersessions WHERE ${exactScope} AND previous_id = ?`).run(...keys, id);
+        db.prepare(`UPDATE cairn_memories SET historical = 0, revision = revision + 1, updated_at_us = ?
+          WHERE ${LIVE_SCOPE} AND id = ?`).run(updatedAtUs, ...keys, id);
+        index.markDirty(db, tx);
+        return { outcome: "restored", revision: expectedRevision + 1 };
       });
     },
     async read(tx, callerScope, id) {

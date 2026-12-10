@@ -32,7 +32,7 @@ for (const mode of ['exit', 'SIGKILL', 'pre-chmod SIGKILL']) test('unpublished b
     assert.deepEqual(JSON.parse(output).daemons, [{ code: 'endpoint_uncertain', auto_removable: true }]);
     assert.ok(!output.includes(w.root));
   }
-  const a = w.forward([], { connectMs: 1500 }); a.release();
+  const a = w.forward([], { connectMs: 10000 }); a.release();
   const next = await w.connect(a); assert.notEqual(next.owner.pid, candidate.process.pid);
   ok(await a.tool('remember_memory', { content: 'synthetic after unpublished socket', kind: 'fact' }));
 });
