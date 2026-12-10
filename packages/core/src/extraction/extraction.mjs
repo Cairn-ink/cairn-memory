@@ -1,4 +1,4 @@
-import { EXTRACT_MEMORIES_PROMPT } from './generated/extract-memories-prompt.mjs';
+import { EXTRACT_MEMORIES_DOCUMENT_PROMPT, EXTRACT_MEMORIES_PROMPT } from './generated/extract-memories-prompt.mjs';
 import { validateQuantities } from '../ledger/quantities.mjs';
 import { withQuantityExtraction } from './quantity-spec.mjs';
 import { redactSecrets } from './redact.mjs';
@@ -19,7 +19,8 @@ const extractSchema = schemaObject({ items: array(schemaObject({
 
 /** Project the host's eligible messages in their supplied order. */
 export function plainExtractionSpec(messages, options = {}) {
-  const input = { messages: messages.map(({ role, content }, index) => ({ index, role, content })) };
+  const input = { messages: messages.map(({ role, content, document }, index) =>
+    document === true ? { index, role, content, document } : { index, role, content }) };
   const projected = input.messages;
   if (projected.length > 24) throw new Error('invalid_openai_request');
   for (let position = 0; position < projected.length; position++) {
@@ -31,9 +32,10 @@ export function plainExtractionSpec(messages, options = {}) {
   const userCount = projected.filter(message => message.role === 'user').length;
   schema.properties.items.maxItems = projected.length ? Math.max(5, Math.min(20, userCount)) : 0;
   if (projected.length) schema.properties.items.items.properties.sourceIndices.items.maximum = projected.length - 1;
-  const request = options.quantities === true
-    ? withQuantityExtraction(EXTRACT_MEMORIES_PROMPT, schema)
-    : { system: EXTRACT_MEMORIES_PROMPT, schema };
+  const system = projected.some(message => message.document === true)
+    ? EXTRACT_MEMORIES_DOCUMENT_PROMPT
+    : EXTRACT_MEMORIES_PROMPT;
+  const request = options.quantities === true ? withQuantityExtraction(system, schema) : { system, schema };
   return { system: request.system, input, schema: request.schema };
 }
 
@@ -68,7 +70,7 @@ function boundedText(value, max) {
   return clean;
 }
 
-/** Validate the whole batch before the host binds source indices to receipts. */
+/** Validate the retained items before the host binds source indices to receipts. */
 export function validatePlainCandidates(output, policy) {
   return validateCandidates(output, policy, ['items']);
 }
@@ -91,7 +93,8 @@ function validateCandidates(output, { sourceCount, itemLimit }, allowed) {
   let reason = 'invalid_extraction_output_shape';
   try {
     object(output, allowed);
-    return denseArray(output.items, 0, itemLimit).map((item) => {
+    const items = denseArray(output.items, 0, Infinity);
+    return (items.length > itemLimit ? items.slice(0, itemLimit) : items).map((item) => {
       reason = 'invalid_extraction_item_shape';
       object(item, ['content', 'kind', 'confidence', 'sourceIndices']);
       if (Object.hasOwn(item, 'procedural') &&

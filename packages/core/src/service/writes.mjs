@@ -13,7 +13,7 @@ import { entry, entryError, scopeOf, correctRequestDecision, factReference, host
 import { pauseResult } from "./pause.mjs";
 import { runWriteWithLockRetry } from "./write-lock-retry.mjs";
 
-/** @import {ClockAndHash, DuplicateQuery, InsertRow, ItemRef, MemoryRow, PassageFingerprint, Receipt, RetainedDigester, SaveOptions, Scope, SourceRef, SuppressionStore, Tx, WritePolicy} from "../ports/index.d.ts" */
+/** @import {ClockAndHash, DuplicateQuery, InsertRow, ItemRef, MemoryRow, PassageFingerprint, Receipt, RetainedDigester, Revision, SaveOptions, Scope, SourceRef, SupersessionStore, SuppressionStore, Tx, VisibilityFence, WritePolicy} from "../ports/index.d.ts" */
 /** @import {FingerprintKey} from "../privacy/fingerprint.mjs" */
 /** @import {IdentityFact, TextDigest, TextFact, WindowFact} from "../suppression-fact.mjs" */
 
@@ -22,9 +22,30 @@ const sourceKinds = /** @type {const} */ (["capture", "mcp", "web", "import", "p
 const HALF_WINDOW_MS = 30 * 60 * 1_000;
 const invalid = () => /** @type {const} */ ({ status: "invalid" });
 
+class RestoreVisibilityRefusal extends Error {
+  /** @param {number | undefined} indexRevision */
+  constructor(indexRevision) {
+    super("Restored memory failed the visibility check");
+    this.indexRevision = indexRevision;
+  }
+}
+
 /** @param {number | undefined} indexRevision */
 function reportedIndex(indexRevision) {
   return indexRevision === undefined ? {} : { indexRevision };
+}
+
+/**
+ * @param {NonNullable<SupersessionStore["restore"]>} restore
+ * @param {VisibilityFence} fence @param {Tx} tx @param {Scope} scope
+ * @param {string} id @param {Revision} revision @param {number} nowMs
+ */
+export async function restoreVisible(restore, fence, tx, scope, id, revision, nowMs) {
+  const result = await restore(tx, scope, id, revision, nowMs);
+  if (result.outcome !== "restored") return result;
+  const { owner, namespace } = scope;
+  const refs = await fence.assertVisible(tx, { owner, namespaces: [namespace] }, [{ type: "memory", id, namespace }]);
+  return refs.some(ref => ref.type === "memory" && ref.id === id && ref.namespace === namespace) ? result : null;
 }
 
 /** @param {import("../ports/host.d.ts").ExplicitWriteReceipt | undefined} receipt
@@ -330,7 +351,7 @@ export async function fullWriteWithholds(suppressions, tx, scope, source, batch)
 }
 
 /** @param {import("./entry.mjs").HookedDeps} deps
- * @returns {Pick<import("../ports/host.d.ts").MemoryService, "save" | "correct">}
+ * @returns {Pick<import("../ports/host.d.ts").MemoryService, "save" | "correct" | "restore">}
  */
 export function writeMethods(deps) {
   const { storage, gate, clock, embedder, config, hooks } = deps;
@@ -734,5 +755,50 @@ export function writeMethods(deps) {
       const item = await deliver(scope, id, result.revision, key);
       return item ? { status: result.status, item, ...index } : { status: "not_found", ...index };
     }),
+
+    restore: entry(async (input, inputId, inputRevision, inputSource) => {
+      let scope, id, expectedRevision;
+      try {
+        scope = scopeOf(input);
+        id = identifier(inputId);
+        expectedRevision = revision(inputRevision);
+        sourceOf(inputSource);
+      } catch {
+        return invalid();
+      }
+      const { supersession } = storage;
+      if (typeof supersession?.restore !== "function") throw new CoreError("capability_unavailable");
+      const restore = supersession.restore.bind(supersession);
+      const { owner, namespace } = scope;
+      const initialState = await uow.run(owner, { readOnly: true, pauseLock: true }, async tx =>
+        pauseResult(await pause.get(tx, owner)));
+      const result = await runWriteWithLockRetry(uow, owner, async tx => {
+        const state = pauseResult(await pause.get(tx, owner));
+        if (initialState.paused || state.paused || state.generation !== initialState.generation) return paused(tx);
+        const index = reportedIndex(await memories.indexRevision?.(tx));
+        const refs = await fence.assertVisible(tx, { owner, namespaces: [namespace] },
+          [{ type: "memory", id, namespace }], "read");
+        if (!refs.some(ref => ref.type === "memory" && ref.id === id && ref.namespace === namespace)) {
+          return /** @type {const} */ ({ status: "not_found", ...index });
+        }
+        const row = await scopedRow(memories, scope, id, tx);
+        if (row === null) return /** @type {const} */ ({ status: "not_found", ...index });
+        if (row.revision !== expectedRevision) return /** @type {const} */ ({ status: "conflict", ...index });
+        if (!row.historical) return /** @type {const} */ ({ status: "unchanged", revision: row.revision, ...index });
+        const written = await restoreVisible(restore, fence, tx, scope, id, expectedRevision, clock.nowMs());
+        if (written === null) throw new RestoreVisibilityRefusal(index.indexRevision);
+        if (!("revision" in written)) return { status: written.outcome, ...index };
+        return { status: written.outcome, revision: written.revision, ...(written.outcome === "restored"
+          ? reportedIndex(await memories.committedIndexRevision?.(tx)) : index) };
+      }).catch(error => {
+        if (!(error instanceof RestoreVisibilityRefusal)) throw error;
+        return /** @type {const} */ ({ status: "not_found", ...reportedIndex(error.indexRevision) });
+      });
+      const { status, indexRevision } = result;
+      const index = reportedIndex(indexRevision);
+      if (!("revision" in result)) return { status: result.status, ...index };
+      const item = await deliver(scope, id, result.revision, null);
+      return item ? { status, item, ...index } : { status: "not_found", ...index };
+    }, invalid),
   };
 }
