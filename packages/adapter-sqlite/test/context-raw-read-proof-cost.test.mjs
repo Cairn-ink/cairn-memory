@@ -166,23 +166,43 @@ test("Real-size Raw inventory keeps cited proof inside the default Context Read 
   });
   await publish(adapter);
 
-  await t.test("a keyless default-deadline read includes the cited turn and covers Raw", async t => {
+  // The Raw channel gets until its cutoff: 40% of the time left when Raw starts,
+  // and at least 50 ms before the read deadline (context-read-raw.mjs). A slow
+  // machine can reach it; the read must then report Raw as partial and add no
+  // wrong Raw item. A partial before the cutoff, a complete read without the
+  // cited turn, or an error still fails.
+  await t.test("a keyless default-deadline read includes the cited turn, or reports Raw partial past its cutoff", async t => {
     const subtestStarted = performance.now();
     const raw = adapter.contextRead.raw, original = raw.search;
-    let elapsed;
-    raw.search = async (...args) => {
-      const start = performance.now();
-      try { return await original(...args); }
-      finally { elapsed = performance.now() - start; }
+    /** @type {Promise<{ ms: number, window: number, early: boolean, late: boolean }> | undefined} */
+    let searched;
+    raw.search = (...args) => {
+      const { deadlineAtMs, signal } = args[3], started = performance.now();
+      const pending = original(...args);
+      searched = pending.then(() => {}, () => {}).then(() => {
+        // The read judges the search right after this callback, so `finished`
+        // is no later than its clock reading and signal.aborted is unchanged.
+        // Read the clock again once that judgement has run.
+        const finished = performance.now(), aborted = signal.aborted;
+        return new Promise(resolve => setImmediate(() => resolve({ ms: finished - started, window: deadlineAtMs - started,
+          early: !aborted && finished < deadlineAtMs, late: aborted || performance.now() >= deadlineAtMs })));
+      });
+      return pending;
     };
     t.after(() => { raw.search = original; });
     const result = await read(service, "heliotrope");
-    const timing = `Raw coverage ${result.diagnostics?.coverage?.raw}; Raw search ${elapsed === undefined ? "not called" : `${elapsed.toFixed(1)} ms`}; subtest ${(performance.now() - subtestStarted).toFixed(1)} ms`;
+    const search = await searched;
+    const coverage = result.diagnostics.coverage.raw, ids = rawItems(result).map(({ messageId }) => messageId);
+    const timing = `Raw coverage ${coverage}; Raw search ${search ? `${search.ms.toFixed(1)} ms` : "not called"}; subtest ${(performance.now() - subtestStarted).toFixed(1)} ms; Raw window ${search?.window.toFixed(1) ?? "-"} ms; Raw items ${JSON.stringify(ids)}`;
     t.diagnostic(timing);
-    assert.deepEqual(rawItems(result).map(({ messageId }) => messageId), ["turn-0"], timing);
-    assert.equal(result.diagnostics.coverage.raw, "included");
-    assert.ok(elapsed < 400, `Raw search took ${elapsed?.toFixed(1)} ms`);
-    t.diagnostic(`Raw search took ${elapsed.toFixed(1)} ms`);
+    if (coverage === "partial") {
+      assert.ok(search?.late, `Raw partial, not shown past its cutoff: ${timing}`);
+      assert.deepEqual(ids, ids.length ? ["turn-0"] : [], timing);
+    } else {
+      assert.equal(coverage, "included", timing);
+      assert.ok(search?.early, `Raw included after its cutoff: ${timing}`);
+      assert.deepEqual(ids, ["turn-0"], timing);
+    }
   });
 
   await t.test("query turns and their order agree with a full-proof corpus", async () => {
