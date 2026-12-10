@@ -425,6 +425,14 @@ export async function withCodexInspectionEnvironment({ env = process.env, fallba
   }
   throw new CodexInspectionError('codex_tmpdir');
 }
+function launchOptionNames(transport) {
+  const env = transport.env, vars = transport.env_vars;
+  return [...new Set([
+    ...(env && typeof env === 'object' && !Array.isArray(env) ? Object.keys(env) : []),
+    ...(Array.isArray(vars) ? vars.filter(name => typeof name === 'string') : []),
+    ...(transport.cwd != null && String(transport.cwd).length > 0 ? ['cwd'] : []),
+  ])].sort();
+}
 export async function inspectCodexServers({ home = codexHome(), env = process.env, includeLaunchOptions = false, ...inspection } = {}) {
   const before = await snapshot(join(home, 'config.toml'));
   return withCodexInspectionEnvironment({ ...inspection, env }, async neutral => {
@@ -451,6 +459,8 @@ export async function inspectCodexServers({ home = codexHome(), env = process.en
           const value = entry.transport[key];
           return value != null && Object.keys(value).length > 0;
         }),
+        // Names only: env keys, env_vars entries and cwd. Values are never kept.
+        environmentKeys: launchOptionNames(entry.transport),
         enabled: entry.enabled,
       }),
     }));

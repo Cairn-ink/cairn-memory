@@ -650,7 +650,7 @@ for (const purge of [false, true]) {
     const before = await storedCard();
     assert.equal(before[0].hidden_reason, "forget");
     assert.equal(before[0].tombstoned, purge);
-    assert.deepEqual(await topicTitles(f, topic), { members: title, list: title, catalog: title });
+    assert.deepEqual(await topicTitles(f, topic), { members: null, list: null, catalog: null });
 
     assert.equal((await undo(f.service, "first")).cardsDeleted, 0);
     assert.deepEqual(await storedCard(), before);

@@ -5,17 +5,18 @@ import { segmentText } from "../capture/segments.mjs";
 import { detach, identifier, isWellFormedText, validateDenseArray, validateObject } from "../capture/validate.mjs";
 import { CoreError, isErrorCode } from "../errors.mjs";
 import { plainExtractionSpec, validatePlainCandidates } from "../extraction/extraction.mjs";
-import { decideWrite } from "../memory-policy/index.mjs";
 import { fingerprintMemoryPassages } from "../privacy/fingerprint.mjs";
 import { hasLegacyPassageDigest, legacyPassageMatcher } from "../privacy/legacy-passages.mjs";
 import { redactCore } from "../privacy/redact.mjs";
-import { cleanContent, normalizeForHash, prepareCoreText, maskMemoryText, prepareMemoryText } from "../privacy/text.mjs";
+import { cleanContent, normalizeForHash, prepareCoreText } from "../privacy/text.mjs";
 import { passageWithholding, requiresLegacyMacDomain, withholdsAnyPassage } from "../privacy/withholds.mjs";
 import { RAW_MESSAGE_MAX_UNITS } from "../routing/card.mjs";
+import { classifyDocumentMessage, isExplicitSaveRequest } from "../routing/decision.mjs";
 import { captureDocumentSteps } from "./capture-documents.mjs";
 import { entry, entryError, scopeOf, isHostWriteHookFailure, writeHookResult } from "./entry.mjs";
 import { pauseResult } from "./pause.mjs";
-import { prepareMaskedWrite, validWriteEmbedding } from "./writes.mjs";
+import { captureLockRetry } from "./write-lock-retry.mjs";
+import { prepareWriteText, validWriteEmbedding } from "./writes.mjs";
 
 /** @import {CaptureKey, CaptureMessage, FinishItem, FinishResult, RetainedDigester, Tx} from "../ports/index.d.ts" */
 /** @import {CallOptions, Scope} from "../ports/common.d.ts" */
@@ -25,6 +26,7 @@ import { prepareMaskedWrite, validWriteEmbedding } from "./writes.mjs";
 /** @typedef {Awaited<ReturnType<import("../ports/privacy.d.ts").FingerprintKeyProvider["userKey"]>>} FingerprintKey */
 /** @typedef {import("./index.d.mts").MemoryServiceDeps} Deps */
 /** @typedef {ReturnType<typeof prepareMessage>} CaptureSource */
+/** @typedef {CaptureMessage & {document?: true}} ExtractionMessage */
 
 // Engine core/capture.mjs:144 gives a plain capture a 125-second admission lease.
 const DEFAULT_LEASE_MS = 125_000;
@@ -98,15 +100,8 @@ export function captureTextWithholding(passages, scope, { failClosed = true } = 
  * @param {readonly RetainedDigester[] | undefined} digesters
  */
 async function retainedSourceEvidence(sources, key, digesters) {
-  return digesters?.length ? Promise.all(sources.map(source => sourceFingerprints(source, key, digesters))) : null;
-}
-
-/** @param {CaptureSource} source @param {FingerprintKey | null} key @param {readonly RetainedDigester[]} [digesters] */
-async function sourceFingerprints({ message, originalContent }, key, digesters) {
-  const masked = maskMemoryText(message.content);
-  const original = await fingerprintMemoryPassages(originalContent, message.content, key, undefined, digesters);
-  if (masked === message.content) return original;
-  return [...original, ...await fingerprintMemoryPassages(masked, masked, key, undefined, digesters)];
+  return digesters?.length ? Promise.all(sources.map(({ message, originalContent }) =>
+    fingerprintMemoryPassages(originalContent, message.content, key, undefined, digesters))) : null;
 }
 
 /**
@@ -123,15 +118,13 @@ async function filterScopedCaptureSources(scope, sources, positions, passages, p
   if (!matches) return positions;
   const textFacts = preparedEvidence && passages.map(({ fact }) => fact);
   const allowed = await Promise.all(positions.map(async index => {
-    const source = sources[index];
-    const { message, originalContent } = source;
-    const masked = maskMemoryText(message.content);
+    const { message, originalContent } = sources[index];
     if (preparedEvidence && textFacts) {
-      if (legacyWithholds?.(originalContent) || (masked !== message.content && legacyWithholds?.(masked))) return false;
+      if (legacyWithholds?.(originalContent)) return false;
       const retained = preparedEvidence[index];
       let evidence = retained;
       if (refreshKey) {
-        const current = await sourceFingerprints(source, refreshKey);
+        const current = await fingerprintMemoryPassages(originalContent, message.content, refreshKey);
         // Spelling order is independent of the key. Reuse the retained evidence for each spelling.
         evidence = current.map((passage, position) => {
           const { digests, retainedShingles } = retained[position];
@@ -142,8 +135,7 @@ async function filterScopedCaptureSources(scope, sources, positions, passages, p
       return !withholdsAnyPassage(evidence, textFacts);
     }
     return !legacyKeyUnavailable && (!message.content ||
-      (!await matches(originalContent, message.content, refreshKey ?? preparedKey) &&
-        (masked === message.content || !await matches(masked, masked, refreshKey ?? preparedKey))));
+      !await matches(originalContent, message.content, refreshKey ?? preparedKey));
   }));
   return positions.filter((_, index) => allowed[index]);
 }
@@ -157,13 +149,39 @@ function checkCaptureAbort(signal, deadline) {
 /** @param {AbortSignal | undefined} caller @param {CaptureDeadline} deadline */
 function captureTransport(caller, deadline) {
   checkCaptureAbort(caller, deadline);
-  const timeout = AbortSignal.timeout(deadline.remainingMs());
+  const timeout = deadline.transportTimeout();
   const signal = caller ? AbortSignal.any([caller, timeout]) : timeout;
   function check() {
     if (timeout.aborted && signal.reason === timeout.reason) throw new CoreError("model_timeout");
     checkCaptureAbort(caller, deadline);
   }
   return { signal, check };
+}
+
+/** @param {unknown} signal */
+function deriveCaptureSignal(signal) {
+  // Follow the original cancellation capability without reading properties from the caller's object.
+  try { return signal === undefined ? undefined : AbortSignal.any([/** @type {AbortSignal} */ (signal)]); }
+  catch { throw new CoreError("invalid_input"); }
+}
+
+// The local runtime's capability audit has no DOMException global. Take the intrinsic name
+// getter from a reason the runtime creates itself. It throws for anything but a DOMException.
+const abortReasonName = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(AbortSignal.abort().reason), "name")?.get;
+
+/**
+ * A host time limit (the reason `AbortSignal.timeout` sets) leaves the capture open for another run.
+ * Any other abort reason, or a reason with its own `name`, closes it.
+ * @param {AbortSignal | undefined} signal
+ */
+function reachedTimeLimit(signal) {
+  try {
+    const reason = signal?.reason;
+    return typeof reason === "object" && reason !== null && abortReasonName !== undefined &&
+      Reflect.apply(abortReasonName, reason, []) === "TimeoutError" && !Object.hasOwn(reason, "name");
+  } catch {
+    return false;
+  }
 }
 
 /** @template T @param {AbortSignal} signal @param {Promise<T>} pending */
@@ -180,9 +198,9 @@ async function untilAborted(signal, pending) {
 
 /** @typedef {{request: ModelRequest, sourceIndices: number[], policy: {sourceCount: number, itemLimit: number}}} ExtractionRequest */
 /**
- * @param {CaptureMessage[]} messages
+ * @param {ExtractionMessage[]} messages
  * @param {ModelPort} model
- * @param {(messages: CaptureMessage[]) => ReturnType<typeof plainExtractionSpec>} spec
+ * @param {(messages: ExtractionMessage[]) => ReturnType<typeof plainExtractionSpec>} spec
  */
 function planExtraction(messages, model, spec) {
   /** @param {ReturnType<typeof spec>} specification */
@@ -312,15 +330,29 @@ function hostedCandidates(raw, policy, diagnostics, validate) {
  * @param {ExtractionRequest[]} requests
  * @param {CallOptions["onDiagnostic"]} diagnostics
  * @param {NonNullable<ReturnType<typeof captureDocumentSteps>>["validateExtraction"]} validate
+ * @param {ExtractionMessage[]} [documentMessages]
  */
-function mergeExtraction(outputs, requests, diagnostics, validate) {
-  if (requests.length === 1) return hostedCandidates(outputs[0], requests[0].policy, diagnostics, validate);
+function mergeExtraction(outputs, requests, diagnostics, validate, documentMessages) {
+  /** @param {number} index */
+  function candidatesFor(index) {
+    const { policy, sourceIndices } = requests[index];
+    const candidates = hostedCandidates(outputs[index], policy, diagnostics, validate);
+    if (!documentMessages) return candidates;
+    return candidates.map(candidate => {
+      if ((candidate.kind !== "instruction" && candidate.kind !== "preference") ||
+          !candidate.sourceIndices.every(source => documentMessages[sourceIndices[source]].document === true)) return candidate;
+      emitDiagnostic(diagnostics, "extract", "core_validation", "document_instruction_as_context");
+      return { ...candidate, kind: /** @type {const} */ ("context") };
+    });
+  }
+
+  if (requests.length === 1) return candidatesFor(0);
   /** @type {Map<string, ReturnType<typeof hostedCandidates>[number]>} */
   const merged = new Map();
-  for (const [index, { policy, sourceIndices }] of requests.entries()) {
-    for (const candidate of hostedCandidates(outputs[index], policy, diagnostics, validate)) {
+  for (const [index, { sourceIndices }] of requests.entries()) {
+    for (const candidate of candidatesFor(index)) {
       const indices = candidate.sourceIndices.map(source => sourceIndices[source]);
-      const key = JSON.stringify([normalizeForHash(prepareCoreText(candidate.rawContent)), [...indices].sort((a, b) => a - b)]);
+      const key = JSON.stringify([normalizeForHash(candidate.content), [...indices].sort((a, b) => a - b)]);
       if (!merged.has(key)) merged.set(key, { ...candidate, sourceIndices: indices });
     }
   }
@@ -338,18 +370,17 @@ function mergeExtraction(outputs, requests, diagnostics, validate) {
 function prepareCaptureCandidates(candidates, messages, { client, sessionId }, fingerprintKey, clock, digesters) {
   return Promise.all(candidates.map(async candidate => {
     const { rawContent: raw, kind, confidence } = candidate;
-    const content = prepareMemoryText(candidate.content);
-    const historical = prepareCoreText(raw);
-    if (!content || historical === "[REDACTED]" || historical.length > 600) throw new CoreError("invalid_model_output");
-    const { query: { textHash, digests }, passages, before } =
-      await prepareMaskedWrite(raw, content, fingerprintKey, text => clock.sha256Hex(text), digesters);
+    const content = prepareCoreText(raw);
+    if (!content || content === "[REDACTED]" || content.length > 600) throw new CoreError("invalid_model_output");
+    const { query: { textHash, digests }, passages } =
+      await prepareWriteText(raw, content, fingerprintKey, text => clock.sha256Hex(text), digesters);
     const receipts = candidate.sourceIndices.map(index => {
       const { id: messageId, role, occurredAtMs } = messages[index];
       return { client, sessionId, messageId, role, occurredAtMs };
     });
     const times = receipts.map(receipt => receipt.occurredAtMs).filter(time => time !== null);
     const sourceTime = times.length ? { createdAtMs: Math.min(Math.max(0, ...times), clock.nowMs()) } : {};
-    return { item: { content, kind, confidence, textHash, ...(digests && { digests }), receipts, ...sourceTime }, raw, passages, before };
+    return { item: { content, kind, confidence, textHash, ...(digests && { digests }), receipts, ...sourceTime }, raw, passages };
   }));
 }
 
@@ -370,7 +401,7 @@ function filterCaptureCandidates(candidates, snapshot, scope, excludedSources) {
   }
   const legacyWithholds = legacyPassageMatcher(scope, facts);
   return candidates.filter(candidate => {
-    if (!legacyWithholds?.(candidate.raw) && !legacyWithholds?.(candidate.item.content) && !withholdsAnyPassage(candidate.passages, facts)) return true;
+    if (!legacyWithholds?.(candidate.raw) && !withholdsAnyPassage(candidate.passages, facts)) return true;
     for (const { messageId } of candidate.item.receipts) excludedSources.add(messageId);
     return false;
   });
@@ -404,8 +435,13 @@ async function embedCaptureCandidates(prepared, owner, { storage, gate, embedder
     await gate.assertOpen(owner, "dispatch");
     check();
     let current;
-    try { current = await untilAborted(signal, refresh(batch)); }
-    finally { check(); }
+    try { current = await refresh(batch); }
+    catch (error) {
+      // An abort while the refresh waited for its lock keeps the lock retry's answer.
+      if (entryError(error).code !== "model_cancelled") check();
+      throw error;
+    }
+    check();
     if (current === null) return /** @type {const} */ ({ status: "paused" });
     if ("status" in current) return current;
     if (!current.texts.length) continue;
@@ -416,11 +452,11 @@ async function embedCaptureCandidates(prepared, owner, { storage, gate, embedder
       check();
     }
     for (let index = 0; index < current.survivors.length; index++) {
-      const { item, raw, passages, before } = current.survivors[index];
+      const { item, raw, passages } = current.survivors[index];
       const vector = Array.isArray(vectors) && vectors.length <= current.survivors.length ? vectors[index] : undefined;
       const embedding = validWriteEmbedding(vector, dimensions) ? { model, vector } : null;
       if (storage.capabilities.embeddingRequiredOnInsert && embedding === null) throw new CoreError("embedding_failed");
-      embedded.push({ item: { ...item, embedding }, raw, passages, before });
+      embedded.push({ item: { ...item, embedding }, raw, passages });
     }
   }
   return embedded;
@@ -443,8 +479,10 @@ export function captureMethods(deps) {
   const sourceWriteKey = (tx, passages) =>
     capabilities.fingerprintKey && passages.length && keys.userKeyForWrite ? keys.userKeyForWrite(tx) : null;
   return {
-    enqueueCapture: entry(async (inputScope, input) => {
+    enqueueCapture: entry(async (inputScope, input, options) => {
       const scope = scopeOf(inputScope);
+      const signal = options?.signal;
+      checkCaptureAbort(signal);
       const admit = capture?.admit;
       if (captureUnavailable || typeof admit !== "function") throw new CoreError("capability_unavailable");
       const { client: inputClient, sessionId: inputSession, eventId: inputEvent, messages } =
@@ -463,8 +501,9 @@ export function captureMethods(deps) {
       const preparedKey = capabilities.fingerprintKey && !keys.userKeyForWrite ? await keys.userKey(scope.owner) : null;
       const digesters = await keys?.retainedDigesters?.(scope.owner);
       const preparedEvidence = await retainedSourceEvidence(incoming, preparedKey, digesters);
+      const run = captureLockRetry(uow, scope.owner, clock, signal);
       /** @type {(digest: string) => ReturnType<import("../ports/host.d.ts").MemoryService["enqueueCapture"]>} */
-      const runAdmission = digest => uow.run(scope.owner, { pauseLock: true }, async tx => {
+      const runAdmission = digest => run({ pauseLock: true }, async tx => {
         if (pauseResult(await pause.get(tx, scope.owner)).paused) return { status: "paused" };
         const session = { client, sessionId };
         const { blockedSession, passages } = await suppressions.snapshot(tx, scope, session);
@@ -485,6 +524,7 @@ export function captureMethods(deps) {
         const allowed = new Set(await filterScopedCaptureSources(scope, incoming, [...new Set(positions)], passages, preparedKey,
           preparedEvidence, await sourceWriteKey(tx, passages)));
         const admitted = prepared.map((message, index) => allowed.has(index) ? message : { ...message, content: "" });
+        checkCaptureAbort(signal);
         const { status } = await admit.call(capture, tx, key, admitted);
         switch (status) {
           case "duplicate": case "processing": case "rawReplay":
@@ -515,6 +555,11 @@ export function captureMethods(deps) {
           throw retryError;
         }
       }
+    }, undefined, ([scope, payload, options]) => {
+      const input = detach(/** @type {const} */ ([scope, payload]), "invalid_input");
+      const fields = options === undefined ? undefined : validateObject(options, ["signal"]);
+      const signal = fields && Object.hasOwn(fields, "signal") ? fields.signal : undefined;
+      return [...input, fields && { signal: deriveCaptureSignal(signal) }];
     }),
     captureStatus: entry(async (inputScope, inputEvent, options) => {
       const scope = scopeOf(inputScope);
@@ -541,6 +586,8 @@ export function captureMethods(deps) {
     }),
     runCapture: entry(async (inputScope, input, options) => {
       const scope = scopeOf(inputScope);
+      const signal = options?.signal;
+      checkCaptureAbort(signal);
       const document = options?.document === true;
       const filterCaptureSources = filterScopedCaptureSources.bind(null, scope);
       const { owner } = scope;
@@ -561,6 +608,7 @@ export function captureMethods(deps) {
       }
       const readLedgerStatus = readStatus.bind(capture);
       const lock = { pauseLock: true };
+      const run = captureLockRetry(uow, owner, clock, signal);
       /** @param {Tx} tx */
       const readAdmission = tx => load.call(capture, tx, { scope, client, sessionId, eventId });
       /** @param {Tx} tx */
@@ -575,7 +623,7 @@ export function captureMethods(deps) {
         }
         return positions;
       };
-      const preflight = await uow.run(owner, lock, readPause);
+      const preflight = await run(lock, readPause);
       if (preflight.paused) return { status: "paused" };
 
       // Status has no FinishResult. A later invocation can obtain it by rawReplay.
@@ -590,7 +638,7 @@ export function captureMethods(deps) {
 
       let claimed;
       try {
-        claimed = await uow.run(owner, lock, async tx => {
+        claimed = await run(lock, async tx => {
           if ((await readPause(tx)).paused) return /** @type {const} */ ({ status: "paused" });
           const admission = await readAdmission(tx);
           if (admission === null) return /** @type {const} */ ({ status: "failed", code: "not_found" });
@@ -599,6 +647,7 @@ export function captureMethods(deps) {
               key.client !== client || key.sessionId !== sessionId || key.eventId !== eventId) {
             return /** @type {const} */ ({ status: "failed", code: "internal_error" });
           }
+          checkCaptureAbort(signal);
           const claim = await capture.claim(tx, key, messages, { leaseMs: config.leaseMs ?? DEFAULT_LEASE_MS });
           switch (claim.status) {
             case "rawReplay":
@@ -661,24 +710,28 @@ export function captureMethods(deps) {
         return state.paused || state.generation !== preflight.generation;
       }
 
-      async function assertSendGeneration() {
+      /** @param {CaptureDeadline} [deadline] */
+      async function assertSendGeneration(deadline) {
         // Releasing the pause lock before the transport gate leaves a window for a pause
         // and resume between this committed read and the gate's open check.
-        if (await uow.run(owner, lock, pauseChanged)) throw new CoreError("capture_paused");
+        if (await run(lock, pauseChanged, { deadline })) throw new CoreError("capture_paused");
       }
 
-      /** @template T @param {(tx: Tx) => Promise<T>} work @param {boolean} [abandonOnPause] */
-      function runAtGeneration(work, abandonOnPause = true) {
-        return uow.run(owner, lock, async tx => {
+      /** @template T @param {(tx: Tx) => Promise<T>} work @param {CaptureDeadline} [deadline]
+       * @param {boolean} [abandonOnPause] */
+      function runAtGeneration(work, deadline, abandonOnPause = true) {
+        return run(lock, async tx => {
           if (!await pauseChanged(tx)) return work(tx);
+          checkCaptureAbort(signal);
           if (abandonOnPause) await capture.abandon(tx, token, { code: "capture_paused", retryable: false });
           return null;
-        });
+        }, { deadline });
       }
 
       /** @param {Tx} tx */
       async function abandonKeyMismatch(tx) {
-        await capture.abandon(tx, token, { code: "fingerprint_key_mismatch", retryable: true });
+        // A new run would start without the sources this run withheld; see the abandon after a failure.
+        await capture.abandon(tx, token, { code: "fingerprint_key_mismatch", retryable: excludedSources.size === 0 });
         return /** @type {const} */ ({ status: "failed", code: "fingerprint_key_mismatch" });
       }
 
@@ -755,11 +808,12 @@ export function captureMethods(deps) {
       let finishRaw;
       try {
         if (positions.length === 0) {
-          const result = await runAtGeneration(hooks ? async tx => {
+          const result = await runAtGeneration(async tx => {
+            checkCaptureAbort(signal);
             const finished = await finish(tx, []);
-            await finishHook(tx, finished, []);
+            if (hooks) await finishHook(tx, finished, []);
             return finished;
-          } : tx => finish(tx, []));
+          });
           return result === null ? { status: "paused" } : { status: "done", result: completedResult(result) };
         }
 
@@ -782,7 +836,7 @@ export function captureMethods(deps) {
           const deadline = checkDeadline ? createCaptureDeadline(config.deadlines?.extract ?? DEFAULT_EXTRACT_MS, clock)
             : undefined;
           return runAtGeneration(async tx => {
-            checkCaptureAbort(options?.signal, deadline);
+            checkCaptureAbort(signal, deadline);
             const stillCurrent = await unchangedPositions(tx, positions);
             await capture.assertEligible(tx, key, stillCurrent);
             const sourcePassages = await readSourcePassages(tx, stillCurrent);
@@ -796,17 +850,18 @@ export function captureMethods(deps) {
             }
             const allowedPositions = await filterCaptureSources(sources, stillCurrent, sourcePassages,
               null, sourceEvidence, currentSourceKey);
-            if (!checkDeadline) checkCaptureAbort(options?.signal);
+            checkCaptureAbort(signal);
             const result = await finish(tx, []);
             const rawMessages = allowedPositions.map(position => admittedMessages[position])
               .filter(({ id }) => !excludedSources.has(id));
             if (rawMessages.length && await archive.archiveAllowed(tx, key) === true) {
               await archive.archive(tx, key, rawMessages);
             }
-            if (!checkDeadline) checkCaptureAbort(options?.signal);
+            // The fallback after a failed extraction rolls back when the host aborts while it archives.
+            if (!checkDeadline) checkCaptureAbort(signal);
             if (hooks) await finishHook(tx, result, allowedPositions);
             return { status: "done", result };
-          }, checkDeadline);
+          }, deadline, checkDeadline);
         };
         /** @param {Tx} tx @param {number[]} requestedPositions */
         async function screenSourcePositions(tx, requestedPositions) {
@@ -824,19 +879,23 @@ export function captureMethods(deps) {
           filterSources: (positions, passages, writeKey) =>
             filterCaptureSources(sources, positions, passages, null, sourceEvidence, writeKey),
           abandonKeyMismatch, readEligible, runAtGeneration, finish, finishHook: hooks ? finishHook : undefined, assertSendGeneration,
-          generation: preflight.generation, signal: options?.signal, writtenCards });
-        /** @type {{requests: ExtractionRequest[], messages: CaptureMessage[]} | undefined} */
+          generation: preflight.generation, signal, writtenCards, run });
+        /** @type {{requests: ExtractionRequest[], messages: ExtractionMessage[]} | undefined} */
         let extraction;
         for (;;) {
           const dispatch = await runAtGeneration(async tx => {
             const allowed = await screenSourcePositions(tx, positions);
             if (allowed === null) return abandonKeyMismatch(tx);
             if (!allowed.length) {
+              checkCaptureAbort(signal);
               const result = await finish(tx, []);
               if (hooks) await finishHook(tx, result, []);
               return { result };
             }
-            if (extraction && allowed.length === positions.length) return capture.beginDispatch(tx, token);
+            if (extraction && allowed.length === positions.length) {
+              checkCaptureAbort(signal);
+              return capture.beginDispatch(tx, token);
+            }
             return { allowed };
           });
           if (dispatch === null) return { status: "paused" };
@@ -860,12 +919,20 @@ export function captureMethods(deps) {
             return completed === null ? { status: "paused" } : completed;
           }
           if (model === null) throw new CoreError("capability_unavailable");
-          const messages = positions.map(position => admittedMessages[position]);
+          const messages = positions.map(position => {
+            const message = admittedMessages[position];
+            if (document) return { ...message, document: /** @type {const} */ (true) };
+            if (message.role !== "user") return message;
+            const { reason } = classifyDocumentMessage(message);
+            if ((reason === "long_any" || reason?.startsWith("structured:")) && !isExplicitSaveRequest(message)) {
+              return { ...message, document: /** @type {const} */ (true) };
+            }
+            return message;
+          });
           extraction = { messages, requests: planExtraction(messages, model, documents?.extractionSpec ?? plainExtractionSpec) };
         }
         if (!extraction || model === null) throw new CoreError("internal_error");
         const { requests, messages } = extraction;
-        const signal = options?.signal;
         const deadline = createCaptureDeadline(config.deadlines?.extract ?? DEFAULT_EXTRACT_MS, clock);
         await gate.assertOpen(owner, "pre-send");
         const transport = captureTransport(signal, deadline);
@@ -874,21 +941,25 @@ export function captureMethods(deps) {
           signal: transport.signal,
           onDiagnostic: diagnostics && (event => emitDiagnostic(diagnostics, event.stage, event.layer, event.reason)),
         };
-        await assertSendGeneration();
+        await assertSendGeneration(deadline);
         async function refreshExtraction() {
           transport.check();
           try {
-            await untilAborted(transport.signal, uow.run(owner, lock, async tx => {
+            await run(lock, async tx => {
               if (await pauseChanged(tx)) throw new CoreError("capture_paused");
               const allowed = await screenSourcePositions(tx, positions);
               if (allowed?.length !== positions.length) throw new CoreError("ingest_inputs_changed");
-            }));
+            }, { deadline });
           } catch (error) {
-            transport.check();
             const failure = entryError(error);
+            // An abort while the refresh waited for its lock keeps the lock retry's answer.
+            if (failure.code !== "model_cancelled") transport.check();
             if (failure.code === "suppressed") throw new CoreError("ingest_inputs_changed");
             throw failure;
           }
+          // The refresh no longer races the transport. A timer or host abort that arrived while it
+          // waited or ran ends the send here; an untouched transport needs no clock read.
+          if (transport.signal.aborted) transport.check();
         }
         await refreshExtraction();
         await gate.assertOpen(owner, "dispatch");
@@ -925,7 +996,8 @@ export function captureMethods(deps) {
           if (pending.length) await gate.assertOpen(owner, "post-send");
         }
         transport.check();
-        const candidates = mergeExtraction(outputs, requests, diagnostics, documents?.validateExtraction);
+        const candidates = mergeExtraction(outputs, requests, diagnostics, documents?.validateExtraction,
+          document ? messages : undefined);
         const fingerprintKey = candidates.length ? await keys.userKey(owner) : null;
         const prepared = await prepareCaptureCandidates(candidates, messages, key, fingerprintKey, clock, digesters);
         supplemental?.trackQuantities(candidates, prepared);
@@ -948,13 +1020,13 @@ export function captureMethods(deps) {
             item.receipts.every(({ messageId }) => eligibleIds.has(messageId)));
           return { stillEligible, survivors, texts: survivors.map(({ item }) => normalizeForHash(item.content)) };
         }
-        const preEmbed = await runAtGeneration(tx => screenEmbedding(tx, prepared, positions));
+        const preEmbed = await runAtGeneration(tx => screenEmbedding(tx, prepared, positions), deadline);
         if (preEmbed === null) return { status: "paused" };
         if ("status" in preEmbed) return preEmbed;
         const embedded = await embedCaptureCandidates(preEmbed.survivors, owner, deps, deadline, signal, batch => {
           const sources = new Set(batch.flatMap(({ item }) => item.receipts.map(receipt => receipt.messageId)));
           const batchPositions = preEmbed.stillEligible.filter(position => sources.has(admittedMessages[position].id));
-          return runAtGeneration(tx => screenEmbedding(tx, batch, batchPositions));
+          return runAtGeneration(tx => screenEmbedding(tx, batch, batchPositions), deadline);
         });
         if ("status" in embedded) return embedded;
         if (supplemental) {
@@ -977,20 +1049,6 @@ export function captureMethods(deps) {
             if (writeKey?.id !== fingerprintKey?.id) return abandonKeyMismatch(tx);
           }
           const allowedCandidates = filterCaptureCandidates(embedded, snapshot, scope, excludedSources);
-          const source = /** @type {const} */ ({ kind: "capture", client, sessionId });
-          // Finish checks the masked query. Historical matches are used only for denial.
-          const originals = allowedCandidates.flatMap(candidate => candidate.before ? [{ candidate, query: candidate.before }] : []);
-          const denied = new Set();
-          if (originals.length) {
-            const policy = await storage.memories.readWritePolicy(tx, scope,
-              originals.map(({ query }) => query), source, "full");
-            if (policy.blockedSession) throw new CoreError("suppressed");
-            for (const [position, { candidate }] of originals.entries()) {
-              if (decideWrite(policy, position).status !== "suppressed") continue;
-              denied.add(candidate);
-              for (const { messageId } of candidate.item.receipts) excludedSources.add(messageId);
-            }
-          }
 
           // Source checks need the same unprojected text facts as admission.
           const sourcePassages = await readSourcePassages(tx, stillCurrent);
@@ -1004,8 +1062,8 @@ export function captureMethods(deps) {
           // Every allowed position passed sourceUnchanged, so its admitted copy equals the stored content.
           const allowedMessages = allowedPositions.map(position => admittedMessages[position]);
           const allowedIds = new Set(allowedMessages.map(({ id }) => id));
-          const items = allowedCandidates.filter(candidate => !denied.has(candidate) &&
-            candidate.item.receipts.every(({ messageId }) => allowedIds.has(messageId))).map(({ item }) => item);
+          const items = allowedCandidates.map(({ item }) => item).filter(({ receipts }) =>
+            receipts.every(({ messageId }) => allowedIds.has(messageId)));
           checkCaptureAbort(signal, deadline);
           const result = await finish(tx, items);
           const rawMessages = allowedMessages.filter(({ id }) => !excludedSources.has(id));
@@ -1015,7 +1073,7 @@ export function captureMethods(deps) {
           } else if (!archive && supplemental) await supplemental.finishDocuments(tx, rawMessages, items, result);
           if (hooks) await finishHook(tx, result, allowedPositions);
           return /** @type {const} */ ({ status: "done", result, withheld: prepared.length - items.length });
-        });
+        }, deadline);
         if (completed === null) return { status: "paused" };
         if (completed.status === "failed") return completed;
         for (let i = 0; i < completed.withheld; i++) emitDiagnostic(diagnostics, "extract", "core_finish", "candidate_withheld");
@@ -1025,31 +1083,48 @@ export function captureMethods(deps) {
         let failure = entryError(error);
         let hookFailure = isHostWriteHookFailure(error);
         if (failure.code === "commit_outcome_unknown") return resolveUnknownCommit();
-        if (config.rawCapture?.onModelFailure === true && RAW_FALLBACK_FAILURE_CODES.has(failure.code) &&
-            !options?.signal?.aborted) {
-          try {
-            const completed = await finishRaw?.(positions, false);
-            if (completed?.status === "done") return { ...completed, result: completedResult(completed.result), code: failure.code };
-          } catch (fallbackError) {
-            const fallback = entryError(fallbackError);
-            if (fallback.code === "commit_outcome_unknown") return resolveUnknownCommit();
-            if (isHostWriteHookFailure(fallbackError)) {
-              failure = fallback;
-              hookFailure = true;
+        // A Raw fallback skipped or stopped by the host's time limit, or failed by a transient error,
+        // leaves the capture open for another run. The capture still reports its original failure.
+        let fallbackRetryable = false;
+        let fallbackTerminal = false;
+        // Without a Raw archive the fallback cannot run, so the original failure stands.
+        if (config.rawCapture?.onModelFailure === true && archive !== undefined && RAW_FALLBACK_FAILURE_CODES.has(failure.code)) {
+          if (signal?.aborted) fallbackRetryable = reachedTimeLimit(signal);
+          else {
+            try {
+              const completed = await finishRaw?.(positions, false);
+              if (completed?.status === "done") return { ...completed, result: completedResult(completed.result), code: failure.code };
+            } catch (fallbackError) {
+              const fallback = entryError(fallbackError);
+              if (fallback.code === "commit_outcome_unknown") return resolveUnknownCommit();
+              if (isHostWriteHookFailure(fallbackError)) {
+                failure = fallback;
+                hookFailure = true;
+              } else {
+                fallbackRetryable = fallback.kind === "retryable" ||
+                  (fallback.code === "model_cancelled" && reachedTimeLimit(signal));
+                // A fallback refused by an error that will not pass closes the capture even when the
+                // original failure was transient.
+                fallbackTerminal = !fallbackRetryable;
+              }
+              // Other fallback failures abandon with the original capture failure.
             }
-            // Other fallback failures abandon with the original capture failure.
           }
         }
         let paused = failure.kind === "paused";
+        // A new run starts without the sources this run withheld because a candidate matched forgotten text,
+        // and its Raw fallback could archive them. A capture that withheld such a source closes instead.
+        const retryable = excludedSources.size === 0 && !fallbackTerminal && (failure.kind === "retryable" ||
+          (failure.code === "extraction_failed" && retryableExtraction) ||
+          (failure.code === "model_cancelled" && reachedTimeLimit(signal)) || fallbackRetryable);
         try {
-          await uow.run(owner, lock, async tx => {
+          await run(lock, async tx => {
             if (!hookFailure) paused = await pauseChanged(tx) || paused;
             await capture.abandon(tx, token, paused ? { code: "capture_paused", retryable: false }
-              : { code: failure.code, retryable: failure.kind === "retryable" ||
-                  (failure.code === "extraction_failed" && retryableExtraction) });
-          });
+              : { code: failure.code, retryable });
+          }, { cleanup: true });
         } catch (cleanupError) {
-          if (!hookFailure && entryError(cleanupError).code === "commit_outcome_unknown") return resolveUnknownCommit();
+          if (!hookFailure && !signal?.aborted && entryError(cleanupError).code === "commit_outcome_unknown") return resolveUnknownCommit();
           // A stale or failed cleanup must not replace the original outcome or release a successor.
         }
         return paused ? { status: "paused" } : { status: "failed", code: failure.code };
@@ -1063,11 +1138,7 @@ export function captureMethods(deps) {
       const signal = Object.hasOwn(fields, "signal") ? fields.signal : undefined;
       const document = Object.hasOwn(fields, "document") ? fields.document : undefined;
       if (document !== undefined && typeof document !== "boolean") throw new CoreError("invalid_input");
-      try {
-        return [...input, {
-          signal: signal === undefined ? undefined : AbortSignal.any([/** @type {AbortSignal} */ (signal)]), document,
-        }];
-      } catch { throw new CoreError("invalid_input"); }
+      return [...input, { signal: deriveCaptureSignal(signal), document }];
     }),
   };
 }

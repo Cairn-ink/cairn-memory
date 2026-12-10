@@ -184,7 +184,7 @@ test("a 12,000-unit source extracts concurrently from every segment and merges a
   assert.equal(result.status, "done");
   assert.equal(result.code, undefined);
   assert.deepEqual(f.requests.map(({ input }) => input.messages), [0, 1].map(index =>
-    [{ index: 0, role: source.role, content: section(index, 6000) }]));
+    [{ index: 0, role: source.role, content: section(index, 6000), document: true }]));
   const tokens = f.requests.map(request => count(frame(request)));
   assert.ok(tokens.every(size => size <= MODEL_INPUT_TOKENS));
   t.diagnostic(`${f.requests.length} extract requests at ${tokens.join(", ")} tokens`);
@@ -208,7 +208,7 @@ test("packed requests reserve framing and merge equal source sets regardless of 
     : [fact(shared.toUpperCase())] }) });
   assert.equal((await f.capture(messages)).status, "done");
   assert.deepEqual(f.requests.map(({ input }) => input.messages), [messages.slice(0, 2), messages.slice(2)].map(batch =>
-    batch.map(({ role, content }, index) => ({ role, content, index }))));
+    batch.map(({ role, content }, index) => ({ role, content, index, ...(role === "user" && { document: true }) }))));
   assert.ok(f.requests.every(request => count(frame(request)) <= MODEL_INPUT_TOKENS - 1024));
   assert.deepEqual(f.embedded, [shared.toLowerCase(), shared.toLowerCase()]);
   const [saved] = await f.memories();
@@ -228,7 +228,7 @@ test("packing and splitting honor the provider's stricter check on the complete 
     if (!accepted) rejected.push(lengths);
     return accepted;
   }
-  const f = fixture({ fits, call(request) {
+  const f = fixture({ countTokens: text => count(text) - 560, fits, call(request) {
     if (!fits("extract", request)) throw new CoreError("context_budget_exceeded");
     return { items: [] };
   } });

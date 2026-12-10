@@ -238,6 +238,7 @@ test("every Postgres TopicStore method rejects a non-null namespace", migrationD
     pending: [{ limit: 5 }],
     pendingCards: [{ limit: 5 }],
     catalog: [firstPage],
+    regroupSnapshot: [],
     list: [firstPage],
     members: ["topic", firstPage],
     forMemory: ["memory"],
@@ -245,6 +246,7 @@ test("every Postgres TopicStore method rejects a non-null namespace", migrationD
     forCard: ["card"],
   };
   const writes = {
+    applyRegroup: [0, { mode: "full", islands: [] }],
     applyPlacement: [
       { indexRevision: 0, memoryRevisions: [{ memoryId: "memory", revision: 1 }] },
       { items: [{ memoryId: "memory", parentIds: [] }] },

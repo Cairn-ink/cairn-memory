@@ -31,7 +31,7 @@ test("a later capture of a March move cannot retire the November move", async ()
       assert.equal(stage, "reconcile");
       assert.deepEqual(request.input.candidates.map(({ content }) => content), [judgedAgainst]);
       return { transitions: [{ replacementIndex: 0, predecessorIndex: 0, evidenceIndices: [0],
-        statementKind: "lasting_single_value", changeStated: "stated", relation: "supersedes",
+        statementKind: "lasting_single_value", changeStated: "stated", predecessorRemainder: "none", relation: "supersedes",
         valueChange: "changed", adoption: "explicit" }] };
     } },
     tokens: { countTokens },

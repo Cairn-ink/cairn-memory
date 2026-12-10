@@ -1,7 +1,7 @@
-import { EXTRACT_MEMORIES_PROMPT } from './generated/extract-memories-prompt.mjs';
+import { EXTRACT_MEMORIES_DOCUMENT_PROMPT, EXTRACT_MEMORIES_PROMPT } from './generated/extract-memories-prompt.mjs';
 import { validateQuantities } from '../ledger/quantities.mjs';
 import { withQuantityExtraction } from './quantity-spec.mjs';
-import { prepareExtractionText } from './redact.mjs';
+import { redactSecrets } from './redact.mjs';
 
 export { EXTRACT_MEMORIES_PROMPT };
 
@@ -19,7 +19,8 @@ const extractSchema = schemaObject({ items: array(schemaObject({
 
 /** Project the host's eligible messages in their supplied order. */
 export function plainExtractionSpec(messages, options = {}) {
-  const input = { messages: messages.map(({ role, content }, index) => ({ index, role, content })) };
+  const input = { messages: messages.map(({ role, content, document }, index) =>
+    document === true ? { index, role, content, document } : { index, role, content }) };
   const projected = input.messages;
   if (projected.length > 24) throw new Error('invalid_openai_request');
   for (let position = 0; position < projected.length; position++) {
@@ -31,9 +32,10 @@ export function plainExtractionSpec(messages, options = {}) {
   const userCount = projected.filter(message => message.role === 'user').length;
   schema.properties.items.maxItems = projected.length ? Math.max(5, Math.min(20, userCount)) : 0;
   if (projected.length) schema.properties.items.items.properties.sourceIndices.items.maximum = projected.length - 1;
-  const request = options.quantities === true
-    ? withQuantityExtraction(EXTRACT_MEMORIES_PROMPT, schema)
-    : { system: EXTRACT_MEMORIES_PROMPT, schema };
+  const system = projected.some(message => message.document === true)
+    ? EXTRACT_MEMORIES_DOCUMENT_PROMPT
+    : EXTRACT_MEMORIES_PROMPT;
+  const request = options.quantities === true ? withQuantityExtraction(system, schema) : { system, schema };
   return { system: request.system, input, schema: request.schema };
 }
 
@@ -55,10 +57,16 @@ function denseArray(value, min, max) {
   return value;
 }
 
+function normalizeBoundedText(value, rawMax = 20_000) {
+  if (typeof value !== 'string' || value.length > rawMax) fail('invalid_text');
+  const clean = redactSecrets(value.normalize('NFKC')).replace(/\s+/gu, ' ').trim();
+  if (!clean || clean === '[REDACTED]' || clean.includes('\0')) fail('invalid_text');
+  return clean;
+}
+
 function boundedText(value, max) {
-  if (typeof value !== 'string' || value.length > 20_000) fail('invalid_text');
-  const clean = prepareExtractionText(value, max);
-  if (clean === null) fail('invalid_text');
+  const clean = normalizeBoundedText(value);
+  if (clean.length > max) fail('invalid_text');
   return clean;
 }
 

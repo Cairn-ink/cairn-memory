@@ -38,11 +38,12 @@ async function active(t, schema = 9) {
   const descriptor = await readDescriptor(f.root, { allowV2: true });
   const directory = join(f.root, '.cutover-' + descriptor.migration.cutover.id);
   const target = claude(f).args[2];
-  if (schema === 9) {
-    const db = new DatabaseSync(target);
-    try { db.exec('DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9'); }
-    finally { db.close(); }
-  }
+  const db = new DatabaseSync(target);
+  try {
+    db.exec('DROP TRIGGER cairn_retire_card_titles; DROP TABLE cairn_topic_title_card_provenance');
+    if (schema === 9) db.exec('DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9');
+    else db.exec('PRAGMA user_version = 10');
+  } finally { db.close(); }
   assert.equal(version(target), schema);
   const consent = join(directory, 'provider-consent.json');
   const consentV1 = JSON.stringify({ version: 1, owner: descriptor.ownerId, project: descriptor.projectId,
@@ -123,7 +124,7 @@ process.exitCode = await main(process.argv.slice(2), {
   const result = launch(f, runner, [...setup, '--client', 'claude', '--lang', 'en'],
     { env: { OPENAI_API_KEY: providerFixture }, preload: provider.preload });
   const output = result.stdout + result.stderr;
-  assert.doesNotMatch(output, /Detach and purge/u);
+  assert.doesNotMatch(output, /Detach and purge|memories are still on this computer/u);
   assert.equal(result.status, 0, output);
   assert.equal(result.stdout.split('\n').filter(line => line === 'AGREEMENT QUESTION').length, 1);
   assert.equal(readJSON(descriptorPath).migration.targetEngineId, expectedEngine);
@@ -161,7 +162,7 @@ test('keyless setup clears its own pre-intent fence without upgrading v9', suppo
   };
   syncBuiltinESMExports();
   try {
-    await assert.rejects(directUpgrade(fixture), { key: 'local_sqlite_v10_io', code: 2 });
+    await assert.rejects(directUpgrade(fixture), { key: 'local_sqlite_upgrade_io', code: 2 });
   } finally {
     fs.rename = rename;
     syncBuiltinESMExports();
@@ -182,7 +183,7 @@ for (const lang of ['en', 'zh']) {
     const provider = countPosts(f);
     await assert.rejects(withWriteObserver(({ path }) => {
       if (path === journal) throw new Error('synthetic interruption after journal publication');
-    }, () => directUpgrade(fixture)), { key: 'local_sqlite_v10_io', code: 2 });
+    }, () => directUpgrade(fixture)), { key: 'local_sqlite_upgrade_io', code: 2 });
     assert.equal(readJSON(journal).phase, 'intent');
     if (lang === 'zh') operator(f, uninstall);
     const result = launch(f, installer, [...setup, flag, '--lang', lang],
@@ -191,7 +192,7 @@ for (const lang of ['en', 'zh']) {
     assert.equal(result.stdout.split('\n').filter(line => line === reminder[lang]).length, 1, result.stdout);
     assert.equal(readJSON(journal).phase, 'complete');
     assert.equal(existsSync(fence), false);
-    assert.equal(version(target), 10);
+    assert.equal(version(target), 11);
     assert.equal(readFileSync(consent, 'utf8'), consentV1);
     provider.assertNone();
   });

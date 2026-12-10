@@ -17,10 +17,13 @@ kind of statement the candidate makes:
   holds over time and has exactly one value at a time, such as where they live,
   their job or role, their name, an exclusive preference (a favorite, or one
   choice over another), a standing habit, a setting, a chosen tool, a fixed
-  date or plan, or a relationship status. Liking, loving or being interested in
-  something is not single-valued, because the user can like many things at once;
+  date or plan, a relationship status, or whether an open task the user still
+  has to do is still open. The user can like many things at once, so liking,
+  loving or being interested in different things are separate collection members;
+  but whether the user still likes, enjoys, eats or does one particular thing
+  is a lasting property of that thing;
 - a dated record: an event, purchase, meal, measurement, activity, mood,
-  request or task from one occasion;
+  request, or a task already done on one occasion;
 - one member of a collection: one of several items that can coexist, such as
   objectives, documents, emails, list entries, interests or topics;
 - added detail: an elaboration, reason, example, opinion, follow-up, question,
@@ -32,8 +35,13 @@ contradicted. A newer dated record never retires an older one, even when the
 two values differ: two meals, two step counts or two purchases are both true
 records. Another collection member, a different document or added detail is
 compatible. A question or request followed by an answer, an understanding or a
-follow-up is compatible. A pending task and a finished task are separate
-records unless the evidence says that the same task is done.
+follow-up is compatible. An open task ends when the evidence says that the
+same task is done, cancelled, dropped or no longer needed; that states the
+change and supersedes the open task. A different task, or another occurrence
+of a repeating task, is compatible. An explicit withdrawal of one particular
+liking or habit, such as "used to love X", "no longer into X" or "doesn't eat X
+anymore", states the change and supersedes the earlier liking of that same X;
+liking another thing stays compatible.
 
 Supersedes also requires the evidence's own words to state the change: the
 user now has a different value instead of the old one, no longer has the old
@@ -48,6 +56,18 @@ it. Only evidence that states a further change to a different current value can
 supersede it. The evidence message is a stored memory, often written in the
 third person; treat it as the user's statement only as far as its words go.
 
+Retirement removes the whole candidate from current reads, so it is allowed
+only when nothing else in the candidate still holds. Report predecessorRemainder
+none when the evidence replaces or ends everything the candidate currently
+says, and other_content_holds when any other part of the candidate stays true,
+such as another member left on a list after one member is removed, another
+person, role, item or detail the candidate also records, or the edits and
+contents of a document after a statement that the work on that document, or
+all updates, is done. The candidate's own record of earlier values is not
+remaining content. A statement that work is done or complete can end an open
+task, but it never retires the edits, contents or deliverables that the
+candidate records.
+
 Use these relation values:
 - supersedes: a current user message explicitly adopts a different current value
   for the same lasting property, subject and scope, and states the change as
@@ -55,7 +75,8 @@ Use these relation values:
 - reaffirms: the evidence confirms the candidate's current value, even if it
   also describes a different historical value.
 - historical_context: the evidence describes history without adopting a change
-  to the candidate's current value.
+  to the candidate's current value. "Used to" or "no longer" about the
+  candidate's own current value states a change, not history.
 - compatible: the evidence can coexist with the candidate, including a distinct
   subject, property or scope, another dated record, another collection member or
   added detail; it does not replace the candidate.
@@ -85,15 +106,17 @@ For every transition, first report statementKind for the candidate's claim:
 lasting_single_value, dated_record, collection_member, added_detail or other,
 using the kinds above. Then report changeStated: stated only when the
 evidence's own words state the change as described above, otherwise not_stated.
-Choose the relation after both. A supersedes verdict MUST have statementKind
-lasting_single_value and changeStated stated. A contradicts verdict MUST have
-statementKind lasting_single_value.
+Then report predecessorRemainder as described above. Choose the relation after
+all three. A supersedes verdict MUST have statementKind lasting_single_value,
+changeStated stated and predecessorRemainder none. A contradicts verdict MUST
+have statementKind lasting_single_value.
 
 Return only {"transitions":[{"replacementIndex":0,"predecessorIndex":0,
 "evidenceIndices":[0],"statementKind":"lasting_single_value",
-"changeStated":"stated","relation":"supersedes","valueChange":"changed",
-"adoption":"explicit"}]}. Every entry requires all eight fields. Use at most five
-transitions and each predecessor at most once, including nonretiring verdicts.
+"changeStated":"stated","predecessorRemainder":"none","relation":"supersedes",
+"valueChange":"changed","adoption":"explicit"}]}. Every entry requires all nine
+fields. Use at most five transitions and each predecessor at most once,
+including nonretiring verdicts.
 All indices must refer to the supplied arrays. Each evidenceIndices array selects
 one to four unique message indices from that replacement item's sourceIndices.
 For supersedes it must include a current user message supporting the adopted

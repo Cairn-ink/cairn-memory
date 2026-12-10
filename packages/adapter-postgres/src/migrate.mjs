@@ -24,6 +24,18 @@ const CREATE_LEDGER = `CREATE TABLE IF NOT EXISTS core_schema_migrations (
 )`;
 const READ_LEDGER = "SELECT id FROM core_schema_migrations";
 const RECORD_MIGRATION = "INSERT INTO core_schema_migrations (id) VALUES ($1)";
+const ONLINE_LOCK_ATTEMPTS = 12;
+// Older servers still enforce the lock and statement budgets.
+const ONLINE_TIMEOUTS = `SET LOCAL lock_timeout = '150ms'; SET LOCAL statement_timeout = '2s';
+  SELECT pg_catalog.set_config('transaction_timeout', '3s', true)
+  WHERE pg_catalog.current_setting('transaction_timeout', true) IS NOT NULL`;
+
+/** @param {string} sql */
+function onlineMode(sql) {
+  const [header] = sql.split(/\r?\n/, 1);
+  if (header === "-- migrate: retry-lock") return "ddl";
+  if (header === "-- migrate: batches") return "batches";
+}
 
 // The index inherits the table's schema, which may differ from the session's current schema.
 const IDENTIFIER = /(?:"(?:[^"]|"")+"|[a-z_][a-z_0-9$]*)/.source;
@@ -261,6 +273,11 @@ async function applyTransactional(connection, { id, sql, adopt }) {
     throw error;
   }
 
+  await commitMigration(connection);
+}
+
+/** @param {Connection} connection */
+async function commitMigration(connection) {
   let command;
   try {
     command = (await connection.query("COMMIT"))?.command;
@@ -269,6 +286,44 @@ async function applyTransactional(connection, { id, sql, adopt }) {
   }
   if (command === "ROLLBACK") throw new CoreError("storage_error");
   if (command !== "COMMIT") throw new CoreError("commit_outcome_unknown");
+}
+
+/**
+ * Each batch commits its own SQL checkpoint. The last batch and ledger entry commit together.
+ * @param {Connection} connection
+ * @param {Extract<Migration, { concurrent: false }>} migration
+ * @param {"ddl" | "batches"} mode
+ */
+async function applyOnline(connection, { id, sql, adopt }, mode) {
+  if (adopt) throw new CoreError("invalid_input");
+  let done = false;
+  let attempts = 0;
+  while (!done) {
+    await connection.query("BEGIN");
+    let batchDone;
+    try {
+      await connection.query(mode === "batches" ? `${ONLINE_TIMEOUTS}; SET LOCAL enable_seqscan = off` : ONLINE_TIMEOUTS);
+      const result = await connection.query(sql);
+      if (mode === "batches" && (result.rows?.length !== 1 || typeof result.rows[0].done !== "boolean")) {
+        throw new CoreError("storage_error");
+      }
+      batchDone = mode === "ddl" || result.rows[0].done;
+      if (batchDone) await connection.query(RECORD_MIGRATION, [id]);
+    } catch (error) {
+      await connection.query("ROLLBACK");
+      if (toPostgresError(error).code !== "lock_timeout") throw error;
+      if (++attempts === ONLINE_LOCK_ATTEMPTS) {
+        const exhausted = new CoreError("lock_timeout");
+        exhausted.message = `Migration ${id} could not acquire its locks after ${attempts} attempts`;
+        throw exhausted;
+      }
+      await new Promise(resolve => setTimeout(resolve, Math.min(50 * 2 ** (attempts - 1), 1_000)));
+      continue;
+    }
+    await commitMigration(connection);
+    done = batchDone;
+    attempts = 0;
+  }
 }
 
 /** @param {Connection} connection @param {Extract<Migration, { concurrent: true }>} migration */
@@ -381,14 +436,18 @@ export async function applyMigrations(source, migrations, options = {}) {
       }
 
       for (const migration of ordered.slice(applied.size)) {
+        const mode = migration.concurrent ? undefined : onlineMode(migration.sql);
         try {
           if (migration.concurrent) {
             await applyConcurrent(connection, migration, concurrentStatementTimeoutMs);
+          } else if (mode) {
+            await applyOnline(connection, migration, mode);
           } else {
             await applyTransactional(connection, migration);
           }
         } catch (error) {
-          throw Object.assign(new CoreError(toPostgresError(error).code), { migrationId: migration.id });
+          const failure = toPostgresError(error);
+          throw Object.assign(mode ? failure : new CoreError(failure.code), { migrationId: migration.id });
         }
       }
       // A pool may return from destroy before PostgreSQL ends the session.
