@@ -1337,7 +1337,7 @@
     "integrations/client/raw/protocol.mjs": "b8bc52c7af71a945fc470188a51cd63b2904bea6898eec84b30805aefc98fb94",
     "integrations/client/source-time.mjs": "002acf215bd6b79b3e4ace3e9d181a89dbf8efc48093a6e980c8417df64b9401",
     "integrations/client/state-lock.mjs": "a7dbbf6c805fce74039a224f19e720d5740506c1fcd41129bea8ecb6a60c7c84",
-    "packages/adapter-sqlite/src/context-lexical.mjs": "e7d8405642021d26feaf89e2d46a34d4613492acad4a9362e98468c904d5422f",
+    "packages/adapter-sqlite/src/context-lexical.mjs": "13ac73849681baf7c9b630278e3ad6d4e58db9276d261c8a83628024374b3771",
     "packages/adapter-sqlite/src/context-read-state.mjs": "a3365a621f544791442bd6d8b02b8bff3289aaf3a3a65b93d387a23be0c2027e",
     "packages/adapter-sqlite/src/document-card-rows.mjs": "f723f990a4fdac8af850c84e067559ef6ffa1f66eafc8e899c05924d634864ba",
     "packages/adapter-sqlite/src/document-cards.mjs": "94560e0ed6d9fd6a6549352d04ccc49bf544c417b0b0f03af582ada33cf39006",
