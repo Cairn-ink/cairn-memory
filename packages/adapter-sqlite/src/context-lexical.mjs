@@ -44,9 +44,9 @@ function projectionKey({ owner, namespaces }, { types, intent }) {
   return sha256(JSON.stringify(["candidate-text-v1", "hr1-t1-v1", owner, namespaces, types, intent]));
 }
 
-/** @param {ContextReadSet} readSet @param {ContextReadSelection} selection */
-function cardProjectionKey({ owner, namespaces }, { intent }) {
-  return sha256(JSON.stringify(["document-card-text-v1", "hr1-t1-v1", owner, namespaces, intent]));
+/** @param {ContextReadSet} readSet @param {ContextReadSelection} selection @param {string | undefined} unicodeVersion */
+function cardProjectionKey({ owner, namespaces }, { intent }, unicodeVersion) {
+  return sha256(JSON.stringify(["document-card-text-v1", "hr1-t1-v1", unicodeVersion, owner, namespaces, intent]));
 }
 
 /** @param {Epochs} epochs @param {ContextReadSet} readSet @param {ContextReadSelection} selection */
@@ -245,8 +245,8 @@ export async function visibleSqliteCardRows(loadCards, tx, scope, candidates, st
 }
 
 /** @param {Port} port @param {SessionHasher} hashSession @param {string} storeKey @param {() => number} monotonicMs
- * @param {LoadCards} [loadCards] */
-export function createContextLexical(port, hashSession, storeKey, monotonicMs, loadCards) {
+ * @param {LoadCards} [loadCards] @param {string} [unicodeVersion] */
+export function createContextLexical(port, hashSession, storeKey, monotonicMs, loadCards, unicodeVersion = process.versions.unicode) {
   const secret = Buffer.from(storeKey, "hex");
   /** @param {string} term */
   const termKey = term => createHmac("sha256", secret).update("context-term-v1\0").update(term).digest("hex");
@@ -338,7 +338,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
   async function reconcileCards(tx, readSet, selection, stopped, bounded) {
     const metrics = maintenanceMetrics();
     if (!loadCards || stopped()) return { metrics, progressed: false };
-    const key = cardProjectionKey(readSet, selection);
+    const key = cardProjectionKey(readSet, selection, unicodeVersion);
     const textLimit = bounded ? MIXED_CARD_TEXT_UNITS : MAX_TEXT_UNITS;
     const state = await port(tx, readSet.owner, {}, db => {
       const captured = cardFence(db, readSet, contextEpochs(db, readSet)), prior = generation(db, key);
@@ -443,7 +443,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
       const memory = generation(db, projectionKey(readSet, selection));
       const memoryReady = published(memory, fence(epochs, readSet, selection));
       const cards = readsCards(selection);
-      const card = cards ? generation(db, cardProjectionKey(readSet, selection)) : undefined;
+      const card = cards ? generation(db, cardProjectionKey(readSet, selection, unicodeVersion)) : undefined;
       const capturedCardFence = cards ? cardFence(db, readSet, epochs) : null;
       const cardReady = capturedCardFence !== null && published(card, capturedCardFence);
       const cardPending = cards && !cardReady;
@@ -532,7 +532,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
       /** @param {MatchResult[]} rows */
       const resultRows = rows => rows.map(({ qualified: ref, score }) => ({ ref, score }));
       if (readsCards(selection)) {
-        const cardKey = cardProjectionKey(readSet, selection), card = generation(db, cardKey);
+        const cardKey = cardProjectionKey(readSet, selection, unicodeVersion), card = generation(db, cardKey);
         if (published(card, cardFence(db, readSet, epochs))) {
           const mixed = selection.types.includes("memory");
           const now = monotonicMs();

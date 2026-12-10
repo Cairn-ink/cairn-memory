@@ -168,6 +168,9 @@ function allowedAmbient(name, node, parents, path) {
   const member = parents.get(node);
   const use = parents.get(member);
   const property = dotMember(node, member);
+  if (path === adapterSource + 'context-lexical.mjs' && name === 'process') {
+    return property === 'versions' && dotMember(member, use) === 'unicode';
+  }
   if (path === providerCheck && name === 'process') {
     return property === 'env' && use.type === 'CallExpression' && use.callee.name === 'localModelKey' ||
       property === 'exitCode' && use.type === 'AssignmentExpression' && use.left === member && use.right.value === 1;

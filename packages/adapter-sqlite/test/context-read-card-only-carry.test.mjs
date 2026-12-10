@@ -4,6 +4,8 @@ import { assemblyClock, fixtureCount, formatAssembly } from "@cairn-ink/conforma
 import { buildDocumentCard } from "@cairn-ink/core/routing";
 import { createMemoryService } from "@cairn-ink/core/service";
 import { createSqliteAdapter } from "../src/adapter.mjs";
+import { createContextLexical } from "../src/context-lexical.mjs";
+import { contextEpochs } from "../src/context-read-state.mjs";
 import { receiptSourceDenier } from "../src/raw-purge.mjs";
 import { openStorage } from "../src/schema/open.mjs";
 import { scratch, sha256 } from "./storage-fixtures.mjs";
@@ -100,6 +102,55 @@ test("only the new card is re-indexed and the other cards are carried", async t 
   const carried = cardCount + 1 - reindexed;
   assert.deepEqual({ reindexed, carried, firstReadSidecarRows: first.trace.maintenance.sidecarRows },
     { reindexed: 1, carried: cardCount, firstReadSidecarRows: cardCount });
+});
+
+test("changing the Unicode version rebuilds the card projection without carrying cards", async t => {
+  const f = await fixture(t);
+  const original = authored("original", "A petrel nests near the cliff.");
+  const added = authored("weather", "Rain reaches the bay.");
+  const readSet = readSetFor(null);
+  const stopped = () => false;
+
+  async function readCards({ backend, storage, write }, unicodeVersion) {
+    const { port, sessionHashKey } = backend;
+    const index = createContextLexical(port, storage.hashSessionKey, sessionHashKey, () => 0,
+      storage.documentCards.visibilityInputs, unicodeVersion);
+    const { metrics } = await write(async tx => {
+      await port(tx, scope.owner, { write: true }, db =>
+        index.reconcile(db, readSet, search, contextEpochs(db, readSet), stopped));
+      return index.reconcileCards(tx, readSet, search, stopped, false);
+    });
+    return storage.uow.run(scope.owner, { readOnly: true }, async tx => {
+      const { ready, cardPending, byType } = await index.observeIndex(tx, readSet, search);
+      assert.equal(ready, true);
+      assert.equal(cardPending, undefined);
+      return { metrics, indexed: byType.card.indexed, result: await index.lexical(tx, readSet, search, search.query, 10, {}) };
+    });
+  }
+
+  await f.write(tx => f.put(tx, original));
+  const first = await readCards(f, "16.0");
+  assert.equal(first.indexed, 1);
+  assert.deepEqual(first.result.rows.map(({ ref }) => ref.id), [original.id]);
+  await f.write(tx => f.put(tx, added));
+
+  const switched = await readCards(f, "17.0");
+  assert.equal(switched.indexed, 2);
+  assert.equal(switched.metrics.transformed, 2, "a new Unicode version must re-index both cards");
+  assert.equal(switched.metrics.sidecarRows, 0);
+
+  const clean = await fixture(t);
+  await clean.write(async tx => {
+    await clean.put(tx, original);
+    await clean.put(tx, added);
+  });
+  assert.deepEqual(switched.result, (await readCards(clean, "17.0")).result);
+
+  const control = await readCards(f, "16.0");
+  assert.equal(control.indexed, 2);
+  assert.equal(control.metrics.transformed, 1);
+  assert.equal(control.metrics.sidecarRows, 1);
+  assert.deepEqual(control.result, switched.result);
 });
 
 test("edited card is re-indexed on the first card-only read and loses its removed term", async t => {
