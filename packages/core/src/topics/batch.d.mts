@@ -1,5 +1,5 @@
 import type { ErrorCode } from '../errors.mjs';
-import type { MemoryStore, Scope, TopicStore, UnitOfWork } from '../ports/index.d.ts';
+import type { MemoryStore, Scope, TopicMemoryGuard, TopicStore, UnitOfWork } from '../ports/index.d.ts';
 import type { ClassificationCatalog, ClassificationSnapshot, ClassifyPlacementOptions } from './classify.mjs';
 import type { PlacementProposal } from './proposal.mjs';
 
@@ -24,7 +24,14 @@ export type PlacePendingOptions = Omit<PlacePendingBatchOptions, 'classify'> &
 export type PlacePendingBatchResult =
   | { status: 'idle' }
   | ({ status: 'applied' } & Awaited<ReturnType<TopicStore['applyPlacement']>>)
-  | { status: 'failed'; error: { code: ErrorCode; retryable: boolean } };
+  | ({
+    status: 'failed';
+    error: { code: ErrorCode; retryable: boolean };
+    phase: 'snapshot' | 'pre_model' | 'model' | 'apply';
+  } & (
+    | { blame: 'batch'; memories: TopicMemoryGuard[]; receipt?: never }
+    | { blame?: 'none'; memories?: never; receipt?: true }
+  ));
 
 export function placePendingBatch(options: PlacePendingBatchOptions): Promise<PlacePendingBatchResult>;
 export function placePending(options: PlacePendingOptions): Promise<PlacePendingBatchResult>;

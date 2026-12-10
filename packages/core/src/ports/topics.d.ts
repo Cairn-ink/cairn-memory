@@ -146,9 +146,11 @@ export interface TopicStore {
   applyRegroup?(tx: Tx, scope: Scope, indexRevision: Revision, proposal: BoundTopicRegroupProposal): Promise<TopicRegroupCounts>;
   /** Records the original failure code at each memory's current revision, even if the index has moved.
    * The batch leaves items pending without a receipt when its freshness check or apply detects a moved index.
-   * Supplied guards identify the same memories and skip any changed revision or observed offer state. */
+   * Supplied guards identify the same memories and skip any changed revision or observed offer state.
+   * With guardsOnly, write using the supplied guards and the current row's revision and offer state only.
+   * Do not re-read source evidence or visibility. */
   markFailed(tx: Tx, scope: Scope, memoryIds: readonly string[], code: ErrorCode,
-    guards?: readonly TopicMemoryGuard[]): Promise<void>;
+    guards?: readonly TopicMemoryGuard[], options?: { guardsOnly?: boolean }): Promise<void>;
   /** Oldest unhidden, untombstoned cards in this exact scope with no outcome at their content hash.
    * All linked source memories must be current at their recorded revisions.
    * A stale card is not placed until it is re-routed.
@@ -172,9 +174,11 @@ export interface TopicStore {
     }>;
   /** Records the original code at each card's current hash using the same index-move and retry rules as markFailed.
    * Supplied guards identify the same cards and skip any changed hash or observed offer state.
-   * When the receipt check excludes a source, source_excluded takes precedence for the excluded card. */
+   * When the receipt check excludes a source, source_excluded takes precedence for the excluded card.
+   * With guardsOnly, write using the supplied guards and the current row's hash and offer state only.
+   * Do not re-read source evidence or visibility. */
   markCardsFailed(tx: Tx, scope: Scope, cardIds: readonly string[], code: ErrorCode,
-    guards?: readonly TopicCardPlacementGuard[]): Promise<void>;
+    guards?: readonly TopicCardPlacementGuard[], options?: { guardsOnly?: boolean }): Promise<void>;
   /** Returns memberships only while the card and its sources are visible at their recorded versions. */
   forCard(tx: Tx, scope: Scope, cardId: string): Promise<string[]>;
   /**
