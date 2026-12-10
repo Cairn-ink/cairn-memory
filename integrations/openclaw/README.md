@@ -7,7 +7,7 @@ openclaw plugins install -l ./integrations/openclaw
 openclaw cairn setup
 ```
 
-Setup defaults to `https://cairn.ink`. It accepts HTTPS origins, or HTTP on loopback for development. Enter the token at the hidden prompt. A noninteractive terminal fails without collecting a token. Setup checks `GET /api/cli-auth/v1/credential` before writing anything. Full-access credentials (`scopes: null`), extra or missing scopes, revoked credentials, invalid identifiers and expired credentials are refused. Create a token with exactly `memory:capture` and `memory:recall` at Cairn → Settings → Connections.
+Setup defaults to `https://cairn.ink`. It accepts HTTPS origins, or HTTP on loopback for development. Enter the token at the hidden prompt. A noninteractive terminal fails without collecting a token. Setup checks `GET /api/cli-auth/v1/credential` before writing anything. Full-access credentials (`scopes: null`), extra or missing scopes, revoked credentials, invalid identifiers and expired credentials are refused. Create a token with exactly `memory:capture` and `memory:recall` at Cairn → Settings → Tokens.
 
 After the token is accepted, setup asks:
 

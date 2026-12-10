@@ -281,7 +281,7 @@ def check_credential(endpoint, token):
         value = response.json()
         if isinstance(value, dict) and value.get("valid") is True and value.get("scopes", ()) is None:
             return None, ("Full-access tokens grant the whole account; Hermes needs only memory. "
-                          "Create a token at cairn.ink → Settings → Connections with memory only ticked.")
+                          "Create a token at cairn.ink → Settings → Tokens with memory only ticked.")
         scopes = value.get("scopes") if isinstance(value, dict) else None
         if (not isinstance(value, dict) or value.get("valid") is not True
                 or not isinstance(scopes, list) or len(scopes) != 2
@@ -374,7 +374,7 @@ def post_setup(provider, hermes_home, config):
         completed.append(("activation", None))
         print("Cairn activated. Start a new session.")
         if mode == "hosted":
-            print("Revoke the token by deleting it at cairn.ink → Settings → Connections.")
+            print("Revoke the token at cairn.ink → Settings → Tokens.")
     except (Exception, KeyboardInterrupt):
         # The in-memory activation may have changed even if its disk write failed.
         if previous_memory is missing:

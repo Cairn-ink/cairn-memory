@@ -136,7 +136,7 @@ export async function checkCredential(endpoint, token) {
     if (response.status !== 200) throw 0;
     const value = response.value;
     if (value?.valid === true && value.scopes === null) return { ok: false,
-      message: "Full-access tokens grant the whole account; Cairn needs only memory. Create a token at cairn.ink → Settings → Connections with memory only ticked. Nothing saved." };
+      message: "Full-access tokens grant the whole account; Cairn needs only memory. Create a token at cairn.ink → Settings → Tokens with memory only ticked. Nothing saved." };
     const expiry = value?.expires_at;
     if (!object(value) || value.valid !== true || !Array.isArray(value.scopes) || value.scopes.length !== 2 || !value.scopes.every((scope) => typeof scope === "string") ||
         [...value.scopes].sort().join(",") !== "memory:capture,memory:recall" ||
