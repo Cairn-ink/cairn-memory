@@ -25,6 +25,8 @@ import { scopedSuppression } from "./suppressions.mjs";
 /** @typedef {{ remaining: number, stopped: () => boolean }} PostingBudget */
 
 const MAX_ROWS = 1024;
+// Limit how many memory documents share a background commit.
+const BACKGROUND_MEMORY_ROWS = 64;
 const MAX_TEXT_UNITS = 2_000_000;
 // Bound the posting work left for a foreground mixed read and its commit.
 const MIXED_CARD_TEXT_UNITS = 64_000;
@@ -268,9 +270,9 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
   }
 
   /** @param {ReturnType<typeof documentWriter>} documents @param {Generation} state @param {Metrics} metrics
-   * @param {PostingBudget} [cardBudget] */
-  function sweep(documents, state, metrics, cardBudget) {
-    const budget = MAX_ROWS - metrics.canonicalRows - metrics.removed;
+   * @param {number} maxRows @param {PostingBudget} [cardBudget] */
+  function sweep(documents, state, metrics, maxRows, cardBudget) {
+    const budget = maxRows - metrics.canonicalRows - metrics.removed;
     const removed = documents.sweep(budget, cardBudget);
     const erased = Math.min(state.pendingRemovals, budget - removed);
     state.pendingRemovals -= erased;
@@ -280,8 +282,8 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
   }
 
   /** @param {Connection} db @param {ContextReadSet} readSet @param {ContextReadSelection} selection
-   * @param {Epochs} epochs @param {() => boolean} stopped */
-  function reconcile(db, readSet, selection, epochs, stopped) {
+   * @param {Epochs} epochs @param {() => boolean} stopped @param {boolean} background */
+  function reconcile(db, readSet, selection, epochs, stopped, background) {
     const metrics = maintenanceMetrics();
     const key = projectionKey(readSet, selection), captured = fence(epochs, readSet, selection);
     const prior = generation(db, key);
@@ -298,7 +300,8 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
     // streams when selected. Disabled Card streams have no rows to scan.
     const streams = readSet.namespaces.flatMap(namespace => selection.types.flatMap(type =>
       type === "card" ? CARD_STATES.map(() => null) : [{ namespace }]));
-    const budget = () => MAX_ROWS - metrics.canonicalRows - metrics.removed;
+    const maxRows = background ? BACKGROUND_MEMORY_ROWS : MAX_ROWS;
+    const budget = () => maxRows - metrics.canonicalRows - metrics.removed;
     const rows = db.prepare(`SELECT ${MEMORY_COLUMNS} FROM cairn_memories WHERE ${LIVE_SCOPE} AND id > ?
       ${selection.intent === "current" ? "AND historical = 0" : ""} ORDER BY id LIMIT ?`);
     while (state.phase < streams.length && budget() > 0 && !stopped()) {
@@ -327,7 +330,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
       state.phase++;
       state.last_id = "";
     }
-    if (state.phase === streams.length && !stopped()) sweep(documents, state, metrics);
+    if (state.phase === streams.length && !stopped()) sweep(documents, state, metrics, maxRows);
     saveGeneration(db, key, state);
     const progressed = state.phase !== phase || state.last_id !== lastId || state.published === 1 || metrics.removed > 0;
     return { metrics, progressed };
@@ -425,7 +428,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
     if (checkpoint || scanned) {
       await port(tx, readSet.owner, { write: true }, db => {
         beginCheckpoint(db);
-        if (scanned) sweep(documentWriter(db, key, state), state, metrics, budget);
+        if (scanned) sweep(documentWriter(db, key, state), state, metrics, MAX_ROWS, budget);
         saveGeneration(db, key, state);
       });
     }
