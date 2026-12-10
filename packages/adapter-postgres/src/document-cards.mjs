@@ -106,25 +106,25 @@ export async function deleteImportCards(query, owner, sessions, memoryIds) {
     THEN c.source_memories ELSE '[]'::jsonb END)`;
   const linked = `EXISTS (SELECT 1 FROM ${links} AS source WHERE source->>'id' = ANY($2::text[]))`;
   const removable = "NOT c.tombstoned AND c.hidden_reason IS DISTINCT FROM 'forget'";
-  const { rows } = await query(`SELECT c.id, c.origin, ${removable} AS removable,
+  const { rows } = await query(`SELECT c.id, c.origin, c.content_hash, ${removable} AS removable,
       ${card} AS source_match, ${linked} AS linked
     FROM document_cards c WHERE ${PERSONAL_CARD}
       AND (${card} OR ${linked} OR (c.origin = 'manual' AND EXISTS (
         SELECT 1 FROM ${AMENDMENTS} a WHERE ${AMENDMENT_PARENT} AND NOT a.purged AND (${amendment})
       ))) ORDER BY c.id COLLATE "C" FOR UPDATE OF c`, args);
-  // Placement records the union of live links across the batch on each new topic.
-  // A shared memory ID is enough to retire the whole title, even if the link is stale now.
-  if (rows.length) {
-    await query(`UPDATE topic_title_sources title_source SET memory_revision = 0
-      FROM topics t WHERE title_source.user_id = $1 AND t.user_id = $1
-        AND title_source.topic_id = t.id AND title_source.memory_revision <> 0
-        AND EXISTS (
-          SELECT 1 FROM document_cards c
-          CROSS JOIN LATERAL ${links} AS link
-          JOIN topic_title_sources shared ON shared.user_id = t.user_id AND shared.topic_id = t.id
-            AND shared.memory_id = link->>'id'
-          WHERE ${PERSONAL_CARD} AND c.id = ANY($2::text[]) AND t.created_at >= c.created_at
-        )`, [owner, rows.map(({ id }) => id)]);
+  // Import undo also retires titles of retained cards whose amendments or links it removes.
+  const affected = rows.filter(row => row.removable).map(({ id, content_hash }) => ({ cardId: id, contentHash: content_hash }));
+  if (affected.length) {
+    await query(`WITH retired AS (
+      UPDATE topic_title_card_provenance p SET retired = true
+      WHERE p.user_id = $1 AND NOT p.retired AND EXISTS (
+        SELECT 1 FROM jsonb_array_elements($2::jsonb) AS source
+        WHERE p.card_sources @> jsonb_build_array(source)
+      ) RETURNING topic_id
+    )
+    UPDATE topic_title_sources s SET memory_revision = 0
+    FROM retired WHERE s.user_id = $1 AND s.topic_id = retired.topic_id AND s.memory_revision <> 0`,
+    [owner, JSON.stringify(affected)]);
   }
   const ids = rows.filter(row => row.removable && (row.source_match || (row.origin !== "manual" && row.linked)))
     .map(({ id }) => id);
@@ -531,18 +531,29 @@ export function createPostgresDocumentCardStore(options = {}) {
   /** @param {Query} query @param {string} owner @param {readonly string[]} ids
    * @param {Map<string, Links>} [sources] */
   async function readFileableCards(query, owner, ids, sources) {
-    const hashes = new Map();
-    if (!ids.length) return hashes;
-    const rows = await visibilityRows(query, owner, ids);
+    if (!ids.length) return new Map();
     const reader = visibility(query, { owner, namespace: null });
-    for (const [id, row] of rows) {
+    const { hashes, remaining } = await reader.simpleProofs(ids, sources);
+    if (!remaining.length) return hashes;
+    const rows = await visibilityRows(query, owner, remaining);
+    const cards = [...rows.values()].flatMap(row => {
       const card = !hidden(row) && readCard(row, owner);
-      if (!card) continue;
-      const input = await visibilityInput(reader, card, false);
-      if (input && !documentCardStaleness({ card, memoryStates: input.memoryStates }) &&
-          (await reader.check(input)).visible) {
-        hashes.set(id, card.contentHash);
-        if (sources) sources.set(id, card.sourceMemories.filter(({ id, revision }) => {
+      return card ? [card] : [];
+    });
+    await reader.prime(cards);
+    // Digest work can overlap after all evidence has been loaded on this connection.
+    for (let offset = 0; offset < cards.length; offset += 128) {
+      const batch = cards.slice(offset, offset + 128);
+      const reviewed = await Promise.all(batch.map(async card => {
+        const input = await visibilityInput(reader, card, false);
+        return input && !documentCardStaleness({ card, memoryStates: input.memoryStates }) &&
+          await reader.checkFileable(input) ? input : null;
+      }));
+      for (const [i, input] of reviewed.entries()) {
+        if (!input) continue;
+        const { id, contentHash, sourceMemories } = batch[i];
+        hashes.set(id, contentHash);
+        if (sources) sources.set(id, sourceMemories.filter(({ id, revision }) => {
           const memory = input.memoryStates?.get(id);
           return memory?.status === "visible" && memory.revision === revision;
         }));

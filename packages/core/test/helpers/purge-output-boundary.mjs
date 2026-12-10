@@ -76,7 +76,7 @@ export async function judgeBoundary(storage, relation, forgottenEndpoint, purge,
     returned++;
     return { transitions: [{
       replacementIndex: 0, predecessorIndex: 0, evidenceIndices: [0],
-      statementKind: "lasting_single_value", changeStated: relation === "supersedes" ? "stated" : "not_stated",
+      statementKind: "lasting_single_value", changeStated: relation === "supersedes" ? "stated" : "not_stated", predecessorRemainder: "none",
       relation, valueChange: "changed", adoption: "explicit",
     }] };
   } });

@@ -23,6 +23,7 @@ export const CAPABILITIES = Object.freeze([
   "sessionLineage", // session-level message-MAC lineage with keyed content proofs (hosted)
   "rawSpans", // RawSpanFact suppression facts (engine now; hosted after the cutover)
   "rawArchive", // raw conversation archive and raw search
+  "rawCorrections", // correction history and applied text for archived Raw
   "rawWindowHide", // window suppressions over raw
   "supersession", // supersession records and historical state
   "conflictEdges", // memory conflict edges
@@ -75,6 +76,7 @@ export function requireCapability(caps, name) {
 export const OPTIONAL_PORTS = Object.freeze({
   vector: "semanticRetrieval",
   raw: "rawArchive",
+  rawCorrections: "rawCorrections",
   staged: "stagedEvidence",
   placement: "placement",
   rationale: "rationaleEdges",
@@ -112,6 +114,7 @@ export function assertAdapterCapabilities(adapter) {
     if ((adapter[member] != null) !== (caps[flag] === true)) throw new CoreError("capability_unavailable");
   }
   if (caps.documentCardSearch === true && caps.documentCards !== true) throw new CoreError("capability_unavailable");
+  if (caps.rawCorrections === true && caps.rawArchive !== true) throw new CoreError("capability_unavailable");
   assertReadContractCapabilities(adapter);
   assertHostWriteHookCapability(caps, adapter.hostWriteHookPort);
 }
