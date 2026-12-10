@@ -27,10 +27,11 @@ function document(topic) {
 - On Friday, the ${topic} crew copies the map to a blue binder and returns the cabinet key.`;
 }
 
-export async function withInstalledMcp(f, work, { key, preload } = {}) {
+export async function withInstalledMcp(f, work, { key, preload, linkedCardMode } = {}) {
   const { command, args } = registration(f);
   assert.equal(command, process.execPath);
-  const child = spawn(command, [...(preload ? ['--import', preload] : []), ...args], {
+  const linkedCards = linkedCardMode === undefined ? [] : ['--context-read-linked-cards', linkedCardMode];
+  const child = spawn(command, [...(preload ? ['--import', preload] : []), ...args, ...linkedCards], {
     cwd: f.parent,
     env: { ...f.environment, ...(key && { OPENAI_API_KEY: key }) },
     stdio: ['pipe', 'pipe', 'ignore'],

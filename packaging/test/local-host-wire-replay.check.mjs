@@ -49,7 +49,7 @@ test('compact diagnostics expose both values of an invalid fence pair', async t 
   ];
   for (const [name, mutate] of cases) {
     await t.test(name, async () => {
-      const args = ['--db', join(path, name + '.sqlite'), ...scopeArgs];
+      const args = ['--db', join(path, name + '.sqlite'), ...scopeArgs, '--context-read-linked-cards', 'off'];
       let item;
       const comparison = await withStdio(cli, args, path, (request, notify) =>
         compareWire(async (method, params, label) => {

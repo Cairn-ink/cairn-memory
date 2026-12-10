@@ -173,7 +173,7 @@ test('installed local status counts provider calls by source and outcome for eac
       const countVectors = () => scalar(database, 'SELECT count(*) FROM cairn_document_card_vectors');
       const client = version === 1 ? { ...f, environment: { ...f.environment,
         NODE_OPTIONS: '--import=' + observer.preload } } : f;
-      const options = { ...(version && { key }), ...(version !== 1 && { preload: observer.preload }) };
+      const options = { ...(version && { key }), ...(version !== 1 && { preload: observer.preload }), ...(version === 2 && { linkedCardMode: 'off' }) };
       let startedAt;
       try {
         await withInstalledMcp(client, async tool => {

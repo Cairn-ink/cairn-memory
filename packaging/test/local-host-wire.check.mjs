@@ -60,7 +60,7 @@ test('installed core-local candidate runs the 50-exchange SQLite round trip', as
   });
   const count = text => encoding.encode(text, [], []).length;
   await t.test('unmodified candidate replay matches the golden', async t => {
-    const args = ['--db', join(path, 'active.sqlite'), ...scopeArgs];
+    const args = ['--db', join(path, 'active.sqlite'), ...scopeArgs, '--context-read-linked-cards', 'off'];
     const comparison = await withStdio(installed.bin, args, path, (request, notify) =>
       compareWire(request, notify, count));
     t.diagnostic(comparison.matched + ' of ' + comparison.total + ' candidate exchanges matched');
@@ -69,7 +69,7 @@ test('installed core-local candidate runs the 50-exchange SQLite round trip', as
     assert.deepEqual(comparison.differences, []);
   });
   await t.test('inspect procedural cannot match by returning a literal UUID placeholder', async t => {
-    const args = ['--db', join(path, 'placeholder.sqlite'), ...scopeArgs];
+    const args = ['--db', join(path, 'placeholder.sqlite'), ...scopeArgs, '--context-read-linked-cards', 'off'];
     const comparison = await withStdio(installed.bin, args, path, (request, notify) =>
       compareWire(async (method, params, label) => {
         const reply = await request(method, params);

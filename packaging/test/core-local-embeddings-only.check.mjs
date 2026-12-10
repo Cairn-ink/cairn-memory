@@ -155,7 +155,7 @@ test('consented keyed installed MCP sends requests only to the embeddings endpoi
           await commitTargetCardVector(f, database);
           await call('read_memory_context after indexing', 'read_memory_context', search, 1);
           await call('find_memory_candidates after indexing', 'find_memory_candidates', search, 1);
-        }, { key, preload });
+        }, { key, preload, linkedCardMode: 'off' });
         verifyEndpoints(requests(), 'all requests', t);
       } finally {
         f.run(installers.candidate, ['daemon', 'stop', '--local']);
