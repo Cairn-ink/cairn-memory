@@ -19,8 +19,17 @@ const types = input.types.items.enum;
 const selections = input.intent.enum.flatMap(intent =>
   [types, ...types.map(type => [type])].map(types => ({ types, intent })));
 
+function scheduleWarmup(work, ms) {
+  const timer = new AbortController();
+  void delay(ms, undefined, { ref: false, signal: timer.signal }).then(work, error => {
+    if (!timer.signal.aborted) throw error;
+  });
+  return () => timer.abort();
+}
+
 export function createCardVectorSweep({ cards, uow, pause, scope, target, authorize, embed,
-  withState, now, wallTime, schedule, jitter, contextRead, warmNow = now, warmQuietMs = 1_500 }) {
+  withState, now, wallTime, schedule = target ? undefined : scheduleWarmup, jitter, contextRead,
+  authorizeLexical, hasMemories, warmNow = now, warmQuietMs = 1_500, cardWarmup = { hasSeenCards: false } }) {
   const { owner, namespace } = scope;
   const readSet = { owner, namespaces: [namespace], accessGenerations: [0] };
   const shutdown = new AbortController();
@@ -29,25 +38,54 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
   let running;
   const warmEnabled = typeof schedule === 'function' && typeof warmNow === 'function' &&
     typeof contextRead?.prepareLexical === 'function' && typeof contextRead?.observeIndex === 'function' &&
-    typeof contextRead?.snapshotState === 'function' && typeof contextRead?.cardVector === 'function';
+    typeof contextRead?.snapshotState === 'function' && (!target || typeof contextRead?.cardVector === 'function');
   let warmSelection = 0;
   let warmWriteAfter = -Infinity;
   let warmQuietAfter = -Infinity;
   let cancelWarm;
   let warmController;
   let warming;
-  const unusedQuery = warmEnabled && new Float32Array(target.dimensions);
+  let emptyCardQuery;
+  const read = work => uow.run(owner, { readOnly: true }, work);
+  const cardGenerations = () => read(tx => contextRead.snapshotState(tx, readSet, ['card']));
+  const containsCards = generations => generations.some(({ card }) => card !== 0);
+
+  async function authorized(signal) {
+    if (!authorizeLexical) return true;
+    // Authority I/O may not support cancellation. Aborting the turn detaches
+    // it from that I/O, with no path from a late approval to storage.
+    const abort = Promise.withResolvers();
+    const stopped = () => abort.resolve(false);
+    signal.addEventListener('abort', stopped, { once: true });
+    try {
+      if (signal.aborted) return false;
+      const verdict = (async () => {
+        try { await authorizeLexical(signal); return true; }
+        catch { return false; }
+      })();
+      return await Promise.race([verdict, abort.promise]);
+    } finally {
+      signal.removeEventListener('abort', stopped);
+    }
+  }
 
   async function warmStep(signal) {
     const deadlineAtMs = warmNow() + warmStepMs;
     const writeDeadlineAtMs = warmNow() + warmWriteMs;
     const options = { signal, deadlineAtMs };
     const active = () => !signal.aborted && warmNow() < deadlineAtMs;
-    const read = work => uow.run(owner, { readOnly: true }, work);
-    const generations = await read(tx => contextRead.snapshotState(tx, readSet, ['card']));
+    if (!target && !await authorized(signal)) return signal.aborted ? undefined : pendingDelay;
     if (signal.aborted) return;
-    // A namespace that has never stored a card has no card data to warm.
-    if (generations.every(({ card }) => card === 0)) {
+    const generations = await cardGenerations();
+    const hasCards = containsCards(generations);
+    if (hasCards) cardWarmup.hasSeenCards = true;
+    if (signal.aborted) return;
+    const warmVectors = target && hasCards;
+    if (target && !hasCards && !await authorized(signal)) return signal.aborted ? undefined : pendingDelay;
+    if (signal.aborted) return;
+    // An untouched namespace can still hold migrated memories at the initial epoch.
+    if (!hasCards && generations.every(({ memory }) => memory === 1) && hasMemories &&
+        !await read(hasMemories)) {
       warmSelection = selections.length + 1;
       return;
     }
@@ -63,7 +101,7 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
           if (now < warmWriteAfter || now >= writeDeadlineAtMs) return;
           const quietRemaining = warmQuietAfter - localClock.monotonicMs();
           if (quietRemaining > 0) {
-            await delay(Math.ceil(quietRemaining), undefined, { signal });
+            await delay(Math.ceil(quietRemaining), undefined, { ref: false, signal });
             signal.throwIfAborted();
             return warmStep(signal);
           }
@@ -74,15 +112,23 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
           index = await observe();
           if (signal.aborted) return;
           if (!index.ready || index.cardPending) {
-            // The next sweep rechecks a checkpoint that could not advance.
-            if (!progressed) warmSelection = selections.length + 1;
+            if (!progressed) {
+              // Recheck a stalled checkpoint on the sweep cadence.
+              if (!target) return pendingDelay;
+              warmSelection = selections.length + 1;
+            }
             return;
           }
         }
         warmSelection++;
       }
+      if (warmSelection === selections.length && !warmVectors) {
+        warmSelection++;
+        return;
+      }
       if (!active()) return;
-      const result = await read(tx => contextRead.cardVector(tx, readSet, unusedQuery, target.model, 0, options));
+      emptyCardQuery ??= new Float32Array(target.dimensions);
+      const result = await read(tx => contextRead.cardVector(tx, readSet, emptyCardQuery, target.model, 0, options));
       // A finished scan can prove that some vectors are missing. The next
       // tick checks whether the snapshot has changed. A timed-out scan resumes.
       if (!signal.aborted && (result.coverage.complete || active())) warmSelection++;
@@ -94,7 +140,7 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
 
   function warmOnce() {
     warmController = new AbortController();
-    warming = warmStep(warmController.signal).then(() => warmDelay, () => warmStepMs).finally(() => {
+    warming = warmStep(warmController.signal).then(next => next ?? warmDelay, () => warmStepMs).finally(() => {
       warmController = undefined;
       warming = undefined;
     });
@@ -132,13 +178,21 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
         if (foreground) return;
         const backlog = onlyCardIds => uow.run(owner, { readOnly: true, pauseLock: true }, async tx => {
           admit();
-          if ((await pause.get(tx, owner)).paused) throw new Error('capture_paused');
+          // Check for the first card in the tick's existing pause read.
+          // A zero generation is only valid for this transaction.
+          const checkNamespace = warmEnabled && !cardWarmup.hasSeenCards && onlyCardIds === undefined;
+          const { paused, cardGeneration } = checkNamespace
+            ? await pause.get(tx, owner, namespace) : await pause.get(tx, owner);
+          if (cardGeneration > 0) cardWarmup.hasSeenCards = true;
+          if (paused) throw new Error('capture_paused');
+          if (cardGeneration === 0) return;
           return cards.embeddingBacklog(tx, readSet, { ...target, limit: 8, after: state.after, onlyCardIds });
         });
         try {
           await authorize();
           const page = await backlog();
           admit();
+          if (!page) { nextDelay = idleDelay; return; }
           if (page.cards.length) {
             const current = await backlog(page.cards.map(card => card.ref.id));
             admit();
@@ -234,9 +288,13 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
       return () => { foreground--; armWarm(); };
     },
     waitForWarmup() { return warming; },
-    afterReply(toolReply = true) {
+    afterReply(toolReply = true, memoryWrite = false) {
       warmQuietAfter = localClock.monotonicMs() + warmQuietMs;
-      if (toolReply) arm(initialDelay);
+      if (memoryWrite && !target) {
+        warmSelection = 0;
+        armWarm();
+      }
+      if (toolReply && target) arm(initialDelay);
     },
     async close() {
       shutdown.abort();

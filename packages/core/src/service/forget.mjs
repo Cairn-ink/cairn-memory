@@ -1,13 +1,16 @@
 import { detach, isWellFormedText } from "../capture/validate.mjs";
-import { SUPPRESSION_DISTANCE } from "../decisions.mjs";
+import { CONTAINMENT_THRESHOLD, SUPPRESSION_DISTANCE } from "../decisions.mjs";
 import { CoreError } from "../errors.mjs";
+import { shingleGrams } from "../privacy/fingerprint.mjs";
 import { FORGET_STEP_CAPABILITIES } from "../privacy/forget-steps.mjs";
+import { normalizeForHash } from "../privacy/text.mjs";
 import { documentCardVisible } from "../routing/visibility.mjs";
 import { factIncarnationBody, validateSuppressionFact } from "../suppression-fact.mjs";
 import { compareUtf8 } from "../utf8.mjs";
 import { entry, entryError, scopeOf, factReference, predecessorOf, spanReference, writeHookResult } from "./entry.mjs";
+import { pauseResult } from "./pause.mjs";
 import { runWriteWithLockRetry } from "./write-lock-retry.mjs";
-import { predecessorFact, scopedRow, sourceOf, sourceWindowFacts } from "./writes.mjs";
+import { predecessorFact, restoreVisible, scopedRow, sourceOf, sourceWindowFacts } from "./writes.mjs";
 
 /** @import {Capability, Capabilities} from "../capabilities.mjs" */
 /** @import {ForgetStep} from "../privacy/forget-steps.mjs" */
@@ -44,6 +47,18 @@ function enabled(flags, step, capability) {
 /** @param {unknown} value */
 function sourceId(value) {
   return isWellFormedText(value) && value.length > 0 && !value.includes("\0");
+}
+
+/** @param {string} previousText @param {string} forgottenText */
+function autoRestorable(previousText, forgottenText) {
+  const passage = shingleGrams(normalizeForHash(previousText));
+  const reference = shingleGrams(normalizeForHash(forgottenText));
+  if (passage.size === 0 || reference.size === 0) return false;
+
+  let shared = 0;
+  for (const shingle of reference) if (passage.has(shingle)) shared++;
+  // Match compareShingles in withholds.mjs, using the forgotten text as the reference.
+  return !(shared > 0 && shared / reference.size >= CONTAINMENT_THRESHOLD - 1e-12);
 }
 
 /** @param {Pick<StorageAdapter, "memories" | "capabilities">} storage @param {Tx} tx @param {Scope} scope @param {MemoryRow} row
@@ -148,7 +163,8 @@ async function purgeWithheldCards(cards, tx, scope, deletedSources, action, sele
  */
 export function forgetMethod({ storage, clock, config, hooks }) {
   const { uow, capabilities, keys, memories, suppressions, raw, sessionLineage, spanLineage, hydrate,
-    conflicts, rationale, documentCards, quantityLedger, forgetLog, proceduralTags } = storage;
+    conflicts, rationale, documentCards, quantityLedger, forgetLog, proceduralTags, supersession, fence, pause } = storage;
+  const restorable = typeof supersession?.restore === "function" ? supersession : undefined;
 
   /** @type {(...args: [...Parameters<Forget>, options?: ForgetOptions]) =>
    *   Promise<Awaited<ReturnType<Forget>> | { status: "conflict", indexRevision?: number }>} */
@@ -189,6 +205,7 @@ export function forgetMethod({ storage, clock, config, hooks }) {
       if (typeof suppressions?.writeFact !== "function" || typeof memories.erase !== "function") {
         throw new CoreError("capability_unavailable");
       }
+      const predecessors = restorable && !row.historical ? (await restorable.read(tx, scope, id)).supersedes : [];
       const removedSimilar = await similarCount(storage, tx, scope, row, key !== null);
 
       // lineage.resolve
@@ -353,6 +370,20 @@ export function forgetMethod({ storage, clock, config, hooks }) {
       if (capabilities.forgetLog) {
         if (!forgetLog) throw new CoreError("capability_unavailable");
         await forgetLog.record(tx, owner, id, clock.nowMs());
+      }
+      if (restorable?.restore && predecessors.length && !pauseResult(await pause.get(tx, owner)).paused) {
+        const restore = restorable.restore.bind(restorable);
+        const selection = { owner, namespaces: [namespace] };
+        const nowMs = clock.nowMs();
+        for (const previousId of predecessors) {
+          const previous = await scopedRow(memories, scope, previousId, tx);
+          if (!previous?.historical || !autoRestorable(previous.text, row.text)) continue;
+          const visible = await fence.assertVisible(tx, selection, [{ type: "memory", id: previousId, namespace }], "read");
+          if (visible.some(ref => ref.type === "memory" && ref.id === previousId && ref.namespace === namespace)) {
+            const result = await restoreVisible(restore, fence, tx, scope, previousId, previous.revision, nowMs);
+            if (result === null) await restorable.markHistorical(tx, scope, previousId, nowMs);
+          }
+        }
       }
       if (hooks && predecessor && evidence && hookFacts && affectedMessages) {
         const erased = new Set(closure?.map(session => session.sessionId));
