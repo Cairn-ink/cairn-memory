@@ -17,6 +17,7 @@ const hostEntry = 'packaging/core-local/host.mjs';
 const providerCheck = 'packaging/core-local/provider-check.mjs';
 const daemonEntry = 'packaging/core-local/daemon-entry.mjs';
 const daemonWorker = 'packaging/core-local/daemon-worker.mjs';
+const sharedStorage = 'packaging/core-local/shared-storage.mjs';
 const rawEntry = 'packaging/core-local/raw-cli.mjs';
 const walCheckpoint = 'packaging/core-local/wal-checkpoint.mjs';
 const deferredCliEntries = new Set([daemonEntry, rawEntry]);
@@ -76,6 +77,10 @@ const adapterMembers = {
   'suppressions.mjs': { Buffer: ['from'] },
 };
 const compositionEntry = 'openLocalService';
+const reopenMember = 'reopenLocalService';
+const sharedOpener = 'openShared';
+const runtimeOpener = 'open';
+const storageOpener = 'openStorage';
 export const cliEntry = 'packaging/core-local/cli.mjs';
 export const captureInventoryPath = 'packaging/core-local-capture-files.json';
 export const daemonInventoryPath = 'packaging/core-local-daemon-files.json';
@@ -342,6 +347,9 @@ function target(from, specifier, node, parent, parents) {
   if (path === hostEntry && (![cliEntry, daemonEntry, daemonWorker].includes(from) || !namedImport(node, 'serveStdio'))) {
     throw new Error(`invalid_core_local_host_edge: ${from}`);
   }
+  if (path === sharedStorage && (from !== daemonWorker || !namedImport(node, 'sharedStorage'))) {
+    throw new Error(`invalid_core_local_shared_storage_edge: ${from}`);
+  }
   return path;
 }
 
@@ -369,7 +377,78 @@ function dispatchedCall(node, parents) {
   return false;
 }
 
-function imports(root, path) {
+function enclosingFunction(node, parents) {
+  for (let parent = parents.get(node); parent; parent = parents.get(parent)) {
+    if (functionTypes.has(parent.type)) return parent;
+  }
+}
+
+// The guarded tool route registers one shared opener. The only allowed reuse
+// is the awaited reopen in the daemon's post-forget admission.
+function permittedReopen(path, node, parents, composition) {
+  const member = parents.get(node);
+  if (member?.object?.name !== 'shared' || dotMember(member.object, member) !== reopenMember ||
+      member.property !== node) return false;
+  const use = parents.get(member);
+  if (path === hostEntry) {
+    return use.type === 'AssignmentExpression' && use.operator === '??=' && use.left === member &&
+      use.right.name === sharedOpener && enclosingFunction(use, parents) === composition;
+  }
+  const reopen = enclosingFunction(use, parents);
+  return path === sharedStorage && use.type === 'CallExpression' && use.callee === member &&
+    parents.get(use)?.type === 'AwaitExpression' && reopen?.id?.name === 'reopenAfterForget' &&
+    enclosingFunction(reopen, parents)?.id?.name === 'sharedStorage';
+}
+
+function openerBinding(node, use, parents, composition) {
+  if (use.type === 'VariableDeclarator' && use.id === node && use.init?.type === 'ArrowFunctionExpression') {
+    const declaration = parents.get(use);
+    return declaration.kind === 'const' && parents.get(declaration) === composition?.body;
+  }
+  return false;
+}
+
+// Keep the callable itself confined to its binding, registration and return call.
+function sharedOpenerUse(node, parents, composition) {
+  const use = parents.get(node);
+  if (openerBinding(node, use, parents, composition)) return 'binding';
+  if (use.type === 'AssignmentExpression' && use.right === node &&
+      permittedReopen(hostEntry, use.left.property, parents, composition)) return 'registration';
+  if (use.type === 'CallExpression' && use.callee === node && !use.optional && use.arguments.length === 0) {
+    const statement = parents.get(use);
+    if (statement.type === 'ReturnStatement' && parents.get(statement) === composition?.body) return 'call';
+  }
+}
+
+function runtimeOpenerUse(node, parents, composition, openShared) {
+  const use = parents.get(node);
+  if (openerBinding(node, use, parents, composition) && use.init.async) return 'binding';
+  if (use.type !== 'CallExpression' || use.callee !== node || use.optional || use.arguments.length !== 0) return;
+  const result = parents.get(use);
+  if (result.type === 'ReturnStatement') {
+    const guard = parents.get(result);
+    if (guard.type === 'IfStatement' && guard.consequent === result && parents.get(guard) === composition?.body &&
+        guard.test.type === 'UnaryExpression' && guard.test.operator === '!' && guard.test.argument.name === 'shared') {
+      return 'direct';
+    }
+  }
+  if (result.type === 'VariableDeclarator' && result.init === use && result.id.name === 'opening') {
+    const declaration = parents.get(result);
+    if (declaration.kind === 'const' && parents.get(declaration) === openShared?.body) return 'shared';
+  }
+}
+
+function storageOpenerBinding(binding, parents, openRuntime) {
+  if (binding?.type !== 'VariableDeclarator' || binding.init?.type !== 'AwaitExpression' ||
+      binding.init.argument.type !== 'ImportExpression' || binding.init.argument.source.value !== './adapter-slot.mjs' ||
+      parents.get(binding)?.kind !== 'const' || parents.get(parents.get(binding)) !== openRuntime?.body ||
+      binding.id.type !== 'ObjectPattern' || binding.id.properties.length !== 1) return;
+  const [property] = binding.id.properties;
+  if (property.type === 'Property' && property.shorthand && !property.computed &&
+      property.key.name === storageOpener && property.value.name === storageOpener) return property;
+}
+
+function imports(root, path, includeDaemon) {
   const source = readFileSync(regularFile(root, path), 'utf8');
   const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
   const composition = path === hostEntry ? ast.body
@@ -377,8 +456,13 @@ function imports(root, path) {
     .map(node => node.declaration)
     .find(node => node?.type === 'FunctionDeclaration' && node.async && !node.generator &&
       node.id.name === compositionEntry) : undefined;
+  const guardedHost = path === hostEntry && (includeDaemon || composition?.params[1]?.name === 'shared');
   const edges = new Set();
   const parents = new WeakMap();
+  const openerUses = new Set();
+  const runtimeOpenerUses = new Set();
+  const unlistedReopen = () => new Error(`unlisted_core_local_reopen_reference: ${path}`);
+  let observedReopen = false, openShared, openRuntime, storageBinding, storageCalled = false;
   walk(ast, null, (node, parent) => {
     parents.set(node, parent);
     if (node.type === 'MetaProperty' && node.meta.name === 'import' &&
@@ -390,6 +474,38 @@ function imports(root, path) {
     if (path === hostEntry && node.type === 'Identifier' && node.name === compositionEntry &&
         node !== composition?.id && !dispatchedCall(node, parents)) {
       throw new Error(`eager_core_local_composition_reference: ${path}`);
+    }
+    if (path === hostEntry && node.type === 'Identifier' && node.name === sharedOpener) {
+      const use = sharedOpenerUse(node, parents, composition);
+      if (!use || openerUses.has(use)) throw unlistedReopen();
+      openerUses.add(use);
+      if (use === 'binding') openShared = parent.init;
+    }
+    if (guardedHost && node.type === 'Identifier' && node.name === runtimeOpener) {
+      const use = runtimeOpenerUse(node, parents, composition, openShared);
+      if (!use || runtimeOpenerUses.has(use)) throw unlistedReopen();
+      runtimeOpenerUses.add(use);
+      if (use === 'binding') openRuntime = parent.init;
+    }
+    if (guardedHost && node.type === 'Identifier' && node.name === storageOpener &&
+        storageOpenerBinding(parents.get(parents.get(parent)), parents, openRuntime) !== parent) {
+      const awaited = parents.get(parent);
+      if (storageCalled || parent.type !== 'CallExpression' || parent.callee !== node || parent.optional ||
+          awaited?.type !== 'AwaitExpression' || parents.get(awaited)?.type !== 'ReturnStatement' ||
+          enclosingFunction(node, parents) !== openRuntime) throw unlistedReopen();
+      storageCalled = true;
+    }
+    if ((path === hostEntry || path === sharedStorage || path === daemonWorker) &&
+        node.type === 'MemberExpression' && node.object.name === 'shared' && node.computed &&
+        computedString(node.property) === undefined) {
+      throw unlistedReopen();
+    }
+    if (node.type === 'Identifier' && node.name === reopenMember ||
+        computedString(node) === reopenMember) {
+      if (observedReopen || !permittedReopen(path, node, parents, composition)) {
+        throw unlistedReopen();
+      }
+      observedReopen = true;
     }
     const dynamic = node.type === 'ImportExpression';
     if (dynamic || ['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration'].includes(node.type)) {
@@ -409,11 +525,19 @@ function imports(root, path) {
           let body = parent;
           while (body && body !== composition?.body) body = parents.get(body);
           if (!dynamic || !body) throw new Error(`invalid_core_local_adapter_edge: ${path}`);
+          if (guardedHost) {
+            const binding = storageOpenerBinding(parents.get(parent), parents, openRuntime);
+            if (storageBinding || !binding) throw unlistedReopen();
+            storageBinding = binding;
+          }
         }
         if (next) edges.add(next);
       }
     }
   });
+  if (path === hostEntry && (includeDaemon || observedReopen || openerUses.size) && openerUses.size !== 3 ||
+      guardedHost && (runtimeOpenerUses.size !== 3 || !storageBinding || !storageCalled) ||
+      path === sharedStorage && !observedReopen) throw unlistedReopen();
   auditCapabilities(ast, path, parents);
   return edges;
 }
@@ -457,6 +581,7 @@ export function coreRuntimeManifest(root) {
 
 export function deriveRuntimeGraph(root, { checkStartup, includeCapture, includeDaemon } = {}) {
   root = realpathSync(root);
+  const managedRuntime = includeDaemon ?? existsSync(join(root, daemonInventoryPath));
   const { exports } = coreRuntimeManifest(root);
   const coreEntries = Object.values(exports).map(({ default: entry }) => posix.join(coreRoot, entry));
   // Audit unbundled core modules too. Only modules reachable from the runtime
@@ -464,7 +589,7 @@ export function deriveRuntimeGraph(root, { checkStartup, includeCapture, include
   const graph = new Map();
   for (const path of coreModules(root)) graph.set(path, imports(root, path));
   const edges = path => {
-    if (!graph.has(path)) graph.set(path, imports(root, path));
+    if (!graph.has(path)) graph.set(path, imports(root, path, managedRuntime));
     return graph.get(path);
   };
   const startup = new Set();
@@ -490,7 +615,7 @@ export function deriveRuntimeGraph(root, { checkStartup, includeCapture, include
   const required = new Set(startup);
   const pending = [adapterSlot];
   if (check) pending.push(providerCheck);
-  if (includeDaemon ?? existsSync(join(root, daemonInventoryPath))) {
+  if (managedRuntime) {
     if (!managed) throw new Error('core_local_daemon_entry_missing');
     pending.push(daemonEntry, daemonWorker, rawEntry);
   }
