@@ -1,6 +1,6 @@
 import type { Capabilities } from "../capabilities.mjs";
 import type { ErrorCode } from "../errors.mjs";
-import type { CallOptions, Counters, MemoryKind, MemoryRow, Namespace, Origin, OwnerId, Receipt, Revision, Role, Scope, SortKeyUs, SourceRef } from "./common.d.ts";
+import type { CallOptions, Counters, ItemRef, MemoryKind, MemoryRow, Namespace, Origin, OwnerId, Receipt, Revision, Role, Scope, SortKeyUs, SourceRef } from "./common.d.ts";
 import type { CaptureMessage } from "./capture.d.ts";
 import type { DocumentCardAmendment, StoredDocumentCardRecord } from "./document-card.d.ts";
 import type { RawSegment, RetrievalScope } from "./retrieval.d.ts";
@@ -696,6 +696,12 @@ export interface ReadContractCapabilities {
   readonly contextRead?: boolean;
   readonly inspect?: boolean;
   readonly contextRawRead?: boolean;
+}
+
+export interface ReceiptRoleStore {
+  /** Distinct visible receipt roles for each current memory, keyed by its first input position.
+   * A visible memory without visible receipts has an empty array. All other refs are omitted. */
+  roles(tx: Tx, selection: RetrievalScope, refs: readonly ItemRef[]): Promise<ReadonlyMap<number, readonly Role[]>>;
 }
 
 export interface ReadContractStorage<Card extends StoredDocumentCardRecord = StoredDocumentCardRecord> extends StorageAdapter<Card> {
