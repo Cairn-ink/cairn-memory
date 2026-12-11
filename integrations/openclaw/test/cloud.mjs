@@ -29,10 +29,18 @@ export async function fakeCloud(t) {
       status = state.mcpStatus;
       value = { jsonrpc: "2.0", id: 1, result: body.method === "initialize" ? { protocolVersion: state.protocol } :
         state.toolResult ?? { isError: false, structuredContent: { id: ID, content: "Synthetic saved note.", forgotten: true } } };
+      if (body.method === "tools/call" && body.params.name === "save_to_cairn" && state.toolResult == null) {
+        value.result = { structuredContent: { saved: true, kind: "memory", memory: { id: ID }, duplicate: false, redacted: false },
+          content: [{ type: "text", text: "Saved" }] };
+      }
       if (state.rpcError) value = { jsonrpc: "2.0", id: 1, error: state.rpcError };
       if (state.rpcEnvelope) value = state.rpcEnvelope;
-      if (body.method === "tools/call" && body.params.name === "remember_memory" && state.pauseValue.paused) {
-        value = { jsonrpc: "2.0", id: 1, result: { isError: true, structuredContent: { code: "capture_disabled" } } };
+      if (body.method === "tools/call" && ["remember_memory", "save_to_cairn"].includes(body.params.name) && state.pauseValue.paused) {
+        const result = body.params.name === "save_to_cairn"
+          ? { isError: true, structuredContent: { code: "capture_paused", retryable: false, saved: false },
+            content: [{ type: "text", text: "Saving is paused." }] }
+          : { isError: true, structuredContent: { code: "capture_disabled" } };
+        value = { jsonrpc: "2.0", id: 1, result };
       }
       const accept = (req.headers.accept ?? "").split(",").map((type) => type.trim());
       if (!["application/json", "text/event-stream"].every((type) => accept.includes(type))) { status = 406; value = {}; }
