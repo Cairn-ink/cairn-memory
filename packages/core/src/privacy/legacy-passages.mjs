@@ -1,0 +1,175 @@
+import { redactCore, redactHostedCurrent, redactV1 } from "./redact.mjs";
+import { StreamingSha256 } from "./streaming-sha256.mjs";
+import { cleanContent, normalizeForHash } from "./text.mjs";
+
+/** @import { Scope } from "../ports/common.d.ts" */
+/** @import { TextDigest, TextFact } from "../suppression-fact.mjs" */
+
+export const MAX_LEGACY_PASSAGE_SENTENCES = 2_000;
+const MAX_LEGACY_PASSAGE_TEXT_UNITS = 200_000;
+const encoder = new TextEncoder();
+const sentenceBreaks = /([.!?。！？．]+)(["'”’」』）)\]]*)|\r\n?|[\n\u2028\u2029]/gu;
+
+/** @param {TextDigest} digest */
+function isHostedSha(digest) {
+  return digest.alg === "sha256" && digest.keyId === null && digest.pipeline === "hosted-v1";
+}
+
+/** @param {TextFact} fact */
+export function hasLegacyPassageDigest(fact) {
+  return fact.kind === "text" && fact.mode === "full" && !fact.text.shingles?.length &&
+    fact.text.digests.some(isHostedSha);
+}
+
+/**
+ * Retain line breaks as boundaries before normalizeForHash collapses their
+ * whitespace. Keep a single space between sentences only where one existed.
+ * @param {string} spelling
+ * @param {boolean} [contextual]
+ * @returns {Array<{ text: string, spaceBefore: boolean }> | null}
+ */
+function sentencesOf(spelling, contextual = false) {
+  // Keep fullwidth periods distinguishable until the sentence slices are hashed.
+  const text = spelling.split("．").map(part => part.normalize("NFKC")).join("．");
+  const lowercase = contextual ? text.replaceAll("．", ".").toLowerCase() : undefined;
+  /** @type {Array<{ text: string, spaceBefore: boolean }>} */
+  const sentences = [];
+  let start = 0;
+  let previousEnd = 0;
+  let lowercaseStart = 0;
+  /** @param {number} end @param {number} nextStart */
+  function add(end, nextStart) {
+    const slice = text.slice(start, end);
+    let normalized;
+    if (lowercase === undefined) {
+      normalized = normalizeForHash(slice);
+    } else {
+      // Casing can expand a slice (e.g. İ). Sigma context changes its spelling,
+      // but the length is the same whether the slice is lowercased alone or in context.
+      const lowercaseEnd = lowercaseStart + slice.toLowerCase().length;
+      normalized = lowercase.slice(lowercaseStart, lowercaseEnd).replace(/\s+/gu, " ").trim();
+      lowercaseStart = lowercaseEnd + (nextStart - end);
+    }
+    if (normalized) {
+      sentences.push({ text: normalized, spaceBefore: start > previousEnd || /^\s/u.test(slice) });
+      previousEnd = end - (slice.length - slice.trimEnd().length);
+    }
+    start = nextStart;
+  }
+  for (const match of text.matchAll(sentenceBreaks)) {
+    const punctuation = match[0];
+    const end = match.index + punctuation.length;
+    const lineBreak = /^\s/u.test(punctuation);
+    if (punctuation === "." && /[A-Za-z0-9]/u.test(text.charAt(end))) continue;
+    if (match[2]) {
+      const terminatorEnd = match.index + match[1].length;
+      add(terminatorEnd, terminatorEnd);
+      if (sentences.length > MAX_LEGACY_PASSAGE_SENTENCES) return null;
+    }
+    add(lineBreak ? match.index : end, end);
+    if (sentences.length > MAX_LEGACY_PASSAGE_SENTENCES) return null;
+  }
+  add(text.length, text.length);
+  return sentences.length > MAX_LEGACY_PASSAGE_SENTENCES ? null : sentences;
+}
+
+/** @param {string} raw */
+function historicalSpellings(raw) {
+  const clean = cleanContent(raw);
+  const normalized = clean.normalize("NFKC");
+  const hostedV1 = redactV1(clean);
+  const spellings = new Set();
+  for (const [text, redact, redacted] of /** @type {const} */ ([
+    [clean, redactV1, hostedV1],
+    [normalized, redactV1, redactV1(normalized)],
+    [clean, redactHostedCurrent, redactHostedCurrent(clean)],
+  ])) {
+    spellings.add(redacted);
+    if (redacted === text) continue;
+    // A redaction can swallow trailing punctuation. A newline in the existing
+    // whitespace keeps the boundary without introducing a space in the digest.
+    const marked = text.replace(/([.!?。！？．])[^\S\r\n]/gu, "$1\n");
+    if (marked !== text) spellings.add(redact(marked));
+  }
+  const contextualSpelling = normalized.includes("Σ") ? hostedV1 : undefined;
+  return { spellings, contextualSpelling };
+}
+
+/**
+ * Compare every contiguous run with the legacy SHA set. Substrings within a
+ * sentence, bullet prefixes and paraphrases are outside this SHA-only check.
+ * @param {Scope} scope @param {readonly TextFact[]} facts
+ * @param {{failClosed?: boolean}} [options]
+ * @returns {((raw: string) => boolean) | undefined}
+ */
+export function legacyPassageMatcher(scope, facts, { failClosed = true } = {}) {
+  if (facts.length === 0) return undefined;
+  const digests = new Set();
+  for (const fact of facts) {
+    if (fact.owner !== scope.owner || (fact.namespace ?? null) !== scope.namespace || !hasLegacyPassageDigest(fact)) continue;
+    for (const digest of fact.text.digests) {
+      if (!isHostedSha(digest)) continue;
+      digests.add(digest.value);
+    }
+  }
+  return passageMatcher(digests, historicalSpellings, failClosed);
+}
+
+/** @param {Scope} scope @param {readonly TextFact[]} facts @param {{failClosed?: boolean}} [options] */
+export function forgetPassageMatcher(scope, facts, { failClosed = true } = {}) {
+  const core = new Set();
+  const hosted = new Set();
+  for (const fact of facts) {
+    if (fact.origin !== "forget" || fact.owner !== scope.owner || (fact.namespace ?? null) !== scope.namespace) continue;
+    for (const digest of fact.text.digests) {
+      if (isHostedSha(digest)) hosted.add(digest.value);
+      if (digest.alg === "sha256" && digest.keyId === null && digest.pipeline === "core") core.add(digest.value);
+    }
+  }
+  const coreMatch = passageMatcher(core, raw => ({
+    spellings: [redactCore(cleanContent(raw).normalize("NFKC"))], contextualSpelling: undefined,
+  }), failClosed);
+  const hostedMatch = passageMatcher(hosted, historicalSpellings, failClosed);
+  if (!coreMatch) return hostedMatch;
+  if (!hostedMatch) return coreMatch;
+  return raw => coreMatch(raw) || hostedMatch(raw);
+}
+
+/** @param {ReadonlySet<string>} digests
+ * @param {(raw: string) => {spellings: Iterable<string>, contextualSpelling?: string}} spellingsFor
+ * @param {boolean} [failClosed]
+ * @returns {((raw: string) => boolean) | undefined}
+ */
+function passageMatcher(digests, spellingsFor, failClosed = true) {
+  if (digests.size === 0) return undefined;
+  const prefixes = new Set([...digests].map(value => Number.parseInt(value.slice(0, 8), 16)));
+
+  return raw => {
+    if (raw.length > MAX_LEGACY_PASSAGE_TEXT_UNITS) return failClosed;
+    const stream = new StreamingSha256();
+    const copy = new StreamingSha256();
+    /** @param {ReturnType<typeof sentencesOf>} sentences */
+    function matches(sentences) {
+      if (sentences === null) return failClosed;
+      const starts = sentences.map(({ text }) => encoder.encode(text));
+      const tails = sentences.map(({ text, spaceBefore }, i) => spaceBefore ? encoder.encode(" " + text) : starts[i]);
+      for (let i = 0; i < starts.length; i++) {
+        stream.reset();
+        stream.update(starts[i]);
+        for (let j = i; j < starts.length; j++) {
+          if (j > i) stream.update(tails[j]);
+          copy.copyFrom(stream);
+          const state = copy.finish();
+          if (prefixes.has(state[0]) &&
+              digests.has(Array.from(state, word => word.toString(16).padStart(8, "0")).join(""))) return true;
+        }
+      }
+      return false;
+    }
+    const { spellings, contextualSpelling } = spellingsFor(raw);
+    for (const spelling of spellings) {
+      if (matches(sentencesOf(spelling))) return true;
+    }
+    return contextualSpelling !== undefined && matches(sentencesOf(contextualSpelling, true));
+  };
+}

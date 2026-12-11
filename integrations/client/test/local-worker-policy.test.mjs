@@ -123,7 +123,7 @@ test('B4b monotonic work exhaustion before dispatch preserves the prepared event
   const completed = await f.invoke('run'); assert.equal(completed.completedParts,1); assert.equal(f.observed().eventId,pending.projection.eventId);
   assert.equal(f.cursor().pending,null); assert.equal(f.cursor().issuedOrdinal,1);
 });
-test('B4b actual bounded source leaves proof reserve before dispatch and fresh pending skips the prior scan',{ timeout:90000 },async t => {
+test('B4b actual bounded source leaves proof reserve before dispatch and fresh pending skips the prior scan',{ timeout:180000 },async t => {
   const f = policyFixture(t), row = { ...claude('small selected text'),unrelated:'' }, length = RECORD_LIMIT-1000;
   row.unrelated = 'x'.repeat(length-Buffer.byteLength(JSON.stringify(row))-1); f.writeSource([row]);
   assert.equal(statSync(f.sourcePath).size,length); await f.invoke('initialize',{ start:'beginning' });

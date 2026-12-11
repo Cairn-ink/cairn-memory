@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { opendir } from 'node:fs/promises';
 import { checkedPath, privateDirectory, privateRead, privateWrite } from '../private-state.mjs';
 import { stateLock } from '../state-lock.mjs';
-import { fault, exact, integer, digest, reasons } from './local-worker-input.mjs';
+import { fault, exact, integer, digest, reasons, RECORD_LIMIT } from './local-worker-input.mjs';
 import { ownData } from '../../../core/local-authority-input.mjs';
 import { assertSessionRearm } from './local-rearm-state.mjs';
 
@@ -62,14 +62,14 @@ function validProjection(value, cursor) {
       !/^(?:initial|[a-f0-9-]{36}|legacy-[a-f0-9]{64})$/.test(p.generation) ||
       !integer(p.messageOrdinal,1) || p.messageOrdinal !== cursor.issuedOrdinal || !['user','assistant'].includes(p.role) ||
       !digest(p.sourceIdentity) || !digest(p.contentIdentity) || !digest(p.eventId) || !integer(p.totalUnits,1) || !integer(p.totalBytes,1) ||
-      range.start !== cursor.offset || !integer(range.end,range.start+1) || range.end-range.start > 33554432 ||
+      range.start !== cursor.offset || !integer(range.end,range.start+1) || range.end-range.start > RECORD_LIMIT ||
       !integer(part.index) || !integer(part.start) || !integer(part.end,part.start+1) || part.end > p.totalUnits ||
       part.end-part.start > 4000 || (part.index === 0 ? part.start !== 0 : part.start === 0)) fault('state_invalid');
 }
 export function validateCursor(value, identity, client) {
   const fields = ['version','sessionKey','wireSessionId','authorityCommitment','epoch','offset','issuedOrdinal','source','selection','pending','blockedReason'];
   const data = ownData(value,[...fields,'rearmRevision']);
-  const cursor = exact(data,[...fields,...(Object.hasOwn(data,'rearmRevision') ? ['rearmRevision']:[])]);
+  const cursor = exact(data,[...fields,...(Object.hasOwn(data,'rearmRevision') ? ['rearmRevision'] : [])]);
   if (Object.hasOwn(cursor,'rearmRevision') && !integer(cursor.rearmRevision,1)) fault('state_invalid');
   const source = exact(cursor.source,['identity','anchor']), anchor = exact(source.anchor,['start','end','commitment']);
   if (cursor.version !== 'local-raw-cursor-v1' || cursor.sessionKey !== identity.sessionKey || cursor.wireSessionId !== identity.wireSessionId ||
@@ -118,6 +118,50 @@ export async function writeCursor(identity, cursor) {
   if (Buffer.byteLength(text) >= 65536) fault('state_invalid');
   await privateWrite(identity.cursorPath,text);
 }
+
+// The core-local worker uses the same paths and formats after cutover.
+const recordLimitBlockPath = identity => join(identity.directory,identity.sessionKey+'.record-limit-block');
+const recordLimitPosition = (identity, cursor) => keyed(identity.key,'record-limit-block',
+  [cursor.source.identity,cursor.source.anchor.commitment,cursor.offset,cursor.rearmRevision ?? 0]).digest('hex');
+const recordLimitCountPath = identity => join(identity.directory,identity.sessionKey+'.record-limit.json');
+
+export async function clearLegacyRecordLimitBlock(identity, cursor) {
+  // Attempted dispatches can still have a durable result to recover.
+  if (cursor.blockedReason === 'record_limit' && !cursor.pending?.attempts &&
+      await privateRead(recordLimitBlockPath(identity),{ missing:true }) !== recordLimitPosition(identity,cursor)) {
+    const next = { ...cursor,blockedReason:null };
+    await writeCursor(identity,next);
+    return next;
+  }
+  return cursor;
+}
+
+export async function markRecordLimitBlock(identity, cursor) {
+  await privateWrite(recordLimitBlockPath(identity),recordLimitPosition(identity,cursor));
+}
+
+export async function readRecordLimitCount(identity, cursor) {
+  try {
+    const text = await privateRead(recordLimitCountPath(identity),{ missing:true });
+    if (text === undefined) return 0;
+    const previous = JSON.parse(text);
+    if (previous?.sourceIdentity !== cursor.source.identity || previous.rearmRevision !== (cursor.rearmRevision ?? 0) ||
+        !integer(previous.skippedOverLimitRecords,1) || !integer(previous.throughOffset,1)) return 0;
+    // Older workers could count a skip before publishing its cursor.
+    const { skippedOverLimitRecords,throughOffset } = previous;
+    return throughOffset > cursor.offset ? skippedOverLimitRecords-1 : skippedOverLimitRecords;
+  } catch { return 0; }
+}
+
+export async function noteRecordLimitSkip(identity, cursor, count) {
+  const skippedOverLimitRecords = Math.min(count+1,Number.MAX_SAFE_INTEGER);
+  try {
+    await privateWrite(recordLimitCountPath(identity),JSON.stringify({ skippedOverLimitRecords,throughOffset:cursor.offset,
+      sourceIdentity:cursor.source.identity,rearmRevision:cursor.rearmRevision ?? 0 })+'\n');
+    return skippedOverLimitRecords;
+  } catch { return count; }
+}
+
 export async function initializeSession(identity, cursor) {
   await privateWrite(identity.claimPath,JSON.stringify({ version:'local-raw-claim-v1',sessionKey:identity.sessionKey,
     wireSessionId:identity.wireSessionId,keyCommitment:identity.keyCommitment }),{ exclusive:true });

@@ -180,11 +180,17 @@ Embedded `contextRead` and the read-only path accept
 `representation:'memory-compact-v1'` (unadvertised, direct engine API only) with
 `types:['memory']`, explicit `raw:false`, and `sources:[]` when extras are
 configured. It emits whole `{date,body}` items addressed by diagnostic position
-within a 6,000-token ceiling. The compact candidate horizon is 64, and
-`budget.maxItems` defaults to 64 with a maximum of 64. The signed v1 snapshot
-is available for up to 24 selected items when it fits the snapshot and response
-byte limits. Selections above 24 items return `snapshot:null`. Capabilities omit
-this option. The MCP schema and the product engine refuse it. See
+within a 6,000-token engine ceiling. In the previous local engine, the compact
+candidate horizon is 64, and `budget.maxItems` defaults to 64 with a maximum
+of 64. Its signed v1 snapshot is available for up to 24 selected items when
+it fits the snapshot and response byte limits; selections above 24 items
+return `snapshot:null`. In the upgraded local engine, `budget.maxItems`
+defaults to 96 with a maximum of 96, compact channel depth stays at 64, and a
+signed compact snapshot can carry up to 96 memory refs within the snapshot and
+response byte limits. Installed local compact reads on the upgraded engine
+default to up to 96 items within 3,000 tokens; the tool schema caps an
+explicit `maxItems` at 24.
+Capabilities omit this option. The MCP schema and the product engine refuse it. See
 [local context reads](context-read-local.md) for diagnostics and snapshot behavior.
 
 Card bundles use Memory content only with the Raw opt-in on or off. Without Raw
@@ -252,7 +258,14 @@ until you explicitly agree. `setup --local` does not accept `--yes`. To stop
 future requests after agreeing, remove `OPENAI_API_KEY` from your tools'
 environment and restart them. This release has no separate switch to withdraw
 consent while keeping the key. Removing the key leaves the recorded consent in
-place; `npx @cairn-ink/memory uninstall --local --purge-config` deletes it.
+place, and if you add the key back later, requests start again without asking.
+Once the upgrade is confirmed, this release has no command that deletes the
+recorded consent: `npx @cairn-ink/memory uninstall --local --purge-config`
+refuses and leaves it in place. Before you confirm,
+`npx @cairn-ink/memory local-cutover --abort` returns to the previous engine
+and removes the upgrade, including the recorded consent. The previous engine
+does not use that consent: if it can see `OPENAI_API_KEY`, it sends memories
+and search text to OpenAI, so remove the key as well to stop these requests.
 
 ## Embeddings in the previous Local engine and standalone server
 
