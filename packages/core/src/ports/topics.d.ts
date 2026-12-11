@@ -1,5 +1,6 @@
 import type { ErrorCode } from "../errors.mjs";
 import type { NewPlacementTopic, PlacementProposal } from "../topics/proposal.mjs";
+import type { RegroupMaskPreparation } from "../topics/regroup.mjs";
 import type { Revision, Scope } from "./common.d.ts";
 import type { Tx } from "./unit-of-work.d.ts";
 
@@ -143,6 +144,8 @@ export interface TopicStore {
     }>;
   /** Reads the entire scoped map, with current member counts and visible L1 title evidence. */
   regroupSnapshot?(tx: Tx, scope: Scope): Promise<TopicRegroupSnapshot>;
+  /** Prepares a scoped batch of masked verdicts in a live transaction before validation. */
+  prepareRegroupMasks?(tx: Tx, scope: Scope, snapshot: TopicRegroupSnapshot): Promise<RegroupMaskPreparation>;
   /** Checks the owner index and the shown title evidence under the write lock and atomically applies a regroup.
    * Only visible L1s may receive replacement parents or supply title evidence.
    * A join only adds parents to unparented topics. Omitted join assignments stay unparented.

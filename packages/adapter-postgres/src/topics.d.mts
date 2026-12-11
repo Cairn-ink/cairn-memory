@@ -16,4 +16,5 @@ export type PostgresTopicOptions = {
   };
 };
 
-export function createPostgresTopicStore(options?: PostgresTopicOptions): TopicStore & Required<Pick<TopicStore, "forMemories">>;
+export function createPostgresTopicStore(options?: PostgresTopicOptions): TopicStore &
+  Required<Pick<TopicStore, "forMemories" | "prepareRegroupMasks">>;

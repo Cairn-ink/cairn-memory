@@ -1,6 +1,9 @@
+import { CoreError } from "../../core/src/errors.mjs";
 import { StreamingSha256 } from "../../core/src/privacy/streaming-sha256.mjs";
 
 /** @import { MaskedReadOutcome } from "../../core/src/routing/index.mjs" */
+/** @import { Tx } from "../../core/src/index.mjs" */
+/** @import { RegroupMaskPreparation } from "../../core/src/topics/regroup.d.mts" */
 
 // Bound hosted owner retention and leave room for multiple facts and sources per topic.
 export const REGROUP_MASK_OWNERS = 16;
@@ -48,7 +51,94 @@ export function createRegroupMaskCache() {
   };
 }
 
-/** @typedef {ReturnType<typeof createRegroupMaskCache>} RegroupMaskCache */
+/** @typedef {(key: string, content: string, compare: () => boolean, readOnly: boolean) => boolean} LegacyPassageVerdict */
+/** @typedef {ReturnType<typeof createRegroupMaskCache> & {
+ * miss?: () => never, legacyPassage?: (key: string, content: string, compare: () => boolean) => boolean,
+ * }} RegroupMaskCache */
+
+const maskMisses = new WeakSet();
+
+/** @param {unknown} error */
+export function isRegroupMaskMiss(error) {
+  return !!error && typeof error === "object" && maskMisses.has(error);
+}
+
+/** @returns {never} */
+function miss() {
+  const error = new CoreError("topic_index_moved");
+  maskMisses.add(error);
+  throw error;
+}
+
+/** Keep a complete refresh for the duration of a core validation. Direct callers
+ * have the bounded store cache and can issue their own read-only refresh. */
+export function createRegroupMaskReads() {
+  const retained = createRegroupMaskCache();
+  /** @type {WeakMap<Tx, { cache: RegroupMaskCache, legacyPassage: LegacyPassageVerdict }>} */
+  const prepared = new WeakMap();
+
+  return {
+    /** @param {Tx} tx @returns {RegroupMaskCache} */
+    forTransaction(tx) {
+      const batch = prepared.get(tx);
+      const cache = batch?.cache ?? retained;
+      const legacyPassage = batch && ((/** @type {string} */ key, /** @type {string} */ content, /** @type {() => boolean} */ compare) =>
+        batch.legacyPassage(key, content, compare, tx.readOnly));
+      return tx.readOnly ? { ...cache, legacyPassage, get: () => undefined } : {
+        ...cache,
+        legacyPassage,
+        get(owner, key) { return cache.get(owner, key) ?? miss(); },
+        miss,
+      };
+    },
+    /** @param {Tx["owner"]} owner @returns {RegroupMaskPreparation} */
+    prepare(owner) {
+      /** @type {Map<string, MaskedReadOutcome> | undefined} */
+      let verdicts;
+      let open = true;
+      /** @type {Map<string, Map<string, boolean>>} */
+      const passages = new Map();
+      /** @type {LegacyPassageVerdict} */
+      function legacyPassage(key, content, compare, readOnly) {
+        let entries = passages.get(key);
+        const prior = entries?.get(content);
+        if (prior !== undefined) return prior;
+        if (!readOnly) return miss();
+        const verdict = compare();
+        if (open) {
+          if (!entries) passages.set(key, entries = new Map());
+          entries.set(content, verdict);
+        }
+        return verdict;
+      }
+      function clear() {
+        verdicts = undefined;
+        passages.clear();
+      }
+      /** @type {RegroupMaskCache} */
+      const cache = {
+        get: (requestedOwner, key) => requestedOwner === owner ? verdicts?.get(key) : undefined,
+        set(requestedOwner, key, verdict) {
+          if (open && requestedOwner === owner) (verdicts ??= new Map()).set(key, verdict);
+        },
+      };
+      return {
+        isMiss: isRegroupMaskMiss,
+        clear,
+        close() {
+          open = false;
+          clear();
+        },
+        async run(tx, work) {
+          if (tx.owner !== owner) throw new CoreError("internal_error");
+          prepared.set(tx, { cache, legacyPassage });
+          try { return await work(); }
+          finally { prepared.delete(tx); }
+        },
+      };
+    },
+  };
+}
 
 /** @param {RegroupMaskCache} cache @param {string} owner @param {string} key
  * @param {() => Promise<MaskedReadOutcome>} compare */

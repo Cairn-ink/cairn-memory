@@ -124,8 +124,14 @@ test("a new marked fact invalidates the SQLite comparison and protects the newly
   assert.equal((await f.snapshot()).topics.find(({ id }) => id === f.topic.id).members, 2);
   await f.mark(maskedText);
   probe.comparisons = 0;
-  assertProtected(await f.snapshot(true), f.topic);
+  await assert.rejects(() => f.snapshot(true), { code: "topic_index_moved" });
+  assert.equal(probe.comparisons, 0);
+  const refreshed = await f.snapshot();
+  assertProtected(refreshed, f.topic);
   assert.ok(probe.comparisons > 0);
+  probe.comparisons = 0;
+  assert.deepEqual(await f.snapshot(true), refreshed);
+  assert.equal(probe.comparisons, 0);
 });
 
 test("the SQLite writer rechecks original visibility after an ordinary source forget", async t => {
@@ -145,16 +151,22 @@ test("the SQLite writer rechecks original visibility after an ordinary source fo
 });
 
 test("the SQLite verdict cache recomputes evicted entries and evicts whole owners", async () => {
-  const { cachedMaskVerdict, createRegroupMaskCache, REGROUP_MASK_ENTRIES, REGROUP_MASK_OWNERS } = await import(cacheUrl);
-  const cache = createRegroupMaskCache();
+  const { cachedMaskVerdict, createRegroupMaskReads, REGROUP_MASK_ENTRIES, REGROUP_MASK_OWNERS } = await import(cacheUrl);
+  const reads = createRegroupMaskReads(() => { throw Object.assign(new Error("topic_index_moved"), { code: "topic_index_moved" }); }, () => false);
+  const cache = reads.forTransaction({ readOnly: true });
+  const locked = reads.forTransaction({ readOnly: false });
   let evaluations = 0;
   const compare = async () => { evaluations++; return "masked"; };
   await cachedMaskVerdict(cache, "first", "oldest", compare);
   for (let i = 0; i < REGROUP_MASK_ENTRIES; i++) cache.set("first", String(i), "clear");
+  await assert.rejects(() => cachedMaskVerdict(locked, "first", "oldest", compare), { code: "topic_index_moved" });
+  assert.equal(evaluations, 1);
   assert.equal(await cachedMaskVerdict(cache, "first", "oldest", compare), "masked");
+  assert.equal(await cachedMaskVerdict(locked, "first", "oldest", compare), "masked");
   assert.equal(evaluations, 2);
-  assert.equal(cache.get("first", String(REGROUP_MASK_ENTRIES - 1)), "clear");
+  assert.equal(locked.get("first", String(REGROUP_MASK_ENTRIES - 1)), "clear");
   for (let i = 0; i < REGROUP_MASK_OWNERS; i++) cache.set("owner-" + i, "current", "clear");
-  assert.equal(cache.get("first", "oldest"), undefined);
-  assert.equal(cache.get("first", String(REGROUP_MASK_ENTRIES - 1)), undefined);
+  await assert.rejects(() => cachedMaskVerdict(locked, "first", "oldest", compare), { code: "topic_index_moved" });
+  await assert.rejects(() => cachedMaskVerdict(locked, "first", String(REGROUP_MASK_ENTRIES - 1), compare), { code: "topic_index_moved" });
+  assert.equal(evaluations, 2);
 });

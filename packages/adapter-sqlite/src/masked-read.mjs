@@ -2,7 +2,8 @@ import { hasMaskEvidence, readTimeMaskedPassageWithholding, readTimeMaskedTextWi
 import { ownerKey, sha256 } from "./storage-values.mjs";
 
 /** @import { StoredFact } from "@cairn-ink/core" */
-/** @import { Scope } from "@cairn-ink/core/ports" */
+/** @import { Scope, TopicRegroupSnapshot, Tx } from "@cairn-ink/core/ports" */
+/** @import { RegroupMaskPreparation } from "../../core/src/topics/regroup.d.mts" */
 /** @import { MaskedReadOutcome } from "@cairn-ink/core/routing" */
 /** @typedef {() => Promise<MaskedReadOutcome>} MaskCheck */
 /** @typedef {(scope: Scope, facts: readonly StoredFact[], content: string, allPassageOrigins?: boolean, evidence?: readonly unknown[]) => boolean} MaskRead */
@@ -48,7 +49,122 @@ export function createRegroupMaskCache() {
   };
 }
 
-/** @typedef {ReturnType<typeof createRegroupMaskCache>} RegroupMaskCache */
+/** @typedef {Map<string, boolean>} ReceiptTextVerdicts */
+/** @typedef {{ snapshot: TopicRegroupSnapshot, protectedIslands: Set<string>, protectedMembers: Set<string> }} RegroupProjection */
+/** @typedef {{ scope: Scope, version: string, projection: RegroupProjection }} PreparedProjection */
+
+/** Prepare exact receipt text verdicts alongside the masked verdicts.
+ * @param {ReceiptTextVerdicts} verdicts @param {() => boolean} isOpen @param {() => never} [miss] */
+function receiptTextChecks(verdicts, isOpen, miss) {
+  /** @type {WeakMap<readonly StoredFact[], string>} */
+  const factKeys = new WeakMap();
+  /** @type {WeakMap<ReadonlySet<string>, string>} */
+  const legacyKeys = new WeakMap();
+
+  /** @param {readonly StoredFact[]} facts */
+  function factKey(facts) {
+    let key = factKeys.get(facts);
+    if (key === undefined) factKeys.set(facts, key = maskDigest(facts));
+    return key;
+  }
+
+  /** @param {string} key @param {() => boolean} compare */
+  function verdict(key, compare) {
+    const found = verdicts.get(key);
+    if (found !== undefined) return found;
+    if (miss) return miss();
+    const result = compare();
+    if (isOpen()) verdicts.set(key, result);
+    return result;
+  }
+
+  return {
+    /** @param {readonly StoredFact[]} facts @param {ReadonlySet<string>} legacy
+     * @param {string} content @param {string | undefined} retirement @param {() => boolean} compare */
+    excerpt(facts, legacy, content, retirement, compare) {
+      let legacyKey = legacyKeys.get(legacy);
+      if (legacyKey === undefined) legacyKeys.set(legacy, legacyKey = maskDigest([...legacy].sort()));
+      return verdict(maskDigest(["excerpt", factKey(facts), legacyKey, retirement, content]), compare);
+    },
+    /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {string} sessionKeyHash
+     * @param {import("./raw-rows.mjs").RawRow} row @param {() => boolean} compare */
+    raw(scope, facts, sessionKeyHash, { client, message: { id, content, occurredAtMs } }, compare) {
+      const key = maskDigest(["raw", scope.owner, scope.namespace, factKey(facts), sessionKeyHash, client, id, occurredAtMs, content]);
+      return verdict(key, compare);
+    },
+  };
+}
+
+/** @typedef {ReturnType<typeof receiptTextChecks>} RegroupReceiptTextChecks */
+/** @typedef {ReturnType<typeof createRegroupMaskCache> & { receiptText?: RegroupReceiptTextChecks }} RegroupMaskCache */
+
+/** @param {() => never} miss @param {(error: unknown) => boolean} isMiss
+ * Keep a complete refresh for the duration of a core validation. Direct callers
+ * have the bounded store cache and can issue their own read-only refresh. */
+export function createRegroupMaskReads(miss, isMiss) {
+  const retained = createRegroupMaskCache();
+  /** @type {WeakMap<Tx, { cache: RegroupMaskCache, receiptText: ReceiptTextVerdicts, isOpen: () => boolean,
+   * projection?: PreparedProjection }>} */
+  const prepared = new WeakMap();
+
+  return {
+    /** @param {Tx} tx @returns {RegroupMaskCache} */
+    forTransaction(tx) {
+      const batch = prepared.get(tx);
+      const cache = batch?.cache ?? retained;
+      const receiptText = batch && receiptTextChecks(batch.receiptText, batch.isOpen, tx.readOnly ? undefined : miss);
+      return tx.readOnly ? { ...cache, receiptText, get: () => undefined } : {
+        ...cache,
+        receiptText,
+        get(owner, key) { return cache.get(owner, key) ?? miss(); },
+      };
+    },
+    /** @param {Tx} tx */
+    projection(tx) {
+      return prepared.get(tx)?.projection;
+    },
+    /** @param {Tx} tx @param {PreparedProjection} projection */
+    saveProjection(tx, projection) {
+      const batch = prepared.get(tx);
+      if (batch?.isOpen()) batch.projection = projection;
+    },
+    /** @param {Tx["owner"]} owner @returns {RegroupMaskPreparation} */
+    prepare(owner) {
+      /** @type {Map<string, MaskedReadOutcome> | undefined} */
+      let verdicts;
+      /** @type {ReceiptTextVerdicts} */
+      const receiptText = new Map();
+      let open = true;
+      function clear() {
+        verdicts = undefined;
+        receiptText.clear();
+        batch.projection = undefined;
+      }
+      /** @type {RegroupMaskCache} */
+      const cache = {
+        get: (requestedOwner, key) => requestedOwner === owner ? verdicts?.get(key) : undefined,
+        set(requestedOwner, key, verdict) {
+          if (open && requestedOwner === owner) (verdicts ??= new Map()).set(key, verdict);
+        },
+      };
+      const batch = { cache, receiptText, isOpen: () => open, projection: /** @type {PreparedProjection | undefined} */ (undefined) };
+      return {
+        isMiss,
+        clear,
+        close() {
+          open = false;
+          clear();
+        },
+        async run(tx, work) {
+          if (tx.owner !== owner) return miss();
+          prepared.set(tx, batch);
+          try { return await work(); }
+          finally { prepared.delete(tx); }
+        },
+      };
+    },
+  };
+}
 
 /** @param {RegroupMaskCache} cache @param {string} owner @param {string} key
  * @param {() => Promise<MaskedReadOutcome>} compare */

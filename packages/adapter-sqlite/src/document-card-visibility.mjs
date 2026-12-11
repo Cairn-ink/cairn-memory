@@ -81,8 +81,9 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
   /** @param {Connection} db @param {Scope} scope @param {boolean} originalOnly @param {RegroupMaskCache} [cache] */
   function sources(db, scope, originalOnly, cache) {
     const policy = scopedSuppression(db, scope, hashSession);
-    const visibleMemory = memoryVisibility(db, scope, policy);
-    const visibleCitation = memoryVisibility(db, scope, policy, { allowCorrectedReceipts: true });
+    const regroupText = cache?.receiptText;
+    const visibleMemory = memoryVisibility(db, scope, policy, { regroupText });
+    const visibleCitation = memoryVisibility(db, scope, policy, { allowCorrectedReceipts: true, regroupText });
     const readers = originalOnly ? undefined : createMaskReaders();
     const keyFor = cache && createReceiptMaskKey();
 
@@ -119,7 +120,7 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
     function compute(source, row, checks) {
       /** @type {ReceiptMaskRead} */
       const maskedRead = readers ? collectMaskedReads(checks, readers, cache, keyFor) : false;
-      const project = receiptProjector(db, scope, policy, receiptReadSafety, maskedRead);
+      const project = receiptProjector(db, scope, policy, receiptReadSafety, maskedRead, regroupText);
       const sessionHash = hashSession(scope, source.client, source.sessionId);
       /** @param {DocumentCardSourceMessage} address */
       const withheldAddress = address => policy.withholdsForgottenSource(address) ||
@@ -133,7 +134,7 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
       const address = { ...source, role: row?.message.role ?? /** @type {const} */ ("user"),
         occurredAtMs: row?.message.occurredAtMs ?? null };
       // Card text comes from its source turn, so a forgotten source withholds it through every lineage root.
-      const addressVisible = receiptReadSafety.cardSourceVisible(db, scope, policy, address, maskedRead);
+      const addressVisible = receiptReadSafety.cardSourceVisible(db, scope, policy, address, maskedRead, regroupText);
       if (!addressVisible) return true;
       const withdrawn = policy.legacy.has(cardReceiptWithdrawalKey(source));
       if (!row) return withdrawn ? true : null;
@@ -150,7 +151,7 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
           const stored = /** @type {StoredReceipt} */ (decodeJson(record.body));
           const legacy = typeof record.legacy_receipt_key === "string" ? record.legacy_receipt_key : undefined;
           if (!receiptReadSafety(db, scope, policy, stored, stored.receiptKey ?? legacy, legacy,
-            stored, memoryId, undefined, undefined, undefined, maskedRead)) return true;
+            stored, memoryId, undefined, undefined, undefined, maskedRead, regroupText)) return true;
           receipt = stored;
         } else {
           receipt = project(record)?.receipt;

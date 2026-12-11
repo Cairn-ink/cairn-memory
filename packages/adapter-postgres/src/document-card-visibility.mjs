@@ -717,7 +717,10 @@ export function createCardVisibility({
           [!!active, await maskKeyRingDigest([...(active ? [active] : []), ...keys])]),
       ]).then(([facts, ring]) => maskDigest([scope.namespace, facts, ring])).catch(() => undefined);
       const context = await cardMaskContext;
-      if (context === undefined) return compare();
+      if (context === undefined) {
+        regroupCache.miss?.();
+        return compare();
+      }
       const { id, title, body } = evidence.card;
       const outcome = await cachedMaskVerdict(regroupCache, owner,
         maskDigest(["card", context, id, maskDigest([title, body])]), async () => {

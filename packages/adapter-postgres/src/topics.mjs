@@ -8,7 +8,7 @@ import { LIVE_CARD, nonempty, PERSONAL_CARD } from "./document-card-rows.mjs";
 import { advanceIndex, CREATED_AT_US, memorySourceDenied, readCandidate, sourceAddressClientPredicates, timestampUs } from "./memory-rows.mjs";
 import { createMaskedFactCheck, createRegroupReceiptCheck, hasMarkedCardFacts, MARKED_CARD_FACTS } from "./masked-judgment.mjs";
 import { readVisibility } from "./memory-visibility.mjs";
-import { createRegroupMaskCache } from "./regroup-mask-cache.mjs";
+import { createRegroupMaskReads } from "./regroup-mask-cache.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
 
 /** @import { NewPlacementTopic, PlacementProposal } from "../../core/src/index.mjs" */
@@ -18,8 +18,8 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
 /** @import { Links } from "./document-card-rows.mjs" */
 /** @typedef {import("./driver.mjs").Connection["query"]} Query */
 /** @typedef {Pick<Required<TopicStore>, "pending" | "catalog" | "applyPlacement" | "markFailed" |
- * "list" | "members" | "forMemory" | "forMemories" | "dropMemory"> & HostedTopicReads} MemoryPlacement */
-/** @typedef {TopicStore & MemoryPlacement & TopicRegroupStore} Placement */
+ * "list" | "members" | "forMemory" | "forMemories" | "dropMemory" | "prepareRegroupMasks"> & HostedTopicReads & TopicRegroupStore} MemoryPlacement */
+/** @typedef {TopicStore & MemoryPlacement} Placement */
 /** @typedef {PlacementProposal["items"][number] | CardPlacementProposal["items"][number]} PlacementItem */
 
 const BATCH_LIMIT = 5;
@@ -626,9 +626,7 @@ export function createPostgresTopicStore({
   validateLimit(topicMaxAttempts, 3);
   if (!Number.isSafeInteger(topicRetryAfterMs) || topicRetryAfterMs < 0) throw new CoreError("invalid_input");
   const readFileableCards = documentCards?.readFileableCards;
-  const regroupCache = createRegroupMaskCache();
-  // The read-only snapshot refreshes verdicts for the later locked validations.
-  const refreshRegroupCache = { ...regroupCache, get: () => undefined };
+  const regroupMasks = createRegroupMaskReads();
   /** @type {WeakMap<Run, Promise<{ sources: string[], cardTopics: string[] }>>} */
   const catalogProofs = new WeakMap();
 
@@ -655,11 +653,29 @@ export function createPostgresTopicStore({
   /** @param {Query} query @param {string} owner @param {Visibility} visibility @param {string[]} ids */
   async function maskTitleSources(query, owner, visibility, ids) {
     if (!ids.length) return ids;
+    const hidden = await topicReceiptMask(query, owner, visibility)?.(ids);
+    return hidden?.size ? ids.filter(id => !hidden.has(id)) : ids;
+  }
+
+  /** @param {Query} query @param {string} owner @param {Visibility} visibility */
+  function topicReceiptMask(query, owner, visibility) {
     const scope = { owner, namespace: null };
     const check = createMaskedFactCheck(scope, visibility.selectedFacts([null]), () => fingerprintKeys?.(owner) ?? [], "raw");
-    if (!check) return ids;
-    const hidden = await hiddenReceiptMemories(query, owner, ids, check);
-    return hidden.size ? ids.filter(id => !hidden.has(id)) : ids;
+    if (!check) return;
+    return (/** @type {string[]} */ ids) => hiddenReceiptMemories(query, owner, ids, check);
+  }
+
+  /** @param {Query} query @param {string} owner @param {Visibility} visibility
+   * @param {(row: any) => string} idOf */
+  function topicMemberVisibility(query, owner, visibility, idOf) {
+    const mask = topicReceiptMask(query, owner, visibility);
+    /** @param {any[]} rows */
+    return async rows => {
+      const visible = await visibleRows(visibility, owner, rows);
+      if (!mask || !visible.length) return visible;
+      const hidden = await mask(visible.map(idOf));
+      return hidden.size ? visible.filter(row => !hidden.has(idOf(row))) : visible;
+    };
   }
 
   /** @param {Query} query @param {string} owner @param {string[]} ids
@@ -737,8 +753,8 @@ export function createPostgresTopicStore({
   }
 
   /** @param {Query} query @param {string} owner @param {Run} run @param {number} indexRevision
-   * @param {import("./regroup-mask-cache.mjs").RegroupMaskCache} [cache] */
-  async function regroupSnapshot(query, owner, run, indexRevision, cache = regroupCache) {
+   * @param {import("./regroup-mask-cache.mjs").RegroupMaskCache} cache */
+  async function regroupSnapshot(query, owner, run, indexRevision, cache) {
     const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
     const originalIds = await visibleTitleSources(query, owner, visibility);
     const check = createRegroupReceiptCheck({ owner, namespace: null }, visibility.selectedFacts([null]),
@@ -885,6 +901,7 @@ export function createPostgresTopicStore({
       if (!sqlText(topicId)) return { items: [], nextCursor: null };
       const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
       const columns = visibility.candidateColumns([null]);
+      const visibleMembers = topicMemberVisibility(query, owner, visibility, row => row.memory_id ?? row.member_id);
       const childTopics = `child_topics AS (
             SELECT t.id FROM topics t WHERE t.user_id = $1 AND t.id = $2 AND t.level = 1
             UNION ALL
@@ -915,10 +932,10 @@ export function createPostgresTopicStore({
             : `(c.placed_at, c.memory_id COLLATE "C") < (${timestampUs("$3")}, $4::text)`})
           ORDER BY ${hosted ? hostedNewestFirst : newestFirst} LIMIT $5`,
         [owner, topicId, after?.placed_at_us ?? null, after?.memory_id ?? null, size]);
-        const rows = await visiblePage(visibility, owner, loadMemories, limit + 1, "offset" in page ? page.offset : 0,
-        after && { placed_at_us: after.placedAtUs.toString(), memory_id: after.id });
+        const rows = await filteredPage(loadMemories, visibleMembers, limit + 1, "offset" in page ? page.offset : 0,
+          after && { placed_at_us: after.placedAtUs.toString(), memory_id: after.id });
         let hasMembers = rows.length > 0 || (cursor !== null &&
-          (await visiblePage(visibility, owner, loadMemories, 1)).length > 0);
+          (await filteredPage(loadMemories, visibleMembers, 1)).length > 0);
         if ("finish" in page) {
           if (!hasMembers && readFileableCards) {
             const cards = await filteredPage((after, size) => query(`
@@ -962,7 +979,7 @@ export function createPostgresTopicStore({
       [owner, topicId, after?.placed_at_us ?? null, after?.member_id ?? null, after?.member_kind ?? null, size]);
       /** @type {Parameters<typeof filteredPage>[1]} */
       const filterMembers = async rows => {
-        const memories = await visibleRows(visibility, owner, rows.filter(row => row.member_kind === "memory"));
+        const memories = await visibleMembers(rows.filter(row => row.member_kind === "memory"));
         const cards = await visibleCardRows(query, owner, rows.filter(row => row.member_kind === "card"), "member_id");
         const visible = new Set([...memories, ...cards]);
         return rows.filter(row => visible.has(row));
@@ -1078,9 +1095,14 @@ export function createPostgresTopicStore({
 
     async regroupSnapshot(tx, scope) {
       const owner = personalOwner(tx, scope);
-      const cache = tx.readOnly ? refreshRegroupCache : regroupCache;
+      const cache = regroupMasks.forTransaction(tx);
       return runOperation(tx, async (query, run) =>
         (await regroupSnapshot(query, owner, run, await readIndexRevision(query, owner, run), cache)).snapshot);
+    },
+
+    async prepareRegroupMasks(tx, scope, _snapshot) {
+      const owner = personalOwner(tx, scope);
+      return regroupMasks.prepare(owner);
     },
 
     async applyRegroup(tx, scope, indexRevision, callerProposal) {
@@ -1089,7 +1111,8 @@ export function createPostgresTopicStore({
       if (!Number.isSafeInteger(indexRevision) || indexRevision < 0) throw new CoreError("invalid_input");
       return runOperation(tx, async (query, run) => {
         if (await readIndexRevision(query, owner, run) !== indexRevision) throw new CoreError("topic_index_moved");
-        const { snapshot, delivered, frozen, protectedTopics, storedKeys } = await regroupSnapshot(query, owner, run, indexRevision);
+        const { snapshot, delivered, frozen, protectedTopics, storedKeys } = await regroupSnapshot(
+          query, owner, run, indexRevision, regroupMasks.forTransaction(tx));
         const plan = planTopicRegroup(snapshot, proposal, () => crypto.randomUUID());
         const { titles, assignments, deleted, counts } = regroupWrites(snapshot, plan, frozen, protectedTopics, storedKeys, delivered);
         if (!titles.length && !assignments.length && !deleted.length) return counts;
@@ -1254,6 +1277,10 @@ export function createPostgresTopicStore({
             AND EXISTS (SELECT 1 FROM memory_topics mt WHERE mt.user_id = m.user_id
               AND mt.memory_id = m.id AND mt.memory_revision = m.revision)
           ORDER BY m.id COLLATE "C" LIMIT $3`, [owner, after?.id ?? null, size]));
+        const memberIds = members.map(({ id }) => id);
+        const hidden = await topicReceiptMask(query, owner, visibility)?.(memberIds);
+        const hiddenIds = hidden ? [...hidden] : [];
+        // Regular lists retain the topic shell. Hosted lists require a positive visible member count.
         if ("finish" in page || !readFileableCards) {
           if (!members.length) return { items: [], nextCursor: null };
           const byTopic = hosted && tx.readOnly;
@@ -1272,13 +1299,15 @@ export function createPostgresTopicStore({
               JOIN topic_edges e ON e.user_id = $1 AND e.child_id = d.topic_id
               WHERE $2::smallint IS DISTINCT FROM 1 GROUP BY e.parent_id, d.memory_id
             ), ranked AS (
-              SELECT topic_id, memory_id, row_number() OVER (
-                PARTITION BY topic_id ORDER BY ${hosted ? hostedNewestFirst : newestFirst}
+              SELECT topic_id, memory_id, NOT (memory_id = ANY($8::text[])) AS delivered, row_number() OVER (
+                PARTITION BY topic_id, memory_id = ANY($8::text[])
+                ORDER BY ${hosted ? hostedNewestFirst : newestFirst}
               ) AS member_rank FROM effective
             ), summary AS (
-              SELECT topic_id, count(*) AS member_count,
-                array_agg(memory_id ORDER BY member_rank) FILTER (WHERE member_rank <= 3) AS newest_member_ids
-              FROM ranked GROUP BY topic_id
+              SELECT topic_id, count(*) FILTER (WHERE delivered) AS member_count,
+                COALESCE(array_agg(memory_id ORDER BY member_rank) FILTER (WHERE delivered AND member_rank <= 3),
+                  ARRAY[]::text[]) AS newest_member_ids
+              FROM ranked GROUP BY topic_id ${hosted ? "HAVING bool_or(delivered)" : ""}
             )
             SELECT * FROM (
               SELECT ${topicColumns("$6", hosted ? undefined : "$7", hosted, byTopic)}, s.member_count, s.newest_member_ids
@@ -1287,8 +1316,8 @@ export function createPostgresTopicStore({
                 ($4::bigint IS NULL OR s.member_count < $4 OR (s.member_count = $4 AND t.id > $7::text))` : ""}
             ) listed ORDER BY ${hosted ? "member_count DESC, id LIMIT $3" : `${topicOrder} LIMIT $3 OFFSET $4`}`,
           [owner, level === undefined ? null : level === "L1" ? 1 : 2, limit + 1,
-            "offset" in page ? page.offset : after?.memberCount ?? null, members.map(({ id }) => id), sources,
-            hosted ? after?.id ?? null : [...(cardProofs?.keys() ?? [])]]);
+            "offset" in page ? page.offset : after?.memberCount ?? null, memberIds, sources,
+            hosted ? after?.id ?? null : [...(cardProofs?.keys() ?? [])], hiddenIds]);
           if ("finish" in page) {
             const proofs = await visibleCardProofs(query, owner, rows.filter(row => row.title !== null).map(row => row.id));
             return page.finish(rows.map(row => ({
@@ -1327,13 +1356,14 @@ export function createPostgresTopicStore({
             JOIN topic_edges e ON e.user_id = $1 AND e.child_id = d.topic_id
             WHERE $2::smallint IS DISTINCT FROM 1 GROUP BY e.parent_id, d.member_id, d.member_kind
           ), ranked AS (
-            SELECT topic_id, member_id, member_kind, row_number() OVER (
-              PARTITION BY topic_id, member_kind ORDER BY ${mixedNewestFirst}
+            SELECT topic_id, member_id, member_kind, NOT (member_id = ANY($9::text[])) AS delivered, row_number() OVER (
+              PARTITION BY topic_id, member_kind, member_id = ANY($9::text[]) ORDER BY ${mixedNewestFirst}
             ) AS member_rank FROM effective
           ), summary AS (
-            SELECT topic_id, count(*) FILTER (WHERE member_kind = 'memory') AS member_count,
+            SELECT topic_id, count(*) FILTER (WHERE member_kind = 'memory' AND delivered) AS member_count,
               count(*) FILTER (WHERE member_kind = 'card') AS card_count,
-              COALESCE(array_agg(member_id ORDER BY member_rank) FILTER (WHERE member_kind = 'memory' AND member_rank <= 3),
+              COALESCE(array_agg(member_id ORDER BY member_rank)
+                FILTER (WHERE member_kind = 'memory' AND delivered AND member_rank <= 3),
                 ARRAY[]::text[]) AS newest_member_ids
             FROM ranked GROUP BY topic_id
           )
@@ -1343,7 +1373,7 @@ export function createPostgresTopicStore({
             WHERE $2::smallint IS NULL OR t.level = $2
           ) listed ORDER BY ${topicOrder} LIMIT $3 OFFSET $4`,
         [owner, level === undefined ? null : level === "L1" ? 1 : 2, limit + 1, page.offset,
-          members.map(({ id }) => id), sources, cards.map(({ id }) => id), [...cardProofs.keys()]]);
+          memberIds, sources, cards.map(({ id }) => id), [...cardProofs.keys()], hiddenIds]);
         const { items, nextCursor } = page.slice(rows);
         return { items: items.map((row) => ({
           ...toTopic(row), memberCount: Number(row.member_count), newestMemberIds: row.newest_member_ids,

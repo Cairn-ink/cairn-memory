@@ -177,7 +177,10 @@ export function createRegroupReceiptCheck(scope, facts, loadKeys, cache) {
   /** @param {readonly string[]} texts @param {unknown} evidence */
   return async (texts, evidence) => {
     const key = await (ring ??= load().then(maskKeyRingDigest).catch(() => undefined));
-    if (key === undefined) return check(texts);
+    if (key === undefined) {
+      cache.miss?.();
+      return check(texts);
+    }
     return cachedMaskVerdict(cache, scope.owner, maskDigest(["raw", scope.namespace, factKey, key, evidence]), () => check(texts));
   };
 }

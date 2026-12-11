@@ -258,8 +258,14 @@ test("Postgres regroup reuses masked comparisons under the writer lock", { ...mi
     assert.equal((await f.snapshot()).topics.find(({ id }) => id === f.kiln.id).members, 2);
     await f.mark();
     probe.comparisons = 0;
-    assertProtected(await f.write(tx => f.placement.regroupSnapshot(tx, f.scope)), f);
+    await assert.rejects(() => f.write(tx => f.placement.regroupSnapshot(tx, f.scope)), { code: "topic_index_moved" });
+    assert.equal(probe.comparisons, 0);
+    const refreshed = await f.snapshot();
+    assertProtected(refreshed, f);
     assert.ok(probe.comparisons > 0);
+    probe.comparisons = 0;
+    assert.deepEqual(await f.write(tx => f.placement.regroupSnapshot(tx, f.scope)), refreshed);
+    assert.equal(probe.comparisons, 0);
   });
 
   await t.test("ordinary source forget changes the locked snapshot even with warm verdicts", async () => {
@@ -279,17 +285,23 @@ test("Postgres regroup reuses masked comparisons under the writer lock", { ...mi
   });
 
   await t.test("bounded verdicts are recomputed after eviction and whole owners are evicted", async () => {
-    const { cachedMaskVerdict, createRegroupMaskCache, REGROUP_MASK_ENTRIES, REGROUP_MASK_OWNERS } = await import(cacheUrl);
-    const cache = createRegroupMaskCache();
+    const { cachedMaskVerdict, createRegroupMaskReads, REGROUP_MASK_ENTRIES, REGROUP_MASK_OWNERS } = await import(cacheUrl);
+    const reads = createRegroupMaskReads();
+    const cache = reads.forTransaction({ readOnly: true });
+    const locked = reads.forTransaction({ readOnly: false });
     let evaluations = 0;
     const compare = async () => { evaluations++; return "masked"; };
     await cachedMaskVerdict(cache, "first", "oldest", compare);
     for (let i = 0; i < REGROUP_MASK_ENTRIES; i++) cache.set("first", String(i), "clear");
+    await assert.rejects(() => cachedMaskVerdict(locked, "first", "oldest", compare), { code: "topic_index_moved" });
+    assert.equal(evaluations, 1);
     assert.equal(await cachedMaskVerdict(cache, "first", "oldest", compare), "masked");
+    assert.equal(await cachedMaskVerdict(locked, "first", "oldest", compare), "masked");
     assert.equal(evaluations, 2);
-    assert.equal(cache.get("first", String(REGROUP_MASK_ENTRIES - 1)), "clear");
+    assert.equal(locked.get("first", String(REGROUP_MASK_ENTRIES - 1)), "clear");
     for (let i = 0; i < REGROUP_MASK_OWNERS; i++) cache.set("owner-" + i, "current", "clear");
-    assert.equal(cache.get("first", "oldest"), undefined);
-    assert.equal(cache.get("first", String(REGROUP_MASK_ENTRIES - 1)), undefined);
+    await assert.rejects(() => cachedMaskVerdict(locked, "first", "oldest", compare), { code: "topic_index_moved" });
+    await assert.rejects(() => cachedMaskVerdict(locked, "first", String(REGROUP_MASK_ENTRIES - 1), compare), { code: "topic_index_moved" });
+    assert.equal(evaluations, 2);
   });
 });

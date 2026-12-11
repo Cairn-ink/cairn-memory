@@ -18,6 +18,30 @@ import { vectorCacheEpoch } from "./retrieval-snapshot.mjs";
 /** @type {AsyncLocalStorage<Tx>} */
 const runContext = new AsyncLocalStorage();
 
+export const regroupReadOptions = Object.freeze({ readOnly: true });
+/** @type {WeakMap<Tx, string>} */
+const regroupReadVersions = new WeakMap();
+
+/** @param {Tx} tx */
+export function regroupReadVersion(tx) {
+  return regroupReadVersions.get(tx);
+}
+
+/** Read both counters on the same writer connection across transactions.
+ * @param {{ prepare(sql: string): { get(): Record<string, unknown> | undefined } }} db */
+export function regroupStorageVersion(db) {
+  try {
+    const version = db.prepare("PRAGMA main.data_version").get()?.data_version;
+    const changes = db.prepare("SELECT CAST(total_changes() AS TEXT) AS changes").get()?.changes;
+    const schema = db.prepare("PRAGMA main.schema_version").get()?.schema_version;
+    if (typeof version === "number" && typeof changes === "string" && typeof schema === "number") {
+      return `${version}:${changes}:${schema}`;
+    }
+  } catch (error) {
+    if (!isNativeSqliteError(error)) throw error;
+  }
+}
+
 class Mutex {
   #tail = Promise.resolve();
 
@@ -171,7 +195,7 @@ function openUnitOfWork(filename, migration) {
         return Promise.reject(error);
       }
       if (closing || unusable) return Promise.reject(new CoreError("internal_error"));
-      const work = Promise.resolve().then(() => execute(owner, pauseLock, readOnly, fn));
+      const work = Promise.resolve().then(() => execute(owner, pauseLock, readOnly, fn, options === regroupReadOptions));
       pending.add(work);
       const settled = () => pending.delete(work);
       void work.then(settled, settled);
@@ -179,8 +203,9 @@ function openUnitOfWork(filename, migration) {
     },
   });
 
-  /** @template T @param {OwnerId} owner @param {boolean} pauseLock @param {boolean} readOnly @param {(tx: Tx) => Promise<T>} fn */
-  async function execute(owner, pauseLock, readOnly, fn) {
+  /** @template T @param {OwnerId} owner @param {boolean} pauseLock @param {boolean} readOnly @param {(tx: Tx) => Promise<T>} fn
+   * @param {boolean} trackRegroupRead */
+  async function execute(owner, pauseLock, readOnly, fn, trackRegroupRead) {
     const db = readOnly ? reader : writer;
     const pause = pauseLock ? pauseLocks.get(owner) ?? { lock: new Mutex(), users: 0 } : undefined;
     if (pause) {
@@ -198,11 +223,17 @@ function openUnitOfWork(filename, migration) {
       /** @type {bigint | null} */
       let vectorEpoch = null;
       try {
+        // Sample before and after pinning the read transaction. A local writer
+        // with uncommitted changes cannot certify the reader's snapshot.
+        const before = trackRegroupRead && !writer.isTransaction ? regroupStorageVersion(writer) : undefined;
         db.exec(readOnly ? "BEGIN" : "BEGIN IMMEDIATE");
         if (!readOnly && prepareVectorChange) vectorEpoch = vectorCacheEpoch(db);
         if (protectArrival) db.exec("SAVEPOINT capture_arrival");
         // A deferred BEGIN alone does not establish a SQLite read snapshot.
         if (readOnly) db.prepare("SELECT rootpage FROM main.sqlite_schema LIMIT 1").get();
+        if (before !== undefined && !writer.isTransaction && regroupStorageVersion(writer) === before) {
+          regroupReadVersions.set(tx, before);
+        }
         live.set(tx, run);
         let result;
         try {
@@ -212,6 +243,7 @@ function openUnitOfWork(filename, migration) {
           throw error;
         } finally {
           live.delete(tx);
+          if (trackRegroupRead) regroupReadVersions.delete(tx);
         }
         if (run.failure) throw run.failure;
         if (run.transactionEnded || !db.isTransaction) throw new CoreError("internal_error");

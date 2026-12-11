@@ -8,6 +8,7 @@ import { forgetPassageMatcher, MAX_LEGACY_PASSAGE_SENTENCES } from "../../core/s
 import { createCaptureProofs, readLineageFence } from "./capture-source.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { createMaskedRawRead } from "./masked-judgment.mjs";
+import { isRegroupMaskMiss, maskDigest } from "./regroup-mask-cache.mjs";
 import { inputText, invalid } from "./memory-input.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
 import { signFilteredShingles } from "./raw-text-fingerprints.mjs";
@@ -29,6 +30,7 @@ import { signFilteredShingles } from "./raw-text-fingerprints.mjs";
  *   scanFingerprints?: RawScanFingerprints,
  *   verifyGrams?: (keys: readonly FingerprintKey[]) => Promise<ReadonlySet<string> | undefined>,
  *   maskedRead?: (content: string, keys: readonly FingerprintKey[], address?: unknown) => Promise<MaskedTextVerdict>,
+ *   regroupCache?: import("./regroup-mask-cache.mjs").RegroupMaskCache,
  * }} RawFactVerdictOptions */
 
 const MAX_MESSAGE_UNITS = 20_000;
@@ -58,7 +60,7 @@ function exceedsSentenceCap(content) {
 
 /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {RawFactVerdictOptions} options */
 export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOnKeyFailure,
-  scanFingerprints, verifyGrams, maskedRead }) {
+  scanFingerprints, verifyGrams, maskedRead, regroupCache }) {
   const { owner } = scope;
   const policy = { hashSessionKey };
   const textFacts = facts.filter(({ fact }) => fact.kind === "text");
@@ -71,6 +73,8 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
     fact.kind === "text" && fact.text.digests.some(digest => digest.alg === "hmac" && digest.pipeline === "hosted-v1"));
   const texts = textFacts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
   const passage = forgetPassageMatcher(scope, texts);
+  const preparedPassage = maskedRead && regroupCache?.legacyPassage;
+  const passageKey = passage && preparedPassage && maskDigest([owner, scope.namespace, texts]);
   /** @type {ReturnType<typeof forgetPassageMatcher>} */
   let positivePassage;
   const needsSentenceCap = !passage && textFacts.some(({ fact }) =>
@@ -87,7 +91,8 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
     /** @type {unknown} */ address) => {
     try {
       return await maskedRead(content, keys, address);
-    } catch {
+    } catch (error) {
+      if (isRegroupMaskMiss(error)) throw error;
       return "unavailable";
     }
   });
@@ -211,7 +216,11 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
         }
         const matchPassage = positiveOnly && passage
           ? (positivePassage ??= forgetPassageMatcher(scope, texts, { failClosed: false })) : passage;
-        if (matchPassage?.(content)) return "withheld";
+        if (matchPassage) {
+          const withheld = passageKey && !positiveOnly
+            ? preparedPassage(passageKey, content, () => matchPassage(content)) : matchPassage(content);
+          if (withheld) return "withheld";
+        }
         if (needsSentenceCap && exceedsSentenceCap(content)) return "unavailable";
         if (!checkMask) return "visible";
         return resolveMask(() => checkMask(content, activeKeys, address), queue);
@@ -223,6 +232,7 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
       }
       return result;
     } catch (error) {
+      if (isRegroupMaskMiss(error)) throw error;
       if (!positiveOnly) {
         if (throwOnKeyFailure === "forget") {
           if (missingSigner) throw error;
@@ -266,7 +276,8 @@ function rawVisibilityReader({ lineageSecret, hashSessionKey, fingerprintKeys, o
     /** @type {Promise<readonly FingerprintKey[]> | undefined} */
     let keys;
     const ownerKeys = () => keys ??= Promise.resolve().then(() => (request?.fingerprintKeys ?? fingerprintKeys)?.(owner) ?? []);
-    const verdict = createRawFactVerdict(scope, facts, { hashSessionKey: sessionHash, fingerprintKeys: ownerKeys, maskedRead });
+    const verdict = createRawFactVerdict(scope, facts, { hashSessionKey: sessionHash, fingerprintKeys: ownerKeys, maskedRead,
+      regroupCache: deferrable ? request?.regroupCache : undefined });
     /** @param {RawVisibilityCheck} [options] */
     const queueOf = options => deferrable ? options?.queueMaskCheck : undefined;
 
@@ -291,7 +302,8 @@ function rawVisibilityReader({ lineageSecret, hashSessionKey, fingerprintKeys, o
           const loaded = await ownerKeys();
           for (const text of texts) if (await maskedRead(text, loaded) !== "clear") return false;
           return true;
-        } catch {
+        } catch (error) {
+          if (isRegroupMaskMiss(error)) throw error;
           return false;
         }
       },

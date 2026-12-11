@@ -15,13 +15,13 @@ import { scopedSuppression } from "./suppressions.mjs";
 /** @import { StoredReceipt } from "./receipt-identity.mjs" */
 /** @import { SessionHasher } from "./suppressions.mjs" */
 /** @import { MigratedRawPolicy } from "./migrate/raw-privacy.mjs" */
-/** @import { MaskRead } from "./masked-read.mjs" */
+/** @import { MaskRead, RegroupReceiptTextChecks } from "./masked-read.mjs" */
 /** @typedef {MaskRead | false} ReceiptMaskRead */
 /** @typedef {ReturnType<typeof scopedSuppression>} Policy */
 /** @typedef {Pick<StoredReceipt, "legacy" | "legacyRawAncestryEmpty">} LegacyAttestation */
 /** @template {ReceiptMaskRead | undefined} M
  * @typedef {[Connection, Scope, Policy, Receipt, string | undefined, string | undefined,
- * LegacyAttestation?, string?, ReadonlySet<StoredFact>?, ((row: RawRow) => void)?, RawRow?, M?]} ReceiptCheck */
+ * LegacyAttestation?, string?, ReadonlySet<StoredFact>?, ((row: RawRow) => void)?, RawRow?, M?, RegroupReceiptTextChecks?]} ReceiptCheck */
 
 /** Evaluate a retained receipt or bare address inside the caller's transaction.
  * @param {SessionHasher} hashSession
@@ -38,10 +38,11 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
    * @param {(row: RawRow) => void} [onVisibleArchive]
    * @param {RawRow} [visibleSource] A Raw search row that already passed the direct and lineage checks in this scope and transaction.
    * @param {ReceiptMaskRead} [maskedRead]
+   * @param {RegroupReceiptTextChecks} [regroupText]
    * @returns {boolean | "masked"}
    */
   function checkReceipt(withholdForgottenSource, db, scope, policy, receipt, key, legacyKey, stored, memoryId,
-    correctionFacts, onVisibleArchive, visibleSource, maskedRead) {
+    correctionFacts, onVisibleArchive, visibleSource, maskedRead, regroupText) {
     const { client, sessionId, messageId, role, excerpt, occurredAtMs } = receipt;
     const textFacts = correctionFacts ? policy.facts.filter(stored => !correctionFacts.has(stored)) : policy.facts;
     if (!client || !sessionId || !messageId || (role !== "user" && role !== "assistant")) return false;
@@ -55,7 +56,14 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
     if ((withholdForgottenSource && policy.withholdsForgottenSource(receipt)) ||
         policy.withholdsReceipt(receipt, key, legacyKey) || (excerpt !== undefined &&
         ((excerpt.length >= 799 && policy.legacy.has(receiptExcerptDenial(excerpt))) ||
-        importTextBlocked(textFacts, excerpt, policy.legacy, retirement)))) return false;
+        blocksExcerpt(excerpt)))) return false;
+
+    /** @param {string} content */
+    function blocksExcerpt(content) {
+      return regroupText ? regroupText.excerpt(textFacts, policy.legacy, content, retirement,
+        () => importTextBlocked(textFacts, content, policy.legacy, retirement)) :
+        importTextBlocked(textFacts, content, policy.legacy, retirement);
+    }
     if (hasRawFence(db, scope, hashSession(scope, client, sessionId))) return false;
     const addressOnly = excerpt === undefined;
     const rootSessions = legacyKey && migratedRaw ? [
@@ -109,7 +117,9 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
       const address = { ...row, messageId, role, occurredAtMs: message.occurredAtMs };
       const allowed = !hasRawFence(db, target, rawPolicy.sessionKeyHash) &&
         !(withholdForgottenSource && facts.withholdsForgottenSource(address)) && !facts.withholdsReceipt(address) &&
-        !rawPolicy.hides(message) && !importTextBlocked([], message.content, facts.legacy) &&
+        !(regroupText ? regroupText.raw(target, scopedFacts, rawPolicy.sessionKeyHash, row, () => rawPolicy.hides(message)) :
+          rawPolicy.hides(message)) &&
+        !importTextBlocked([], message.content, facts.legacy) &&
         !migratedRaw?.blocks(db, target, row, [message]);
       if (allowed) sources?.push([target, scopedFacts, row]);
       return allowed;
@@ -128,11 +138,11 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
    * @returns {M extends undefined ? Promise<boolean> : boolean} */
   function receiptReadSafety(...args) {
     const [db, scope, policy, receipt, key, legacyKey, stored, memoryId, correctionFacts, onVisibleArchive, visibleSource,
-      maskedRead = /** @type {M} */ (undefined)] = args;
+      maskedRead = /** @type {M} */ (undefined), regroupText] = args;
     /** @type {RawRow | undefined} */
     let archive;
     const visible = withMaskRead(maskedRead, mode => checkReceipt(false, db, scope, policy, receipt, key, legacyKey, stored,
-      memoryId, correctionFacts, row => { archive = row; }, visibleSource, mode) === true, false);
+      memoryId, correctionFacts, row => { archive = row; }, visibleSource, mode, regroupText) === true, false);
     /** @param {boolean} allowed */
     const deliver = allowed => {
       if (allowed && archive) onVisibleArchive?.(archive);
@@ -143,26 +153,26 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
   }
 
   /** @param {Connection} db @param {Scope} scope @param {Policy} policy @param {Receipt} address
-   * @template {ReceiptMaskRead | undefined} [M=undefined] @param {M} maskedRead */
-  receiptReadSafety.cardSourceVisible = (db, scope, policy, address, maskedRead = /** @type {M} */ (undefined)) =>
+   * @template {ReceiptMaskRead | undefined} [M=undefined] @param {M} maskedRead @param {RegroupReceiptTextChecks} [regroupText] */
+  receiptReadSafety.cardSourceVisible = (db, scope, policy, address, maskedRead = /** @type {M} */ (undefined), regroupText) =>
     withMaskRead(maskedRead, mode => checkReceipt(true, db, scope, policy, address, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, mode) === true, false);
+      undefined, undefined, undefined, mode, regroupText) === true, false);
 
   /** @template {ReceiptMaskRead | undefined} [M=undefined]
    * @param {[Connection, Scope, Policy, Receipt, string | undefined, string | undefined,
-   * LegacyAttestation | undefined, string | undefined, (stored: StoredFact) => boolean, M?]} args */
+   * LegacyAttestation | undefined, string | undefined, (stored: StoredFact) => boolean, M?, RegroupReceiptTextChecks?]} args */
   receiptReadSafety.withholdReason = (...args) => {
     const [db, scope, policy, receipt, key, legacyKey, stored, memoryId, isCorrection,
-      maskedRead = /** @type {M} */ (undefined)] = args;
+      maskedRead = /** @type {M} */ (undefined), regroupText] = args;
     return withMaskRead(maskedRead, mode => {
       const original = checkReceipt(false, db, scope, policy, receipt, key, legacyKey, stored, memoryId,
-        undefined, undefined, undefined, mode);
+        undefined, undefined, undefined, mode, regroupText);
       if (original === true) return null;
       if (original === "masked") return "withheld";
       // If any independent check still withholds, the receipt stays ineligible.
       const corrections = new Set(policy.facts.filter(isCorrection));
       return corrections.size && checkReceipt(false, db, scope, policy, receipt, key, legacyKey, stored, memoryId, corrections,
-        undefined, undefined, mode) === true
+        undefined, undefined, mode, regroupText) === true
         ? "correction" : "withheld";
     }, /** @type {const} */ ("withheld"));
   };

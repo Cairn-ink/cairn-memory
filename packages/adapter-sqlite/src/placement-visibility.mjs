@@ -10,6 +10,7 @@ import { isReceiptCorrection, scopedSuppression } from "./suppressions.mjs";
 /** @import { MigratedRawPolicy } from "./migrate/raw-privacy.mjs" */
 /** @import { StoredReceipt } from "./receipt-identity.mjs" */
 /** @import { ReceiptMaskRead } from "./receipt-read-safety.mjs" */
+/** @import { RegroupReceiptTextChecks } from "./masked-read.mjs" */
 /** @typedef {ReturnType<typeof createPlacementVisibility>} PlacementVisibility */
 /** @typedef {(id: string, readMask?: ReceiptMaskRead) => MemoryRow | undefined} ScopedVisibility */
 /** @typedef {{(id: string): Promise<MemoryRow | undefined>; (id: string, readMask: ReceiptMaskRead): MemoryRow | undefined}} DefaultVisibility */
@@ -23,9 +24,9 @@ export const exactScope = "owner_id = ? AND namespace_key = ?";
 export function createPlacementVisibility(hashSession, receiptReadSafety, migratedRaw) {
   /** @param {Connection} db @param {Scope} scope @param {ReturnType<typeof scopedSuppression>} [policy]
    * @template {ReceiptMaskRead | undefined} [M=undefined]
-   * @param {{ allowCorrectedReceipts?: boolean, maskedRead?: M, reuseOriginal?: boolean }} [options]
+   * @param {{ allowCorrectedReceipts?: boolean, maskedRead?: M, reuseOriginal?: boolean, regroupText?: RegroupReceiptTextChecks }} [options]
    * @returns {M extends undefined ? DefaultVisibility : ScopedVisibility} */
-  return (db, scope, policy = scopedSuppression(db, scope, hashSession), { allowCorrectedReceipts = false, maskedRead, reuseOriginal = false } = {}) => {
+  return (db, scope, policy = scopedSuppression(db, scope, hashSession), { allowCorrectedReceipts = false, maskedRead, reuseOriginal = false, regroupText } = {}) => {
     /** @type {Map<string, MemoryRow | undefined>} */
     const seen = new Map();
     /** @type {Map<string, MemoryRow | undefined> | undefined} */
@@ -61,10 +62,10 @@ export function createPlacementVisibility(hashSession, receiptReadSafety, migrat
           if (migratedRaw?.blocks(db, scope, receipt, [position]) || migratedRaw?.blocksSpan(db, scope, receipt, messageId)) return true;
           const key = receiptKey ?? legacyKey;
           if (!allowCorrectedReceipts || !entry) {
-            return !receiptReadSafety(db, scope, policy, receipt, key, legacyKey, stored, id, undefined, undefined, undefined, collect);
+            return !receiptReadSafety(db, scope, policy, receipt, key, legacyKey, stored, id, undefined, undefined, undefined, collect, regroupText);
           }
           return receiptReadSafety.withholdReason(db, scope, policy, receipt, key, legacyKey, stored, id,
-            fact => isReceiptCorrection(fact, entry.row, receipt, hashSession), collect) === "withheld";
+            fact => isReceiptCorrection(fact, entry.row, receipt, hashSession), collect, regroupText) === "withheld";
         });
         if (withheld) row = undefined;
         // Both lanes use this projection's same original receipt and lineage evidence.

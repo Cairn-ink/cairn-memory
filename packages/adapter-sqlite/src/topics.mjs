@@ -1,4 +1,5 @@
-import { createRegroupMaskCache, hasOwnerMaskedFacts, readMaskedProjection } from "./masked-read.mjs";
+import { createRegroupMaskReads, hasOwnerMaskedFacts, readMaskedProjection } from "./masked-read.mjs";
+import { regroupReadOptions, regroupReadVersion, regroupStorageVersion } from "./uow.mjs";
 import { randomUUID } from "node:crypto";
 import {
   coalesceNewTopics, compareCatalogTopics, compareHostedTopicIds, compareHostedTopicMembers, compareHostedTopics,
@@ -415,9 +416,14 @@ function regroupWritePlan(snapshot, proposal, newId, protectedIslands, protected
 export function createTopicStore(port, index, visibility, now, options, legacyFiling, cardVisibility) {
   const { topicRetryAfterMs = 3_600_000, topicMaxAttempts = 3 } = options;
   const access = placementPort(port);
-  const regroupCache = createRegroupMaskCache();
-  // The read-only snapshot refreshes verdicts for the later locked validations.
-  const refreshRegroupCache = { ...regroupCache, get: () => undefined };
+  const maskMisses = new WeakSet();
+  /** @type {WeakSet<TopicRegroupSnapshot>} */
+  const markedSnapshots = new WeakSet();
+  const regroupMasks = createRegroupMaskReads(() => {
+    const error = new CoreError("topic_index_moved");
+    maskMisses.add(error);
+    throw error;
+  }, error => !!error && typeof error === "object" && maskMisses.has(error));
 
   /** @template T @param {Tx} tx @param {Scope} scope
    * @param {(db: Connection, scope: Scope, maskedRead: import("./masked-read.mjs").MaskRead) => T} project
@@ -428,10 +434,19 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
 
   /** @param {Tx} tx @param {Scope} callerScope */
   async function regroupSnapshot(tx, callerScope) {
-    const cache = tx.readOnly ? refreshRegroupCache : regroupCache;
+    if (!tx.readOnly) {
+      const prepared = regroupMasks.projection(tx);
+      if (prepared?.scope.owner === callerScope.owner && prepared.scope.namespace === callerScope.namespace &&
+          await access(tx, callerScope, {}, db => regroupStorageVersion(db) === prepared.version)) {
+        return prepared.projection;
+      }
+    }
+    const cache = regroupMasks.forTransaction(tx);
     const snapshot = await readPlacement(tx, callerScope, (db, scope, maskedRead) => {
       const hasMaskedFacts = hasOwnerMaskedFacts(db, scope.owner);
-      const visible = visibility(db, scope, undefined, { maskedRead, reuseOriginal: hasMaskedFacts });
+      const receiptText = hasMaskedFacts ? cache.receiptText : undefined;
+      const cardCache = receiptText === cache.receiptText ? cache : { ...cache, receiptText };
+      const visible = visibility(db, scope, undefined, { maskedRead, reuseOriginal: hasMaskedFacts, regroupText: receiptText });
       /** @type {Map<string, TopicTitleSource[]>} */
       const sources = new Map();
       for (const { topic_id, memory_id, revision } of db.prepare(
@@ -445,18 +460,18 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       /** @type {Set<string>} */
       const protectedMembers = new Set();
       const groups = membersByTopic(db, scope, visible, hasMaskedFacts ? protectedMembers : undefined);
-      const catalog = prepareTopicCatalog(db, scope, visible, cardVisibility, undefined, false, cache);
+      const catalog = prepareTopicCatalog(db, scope, visible, cardVisibility, undefined, false, cardCache);
       /** @type {ScopedVisibility} */
       const originalVisible = id => visible(id, false);
-      const original = hasMaskedFacts ? prepareTopicCatalog(db, scope, originalVisible, cardVisibility, undefined, true) : undefined;
+      const original = hasMaskedFacts ? prepareTopicCatalog(db, scope, originalVisible, cardVisibility, undefined, true, cardCache) : undefined;
       const originalGroups = hasMaskedFacts ? membersByTopic(db, scope, originalVisible) : undefined;
-      return { indexRevision: index.start(db, tx), catalog, sources, protectedMembers, original,
+      return { indexRevision: index.start(db, tx), catalog, sources, protectedMembers, original, hasMaskedFacts,
         counts: new Map([...groups].map(([id, members]) => [id, members.length])),
         originalCounts: originalGroups && new Map([...originalGroups].map(([id, members]) => [id, members.length])),
-        cards: cardVisibility ? cardTopicMembers(db, scope, cardVisibility, false, cache) : [],
-        originalCards: hasMaskedFacts && cardVisibility ? cardTopicMembers(db, scope, cardVisibility, true) : [] };
+        cards: cardVisibility ? cardTopicMembers(db, scope, cardVisibility, false, cardCache) : [],
+        originalCards: hasMaskedFacts && cardVisibility ? cardTopicMembers(db, scope, cardVisibility, true, cardCache) : [] };
     }, cache);
-    const { indexRevision, catalog: delivered, sources, protectedMembers, counts, cards,
+    const { indexRevision, catalog: delivered, sources, protectedMembers, counts, cards, hasMaskedFacts,
       original: originalCatalog, originalCounts, originalCards } = snapshot;
     await delivered.verify();
     await originalCatalog?.verify();
@@ -497,8 +512,15 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       const originalBasis = regroupModeBasis(original, originalCounts, true);
       if (JSON.stringify(originalBasis) !== JSON.stringify(regroupModeBasis(visible, counts, false))) modeBasis = originalBasis;
     }
-    return { snapshot: topicRegroupSnapshot(indexRevision, visible, counts, sources, delivered.proofs, modeBasis),
+    const projection = { snapshot: topicRegroupSnapshot(indexRevision, visible, counts, sources, delivered.proofs, modeBasis),
       protectedIslands: frozenIslands, protectedMembers };
+    if (hasMaskedFacts) {
+      markedSnapshots.add(projection.snapshot);
+      const version = regroupReadVersion(tx);
+      if (version) regroupMasks.saveProjection(tx, { version, projection,
+        scope: { owner: tx.owner, namespace: callerScope.namespace } });
+    }
+    return projection;
   }
 
   /**
@@ -546,6 +568,18 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
     if (cardMembers.length) members.sort((a, b) => compareSortKey(b.placedAtUs, a.placedAtUs) ||
       compareUtf8(b.id, a.id) || compareUtf8(b.kind, a.kind));
     return { ...topicPage(members, query, scope, "members", topicId, revision), ...(header && { topic: header }) };
+  }
+
+  /** @param {Tx} tx @param {Scope} callerScope @param {TopicPage} query */
+  async function catalog(tx, callerScope, query) {
+    const { indexRevision, catalog, scope } = await readPlacement(tx, callerScope, (db, scope, maskedRead) => ({
+      indexRevision: index.start(db, tx),
+      catalog: prepareTopicCatalog(db, scope, visibility(db, scope, undefined, { maskedRead }), cardVisibility),
+      scope,
+    }));
+    await catalog.verify();
+    const result = topicPage(catalog.topics.sort(compareCatalogTopics), query, scope, "catalog", null, indexRevision);
+    return { ...result, exhausted: result.nextCursor === null, indexRevision };
   }
 
   return {
@@ -619,19 +653,19 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       });
     },
 
-    async catalog(tx, callerScope, query) {
-      const { indexRevision, catalog, scope } = await readPlacement(tx, callerScope, (db, scope, maskedRead) => ({
-        indexRevision: index.start(db, tx),
-        catalog: prepareTopicCatalog(db, scope, visibility(db, scope, undefined, { maskedRead }), cardVisibility),
-        scope,
-      }));
-      await catalog.verify();
-      const result = topicPage(catalog.topics.sort(compareCatalogTopics), query, scope, "catalog", null, indexRevision);
-      return { ...result, exhausted: result.nextCursor === null, indexRevision };
-    },
+    catalog,
 
     async regroupSnapshot(tx, scope) {
-      return (await regroupSnapshot(tx, scope)).snapshot;
+      const projection = await regroupSnapshot(tx, scope);
+      // The caller may change the returned snapshot. Keep the stored proof private.
+      return regroupMasks.projection(tx)?.projection === projection ? structuredClone(projection.snapshot) : projection.snapshot;
+    },
+
+    async prepareRegroupMasks(tx, callerScope, snapshot) {
+      return access(tx, callerScope, {}, (_db, scope) => {
+        const preparation = regroupMasks.prepare(scope.owner);
+        return markedSnapshots.has(snapshot) ? { ...preparation, readOptions: regroupReadOptions } : preparation;
+      });
     },
 
     async applyRegroup(tx, callerScope, indexRevision, callerProposal) {
