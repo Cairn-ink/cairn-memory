@@ -63,7 +63,8 @@ export function createMemoryAdapter(options = {}) {
     flags.documentCards ? eraseDeniedVectors : undefined, flags.rawCorrections);
   const archive = flags.rawArchive ? rawPorts : undefined;
   const hooks = flags.hostWriteHooks ? createMemoryHostWriteHooks(work, archive) : undefined;
-  const { receiptReadSafety, receiptWithheld } = createReceiptReadSafety(ringKeys, archive?.receiptSourcesVisible);
+  const { receiptReadSafety, receiptWithheld } = createReceiptReadSafety(ringKeys, archive?.receiptSourcesVisible,
+    retainedDigestersForFacts);
   const store = createMemoryStore(port, flags, newId, matchFacts, ringKeys);
   const { supersession, conflicts } = createRelationStores(port, matchFacts);
   const readCardEmbeddingWithholding = createCardEmbeddingWithholding(matchFacts, keys, flags.fingerprintKey,
@@ -83,7 +84,7 @@ export function createMemoryAdapter(options = {}) {
     ["put", "putEmbedding", "linkMemories", "amend", "hideAmendment", "hide", "hideWhere", "purgeById", "markStale"]) : undefined;
   const contextRead = flags.contextRead
     ? createContextReadStore(work, matchFacts, ringKeys, readCardEmbeddingWithholding, archive, documentCards,
-      archive && flags.contextRawRead ? createContextRawEvidence(archive) : undefined) : undefined;
+      archive && flags.contextRawRead ? createContextRawEvidence(archive) : undefined, receiptReadSafety) : undefined;
   const rationale = flags.rationaleEdges ? createRationaleStore(port, matchFacts, ringKeys, archive?.findVisibleSource) : undefined;
   const placement = flags.placement ? handleWriteRejections(
     createTopicStore(port, flags, newId, now, matchFacts, options, cardVisible),

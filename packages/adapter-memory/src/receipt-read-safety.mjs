@@ -2,6 +2,8 @@
 import { createHash } from "node:crypto";
 import { allDigests, coreDigest } from "@cairn-ink/core";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
+import { hasMaskEvidence } from "../../core/src/privacy/mask-evidence.mjs";
+import { prepareMaskedTextRead } from "../../core/src/privacy/withholds.mjs";
 
 /** @import { InspectReceipt, Receipt, Scope } from "@cairn-ink/core/ports" */
 /** @import { State } from "./unit-of-work.mjs" */
@@ -66,8 +68,9 @@ export function receiptExcerptDenial(namespace, excerpt) {
 
 /** @param {import("./privacy.mjs").RingKeys} ringKeys
  * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["receiptSourcesVisible"]} [rawSourcesVisible]
+ * @param {ReturnType<typeof import("./privacy.mjs").createFingerprintProvider>["retainedDigestersForFacts"]} [retainedDigestersForFacts]
  */
-export function createReceiptReadSafety(ringKeys, rawSourcesVisible) {
+export function createReceiptReadSafety(ringKeys, rawSourcesVisible, retainedDigestersForFacts) {
   /** @param {State} state @param {Scope} scope @param {StoredReceipt} receipt
    * @param {Policy} policy @param {string} [key] @param {string} [admittedContent] @param {RawReadOptions} [options]
    */
@@ -83,12 +86,27 @@ export function createReceiptReadSafety(ringKeys, rawSourcesVisible) {
     }
 
     const digests = [];
+    /** @type {import("@cairn-ink/core").FingerprintKey[] | undefined} */
+    let keys;
     if (excerpt !== undefined && policy.textFacts.length) {
       digests.push(...await allDigests(excerpt));
-      for (const fingerprintKey of await ringKeys(scope.owner)) digests.push(await coreDigest(excerpt, fingerprintKey));
+      keys = await ringKeys(scope.owner);
+      for (const fingerprintKey of keys) digests.push(await coreDigest(excerpt, fingerprintKey));
     }
-    return policy.withholdsRaw(receipt, digests) ||
-      (rawSourcesVisible ? !await rawSourcesVisible(state, scope, receipt, admittedContent, { maskedRead, queueMaskCheck, request }) : false);
+    if (policy.withholdsRaw(receipt, digests) ||
+        (rawSourcesVisible && !await rawSourcesVisible(state, scope, receipt, admittedContent,
+          { maskedRead, queueMaskCheck, request }))) return true;
+    if (!maskedRead || excerpt === undefined || !policy.textFacts.some(hasMaskEvidence)) return false;
+    const check = async () => {
+      const compare = await prepareMaskedTextRead(scope, policy.textFacts, async () => ({
+        fingerprintKey: keys?.[0] ?? null,
+        digesters: await retainedDigestersForFacts?.(scope.owner, state.facts),
+      }), { allOrigins: true });
+      return (await compare([excerpt], undefined, false)).outcome;
+    };
+    if (!queueMaskCheck) return await check() !== "clear";
+    queueMaskCheck(check);
+    return false;
   }
 
   /** @param {State} state @param {Scope} scope @param {StoredReceipt} receipt

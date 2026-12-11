@@ -40,11 +40,13 @@ export async function assertReceiptSource(query, scope, receipt, signer, hashSes
       floor(EXTRACT(EPOCH FROM occurred_at) * 1000)::text AS occurred_at_ms
       FROM raw_messages WHERE ${address}`, params);
     const facts = rows.length ? await readRawSpanFacts(query, scope, messageId) : [];
-    const excerptFacts = retained && rows.length
+    const excerptFacts = retained
       ? (await readVisibilityFacts(query, scope.owner, { textOnly: true })).filter(({ fact }) => fact.namespace == null)
       : [];
     const excerptVerdict = excerptFacts.length ? createRetainedReceiptVerdict(scope, excerptFacts,
       { hashSessionKey, fingerprintKeys }) : undefined;
+    // An address with no archived turn has no text to compare against marked facts.
+    if (!rows.length && excerptVerdict?.hasMaskedFacts) throw new CoreError("suppressed");
     /** @type {ReturnType<typeof createRetainedReceiptVerdict> | undefined} */
     let rawVerdict;
     for (const row of rows) {
