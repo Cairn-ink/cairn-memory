@@ -148,7 +148,12 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     pause: createPauseStore(port),
     keys: { async userKey(/** @type {string} */ _owner) { return null; } },
     hashSessionKey,
-    async close() { contextSources?.closeRawTokens(); await close(); vectorCache?.close(); cardVector?.clear(); },
+    async close() {
+      // Searches keep no tokens once closing starts; the map is dropped again after the close, belt and braces.
+      contextSources?.closeRawTokens();
+      try { await close(); } finally { contextSources?.closeRawTokens(); }
+      vectorCache?.close(); cardVector?.clear();
+    },
   };
   assertAdapterCapabilities(adapter);
   if (vectorCache) {

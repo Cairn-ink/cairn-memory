@@ -236,16 +236,20 @@ test("a read that the close is still waiting for keeps nothing", async t => {
   let release, entered;
   const gate = new Promise(resolve => { release = resolve; });
   const inside = new Promise(resolve => { entered = resolve; });
+  let keptDuringClose;
   const pending = adapter.uow.run(scope.owner, { readOnly: true }, async tx => {
     entered();
     await gate;
-    return adapter.contextRead.raw.search(tx, readSet, "marble", { limit: 24, lexicalOnly: true });
+    const result = await adapter.contextRead.raw.search(tx, readSet, "marble", { limit: 24, lexicalOnly: true });
+    keptDuringClose = cachedIds(adapter); // the close cannot finish while this read is open
+    return result;
   });
   await inside;
   const closing = close();
   release();
   const [result] = await Promise.all([pending, closing]);
   assert.deepEqual(result.turns.map(({ messageId }) => messageId), ["marble"]);
+  assert.deepEqual(keptDuringClose, []);
   assert.deepEqual(cachedIds(adapter), []);
 });
 
