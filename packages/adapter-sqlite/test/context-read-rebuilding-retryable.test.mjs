@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { CoreError } from "@cairn-ink/core";
 import { createMemoryService } from "@cairn-ink/core/service";
 import { assemblyClock, fixtureCount, formatAssembly } from "@cairn-ink/conformance/context-assembly";
+import { findCandidatesMethod } from "../../core/src/service/context-read-find.mjs";
 import { createTestWorkspace } from "../../../tools/testing/workspace.mjs";
 import { openSqliteAdapter } from "../src/adapter.mjs";
 import { sha256 } from "./storage-fixtures.mjs";
@@ -16,11 +17,11 @@ const card = { types: ["card"], intent: "current" };
 const request = { ...memory, query: "sandpiper", semantic: false, deadlineMs: 100 };
 const source = { kind: "mcp", client: null, sessionId: null };
 
-async function fixture(t) {
+async function fixture(t, semanticRetrieval = false) {
   const workspace = createTestWorkspace(t);
   let tick, now = 0;
   const adapter = await openSqliteAdapter(join(workspace.path, "store.db"), {
-    capabilities: { contextRead: true, documentCards: true },
+    capabilities: { contextRead: true, documentCards: true, semanticRetrieval },
     monotonicMs: () => tick === undefined ? 0 : tick++,
   });
   workspace.defer(() => adapter.close());
@@ -38,8 +39,9 @@ async function fixture(t) {
   const contextRead = { ...store, prepareLexical: partial };
   const observe = selection => adapter.uow.run(owner, { readOnly: true }, tx =>
     store.observeIndex(tx, readSet, selection));
-  const service = createMemoryService({
-    storage: { ...adapter, contextRead }, clock: assemblyClock(() => now), config: {},
+  const clock = assemblyClock(() => now);
+  const makeService = (uow = adapter.uow) => createMemoryService({
+    storage: { ...adapter, contextRead, uow }, clock, config: {},
     model: null, embedder: null, gate: { async assertOpen() {} }, tokens: { countTokens: fixtureCount },
     contextReadCounter: { count: fixtureCount }, contextReadFormat: formatAssembly,
   });
@@ -62,7 +64,7 @@ async function fixture(t) {
     assert.equal(ready, false);
     assert.equal(maintenance.progress.baseSequence, 1);
   }
-  return { adapter, store, contextRead, service, observe, insert, partial, beginReplacement,
+  return { adapter, store, contextRead, service: makeService(), makeService, clock, observe, insert, partial, beginReplacement,
     expire: () => { now = request.deadlineMs; } };
 }
 
@@ -145,4 +147,87 @@ test("a pending card projection alone does not refuse a cards-only Find", async 
   const found = await f.service.findCandidates(readSet, { ...request, ...card });
   assert.equal(found.channels.lexical.state, "ready");
   assert.deepEqual(found.channels.lexical.causes, ["card_index_rebuilding"]);
+});
+
+async function stopBeforeCommit(t, method, stop) {
+  const f = await fixture(t);
+  await f.beginReplacement();
+  const caller = new AbortController();
+  let stoppedBeforeCommit = false;
+  const uow = {
+    ...f.adapter.uow,
+    run(owner, options, fn) {
+      return f.adapter.uow.run(owner, options, async tx => {
+        const result = await fn(tx);
+        if (options.readOnly && result?.code === "index_unavailable") {
+          // The Find callback has returned its refusal. SQLite still has to commit.
+          stop(f, caller);
+          stoppedBeforeCommit = true;
+        }
+        return result;
+      });
+    },
+  };
+  await refuses(f.makeService(uow)[method](readSet, request, { signal: caller.signal }), false, { baseSequence: 1 });
+  assert.equal(stoppedBeforeCommit, true);
+}
+
+test("Find stays non-retryable when the caller aborts before the refusal commits", async t => {
+  await stopBeforeCommit(t, "findCandidates", (_, caller) => caller.abort());
+});
+
+test("Find stays non-retryable when the deadline is reached before the refusal commits", async t => {
+  await stopBeforeCommit(t, "findCandidates", f => f.expire());
+});
+
+test("Context Read stays non-retryable when the caller aborts before the refusal commits", async t => {
+  await stopBeforeCommit(t, "readContext", (_, caller) => caller.abort());
+});
+
+test("semantic Find stays non-retryable when preparing the observed replacement fails", async t => {
+  const f = await fixture(t, true);
+  // The transaction hook controls embedding completion without a wall-clock timeout.
+  t.mock.method(AbortSignal, "timeout", () => new AbortController().signal);
+  await f.insert(0, 32);
+  await f.store.prepareLexical(readSet, memory, {});
+  assert.equal((await f.observe(memory)).ready, true);
+
+  let preparations = 0;
+  let observedReplacement = false;
+  f.contextRead.prepareLexical = async (...args) => {
+    if (++preparations === 1) return f.store.prepareLexical(...args);
+    assert.equal(observedReplacement, true);
+    throw new CoreError("index_unavailable");
+  };
+  f.contextRead.observeIndex = async (...args) => {
+    const observed = await f.store.observeIndex(...args);
+    observedReplacement = observed.memoryReplacementInProgress === true;
+    return observed;
+  };
+  f.contextRead.memoryVectorsStoredForTarget = async () => true;
+  const target = { model: "fixture", dimensions: 1 };
+  const embedding = Promise.withResolvers();
+  const uow = {
+    ...f.adapter.uow,
+    async run(...args) {
+      const result = await f.adapter.uow.run(...args);
+      if (result?.embed === true) {
+        // The lexical snapshot has committed, so the write can change its fence.
+        await f.insert(32, 33);
+        await f.partial();
+        embedding.resolve({ model: target.model, vector: new Float32Array([1]) });
+      }
+      return result;
+    },
+  };
+  const { findCandidates } = findCandidatesMethod({
+    storage: { ...f.adapter, contextRead: f.contextRead, uow }, clock: f.clock,
+    memoryQueryTarget: target, embedQuery: { embedQuery: () => embedding.promise },
+  });
+  try {
+    await refuses(findCandidates(readSet, { ...request, semantic: true, deadlineMs: 5000 }), false, { baseSequence: 1 });
+    assert.equal(preparations, 2);
+  } finally {
+    embedding.resolve();
+  }
 });

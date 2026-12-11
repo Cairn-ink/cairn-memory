@@ -68,6 +68,7 @@ test('installed context tools expose the retry flag only for a memory replacemen
           const { error } = JSON.parse(result.content[0].text);
           assert.equal(error.code, 'index_unavailable');
           const diagnostics = error.details ?? result._meta[diagnosticsKey].candidates;
+          assert.equal(diagnostics.coverage.maintenance.buildState, 'rebuilding');
           assert.equal(diagnostics.coverage.maintenance.progress.baseSequence, replacement ? 1 : 0);
           assert.equal(diagnostics.coverage.stops.deadline, false);
           assert.doesNotMatch(JSON.stringify(result), /memoryReplacementInProgress/u);

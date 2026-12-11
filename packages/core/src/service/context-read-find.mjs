@@ -316,6 +316,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
     const fusionLimit = compact ? Math.max(presetDepth, maxItems ?? presetDepth) : channelHorizon;
     const diagnostics = preflight(types, semanticRequested, store.maintenanceAvailable, preset);
     let hybridRequested = semanticRequested && !queryTarget;
+    /** @returns {{ diagnostics: ContextCandidateDiagnostics, code: "index_unavailable", retryable?: never }} */
     const unavailable = () => {
       if (uow.runContextRead) diagnostics.coverage.status = "unavailable";
       if (stopped()) {
@@ -491,7 +492,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
       const observed = await store.observeIndex(tx, readSet, selection, portOptions);
       diagnostics.coverage.maintenance = { ...observed.maintenance };
       if (!observed.ready) return { ...unavailable(),
-        retryable: types.includes("memory") && observed.memoryReplacementInProgress === true && !stopped() };
+        retryable: types.includes("memory") && observed.memoryReplacementInProgress === true && !stopped(), stopped };
       if (stopped()) return unavailable();
       const started = clock.monotonicMs();
       let lexical;
@@ -638,7 +639,8 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
         // snapshot is released. Rebuild only when that witness is lost.
         pendingLexical = undefined;
         reuseEmbedding = false;
-        if (await prepareLexical()) continued = await rank();
+        if (!await prepareLexical()) return unavailable();
+        continued = await rank();
       }
       if ("embed" in continued) throw new CoreError("internal_error");
       return continued;
@@ -657,7 +659,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
     const result = await run(readSet, input, options, forAssembly, memo, compact, maxItems);
     if ("code" in result) {
       const error = Object.assign(new CoreError(result.code), { diagnostics: result.diagnostics });
-      if ("retryable" in result && result.retryable) Object.assign(error, { retryable: true });
+      if ("retryable" in result && result.retryable && !result.stopped()) Object.assign(error, { retryable: true });
       throw error;
     }
     return result;
