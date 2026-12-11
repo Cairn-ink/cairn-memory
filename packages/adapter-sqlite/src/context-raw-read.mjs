@@ -37,7 +37,8 @@ const CHECKPOINT_PREFIX = "v1.";
 const CHECKPOINT_IV_BYTES = 12;
 const CHECKPOINT_TAG_BYTES = 16;
 
-/** Tests only: the row identities a Raw reader currently keeps tokens for. Never the text.
+/** Tests only: the row identities a Raw reader currently keeps tokens for, never their text or tokens. The tokens
+ * themselves live in each reader's closure.
  * @type {WeakMap<ContextRawReadStore, () => string[]>} */
 const tokenCacheKeys = new WeakMap();
 /** @param {ContextRawReadStore} raw */
@@ -249,13 +250,14 @@ export function addressReceipt(db, scope, memoryId, policy, receiptReadSafety, {
  * @param {(source: DocumentCardSourceMessage) => string} [conflictKey] */
 export function createContextRawRead(port, hashSession, storeKey, lineage, receiptReadSafety, monotonicMs, migratedRaw, controls, conflictKey) {
   const secret = Buffer.from(storeKey, "hex");
-  // Tokenizing every Raw row again on each read is most of a search's time. The tokens of each row a search counted
-  // are kept for the next one, keyed by the row's identity; Raw rows are only inserted or deleted, and a cached entry
-  // is used only while its text still equals the row's. A search that scans to the end or to the inventory cap keeps
-  // only the rows it counted, so a row that is now forgotten, hidden or deleted leaves the cache on that search, and
-  // its text is not held after it. A search stopped by its deadline drops nothing, so a slow machine can warm up.
+  // Tokenizing every Raw row again on each read is most of a search's time, so this open store keeps, in memory only,
+  // the tokens of the rows the last search counted. An entry is keyed by the row's identity and is used only while its
+  // text still equals the row's, since another process may delete a row and write other text under the same identity.
+  // It is looked up only after the row passes the visibility checks. Each search starts a new map and keeps only the
+  // rows it counts, whether it finishes, stops at the cap or deadline, or fails, so a row that is now forgotten,
+  // withheld or deleted leaves the cache on the next search. Closing the store drops the map.
   /** @type {Map<string, { content: string, tokens: ReturnType<typeof termFrequencies> }>} */
-  const tokenCache = new Map();
+  let tokenCache = new Map();
 
   /** @param {Scope} scope @param {RawRow} row @param {string} fence @returns {ContextRawTurn} */
   function witnessedTurn(scope, row, fence) {
@@ -391,6 +393,10 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
   /** @type {ContextRawReadStore} */
   const raw = {
     async search(tx, readSet, query, { limit, ...options }) {
+      // However this search ends, only the rows it counts carry over to the next one.
+      const previous = tokenCache;
+      tokenCache = new Map();
+      const counted = tokenCache;
       return port(tx, readSet.owner, {}, db => {
         const stopped = contextDeadline(options, monotonicMs), fence = inventoryFence(contextEpochs(db, readSet));
         const published = publishedInventory(db, readSet, fence);
@@ -401,10 +407,6 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
         const df = new Map();
         const terms = [...new Set(tokenizeT1(query))], stats = { N: 0, totalLength: 0, df };
         let examined = 0, textUnits = 0, complete = true;
-        /** @type {Set<string>} */
-        const counted = new Set();
-        // Searches stopped by their deadline drop nothing; never let those alone grow the cache past two inventories.
-        if (tokenCache.size > 2 * MAX_INVENTORY) tokenCache.clear();
 
         inventory: for (const namespace of readSet.namespaces) {
           const scope = { owner: readSet.owner, namespace };
@@ -413,7 +415,7 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
             examined++;
             const row = decodeRawRow(record);
             if (!cheap(scope, row) || !citingMemoriesVisible(scope, row)) continue;
-            const key = rawRowIdentity(record), cached = tokenCache.get(key), { content } = row.message;
+            const key = rawRowIdentity(record), cached = previous.get(key), { content } = row.message;
             const tokens = cached?.content === content ? cached.tokens : termFrequencies(content);
             const matched = terms.filter(term => tokens.frequencies.has(term));
             if (matched.length && !prove(scope, row)) continue;
@@ -425,8 +427,7 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
             stats.N++;
             stats.totalLength += tokens.length;
             textUnits += size;
-            counted.add(key);
-            if (cached?.tokens !== tokens) tokenCache.set(key, { content, tokens });
+            counted.set(key, cached?.tokens === tokens ? cached : { content, tokens });
             if (matched.length) {
               for (const term of matched) df.set(term, (df.get(term) ?? 0) + 1);
               documents.push({ ref: rawSegment(scope, row, 0).ref, tokens, scope, row });
@@ -434,7 +435,6 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
           }
         }
 
-        for (const key of tokenCache.keys()) if (!counted.has(key)) tokenCache.delete(key);
         const ranked = [];
         for (const document of documents) {
           if (stopped()) return { turns: [], coverage: "partial" };
@@ -497,5 +497,5 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
   }
 
   tokenCacheKeys.set(raw, () => [...tokenCache.keys()]);
-  return { raw, documentCardAmendmentSource };
+  return { raw, documentCardAmendmentSource, dropRawTokens() { tokenCache = new Map(); } };
 }

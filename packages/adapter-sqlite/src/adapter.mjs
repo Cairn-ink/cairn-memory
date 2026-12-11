@@ -148,7 +148,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     pause: createPauseStore(port),
     keys: { async userKey(/** @type {string} */ _owner) { return null; } },
     hashSessionKey,
-    async close() { await close(); vectorCache?.close(); cardVector?.clear(); },
+    async close() { contextSources?.dropRawTokens(); await close(); vectorCache?.close(); cardVector?.clear(); },
   };
   assertAdapterCapabilities(adapter);
   if (vectorCache) {
