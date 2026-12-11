@@ -78,9 +78,9 @@ function metadata(port) {
 const rankingPartition = new AsyncLocalStorage();
 const maintenanceObservation = new AsyncLocalStorage();
 // Private upkeep seam. A host retains only a fence checker for its enum view;
-// ordinary reads/refreshes do not acquire or retain an observation.
-export async function observeContextMaintenance(work, { host = false, previous } = {}) {
-  const observation = { host, previous };
+// ordinary reads/refreshes do not acquire or retain an observation. vectors: false keeps a host refresh lexical-only.
+export async function observeContextMaintenance(work, { host = false, previous, vectors = true } = {}) {
+  const observation = { host, previous, vectors };
   const result = await maintenanceObservation.run(observation, work);
   return { result, current: observation.current };
 }
@@ -273,18 +273,35 @@ function initializeContextFacade(path, options, { readOnly, database }) {
       }
     } };
   }
-  function canonicalFence(readSet, types) {
+  function canonicalFence(readSet, types, unmarkedScopes) {
+    // Check the receipt-marker prefix in the same snapshot as the namespace
+    // epoch. A fresh check is required for each evidence delivery transaction.
+    // The marked form binds each namespace value once, in its anchor row, so the
+    // statement binds the same values in the same order as the plain epoch read.
+    const receiptMarkers = unmarkedScopes ? `, EXISTS(SELECT 1 FROM suppressed
+      WHERE owner_id=k.o AND scope=k.s AND project_id=k.p AND fingerprint GLOB 'rs1:*') AS receipt_markers` : '';
+    const namespaceJoin = unmarkedScopes
+      ? '(SELECT ? AS o, ? AS s, ? AS p) k LEFT JOIN namespace_epochs n ON n.owner_id=k.o AND n.scope=k.s AND n.project_id=k.p'
+      : '(SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=?';
     return readSet.map(ns=>{
+      const scope = [ns.ownerId, ns.scope, ns.projectId ?? ''];
       const proof=cachedContentSuppressionRequestInside(db,ns.ownerId);
       let memory;
       if(proof?.layout.suppressionRevision){
-        const row=db.prepare(`SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo
-          FROM (SELECT 1) anchor LEFT JOIN namespace_epochs n ON n.owner_id=? AND n.scope=? AND n.project_id=?
-          LEFT JOIN owner_suppression_epochs f ON f.owner_id=?`).get(ns.ownerId,ns.scope,ns.projectId??'',ns.ownerId);
+        const row=db.prepare(`SELECT n.epoch,coalesce(f.epoch_hi,0) epoch_hi,coalesce(f.epoch_lo,0) epoch_lo${receiptMarkers}
+          FROM ${namespaceJoin}
+          LEFT JOIN owner_suppression_epochs f ON f.owner_id=?`).get(...scope,ns.ownerId);
         if(`${row.epoch_hi}:${row.epoch_lo}`!==proof.epoch)fail('evidence_unavailable');
         memory=row.epoch??1;
+        if (unmarkedScopes && !row.receipt_markers) unmarkedScopes.add(namespaceKey(ns));
+      }else if (unmarkedScopes) {
+        const row = db.prepare(`SELECT n.epoch${receiptMarkers}
+          FROM ${namespaceJoin}`)
+          .get(...scope);
+        memory = row.epoch ?? 1;
+        if (!row.receipt_markers) unmarkedScopes.add(namespaceKey(ns));
       }else memory=db.prepare('SELECT epoch FROM namespace_epochs WHERE owner_id=? AND scope=? AND project_id=?')
-        .get(ns.ownerId,ns.scope,ns.projectId??'')?.epoch??1;
+        .get(...scope)?.epoch??1;
       return {memory,...(types.includes('card')?{card:db.prepare('SELECT generation FROM card_epochs WHERE owner_id=? AND scope=? AND project_id=?')
         .get(ns.ownerId,ns.scope,ns.projectId??'')?.generation??1,...cardLineageNamespaceInside(db,ns)}:{})};
     });
@@ -360,6 +377,8 @@ function initializeContextFacade(path, options, { readOnly, database }) {
     return read(() => {
       const result = page(ranking, position, limit);
       const safetyMemo=cachedContentLayout(db)?.suppressionRevision&&!options.sources?createContentReadMemo(db):undefined;
+      // The page returns ranked refs. The evidence returned for those refs
+      // is projected against receipt markers in its own delivery snapshot.
       for (const candidate of result.items) evidence.itemsInside(candidate.ref.namespace, [candidate.ref], input.intent, input.readSet,
         safetyMemo?{safetyMemo,batchRefs:result.items.map(candidate=>candidate.ref)}:options.sources?{legacyEvidence:true}:undefined);
       if (!options.sources) return result;
@@ -698,7 +717,7 @@ function initializeContextFacade(path, options, { readOnly, database }) {
           ...(options.localStatus ? { trace: { localEmbedder: diagnostics.trace.localEmbedder } } : {}) });
       }
       diagnostics.channels.lexical = channel('ready');
-      if (options.embedder) {
+      if (options.embedder && maintenanceObservation.getStore()?.vectors !== false) {
         controller = new AbortController(); controllers.add(controller);
         const remainingItems = input.budget.maxItems - maintenance.metrics.transformed, remainingMs = Math.floor(deadlineAt - performance.now());
         try {
@@ -793,7 +812,8 @@ function initializeContextFacade(path, options, { readOnly, database }) {
           deadline = true;
           return { generations: [], items: [], unavailable: candidates.items.length };
         }
-        const generations = canonicalFence(input.readSet, input.types), items = [], dateEntries = [];
+        const unmarkedScopes = options.product ? undefined : new Set();
+        const generations = canonicalFence(input.readSet, input.types, unmarkedScopes), items = [], dateEntries = [];
         const safetyMemo=cachedContentLayout(db)?.suppressionRevision&&!options.sources?createContentReadMemo(db):undefined;
         const dated = input.representation === 'representation-v2-dated' || compact;
         if (safetyMemo && dated) safetyMemo.sourceDates = true;
@@ -812,13 +832,15 @@ function initializeContextFacade(path, options, { readOnly, database }) {
               catch (error) { if (error.code === 'evidence_unavailable') { unavailable++; continue; } throw error; }
             }
             if (dependencyAware && performance.now() >= deadlineAt) { deadline = true; unavailable++; continue; }
-            item = evidence.itemsInside(candidate.ref.namespace, [candidate.ref], input.intent, input.readSet, { deadlineAt: dependencyAware ? deadlineAt : Infinity, legacyEvidence:Boolean(options.sources), ...(safetyMemo?{safetyMemo,batchRefs:candidates.items.map(candidate=>candidate.ref)}:{}) })[0];
+            const projectSharedSources = unmarkedScopes !== undefined && !unmarkedScopes.has(namespaceKey(candidate.ref.namespace));
+            item = evidence.itemsInside(candidate.ref.namespace, [candidate.ref], input.intent, input.readSet, { deadlineAt: dependencyAware ? deadlineAt : Infinity, legacyEvidence:Boolean(options.sources), projectSharedSources, ...(safetyMemo?{safetyMemo,batchRefs:candidates.items.map(candidate=>candidate.ref)}:{}) })[0];
             if (dependencyAware && performance.now() >= deadlineAt) { deadline = true; unavailable++; continue; }
           }
           catch (error) {
             if (!['evidence_unavailable', 'revision_conflict'].includes(error.code)) throw error;
             unavailable++; continue;
           }
+          if (item === null) { unavailable++; continue; }
           const { type, ref, state, origin } = item;
           const memoryKey = JSON.stringify([[ref.namespace.ownerId,ref.namespace.scope,ref.namespace.projectId??''],ref.memoryId]);
           const sourceRows = type === 'memory' && item.provenance.sourceAccess === 'available' ?
@@ -923,16 +945,19 @@ function initializeContextFacade(path, options, { readOnly, database }) {
           for (const path of searched.sourceState.witnesses) if (delivered.some(item => same(item.ref, path.ref)))
             witnessInside(input, path, 'snapshot_stale', witnessBudget);
         }
-        if (delivered.length && !same(canonicalFence(input.readSet, [...new Set(delivered.map(item => item.type))]), generationsFor(delivered))) fail('snapshot_stale');
+        const unmarkedScopes = options.product ? undefined : new Set();
+        if (delivered.length && !same(canonicalFence(input.readSet, [...new Set(delivered.map(item => item.type))], unmarkedScopes), generationsFor(delivered))) fail('snapshot_stale');
         const safetyMemo=cachedContentLayout(db)?.suppressionRevision&&!options.sources?createContentReadMemo(db):undefined;
         for (const item of delivered) {
           let current;
-          try { current = evidence.itemsInside(item.ref.namespace, [item.ref], input.intent, input.readSet,safetyMemo?{safetyMemo,batchRefs:delivered.map(item=>item.ref)}:options.sources?{legacyEvidence:true}:undefined)[0]; }
+          const projectSharedSources = unmarkedScopes !== undefined && !unmarkedScopes.has(namespaceKey(item.ref.namespace));
+          try { current = evidence.itemsInside(item.ref.namespace, [item.ref], input.intent, input.readSet,
+            { projectSharedSources, ...(safetyMemo ? { safetyMemo, batchRefs: delivered.map(item => item.ref) } : { legacyEvidence: Boolean(options.sources) }) })[0]; }
           catch (error) {
             if (['evidence_unavailable', 'revision_conflict'].includes(error.code)) fail('snapshot_stale');
             throw error;
           }
-          if (bind('snapshot-item', cardLineageItemInside(db,current)) !== item.fence) fail('snapshot_stale');
+          if (current === null || bind('snapshot-item', cardLineageItemInside(db,current)) !== item.fence) fail('snapshot_stale');
         }
         return result;
       });
@@ -954,26 +979,28 @@ function initializeContextFacade(path, options, { readOnly, database }) {
         try {
           ownData(previous, ['v', 'scope', 'intent', 'refs', 'generations', 'access', 'fences']);
           if (previous.v !== 1 || previous.scope !== scope || !['current', 'history'].includes(previous.intent) || !Array.isArray(previous.refs)) fail('invalid_snapshot');
-          refs = previous.refs.length === 0 && options.product ? [] : contextRefs(previous.refs.map(value => {
+          refs = previous.refs.length ? contextRefs(previous.refs.map(value => {
             if (!Array.isArray(value) || value.length !== (value[1] === 'card' ? 5 : 4) || !Number.isInteger(value[0]) || !input.readSet[value[0]]) fail('invalid_snapshot');
             return { namespace: input.readSet[value[0]], type: value[1], [value[1] === 'memory' ? 'memoryId' : 'cardId']: value[2], revision: value[3],
               ...(value[1] === 'card' ? { bodyRevision: value[4] } : {}) };
-          }), input.readSet, supportedTypes); intent = previous.intent;
+          }), input.readSet, supportedTypes) : []; intent = previous.intent;
         } catch { fail('invalid_snapshot'); }
       }
       const types = [...new Set(refs.map(ref => ref.type))];
       function fetchInside() {
-        const generations = canonicalFence(input.readSet, types);
+        const unmarkedScopes = options.product ? undefined : new Set();
+        const generations = canonicalFence(input.readSet, types, unmarkedScopes);
         if (previous && (!same(previous.generations, generations) || !same(previous.access, access.accessGenerations))) fail('snapshot_stale');
         const safetyMemo=cachedContentLayout(db)?.suppressionRevision&&!options.sources?createContentReadMemo(db):undefined;
         const withholdPrivacy = Boolean(options.product && safetyMemo && !previous && refs.length > 1);
         const items = [], positions = [];
         for (const [index, ref] of refs.entries()) {
+          const projectSharedSources = unmarkedScopes !== undefined && !unmarkedScopes.has(namespaceKey(ref.namespace));
           const [item] = evidence.itemsInside(ref.namespace, [ref], intent, input.readSet,
-            safetyMemo ? { safetyMemo, batchRefs: refs, visibleReceiptCoverage: options.product,
+            { projectSharedSources, ...(safetyMemo ? { safetyMemo, batchRefs: refs, visibleReceiptCoverage: options.product,
               withholdPrivacy: withholdPrivacy && input.fences?.[index] == null,
               checkExistingFence: Boolean(previous || input.fences) }
-              : options.sources ? { legacyEvidence: true } : undefined);
+              : { legacyEvidence: Boolean(options.sources) }) });
           if (item === null) continue;
           items.push(item);
           positions.push(index);
@@ -1004,10 +1031,14 @@ function initializeContextFacade(path, options, { readOnly, database }) {
         if (!same(current.generations, prepared.generations) || !same(current.fences, prepared.fences) ||
             !same(current.positions, prepared.positions)) fail('snapshot_stale');
         const visible = current.positions.map(index => refs[index]);
+        // Keep the request fence through final delivery, then bind the legacy
+        // continuation to the types its surviving refs will replay.
+        const generations = !options.product && types.includes('card') && !visible.some(ref => ref.type === 'card')
+          ? current.generations.map(({ memory }) => ({ memory })) : current.generations;
         const result = { items: current.items, snapshot: encode('snapshot', { v: 1, scope, intent,
           refs: visible.map(ref => [input.readSet.findIndex(ns => namespaceKey(ns) === namespaceKey(ref.namespace)), ref.type,
             ref.memoryId ?? ref.cardId, ref.revision, ...(ref.type === 'card' ? [ref.bodyRevision] : [])]),
-          generations: current.generations, access: access.accessGenerations, fences: current.fences }, 16384) };
+          generations, access: access.accessGenerations, fences: current.fences }, 16384) };
         if (bytes(success(result)) > input.responseByteLimit) fail('context_item_too_large');
         return success(result);
       });

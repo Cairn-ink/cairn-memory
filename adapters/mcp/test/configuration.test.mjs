@@ -41,7 +41,7 @@ test('check reports model-free and configured modes without opening or modifying
     assert.equal(report.scope, 'project');
     assert.equal(report.modelKeyPresent, Boolean(key));
     assert.equal(report.recall, key ? 'configured-not-verified' : 'model_not_configured');
-    assert.equal(report.recallModel, key ? 'gpt-4.1-mini-2025-04-14' : null);
+    assert.equal(report.recallModel, key ? 'gpt-5.4-mini-2026-03-17' : null);
     assert.equal(report.databaseOpened, false);
     assert.equal(report.providerContacted, false);
     assert.deepEqual(report.unverified, ['database-readiness', 'credential-validity', 'model-availability']);

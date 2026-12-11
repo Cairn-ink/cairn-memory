@@ -127,7 +127,14 @@ until you explicitly agree. `setup --local` does not accept `--yes`. To stop
 future requests after agreeing, remove `OPENAI_API_KEY` from your tools'
 environment and restart them. This release has no separate switch to withdraw
 consent while keeping the key. Removing the key leaves the recorded consent in
-place; `npx @cairn-ink/memory uninstall --local --purge-config` deletes it.
+place, and if you add the key back later, requests start again without asking.
+Once the upgrade is confirmed, this release has no command that deletes the
+recorded consent: `npx @cairn-ink/memory uninstall --local --purge-config`
+refuses and leaves it in place. Before you confirm,
+`npx @cairn-ink/memory local-cutover --abort` returns to the previous engine
+and removes the upgrade, including the recorded consent. The previous engine
+does not use that consent: if it can see `OPENAI_API_KEY`, it sends memories
+and search text to OpenAI, so remove the key as well to stop these requests.
 
 ## Local state
 
