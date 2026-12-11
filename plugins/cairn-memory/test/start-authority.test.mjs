@@ -51,7 +51,7 @@ test('hosted-paused pending birth grants no authority',
     await appendFile(f.transcript, row('paused-text', new Date().toISOString()));
     remote = { ...remote, paused: false }; // Ordinary resume keeps the generation.
     await f.run('capture');
-    assert.equal((await readControlState(f.dataDir)).generation, before.generation);
+    assert.notEqual((await readControlState(f.dataDir)).generation, before.generation);
     assert.deepEqual(ids(f), [], 'paused-period text must never be sent');
     await unlink(f.transcript);
     await f.run('start-boundary', { session_id: 'synthetic-after-resume' });
@@ -96,7 +96,7 @@ test('invalid endpoint cannot authorize hosted-paused pending birth', { timeout:
   await appendFile(f.transcript, row('paused-text', new Date().toISOString()));
   remote = { ...remote, paused: false }; // Repair endpoint via the ordinary harness; keep generation.
   await f.run('capture');
-  assert.equal((await readControlState(f.dataDir)).generation, before.generation);
+  assert.notEqual((await readControlState(f.dataDir)).generation, before.generation);
   assert.deepEqual({ sent: ids(f), pending: birth?.startPending === true },
     { sent: [], pending: false }, 'invalid hosted configuration grants no pending authority');
   assert.equal((await f.state()).startPending, undefined);
@@ -113,7 +113,7 @@ test('existing-transcript birth before any hosted observation retains its bounda
   await f.run('capture'); assert.deepEqual(ids(f), ['active-text']);
 });
 
-test('existing-transcript hosted-pause residual remains unchanged with active local control', { timeout: 20000 }, async t => {
+test('existing-transcript birth during a hosted pause cannot send paused text after resume', { timeout: 20000 }, async t => {
   let remote = { ...active, paused: true, generation: 1 };
   const f = await harness(t, { pauseState: () => remote });
   await f.run('recall', { session_id: 'synthetic-observer' });
@@ -129,9 +129,9 @@ test('existing-transcript hosted-pause residual remains unchanged with active lo
   await appendFile(f.transcript, row('residual-text', new Date().toISOString()));
   remote = { ...remote, paused: false };
   await f.run('capture');
-  assert.equal((await readControlState(f.dataDir)).generation, before.generation);
-  // This pre-existing hosted-only gap is documented for a separate follow-up.
-  assert.deepEqual(ids(f), ['residual-text']);
+  assert.notEqual((await readControlState(f.dataDir)).generation, before.generation);
+  // A resume rotates the local generation, so the boundary written while paused is stale.
+  assert.deepEqual(ids(f), []);
 });
 
 test('existing-transcript birth during local pause cannot authorize paused text', { timeout: 20000 }, async t => {
