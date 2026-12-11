@@ -315,7 +315,7 @@ test('consented installed engine sends only the approved embedding inputs for ea
               await call('find_memory_candidates ' + label, 'find_memory_candidates', search);
             }
           }
-        }, { key, preload: observer.preload });
+        }, { key, preload: observer.preload, linkedCardMode: 'off' });
       } finally {
         stopDaemon();
       }

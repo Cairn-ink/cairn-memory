@@ -294,7 +294,7 @@ test('installed v2 keeps memory semantic while card coverage changes',
           });
           assert.equal(activeCount(), 0);
           await stage('partial memories and no cards', 0, []);
-        }, { key, preload: observer.preload });
+        }, { key, preload: observer.preload, linkedCardMode: 'off' });
         stop();
         await t.test('v2 consent without a key', t =>
           withInstalledMcp(f, tool => assertNoQueryPosts(t, tool, observer, { keyless: true }), { preload: observer.preload }));

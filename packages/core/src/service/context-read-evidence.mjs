@@ -12,20 +12,31 @@ import { itemRef, legacyNamespace } from "./context-read-input.mjs";
 
 /** @typedef {DocumentCardStore<StoredDocumentCardRecord>} CardStore */
 
+export const OMISSIONS_NOTICE = /** @type {const} */ ("Some items were omitted.");
+
+/** @param {import("./context-read-pack.mjs").AssemblyValue} value @param {boolean} omitted */
+export function withOmissions(value, omitted) {
+  const { omissions: _notice, ...rest } = value;
+  return omitted ? { ...rest, omissions: OMISSIONS_NOTICE } : rest;
+}
+
 /** @param {CardStore | undefined} store */
 export const hasContextCardLoader = store => typeof store?.visibilityInputs === "function";
 
 /** @param {CardStore | undefined} store @param {Tx} tx @param {ContextReadRef} ref
- * @param {ContextCardEvidence} [item] @param {StoredDocumentCardRecord} [linked] @param {() => void} [active] */
-export async function contextCardVerdict(store, tx, ref, item, linked, active) {
-  if (ref.type !== "card") return null;
+ * @param {ContextCardEvidence} [item] @param {StoredDocumentCardRecord} [linked] @param {() => void} [active] @param {"ref" | "page"} [proof] */
+export async function contextCardVerdict(store, tx, ref, item, linked, active, proof) {
+  if (ref.type !== "card" || typeof store?.visibilityInputs !== "function") return null;
+  const refs = [itemRef(ref)];
+  const strict = proof && await store.visibilityInputs(tx, ref.scope, refs, { linkedCardProof: proof });
   try {
-    if (!hasContextCardLoader(store) || !store?.visibilityInputs) return null;
-    const [input] = await store.visibilityInputs(tx, ref.scope, [itemRef(ref)]);
+    const [input] = proof ? strict ?? [] : await store.visibilityInputs(tx, ref.scope, refs);
     active?.();
-    if (!input || input.card.id !== ref.id || input.card.scope.owner !== ref.scope.owner ||
+    if (!input?.card || input.card.id !== ref.id || input.card.scope.owner !== ref.scope.owner ||
         input.card.scope.namespace !== ref.scope.namespace) return null;
     const { origin, title, body } = input.card;
+    if (proof && (!input.version || input.sourceWithheld !== false || body === undefined || title === undefined ||
+        JSON.stringify(input.card.sourceMemories) !== JSON.stringify(linked?.sourceMemories))) return null;
     if (item && ((origin ?? "router") !== item.origin ||
         (title !== undefined && (title ?? "") !== item.title) ||
         (body !== undefined && body !== item.body))) return null;
@@ -47,21 +58,31 @@ export function legacyContextCard(row, lineageEnabled = false) {
 
 /** @param {CardStore | undefined} cards @param {ContextReadStore} store @param {VisibilityFence} fence
  * @param {Tx} tx @param {ContextReadSet} readSet @param {Extract<ContextEvidenceRow, {type: "card"}>} row
- * @param {boolean} lineageEnabled @param {() => void} [active] */
-export async function linkedContextCard(cards, store, fence, tx, readSet, row, lineageEnabled, active) {
+ * @param {boolean} lineageEnabled @param {() => void} [active] @param {"ref" | "page"} [proof]
+ * @param {boolean} [sessionPicked] */
+export async function linkedContextCard(cards, store, fence, tx, readSet, row, lineageEnabled, active, proof, sessionPicked) {
   const { ref } = row.item;
   // The record supplies the links, explicit staleness markers and projection date.
   const card = await cards?.get(tx, ref.scope, ref.id);
   active?.();
   if (card?.id !== ref.id || card.scope.owner !== ref.scope.owner || card.scope.namespace !== ref.scope.namespace ||
-      !card.sourceMemories.length) return null;
-  if (hasContextCardLoader(cards)) {
-    if (card.title !== row.item.title || card.body !== row.item.body) return null;
-    return await contextCardVerdict(cards, tx, ref, row.item, card, active) ? card : null;
-  }
-  if (!legacyContextCard(row, lineageEnabled)) return null;
-
+      (!card.sourceMemories.length && !(sessionPicked && proof && (card.sourceMessage || card.sentences.length)))) return null;
   const refs = card.sourceMemories.map(({ id, revision }) => ({ type: /** @type {const} */ ("memory"), scope: ref.scope, id, revision }));
+  if (hasContextCardLoader(cards)) {
+    if ((proof ? card.title ?? "" : card.title) !== row.item.title || card.body !== row.item.body ||
+        (proof && ((card.origin ?? "router") !== row.item.origin || row.item.state !== "active"))) return null;
+    if (!await contextCardVerdict(cards, tx, ref, row.item, card, active, proof)) return null;
+    if (proof) {
+      try {
+        await assertContextVisible(fence, tx, readSet, refs, "current", "evidence_unavailable");
+      } catch (error) {
+        if (error instanceof CoreError && error.code === "evidence_unavailable") return null;
+        throw error;
+      }
+    }
+    return card;
+  }
+  if (proof || !legacyContextCard(row, lineageEnabled)) return null;
   const rows = await store.evidence(tx, readSet, refs, "current");
   active?.();
   /** @type {Map<string, DocumentCardMemoryState>} */

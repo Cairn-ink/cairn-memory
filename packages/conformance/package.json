@@ -16,6 +16,9 @@
     "./inspect": { "types": "./src/inspect-cases.d.mts", "default": "./src/inspect-cases.mjs" },
     "./context-read": { "default": "./src/context-read-cases.mjs" },
     "./context-read-card-vector": "./src/context-read-card-vector-cases.mjs",
+    "./context-read-card-fetch": "./src/context-read-card-fetch-cases.mjs",
+    "./context-read-session-cards": "./src/context-read-session-cards-cases.mjs",
+    "./context-read-card-ref-omission": "./src/context-read-card-ref-omission-cases.mjs",
     "./context-read-semantic": {
       "types": "./src/context-read-semantic-cases.d.mts",
       "default": "./src/context-read-semantic-cases.mjs"

@@ -2,12 +2,14 @@
 import { serveStdio } from './host.mjs';
 
 function config(args) {
-  const fields = new Map([['--db', 'database'], ['--owner', 'owner'], ['--project', 'project']]);
+  const fields = new Map([['--db', 'database'], ['--owner', 'owner'], ['--project', 'project'],
+    ['--context-read-linked-cards', 'contextReadLinkedCards']]);
   const options = {};
   for (let index = 0; index < args.length; index += 2) {
     const field = fields.get(args[index]), value = args[index + 1];
     if (!field || Object.hasOwn(options, field) || !value || value.startsWith('--') || value.includes('\0') ||
         (field !== 'database' && (value.trim() !== value || value.length > 200))) return;
+    if (field === 'contextReadLinkedCards' && !['off', 'on', 'session'].includes(value)) return;
     options[field] = value;
   }
   if (options.database && options.owner) return options;

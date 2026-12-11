@@ -584,6 +584,7 @@
     "packages/adapter-sqlite/src/document-cards.mjs": [
       "packages/adapter-sqlite/src/context-lexical.mjs",
       "packages/adapter-sqlite/src/document-card-rows.mjs",
+      "packages/adapter-sqlite/src/errors.mjs",
       "packages/adapter-sqlite/src/memory-rows.mjs",
       "packages/adapter-sqlite/src/migrate/raw-privacy.mjs",
       "packages/adapter-sqlite/src/placement-input.mjs",
@@ -1250,7 +1251,7 @@
   },
   "files": {
     "adapters/local/configuration.mjs": "d4ba512a295bf0ddc267a6ee3eb5bf0f407d6835372e68cfb94a7f94e526a93a",
-    "adapters/mcp/local-daemon-identity.mjs": "6dad217779df9004da166cecf91ff4eb84ffc81ef860ff88eb770cd77bf9e963",
+    "adapters/mcp/local-daemon-identity.mjs": "d0bec15b4c7351670d99c84b3d9f51e1f8c273582e417d7260e377c4d31851f3",
     "adapters/mcp/local-daemon-liveness.mjs": "fe8b6f7886cf329b0e8587e06c72a01acf07fd85ac7e947a2b10099e4994441d",
     "adapters/mcp/local-daemon-state.mjs": "68d5eee43973abe3754e7409fc3646fb1f220f0ad39afcb35d5bea6a0ad8925e",
     "adapters/mcp/local-daemon-wire.mjs": "c11f78b561651d2eaf9546d172f5ff53ba08bdda6a620723e4847260e537e7ec",
@@ -1342,7 +1343,7 @@
     "packages/adapter-sqlite/src/context-lexical.mjs": "58026c6ad3e584ae4b19b09affba85a9853f0c90a3629811ec8a5db98d60b4b2",
     "packages/adapter-sqlite/src/context-read-state.mjs": "a3365a621f544791442bd6d8b02b8bff3289aaf3a3a65b93d387a23be0c2027e",
     "packages/adapter-sqlite/src/document-card-rows.mjs": "f723f990a4fdac8af850c84e067559ef6ffa1f66eafc8e899c05924d634864ba",
-    "packages/adapter-sqlite/src/document-cards.mjs": "94560e0ed6d9fd6a6549352d04ccc49bf544c417b0b0f03af582ada33cf39006",
+    "packages/adapter-sqlite/src/document-cards.mjs": "08c589ad1f16df2ed080e1ce58be0b838692256c9485bedeae50dd6fed07e29a",
     "packages/adapter-sqlite/src/errors.mjs": "866315659aa59eeacf4d13cbfdacc4741d56a8fcdaca3d512e33638d11578dc9",
     "packages/adapter-sqlite/src/legacy/backup.mjs": "2ab2118641d5193bbabfe5bf18e2fd5eda541c125e6650cbfe05f7d458c947b6",
     "packages/adapter-sqlite/src/legacy/inspect-evidence.mjs": "66afc757245475a39e3b091eec21a7ff09284532a88e1cca896a7e9a3f1fba7e",
