@@ -74,7 +74,7 @@ export function createMemoryAdapter(options = {}) {
     rawPorts.denyForgottenTextSources);
   const cardRawSources = archive && createCardRawSourceChecks(archive, matchFacts, receiptReadSafety);
   const forgottenReceiptCheck = createForgottenReceiptCheck(matchFacts, ringKeys);
-  const { cardVisibilityInput, amendmentWithheld } = createCardVisibilityInputs(matchFacts, keys, cardRawSources?.sourceVisible,
+  const { cardVisibilityInput, amendmentWithheld } = createCardVisibilityInputs(matchFacts, keys, cardRawSources,
     archive?.sourceWithholding, forgottenReceiptCheck, retainedDigestersForFacts);
   const cardVisible = createCardVisibility(cardVisibilityInput);
   const documentCards = flags.documentCards ? handleWriteRejections(

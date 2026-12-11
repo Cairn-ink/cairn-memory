@@ -31,6 +31,7 @@ import { admissionScope, copyCaptureMessages, copyReadScope, guardCaptureScope, 
 /** @typedef {(check: SourceMaskCheck) => void} QueueMaskCheck */
 /** @typedef {ReturnType<ReturnType<typeof createRawPorts>["createRawReadRequest"]>} RawReadRequest */
 /** @typedef {{ maskedRead?: boolean, queueMaskCheck?: QueueMaskCheck, request?: RawReadRequest }} RawReadOptions */
+/** @typedef {RawReadOptions & { cardRootWithheld?: (state: State, scope: Scope, row: RawEntry) => boolean }} RawLineageOptions */
 /** @typedef {Pick<RawEntry, "occurredAtMs"> & {ref: {id: string}}} PageKey */
 /** @typedef {{id: string, digest: string | null}} CaptureProof */
 /** @typedef {{namespace: Namespace, sessionId: string, messages: Map<string, Set<CaptureProof["digest"]>>}} AnchorSession */
@@ -48,7 +49,7 @@ function hasRawFence(state, scope, session) {
 }
 
 /** @param {Scope} scope @param {Session} session @param {string} id */
-function rawId({ owner, namespace }, { client, sessionId }, id) {
+export function rawId({ owner, namespace }, { client, sessionId }, id) {
   return JSON.stringify([owner, namespace, client, sessionId, id]);
 }
 
@@ -584,33 +585,68 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     return result;
   }
 
+  /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source */
+  function archivedSource(state, scope, source) {
+    const id = rawId(scope, source, source.messageId);
+    const row = state.rawRows.get(id);
+    if (!row || (rationaleEdges && state.rawConflicts.has(id))) return undefined;
+    return row;
+  }
+
+  /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source */
+  async function findOriginalSource(state, scope, source) {
+    const row = archivedSource(state, scope, source);
+    if (!row || row.ref.namespace !== scope.namespace || hasForgottenSource(state.forgottenSources, scope.namespace, row)) return;
+    if (await sourceWithholding(state, scope, source) === false) return row;
+  }
+
   /** @param {State} state @param {Scope} scope @param {Session & {messageId: string}} receipt
    * @param {RawReadOptions} [options] */
   async function findVisibleSource(state, scope, receipt, { maskedRead = true, queueMaskCheck, request } = {}) {
-    const id = rawId(scope, receipt, receipt.messageId);
-    const row = state.rawRows.get(id);
-    if (!row || (rationaleEdges && state.rawConflicts.has(id))) return undefined;
-    const [visible] = await visibleRows({ ...state, rawRows: new Map([[id, row]]) },
+    const row = archivedSource(state, scope, receipt);
+    if (!row) return undefined;
+    const [visible] = await visibleRows({ ...state, rawRows: new Map([[row.ref.id, row]]) },
       { owner: scope.owner, namespaces: [scope.namespace], maskedRead, queueMaskCheck, request });
     return visible;
   }
 
-  /** @param {State} state @param {Scope} scope @param {RawEvidence & Pick<RawEntry, "role">} archived
-   * @param {RawReadOptions} [options] */
-  async function sourceLineageVisible(state, scope, archived, { maskedRead = true, queueMaskCheck, request } = {}) {
-    const { client, sessionId, messageId, role, content } = archived;
+  /** @param {State} state @param {Scope} scope @param {RawEvidence} archived */
+  async function matchedLineageRoots(state, scope, { client, sessionId, messageId, content }) {
     const roots = state.rawAnchors.get(client);
-    if (!roots) return true;
+    if (!roots) return [];
     const proofs = await captureProofs(scope, client, [{ id: messageId, content }]);
-    if (!proofs) return false;
-    for (const root of roots.values()) {
-      if (root.namespace === scope.namespace && root.sessionId === sessionId) continue;
-      if (!matchesAnchor(root, proofs)) continue;
-      const target = { owner: scope.owner, namespace: root.namespace };
-      const source = { client, sessionId: root.sessionId, messageId };
+    if (!proofs) return undefined;
+    return (function* () {
+      for (const root of roots.values()) {
+        if (root.namespace === scope.namespace && root.sessionId === sessionId) continue;
+        if (!matchesAnchor(root, proofs)) continue;
+        yield { target: { owner: scope.owner, namespace: root.namespace },
+          source: { client, sessionId: root.sessionId, messageId } };
+      }
+    })();
+  }
+
+  /** @param {State} state @param {Scope} scope @param {RawEvidence} archived */
+  async function* lineageRootAddresses(state, scope, archived) {
+    const roots = await matchedLineageRoots(state, scope, archived);
+    if (!roots) return;
+    for (const { target, source } of roots) {
+      const hasRow = !!await findOriginalSource(state, target, source);
+      yield { target, source, hasRow };
+    }
+  }
+
+  /** @param {State} state @param {Scope} scope @param {RawEvidence & Pick<RawEntry, "role">} archived
+   * @param {RawLineageOptions} [options] */
+  async function sourceLineageVisible(state, scope, archived, { maskedRead = true, queueMaskCheck, request, cardRootWithheld } = {}) {
+    const { role } = archived;
+    const roots = await matchedLineageRoots(state, scope, archived);
+    if (!roots) return false;
+    for (const { target, source } of roots) {
       const row = await findVisibleSource(state, target, source, { maskedRead, queueMaskCheck, request });
       if (!row?.content || row.role !== role ||
-          (state.receiptDenials.size && state.receiptDenials.has(await receiptAddressKey(target.namespace, source)))) return false;
+          (state.receiptDenials.size && state.receiptDenials.has(await receiptAddressKey(target.namespace, source))) ||
+          cardRootWithheld?.(state, target, row)) return false;
     }
     return true;
   }
@@ -1097,7 +1133,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
   }
 
   return { raw, createRawReadRequest, denyForgottenTextSources, cardSourceForgotten, findVisibleSource, visibleRawRows, appliedRows, readVisibleRawApplied,
-    captureProofs, hasRawFence, lineageFenced, sourceWithholding, sourceLineageVisible,
+    captureProofs, hasRawFence, lineageFenced, sourceWithholding, sourceLineageVisible, findOriginalSource, lineageRootAddresses,
     amendmentSource, receiptSourcesVisible, seedClientlessRaw,
     counters: () => ({ rawKeyConflict, rawArchiveRefused }) };
 }

@@ -133,12 +133,14 @@ async function passage(text, key) {
 }
 
 /** @param {ReturnType<typeof createFactMatcher>} matchFacts @param {FingerprintKeyProvider} keys
- * @param {ReturnType<typeof import("./context-raw-read.mjs").createCardRawSourceChecks>["sourceVisible"]} [rawSourceVisible]
+ * @param {Pick<ReturnType<typeof import("./context-raw-read.mjs").createCardRawSourceChecks>,
+ *   "sourceVisible" | "sentenceSourceMarked">} [cardRawSources]
  * @param {RawSourceWithholding} [rawSourceWithholding]
  * @param {ReturnType<typeof import("./document-cards.mjs").createForgottenReceiptCheck>} [forgottenReceiptCheck]
  * @param {ReturnType<typeof import("./privacy.mjs").createFingerprintProvider>["retainedDigestersForFacts"]} [retainedDigestersForFacts] */
-export function createCardVisibilityInputs(matchFacts, keys, rawSourceVisible, rawSourceWithholding, forgottenReceiptCheck,
+export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, rawSourceWithholding, forgottenReceiptCheck,
   retainedDigestersForFacts) {
+  const { sourceVisible: rawSourceVisible, sentenceSourceMarked } = cardRawSources ?? {};
   /** @type {WeakMap<Tx, Promise<FingerprintKey | null>>} */
   const fingerprintKeys = new WeakMap();
   /** @param {Tx} tx */
@@ -227,6 +229,15 @@ export function createCardVisibilityInputs(matchFacts, keys, rawSourceVisible, r
           if (match === true) sourceWithheld = true;
           else if (match === "ineligible" || textFacts.some(requiresLegacyMacDomain)) {
             sourceWithheld = definiteOnly ? null : true;
+          }
+        }
+      }
+      if (!definiteOnly && sentenceSourceMarked) {
+        for (const { source } of card.sentences ?? []) {
+          if (await sentenceSourceMarked(state, scope, source)) {
+            if (!sourceMessage) return null;
+            sourceWithheld = true;
+            break;
           }
         }
       }
