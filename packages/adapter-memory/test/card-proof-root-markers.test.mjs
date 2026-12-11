@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import {
@@ -56,10 +57,21 @@ function open(rationaleEdges) {
 
 const withoutRationale = () => open(false);
 const withRationale = () => open(true);
-cardProofRootMarkerCases((name, run) => test(`rationale off: ${name}`, run), withoutRationale, { missingRootRowCase: true });
-cardProofRootMarkerCases((name, run) => test(`rationale on: ${name}`, run), withRationale,
-  { memoryReceiptCase: false, missingRootRowCase: true });
+cardProofRootMarkerCases((name, run) => test(`rationale off: ${name}`, run), withoutRationale);
+cardProofRootMarkerCases((name, run) => test(`rationale on: ${name}`, run), withRationale, { memoryReceiptCase: false });
 cardProofReceiptWithoutEventCase(test, withoutRationale);
+
+for (const [label, openStore] of [["rationale off", withoutRationale], ["rationale on", withRationale]]) {
+  test(`${label}: an unmarked root anchor without a Raw row leaves a forked sentence visible, an existing difference between the two adapters, not a privacy requirement`, async t => {
+    const f = await setupCardProofRootMarkers(t, openStore, { rootAnchorOnly: true });
+    const id = "anchor-only-fork-sentence";
+    const body = "The shutters open at dusk.";
+    await f.putManualCard(id, body, f.fork, f.forkScope);
+    const result = await f.api.readCard(f.forkScope, id);
+    assert.equal(result.status, "found");
+    assert.equal(result.card.body, body);
+  });
+}
 
 test("rationale off: a recorded root conflict leaves the Memory receipt visible", async t => {
   const f = await setupCardProofRootMarkers(t, withoutRationale);
