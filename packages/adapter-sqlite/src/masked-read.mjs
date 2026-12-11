@@ -265,19 +265,27 @@ export function collectMaskedReads(checks, readers, cache, keyFor) {
   };
 }
 
-/** An explicit mode is synchronous. Otherwise collect SQL evidence now and resolve it afterward.
+/** Collect SQL evidence synchronously and defer masked comparisons until after the snapshot.
+ * A caller can take the result immediately when there are no comparisons to run.
  * @template T, H @template {MaskRead | false | undefined} M
+ * @template {boolean} [Immediate=false]
  * @param {M} mode @param {(read: MaskRead | false) => T} evaluate @param {H} hidden
- * @returns {M extends undefined ? Promise<T | H> : T}
+ * @param {Immediate} [immediateIfSettled]
+ * @returns {M extends undefined ? Promise<T | H> | (Immediate extends true ? T : never) : T}
  */
-export function withMaskRead(mode, evaluate, hidden) {
-  async function resolve() {
+export function withMaskRead(mode, evaluate, hidden, immediateIfSettled) {
+  function resolve() {
     /** @type {MaskCheck[]} */
     const checks = [];
     const candidate = evaluate(collectMaskedReads(checks, createMaskReaders()));
-    return checks.length && await maskedOutcome(checks) !== "clear" ? hidden : candidate;
+    return checks.length ? maskedOutcome(checks).then(outcome => outcome === "clear" ? candidate : hidden) : candidate;
   }
-  return /** @type {M extends undefined ? Promise<T | H> : T} */ (mode === undefined ? resolve() : evaluate(mode));
+  async function deferred() {
+    return resolve();
+  }
+  return /** @type {M extends undefined ? Promise<T | H> | (Immediate extends true ? T : never) : T} */ (
+    mode !== undefined ? evaluate(mode) : immediateIfSettled ? resolve() : deferred()
+  );
 }
 
 /** The projection can stop at a visible quota. Revisit it in the same transaction

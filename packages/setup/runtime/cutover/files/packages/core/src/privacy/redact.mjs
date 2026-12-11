@@ -4,8 +4,7 @@ export const PRIVACY_REDACTION_VERSIONS = Object.freeze({ v1: 1, hostedCurrent: 
 export const REDACT_CORE_POLICY = "union";
 
 const REPLACEMENT = "[REDACTED]";
-const PEM_START = "-----BEGIN";
-const PEM = new RegExp(String.raw`${PEM_START}(?: [A-Z]+)? PRIVATE KEY-----[\s\S]*?-----END(?: [A-Z]+)? PRIVATE KEY-----`, "g");
+const PEM = /-----BEGIN(?: [A-Z]+)? PRIVATE KEY-----[\s\S]*?-----END(?: [A-Z]+)? PRIVATE KEY-----/g;
 const API_KEY = /\b(?:sk|rk|pk)-[A-Za-z0-9_-]{16,}\b/g;
 const V1_PAT = /\bcrn_pat_[a-f0-9]{32,}\b/gi;
 const WEB_PAT = /(?<![A-Za-z0-9_-])crn_pat_[A-Za-z0-9_-]{32}(?![A-Za-z0-9_-])/g;
@@ -54,7 +53,7 @@ export function redactHostedCurrent(text) {
 /** @typedef {[start: number, end: number]} Mask */
 
 /** @param {Mask[]} ranges @returns {Mask[]} */
-export function mergeMasks(ranges) {
+function mergeMasks(ranges) {
   ranges.sort((a, b) => a[0] - b[0]);
   /** @type {Mask[]} */
   const merged = [];
@@ -67,7 +66,7 @@ export function mergeMasks(ranges) {
 }
 
 /** @param {string} text @param {Mask[]} masks */
-export function applyMasks(text, masks) {
+function applyMasks(text, masks) {
   let offset = 0;
   const parts = [];
   for (const [start, end] of masks) {
@@ -175,110 +174,4 @@ export function redactCore(text) {
 /** @param {string} text @param {Set<string>} values */
 export function collectRedactedSecretValues(text, values) {
   redactUnion(text, values);
-}
-
-const MEMORY_PEM = new RegExp(String.raw`${PEM_START}(?: [A-Z0-9-]+)* PRIVATE KEY-----[\s\S]*?-----END(?: [A-Z0-9-]+)* PRIVATE KEY-----`, "gu");
-const SECRET_TOKENS = [
-  MEMORY_PEM,
-  /\b(?:(?:sk|rk|pk)-|(?:sk|rk)_live_|(?:ghp|gho|ghu|ghs|github_pat)_|xox[abposr]-)[A-Za-z0-9_-]+/gu,
-  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bAIza[A-Za-z0-9_-]{35}\b/gu,
-  /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gu,
-];
-const URL_SCHEME_SEPARATOR = "://";
-const URL_CREDENTIALS = new RegExp(String.raw`\b[a-z][a-z0-9+.-]*${URL_SCHEME_SEPARATOR}(?<value>[^\s:/@]+:[^\s/@]+)(?=@)`, "giu");
-const MEMORY_BEARER = /(\bBearer\s+)[A-Za-z0-9._~+/=-]{12,}/giu;
-const ENGLISH_PASSWORD = String.raw`\b(?:password|passwd|pwd)`;
-const CHINESE_PASSWORD = "(?:密碼|口令)";
-const CUES = new RegExp(
-  String.raw`(?:${ENGLISH_PASSWORD}|${CHINESE_PASSWORD}|\b(?:api_key|apikey|token|secret|access_key|[a-z][a-z0-9_]*_(?:key|token|secret)))(?<assignment>[^\S\r\n]*[:=：]\s*)` +
-  String.raw`|(?:${ENGLISH_PASSWORD}[^\S\r\n]+(?:(?<english>(?:(?:for|to|of|on)(?:[^\S\r\n]+[\p{L}\p{N}][\p{L}\p{M}\p{N}'’_-]*){1,5}?[^\S\r\n]+)?(?:is|was)\b)[^\S\r\n]*)?` +
-  String.raw`|${CHINESE_PASSWORD}(?:[^\S\r\n]*(?<chinese>是|為|改成|改為|設成|設為|換成)[^\S\r\n]*|[^\S\r\n]+))(?<colon>[:：][^\S\r\n]*)?`,
-  "giu",
-);
-const CUE_VALUE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"']+/suy;
-const VERB_COLON_VALUE = /(?<quoted>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|「[^「」\r\n]+」)|[^\s"「」，、。；：！？][^\s「」，、。；：！？]*/suy;
-const VERB_COLON_PUNCTUATION = /(?<![".,;:!?，、。；：！？…])[".,;:!?，、。；：！？…]+$/u;
-const CJK_SCRIPT = String.raw`\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}`;
-const CJK_PUNCTUATION = String.raw`\u3000-\u303f\ufe10-\ufe1f\ufe30-\ufe4f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65`;
-const CJK_START = new RegExp(`^[${CJK_SCRIPT}${CJK_PUNCTUATION}]`, "u");
-const PASSWORD_QUOTES = String.raw`"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|「[^「」\r\n]+」|『[^『』\r\n]+』|“[^“”\r\n]+”|‘[^‘’\r\n]+’|\x60[^\x60\r\n]+\x60`;
-const PASSWORD_QUOTE_BOUNDARIES = String.raw`「」『』“”\x60`;
-const PASSWORD_QUOTE_MARKS = `"'‘’${PASSWORD_QUOTE_BOUNDARIES}`;
-const PASSWORD_VALUE = new RegExp(String.raw`(?<quoted>${PASSWORD_QUOTES})|(?<leadingQuote>[${PASSWORD_QUOTE_MARKS}])?(?<unquoted>[^\s${PASSWORD_QUOTE_MARKS}][^\s${CJK_SCRIPT}${PASSWORD_QUOTE_BOUNDARIES}、。]*)[${PASSWORD_QUOTE_BOUNDARIES}]?`, "suy");
-const PASSWORD_PUNCTUATION_MARKS = String.raw`.,;:!?)\]}，、。；：！？…）］｝〉》】〕`;
-const PASSWORD_PUNCTUATION = new RegExp(`(?<!["${PASSWORD_PUNCTUATION_MARKS}])["${PASSWORD_PUNCTUATION_MARKS}]+$`, "u");
-const PASSWORD_FALLBACK_CLOSE = new RegExp(`[${PASSWORD_QUOTE_MARKS}](?=[${PASSWORD_PUNCTUATION_MARKS}]*$)`, "u");
-const PASSWORD_SHAPE = new RegExp(String.raw`[^\p{L}\p{M}\s${PASSWORD_QUOTE_MARKS}\p{Pd}\u2212]`, "u");
-
-export const MEMORY_SECRET_TRIGGERS_V1 = Object.freeze([
-  new RegExp(PEM_START, "u"),
-  new RegExp(URL_SCHEME_SEPARATOR, "u"),
-  ...[...new Set([...V1_RULES, ...HOSTED_RULES, ...SECRET_TOKENS, MEMORY_BEARER, CUES])]
-    .filter(rule => rule !== PEM && rule !== MEMORY_PEM),
-].map(rule => Object.freeze(new RegExp(rule.source, rule.flags.replace("g", "")))));
-
-/** @param {string} text @returns {import("./redact.mjs").Mask[]} */
-export function memorySecretMasks(text) {
-  const masks = coreRedactionMasks(text);
-  for (const token of SECRET_TOKENS) {
-    for (const { index, 0: value } of text.matchAll(token)) {
-      masks.push([index, index + value.length]);
-    }
-  }
-  const tokenStarts = new Set(masks.map(([start]) => start));
-  for (const { index, 0: value, 1: prefix } of text.matchAll(MEMORY_BEARER)) {
-    const start = tokenStarts.has(index + prefix.length) ? index + prefix.length : index;
-    masks.push([start, index + value.replace(/\.+$/u, "").length]);
-  }
-  const assignments = new RegExp(CUE_VALUE);
-  const verbColon = new RegExp(VERB_COLON_VALUE);
-  const passwords = new RegExp(PASSWORD_VALUE);
-  for (const { index, 0: cue, groups } of text.matchAll(CUES)) {
-    const assignment = groups?.assignment !== undefined;
-    const sentence = groups?.english || groups?.chinese;
-    const pattern = assignment ? assignments : groups?.colon ? verbColon : passwords;
-    pattern.lastIndex = index + cue.length;
-    const match = pattern.exec(text);
-    if (!match) continue;
-    const quoted = match.groups?.quoted !== undefined;
-    const leadingQuote = match.groups?.leadingQuote ?? "";
-    const fallbackValue = leadingQuote ? match[0].slice(leadingQuote.length) : "";
-    const closingQuote = leadingQuote ? PASSWORD_FALLBACK_CLOSE.exec(fallbackValue) : null;
-    const body = assignment ? match[0].replace(/^["']|["']$/gu, "") :
-      quoted ? match[0].slice(1, -1) :
-      closingQuote ? fallbackValue.slice(0, closingQuote.index) : match.groups?.unquoted ?? match[0];
-    if (assignment) {
-      if (body !== REPLACEMENT) masks.push([match.index, pattern.lastIndex]);
-      continue;
-    }
-    const punctuation = (groups?.colon ? VERB_COLON_PUNCTUATION : PASSWORD_PUNCTUATION).exec(body)?.[0] ?? "";
-    const value = body.slice(0, body.length - punctuation.length);
-    if (value === REPLACEMENT || (body.startsWith(REPLACEMENT) &&
-        body.length - punctuation.length <= REPLACEMENT.length)) continue;
-    if (!groups?.colon) {
-      if (sentence && ((!quoted && CJK_START.test(value)) || !/^.{4}/su.test(value))) continue;
-      if (!PASSWORD_SHAPE.test(value)) continue;
-    }
-    const terminal = groups?.colon ? "" : /^[!?！？]+/u.exec(punctuation)?.[0] ?? "";
-    const end = quoted || !value ? pattern.lastIndex :
-      match.index + leadingQuote.length + (closingQuote ? closingQuote.index + 1 : value.length + terminal.length);
-    masks.push([match.index, end]);
-  }
-  return masks.filter(([start, end]) =>
-    text.slice(start, end).replace(/^["']|["']$/gu, "") !== REPLACEMENT);
-}
-
-/** @param {string} text @returns {Mask[]} */
-export function urlCredentialMasks(text) {
-  return Array.from(text.matchAll(URL_CREDENTIALS), ({ index, 0: match, groups }) =>
-    [index + match.length - (groups?.value.length ?? 0), index + match.length]);
-}
-
-/** @param {string} text */
-export function maskSecrets(text) {
-  for (;;) {
-    const next = applyMasks(text, mergeMasks([...memorySecretMasks(text), ...urlCredentialMasks(text)]));
-    if (next === text) return text;
-    text = next;
-  }
 }

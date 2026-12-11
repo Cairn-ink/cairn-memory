@@ -3,7 +3,6 @@ import { collectCardEmbeddingBacklog, documentCardVisible, usableCardEmbedding,
 import { advanceCardGeneration, cardColumns, cardWhere, copyCardSource, decodeCard, decodeCardAmendment,
   decodeCardVector, deleteCardVectors, DOCUMENT_CARD_SEARCH_TEXT_VERSION, encodeCardVector, putCardVector,
   readCardAmendments, readCardLinks, readCardRow, readCardSource, sourceKeys, unionCardLinks, writeCardLinks } from "./document-card-rows.mjs";
-import { maskedOutcome, sourceDisposition } from "./masked-read.mjs";
 import { decodeJson, readEntry } from "./memory-rows.mjs";
 import { opaqueSessionHash } from "./migrate/raw-privacy.mjs";
 import { exactScope, placementPort } from "./placement-visibility.mjs";
@@ -14,15 +13,13 @@ import { memoryCorrectionEvidence, readFacts } from "./suppressions.mjs";
 import { eraseContextDocuments } from "./context-lexical.mjs";
 import { clearCardPlacement } from "./topic-card-placement.mjs";
 
-/** @import { CardPlacementVisibility, DocumentCardHideSelector, DocumentCardSourceMessage, DocumentCardStore,
- * ItemRef, Scope, StoredDocumentCardRecord, Tx } from "@cairn-ink/core/ports" */
-/** @import { MaskCheck } from "./masked-read.mjs" */
+/** @import { DocumentCardHideSelector, DocumentCardSourceMessage, DocumentCardStore, ItemRef, Scope, StoredDocumentCardRecord, Tx } from "@cairn-ink/core/ports" */
 /** @import { CardWrite } from "./document-card-rows.mjs" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @typedef {ReturnType<typeof import("./document-card-visibility.mjs").createCardVisibility>} Visibility */
 /** @typedef {ReturnType<typeof import("./index-revisions.mjs").createIndexRevisions>} Index */
 /** @typedef {Parameters<NonNullable<DocumentCardStore<StoredDocumentCardRecord>["visibilityInputs"]>>[3] &
- * { stopped?: () => boolean, forVectors?: boolean, originalOnly?: boolean }} VisibilityOptions */
+ * { stopped?: () => boolean, forVectors?: boolean }} VisibilityOptions */
 /** @typedef {{ cards: Set<string>, amendments: Map<string, Set<string>> }} Selection */
 
 const write = { write: true };
@@ -218,26 +215,9 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
    * @param {ReturnType<Visibility["storedReader"]>} readable */
   function record(db, scope, row, readable) {
     const card = decodeCard(db, scope, row);
-    /** @type {MaskCheck[]} */
-    const checks = [];
-    if (!readable.card(card, checks)) return null;
-    const amendments = readCardAmendments(db, scope, card.id).map(decodeCardAmendment).flatMap(amendment => {
-      /** @type {MaskCheck[]} */
-      const checks = [];
-      return readable.amendment(amendment, checks) ? [{ amendment, checks }] : [];
-    });
-    return { card, amendments, checks };
-  }
-
-  /** @param {NonNullable<ReturnType<typeof record>>} candidate
-   * @param {ReturnType<Visibility["storedReader"]>["masked"]} masked */
-  async function visibleRecord({ card, checks, amendments }, masked) {
-    if ((checks.length && await maskedOutcome(checks) !== "clear") || await masked?.(card)) return null;
-    const visible = [];
-    for (const { amendment, checks } of amendments) {
-      if (!checks.length || await maskedOutcome(checks) === "clear") visible.push(amendment);
-    }
-    return { ...card, amendments: visible };
+    if (!readable.card(card)) return null;
+    return { ...card, amendments: readCardAmendments(db, scope, card.id)
+      .map(decodeCardAmendment).filter(readable.amendment) };
   }
 
   /** @param {Connection} db @param {Tx} tx @param {Scope} scope @param {Selection} selection
@@ -249,12 +229,12 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
   }
 
   /** @param {Tx} tx @param {Scope} callerScope @param {readonly ItemRef[]} refs @param {VisibilityOptions} [options] */
-  async function visibilityInputs(tx, callerScope, refs, { newCard, stopped, forVectors, originalOnly = false } = {}) {
-    const candidates = await access(tx, callerScope, {}, (db, scope) => {
+  function visibilityInputs(tx, callerScope, refs, { newCard, stopped, forVectors } = {}) {
+    return access(tx, callerScope, {}, (db, scope) => {
       // Raw is always available on SQLite. Provider refreshes with
       // requireRaw: false still use the same live evidence for existing cards.
-      const build = visibility.inputReader(db, scope, originalOnly);
-      const withholds = forVectors ? visibility.vectorPayloadReader(db, scope, originalOnly) : undefined;
+      const build = visibility.inputReader(db, scope);
+      const withholds = forVectors ? visibility.vectorPayloadReader(db, scope) : undefined;
       return Array.from({ length: refs.length }, (_, i) => {
         if (stopped?.()) return null;
         try {
@@ -263,34 +243,15 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
               !ref.id || /[\u0000\uD800-\uDFFF]/u.test(ref.id)) return null;
           const row = readCardRow(db, scope, ref.id);
           if (!row && newCard?.card.id === ref.id && newCard.card.scope.owner === scope.owner &&
-              newCard.card.scope.namespace === scope.namespace) return { input: structuredClone(newCard) };
+              newCard.card.scope.namespace === scope.namespace) return structuredClone(newCard);
           if (row?.state !== "active") return null;
           const card = decodeCard(db, scope, row);
-          /** @type {MaskCheck[]} */
-          const checks = [];
-          if (withholds?.(card, checks)) return null;
-          const input = build(card);
-          return input && { input, checks };
+          return withholds?.(card) ? null : build(card);
         } catch {
           return null;
         }
       });
     });
-    return Promise.all(candidates.map(async candidate => {
-      if (!candidate || stopped?.()) return null;
-      const { input, checks } = candidate;
-      const source = input.sourceDisposition;
-      const payload = checks?.length ? sourceDisposition(checks) : undefined;
-      if (input.card.origin === "manual" || input.card.origin === "import") {
-        // Core handles authored text. SQLite also qualifies any retained
-        // source bindings and the vector's sentence payload.
-        if ((source || payload) && (await documentCardVisible({ ...input, maskedTextKeys: undefined })).visible &&
-            (await (typeof source === "function" ? source() : source) || await payload?.())) return null;
-      } else if (payload) {
-        input.sourceDisposition = async () => await (typeof source === "function" ? source() : source) ?? await payload();
-      }
-      return input;
-    }));
   }
 
   /** @type {Pick<DocumentCardStore<StoredDocumentCardRecord>, "embeddingBacklog" | "putEmbedding">} */
@@ -352,23 +313,11 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
     },
   };
 
-  /** @param {Connection} db @param {Scope} scope @param {NonNullable<ReturnType<typeof readCardRow>>} row
-   * @param {ReturnType<typeof encodeCardVector>} vector */
-  function prepareVector(db, scope, row, vector) {
-    const card = decodeCard(db, scope, row);
-    /** @type {MaskCheck[]} */
-    const checks = [];
-    if (visibility.vectorPayloadReader(db, scope, false)(card, checks) ||
-        visibility.vectorSourceReader(db, scope, false)(card, checks)) return;
-    if (checks.length) return { checks, id: card.id, hash: card.contentHash, revision: row.revision, vector, fence: writeFence(db) };
-    if (putCardVector(db, scope, card.id, card.contentHash, vector)) invalidateCardVectors?.();
-  }
-
-  /** @type {DocumentCardStore<StoredDocumentCardRecord> & CardPlacementVisibility} */
+  /** @type {DocumentCardStore<StoredDocumentCardRecord>} */
   const store = {
     ...(supportsCardVectors && embeddings),
-    async put(tx, callerScope, input, embedding) {
-      const snapshot = await access(tx, callerScope, write, (db, scope) => {
+    put(tx, callerScope, input, embedding) {
+      return access(tx, callerScope, write, (db, scope) => {
         const { id, title, body, contentHash, date, sourceMessage, origin, sentences, stale } = input;
         validateId(id);
         requireText(contentHash);
@@ -378,12 +327,17 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
             !Array.isArray(sentences) || !Array.isArray(stale)) invalidInput();
         const existing = readCardRow(db, scope, id);
         const vector = supportsCardVectors && embedding !== undefined ? encodeCardVector(embedding) : undefined;
-        if (existing && existing.state !== "active") return { status: /** @type {const} */ ("tombstoned") };
+        const withholds = vector && visibility.vectorPayloadReader(db, scope);
+        if (existing && existing.state !== "active") return { status: "tombstoned" };
         const incoming = unionCardLinks(input.sourceMemories);
         rejectFutureLinks(db, scope, incoming);
         if (existing?.content_hash === contentHash && existing.body === body && existing.title === title) {
-          return { status: /** @type {const} */ ("unchanged"),
-            pending: vector && prepareVector(db, scope, existing, vector) };
+          if (vector) {
+            const card = decodeCard(db, scope, existing);
+            if (!withholds?.(card) && !visibility.vectorSourceReader(db, scope)(card) &&
+                putCardVector(db, scope, id, contentHash, vector)) invalidateCardVectors?.();
+          }
+          return { status: "unchanged" };
         }
         const source = sourceMessage === null ? null : copyCardSource(sourceMessage);
         const oldOrigin = existing ? existing.origin : origin ?? null;
@@ -413,26 +367,12 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
           if (supportsCardVectors) deleteCardVectors(db, scope, id);
           dropPlacement?.(db, scope, id);
         }
+        if (vector && !withholds?.({ title, body, sentences: bound }) &&
+            !visibility.vectorSourceReader(db, scope)({ sourceMessage: source, sentences: bound,
+          sourceMemories: links })) putCardVector(db, scope, id, contentHash, vector);
         changed(db, tx, scope);
-        const row = vector && readCardRow(db, scope, id);
-        return { status: existing ? /** @type {const} */ ("replaced") : /** @type {const} */ ("inserted"),
-          pending: vector && row && prepareVector(db, scope, row, vector) };
+        return { status: existing ? "replaced" : "inserted" };
       });
-      let pending = snapshot.pending;
-      while (pending && await maskedOutcome(pending.checks) === "clear") {
-        const current = pending;
-        pending = await access(tx, callerScope, write, (db, scope) => {
-          if (writeFence(db) === current.fence) {
-            if (putCardVector(db, scope, current.id, current.hash, current.vector)) invalidateCardVectors?.();
-            return;
-          }
-          const row = readCardRow(db, scope, current.id);
-          if (row?.state === "active" && row.revision === current.revision && row.content_hash === current.hash) {
-            return prepareVector(db, scope, row, current.vector);
-          }
-        });
-      }
-      return { status: snapshot.status };
     },
 
     linkMemories(tx, callerScope, id, links) {
@@ -451,7 +391,7 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
         }
         writeCardLinks(db, scope, id, next);
         if (supportsCardVectors && db.prepare(`SELECT 1 FROM cairn_document_card_vectors WHERE ${cardWhere} LIMIT 1`).get(...scopeKey(scope), id) &&
-            visibility.vectorSourceReader(db, scope, true)(decodeCard(db, scope, row))) deleteCardVectors(db, scope, id);
+            visibility.vectorSourceReader(db, scope)(decodeCard(db, scope, row))) deleteCardVectors(db, scope, id);
         changeRevision(db, scope, id);
         changed(db, tx, scope);
         return { status: "linked" };
@@ -551,33 +491,23 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
       });
     },
 
-    async get(tx, callerScope, id) {
-      const candidate = await access(tx, callerScope, {}, (db, scope) => {
+    get(tx, callerScope, id) {
+      return access(tx, callerScope, {}, (db, scope) => {
         validateId(id);
         const row = readCardRow(db, scope, id);
-        if (row?.state !== "active") return null;
-        const readable = visibility.storedReader(db, scope);
-        const candidate = record(db, scope, row, readable);
-        return candidate && { candidate, masked: readable.masked };
+        return row?.state === "active" ? record(db, scope, row, visibility.storedReader(db, scope)) : null;
       });
-      return candidate && visibleRecord(candidate.candidate, candidate.masked);
     },
 
-    async list(tx, callerScope) {
-      const { cards, masked } = await access(tx, callerScope, {}, (db, scope) => {
+    list(tx, callerScope) {
+      return access(tx, callerScope, {}, (db, scope) => {
         const readable = visibility.storedReader(db, scope);
-        const cards = db.prepare(`SELECT ${cardColumns} FROM cairn_document_cards WHERE ${exactScope} AND state = 'active' ORDER BY created_at_ms, id`)
+        return db.prepare(`SELECT ${cardColumns} FROM cairn_document_cards WHERE ${exactScope} AND state = 'active' ORDER BY created_at_ms, id`)
           .all(...scopeKey(scope)).flatMap(row => record(db, scope, row, readable) ?? []);
-        return { cards, masked: readable.masked };
       });
-      const visible = await Promise.all(cards.map(candidate => visibleRecord(candidate, masked)));
-      return visible.filter(card => card !== null);
     },
 
     visibilityInputs,
-    async hasMaskedCardFacts(tx, callerScope) {
-      return access(tx, callerScope, {}, (db, scope) => visibility.hasMaskedCardFacts(db, scope));
-    },
     cardsForMemories(tx, callerScope, memoryIds) {
       return access(tx, callerScope, {}, (db, scope) => {
         const ids = [...new Set(placementArray(memoryIds, 64))];
@@ -646,8 +576,8 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
     for (const { namespace_key, id } of rows) {
       if (!current || current.key !== namespace_key) {
         const scope = { owner, namespace: /** @type {Scope["namespace"]} */ (decodeJson(namespace_key)) };
-        current = { key: namespace_key, scope, withheld: visibility.vectorSourceReader(db, scope, true),
-          withholdsPayload: namespace_key === textNamespace ? visibility.vectorPayloadReader(db, scope, true) : undefined };
+        current = { key: namespace_key, scope, withheld: visibility.vectorSourceReader(db, scope),
+          withholdsPayload: namespace_key === textNamespace ? visibility.vectorPayloadReader(db, scope) : undefined };
       }
       const row = readCardRow(db, current.scope, String(id));
       const card = row?.state === "active" ? decodeCard(db, current.scope, row) : undefined;

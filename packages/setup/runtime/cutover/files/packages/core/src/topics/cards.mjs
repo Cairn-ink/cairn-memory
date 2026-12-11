@@ -1,5 +1,5 @@
 import { CoreError, isCoreError } from '../errors.mjs';
-import { documentCardVisible } from '../routing/visibility.mjs';
+import { visibleDocumentCardRows } from '../routing/visibility.mjs';
 import { compareUtf8 } from '../utf8.mjs';
 import { CLASSIFICATION_CATALOG_LIMIT, isClassificationCatalogLimit, readClassificationCatalog } from './catalog.mjs';
 import { classifyPlacement } from './classify.mjs';
@@ -75,53 +75,22 @@ async function runPendingCards({
     return cards;
   }
 
-  /** @param {readonly TopicCardGuard[]} guards */
-  const cardRefs = guards => guards.map(({ cardId: id }) => /** @type {ItemRef} */ ({ type: 'card', id, namespace }));
-
-  /** @param {Tx} tx @param {readonly TopicCardGuard[]} guards @param {readonly StoredDocumentCardRecord[]} cards */
-  async function visibleSources(tx, guards, cards) {
-    /** @type {Map<string, DocumentCardMemoryStates | undefined>} */
-    const visible = new Map();
-    const refs = cardRefs(guards);
-    const fenced = cards.length
-      ? await fence.assertVisible(tx, { owner, namespaces: [namespace] },
-        cards.map(({ id }) => ({ type: 'card', id, namespace })))
-      : [];
-    const shown = new Set(fenced.filter((ref) => ref.type === 'card' && ref.namespace === namespace).map(({ id }) => id));
+  /** @param {Tx} tx @param {readonly StoredDocumentCardRecord[]} cards
+   * @returns {Promise<Map<string, DocumentCardMemoryStates | undefined>>} */
+  async function visibleSources(tx, cards) {
+    if (!cards.length) return new Map();
+    const refs = cards.map(({ id }) => /** @type {ItemRef} */ ({ type: 'card', id, namespace }));
+    const visible = await fence.assertVisible(tx, { owner, namespaces: [namespace] }, refs);
+    const shown = new Set(visible.filter((ref) => ref.type === 'card' && ref.namespace === namespace).map(({ id }) => id));
+    if (!documentCards.visibilityInputs || !shown.size) return new Map();
     const candidates = refs.filter(({ id }) => shown.has(id));
-    const inputs = candidates.length
-      ? await documentCards.visibilityInputs?.(tx, scope, candidates, { requireRaw: false })
-      : undefined;
-    const skipped = await transientCards(tx, refs.filter(({ id }) => !shown.has(id)));
-    for (const [i, ref] of candidates.entries()) {
-      const input = inputs?.[i];
-      if (!input || input.card.id !== ref.id || input.card.scope.namespace !== ref.namespace) continue;
-      const verdict = await documentCardVisible({ ...input, requestedScope: scope });
-      if (verdict.disposition === 'masked-only' || verdict.disposition === 'unavailable') skipped.add(ref.id);
-      else if (verdict.visible) visible.set(ref.id, input.memoryStates);
-    }
-    return { visible, skipped };
-  }
-
-  /** @param {Tx} tx @param {readonly ItemRef[]} refs */
-  async function transientCards(tx, refs) {
-    const skipped = new Set();
-    if (!refs.length || !documentCards.visibilityInputs) return skipped;
-    try {
-      if (!await documentCards.hasMaskedCardFacts?.(tx, scope, refs)) return skipped;
-      const inputs = await documentCards.visibilityInputs(tx, scope, refs, { requireRaw: false });
-      for (const [i, ref] of refs.entries()) {
-        const input = inputs?.[i];
-        if (input?.card.id !== ref.id || input.card.scope.namespace !== ref.namespace ||
-            (!input.sourceDisposition && !input.maskedTextKeys)) continue;
-        const { disposition } = await documentCardVisible({ ...input, requestedScope: scope });
-        if (disposition === 'masked-only' || disposition === 'unavailable') skipped.add(ref.id);
-      }
-    } catch {
-      // Unavailable supplemental evidence leaves these cards pending.
-      return new Set(refs.map(({ id }) => id));
-    }
-    return skipped;
+    const evidence = await documentCards.visibilityInputs(tx, scope, candidates, { requireRaw: false });
+    const inputs = new Map(candidates.map((ref, index) => [ref, evidence?.[index]]));
+    const { rows } = await visibleDocumentCardRows(candidates.map(ref => ({ ref })), ref => {
+      const input = inputs.get(ref);
+      return input ? { ...input, requestedScope: scope } : null;
+    });
+    return new Map(rows.map(({ ref }) => [ref.id, inputs.get(ref)?.memoryStates]));
   }
 
   /** @param {readonly TopicCardPlacementGuard[]} guards @param {ErrorCode} code */
@@ -129,10 +98,7 @@ async function runPendingCards({
     await uow.run(owner, {}, async (tx) => {
       const cards = await readCards(tx, guards);
       const ids = new Set(cards.map(({ id }) => id));
-      const current = guards.filter(({ cardId }) => ids.has(cardId));
-      const skipped = await transientCards(tx, cardRefs(current));
-      const eligible = current.filter(({ cardId }) => !skipped.has(cardId));
-      if (eligible.length) await placement.markCardsFailed(tx, scope, eligible.map(({ cardId }) => cardId), code, eligible);
+      if (ids.size) await placement.markCardsFailed(tx, scope, [...ids], code, guards.filter(({ cardId }) => ids.has(cardId)));
     });
   }
 
@@ -141,7 +107,7 @@ async function runPendingCards({
     if (!pending.length) return null;
     const { indexRevision, catalogView } = await readClassificationCatalog(placement, tx, scope, catalogLimit);
     const cards = await readCards(tx, pending);
-    const { visible, skipped } = await visibleSources(tx, pending, cards);
+    const visible = await visibleSources(tx, cards);
     const shownL1 = new Set(catalogView.map.filter(({ moc }) => moc.level === 'L1').map(({ moc }) => moc.id));
     /** @type {Map<string, string[]>} */
     const topicsByMemory = new Map();
@@ -159,7 +125,6 @@ async function runPendingCards({
       const { id: cardId, contentHash, title, body, sourceMemories } = card;
       const { offerState, titleSources } = pendingById.get(cardId) ?? {};
       const guard = { cardId, contentHash, ...(offerState !== undefined && { offerState }) };
-      if (skipped.has(cardId)) continue;
       if (!visible.has(cardId)) {
         hidden.push(guard);
         continue;
@@ -206,33 +171,28 @@ async function runPendingCards({
   let hashesChanged = false;
   /** @type {TopicCardPlacementGuard[]} */
   let newlyExcluded = [];
-  let transientConflict = false;
-  const transientFreshnessErrors = new WeakSet();
   const staleBatchErrors = new WeakSet();
   const applyConflicts = new WeakSet();
   const validateFresh = async () => {
     const conflict = await uow.run(owner, { readOnly: true }, async (tx) => {
       const cards = await readCards(tx, basedOn.cards);
       hashesChanged ||= cards.length !== basedOn.cards.length;
-      const { visible, skipped } = await visibleSources(tx, basedOn.cards, cards);
-      transientConflict = skipped.size > 0;
-      const excluded = new Set(cards.filter(({ id }) => !visible.has(id) && !skipped.has(id)).map(({ id }) => id));
+      const visible = await visibleSources(tx, cards);
+      const excluded = new Set(cards.filter(({ id }) => !visible.has(id)).map(({ id }) => id));
       newlyExcluded = basedOn.cards.filter(({ cardId }) => excluded.has(cardId));
-      if (cards.length !== basedOn.cards.length || newlyExcluded.length || transientConflict) return 'revision_conflict';
+      if (cards.length !== basedOn.cards.length || newlyExcluded.length) return 'revision_conflict';
       return await indexIsStale(tx) ? 'topic_index_moved' : null;
     });
     if (conflict) {
       const error = new CoreError(conflict);
       if (conflict === 'topic_index_moved') staleBatchErrors.add(error);
-      if (transientConflict) transientFreshnessErrors.add(error);
       throw error;
     }
   };
 
   try {
     const proposal = await classify(snapshot, catalogView, { validateFresh }, basedOn.indexRevision, owner, allowNewTopics);
-    if (transientConflict) return { status: 'idle' };
-    const { skipped, ...result } = await uow.run(owner, {}, async (tx) => {
+    const result = await uow.run(owner, {}, async (tx) => {
       try {
         return await placement.applyCardPlacement(tx, scope, basedOn, proposal);
       } catch (error) {
@@ -243,27 +203,23 @@ async function runPendingCards({
         throw error;
       }
     });
-    if (skipped?.length && !result.placed.length && !result.stale?.length) return { status: 'idle' };
     return { status: 'applied', ...result };
   } catch (error) {
     if (!isCoreError(error)) throw error;
     const { code, kind, retryable } = error;
-    const transientFreshness = transientFreshnessErrors.has(error);
     if (kind !== 'paused') {
       try {
         if (newlyExcluded.length) await markFailed(newlyExcluded, 'source_excluded');
-        if (!transientFreshness && !hashesChanged && !newlyExcluded.length) {
-          const transient = await uow.run(owner, {}, async (tx) => {
+        if (!hashesChanged && !newlyExcluded.length) {
+          await uow.run(owner, {}, async (tx) => {
             const cards = await readCards(tx, basedOn.cards);
-            const { visible, skipped } = await visibleSources(tx, basedOn.cards, cards);
-            if (cards.length !== basedOn.cards.length) return skipped.size > 0;
+            if (cards.length !== basedOn.cards.length) return;
+            const visible = await visibleSources(tx, cards);
             const ids = cards.map(({ id }) => id);
-            const excluded = basedOn.cards.filter(({ cardId }) => !visible.has(cardId) && !skipped.has(cardId));
+            const excluded = basedOn.cards.filter(({ cardId }) => !visible.has(cardId));
             if (excluded.length) {
-              await placement.markCardsFailed(tx, scope, excluded.map(({ cardId }) => cardId), 'source_excluded', excluded);
-              return skipped.size > 0;
+              return placement.markCardsFailed(tx, scope, excluded.map(({ cardId }) => cardId), 'source_excluded', excluded);
             }
-            if (skipped.size) return true;
             if (staleBatchErrors.has(error)) return;
             if (applyConflicts.has(error)) {
               if (await indexIsStale(tx)) return;
@@ -277,13 +233,11 @@ async function runPendingCards({
             }
             await placement.markCardsFailed(tx, scope, ids, code, basedOn.cards);
           });
-          if (transient && (applyConflicts.has(error) || staleBatchErrors.has(error))) return { status: 'idle' };
         }
       } catch {
         // A failed receipt write cannot replace the original error.
       }
     }
-    if (transientFreshness) return { status: 'idle' };
     return { status: 'failed', error: { code, retryable } };
   }
 }

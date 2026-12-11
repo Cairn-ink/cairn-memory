@@ -1,4 +1,3 @@
-import { readMaskedProjection } from "./masked-read.mjs";
 import { CoreError, REOFFERS, TOPIC_RETRYABLE_CODES, isErrorCode } from "../../core/src/index.mjs";
 import { contextEpochs } from "./context-read-state.mjs";
 import { cardWhere, decodeCard, readCardGeneration, readCardRow } from "./document-card-rows.mjs";
@@ -10,10 +9,7 @@ import { invalidInput, scopeKey, validateId, writeTime } from "./storage-values.
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @import { CardWrite, Row } from "./document-card-rows.mjs" */
 /** @import { TopicOptions } from "./topics.mjs" */
-/** @typedef {ReturnType<typeof import("./document-card-visibility.mjs").createCardVisibility>} CardReaders */
-/** @import { RegroupMaskCache } from "./masked-read.mjs" */
-/** @typedef {Pick<CardReaders, "inputReader" | "fileableBatch"> &
- * Partial<Pick<CardReaders, "dispositionBatch" | "hasMaskedCardFacts">>} CardVisibility */
+/** @typedef {ReturnType<typeof import("./document-card-visibility.mjs").createCardVisibility>} CardVisibility */
 /** @typedef {ReturnType<typeof import("./index-revisions.mjs").createIndexRevisions>} Index */
 /** @typedef {Pick<TopicStore, "applyCardPlacement" | "dropCard" | "forCard" | "forCards" | "markCardsFailed" | "pendingCards">} CardPlacement */
 /** @typedef {StoredDocumentCardRecord["sourceMemories"]} CardSources */
@@ -71,9 +67,9 @@ export function clearCardPlacement(db, scope, id) {
   db.prepare(`DELETE FROM cairn_document_card_failures WHERE ${cardWhere}`).run(...keys);
 }
 
-/** @param {Connection} db @param {Scope} scope @param {CardVisibility} visibility @param {boolean} [originalOnly] @param {RegroupMaskCache} [cache] */
-export function cardReader(db, scope, visibility, originalOnly = false, cache) {
-  const input = visibility.inputReader(db, scope, originalOnly, cache);
+/** @param {Connection} db @param {Scope} scope @param {CardVisibility} visibility */
+export function cardReader(db, scope, visibility) {
+  const input = visibility.inputReader(db, scope);
   /** @param {Row | undefined} row */
   return row => {
     if (row?.state !== "active") return null;
@@ -84,10 +80,9 @@ export function cardReader(db, scope, visibility, originalOnly = false, cache) {
 
 /** Prepare same-snapshot evidence before releasing the port's synchronous SQL scope.
  * @param {Connection} db @param {Scope} scope @param {CardVisibility} visibility
- * @param {boolean} [originalOnly] @param {RegroupMaskCache} [cache]
  */
-export function cardTopicMembers(db, scope, visibility, originalOnly = false, cache) {
-  const load = cardReader(db, scope, visibility, originalOnly, cache);
+export function cardTopicMembers(db, scope, visibility) {
+  const load = cardReader(db, scope, visibility);
   /** @type {Map<string, ReturnType<typeof load>>} */
   const cards = new Map();
   return db.prepare(`SELECT m.topic_id, m.card_id, CAST(m.placed_at_us AS TEXT) AS time
@@ -102,22 +97,17 @@ export function cardTopicMembers(db, scope, visibility, originalOnly = false, ca
   });
 }
 
-/** @param {ReturnType<typeof cardTopicMembers>} rows @param {CardVisibility} visibility
- * @param {Set<string>} [protectedMembers] @param {RegroupMaskCache} [cache] */
-export async function visibleCardTopicMembers(rows, visibility, protectedMembers, cache) {
+/** @param {ReturnType<typeof cardTopicMembers>} rows @param {CardVisibility} visibility */
+export async function visibleCardTopicMembers(rows, visibility) {
   /** @type {Map<string, CardMember[]>} */
   const groups = new Map();
-  const check = protectedMembers && visibility.dispositionBatch?.(cache);
-  const fileable = check ? undefined : visibility.fileableBatch(cache);
-  /** @type {Map<string, Awaited<ReturnType<NonNullable<typeof check>>>>} */
+  /** @type {Map<string, boolean>} */
   const seen = new Map();
+  const fileable = visibility.fileableBatch();
   for (const { evidence, topic, member } of rows) {
     const { id } = member;
-    const { input, card } = evidence;
-    if (!seen.has(id)) seen.set(id, check ? await check(input, card) : await fileable?.(input, card) ? "visible" : null);
-    const disposition = seen.get(id);
-    if (disposition === "masked-only" || disposition === "unavailable") protectedMembers?.add(topic);
-    if (disposition !== "visible") continue;
+    if (!seen.has(id)) seen.set(id, await fileable(evidence.input, evidence.card));
+    if (!seen.get(id)) continue;
     const group = groups.get(topic) ?? [];
     if (group.length === 0) groups.set(topic, group);
     group.push(member);
@@ -127,8 +117,8 @@ export async function visibleCardTopicMembers(rows, visibility, protectedMembers
 
 /** @param {Port} port @param {Index} index @param {CardVisibility} visibility @param {() => number} now
  * @param {TopicOptions} options
- * @param {{catalog(db: Connection, scope: Scope, maskedRead: import("./masked-read.mjs").MaskRead): ReturnType<typeof import("./topics.mjs").prepareTopicCatalog>,
- *   titleSourceReader(db: Connection, scope: Scope, maskedRead: import("./masked-read.mjs").MaskRead): (links: CardSources) => CardSources,
+ * @param {{catalog(db: Connection, scope: Scope): ReturnType<typeof import("./topics.mjs").prepareTopicCatalog>,
+ *   titleSourceReader(db: Connection, scope: Scope): (links: CardSources) => CardSources,
  *   create(db: Connection, scope: Scope, items: CardPlacementProposal["items"], cards: CardWrite[], contributors: CardWrite[]): {
  *     createdTopics: Topic[], topicIds(item: CardPlacementProposal["items"][number]): string[],
  *   }}} topics @returns {CardPlacement}
@@ -147,7 +137,7 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
 
   /** @param {Tx} tx @param {Scope} callerScope @param {readonly string[]} ids */
   async function annotations(tx, callerScope, ids) {
-    const { candidates, catalogView } = await readMaskedProjection(maskedRead => access(tx, callerScope, {}, (db, scope) => {
+    const { candidates, catalogView } = await access(tx, callerScope, {}, (db, scope) => {
       const batch = placementArray(ids, 100);
       validateLimit(batch.length);
       if (batch.some(id => typeof id !== "string")) invalidInput();
@@ -155,7 +145,7 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
       const load = cardReader(db, scope, visibility);
       const outcome = db.prepare(`SELECT content_hash FROM cairn_document_card_outcomes WHERE ${cardWhere}`);
       const membership = db.prepare(`SELECT topic_id FROM cairn_document_card_memberships WHERE ${cardWhere} ORDER BY topic_id`);
-      const catalogView = catalog(db, scope, maskedRead);
+      const catalogView = catalog(db, scope);
       const titles = new Map(catalogView.topics.filter(topic => topic.level === "L1").map(topic => [topic.id, topic]));
       const candidates = [...new Set(batch)].flatMap(cardId => {
         if (!cardId || /[\u0000\uD800-\uDFFF]/u.test(cardId)) return [];
@@ -166,7 +156,7 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
         return [{ cardId, evidence, topics }];
       });
       return { candidates, catalogView };
-    }));
+    });
     await catalogView.verify();
     const result = [];
     const fileable = visibility.fileableBatch();
@@ -213,24 +203,19 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
       });
       /** @type {typeof candidates} */
       const result = [];
-      const check = visibility.dispositionBatch?.();
-      const fileable = check ? undefined : visibility.fileableBatch();
-      /** @param {typeof candidates[number]} candidate */
-      const guardFor = ({ card: { id: cardId, contentHash }, offerState }) => ({
-        cardId, contentHash, ...(includeOfferState && { offerState }),
-      });
+      const fileable = visibility.fileableBatch();
       for (const candidate of candidates) {
-        const { input, card } = candidate;
-        const disposition = check ? await check(input, card) : await fileable?.(input, card) ? "visible" : null;
-        if (disposition === "visible") result.push(candidate);
+        if (await fileable(candidate.input, candidate.card)) result.push(candidate);
         if (result.length === limit) break;
       }
-      return includeTitleSources && result.length
-        ? await readMaskedProjection(maskedRead => access(tx, callerScope, {}, (db, scope) => {
-          const titleSources = titleSourceReader(db, scope, maskedRead);
-          return result.map(candidate => ({ ...guardFor(candidate), titleSources: titleSources(candidate.card.sourceMemories) }));
-        }))
-        : result.map(guardFor);
+      const guards = result.map(({ card: { id: cardId, contentHash }, offerState }) => ({ cardId, contentHash,
+        ...(includeOfferState && { offerState }),
+      }));
+      if (!includeTitleSources || !result.length) return guards;
+      return access(tx, callerScope, {}, (db, scope) => {
+        const titleSources = titleSourceReader(db, scope);
+        return guards.map((guard, i) => ({ ...guard, titleSources: titleSources(result[i].card.sourceMemories) }));
+      });
     },
 
     async applyCardPlacement(tx, callerScope, basedOn, proposal) {
@@ -246,29 +231,20 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
         return { scope, items, evidence, guards, indexRevision: index.current(db, tx), version: visibilityStamp(db, scope) };
       });
       const { scope, items, evidence, guards, indexRevision, version } = snapshot;
-      const check = visibility.dispositionBatch?.();
-      const fileable = check ? undefined : visibility.fileableBatch();
-      const verified = await Promise.all(evidence.map(async ({ input, card }) =>
-        check ? await check(input, card) : await fileable?.(input, card) ? "visible" : null));
+      const fileable = visibility.fileableBatch();
+      const verified = await Promise.all(evidence.map(({ input, card }) => fileable(input, card)));
       return access(tx, scope, write, (db, scope) => {
         if (indexRevision !== index.current(db, tx)) throw new CoreError("topic_index_moved");
-        if (verified.some(disposition => disposition === null || disposition === "original-hidden") ||
-            version !== visibilityStamp(db, scope)) throw new CoreError("revision_conflict");
+        if (verified.includes(false) || version !== visibilityStamp(db, scope)) throw new CoreError("revision_conflict");
         const keys = scopeKey(scope);
         const retry = retryRows(db);
         const priorRetries = evidence.map(({ card }) => retry.read.get(...keys, card.id, card.contentHash));
         if (priorRetries.some(row => row?.code === droppedCode)) throw new CoreError("revision_conflict");
         const outcome = cardOutcome(db);
         const stale = new Set();
-        /** @type {string[]} */
-        const skipped = [];
         const fresh = items.flatMap((item, i) => {
           const { card } = evidence[i];
           const before = priorRetries[i];
-          if (verified[i] !== "visible") {
-            skipped.push(card.id);
-            return [];
-          }
           const offerState = guards.get(card.id)?.offerState;
           if (offerState !== undefined && cardOfferState(before, !!outcome.get(...keys, card.id, card.contentHash)) !== offerState) {
             stale.add(card.id);
@@ -276,7 +252,6 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
           }
           return [{ item, card, before }];
         });
-        if (!fresh.length && skipped.length) return { placed: [], createdTopics: [], skipped };
         if (!fresh.length) throw new CoreError("revision_conflict");
         const { createdTopics, topicIds } = create(db, scope, fresh.map(({ item }) => item), fresh.map(({ card }) => card), evidence.map(({ card }) => card));
         const placed = fresh.map(({ item }) => ({ cardId: item.cardId, topicIds: topicIds(item) }));
@@ -307,17 +282,19 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
           changed = true;
         }
         if (changed) index.markDirty(db, tx);
-        return { placed, createdTopics, ...(skipped.length && { skipped }),
+        return { placed, createdTopics,
           ...(stale.size && { stale: [...stale].map(cardId => ({ cardId, code: /** @type {const} */ ("revision_conflict") })) }) };
       });
     },
 
-    async markCardsFailed(tx, callerScope, ids, code, observed) {
-      const check = visibility.dispositionBatch?.();
-      /** @param {Connection} db @param {Scope} scope @param {Set<string>} unique
-       * @param {ReturnType<typeof placementCardGuards> | undefined} guards
-       * @param {Map<string, Awaited<ReturnType<NonNullable<typeof check>>>>} [dispositions] */
-      function record(db, scope, unique, guards, dispositions) {
+    markCardsFailed(tx, callerScope, ids, code, observed) {
+      return access(tx, callerScope, write, (db, scope) => {
+        if (!isErrorCode(code)) invalidInput();
+        const batch = placementArray(ids, Number.MAX_SAFE_INTEGER, false);
+        for (const id of batch) validateId(id);
+        const unique = new Set(batch);
+        const guards = observed && placementCardGuards(observed, unique.size);
+        if (guards && (guards.size !== unique.size || [...unique].some(id => !guards.has(id)))) invalidInput();
         const keys = scopeKey(scope);
         const outcome = cardOutcome(db);
         const retry = retryRows(db);
@@ -326,8 +303,6 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
           const row = readCardRow(db, scope, id);
           if (row?.state !== "active") continue;
           const { content_hash: hash } = row;
-          const disposition = dispositions?.get(id);
-          if (disposition === "masked-only" || disposition === "unavailable") continue;
           const before = retry.read.get(...keys, id, hash);
           const hasOutcome = !!outcome.get(...keys, id, hash);
           const guard = guards?.get(id);
@@ -342,44 +317,6 @@ export function createTopicCardPlacement(port, index, visibility, now, { topicRe
             retry.write.run(...keys, id, hash, code, Number(before?.attempts ?? 0) + 1, failedAtMs ??= now());
           }
         }
-      }
-      const snapshot = await access(tx, callerScope, write, (db, scope) => {
-        if (!isErrorCode(code)) invalidInput();
-        const batch = placementArray(ids, Number.MAX_SAFE_INTEGER, false);
-        for (const id of batch) validateId(id);
-        const unique = new Set(batch);
-        const guards = observed && placementCardGuards(observed, unique.size);
-        if (guards && (guards.size !== unique.size || [...unique].some(id => !guards.has(id)))) invalidInput();
-        try {
-          if (check && visibility.hasMaskedCardFacts?.(db, scope)) {
-            const load = cardReader(db, scope, visibility);
-            const candidates = [...unique].flatMap(id => {
-              const candidate = load(readCardRow(db, scope, id));
-              return candidate ? [candidate] : [];
-            });
-            return { unique, guards, candidates, version: visibilityStamp(db, scope) };
-          }
-        } catch {
-          return;
-        }
-        record(db, scope, unique, guards);
-      });
-      if (!snapshot || !check) return;
-      let dispositions;
-      try {
-        dispositions = new Map(await Promise.all(snapshot.candidates.map(async ({ input, card }) =>
-          /** @type {const} */ ([card.id, await check(input, card)]))));
-      } catch {
-        return;
-      }
-      return access(tx, callerScope, write, (db, scope) => {
-        let version;
-        try {
-          version = visibilityStamp(db, scope);
-        } catch {
-          return;
-        }
-        if (snapshot.version === version) record(db, scope, snapshot.unique, snapshot.guards, dispositions);
       });
     },
 

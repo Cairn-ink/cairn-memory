@@ -75,7 +75,7 @@ export function createMemoryAdapter(options = {}) {
   const cardRawSources = archive && createCardRawSourceChecks(archive, matchFacts, receiptReadSafety);
   const forgottenReceiptCheck = createForgottenReceiptCheck(matchFacts, ringKeys);
   const { cardVisibilityInput, amendmentWithheld, amendmentMaskReader } = createCardVisibilityInputs(matchFacts, keys,
-    cardRawSources?.sourceVisible, archive?.sourceWithholding, forgottenReceiptCheck, retainedDigestersForFacts,
+    cardRawSources, archive?.sourceWithholding, forgottenReceiptCheck, retainedDigestersForFacts,
     rawPorts.maskedStoredTextReader);
   const cardVisible = createCardVisibility(cardVisibilityInput);
   const documentCards = flags.documentCards ? handleWriteRejections(
@@ -120,7 +120,8 @@ export function createMemoryAdapter(options = {}) {
     }, ["writeFact"]),
     pause: handleWriteRejections(createPauseStore(port), ["set"]),
     keys,
-    ...createRetrievalPorts(port, flags, matchFacts, archive?.visibleRawRows, cardVisible, archive?.readVisibleRawApplied),
+    ...createRetrievalPorts(port, flags, matchFacts, archive?.visibleRawRows, cardVisible, archive?.readVisibleRawApplied,
+      { receiptReadSafety, receiptWithheld }),
     ...(contextRead && { contextRead: archive && (flags.contextRawRead || flags.documentCards)
       ? withContextRawRead(work, archive, contextRead, matchFacts, receiptReadSafety, {
         raw: flags.contextRawRead, amendmentLineage: flags.documentCards ? cardRawSources?.lineageVisible : undefined,
@@ -132,7 +133,7 @@ export function createMemoryAdapter(options = {}) {
     }),
     ...(archive && { raw: handleWriteRejections(archive.raw,
       ["recordLineage", "archive", "importArchive", "recordForgottenImportSources", "fenceSession", "purgeWithheld", "eraseSessions", "deleteConversation"]) }),
-    ...(flags.supersession && { supersession: handleWriteRejections(supersession, ["record", "markHistorical"]) }),
+    ...(flags.supersession && { supersession: handleWriteRejections(supersession, ["record", "markHistorical", "restore"]) }),
     ...(flags.conflictEdges && { conflicts: handleWriteRejections(conflicts, ["insert", "invalidate"]) }),
     ...(proceduralTags && { proceduralTags }),
     ...(rationale && { ...rationale, rationale: handleWriteRejections(rationale.rationale, ["insert", "invalidate"]) }),

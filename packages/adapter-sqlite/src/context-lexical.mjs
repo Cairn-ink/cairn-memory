@@ -26,6 +26,8 @@ import { scopedSuppression } from "./suppressions.mjs";
 /** @typedef {{ remaining: number, stopped: () => boolean }} PostingBudget */
 
 const MAX_ROWS = 1024;
+// Limit how many memory documents share a background commit.
+const BACKGROUND_MEMORY_ROWS = 64;
 const MAX_TEXT_UNITS = 2_000_000;
 // Bound the posting work left for a foreground mixed read and its commit.
 const MIXED_CARD_TEXT_UNITS = 64_000;
@@ -45,9 +47,9 @@ function projectionKey({ owner, namespaces }, { types, intent }) {
   return sha256(JSON.stringify(["candidate-text-v1", "hr1-t1-v1", owner, namespaces, types, intent]));
 }
 
-/** @param {ContextReadSet} readSet @param {ContextReadSelection} selection */
-function cardProjectionKey({ owner, namespaces }, { intent }) {
-  return sha256(JSON.stringify(["document-card-text-v1", "hr1-t1-v1", owner, namespaces, intent]));
+/** @param {ContextReadSet} readSet @param {ContextReadSelection} selection @param {string | undefined} unicodeVersion */
+function cardProjectionKey({ owner, namespaces }, { intent }, unicodeVersion) {
+  return sha256(JSON.stringify(["document-card-text-v1", "hr1-t1-v1", unicodeVersion, owner, namespaces, intent]));
 }
 
 /** @param {Epochs} epochs @param {ContextReadSet} readSet @param {ContextReadSelection} selection */
@@ -132,8 +134,12 @@ function documentWriter(db, key, state) {
   const insert = db.prepare("INSERT INTO cairn_context_documents VALUES (?, ?, ?, ?, ?, ?)");
   const terms = db.prepare(`INSERT INTO cairn_context_terms (projection, namespace_key, id, term, frequency)
     SELECT ?, ?, ?, key, value FROM json_each(?)`);
-  const remove = db.prepare("DELETE FROM cairn_context_documents WHERE projection = ? AND namespace_key = ? AND id = ?");
   const address = "projection = ? AND namespace_key = ? AND id = ?";
+  const remove = db.prepare(`DELETE FROM cairn_context_documents WHERE ${address}`);
+  const update = db.prepare(`UPDATE cairn_context_documents SET revision = ?, sequence = ?, token_length = ?
+    WHERE ${address}`);
+  /** @type {ReturnType<Connection["prepare"]> | undefined} */
+  let clearTerms;
 
   /** @param {string} ns @param {string} id @param {PostingBudget} budget */
   function discardCard(ns, id, budget) {
@@ -154,8 +160,19 @@ function documentWriter(db, key, state) {
   return {
     /** @param {string} ns @param {string} id @param {number} revision @param {number} length @param {string} postings */
     put(ns, id, revision, length, postings) {
-      const replaced = Number(remove.run(key, ns, id).changes);
-      insert.run(key, ns, id, revision, state.sequence, length);
+      // Updating metadata in place avoids the term scans of a parent-row cascade.
+      const replaced = Number(update.run(revision, state.sequence, length, key, ns, id).changes);
+      if (replaced) {
+        if (!clearTerms) {
+          // Older planners can choose the primary key on projection alone.
+          // Open also accepts stores whose secondary index has been dropped.
+          const byDocument = db.prepare(`SELECT 1 FROM sqlite_schema WHERE type = 'index'
+            AND tbl_name = 'cairn_context_terms' AND name = 'cairn_context_terms_by_document'`).get();
+          const index = byDocument ? " INDEXED BY cairn_context_terms_by_document" : "";
+          clearTerms = db.prepare(`DELETE FROM cairn_context_terms${index} WHERE ${address}`);
+        }
+        clearTerms.run(key, ns, id);
+      } else insert.run(key, ns, id, revision, state.sequence, length);
       terms.run(key, ns, id, postings);
       return replaced;
     },
@@ -231,8 +248,8 @@ export async function visibleSqliteCardRows(loadCards, tx, scope, candidates, st
 }
 
 /** @param {Port} port @param {SessionHasher} hashSession @param {string} storeKey @param {() => number} monotonicMs
- * @param {LoadCards} [loadCards] */
-export function createContextLexical(port, hashSession, storeKey, monotonicMs, loadCards) {
+ * @param {LoadCards} [loadCards] @param {string} [unicodeVersion] */
+export function createContextLexical(port, hashSession, storeKey, monotonicMs, loadCards, unicodeVersion = process.versions.unicode) {
   const secret = Buffer.from(storeKey, "hex");
   /** @param {string} term */
   const termKey = term => createHmac("sha256", secret).update("context-term-v1\0").update(term).digest("hex");
@@ -254,9 +271,9 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
   }
 
   /** @param {ReturnType<typeof documentWriter>} documents @param {Generation} state @param {Metrics} metrics
-   * @param {PostingBudget} [cardBudget] */
-  function sweep(documents, state, metrics, cardBudget) {
-    const budget = MAX_ROWS - metrics.canonicalRows - metrics.removed;
+   * @param {number} maxRows @param {PostingBudget} [cardBudget] */
+  function sweep(documents, state, metrics, maxRows, cardBudget) {
+    const budget = maxRows - metrics.canonicalRows - metrics.removed;
     const removed = documents.sweep(budget, cardBudget);
     const erased = Math.min(state.pendingRemovals, budget - removed);
     state.pendingRemovals -= erased;
@@ -266,8 +283,8 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
   }
 
   /** @param {Connection} db @param {ContextReadSet} readSet @param {ContextReadSelection} selection
-   * @param {Epochs} epochs @param {() => boolean} stopped */
-  function reconcile(db, readSet, selection, epochs, stopped) {
+   * @param {Epochs} epochs @param {() => boolean} stopped @param {boolean} background */
+  function reconcile(db, readSet, selection, epochs, stopped, background) {
     const metrics = maintenanceMetrics();
     const key = projectionKey(readSet, selection), captured = fence(epochs, readSet, selection);
     const prior = generation(db, key);
@@ -284,7 +301,8 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
     // streams when selected. Disabled Card streams have no rows to scan.
     const streams = readSet.namespaces.flatMap(namespace => selection.types.flatMap(type =>
       type === "card" ? CARD_STATES.map(() => null) : [{ namespace }]));
-    const budget = () => MAX_ROWS - metrics.canonicalRows - metrics.removed;
+    const maxRows = background ? BACKGROUND_MEMORY_ROWS : MAX_ROWS;
+    const budget = () => maxRows - metrics.canonicalRows - metrics.removed;
     const rows = db.prepare(`SELECT ${MEMORY_COLUMNS} FROM cairn_memories WHERE ${LIVE_SCOPE} AND id > ?
       ${selection.intent === "current" ? "AND historical = 0" : ""} ORDER BY id LIMIT ?`);
     while (state.phase < streams.length && budget() > 0 && !stopped()) {
@@ -313,7 +331,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
       state.phase++;
       state.last_id = "";
     }
-    if (state.phase === streams.length && !stopped()) sweep(documents, state, metrics);
+    if (state.phase === streams.length && !stopped()) sweep(documents, state, metrics, maxRows);
     saveGeneration(db, key, state);
     const progressed = state.phase !== phase || state.last_id !== lastId || state.published === 1 || metrics.removed > 0;
     return { metrics, progressed };
@@ -324,7 +342,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
   async function reconcileCards(tx, readSet, selection, stopped, bounded) {
     const metrics = maintenanceMetrics();
     if (!loadCards || stopped()) return { metrics, progressed: false };
-    const key = cardProjectionKey(readSet, selection);
+    const key = cardProjectionKey(readSet, selection, unicodeVersion);
     const textLimit = bounded ? MIXED_CARD_TEXT_UNITS : MAX_TEXT_UNITS;
     const state = await port(tx, readSet.owner, {}, db => {
       const captured = cardFence(db, readSet, contextEpochs(db, readSet)), prior = generation(db, key);
@@ -361,10 +379,8 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
           if (stopped()) { ended = false; break; }
           const id = String(row.id);
           const text = documentCardSearchText({ title: String(row.title), body: String(row.body) });
-          if (!bounded && textUnits > 0 && textUnits + text.length > textLimit) { ended = false; break; }
           candidates.push({ ref: { type: "card", namespace, id }, revision: Number(row.revision), text });
           lastId = id;
-          if (!bounded) textUnits += text.length;
         }
         return { candidates, lastId, ended: ended && candidates.length < limit };
       });
@@ -374,27 +390,29 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
       const written = await port(tx, readSet.owner, { write: true }, db => {
         beginCheckpoint(db);
         const documents = documentWriter(db, key, state);
-        const carry = bounded ? db.prepare(`UPDATE cairn_context_documents SET sequence = ?
-          WHERE projection = ? AND namespace_key = ? AND id = ? AND revision = ? RETURNING token_length`) : null;
+        const carry = db.prepare(`UPDATE cairn_context_documents SET sequence = ?
+          WHERE projection = ? AND namespace_key = ? AND id = ? AND revision = ? RETURNING token_length`);
         for (const { ref, revision, text } of rows) {
           if (stopped()) return false;
-          const carried = carry?.get(state.sequence, key, ns, ref.id, revision);
+          const carried = carry.get(state.sequence, key, ns, ref.id, revision);
           if (carried) {
             metrics.sidecarRows++;
             state.eligible++;
             state.total_length += Number(carried.token_length);
-          } else if (budget) {
-            if (budget.remaining === 0) return false;
+          } else {
+            if (budget?.remaining === 0) return false;
             if (textUnits > 0 && textUnits + text.length > textLimit) return false;
             textUnits += text.length;
-            metrics.textRows++;
-            metrics.textUnits += text.length;
-            const { length, frequencies } = termFrequencies(text);
-            if (stopped() || !documents.putCard(ns, ref.id, revision, length, frequencies, termKey, budget, metrics)) return false;
-            metrics.transformed++;
-            state.eligible++;
-            state.total_length += length;
-          } else indexText(documents, state, metrics, ns, ref.id, revision, text);
+            if (budget) {
+              metrics.textRows++;
+              metrics.textUnits += text.length;
+              const { length, frequencies } = termFrequencies(text);
+              if (stopped() || !documents.putCard(ns, ref.id, revision, length, frequencies, termKey, budget, metrics)) return false;
+              metrics.transformed++;
+              state.eligible++;
+              state.total_length += length;
+            } else indexText(documents, state, metrics, ns, ref.id, revision, text);
+          }
           state.last_id = ref.id;
         }
         return true;
@@ -411,7 +429,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
     if (checkpoint || scanned) {
       await port(tx, readSet.owner, { write: true }, db => {
         beginCheckpoint(db);
-        if (scanned) sweep(documentWriter(db, key, state), state, metrics, budget);
+        if (scanned) sweep(documentWriter(db, key, state), state, metrics, MAX_ROWS, budget);
         saveGeneration(db, key, state);
       });
     }
@@ -429,7 +447,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
       const memory = generation(db, projectionKey(readSet, selection));
       const memoryReady = published(memory, fence(epochs, readSet, selection));
       const cards = readsCards(selection);
-      const card = cards ? generation(db, cardProjectionKey(readSet, selection)) : undefined;
+      const card = cards ? generation(db, cardProjectionKey(readSet, selection, unicodeVersion)) : undefined;
       const capturedCardFence = cards ? cardFence(db, readSet, epochs) : null;
       const cardReady = capturedCardFence !== null && published(card, capturedCardFence);
       const cardPending = cards && !cardReady;
@@ -518,7 +536,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
       const terms = [...new Set(tokenizeT1(query))].map(termKey);
       const memory = search(db, readSet.owner, key, current, terms, depth, stopped, false);
       if (!loadCards || !readsCards(selection)) return { memory };
-      const cardKey = cardProjectionKey(readSet, selection), card = generation(db, cardKey);
+      const cardKey = cardProjectionKey(readSet, selection, unicodeVersion), card = generation(db, cardKey);
       if (!published(card, cardFence(db, readSet, epochs))) return { memory };
       const mixed = selection.types.includes("memory");
       const now = monotonicMs();

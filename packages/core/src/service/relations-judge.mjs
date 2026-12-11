@@ -15,7 +15,7 @@ import { validWriteEmbedding } from "./writes.mjs";
 /** @typedef {NonNullable<MemoryService["judgeRelations"]>} JudgeRelations */
 
 export const RELATION_JUDGE_MIN_DISTANCE = NEAR_DUPLICATE_DISTANCE;
-export const RELATION_JUDGE_MAX_DISTANCE = 0.45;
+export const RELATION_JUDGE_MAX_DISTANCE = 0.55;
 export const RELATION_JUDGE_CANDIDATES = RELATION_LIMIT;
 export const RELATION_JUDGE_DEPTH = 16;
 
@@ -35,11 +35,11 @@ const staleBeforeSend = new CoreError("snapshot_stale");
 
 /** @param {MemoryServiceDeps} deps */
 export function relationJudgeMethods({ storage, model, embedder, gate, clock, config, diagnostics }) {
-  const { uow, pause, hydrate, fence, vector, supersession, conflicts, memories, capabilities } = storage;
+  const { uow, pause, hydrate, receiptRoles, fence, vector, supersession, conflicts, memories, capabilities } = storage;
 
   /** @type {JudgeRelations} */
   const judgeRelations = entry(async (scope, { id, revision: expectedRevision }, options = {}) => {
-    if (!model || !supersession || !conflicts || !vector || !embedder || capabilities.semanticRetrieval !== true) {
+    if (!model || !supersession || !conflicts || !vector || !embedder || !receiptRoles || capabilities.semanticRetrieval !== true) {
       throw new CoreError("capability_unavailable");
     }
 
@@ -47,6 +47,12 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
     const selection = { owner, namespaces: [namespace] };
     const ref = memoryRef(scope, id);
     const embeddingModel = embedder.model;
+
+    /** @param {Tx} tx @param {MemoryRow} memory */
+    const evidenceRoleFor = async (tx, memory) => {
+      const roles = (await receiptRoles.roles(tx, selection, [ref])).get(0);
+      return memory.origin === "explicit" || roles?.includes("user") ? "user" : "assistant";
+    };
 
     /** @param {Tx} tx @param {ItemRef[]} refs */
     async function currentRows(tx, refs) {
@@ -97,7 +103,8 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
         return row ? [row] : [];
       });
       if (!candidates.length) return skippedResult("no_candidates");
-      return /** @type {const} */ ({ status: "ready", memory, candidates, generation: state.generation });
+      const evidenceRole = await evidenceRoleFor(tx, memory);
+      return /** @type {const} */ ({ status: "ready", memory, candidates, evidenceRole, generation: state.generation });
     });
 
     let discovery = await discover();
@@ -114,7 +121,7 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
       if (discovery.status === "embed") throw new CoreError("internal_error");
       return discovery;
     }
-    const { memory, candidates, generation } = discovery;
+    const { memory, candidates, evidenceRole, generation } = discovery;
     const remaining = checkCallOptions(options, clock);
     const deadline = createCaptureDeadline(Math.min(config.deadlines?.reconcile ?? 30_000, remaining), clock);
     let verdicts;
@@ -127,7 +134,7 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
           if (blocked?.status === "paused") throw pausedBeforeSend;
           if (blocked) throw staleBeforeSend;
         },
-      });
+      }, evidenceRole);
     } catch (error) {
       if (error === pausedBeforeSend) return pausedResult;
       if (error === staleBeforeSend) return skippedResult("stale");
@@ -141,6 +148,7 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
         memoryRef(scope, candidates[predecessorIndex].id))]);
       const replacement = rows.get(id);
       if (replacement?.revision !== expectedRevision) return skippedResult("stale");
+      const replacementRole = await evidenceRoleFor(tx, replacement);
 
       const superseded = [];
       const contradicts = [];
@@ -157,7 +165,7 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
           if (relation === "supersedes") {
             // Every verdict is relative to the judged row as the replacement. Reversing
             // one would retire that row while other verdicts still use it as current.
-            if (replacement.createdAtMs < candidate.createdAtMs) {
+            if (replacementRole !== "user" || replacement.createdAtMs < candidate.createdAtMs) {
               skipped++;
               continue;
             }

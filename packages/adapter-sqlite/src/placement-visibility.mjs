@@ -13,7 +13,7 @@ import { isReceiptCorrection, scopedSuppression } from "./suppressions.mjs";
 /** @import { RegroupReceiptTextChecks } from "./masked-read.mjs" */
 /** @typedef {ReturnType<typeof createPlacementVisibility>} PlacementVisibility */
 /** @typedef {(id: string, readMask?: ReceiptMaskRead) => MemoryRow | undefined} ScopedVisibility */
-/** @typedef {{(id: string): Promise<MemoryRow | undefined>; (id: string, readMask: ReceiptMaskRead): MemoryRow | undefined}} DefaultVisibility */
+/** @typedef {{(id: string): MemoryRow | undefined | Promise<MemoryRow | undefined>; (id: string, readMask: ReceiptMaskRead): MemoryRow | undefined}} DefaultVisibility */
 
 export const exactScope = "owner_id = ? AND namespace_key = ?";
 
@@ -76,7 +76,7 @@ export function createPlacementVisibility(hashSession, receiptReadSafety, migrat
       return row;
     }
     /** @param {string} id @param {ReceiptMaskRead} [readMask] */
-    const scoped = (id, readMask = maskedRead) => withMaskRead(readMask, mode => read(id, mode), undefined);
+    const scoped = (id, readMask = maskedRead) => withMaskRead(readMask, mode => read(id, mode), undefined, true);
     return /** @type {M extends undefined ? DefaultVisibility : ScopedVisibility} */ (scoped);
   };
 }

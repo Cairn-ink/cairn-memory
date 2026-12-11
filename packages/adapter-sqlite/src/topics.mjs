@@ -131,7 +131,7 @@ export function inspectTopics(db, scope, visible, ids, cardVisibility) {
 
 /** @param {Connection} db */
 function hasCardProvenance(db) {
-  return db.prepare("PRAGMA user_version").get()?.user_version === SQLITE_PHYSICAL_VERSION;
+  return db.prepare("SELECT user_version FROM pragma_user_version").get()?.user_version === SQLITE_PHYSICAL_VERSION;
 }
 
 /** @param {Connection} db @param {Scope} scope @param {string} id @param {TopicTitleCardSource[]} sources */

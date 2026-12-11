@@ -186,7 +186,7 @@ export function exactReceiptTurn(db, scope, memoryId, receipt, row) {
   const find = db.prepare(`SELECT messages, result
     FROM cairn_capture_claims JOIN cairn_capture_outbox USING (owner_id, client_key, event_key)
     WHERE owner_id = ? AND namespace_key = ? AND client_key = ? AND session_key = ? AND status = 'done'
-    LIMIT ?`);
+    LIMIT CAST(? AS INTEGER)`);
   for (const capture of find.iterate(...rawSessionKey(scope, receipt), MAX_LINKS)) {
     if (typeof capture.messages !== "string" || typeof capture.result !== "string") continue;
     const result = /** @type {FinishResult} */ (decodeJson(capture.result));
@@ -283,7 +283,7 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
         r.body, r.legacy_receipt_key, r.memory_id
       FROM cairn_receipts r INDEXED BY cairn_context_receipts_by_source
       LEFT JOIN cairn_inspect_receipts i USING (owner_id, namespace_key, memory_id, ordinal)
-      WHERE r.owner_id = ? AND r.namespace_key = ? AND r.source_key = ? LIMIT ?`);
+      WHERE r.owner_id = ? AND r.namespace_key = ? AND r.source_key = ? LIMIT CAST(? AS INTEGER)`);
     const findMemory = db.prepare(`SELECT ${MEMORY_COLUMNS} FROM cairn_memories WHERE ${LIVE_SCOPE} AND id = ?`);
     /** @type {Map<string, string>} */
     const sessionHashes = new Map();
