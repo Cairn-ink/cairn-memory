@@ -184,8 +184,87 @@ test("Context Read stays non-retryable when the caller aborts before the refusal
   await stopBeforeCommit(t, "readContext", (_, caller) => caller.abort());
 });
 
-test("semantic Find stays non-retryable when preparing the observed replacement fails", async t => {
+for (const method of ["findCandidates", "findForAssembly"]) {
+  test(`${method} clears an abort queued from the last in-transaction liveness sample`, async t => {
+    const f = await fixture(t);
+    await f.beginReplacement();
+    const caller = new AbortController();
+    const readClock = f.clock.monotonicMs;
+    let samples = 0;
+    f.contextRead.observeIndex = async (...args) => {
+      const observed = await f.store.observeIndex(...args);
+      assert.equal(observed.memoryReplacementInProgress, true);
+      f.clock.monotonicMs = () => {
+        // The unready branch samples once for diagnostics and once for retryability.
+        if (++samples === 2) {
+          f.clock.monotonicMs = readClock;
+          queueMicrotask(() => caller.abort());
+        }
+        return readClock();
+      };
+      return observed;
+    };
+    const uow = {
+      ...f.adapter.uow,
+      run(owner, options, fn) {
+        return f.adapter.uow.run(owner, options, async tx => {
+          const result = await fn(tx);
+          assert.equal(result.retryable, true);
+          assert.equal(caller.signal.aborted, true);
+          return result;
+        });
+      },
+    };
+    const find = findCandidatesMethod({ storage: { ...f.adapter, contextRead: f.contextRead, uow }, clock: f.clock });
+    await refuses(find[method](readSet, request, { signal: caller.signal }), false, { baseSequence: 1 });
+    assert.equal(samples, 2);
+  });
+}
+
+async function stopAfterFindSample(t, stop) {
+  const f = await fixture(t);
+  await f.beginReplacement();
+  const caller = new AbortController();
+  const readClock = f.clock.monotonicMs;
+  let sampleStack;
+  let stopped = false;
+  const uow = {
+    ...f.adapter.uow,
+    run(owner, options, fn) {
+      return f.adapter.uow.run(owner, options, async tx => {
+        const result = await fn(tx);
+        if (options.readOnly && result?.retryable === true) {
+          f.clock.monotonicMs = () => {
+            f.clock.monotonicMs = readClock;
+            const sampled = readClock();
+            sampleStack = new Error().stack;
+            queueMicrotask(() => {
+              stop(f, caller);
+              stopped = true;
+            });
+            return sampled;
+          };
+        }
+        return result;
+      });
+    },
+  };
+  await refuses(f.makeService(uow).readContext(readSet, request, { signal: caller.signal }), false, { baseSequence: 1 });
+  assert.equal(stopped, true);
+  assert.match(sampleStack, /\bat (?:\w+\.)?findForAssembly\b/u);
+}
+
+test("Context Read clears an abort queued after Find's last live sample", async t => {
+  await stopAfterFindSample(t, (_, caller) => caller.abort());
+});
+
+test("Context Read clears a deadline crossing queued after Find's last live sample", async t => {
+  await stopAfterFindSample(t, f => f.expire());
+});
+
+async function failedRepreparation(t, { abort = false } = {}) {
   const f = await fixture(t, true);
+  const caller = new AbortController();
   // The transaction hook controls embedding completion without a wall-clock timeout.
   t.mock.method(AbortSignal, "timeout", () => new AbortController().signal);
   await f.insert(0, 32);
@@ -194,9 +273,17 @@ test("semantic Find stays non-retryable when preparing the observed replacement 
 
   let preparations = 0;
   let observedReplacement = false;
+  let continuationDiagnostics;
+  let expectedDiagnostics;
   f.contextRead.prepareLexical = async (...args) => {
     if (++preparations === 1) return f.store.prepareLexical(...args);
     assert.equal(observedReplacement, true);
+    if (abort) {
+      caller.abort();
+      // Failed preparation returns the earlier refusal. With a fixed clock,
+      // the failed attempt also contributes zero to the maintenance timing.
+      expectedDiagnostics = structuredClone(continuationDiagnostics);
+    }
     throw new CoreError("index_unavailable");
   };
   f.contextRead.observeIndex = async (...args) => {
@@ -217,6 +304,7 @@ test("semantic Find stays non-retryable when preparing the observed replacement 
         await f.partial();
         embedding.resolve({ model: target.model, vector: new Float32Array([1]) });
       }
+      if (result?.code === "index_unavailable") continuationDiagnostics = result.diagnostics;
       return result;
     },
   };
@@ -225,9 +313,24 @@ test("semantic Find stays non-retryable when preparing the observed replacement 
     memoryQueryTarget: target, embedQuery: { embedQuery: () => embedding.promise },
   });
   try {
-    await refuses(findCandidates(readSet, { ...request, semantic: true, deadlineMs: 5000 }), false, { baseSequence: 1 });
+    await assert.rejects(findCandidates(readSet, { ...request, semantic: true, deadlineMs: 5000 },
+      { signal: caller.signal }), error => {
+      assert.equal(error.code, "index_unavailable");
+      assert.equal(error.diagnostics.coverage.maintenance.progress.baseSequence, 1);
+      assert.equal(error.retryable, false);
+      if (abort) assert.deepEqual(error.diagnostics, expectedDiagnostics);
+      return true;
+    });
     assert.equal(preparations, 2);
   } finally {
     embedding.resolve();
   }
+}
+
+test("semantic Find stays non-retryable when preparing the observed replacement fails", async t => {
+  await failedRepreparation(t);
+});
+
+test("semantic Find preserves refusal diagnostics if stopped during failed re-preparation", async t => {
+  await failedRepreparation(t, { abort: true });
 });

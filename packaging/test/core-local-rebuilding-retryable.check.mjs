@@ -71,6 +71,7 @@ test('installed context tools expose the retry flag only for a memory replacemen
           assert.equal(diagnostics.coverage.maintenance.buildState, 'rebuilding');
           assert.equal(diagnostics.coverage.maintenance.progress.baseSequence, replacement ? 1 : 0);
           assert.equal(diagnostics.coverage.stops.deadline, false);
+          assert.deepEqual(diagnostics.channels.lexical, { state: 'unavailable', causes: ['unavailable'] });
           assert.doesNotMatch(JSON.stringify(result), /memoryReplacementInProgress/u);
           assert.equal(error.retryable, replacement);
         });
