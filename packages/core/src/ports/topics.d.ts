@@ -147,6 +147,7 @@ export interface TopicStore {
   /** Records the original failure code at each memory's current revision, even if the index has moved.
    * The batch leaves items pending without a receipt when its freshness check or apply detects a moved index.
    * Supplied guards identify the same memories and skip any changed revision or observed offer state.
+   * A guard mismatch is a silent skip and the method resolves without writing for that memory.
    * With guardsOnly, the store must not re-read a card's source evidence (its linked memories and their proofs).
    * Checks on the memory's own current row still apply, including revision, offer state, liveness, and visibility. */
   markFailed(tx: Tx, scope: Scope, memoryIds: readonly string[], code: ErrorCode,
@@ -174,6 +175,7 @@ export interface TopicStore {
     }>;
   /** Records the original code at each card's current hash using the same index-move and retry rules as markFailed.
    * Supplied guards identify the same cards and skip any changed hash or observed offer state.
+   * A guard mismatch is a silent skip and the method resolves without writing for that card.
    * When the receipt check excludes a source, source_excluded takes precedence for the excluded card.
    * With guardsOnly, the store must not re-read a card's source evidence (its linked memories and their proofs).
    * Checks on the card's own current row still apply, including content hash, offer state, and liveness. */

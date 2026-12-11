@@ -95,6 +95,44 @@ test('memories.get failure writes one receipt at the picked revision and offer s
   }]);
 });
 
+for (const count of [1, 2]) {
+  test(`failure opening the hidden-card write has no item blame with ${count} picked`, async () => {
+    const { options, runs, receipts } = fixture();
+    const secondCard = { ...card, id: 'second', contentHash: 'second-hash' };
+    const secondGuard = { cardId: secondCard.id, contentHash: secondCard.contentHash };
+    options.placement.pendingCards = async () => count === 1 ? [cardGuard] : [cardGuard, secondGuard];
+    options.documentCards.get = async (_tx, _scope, id) => id === card.id ? card : secondCard;
+    options.fence.assertVisible = async () => [];
+    const original = options.uow.run;
+    let failedOpen = false;
+    options.uow.run = async (owner, settings, body) => {
+      if (!settings.readOnly && !failedOpen) {
+        failedOpen = true;
+        runs.push('write');
+        throw new CoreError('internal_error');
+      }
+      return original(owner, settings, body);
+    };
+    assert.deepEqual(await placePendingCardsBatch(options), failed('internal_error', 'pre_model', { blame: 'none' }));
+    assert.deepEqual(runs, ['read', 'write']);
+    assert.deepEqual(receipts, []);
+  });
+}
+
+test('failure closing the hidden-card write has no item blame', async () => {
+  const { options, runs, receipts } = fixture();
+  options.fence.assertVisible = async () => [];
+  const original = options.uow.run;
+  options.uow.run = async (owner, settings, body) => {
+    const result = await original(owner, settings, body);
+    if (!settings.readOnly && receipts.length === 1) throw new CoreError('internal_error');
+    return result;
+  };
+  assert.deepEqual(await placePendingCardsBatch(options), failed('internal_error', 'pre_model', { blame: 'none' }));
+  assert.deepEqual(runs, ['read', 'write']);
+  assert.deepEqual(receipts, [{ ids: [card.id], code: 'source_excluded', guards: [cardGuard], options: undefined }]);
+});
+
 test('hidden-card markFailed failure writes a guarded receipt in a new transaction', async () => {
   const { options, runs, receipts } = fixture();
   options.fence.assertVisible = async () => [];

@@ -31,7 +31,15 @@ export type PlacePendingCardsResult =
     phase: 'snapshot' | 'pre_model';
   } & (
     | { blame: 'batch'; cards: TopicCardPlacementGuard[]; receipt?: never }
-    | { blame?: 'none'; cards?: never; receipt?: true }
+    | {
+      blame?: 'none';
+      cards?: never;
+      /** `true` means core committed the single-item failure write for this card.
+       * The store records the failure unless the card changed after the pick (new hash or offer state,
+       * hidden or removed). In that case nothing is recorded and the changed card is offered again on
+       * its own terms. The caller proceeds without splitting or backing off in either case. */
+      receipt?: true;
+    }
   ));
 
 export function placePendingCardsBatch(options: PlacePendingCardsBatchOptions): Promise<PlacePendingCardsResult>;

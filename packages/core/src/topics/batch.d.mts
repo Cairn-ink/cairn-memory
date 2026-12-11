@@ -31,7 +31,15 @@ export type PlacePendingBatchResult =
     phase: 'snapshot';
   } & (
     | { blame: 'batch'; memories: TopicMemoryGuard[]; receipt?: never }
-    | { blame?: 'none'; memories?: never; receipt?: true }
+    | {
+      blame?: 'none';
+      memories?: never;
+      /** `true` means core committed the single-item failure write for this memory.
+       * The store records the failure unless the memory changed after the pick (new revision or offer state,
+       * hidden or removed). In that case nothing is recorded and the changed memory is offered again on
+       * its own terms. The caller proceeds without splitting or backing off in either case. */
+      receipt?: true;
+    }
   ));
 
 export function placePendingBatch(options: PlacePendingBatchOptions): Promise<PlacePendingBatchResult>;

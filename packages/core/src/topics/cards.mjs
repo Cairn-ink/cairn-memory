@@ -93,12 +93,26 @@ async function runPendingCards({
     return new Map(rows.map(({ ref }) => [ref.id, inputs.get(ref)?.memoryStates]));
   }
 
-  /** @param {readonly TopicCardPlacementGuard[]} guards @param {ErrorCode} code */
-  async function markFailed(guards, code) {
+  /** @param {readonly TopicCardPlacementGuard[]} guards @param {ErrorCode} code
+   * @param {{ error: unknown }} [itemFailure] */
+  async function markFailed(guards, code, itemFailure) {
     await uow.run(owner, {}, async (tx) => {
-      const cards = await readCards(tx, guards);
-      const ids = new Set(cards.map(({ id }) => id));
-      if (ids.size) await placement.markCardsFailed(tx, scope, [...ids], code, guards.filter(({ cardId }) => ids.has(cardId)));
+      if (itemFailure) itemFailure.error = undefined;
+      let step = 'items';
+      try {
+        const cards = await readCards(tx, guards);
+        step = 'prepare';
+        const ids = new Set(cards.map(({ id }) => id));
+        if (ids.size) {
+          const cardIds = [...ids];
+          const currentGuards = guards.filter(({ cardId }) => ids.has(cardId));
+          step = 'items';
+          await placement.markCardsFailed(tx, scope, cardIds, code, currentGuards);
+        }
+      } catch (error) {
+        if (itemFailure && step === 'items') itemFailure.error = error;
+        throw error;
+      }
     });
   }
 
@@ -202,10 +216,11 @@ async function runPendingCards({
 
   const { snapshot, catalogView, hidden, basedOn, allowNewTopics, sources } = batch;
   if (hidden.length) {
+    const itemFailure = { error: /** @type {unknown} */ (undefined) };
     try {
-      await markFailed(hidden, 'source_excluded');
+      await markFailed(hidden, 'source_excluded', itemFailure);
     } catch (error) {
-      return failBeforeModel(error, 'pre_model', true);
+      return failBeforeModel(error, 'pre_model', error === itemFailure.error);
     }
   }
   if (!snapshot.cards.length) return { status: 'idle' };
