@@ -5,6 +5,7 @@ import { dispatchClient, parseClient } from './codex.mjs';
 import { terminalWriter, technical, wrapLine, shellArgument } from './output.mjs';
 import { DEFAULT_ENDPOINT, PRIVACY_URL } from './constants.mjs';
 import { routeLocalMode, localStatus, writeLocalResume } from './local-mode.mjs';
+import { localClientEnvironment } from './local-client-environment.mjs';
 import { setupDetected } from './clients.mjs';
 import { spawn } from 'node:child_process';
 import { writeSync, readFileSync } from 'node:fs';
@@ -40,7 +41,7 @@ export function supportedNode(version) {
 
 // readline owns raw mode while active; every exit closes it and restores the TTY.
 // Suppress ALL readline writes for a secret, including pasted text and redraws.
-export async function ask(question, { secret = false, input = process.stdin, output = process.stdout, signal } = {}) {
+export async function ask(question, { secret = false, input = process.stdin, output = process.stdout, signal, eof } = {}) {
   const visible = output;
   const hidden = new Writable({ write(_chunk, _encoding, done) { done(); } });
   const rl = createInterface({ input, output: secret ? hidden : output, terminal: Boolean(input.isTTY) });
@@ -54,7 +55,15 @@ export async function ask(question, { secret = false, input = process.stdin, out
         reject(new SetupError('input_cancelled', code));
       };
       rl.once('SIGINT', () => { fail(130); rl.close(); });
-      rl.once('close', () => fail());
+      rl.once('close', () => {
+        if (eof === undefined) return fail();
+        // EOF can follow a complete answer in the same input chunk.
+        queueMicrotask(() => {
+          if (settled) return;
+          settled = true;
+          resolve(eof);
+        });
+      });
       rl.question(secret ? '' : question, { signal }).then(value => { settled = true; resolve(value); }, () => fail());
     });
   } finally {
@@ -63,9 +72,9 @@ export async function ask(question, { secret = false, input = process.stdin, out
   }
 }
 
-function execute(command, args, { input, timeout = 120000, discard = false, signal } = {}) {
+function execute(command, args, { input, timeout = 120000, discard = false, signal, env } = {}) {
   return new Promise(resolve => {
-    const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
     let stdout = '', stderr = '', error;
     const terminate = () => { child.kill(); setTimeout(() => child.kill('SIGKILL'), 1000).unref(); };
     const abort = () => { error = new AuthError('interrupted'); terminate(); };
@@ -89,10 +98,13 @@ function execute(command, args, { input, timeout = 120000, discard = false, sign
   });
 }
 
-function run(args, input) {
+// The local route's Claude runner. Its input is the add-json entry for stdin; dropping it would send an empty stdin.
+export const localClaudeRunner = (run, env) => (args, input) => run(args, input, { env: localClientEnvironment(env) });
+
+function runClaude(args, input, options) {
   // Never forward child output: MCP details, configure errors and even plugin
   // lists can contain credentials. Never put a token in argv or the environment.
-  return execute('claude', args, { input });
+  return execute('claude', args, { input, ...options });
 }
 
 function checked(result, args) {
@@ -113,7 +125,7 @@ function json(result, args, isValid) {
   throw new SetupError('claude_state_error', 1, { args: args.join(' ') });
 }
 
-async function supports(args, pattern, runCLI = run) {
+async function supports(args, pattern, runCLI = runClaude) {
   const result = await runCLI([...args, '--help']);
   return !result.error && result.status === 0 && pattern.test(result.stdout);
 }
@@ -132,7 +144,7 @@ function configureInstructions(write, t) {
   write(t('configure_menu'));
 }
 
-async function oldMCP(runCLI = run) {
+async function oldMCP(runCLI = runClaude) {
   const args = ['mcp', 'get', 'cairn'];
   const result = await runCLI(args);
   if (!result.error && result.status === 0) return true;
@@ -145,18 +157,18 @@ async function oldMCP(runCLI = run) {
   return false;
 }
 
-async function configuration(runCLI = run, options) {
+async function configuration(runCLI = runClaude, options) {
   const args = ['plugin', 'configure', plugin, '--json'];
   return json(await runCLI(args, undefined, options), args, value => value &&
     Array.isArray(value.configured) && Array.isArray(value.unconfigured));
 }
 
-async function installed(runCLI = run) {
+async function installed(runCLI = runClaude) {
   const args = ['plugin', 'list', '--json'];
   return json(await runCLI(args), args, Array.isArray).filter(value => value.id === plugin);
 }
 
-async function marketplaces(runCLI = run) {
+async function marketplaces(runCLI = runClaude) {
   const args = ['plugin', 'marketplace', 'list', '--json'];
   return json(await runCLI(args), args, Array.isArray);
 }
@@ -180,7 +192,7 @@ export async function main(argv, {
   env = process.env, locale = Intl.DateTimeFormat().resolvedOptions().locale,
   coordinated = false, pairingConsent, claudeDeclined, inspectCodex, identityPlan, endpointChoice,
   forceReauthorize = false, expectedCodex, hostsStopped, progress = {}, disableLocalMode = false, platform = process.platform,
-  localInstallerVersion = installerVersion, inspection,
+  localInstallerVersion = installerVersion, inspection, clientEnvironment,
 } = {}) {
   const rawWrite = write;
   const rawPrompt = prompt;
@@ -193,7 +205,7 @@ export async function main(argv, {
   const interrupt = () => controller.abort();
   process.on('SIGINT', interrupt);
   const signal = controller.signal;
-  const run = (args, input, options) => execute('claude', args, { input, signal, ...options });
+  const run = (args, input, options) => runClaude(args, input, { signal, env: clientEnvironment, ...options });
   const now = authOptions.now ?? (() => performance.now());
   const save = async (values, timeout) => {
     const args = ['plugin', 'configure', plugin, '--values-stdin'];
@@ -217,6 +229,9 @@ export async function main(argv, {
     const translate = t;
     if (forceReauthorize && !options.argv.includes('--reauthorize')) options.argv.push('--reauthorize');
     const selection = parseClient(options.argv, SetupError);
+    if (['setup', 'status'].includes(selection.argv[0])) {
+      clientEnvironment = localClientEnvironment(clientEnvironment ?? env);
+    }
     t = (key, params) => {
       const text = technical.has(key) && !verbose && !options.argv.includes('--dry-run') ? undefined : translate(key, params);
       if (text && selection.argv[0] === 'status' && ['codex_tmpdir', 'codex_managed'].includes(key)) {
@@ -233,23 +248,25 @@ export async function main(argv, {
         write(t(selection.argv[0] === 'status' ? 'status_header' : 'installer_version', { version: installerVersion }));
     };
     if (!coordinated && !disableLocalMode) {
+      const runLocalClaude = localClaudeRunner(run, env);
       const routed = await routeLocalMode(options, selection, { write, prompt, interactive, env, t, verbose,
-        runClaude: run, nodeVersion, supportedNode, installerVersion: localInstallerVersion, platform, progress, beforeRouting, inspection });
+        agreeCardEmbeddings: options.agreeCardEmbeddings,
+        runClaude: runLocalClaude, nodeVersion, supportedNode, installerVersion: localInstallerVersion, platform, progress, beforeRouting, inspection });
       localDetection = routed.detection; localStatusCode = routed.statusCode ?? 0;
       if (routed.handled) return routed.code;
     } else beforeRouting();
     if (!coordinated && !selection.client && ['setup', 'status'].includes(selection.argv[0])) {
       return Math.max(localStatusCode, await setupDetected(selection.argv, { write, prompt, interactive, browse, nodeVersion,
         authOptions, env, locale, t, endpointOverride, dailyCap:options.dailyCap, captureExec:options.captureExec, verbose, progress,
-        signal, supportedNode, SetupError, validEndpoint, inspectCodex, inspection,
+        signal, supportedNode, SetupError, validEndpoint, inspectCodex, inspection, clientEnvironment,
         inspectClaude: async () => (await installed(run)).length ? configuration(run) : undefined,
         runClient: (args, overrides) => main(args, { write, prompt, interactive, browse, nodeVersion,
-          authOptions, env, locale, progress, inspection, coordinated: true, ...overrides }) }));
+          authOptions, env, locale, progress, inspection, coordinated: true, clientEnvironment, ...overrides }) }));
     }
     const dispatch = await dispatchClient(options.argv, { write, prompt, interactive, browse: launchBrowser,
       nodeVersion, supportedNode, SetupError, validEndpoint, t, endpointOverride, dailyCap:options.dailyCap,
       captureExec:options.captureExec, verbose, authOptions, signal, pairingConsent,
-      identityPlan, endpointChoice, expectedCodex, hostsStopped, coordinated, claudeDeclined, progress, inspection });
+      identityPlan, endpointChoice, expectedCodex, hostsStopped, coordinated, claudeDeclined, progress, inspection, clientEnvironment });
     if (dispatch.handled) return Math.max(localStatusCode, dispatch.code);
     argv = dispatch.argv;
     const [action, ...flags] = argv;
@@ -434,18 +451,31 @@ export async function main(argv, {
     // Unexpected exceptions may embed secret-bearing child data: do not log them.
     if (error.language) t = translator(error.language);
     if (signal.aborted) error = new AuthError('interrupted');
-    write(error instanceof SetupError ? t(error.key, {...error.params,
+    if (error instanceof SetupError && error.key === 'local_recovery_required') {
+      write(t(error.key, { diagnostic: `${error.key} ${installerVersion}` }));
+      return Math.max(localStatusCode, error.code);
+    }
+    const writeError = error.key === 'local_sqlite_upgrade_foreign_fence' ? write.literal : write;
+    writeError(error instanceof SetupError ? t(error.key, {...error.params,
       client:error.params.client === 'claude'?'Claude Code':error.params.client === 'codex'?'Codex':error.params.client}) : t('setup_failed'));
+    // This message ends by introducing its command, so the command comes next, before any progress lines.
+    if (error.key === 'local_sqlite_upgrade_store_newer') write.literal('npx @cairn-ink/memory@latest setup --local');
     if (progress.localOperation || (error instanceof SetupError && (/^(?:local_|claude_mcp_|codex_mcp_|lock_retry$)/u.test(error.key) || error.params.local))) {
       const params = error.params ?? {};
       for (const stage of ['local_engine', 'local_claude', 'local_codex']) if (progress[stage]) write(t('progress_' + stage));
       if (error.key === 'codex_lock') write(t('lock_retry'));
       if (params.path) write.literal(shellArgument(params.path));
-      if (['local_lock_stale', 'codex_lock_stale'].includes(error.key)) write.literal('rm -- ' + shellArgument(params.path));
-      if (error.key === 'local_recovery_required') write.literal('npx @cairn-ink/memory uninstall --local --purge-config');
-      const recoveryOnly = ['local_lock_stale', 'lock_retry', 'codex_lock', 'codex_lock_stale', 'local_recovery_required', 'local_root_invalid', 'local_option_invalid'];
-      if (progress.localAction === 'uninstall') {
-        write(t('local_data_kept')); write.literal(progress.localUninstallCommand);
+      if (['local_lock_stale', 'codex_lock_stale', 'codex_lock_empty'].includes(error.key)) write.literal('rm -- ' + shellArgument(params.path));
+      if (error.key === 'local_legacy_recovery_required') write.literal('npx @cairn-ink/memory uninstall --local --purge-config');
+      if (error.key === 'local_operation_pending') write.literal('npx @cairn-ink/memory uninstall --local');
+      if (error.key === 'local_cutover_pending') write.literal('npx @cairn-ink/memory local-cutover --confirm');
+      if (error.key === 'local_cutover_interrupted') write.literal('npx @cairn-ink/memory setup --local');
+      if (['local_cutover_pending', 'local_cutover_interrupted'].includes(error.key)) write.literal('npx @cairn-ink/memory local-cutover --abort');
+      const recoveryOnly = ['local_lock_stale', 'lock_retry', 'codex_lock', 'codex_lock_stale', 'codex_lock_empty', 'local_legacy_recovery_required', 'local_operation_pending', 'local_cutover_pending', 'local_cutover_interrupted', 'local_root_invalid', 'local_option_invalid', 'local_sqlite_upgrade_foreign_fence', 'local_sqlite_upgrade_store_newer'];
+      // The pending cutover messages already give the recovery commands.
+      if (progress.localAction === 'uninstall' && !['local_cutover_pending', 'local_cutover_interrupted'].includes(error.key)) {
+        if (!progress.localCutover) write(t('local_data_kept'));
+        write.literal(progress.localUninstallCommand);
       } else if (/mcp_/u.test(error.key ?? '') || (progress.localOperation && !recoveryOnly.includes(error.key))) writeLocalResume(write, t);
       if (verbose && /^local_engine_/u.test(error.key ?? '')) {
         write(t('phase_details', { phase: 'local engine', code: params.exitCode ?? params.spawnError ?? 'unknown' }));

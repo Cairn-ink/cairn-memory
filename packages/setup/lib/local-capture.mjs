@@ -122,6 +122,36 @@ const cli = (root, receipt) => join(engineRoot(root, receipt), 'integrations/cli
 async function invoke(root, receipt, args, context) {
   return engineChild(receipt.node, [cli(root, receipt), ...args], context);
 }
+export async function codexCaptureNeedsQualification(root, context) {
+  if ((context.platform ?? process.platform) !== 'linux') return false;
+  const receipt = (await captureSettings(root)).clients.codex;
+  if (!receipt?.enabled) return false;
+  const packageRoot = engineRoot(root, receipt);
+  const qualification = pathToFileURL(join(packageRoot, 'integrations/codex/qualification.mjs')).href;
+  const status = pathToFileURL(join(packageRoot, 'integrations/client/raw/local-codex-qualification.mjs')).href;
+  const support = join(root, 'capture-support/codex');
+  const verdicts = (await readdir(join(support, 'qualification')).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  })).filter(name => /^[a-f0-9]{64}\.json$/u.test(name)).map(name => name.slice(0, -5));
+  // A first qualification can remain pending during cutover. A newer pending
+  // or failed observation after a successful verdict sends setup to repair.
+  const script = `const config = ${JSON.stringify(join(support, 'installation.json'))};
+    const { localCodexQualificationStatus } = await import(${JSON.stringify(status)});
+    const q = await import(${JSON.stringify(qualification)});
+    const current = await localCodexQualificationStatus(config);
+    const [host] = await q.observedHosts(config);
+    let needsRepair = false;
+    if (host && ['pending', 'failed'].includes(current.status)) {
+      for (const identity of ${JSON.stringify(verdicts)}) {
+        const verdict = await q.cachedQualification(config, { ...host, identity });
+        if (verdict.status === 'qualified') { needsRepair = true; break; }
+      }
+    }
+    console.log(JSON.stringify({ status: needsRepair ? 'requalify' : 'unchanged' }));`;
+  const result = await engineChild(receipt.node, ['--input-type=module', '-e', script], { ...context, timeout: 10000 });
+  return result.exitCode !== 0 || result.status !== 'unchanged';
+}
 async function qualification(root, receipt, context) {
   const module = pathToFileURL(join(engineRoot(root, receipt), 'integrations/codex/qualification.mjs')).href;
   const config = join(root, 'capture-support/codex/installation.json');
@@ -130,6 +160,17 @@ async function qualification(root, receipt, context) {
     if(host)await q.observeHost(${JSON.stringify(config)},host);
     const verdict=host?await q.qualifyBinary(${JSON.stringify(config)},host):{status:'pending'};
     console.log(JSON.stringify({status:verdict.status}));`;
+  return engineChild(receipt.node, ['--input-type=module', '-e', script], { ...context, timeout: 90000 });
+}
+export async function activeCodexQualification(root, receipt, config, context) {
+  const packageRoot = engineRoot(root, receipt);
+  const module = pathToFileURL(join(packageRoot, 'integrations/codex/qualification.mjs')).href;
+  const status = pathToFileURL(join(packageRoot, 'integrations/client/raw/local-codex-qualification.mjs')).href;
+  const script = `const q=await import(${JSON.stringify(module)});
+    const config=${JSON.stringify(config)}, host=await q.resolveCLI(process.env);
+    if(host){await q.observeHost(config,host);await q.qualifyBinary(config,host);}
+    const {localCodexQualificationStatus}=await import(${JSON.stringify(status)});
+    console.log(JSON.stringify(await localCodexQualificationStatus(config)));`;
   return engineChild(receipt.node, ['--input-type=module', '-e', script], { ...context, timeout: 90000 });
 }
 async function requestFor(root, descriptor, client, receipt, context) {
@@ -162,7 +203,13 @@ async function requestFor(root, descriptor, client, receipt, context) {
     interpretationConsent: false, plaintextRawConsent: true, foregroundConsent: true };
 }
 export const captureRequested = (enabled, receipt) => enabled ?? receipt?.enabled ?? true;
-export async function configureCapture(root, descriptor, selected, context, { enabled, uninstall = false } = {}) {
+export async function disableCapturePreference(root, descriptor, client) {
+  const settings = await captureSettings(root);
+  if (!settings.clients[client]?.enabled) return;
+  settings.clients[client].enabled = false;
+  await save(root, settings, descriptor.database.path);
+}
+export async function configureCapture(root, descriptor, selected, context, { enabled, uninstall = false, privacyShown = false } = {}) {
   if (!descriptor && !uninstall) fail();
   await directory(root);
   if (descriptor) {
@@ -183,7 +230,9 @@ export async function configureCapture(root, descriptor, selected, context, { en
     const installation = join(root, 'capture', client);
     let outcome;
     if (!uninstall && receipt.enabled && !receipt.noticed) {
-      context.write(context.t('local_capture_notice', { client: client === 'claude' ? 'Claude Code' : 'Codex' }));
+      context.write(context.t(privacyShown ? 'local_capture_setup_notice' : 'local_capture_notice', {
+        client: client === 'claude' ? 'Claude Code' : 'Codex',
+      }));
       if (client === 'codex') context.write(context.t('local_capture_codex_approval'));
       receipt.noticed = true; await save(root, settings, descriptor.database.path);
     }
@@ -218,23 +267,60 @@ export async function configureCapture(root, descriptor, selected, context, { en
     if (!uninstall && receipt.enabled) {
       outcome = await invoke(root, receipt, ['status', '--installation', installation], { ...context, timeout: 10000 });
     }
-    const summary = showCapture(client, outcome, context);
+    const summary = showCapture(client, outcome, context, await captureSkippedOverLimitRecords(root, client));
     outcomes.push({ client, requested: !uninstall && receipt.enabled, ...summary });
     // A disable refusal must stop uninstall before engine/MCP detachment.
     if ((uninstall || !receipt.enabled) && outcome.status !== 'disabled') fail();
   }
   return outcomes;
 }
-export function finishCaptureSetup(outcomes, { write, t }) {
+// upgrade: the next setup --local prepares the local upgrade, so it is the next step instead of reopening.
+export function finishCaptureSetup(outcomes, { write, t, progress }, { upgrade = false } = {}) {
   const inactive = outcomes.filter(value => value.requested && value.state !== 'on');
-  if (!inactive.length) { write(t('local_done')); write(t('next_reopen')); return 0; }
-  write(t('next_reopen'));
+  const operatedOn = client => progress?.['local_' + client] || outcomes.some(outcome => outcome.client === client);
+  const claude = operatedOn('claude'), codex = operatedOn('codex');
+  if (!inactive.length) write(t('local_done'));
+  if (upgrade && !inactive.length) {
+    write(t('local_next_finish_upgrade'));
+    write.literal('npx @cairn-ink/memory setup --local');
+    return 0;
+  }
+  if (claude && codex) write(t('next_reopen'));
+  else if (claude || codex) write(t('local_next_reopen', { client: claude ? 'Claude Code' : 'Codex' }));
+  if (!inactive.length) return 0;
   write(inactive.map(value => t(value.temporary ? 'local_capture_setup_waiting' : 'local_capture_setup_off', {
     client: value.client === 'claude' ? 'Claude Code' : 'Codex', reason: value.reason,
   })).join(' '));
   return inactive.some(value => !value.temporary) ? 2 : 0;
 }
-function showCapture(client, outcome, { write, t, platform = process.platform }) {
+export async function captureSkippedOverLimitRecords(root, client) {
+  const directory = join(root, 'capture', client, 'state', 'sessions');
+  let names;
+  try {
+    if (!await ownedDirectory(directory, { missing: true }) || await canonicalPath(directory) !== directory) return 0;
+    names = await readdir(directory);
+  } catch { return 0; }
+  let total = 0;
+  for (const name of names) {
+    const session = /^([a-f0-9]{64})\.record-limit\.json$/u.exec(name)?.[1];
+    if (!session) continue;
+    try {
+      const sidecar = await boundedJSON(join(directory, name), 1024, { privateFile: true });
+      const { skippedOverLimitRecords, throughOffset, sourceIdentity, rearmRevision } = sidecar ?? {};
+      if (!Number.isSafeInteger(skippedOverLimitRecords) || skippedOverLimitRecords < 1 ||
+          !Number.isSafeInteger(throughOffset) || throughOffset < 1 || typeof sourceIdentity !== 'string' ||
+          !/^[a-f0-9]{64}$/u.test(sourceIdentity) || !Number.isSafeInteger(rearmRevision) || rearmRevision < 0) continue;
+      const cursor = await boundedJSON(join(directory, session + '.json'), 65536, { privateFile: true });
+      if (cursor?.version !== 'local-raw-cursor-v1' || cursor.sessionKey !== session || cursor.source?.identity !== sourceIdentity ||
+          (cursor.rearmRevision ?? 0) !== rearmRevision || !Number.isSafeInteger(cursor.offset) || cursor.offset < 0) continue;
+      // The sidecar can be one increment ahead of the durable cursor.
+      total += skippedOverLimitRecords - Number(throughOffset > cursor.offset);
+    } catch { /* An unreadable session diagnostic contributes no count. */ }
+  }
+  return Math.min(total, Number.MAX_SAFE_INTEGER);
+}
+
+export function showCapture(client, outcome, { write, t, platform = process.platform }, skippedOverLimitRecords = 0) {
   const macCodex = client === 'codex' && platform === 'darwin' && outcome.status !== 'disabled';
   if (macCodex && ['active', 'prepared'].includes(outcome.status)) outcome = { status:'blocked', reason:'qualification_required' };
   // A retained older runtime may omit the DTO. Keep capture status waiting
@@ -246,7 +332,8 @@ function showCapture(client, outcome, { write, t, platform = process.platform })
   const allowedReasons = new Set(['not_installed','prepared','rearm_required','recovery_required','configuration_conflict','configuration_changed',
     'invalid_input','declined','source_refused','event_refused','unsafe_path','store_invalid','authority_bound','authority_changed','qualification_required','runtime_unavailable','busy','cancelled','child_unavailable','unexpected_failure']);
   const reason = waiting ? 'qualification_required' : state === 'blocked' ? (allowedReasons.has(outcome.reason) ? outcome.reason : outcome.status === 'prepared' ? 'prepared' : outcome.status === 'busy' ? 'busy' : outcome.status === 'declined' ? 'declined' : 'not_installed') : state;
-  write(t('local_capture_status', { client: client === 'claude' ? 'Claude Code' : 'Codex', state, reason }));
+  const suffix = skippedOverLimitRecords > 0 ? ' ' + t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords }) : '';
+  write(t('local_capture_status', { client: client === 'claude' ? 'Claude Code' : 'Codex', state, reason }) + suffix);
   if (client === 'codex' && state !== 'off') {
     if (macCodex) write(t('local_capture_codex_macos'));
     write(t('local_capture_codex_approval'));
@@ -296,12 +383,13 @@ async function captureDisabled(root, client, context) {
 export async function captureStatus(root, client, context) {
   const receipt = (await captureSettings(root)).clients[client];
   if (!receipt) return; // 0.6.5 descriptors retain their established status shape.
+  const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
   if (!receipt.enabled) {
-    if (await captureDisabled(root, client, context)) showCapture(client, { status: 'disabled' }, context);
+    if (await captureDisabled(root, client, context)) showCapture(client, { status: 'disabled' }, context, skippedOverLimitRecords);
     else context.write(context.t('local_capture_disable_interrupted', { client: client === 'claude' ? 'Claude Code' : 'Codex' }));
     return;
   }
   const outcome = await invoke(root, receipt, ['status', '--installation', join(root, 'capture', client)], { ...context, timeout: 10000 });
-  showCapture(client, outcome, context);
+  showCapture(client, outcome, context, skippedOverLimitRecords);
 }
 export async function retainedCapture(root) { return Object.keys((await captureSettings(root)).clients).length > 0; }

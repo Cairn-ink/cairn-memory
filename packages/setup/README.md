@@ -23,7 +23,7 @@ within about 10 seconds, and Claude Code runs started by scripts or the Agent SD
 are no longer saved. Claude Code automatic saving works
 on macOS. Codex automatic saving on macOS isn't supported yet; the memory tools
 work. To set up only Claude Code, run
-`npx @cairn-ink/memory setup --local --client claude`. Codex CLI 0.167.0 and 0.167.2 are qualified
+`npx @cairn-ink/memory@latest setup --local --client claude`. Codex CLI 0.167.0 and 0.167.2 are qualified
 for automatic capture; if you already use Codex with Cairn, in local or cloud
 mode, rerun setup to pick up the new qualification.
 
@@ -127,7 +127,7 @@ stop them.
 本說明對應**安裝器 0.6.12**（2026-11-24）。Claude Code 的啟動 hook 如果在檢查權限時被取消或逾時，後續仍有機會恢復保存該對話。隨附的本機引擎會分開記錄中斷的啟動，並在恢復時保留已完成的啟動紀錄。擷取 hooks 使用這個引擎時，如果安裝器 0.6.10 留下的啟動中斷紀錄符合條件，後續保存時仍可用它恢復對話。若擷取維持開啟，重跑 setup 後，既有的 hooks 會繼續使用原本綁定的引擎。新存的內容通常約 10 秒內就搜得到，由腳本或
 Agent SDK 啟動的 Claude Code 執行也不再被保存。Claude Code 也能在 macOS 自動保存對話。
 Codex 在 macOS 還不支援自動保存，但記憶工具可以正常使用。若只要設定
-Claude Code，請執行 `npx @cairn-ink/memory setup --local --client claude`。
+Claude Code，請執行 `npx @cairn-ink/memory@latest setup --local --client claude`。
 Codex CLI 0.167.0 與 0.167.2 已通過格式驗證，可以自動擷取；已經在 Cairn 使用
 Codex 的人（本機或雲端模式）請重新執行 setup，以套用新的驗證。
 
@@ -218,7 +218,7 @@ current 與 history 兩種 Raw 搜尋中都會保持隱藏，因為 0.6.5 仍會
 ## Setup / 安裝
 
 ```sh
-npx @cairn-ink/memory setup
+npx @cairn-ink/memory@latest setup
 # Or run this checkout directly / 或直接執行這份原始碼
 node packages/setup/bin/memory.mjs setup
 ```
@@ -241,7 +241,7 @@ commands.
 ## Local mode / 本機模式
 
 ```sh
-npx @cairn-ink/memory setup --local
+npx @cairn-ink/memory@latest setup --local
 npx @cairn-ink/memory status
 npx @cairn-ink/memory status --verbose
 npx @cairn-ink/memory uninstall --local
@@ -259,6 +259,21 @@ Setup registers a `cairn-local` stdio MCP server through each client's own CLI:
 user scope for Claude Code, and `$CODEX_HOME/config.toml` (default `~/.codex`)
 for Codex. Both use the same database and owner, with an absolute Node path.
 Restart the tools after setup. If Node moves, rerun `setup --local`.
+
+When the local engine supports Document Cards, keyless capture creates lexical
+cards without amendments or card embeddings.
+
+On Linux and macOS, rerun local setup to verify a supported legacy installation
+for cutover. Use `cairn-memory local-cutover --activate` to verify it explicitly.
+`cairn-memory local-cutover --confirm` switches the registered clients and
+removes the previous store, migration backup and legacy search indexes.
+Before confirmation, `cairn-memory local-cutover --abort` restores legacy service.
+
+Known issue: if cutover confirmation is interrupted just as it takes the Codex
+configuration lock, it can leave an empty Codex lock file, and later setup runs
+refuse until you remove it. This applies on Linux and macOS. Make sure no other
+Cairn setup is running, run the `rm` command that setup prints, then run
+`setup --local` again.
 
 On Linux, eligible sessions from the same installation share a background
 server. The first session starts it, and it exits about 30 seconds after the
@@ -408,10 +423,10 @@ printed commands in order, only for entries that exist:
 2. Claude Code: `claude plugin uninstall cairn-memory@cairn-memory --scope user`
    for user scope; repeat with each scope printed by setup. If the legacy
    user-scope server exists, run `claude mcp remove --scope user cairn`.
-3. Run `npx @cairn-ink/memory setup --local`.
+3. Run `npx @cairn-ink/memory@latest setup --local`.
 
 To switch to cloud, run `npx @cairn-ink/memory uninstall --local`, then
-`npx @cairn-ink/memory setup --cloud`. There is no data migration between modes.
+`npx @cairn-ink/memory@latest setup --cloud`. There is no data migration between modes.
 If Claude shows two `cairn-local` servers, check `claude mcp list`:
 project/local
 scope can shadow user scope, which setup does not detect. Automatic saving runs on Linux, WSL and macOS (Claude Code). Codex automatic saving on macOS isn't supported yet. Native Windows local setup is refused (use WSL). The engine enables Raw retention for submitted captures, background Raw search
@@ -433,10 +448,10 @@ semantic search. See [defaults and off switches](../../docs/defaults.md).
    `claude plugin uninstall cairn-memory@cairn-memory --scope user`，
    其他 scope 依安裝器列出的指令逐一移除；有舊 user-scope MCP server 時，
    再執行 `claude mcp remove --scope user cairn`。
-3. 執行 `npx @cairn-ink/memory setup --local`。
+3. 執行 `npx @cairn-ink/memory@latest setup --local`。
 
 切回雲端則先執行 `npx @cairn-ink/memory uninstall --local`，再執行
-`npx @cairn-ink/memory setup --cloud`，兩種模式不會搬移資料。
+`npx @cairn-ink/memory@latest setup --cloud`，兩種模式不會搬移資料。
 Claude 若出現兩個 `cairn-local`，請用 `claude mcp list` 檢查；project／local
 scope 可能蓋過 user scope，安裝器不會偵測這種情況。自動保存支援 Linux、
 WSL 與 macOS（Claude Code）；Codex 在 macOS 還不支援自動保存。
@@ -505,11 +520,11 @@ only by its owner. Details and controls: [privacy](https://cairn.ink/memory/priv
 ## Cloud commands / 雲端指令
 
 ```sh
-npx @cairn-ink/memory setup --client claude
-npx @cairn-ink/memory setup --client codex
-npx @cairn-ink/memory setup --reauthorize
-npx @cairn-ink/memory setup --no-browser --no-clipboard
-npx @cairn-ink/memory setup --dry-run
+npx @cairn-ink/memory@latest setup --client claude
+npx @cairn-ink/memory@latest setup --client codex
+npx @cairn-ink/memory@latest setup --reauthorize
+npx @cairn-ink/memory@latest setup --no-browser --no-clipboard
+npx @cairn-ink/memory@latest setup --dry-run
 npx @cairn-ink/memory status
 npx @cairn-ink/memory prompt-recall-off --client codex
 npx @cairn-ink/memory pause

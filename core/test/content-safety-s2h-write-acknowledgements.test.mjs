@@ -297,6 +297,9 @@ test('r4 every literal identity-shaped acknowledgement field and projection occu
   // manager. Ordinary Raw capture reconstructs existing message/event/session
   // identities before journal registration. Pin these existing projections;
   // neither adds acknowledgement fields or changes the native write guard.
+  // Over-limit record handling adds one state_invalid failure-reason string to
+  // local-worker (4 -> 5) and one to local-worker-progress (3 -> 4). Neither is
+  // a canonical content identity or a writer acknowledgement field.
   // Capture-window metadata adds two literal id occurrences in the hosted
   // schema (required key and property). This opaque window identity is transport
   // metadata, not writer authority or a new acknowledgement/terminal field.

@@ -1,0 +1,15 @@
+{
+  "name": "continuation-case",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@cairn-ink/core": "file:../../packages/core",
+    "@cairn-ink/adapter-memory": "file:../../packages/adapter-memory",
+    "tiktoken": "1.0.22",
+    "js-tiktoken": "1.0.21"
+  }
+}

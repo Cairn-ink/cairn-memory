@@ -952,13 +952,16 @@ export function createMemoryCore(input, internal) {
   async function recall(input) {
     try {
       runtime.ready();
-      object(input, ['readSet', 'query', 'limit', 'includeQualification', 'contextMode', 'selectionMode', 'diagnostics']);
+      object(input, ['readSet', 'query', 'limit', 'includeQualification', 'contextMode', 'selectionMode', 'diagnostics',
+        'degradeOnModelFailure']);
       const enabled = Object.hasOwn(input, 'diagnostics') ? input.diagnostics : false;
       const started = enabled === true ? performance.now() : undefined;
       if (typeof enabled !== 'boolean') throw new MemoryStoreError('invalid_input');
       const diagnostics = enabled ? { hostWaitMs: 0, storageMs: 0, storageCalls: 0, storageMaxMs: 0, storageMaxCall: null } : undefined;
       const includeQualification = Object.hasOwn(input, 'includeQualification') ? input.includeQualification : false;
       if (typeof includeQualification !== 'boolean') throw new MemoryStoreError('invalid_input');
+      const degradeOnModelFailure = Object.hasOwn(input, 'degradeOnModelFailure') ? input.degradeOnModelFailure : false;
+      if (typeof degradeOnModelFailure !== 'boolean') throw new MemoryStoreError('invalid_input');
       const contextMode = Object.hasOwn(input, 'contextMode') ? input.contextMode : undefined;
       const selectionMode = input.selectionMode;
       if (Object.hasOwn(input, 'selectionMode') &&
@@ -1018,7 +1021,7 @@ export function createMemoryCore(input, internal) {
         };
       }
       const value = await recallMemories({ model, readSet: namespaces.map(publicNamespace), query,
-        limit: count, ...storage, includeQualification, contextMode, selectionMode, diagnostics });
+        limit: count, ...storage, includeQualification, contextMode, selectionMode, diagnostics, degradeOnModelFailure });
       if (diagnostics) {
         const journalMode = readRecallJournalMode(runtime);
         const ms = value => Math.round(Math.max(0, value) * 10) / 10;

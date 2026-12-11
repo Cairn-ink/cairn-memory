@@ -1,0 +1,242 @@
+name: core-next
+on:
+  push:
+    branches: [core-next, "release/**"]
+  pull_request:
+    branches: [core-next, "release/**"]
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    # A test process that never exits would otherwise hold the job until the
+    # 6-hour default. Successful core jobs have taken at most about 13 minutes.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22.16.0", "24.22.1"]
+    defaults:
+      run:
+        working-directory: packages/core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      # Test stores live on tmpfs, as in the core shards (core-shard.yml). On the
+      # runner's disk, the fsync in store creation can wait seconds behind other
+      # files' writeback. Only the four npm test steps below use this TMPDIR.
+      - name: Make a tmpfs directory for test stores
+        working-directory: .
+        run: |
+          test_tmp=$(mktemp -d /dev/shm/cairn-core-job.XXXXXX)
+          echo "CAIRN_TEST_TMPDIR=$test_tmp" >> "$GITHUB_ENV"
+      - run: npm ci --ignore-scripts
+      - run: npm test
+        env:
+          TMPDIR: ${{ env.CAIRN_TEST_TMPDIR }}
+      - run: npm run typecheck
+      - run: npm run check:prompt
+      - run: npm ci --ignore-scripts
+        working-directory: packages/adapter-postgres
+      - run: npm test
+        working-directory: packages/adapter-postgres
+        env:
+          TMPDIR: ${{ env.CAIRN_TEST_TMPDIR }}
+      - run: npm run typecheck
+        working-directory: packages/adapter-postgres
+      - run: npm ci --ignore-scripts
+        working-directory: packages/adapter-memory
+      # The conformance kit's own cases and regression mutants run here, against the memory adapter.
+      - run: npm test
+        working-directory: packages/adapter-memory
+        env:
+          TMPDIR: ${{ env.CAIRN_TEST_TMPDIR }}
+      - run: npm run typecheck
+        working-directory: packages/adapter-memory
+      - name: Continuation case fixture
+        working-directory: evaluation/continuation-case
+        run: |
+          npm ci --ignore-scripts
+          npm test
+      - run: npm ci --ignore-scripts
+        working-directory: packages/adapter-sqlite
+      - run: npm test
+        working-directory: packages/adapter-sqlite
+        env:
+          TMPDIR: ${{ env.CAIRN_TEST_TMPDIR }}
+      - run: npm run typecheck
+        working-directory: packages/adapter-sqlite
+      - run: npm ci --ignore-scripts
+        working-directory: packages/conformance
+      - run: npm run typecheck
+        working-directory: packages/conformance
+      - run: node --test packaging/test/core-local-candidate.check.mjs packaging/test/core-local-inventory.check.mjs
+        working-directory: .
+      - run: node --test ../../packaging/test/local-host-wire.check.mjs
+      # Reporting and cleanup never change the job's result.
+      - name: Report and remove the tmpfs directory
+        if: always()
+        working-directory: .
+        run: |
+          set +e
+          if [ -n "${CAIRN_TEST_TMPDIR:-}" ] && [ -d "$CAIRN_TEST_TMPDIR" ]; then
+            left=$(du -sm "$CAIRN_TEST_TMPDIR" 2>/dev/null | cut -f1)
+            used=$(df --output=used -B1M /dev/shm 2>/dev/null | tail -n 1 | tr -d ' ')
+            size=$(df --output=size -B1M /dev/shm 2>/dev/null | tail -n 1 | tr -d ' ')
+            echo "::notice title=/dev/shm at job end::${left:-?} MiB left in the test directory; /dev/shm used ${used:-?} of ${size:-?} MiB"
+            rm -rf "$CAIRN_TEST_TMPDIR"
+          fi
+          exit 0
+  macos-cutover:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22.16.0", "24.22.1"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --prefix adapters/mcp --ignore-scripts
+      - run: npm ci --prefix packages/adapter-sqlite --ignore-scripts --omit=dev
+      - run: node --test packages/setup/test/local-cutover*.test.mjs
+  linux-cutover:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22.16.0", "24.22.1"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --prefix adapters/mcp --ignore-scripts
+      - run: npm ci --prefix packages/adapter-sqlite --ignore-scripts --omit=dev
+      # The legacy engine's stdio host loads its tokenizer from the OpenAI adapter.
+      - run: npm ci --prefix adapters/openai --ignore-scripts
+      # Committed generated runtime must match its sources.
+      - run: node packages/setup/build-runtime.mjs --check
+      - run: node --test packages/setup/test/local-cutover*.test.mjs
+      - run: node --test packaging/test/core-local-*.check.mjs
+  adapter-postgres-db:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22.16.0", "24.22.1"]
+    services:
+      postgres:
+        # The hosted service's Postgres flavour: PostgreSQL 17 with pgvector 0.8.x and PGroonga 3.2.5.
+        image: supabase/postgres:17.12.0.002
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -h 127.0.0.1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: supabase_admin
+      PGPASSWORD: ci-only-password
+      CORE_PG_TEST_URL: postgres://supabase_admin@127.0.0.1:5432/core_adapter_test
+    defaults:
+      run:
+        working-directory: packages/adapter-postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Create the test database and check extension versions
+        run: |
+          set -euo pipefail
+          psql -X -v ON_ERROR_STOP=1 -d postgres -c 'CREATE DATABASE core_adapter_test'
+          psql -X -v ON_ERROR_STOP=1 -d core_adapter_test -c 'CREATE EXTENSION IF NOT EXISTS vector' -c 'CREATE EXTENSION IF NOT EXISTS pgroonga'
+          versions=$(psql -X -At -d core_adapter_test -c "SELECT string_agg(extname || '=' || extversion, ' ' ORDER BY extname) FROM pg_extension WHERE extname IN ('pgroonga', 'vector')")
+          echo "extensions: $versions"
+          echo "server: $(psql -X -At -d postgres -c 'SHOW server_version')"
+          case "$versions" in
+            "pgroonga=3.2.5 vector=0.8."*) ;;
+            *) echo "unexpected extension versions" >&2; exit 1 ;;
+          esac
+      - run: npm ci --ignore-scripts
+      - name: Adapter tests with a real database (none may skip)
+        run: |
+          set -euo pipefail
+          npm test 2>&1 | tee "$RUNNER_TEMP/adapter.log"
+          if grep -Eq '^(# |ℹ )skipped [1-9]' "$RUNNER_TEMP/adapter.log"; then echo "database tests skipped" >&2; exit 1; fi
+  # main's core shards, core gate and mcp job, so changes meet them here before core-next is promoted.
+  core-shard-22-16-0:
+    name: core-shard-22-16-0 (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    uses: ./.github/workflows/core-shard.yml
+    with:
+      node-version: '22.16.0'
+      node-key: '22-16-0'
+      shard: ${{ matrix.shard }}
+  core-shard-24-22-1:
+    name: core-shard-24-22-1 (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    uses: ./.github/workflows/core-shard.yml
+    with:
+      node-version: '24.22.1'
+      node-key: '24-22-1'
+      shard: ${{ matrix.shard }}
+  core-shards:
+    name: core-shards (${{ matrix.node-version }})
+    needs: [core-shard-22-16-0, core-shard-24-22-1]
+    if: always()
+    permissions: { contents: read, actions: read }
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {node-version: '22.16.0', key: '22-16-0'}
+          - {node-version: '24.22.1', key: '24-22-1'}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Require successful shard jobs and their own pass markers
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          CORE_SHARD_NEEDS_RESULT: ${{ needs[format('core-shard-{0}', matrix.key)].result }}
+        run: node tools/testing/core-gate.mjs --node-key '${{ matrix.key }}' --shards 6
+  mcp:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: ['22.16.0', '24.22.1']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: adapters/mcp/package-lock.json
+      - run: npm ci --prefix adapters/mcp
+      - run: npm ci --prefix adapters/openai
+      - run: npm run test:mcp
+      - name: Required role receipt measurements with installed tokenizer
+        run: CAIRN_REQUIRE_ROLE_TOKENIZER=1 node tools/testing/run.mjs core/test/task-receipt-measurement.test.mjs core/test/role-observations.test.mjs core/test/role-context.test.mjs core/test/context-read-dated.test.mjs core/test/context-read-assembly.test.mjs
+      - run: node tools/testing/run.mjs --script packaging/verify-clean-cache.mjs
+      - run: node tools/testing/run.mjs --script packaging/prepare-cache.mjs
+      - run: npm run test:artifact
+      - name: Installed rationale experiment with synthetic HTTP only
+        run: CAIRN_RATIONALE_INSTALLED_OFFLINE=1 node tools/testing/run.mjs evaluation/live/test/rationale-pilot.test.mjs
