@@ -43,8 +43,10 @@ const CHECKPOINT_TAG_BYTES = 16;
 const tokenCacheKeys = new WeakMap();
 /** @param {ContextRawReadStore} raw */
 export const cachedRawTokenRows = raw => tokenCacheKeys.get(raw)?.() ?? [];
-/** @param {Record<string, SQLOutputValue>} record */
-const rawRowIdentity = record => JSON.stringify([record.owner_id, record.namespace_key, record.client_key, record.session_key,
+/** The row's primary key. The owner and namespace are the values the scan bound, not the ones SQLite returns: Node 22
+ * cuts a returned string at its first NUL, and an owner key may contain one.
+ * @param {Scope} scope @param {Record<string, SQLOutputValue>} record */
+const rawRowIdentity = (scope, record) => JSON.stringify([...scopeKey(scope), record.client_key, record.session_key,
   record.message_key]);
 
 /** @param {RawRow} row */
@@ -255,9 +257,11 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
   // text still equals the row's, since another process may delete a row and write other text under the same identity.
   // It is looked up only after the row passes the visibility checks. Each search starts a new map and keeps only the
   // rows it counts, whether it finishes, stops at the cap or deadline, or fails, so a row that is now forgotten,
-  // withheld or deleted leaves the cache on the next search. Closing the store drops the map.
+  // withheld or deleted leaves the cache on the next search. Once the store starts closing, the map is dropped and
+  // no search keeps anything, including reads the close is still waiting for.
   /** @type {Map<string, { content: string, tokens: ReturnType<typeof termFrequencies> }>} */
   let tokenCache = new Map();
+  let closing = false;
 
   /** @param {Scope} scope @param {RawRow} row @param {string} fence @returns {ContextRawTurn} */
   function witnessedTurn(scope, row, fence) {
@@ -396,7 +400,7 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
       // However this search ends, only the rows it counts carry over to the next one.
       const previous = tokenCache;
       tokenCache = new Map();
-      const counted = tokenCache;
+      const counted = closing ? new Map() : tokenCache;
       return port(tx, readSet.owner, {}, db => {
         const stopped = contextDeadline(options, monotonicMs), fence = inventoryFence(contextEpochs(db, readSet));
         const published = publishedInventory(db, readSet, fence);
@@ -415,7 +419,7 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
             examined++;
             const row = decodeRawRow(record);
             if (!cheap(scope, row) || !citingMemoriesVisible(scope, row)) continue;
-            const key = rawRowIdentity(record), cached = previous.get(key), { content } = row.message;
+            const key = rawRowIdentity(scope, record), cached = previous.get(key), { content } = row.message;
             const tokens = cached?.content === content ? cached.tokens : termFrequencies(content);
             const matched = terms.filter(term => tokens.frequencies.has(term));
             if (matched.length && !prove(scope, row)) continue;
@@ -497,5 +501,5 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
   }
 
   tokenCacheKeys.set(raw, () => [...tokenCache.keys()]);
-  return { raw, documentCardAmendmentSource, dropRawTokens() { tokenCache = new Map(); } };
+  return { raw, documentCardAmendmentSource, closeRawTokens() { closing = true; tokenCache = new Map(); } };
 }

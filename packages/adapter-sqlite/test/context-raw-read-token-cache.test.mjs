@@ -230,3 +230,41 @@ test("closing the store drops the token cache", async t => {
   await close();
   assert.deepEqual(cachedIds(adapter), []);
 });
+
+test("a read that the close is still waiting for keeps nothing", async t => {
+  const { adapter, close } = await seeded(t);
+  let release, entered;
+  const gate = new Promise(resolve => { release = resolve; });
+  const inside = new Promise(resolve => { entered = resolve; });
+  const pending = adapter.uow.run(scope.owner, { readOnly: true }, async tx => {
+    entered();
+    await gate;
+    return adapter.contextRead.raw.search(tx, readSet, "marble", { limit: 24, lexicalOnly: true });
+  });
+  await inside;
+  const closing = close();
+  release();
+  const [result] = await Promise.all([pending, closing]);
+  assert.deepEqual(result.turns.map(({ messageId }) => messageId), ["marble"]);
+  assert.deepEqual(cachedIds(adapter), []);
+});
+
+test("owners whose keys differ only after a NUL never share a cached entry", async t => {
+  const { adapter } = await open(t);
+  const owners = [String.fromCharCode(97, 0, 98), String.fromCharCode(97, 0, 99)];
+  for (const owner of owners) {
+    const written = await adapter.uow.run(owner, { pauseLock: true }, tx =>
+      adapter.raw.importArchive(tx, { ...scope, owner }, session, [rows[0]]));
+    assert.equal(written.archived, 1);
+  }
+  for (const owner of owners) {
+    const ownSet = { ...readSet, owner };
+    assert.equal(await adapter.maintainContextRaw(ownSet), true);
+    observation.texts = [];
+    const result = await adapter.uow.run(owner, { readOnly: true }, tx =>
+      adapter.contextRead.raw.search(tx, ownSet, "marble", { limit: 24, lexicalOnly: true }));
+    assert.deepEqual(result.turns.map(turn => turn.scope.owner), [owner]);
+    // The second owner's row is tokenized again even though its text matches the first owner's cached row.
+    assert.deepEqual(observation.texts.splice(0), [rows[0].content]);
+  }
+});
