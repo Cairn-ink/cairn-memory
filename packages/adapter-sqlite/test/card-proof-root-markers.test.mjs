@@ -1,5 +1,5 @@
 import { test } from "node:test";
-import { cardProofRootMarkerCases } from "@cairn-ink/conformance/card-proof-root-markers";
+import { cardProofReceiptWithoutEventCase, cardProofRootMarkerCases } from "@cairn-ink/conformance/card-proof-root-markers";
 import { createSqliteAdapter } from "../src/adapter.mjs";
 import { readRawRow } from "../src/raw-rows.mjs";
 import { receiptAddressDenial } from "../src/receipt-identity.mjs";
@@ -7,7 +7,7 @@ import { openStorage } from "../src/schema/open.mjs";
 import { scopeKey } from "../src/storage-values.mjs";
 import { scratch } from "./storage-fixtures.mjs";
 
-cardProofRootMarkerCases(test, async t => {
+async function open(t) {
   const file = scratch();
   let storage;
   t.after(async () => {
@@ -33,4 +33,7 @@ cardProofRootMarkerCases(test, async t => {
     }));
   }
   return { storage, rootState };
-});
+}
+
+cardProofRootMarkerCases(test, open);
+cardProofReceiptWithoutEventCase(test, open);
