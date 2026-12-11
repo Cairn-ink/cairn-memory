@@ -5,6 +5,9 @@ import { CoreError } from "@cairn-ink/core";
 import { createMemoryService } from "@cairn-ink/core/service";
 import { assemblyClock, fixtureCount, formatAssembly } from "@cairn-ink/conformance/context-assembly";
 import { findCandidatesMethod } from "../../core/src/service/context-read-find.mjs";
+// The source Find method recognizes only its own error class. An installed
+// package copy of Core has a different class, so inject the source one.
+import { CoreError as SourceCoreError } from "../../core/src/errors.mjs";
 import { createTestWorkspace } from "../../../tools/testing/workspace.mjs";
 import { openSqliteAdapter } from "../src/adapter.mjs";
 import { sha256 } from "./storage-fixtures.mjs";
@@ -284,7 +287,7 @@ async function failedRepreparation(t, { abort = false } = {}) {
       // the failed attempt also contributes zero to the maintenance timing.
       expectedDiagnostics = structuredClone(continuationDiagnostics);
     }
-    throw new CoreError("index_unavailable");
+    throw new SourceCoreError("index_unavailable");
   };
   f.contextRead.observeIndex = async (...args) => {
     const observed = await f.store.observeIndex(...args);
