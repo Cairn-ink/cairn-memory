@@ -490,7 +490,9 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
 
       const observed = await store.observeIndex(tx, readSet, selection, portOptions);
       diagnostics.coverage.maintenance = { ...observed.maintenance };
-      if (!observed.ready || stopped()) return unavailable();
+      if (!observed.ready) return { ...unavailable(),
+        retryable: types.includes("memory") && observed.memoryReplacementInProgress === true && !stopped() };
+      if (stopped()) return unavailable();
       const started = clock.monotonicMs();
       let lexical;
       const lexicalWitness = queryTarget && (pendingLexical || memo.result && !memo.attempt) ? {
@@ -653,7 +655,11 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
    * @param {boolean} forAssembly @param {QueryEmbedding} [memo] @param {boolean} [compact] @param {number} [maxItems] */
   async function search(readSet, input, options, forAssembly, memo = {}, compact = false, maxItems) {
     const result = await run(readSet, input, options, forAssembly, memo, compact, maxItems);
-    if ("code" in result) throw Object.assign(new CoreError(result.code), { diagnostics: result.diagnostics });
+    if ("code" in result) {
+      const error = Object.assign(new CoreError(result.code), { diagnostics: result.diagnostics });
+      if ("retryable" in result && result.retryable) Object.assign(error, { retryable: true });
+      throw error;
+    }
     return result;
   }
   return {
