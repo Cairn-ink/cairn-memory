@@ -3,6 +3,7 @@ import {
   validateFingerprintLabels, validateSuppressionFact,
 } from "@cairn-ink/core";
 import { compareValidatedDigests } from "../../core/src/privacy/withholds.mjs";
+import { hasMaskEvidence } from "../../core/src/privacy/mask-evidence.mjs";
 import { copySuppressionCandidates, createFactMatcher } from "./fact-match.mjs";
 import { advanceInspectEpoch, advanceRawInspectEpoch } from "./unit-of-work.mjs";
 import { readEmbedding, snapshotArray } from "./validation.mjs";
@@ -257,6 +258,15 @@ export function createFactStore(port, runSeed, options, matchFacts = createFactM
           }
           return result;
         };
+      });
+    },
+    async hasMarkedTextFacts(tx, scope) {
+      return port(tx, scope, false, state => {
+        for (const { fact } of state.facts.values()) {
+          if (fact.kind === "text" && fact.owner === tx.owner && (fact.namespace ?? null) === scope.namespace &&
+              hasMaskEvidence(fact)) return true;
+        }
+        return false;
       });
     },
     async snapshot(tx, scope, candidates) {

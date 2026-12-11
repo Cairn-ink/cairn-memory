@@ -11,7 +11,7 @@ import { compareSortKey, compareUtf8 } from "../utf8.mjs";
 import { entry, scopeOf } from "./entry.mjs";
 import { validWriteEmbedding } from "./writes.mjs";
 
-/** @import { ItemRef, MemoryRow, MemoryService, Scope, Tx } from "../ports/index.d.ts" */
+/** @import { ItemRef, MemoryRow, MemoryService, Scope, Tx, UnitOfWorkOptions } from "../ports/index.d.ts" */
 /** @import { MemoryServiceDeps } from "./index.d.mts" */
 /** @typedef {NonNullable<MemoryService["judgeRelations"]>} JudgeRelations */
 
@@ -33,6 +33,7 @@ const skippedResult = reason => /** @type {const} */ ({ status: "skipped", reaso
 const pausedResult = Object.freeze({ status: "paused" });
 const pausedBeforeSend = new CoreError("capture_paused");
 const staleBeforeSend = new CoreError("snapshot_stale");
+const noCandidatesBeforeSend = new CoreError("snapshot_stale");
 const candidatesChangedBeforeSend = new CoreError("snapshot_stale");
 
 /** @param {MemoryServiceDeps} deps */
@@ -57,50 +58,76 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
       return memory.origin === "explicit" || roles?.includes("user") ? "user" : "assistant";
     };
 
-    /** @param {Tx} tx @param {ItemRef[]} refs */
-    async function currentRows(tx, refs) {
+    const loadKeys = async () => ({
+      fingerprintKey: await keys?.userKey(owner) ?? null,
+      digesters: await keys?.retainedDigesters?.(owner),
+    });
+
+    /** @param {Tx} tx @param {typeof loadKeys} keysForRead */
+    async function readMasks(tx, keysForRead) {
+      if (await suppressions.hasMarkedTextFacts?.(tx, scope) === false) return;
+      const { passages } = await suppressions.snapshot(tx, scope, {});
+      return readTimeMaskedTextWithholding(scope, passages.map(({ fact }) => fact), keysForRead, { allOrigins: true });
+    }
+
+    /** @param {Tx} tx @param {ItemRef[]} refs @param {() => ReturnType<typeof readMasks>} masksForRun
+     * @param {boolean} compareSubject */
+    async function currentRows(tx, refs, masksForRun, compareSubject) {
       const rows = await hydrate.hydrate(tx, selection, refs, "read");
       const visible = new Set((await fence.assertVisible(tx, selection, refs, "read"))
         .filter(ref => ref.type === "memory" && ref.namespace === namespace).map(ref => ref.id));
       /** @type {Map<string, MemoryRow>} */
       const current = new Map();
       const masked = new Set();
-      /** @type {ReturnType<typeof readTimeMaskedTextWithholding> | undefined} */
-      let masks;
       for (const { ref, memory } of rows) {
         if (ref.type === "memory" && ref.namespace === namespace && visible.has(ref.id) &&
             memory?.id === ref.id && memory.scope.owner === owner && memory.scope.namespace === namespace &&
             !memory.historical) {
           current.set(ref.id, memory);
-          if (ref.id === id) continue;
-          const withholds = await (masks ??= suppressions.snapshot(tx, scope, {}).then(({ passages }) =>
-            readTimeMaskedTextWithholding(scope, passages.map(({ fact }) => fact), async () => ({
-              fingerprintKey: await keys?.userKey(owner) ?? null,
-              digesters: await keys?.retainedDigesters?.(owner),
-            }))));
-          if (await withholds([memory.text])) masked.add(ref.id);
+          if (compareSubject || ref.id !== id) {
+            const withholds = await masksForRun();
+            if (await withholds?.([memory.text])) masked.add(ref.id);
+          }
         }
       }
       return { current, masked };
     }
 
+    /** @template T @param {UnitOfWorkOptions} options
+     * @param {(tx: Tx, readRows: (refs: ItemRef[], compareSubject?: boolean) => ReturnType<typeof currentRows>) => Promise<T>} read */
+    async function runWithCurrentRows(options, read) {
+      // A key provider can open its own run. Only the mask reader needs to see key failures.
+      const keysForRead = await loadKeys().then(
+        loaded => async () => loaded,
+        error => async () => { throw error; },
+      );
+      return uow.run(owner, options, tx => {
+        /** @type {ReturnType<typeof readMasks> | undefined} */
+        let masks;
+        const masksForRun = () => masks ??= readMasks(tx, keysForRead);
+        return read(tx, (refs, compareSubject = true) => currentRows(tx, refs, masksForRun, compareSubject));
+      });
+    }
+
     /** @param {number} generation @param {MemoryRow[]} [candidates] */
-    const recheckBeforeSend = (generation, candidates = []) => uow.run(owner, { readOnly: true, pauseLock: true }, async tx => {
+    const recheckBeforeSend = (generation, candidates = []) => runWithCurrentRows({ readOnly: true, pauseLock: true }, async (tx, readRows) => {
       const state = await pause.get(tx, owner);
       if (state.paused || state.generation !== generation) return pausedResult;
-      const { current: rows, masked } = await currentRows(tx, [ref, ...candidates.map(row => memoryRef(scope, row.id))]);
-      if (rows.get(id)?.revision !== expectedRevision || candidates.some(row => rows.get(row.id)?.revision !== row.revision)) {
-        return skippedResult("stale");
-      }
+      const { current: rows, masked } = await readRows([ref, ...candidates.map(row => memoryRef(scope, row.id))]);
+      if (rows.get(id)?.revision !== expectedRevision) return skippedResult("stale");
+      if (masked.has(id)) return skippedResult("no_candidates");
+      if (candidates.some(row => rows.get(row.id)?.revision !== row.revision)) return skippedResult("stale");
       if (masked.size) return { candidates: candidates.filter(row => !masked.has(row.id)) };
     });
 
     /** @param {{ query: Float32Array; generation: number }} [fallback] */
-    const discover = fallback => uow.run(owner, { readOnly: true, pauseLock: true }, async tx => {
+    const discover = fallback => runWithCurrentRows({ readOnly: true, pauseLock: true }, async (tx, readRows) => {
       const state = await pause.get(tx, owner);
       if (state.paused || (fallback && state.generation !== fallback.generation)) return pausedResult;
-      const memory = (await currentRows(tx, [ref])).current.get(id);
+      const { current: subjects, masked: maskedSubjects } = await readRows([ref]);
+      const memory = subjects.get(id);
       if (memory?.revision !== expectedRevision) return skippedResult("stale");
+      if (maskedSubjects.has(id)) return skippedResult("no_candidates");
       const stored = memory.embedding?.model === embeddingModel ? memory.embedding : null;
       const query = stored ? new Float32Array(stored.vector) : fallback?.query;
       if (!query) return /** @type {const} */ ({ status: "embed", text: memory.text, generation: state.generation });
@@ -113,7 +140,7 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
           compareUtf8(b.ref.id, a.ref.id))
         .slice(0, RELATION_JUDGE_CANDIDATES);
       if (!nearby.length) return skippedResult("no_candidates");
-      const { current: hydrated, masked } = await currentRows(tx, nearby.map(({ ref }) => ref));
+      const { current: hydrated, masked } = await readRows(nearby.map(({ ref }) => ref));
       const candidates = nearby.flatMap(({ ref }) => {
         const row = hydrated.get(ref.id);
         return row && !masked.has(row.id) ? [row] : [];
@@ -156,23 +183,25 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
               throw candidatesChangedBeforeSend;
             }
             if (refresh.status === "paused") throw pausedBeforeSend;
+            if (refresh.reason === "no_candidates") throw noCandidatesBeforeSend;
             throw staleBeforeSend;
           },
         }, evidenceRole);
         break;
       } catch (error) {
         if (error === pausedBeforeSend) return pausedResult;
+        if (error === noCandidatesBeforeSend) return skippedResult("no_candidates");
         if (error === staleBeforeSend) return skippedResult("stale");
         if (error !== candidatesChangedBeforeSend) throw error;
       }
     }
     if (!verdicts) return skippedResult("no_candidates");
 
-    return uow.run(owner, { pauseLock: true }, async tx => {
+    return runWithCurrentRows({ pauseLock: true }, async (tx, readRows) => {
       const state = await pause.get(tx, owner);
       if (state.paused || state.generation !== generation) return pausedResult;
-      const { current: rows, masked } = await currentRows(tx, [ref, ...verdicts.map(({ predecessorIndex }) =>
-        memoryRef(scope, candidates[predecessorIndex].id))]);
+      const { current: rows, masked } = await readRows([ref, ...verdicts.map(({ predecessorIndex }) =>
+        memoryRef(scope, candidates[predecessorIndex].id))], /* compareSubject */ false);
       const replacement = rows.get(id);
       if (replacement?.revision !== expectedRevision) return skippedResult("stale");
       const replacementRole = await evidenceRoleFor(tx, replacement);
