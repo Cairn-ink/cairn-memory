@@ -3,7 +3,7 @@ import type { SourceRef } from "../../core/src/ports/common.d.ts";
 import type {
   ConflictEdgeStore, ContextAssemblyValue, ContextCompactAssemblyItem, ContextReadFormatRef, ContextReadStore, DuplicateQuery,
   HostedTopicReads, HydrateItems, InsertRow, LexicalCandidates, ListRawMessages,
-  ListRecent, MemoryRow, MemoryService, MemoryStore, PauseStore, RawCandidates, RawSegment, ReadSnapshot, Receipt, Scope, SupersessionStore,
+  ListRecent, MemoryRow, MemoryService, MemoryStore, PauseStore, RawCandidates, RawSegment, ReadSnapshot, Receipt, ReceiptRoleStore, Scope, SupersessionStore,
   SuppressionStore, VectorCandidates, VisibilityFence,
 } from "../../core/src/ports/index.d.ts";
 import type { SuppressionFact, TextDigest } from "../../core/src/suppression-fact.mjs";
@@ -194,6 +194,7 @@ export function createPostgresMemoryReads(options?: MemoryReadOptions | (MemoryR
   snapshot: ReadSnapshot;
   hydrate: HydrateItems;
   fence: VisibilityFence;
+  receiptRoles: ReceiptRoleStore;
 };
 export function createPostgresPauseStore(): PauseStore;
 export function createPostgresSupersessionStore(options?: SessionHashOptions & { allowNonNullNamespace?: boolean }): SupersessionStore;
