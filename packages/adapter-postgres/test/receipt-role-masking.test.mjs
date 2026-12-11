@@ -75,8 +75,8 @@ for (const { name, content, correction } of cases) {
     if (correction) {
       const component = await read(tx => corrections.component(tx, scope, receipt));
       assert.ok(component);
-      const written = await write(tx => corrections.write(tx, scope, { groupId: "group", members: [{ ...component.root,
-        expectedVersion: 0, step: { correctionId: "correction", start: 0, end: content.length, after: correction,
+      const written = await write(tx => corrections.write(tx, scope, { groupId: "00000000-0000-4000-8000-000000000001", members: [{ ...component.root,
+        expectedVersion: 0, step: { correctionId: "00000000-0000-4000-8000-000000000002", start: 0, end: content.length, after: correction,
           createdAtMs: 2, amends: null, state: "active" } }] }));
       assert.equal(written.status, "written");
     }
@@ -87,12 +87,23 @@ for (const { name, content, correction } of cases) {
     const { id } = await write(tx => memories.insert(tx, scope, { text, textHash, kind: "fact", origin: "inferred",
       source: { kind: "mcp", client: null, sessionId: null }, confidence: 1, embedding: { model: "fixture", vector } },
       [receipt, { ...receiptFor("control"), role: "assistant" }], 2));
-    const ref = { type: "memory", id, namespace: null };
-    const roles = async () => (await read(tx => receiptRoles.roles(tx, selection, [ref]))).get(0)?.sort();
-    assert.deepEqual(await roles(), ["assistant", "user"]);
+    const archivedControl = { ...receiptFor("archived-control"), role: "assistant" };
+    const unrelated = "The lark nests in the hedgerow.";
+    assert.deepEqual(await write(tx => raw.archive(tx, { ...archivedControl, scope, eventId: "archived-control",
+      payloadDigest: "b".repeat(64) }, [{ id: archivedControl.messageId, role: archivedControl.role,
+      content: unrelated, occurredAtMs: archivedControl.occurredAtMs }])), { archived: 1 });
+    const unrelatedHash = "sha256:" + await sha256Hex(unrelated.toLowerCase());
+    const { id: controlId } = await write(tx => memories.insert(tx, scope, { text: unrelated, textHash: unrelatedHash,
+      kind: "fact", origin: "inferred", source: { kind: "mcp", client: null, sessionId: null }, confidence: 1,
+      embedding: { model: "fixture", vector } }, [archivedControl], 2));
+    const roles = async id => (await read(tx => receiptRoles.roles(tx, selection,
+      [{ type: "memory", id, namespace: null }]))).get(0)?.sort();
+    assert.deepEqual(await roles(id), ["assistant", "user"]);
+    assert.deepEqual(await roles(controlId), ["assistant"]);
     const fact = await factFor(scope);
     const incarnation = await sha256Hex(factIncarnationBody(fact));
     await write(tx => suppressions.writeFact(tx, fact, incarnation));
-    assert.deepEqual(await roles(), ["assistant"], "A withheld Postgres receipt must not contribute its role");
+    assert.deepEqual(await roles(id), [], "Withheld and unarchived receipts must not contribute roles under a marked fact");
+    assert.deepEqual(await roles(controlId), ["assistant"], "The unrelated archived receipt keeps its role");
   });
 }
