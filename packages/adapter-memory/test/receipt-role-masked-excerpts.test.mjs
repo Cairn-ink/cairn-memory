@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { createMemoryService } from "../../core/src/service/index.mjs";
 import { engineLegacyDigest, hostedV1Digest, sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { createMemoryAdapter } from "../src/index.mjs";
-import { assemblyClock } from "../../conformance/src/context-assembly-cases.mjs";
+import { assemblyClock } from "@cairn-ink/conformance/context-assembly";
 
 const scope = { owner: "fixture", namespace: null };
 const selection = { owner: scope.owner, namespaces: [null] };

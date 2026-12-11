@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { assemblyClock } from "../../conformance/src/context-assembly-cases.mjs";
+import { assemblyClock } from "@cairn-ink/conformance/context-assembly";
 import { coreDigest, sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { prepareCoreText, prepareMemoryText } from "../../core/src/privacy/text.mjs";
 import { createMemoryService } from "../../core/src/service/index.mjs";
