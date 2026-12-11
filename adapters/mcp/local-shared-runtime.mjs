@@ -1,9 +1,20 @@
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { ContextStdioServerTransport } from './context-read-transport.mjs';
 import { createLocalCairnRuntime } from './server.mjs';
+import { CONTEXT_TOOL_NAMES } from './context-read-tools.mjs';
 import { createLocalContextContinuations } from './local-context-continuations.mjs';
 import { createCommitDispatcher } from '../../core/commit-dispatch.mjs';
 import { createLocalRawSearchUpkeepControl } from '../../core/local-raw-search.mjs';
+
+// Settles with `promise`, or rejects local_connection_closed once `signal` aborts.
+function released(promise, signal) {
+  if (signal.aborted) return Promise.reject(Error('local_connection_closed'));
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(Error('local_connection_closed'));
+    signal.addEventListener('abort', abort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
 
 /** One exact configuration, one runtime, independent SDK instances per stream.
  * Authentication and identity selection belong to the caller (R3).
@@ -60,12 +71,18 @@ export function createLocalSharedRuntime(options = {}, { strict = false, onBacko
           let server;
           server = runtime.server({ key, lifecycle: {
             continuations, closed: () => disconnected, signal: disconnect.signal,
-            async run(work) {
+            async run(work, request) {
               active++; inFlight++;
               // Initialization must finish before an access port issues its
               // synchronously consumed token, never between issue and call.
-              try { await runtime.ready; return await work(); }
-              finally { active--; inFlight--; }
+              // Context reads also wait for the start-up build. Closing the
+              // connection or the host releases a waiting call, so a daemon
+              // stop never waits for the build through its in-flight drain.
+              try {
+                await released(CONTEXT_TOOL_NAMES.includes(request?.tool) ? Promise.all([runtime.ready, runtime.warmed]) : runtime.ready,
+                  AbortSignal.any([disconnect.signal, closingSignal.signal]));
+                return await work();
+              } finally { active--; inFlight--; }
             },
             // Probe disposal is instance-local: the factory may run twice.
             dispose() { if (instances.delete(server)) sdkServers--; },

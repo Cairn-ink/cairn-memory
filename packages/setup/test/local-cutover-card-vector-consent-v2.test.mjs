@@ -37,7 +37,7 @@ async function activeV9(t, { v1 = true } = {}) {
   operator(f, confirm);
   const target = claude(f).args[2];
   const db = new DatabaseSync(target);
-  try { db.exec('DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9'); }
+  try { db.exec('DROP TRIGGER cairn_retire_card_titles; DROP TABLE cairn_topic_title_card_provenance; DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9'); }
   finally { db.close(); }
   const paths = records(f);
   if (v1) writeFileSync(paths.consent, paths.text(1), { mode: 0o600 });
@@ -45,7 +45,7 @@ async function activeV9(t, { v1 = true } = {}) {
 }
 
 for (const lang of ['en', 'zh']) {
-  test('explicit keyed setup discloses v2 in ' + lang + ' and commits v10 before replacing v1', supported, async t => {
+  test('explicit keyed setup discloses v2 in ' + lang + ' and commits v11 before replacing v1', supported, async t => {
     const { f, target, consent, receipt, fence, text, cutover, maintenance } = await activeV9(t);
     if (lang === 'zh') {
       // An interrupted attempt left the setup-owned fence. The same explicit command must resume.
@@ -64,7 +64,7 @@ const rename = fs.rename;
 fs.rename = async (from, to) => {
   if (to === ${JSON.stringify(consent)}) {
     const db = new DatabaseSync(${JSON.stringify(target)}, { readOnly: true });
-    try { assert.equal(db.prepare('PRAGMA user_version').get().user_version, 10); }
+    try { assert.equal(db.prepare('PRAGMA user_version').get().user_version, 11); }
     finally { db.close(); }
     assert.equal(JSON.parse(readFileSync(${JSON.stringify(receipt)})).phase, 'complete');
     assert.equal(readFileSync(to, 'utf8'), ${JSON.stringify(text(1))});
@@ -79,7 +79,7 @@ globalThis.fetch = () => { throw Error('setup must not POST'); };
     const disclosure = result.stdout.replace(/\s+/gu, ' ');
     assert.equal(disclosure.split(sentences[lang]).length, 2);
     assert.equal(readFileSync(consent, 'utf8'), text(2));
-    assert.equal(version(target), 10);
+    assert.equal(version(target), 11);
     assert.equal(existsSync(fence), false);
     const { backupDirectory } = readJSON(receipt);
     assert.ok(result.stdout.includes(backupDirectory));
@@ -123,14 +123,14 @@ for (const [label, args, extras] of [
   });
 }
 
-test('fresh keyed prepare records canonical v2 and confirm activates a v10 target', supported, async t => {
+test('fresh keyed prepare records canonical v2 and confirm activates a v11 target', supported, async t => {
   const f = await legacyFixture(t);
   const output = operator(f, [...setup, '--agree-card-embeddings'], { env });
   assert.ok(output.replace(/\s+/gu, ' ').includes(sentences.en));
   const { consent, text, receipt } = records(f);
   assert.equal(readFileSync(consent, 'utf8'), text(2));
   operator(f, confirm);
-  assert.equal(version(claude(f).args[2]), 10);
+  assert.equal(version(claude(f).args[2]), 11);
   assert.equal(existsSync(receipt), false);
 });
 
@@ -141,9 +141,11 @@ test('reattach upgrades v9 and records v2, and last-client purge keeps the backu
   assert.equal(version(target), 9);
   assert.ok(operator(f, [...setup, '--agree-card-embeddings'], { env }).replace(/\s+/gu, ' ').includes(sentences.en));
   assert.equal(readFileSync(consent, 'utf8'), text(2));
-  assert.equal(version(target), 10);
+  assert.equal(version(target), 11);
   const { backupDirectory } = readJSON(receipt);
-  operator(f, ['uninstall', '--local', '--yes', '--purge-config']);
-  assert.equal(existsSync(consent), false);
+  const refused = operator(f, ['uninstall', '--local', '--yes', '--purge-config'], { code: 2 });
+  assert.doesNotMatch(refused, /purge/u);
+  assert.equal(readFileSync(consent, 'utf8'), text(2));
+  assert.equal(version(target), 11);
   assert.equal(version(join(backupDirectory, 'store.sqlite')), 9);
 });

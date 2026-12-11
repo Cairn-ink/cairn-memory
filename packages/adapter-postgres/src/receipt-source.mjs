@@ -4,6 +4,7 @@ import { filterSources, hasRawFence } from "./capture-source.mjs";
 import { FORGOTTEN_RECEIPT } from "./memory-rows.mjs";
 import { readRawSpanFacts, readVisibilityFacts } from "./memory-visibility.mjs";
 import { rawSpanFilter } from "./raw-import.mjs";
+import { visiblePostgresRawCorrections } from "./raw-read.mjs";
 import { conversationSessions } from "./raw-session.mjs";
 import { createRawFactVerdict } from "./raw-visibility.mjs";
 
@@ -35,13 +36,16 @@ export async function assertReceiptSource(query, scope, receipt, signer, hashSes
   const { rows: tombstones } = await query(FORGOTTEN_RECEIPT, [...params, client]);
   if (tombstones.length) throw new CoreError("suppressed");
   if (scope.namespace === null) {
-    const { rows } = await query(`SELECT client, role, content, floor(EXTRACT(EPOCH FROM occurred_at) * 1000)::text AS occurred_at_ms
+    const { rows } = await query(`SELECT ${retained ? "id, " : ""}client, role, content,
+      floor(EXTRACT(EPOCH FROM occurred_at) * 1000)::text AS occurred_at_ms
       FROM raw_messages WHERE ${address}`, params);
     const facts = rows.length ? await readRawSpanFacts(query, scope, messageId) : [];
     const excerptFacts = retained && rows.length
       ? (await readVisibilityFacts(query, scope.owner, { textOnly: true })).filter(({ fact }) => fact.namespace == null)
       : [];
     const excerptVerdict = excerptFacts.length ? createRawFactVerdict(scope, excerptFacts, { hashSessionKey, fingerprintKeys }) : undefined;
+    /** @type {ReturnType<typeof createRawFactVerdict> | undefined} */
+    let rawVerdict;
     for (const row of rows) {
       const occurredAtMs = row.occurred_at_ms === null ? null : Number(row.occurred_at_ms);
       if (row.role !== role || !row.content || (occurredAtMs !== null && !Number.isSafeInteger(occurredAtMs))) {
@@ -53,6 +57,25 @@ export async function assertReceiptSource(query, scope, receipt, signer, hashSes
       if (spanBlocked(message, row.content.length)) throw new CoreError("suppressed");
       if (excerptVerdict && await excerptVerdict({ ...source, client: row.client, messageId, occurredAtMs,
         content: receiptExcerpt(cleanContent(row.content)) }) !== "visible") throw new CoreError("suppressed");
+      if (retained) {
+        const original = { client: row.client, sessionId, messageId, role, occurredAtMs, content: row.content,
+          ref: { type: /** @type {const} */ ("raw"), id: row.id, namespace: null } };
+        /** @type {boolean | undefined} */
+        let originalVisible;
+        const checked = await visiblePostgresRawCorrections(query, scope.owner, [original], {
+          // Called only for correction versions. Raw delivery also checks the original.
+          async visible(candidate) {
+            if (!rawVerdict) {
+              const rawFacts = (await readVisibilityFacts(query, scope.owner, { rawSpans: true }))
+                .filter(({ fact }) => fact.namespace == null);
+              rawVerdict = createRawFactVerdict(scope, rawFacts, { hashSessionKey, fingerprintKeys });
+            }
+            originalVisible ??= await rawVerdict(original) === "visible";
+            return originalVisible && await rawVerdict(candidate) === "visible";
+          },
+        });
+        if (!checked.length) throw new CoreError("suppressed");
+      }
       messages.push(message);
     }
   }
