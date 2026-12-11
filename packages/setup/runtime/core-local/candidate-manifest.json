@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-5c5666b563f70f9f6c3901150f083570a660162ae56e20fa9dea99e6ab16b1a9",
+  "engineId": "core-local-v1-6ea60474df40ff7df33208b301edfdd97283398304294216a467455e3f44c198",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3026640,
-    "sha256": "90d16347c8ad8e98b5ef8098a7d5a1e14ba6aee12666dd605baebd5dd94b0628"
+    "bytes": 3027542,
+    "sha256": "d01c8ccaa991d06dc81b6a1c984528872caab835ad39643209115f206b0d693a"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -44,11 +44,11 @@
     "integrations/codex/source.mjs": "6bf982b4227d6a7834c02faa74690340c72b269ccf1e9a1242358135de37b580",
     "licenses/tiktoken-LICENSE": "1432b164b5be63a7fe11b89a5b5ca87a26153d0db1d6855cd89ef27c728f433b",
     "package.json": "8743e930361137dd84b716e00af53425b4dda5d42fbdf514aee91ef8096db790",
-    "packages/adapter-sqlite/src/adapter.mjs": "56b4f36d2c7a7248954db5c4df5f44813bde612ad13a56ebad3d6f492fd7c468",
+    "packages/adapter-sqlite/src/adapter.mjs": "65881122e4ac73860f013db94255aa7b6161252d401c7ddb249c29ea0dd06256",
     "packages/adapter-sqlite/src/capture-finish.mjs": "77a94077e2cc6957c582787d57dae9b595affe62318edcd7c63a26f33b1d66df",
     "packages/adapter-sqlite/src/capture.mjs": "6052d7e1e3c01ffae4a211f7c2e94071d35f7fa0748c615ff2f73750e8fd91f8",
     "packages/adapter-sqlite/src/context-lexical.mjs": "58026c6ad3e584ae4b19b09affba85a9853f0c90a3629811ec8a5db98d60b4b2",
-    "packages/adapter-sqlite/src/context-raw-read.mjs": "663bbb12e199fbe75f057b564487c461fb62afa883566b6d749a836b29110c80",
+    "packages/adapter-sqlite/src/context-raw-read.mjs": "0e0b9b7847fc8c854fc14c28cdcf33dd768bf46bf3dd07401b01c7563b98993d",
     "packages/adapter-sqlite/src/context-read-state.mjs": "a3365a621f544791442bd6d8b02b8bff3289aaf3a3a65b93d387a23be0c2027e",
     "packages/adapter-sqlite/src/context-read.mjs": "a76b5de65f6206a260eda6db5110a2482226a5a0eea017da4b3ac3da39dc1dd4",
     "packages/adapter-sqlite/src/document-card-rows.mjs": "f723f990a4fdac8af850c84e067559ef6ffa1f66eafc8e899c05924d634864ba",
