@@ -273,7 +273,7 @@ async function digestAliases(raw, key, allows = () => true) {
 /** @typedef {{text: string, pipeline: TextDigest["pipeline"], redactionVersion: number}} DigestInput */
 
 /** @param {string} raw @returns {DigestInput[]} */
-function digestAliasInputs(raw) {
+export function digestAliasInputs(raw) {
   const engine = engineLegacyText(raw, 4_000, 20_000);
   const { core, v1 } = PRIVACY_REDACTION_VERSIONS;
   return [
@@ -381,13 +381,13 @@ export async function unkeyedForgetDigests(raw, text, allows) {
   return digests;
 }
 
-/** @param {Map<string, TextVariants>} spellings @param {RetainedDigester} digester */
-async function retainedFingerprints(spellings, digester) {
+/** @param {Map<string, TextVariants>} spellings @param {RetainedDigester} digester @param {boolean} requireRetainedEvidence */
+async function retainedFingerprints(spellings, digester, requireRetainedEvidence) {
   try {
     const { alg, keyId, label } = digester;
     if (typeof alg !== "string" || !alg || alg.length > 512 ||
         typeof keyId !== "string" || !keyId || keyId.length > 64 ||
-        typeof label !== "string" || !label || label.length > 512) return null;
+        typeof label !== "string" || !label || label.length > 512) throw new CoreError("fingerprint_unavailable");
     /** @type {Map<string, Promise<string>>} */
     const signed = new Map();
     /** @param {string} normalized */
@@ -412,12 +412,14 @@ async function retainedFingerprints(spellings, digester) {
       await Promise.all(Array.from(spellings.keys(), async normalized => {
         try {
           return { keyId, shingles: await signShingles(normalized, mac) };
-        } catch {
+        } catch (error) {
+          if (requireRetainedEvidence) throw error;
           return null;
         }
       })) : [];
     return { digests, shingles };
-  } catch {
+  } catch (error) {
+    if (requireRetainedEvidence) throw error;
     // A partial set of exact spellings cannot prove a miss for the signing domain.
     return null;
   }
@@ -427,12 +429,13 @@ async function retainedFingerprints(spellings, digester) {
  * @param {string} raw @param {string} text @param {FingerprintKey | null} key
  * @param {(text: string) => Promise<string>} [sha256Hex]
  * @param {readonly RetainedDigester[]} [digesters]
+ * @param {{ requireRetainedEvidence?: boolean }} [options]
  * @returns {Promise<import("../ports/privacy.d.ts").PassageFingerprint[]>}
  */
-export async function fingerprintMemoryPassages(raw, text, key, sha256Hex = sha256, digesters) {
+export async function fingerprintMemoryPassages(raw, text, key, sha256Hex = sha256, digesters, { requireRetainedEvidence = false } = {}) {
   const spellings = passageSpellings(raw, text);
-  const retained = digesters?.length ?
-    (await Promise.all(digesters.map(digester => retainedFingerprints(spellings, digester)))).filter(evidence => evidence !== null) : [];
+  const retained = digesters?.length ? (await Promise.all(digesters.map(digester =>
+    retainedFingerprints(spellings, digester, requireRetainedEvidence)))).filter(evidence => evidence !== null) : [];
   const retainedDigests = retained.flatMap(evidence => evidence.digests);
   // Each spelling has the complete exact evidence. Containment still checks its own shingles.
   return Promise.all(Array.from(spellings, async ([normalized, variants], index) => {

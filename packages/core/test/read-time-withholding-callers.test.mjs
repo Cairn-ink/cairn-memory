@@ -42,6 +42,7 @@ const allowlist = [
   "core/src/routing/index.d.mts:readTimeMaskedTextWithholding",
   "core/src/routing/index.mjs:readTimeMaskedPassageWithholding",
   "core/src/routing/index.mjs:readTimeMaskedTextWithholding",
+  "core/src/service/relations-judge.mjs:readTimeMaskedTextWithholding",
 ];
 
 test("read-time withholding references are restricted to their defining modules", async () => {

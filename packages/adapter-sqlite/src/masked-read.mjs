@@ -280,11 +280,11 @@ export function withMaskRead(mode, evaluate, hidden, immediateIfSettled) {
     const candidate = evaluate(collectMaskedReads(checks, createMaskReaders()));
     return checks.length ? maskedOutcome(checks).then(outcome => outcome === "clear" ? candidate : hidden) : candidate;
   }
-  async function deferred() {
+  async function resolveLater() {
     return resolve();
   }
   return /** @type {M extends undefined ? Promise<T | H> | (Immediate extends true ? T : never) : T} */ (
-    mode !== undefined ? evaluate(mode) : immediateIfSettled ? resolve() : deferred()
+    mode !== undefined ? evaluate(mode) : immediateIfSettled ? resolve() : resolveLater()
   );
 }
 
