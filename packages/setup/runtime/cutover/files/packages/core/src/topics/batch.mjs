@@ -3,7 +3,7 @@ import { CLASSIFICATION_CATALOG_LIMIT, isClassificationCatalogLimit, readClassif
 import { classifyPlacement } from './classify.mjs';
 
 /** @import { PlacePendingBatchOptions, PlacePendingBatchResult, PlacePendingOptions } from './batch.mjs' */
-/** @import { TopicMemoryGuard, Tx } from '../ports/index.d.ts' */
+/** @import { Tx } from '../ports/index.d.ts' */
 /** @import { ClassificationCatalog, ClassificationSnapshot } from './classify.mjs' */
 /** @import { PlacementProposal } from './proposal.mjs' */
 
@@ -32,21 +32,12 @@ export async function placePending({ uow, scope, placement, memories, catalogLim
  */
 async function runPendingBatch({ uow, scope, placement, memories, catalogLimit = CLASSIFICATION_CATALOG_LIMIT }, classify) {
   if (!isClassificationCatalogLimit(catalogLimit)) throw new CoreError('invalid_input');
-  /** @type {TopicMemoryGuard[]} */
-  let picked = [];
-  const snapshotRead = { step: /** @type {'transaction' | 'pending' | 'catalog' | 'items'} */ ('transaction') };
-  /** @param {Tx} tx */
-  async function readBatch(tx) {
-    snapshotRead.step = 'pending';
+  const batch = await uow.run(scope.owner, { readOnly: true }, async (tx) => {
     const pending = await placement.pending(tx, scope, { limit: 5, includeOfferState: true });
-    snapshotRead.step = 'transaction';
     if (!pending.length) return null;
-    picked = pending;
 
-    snapshotRead.step = 'catalog';
     const { indexRevision, catalogView } = await readClassificationCatalog(placement, tx, scope, catalogLimit);
 
-    snapshotRead.step = 'items';
     const snapshot = [];
     const memoryRevisions = [];
     for (const { memoryId, revision, offerState } of pending) {
@@ -56,38 +47,10 @@ async function runPendingBatch({ uow, scope, placement, memories, catalogLimit =
         memoryRevisions.push({ memoryId: memory.id, revision, ...(offerState !== undefined && { offerState }) });
       }
     }
-    snapshotRead.step = 'transaction';
     if (!snapshot.length) return null;
     return { snapshot: { memories: snapshot, indexRevision }, catalogView,
       basedOn: { indexRevision, memoryRevisions } };
-  }
-
-  let batch;
-  try {
-    batch = await uow.run(scope.owner, { readOnly: true }, readBatch);
-  } catch (error) {
-    if (!isCoreError(error)) throw error;
-    const { code, kind, retryable } = error;
-    const failure = { status: /** @type {const} */ ('failed'), phase: /** @type {const} */ ('snapshot'),
-      error: { code, retryable } };
-    if (kind === 'retryable' || kind === 'paused' || code === 'revision_conflict' || code === 'commit_outcome_unknown') {
-      return failure;
-    }
-    if (snapshotRead.step === 'items' && (kind === 'internal' || kind === 'invalid_input')) {
-      const guards = picked.map(({ memoryId, revision, offerState }) =>
-        ({ memoryId, revision, ...(offerState !== undefined && { offerState }) }));
-      if (guards.length > 1) return { ...failure, blame: 'batch', memories: guards };
-      if (guards.length === 1) {
-        try {
-          await uow.run(scope.owner, {}, tx => placement.markFailed(tx, scope, [guards[0].memoryId], code, guards, { guardsOnly: true }));
-          return { ...failure, receipt: true };
-        } catch {
-          // A failed receipt write cannot replace the original error.
-        }
-      }
-    }
-    return { ...failure, blame: 'none' };
-  }
+  });
   if (!batch) return { status: 'idle' };
 
   const { snapshot, catalogView, basedOn } = batch;

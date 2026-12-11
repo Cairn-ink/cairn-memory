@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-bd15a12a5aba9f2e6398576dd079947c6515fea86ed8c3c29ba7638635c1355e",
+  "engineId": "core-local-v1-5c5666b563f70f9f6c3901150f083570a660162ae56e20fa9dea99e6ab16b1a9",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3027712,
-    "sha256": "3ce5ae32ae0dd8e5ff78586f938acea0e41a016c1ebb8a8ef32a30510a8a0995"
+    "bytes": 3026640,
+    "sha256": "90d16347c8ad8e98b5ef8098a7d5a1e14ba6aee12666dd605baebd5dd94b0628"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -187,8 +187,8 @@
     "packages/core/src/service/write-lock-retry.mjs": "e5ef2337a8d6c4fdcd02f0f3110d5d63d55a4393014f9e6ee8c8a3c851f7e1e7",
     "packages/core/src/service/writes.mjs": "d6d606b0af0b817dbe505680126e9dbed2fddd11071c0d083c76b2fe053fae28",
     "packages/core/src/suppression-fact.mjs": "f2948acc5dd7915b029a5a541fcbc94edde97b666a3c8c700a970c9bf8d27254",
-    "packages/core/src/topics/batch.mjs": "ee6a6a0aa34cbf299de932807b7971c9dd9e7bfab37ed23f4393a28a5b71a2a4",
-    "packages/core/src/topics/cards.mjs": "4aafa8ad5f40144dcac98df3c58b3d501876ec89cc88aed64bb4c8b9bfe22d42",
+    "packages/core/src/topics/batch.mjs": "2c76cb5ad0c30ff0e4c106412188d3aeb4a3352f344519005be9a80eea9ecafa",
+    "packages/core/src/topics/cards.mjs": "381274c4a19903272fa9d485ea091f6c4a4e4f7707be7a14025b06c5bb585136",
     "packages/core/src/topics/catalog.mjs": "a47249ecfa1a44ecb672528744496ad319f247fb048d59d1674a0d7a517a3076",
     "packages/core/src/topics/classify.mjs": "32de2f62d5e593aee9fcf01aa4576046ed31fbc8f148078eeff7ff9ff94e37c0",
     "packages/core/src/topics/generated/prompt.mjs": "54118ee661421ee8711da2699a964106087f39b9157b6d4b51dcc2c0d196eb0a",
