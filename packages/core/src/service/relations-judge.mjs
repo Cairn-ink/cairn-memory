@@ -70,9 +70,8 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
       return readTimeMaskedTextWithholding(scope, passages.map(({ fact }) => fact), keysForRead, { allOrigins: true });
     }
 
-    /** @param {Tx} tx @param {ItemRef[]} refs @param {() => ReturnType<typeof readMasks>} masksForRun
-     * @param {boolean} compareSubject */
-    async function currentRows(tx, refs, masksForRun, compareSubject) {
+    /** @param {Tx} tx @param {ItemRef[]} refs @param {() => ReturnType<typeof readMasks>} masksForRun */
+    async function currentRows(tx, refs, masksForRun) {
       const rows = await hydrate.hydrate(tx, selection, refs, "read");
       const visible = new Set((await fence.assertVisible(tx, selection, refs, "read"))
         .filter(ref => ref.type === "memory" && ref.namespace === namespace).map(ref => ref.id));
@@ -84,17 +83,15 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
             memory?.id === ref.id && memory.scope.owner === owner && memory.scope.namespace === namespace &&
             !memory.historical) {
           current.set(ref.id, memory);
-          if (compareSubject || ref.id !== id) {
-            const withholds = await masksForRun();
-            if (await withholds?.([memory.text])) masked.add(ref.id);
-          }
+          const withholds = await masksForRun();
+          if (await withholds?.([memory.text])) masked.add(ref.id);
         }
       }
       return { current, masked };
     }
 
     /** @template T @param {UnitOfWorkOptions} options
-     * @param {(tx: Tx, readRows: (refs: ItemRef[], compareSubject?: boolean) => ReturnType<typeof currentRows>) => Promise<T>} read */
+     * @param {(tx: Tx, readRows: (refs: ItemRef[]) => ReturnType<typeof currentRows>) => Promise<T>} read */
     async function runWithCurrentRows(options, read) {
       // A key provider can open its own run. Only the mask reader needs to see key failures.
       const keysForRead = await loadKeys().then(
@@ -105,7 +102,7 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
         /** @type {ReturnType<typeof readMasks> | undefined} */
         let masks;
         const masksForRun = () => masks ??= readMasks(tx, keysForRead);
-        return read(tx, (refs, compareSubject = true) => currentRows(tx, refs, masksForRun, compareSubject));
+        return read(tx, refs => currentRows(tx, refs, masksForRun));
       });
     }
 
@@ -201,9 +198,9 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
       const state = await pause.get(tx, owner);
       if (state.paused || state.generation !== generation) return pausedResult;
       const { current: rows, masked } = await readRows([ref, ...verdicts.map(({ predecessorIndex }) =>
-        memoryRef(scope, candidates[predecessorIndex].id))], /* compareSubject */ false);
+        memoryRef(scope, candidates[predecessorIndex].id))]);
       const replacement = rows.get(id);
-      if (replacement?.revision !== expectedRevision) return skippedResult("stale");
+      if (replacement?.revision !== expectedRevision || masked.has(id)) return skippedResult("stale");
       const replacementRole = await evidenceRoleFor(tx, replacement);
 
       const superseded = [];

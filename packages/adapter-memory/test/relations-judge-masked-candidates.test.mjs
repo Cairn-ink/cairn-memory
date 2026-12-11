@@ -57,6 +57,7 @@ async function fixture({ distance = 0.40, stage, original = false, includeUnrela
   const requests = [];
   let serviceRunOpen = false;
   let writeRuns = 0;
+  let conflictWrites = 0;
   let snapshots = 0;
   const keyCalls = [];
   const storage = { ...adapter,
@@ -71,6 +72,10 @@ async function fixture({ distance = 0.40, stage, original = false, includeUnrela
     suppressions: { ...adapter.suppressions, async snapshot(tx, scope, options) {
       snapshots++;
       return adapter.suppressions.snapshot(tx, scope, options);
+    } },
+    conflicts: { ...adapter.conflicts, insert(...args) {
+      conflictWrites++;
+      return adapter.conflicts.insert(...args);
     } },
     keys: watchKeys ? {
       async userKey(owner) { keyCalls.push(["current", owner, serviceRunOpen]); return null; },
@@ -99,7 +104,7 @@ async function fixture({ distance = 0.40, stage, original = false, includeUnrela
   const result = await service.judgeRelations(scope, { id: subject.id, revision: subject.revision });
   assert.equal(wroteFact, true);
   const edges = await adapter.uow.run(scope.owner, { readOnly: true }, tx => adapter.conflicts.list(tx, scope, subject.id));
-  return { result, requests, authorizations, writeRuns, snapshots, keyCalls, edges, other };
+  return { result, requests, authorizations, writeRuns, conflictWrites, snapshots, keyCalls, edges, other };
 }
 
 for (const [distance, stage] of [[0.40, undefined], [0.50, undefined], [0.40, "pre-send"], [0.50, "dispatch"]]) {
@@ -185,3 +190,16 @@ test("subject: an original-text match still skips as stale", async () => {
   assert.deepEqual(requests, []);
   assert.equal(writeRuns, 0);
 });
+
+for (const [description, original] of [["masked-only", false], ["original-text", true]]) {
+  test(`subject: a ${description} forget during the provider call is stale without writes`, async () => {
+    const { result, requests, writeRuns, conflictWrites, edges } = await fixture({
+      target: "subject", stage: "provider", original, contradicts: true,
+    });
+    assert.deepEqual(requests, [[{ index: 0, content: office }, { index: 1, content: unrelated }]]);
+    assert.deepEqual(result, { status: "skipped", reason: "stale" });
+    assert.deepEqual(edges, []);
+    assert.equal(conflictWrites, 0);
+    assert.equal(writeRuns, 1, "the commit check opens a write-capable run");
+  });
+}

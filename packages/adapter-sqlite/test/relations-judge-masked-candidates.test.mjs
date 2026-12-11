@@ -15,7 +15,7 @@ const subjectText = "The office moved upstairs.";
 const unrelated = "The kiln is inspected weekly.";
 const noCandidates = { status: "skipped", reason: "no_candidates" };
 
-async function fixture(t) {
+async function fixture(t, duringProvider) {
   const file = scratch();
   let adapter;
   t.after(async () => {
@@ -24,11 +24,11 @@ async function fixture(t) {
   adapter = await openSqliteAdapter(file.path, {
     capabilities: { semanticRetrieval: true, supersession: true, conflictEdges: true },
   });
-  const { uow, memories, suppressions } = adapter;
+  const { uow, memories, suppressions, conflicts } = adapter;
   let now = 1_700_000_000_000;
   const requests = [];
-  const service = createMemoryService({
-    storage: adapter, config: {},
+  const deps = {
+    config: {},
     clock: { ...assemblyClock(), nowMs: () => ++now },
     tokens: { countTokens: () => 1 }, gate: { assertOpen() {} },
     embedder: { model: "fixture", dimensions: 2, async embed(texts) {
@@ -36,9 +36,27 @@ async function fixture(t) {
     } },
     model: { model: "fixture", contextWindow: 8192, countTokens: () => 1, async call(_stage, { input }) {
       requests.push(input.candidates.map(({ index, content }) => ({ index, content })));
-      return { transitions: [] };
+      await duringProvider?.();
+      return { transitions: duringProvider ? [{
+        replacementIndex: 0, predecessorIndex: 0, evidenceIndices: [0], statementKind: "lasting_single_value",
+        changeStated: "stated", predecessorRemainder: "none", relation: "contradicts", valueChange: "changed",
+        adoption: "explicit",
+      }] : [] };
     } },
-  });
+  };
+  const service = createMemoryService({ ...deps, storage: adapter });
+  let writeRuns = 0;
+  let conflictWrites = 0;
+  const judgeService = createMemoryService({ ...deps, storage: { ...adapter,
+    uow: { ...uow, run(owner, options, work) {
+      if (!options.readOnly) writeRuns++;
+      return uow.run(owner, options, work);
+    } },
+    conflicts: { ...conflicts, insert(...args) {
+      conflictWrites++;
+      return conflicts.insert(...args);
+    } },
+  } });
 
   // Insert pre-masking stored text via the memory port. Save masks new memories.
   async function insertStored(text, cosine) {
@@ -68,7 +86,12 @@ async function fixture(t) {
 
   const probe = (target = scope) => uow.run(target.owner, { readOnly: true }, tx =>
     suppressions.hasMarkedTextFacts(tx, target));
-  return { insertStored, writeTextFact, probe, requests, judge: memory => service.judgeRelations(scope, memory) };
+  const forgetStored = async ({ id, revision }) => {
+    assert.equal((await service.forget(scope, id, source, { expectedRevision: revision })).status, "forgotten");
+  };
+  const edges = ({ id }) => uow.run(scope.owner, { readOnly: true }, tx => conflicts.list(tx, scope, id));
+  return { insertStored, writeTextFact, forgetStored, probe, requests, edges,
+    judge: memory => judgeService.judgeRelations(scope, memory), writes: () => ({ writeRuns, conflictWrites }) };
 }
 
 for (const origin of ["forget", "edit"]) {
@@ -135,3 +158,19 @@ test("the judge still reports a subject with an original-text match as stale", a
   assert.deepEqual(await judge(subject), { status: "skipped", reason: "stale" });
   assert.deepEqual(requests, []);
 });
+
+for (const [description, original] of [["masked-only", false], ["original-text", true]]) {
+  test(`subject: a ${description} forget during the provider call is stale without writes`, async t => {
+    let forget;
+    const { insertStored, writeTextFact, forgetStored, judge, requests, edges, writes } = await fixture(t, () => forget());
+    await insertStored(unrelated, 0.60);
+    const subject = await insertStored(original ? subjectText : legacyContact, 1);
+    forget = original ? () => forgetStored(subject) : () => writeTextFact("forget", contact, true);
+
+    const result = await judge(subject);
+    assert.deepEqual(requests, [[{ index: 0, content: unrelated }]]);
+    assert.deepEqual(result, { status: "skipped", reason: "stale" });
+    assert.deepEqual(await edges(subject), []);
+    assert.deepEqual(writes(), { writeRuns: 1, conflictWrites: 0 });
+  });
+}

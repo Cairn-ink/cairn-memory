@@ -46,7 +46,7 @@ test("the marked fact probe uses the current owner and namespace without taking 
   assert.deepEqual(db.calls.map(([, values]) => values), [[owner, "marked"], [owner, null], ["other", "marked"]]);
 });
 
-test("a retained-only marked digest uses the comparator's existing whole-text and sentence-run outcomes", async () => {
+test("a retained signer masks a retained-only marked digest in both spellings", async () => {
   const scope = { owner, namespace: null };
   const active = await userFingerprintKey("active-fixture", owner, HOSTED_FINGERPRINT_LABELS);
   const retained = await userFingerprintKey("retained-fixture", owner, HOSTED_FINGERPRINT_LABELS);
@@ -57,7 +57,6 @@ test("a retained-only marked digest uses the comparator's existing whole-text an
   const keys = createPostgresFingerprintKeyProvider("active-fixture", { uow: db, stagedSecrets: ["retained-fixture"] });
   const fingerprintKey = await keys.userKey(owner);
   assert.equal(fingerprintKey.id, active.id);
-  assert.equal(keys.retainedDigesters, undefined);
 
   const sentence = "The kiln contact is first@example.net.";
   const fullText = `Inspect the kiln each Friday. ${sentence}`;
@@ -65,9 +64,6 @@ test("a retained-only marked digest uses the comparator's existing whole-text an
   assert.notEqual(masked, sentence);
   const facts = [{ ...scope, actionId: "edit:fixture", kind: "text", origin: "edit", mode: "exact",
     text: { digests: [await coreDigest(masked, retained)], maskedSpans: 1 } }];
-  const withoutRetained = await readTimeMaskedTextWithholding(scope, facts, async () => ({ fingerprintKey }), { allOrigins: true });
-  assert.equal((await withoutRetained.detailed([sentence])).outcome, "clear");
-  assert.equal((await withoutRetained.detailed([fullText])).outcome, "unavailable");
   const withRetained = await readTimeMaskedTextWithholding(scope, facts, async () => ({
     fingerprintKey, digesters: [retainedDigester(retained)],
   }), { allOrigins: true });

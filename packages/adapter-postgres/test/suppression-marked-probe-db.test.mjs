@@ -5,6 +5,7 @@ import { capabilities } from "../../core/src/capabilities.mjs";
 import { coreDigest } from "../../core/src/privacy/fingerprint.mjs";
 import { prepareCoreText, prepareMemoryText } from "../../core/src/privacy/text.mjs";
 import { createMemoryService } from "../../core/src/service/index.mjs";
+import { buildFactStorage } from "../src/facts.mjs";
 import {
   createPostgresConflictEdgeStore, createPostgresMemoryCandidates, createPostgresMemoryReads, createPostgresMemoryStore,
   createPostgresPauseStore, createPostgresSupersessionStore, createPostgresSuppressionStore, createPostgresUnitOfWork,
@@ -86,7 +87,13 @@ async function fixture(t) {
   }
 
   const probe = target => uow.run(target.owner, { readOnly: true }, tx => suppressions.hasMarkedTextFacts(tx, target));
-  return { writeTextFact, probe, insertStored, requests, judge: memory => service.judgeRelations(scope, memory) };
+  const writeMarkedFact = async () => {
+    const fact = { ...scope, actionId: "marked-control", kind: "text", origin: "edit", mode: "exact",
+      text: { digests: [await coreDigest(prepareMemoryText(contact))], maskedSpans: 1 } };
+    return uow.run(scope.owner, { pauseLock: true }, tx => suppressions.writeFact(tx, fact, "0".repeat(64)));
+  };
+  return { pool, writeTextFact, writeMarkedFact, probe, insertStored, requests,
+    judge: memory => service.judgeRelations(scope, memory) };
 }
 
 test("the probe finds a marked forget fact only in its owner and namespace", migrationDbTest, async t => {
@@ -124,4 +131,45 @@ test("the judge sends only the unrelated candidate after a masked-only match", m
   await writeTextFact(scope, "forget", contact, true);
   assert.equal((await judge(subject)).status, "judged");
   assert.deepEqual(requests, [[{ index: 0, content: unrelated }]]);
+});
+
+test("the judge runs above the snapshot limit when the owner has no marked text facts", migrationDbTest, async t => {
+  const { pool, writeMarkedFact, probe, insertStored, judge, requests } = await fixture(t);
+  await insertStored(unrelated, 0.60);
+  const subject = await insertStored("The office moved upstairs.", 1);
+  const expectedRequest = [[{ index: 0, content: unrelated }]];
+  const smallOwnerResult = await judge(subject);
+  assert.equal(smallOwnerResult.status, "judged");
+  assert.deepEqual(requests.splice(0), expectedRequest);
+
+  const factCount = 4097;
+  const facts = await Promise.all(Array.from({ length: factCount }, async (_, i) => {
+    const digest = await coreDigest(`Unrelated workshop note ${i + 1}.`);
+    const { slot, slotHash, body } = await buildFactStorage({
+      ...scope, actionId: "unmarked-bulk", kind: "text", origin: "forget", mode: "exact", text: { digests: [digest] },
+    });
+    return { epoch: i + 1, slot, slot_hash: slotHash, body: JSON.parse(body) };
+  }));
+  const { rowCount } = await pool.query(`WITH inserted AS (
+    INSERT INTO core_suppression_facts
+      (user_id, fact_id, slot, slot_hash, incarnation, action_id, epoch, origin, kind, mode, body)
+    SELECT $1, 'unmarked-' || epoch, slot, slot_hash, repeat('0', 64), 'unmarked-bulk',
+      epoch, 'forget', 'text', 'exact', body
+    FROM jsonb_to_recordset($2::jsonb) AS f(epoch bigint, slot text, slot_hash text, body jsonb)
+    RETURNING user_id, fact_id, body #> '{text,digests,0}' AS digest
+  )
+  INSERT INTO core_fact_digests (user_id, fact_id, alg, value, pipeline, redaction_version, key_id, label)
+  SELECT user_id, fact_id, digest->>'alg', digest->>'value', digest->>'pipeline',
+    (digest->>'redactionVersion')::integer, digest->>'keyId', digest->>'pipeline' FROM inserted`,
+  [scope.owner, JSON.stringify(facts)]);
+  assert.equal(rowCount, factCount);
+  await pool.query("UPDATE core_owner_state SET fact_epoch = $2 WHERE user_id = $1", [scope.owner, factCount]);
+  assert.equal(await probe(scope), false);
+  assert.deepEqual(await judge(subject), smallOwnerResult);
+  assert.deepEqual(requests.splice(0), expectedRequest);
+
+  assert.equal((await writeMarkedFact()).created, true);
+  assert.equal(await probe(scope), true);
+  await assert.rejects(judge(subject), { code: "ineligible" });
+  assert.deepEqual(requests, []);
 });
