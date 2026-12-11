@@ -18,7 +18,7 @@ const MAX_TITLE_POINTS = 80;
 const OUTPUT_NAME_RESERVE = 64;
 const REQUEST_FRAMING_TOKENS = 32;
 
-/** @type {WeakMap<RegroupOptions['placement'], Map<string, { joined: Set<string>; deferred: Set<string>; stalled?: string }>>} */
+/** @type {WeakMap<RegroupOptions['placement'], Map<string, { joined: Set<string>; waiting: Set<string>; stalled?: string }>>} */
 const scopedOffers = new WeakMap();
 
 // Keep complete refreshes for active checks and queue excess callers outside their transactions.
@@ -310,8 +310,8 @@ export async function regroupTopics(options) {
   const scopeKey = JSON.stringify([scope.owner, scope.namespace]);
   const scopes = scopedOffers.get(placement) ?? new Map();
   scopedOffers.set(placement, scopes);
-  const offers = scopes.get(scopeKey) ?? { joined: new Set(), deferred: new Set() };
-  const pending = new Set([...offers.deferred, ...(newTopicIds ?? [])]);
+  const offers = scopes.get(scopeKey) ?? { joined: new Set(), waiting: new Set() };
+  const pending = new Set([...offers.waiting, ...(newTopicIds ?? [])]);
   const declined = new Set();
   let namesRemaining = 0;
   /** @param {TopicRegroupSnapshot} snapshot */
@@ -324,7 +324,7 @@ export async function regroupTopics(options) {
       const unparented = new Set(snapshot.topics.filter(({ parentIds }) => !parentIds.length).map(({ id }) => id));
       for (const id of offers.joined) {
         pending.delete(id);
-        offers.deferred.delete(id);
+        offers.waiting.delete(id);
         if (!unparented.has(id)) offers.joined.delete(id);
       }
     }
@@ -386,7 +386,7 @@ export async function regroupTopics(options) {
       // Consume every offer, including topics the model leaves in Other.
       for (const id of offered) {
         pending.delete(id);
-        offers.deferred.delete(id);
+        offers.waiting.delete(id);
         if (batch.mode === 'join') offers.joined.add(id);
       }
       for (const id of omitted) {
@@ -401,7 +401,7 @@ export async function regroupTopics(options) {
   } catch (error) {
     if (!isCoreError(error)) throw error;
     if (batch?.mode === 'join' && error.code === 'topic_index_moved') {
-      for (const id of pending) if (!offers.joined.has(id)) offers.deferred.add(id);
+      for (const id of pending) if (!offers.joined.has(id)) offers.waiting.add(id);
     }
     if (batch?.mode === 'full' && ['invalid_input', 'invalid_model_output', 'moc_title_conflict',
       'context_budget_exceeded'].includes(error.code)) offers.stalled = await mapKey(batch.snapshot);
