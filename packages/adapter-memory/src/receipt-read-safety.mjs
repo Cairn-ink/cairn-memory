@@ -68,7 +68,7 @@ export function receiptExcerptDenial(namespace, excerpt) {
  * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["receiptSourcesVisible"]} [rawSourcesVisible]
  */
 export function createReceiptReadSafety(ringKeys, rawSourcesVisible) {
-  /** @param {State} state @param {Scope} scope @param {StoredReceipt & { excerpt: string }} receipt
+  /** @param {State} state @param {Scope} scope @param {StoredReceipt} receipt
    * @param {Policy} policy @param {string} [key] @param {string} [admittedContent] @param {RawReadOptions} [options]
    */
   async function receiptWithheld(state, scope, receipt, policy, key, admittedContent,
@@ -78,11 +78,13 @@ export function createReceiptReadSafety(ringKeys, rawSourcesVisible) {
       const { namespace } = scope;
       if (state.receiptDenials.has(JSON.stringify([namespace, key ?? await receiptIdentityKey(receipt)])) ||
           state.receiptDenials.has(await receiptAddressKey(namespace, receipt)) ||
-          (excerpt.length >= 799 && state.receiptDenials.has(await receiptExcerptDenial(namespace, excerpt)))) return true;
+          (excerpt !== undefined && excerpt.length >= 799 &&
+            state.receiptDenials.has(await receiptExcerptDenial(namespace, excerpt)))) return true;
     }
 
-    const digests = policy.textFacts.length ? await allDigests(excerpt) : [];
-    if (policy.textFacts.length) {
+    const digests = [];
+    if (excerpt !== undefined && policy.textFacts.length) {
+      digests.push(...await allDigests(excerpt));
       for (const fingerprintKey of await ringKeys(scope.owner)) digests.push(await coreDigest(excerpt, fingerprintKey));
     }
     return policy.withholdsRaw(receipt, digests) ||

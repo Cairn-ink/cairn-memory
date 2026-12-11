@@ -147,6 +147,7 @@ const masked = [
   "retrieval.mjs:assertVisible → resolveMaskedRows",
   "retrieval.mjs:readVisibleRaw → resolveMaskedRows",
   "retrieval.mjs:readVisibleRawApplied → resolveMaskedRows",
+  "retrieval.mjs:roles → readMaskedProjection",
   "topic-card-placement.mjs:annotations → readMaskedProjection",
   "topic-card-placement.mjs:pendingCards → readMaskedProjection",
   "topics.mjs:catalog → visibility",

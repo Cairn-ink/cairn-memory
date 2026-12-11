@@ -57,7 +57,24 @@ function exceedsSentenceCap(content) {
 }
 
 /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {RawFactVerdictOptions} options */
-export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOnKeyFailure,
+export function createRawFactVerdict(scope, facts, options) {
+  return rawFactVerdict(scope, facts, options);
+}
+
+/** @param {Scope} scope @param {readonly StoredFact[]} facts
+ * @param {Pick<RawFactVerdictOptions, "hashSessionKey" | "fingerprintKeys">} options */
+export function createRetainedReceiptVerdict(scope, facts, { hashSessionKey, fingerprintKeys }) {
+  const maskedRead = createMaskedRawRead(scope, facts);
+  const verdict = rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, maskedRead });
+  return {
+    hasMaskedFacts: maskedRead !== undefined,
+    /** @param {Parameters<typeof verdict>[0]} segment */
+    async visible(segment) { return await verdict(segment) === "visible"; },
+  };
+}
+
+/** @param {Scope} scope @param {readonly StoredFact[]} facts @param {RawFactVerdictOptions} options */
+function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOnKeyFailure,
   scanFingerprints, verifyGrams, maskedRead }) {
   const { owner } = scope;
   const policy = { hashSessionKey };

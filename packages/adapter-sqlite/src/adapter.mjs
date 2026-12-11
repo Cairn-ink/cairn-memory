@@ -140,7 +140,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
           reconcileRawInventory(db, readSet, contextEpochs(db, readSet), sessionHashKey, contextDeadline(options, monotonicMs), true)));
       },
     }),
-    ...createRetrievalPorts(port, hashSessionKey, sessionHashKey, visibleRawRows, vectorCache, vectorClock, monotonicMs,
+    ...createRetrievalPorts(port, hashSessionKey, sessionHashKey, visibleRawRows, vectorCache, vectorClock, monotonicMs, receiptReadSafety,
       loadCards && ((tx, selection, refs) => visibleCardRefs(loadCards, tx, selection, refs))),
     raw: { ...raw, ...reads },
     spanLineage: createSpanLineage(port, hashSessionKey),
