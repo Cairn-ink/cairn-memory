@@ -57,6 +57,22 @@ export function rawRows(db, scope) {
   return db.prepare(`SELECT * FROM cairn_raw_messages WHERE ${rawScopeWhere}`).iterate(...scopeKey(scope));
 }
 
+/** The scope's Raw rows, newest first. Rows without a time come last, and rows with the same time keep primary-key
+ * order. No index covers the time, so SQLite sorts before the first row comes back; it sorts only the keys and then
+ * reads each row by its primary key, so the sort does not hold or spill the scope's text.
+ * @param {Connection} db @param {Scope} scope */
+export function* rawRowsNewestFirst(db, scope) {
+  const key = scopeKey(scope);
+  const byKey = db.prepare(`SELECT * FROM cairn_raw_messages
+    WHERE ${rawScopeWhere} AND client_key = ? AND session_key = ? AND message_key = ?`);
+  const newest = db.prepare(`SELECT client_key, session_key, message_key FROM cairn_raw_messages WHERE ${rawScopeWhere}
+    ORDER BY occurred_at_ms DESC, client_key, session_key, message_key`);
+  for (const { client_key, session_key, message_key } of newest.iterate(...key)) {
+    const row = byKey.get(...key, client_key, session_key, message_key);
+    if (row) yield row;
+  }
+}
+
 /** @param {Connection} db @param {Scope} scope @param {Session} session */
 export function rawWriter(db, scope, session) {
   const stmt = db.prepare(`INSERT INTO cairn_raw_messages

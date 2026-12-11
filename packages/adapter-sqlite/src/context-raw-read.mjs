@@ -5,7 +5,7 @@ import { receiptProjector } from "./inspect.mjs";
 import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS } from "./memory-rows.mjs";
 import { importTextBlocked, rawFactPolicy } from "./raw-facts.mjs";
 import { rawFenceReader } from "./raw-lineage.mjs";
-import { decodeRawRow, rawRows, rawSegment, rawSessionKey, readRawRow } from "./raw-rows.mjs";
+import { decodeRawRow, rawRowsNewestFirst, rawSegment, rawSessionKey, readRawRow } from "./raw-rows.mjs";
 import { receiptIdentityKey } from "./receipt-identity.mjs";
 import { archivedReceiptExcerpt, scopeKey, sha256 } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
@@ -410,7 +410,8 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
 
         inventory: for (const namespace of readSet.namespaces) {
           const scope = { owner: readSet.owner, namespace };
-          for (const record of rawRows(db, scope)) {
+          // Newest first: when the inventory cap or the deadline ends the scan, the rows it leaves out are the oldest.
+          for (const record of rawRowsNewestFirst(db, scope)) {
             if (stopped()) return { turns: [], coverage: "partial" };
             examined++;
             const row = decodeRawRow(record);
