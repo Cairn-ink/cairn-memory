@@ -65,8 +65,8 @@ function rawWitness(xmin, version) {
   return JSON.stringify([xmin, version]);
 }
 
-/** @param {Query} query @param {string} owner @param {readonly RawSegment[]} originals
- * @param {Awaited<ReturnType<ReturnType<typeof createRawVisibility>>>} visibility */
+/** @param {Query} query @param {string} owner @param {readonly Omit<RawSegment, "score">[]} originals
+ * @param {Pick<Awaited<ReturnType<ReturnType<typeof createRawVisibility>>>, "visible">} visibility */
 export function visiblePostgresRawCorrections(query, owner, originals, visibility) {
   const scope = { owner, namespace: null };
   return visibleRawCorrectionBatch(originals, addresses => readPostgresCorrectionHistory(query, scope, addresses), visibility.visible);

@@ -15,4 +15,4 @@ export function validateRelationVerdicts(output: unknown, evidence: {
 }): RelationVerdict[];
 
 export function judgeMemoryRelations(model: ModelPort, memory: RelationMemory, candidates: readonly RelationMemory[],
-  options: BuiltModelCallOptions): Promise<RelationVerdict[]>;
+  options: BuiltModelCallOptions, evidenceRole?: Role): Promise<RelationVerdict[]>;
