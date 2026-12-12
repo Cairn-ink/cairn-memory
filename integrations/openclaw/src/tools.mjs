@@ -1,5 +1,6 @@
 const kinds = ["fact", "preference", "decision", "instruction", "context"];
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const MAX_NOTE_CODE_POINTS = 300;
 export const isUuid = (value) => typeof value === "string" && uuid.test(value);
 const schema = (properties, required) => ({ type: "object", additionalProperties: false, properties, required });
 export const toolSchemas = [
@@ -8,8 +9,9 @@ export const toolSchemas = [
     parameters: schema({ query: { type: "string", minLength: 1, maxLength: 4000 },
       limit: { type: "integer", minimum: 1, maximum: 12, default: 6 } }, ["query"]) },
   { name: "cairn_remember_memory", label: "Remember Cairn memory",
-    description: "Save only what the user explicitly asked to remember. Previously forgotten notes cannot be saved again.",
-    parameters: schema({ content: { type: "string", minLength: 4, maxLength: 2000 },
+    description: "Save only what the user explicitly asked to remember. Previously forgotten notes cannot be saved again. " +
+      "A note is at most 300 characters. Save longer text as several notes that each make sense alone.",
+    parameters: schema({ content: { type: "string", minLength: 4 },
       kind: { type: "string", enum: kinds } }, ["content"]) },
   { name: "cairn_forget_memory", label: "Forget Cairn memory",
     description: "Forget only when asked. Use the exact memory id returned by recall.",
@@ -20,13 +22,20 @@ export function toolArguments(name, args) {
   if (!rule || !args || typeof args !== "object" || Array.isArray(args) ||
       rule.required.some((key) => !Object.hasOwn(args, key)) ||
       Object.keys(args).some((key) => !Object.hasOwn(rule.properties, key))) throw new Error("invalid_input");
+  let noteTooLong = false;
   for (const [key, value] of Object.entries(args)) {
     const p = rule.properties[key];
-    if (p.type === "string" ? typeof value !== "string" ||
-        [...value].length < (p.minLength ?? 0) || [...value].length > (p.maxLength ?? 10000) ||
-        (p.enum && !p.enum.includes(value)) || (p.format === "uuid" && !isUuid(value)) :
-      !Number.isInteger(value) || value < p.minimum || value > p.maximum) throw new Error("invalid_input");
+    if (p.type === "string") {
+      if (typeof value !== "string") throw new Error("invalid_input");
+      const length = [...value].length;
+      if (length < (p.minLength ?? 0) || (p.enum && !p.enum.includes(value)) ||
+          (p.format === "uuid" && !isUuid(value))) throw new Error("invalid_input");
+      if (name === "cairn_remember_memory" && key === "content" && length > MAX_NOTE_CODE_POINTS) {
+        noteTooLong = true;
+      } else if (length > (p.maxLength ?? 10000)) throw new Error("invalid_input");
+    } else if (!Number.isInteger(value) || value < p.minimum || value > p.maximum) throw new Error("invalid_input");
   }
+  if (noteTooLong) throw new Error("cairn_note_too_long");
   return { ...args, ...(name === "cairn_recall_memory" ? { limit: args.limit ?? 6 } : {}) };
 }
 export function formatMemories(value) {

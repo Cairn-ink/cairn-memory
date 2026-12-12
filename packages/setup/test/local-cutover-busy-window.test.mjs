@@ -58,7 +58,8 @@ test('direct reads succeed right after a daemon forget and during the warm-up th
   // a forget, so most cycles read at once; the rest cover the warm-up after it.
   const delays = [...Array(16).fill(0), 100, 250, 500, 1000, 1500, 1750, 2000];
   for (const delay of delays) {
-    const marker = 'Synthetic-forget-marker-' + randomBytes(8).toString('hex');
+    // Letters only: nine or more digits in a row are saved masked, as a phone number.
+    const marker = 'Synthetic-forget-marker-' + randomBytes(8).toString('hex').replace(/\d/gu, digit => 'ghijklmnop'[digit]);
     const saved = await daemon.call('remember_memory', { content: marker + ' is a synthetic note.' });
     assert.equal(saved.ok, true, JSON.stringify(saved));
     const read = () => direct.call('read_memory_context', { query: marker, types: ['memory'], intent: 'current' });

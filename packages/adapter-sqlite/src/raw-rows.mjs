@@ -57,17 +57,23 @@ export function rawRows(db, scope) {
   return db.prepare(`SELECT * FROM cairn_raw_messages WHERE ${rawScopeWhere}`).iterate(...scopeKey(scope));
 }
 
+/** @typedef {[number | null, string, string, string]} RawPosition */
+
 /** The scope's Raw rows, newest first. Rows without a time come last, and rows with the same time keep primary-key
  * order. No index covers the time, so SQLite sorts before the first row comes back; it sorts only the keys and then
  * reads each row by its primary key, so the sort does not hold or spill the scope's text.
- * @param {Connection} db @param {Scope} scope */
-export function* rawRowsNewestFirst(db, scope) {
+ * @param {Connection} db @param {Scope} scope @param {RawPosition} [after] */
+export function* rawRowsNewestFirst(db, scope, after) {
   const key = scopeKey(scope);
   const byKey = db.prepare(`SELECT * FROM cairn_raw_messages
     WHERE ${rawScopeWhere} AND client_key = ? AND session_key = ? AND message_key = ?`);
-  const newest = db.prepare(`SELECT client_key, session_key, message_key FROM cairn_raw_messages WHERE ${rawScopeWhere}
+  // IS treats two NULL times as a tie. Only a timed cursor can advance into the NULL group.
+  const seek = after ? `AND (occurred_at_ms < ? OR (? IS NOT NULL AND occurred_at_ms IS NULL)
+    OR (occurred_at_ms IS ? AND (client_key, session_key, message_key) > (?, ?, ?)))` : "";
+  const params = after ? [...key, after[0], after[0], ...after] : key;
+  const newest = db.prepare(`SELECT client_key, session_key, message_key FROM cairn_raw_messages WHERE ${rawScopeWhere} ${seek}
     ORDER BY occurred_at_ms DESC, client_key, session_key, message_key`);
-  for (const { client_key, session_key, message_key } of newest.iterate(...key)) {
+  for (const { client_key, session_key, message_key } of newest.iterate(...params)) {
     const row = byKey.get(...key, client_key, session_key, message_key);
     if (row) yield row;
   }
