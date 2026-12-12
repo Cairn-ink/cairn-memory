@@ -33,6 +33,36 @@ function structuredReason(content) {
     : null;
 }
 
+/** @param {import("./index.mjs").DocumentMessage} message
+ * @param {string | null} [content] The redacted message text, if already available.
+ */
+export function isExplicitSaveRequest(message, content = redactDocumentText(message.content)) {
+  return message.role === "user" && content !== null && content.length >= 200 && REMEMBER.test(content);
+}
+
+/** @param {import("./index.mjs").DocumentMessage} message
+ * @returns {import("./index.mjs").DocumentMessageClassification}
+ */
+export function classifyDocumentMessage(message) {
+  if (cleanContent(message.content) !== message.content) return { reason: null, drop: "ill_formed_text" };
+  const content = redactDocumentText(message.content);
+  if (content === null) return { reason: null };
+  if (isMarkerOnly(content)) return { reason: null, drop: "marker_only" };
+
+  const assistant = message.role === "assistant";
+  const explicit = isExplicitSaveRequest(message, content);
+  const weighted = content.length + 2 * (content.match(CJK)?.length ?? 0);
+  /** @type {import("./index.mjs").DocumentCardReason | null} */
+  let reason = null;
+  if (assistant && weighted >= 800) reason = "long_assistant";
+  else if (weighted >= 1_600) reason = "long_any";
+  else if (content.length >= 200) reason = structuredReason(content);
+  if (!reason && explicit) reason = "explicit";
+
+  // Explicit requests have priority even when length or structure supplied the reason.
+  return reason ? { reason, priority: explicit ? 0 : assistant ? 1 : 2 } : { reason: null };
+}
+
 /** @param {readonly import("./index.mjs").DocumentMessage[]} messages
  * @returns {import("./index.mjs").DocumentRoutingDecision}
  */
@@ -44,38 +74,13 @@ export function routeDocumentMessages(messages) {
   let markerOnly = 0;
 
   for (const [position, message] of messages.entries()) {
-    if (cleanContent(message.content) !== message.content) {
-      extractOnly++;
-      illFormedText++;
-      continue;
-    }
-    const content = redactDocumentText(message.content);
-    if (content === null) {
-      extractOnly++;
-      continue;
-    }
-    if (isMarkerOnly(content)) {
-      extractOnly++;
-      markerOnly++;
-      continue;
-    }
-    const assistant = message.role === "assistant";
-    const explicit = message.role === "user" && content.length >= 200 && REMEMBER.test(content);
-    const weighted = content.length + 2 * (content.match(CJK)?.length ?? 0);
-    /** @type {import("./index.mjs").DocumentCardReason | null} */
-    let reason = null;
-    if (assistant && weighted >= 800) reason = "long_assistant";
-    else if (weighted >= 1_600) reason = "long_any";
-    else if (content.length >= 200) reason = structuredReason(content);
-    if (!reason && explicit) reason = "explicit";
-
-    if (reason) {
-      // The first matching rule supplies the reason. An explicit request still gets
-      // priority when a length or structure rule also matched.
-      const priority = explicit ? 0 : assistant ? 1 : 2;
-      groups[priority].push({ position, reason });
+    const classification = classifyDocumentMessage(message);
+    if (classification.reason !== null) {
+      groups[classification.priority].push({ position, reason: classification.reason });
     } else {
       extractOnly++;
+      if (classification.drop === "ill_formed_text") illFormedText++;
+      if (classification.drop === "marker_only") markerOnly++;
     }
   }
 

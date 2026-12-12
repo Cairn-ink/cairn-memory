@@ -1,6 +1,6 @@
 import type { QuantityValidation } from '../ledger/index.mjs';
 
-export type InputMessage = Readonly<{ role: 'user' | 'assistant'; content: string }>;
+export type InputMessage = Readonly<{ role: 'user' | 'assistant'; content: string; document?: true }>;
 export type Kind = 'fact' | 'preference' | 'decision' | 'instruction' | 'context';
 export type ExtractSpec = {
   system: string;

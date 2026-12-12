@@ -15,6 +15,13 @@ export type DocumentCardReason =
   | "structured:list+table" | "structured:list+code" | "structured:table+code"
   | "structured:list+table+code";
 
+export type DocumentMessageClassification =
+  | { reason: DocumentCardReason; priority: 0 | 1 | 2 }
+  | { reason: null; drop?: "ill_formed_text" | "marker_only" };
+
+/** Classifies a message before applying the capture-wide card limit. */
+export declare function classifyDocumentMessage(message: DocumentMessage): DocumentMessageClassification;
+
 export interface DocumentRouteChoice {
   position: number;
   reason: DocumentCardReason;

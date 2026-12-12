@@ -107,7 +107,7 @@ function assertPending(f, args, roots, { text = pending, next = 'npx @cairn-ink/
   assert.ok(flat(output).includes(text), args.join(' ') + '\n' + output);
   assert.ok(output.split('\n').includes(next), args.join(' ') + '\n' + output);
   assert.match(output, /^npx @cairn-ink\/memory local-cutover --abort$/mu, args.join(' '));
-  assert.doesNotMatch(output, /purge-config|cannot be read safely/u, args.join(' '));
+  assert.doesNotMatch(output, /purge-config|cannot be read safely|memories are still on this computer/u, args.join(' '));
   const after = tree(...roots), key = row => JSON.stringify(row);
   const changed = [...new Set([...before, ...after].map(row => row[0]))]
     .filter(path => key(before.find(row => row[0] === path)) !== key(after.find(row => row[0] === path)));
@@ -190,7 +190,7 @@ test('a prepare that reaches verified while raw or daemon waits for the lock get
     const output = result.stdout + result.stderr;
     assert.equal(result.status, 2, args.join(' ') + '\n' + output);
     assert.ok(flat(output).includes(pending), args.join(' ') + '\n' + output);
-    assert.doesNotMatch(output, /purge-config|cannot be read safely/u, args.join(' ') + '\n' + output);
+    assert.doesNotMatch(output, /purge-config|cannot be read safely|memories are still on this computer/u, args.join(' ') + '\n' + output);
   }
   writeFileSync(descriptorPath, readFileSync(verifiedBytes), { mode: 0o600 });
 });

@@ -52,6 +52,7 @@ export interface StorageAdapter<Card extends StoredDocumentCardRecord = Document
   readonly fence: VisibilityFence;
   readonly snapshot: ReadSnapshot;
   readonly hydrate: HydrateItems;
+  readonly receiptRoles?: import("./host.d.ts").ReceiptRoleStore;
   readonly recent: ListRecent;
   readonly vector?: VectorCandidates; // semanticRetrieval
   readonly raw?: RawCapture & RawCandidates & RawStore & ListRawMessages; // rawArchive

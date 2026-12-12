@@ -20,6 +20,9 @@ jobs:
   shard:
     name: shard
     runs-on: ubuntu-latest
+    # A test process that never exits would otherwise hold the job until the
+    # 6-hour default. Successful shards have taken at most about 21 minutes.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # The wide gate replays an archived engine revision. A shallow checkout

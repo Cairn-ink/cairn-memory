@@ -140,6 +140,26 @@ export function createRelationStores(port, matchFacts) {
         };
       });
     },
+    async restore(tx, scope, id, expectedRevision, nowMs) {
+      return port.write(tx, scope, "conditional", () => {
+        const namespace = writeNamespace(scope);
+        validateMemoryId(id);
+        validateTime(nowMs);
+        if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new CoreError("invalid_input");
+        return (getState, markDirty) => {
+          const state = getState();
+          const row = state.rows.get(namespace)?.get(id)?.row;
+          if (!row) return { outcome: "not_found" };
+          if (row.revision !== expectedRevision) return { outcome: "conflict" };
+          if (!row.historical) return { outcome: "unchanged", revision: row.revision };
+          state.relations.get(namespace)?.supersessions.delete(id);
+          Object.assign(row, { historical: false, revision: row.revision + 1, ...writeTime(nowMs) });
+          advanceInspectEpoch(state, namespace);
+          markDirty();
+          return { outcome: "restored", revision: row.revision };
+        };
+      });
+    },
     async read(tx, scope, id) {
       return port(tx, scope, false, (state) => [...readSupersessions(state, scope, [id]).values()][0]);
     },

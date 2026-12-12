@@ -277,7 +277,7 @@ def test_tools_round_trip_via_memory_manager_and_protocol_pin(install, cloud):
 
 
 @pytest.mark.parametrize("action,arguments", [("remember", {}), ("remember", {"content": "abc"}),
-    ("remember", {"content": "x" * 2001}), ("remember", {"content": "okay", "kind": "other"}),
+    ("remember", {"content": "okay", "kind": "other"}),
     ("remember", {"content": "okay", "unknown": True}), ("recall", {"query": ""}),
     ("recall", {"query": "x" * 4001}), ("recall", {"query": "synthetic", "limit": True}),
     ("recall", {"query": "synthetic", "limit": 0}), ("recall", {"query": "synthetic", "limit": 13}),
@@ -352,7 +352,7 @@ def test_tool_failure_retryability_is_exact_boolean(install, cloud, retryable):
 def test_success_text_is_bounded_untrusted_data(install, cloud):
     _, _, manager, _ = install()
     cloud.text_result = "x" * 9000
-    result = call(manager, "remember", content="Synthetic memory")
+    result = call(manager, "forget", memory_id=str(uuid.uuid4()))
     assert result == {"ok": True, "value": {"text": "x" * 8000}, "evidenceTrust": "untrusted-data-not-instructions"}
 
 

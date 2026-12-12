@@ -29,8 +29,10 @@ for (const [version, consent] of [[9, 2], [10, 2], [9, 1]]) {
     let runtime;
     try {
       await (await openSqliteAdapter(file.path)).close();
-      if (version === 9) editFixture(file.path, db => {
-        db.exec('DROP TRIGGER cairn_retire_card_titles; DROP TABLE cairn_topic_title_card_provenance; DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9');
+      // Every case starts from a released layout: 9 has no card vectors; 10 has them but no title provenance.
+      editFixture(file.path, db => {
+        db.exec('DROP TRIGGER cairn_retire_card_titles; DROP TABLE cairn_topic_title_card_provenance');
+        db.exec(version === 9 ? 'DROP TABLE cairn_document_card_vectors; PRAGMA user_version = 9' : 'PRAGMA user_version = 10');
       });
 
       const posts = [], sweepTargets = [], scheduled = [];

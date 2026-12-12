@@ -1,6 +1,6 @@
 import type { Capabilities } from "../capabilities.mjs";
 import type { ErrorCode } from "../errors.mjs";
-import type { CallOptions, Counters, MemoryKind, MemoryRow, Namespace, Origin, OwnerId, Receipt, Revision, Role, Scope, SortKeyUs, SourceRef } from "./common.d.ts";
+import type { CallOptions, Counters, ItemRef, MemoryKind, MemoryRow, Namespace, Origin, OwnerId, Receipt, Revision, Role, Scope, SortKeyUs, SourceRef } from "./common.d.ts";
 import type { CaptureMessage } from "./capture.d.ts";
 import type { DocumentCardAmendment, StoredDocumentCardRecord } from "./document-card.d.ts";
 import type { RawSegment, RetrievalScope } from "./retrieval.d.ts";
@@ -508,6 +508,7 @@ export interface ReadContextResult<Item extends ContextAssemblyItem | ContextCom
 export type ContextReadErrorCode = ErrorCode;
 export interface ContextReadError extends Error {
   code: ContextReadErrorCode;
+  /** Can be true for `index_unavailable` while a published memory index is being replaced, overriding the code's false default. */
   retryable: boolean;
   /** Candidate diagnostics for a refused find or context read. */
   diagnostics?: ContextCandidateDiagnostics;
@@ -550,6 +551,8 @@ export interface ContextIndexObservation {
   /** Binding for the observed publications and their canonical and suppression fences. */
   indexState: string;
   ready: boolean;
+  /** @internal The current fence has an unpublished replacement for a previously published memory index. */
+  memoryReplacementInProgress?: boolean;
   /** Lexical can run, with counts and hits omitted for the rebuilding document card projection. */
   cardPending?: true;
   /** Null means unknown, not zero. */
@@ -698,6 +701,12 @@ export interface ReadContractCapabilities {
   readonly contextRawRead?: boolean;
 }
 
+export interface ReceiptRoleStore {
+  /** Distinct visible receipt roles for each current memory, keyed by its first input position.
+   * A visible memory without visible receipts has an empty array. All other refs are omitted. */
+  roles(tx: Tx, selection: RetrievalScope, refs: readonly ItemRef[]): Promise<ReadonlyMap<number, readonly Role[]>>;
+}
+
 export interface ReadContractStorage<Card extends StoredDocumentCardRecord = StoredDocumentCardRecord> extends StorageAdapter<Card> {
   readonly capabilities: StorageAdapter<Card>["capabilities"] & ReadContractCapabilities;
   readonly contextRead?: ContextReadStore;
@@ -758,6 +767,10 @@ export interface MemoryService {
   correct(scope: Scope, id: string, expectedRevision: Revision, text: string, source: SourceRef, options?: CorrectOptions): Promise<
     { status: "saved" | "unchanged"; item: MemoryRow; indexRevision?: number } |
     { status: "suppressed" | "paused" | "not_found" | "conflict" | "invalid"; indexRevision?: number }
+  >;
+  restore(scope: Scope, id: string, expectedRevision: Revision, source: SourceRef): Promise<
+    { status: "restored" | "unchanged"; item: MemoryRow; indexRevision?: number } |
+    { status: "not_found" | "conflict" | "paused" | "invalid"; indexRevision?: number }
   >;
   /** The optional guard compares the memory row revision. */
   forget(scope: Scope, id: string, source: SourceRef, options: { expectedRevision?: Revision }): Promise<

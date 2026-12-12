@@ -339,7 +339,7 @@ test('keyless setup resumes the journaled upgrade, keeps consent and refuses a f
   assert.equal(version(f.target), 9);
 
   const output = operator(f, setup);
-  assert.doesNotMatch(output, /Detach and purge/u);
+  assert.doesNotMatch(output, /Detach and purge|memories are still on this computer/u);
   assert.equal(readJSON(f.journal).phase, 'complete');
   assert.equal(existsSync(f.fence), false);
   assert.equal(version(f.target), 11);

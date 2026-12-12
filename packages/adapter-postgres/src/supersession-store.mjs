@@ -86,6 +86,31 @@ export function createPostgresSupersessionStore({ allowNonNullNamespace = false,
       });
     },
 
+    async restore(tx, scope, id, expectedRevision, nowMs) {
+      guardOwner(tx, scope, true);
+      const ns = namespaceKey(scope.namespace, allowNonNullNamespace);
+      const key = inputText(id);
+      const expected = readRevisionNumber(expectedRevision);
+      const us = writeTime(nowMs);
+      return runOperation(tx, async (query, run) => {
+        const owner = tx.owner;
+        const { rows: [restored] } = await query(`UPDATE memories
+          SET currentness = 'current', revision = revision + 1, updated_at = ${timestampUs("$5")}
+          WHERE user_id = $1 AND core_namespace IS NOT DISTINCT FROM $2 AND id = $3
+            AND revision = $4 AND currentness = 'historical' RETURNING revision`, [owner, ns, key, expected, us.toString()]);
+        if (!restored) {
+          const { rows: [row] } = await query(`SELECT revision FROM memories
+            WHERE user_id = $1 AND core_namespace IS NOT DISTINCT FROM $2 AND id = $3`, [owner, ns, key]);
+          if (!row) return { outcome: "not_found" };
+          if (row.revision !== expected) return { outcome: "conflict" };
+          return { outcome: "unchanged", revision: expected };
+        }
+        await query("DELETE FROM memory_supersessions WHERE user_id = $1 AND previous_memory_id = $2", [owner, key]);
+        await advanceIndex(query, owner, run);
+        return { outcome: "restored", revision: readRevisionNumber(restored.revision) };
+      });
+    },
+
     async read(tx, scope, id) {
       const [view] = (await readMany(tx, scope, [id])).values();
       return view;

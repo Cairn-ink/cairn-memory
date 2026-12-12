@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { Client } from '@modelcontextprotocol/client';
+import { Client, SdkError, SdkErrorCode } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 export const contextNamespace = Object.freeze({ ownerId: 'synthetic-context-owner', scope: 'personal', projectId: null });
 export const contextProviderArgs = ['--context-embedder','openai','--context-embed-model','text-embedding-3-small',
@@ -29,10 +29,26 @@ export async function contextHost(workspace, path, { entry = fileURLToPath(new U
   try { await client.connect(transport); } catch(error) { throw Error(error.message+'; server stderr: '+stderr); }
   return {client,stderr:()=>stderr};
 }
-export async function contextCall(client,name,input) {
-  const response=await client.callTool({name,arguments:input});
+export async function contextCall(client,name,input,options) {
+  const response=await client.callTool({name,arguments:input},options);
   assert.ok(Buffer.byteLength(JSON.stringify(response))<=262144);
   const {evidenceTrust,...envelope}=JSON.parse(response.content[0].text);
   assert.equal(evidenceTrust,'untrusted-data-not-instructions'); assert.equal(response.isError,!envelope.ok);
   assert.ok(Buffer.byteLength(JSON.stringify(envelope))<=65536); return envelope;
+}
+
+export async function contextCallReady(client, name, input) {
+  const signal = AbortSignal.timeout(30_000);
+  let lastResponse;
+  try {
+    do {
+      lastResponse = await contextCall(client, name, input, { signal });
+      const error = lastResponse.error;
+      const state = error?.details?.coverage?.maintenance?.state;
+      if (error?.code !== 'index_unavailable' || (state !== 'rebuilding' && state !== 'missing')) return lastResponse;
+    } while (!signal.aborted);
+  } catch (error) {
+    if (!signal.aborted || !lastResponse || !(error instanceof SdkError) || error.code !== SdkErrorCode.RequestTimeout) throw error;
+  }
+  return lastResponse;
 }

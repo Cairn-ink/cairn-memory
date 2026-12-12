@@ -30,7 +30,15 @@ function timers() {
     assert.ok(task, 'expected a scheduled step');
     tasks.delete(task);
     time = task.at;
-    await task.work();
+    // The sweep's own quiet delay is unreferenced; hold the loop open and bound the wait.
+    let limit;
+    try {
+      await Promise.race([task.work(), new Promise((_, reject) => {
+        limit = setTimeout(() => reject(new Error('scheduled step did not settle within 60 s')), 60_000);
+      })]);
+    } finally {
+      clearTimeout(limit);
+    }
     await nextTurn();
   }
   return {

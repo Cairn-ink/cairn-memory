@@ -1,5 +1,6 @@
 import { dirname, join } from 'node:path';
 import { homedir } from 'node:os';
+import { lstat, readdir } from 'node:fs/promises';
 import { codexHome } from './codex.mjs';
 import { claudeCapabilities, observedVector, readClaudeServers, registerClaude } from './local-claude.mjs';
 import { codexCapabilities, inspectLocalCodexServers, recoverCutoverCodexLock, registerCodex } from './local-codex.mjs';
@@ -8,11 +9,11 @@ import { captureTargetFor } from './local-cutover-journal.mjs';
 import { cutoverRefusal as refuse, withColdStoreLease } from './local-cutover-lease.mjs';
 import { maintenanceFor, removeActivationBackup } from './local-cutover-reclaim.mjs';
 import { beginActivation, retireLegacy } from './local-cutover-retirement.mjs';
-import { canonicalPath, parseStrictJSON, requireLocalLock, sameVector } from './local-descriptor.mjs';
+import { canonicalPath, parseStrictJSON, readDescriptor, requireLocalLock, sameVector, withLocalLock } from './local-descriptor.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 import { SetupError } from './errors.mjs';
 
-const { privateRead, privateRemove, privateWrite } = await cutoverImport('state');
+const { checkedPath, privateRead, privateRemove, privateWrite, syncDirectory } = await cutoverImport('state');
 const { captureStoreIdentity } = await cutoverImport('binding');
 const { pinColdFile } = await cutoverImport('paths');
 const { documentCardsReady, localProviderConsentFile,
@@ -55,7 +56,7 @@ export async function checkActivationClients({ root, descriptor, env, context, t
 }
 
 function providerConsentPath(root, descriptor) {
-  const cutover = descriptor.migration?.cutover;
+  const cutover = descriptor?.migration?.cutover;
   return cutover && join(maintenanceFor(root, cutover.id), localProviderConsentFile);
 }
 
@@ -116,6 +117,59 @@ export async function recordProviderConsent(root, descriptor, { write, t }, requ
 export async function purgeProviderConsent(root, descriptor) {
   requireLocalLock(root);
   if (await readProviderConsentVersion(root, descriptor)) await privateRemove(providerConsentPath(root, descriptor));
+}
+
+async function removableConsent(root, descriptor) {
+  const path = providerConsentPath(root, descriptor);
+  if (!path) return;
+  const directory = dirname(path);
+  // The consent leaf and the maintenance directory must both be private
+  // ordinary entries. In particular, never resolve a symlinked directory.
+  const maintenance = await checkedPath(directory, { directory: true, missing: true });
+  const leaf = maintenance && await checkedPath(path, { missing: true });
+  return { path, directory, leaf };
+}
+
+export async function canWithdrawProviderConsent(root, descriptor) {
+  try { return Boolean(await removableConsent(root, descriptor)); }
+  catch { return false; }
+}
+
+export async function withdrawProviderConsent(root, { env, write, t }) {
+  const absent = () => { write(t('local_provider_withdraw_absent')); return 0; };
+  try { await lstat(root); }
+  catch (error) { if (error.code === 'ENOENT') return absent(); throw error; }
+  return withLocalLock(root, async () => {
+    const descriptor = await readDescriptor(root, { allowV2: true }).catch(() => null);
+    if (!providerConsentPath(root, descriptor)) {
+      const entries = await readdir(root, { withFileTypes: true }).catch(() => {
+        throw new SetupError('local_provider_withdraw_unconfirmed', 2);
+      });
+      if (entries.some(entry => entry.name.startsWith('.cutover-') && (entry.isDirectory() || entry.isSymbolicLink()))) {
+        throw new SetupError('local_provider_withdraw_unconfirmed', 2);
+      }
+      return absent();
+    }
+    try {
+      const { path, directory, leaf } = await removableConsent(root, descriptor);
+      if (!leaf) return absent();
+      await privateRemove(path);
+      await syncDirectory(directory);
+    } catch {
+      throw new SetupError('local_provider_withdraw_failed', 2);
+    }
+    const { installedCutoverState } = await import('./local-cutover-command.mjs');
+    const cutover = await installedCutoverState(root, descriptor).catch(() => null);
+    if (cutover?.state === 'active') {
+      write(t('local_provider_withdraw_deleted'));
+      write(t('local_provider_withdraw_in_flight'));
+    } else {
+      write(t('local_provider_withdraw_pending_deleted'));
+      write(t('local_provider_withdraw_pending_engine'));
+    }
+    if (localModelKey(env, 'presence')) write(t('local_provider_withdraw_key'));
+    return 0;
+  });
 }
 
 export async function hasLegacyProviderConfiguration(root) {

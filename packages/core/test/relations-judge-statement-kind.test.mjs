@@ -13,7 +13,7 @@ const evidence = {
 };
 const transition = (overrides = {}) => ({
   replacementIndex: 0, predecessorIndex: 0, evidenceIndices: [0],
-  statementKind: "lasting_single_value", changeStated: "stated",
+  statementKind: "lasting_single_value", changeStated: "stated", predecessorRemainder: "none",
   relation: "supersedes", valueChange: "changed", adoption: "explicit", ...overrides,
 });
 const validate = (...transitions) => validateRelationVerdicts({ transitions }, evidence);
@@ -103,7 +103,7 @@ test("the model request requires eight ordered transition fields", async () => {
   const [request] = requests;
   const { properties, required, additionalProperties } = request.schema.properties.transitions.items;
   const orderedFields = [
-    "replacementIndex", "predecessorIndex", "evidenceIndices", "statementKind", "changeStated",
+    "replacementIndex", "predecessorIndex", "evidenceIndices", "statementKind", "changeStated", "predecessorRemainder",
     "relation", "valueChange", "adoption",
   ];
   assert.deepEqual(Object.keys(properties), orderedFields);

@@ -143,7 +143,9 @@ test('reattach upgrades v9 and records v2, and last-client purge keeps the backu
   assert.equal(readFileSync(consent, 'utf8'), text(2));
   assert.equal(version(target), 11);
   const { backupDirectory } = readJSON(receipt);
-  operator(f, ['uninstall', '--local', '--yes', '--purge-config']);
-  assert.equal(existsSync(consent), false);
+  const refused = operator(f, ['uninstall', '--local', '--yes', '--purge-config'], { code: 2 });
+  assert.doesNotMatch(refused, /purge/u);
+  assert.equal(readFileSync(consent, 'utf8'), text(2));
+  assert.equal(version(target), 11);
   assert.equal(version(join(backupDirectory, 'store.sqlite')), 9);
 });

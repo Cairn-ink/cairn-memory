@@ -35,4 +35,6 @@ export function createTopicStore(port: ReturnType<typeof createUnitOfWork>["port
   flags: Capabilities, newId: () => string, now: () => number, matchFacts: ReturnType<typeof createFactMatcher>,
   options: Pick<MemoryAdapterOptions, "topicRetryAfterMs" | "topicMaxAttempts">,
   cardVisible: ((...args: Parameters<CardVisibility>) => ReturnType<CardVisibility>) &
-    Partial<Pick<CardVisibility, "forScope" | "dispositionForScope">>): TopicStore & HostedTopicReads & TopicRegroupStore;
+    Partial<Pick<CardVisibility, "forScope" | "dispositionForScope">>,
+  maskedTopicSourceReader?: ReturnType<typeof import("./raw.mjs").createRawPorts>["maskedTopicSourceReader"]):
+  TopicStore & HostedTopicReads & TopicRegroupStore;

@@ -50,8 +50,9 @@ function resolveReceiptAnchor(db, scope, id, anchor) {
 
 /** @param {Connection} db @param {Scope} scope @param {Policy} policy @param {ReceiptReadSafety} receiptReadSafety
  * @template {import("./receipt-read-safety.mjs").ReceiptMaskRead | undefined} [M=undefined] @param {M} maskedRead
+ * @param {import("./masked-read.mjs").RegroupReceiptTextChecks} [regroupText]
  */
-export function receiptProjector(db, scope, policy, receiptReadSafety, maskedRead = /** @type {M} */ (undefined)) {
+export function receiptProjector(db, scope, policy, receiptReadSafety, maskedRead = /** @type {M} */ (undefined), regroupText) {
   /** @param {Record<string, SQLOutputValue>} row */
   return ({ body, legacy_receipt_key, memory_id, id, excerpt, position, time }) => withMaskRead(maskedRead, mode => {
     if (typeof excerpt !== "string" || !excerpt || excerpt.length > 800 || /[\u0000\uD800-\uDFFF]/u.test(excerpt) ||
@@ -62,7 +63,7 @@ export function receiptProjector(db, scope, policy, receiptReadSafety, maskedRea
     const source = { client, sessionId, messageId, role, occurredAtMs, excerpt };
     const legacyKey = typeof legacy_receipt_key === "string" ? legacy_receipt_key : undefined;
     if (!receiptReadSafety(db, scope, policy, source, receiptKey ?? legacyKey, legacyKey, stored, typeof memory_id === "string" ? memory_id : undefined,
-      undefined, undefined, undefined, mode)) return null;
+      undefined, undefined, undefined, mode, regroupText)) return null;
     const createdAtMs = Number(BigInt(String(time)) / 1000n);
     return { position: Number(position), receipt: { ...source, id, eventId: messageId, createdAtMs } };
   }, null);
@@ -71,7 +72,7 @@ export function receiptProjector(db, scope, policy, receiptReadSafety, maskedRea
 /** @param {Connection} db @param {Scope} scope @param {string} id @param {ReceiptProjector} project
  * @param {{ time: bigint, id: string }} [after]
  */
-function* visibleReceipts(db, scope, id, project, after) {
+export function* visibleReceipts(db, scope, id, project, after) {
   const records = db.prepare(`SELECT i.id, i.memory_id, i.excerpt, i.position, CAST(i.created_at_us AS TEXT) AS time,
       r.body, r.legacy_receipt_key
     FROM cairn_inspect_receipts i JOIN cairn_receipts r USING (owner_id, namespace_key, memory_id, ordinal)

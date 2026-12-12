@@ -890,7 +890,7 @@ test('L17 invalid options and dry-run precede invalid-descriptor recovery', asyn
   const before = await f.inventory();
   const invalid = await f.run(['setup', '--local', '--endpoint', 'https://cairn.ink']);
   assert.equal(invalid.code, 2); assert.match(invalid.display, /This option is not available/);
-  assert.doesNotMatch(invalid.display, /cannot be read safely/);
+  assert.doesNotMatch(invalid.display, /cannot be read safely|memories are still on this computer/);
   const dry = await f.run(['setup', '--local', '--dry-run']); assert.equal(dry.code, 0, dry.display);
   assert.deepEqual(await f.inventory(), before);
 });

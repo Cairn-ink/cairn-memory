@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { CoreError, receiptExcerpt } from "../../core/src/index.mjs";
+import { memoRead } from "./read-memo.mjs";
 import { forgottenSharerReceiptDenial, receiptAddressDenial, receiptExcerptDenial, receiptIdentityDenial,
   receiptIdentityKey } from "./receipt-identity.mjs";
 import { invalidInput, ownerKey, scopeKey, writeTime } from "./storage-values.mjs";
@@ -64,9 +65,11 @@ export function decodeEntry(scope, record) {
 
 /** @param {Connection} db @param {Scope} scope @param {string} id */
 export function readEntry(db, scope, id) {
-  const record = db.prepare(`SELECT ${MEMORY_COLUMNS} FROM cairn_memories WHERE ${LIVE_SCOPE} AND id = ?`)
-    .get(...scopeKey(scope), id);
-  return record && decodeEntry(scope, record);
+  const keys = [...scopeKey(scope), id];
+  return memoRead(db, readEntry, keys, () => {
+    const record = db.prepare(`SELECT ${MEMORY_COLUMNS} FROM cairn_memories WHERE ${LIVE_SCOPE} AND id = ?`).get(...keys);
+    return record && decodeEntry(scope, record);
+  });
 }
 
 /** @param {Connection} db @param {Scope} scope

@@ -6,6 +6,17 @@ The builder checks the explicit runtime inventory against an AST walk from the C
 
 Adding a core runtime module to the candidate graph requires updating `packaging/core-local-files.json`.
 
+## Lexical warm-up
+
+Storage opens on the first valid tool call. The host builds missing lexical
+projections in bounded background slices, including for keyless stores and
+namespaces that have only memories. The current mixed and memory-only
+projections run first. Foreground tool calls take priority, and background
+writes wait for the quiet period after a reply. A memory write can trigger
+another warm-up, including after the shared host checkpoints a forget.
+The lexical pass runs locally. A search may return `index_unavailable` while
+its projection is still being built.
+
 ## Generation identity
 
 `engineIdForCoreLocal` uses `core-local-v1-` followed by the full lowercase SHA-256 of the UTF-8 JSON encoding of `["core-local-v1", sortedPairs]`. Each pair contains a portable archive path and the lowercase SHA-256 of its exact bytes. Sort paths lexically in ASCII order. Include the generated `package.json` and every payload file. The detached manifest records the compressed archive's byte count and hash separately, so repacking the same payload can retain its generation identity. The release verifier should check the trusted manifest, archive and member bytes before using the ID. Keep repair suffixes on published directory names outside the base ID.

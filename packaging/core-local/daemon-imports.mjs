@@ -21,6 +21,9 @@ export const daemonImports = {
       'timers/promises': 'setTimeout' },
     process: ['stdout', 'stderr', 'exitCode'],
   },
+  'packaging/core-local/shared-storage.mjs': {
+    builtins: { perf_hooks: 'performance', timers: 'setTimeout' },
+  },
   'packaging/core-local/wal-checkpoint.mjs': {
     builtins: { 'node:sqlite': 'DatabaseSync', url: 'pathToFileURL' },
   },

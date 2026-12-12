@@ -578,6 +578,12 @@ export function createSuppressionStore(port, hashSession, markDirty, migratedRaw
         return { factId, epoch, createdAtMs, created: true };
       });
     },
+    hasMarkedTextFacts(tx, scope) {
+      return port(tx, scope?.owner, {}, db => !!db.prepare(`SELECT 1 FROM cairn_suppression_facts
+        WHERE owner_id = ? AND namespace_key = ? AND json_extract(body, '$.kind') = 'text'
+          AND json_type(body, '$.text.maskedSpans') = 'integer'
+          AND json_extract(body, '$.text.maskedSpans') > 0 LIMIT 1`).get(...scopeKey(scope)));
+    },
     snapshot(tx, scope, candidates) {
       return port(tx, scope?.owner, {}, db => {
         const { client, sessionId } = candidates;

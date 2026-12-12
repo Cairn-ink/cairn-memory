@@ -1,7 +1,10 @@
 import { createUnkeyedTextWithholding, documentCardEmbeddingPayload, documentCardVisible } from "@cairn-ink/core/routing";
 import { exactReceiptTurn } from "./context-raw-read.mjs";
 import { receiptProjector } from "./inspect.mjs";
-import { collectMaskedReads, createMaskReaders, hasOwnerMaskedFacts, maskedOutcome, maskedTextReader, sourceDisposition } from "./masked-read.mjs";
+import {
+  cachedMaskVerdict, collectMaskedReads, createMaskReaders, createReceiptMaskKey, hasOwnerMaskedFacts, maskDigest, maskedOutcome,
+  maskedTextReader, sourceDisposition,
+} from "./masked-read.mjs";
 import { decodeJson, readEntry, readReceipts } from "./memory-rows.mjs";
 import { exactScope } from "./placement-visibility.mjs";
 import { importTextBlocked, rawFactPolicy } from "./raw-facts.mjs";
@@ -20,10 +23,13 @@ import { memoryCorrectionEvidence, readFacts, scopedSuppression } from "./suppre
 /** @import { MigratedRawPolicy } from "./migrate/raw-privacy.mjs" */
 /** @import { MigratedCaptureControls } from "./migrate/capture-controls.mjs" */
 /** @import { PlacementVisibility } from "./placement-visibility.mjs" */
+/** @import { RegroupMaskCache } from "./masked-read.mjs" */
+/** @typedef {DocumentCardVisibilityInput & { regroupMaskContext?: string }} CardEvidence */
 /** @import { MaskCheck } from "./masked-read.mjs" */
 /** @import { ReceiptMaskRead } from "./receipt-read-safety.mjs" */
 /** @import { RawRow } from "./raw-rows.mjs" */
 /** @import { StoredReceipt } from "./receipt-identity.mjs" */
+/** @import { Policy } from "./receipt-read-safety.mjs" */
 /** @typedef {ReturnType<typeof import("./receipt-read-safety.mjs").createReceiptReadSafety>} ReceiptReadSafety */
 
 /** @param {DocumentCardSourceMessage} source */
@@ -73,16 +79,18 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
     return readRawRow(db, scope, migratedRaw?.storageSession(db, scope, source) ?? source, source.messageId);
   }
 
-  /** @param {Connection} db @param {Scope} scope @param {boolean} originalOnly */
-  function sources(db, scope, originalOnly) {
+  /** @param {Connection} db @param {Scope} scope @param {boolean} originalOnly @param {RegroupMaskCache} [cache] */
+  function sources(db, scope, originalOnly, cache) {
     const policy = scopedSuppression(db, scope, hashSession);
-    const visibleMemory = memoryVisibility(db, scope, policy);
-    const visibleCitation = memoryVisibility(db, scope, policy, { allowCorrectedReceipts: true });
+    const regroupText = cache?.receiptText;
+    const visibleMemory = memoryVisibility(db, scope, policy, { regroupText });
+    const visibleCitation = memoryVisibility(db, scope, policy, { allowCorrectedReceipts: true, regroupText });
     const readers = originalOnly ? undefined : createMaskReaders();
+    const keyFor = cache && createReceiptMaskKey();
 
     /** @param {string} id @param {typeof visibleMemory} visible @param {MaskCheck[]} checks */
     function readMemory(id, visible, checks) {
-      return visible(id, readers ? collectMaskedReads(checks, readers) : false);
+      return visible(id, readers ? collectMaskedReads(checks, readers, cache, keyFor) : false);
     }
     /** @type {Map<string, {row: ReturnType<typeof visibleMemory>, checks: MaskCheck[]}>} */
     const memories = new Map();
@@ -109,31 +117,46 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
     /** @type {Map<string, {hidden: boolean | null, checks: MaskCheck[]}>} */
     const verdicts = new Map();
 
+    /** @param {DocumentCardSourceMessage} source */
+    function sourceKey({ client, sessionId, messageId }) {
+      return JSON.stringify([client, sessionId, messageId]);
+    }
+
+    /** @param {Scope} target @param {Policy} facts
+     * @param {DocumentCardSourceMessage} source @param {RawRow} [row]
+     */
+    function markersWithhold(target, facts, source, row) {
+      if (facts.legacy.has(cardSourceConflictKey(source))) return true;
+      // A migrated card can cite a logical address while Raw is stored under an alias.
+      if (row && (row.client !== source.client || row.sessionId !== source.sessionId) &&
+          facts.legacy.has(cardSourceConflictKey({
+            client: row.client, sessionId: row.sessionId, messageId: source.messageId,
+          }))) return true;
+      return facts.legacy.has(cardReceiptWithdrawalKey(source)) &&
+        (!row || receipts.get(...scopeKey(target), sourceKey(source), 1) === undefined);
+    }
+
     /** @param {DocumentCardSourceMessage} source @param {RawRow | undefined} row @param {MaskCheck[]} checks */
     function compute(source, row, checks) {
       /** @type {ReceiptMaskRead} */
-      const maskedRead = readers ? collectMaskedReads(checks, readers) : false;
-      const project = receiptProjector(db, scope, policy, receiptReadSafety, maskedRead);
+      const maskedRead = readers ? collectMaskedReads(checks, readers, cache, keyFor) : false;
+      const project = receiptProjector(db, scope, policy, receiptReadSafety, maskedRead, regroupText);
       const sessionHash = hashSession(scope, source.client, source.sessionId);
-      /** @param {DocumentCardSourceMessage} address */
-      const withheldAddress = address => policy.withholdsForgottenSource(address) ||
-        policy.legacy.has(cardSourceConflictKey(address));
-      if (withheldAddress(source) || (row && withheldAddress({
+      if (policy.withholdsForgottenSource(source) || (row && policy.withholdsForgottenSource({
         client: row.client, sessionId: row.sessionId, messageId: source.messageId,
-      })) || hasRawFence(db, scope, sessionHash) ||
+      })) || markersWithhold(scope, policy, source, row) || hasRawFence(db, scope, sessionHash) ||
           controls?.rawReadable(scope) === false ||
           migratedRaw?.blocksSpan(db, scope, source, source.messageId) ||
           migratedRaw?.reservesMessage(db, scope, source, source.messageId)) return true;
       const address = { ...source, role: row?.message.role ?? /** @type {const} */ ("user"),
         occurredAtMs: row?.message.occurredAtMs ?? null };
       // Card text comes from its source turn, so a forgotten source withholds it through every lineage root.
-      const addressVisible = receiptReadSafety.cardSourceVisible(db, scope, policy, address, maskedRead);
+      const addressVisible = receiptReadSafety.cardSourceVisible(db, scope, policy, address, markersWithhold,
+        maskedRead, regroupText);
       if (!addressVisible) return true;
-      const withdrawn = policy.legacy.has(cardReceiptWithdrawalKey(source));
-      if (!row) return withdrawn ? true : null;
-      const sourceKey = JSON.stringify([source.client, source.sessionId, source.messageId]);
+      if (!row) return null;
       let count = 0;
-      for (const record of receipts.iterate(...scopeKey(scope), sourceKey, maxLinks + 1)) {
+      for (const record of receipts.iterate(...scopeKey(scope), sourceKey(source), maxLinks + 1)) {
         if (++count > maxLinks) return true;
         const memoryId = String(record.memory_id), current = checkedMemory(memoryId, false, checks);
         if (!current || current.historical) return true;
@@ -144,7 +167,7 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
           const stored = /** @type {StoredReceipt} */ (decodeJson(record.body));
           const legacy = typeof record.legacy_receipt_key === "string" ? record.legacy_receipt_key : undefined;
           if (!receiptReadSafety(db, scope, policy, stored, stored.receiptKey ?? legacy, legacy,
-            stored, memoryId, undefined, undefined, undefined, maskedRead)) return true;
+            stored, memoryId, undefined, undefined, undefined, maskedRead, regroupText)) return true;
           receipt = stored;
         } else {
           receipt = project(record)?.receipt;
@@ -152,12 +175,12 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
         if (!receipt || receipt.client !== source.client || receipt.sessionId !== source.sessionId ||
             receipt.messageId !== source.messageId || !exactReceiptTurn(db, scope, memoryId, receipt, row)) return true;
       }
-      return count === 0 && withdrawn;
+      return false;
     }
 
     /** @param {DocumentCardSourceMessage} source @param {MaskCheck[]} [checks] */
     function withheld(source, checks) {
-      const key = JSON.stringify([source.client, source.sessionId, source.messageId]);
+      const key = sourceKey(source);
       let verdict = verdicts.get(key);
       if (!verdict) {
         /** @type {MaskCheck[]} */
@@ -203,8 +226,9 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
   }
 
   return {
-    fileableBatch() {
-      const check = dispositionBatch();
+    /** @param {RegroupMaskCache} [cache] */
+    fileableBatch(cache) {
+      const check = dispositionBatch(cache);
       /** @type {(...args: Parameters<typeof check>) => Promise<boolean>} */
       const visible = async (...args) => (await check(...args)) === "visible";
       return visible;
@@ -245,13 +269,14 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
         });
       return cardCheck(originalOnly, true, sourceWithheld);
     },
-    /** @param {Connection} db @param {Scope} scope @param {boolean} [originalOnly] */
-    inputReader(db, scope, originalOnly = false) {
-      const { policy, withheld, memoryState } = sources(db, scope, originalOnly);
+    /** @param {Connection} db @param {Scope} scope @param {boolean} [originalOnly] @param {RegroupMaskCache} [cache] */
+    inputReader(db, scope, originalOnly = false, cache) {
+      const { policy, withheld, memoryState } = sources(db, scope, originalOnly, cache);
       const facts = textFacts(policy.facts);
       const maskedTextKeys = !originalOnly && facts.some(({ text }) => text.maskedSpans !== undefined)
         ? async () => ({ fingerprintKey: null }) : undefined;
-      /** @param {CardWrite} card */
+      const regroupMaskContext = cache && maskedTextKeys ? maskDigest([scope.namespace, policy.facts]) : undefined;
+      /** @param {CardWrite} card @returns {CardEvidence | null} */
       return card => {
         /** @type {MaskCheck[]} */
         const checks = [];
@@ -265,7 +290,7 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
         if (!sourceWithheld && raw.includes(null)) return null;
         const memoryStates = new Map(card.sourceMemories.map(link => [link.id, memoryState(link, checks)]));
         return { ...input(scope, card, memoryStates, facts, sourceWithheld),
-          ...(maskedTextKeys && { maskedTextKeys }), ...(!sourceWithheld && checks.length && { sourceDisposition: sourceDisposition(checks) }) };
+          ...(regroupMaskContext && { regroupMaskContext }), ...(maskedTextKeys && { maskedTextKeys }), ...(!sourceWithheld && checks.length && { sourceDisposition: sourceDisposition(checks) }) };
       };
     },
 
@@ -297,8 +322,13 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
 
       // Draft amendments can precede the archive. Presentation further requires
       // a qualified whole user turn and an exact quote in the Context Read layer.
+      const amendmentText = maskedTextReader(scope, policy.facts, true);
       /** @param {DocumentCardAmendment} amendment @param {MaskCheck[]} checks */
-      const amendmentVisible = (amendment, checks) => withheld(amendment.sourceMessage, checks) !== true;
+      function amendmentVisible({ sourceMessage, sentence, quote }, checks) {
+        if (withheld(sourceMessage, checks) === true) return false;
+        if (amendmentText) checks.push(() => amendmentText(sentence), () => amendmentText(quote));
+        return true;
+      }
       return {
         masked,
         card: cardCheck(false, false, cardVisible, masked),
@@ -406,22 +436,36 @@ export async function visibleCardRefs(load, tx, selection, refs) {
   return visible;
 }
 
-function dispositionBatch() {
+/** @param {RegroupMaskCache} [cache] */
+function dispositionBatch(cache) {
   /** @type {ReturnType<typeof documentCardVisible.forRequest> | undefined} */
   let check;
-  /** @param {DocumentCardVisibilityInput | null} input @param {CardWrite} card */
+  /** @type {ReturnType<typeof documentCardVisible.maskedForRequest> | undefined} */
+  let checkText;
+  /** @param {CardEvidence | null} input @param {CardWrite} card */
   return async (input, card) => {
     if (!input || card.stale.length > 0 || !card.sourceMemories.every(({ id, revision }) => {
       const memory = input.memoryStates.get(id);
       return memory?.status === "visible" && memory.revision === revision;
     })) return null;
     // Each batch uses evidence from a single scoped input reader.
-    check ??= documentCardVisible.forRequest(input);
+    const context = input.regroupMaskContext;
+    check ??= documentCardVisible.forRequest(context ? { ...input, maskedTextKeys: undefined } : input);
     const verdict = await check(input);
     if (verdict.visible && (card.origin === "manual" || card.origin === "import") &&
         typeof input.sourceDisposition === "function") {
       const disposition = await input.sourceDisposition();
       if (disposition) return disposition;
+    }
+    if (verdict.visible && cache && context) {
+      const { id, title, body } = card;
+      const outcome = await cachedMaskVerdict(cache, input.requestedScope.owner,
+        maskDigest(["card", context, id, maskDigest([title, body])]), async () => {
+          checkText ??= documentCardVisible.maskedForRequest(input);
+          const result = await checkText(input.card);
+          return result === "masked-only" ? "masked" : result ?? "clear";
+        });
+      if (outcome !== "clear") return outcome === "masked" ? "masked-only" : outcome;
     }
     return verdict.disposition ?? (verdict.visible ? "visible" : "original-hidden");
   };

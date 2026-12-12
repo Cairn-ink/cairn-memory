@@ -1,5 +1,4 @@
 import { hasMaskEvidence, matchingAnchorSkips } from "./mask-evidence.mjs";
-import { lookupMaskSpellings } from "./mask-spelling-memo.mjs";
 import { redactCore, redactHostedCurrent, redactV1 } from "./redact.mjs";
 import { StreamingSha256 } from "./streaming-sha256.mjs";
 import { cleanContent, KEYLESS_MASK_WORK_UNITS, maskedComparisonTexts, normalizeForHash } from "./text.mjs";
@@ -158,13 +157,12 @@ export function prepareMaskedShaRead(scope, facts, { fingerprintKey, plan, allOr
     // The compiled matchers and the plan refer to the same read snapshot.
     const filtered = planned && scopedPassageMatcher(scope,
       marked.filter(({ index }) => !planned.skips(index)).map(({ fact }) => fact), options);
-    return (texts, memo) => {
+    return texts => {
       try {
         const inputs = typeof texts === "string" ? [texts] : planned ? texts.slice() : texts;
         const compare = planned?.covers(inputs) ? filtered : match;
         if (compare) for (const raw of inputs) {
-          const cached = lookupMaskSpellings(raw, workLimit, memo);
-          const variants = cached === undefined ? maskedComparisonTexts(raw, undefined, workLimit) : cached;
+          const variants = maskedComparisonTexts(raw, undefined, workLimit);
           if (!variants) return "unavailable";
           if (variants.some(compare)) return "masked";
         }

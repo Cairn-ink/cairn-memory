@@ -1,4 +1,5 @@
 import { decodeJson } from "./memory-rows.mjs";
+import { memoRead } from "./read-memo.mjs";
 import { invalidInput, scopeKey } from "./storage-values.mjs";
 
 /** @import { CaptureKey, CaptureMessage, RawSegment, Scope } from "@cairn-ink/core/ports" */
@@ -44,9 +45,11 @@ export function decodeRawRow(row) {
 
 /** @param {Connection} db @param {Scope} scope @param {Session} session @param {string} id */
 export function readRawRow(db, scope, session, id) {
-  const row = db.prepare(`SELECT * FROM cairn_raw_messages WHERE ${rawSessionWhere} AND message_key = ?`)
-    .get(...rawSessionKey(scope, session), JSON.stringify(id));
-  return row && decodeRawRow(row);
+  const keys = [...rawSessionKey(scope, session), JSON.stringify(id)];
+  return memoRead(db, readRawRow, keys, () => {
+    const row = db.prepare(`SELECT * FROM cairn_raw_messages WHERE ${rawSessionWhere} AND message_key = ?`).get(...keys);
+    return row && decodeRawRow(row);
+  });
 }
 
 /** @param {Connection} db @param {Scope} scope */

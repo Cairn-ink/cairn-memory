@@ -124,7 +124,7 @@ process.exitCode = await main(process.argv.slice(2), {
   const result = launch(f, runner, [...setup, '--client', 'claude', '--lang', 'en'],
     { env: { OPENAI_API_KEY: providerFixture }, preload: provider.preload });
   const output = result.stdout + result.stderr;
-  assert.doesNotMatch(output, /Detach and purge/u);
+  assert.doesNotMatch(output, /Detach and purge|memories are still on this computer/u);
   assert.equal(result.status, 0, output);
   assert.equal(result.stdout.split('\n').filter(line => line === 'AGREEMENT QUESTION').length, 1);
   assert.equal(readJSON(descriptorPath).migration.targetEngineId, expectedEngine);

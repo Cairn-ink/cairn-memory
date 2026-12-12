@@ -13,7 +13,7 @@ export function processStart(pid) {
     const source = readFileSync(`/proc/${pid}/stat`, 'utf8');
     const fields = source.slice(source.lastIndexOf(')') + 2).trim().split(/\s+/);
     if (!/^\d+$/.test(fields[19] ?? '')) throw refuse('daemon_liveness');
-    // Zombies have completed all work and cannot retain SQLite handles.
+    // Live threads can still hold the listening socket after the main thread becomes a zombie.
     return { start: fields[19], zombie: fields[0] === 'Z' };
   } catch (error) { if (error.code === 'ENOENT' || error.code === 'ESRCH') return null; throw refuse('daemon_liveness'); }
 }

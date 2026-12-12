@@ -1,14 +1,16 @@
 import { CoreError } from "../../core/src/index.mjs";
+import { createCaptureProofs } from "./capture-source.mjs";
 import { copyReadScope, copyRefs, guardOwner, invalid, namespaceKey, pgText } from "./memory-input.mjs";
 import { MEMORY_COLUMNS, memorySourceDenied, readEntry, readReceipts, timestampUs } from "./memory-rows.mjs";
 import { readVisibility, visibilityFactReader } from "./memory-visibility.mjs";
 import { createRawAppliedRefReader, createRawRefReader } from "./raw-read.mjs";
 import { decode, encode, readStateToken, validateToken } from "./read-snapshot.mjs";
+import { retainedReceiptVisible } from "./receipt-source.mjs";
 import { MEMORY_FILTER, memoryScopeParams } from "./retrieval-scope.mjs";
 import { readSupersessionViews } from "./supersession-store.mjs";
 import { runOperation } from "./uow.mjs";
 
-/** @import { HydrateItems, ListRecent, ReadSnapshot, Receipt, Tx, VisibilityFence } from "../../core/src/ports/index.d.ts" */
+/** @import { HydrateItems, ListRecent, ReadSnapshot, Receipt, ReceiptRoleStore, Tx, VisibilityFence } from "../../core/src/ports/index.d.ts" */
 /** @import { FactMatchPolicy } from "../../core/src/index.mjs" */
 /** @import { Query } from "./memory-rows.mjs" */
 /** @import { VisibilityFactReader, VisibilityFactsCache } from "./memory-visibility.mjs" */
@@ -100,9 +102,11 @@ function sourceDates(receipts) {
 
 /** @param {Pick<FactMatchPolicy, "hashSessionKey"> & {allowNonNullNamespace?: boolean} |
  *   (import("./raw-visibility.mjs").RawReadOptions & {allowNonNullNamespace?: boolean})} [options]
- * @returns {{ recent: ListRecent, snapshot: ReadSnapshot, hydrate: HydrateItems, fence: VisibilityFence }} */
+ * @returns {{ recent: ListRecent, snapshot: ReadSnapshot, hydrate: HydrateItems, fence: VisibilityFence, receiptRoles: ReceiptRoleStore }} */
 export function createPostgresMemoryReads(options = {}) {
   const visibleRawRows = "lineageSecret" in options ? createRawRefReader(options) : undefined;
+  const receiptProofs = "lineageSecret" in options ? createCaptureProofs(options.lineageSecret) : undefined;
+  const fingerprintKeys = "lineageSecret" in options ? options.fingerprintKeys : undefined;
   const visibleAppliedRows = "lineageSecret" in options ? createRawAppliedRefReader(options) : undefined;
   // Raw delivery accepts mixed scopes and returns only personal raw refs.
   const { hashSessionKey, allowNonNullNamespace = visibleRawRows !== undefined } = options;
@@ -164,6 +168,37 @@ export function createPostgresMemoryReads(options = {}) {
         const selection = copyReadScope(tx.owner, scope, allowNonNullNamespace);
         validateToken(token, allowNonNullNamespace);
         if (await runOperation(tx, (query, run) => readStateToken(query, selection, run)) !== token) throw new CoreError("cursor_stale");
+      },
+    },
+    receiptRoles: {
+      async roles(tx, scope, refs) {
+        guardOwner(tx, scope);
+        const selection = copyReadScope(tx.owner, scope, allowNonNullNamespace);
+        const references = copyRefs(refs);
+        const positions = new Map(references.map(({ ref }, position) => [ref, position]));
+        return runOperation(tx, async (query, run) => {
+          const readFact = visibilityFactReader(tx, run);
+          const rows = await visibleRefs(query, selection, references, false, hashSessionKey, undefined, readFact);
+          const receipts = await readReceipts(query, tx.owner, [...new Set(rows.map(({ memory }) => memory.id))], undefined, true);
+          const seen = new Set();
+          /** @type {Map<number, Receipt["role"][]>} */
+          const result = new Map();
+          for (const { ref, memory } of rows) {
+            const position = positions.get(ref);
+            if (position === undefined || seen.has(memory.id)) continue;
+            seen.add(memory.id);
+            const roles = new Set();
+            for (const receipt of receipts.get(memory.id) ?? []) {
+              if (!roles.has(receipt.role) &&
+                  await retainedReceiptVisible(query, memory.scope, receipt, receiptProofs, hashSessionKey, readFact, fingerprintKeys)) {
+                roles.add(receipt.role);
+              }
+              if (roles.size === 2) break;
+            }
+            result.set(position, [...roles]);
+          }
+          return result;
+        });
       },
     },
     hydrate: {

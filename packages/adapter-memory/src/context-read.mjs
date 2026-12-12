@@ -104,11 +104,12 @@ function projectionKey(readSet, { types, intent }) {
  * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>} [archive]
  * @param {DocumentCardStore<StoredDocumentCardRecord>} [documentCards]
  * @param {ReturnType<typeof import("./context-raw-read.mjs").createContextRawEvidence>} [enrichEvidence]
+ * @param {ReceiptReadSafety} [receiptReadSafety]
  * @returns {ContextReadStore} */
 export function createContextReadStore({ port, uow, enableContextEpochs, readTokenIdentity, identityForFind }, matchFacts, ringKeys,
-  readWithholding, archive, documentCards, enrichEvidence) {
+  readWithholding, archive, documentCards, enrichEvidence,
+  receiptReadSafety = createReceiptReadSafety(ringKeys, archive?.receiptSourcesVisible).receiptReadSafety) {
   enableContextEpochs();
-  const { receiptReadSafety } = createReceiptReadSafety(ringKeys, archive?.receiptSourcesVisible);
   const loadCardInputs = documentCards?.visibilityInputs?.bind(documentCards);
   /** @param {ContextReadSelection} selection */
   const readsCards = ({ types }) => !!loadCardInputs && types.includes("card");

@@ -36,6 +36,7 @@ export { PROVEN_FORK_CASES } from "./proven-fork-cases.mjs";
 export { relationCases as RELATION_CASES } from "./relation-cases.mjs";
 export { relationHintCases as RELATION_HINT_CASES } from "./relation-hint-cases.mjs";
 export { RELATION_NEAR_TARGET_CASES } from "./relation-near-target-cases.mjs";
+export { RELATION_RESTORE_CASES } from "./relation-restore-cases.mjs";
 export { relationJudgeCases as RELATION_JUDGE_CASES } from "./relation-judge-cases.mjs";
 export const TOPIC_CARD_CASES = [...topicCardCases, ...TOPIC_CARD_CREATION_CASES];
 export { DOCUMENT_CARD_AMENDMENT_CASES } from "./document-card-amendment-cases.mjs";
@@ -51,6 +52,7 @@ export { CAPTURE_DOCUMENT_FORGET_CASES } from "./capture-document-forget-cases.m
 export { TOPICS_FOR_CARDS_CASES } from "./topics-for-cards-cases.mjs";
 export { DELIVERY_VISIBILITY_CASES } from "./delivery-visibility-cases.mjs";
 export { RECEIPT_WITHHELD_CASES } from "./receipt-withheld-cases.mjs";
+export { RECEIPT_ROLE_CASES } from "./receipt-role-cases.mjs";
 export { DURABLE_DELETE_CASES } from "./durable-delete-cases.mjs";
 export { COMMITTED_INDEX_CASES } from "./committed-index-cases.mjs";
 export { PROCEDURAL_TAG_CASES, RECEIPT_ID_CASES } from "./procedural-tag-cases.mjs";

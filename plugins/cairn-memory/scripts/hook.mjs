@@ -463,7 +463,8 @@ async function writeLocalActiveStartBoundary(path, state, guard) {
     const control = await readControlState(dataDir);
     if (!control.valid || control.paused) return;
     checkStartBoundary();
-    await writeStartBoundary(path, state(control), guard);
+    const next = await state(control);
+    if (next) await writeStartBoundary(path, next, guard);
   }, { tryOnly: true });
 }
 
@@ -512,13 +513,24 @@ async function startCapture(hookInput) {
       }));
       return;
     }
-    const tail = size === 0 ? Buffer.alloc(0) : await readSlice(event.transcript_path, size - 1, size);
     checkStartBoundary();
-    // Existing transcripts retain their local-only birth authority.
-    await writeLocalActiveStartBoundary(statePath, ({ generation }) => ({
-      offset: size, generation, discardUntilNewline: size > 0 && tail[0] !== 0x0a,
-      ...markers, startOffset: size, startedAt: observedAt,
-    }));
+    // Existing transcripts retain their local-only birth authority. Measure EOF
+    // under the control lock, after reading the generation: any later rotation
+    // needs this lock, so text appended before it is behind the cursor and text
+    // appended after it finds the cursor stale.
+    await writeLocalActiveStartBoundary(statePath, async ({ generation }) => {
+      const size = await stat(event.transcript_path).then(info => info.size, error => {
+        if (error.code === "ENOENT") return undefined;
+        throw error;
+      });
+      if (size === undefined) return;
+      const tail = size === 0 ? Buffer.alloc(0) : await readSlice(event.transcript_path, size - 1, size);
+      checkStartBoundary();
+      return {
+        offset: size, generation, discardUntilNewline: size > 0 && tail[0] !== 0x0a,
+        ...markers, startOffset: size, startedAt: observedAt,
+      };
+    });
   }, { tryOnly: true });
 }
 

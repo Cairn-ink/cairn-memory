@@ -9,5 +9,6 @@
   "packaging/core-local/daemon-worker.mjs",
   "packaging/core-local/provider-status.mjs",
   "packaging/core-local/raw-cli.mjs",
+  "packaging/core-local/shared-storage.mjs",
   "packaging/core-local/wal-checkpoint.mjs"
 ]

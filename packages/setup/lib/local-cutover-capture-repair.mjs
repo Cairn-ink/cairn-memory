@@ -4,7 +4,7 @@ import { reconcileActiveCapture } from './local-cutover-detach.mjs';
 import { activeCodexQualification, captureSettings, captureSkippedOverLimitRecords, clientConfigDirectory, disableCapturePreference, showCapture } from './local-capture.mjs';
 
 export async function repairActiveCapture(root, maintenance, descriptor, engineId, repairing, selected,
-  { noCapture, reattach = false }, context) {
+  { noCapture, reattach = false }, context, previousCapture = {}) {
   const settings = await captureSettings(root);
   const executable = join(dirname(executableFor(root, engineId)), 'capture-cli.mjs');
   const outcomes = [];
@@ -18,7 +18,7 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
     let outcome;
     try {
       outcome = await reconcileActiveCapture(root, maintenance, descriptor, client, {
-        enabled, nativePath, desired: { executable, node: process.execPath },
+        enabled, nativePath, desired: { executable, node: process.execPath }, previous: previousCapture[client],
       });
     } catch (error) {
       if (!report || disabled) throw error;

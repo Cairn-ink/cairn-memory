@@ -118,6 +118,18 @@ capture, project scope and configuration checks, see the
 [full evidence and limitations](limitations.md) cover extraction failures,
 long-history retrieval and the boundaries of individual client tests.
 
+In the installed local runtime, the first valid tool call opens the store and
+starts background word-index maintenance. Hosts without a provider key or with
+version-1 model consent warm the word index only. Hosts with current model
+consent run card-vector maintenance in namespaces that have stored cards. The
+scheduled sweep can discover a first card written by another process.
+Foreground calls cancel background authorization waits and let any admitted
+SQLite work finish.
+
+After acknowledging a forget, the daemon can reopen the store for background
+maintenance. Once daemon shutdown begins, pending reopen retries stop before
+the next storage open attempt.
+
 ## Local privacy and control
 
 - Memory, receipts and organization persist in your selected SQLite database.

@@ -12,6 +12,7 @@ import { JUDGE_MEMORY_RELATIONS_PROMPT } from "./generated/prompt.mjs";
 
 const statementKinds = ["lasting_single_value", "dated_record", "collection_member", "added_detail", "other"];
 const changeStates = ["stated", "not_stated"];
+const predecessorRemainders = ["none", "other_content_holds"];
 const relations = ["supersedes", "contradicts", "reaffirms", "historical_context", "compatible", "unresolved"];
 const valueChanges = ["changed", "unchanged", "unknown"];
 const adoptions = ["explicit", "not_adopted", "uncertain"];
@@ -36,11 +37,13 @@ export function validateRelationVerdicts(output, { candidateCount, sourceIndices
     /** @type {RelationVerdict[]} */
     const verdicts = [];
     for (const transition of validateDenseArray(transitions, 0, RELATION_LIMIT)) {
-      const { replacementIndex, predecessorIndex, evidenceIndices, statementKind, changeStated, relation, valueChange, adoption } =
+      const { replacementIndex, predecessorIndex, evidenceIndices, statementKind, changeStated,
+        predecessorRemainder, relation, valueChange, adoption } =
         validateObject(transition, ["replacementIndex", "predecessorIndex", "evidenceIndices",
-          "statementKind", "changeStated", "relation", "valueChange", "adoption"]);
+          "statementKind", "changeStated", "predecessorRemainder", "relation", "valueChange", "adoption"]);
       if (typeof statementKind !== "string" || !statementKinds.includes(statementKind) ||
           typeof changeStated !== "string" || !changeStates.includes(changeStated) ||
+          typeof predecessorRemainder !== "string" || !predecessorRemainders.includes(predecessorRemainder) ||
           typeof relation !== "string" || !relations.includes(relation) ||
           typeof valueChange !== "string" || !valueChanges.includes(valueChange) ||
           typeof adoption !== "string" || !adoptions.includes(adoption) ||
@@ -59,7 +62,8 @@ export function validateRelationVerdicts(output, { candidateCount, sourceIndices
         throw new CoreError("invalid_model_output");
       }
       if (statementKind === "lasting_single_value" &&
-          (relation === "contradicts" || (relation === "supersedes" && changeStated === "stated"))) {
+          (relation === "contradicts" ||
+            (relation === "supersedes" && changeStated === "stated" && predecessorRemainder === "none"))) {
         verdicts.push({ predecessorIndex, relation });
       }
     }
@@ -70,13 +74,13 @@ export function validateRelationVerdicts(output, { candidateCount, sourceIndices
 }
 
 /**
- * @param {RelationMemory} memory @param {readonly RelationMemory[]} candidates
+ * @param {RelationMemory} memory @param {readonly RelationMemory[]} candidates @param {Role} evidenceRole
  * @returns {BuiltModelRequest<RelationVerdict[]>}
  */
-function buildJudgeRequest(memory, candidates) {
+function buildJudgeRequest(memory, candidates, evidenceRole) {
   const { text: content, kind } = memory;
   const sourceIndices = [0];
-  const messages = [{ index: 0, role: /** @type {const} */ ("user"), content }];
+  const messages = [{ index: 0, role: evidenceRole, content }];
   const input = {
     messages,
     items: [{ index: 0, content, kind, sourceIndices }],
@@ -91,6 +95,7 @@ function buildJudgeRequest(memory, candidates) {
         evidenceIndices: { type: "array", items: index(sourceIndices), minItems: 1, maxItems: sourceIndices.length },
         statementKind: { type: "string", enum: statementKinds },
         changeStated: { type: "string", enum: changeStates },
+        predecessorRemainder: { type: "string", enum: predecessorRemainders },
         relation: { type: "string", enum: relations },
         valueChange: { type: "string", enum: valueChanges },
         adoption: { type: "string", enum: adoptions },
@@ -117,10 +122,10 @@ function buildJudgeRequest(memory, candidates) {
 
 /**
  * @param {ModelPort} model @param {RelationMemory} memory @param {readonly RelationMemory[]} candidates
- * @param {BuiltModelCallOptions} options
+ * @param {BuiltModelCallOptions} options @param {Role} [evidenceRole]
  */
-export function judgeMemoryRelations(model, memory, candidates, options) {
-  return callBuiltModel(model, "reconcile", buildJudgeRequest(memory, candidates), {
+export function judgeMemoryRelations(model, memory, candidates, options, evidenceRole = "user") {
+  return callBuiltModel(model, "reconcile", buildJudgeRequest(memory, candidates, evidenceRole), {
     ...options, failureCode: "reconciliation_failed",
   });
 }

@@ -1,22 +1,70 @@
 // port is scoped to accidental misuse in first-party adapter code.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { realpathSync, statSync } from "node:fs";
+import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { types } from "node:util";
 import { CoreError } from "@cairn-ink/core";
 import { isNativeSqliteError, toSqliteError } from "./errors.mjs";
 import { assertMigrationComplete, assertServingFilename } from "./migrate/guard.mjs";
 import { sqlitePortScope } from "./port-scope.mjs";
+import { attachReadMemo } from "./read-memo.mjs";
 import { vectorCacheEpoch } from "./retrieval-snapshot.mjs";
 
 /** @import { OwnerId, Tx, UnitOfWork } from "@cairn-ink/core/ports" */
 /** @typedef {{ db: DatabaseSync, pauseLock: boolean, failure?: CoreError, transactionEnded?: boolean, executing?: boolean,
+ * memo?: import("./read-memo.mjs").ReadMemo,
  * arrivalRefusal?: (db: PortConnection) => void }} LiveRun */
 /** @typedef {ReturnType<typeof sqlitePortScope>["connection"]} PortConnection */
 
 /** @type {AsyncLocalStorage<Tx>} */
 const runContext = new AsyncLocalStorage();
+
+export const regroupReadOptions = Object.freeze({ readOnly: true });
+/** @type {WeakMap<Tx, string>} */
+const regroupReadVersions = new WeakMap();
+
+/** @param {Tx} tx */
+export function regroupReadVersion(tx) {
+  return regroupReadVersions.get(tx);
+}
+
+/** Read the storage version on the same writer connection across transactions.
+ * @param {{ prepare(sql: string): { get(): Record<string, unknown> | undefined } }} db */
+export function regroupStorageVersion(db) {
+  try {
+    const version = db.prepare("PRAGMA main.data_version").get()?.data_version;
+    const changes = db.prepare("SELECT CAST(total_changes() AS TEXT) AS changes").get()?.changes;
+    const schema = db.prepare("PRAGMA main.schema_version").get()?.schema_version;
+    if (typeof version === "number" && typeof changes === "string" && typeof schema === "number") {
+      return `${version}:${changes}:${schema}`;
+    }
+  } catch (error) {
+    if (!isNativeSqliteError(error)) throw error;
+  }
+}
+
+// Wait out one background write slice from another local process.
+const WRITE_LOCK_BACKOFF_MS = 25;
+const WRITE_LOCK_BUDGET_MS = 250;
+
+/** @param {DatabaseSync} db */
+async function beginWrite(db) {
+  const deadline = performance.now() + WRITE_LOCK_BUDGET_MS;
+  for (;;) {
+    try {
+      db.exec("BEGIN IMMEDIATE");
+      return;
+    } catch (error) {
+      const { errcode } = /** @type {{ errcode?: unknown }} */ (error ?? {});
+      const remaining = deadline - performance.now();
+      if (typeof errcode !== "number" || ![5, 6].includes(errcode & 0xff) || remaining <= 0) throw error;
+      await setTimeout(Math.min(WRITE_LOCK_BACKOFF_MS, remaining));
+    }
+  }
+}
 
 class Mutex {
   #tail = Promise.resolve();
@@ -148,8 +196,12 @@ function openUnitOfWork(filename, migration) {
   const live = new WeakMap();
   /** @type {Set<Promise<unknown>>} */
   const pending = new Set();
-  /** @type {Map<string, import("node:sqlite").StatementSync>} */
-  const warmStatements = new Map();
+  /** @type {import("./port-scope.mjs").ReaderStatementCache} */
+  const readerCache = { enabled: true, statements: new Map() };
+  /** @type {import("node:sqlite").StatementSync | undefined} */
+  let readSchemaVersion;
+  /** @type {number | undefined} */
+  let readerSchemaVersion;
   /** @type {Promise<void> | undefined} */
   let closing;
   let unusable = false;
@@ -171,7 +223,7 @@ function openUnitOfWork(filename, migration) {
         return Promise.reject(error);
       }
       if (closing || unusable) return Promise.reject(new CoreError("internal_error"));
-      const work = Promise.resolve().then(() => execute(owner, pauseLock, readOnly, fn));
+      const work = Promise.resolve().then(() => execute(owner, pauseLock, readOnly, fn, options === regroupReadOptions));
       pending.add(work);
       const settled = () => pending.delete(work);
       void work.then(settled, settled);
@@ -179,8 +231,9 @@ function openUnitOfWork(filename, migration) {
     },
   });
 
-  /** @template T @param {OwnerId} owner @param {boolean} pauseLock @param {boolean} readOnly @param {(tx: Tx) => Promise<T>} fn */
-  async function execute(owner, pauseLock, readOnly, fn) {
+  /** @template T @param {OwnerId} owner @param {boolean} pauseLock @param {boolean} readOnly @param {(tx: Tx) => Promise<T>} fn
+   * @param {boolean} trackRegroupRead */
+  async function execute(owner, pauseLock, readOnly, fn, trackRegroupRead) {
     const db = readOnly ? reader : writer;
     const pause = pauseLock ? pauseLocks.get(owner) ?? { lock: new Mutex(), users: 0 } : undefined;
     if (pause) {
@@ -192,17 +245,43 @@ function openUnitOfWork(filename, migration) {
     try {
       if (unusable) throw new CoreError("internal_error");
       const tx = Object.freeze({ owner, readOnly, __adapter: undefined });
-      const run = /** @type {LiveRun} */ ({ db, pauseLock });
+      const run = /** @type {LiveRun} */ ({ db, pauseLock, memo: readOnly ? new Map() : undefined });
       let callbackFailed = false;
       const protectArrival = migratedRaw && pauseLock && !readOnly;
       /** @type {bigint | null} */
       let vectorEpoch = null;
       try {
-        db.exec(readOnly ? "BEGIN" : "BEGIN IMMEDIATE");
+        // Sample before and after pinning the read transaction. A local writer
+        // with uncommitted changes cannot certify the reader's snapshot.
+        const before = trackRegroupRead && !writer.isTransaction ? regroupStorageVersion(writer) : undefined;
+        if (readOnly) db.exec("BEGIN");
+        else await beginWrite(db);
         if (!readOnly && prepareVectorChange) vectorEpoch = vectorCacheEpoch(db);
         if (protectArrival) db.exec("SAVEPOINT capture_arrival");
-        // A deferred BEGIN alone does not establish a SQLite read snapshot.
-        if (readOnly) db.prepare("SELECT rootpage FROM main.sqlite_schema LIMIT 1").get();
+        if (readOnly) {
+          // Reading the schema cookie pins the main database snapshot after BEGIN.
+          readSchemaVersion ??= db.prepare("PRAGMA main.schema_version");
+          const version = readSchemaVersion.get()?.schema_version;
+          if (typeof version !== "number") throw new CoreError("storage_error");
+          if (version !== readerSchemaVersion) {
+            // Refresh SQLite's parsed schema before preparing any new statements.
+            db.prepare("SELECT rootpage FROM main.sqlite_schema LIMIT 1").get();
+            readerCache.statements.clear();
+            readerSchemaVersion = version;
+          }
+          if (!readerCache.enabled) {
+            // Pin each attached snapshot and refresh its parsed schema. On
+            // older Node versions, even a fresh prepare can use stale metadata
+            // until SQLite steps a statement against that schema.
+            for (const { name } of db.prepare("PRAGMA database_list").all()) {
+              if (typeof name !== "string" || name === "main") continue;
+              db.prepare(`SELECT rootpage FROM "${name.replaceAll('"', '""')}".sqlite_schema LIMIT 1`).get();
+            }
+          }
+          if (before !== undefined && !writer.isTransaction && regroupStorageVersion(writer) === before) {
+            regroupReadVersions.set(tx, before);
+          }
+        }
         live.set(tx, run);
         let result;
         try {
@@ -212,6 +291,7 @@ function openUnitOfWork(filename, migration) {
           throw error;
         } finally {
           live.delete(tx);
+          if (trackRegroupRead) regroupReadVersions.delete(tx);
         }
         if (run.failure) throw run.failure;
         if (run.transactionEnded || !db.isTransaction) throw new CoreError("internal_error");
@@ -290,13 +370,13 @@ function openUnitOfWork(filename, migration) {
    * @template T
    * @param {Tx} tx
    * @param {OwnerId} owner
-   * @param {{ write?: boolean, pauseLock?: boolean, cachedStatements?: boolean }} options
+   * @param {{ write?: boolean, pauseLock?: boolean }} options
    * @param {(db: PortConnection) => T} body
    * @returns {Promise<Awaited<T>>}
    */
-  function port(tx, owner, { write = false, pauseLock = false, cachedStatements = false }, body) {
+  function port(tx, owner, { write = false, pauseLock = false }, body) {
     const run = live.get(tx);
-    if (!run || runContext.getStore() !== tx || owner !== tx.owner || (write && tx.readOnly) || (cachedStatements && !tx.readOnly) ||
+    if (!run || runContext.getStore() !== tx || owner !== tx.owner || (write && tx.readOnly) ||
         (pauseLock && !run.pauseLock) || unusable) {
       return Promise.reject(new CoreError("internal_error"));
     }
@@ -313,11 +393,13 @@ function openUnitOfWork(filename, migration) {
           // SQLite can end the transaction before surfacing a statement error.
           if (!run.db.isTransaction) run.transactionEnded = true;
         }
-      }, cachedStatements ? warmStatements : undefined);
+      }, tx.readOnly ? readerCache : undefined);
+      const detachMemo = run.memo && attachReadMemo(scope.connection, run.memo);
       let result;
       try {
         result = body(scope.connection);
       } finally {
+        detachMemo?.();
         scope.revoke();
       }
       if (types.isPromise(result)) void Promise.prototype.then.call(result, undefined, () => {});
@@ -337,7 +419,10 @@ function openUnitOfWork(filename, migration) {
 
   function close() {
     if (runContext.getStore()) return Promise.reject(new CoreError("internal_error"));
-    closing ??= Promise.allSettled(pending).then(() => closeConnections(reader, writer, reservation));
+    closing ??= Promise.allSettled(pending).then(() => {
+      readerCache.statements.clear();
+      closeConnections(reader, writer, reservation);
+    });
     return closing;
   }
 

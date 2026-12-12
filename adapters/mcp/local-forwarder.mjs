@@ -102,7 +102,7 @@ async function connectAttempt(args, options, deadline, endpointState) {
           clearTimeout(timer); return { socket, descriptor, ready };
         } catch (error) {
           clearTimeout(timer); socket.destroy();
-          if (!['ENOENT', 'EAGAIN', 'ECONNREFUSED', 'daemon_transport', 'daemon_connect_timeout'].includes(error.code)) throw error;
+          if (!['ENOENT', 'EAGAIN', 'ECONNREFUSED', 'ECONNRESET', 'daemon_transport', 'daemon_connect_timeout'].includes(error.code)) throw error;
         }
       }
     }

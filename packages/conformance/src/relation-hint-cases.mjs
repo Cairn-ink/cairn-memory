@@ -374,11 +374,11 @@ export const relationHintCases = [
         const items = await hydrate.hydrate(tx, { owner: scope.owner, namespaces: [scope.namespace] },
           ids.map(id => ref(scope, id)), "read");
         const survivingOld = items.find(({ ref }) => ref.id === old.id)?.memory;
-        check(survivingOld?.historical && survivingOld.revision === old.revision + 1, "Forget changed the predecessor's historical revision");
+        check(survivingOld?.historical === false && survivingOld.revision === old.revision + 2, "Forget did not restore the predecessor at its next revision");
         check(items.every(({ ref }) => ref.id !== current.id), "Read hydration retained the forgotten row");
         const page = await memories.exportPage(tx, scope, { limit: 10, cursor: null });
-        check(page.items.some(row => row.id === old.id && row.historical) &&
-          page.items.every(row => row.id !== current.id), "Export lost the historical row or retained the forgotten row");
+        check(page.items.some(row => row.id === old.id && !row.historical) &&
+          page.items.every(row => row.id !== current.id), "Export lost the restored row or retained the forgotten row");
       });
     },
   },

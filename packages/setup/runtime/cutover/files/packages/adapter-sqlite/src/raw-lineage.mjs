@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { CoreError, factHidesRow } from "../../core/src/index.mjs";
 import { decodeJson, readEntry, readReceipts } from "./memory-rows.mjs";
 import { decodeRawRow, rawScopeWhere, rawSessionKey, rawSessionWhere, readRawRow } from "./raw-rows.mjs";
+import { memoRead, memoReadRows } from "./read-memo.mjs";
 import { forgottenSharerReceiptDenial } from "./receipt-identity.mjs";
 import { scopeKey, sha256, validateId } from "./storage-values.mjs";
 import { readFacts, readLegacyDenials } from "./suppressions.mjs";
@@ -15,16 +16,26 @@ import { readFacts, readLegacyDenials } from "./suppressions.mjs";
 /** @typedef {[messageTag: string, proof: string]} Proof */
 
 const rawFenceSql = `SELECT 1 FROM cairn_raw_fences WHERE owner_id = ? AND namespace_key = ? AND session_hash = ?`;
+const receiptAnchorSql = `SELECT DISTINCT namespace_key, session_hash FROM cairn_raw_anchors
+      WHERE owner_id = ? AND client_key = ? AND message_tag = ?
+        AND (? = '' OR proof = '' OR proof = ?) AND (namespace_key <> ? OR session_hash <> ?)`;
+const rootMessageSql = `SELECT * FROM cairn_raw_messages WHERE ${rawScopeWhere}
+      AND client_key = ? AND message_key = ?`;
 
 /** @param {Connection} db @param {Scope} scope @param {string} sessionHash */
 export function hasRawFence(db, scope, sessionHash) {
-  return db.prepare(rawFenceSql).get(...scopeKey(scope), sessionHash) !== undefined;
+  const keys = [...scopeKey(scope), sessionHash];
+  return memoRead(db, hasRawFence, keys, () => db.prepare(rawFenceSql).get(...keys) !== undefined);
 }
 
 /** @param {Connection} db */
 export function rawFenceReader(db) {
-  const find = db.prepare(rawFenceSql);
-  return (/** @type {Scope} */ scope, /** @type {string} */ sessionHash) => find.get(...scopeKey(scope), sessionHash) !== undefined;
+  /** @type {ReturnType<Connection["prepare"]> | undefined} */
+  let find;
+  return (/** @type {Scope} */ scope, /** @type {string} */ sessionHash) => {
+    const keys = [...scopeKey(scope), sessionHash];
+    return memoRead(db, hasRawFence, keys, () => (find ??= db.prepare(rawFenceSql)).get(...keys) !== undefined);
+  };
 }
 
 /** @param {Connection} db @param {Scope} scope @param {string} client @param {string} sessionHash
@@ -85,21 +96,24 @@ export function createRawLineage(storeKey, hashSession, migratedRaw) {
 
   /** @param {Connection} db @param {SessionHasher} [hash] */
   function receiptRootReader(db, hash = hashSession) {
-    const find = db.prepare(`SELECT DISTINCT namespace_key, session_hash FROM cairn_raw_anchors
-      WHERE owner_id = ? AND client_key = ? AND message_tag = ?
-        AND (? = '' OR proof = '' OR proof = ?) AND (namespace_key <> ? OR session_hash <> ?)`);
-    const rowsForMessage = db.prepare(`SELECT * FROM cairn_raw_messages WHERE ${rawScopeWhere}
-      AND client_key = ? AND message_key = ?`);
+    /** @type {ReturnType<Connection["prepare"]> | undefined} */
+    let find;
+    /** @type {ReturnType<Connection["prepare"]> | undefined} */
+    let rowsForMessage;
     const fenced = rawFenceReader(db);
     return (/** @type {Scope} */ scope, /** @type {RawRow} */ { client, sessionId, message },
       /** @type {(scope: Scope, row: RawRow) => boolean} */ visible) => {
       const [[messageTag, proof]] = proofs(scope.owner, client, [message]);
       const direct = hash(scope, client, sessionId);
       const clientKey = JSON.stringify(client), namespace = scopeKey(scope)[1];
-      for (const anchor of find.iterate(scope.owner, clientKey, messageTag, proof, proof, namespace, direct)) {
+      const keys = [scope.owner, clientKey, messageTag, proof, proof, namespace, direct];
+      const anchors = memoReadRows(db, receiptRootReader, keys, () =>
+        (find ??= db.prepare(receiptAnchorSql)).iterate(...keys));
+      for (const anchor of anchors) {
         const target = { owner: scope.owner, namespace: decodeJson(anchor.namespace_key) };
         const sessionHash = String(anchor.session_hash);
         if (fenced(target, sessionHash)) return false;
+        rowsForMessage ??= db.prepare(rootMessageSql);
         const rows = rowsForMessage.all(...scopeKey(target), clientKey, JSON.stringify(message.id))
           .map(decodeRawRow).filter(row => hash(target, client, row.sessionId) === sessionHash);
         if (rows.length !== 1 || rows[0].message.role !== message.role || !visible(target, rows[0])) return false;
