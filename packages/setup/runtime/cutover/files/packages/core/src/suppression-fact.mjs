@@ -4,9 +4,9 @@ import { compareUtf8 } from "./utf8.mjs";
 // One SuppressionFact union for every store. Facts are permanent. A retry of the same fact
 // (same incarnation) returns the original; a different incarnation for the same fact slot is
 // fact_conflict (hard error, the whole transaction rolls back). The incarnation hashes
-// factIncarnationBody: the canonical body without a text fact's embedding, because provider
-// embeddings are not bit-for-bit repeatable and a second forget of the same text must not
-// conflict. Stores keep the full factBody.
+// factIncarnationBody: the canonical body without a text fact's embedding or comparison
+// metadata. Embeddings can vary and comparison metadata can be absent on an earlier
+// write of the same fact. Stores keep the full factBody.
 export const FACT_KINDS = Object.freeze(["identity", "text", "session", "window", "rawSpan"]);
 export const FACT_ORIGINS = Object.freeze(["forget", "correct", "edit", "backfill", "import"]);
 // exact: digest match only. full: digests + shingles + vector neighbours (where capable).
@@ -142,7 +142,10 @@ export function validateSuppressionFact(fact, { preimageByteLengths: boundary } 
       const t = f.text;
       if (!t || typeof t !== "object") fail();
       validateDigests(t.digests);
-      const { shingles, embedding } = t;
+      const { shingles, embedding, maskedSpans, bracketGrams, exactAnchors } = t;
+      if (maskedSpans !== undefined && (!nat(maskedSpans) || maskedSpans === 0)) fail();
+      if (bracketGrams !== undefined && !nat(bracketGrams)) fail();
+      if (exactAnchors !== undefined && !nat(exactAnchors)) fail();
       if (shingles != null) validateArrayItems(shingles, (item) => typeof item === "string" && HEX.test(item));
       if (embedding != null) validateArrayItems(embedding, Number.isFinite);
       if (t.keyId !== undefined && t.keyId !== null && !str(t.keyId, 64)) fail();
@@ -238,7 +241,7 @@ export function factBody(fact) {
 
 /**
  * Canonical JSON that the incarnation hashes (ClockAndHash) before SuppressionStore.writeFact:
- * factBody without a text fact's embedding and preimage byte lengths. The store keeps
+ * factBody without a text fact's embedding or comparison metadata. The store keeps
  * these fields without making them part of the identity of the fact.
  * @param {import("./suppression-fact.mjs").SuppressionFact} fact
  */
@@ -249,5 +252,31 @@ export function factIncarnationBody(fact) {
   if (parsed.kind !== "text" || !parsed.text || typeof parsed.text !== "object") return body;
   delete parsed.text.embedding;
   delete parsed.text.preimageByteLengths;
+  delete parsed.text.maskedSpans;
+  delete parsed.text.bracketGrams;
+  delete parsed.text.exactAnchors;
   return JSON.stringify(parsed);
+}
+
+/**
+ * Fill only absent comparison evidence on a same-incarnation retry. Verify the
+ * evidence inputs as well because the caller supplies the incarnation.
+ * @param {import("./suppression-fact.mjs").SuppressionFact} previous
+ * @param {import("./suppression-fact.mjs").SuppressionFact} incoming
+ * @returns {Partial<import("./suppression-fact.mjs").MaskComparisonEvidence> | undefined}
+ */
+export function missingMaskComparisonEvidence(previous, incoming) {
+  if (previous.kind !== "text" || incoming.kind !== "text" || incoming.text.maskedSpans === undefined) return;
+  const oldText = previous.text;
+  const newText = incoming.text;
+  const names = /** @type {const} */ (["maskedSpans", "bracketGrams", "exactAnchors"]);
+  if (!names.some(name => oldText[name] === undefined && newText[name] !== undefined)) return;
+  if (names.some(name => oldText[name] !== undefined && newText[name] !== undefined && oldText[name] !== newText[name])) return;
+  const matchInputs = (/** @type {import("./suppression-fact.mjs").TextFact["text"]} */ text) =>
+    JSON.stringify(canonical([text.keyId ?? null, text.shingles ?? null,
+      text.digests.map(digest => digest.keyId === null ? digest : { ...digest, label: digest.label ?? digest.pipeline })
+        .sort(compareDigests)]));
+  if (matchInputs(oldText) !== matchInputs(newText)) return;
+  return Object.fromEntries(names.filter(name => oldText[name] === undefined && newText[name] !== undefined)
+    .map(name => [name, newText[name]]));
 }

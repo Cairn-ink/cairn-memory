@@ -215,6 +215,8 @@ export interface DocumentCardStore<Card extends StoredDocumentCardRecord = Docum
    * Include the stored card fields, capture's canonical session key, every linked
    * memory's current state, and the whole-message Raw visibility verdict for
    * message-backed cards or applicable text facts and key for authored cards.
+   * Participating stores return original source evidence with any optional transient
+   * source disposition so placement can recheck cards that get and list omit.
    * Return null for invalid, out-of-scope, unknown, store-hidden, tombstoned, or
    * unresolvable refs. A bad ref does not fail the batch. Reject an ended Tx.
    * Provider refreshes can set requireRaw to false to allow stores without Raw.
@@ -231,6 +233,12 @@ export interface DocumentCardStore<Card extends StoredDocumentCardRecord = Docum
     }) | null>>;
   /** Direct sourceMemories links for up to 64 memory IDs in the exact scope. Excludes hidden and tombstoned cards. */
   cardsForMemories?(tx: Tx, scope: Scope, memoryIds: readonly string[]): Promise<{ memoryId: string; cardId: string }[]>;
+}
+
+export interface CardPlacementVisibility extends Pick<DocumentCardStore<StoredDocumentCardRecord>, "get" | "visibilityInputs"> {
+  /** Whether this snapshot can supply masked card evidence for the scoped refs.
+   * Allows placement to avoid supplementary evidence reads for original-only stores and scopes. */
+  hasMaskedCardFacts?(tx: Tx, scope: Scope, refs: readonly ItemRef[]): Promise<boolean>;
 }
 
 /**

@@ -7,6 +7,8 @@ import { normalizeForHash, prepareCoreText } from "../../core/src/privacy/text.m
 import { forgetPassageMatcher, MAX_LEGACY_PASSAGE_SENTENCES } from "../../core/src/privacy/legacy-passages.mjs";
 import { createCaptureProofs, readLineageFence } from "./capture-source.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
+import { createMaskedRawRead } from "./masked-judgment.mjs";
+import { isRegroupMaskMiss, maskDigest } from "./regroup-mask-cache.mjs";
 import { inputText, invalid } from "./memory-input.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
 import { signFilteredShingles } from "./raw-text-fingerprints.mjs";
@@ -18,12 +20,17 @@ import { signFilteredShingles } from "./raw-text-fingerprints.mjs";
 /** @import { RawScanFingerprints } from "./raw-text-fingerprints.mjs" */
 /** @typedef {Pick<CaptureOptions, "lineageSecret" | "hashSessionKey"> & {
  *   onLineageOverflow?: (sessions: number) => void;
- *   fingerprintKeys?: (owner: string) => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>
+ *   fingerprintKeys?: (owner: string) => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>;
  * }} RawReadOptions */
+/** @typedef {import("./masked-judgment.d.mts").MaskedTextVerdict} MaskedTextVerdict */
+/** @typedef {(check: () => Promise<MaskedTextVerdict>) => void} RawMaskQueue */
+/** @typedef {{ queueMaskCheck?: RawMaskQueue }} RawVisibilityCheck */
 /** @typedef {Pick<RawReadOptions, "fingerprintKeys" | "hashSessionKey"> & {
  *   throwOnKeyFailure?: boolean | "forget",
  *   scanFingerprints?: RawScanFingerprints,
  *   verifyGrams?: (keys: readonly FingerprintKey[]) => Promise<ReadonlySet<string> | undefined>,
+ *   maskedRead?: (content: string, keys: readonly FingerprintKey[], address?: unknown) => Promise<MaskedTextVerdict>,
+ *   regroupCache?: import("./regroup-mask-cache.mjs").RegroupMaskCache,
  * }} RawFactVerdictOptions */
 
 const MAX_MESSAGE_UNITS = 20_000;
@@ -52,8 +59,25 @@ function exceedsSentenceCap(content) {
 }
 
 /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {RawFactVerdictOptions} options */
-export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOnKeyFailure,
-  scanFingerprints, verifyGrams }) {
+export function createRawFactVerdict(scope, facts, options) {
+  return rawFactVerdict(scope, facts, options);
+}
+
+/** @param {Scope} scope @param {readonly StoredFact[]} facts
+ * @param {Pick<RawFactVerdictOptions, "hashSessionKey" | "fingerprintKeys">} options */
+export function createRetainedReceiptVerdict(scope, facts, { hashSessionKey, fingerprintKeys }) {
+  const maskedRead = createMaskedRawRead(scope, facts);
+  const verdict = rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, maskedRead });
+  return {
+    hasMaskedFacts: maskedRead !== undefined,
+    /** @param {Parameters<typeof verdict>[0]} segment */
+    async visible(segment) { return await verdict(segment) === "visible"; },
+  };
+}
+
+/** @param {Scope} scope @param {readonly StoredFact[]} facts @param {RawFactVerdictOptions} options */
+function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOnKeyFailure,
+  scanFingerprints, verifyGrams, maskedRead, regroupCache }) {
   const { owner } = scope;
   const policy = { hashSessionKey };
   const textFacts = facts.filter(({ fact }) => fact.kind === "text");
@@ -66,6 +90,8 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
     fact.kind === "text" && fact.text.digests.some(digest => digest.alg === "hmac" && digest.pipeline === "hosted-v1"));
   const texts = textFacts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
   const passage = forgetPassageMatcher(scope, texts);
+  const preparedPassage = maskedRead && regroupCache?.legacyPassage;
+  const passageKey = passage && preparedPassage && maskDigest([owner, scope.namespace, texts]);
   /** @type {ReturnType<typeof forgetPassageMatcher>} */
   let positivePassage;
   const needsSentenceCap = !passage && textFacts.some(({ fact }) =>
@@ -78,16 +104,38 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
   const textVerdicts = new Map();
   let memoLength = 0;
 
-  /** @param {Pick<RawSegment, "client" | "sessionId" | "messageId" | "content" | "occurredAtMs">} segment
+  const checkMask = maskedRead && (async (/** @type {string} */ content, /** @type {readonly FingerprintKey[]} */ keys,
+    /** @type {unknown} */ address) => {
+    try {
+      return await maskedRead(content, keys, address);
+    } catch (error) {
+      if (isRegroupMaskMiss(error)) throw error;
+      return "unavailable";
+    }
+  });
+
+  /** @param {() => Promise<MaskedTextVerdict>} check @param {RawMaskQueue} [queue] */
+  async function resolveMask(check, queue) {
+    if (queue) {
+      queue(check);
+      return "visible";
+    }
+    const result = await check();
+    return result === "clear" ? "visible" : result === "masked" ? "withheld" : "unavailable";
+  }
+
+  /** @param {Pick<RawSegment, "client" | "sessionId" | "messageId" | "content" | "occurredAtMs"> & Partial<Pick<RawSegment, "ref">>} segment
    * @param {boolean} [positiveOnly]
    * @param {boolean} [recover]
+   * @param {RawMaskQueue} [queue]
    * @returns {Promise<"visible" | "withheld" | "unavailable">}
    */
-  return async function verdict({ client, sessionId, messageId, content, occurredAtMs }, positiveOnly = false, recover = false) {
+  return async function verdict({ ref, client, sessionId, messageId, content, occurredAtMs }, positiveOnly = false, recover = false, queue) {
     /** @type {FactMatchRow} */
     const row = { type: "raw", scope, source: {
       client, sessionId, occurredAtMs: occurredAtMs === null ? null : Math.floor(occurredAtMs),
     }, sessionKeyHash: "", messageKey: messageId, startUtf16: 0, endUtf16: content.length };
+    const address = checkMask && [ref?.id, client, sessionId, messageId];
     let readingKeys = false;
     let missingSigner = false;
     try {
@@ -97,12 +145,16 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
         const match = /** @type {NonNullable<typeof matchOther>} */ (matchOther)(fact);
         if (match !== false) return match === true ? "withheld" : "unavailable";
       }
-      if (!textFacts.length) return "visible";
+      if (!textFacts.length) return checkMask ? await resolveMask(() => checkMask(content, [], address), queue) : "visible";
       if (content.length > MAX_MESSAGE_UNITS) return "unavailable";
       // The text checks depend only on the content for a Raw row, so equal copies share one verdict.
-      const memoKey = recover ? undefined : (positiveOnly ? "positive:" : "any:") + content;
+      const queuedMask = queue && checkMask;
+      const memoKey = recover ? undefined : (queuedMask ? "queued:" : "") + (positiveOnly ? "positive:" : "any:") + content;
       const remembered = memoKey === undefined ? undefined : textVerdicts.get(memoKey);
-      if (remembered !== undefined) return remembered;
+      if (remembered !== undefined) {
+        if (remembered === "visible" && queuedMask) queue(() => Promise.resolve(keys ?? []).then(active => queuedMask(content, active, address)));
+        return remembered;
+      }
       const result = await (async () => {
         const shared = scanFingerprints?.(content);
         const digests = shared ? [...await shared.aliases()] : await allDigests(content);
@@ -181,8 +233,14 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
         }
         const matchPassage = positiveOnly && passage
           ? (positivePassage ??= forgetPassageMatcher(scope, texts, { failClosed: false })) : passage;
-        if (matchPassage?.(content)) return "withheld";
-        return needsSentenceCap && exceedsSentenceCap(content) ? "unavailable" : "visible";
+        if (matchPassage) {
+          const withheld = passageKey && !positiveOnly
+            ? preparedPassage(passageKey, content, () => matchPassage(content)) : matchPassage(content);
+          if (withheld) return "withheld";
+        }
+        if (needsSentenceCap && exceedsSentenceCap(content)) return "unavailable";
+        if (!checkMask) return "visible";
+        return resolveMask(() => checkMask(content, activeKeys, address), queue);
       })();
       if (memoKey !== undefined && textVerdicts.size < TEXT_VERDICT_ENTRIES &&
           memoLength + content.length <= TEXT_VERDICT_UTF16) {
@@ -191,6 +249,7 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
       }
       return result;
     } catch (error) {
+      if (isRegroupMaskMiss(error)) throw error;
       if (!positiveOnly) {
         if (throwOnKeyFailure === "forget") {
           if (missingSigner) throw error;
@@ -204,12 +263,23 @@ export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprint
   };
 }
 
-/** @param {RawReadOptions} options */
-export function createRawVisibility({ lineageSecret, hashSessionKey, fingerprintKeys, onLineageOverflow }) {
+/** @typedef {{ masked: boolean, deferrable: boolean }} RawVisibilityMode */
+/** Every read: original lanes plus the masked lane, applied immediately. */
+const READ = Object.freeze({ masked: true, deferrable: false });
+/** Card source evidence: a visible original verdict may hand its masked check to the caller's queue. */
+const DEFERRED_READ = Object.freeze({ masked: true, deferrable: true });
+/** Write admission: original spellings only (07 R3). */
+const ORIGINAL_ONLY = Object.freeze({ masked: false, deferrable: false });
+
+/**
+ * Only the four named options are read, so a forwarded options object cannot change the mode.
+ * @param {RawReadOptions} options @param {RawVisibilityMode} mode
+ */
+function rawVisibilityReader({ lineageSecret, hashSessionKey, fingerprintKeys, onLineageOverflow }, { masked, deferrable }) {
   if (!inputText(lineageSecret)) invalid();
   const captureProofs = createCaptureProofs(lineageSecret);
   /** @param {Query} query @param {string} owner @param {string[] | null} clients
-   * @param {Pick<RawReadOptions, "hashSessionKey" | "fingerprintKeys"> & {facts: StoredFact[]}} [request] */
+   * @param {Pick<RawReadOptions, "hashSessionKey" | "fingerprintKeys"> & {facts: StoredFact[], regroupCache?: import("./regroup-mask-cache.mjs").RegroupMaskCache}} [request] */
   return async function rawVisibility(query, owner, clients, request) {
     const scope = { owner, namespace: null };
     const sessionHash = request?.hashSessionKey ?? hashSessionKey;
@@ -219,23 +289,59 @@ export function createRawVisibility({ lineageSecret, hashSessionKey, fingerprint
     const { sessions, withheldClients, overflowSessions } =
       await readLineageFence(query, owner, clients, captureProofs, sessionFacts, sessionHash);
     if (overflowSessions) onLineageOverflow?.(overflowSessions);
-    const verdict = createRawFactVerdict(scope, facts, {
-      hashSessionKey: sessionHash, fingerprintKeys: request?.fingerprintKeys ?? fingerprintKeys,
-    });
+    const maskedRead = masked ? createMaskedRawRead(scope, facts, deferrable ? request?.regroupCache : undefined) : undefined;
+    /** @type {Promise<readonly FingerprintKey[]> | undefined} */
+    let keys;
+    const ownerKeys = () => keys ??= Promise.resolve().then(() => (request?.fingerprintKeys ?? fingerprintKeys)?.(owner) ?? []);
+    const verdict = createRawFactVerdict(scope, facts, { hashSessionKey: sessionHash, fingerprintKeys: ownerKeys, maskedRead,
+      regroupCache: deferrable ? request?.regroupCache : undefined });
+    /** @param {RawVisibilityCheck} [options] */
+    const queueOf = options => deferrable ? options?.queueMaskCheck : undefined;
 
     return {
       sessions: JSON.stringify(sessions),
       withheldClients,
-      /** @param {Omit<RawSegment, "score">} segment */
-      async visible(segment) { return await verdict(segment) === "visible"; },
-      /** @param {readonly RawSegment[]} segments */
-      async visibleBatch(segments) {
+      /** @param {Omit<RawSegment, "score">} segment @param {RawVisibilityCheck} [options] */
+      async visible(segment, options) { return await verdict(segment, false, false, queueOf(options)) === "visible"; },
+      /** @param {readonly RawSegment[]} segments @param {RawVisibilityCheck} [options] */
+      async visibleBatch(segments, options) {
         const result = [];
         for (const segment of segments) {
-          if (await verdict(segment) === "visible") result.push(segment);
+          if (await verdict(segment, false, false, queueOf(options)) === "visible") result.push(segment);
         }
         return result;
       },
+      /** The masked lane alone for stored text a read delivers standalone, such as a correction's replacement.
+       * @param {readonly string[]} texts */
+      async maskedClear(texts) {
+        if (!maskedRead) return true;
+        try {
+          const loaded = await ownerKeys();
+          for (const text of texts) if (await maskedRead(text, loaded) !== "clear") return false;
+          return true;
+        } catch (error) {
+          if (isRegroupMaskMiss(error)) throw error;
+          return false;
+        }
+      },
     };
   };
+}
+
+/** Read visibility for every delivery read. Masking is always on and is never postponed.
+ * @param {RawReadOptions} options */
+export function createRawVisibility(options) {
+  return rawVisibilityReader(options, READ);
+}
+
+/** Card source evidence only (document-card-visibility.mjs): the masked check can be queued for the card's source disposition.
+ * @param {RawReadOptions} options */
+export function createDeferredRawVisibility(options) {
+  return rawVisibilityReader(options, DEFERRED_READ);
+}
+
+/** Write admission only (host-write-hooks.mjs captureSources, 07 R3): original spellings, no masked lane.
+ * @param {RawReadOptions} options */
+export function createOriginalRawVisibility(options) {
+  return rawVisibilityReader(options, ORIGINAL_ONLY);
 }

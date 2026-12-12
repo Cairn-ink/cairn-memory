@@ -2040,6 +2040,11 @@
     "reason": "macOS cutover retirement: path metadata, hard link and rename/unlink of store pathnames only; no file descriptor is opened on a SQLite file."
   },
   {
+    "path": "packages/setup/lib/local-cutover-release.mjs",
+    "source": "import { lstat, readdir } from 'node:fs/promises'",
+    "reason": "Metadata and path operations only; this import binds no API that opens database data descriptors."
+  },
+  {
     "path": "packaging/bin/cairn-memory.mjs",
     "source": "import { realpathSync } from 'node:fs'",
     "reason": "Immutable shipped artifact metadata only: the bin resolves its own invocation path to recognize a symlinked npm .bin entry; never a store path. No DB, WAL or SHM path is opened."

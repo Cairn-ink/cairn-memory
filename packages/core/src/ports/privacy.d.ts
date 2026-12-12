@@ -41,6 +41,8 @@ export interface SuppressionStore {
     /** In-memory source of a newly built keyed forget fact. Use only for the write's scan. */
     forgetText?: string;
   }): Promise<{ factId: string; epoch: bigint; createdAtMs: number; created: boolean }>;
+  /** Whether the scope has live text facts with mask evidence, across all origins, in this Tx. */
+  hasMarkedTextFacts?(tx: Tx, scope: Scope): Promise<boolean>;
   /**
    * For capture, returns live text facts with their shingle evidence, in `passages`,
    * filtered only by owner/namespace and by a definite false from core's own capture matcher.

@@ -134,9 +134,11 @@ export function backfillPostgresHostedDigests(uow: UnitOfWork, owner: string, op
 }): Promise<number>;
 export type RawReadOptions = Pick<CaptureOptions, "lineageSecret" | "hashSessionKey"> & {
   onLineageOverflow?: (sessions: number) => void;
+  /** The owner's readable keys, active key first. */
   fingerprintKeys?: (owner: string) => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>;
 };
-/** Create a Raw evidence reader to call with the live query of the current operation. */
+/** Create a Raw evidence reader to call with the live query of the current operation.
+ * Masked spellings of forgotten text are always hidden. */
 export function createRawVisibility(options: RawReadOptions): (query: Connection["query"], owner: string, clients: string[] | null) => Promise<{
   /** JSON-encoded array of withheld session addresses as { client, session_id } records. */
   sessions: string;
@@ -144,6 +146,10 @@ export function createRawVisibility(options: RawReadOptions): (query: Connection
   /** Exclude withheld clients and session addresses before checking segment content. */
   visibleBatch(segments: readonly RawSegment[]): Promise<RawSegment[]>;
 }>;
+export {
+  createMaskedTextJudgment, type MaskedTextJudgment, type MaskedTextJudgmentOptions,
+  type MaskedTextSurface, type MaskedTextVerdict,
+} from "./masked-judgment.mjs";
 
 interface MemoryEntry {
   memory: MemoryRow;
