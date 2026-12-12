@@ -11,8 +11,10 @@ export type PostgresTopicOptions = {
   fingerprintKeys?: import("./raw-visibility.mjs").RawReadOptions["fingerprintKeys"];
   documentCards?: {
     readFileableCards(query: Query, owner: string, ids: readonly string[], sources?: Map<string, Links>,
-      transient?: { skipped: Set<string>; throwOnError?: boolean }): Promise<Map<string, string>>;
+      transient?: { skipped?: Set<string>; throwOnError?: boolean; originalCards?: Set<string>;
+        originalHashes?: Map<string, string>; regroupCache?: import("./regroup-mask-cache.mjs").RegroupMaskCache }): Promise<Map<string, string>>;
   };
 };
 
-export function createPostgresTopicStore(options?: PostgresTopicOptions): TopicStore & Required<Pick<TopicStore, "forMemories">>;
+export function createPostgresTopicStore(options?: PostgresTopicOptions): TopicStore &
+  Required<Pick<TopicStore, "forMemories" | "prepareRegroupMasks">>;

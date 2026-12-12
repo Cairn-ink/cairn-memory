@@ -15,6 +15,7 @@ import { RAW_READ_COLUMNS, RAW_READ_FILTER, decodeRawSegment } from "./raw-read.
 import { prepareRawTextMatcher } from "./raw-purge.mjs";
 import { conversationSessionBatch, conversationSessions, rawSession } from "./raw-session.mjs";
 import { createRawScanFingerprints, verifyForgetGrams } from "./raw-text-fingerprints.mjs";
+import { cachedMaskVerdict, maskDigest, maskKeyRingDigest } from "./regroup-mask-cache.mjs";
 import { createDeferredRawVisibility } from "./raw-visibility.mjs";
 
 /** @import { FingerprintKey, StoredFact, TextFact } from "../../core/src/index.mjs" */
@@ -186,8 +187,9 @@ export function createCardVisibility({
 }) {
   /** @param {string} owner */
   async function readKeys(owner) {
-    const keys = await fingerprintKeys?.(owner) ?? [];
-    const active = fingerprintKey ? await fingerprintKey(owner) : keys[0] ?? null;
+    const keys = (await fingerprintKeys?.(owner) ?? []).map(({ id, signingKey }) => ({ id, signingKey }));
+    const provided = fingerprintKey ? await fingerprintKey(owner) : keys[0] ?? null;
+    const active = provided ? { id: provided.id, signingKey: provided.signingKey } : null;
     return { active, keys: active ? [active, ...keys.filter(key => key.id !== active.id)] : keys };
   }
   const captureProofs = lineageSecret === undefined ? null : createCaptureProofs(lineageSecret);
@@ -196,8 +198,9 @@ export function createCardVisibility({
   });
 
   /** @param {Query} query @param {Scope} scope
-   * @param {{actionId: string, factIds: readonly string[], forgetTexts?: ForgetFactTexts}} [action] */
-  function reader(query, scope, action) {
+   * @param {{actionId: string, factIds: readonly string[], forgetTexts?: ForgetFactTexts}} [action]
+   * @param {import("./regroup-mask-cache.mjs").RegroupMaskCache} [regroupCache] */
+  function reader(query, scope, action, regroupCache) {
     const owner = scope.owner;
     const hashSession = hashSessionKey && memoizeSessionKeys(hashSessionKey);
     const canonicalSession = sessionKey === hashSessionKey && hashSession ? hashSession : memoizeSessionKeys(sessionKey);
@@ -359,7 +362,7 @@ export function createCardVisibility({
       if (!addresses.length) return;
       const policy = await facts();
       const visibility = rawVisibility && await (raw ??= rawVisibility(query, owner, null, {
-        facts: policy, hashSessionKey: hashSession, fingerprintKeys: async () => (await (keys ??= readKeys(owner))).keys,
+        facts: policy, hashSessionKey: hashSession, regroupCache, fingerprintKeys: async () => (await (keys ??= readKeys(owner))).keys,
       }));
       const encoded = JSON.stringify(addresses.map(({ key, source, clients }) =>
         ({ key, client: source.client, session_id: source.sessionId, message_id: source.messageId, clients,
@@ -702,6 +705,30 @@ export function createCardVisibility({
     let verifyRequest;
     /** @type {ReturnType<typeof documentCardVisible.maskedForRequest> | undefined} */
     let verifyMask;
+    /** @type {Promise<string | undefined> | undefined} */
+    let cardMaskContext;
+
+    /** @param {DocumentCardVisibilityInput} evidence */
+    async function cardMaskVerdict(evidence) {
+      const compare = () => (verifyMask ??= documentCardVisible.maskedForRequest(evidence))(evidence.card);
+      if (!regroupCache) return compare();
+      cardMaskContext ??= Promise.all([selected(),
+        (keys ??= readKeys(owner)).then(async ({ active, keys }) =>
+          [!!active, await maskKeyRingDigest([...(active ? [active] : []), ...keys])]),
+      ]).then(([facts, ring]) => maskDigest([scope.namespace, facts, ring])).catch(() => undefined);
+      const context = await cardMaskContext;
+      if (context === undefined) {
+        regroupCache.miss?.();
+        return compare();
+      }
+      const { id, title, body } = evidence.card;
+      const outcome = await cachedMaskVerdict(regroupCache, owner,
+        maskDigest(["card", context, id, maskDigest([title, body])]), async () => {
+          const result = await compare();
+          return result === "masked-only" ? "masked" : result ?? "clear";
+        });
+      return outcome === "masked" ? "masked-only" : outcome === "unavailable" ? outcome : undefined;
+    }
 
     /** @param {DocumentCardVisibilityInput} evidence */
     async function checkOriginal(evidence) {
@@ -723,8 +750,7 @@ export function createCardVisibility({
       const sourceMask = await source?.();
       if (sourceMask) return transientHide("source_withheld", sourceMask);
       if (!evidence.maskedTextKeys) return;
-      verifyMask ??= documentCardVisible.maskedForRequest(evidence);
-      const textMask = await verifyMask(evidence.card);
+      const textMask = await cardMaskVerdict(evidence);
       if (textMask) return transientHide(evidence.card.sourceMessage ? "source_withheld" : "text_withheld", textMask);
     }
 

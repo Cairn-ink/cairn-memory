@@ -544,10 +544,10 @@ export function createPostgresDocumentCardStore(options = {}) {
   // and any subsequent placement write stay in the same serialized operation.
   /** @param {Query} query @param {string} owner @param {readonly string[]} ids
    * @param {Map<string, Links>} [sources]
-   * @param {{ skipped?: Set<string>, throwOnError?: boolean, originalHashes?: Map<string, string> }} [options] */
+   * @param {{ skipped?: Set<string>, throwOnError?: boolean, originalHashes?: Map<string, string>, regroupCache?: import("./regroup-mask-cache.mjs").RegroupMaskCache, originalCards?: Set<string> }} [options] */
   async function readFileableCards(query, owner, ids, sources, options) {
     if (!ids.length) return new Map();
-    const reader = visibility(query, { owner, namespace: null });
+    const reader = visibility(query, { owner, namespace: null }, undefined, options?.regroupCache);
     const { hashes, remaining } = await reader.simpleProofs(ids, sources);
     if (options?.originalHashes) for (const [id, hash] of hashes) options.originalHashes.set(id, hash);
     if (!remaining.length) return hashes;
@@ -568,8 +568,10 @@ export function createPostgresDocumentCardStore(options = {}) {
         const verdict = await reader.checkFileable(input);
         if ("disposition" in verdict && (verdict.disposition === "masked-only" || verdict.disposition === "unavailable")) {
           options?.skipped?.add(card.id);
-          if (options?.originalHashes && (await reader.checkOriginal(input)).visible) {
-            options.originalHashes.set(card.id, card.contentHash);
+          // Only transient hides whose original verdict is visible count on the original side.
+          if ((options?.originalHashes || options?.originalCards) && (await reader.checkOriginal(input)).visible) {
+            options.originalHashes?.set(card.id, card.contentHash);
+            options.originalCards?.add(card.id);
           }
         }
         return verdict.visible ? input : null;

@@ -28,8 +28,14 @@ export function createMaskedFactCheck(scope: Scope, facts: readonly StoredFact[]
   loadKeys: () => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>, surface: MaskedTextSurface):
   MaskedTextJudge | undefined;
 
-export function createMaskedRawRead(scope: Scope, facts: readonly StoredFact[]):
-  ((content: string, keys: readonly FingerprintKey[]) => Promise<MaskedTextVerdict>) | undefined;
+export function createRegroupReceiptCheck(scope: Scope, facts: readonly StoredFact[],
+  loadKeys: () => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>,
+  cache: import("./regroup-mask-cache.mjs").RegroupMaskCache):
+  ((texts: readonly string[], evidence: unknown) => Promise<MaskedTextVerdict>) | undefined;
+
+export function createMaskedRawRead(scope: Scope, facts: readonly StoredFact[],
+  cache?: import("./regroup-mask-cache.mjs").RegroupMaskCache):
+  ((content: string, keys: readonly FingerprintKey[], address?: unknown) => Promise<MaskedTextVerdict>) | undefined;
 
 export const MARKED_CARD_FACTS: string;
 

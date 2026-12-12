@@ -52,7 +52,7 @@ for (const lane of ["masked", "original"]) {
       indexRevision: current.indexRevision, cards: [{ cardId: observer.id, contentHash: observer.contentHash }],
     }, { items: [{ cardId: observer.id, parentIds: [topic.id] }] }));
 
-    async function verify(wanted, pendingId) {
+    async function verify(wanted, pendingId, omittedFromRegroup = false) {
       const selected = items => items.find(({ id }) => id === topic.id)?.title;
       const observed = { catalog: selected((await catalog()).items), regroup: selected((await snapshot()).topics) };
       for (const [label, options] of [["default", page], ["hosted", { ...page, projection: "hosted" }]]) {
@@ -85,7 +85,7 @@ for (const lane of ["masked", "original"]) {
       assert.ok(modelInput);
       assert.equal(modelInput.map.length, 1);
       observed.model = modelInput.map[0].moc.title;
-      assert.deepEqual(observed, Object.fromEntries(Object.keys(observed).map(key => [key, wanted])));
+      assert.deepEqual(observed, Object.fromEntries(Object.keys(observed).map(key => [key, key === "regroup" && omittedFromRegroup ? undefined : wanted])));
       assert.equal(JSON.stringify(modelInput).includes(title), wanted !== null);
     }
 
@@ -103,6 +103,6 @@ for (const lane of ["masked", "original"]) {
     const delivered = await documentCardVisible(evidence);
     assert.equal(delivered.visible, false);
     if (lane === "masked") assert.equal(delivered.disposition, "masked-only");
-    await verify(null, "after-withholding");
+    await verify(null, "after-withholding", lane === "masked");
   });
 }

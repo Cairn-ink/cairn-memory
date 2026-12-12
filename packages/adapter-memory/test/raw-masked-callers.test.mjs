@@ -7,7 +7,10 @@ import { parse } from "../../../tools/testing/vendor/acorn/acorn.mjs";
 
 const callsByCallee = {
   rawWithholds: ["raw:recordImportDenials", "raw:denyForgottenTextSources", "raw:archive", "raw:readTimeRawWithholds"],
-  maskedRawWithholding: ["raw:visibleRows", "raw:readTimeRawWithholds"],
+  maskedRawWithholding: [
+    "raw:visibleRows", "raw:readTimeRawWithholds", "raw:maskedStoredTextReader", "raw:readVisibleRawApplied",
+    "raw:maskedTopicSourceReader",
+  ],
   readTimeRawWithholds: ["raw:appliedRows"],
   visibleRows: ["raw:findVisibleSource:forward", "raw:visibleRawRows", "raw:raw", "raw:listRaw"],
   findVisibleSource: [
@@ -20,7 +23,7 @@ const callsByCallee = {
     "raw:receiptSourcesVisible:forward", "raw:receiptSourcesVisible:forward",
     "host-write-hooks:captureSources:off", "context-raw-read:checkLineage",
   ],
-  receiptSourcesVisible: [],
+  receiptSourcesVisible: ["raw:maskedTopicSourceReader"],
   rawSourcesVisible: ["receipt-read-safety:receiptWithheld:forward"],
   receiptWithheld: ["receipt-read-safety:receiptReadSafety", "index:receiptWithheld:off", "retrieval:roles"],
 };
