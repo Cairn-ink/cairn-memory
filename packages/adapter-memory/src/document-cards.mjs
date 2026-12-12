@@ -2,12 +2,12 @@ import { allDigests, coreDigest, CoreError, compareUtf8 } from "@cairn-ink/core"
 import { collectCardEmbeddingBacklog, createTextWithholding, DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardEmbeddingPayload, documentCardVisible,
   usableCardEmbedding, validateCardEmbeddingTarget } from "@cairn-ink/core/routing";
 import { hasReplacedCitation, memoryCorrectionEvidence } from "./privacy.mjs";
-import { createCardVisibility } from "./retrieval.mjs";
+import { createCardVisibility, hasMaskedCardFacts } from "./retrieval.mjs";
 import { dropCardMemberships, dropCardPlacement, retireCardTitles } from "./topics.mjs";
 import { recordCardWrite } from "./unit-of-work.mjs";
 import { copyScope, readEmbedding, snapshotArray, validateCardId, validateTime, writeNamespace, writeTime } from "./validation.mjs";
 
-/** @import { DocumentCardAmendment, DocumentCardHideOptions, DocumentCardHideSelector, DocumentCardSourceMessage,
+/** @import { CardPlacementVisibility, DocumentCardAmendment, DocumentCardHideOptions, DocumentCardHideSelector, DocumentCardSourceMessage,
  * DocumentCardStore, Scope, StoredDocumentCardRecord, Tx } from "@cairn-ink/core/ports" */
 /** @typedef {ReturnType<typeof import("./unit-of-work.mjs").createUnitOfWork>["port"]} Port */
 /** @typedef {Parameters<DocumentCardStore<StoredDocumentCardRecord>["put"]>[2]} CardWrite */
@@ -262,13 +262,15 @@ export function createForgottenReceiptCheck(matchFacts, ringKeys) {
  * @param {boolean} searchEnabled
  * @param {CardEmbeddingWithholding} readWithholding
  * @param {ReturnType<typeof createForgottenReceiptCheck>} forgottenReceiptCheck
- * @returns {DocumentCardStore<StoredDocumentCardRecord>} */
+ * @param {CardVisibilityInputs["amendmentMaskReader"]} [amendmentMaskReader]
+ * @returns {DocumentCardStore<StoredDocumentCardRecord> & CardPlacementVisibility} */
 export function createDocumentCardStore(port, now, buildVisibilityInput, amendmentWithheld, searchEnabled, readWithholding,
-  forgottenReceiptCheck) {
+  forgottenReceiptCheck, amendmentMaskReader) {
   const cardVisible = createCardVisibility(buildVisibilityInput);
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {CardEntry | undefined} entry
+   * @param {ReturnType<CardVisibilityInputs["amendmentMaskReader"]> | undefined} readAmendment
    * @param {ReturnType<typeof cardVisible.forScope>} [check] */
-  async function readStoredCard(tx, state, scope, entry, check) {
+  async function readStoredCard(tx, state, scope, entry, readAmendment, check) {
     const card = entry?.card;
     if (!card || hasFutureCitation(state, scope.namespace, card.sourceMemories)) return null;
     if (hasReplacedCitation(state, card)) {
@@ -283,7 +285,17 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
         }
       }
     }
-    return readCard(entry);
+    if (hasMaskedCardFacts(state, scope, [{ card }])) {
+      const disposition = await cardVisible.dispositionForScope?.(tx, state, scope)?.(card);
+      if (disposition === "masked-only" || disposition === "unavailable") return null;
+    }
+    const record = readCard(entry);
+    if (record && readAmendment) {
+      const amendments = [];
+      for (const amendment of record.amendments) if (await readAmendment(amendment)) amendments.push(amendment);
+      record.amendments = amendments;
+    }
+    return record;
   }
 
   /** @param {Tx} tx @param {Scope} scope @param {() => HideMatcher} prepare */
@@ -301,6 +313,12 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
 
   /** @type {NonNullable<DocumentCardStore<StoredDocumentCardRecord>["visibilityInputs"]>} */
   async function visibilityInputs(tx, scope, refs, { requireRaw = true, newCard, linkedCardProof } = {}) {
+    /** @param {NonNullable<typeof newCard>} input */
+    function copyInput(input) {
+      const { maskedTextKeys, sourceDisposition, ...evidence } = input;
+      return { ...structuredClone(evidence), ...(maskedTextKeys !== undefined && { maskedTextKeys }),
+        ...(sourceDisposition !== undefined && { sourceDisposition }) };
+    }
     return port.read(tx, scope, getState => {
       const requestedScope = copyScope(scope);
       const state = getState();
@@ -311,13 +329,15 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
               typeof ref.id !== "string" || !ref.id) return null;
           const entry = cards?.get(ref.id);
           if (!entry && newCard?.card.id === ref.id && newCard.card.scope.owner === requestedScope.owner &&
-              newCard.card.scope.namespace === requestedScope.namespace) return structuredClone(newCard);
+              newCard.card.scope.namespace === requestedScope.namespace) return copyInput(newCard);
           const card = entry?.card;
           if (!entry || !card || card.scope.owner !== requestedScope.owner ||
               card.scope.namespace !== requestedScope.namespace) return null;
           if (linkedCardProof === "page" && (card.title?.includes("\0") || card.body.includes("\0"))) return null;
           const input = await buildVisibilityInput(tx, state, requestedScope, card, requireRaw, undefined, undefined, linkedCardProof);
-          return input && structuredClone({ ...input, version: { revision: entry.revision, bodyRevision: entry.bodyRevision } });
+          if (!input) return null;
+          return { ...copyInput(input),
+            version: { revision: entry.revision, bodyRevision: entry.bodyRevision } };
         } catch {
           return null;
         }
@@ -327,6 +347,16 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
 
   return {
     visibilityInputs,
+    async hasMaskedCardFacts(tx, scope, refs) {
+      return port.read(tx, scope, getState => {
+        const state = getState();
+        const cards = state.documentCards.get(scope.namespace);
+        return hasMaskedCardFacts(state, scope, refs.flatMap(({ id }) => {
+          const entry = cards?.get(id);
+          return entry ? [entry] : [];
+        }));
+      });
+    },
     async cardsForMemories(tx, scope, memoryIds) {
       const ids = new Set(snapshotArray(memoryIds, { maxLength: 64 }).map(validateCardId));
       return port.read(tx, scope, getState => {
@@ -638,14 +668,15 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
 
     async get(tx, scope, cardId) {
       return port(tx, scope, false, state =>
-        readStoredCard(tx, state, scope, state.documentCards.get(scope.namespace)?.get(cardId)));
+        readStoredCard(tx, state, scope, state.documentCards.get(scope.namespace)?.get(cardId), amendmentMaskReader?.(state, scope)));
     },
 
     async list(tx, scope) {
       return port(tx, scope, false, async state => {
         const entries = state.documentCards.get(scope.namespace)?.values() ?? [];
         const check = cardVisible.forScope(tx, state, scope);
-        const cards = await Promise.all(Array.from(entries, entry => readStoredCard(tx, state, scope, entry, check)));
+        const readAmendment = amendmentMaskReader?.(state, scope);
+        const cards = await Promise.all(Array.from(entries, entry => readStoredCard(tx, state, scope, entry, readAmendment, check)));
         return cards.filter(card => card !== null);
       });
     },

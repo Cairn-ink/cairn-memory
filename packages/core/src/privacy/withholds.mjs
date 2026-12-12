@@ -1,14 +1,18 @@
 import { CONTAINMENT_THRESHOLD } from "../decisions.mjs";
 import { CoreError } from "../errors.mjs";
 import { validateSuppressionFact } from "../suppression-fact.mjs";
-import { fingerprintMemoryPassages, fingerprintUnkeyedMemoryPassages } from "./fingerprint.mjs";
+import { coreFingerprintLabels, fingerprintMemoryPassages, fingerprintUnkeyedMemoryPassages, signShingleGrams } from "./fingerprint.mjs";
 import { legacyPassageMatcher } from "./legacy-passages.mjs";
-import { prepareCoreText } from "./text.mjs";
+import { anchorPlanBinding, hasMaskEvidence, interiorMaskGrams, maskedAnchorFloor, rawAnchorGrams,
+  rememberAnchorPlan } from "./mask-evidence.mjs";
+import { PRIVACY_REDACTION_VERSIONS } from "./redact.mjs";
+import { KEYLESS_MASK_WORK_UNITS, maskedComparisonTexts, prepareCoreText } from "./text.mjs";
 
 /** @import { Scope } from "../ports/common.d.ts" */
 /** @import { RetainedDigester } from "../ports/privacy.d.ts" */
 /** @import { Tx } from "../ports/unit-of-work.d.ts" */
 /** @import { FingerprintKey } from "./fingerprint.mjs" */
+/** @import { MaskedAnchorPlan, MaskedReadFact } from "./mask-evidence.mjs" */
 /** @import { SuppressionFact } from "../suppression-fact.mjs" */
 /** @typedef {import("../suppression-fact.mjs").TextDigest} TextDigest */
 /** @typedef {import("../suppression-fact.mjs").TextFact} TextFact */
@@ -147,11 +151,19 @@ export function snapshotReader() {
       };
     }
     const sourceMemory = field(data, "sourceMemory");
+    const maskedSpans = field(text, "maskedSpans");
+    const bracketGrams = field(text, "bracketGrams");
+    const exactAnchors = field(text, "exactAnchors");
     return Object.freeze({
       kind: string(field(data, "kind")),
       origin: string(field(data, "origin")),
       mode,
-      text: Object.freeze(textSnapshot),
+      text: Object.freeze({
+        ...textSnapshot,
+        ...(maskedSpans !== undefined && { maskedSpans }),
+        ...(bracketGrams !== undefined && { bracketGrams }),
+        ...(exactAnchors !== undefined && { exactAnchors }),
+      }),
       sourceMemory: sourceMemory == null ? sourceMemory : source(sourceMemory),
     });
   }
@@ -545,6 +557,245 @@ export async function createTextWithholding(scope, textFacts, loadKeys, allOrigi
     return withholdsAnyPassage(passages.flat(), facts);
   };
 }
+
+/**
+ * Compute the marker MACs separately from ordinary withholding. A retained
+ * shingle domain signs the same grams through the adapter's signer.
+ * @param {readonly TextFact[]} facts
+ * @param {FingerprintKey | null} key
+ * @param {readonly RetainedDigester[]} [digesters]
+ */
+async function maskedInteriorMacs(facts, key, digesters) {
+  const keys = new Set(facts.filter(fact => fact.mode === "full" && fact.text.shingles?.length)
+    .map(fact => fact.text.keyId));
+  /** @type {Map<string, Set<string>>} */
+  const result = new Map();
+  for (const keyId of keys) {
+    if (!keyId) continue;
+    const retained = digesters?.find(digester => digester.keyId === keyId && digester.alg === "hmac" && digester.label === "core");
+    if (retained) {
+      try {
+        const macs = await Promise.all([...interiorMaskGrams].map(gram => retained.mac(gram)));
+        if (macs.every(mac => /^[0-9a-f]{64}$/u.test(mac))) result.set(keyId, new Set(macs));
+      } catch {
+        // Failed retained evidence has no usable shingle domain.
+      }
+    } else if (key?.id === keyId) {
+      result.set(keyId, new Set(await signShingleGrams(interiorMaskGrams, key, coreFingerprintLabels)));
+    }
+  }
+  return result;
+}
+
+/** @param {Map<string, Set<string>>} interior @param {string | null | undefined} keyId
+ * @param {string[] | null | undefined} shingles */
+function withoutMaskInteriors(interior, keyId, shingles) {
+  const ignored = keyId == null ? undefined : interior.get(keyId);
+  return ignored && Array.isArray(shingles) ? shingles.filter(shingle => !ignored.has(shingle)) : shingles;
+}
+
+/** @param {readonly TextFact[]} facts @param {Map<string, Set<string>>} interior */
+function maskedPassageComparison(facts, interior) {
+  const compare = preparePassageWithholding(facts.map(fact => {
+    const { exactAnchors: _exactAnchors, ...text } = fact.text;
+    return { ...fact, text: { ...text, shingles: withoutMaskInteriors(interior, text.keyId, text.shingles) } };
+  }));
+  return (/** @type {readonly PassageFingerprint[]} */ passages) => compare(passages.map(passage => ({
+    ...passage,
+    shingles: withoutMaskInteriors(interior, passage.keyId, passage.shingles) ?? null,
+    retainedShingles: passage.retainedShingles?.map(({ keyId, shingles }) => ({
+      keyId, shingles: withoutMaskInteriors(interior, keyId, [...shingles]) ?? [],
+    })),
+  })));
+}
+
+/**
+ * @param {readonly TextFact[]} facts
+ * @param {FingerprintKey | null} key
+ * @param {readonly RetainedDigester[]} [digesters]
+ */
+export async function prepareMaskedPassageWithholding(facts, key, digesters) {
+  const marked = facts.filter(hasMaskEvidence);
+  if (marked.length === 0) return () => /** @type {const} */ (false);
+  return maskedPassageComparison(marked, await maskedInteriorMacs(marked, key, digesters));
+}
+
+/** @param {TextFact} fact @param {string} keyId @param {ReadonlySet<string>} interior */
+function prefilterEvidence(fact, keyId, interior) {
+  const { bracketGrams, exactAnchors, shingles, digests } = fact.text;
+  if (fact.mode !== "full" || fact.text.keyId !== keyId || !shingles?.length ||
+      !Number.isSafeInteger(bracketGrams) || bracketGrams === undefined || bracketGrams < 0 ||
+      !Number.isSafeInteger(exactAnchors) || exactAnchors === undefined || exactAnchors <= 0) return;
+  const unique = shingleSet(shingles);
+  if (!unique || unique.size !== shingles.length || [...interior].some(mac => !unique.has(mac))) return;
+  // Every variant has a core MAC and an unlabelled SHA. Skip only when an
+  // exact miss would be comparable and the current shingle lane is eligible.
+  if (!digests.some(digest => (digest.alg === "sha256" && digest.keyId === null && digest.label === undefined) ||
+    (digest.alg === "hmac" && digest.keyId === keyId && digest.pipeline === "core" &&
+      (digest.label === undefined || (digest.label === "core" && digest.redactionVersion === PRIVACY_REDACTION_VERSIONS.core))))) return;
+  try {
+    validateSuppressionFact(fact);
+  } catch {
+    return;
+  }
+  const anchors = shingles.filter(shingle => !interior.has(shingle));
+  const floor = maskedAnchorFloor(anchors.length, bracketGrams, exactAnchors);
+  if (floor > 0) return { anchors, floor };
+}
+
+/** @import { MaskedReadOutcome } from "./withholds.mjs" */
+/** @type {typeof import("./withholds.mjs").prepareMaskedTextRead} */
+export async function prepareMaskedTextRead(scope, textFacts, loadKeys, options) {
+  try {
+    return await prepareMaskedTextComparison(scope, textFacts, loadKeys, options);
+  } catch {
+    return async () => ({ outcome: /** @type {const} */ ("unavailable"), plan: undefined });
+  }
+}
+
+/** @type {typeof prepareMaskedTextRead} */
+async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrigins = false, legacyPassages = true } = {}) {
+  /** @param {TextFact} fact */
+  const eligible = fact => fact.kind === "text" && (allOrigins || fact.origin === "forget") && hasMaskEvidence(fact);
+  const marked = textFacts.filter(eligible);
+  if (marked.length === 0) return async () => ({ outcome: "clear", plan: undefined });
+  const positions = textFacts.flatMap((fact, index) => eligible(fact) ? [index] : []);
+  if (marked.some(fact => fact.owner !== scope.owner || (fact.namespace ?? null) !== scope.namespace)) {
+    throw new CoreError("internal_error");
+  }
+  const { fingerprintKey: loadedKey, digesters } = await loadKeys();
+  const fingerprintKey = loadedKey && { id: loadedKey.id, signingKey: loadedKey.signingKey };
+  const interior = await maskedInteriorMacs(marked, fingerprintKey, digesters);
+  const activeInteriors = fingerprintKey && interior.get(fingerprintKey.id);
+  const filters = fingerprintKey && activeInteriors && !digesters?.length ?
+    marked.map(fact => prefilterEvidence(fact, fingerprintKey.id, activeInteriors)) : [];
+  const canFilter = fingerprintKey && filters.some(filter => filter !== undefined);
+  const binding = canFilter ? bindPreparedFacts(scope, textFacts, marked, eligible) : undefined;
+
+  /** @param {readonly string[]} texts @param {readonly string[]} legacyTexts
+   * @param {ReadonlySet<string>} [boundInputs] @param {Set<number>} [skips]
+   * @returns {Promise<MaskedReadOutcome>}
+   */
+  async function compare(texts, legacyTexts, boundInputs, skips) {
+    let comparedFacts = marked;
+    if (fingerprintKey && canFilter) {
+      // Use the complete Raw spelling as the window for every run. This
+      // also covers the whole-spelling legacy segmenter and its sub-runs.
+      const allGrams = new Set();
+      let safe = true;
+      for (const raw of boundInputs ?? new Set([...texts, ...legacyTexts])) {
+        const grams = rawAnchorGrams(raw);
+        if (grams === null) {
+          safe = false;
+          break;
+        }
+        for (const gram of grams) allGrams.add(gram);
+      }
+      if (safe) {
+        const allAnchors = new Set(await signShingleGrams(allGrams, fingerprintKey, coreFingerprintLabels));
+        comparedFacts = marked.filter((_, index) => {
+          const filter = filters[index];
+          if (!filter || !belowAnchorFloor(filter, allAnchors)) return true;
+          skips?.add(positions[index]);
+          return false;
+        });
+      }
+    }
+    if (comparedFacts.length === 0) return "clear";
+
+    const legacyMatch = legacyPassages ? legacyPassageMatcher(scope, comparedFacts, { failClosed: false }) : undefined;
+    const comparePassages = maskedPassageComparison(comparedFacts, interior);
+    /** @type {Map<string, { whole: Set<string>, variants: string[] | null }>} */
+    const spellings = new Map();
+    /** @param {string} text */
+    function masked(text) {
+      const cached = spellings.get(text);
+      if (cached) return cached;
+      /** @type {Set<string>} */
+      const whole = new Set();
+      const result = { whole, variants: maskedComparisonTexts(text, whole, fingerprintKey ? undefined : KEYLESS_MASK_WORK_UNITS) };
+      spellings.set(text, result);
+      return result;
+    }
+    /** @param {Iterable<string>} inputs */
+    async function compareSpellings(inputs) {
+      const passages = await Promise.all(Array.from(inputs, text =>
+        fingerprintMemoryPassages(text, prepareCoreText(text), fingerprintKey, undefined, digesters, { requireRetainedEvidence: true })));
+      return comparePassages(passages.flat());
+    }
+    if (legacyMatch) for (const text of legacyTexts) {
+      const { variants } = masked(text);
+      if (!variants) return "unavailable";
+      if (variants.some(legacyMatch)) return "masked";
+    }
+    const inputs = texts.map(masked);
+    if (inputs.some(({ variants }) => variants === null)) return "unavailable";
+    const whole = new Set(inputs.flatMap(({ whole }) => [...whole]));
+    // Whole-text masked spellings require a definite hit.
+    if (whole.size && await compareSpellings(whole) === true) return "masked";
+    const candidates = new Set(inputs.flatMap(({ variants }) => variants?.filter(text => !whole.has(text)) ?? []));
+    const match = candidates.size ? await compareSpellings(candidates) : false;
+    return match === true ? "masked" : match === false ? "clear" : "unavailable";
+  }
+
+  return async (texts, legacyTexts = texts, withPlan = true) => {
+    try {
+      const inputs = withPlan && binding !== undefined ? new Set([...texts, ...legacyTexts]) : undefined;
+      const skips = inputs && new Set();
+      const outcome = await compare(texts, legacyTexts, inputs, skips);
+      const plan = inputs && binding !== undefined && fingerprintKey && skips?.size && binding === anchorPlanBinding(scope, textFacts)
+        ? rememberAnchorPlan(binding, fingerprintKey, inputs, skips) : undefined;
+      return { outcome, plan };
+    } catch {
+      return { outcome: "unavailable", plan: undefined };
+    }
+  };
+}
+
+/** @type {typeof import("./withholds.mjs").readTimeMaskedTextWithholding} */
+export async function readTimeMaskedTextWithholding(scope, textFacts, loadKeys, options) {
+  const detailed = await prepareMaskedTextRead(scope, textFacts, loadKeys, options);
+  /** @type {import("./withholds.mjs").MaskedTextWithholding} */
+  const read = Object.assign(
+    async (/** @type {readonly string[]} */ texts, legacyTexts = texts) =>
+      (await detailed(texts, legacyTexts, false)).outcome !== "clear",
+    { detailed, async withAnchorPlan(/** @type {readonly string[]} */ texts, legacyTexts = texts) {
+      const { outcome, plan } = await detailed(texts, legacyTexts);
+      return { withheld: outcome !== "clear", plan };
+    } },
+  );
+  return read;
+}
+
+/** @param {Scope} scope @param {readonly MaskedReadFact[]} facts @param {readonly MaskedReadFact[]} prepared
+ * @param {(fact: TextFact) => boolean} eligible
+ */
+function bindPreparedFacts(scope, facts, prepared, eligible) {
+  // Key loading and signing the interiors can yield before filter preparation.
+  // Bind a skip index only if it still names the same fact in the current list.
+  const marked = facts.filter(eligible);
+  if (marked.length === prepared.length && marked.every((fact, index) => fact === prepared[index])) {
+    return anchorPlanBinding(scope, facts);
+  }
+}
+
+/** @param {{ anchors: string[], floor: number }} filter @param {ReadonlySet<string>} macs */
+function belowAnchorFloor({ anchors, floor }, macs) {
+  let shared = 0;
+  for (const anchor of anchors) {
+    if (macs.has(anchor) && ++shared === floor) return false;
+  }
+  return true;
+}
+
+/** @type {typeof createTextWithholding} */
+export const readTimeTextWithholding = async (scope, textFacts, loadKeys, allOrigins) => {
+  /** @type {ReturnType<typeof loadKeys> | undefined} */
+  let keys;
+  const original = await createTextWithholding(scope, textFacts, () => keys ??= loadKeys(), allOrigins);
+  const masked = await readTimeMaskedTextWithholding(scope, textFacts, () => keys ??= loadKeys(), { allOrigins });
+  return async (texts, legacyTexts = texts) => await original(texts, legacyTexts) || await masked(texts, legacyTexts);
+};
 
 /** All-origin withholding for a keyless store whose operations are synchronous.
  * @param {Scope} scope @param {readonly TextFact[]} facts @param {(text: string) => string} hash

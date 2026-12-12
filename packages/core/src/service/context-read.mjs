@@ -499,6 +499,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
         return assemble(readSet, input, call, deadline, false, embedding, overlappingRaw);
       });
       if (hostedRead && signal.aborted && !("refused" in result)) throw new CoreError("index_unavailable");
+      if ("refused" in result) return { ...result, deadline, callerSignal: options.signal };
       return result;
     } catch (error) {
       if (hostedRead && signal.aborted) throw new CoreError("index_unavailable");
@@ -511,7 +512,12 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
    * @param {CallOptions} options */
   async function readContext(readSet, request, options = {}) {
     const result = await run(readSet, request, options);
-    if ("refused" in result) throw result.refused;
+    if ("refused" in result) {
+      if (result.refused.retryable && (result.callerSignal?.aborted || now() >= result.deadline)) {
+        Object.assign(result.refused, { retryable: false });
+      }
+      throw result.refused;
+    }
     return result;
   }
   return /** @type {NonNullable<MemoryService["readContext"]>} */ (readContext);
