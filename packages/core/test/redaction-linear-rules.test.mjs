@@ -180,6 +180,15 @@ test("every redaction and mask function gives the same result as with the replac
   assert.ok(changed > 1000, `${changed} texts masked`);
 });
 
+test("a key after sixteen million words is found as before", () => {
+  // Past the size of any per-word table a scan might build.
+  const text = "Z ".repeat(16_777_211) + "-----BEGIN - PRIVATE KEY----------END PRIVATE KEY-----";
+  const expected = matches(ORIGINAL_PATTERNS.MEMORY_PEM, text);
+  assert.equal(expected.length, 1);
+  assert.deepEqual(blocks(MEMORY_PEM, text), expected);
+  assert.deepEqual(current.redact.memorySecretMasks(text), original.redact.memorySecretMasks(text));
+});
+
 test("a multi-line key collapsed onto one line is still masked", () => {
   const collapsed = block("RSA ").replace(/\s+/gu, " ").trim();
   for (const text of [collapsed, `Note ${collapsed} end`]) {

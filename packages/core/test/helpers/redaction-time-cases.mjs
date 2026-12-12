@@ -52,6 +52,14 @@ add("legacy leading space", inline("L", "spaceBefore: start >"), "Leading nonspa
 named(R, "PEM", ...pem);
 named(R, "MEMORY_PEM", ...pem);
 add("MEMORY_PEM header names", R.MEMORY_PEM, ...headerNames);
+// With a footer present, the memory rule reads the names instead of stopping early.
+// The suffix starts with a name letter, so the names stay joined whatever the cut.
+add("MEMORY_PEM long names", R.MEMORY_PEM, "One header with a long run of names, then a footer", " A", "-----BEGIN",
+  "A PRIVATE KEY-----\nX\n-----END PRIVATE KEY-----");
+add("MEMORY_PEM joined blocks", R.MEMORY_PEM, "Headers and footers joined by single spaces, so each is a name of the one before",
+  "-----BEGIN PRIVATE KEY----- -----END PRIVATE KEY----- ");
+add("MEMORY_PEM keyless footers", R.MEMORY_PEM, "A header, then footer markers whose names hold no key, then a real footer",
+  "-----END X ", "-----BEGIN PRIVATE KEY-----\n", "\n-----END PRIVATE KEY-----");
 add("SECRET_TOKENS[1]", R.SECRET_TOKENS[1], ...token);
 add("SECRET_TOKENS[2]", R.SECRET_TOKENS[2], ...fixed);
 add("SECRET_TOKENS[3]", R.SECRET_TOKENS[3], ...jwt);
@@ -154,7 +162,7 @@ add("maskedComparisonTexts", T.maskedComparisonTexts, ...pem);
 add("maskMemoryText after whitespace collapse",
   text => T.maskMemoryText(text.replace(/\s+/gu, " ").trim()), "Newline-separated BEGIN headers, collapsed",
   "-----BEGIN PRIVATE KEY-----\n");
-assert.equal(timeCases.length, 111);
+assert.equal(timeCases.length, 114);
 
 /** The adversarial input for a case, exactly `length` UTF-16 units long. */
 export function caseInput({ repeat, prefix, suffix }, length) {
@@ -177,6 +185,7 @@ export function caseCall(entry, input) {
 }
 
 /** Cases also timed on a larger input, where a quadratic version of their rule is far past the bound. */
-export const largeCaseNames = Object.freeze(["PEM", "MEMORY_PEM", "MEMORY_PEM header names", "URL_CREDENTIALS",
+export const largeCaseNames = Object.freeze(["PEM", "MEMORY_PEM", "MEMORY_PEM header names", "MEMORY_PEM long names",
+  "MEMORY_PEM joined blocks", "MEMORY_PEM keyless footers", "URL_CREDENTIALS",
   "URL_CREDENTIALS separator", "memorySecretMasks bearer dots"]);
 for (const name of largeCaseNames) assert.ok(timeCases.some(entry => entry.name === name), name);
