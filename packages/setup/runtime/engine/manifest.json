@@ -4,8 +4,8 @@
     "name": "cairn-memory-local-preview",
     "version": "0.0.0-preview.1"
   },
-  "sha256": "6b0de0cfd668afd489ba9ddde4d08a0a04a0e04da399fd4e527e3eaf388b9d3a",
-  "bytes": 1503812,
+  "sha256": "8272828c68de53b19d61f2d4ecc4a7c8a5281741d44e49b0e2aa4e4222ef9b0f",
+  "bytes": 1504172,
   "files": [
     "LICENSE",
     "README.md",
@@ -438,7 +438,7 @@
     "core/episode-schema.mjs": "f69f29986233a10715f0ffb84f96212052e3072b52d69c92627a2aed9a00c549",
     "core/episode-storage.mjs": "ee8d32987b0a741ea5bcb79c8038c141655cb63ef37f4e4716a1a08744bdc3f3",
     "core/episode-reads.mjs": "3aab36f3457011a7dabb600811923b8a462df5fb93f0bcfbce4ab7f771d0d03f",
-    "core/session-context.mjs": "13571f010130b3f009c806e13ac4ec15e94b48ae926c1d7674d860812cf1fc14",
+    "core/session-context.mjs": "26d88c3a8c24154466495c6e3171637274350541820926f29851185ec5f066a4",
     "core/episode-input.mjs": "41b88513c9d75b06470b16a9647de700a1666dc322ee40b7f565f913279435e9",
     "core/episode-capture.mjs": "65259ce3662ac2ea80f8237e921cabdcbf01a73b614e0a42d1a1066a8e801b96",
     "core/prompts/interpret-episode.md": "5823a86c2545d3c915dd1e1bce20c5882af259f74260c284f40b77a7f5660d7c",
@@ -838,6 +838,6 @@
   "generatedHashes": {
     "package.json": "e255ff4d23e921de9bed8e058c64e57aed3e1bc6a8ed242cee52a716add2d69c",
     "npm-shrinkwrap.json": "1bcaa3995fdde15843828c31616051431ce95fff4bf5350f887f5bf2a66e9dc8",
-    "engine-build.json": "1aa82c6951df4ecd7189cd82d74c6a1308367a5793322c09e6464923d0888c69"
+    "engine-build.json": "1d435ad6e8c68cc2e9f6d8e28bc2a2ba85d7bc99067a01f997cbe0ee2f27e876"
   }
 }
