@@ -4,8 +4,8 @@
     "name": "cairn-memory-local-preview",
     "version": "0.0.0-preview.1"
   },
-  "sha256": "cba22afc9015a6646b3ebb50be95b01aec58c104dedfc3072e570bb026870fdd",
-  "bytes": 1503643,
+  "sha256": "6d761761dc503aba79fa1fff663a0b1e97df51a552a12cb265a3b4ef999082ce",
+  "bytes": 1503763,
   "files": [
     "LICENSE",
     "README.md",
@@ -662,7 +662,7 @@
     "integrations/client/raw/local-host-cli.mjs": "a9edb3615a795b811a61c08979041ed9fda584fe10c025f35d03e5e198721c7b",
     "integrations/client/raw/claude.mjs": "5c298d4e7e15cbfb8b62f40c98ab7538b6e14281349ccc45fa5e8b6cbcc3d258",
     "integrations/client/raw/codex.mjs": "c9461b9a48eaa7860b9bcf8d32d0a1eae89c02aac62910b79f1feffb537dbce7",
-    "integrations/client/raw/json-stream.mjs": "b3c1ae072f20749079b362f1a40b4996b3c7b91ceda4601a1a485e321dfc5b26",
+    "integrations/client/raw/json-stream.mjs": "ca166a5f6de10a4842a311ac866ae06ef02088c05a93dc8c4653d81b58720c2a",
     "integrations/client/raw/message.mjs": "79ca7bddcd599aab45401aff81c64c91caad7add63a2fc5e54a67acf8cbfa805",
     "integrations/client/raw/planner.mjs": "991c563bd9eccbf11d04a9af9e10657902e469fd3934c42a1a646c73f5a5a13b",
     "integrations/client/raw/redact.mjs": "dec269c12bdfee4b53b5524f527559984814133ae46d277fe25a612813b5e373",
@@ -838,6 +838,6 @@
   "generatedHashes": {
     "package.json": "e255ff4d23e921de9bed8e058c64e57aed3e1bc6a8ed242cee52a716add2d69c",
     "npm-shrinkwrap.json": "1bcaa3995fdde15843828c31616051431ce95fff4bf5350f887f5bf2a66e9dc8",
-    "engine-build.json": "29abb031c996b5a7cd60a9b9cfd6284eb4cf49fc006e59d9295064b119f92ee8"
+    "engine-build.json": "76ee75a6b45cf0d12b72816cb0b2a6a20e37bccead645d5b9fea9f5b6f03f84f"
   }
 }
