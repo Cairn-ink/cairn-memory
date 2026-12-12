@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-96074a32d7033aca89f337cb1129a91e90f3fd1db0e3d0c08ff77fdbbbbdde60",
+  "engineId": "core-local-v1-566fe082a75e9d21319c0164ad7033b369a9997a0c1d5510f18cb535343f4914",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3062416,
-    "sha256": "fb5224f793d8fd0b14eca67037cfdee26fb248dcab28df148a462c1967cb7c31"
+    "bytes": 3062622,
+    "sha256": "347485cd10caa98572fcbcbd7a03b6402a84508ac4bd1d2ac449be948d758461"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -47,7 +47,7 @@
     "packages/adapter-sqlite/src/adapter.mjs": "b612e349deb1803738141a7852d551fcd4cb48653a3f35c98dd71d5fc1df50a4",
     "packages/adapter-sqlite/src/capture-finish.mjs": "77a94077e2cc6957c582787d57dae9b595affe62318edcd7c63a26f33b1d66df",
     "packages/adapter-sqlite/src/capture.mjs": "f5e0e3c030a08003ce29929f26f49906bb4ee63bbd1f98133207aea57b046ae9",
-    "packages/adapter-sqlite/src/context-lexical.mjs": "cb57b4cd9fa1b75ccedbfceb966af8ec7ebd9fddcff6c9a83072356a0fa5f17d",
+    "packages/adapter-sqlite/src/context-lexical.mjs": "117d8399cae622527a47d51c0d113df22ac0911365ea9328006203f15d23fb53",
     "packages/adapter-sqlite/src/context-raw-read.mjs": "4e6cc0adc832a5de76f56c014c04bc444449d3d40ada3e60520cbaaa51a3b74d",
     "packages/adapter-sqlite/src/context-read-state.mjs": "a3365a621f544791442bd6d8b02b8bff3289aaf3a3a65b93d387a23be0c2027e",
     "packages/adapter-sqlite/src/context-read.mjs": "65c8353464d311e4223ca45b64f91572a43d37834af23e6d8d3fdd06ecfb9358",
@@ -163,13 +163,13 @@
     "packages/core/src/service/context-read-assembly-evidence.mjs": "93ae279ddc5150ffe2db24012834bfc552385fb55c6431173a8ec5dd9e06b35d",
     "packages/core/src/service/context-read-evidence.mjs": "21281a521b09c529a59b7ded02fafe7c074b329d7b5bbf71ed4b7021a5294af8",
     "packages/core/src/service/context-read-fetch.mjs": "194b31ca0de4299c61c3ecacff3725626a600b9eb2c1a1931e7b013f5cb6f165",
-    "packages/core/src/service/context-read-find.mjs": "2e43ca6f237394ae51f91b2cf89ae588e35e708d69ee5685c180ce2106ff4afa",
+    "packages/core/src/service/context-read-find.mjs": "bb906bf6559696b24aad9eea4e04dadcda27ef9a92e8c1e14870d6c0f31e2b6d",
     "packages/core/src/service/context-read-input.mjs": "961bf2faf96e50df670cc9a832b0f4ee65cd7b0836dff5d70ff3683261f6338a",
     "packages/core/src/service/context-read-pack.mjs": "9bd321c086305ff9aedd9fde280a49fb1041ba37278d30d04c1900b0067cfc8a",
     "packages/core/src/service/context-read-projection.mjs": "6d0386c5daee91d51bde296027a50b410209fd38b1aaf8f806f6c23bbd06f781",
     "packages/core/src/service/context-read-raw.mjs": "4d8415ef1cb3b949c95780109373217ea6e690b4b0a0f2cf94ca071d95d70f0d",
     "packages/core/src/service/context-read-tokens.mjs": "0ec21f4889e5f93e40fd59a4dd493edfdb02e4c85595307eec7106605472662e",
-    "packages/core/src/service/context-read.mjs": "4dda7745e820e1e9cf1c594a32890feb050eb835f5d0d492d0c7f774625c8820",
+    "packages/core/src/service/context-read.mjs": "c418abd0aebf9d35458e6eb1b3b7e3896d32555eff2570e023b29d351164eb22",
     "packages/core/src/service/entry.mjs": "0c642bf0d43279b2ce7cdc73b8fed06071e7d203c52633f21bc04cfe1ac58e4e",
     "packages/core/src/service/find.mjs": "73fbdad92960e6ce49666deb8f2a30e0852de95bf80b37af2f0f7758202ffb71",
     "packages/core/src/service/forget.mjs": "9a98ba2d9be226058206b03d135b83db65cdb7337bce8f02f14ef2b36d830632",
