@@ -1,12 +1,34 @@
 import { detach, identifier, isWellFormedText, validateObject } from "../capture/validate.mjs";
 import { CoreError, isErrorCode, toCoreError } from "../errors.mjs";
+import { MASKED_MEMORY_MAX_UNITS } from "../privacy/text.mjs";
+
+const maskedMemoryLimitReason = "masked_memory_too_long";
+
+export function maskedMemoryLimitError() {
+  return Object.assign(new CoreError("invalid_text"), {
+    message: `This memory is too long to save with the contact details or password it contains. Shorten it to ${MASKED_MEMORY_MAX_UNITS} characters or remove that part.`,
+    diagnostics: { reason: maskedMemoryLimitReason, maxUnits: MASKED_MEMORY_MAX_UNITS },
+  });
+}
 
 /** @param {unknown} error */
 export function entryError(error) {
   try {
     if (error instanceof CoreError) {
       const code = error.code;
-      if (isErrorCode(code)) return new CoreError(code);
+      if (isErrorCode(code)) {
+        if (code === "invalid_text") {
+          try {
+            const diagnostics = Object.getOwnPropertyDescriptor(error, "diagnostics")?.value;
+            if (diagnostics && Object.getOwnPropertyDescriptor(diagnostics, "reason")?.value === maskedMemoryLimitReason) {
+              return maskedMemoryLimitError();
+            }
+          } catch {
+            // Discard diagnostics that cannot be inspected.
+          }
+        }
+        return new CoreError(code);
+      }
     }
   } catch {
     // Prototype inspection and code access can themselves throw.

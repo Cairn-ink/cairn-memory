@@ -154,7 +154,9 @@ export interface TopicStore {
    * A stale card is not placed until it is re-routed.
    * Uses the same retry delay and cap as pending. Eligible unfiled retries follow new and failed cards.
    * Limit 1–5. Returns [] without documentCards. Restrict to cardIds before applying the limit
-   * when rechecking a batch. Include title-source evidence and offer state only when requested. */
+   * when rechecking a batch. Include title-source evidence and offer state only when requested.
+   * Stores that support mask-aware placement omit transient hides before counting the limit.
+   */
   pendingCards(tx: Tx, scope: Scope, query: {
     limit: number; cardIds?: readonly string[]; includeTitleSources?: boolean; includeOfferState?: boolean;
   }): Promise<PendingTopicCard[]>;
@@ -169,10 +171,14 @@ export interface TopicStore {
       placed: Array<{ cardId: string; topicIds: string[] }>;
       createdTopics: Topic[];
       stale?: Array<{ cardId: string; code: "revision_conflict" }>;
+      /** Guards that reached a transient hide during apply. Their state stays pending. */
+      skipped?: string[];
     }>;
   /** Records the original code at each card's current hash using the same index-move and retry rules as markFailed.
    * Supplied guards identify the same cards and skip any changed hash or observed offer state.
-   * When the receipt check excludes a source, source_excluded takes precedence for the excluded card. */
+   * When the receipt check excludes a source, source_excluded takes precedence for the excluded card.
+   * Stores with mask-aware placement leave transiently hidden cards pending without recording a failure.
+   */
   markCardsFailed(tx: Tx, scope: Scope, cardIds: readonly string[], code: ErrorCode,
     guards?: readonly TopicCardPlacementGuard[]): Promise<void>;
   /** Returns memberships only while the card and its sources are visible at their recorded versions. */

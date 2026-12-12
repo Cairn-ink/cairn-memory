@@ -1,3 +1,4 @@
+import { withMaskRead } from "./masked-read.mjs";
 import { decodeJson, readEntry } from "./memory-rows.mjs";
 import { hasRawFence } from "./raw-lineage.mjs";
 import { scopeKey } from "./storage-values.mjs";
@@ -8,8 +9,10 @@ import { isReceiptCorrection, scopedSuppression } from "./suppressions.mjs";
 /** @import { SessionHasher } from "./suppressions.mjs" */
 /** @import { MigratedRawPolicy } from "./migrate/raw-privacy.mjs" */
 /** @import { StoredReceipt } from "./receipt-identity.mjs" */
+/** @import { ReceiptMaskRead } from "./receipt-read-safety.mjs" */
 /** @typedef {ReturnType<typeof createPlacementVisibility>} PlacementVisibility */
-/** @typedef {ReturnType<PlacementVisibility>} ScopedVisibility */
+/** @typedef {(id: string, readMask?: ReceiptMaskRead) => MemoryRow | undefined} ScopedVisibility */
+/** @typedef {{(id: string): MemoryRow | undefined | Promise<MemoryRow | undefined>; (id: string, readMask: ReceiptMaskRead): MemoryRow | undefined}} DefaultVisibility */
 
 export const exactScope = "owner_id = ? AND namespace_key = ?";
 
@@ -19,20 +22,30 @@ export const exactScope = "owner_id = ? AND namespace_key = ?";
  */
 export function createPlacementVisibility(hashSession, receiptReadSafety, migratedRaw) {
   /** @param {Connection} db @param {Scope} scope @param {ReturnType<typeof scopedSuppression>} [policy]
-   * @param {{ allowCorrectedReceipts?: boolean }} [options] */
-  return (db, scope, policy = scopedSuppression(db, scope, hashSession), { allowCorrectedReceipts = false } = {}) => {
+   * @template {ReceiptMaskRead | undefined} [M=undefined]
+   * @param {{ allowCorrectedReceipts?: boolean, maskedRead?: M }} [options]
+   * @returns {M extends undefined ? DefaultVisibility : ScopedVisibility} */
+  return (db, scope, policy = scopedSuppression(db, scope, hashSession), { allowCorrectedReceipts = false, maskedRead } = {}) => {
     /** @type {Map<string, MemoryRow | undefined>} */
     const seen = new Map();
     const keys = scopeKey(scope);
     const receipts = db.prepare(`SELECT r.body, r.legacy_receipt_key, i.excerpt
       FROM cairn_receipts r LEFT JOIN cairn_inspect_receipts i USING (owner_id, namespace_key, memory_id, ordinal)
       WHERE r.owner_id = ? AND r.namespace_key = ? AND r.memory_id = ?`);
-    /** @param {string} id */
-    return id => {
-      if (seen.has(id)) return seen.get(id);
+    /** @param {string} id @param {ReceiptMaskRead} readMask */
+    function read(id, readMask) {
+      const cached = readMask === maskedRead;
+      if (cached && seen.has(id)) return seen.get(id);
       const entry = readEntry(db, scope, id);
       let row = entry && !policy.hides(entry) ? entry.row : undefined;
       if (row) {
+        /** @type {Parameters<import("./masked-read.mjs").MaskRead>[]} */
+        const pending = [];
+        /** @type {ReceiptMaskRead} */
+        const collect = readMask ? (...args) => {
+          pending.push(args);
+          return false;
+        } : false;
         const { client, sessionId } = row.source;
         const fenced = client !== null && sessionId !== null && hasRawFence(db, scope, hashSession(scope, client, sessionId));
         const withheld = fenced || receipts.all(...keys, id).some(({ body, legacy_receipt_key, excerpt }) => {
@@ -45,16 +58,19 @@ export function createPlacementVisibility(hashSession, receiptReadSafety, migrat
           if (migratedRaw?.blocks(db, scope, receipt, [position]) || migratedRaw?.blocksSpan(db, scope, receipt, messageId)) return true;
           const key = receiptKey ?? legacyKey;
           if (!allowCorrectedReceipts || !entry) {
-            return !receiptReadSafety(db, scope, policy, receipt, key, legacyKey, stored, id);
+            return !receiptReadSafety(db, scope, policy, receipt, key, legacyKey, stored, id, undefined, undefined, undefined, collect);
           }
           return receiptReadSafety.withholdReason(db, scope, policy, receipt, key, legacyKey, stored, id,
-            fact => isReceiptCorrection(fact, entry.row, receipt, hashSession)) === "withheld";
+            fact => isReceiptCorrection(fact, entry.row, receipt, hashSession), collect) === "withheld";
         });
-        if (withheld) row = undefined;
+        if (withheld || (readMask && pending.some(args => readMask(...args)))) row = undefined;
       }
-      seen.set(id, row);
+      if (cached) seen.set(id, row);
       return row;
-    };
+    }
+    /** @param {string} id @param {ReceiptMaskRead} [readMask] */
+    const scoped = (id, readMask = maskedRead) => withMaskRead(readMask, mode => read(id, mode), undefined, true);
+    return /** @type {M extends undefined ? DefaultVisibility : ScopedVisibility} */ (scoped);
   };
 }
 
@@ -70,7 +86,7 @@ export function createTitleScrubber(visibility) {
       ON t.owner_id = s.owner_id AND t.namespace_key = s.namespace_key AND t.id = s.topic_id
       WHERE s.owner_id = ? AND s.namespace_key = ? AND t.title IS NOT NULL`).all(...keys);
     if (!sources.length) return;
-    const visible = visibility(db, scope);
+    const visible = visibility(db, scope, undefined, { maskedRead: false });
     const retired = new Set();
     for (const { topic_id, memory_id, revision } of sources) {
       const row = visible(String(memory_id));

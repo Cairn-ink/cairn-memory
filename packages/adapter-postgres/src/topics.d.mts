@@ -1,13 +1,18 @@
 import type { FactMatchPolicy } from "../../core/src/index.mjs";
 import type { TopicStore } from "../../core/src/ports/index.d.ts";
-import type { createPostgresDocumentCardStore } from "./document-cards.mjs";
+import type { Links } from "./document-card-rows.mjs";
+import type { Query } from "./memory-rows.mjs";
 
 export type PostgresTopicOptions = {
   now?: () => number;
   topicRetryAfterMs?: number;
   topicMaxAttempts?: number;
   hashSessionKey?: FactMatchPolicy["hashSessionKey"];
-  documentCards?: Pick<ReturnType<typeof createPostgresDocumentCardStore>, "readFileableCards">;
+  fingerprintKeys?: import("./raw-visibility.mjs").RawReadOptions["fingerprintKeys"];
+  documentCards?: {
+    readFileableCards(query: Query, owner: string, ids: readonly string[], sources?: Map<string, Links>,
+      transient?: { skipped: Set<string>; throwOnError?: boolean }): Promise<Map<string, string>>;
+  };
 };
 
 export function createPostgresTopicStore(options?: PostgresTopicOptions): TopicStore & Required<Pick<TopicStore, "forMemories">>;

@@ -1,3 +1,4 @@
+import { readMaskedProjection } from "./masked-read.mjs";
 import { randomUUID } from "node:crypto";
 import {
   coalesceNewTopics, compareCatalogTopics, compareHostedTopicIds, compareHostedTopicMembers, compareHostedTopics,
@@ -13,7 +14,7 @@ import { cardReader, cardTopicMembers, createTopicCardPlacement, visibleCardTopi
 import { SQLITE_PHYSICAL_VERSION } from "./schema/layout.mjs";
 import { legacyTopicTitleCardSources } from "./schema/placement-relations.mjs";
 
-/** @typedef {ReturnType<typeof import("./document-card-visibility.mjs").createCardVisibility>} CardVisibility */
+/** @typedef {Parameters<typeof createTopicCardPlacement>[2]} CardVisibility */
 /** @import { TopicTitleCardSource } from "@cairn-ink/core/ports" */
 /** @import { PlacementItem } from "@cairn-ink/core" */
 /** @import { SQLOutputValue } from "node:sqlite" */
@@ -351,10 +352,17 @@ function bumpTopics(db, scope, createdTopics, affected, retiredTitles = new Set(
 export function createTopicStore(port, index, visibility, now, options, legacyFiling, cardVisibility) {
   const { topicRetryAfterMs = 3_600_000, topicMaxAttempts = 3 } = options;
   const access = placementPort(port);
+
+  /** @template T @param {Tx} tx @param {Scope} scope
+   * @param {(db: Connection, scope: Scope, maskedRead: import("./masked-read.mjs").MaskRead) => T} project */
+  function readPlacement(tx, scope, project) {
+    return readMaskedProjection(maskedRead => access(tx, scope, {}, (db, scope) => project(db, scope, maskedRead)));
+  }
+
   /** @param {Tx} tx @param {Scope} callerScope */
   async function regroupSnapshot(tx, callerScope) {
-    const snapshot = await access(tx, callerScope, {}, (db, scope) => {
-      const visible = visibility(db, scope);
+    const snapshot = await readPlacement(tx, callerScope, (db, scope, maskedRead) => {
+      const visible = visibility(db, scope, undefined, { maskedRead });
       /** @type {Map<string, TopicTitleSource[]>} */
       const sources = new Map();
       for (const { topic_id, memory_id, revision } of db.prepare(
@@ -391,7 +399,7 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
   /** @param {Tx} tx @param {Scope} callerScope @param {string} topicId
    * @param {TopicPage & {projection?: "hosted"}} query */
   async function members(tx, callerScope, topicId, query) {
-    const snapshot = await access(tx, callerScope, {}, (db, scope) => {
+    const snapshot = await readPlacement(tx, callerScope, (db, scope, maskedRead) => {
       const hosted = query.projection === "hosted";
       if (hosted) {
         if (scope.namespace !== null) throw new CoreError("capability_unavailable");
@@ -400,7 +408,7 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       }
       const revision = index.start(db, tx);
       const seek = hosted ? hostedTopicMemberPage(query, scope, topicId, revision) : null;
-      const visible = visibility(db, scope);
+      const visible = visibility(db, scope, undefined, { maskedRead });
       const catalog = prepareTopicCatalog(db, scope, visible, cardVisibility);
       const topic = catalog.topics.find(({ id }) => id === topicId);
       const memories = topic ? topicMembers(topic, catalog.topics, membersByTopic(db, scope, visible), hosted) : [];
@@ -427,9 +435,9 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
 
   return {
     memoryCounts(tx, callerScope) {
-      return access(tx, callerScope, {}, (db, scope) => {
+      return readPlacement(tx, callerScope, (db, scope, maskedRead) => {
         if (scope.namespace !== null) throw new CoreError("capability_unavailable");
-        const visible = visibility(db, scope);
+        const visible = visibility(db, scope, undefined, { maskedRead });
         const rows = db.prepare(`SELECT m.id, ${pendingOutcome} AS pending, f.code, f.attempts, f.failed_at_ms
           FROM cairn_memories m
           LEFT JOIN cairn_topic_outcomes o ON ${currentOutcome}
@@ -447,12 +455,12 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
     },
 
     unfiled(tx, callerScope, { cursor, limit }) {
-      return access(tx, callerScope, {}, (db, scope) => {
+      return readPlacement(tx, callerScope, (db, scope, maskedRead) => {
         if (scope.namespace !== null) throw new CoreError("capability_unavailable");
         const position = readUnfiledCursor(scope.owner, cursor, limit);
         const revision = index.start(db, tx);
         if (position && position.revision !== revision) throw new CoreError("cursor_stale");
-        const visible = visibility(db, scope);
+        const visible = visibility(db, scope, undefined, { maskedRead });
         const rows = db.prepare(`SELECT m.id, m.revision, m.created_at_ms
           FROM cairn_memories m JOIN cairn_topic_outcomes o ON ${currentOutcome}
           WHERE ${currentPersonalMemory} AND NOT EXISTS (
@@ -470,10 +478,10 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
     },
 
     pending(tx, callerScope, { limit, includeOfferState }) {
-      return access(tx, callerScope, {}, (db, scope) => {
+      return readPlacement(tx, callerScope, (db, scope, maskedRead) => {
         validateLimit(limit, placementBatchLimit);
         const keys = scopeKey(scope);
-        const visible = visibility(db, scope);
+        const visible = visibility(db, scope, undefined, { maskedRead });
         const pending = db.prepare(`SELECT m.id, m.revision, o.revision AS outcome_revision, f.code, f.attempts, f.failed_at_ms
           FROM cairn_memories m LEFT JOIN cairn_topic_outcomes o ON ${currentOutcome}
           LEFT JOIN cairn_topic_failures f ON ${currentFailure}
@@ -497,9 +505,9 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
     },
 
     async catalog(tx, callerScope, query) {
-      const { indexRevision, catalog, scope } = await access(tx, callerScope, {}, (db, scope) => ({
+      const { indexRevision, catalog, scope } = await readPlacement(tx, callerScope, (db, scope, maskedRead) => ({
         indexRevision: index.start(db, tx),
-        catalog: prepareTopicCatalog(db, scope, visibility(db, scope), cardVisibility),
+        catalog: prepareTopicCatalog(db, scope, visibility(db, scope, undefined, { maskedRead }), cardVisibility),
         scope,
       }));
       await catalog.verify();
@@ -587,7 +595,7 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       return access(tx, callerScope, write, (db, scope) => {
         const { guards, items, indexRevision } = placementInput(basedOn, proposal);
         const keys = scopeKey(scope);
-        const visible = visibility(db, scope);
+        const visible = visibility(db, scope, undefined, { maskedRead: false });
         if (indexRevision !== index.start(db, tx)) throw new CoreError("topic_index_moved");
         if (guards.some(({ memoryId, revision }) => current(visible, memoryId)?.revision !== revision)) {
           throw new CoreError("revision_conflict");
@@ -683,7 +691,7 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
         const unique = [...new Set(ids)];
         const guards = observed && new Map(placementMemoryGuards(observed, unique).map(guard => [guard.memoryId, guard]));
         const keys = scopeKey(scope);
-        const visible = visibility(db, scope);
+        const visible = visibility(db, scope, undefined, { maskedRead: false });
         const retry = memoryRetryRows(db);
         const outcome = guards && memoryOutcomeRevision(db);
         let failedAtMs;
@@ -702,11 +710,11 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
     },
 
     async list(tx, callerScope, query) {
-      const { catalog, groups, cards, scope, revision, level, seek } = await access(tx, callerScope, {}, (db, scope) => {
+      const { catalog, groups, cards, scope, revision, level, seek } = await readPlacement(tx, callerScope, (db, scope, maskedRead) => {
         const { level, projection } = query;
         if (projection === "hosted" && scope.namespace !== null) throw new CoreError("capability_unavailable");
         if (level !== undefined && level !== "L1" && level !== "L2") invalidInput();
-        const visible = visibility(db, scope);
+        const visible = visibility(db, scope, undefined, { maskedRead });
         const seek = projection === "hosted" ? hostedTopicListPage(query, scope, level ?? null, index.start(db, tx)) : null;
         return { catalog: prepareTopicCatalog(db, scope, visible, cardVisibility), groups: membersByTopic(db, scope, visible),
           cards: !seek && cardVisibility ? cardTopicMembers(db, scope, cardVisibility) : undefined,
@@ -728,15 +736,15 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
     members,
 
     forMemory(tx, callerScope, memoryId) {
-      return access(tx, callerScope, {}, (db, scope) => topicMembershipReader(db, scope, visibility(db, scope))(memoryId) ?? []);
+      return readPlacement(tx, callerScope, (db, scope, maskedRead) => topicMembershipReader(db, scope, visibility(db, scope, undefined, { maskedRead }))(memoryId) ?? []);
     },
 
     async forMemories(tx, callerScope, memoryIds) {
-      const { annotations, catalog } = await access(tx, callerScope, {}, (db, scope) => {
+      const { annotations, catalog } = await readPlacement(tx, callerScope, (db, scope, maskedRead) => {
         const ids = placementArray(memoryIds, 100);
         validateLimit(ids.length);
         if (ids.some(id => typeof id !== "string")) invalidInput();
-        const visible = visibility(db, scope);
+        const visible = visibility(db, scope, undefined, { maskedRead });
         const memberships = topicMembershipReader(db, scope, visible);
         const annotations = [...new Set(ids)].flatMap(memoryId => {
           const topicIds = memberships(memoryId);
@@ -785,16 +793,16 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
       return access(tx, callerScope, write, unavailableCardPlacement);
     },
     ...(cardVisibility && createTopicCardPlacement(port, index, cardVisibility, now, options, {
-      catalog: (db, scope) => prepareTopicCatalog(db, scope, visibility(db, scope), cardVisibility),
-      titleSourceReader(db, scope) {
-        const visible = visibility(db, scope);
+      catalog: (db, scope, maskedRead) => prepareTopicCatalog(db, scope, visibility(db, scope, undefined, { maskedRead }), cardVisibility),
+      titleSourceReader(db, scope, maskedRead) {
+        const visible = visibility(db, scope, undefined, { maskedRead });
         return links => cardTitleSources(links, visible);
       },
       create(db, scope, items, cards, contributors) {
         /** @type {Map<string, {memoryId: string, revision: number}>} */
         const sources = new Map();
         if (items.some(({ newL1 }) => newL1)) {
-          const visible = visibility(db, scope);
+          const visible = visibility(db, scope, undefined, { maskedRead: false });
           for (const { sourceMemories } of cards) {
             const live = cardTitleSources(sourceMemories, visible);
             if (!live.length) throw new CoreError("revision_conflict");
