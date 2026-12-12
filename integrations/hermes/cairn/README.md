@@ -97,9 +97,9 @@ Third-party directory plugin for Linux. Its test folder, which uses a synthetic
 model and no account, passes with Hermes v0.23.0 at
 `2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19` and Hermes v1.0.0 at
 `2e0157dd930767521e3f9ed1a7f61a7b59a0576d`, on Python 3.14 with host MCP SDK
-2.3.0. The live trials recorded in this repository's `docs/evidence` used
-Hermes 0.21.1 at `c8aa5608c24e3636e77c267650c0f1f52e44adb0`, Python 3.11 and
-host MCP SDK 2.0.0.
+2.3.0. The earlier scripted runs and live trials recorded in this repository's
+`docs` used Hermes 0.21.1 at `c8aa5608c24e3636e77c267650c0f1f52e44adb0` with
+Python 3.11; the scripted runs used host MCP SDK 2.0.0.
 It delegates to an installed Cairn executable; no Python memory engine,
 automatic transcript capture or hosted Cairn account is involved. Other
 host/SDK versions and operating systems are unverified.
