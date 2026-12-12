@@ -86,6 +86,7 @@ test('R2 session open before website pause', { timeout: 60000 }, async t => {
   await f.original.turn('SYNTHETIC_FIRST_AFTER_RESUME');
   await f.original.turn('SYNTHETIC_SECOND_AFTER_RESUME');
   f.assertNoPausedCapture();
+  assert.ok(f.sent('SYNTHETIC_SECOND_AFTER_RESUME'), 'capture works after resume');
 });
 
 test('R3 new session with a missing transcript during website pause', { timeout: 60000 }, async t => {
@@ -98,6 +99,7 @@ test('R3 new session with a missing transcript during website pause', { timeout:
   await fresh.turn('SYNTHETIC_FIRST_AFTER_RESUME');
   await fresh.turn('SYNTHETIC_SECOND_AFTER_RESUME');
   f.assertNoPausedCapture();
+  assert.ok(f.sent('SYNTHETIC_SECOND_AFTER_RESUME'), 'capture works after resume');
 });
 
 test('R4 existing transcript opened during local pause', { timeout: 60000 }, async t => {
@@ -112,6 +114,7 @@ test('R4 existing transcript opened during local pause', { timeout: 60000 }, asy
   await reopened.turn('SYNTHETIC_FIRST_AFTER_RESUME');
   await reopened.turn('SYNTHETIC_SECOND_AFTER_RESUME');
   f.assertNoPausedCapture();
+  assert.ok(f.sent('SYNTHETIC_SECOND_AFTER_RESUME'), 'capture works after resume');
 });
 
 for (const exists of [false, true]) {
@@ -130,3 +133,37 @@ for (const exists of [false, true]) {
     t.diagnostic(`first turn captured=${f.sent('SYNTHETIC_NEW_FIRST_TURN')}; second turn captured=${f.sent('SYNTHETIC_NEW_SECOND_TURN')}`);
   });
 }
+
+// Start measures the transcript, then takes the control lock. Paused text
+// appended in between, followed by another hook observing the resume (which
+// rotates the local generation), must not end up after the start cursor.
+const startStat = 'try { size = (await stat(event.transcript_path)).size; }';
+test('R6 paused text appended while start-boundary races a resume rotation', { timeout: 60000 }, async t => {
+  const rows = row(`${pausedMarker}-user`, '__NOW__') + row(`${pausedMarker}-assistant`, '__NOW__', { type: 'assistant' });
+  const f = await fixture(t, {
+    mutateRuntime(source) {
+      assert.equal(source.split(startStat).length, 2, 'start-boundary EOF probe is present once');
+      return source.replace(startStat, `${startStat.slice(0, -1)}
+    if (event.session_id === 'synthetic-race') {
+      const { appendFile } = await import('node:fs/promises');
+      await appendFile(event.transcript_path, ${JSON.stringify(rows)}.replaceAll('__NOW__', new Date().toISOString()));
+      await capture({ session_id: 'synthetic-session', transcript_path: join(process.env.HOME, 'transcript.jsonl'),
+        cwd: '/synthetic/project', hook_event_name: 'Stop' });
+    } }`);
+    },
+  });
+  await f.pause();
+  const racing = f.conversation('synthetic-race');
+  await writeFile(racing.transcript, turnRows('SYNTHETIC_OLD_HISTORY'));
+  f.resume();
+  const before = f.requests.length;
+  await racing.run('start-boundary');
+  assert.ok(f.requests.slice(before).some(request => request.url.endsWith('/pause-state')), 'the racing hook observed the resume');
+  assert.ok((await readFile(racing.transcript, 'utf8')).includes(pausedMarker), 'paused text was appended during start');
+  assert.ok(await racing.cursor(), 'start still writes a cursor');
+  await racing.run('start');
+  await racing.turn('SYNTHETIC_FIRST_AFTER_RESUME');
+  await racing.turn('SYNTHETIC_SECOND_AFTER_RESUME');
+  f.assertNoPausedCapture();
+  assert.ok(f.sent('SYNTHETIC_SECOND_AFTER_RESUME'), 'capture works after resume');
+});
