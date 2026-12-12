@@ -27,7 +27,7 @@ try {
   env.OPENCLAW_CONFIG_PATH = join(env.OPENCLAW_CONFIG_DIR, "openclaw.json");
   const guard = join(root, "testing/loopback-only.mjs");
   const cli = join(tree, "openclaw/openclaw.mjs");
-  const args = mode === "test" ? ["--import", guard, "--test", "--test-concurrency=1", "--test-timeout=60000", "test/runtime.test.mjs", "test/setup.test.mjs"] :
+  const args = mode === "test" ? ["--import", guard, "--test", "--test-concurrency=1", "--test-timeout=60000", "test/runtime.test.mjs", "test/setup.test.mjs", "test/save.test.mjs"] :
     mode === "config-smoke" ? ["--import", guard, "testing/config-smoke.mjs"] :
       ["--import", guard, cli, "plugins", mode === "validate" ? "validate" : "build", "--root", root,
         "--entry", "src/index.mjs", ...(mode === "validate" ? ["--json"] : ["--check"])];

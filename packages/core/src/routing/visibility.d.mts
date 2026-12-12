@@ -30,8 +30,12 @@ export interface DocumentCardVisibilityInput {
   memoryStates: DocumentCardMemoryStates;
   /** The runtime check requires a definite false for message-backed cards. */
   sourceWithheld?: boolean | null;
+  /** A transient Raw read outcome after the original source checks passed. */
+  sourceDisposition?: DocumentCardTransientDisposition | (() => Promise<DocumentCardTransientDisposition | undefined>);
   /** Complete applicable text facts from the same scope and read snapshot for import and manual cards. */
   textFacts?: readonly TextFact[] | null;
+  /** Opts into read-time card text masking. Called only when the scope has marked text facts. */
+  maskedTextKeys?: Parameters<typeof import("../privacy/withholds.mjs").createTextWithholding>[2];
   /** The scope owner's memory fingerprint key, derived with Core labels. Null or omission means the key is unavailable. */
   fingerprintKey?: FingerprintKey | null;
   /**
@@ -48,9 +52,12 @@ export type DocumentCardHiddenReason =
   | "scope_mismatch" | "id_mismatch" | "source_withheld" | "text_withheld" | "source_memory_missing"
   | "source_memory_forgotten" | "source_memory_not_visible" | "source_memory_corrected" | "uncertain";
 
+export type DocumentCardTransientDisposition = "masked-only" | "unavailable";
+export type DocumentCardDisposition = "visible" | "original-hidden" | DocumentCardTransientDisposition;
+
 export type DocumentCardVisibility =
-  | { visible: true; reason: null }
-  | { visible: false; reason: DocumentCardHiddenReason };
+  | { visible: true; reason: null; readonly disposition?: "visible" }
+  | { visible: false; reason: DocumentCardHiddenReason; readonly disposition?: Exclude<DocumentCardDisposition, "visible"> };
 
 /**
  * Message-backed cards can remain visible with historical links. Import and manual cards require exact visible revisions.
@@ -58,9 +65,9 @@ export type DocumentCardVisibility =
  * sourceWithheld or an unknown memory state when that withholding evidence is indeterminate.
  */
 export type DocumentCardVisibilityRequest = Pick<DocumentCardVisibilityInput,
-  "requestedScope" | "textFacts" | "fingerprintKey" | "legacyFingerprint" | "containmentThreshold">;
+  "requestedScope" | "textFacts" | "maskedTextKeys" | "fingerprintKey" | "legacyFingerprint" | "containmentThreshold">;
 
-export type DocumentCardVisibilityCardInput = Pick<DocumentCardVisibilityInput, "card" | "memoryStates" | "sourceWithheld">;
+export type DocumentCardVisibilityCardInput = Pick<DocumentCardVisibilityInput, "card" | "memoryStates" | "sourceWithheld" | "sourceDisposition">;
 
 export interface PreparedDocumentCardVisibility {
   /** Evaluates a card against the validated fact snapshot captured at preparation. */
@@ -88,6 +95,9 @@ export declare function documentCardVisible(input: DocumentCardVisibilityInput, 
 export declare namespace documentCardVisible {
   /** @internal Binds a visibility batch to one request's facts. */
   function forRequest(request: DocumentCardVisibilityRequest): (input: DocumentCardVisibilityCardInput) => Promise<DocumentCardVisibility>;
+  /** @internal Read-time supplement for a stored card that passed the adapter's original delivery checks. */
+  function maskedForRequest(request: DocumentCardVisibilityRequest):
+    (card: Pick<DocumentCardVisibilityInput["card"], "title" | "body">) => Promise<DocumentCardTransientDisposition | undefined>;
 }
 
 export type DocumentCardRowDropReason = DocumentCardHiddenReason | "invalid_ref" | "load_failed" | "missing_input";
