@@ -189,6 +189,14 @@ test("a key after sixteen million words is found as before", () => {
   assert.deepEqual(current.redact.memorySecretMasks(text), original.redact.memorySecretMasks(text));
 });
 
+test("a key header with millions of names is masked whole", () => {
+  // The replaced pattern ran out of stack on this many names and masked nothing.
+  const text = "-----BEGIN" + " A".repeat(3_400_000) + " PRIVATE KEY----------END PRIVATE KEY-----";
+  assert.deepEqual(blocks(MEMORY_PEM, text), [[0, text, undefined]]);
+  assert.deepEqual(current.redact.memorySecretMasks(text), [[0, text.length]]);
+  assert.equal(maskMemoryText(text), "[REDACTED]");
+});
+
 test("a multi-line key collapsed onto one line is still masked", () => {
   const collapsed = block("RSA ").replace(/\s+/gu, " ").trim();
   for (const text of [collapsed, `Note ${collapsed} end`]) {
