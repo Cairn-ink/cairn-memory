@@ -224,8 +224,11 @@ class CairnMemoryProvider(MemoryProvider):
             with tempfile.TemporaryDirectory(prefix="cairn-hermes-schema-") as directory:
                 result = self._request("list", Path(directory) / "memory.sqlite", "synthetic-schema-owner")
             tools = configured_tools(self._config)
-            if not isinstance(result, list) or {item.get("name") for item in result} != tools or len(result) != len(tools):
+            names = [item.get("name") for item in result] if isinstance(result, list) else None
+            if names is None or len(names) != len(set(names)) or not tools <= set(names):
                 raise ValueError("cairn_invalid_tool_listing")
+            # The installed program may list tools this plugin does not use. Hermes gets only ours.
+            result = [item for item in result if item["name"] in tools]
             self._schemas = [{"name": "cairn_" + item["name"],
                               "description": item.get("description", ""),
                               "parameters": item["inputSchema"]} for item in result]

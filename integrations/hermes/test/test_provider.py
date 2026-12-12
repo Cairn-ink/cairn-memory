@@ -77,6 +77,8 @@ def test_real_discovery_dispatch_lifecycle_and_isolation(install, monkeypatch):
     other_home, other, isolated = install("second")
     assert not call(isolated, "inspect", memoryId=memory["id"])["ok"]
     assert (other_home / "cairn" / "owner-id").read_text() != (home / "cairn" / "owner-id").read_text()
+    # Hermes refuses a memory call made under another profile's home; return to the first profile.
+    monkeypatch.setenv("HERMES_HOME", str(home))
     value(call(second, "forget", memoryId=memory["id"], expectedRevision=corrected["revision"]))
     assert not call(second, "inspect", memoryId=memory["id"])["ok"]
     second.shutdown_all()

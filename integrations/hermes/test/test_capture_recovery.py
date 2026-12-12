@@ -39,7 +39,8 @@ def test_native_deadline_cold_inspection_and_scripted_recovery(isolated_profile,
         switch(method){
           case 'cairn_extract':
             if(input.messages.some(m=>m.content.includes('STALL_EXTRACT'))){
-              await new Promise(resolve=>setTimeout(resolve,5000));
+              // Later than the 3 s deadline, and inside the 2 s the host then waits before it stops this program.
+              await new Promise(resolve=>setTimeout(resolve,3500));
               writeFileSync(lateExtract+'.tmp','completed');renameSync(lateExtract+'.tmp',lateExtract);
             }
             result={items:[{content:'Synthetic memory: '+input.messages[0].content,
@@ -54,7 +55,7 @@ def test_native_deadline_cold_inspection_and_scripted_recovery(isolated_profile,
             result=qualificationPoolWire(input,result);break;
           case 'cairn_classify':
             if(input.memories.some(m=>m.content.includes('STALL_CLASSIFY'))){
-              await new Promise(resolve=>setTimeout(resolve,5000));
+              await new Promise(resolve=>setTimeout(resolve,3500));
               writeFileSync(lateClassify+'.tmp','completed');renameSync(lateClassify+'.tmp',lateClassify);
             }
             result={items:input.memories.map(m=>({memoryId:m.id,parentIds:[],
