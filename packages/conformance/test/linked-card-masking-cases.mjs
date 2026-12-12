@@ -139,9 +139,9 @@ async function served({ storage, read, fetch, readCard }, card, anchor, options)
   return { ref, cursor, snapshot };
 }
 
-function absent(result, card, ref) {
+function absent(result, card, ref, text = card.body.split("\n").map(line => line.trim())) {
   const output = JSON.stringify(result);
-  for (const value of [card.id, card.title, ref, ...card.body.split("\n").map(line => line.trim())]) {
+  for (const value of [card.id, card.title, ref, ...text]) {
     assert.ok(!output.includes(value), "context exposed " + value);
   }
   assert.equal(result.assembly.omissions, undefined);
@@ -181,9 +181,15 @@ export function linkedCardMaskingCases({ assemblyClock, fixtureCount, formatAsse
     const storage = ctx.adapter, scope = ctx.scope(field === "ancestor" ? "project\0" + randomUUID() : null);
     const { card, mask } = await seedLinkedCard(storage, scope, field);
     const { read, fetch } = reader(storage, scope, card.sourceMessage);
-    const { assembly, snapshot } = await read();
+    const before = await read();
+    const { assembly, snapshot } = before;
     const ref = assembly.items[1]?.ref;
     assert.equal(typeof ref, "string");
+    const output = JSON.stringify(before);
+    for (const value of [card.id, card.title, ref]) {
+      assert.ok(output.includes(value), "missing before masking: " + value);
+    }
+    assert.equal(output.includes(contact), field === "title" || field === "body");
     assert.ok(snapshot);
     assert.equal((await fetch({ snapshot })).items.find(item => item.type === "card")?.body, card.body);
     const cursor = await pages(fetch, card, ref);
@@ -217,7 +223,10 @@ export function linkedCardMaskingCases({ assemblyClock, fixtureCount, formatAsse
         const { uow, documentCards } = ctx.adapter;
         await visibility(ctx.adapter, card, { disposition: "masked-only" });
         assert.equal(await uow.run(scope.owner, { readOnly: true }, tx => documentCards.get(tx, scope, card.id)), null);
-        assert.equal((await read()).assembly.items.length, 1);
+        const result = await read();
+        assert.equal(result.assembly.items.length, 1);
+        assert.deepEqual(result.diagnostics.items.map(item => item.ref.type), ["memory"]);
+        absent(result, card, ref, [contact]);
         await assert.rejects(fetch({ ref }), { code: "evidence_unavailable" });
         await assert.rejects(fetch(explicit(card)), { code: "evidence_unavailable" });
       },
