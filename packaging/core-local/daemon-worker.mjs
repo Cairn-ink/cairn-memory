@@ -131,12 +131,16 @@ async function serve(directory, paths, identity, owner, options, authorize) {
       session.output = frameGuard({ queued, onFrame: message => ledger.response(message) });
       session.input.on('error', drop); session.output.on('error', drop);
       session.output.pipe(socket); socket.pipe(session.input); socket.resume();
+      // Heartbeats carry daemon lifecycle codes only.
       session.heartbeat = setInterval(() => {
         if (socket.writableLength + DAEMON_LIVENESS_FRAME.length > QUEUE_BYTES) drop();
         else socket.write(DAEMON_LIVENESS_FRAME);
       }, DAEMON_LIVENESS_MS);
-      // Heartbeats carry daemon lifecycle codes only.
-      await serveStdio(session.input, session.output, options, { shared, closed: () => socket.destroyed || !!closing,
+      // Destroying the input can skip 'end'. Wake readline without cancelling a running tool.
+      const reader = new AbortController();
+      session.input.once('close', () => reader.abort());
+      await serveStdio(session.input, session.output, options, { shared, signal: reader.signal,
+        closed: () => socket.destroyed || !!closing,
         onNewerStore: () => serial(async () => {
           try { await logCode(directory, paths.log, 'store_newer_than_runtime'); }
           catch { /* An optional tool diagnostic cannot fail the daemon's lifecycle queue. */ }
