@@ -208,7 +208,7 @@ async function fixture(t) {
     async fenceSource() {
       await testAccess(store, scope, { write: true }, db => {
         const { fenced } = memories;
-        assert.equal(visibility(db, scope)(fenced.id)?.revision, fenced.revision);
+        assert.equal(visibility(db, scope, undefined, { maskedRead: false })(fenced.id)?.revision, fenced.revision);
         const hash = adapter.hashSessionKey(scope, fencedSource.client, fencedSource.sessionId);
         // Seed only the fence so the visibility reader has a stored title to evaluate.
         db.prepare("INSERT INTO cairn_raw_fences VALUES (?, ?, ?)").run(...keys, hash);
@@ -216,13 +216,13 @@ async function fixture(t) {
           .get(...keys, fenced.id);
         assert.equal(row.deleted, 0);
         assert.equal(row.revision, fenced.revision);
-        assert.equal(visibility(db, scope)(fenced.id), undefined);
+        assert.equal(visibility(db, scope, undefined, { maskedRead: false })(fenced.id), undefined);
       });
     },
     async inspect(ids, inspect, target = scope) {
       const checked = [];
       const finish = await testAccess(store, target, {}, db => {
-        const lookup = visibility(db, target);
+        const lookup = visibility(db, target, undefined, { maskedRead: false });
         const visible = id => {
           checked.push(id);
           return lookup(id);
