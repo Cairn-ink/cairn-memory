@@ -128,8 +128,8 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
    * }} */
   const reads = {
     async conversations(tx, scope, id) {
-      const { summaries, pending } = await port(tx, scope?.owner, {}, db => {
-        const selection = { owner: tx.owner, namespace: scope.namespace };
+      const selection = { owner: scope?.owner, namespace: scope?.namespace };
+      const { summaries, pending } = await port(tx, selection.owner, {}, db => {
         const visible = visibility(db, selection, {});
         /** @type {Map<string, Conversation>} */
         const conversations = new Map();
@@ -193,8 +193,8 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
       if (needsFallback) {
         // The first eligible row usually proves visibility. Continue in the
         // same snapshot only for conversations it could not prove.
-        const fallback = await port(tx, scope.owner, {}, db => {
-          const visible = visibility(db, { owner: tx.owner, namespace: scope.namespace }, {});
+        const fallback = await port(tx, selection.owner, {}, db => {
+          const visible = visibility(db, selection, {});
           /** @type {Map<Conversation, MaskCheck[]>} */
           const checks = new Map();
           for (const [summary, { rows }] of pending) {

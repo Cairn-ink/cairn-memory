@@ -155,6 +155,11 @@ export function prepareMaskedShaRead(scope, facts, { fingerprintKey, plan, allOr
     if (!match) return () => "clear";
     const planned = matchingAnchorSkips(plan, scope, facts, fingerprintKey);
     const workLimit = fingerprintKey ? undefined : KEYLESS_MASK_WORK_UNITS;
+    /** @param {string} raw */
+    function computeVariants(raw) {
+      const variants = maskedComparisonTexts(raw, undefined, workLimit);
+      return variants;
+    }
     // The compiled matchers and the plan refer to the same read snapshot.
     const filtered = planned && scopedPassageMatcher(scope,
       marked.filter(({ index }) => !planned.skips(index)).map(({ fact }) => fact), options);
@@ -164,7 +169,7 @@ export function prepareMaskedShaRead(scope, facts, { fingerprintKey, plan, allOr
         const compare = planned?.covers(inputs) ? filtered : match;
         if (compare) for (const raw of inputs) {
           const cached = lookupMaskSpellings(raw, workLimit, memo);
-          const variants = cached === undefined ? maskedComparisonTexts(raw, undefined, workLimit) : cached;
+          const variants = cached === undefined ? computeVariants(raw) : cached;
           if (!variants) return "unavailable";
           if (variants.some(compare)) return "masked";
         }

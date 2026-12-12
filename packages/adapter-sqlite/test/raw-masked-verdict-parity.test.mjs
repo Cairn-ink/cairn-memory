@@ -3,31 +3,78 @@ import { registerHooks } from "node:module";
 import test from "node:test";
 
 const probe = globalThis[Symbol.for("cairn.test.sqlite-masked-verdicts")] = {
-  full: false, originalOnly: false, candidates: 0,
+  full: false, originalOnly: false, candidates: 0, hits: {},
+  shortcut(name, condition) {
+    if (this.full || !condition) return false;
+    this.hits[name] = (this.hits[name] ?? 0) + 1;
+    return true;
+  },
 };
-const privacy = new URL("../privacy/text.mjs", import.meta.resolve("@cairn-ink/core/routing"));
+const privacy = new URL("../privacy/", import.meta.resolve("@cairn-ink/core/routing"));
+function guard(name, condition) {
+  return [condition, `parityProbe.shortcut("${name}", ${condition})`];
+}
 const edits = new Map([
-  [privacy.href, ["if (cannotChangeComparisonSpelling(text, workLimit)) return [];",
-    "if (!parityProbe.full && cannotChangeComparisonSpelling(text, workLimit)) return [];"]],
+  [new URL("text.mjs", privacy).href, [
+    guard("bounded", "clean.length <= max"),
+    guard("email", "!HAS_EMAIL_AT.test(text)"),
+    guard("phone", "!PHONE_CANDIDATE.test(chunk)"),
+    guard("tail", "tail !== undefined && stop >= 0"),
+    ["if (canSkipComparisonMasks(text, source, sentences, remaining)) return [];",
+      'if (!parityProbe.full && parityProbe.shortcut("comparison", canSkipComparisonMasks(text, source, sentences, remaining))) return [];'],
+    guard("input", String.raw`mask === maskMemoryTextV1 && !/[@＠\p{Nd}]/u.test(input) && !mayHaveMemorySecretV1(input)`),
+    ["if (unmasked.length > MASKED_MEMORY_MAX_UNITS) break;",
+      "if ((parityProbe.full ? unmaskedMemoryText(cleanContent(run)) : unmasked).length > MASKED_MEMORY_MAX_UNITS) break;"],
+    ["normalizedMemoryMaskPasses(normalized, mask, unmasked);",
+      'parityProbe.shortcut("normalized", true) ? normalizedMemoryMaskPasses(normalized, mask, unmasked) : memoryMaskPasses(cleanContent(run), mask);'],
+  ]],
+  [new URL("withholds.mjs", privacy).href, [
+    ["if (cached) return cached;", "if (!parityProbe.full && cached) return cached;"],
+    ["requireRetainedEvidence: true, exactOnly }",
+      'requireRetainedEvidence: true, exactOnly: parityProbe.shortcut("exact", exactOnly) }'],
+  ]],
+  [new URL("mask-spelling-memo.mjs", privacy).href, [
+    ["return match?.variants;", 'return parityProbe.shortcut("memo", match) ? match.variants : undefined;'],
+  ]],
   [new URL("../src/raw-facts.mjs", import.meta.url).href, [
-    "function plainSentenceDigest(content) {",
-    "function plainSentenceDigest(content) { if (parityProbe.full) return;",
+    ["hostedInput !== coreInput", '!parityProbe.shortcut("hosted", hostedInput === coreInput)'],
+    ["engineInput !== coreInput && engineInput !== hostedInput",
+      '!parityProbe.shortcut("engine", engineInput === coreInput || engineInput === hostedInput)'],
+    ["const spell = prepareUnkeyedDigestSpans", "const spell = parityProbe.full ? undefined : prepareUnkeyedDigestSpans"],
+    // Reconstruct the original line scan independently of sentence offsets.
+    ["const span = content.slice(start, end).trim();",
+      'const span = (typeof start === "string" ? start : content.slice(start, end)).trim();'],
+    ["for (const [start, end] of lines) {", String.raw`if (parityProbe.full) {
+        for (const line of content.split(/\r\n?|[\n\u2028\u2029]/u)) {
+          if (matchesSpan(line)) return true;
+        }
+      } else for (const [start, end] of lines) {`],
+    ["if (spell) {", 'if (parityProbe.shortcut("span", spell)) {'],
   ]],
   [new URL("../src/raw-read.mjs", import.meta.url).href, [
-    "export function rawContentCandidate(policy, message, masked) {",
-    "export function rawContentCandidate(policy, message, masked) { parityProbe.candidates++;",
+    ["export function rawContentCandidate(policy, message, masked) {",
+      "export function rawContentCandidate(policy, message, masked) { parityProbe.candidates++;"],
   ]],
   [new URL("../src/masked-read.mjs", import.meta.url).href, [
-    "export function maskedTextReader(scope, facts, allPassageOrigins = false) {",
-    "export function maskedTextReader(scope, facts, allPassageOrigins = false) { if (parityProbe.originalOnly) return;",
+    ["export function maskedTextReader(scope, facts, allPassageOrigins = false) {",
+      "export function maskedTextReader(scope, facts, allPassageOrigins = false) { if (parityProbe.originalOnly) return;"],
+    ["shareSpellings: true", "shareSpellings: !parityProbe.full"],
   ]],
 ]);
 const hooks = registerHooks({
   load(url, context, next) {
     const loaded = next(url, context);
-    const edit = edits.get(url);
-    if (!edit) return loaded;
-    const source = Buffer.from(loaded.source).toString("utf8").replace(...edit);
+    const changes = edits.get(url);
+    if (!changes) return loaded;
+    const original = Buffer.from(loaded.source).toString("utf8");
+    let source = original;
+    for (const [anchor, replacement] of changes) {
+      assert.equal(original.split(anchor).length, 2, `${url} expected one ${anchor}`);
+      const changed = source.replace(anchor, replacement);
+      assert.notEqual(changed, source, `${url} unchanged at ${anchor}`);
+      source = changed;
+    }
+    edits.delete(url);
     return { ...loaded, source: 'const parityProbe = globalThis[Symbol.for("cairn.test.sqlite-masked-verdicts")];\n' + source };
   },
 });
@@ -37,6 +84,8 @@ const [{ createSqliteAdapter }, { openStorage }, { scratch, seedFact, sha256 }, 
     import("../src/adapter.mjs"), import("../src/schema/open.mjs"), import("./storage-fixtures.mjs"),
     import("@cairn-ink/core"), import("@cairn-ink/core/routing"), import("../src/storage-values.mjs"),
   ]).finally(() => hooks.deregister());
+
+assert.deepEqual([...edits.keys()], [], "all instrumented modules loaded");
 
 const scope = { owner: "owner", namespace: null };
 const selection = { owner: scope.owner, namespaces: [null], accessGenerations: [1] };
@@ -63,7 +112,7 @@ test("seeded Raw, receipt, card and amendment decisions agree with full comparis
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return `Kiln inventory item ${seed >>> 20} is stored over by the door.`;
   };
-  const groups = [[contact, clear(), clear()], [overflow, clear(), clear()],
+  const groups = [[contact, clear(), "Kiln phone 23456789! Inventory remains here."], [overflow, clear(), clear()],
     [original, contact, original], [contact, overflow], [original, clear(), clear()],
     ...Array.from({ length: 5 }, () => [clear(), clear(), clear(), clear()])];
 
@@ -129,13 +178,23 @@ test("seeded Raw, receipt, card and amendment decisions agree with full comparis
   for (const originalOnly of [true, false]) {
     probe.originalOnly = originalOnly;
     try {
+      probe.hits = {};
       const actual = await evidence();
+      const optimized = probe.hits;
+      probe.hits = {};
       probe.full = true;
       let reference;
       try {
         reference = await evidence();
       } finally {
         probe.full = false;
+      }
+      assert.deepEqual(probe.hits, {}, "full comparison took a shortcut");
+      if (!originalOnly) {
+        for (const name of ["bounded", "email", "phone", "tail", "comparison", "input", "normalized",
+          "exact", "memo", "hosted", "engine", "span"]) {
+          assert.ok(optimized[name] > 0, `missing ${name} shortcut in ${JSON.stringify(optimized)}`);
+        }
       }
       assert.deepEqual(actual, reference);
       const visible = new Set(reference.list.items.map(({ messageId }) => messageId));

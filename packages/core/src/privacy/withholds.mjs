@@ -678,12 +678,12 @@ async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrig
   /** @typedef {Map<string, { whole: Set<string>, variants: string[] | null }>} ComparisonSpellings */
   const workLimit = fingerprintKey ? undefined : KEYLESS_MASK_WORK_UNITS;
 
-  /** @param {readonly string[]} texts @param {readonly string[]} legacyTexts
-   * @param {ComparisonSpellings} spellings
+  /** @param {ComparisonSpellings} spellings
+   * @param {readonly string[]} texts @param {readonly string[]} legacyTexts
    * @param {ReadonlySet<string>} [boundInputs] @param {Set<number>} [skips]
    * @returns {Promise<MaskedReadOutcome>}
    */
-  async function compare(texts, legacyTexts, spellings, boundInputs, skips) {
+  async function compareWithSpellings(spellings, texts, legacyTexts, boundInputs, skips) {
     let comparedFacts = marked;
     if (fingerprintKey && canFilter) {
       // Use the complete Raw spelling as the window for every run. This
@@ -750,7 +750,8 @@ async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrig
       const skips = inputs && new Set();
       /** @type {ComparisonSpellings} */
       const spellings = new Map();
-      const outcome = await compare(texts, legacyTexts, spellings, inputs, skips);
+      const compare = compareWithSpellings.bind(null, spellings);
+      const outcome = await compare(texts, legacyTexts, inputs, skips);
       const plan = inputs && binding !== undefined && fingerprintKey && skips?.size && binding === anchorPlanBinding(scope, textFacts)
         ? rememberAnchorPlan(binding, fingerprintKey, inputs, skips) : undefined;
       const memo = shareSpellings && outcome === "clear" && spellings.size ?

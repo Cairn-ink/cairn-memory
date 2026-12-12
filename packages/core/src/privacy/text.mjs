@@ -482,13 +482,19 @@ export function exceedsMaskedMemoryLimit(raw) {
   return unmasked.length > MASKED_MEMORY_MAX_UNITS && normalizeMemoryText(cleaned) !== unmasked;
 }
 
+/** @param {string} first */
+function collapseSpaces(first) {
+  const collapsed = first.replace(/\s+/gu, " ").trim();
+  return collapsed;
+}
+
 /** @param {string} normalized @param {(text: string) => string} mask
  * @param {string} [unmasked] The already collapsed normalized input, when available.
  */
 function normalizedMemoryMaskPasses(normalized, mask, unmasked) {
   const first = mask(normalized);
   const collapsed = first === normalized && unmasked !== undefined
-    ? unmasked : first.replace(/\s+/gu, " ").trim();
+    ? unmasked : collapseSpaces(first);
   const second = collapsed === normalized ? first : mask(collapsed);
   return { normalized, first, collapsed, second };
 }
