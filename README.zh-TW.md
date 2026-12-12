@@ -175,12 +175,25 @@ Codex 的規則，以及外掛的隱私約定。
   有金鑰時，互動式的 `setup --local` 會問你是否同意，之後再跑也會問，直到你同意為止。
   直接按 Enter 就會維持關閉。在腳本中可以用 `--agree-card-embeddings` 表示同意。非互動式
   安裝會維持關閉。`setup --local` 不接受 `--yes`。同意後如果想停止傳送，請從工具的環境
-  移除 `OPENAI_API_KEY`，再重新啟動工具。這一版沒有保留金鑰、單獨撤回同意的開關。
-  移除金鑰後，同意紀錄仍會保留；之後再加回金鑰，不會再詢問，直接恢復傳送。確認升級
-  之後，這一版沒有能刪掉同意紀錄的指令：`npx @cairn-ink/memory uninstall --local --purge-config`
-  會拒絕執行，紀錄也會留著。確認之前，`npx @cairn-ink/memory local-cutover --abort`
+  移除 `OPENAI_API_KEY`，再重新啟動工具。
+  移除金鑰後，同意紀錄仍會保留；之後再加回金鑰，不會再詢問，直接恢復傳送。
+
+  確認升級前後，都可以用
+  `npx @cairn-ink/memory setup --local --withdraw-card-embeddings`
+  刪除同意紀錄。刪除已確認升級的同意紀錄時，Cairn 會顯示「已刪除卡片 embedding 的同意紀錄。Cairn 不再把這個儲存庫的文字傳給 OpenAI。執行這個指令時已經開始傳送的請求，仍可能傳送完成。」
+  只要還有設定 `OPENAI_API_KEY`，下次執行 `setup --local`
+  時就會再詢問同意。直接按 Enter 也會記錄你同意傳送記憶文字。要完全停止傳送，請從
+  工具的環境變數移除 `OPENAI_API_KEY`，再重新啟動工具。
+
+  確認之前，`npx @cairn-ink/memory local-cutover --abort`
   會回到舊引擎，連同同意紀錄一起移除這次升級。舊引擎不看這份同意紀錄：只要看得到
   `OPENAI_API_KEY`，就會把記憶和搜尋文字送到 OpenAI，所以要停止送出，也要移除金鑰。
+
+  在等待確認時刪除同意紀錄，Cairn 會顯示
+
+  > 已刪除卡片 embedding 的同意紀錄。確認升級之後，Cairn 不會把這個儲存庫的文字傳給 OpenAI。
+  >
+  > 在那之前，你的工具用的仍是舊引擎，舊引擎不看這項設定：只要工具看得到 OPENAI_API_KEY，它就會把記憶和搜尋文字傳給 OpenAI。執行 local-cutover --abort 回到舊引擎也一樣。要停止這些傳送，請從工具的環境變數移除 OPENAI_API_KEY，再重新啟動工具。
 
   確認升級之前，舊引擎（全新安裝一開始用的就是它）照舊運作：如果記憶 server 看得到
   `OPENAI_API_KEY`，你的記憶和搜尋文字會送到 OpenAI 做語意搜尋，這些 embedding 請求

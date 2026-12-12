@@ -14,7 +14,7 @@ export function validEndpoint(value) {
 
 export function parseOptions(argv) {
   let lang, endpoint, dailyCap, captureExec;
-  let verbose = false, noCapture = false, agreeCardEmbeddings = false, localCapture;
+  let verbose = false, noCapture = false, agreeCardEmbeddings = false, withdrawCardEmbeddings = false, localCapture;
   let local = false, cloud = false, yes = false, purgeConfig = false, owner, db, project;
   const remaining = [];
   // Resolve the language first so even invalid endpoint/options use the override.
@@ -49,6 +49,9 @@ export function parseOptions(argv) {
       } else if (flag === '--agree-card-embeddings') {
         if (agreeCardEmbeddings) throw new SetupError('local_option_invalid', 2);
         agreeCardEmbeddings = true;
+      } else if (flag === '--withdraw-card-embeddings') {
+        if (withdrawCardEmbeddings) throw new SetupError('local_option_invalid', 2);
+        withdrawCardEmbeddings = true;
       } else if (flag === '--local-capture') {
         const value = argv[++index];
         if (localCapture !== undefined || !['on', 'off'].includes(value)) throw new SetupError('local_option_invalid', 2);
@@ -73,6 +76,10 @@ export function parseOptions(argv) {
         dailyCap = Number(value);
       } else remaining.push(flag);
     }
+    if (withdrawCardEmbeddings && (!local || remaining.length !== 1 || remaining[0] !== 'setup' ||
+        cloud || yes || purgeConfig || owner !== undefined || db !== undefined || project !== undefined ||
+        noCapture || agreeCardEmbeddings || localCapture !== undefined || endpoint || verbose ||
+        dailyCap !== undefined || captureExec !== undefined)) throw new SetupError('local_option_invalid', 2);
     if (noCapture && (!local || remaining[0] !== 'setup')) throw new SetupError('local_option_invalid', 2);
     if (agreeCardEmbeddings && (!local || cloud || remaining[0] !== 'setup')) throw new SetupError('local_option_invalid', 2);
     if (localCapture !== undefined && (remaining[0] !== 'config' || dailyCap !== undefined || captureExec !== undefined)) throw new SetupError('local_option_invalid', 2);
@@ -85,7 +92,8 @@ export function parseOptions(argv) {
     if (endpoint && remaining[0] !== 'setup') throw new SetupError('endpoint_option_invalid', 2);
     if (dailyCap !== undefined && !['setup', 'config'].includes(remaining[0])) throw new SetupError('cap_option_scope', 2);
     if (captureExec !== undefined && !['setup', 'config'].includes(remaining[0])) throw new SetupError('invalid_exec_setting', 2);
-    return { argv: remaining, lang, endpoint, dailyCap, captureExec, verbose, noCapture, agreeCardEmbeddings, localCapture, local, cloud, yes, purgeConfig, owner, db, project };
+    return { argv: remaining, lang, endpoint, dailyCap, captureExec, verbose, noCapture, agreeCardEmbeddings,
+      withdrawCardEmbeddings, localCapture, local, cloud, yes, purgeConfig, owner, db, project };
   } catch (error) { error.language = lang; throw error; }
 }
 
