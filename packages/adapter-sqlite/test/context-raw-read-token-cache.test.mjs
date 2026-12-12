@@ -16,13 +16,27 @@ const observedCore = "data:text/javascript," + encodeURIComponent(`
     return frequencies(text);
   }
 `);
+// Every mask verdict the Raw reader waits for is announced here, so a test can stop a search while it counts.
+const maskedRead = JSON.stringify(new URL("../src/masked-read.mjs", import.meta.url).href);
+const observedMask = "data:text/javascript," + encodeURIComponent(`
+  export * from ${maskedRead};
+  import { maskedOutcome as outcome } from ${maskedRead};
+  export const maskObservation = { onOutcome: null };
+  export async function maskedOutcome(checks) {
+    maskObservation.onOutcome?.();
+    return outcome(checks);
+  }
+`);
 const rawReader = new URL("../src/context-raw-read.mjs", import.meta.url).href;
+const observed = { "@cairn-ink/core": observedCore, "./masked-read.mjs": observedMask };
 const hook = registerHooks({
   resolve(specifier, context, nextResolve) {
-    return nextResolve(context.parentURL === rawReader && specifier === "@cairn-ink/core" ? observedCore : specifier, context);
+    return nextResolve(context.parentURL === rawReader && Object.hasOwn(observed, specifier) ? observed[specifier] : specifier,
+      context);
   },
 });
 const { observation } = await import(observedCore);
+const { maskObservation } = await import(observedMask);
 let createSqliteAdapter, cachedRawTokenRows;
 try {
   ({ createSqliteAdapter } = await import("../src/adapter.mjs"));
@@ -33,7 +47,8 @@ try {
 const { openStorage } = await import("../src/schema/open.mjs");
 const { receiptIdentityDenial, receiptIdentityKey } = await import("../src/receipt-identity.mjs");
 const { archivedReceiptExcerpt, scopeKey } = await import("../src/storage-values.mjs");
-const { scratch, sha256 } = await import("./storage-fixtures.mjs");
+const { scratch, seedFact, sha256 } = await import("./storage-fixtures.mjs");
+const { hostedV1Digest } = await import("../../core/src/privacy/fingerprint.mjs");
 
 const scope = { owner: "owner", namespace: null };
 const readSet = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [1] };
@@ -200,7 +215,7 @@ test("a row deleted and written again under the same identity is tokenized again
   assert.deepEqual(current.tokenized, []);
 });
 
-test("a search that stops early keeps only the rows it counted", async t => {
+test("a search stopped while it reads a batch keeps nothing, so the next search tokenizes every row", async t => {
   const { adapter } = await seeded(t);
   const controller = new AbortController();
   let seen = 0;
@@ -212,15 +227,61 @@ test("a search that stops early keeps only the rows it counted", async t => {
   } finally {
     observation.onText = null;
   }
-  assert.equal(cachedIds(adapter).length, 2);
+  // A row is counted only after its whole batch is read and its mask checks resolve, so none was counted here.
+  assert.deepEqual(cachedIds(adapter), []);
   const next = await search(adapter, "marble");
-  assert.equal(next.tokenized.length, rows.length - 2);
+  assert.equal(next.tokenized.length, rows.length);
   assert.deepEqual(cachedIds(adapter), rows.map(({ id }) => id).sort());
 
   // Stopped before its first row: the warm map from the search before is not kept.
   const none = await search(adapter, "marble", { signal: AbortSignal.abort() });
   assert.deepEqual(none.result, { turns: [], coverage: "partial" });
   assert.deepEqual(cachedIds(adapter), []);
+});
+
+test("a search stopped while it counts keeps the rows it counted before the stop", async t => {
+  const fixture = await seeded(t);
+  // Any stored mask fact gives every row a pending check, so counting waits for each row's verdict in turn.
+  await seedFact(fixture.adapter, { ...scope, actionId: "unrelated", origin: "forget", kind: "text", mode: "exact",
+    text: { digests: [await hostedV1Digest("A passage that no stored turn contains.")], maskedSpans: 1 } });
+  const controller = new AbortController();
+  let verdicts = 0;
+  maskObservation.onOutcome = () => { if (++verdicts === 2) controller.abort(); };
+  let stopped;
+  try {
+    stopped = await search(fixture.adapter, "marble", { signal: controller.signal });
+  } finally {
+    maskObservation.onOutcome = null;
+  }
+  assert.deepEqual(stopped.result, { turns: [], coverage: "partial" });
+  assert.equal(stopped.tokenized.length, rows.length);
+  // The row whose verdict was pending when the stop came is still counted, as without the cache; the next two are not.
+  const kept = cachedIds(fixture.adapter);
+  assert.equal(kept.length, 2);
+  const idOf = text => rows.find(row => row.content === text).id;
+  const next = await search(fixture.adapter, "marble");
+  assert.deepEqual(next.tokenized.map(idOf).sort(), rows.map(({ id }) => id).filter(id => !kept.includes(id)).sort());
+  assert.deepEqual(cachedIds(fixture.adapter), rows.map(({ id }) => id).sort());
+});
+
+test("a search that stops at the text cap keeps the rows it counted, not the row it read past the cap", async t => {
+  const fixture = await open(t);
+  // Five rows of about 0.9 M text units: the batch reads all five (4.5 M >= the 4 Mi cap), then counts four.
+  const big = ["slate", "basalt", "shale", "quartz", "flint"].map(word =>
+    message(word, `archive ${word} ` + "pebble ".repeat(128 * 1024)));
+  await write(fixture.adapter, tx => fixture.adapter.raw.importArchive(tx, scope, session, big));
+  await publish(fixture.adapter);
+  const idOf = text => big.find(row => row.content === text).id;
+  const first = await search(fixture.adapter, "archive");
+  assert.equal(first.result.coverage, "partial");
+  assert.equal(first.tokenized.length, 5);
+  const counted = first.tokenized.slice(0, 4).map(idOf).sort(), past = idOf(first.tokenized[4]);
+  assert.deepEqual(cachedIds(fixture.adapter), counted);
+  // The next search reuses the four, reads the fifth again, and again does not keep it.
+  const next = await search(fixture.adapter, "archive");
+  assert.deepEqual(next.tokenized.map(idOf), [past]);
+  assert.deepEqual(cachedIds(fixture.adapter), counted);
+  assert.deepEqual(next.result, first.result);
 });
 
 test("closing the store drops the token cache", async t => {
