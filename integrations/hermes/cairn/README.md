@@ -92,8 +92,13 @@ local. Restart after switching modes.
 
 ## Local mode — native memory provider preview
 
-Third-party directory plugin for Linux, Hermes 0.21.1 at
-`c8aa5608c24e3636e77c267650c0f1f52e44adb0`, Python 3.11 and host MCP SDK 2.0.0.
+Third-party directory plugin for Linux. Its test folder, which uses a synthetic
+model and no account, passes with Hermes v0.23.0 at
+`2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19` and Hermes v1.0.0 at
+`2e0157dd930767521e3f9ed1a7f61a7b59a0576d`, on Python 3.14 with host MCP SDK
+2.3.0. The live trials recorded in this repository's `docs/evidence` used
+Hermes 0.21.1 at `c8aa5608c24e3636e77c267650c0f1f52e44adb0`, Python 3.11 and
+host MCP SDK 2.0.0.
 It delegates to an installed Cairn executable; no Python memory engine,
 automatic transcript capture or hosted Cairn account is involved. Other
 host/SDK versions and operating systems are unverified.
@@ -158,6 +163,8 @@ interactive AIAgent tool selection and general semantic quality are unverified.
 
 Tools: `cairn_remember_memory`, `cairn_recall_memory`, `cairn_inspect_memory`,
 `cairn_correct_memory`, `cairn_forget_memory`. Schemas come from installed MCP.
+The installed program can list other tools as well; Hermes is offered only the
+ones named in this section.
 The inventories are five by default, six with capture, seven with recovery, and
 eight with both. The optional deadline changes no tool or schema.
 Ask explicitly to save, inspect ID/revision, then correct or forget at that
