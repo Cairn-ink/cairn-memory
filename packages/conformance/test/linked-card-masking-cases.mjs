@@ -54,7 +54,7 @@ async function cardWriter(storage, scope) {
 }
 
 export async function seedLinkedCard(storage, scope, field = "sentence") {
-  const { write, archive, router, put, mask } = await cardWriter(storage, scope);
+  const { write, archive, memory, anchor, router, put, mask } = await cardWriter(storage, scope);
   const routed = field === "sentence" || field === "primary" || field === "ancestor";
   const title = field === "title" ? contact : "West dome log";
   const body = routed ? "West dome\n" + " ".repeat(8200) + sentence : field === "body" ? contact : sentence;
@@ -74,7 +74,11 @@ export async function seedLinkedCard(storage, scope, field = "sentence") {
     fields.sentences.push({ source: secondary.source, start: body.indexOf(sentence), end: body.length });
     if (field !== "primary") masked = turn;
   }
-  return { card: await put(title, body, fields), mask: () => mask(masked, factScope) };
+  const card = await put(title, body, fields);
+  const addReceipt = () => memory("Independent receipt for the shutters.", [
+    { ...card.sentences[0].source, role: "user", excerpt: sentence, occurredAtMs: 1 },
+  ]);
+  return { card, anchor, mask: () => mask(masked, factScope), addReceipt };
 }
 
 // Distinct text in the compact excerpt and on the continuation page.
@@ -93,16 +97,19 @@ async function pages(fetch, card, ref) {
   return cursor;
 }
 
-async function visibility({ uow, documentCards }, card, { disposition = "visible", source, checked, marked } = {}) {
+async function visibility({ uow, documentCards }, card, {
+  disposition = "visible", source, checked, marked, proofs = ["ref", "page", undefined],
+} = {}) {
   const { id, scope } = card;
-  for (const linkedCardProof of ["ref", "page", undefined]) {
+  for (const linkedCardProof of proofs) {
     const label = (linkedCardProof ?? "ordinary") + " visibility for " + card.title;
     const verdict = await uow.run(scope.owner, { readOnly: true }, async tx => {
       const [input] = await documentCards.visibilityInputs(tx, scope, [{ type: "card", id, namespace: scope.namespace }],
         linkedCardProof && { linkedCardProof });
+      if (disposition === "withheld" && linkedCardProof && input === null) return null;
       assert.ok(input, label);
       if (linkedCardProof) assert.deepEqual(input.version, { revision: 1, bodyRevision: 1 });
-      assert.equal(input.sourceWithheld, false, label);
+      if (disposition !== "withheld") assert.equal(input.sourceWithheld, false, label);
       if (source) assert.equal(input.memoryStates.get(source.id)?.status, "suppressed", label);
       if (marked) {
         assert.ok(input.textFacts.some(fact => fact.text.maskedSpans === 1), label);
@@ -110,8 +117,9 @@ async function visibility({ uow, documentCards }, card, { disposition = "visible
       }
       return documentCardVisible(input);
     });
+    if (verdict === null) continue;
     assert.equal(verdict.visible, disposition === "visible", label);
-    assert.equal(verdict.disposition, disposition, label);
+    if (disposition !== "withheld") assert.equal(verdict.disposition, disposition, label);
     if (source) assert.equal(verdict.reason, "source_memory_not_visible", label);
     if (disposition === "unavailable") assert.equal(verdict.reason, "source_withheld", label);
     checked?.(label);
@@ -164,7 +172,7 @@ async function refused({ storage, read, fetch, readCard }, card, { ref, cursor, 
   checked?.("ordinary read");
 }
 
-export function linkedCardMaskingCases({ assemblyClock, fixtureCount, formatAssembly }) {
+export function linkedCardMaskingCases({ assemblyClock, fixtureCount, formatAssembly }, { servesUnmaskedAfterReceipt }) {
   function reader(storage, scope, session) {
     const set = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [1] };
     const service = createMemoryService({ storage, config: {}, clock: assemblyClock(() => 0),
@@ -195,6 +203,26 @@ export function linkedCardMaskingCases({ assemblyClock, fixtureCount, formatAsse
     const cursor = await pages(fetch, card, ref);
     await mask();
     return { read, fetch, ref, cursor, snapshot, card, scope };
+  }
+
+  async function ordinary({ storage, readCard, fetch }, card, visible) {
+    const { uow, documentCards } = storage, { scope, id } = card;
+    const read = work => uow.run(scope.owner, { readOnly: true }, work);
+
+    const row = await read(tx => documentCards.get(tx, scope, id));
+    const rows = await read(tx => documentCards.list(tx, scope));
+    if (visible) {
+      assert.ok(row, "get must still return the unmasked card");
+      assert.equal(row.body, card.body);
+      assert.equal(rows.find(item => item.id === id)?.body, card.body);
+      assert.equal((await readCard(id)).card?.body, card.body);
+      assert.equal((await fetch(explicit(card))).items[0]?.body, card.body);
+    } else {
+      assert.equal(row, null);
+      assert.ok(!rows.some(item => item.id === id));
+      assert.deepEqual(await readCard(id), { status: "not_found" });
+      await assert.rejects(fetch(explicit(card)), { code: "evidence_unavailable" });
+    }
   }
 
   return [
@@ -231,6 +259,44 @@ export function linkedCardMaskingCases({ assemblyClock, fixtureCount, formatAsse
         await assert.rejects(fetch(explicit(card)), { code: "evidence_unavailable" });
       },
     })),
+    ...["sentence", "ancestor"].map(field => ({
+      id: "linked-card-masking-receipt-" + field, title: field + " mask survives an independent receipt", needs,
+      async run(ctx) {
+        const scope = ctx.scope(field === "ancestor" ? "project\0" + randomUUID() : null);
+        const { card, anchor, mask, addReceipt } = await seedLinkedCard(ctx.adapter, scope, field);
+        const session = reader(ctx.adapter, scope, true);
+        const { ref, cursor } = await served(session, card, anchor);
+        await ordinary(session, card, true);
+        await mask();
+        for (const afterReceipt of [false, true]) {
+          if (afterReceipt) await addReceipt();
+          // After insertion either the mask or a rejected receipt can deny the link.
+          await visibility(ctx.adapter, card, { disposition: afterReceipt ? "withheld" : "masked-only" });
+          await ordinary(session, card, false);
+          const result = await session.read();
+          absent(result, card, ref, [contact]);
+          assert.equal(result.assembly.items.length, 1);
+          assert.deepEqual(result.diagnostics.items.map(item => item.ref.type), ["memory"]);
+          for (const args of [{ ref }, { ref, cursor }]) {
+            await assert.rejects(session.fetch(args), { code: "evidence_unavailable" });
+          }
+        }
+      },
+    })),
+    {
+      id: "linked-card-masking-receipt-control", title: "unmasked ordinary reads follow the sentence receipt lineage rule", needs,
+      async run(ctx) {
+        const scope = ctx.scope(null);
+        const { card, addReceipt } = await seedLinkedCard(ctx.adapter, scope);
+        const session = reader(ctx.adapter, scope, true);
+        for (const afterReceipt of [false, true]) {
+          if (afterReceipt) await addReceipt();
+          const visible = !afterReceipt || servesUnmaskedAfterReceipt;
+          await ordinary(session, card, visible);
+          await visibility(ctx.adapter, card, { proofs: [undefined], disposition: visible ? "visible" : "withheld" });
+        }
+      },
+    },
     {
       id: "linked-card-masking-memory", title: "a masked source memory revokes session and direct links", needs,
       async run(ctx) {

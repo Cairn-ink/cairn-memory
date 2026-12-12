@@ -24,7 +24,10 @@ const factory = {
   },
 };
 
-for (const candidate of linkedCardMaskingCases(assembly)) {
+for (const candidate of linkedCardMaskingCases(assembly, {
+  // SQLite withholds the card when a sentence receipt lacks proven lineage.
+  servesUnmaskedAfterReceipt: false,
+})) {
   test(candidate.id + " " + candidate.title, async () => {
     assert.equal(await runCase(factory, candidate), null);
   });
