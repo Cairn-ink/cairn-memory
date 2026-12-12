@@ -4,6 +4,7 @@ import { checkCodexLock, registerCodex } from './local-codex.mjs';
 import { dirname, join } from 'node:path';
 import { beginOperation, executableFor, ownedLocalTree, readDescriptor, recordClient, sameVector, withLocalLock, writeDescriptor } from './local-descriptor.mjs';
 import { finishCaptureSetup } from './local-capture.mjs';
+import { activeSetupClients } from './local-mode.mjs';
 import { checkCoreLocalConfig, engineBaseId, installEngine, readBundledCoreLocal } from './local-engine.mjs';
 import { coreLocalEngineIdPattern } from './local-engine-generation.mjs';
 import { activeCutoverTarget, activeDaemonStopped, runActiveDaemon } from './local-cutover-command.mjs';
@@ -11,7 +12,7 @@ import { maintenanceFor } from './local-cutover-reclaim.mjs';
 import { activeVector } from './local-cutover-journal.mjs';
 import { assertTombstone } from './local-cutover-retirement.mjs';
 import { repairActiveCapture } from './local-cutover-capture-repair.mjs';
-import { chooseProviderConsent, recordProviderConsent, showProviderAgreementAfterUpgrade, showProviderDisclosure } from './local-cutover-release.mjs';
+import { activationVector, chooseProviderConsent, recordProviderConsent, showProviderAgreementAfterUpgrade, showProviderDisclosure } from './local-cutover-release.mjs';
 import { readLocalRepair, upgradeLocalCardVectors } from './local-card-vector-upgrade.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 
@@ -27,7 +28,7 @@ function beforeSwitch(checkpoint, intent) {
 }
 
 export async function reattachActiveLocal(options, selection, { root, descriptor, destinations, states }, context, requestModel = false) {
-  const { write, t, interactive, prompt, env, runClaude, inspection, progress = {} } = context;
+  const { write, t, env, runClaude, inspection, progress = {} } = context;
   const { documentCardsReady } = await cutoverImport('provider');
   if ((!documentCardsReady && Object.hasOwn(env, 'OPENAI_API_KEY')) || options.project !== undefined) {
     throw new SetupError('local_option_invalid', 2);
@@ -36,15 +37,8 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
   if (descriptor.operation) {
     if (descriptor.operation.kind !== 'setup' || (selection.client && selected.some(client => client !== selection.client)))
       throw recovery();
-  } else for (const client of clients) {
-    if (!states[client].available || (selection.client && selection.client !== client)) continue;
-    if (interactive) {
-      const answer = (await prompt(t('connect_' + client))).trim();
-      if (!/^(?:y|yes)$/iu.test(answer) && (client !== 'claude' || answer)) continue;
-    }
-    selected.push(client);
-  }
-  if (!selected.length) { showProviderDisclosure(context, false); write(t('local_done')); return 0; }
+  } else selected = await activeSetupClients(options, selection, { descriptor, states }, context);
+  if (!selected.length) return 2;
   for (const client of selected) {
     const checkpoint = descriptor.operation?.checkpoints[client];
     if (!states[client].available || states[client].localUnknown ||
@@ -119,8 +113,7 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
     progress.local_engine = true;
     const next = installed.engineId;
     const restart = current.operation && (current.node !== process.execPath || next !== old);
-    const desired = { engineId: next, node: process.execPath, databasePath: target,
-      ownerId: current.ownerId, projectId: current.projectId };
+    const desired = activationVector(current, target, next, process.execPath);
     const previous = {};
     let switchIntent = intent;
     if (restart) {

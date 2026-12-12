@@ -508,6 +508,7 @@ export interface ReadContextResult<Item extends ContextAssemblyItem | ContextCom
 export type ContextReadErrorCode = ErrorCode;
 export interface ContextReadError extends Error {
   code: ContextReadErrorCode;
+  /** Can be true for `index_unavailable` while a published memory index is being replaced, overriding the code's false default. */
   retryable: boolean;
   /** Candidate diagnostics for a refused find or context read. */
   diagnostics?: ContextCandidateDiagnostics;
@@ -550,6 +551,8 @@ export interface ContextIndexObservation {
   /** Binding for the observed publications and their canonical and suppression fences. */
   indexState: string;
   ready: boolean;
+  /** @internal The current fence has an unpublished replacement for a previously published memory index. */
+  memoryReplacementInProgress?: boolean;
   /** Lexical can run, with counts and hits omitted for the rebuilding document card projection. */
   cardPending?: true;
   /** Null means unknown, not zero. */

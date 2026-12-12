@@ -2,7 +2,7 @@ import { CoreError } from "../../core/src/errors.mjs";
 import { StreamingSha256 } from "../../core/src/privacy/streaming-sha256.mjs";
 
 /** @import { MaskedReadOutcome } from "../../core/src/routing/index.mjs" */
-/** @import { Tx } from "../../core/src/index.mjs" */
+/** @import { FingerprintKey, StoredFact, Tx } from "../../core/src/index.mjs" */
 /** @import { RegroupMaskPreparation } from "../../core/src/topics/regroup.d.mts" */
 
 // Bound hosted owner retention and leave room for multiple facts and sources per topic.
@@ -53,6 +53,7 @@ export function createRegroupMaskCache() {
 
 /** @typedef {(key: string, content: string, compare: () => boolean, readOnly: boolean) => boolean} LegacyPassageVerdict */
 /** @typedef {ReturnType<typeof createRegroupMaskCache> & {
+ * context?: (facts: readonly StoredFact[], ring: string | null | undefined) => void,
  * miss?: () => never, legacyPassage?: (key: string, content: string, compare: () => boolean) => boolean,
  * }} RegroupMaskCache */
 
@@ -74,19 +75,15 @@ function miss() {
  * have the bounded store cache and can issue their own read-only refresh. */
 export function createRegroupMaskReads() {
   const retained = createRegroupMaskCache();
-  /** @type {WeakMap<Tx, { cache: RegroupMaskCache, legacyPassage: LegacyPassageVerdict }>} */
+  /** @type {WeakMap<Tx, RegroupMaskCache>} */
   const prepared = new WeakMap();
 
   return {
     /** @param {Tx} tx @returns {RegroupMaskCache} */
     forTransaction(tx) {
-      const batch = prepared.get(tx);
-      const cache = batch?.cache ?? retained;
-      const legacyPassage = batch && ((/** @type {string} */ key, /** @type {string} */ content, /** @type {() => boolean} */ compare) =>
-        batch.legacyPassage(key, content, compare, tx.readOnly));
-      return tx.readOnly ? { ...cache, legacyPassage, get: () => undefined } : {
+      const cache = prepared.get(tx) ?? retained;
+      return tx.readOnly ? { ...cache, get: () => undefined } : {
         ...cache,
-        legacyPassage,
         get(owner, key) { return cache.get(owner, key) ?? miss(); },
         miss,
       };
@@ -95,6 +92,8 @@ export function createRegroupMaskReads() {
     prepare(owner) {
       /** @type {Map<string, MaskedReadOutcome> | undefined} */
       let verdicts;
+      /** @type {string | undefined} */
+      let contextDigest;
       let open = true;
       /** @type {Map<string, Map<string, boolean>>} */
       const passages = new Map();
@@ -112,6 +111,7 @@ export function createRegroupMaskReads() {
         return verdict;
       }
       function clear() {
+        contextDigest = undefined;
         verdicts = undefined;
         passages.clear();
       }
@@ -131,7 +131,17 @@ export function createRegroupMaskReads() {
         },
         async run(tx, work) {
           if (tx.owner !== owner) throw new CoreError("internal_error");
-          prepared.set(tx, { cache, legacyPassage });
+          prepared.set(tx, {
+            ...cache,
+            legacyPassage: (key, content, compare) => legacyPassage(key, content, compare, tx.readOnly),
+            // ring: the key-ring digest, null when no fact masks text, undefined when the keys could not load.
+            context(facts, ring) {
+              const digest = ring === undefined ? undefined : maskDigest([facts, ring]);
+              if (tx.readOnly) {
+                if (open) contextDigest = digest;
+              } else if (digest === undefined || digest !== contextDigest) miss();
+            },
+          });
           try { return await work(); }
           finally { prepared.delete(tx); }
         },
@@ -155,7 +165,7 @@ const keyProofs = new WeakMap();
 const keyChallenge = encoder.encode("cairn-regroup-masked-verdict-key");
 
 /** Bind the ordered ring to the actual HMAC keys, even when a provider reloads a key object.
- * @param {readonly import("../../core/src/index.mjs").FingerprintKey[]} keys */
+ * @param {readonly FingerprintKey[]} keys */
 export async function maskKeyRingDigest(keys) {
   const proofs = await Promise.all(keys.map(({ id, signingKey }) => {
     let proof = keyProofs.get(signingKey);
@@ -167,4 +177,17 @@ export async function maskKeyRingDigest(keys) {
     return proof.then(digest => [id, digest]);
   }));
   return maskDigest(proofs);
+}
+
+/** The early check and every receipt verdict in one snapshot use the same loaded keys.
+ * @param {() => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>} loadKeys */
+export function regroupMaskKeys(loadKeys) {
+  /** @type {Promise<readonly FingerprintKey[]> | undefined} */
+  let keys;
+  /** @type {Promise<string | undefined> | undefined} */
+  let ring;
+  function load() {
+    return keys ??= Promise.resolve().then(loadKeys).then(keys => keys.map(({ id, signingKey }) => ({ id, signingKey })));
+  }
+  return { load, digest: () => ring ??= load().then(maskKeyRingDigest).catch(() => undefined) };
 }
