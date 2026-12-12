@@ -1,5 +1,6 @@
 import type { ErrorCode } from "../errors.mjs";
 import type { NewPlacementTopic, PlacementProposal } from "../topics/proposal.mjs";
+import type { RegroupMaskPreparation } from "../topics/regroup.mjs";
 import type { Revision, Scope } from "./common.d.ts";
 import type { Tx } from "./unit-of-work.d.ts";
 
@@ -76,6 +77,10 @@ export interface TopicRegroupSnapshot {
   indexRevision: Revision;
   topics: Array<Omit<Topic, "level"> & { members: number; titleSources: TopicTitleSource[]; cardSources?: TopicTitleCardSource[] }>;
   islands: Array<Pick<Topic, "id" | "title"> & { topicIds: string[]; titleSources: TopicTitleSource[]; cardSources?: TopicTitleCardSource[] }>;
+  modeBasis?: {
+    islands: Array<{ id: string; named: boolean }>;
+    topics: Array<{ id: string; named: boolean; parentIds: string[]; members: number }>;
+  };
 }
 
 export interface TopicRegroupIslandName {
@@ -139,6 +144,8 @@ export interface TopicStore {
     }>;
   /** Reads the entire scoped map, with current member counts and visible L1 title evidence. */
   regroupSnapshot?(tx: Tx, scope: Scope): Promise<TopicRegroupSnapshot>;
+  /** Prepares a scoped batch of masked verdicts in a live transaction before validation. */
+  prepareRegroupMasks?(tx: Tx, scope: Scope, snapshot: TopicRegroupSnapshot): Promise<RegroupMaskPreparation>;
   /** Checks the owner index and the shown title evidence under the write lock and atomically applies a regroup.
    * Only visible L1s may receive replacement parents or supply title evidence.
    * A join only adds parents to unparented topics. Omitted join assignments stay unparented.
@@ -154,7 +161,9 @@ export interface TopicStore {
    * A stale card is not placed until it is re-routed.
    * Uses the same retry delay and cap as pending. Eligible unfiled retries follow new and failed cards.
    * Limit 1–5. Returns [] without documentCards. Restrict to cardIds before applying the limit
-   * when rechecking a batch. Include title-source evidence and offer state only when requested. */
+   * when rechecking a batch. Include title-source evidence and offer state only when requested.
+   * Stores that support mask-aware placement omit transient hides before counting the limit.
+   */
   pendingCards(tx: Tx, scope: Scope, query: {
     limit: number; cardIds?: readonly string[]; includeTitleSources?: boolean; includeOfferState?: boolean;
   }): Promise<PendingTopicCard[]>;
@@ -169,10 +178,14 @@ export interface TopicStore {
       placed: Array<{ cardId: string; topicIds: string[] }>;
       createdTopics: Topic[];
       stale?: Array<{ cardId: string; code: "revision_conflict" }>;
+      /** Guards that reached a transient hide during apply. Their state stays pending. */
+      skipped?: string[];
     }>;
   /** Records the original code at each card's current hash using the same index-move and retry rules as markFailed.
    * Supplied guards identify the same cards and skip any changed hash or observed offer state.
-   * When the receipt check excludes a source, source_excluded takes precedence for the excluded card. */
+   * When the receipt check excludes a source, source_excluded takes precedence for the excluded card.
+   * Stores with mask-aware placement leave transiently hidden cards pending without recording a failure.
+   */
   markCardsFailed(tx: Tx, scope: Scope, cardIds: readonly string[], code: ErrorCode,
     guards?: readonly TopicCardPlacementGuard[]): Promise<void>;
   /** Returns memberships only while the card and its sources are visible at their recorded versions. */
