@@ -22,7 +22,7 @@ import { copyReadScope, copyRefs, readEmbedding, validateLimit } from "./validat
 /** @typedef {import("@cairn-ink/core/ports").Receipt} Receipt */
 /** @typedef {import("./unit-of-work.mjs").State} State */
 /** @typedef {import("./unit-of-work.mjs").Row} Row */
-/** @import { DocumentCardMemoryState, DocumentCardVisibilityInput } from "@cairn-ink/core/routing" */
+/** @import { DocumentCardMemoryState, DocumentCardTransientDisposition, DocumentCardVisibilityInput } from "@cairn-ink/core/routing" */
 /** @import { FingerprintKey } from "@cairn-ink/core" */
 /** @import { DocumentCardSourceMessage, FingerprintKeyProvider, ReadSnapshot, Scope, Tx } from "@cairn-ink/core/ports" */
 /** @import { CardWrite } from "./document-cards.mjs" */
@@ -199,12 +199,26 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
     const { textFacts } = policy;
     const maskMarked = !definiteOnly && textFacts.some(hasMaskEvidence);
     try {
-      if (linkedCardProof) {
+      /** @type {Array<() => Promise<DocumentCardTransientDisposition | undefined>>} */
+      const sourceChecks = [];
+      if (linkedCardProof || (!definiteOnly && rawSourceVisible && card.sentences?.length &&
+          hasMaskedCardFacts(state, scope, [{ card }]))) {
         const seen = new Set(sourceMessage ? [JSON.stringify([sourceMessage.client, sourceMessage.sessionId, sourceMessage.messageId])] : []);
         for (const { source } of card.sentences) {
           const key = JSON.stringify([source.client, source.sessionId, source.messageId]);
           if (seen.has(key)) continue;
-          if (!rawSourceVisible || !await rawSourceVisible(state, scope, source)) return null;
+          if (!rawSourceVisible) return null;
+          if (linkedCardProof) {
+            const verdict = await rawSourceVisible(state, scope, source);
+            if (!verdict) return null;
+            if (typeof verdict === "function") sourceChecks.push(verdict);
+          } else {
+            // Ordinary reads defer sentence lookups until the original verdict passes.
+            sourceChecks.push(async () => {
+              const verdict = await rawSourceVisible(state, scope, source);
+              if (typeof verdict === "function") return verdict();
+            });
+          }
           seen.add(key);
         }
       }
@@ -222,7 +236,7 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
         } else {
           if (requireRaw && (!rawSourceVisible || !canonicalSessionKey)) return null;
           const verdict = await rawSourceVisible?.(state, scope, sourceMessage);
-          if (typeof verdict === "function") sourceDisposition = verdict;
+          if (typeof verdict === "function") sourceChecks.unshift(verdict);
           else sourceWithheld = rawSourceVisible !== undefined && !verdict;
         }
         if (sourceWithheld !== true) {
@@ -243,13 +257,11 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
             sourceWithheld = definiteOnly ? null : true;
           }
         }
-      } else if (!definiteOnly && rawSourceVisible && card.sentences?.length &&
-          hasMaskedCardFacts(state, scope, [{ card }])) {
-        const sources = card.sentences.map(({ source }) => source);
+      }
+      if (sourceChecks.length) {
         sourceDisposition = async () => {
-          for (const source of sources) {
-            const verdict = await rawSourceVisible(state, scope, source);
-            const disposition = typeof verdict === "function" ? await verdict() : undefined;
+          for (const check of sourceChecks) {
+            const disposition = await check();
             if (disposition) return disposition;
           }
         };
@@ -349,7 +361,8 @@ export function hasMaskedCardFacts(state, { owner, namespace }, candidates) {
   // A matching Raw ancestor can carry masked evidence from its own namespace.
   for (const { card } of candidates) {
     if (!card) continue;
-    const sources = card.sourceMessage ? [card.sourceMessage] : (card.sentences ?? []).map(({ source }) => source);
+    const sources = (card.sentences ?? []).map(({ source }) => source);
+    if (card.sourceMessage) sources.push(card.sourceMessage);
     for (const { client, messageId } of sources) {
       for (const anchor of state.rawAnchors.get(client)?.values() ?? []) {
         if (marked.has(anchor.namespace) && anchor.messages.has(messageId)) return true;
