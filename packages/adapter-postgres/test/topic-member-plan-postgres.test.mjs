@@ -56,6 +56,10 @@ function secondaryProbes(plan, inner = false, relation) {
   const loops = plan["Actual Loops"];
   const probes = inner && table === "memories" && index && index !== "memories_pkey" && loops > 1
     ? [`${index} × ${loops}`] : [];
+  // PostgreSQL 17 shape: the member ID array inside a member index lookup that runs once per outer row.
+  if (inner && (table === "memories" || table === "memory_topics") && loops > 1 && /= ANY \(/.test(plan["Index Cond"] ?? "")) {
+    probes.push(`${index} with ANY × ${loops}`);
+  }
   // A bitmap index scan reports the relation on the heap scan above it.
   for (const child of plan.Plans ?? []) {
     const isInner = plan["Node Type"] === "Nested Loop" && child["Parent Relationship"] === "Inner";
@@ -92,7 +96,7 @@ test("Postgres topic member queries on a freshly filled owner", { ...migrationDb
       const { rows } = await pool.query("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, values);
       const [{ Plan: plan, "Execution Time": ms }] = rows[0]["QUERY PLAN"];
       t.diagnostic(`${name} ${ms} ms`);
-      assert.deepEqual(secondaryProbes(plan), [], "repeated secondary index probes on memories");
+      assert.deepEqual(secondaryProbes(plan), [], "repeated per-member index probes");
       // Bound just this statement, excluding fixture setup and the store's visibility paging.
       // The original per-member owner scan took over 3 s. Allow over 20x the fixed execution time.
       assert.ok(ms < 2_400, `${name} took ${ms} ms`);
@@ -112,5 +116,5 @@ test("Postgres topic member queries on a freshly filled owner", { ...migrationDb
   await check("members mixed", "current_members AS (", tx => mixed.members(tx, scope, "parent", page));
 
   await maskAll(db);
-  await check("regroupSnapshot masked", "AS original_count FROM memory_topics", tx => plain.regroupSnapshot(tx, scope), 1);
+  await check("regroupSnapshot masked", "AS original_count FROM", tx => plain.regroupSnapshot(tx, scope), 1);
 });
