@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.5 — 2026-12-13
+
+- **After you confirm the upgrade, you can now delete the card-embedding consent.** Run `npx @cairn-ink/memory setup --local --withdraw-card-embeddings` (it also works before you confirm). Cairn then no longer sends text from this store to OpenAI; a request it had already started sending may still finish. A save in progress at that moment may fail; send it again. If saves keep failing after you withdraw, restart your tools. While `OPENAI_API_KEY` is set, the next `setup --local` asks again, and even pressing Enter records consent for memory text. To stop completely, also remove `OPENAI_API_KEY` from your tools' environment and restart them.
+- Saving or correcting a memory now also replaces email addresses and phone numbers in it with [REDACTED], as it already did for API keys, passwords and other secrets. Memories saved before this version are not changed. A memory longer than 600 characters that contains such a detail is not saved: shorten it or remove that part. When you forget something, other saved text that matches it after these details are replaced is hidden too.
+- Fixed: if your local memory was upgraded to the new engine and you then disconnected only one tool (for example with `uninstall --local --client claude`), `setup --local` now reconnects it. In 0.7.4 it said setup was complete without reconnecting that tool.
+- Capturing large conversations is faster on Node 22.
+- Fixed: on a slow or busy computer, a memory search could occasionally match words only, even with meaning search on. Nothing wrong was returned and nothing extra was sent.
+- Searching your saved conversations is faster after the first search, so on large stores memory reads include matching conversation text more often.
+- Codex in cloud mode: if you reopened an earlier conversation while capture was paused on the website, turns you typed during the pause could be sent after you resumed. Fixed. After you resume, the first turn in each open Codex session may not be captured.
+- Fixed: saving some very long text (for example, many lines that begin like a private key) could take a long time. Secrets in such text are still replaced with [REDACTED].
+- Known limits:
+  - Known limitation: when you save, a run of 9 or more digits on its own (for example a CI run ID or a Unix timestamp) can be taken for a phone number and saved as [REDACTED]. Git SHAs, UUIDs and hexadecimal IDs are not affected.
+  - Known limitation: in rare cases (the Claude CLI cannot run, or an earlier uninstall did not finish), setup can say it is complete without connecting any AI tool.
+  - Known limitation: with an OpenAI key, saving a memory needs a connection to OpenAI. If OpenAI cannot be reached, that save fails and you can retry. To save without OpenAI, remove the key.
+
 ## 0.3.12 — 2026-12-12: a website resume no longer sends paused turns
 
 - Fixed: if you reopened an earlier conversation while capture was paused on the website, turns you typed during the pause could be sent after you resumed.
