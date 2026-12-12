@@ -185,11 +185,20 @@ async function page({ items, diagnostics, token }, position, limit, signer) {
   throw new CoreError("context_item_too_large");
 }
 
+/** @param {() => void} callback @param {number} delayMs */
+function scheduleUnrefTimeout(callback, delayMs) {
+  const timeout = setTimeout(callback, delayMs);
+  (/** @type {{unref?: () => void}} */ (/** @type {unknown} */ (timeout))).unref?.();
+  return () => clearTimeout(timeout);
+}
+
 /** @param {{storage: Storage, clock: ClockAndHash, embedQuery?: EmbedQuery, gate?: ModelGate,
  * memoryQueryTarget?: {model: string, dimensions: number},
- * cardQueryTarget?: {model: string, dimensions: number}}} deps
+ * cardQueryTarget?: {model: string, dimensions: number},
+ * scheduleProbeWait?: typeof scheduleUnrefTimeout}} deps
  */
-export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQueryTarget, cardQueryTarget }) {
+export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQueryTarget, cardQueryTarget,
+  scheduleProbeWait = scheduleUnrefTimeout }) {
   const { contextRead: store, fence, uow, documentCards } = storage;
   const cardsEnabled = hasContextCardLoader(documentCards);
   const documentCardsOnly = storage.capabilities.documentCards && !storage.capabilities.cards;
@@ -316,6 +325,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
     const fusionLimit = compact ? Math.max(presetDepth, maxItems ?? presetDepth) : channelHorizon;
     const diagnostics = preflight(types, semanticRequested, store.maintenanceAvailable, preset);
     let hybridRequested = semanticRequested && !queryTarget;
+    /** @returns {{ diagnostics: ContextCandidateDiagnostics, code: "index_unavailable", retryable?: never }} */
     const unavailable = () => {
       if (uow.runContextRead) diagnostics.coverage.status = "unavailable";
       if (stopped()) {
@@ -425,14 +435,29 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
     const optional = queryTarget ? new AbortController() : undefined;
     const optionalSignal = optional && (options.signal ? AbortSignal.any([options.signal, optional.signal]) : optional.signal);
     async function prepareFirstPage() {
+      const started = now();
+      const cap = Math.min(250, (deadlineAtMs - started) / 6);
       if (semanticRequested && !embedQuery) return { diagnostics, code: /** @type {const} */ ("invalid_input") };
-      const prepared = mixed && queryTarget && queryEmbedder ? undefined : prepareLexical();
+      const prepared = queryTarget && queryEmbedder ? undefined : prepareLexical();
       if (queryTarget && queryEmbedder) {
         const attempt = startEmbedding(memo, queryEmbedder, readSet.owner, query,
           { ...portOptions, signal: optionalSignal }, qualifiedPreflight);
-        // A synchronous lexical commit can consume the card probe's slice.
-        // Let qualification finish and continue lexical work during dispatch.
-        if (!prepared && memo.preflight) await Promise.race([memo.preflight, attempt]);
+        // A synchronous lexical commit can consume the stored-vector check's slice.
+        // Give qualification a head start before continuing lexical work.
+        if (!prepared && memo.preflight) {
+          const delayMs = cap - (now() - started);
+          if (delayMs > 0) {
+            let clear = () => {};
+            const capped = new Promise(resolve => {
+              clear = scheduleProbeWait(() => resolve(undefined), delayMs);
+            });
+            try {
+              await Promise.race([memo.preflight, attempt, capped]);
+            } finally {
+              clear();
+            }
+          }
+        }
       }
       if (!await (prepared ?? prepareLexical())) return unavailable();
       if (!queryTarget && queryEmbedder && (!forAssembly || !memo.result) &&
@@ -490,7 +515,9 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
 
       const observed = await store.observeIndex(tx, readSet, selection, portOptions);
       diagnostics.coverage.maintenance = { ...observed.maintenance };
-      if (!observed.ready || stopped()) return unavailable();
+      if (!observed.ready) return { ...unavailable(),
+        retryable: types.includes("memory") && observed.memoryReplacementInProgress === true && !stopped(), stopped };
+      if (stopped()) return unavailable();
       const started = clock.monotonicMs();
       let lexical;
       const lexicalWitness = queryTarget && (pendingLexical || memo.result && !memo.attempt) ? {
@@ -636,7 +663,8 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
         // snapshot is released. Rebuild only when that witness is lost.
         pendingLexical = undefined;
         reuseEmbedding = false;
-        if (await prepareLexical()) continued = await rank();
+        if (!await prepareLexical()) return { code: continued.code, diagnostics: continued.diagnostics };
+        continued = await rank();
       }
       if ("embed" in continued) throw new CoreError("internal_error");
       return continued;
@@ -651,19 +679,30 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
 
   /** @param {ContextReadSet} readSet @param {FindCandidatesInput} input @param {CallOptions} options
    * @param {boolean} forAssembly @param {QueryEmbedding} [memo] @param {boolean} [compact] @param {number} [maxItems] */
-  async function search(readSet, input, options, forAssembly, memo = {}, compact = false, maxItems) {
-    const result = await run(readSet, input, options, forAssembly, memo, compact, maxItems);
-    if ("code" in result) throw Object.assign(new CoreError(result.code), { diagnostics: result.diagnostics });
-    return result;
+  function search(readSet, input, options, forAssembly, memo = {}, compact = false, maxItems) {
+    return run(readSet, input, options, forAssembly, memo, compact, maxItems);
+  }
+
+  /** @param {Extract<Awaited<ReturnType<typeof run>>, { code: string }>} result */
+  function refusalError(result) {
+    const error = Object.assign(new CoreError(result.code), { diagnostics: result.diagnostics });
+    if ("retryable" in result && result.retryable && !result.stopped()) Object.assign(error, { retryable: true });
+    return error;
   }
   return {
     startAssemblyEmbedding,
     /** @type {NonNullable<import("../ports/host.d.ts").MemoryService["findCandidates"]>} */
-    findCandidates: async (readSet, input, options = {}) => (await search(readSet, input, options, false)).result,
+    async findCandidates(readSet, input, options = {}) {
+      const result = await search(readSet, input, options, false);
+      if ("code" in result) throw refusalError(result);
+      return result.result;
+    },
     /** @param {ContextReadSet} readSet @param {FindCandidatesInput} input @param {CallOptions} options
      * @param {QueryEmbedding} memo @param {boolean} [compact] @param {number} [maxItems] */
     async findForAssembly(readSet, input, options, memo, compact, maxItems) {
-      const { result, generations } = await search(readSet, input, options, true, memo, compact, maxItems);
+      const found = await search(readSet, input, options, true, memo, compact, maxItems);
+      if ("code" in found) throw refusalError(found);
+      const { result, generations } = found;
       if (generations === undefined) throw new CoreError("internal_error");
       return { result, generations };
     },
