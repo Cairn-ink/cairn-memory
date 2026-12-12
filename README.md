@@ -198,16 +198,34 @@ hosted MCP endpoint, the Codex rules and the plugin's privacy contract.
   use `--agree-card-embeddings` to opt in. Non-interactive setup leaves them off.
   `setup --local` does not accept `--yes`. To stop future requests after
   agreeing, remove `OPENAI_API_KEY` from your tools' environment and restart
-  them. This release has no separate switch to withdraw consent while keeping
-  the key. Removing the key leaves the recorded consent in place, and if you
-  add the key back later, requests start again without asking. Once the
-  upgrade is confirmed, this release has no command that deletes the recorded
-  consent: `npx @cairn-ink/memory uninstall --local --purge-config` refuses
-  and leaves it in place. Before you confirm,
-  `npx @cairn-ink/memory local-cutover --abort` returns to the previous engine
-  and removes the upgrade, including the recorded consent. The previous engine
-  does not use that consent: if it can see `OPENAI_API_KEY`, it sends memories
-  and search text to OpenAI, so remove the key as well to stop these requests.
+  them. Removing the key leaves the recorded consent in place, and if you
+  add the key back later, requests start again without asking.
+
+  Use `npx @cairn-ink/memory setup --local --withdraw-card-embeddings` before or
+  after you confirm the upgrade to delete the recorded consent. When you delete
+  consent for a confirmed upgrade, Cairn reports “Card-embedding consent
+  deleted. Cairn no longer sends text from this store to OpenAI. A request Cairn
+  had already started sending when you ran this command may still finish.” While
+  `OPENAI_API_KEY` is set, the next `setup --local` asks again, and even
+  pressing Enter records consent for memory text. To stop completely, also
+  remove `OPENAI_API_KEY` from your tools' environment and restart them.
+
+  Before you confirm, `npx @cairn-ink/memory local-cutover --abort` returns to
+  the previous engine and removes the upgrade, including the recorded consent.
+  The previous engine does not use that consent: if it can see `OPENAI_API_KEY`,
+  it sends memories and search text to OpenAI, so remove the key as well to stop
+  these requests.
+
+  When you delete consent while confirmation is pending, Cairn reports
+
+  > Card-embedding consent deleted. After you confirm the upgrade, Cairn will
+  > not send text from this store to OpenAI.
+  >
+  > Until then, your tools still use the previous engine, which ignores this
+  > setting: while your tools can see OPENAI_API_KEY, it sends memories and
+  > search text to OpenAI. The same applies if you run local-cutover --abort. To
+  > stop these requests, remove OPENAI_API_KEY from your tools' environment and
+  > restart them.
 
   Before you confirm the upgrade, the previous engine (which a fresh install
   starts on) works as before: if the memory server can see an `OPENAI_API_KEY`,
