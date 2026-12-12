@@ -400,6 +400,54 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
   visibleRawRows, cardVisible = createCardVisibility(createCardVisibilityInputs(matchFacts, {
     async userKey() { return null; },
   }).cardVisibilityInput), readVisibleRawApplied, receiptSafety) {
+  /** @param {Tx} tx @param {RetrievalScope} scope @param {readonly ItemRef[]} refs
+   * @param {boolean} includeTime */
+  async function readStatements(tx, scope, refs, includeTime) {
+    if (!receiptSafety) throw new CoreError("capability_unavailable");
+    return port.read(tx, scope, async getState => {
+      const selection = copyReadScope(tx.owner, scope);
+      const state = getState();
+      const seen = new Set();
+      /** @type {Map<number, { roles: Receipt["role"][]; latestAtMs: number | null }>} */
+      const result = new Map();
+      for (const { entry, policy, position } of visibleRefs(state, selection, copyRefs(refs), false)) {
+        if (seen.has(entry)) continue;
+        seen.add(entry);
+        const target = entry.row.scope;
+        const roles = new Set();
+        let latestAtMs = null;
+        for (const receipt of entry.receipts) {
+          if (receiptAddressWithdrawn(state, target.namespace, receipt)) continue;
+          const key = entry.receiptKeys?.get(receipt);
+          const visible = capabilities.inspect || capabilities.contextRead
+            ? await receiptSafety.receiptReadSafety(state, target, receipt, key, policy)
+            : !await receiptSafety.receiptWithheld(state, target, receipt, policy, key);
+          if (visible) {
+            roles.add(receipt.role);
+            const { occurredAtMs } = receipt;
+            if (includeTime && occurredAtMs !== null && Number.isFinite(occurredAtMs)) {
+              latestAtMs = Math.max(latestAtMs ?? -Infinity, occurredAtMs);
+            }
+          }
+          if (!includeTime && roles.size === 2) break;
+        }
+        result.set(position, { roles: [...roles], latestAtMs });
+      }
+      return result;
+    });
+  }
+
+  /** @type {import("@cairn-ink/core/ports").ReceiptRoleStore | undefined} */
+  const receiptRoles = receiptSafety && {
+    async roles(tx, scope, refs) {
+      const statements = await readStatements(tx, scope, refs, false);
+      return new Map([...statements].map(([position, { roles }]) => [position, roles]));
+    },
+    statements(tx, scope, refs) {
+      return readStatements(tx, scope, refs, true);
+    },
+  };
+
   /** @param {State} state @param {RetrievalScope} scope */
   function policies(state, scope) {
     return new Map(scope.namespaces.map((namespace) =>
@@ -507,35 +555,7 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
         });
       },
     },
-    ...(receiptSafety && { receiptRoles: {
-      /** @type {import("@cairn-ink/core/ports").ReceiptRoleStore["roles"]} */
-      async roles(tx, scope, refs) {
-        return port.read(tx, scope, async getState => {
-          const selection = copyReadScope(tx.owner, scope);
-          const state = getState();
-          const seen = new Set();
-          /** @type {Map<number, Receipt["role"][]>} */
-          const result = new Map();
-          for (const { entry, policy, position } of visibleRefs(state, selection, copyRefs(refs), false)) {
-            if (seen.has(entry)) continue;
-            seen.add(entry);
-            const target = entry.row.scope;
-            const roles = new Set();
-            for (const receipt of entry.receipts) {
-              if (receiptAddressWithdrawn(state, target.namespace, receipt)) continue;
-              const key = entry.receiptKeys?.get(receipt);
-              const visible = capabilities.inspect || capabilities.contextRead
-                ? await receiptSafety.receiptReadSafety(state, target, receipt, key, policy)
-                : !await receiptSafety.receiptWithheld(state, target, receipt, policy, key);
-              if (visible) roles.add(receipt.role);
-              if (roles.size === 2) break;
-            }
-            result.set(position, [...roles]);
-          }
-          return result;
-        });
-      },
-    } }),
+    ...(receiptRoles && { receiptRoles }),
     hydrate: {
       async hydrate(tx, scope, refs, intent) {
         return port.read(tx, scope, (getState) => {

@@ -6,7 +6,8 @@ export interface RelationVerdict {
   relation: "supersedes" | "contradicts";
 }
 
-type RelationMemory = Pick<MemoryRow, "text" | "kind">;
+type RelationMemory = Pick<MemoryRow, "text" | "kind"> & { statedOrder?: number | null };
+type RelationCandidate = RelationMemory & { speakers?: readonly Role[] };
 
 export function validateRelationVerdicts(output: unknown, evidence: {
   candidateCount: number;
@@ -14,5 +15,5 @@ export function validateRelationVerdicts(output: unknown, evidence: {
   messages: readonly { role: Role }[];
 }): RelationVerdict[];
 
-export function judgeMemoryRelations(model: ModelPort, memory: RelationMemory, candidates: readonly RelationMemory[],
+export function judgeMemoryRelations(model: ModelPort, memory: RelationMemory, candidates: readonly RelationCandidate[],
   options: BuiltModelCallOptions, evidenceRole?: Role): Promise<RelationVerdict[]>;

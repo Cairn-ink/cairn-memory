@@ -41,12 +41,12 @@ function api(storage, { call, amendments, embed, config = {}, modelGate = gate }
   });
 }
 
-async function insert(storage, text, { vector } = {}) {
+async function insert(storage, text, { vector, at = day } = {}) {
   const textHash = "sha256:" + clock.sha256Hex(normalizeForHash(text));
   return write(storage, tx => storage.memories.insert(tx, scope, {
     kind: "fact", origin: "explicit", text, textHash, confidence: 1, source: editor,
     embedding: vector ? { model: modelName, vector: Float32Array.from(vector) } : null,
-  }, [], day));
+  }, [], at));
 }
 
 async function enqueue(service, selection, messages) {
@@ -64,7 +64,7 @@ export async function judgeBoundary(storage, relation, forgottenEndpoint, purge,
     ? "The trailhead moved from the east side to the west side."
     : "The trailhead is on the west side.";
   const previous = await insert(storage, before, { vector: [0.8, 0.6] });
-  const current = await insert(storage, after, { vector: [1, 0] });
+  const current = await insert(storage, after, { vector: [1, 0], at: day + 1 });
   const lost = forgottenEndpoint === "candidate" ? previous : current;
   const kept = forgottenEndpoint === "candidate" ? current : previous;
   let returned = 0;
