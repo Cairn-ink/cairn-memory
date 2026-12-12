@@ -38,6 +38,18 @@ const CHECKPOINT_PREFIX = "v1.";
 const CHECKPOINT_IV_BYTES = 12;
 const CHECKPOINT_TAG_BYTES = 16;
 
+/** Tests only: the row identities a Raw reader currently keeps tokens for, never their text or tokens. The tokens
+ * themselves live in each reader's closure.
+ * @type {WeakMap<ContextRawReadStore, () => string[]>} */
+const tokenCacheKeys = new WeakMap();
+/** @param {ContextRawReadStore} raw */
+export const cachedRawTokenRows = raw => tokenCacheKeys.get(raw)?.() ?? [];
+/** The row's primary key. The owner and namespace are the values the scan bound, not the ones SQLite returns: Node 22
+ * cuts a returned string at its first NUL, and an owner key may contain one.
+ * @param {Scope} scope @param {Record<string, SQLOutputValue>} record */
+const rawRowIdentity = (scope, record) => JSON.stringify([...scopeKey(scope), record.client_key, record.session_key,
+  record.message_key]);
+
 /** @param {RawRow} row */
 const conversationId = ({ client, sessionId }) => JSON.stringify([client, sessionId]);
 /** @param {ContextReadSet} readSet */
@@ -261,6 +273,17 @@ function projectAddressReceipt(db, scope, memoryId, policy, receiptReadSafety, {
  * @param {(source: DocumentCardSourceMessage) => string} [conflictKey] */
 export function createContextRawRead(port, hashSession, storeKey, lineage, receiptReadSafety, monotonicMs, migratedRaw, controls, conflictKey) {
   const secret = Buffer.from(storeKey, "hex");
+  // Tokenizing every Raw row again on each read is most of a search's time, so this open store keeps, in memory only,
+  // the tokens of the rows the last search counted. An entry is keyed by the row's identity and is used only while its
+  // text still equals the row's, since another process may delete a row and write other text under the same identity.
+  // It is looked up only after the row passes the visibility checks, and kept only once the row's mask checks come
+  // back clear and the row is counted. Each search starts a new map and keeps only the rows it counts, whether it
+  // finishes, stops at the cap or deadline, or fails, so a row that is now forgotten, withheld, masked or deleted
+  // leaves the cache on the next search. Once the store starts closing, the map is dropped and
+  // no search keeps anything, including reads the close is still waiting for.
+  /** @type {Map<string, { content: string, tokens: ReturnType<typeof termFrequencies> }>} */
+  let tokenCache = new Map();
+  let closing = false;
 
   /** @param {Scope} scope @param {RawRow} row @param {string} fence @returns {ContextRawTurn} */
   function witnessedTurn(scope, row, fence) {
@@ -401,6 +424,10 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
   /** @type {ContextRawReadStore} */
   const raw = {
     async search(tx, readSet, query, { limit, ...options }) {
+      // However this search ends, only the rows it counts carry over to the next one.
+      const previous = tokenCache;
+      tokenCache = new Map();
+      const counted = closing ? new Map() : tokenCache;
       const stopped = contextDeadline(options, monotonicMs);
       const { fence, published } = await port(tx, readSet.owner, {}, db => {
         const fence = inventoryFence(contextEpochs(db, readSet));
@@ -421,7 +448,8 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
           const rows = db.prepare(`SELECT * FROM cairn_raw_messages WHERE owner_id = ? AND namespace_key = ?
             AND (client_key, session_key, message_key) > (?, ?, ?) ORDER BY client_key, session_key, message_key`);
           /** @type {Array<{scope: Scope, row: RawRow, matched: string[], tokens: Document["tokens"],
-           * checks: import("./masked-read.mjs").MaskCheck[]}>} */
+           * checks: import("./masked-read.mjs").MaskCheck[], key: string,
+           * cached: { content: string, tokens: ReturnType<typeof termFrequencies> } | undefined}>} */
           const candidates = [];
           let pendingUnits = textUnits;
           for (; namespaceIndex < readSet.namespaces.length; namespaceIndex++, after = ["", "", ""]) {
@@ -435,18 +463,19 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
               const checks = [];
               const maskedRead = collectMaskedReads(checks, maskReaders);
               if (!cheap(scope, row, maskedRead) || !citingMemoriesVisible(scope, row)) continue;
-              const tokens = termFrequencies(row.message.content);
+              const key = rawRowIdentity(scope, record), cached = previous.get(key), { content } = row.message;
+              const tokens = cached?.content === content ? cached.tokens : termFrequencies(content);
               const matched = terms.filter(term => tokens.frequencies.has(term));
               if (matched.length && !prove(scope, row, maskedRead)) continue;
-              candidates.push({ scope, row, matched, tokens, checks });
-              pendingUnits += row.message.content.length;
+              candidates.push({ scope, row, matched, tokens, checks, key, cached });
+              pendingUnits += content.length;
               if (stats.N + candidates.length === MAX_INVENTORY || pendingUnits >= MAX_TEXT_UNITS) return candidates;
             }
           }
           return candidates;
         });
         if (!candidates) return { turns: [], coverage: "partial" };
-        for (const { scope, row, tokens, matched, checks } of candidates) {
+        for (const { scope, row, tokens, matched, checks, key, cached } of candidates) {
           if (stopped()) return { turns: [], coverage: "partial" };
           if (checks.length && await maskedOutcome(checks) !== "clear") continue;
           const size = row.message.content.length;
@@ -457,6 +486,7 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
           stats.N++;
           stats.totalLength += tokens.length;
           textUnits += size;
+          counted.set(key, cached?.tokens === tokens ? cached : { content: row.message.content, tokens });
           if (matched.length) {
             for (const term of matched) df.set(term, (df.get(term) ?? 0) + 1);
             documents.push({ ref: rawSegment(scope, row, 0).ref, tokens, scope, row });
@@ -533,5 +563,6 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
     return await maskedOutcome(checks) === "clear" ? evidence : null;
   }
 
-  return { raw, documentCardAmendmentSource };
+  tokenCacheKeys.set(raw, () => [...tokenCache.keys()]);
+  return { raw, documentCardAmendmentSource, closeRawTokens() { closing = true; tokenCache = new Map(); } };
 }
