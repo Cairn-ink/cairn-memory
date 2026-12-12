@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { compareCanonical, CoreError, scoreBM25, termFrequencies, tokenizeT1 } from "@cairn-ink/core";
 import { documentCardSearchText, visibleDocumentCardRows } from "@cairn-ink/core/routing";
 import { contextDeadline, contextEpochs, namespaceCardGenerations } from "./context-read-state.mjs";
+import { hasOwnerMaskedFacts } from "./masked-read.mjs";
 import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS } from "./memory-rows.mjs";
 import { exactScope } from "./placement-visibility.mjs";
 import { scopeKey, sha256 } from "./storage-values.mjs";
@@ -239,9 +240,9 @@ function documentWriter(db, key, state) {
 
 /** @template {{ ref: ItemRef }} T
  * @param {LoadCards} loadCards @param {Tx} tx @param {Scope} scope @param {readonly T[]} candidates
- * @param {() => boolean} stopped @param {boolean} [forVectors] */
-export async function visibleSqliteCardRows(loadCards, tx, scope, candidates, stopped, forVectors = false) {
-  const inputs = await loadCards(tx, scope, candidates.map(({ ref }) => ref), { stopped, forVectors });
+ * @param {() => boolean} stopped @param {boolean} [forVectors] @param {boolean} [originalOnly] */
+export async function visibleSqliteCardRows(loadCards, tx, scope, candidates, stopped, forVectors = false, originalOnly = false) {
+  const inputs = await loadCards(tx, scope, candidates.map(({ ref }) => ref), { stopped, forVectors, originalOnly });
   const byId = new Map(candidates.map(({ ref }, i) => [ref.id, inputs[i]]));
   return visibleDocumentCardRows(candidates, ref => stopped() ? null : byId.get(ref.id) ?? null, forVectors && tx.readOnly);
 }
@@ -384,7 +385,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
         return { candidates, lastId, ended: ended && candidates.length < limit };
       });
       if (stopped()) break;
-      const { rows } = candidates.length ? await visibleSqliteCardRows(loadCards, tx, scope, candidates, stopped) : { rows: [] };
+      const { rows } = candidates.length ? await visibleSqliteCardRows(loadCards, tx, scope, candidates, stopped, false, true) : { rows: [] };
       if (stopped()) break;
       const written = await port(tx, readSet.owner, { write: true }, db => {
         beginCheckpoint(db);
@@ -516,15 +517,17 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
       const score = scoreBM25(terms, doc, stats);
       if (score === null) continue;
       ranked.push({ ref: doc.ref, qualified: doc.qualified, score });
-      ranked.sort((a, b) => b.score - a.score || compareCanonical(a, b));
-      if (ranked.length > depth) ranked.pop();
+      if (Number.isFinite(depth)) {
+        ranked.sort((a, b) => b.score - a.score || compareCanonical(a, b));
+        if (ranked.length > depth) ranked.pop();
+      }
     }
     return { ranked, matched: matches.size };
   }
 
   /** @type {ContextReadStore["lexical"]} */
   async function lexical(tx, readSet, selection, query, depth, options) {
-    return port(tx, readSet.owner, {}, db => {
+    const snapshot = await port(tx, readSet.owner, {}, db => {
       const stopped = contextDeadline(options, monotonicMs), epochs = contextEpochs(db, readSet);
       const key = projectionKey(readSet, selection), current = generation(db, key);
       if (!published(current, fence(epochs, readSet, selection)) || options.signal?.aborted) {
@@ -532,30 +535,55 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
       }
       const terms = [...new Set(tokenizeT1(query))].map(termKey);
       const memory = search(db, readSet.owner, key, current, terms, depth, stopped, false);
-      /** @param {MatchResult[]} rows */
-      const resultRows = rows => rows.map(({ qualified: ref, score }) => ({ ref, score }));
-      if (readsCards(selection)) {
-        const cardKey = cardProjectionKey(readSet, selection, unicodeVersion), card = generation(db, cardKey);
-        if (published(card, cardFence(db, readSet, epochs))) {
-          const mixed = selection.types.includes("memory");
-          const now = monotonicMs();
-          const cardStopped = mixed ? contextDeadline({ ...options,
-            deadlineAtMs: now + Math.min(250, ((options.deadlineAtMs ?? Infinity) - now) / 3) }, monotonicMs) : stopped;
-          let cards;
-          try {
-            if (cardStopped()) throw new CoreError("index_unavailable");
-            cards = search(db, readSet.owner, cardKey, card, terms, depth, cardStopped, true);
-          } catch (error) {
-            if (!mixed || !(error instanceof CoreError) || error.code !== "index_unavailable" || !cardStopped()) throw error;
-            return { rows: resultRows(memory.ranked), matched: null, cardTimedOut: true };
-          }
-          const ranked = [...memory.ranked, ...cards.ranked].sort((a, b) => b.score - a.score || compareCanonical(a, b));
-          return { rows: resultRows(ranked.slice(0, depth)), matched: memory.matched + cards.matched,
-            ...(mixed && cards.ranked.length && { memoryRows: resultRows(memory.ranked) }) };
-        }
+      if (!loadCards || !readsCards(selection)) return { memory };
+      const cardKey = cardProjectionKey(readSet, selection, unicodeVersion), card = generation(db, cardKey);
+      if (!published(card, cardFence(db, readSet, epochs))) return { memory };
+      const mixed = selection.types.includes("memory");
+      const now = monotonicMs();
+      const cardStopped = mixed ? contextDeadline({ ...options,
+        deadlineAtMs: now + Math.min(250, ((options.deadlineAtMs ?? Infinity) - now) / 3) }, monotonicMs) : stopped;
+      const qualify = hasOwnerMaskedFacts(db, readSet.owner);
+      try {
+        if (cardStopped()) throw new CoreError("index_unavailable");
+        const cards = search(db, readSet.owner, cardKey, card, terms, qualify ? Infinity : depth, cardStopped, true);
+        return { memory, cards, mixed, qualify, cardStopped };
+      } catch (error) {
+        if (!mixed || !(error instanceof CoreError) || error.code !== "index_unavailable" || !cardStopped()) throw error;
+        return { memory, cardTimedOut: true };
       }
-      return { rows: resultRows(memory.ranked), matched: memory.matched };
     });
+    /** @param {MatchResult[]} rows */
+    const resultRows = rows => rows.map(({ qualified: ref, score }) => ({ ref, score }));
+    const { memory, cards, mixed, qualify, cardStopped, cardTimedOut } = snapshot;
+    const memoryRows = resultRows(memory.ranked);
+    if (cardTimedOut) return { rows: memoryRows, matched: null, cardTimedOut: true };
+    if (!cards || !loadCards || !cardStopped) return { rows: memoryRows, matched: memory.matched };
+
+    let cardRows = cards.ranked;
+    let cardMatches = /** @type {number | null} */ (cards.matched);
+    if (qualify) {
+      cards.ranked.sort((a, b) => b.score - a.score || compareCanonical(a, b));
+      cardRows = [];
+      let examined = 0;
+      while (examined < cards.ranked.length && cardRows.length < depth && !cardStopped()) {
+        const { namespace } = cards.ranked[examined].ref;
+        const limit = Math.min(examined + depth - cardRows.length, examined + CARD_POSTING_BATCH, cards.ranked.length);
+        let end = examined + 1;
+        while (end < limit && cards.ranked[end].ref.namespace === namespace) end++;
+        const { rows } = await visibleSqliteCardRows(loadCards, tx, { owner: readSet.owner, namespace },
+          cards.ranked.slice(examined, end), cardStopped);
+        cardRows.push(...rows);
+        examined = end;
+      }
+      if (cardStopped()) {
+        if (mixed) return { rows: memoryRows, matched: null, cardTimedOut: true };
+        throw new CoreError("index_unavailable");
+      }
+      cardMatches = examined === cards.ranked.length ? cardRows.length : null;
+    }
+    const ranked = [...memory.ranked, ...cardRows].sort((a, b) => b.score - a.score || compareCanonical(a, b));
+    return { rows: resultRows(ranked.slice(0, depth)), matched: cardMatches === null ? null : memory.matched + cardMatches,
+      ...(mixed && cardRows.length && { memoryRows }) };
   }
   return { reconcile, reconcileCards, observeIndex, lexical };
 }

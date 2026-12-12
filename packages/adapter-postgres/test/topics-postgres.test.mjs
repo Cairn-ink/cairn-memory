@@ -239,6 +239,7 @@ test("every Postgres TopicStore method rejects a non-null namespace", migrationD
     pendingCards: [{ limit: 5 }],
     catalog: [firstPage],
     regroupSnapshot: [],
+    prepareRegroupMasks: [{ indexRevision: 0, topics: [], islands: [] }],
     list: [firstPage],
     members: ["topic", firstPage],
     forMemory: ["memory"],
