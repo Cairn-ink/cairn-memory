@@ -38,13 +38,48 @@ function* pemBlocks(text) {
   }
 }
 
-const KEY_NAME_WORD = /[A-Z0-9-]+/g;
 const PEM_END = "-----END";
+
+/** @param {number} code */
+const keyNameCharacter = code => code === 45 || (code >= 48 && code <= 57) || (code >= 65 && code <= 90);
+
+/**
+ * Finds, for the names after a marker, the last " PRIVATE KEY-----" whose end is at most
+ * `limit`. The names run while one space joins each word to the next. Markers are asked
+ * about in increasing order; a marker inside the names already read reuses that reading,
+ * so each run of names is read once.
+ * @param {string} text @param {number} limit
+ */
+function keyEndReader(text, limit) {
+  let from = -1;
+  let to = -1;
+  /** @type {{ name: number, end: number } | null} */
+  let last = null;
+  /** The last key end after the marker that ends at `marker`, or -1. @param {number} marker */
+  return marker => {
+    if (text[marker] !== " " || !keyNameCharacter(text.charCodeAt(marker + 1))) return -1;
+    if (marker <= from || marker >= to) {
+      from = marker;
+      last = null;
+      let at = marker;
+      let privateWord = -1;
+      while (text[at] === " " && keyNameCharacter(text.charCodeAt(at + 1))) {
+        const word = at + 1;
+        at = word;
+        while (at < text.length && keyNameCharacter(text.charCodeAt(at))) at++;
+        if (privateWord >= 0 && text.startsWith("KEY-----", word) && word + 8 <= limit) last = { name: privateWord, end: word + 8 };
+        privateWord = at - word === 7 && text.startsWith("PRIVATE", word) ? word : -1;
+      }
+      to = at;
+    }
+    return last && last.name > marker ? last.end : -1;
+  };
+}
 
 /**
  * Private-key blocks with any number of names, matched exactly as the pattern
  * `-----BEGIN(?: [A-Z0-9-]+)* PRIVATE KEY-----[\s\S]*?-----END(?: [A-Z0-9-]+)* PRIVATE KEY-----`
- * (flags "gu") matches them, but in time linear in the text.
+ * (flags "gu") matches them, but in time linear in the text and with no storage per word.
  *
  * The names after a marker are the words that follow it, each after one space. Every
  * " PRIVATE KEY-----" among those words is a place where the header can end. The pattern
@@ -56,56 +91,28 @@ const PEM_END = "-----END";
  */
 function* memoryPemBlocks(text) {
   if (!text.includes(PEM_START) || !text.includes(PEM_END)) return;
-  /** @type {number[]} */ const starts = [];
-  /** @type {number[]} */ const ends = [];
-  for (const { index, 0: word } of text.matchAll(KEY_NAME_WORD)) {
-    starts.push(index);
-    ends.push(index + word.length);
-  }
-  const count = starts.length;
-  const wordEndingAt = new Map(ends.map((end, word) => [end, word]));
-  // One space joins the word to the next.
-  /** @param {number} word */
-  const joined = word => word + 1 < count && starts[word + 1] === ends[word] + 1 && text[ends[word]] === " ";
-  // Where " PRIVATE KEY-----" ends, when the word is PRIVATE and the next word begins KEY-----.
-  /** @type {number[]} */ const keyEnd = new Array(count).fill(-1);
-  for (let word = 0; word < count; word++) {
-    if (ends[word] - starts[word] === 7 && text.startsWith("PRIVATE", starts[word]) && joined(word) &&
-      text.startsWith("KEY-----", starts[word + 1])) keyEnd[word] = starts[word + 1] + 8;
-  }
-  // The last word from here on, among the words joined to this one, that has a key end.
-  /** @type {number[]} */ const lastKey = new Array(count + 1).fill(-1);
-  for (let word = count - 1; word >= 0; word--) {
-    lastKey[word] = joined(word) && lastKey[word + 1] >= 0 ? lastKey[word + 1] : keyEnd[word] >= 0 ? word : -1;
-  }
-  /** @type {number[]} */ const footerStarts = [];
-  /** @type {number[]} */ const footerEnds = [];
+  let lastFooter = -1;
+  const footerKeys = keyEndReader(text, Infinity);
   for (let at = text.indexOf(PEM_END); at >= 0; at = text.indexOf(PEM_END, at + 1)) {
-    const word = wordEndingAt.get(at + PEM_END.length);
-    const key = word !== undefined && joined(word) ? lastKey[word + 1] : -1;
-    if (key < 0) continue;
-    footerStarts.push(at);
-    footerEnds.push(keyEnd[key]);
+    if (footerKeys(at + PEM_END.length) >= 0) lastFooter = at;
   }
-  if (!footerStarts.length) return;
-  const lastFooter = footerStarts[footerStarts.length - 1];
-  // As lastKey, but only key ends that the last footer starts at or after.
-  /** @type {number[]} */ const lastFollowedKey = new Array(count + 1).fill(-1);
-  for (let word = count - 1; word >= 0; word--) {
-    lastFollowedKey[word] = joined(word) && lastFollowedKey[word + 1] >= 0 ? lastFollowedKey[word + 1] :
-      keyEnd[word] >= 0 && keyEnd[word] <= lastFooter ? word : -1;
-  }
-  let footer = 0;
+  if (lastFooter < 0) return;
+  const headerKeys = keyEndReader(text, lastFooter);
+  const footerEnds = keyEndReader(text, Infinity);
   for (let at = text.indexOf(PEM_START); at >= 0;) {
-    const word = wordEndingAt.get(at + PEM_START.length);
-    const key = word !== undefined && joined(word) ? lastFollowedKey[word + 1] : -1;
-    if (key < 0) {
+    const bodyStart = headerKeys(at + PEM_START.length);
+    if (bodyStart < 0) {
       at = text.indexOf(PEM_START, at + 1);
       continue;
     }
-    while (footerStarts[footer] < keyEnd[key]) footer++;
-    yield blockMatch(text, at, footerEnds[footer]);
-    at = text.indexOf(PEM_START, footerEnds[footer]);
+    let end = -1;
+    for (let footer = text.indexOf(PEM_END, bodyStart); footer >= 0; footer = text.indexOf(PEM_END, footer + 1)) {
+      end = footerEnds(footer + PEM_END.length);
+      if (end >= 0) break;
+    }
+    if (end < 0) return;
+    yield blockMatch(text, at, end);
+    at = text.indexOf(PEM_START, end);
   }
 }
 

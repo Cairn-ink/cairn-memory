@@ -1431,7 +1431,7 @@
     "packages/core/src/privacy/legacy-passages.mjs": "a961222a3a646cc9aeff9710191be560c109c185bee381ff53739b921d2aaf37",
     "packages/core/src/privacy/mask-evidence.mjs": "f7db4ac842772a8be61340f0fbf2cdf8b86f0a63146105191e1f6a3914b854dc",
     "packages/core/src/privacy/pause.mjs": "02b0f7615a67fda1f80ef499c490726f61ef050d3854c390526a71dcb6b3c830",
-    "packages/core/src/privacy/redact.mjs": "24c1852adf8eca852ec71330d904179fb43d34d5ae85648afd8a5728b71e98bf",
+    "packages/core/src/privacy/redact.mjs": "b40a78f5996ac87ab56f96ce2b25fc18199827cacd5030f72981f51490848259",
     "packages/core/src/privacy/streaming-sha256.mjs": "3541963fb152b146e54d1f1da25fc6503e77ad2367e58fc69b76fc014f89bd75",
     "packages/core/src/privacy/text.mjs": "b53908d384ff4d7d33a927ce45380ff282d7cd0f7b83f8d7086f22925926c50e",
     "packages/core/src/privacy/withholds.mjs": "a8b8deb0ef8cfd0cae73ee1fec23202b42120a98a66e936e75434951c3836f31",
