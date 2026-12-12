@@ -22,7 +22,7 @@ from hermes_constants import reset_hermes_home_override, set_hermes_home_overrid
 
 from . import privacy
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 MCP_PROTOCOL_VERSION = "2025-06-18"
 DEFAULT_ENDPOINT = "https://cairn.ink"
 SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,200}")

@@ -262,12 +262,12 @@ def test_tools_round_trip_via_memory_manager_and_protocol_pin(install, cloud):
     requests = cloud.requests_for("/api/mcp")
     assert len(requests) == 3
     assert requests[0][1]["params"] == {"protocolVersion": "2025-06-18", "capabilities": {},
-                                        "clientInfo": {"name": "cairn-hermes", "version": "0.3.0"}}
+                                        "clientInfo": {"name": "cairn-hermes", "version": "0.4.0"}}
     assert requests[0][1]["method"] == "initialize"
     for _, body, headers in requests:
         assert headers["Content-Type"] == "application/json"
         assert headers["Accept"] == "application/json, text/event-stream"
-        assert headers["User-Agent"] == "cairn-hermes/0.3.0"
+        assert headers["User-Agent"] == "cairn-hermes/0.4.0"
         assert headers["Authorization"].split()[0] == "Bearer"
         assert "session_id" not in json.dumps(body)
         if body["method"] == "tools/call":
