@@ -67,6 +67,15 @@ def test_missing_or_duplicate_tool_is_refused(provider, monkeypatch, names):
         provider.get_tool_schemas()
 
 
+@pytest.mark.parametrize("extra", [{"description": "Synthetic entry without a name"}, {"name": 7}, "not-an-entry"],
+                         ids=["no-name", "name-not-text", "not-an-object"])
+def test_a_malformed_entry_is_refused(provider, monkeypatch, extra):
+    entries = listing(OURS) + [extra]
+    monkeypatch.setattr(provider, "_request", lambda *args, **fields: entries)
+    with pytest.raises(ValueError, match="cairn_invalid_tool_listing"):
+        provider.get_tool_schemas()
+
+
 def test_a_listing_that_is_not_a_list_is_refused(provider, monkeypatch):
     monkeypatch.setattr(provider, "_request", lambda *args, **fields: {"tools": listing(OURS)})
     with pytest.raises(ValueError, match="cairn_invalid_tool_listing"):
