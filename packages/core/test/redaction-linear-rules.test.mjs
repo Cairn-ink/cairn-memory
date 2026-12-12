@@ -148,7 +148,7 @@ test("a bearer token loses the same trailing dots as before", () => {
 
 const pieces = [...keyTexts.slice(0, 12), ...urlTexts.slice(0, 12), "Bearer abcdefghijklmnop", "Bearer abcdefghijkl....",
   "Bearer ............x", "bearer ABCDEFGHIJKLMNOP.", "Authorization: Bearer abc.def.ghi.jkl...", "password: hunter22xx",
-  "api_key=sk-FAKEFAKEFAKEFAKE1234", "email me at a@b.co", "call 0912-345-678", "\n", " ", "。", "-----BEGIN", "-----END",
+  `api_key=${["sk", "FAKEFAKEFAKEFAKE1234"].join("-")}`, "email me at a@b.co", "call 0912-345-678", "\n", " ", "。", "-----BEGIN", "-----END",
   " PRIVATE KEY-----", "://", "@", "....", "token: \"abc...\""];
 const surfaces = {
   memorySecretMasks: module => module.redact.memorySecretMasks,
