@@ -117,9 +117,9 @@ const plainGet = {
 const qualificationRefusal = '{"ok":false,"error":{"code":"revision_conflict","retryable":false}}';
 // Each digest covers SQL text, execution kind, order and ordered bindings.
 const traces = {
-  33: [98, '2d678349eb9a218e580b43a5f1dfce54ad76a0a6266f27ef11a11d806c64ca1d'],
-  48: [199, '0b1268db0535d049afcc0d7a065443cccf8da7105495df3c90d2efa374c89e53'],
-  53: [204, '73ea5f327162a7796e8300a7a90ed24713820e43d1ea4cc390184fcf5c41798b'],
+  33: [98, '390cf9a2012d602eade6113b090240ee3e3bc7c1dc1c16807f47b0641adc189c'],
+  48: [199, '5915eadbbf672c569f0c35ac992b8ccae35da942449d16f6a9c092bedbe1c0d2'],
+  53: [204, '43671d74d2295492b2bc26ebb387b02e59a37913a5bb81ddc16dc03c5f2332ac'],
 };
 
 for (const [layout, group, kind, otherGroup, otherKind] of [
