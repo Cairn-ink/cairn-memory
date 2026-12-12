@@ -29,6 +29,9 @@ const TITLE_RECEIPT_PAGE = 512;
 const currentPlacementJoin = `
   LEFT JOIN memory_placements p ON p.user_id = m.user_id AND p.memory_id = m.id
     AND p.memory_revision = m.revision`;
+// Apply member ID arrays to mt.memory_id so memories.id stays a single primary-key lookup.
+// With ANY on m.id and no statistics, Postgres can scan the owner's (user_id, created_at, id)
+// index range once per member.
 const currentMemberJoin = `JOIN memories m ON m.user_id = mt.user_id AND m.id = mt.memory_id
     AND m.revision = mt.memory_revision
   JOIN memory_placements p ON p.user_id = m.user_id AND p.memory_id = m.id
@@ -808,7 +811,7 @@ export function createPostgresTopicStore({
     const { rows: memberCounts } = await query(`
       SELECT topic_id, sum(count)::text AS count FROM (
         SELECT mt.topic_id, count(*) FROM memory_topics mt ${currentMemberJoin}
-        WHERE mt.user_id = $1 AND m.id = ANY($2::text[]) AND ${currentMemory("m")} GROUP BY mt.topic_id
+        WHERE mt.user_id = $1 AND mt.memory_id = ANY($2::text[]) AND ${currentMemory("m")} GROUP BY mt.topic_id
         UNION ALL
         SELECT ct.topic_id, count(*) FROM card_topics ct ${currentCardMemberJoin}
         WHERE ct.user_id = $1 AND ct.card_id = ANY($3::text[]) GROUP BY ct.topic_id
@@ -818,7 +821,7 @@ export function createPostgresTopicStore({
     if (hiddenMembers.size) {
       const { rows } = await query(`
         SELECT mt.topic_id, count(*)::text AS original_count FROM memory_topics mt ${currentMemberJoin}
-        WHERE mt.user_id = $1 AND m.id = ANY($2::text[]) AND ${currentMemory("m")} GROUP BY mt.topic_id`, [owner, [...hiddenMembers]]);
+        WHERE mt.user_id = $1 AND mt.memory_id = ANY($2::text[]) AND ${currentMemory("m")} GROUP BY mt.topic_id`, [owner, [...hiddenMembers]]);
       for (const { topic_id, original_count } of rows) {
         protectedTopics.add(topic_id);
         originalCounts.set(topic_id, (originalCounts.get(topic_id) ?? 0) + Number(original_count));
@@ -1291,7 +1294,7 @@ export function createPostgresTopicStore({
             WITH direct AS (
               SELECT mt.topic_id, mt.memory_id, mt.placed_at FROM memory_topics mt
               ${currentMemberJoin}
-              WHERE mt.user_id = $1 AND m.id = ANY($5::text[]) AND ${currentMemory("m")}
+              WHERE mt.user_id = $1 AND mt.memory_id = ANY($5::text[]) AND ${currentMemory("m")}
             ), effective AS (
               SELECT topic_id, memory_id, placed_at FROM direct WHERE $2::smallint IS DISTINCT FROM 2
               UNION ALL
@@ -1345,7 +1348,7 @@ export function createPostgresTopicStore({
           WITH direct AS (
             SELECT mt.topic_id, mt.memory_id AS member_id, mt.placed_at, 'memory' AS member_kind FROM memory_topics mt
             ${currentMemberJoin}
-            WHERE mt.user_id = $1 AND m.id = ANY($5::text[]) AND ${currentMemory("m")}
+            WHERE mt.user_id = $1 AND mt.memory_id = ANY($5::text[]) AND ${currentMemory("m")}
             UNION ALL
             SELECT ct.topic_id, ct.card_id, ct.placed_at, 'card' FROM card_topics ct ${currentCardMemberJoin}
             WHERE ct.user_id = $1 AND ct.card_id = ANY($7::text[])
