@@ -136,6 +136,13 @@ test("Postgres regroup writer verdict guard", { skip, timeout: 900_000 }, async 
         await query(`INSERT INTO memory_topics (user_id, memory_id, topic_id, memory_revision)
           SELECT $1, $3::text || n, $4, 1 FROM generate_series(1, $2::int) AS n`, [owner, count, prefix, anchor.id]);
       }));
+      // Refresh planner statistics after the bulk copy, as autovacuum does on a live table. The case that fills
+      // capacity checks that an oversized refresh prepares its verdicts outside the writer; it is not a query-plan
+      // or timing test. Without statistics a freshly filled table gets a plan picked blind (a nested loop that
+      // rescans this owner's index range for each member), so a single statement can cross the transaction's
+      // statement timeout depending on when autoanalyze happens to start. Large-owner query timing is measured
+      // separately, on tables that have statistics.
+      await db.pool.query("ANALYZE memories, core_memory_receipts, memory_placements, memory_topics");
     }
     return { scope, uow, placement, memories, regroup: api.regroupTopics, mark, addReceiptCard, rows, withoutIndex,
       protectedRows, readTopics, snapshot: store.snapshot, hidden: hidden.id, hiddenParent: hidden.island,
