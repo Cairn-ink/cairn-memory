@@ -366,9 +366,12 @@ export function beginOperation(descriptor, kind, selected, destinations, desired
       previous: descriptor.clients[client]?.vector ?? null, desired: kind === 'setup' ? { ...desired } : null }])) };
   return descriptor;
 }
+export function clientReceipt(client, destination, vector) {
+  return { server: 'cairn-local', ...(client === 'claude' ?
+    { scope: 'user', home: destination } : { configPath: destination }), vector: { ...vector } };
+}
 export function recordClient(descriptor, client, vector) {
   const cp = descriptor.operation.checkpoints[client];
   cp.state = vector ? 'done' : 'detached';
-  descriptor.clients[client] = vector ? { server: 'cairn-local', ...(client === 'claude' ?
-    { scope: 'user', home: cp.destination } : { configPath: cp.destination }), vector: { ...vector } } : null;
+  descriptor.clients[client] = vector ? clientReceipt(client, cp.destination, vector) : null;
 }
