@@ -10,16 +10,55 @@ import {
 } from './regroup-plan.mjs';
 
 /** @import { BuiltModelRequest } from '../capture/model-call.mjs' */
-/** @import { ModelDispatchOptions, ModelPort, TopicRegroupProposal, TopicRegroupSnapshot, Tx } from '../ports/index.d.ts' */
-/** @import { RegroupOptions, RegroupResult } from './regroup.mjs' */
+/** @import { ModelDispatchOptions, ModelPort, TopicRegroupProposal, TopicRegroupSnapshot, Tx, UnitOfWorkOptions } from '../ports/index.d.ts' */
+/** @import { RegroupMaskPreparation, RegroupOptions, RegroupResult } from './regroup.mjs' */
 
 const MAX_OUTPUT_TOKENS = 2048;
 const MAX_TITLE_POINTS = 80;
 const OUTPUT_NAME_RESERVE = 64;
 const REQUEST_FRAMING_TOKENS = 32;
 
-/** @type {WeakMap<RegroupOptions['placement'], Map<string, { joined: Set<string>; stalled?: string }>>} */
+/** @type {WeakMap<RegroupOptions['placement'], Map<string, { joined: Set<string>; waiting: Set<string>; stalled?: string }>>} */
 const scopedOffers = new WeakMap();
+
+// Keep complete refreshes for active checks and queue excess callers outside their transactions.
+const MAX_MASK_PREPARATIONS = 16;
+const MAX_MASK_REDOS = 2;
+let activeMaskPreparations = 0;
+/** @type {(() => void)[]} */
+const waitingForMaskPreparation = [];
+
+/** @template T @param {Pick<RegroupOptions, 'uow' | 'scope' | 'placement'>} options @param {TopicRegroupSnapshot} snapshot
+ * @param {(masks?: RegroupMaskPreparation) => Promise<T>} work */
+async function withMaskPreparation({ uow, scope, placement }, snapshot, work) {
+  const { prepareRegroupMasks } = placement;
+  if (!prepareRegroupMasks) return work();
+
+  if (activeMaskPreparations < MAX_MASK_PREPARATIONS) activeMaskPreparations++;
+  else await new Promise(resolve => waitingForMaskPreparation.push(() => resolve(undefined)));
+
+  /** @type {RegroupMaskPreparation | undefined} */
+  let masks;
+  try {
+    // Reserve capacity before opening a transaction. The preparation can then
+    // supply adapter options before the first validation transaction begins.
+    await uow.run(scope.owner, { readOnly: true }, async tx => {
+      masks = await prepareRegroupMasks.call(placement, tx, scope, snapshot);
+    });
+    return await work(masks);
+  } finally {
+    masks?.close();
+    const next = waitingForMaskPreparation.shift();
+    if (next) next();
+    else activeMaskPreparations--;
+  }
+}
+
+/** @template T @param {RegroupMaskPreparation | undefined} masks @param {Tx} tx
+ * @param {() => Promise<T>} work */
+function withTransactionMasks(masks, tx, work) {
+  return masks ? masks.run(tx, work) : work();
+}
 
 /** @param {Iterable<string>} texts */
 export function regroupNameLanguage(texts) {
@@ -190,7 +229,8 @@ function regroupRequest(model, snapshot, mode, candidates, allowNewIsland, nameL
  * candidates: TopicRegroupSnapshot['topics']; nameLanguage: string}} RegroupBatch */
 
 /** @param {RegroupOptions} options @param {RegroupBatch} batch @param {boolean} allowNewIsland */
-async function applyBatch({ uow, scope, placement, model, gate, deadline, signal, onDiagnostic }, batch, allowNewIsland) {
+async function applyBatch(options, batch, allowNewIsland) {
+  const { uow, scope, placement, model, gate, deadline, signal, onDiagnostic } = options;
   const { regroupSnapshot, applyRegroup } = placement;
   if (!regroupSnapshot || !applyRegroup) throw new CoreError('capability_unavailable');
   const { snapshot, mode, candidates, nameLanguage } = batch;
@@ -200,10 +240,31 @@ async function applyBatch({ uow, scope, placement, model, gate, deadline, signal
     const current = await regroupSnapshot.call(placement, tx, scope);
     if (JSON.stringify(current) !== snapshotKey) throw new CoreError('topic_index_moved');
   };
-  const validateFresh = () => uow.run(scope.owner, { readOnly: true }, validateSnapshot);
-  /** @type {NonNullable<ModelDispatchOptions['startSend']>} */
-  const startSend = async send => {
-    const { started } = await uow.run(scope.owner, { pauseLock: true }, async tx => {
+  /** @param {RegroupMaskPreparation} [masks] */
+  const validateFresh = masks => {
+    masks?.clear();
+    const options = masks?.readOptions;
+    return uow.run(scope.owner, options?.readOnly === true ? options : { readOnly: true },
+      tx => withTransactionMasks(masks, tx, () => validateSnapshot(tx)));
+  };
+  /** @template T @param {RegroupMaskPreparation | undefined} masks @param {UnitOfWorkOptions} options
+   * @param {(tx: Tx) => Promise<T>} work */
+  const runLocked = async (masks, options, work) => {
+    for (let redos = 0; ; redos++) {
+      try {
+        return await uow.run(scope.owner, options, tx => withTransactionMasks(masks, tx, () => work(tx)));
+      } catch (error) {
+        if (!masks?.isMiss(error)) throw error;
+        if (redos === MAX_MASK_REDOS) throw new CoreError('topic_index_moved');
+      }
+      // The failed transaction has already released its locks.
+      await validateFresh(masks);
+    }
+  };
+
+  /** @param {RegroupMaskPreparation} [masks] @returns {NonNullable<ModelDispatchOptions['startSend']>} */
+  const startSend = masks => async send => {
+    const { started } = await runLocked(masks, { pauseLock: true }, async tx => {
       await validateSnapshot(tx);
       // Order the transport start against owner writes and release the locks before waiting for I/O.
       const started = send();
@@ -218,17 +279,20 @@ async function applyBatch({ uow, scope, placement, model, gate, deadline, signal
   if (candidates.length) {
     if (typeof model?.call !== 'function') throw new CoreError('model_not_configured');
     const built = regroupRequest(model, snapshot, mode, candidates, allowNewIsland, nameLanguage, deadline);
-    proposal = await callBuiltModel(model, 'regroup', built, {
-      failureCode: 'classification_failed', refresh: validateFresh, startSend, deadline, gate, owner: scope.owner, signal,
-      onDiagnostic,
-    });
+    proposal = await withMaskPreparation(options, snapshot, masks => callBuiltModel(model, 'regroup', built, {
+      failureCode: 'classification_failed', refresh: () => validateFresh(masks), startSend: startSend(masks),
+      deadline, gate, owner: scope.owner, signal, onDiagnostic,
+    }));
   }
   deadline?.check();
   const bound = bindTopicRegroupProposal(snapshot, proposal);
-  const counts = await uow.run(scope.owner, {}, async tx => {
-    await validateSnapshot(tx);
-    if (signal?.aborted) throw new CoreError('model_cancelled');
-    return applyRegroup.call(placement, tx, scope, snapshot.indexRevision, bound);
+  const counts = await withMaskPreparation(options, snapshot, async masks => {
+    await validateFresh(masks);
+    return runLocked(masks, {}, async tx => {
+      await validateSnapshot(tx);
+      if (signal?.aborted) throw new CoreError('model_cancelled');
+      return applyRegroup.call(placement, tx, scope, snapshot.indexRevision, bound);
+    });
   });
   const offered = proposal.coveredTopicIds ?? [];
   const grouped = proposal.mode === 'full' ? new Set(proposal.islands.flatMap(({ topicIds }) => topicIds)) : null;
@@ -246,8 +310,8 @@ export async function regroupTopics(options) {
   const scopeKey = JSON.stringify([scope.owner, scope.namespace]);
   const scopes = scopedOffers.get(placement) ?? new Map();
   scopedOffers.set(placement, scopes);
-  const offers = scopes.get(scopeKey) ?? { joined: new Set() };
-  const pending = new Set(newTopicIds);
+  const offers = scopes.get(scopeKey) ?? { joined: new Set(), waiting: new Set() };
+  const pending = new Set([...offers.waiting, ...(newTopicIds ?? [])]);
   const declined = new Set();
   let namesRemaining = 0;
   /** @param {TopicRegroupSnapshot} snapshot */
@@ -260,6 +324,7 @@ export async function regroupTopics(options) {
       const unparented = new Set(snapshot.topics.filter(({ parentIds }) => !parentIds.length).map(({ id }) => id));
       for (const id of offers.joined) {
         pending.delete(id);
+        offers.waiting.delete(id);
         if (!unparented.has(id)) offers.joined.delete(id);
       }
     }
@@ -272,7 +337,6 @@ export async function regroupTopics(options) {
       const masked = repairableIslandNames(snapshot).length;
       if (!started) {
         if (offers.stalled && offers.stalled === await mapKey(snapshot)) return null;
-        delete offers.stalled;
         pending.clear();
         for (const { id } of visible) pending.add(id);
         namesRemaining = masked;
@@ -313,6 +377,7 @@ export async function regroupTopics(options) {
   try {
     while (batch && batchesLeft-- > 0) {
       const { counts, offered, omitted } = await applyBatch({ ...options, scope }, batch, allowNewIsland);
+      if (batch.mode === 'full') delete offers.stalled;
       if (batch.mode === 'join' && counts.islandsCreated) allowNewIsland = false;
       totals.topicsChanged += counts.topicsChanged;
       totals.islandsCreated += counts.islandsCreated;
@@ -321,6 +386,7 @@ export async function regroupTopics(options) {
       // Consume every offer, including topics the model leaves in Other.
       for (const id of offered) {
         pending.delete(id);
+        offers.waiting.delete(id);
         if (batch.mode === 'join') offers.joined.add(id);
       }
       for (const id of omitted) {
@@ -334,6 +400,9 @@ export async function regroupTopics(options) {
     return { status: 'applied', mode, ...totals };
   } catch (error) {
     if (!isCoreError(error)) throw error;
+    if (batch?.mode === 'join' && error.code === 'topic_index_moved') {
+      for (const id of pending) if (!offers.joined.has(id)) offers.waiting.add(id);
+    }
     if (batch?.mode === 'full' && ['invalid_input', 'invalid_model_output', 'moc_title_conflict',
       'context_budget_exceeded'].includes(error.code)) offers.stalled = await mapKey(batch.snapshot);
     if (error.code === 'invalid_input') {
