@@ -159,7 +159,7 @@ test("manual manifest and package agree with runtime registration and secret-onl
   assert.ok(Object.values(manifest.toolMetadata).every((value) => value.optional === true));
   assert.deepEqual(manifest.configContracts.secretInputs.paths, [{ path: "token", expected: "string", ownerKind: "capability" }]);
   assert.deepEqual(manifest.cliCommands, [{ name: "cairn", description: "Configure hosted Cairn memory", hasSubcommands: true }]);
-  assert.equal(manifest.kind, undefined); assert.equal(pkg.peerDependencies.openclaw, "2026.11.3");
+  assert.equal(manifest.kind, undefined); assert.equal(pkg.peerDependencies.openclaw, ">=2026.11.3");
   assert.deepEqual(pkg.openclaw.extensions, ["./src/index.mjs"]);
   assert.equal(pkg.scripts.postinstall, undefined);
   assert.equal(plugin.configSchema.safeParse({ token: TOKEN }).success, false);
