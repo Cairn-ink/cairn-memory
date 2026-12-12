@@ -3,9 +3,9 @@
 ## 0.3.12 — 2026-12-12: a website resume no longer sends paused turns
 
 - Fixed: if you reopened an earlier conversation while capture was paused on the website, turns you typed during the pause could be sent after you resumed.
-- After you resume on the website, the first turn in each open session is not
-  captured, and the first prompt after the resume may get no recalled memories.
-  Both work again from the next turn.
+- After you resume on the website, the first turn in each open session may not
+  be captured, and the first prompt after the resume may get no recalled
+  memories. Both work again from the next turn.
 
 ## 0.7.4 — 2026-12-11
 

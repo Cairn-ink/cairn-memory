@@ -109,7 +109,7 @@ a hosted resume, started before another session on this computer has seen the re
 loses its first turn (a one-turn `claude -p` right after a resume is not captured); and on
 an account that has ever paused, the first pause check after installing or upgrading
 skips the turn then in progress in each open session. After a hosted resume, each open
-session's first turn is not captured, and the first prompt may get no recalled memories.
+session's first turn may not be captured, and the first prompt may get no recalled memories.
 Requests already started before pause may still finish.
 
 Hosted recall and capture require a freshly validated, enforced pause state.

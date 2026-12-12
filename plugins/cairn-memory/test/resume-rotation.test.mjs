@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { captureCursorPath } from '../lib/capture-cursor.mjs';
+import { readControlState } from '../lib/control-state.mjs';
 import { harness, row } from './capture-window-harness.mjs';
 
 const active = { paused: false, generation: 0, enforced: true };
@@ -157,10 +158,13 @@ test('R6 paused text appended while start-boundary races a resume rotation', { t
   await writeFile(racing.transcript, turnRows('SYNTHETIC_OLD_HISTORY'));
   f.resume();
   const before = f.requests.length;
+  const pausedGeneration = (await readControlState(f.dataDir)).generation;
   await racing.run('start-boundary');
   assert.ok(f.requests.slice(before).some(request => request.url.endsWith('/pause-state')), 'the racing hook observed the resume');
   assert.ok((await readFile(racing.transcript, 'utf8')).includes(pausedMarker), 'paused text was appended during start');
-  assert.ok(await racing.cursor(), 'start still writes a cursor');
+  const resumedGeneration = (await readControlState(f.dataDir)).generation;
+  assert.notEqual(resumedGeneration, pausedGeneration, 'the resume rotated the local generation during start');
+  assert.equal((await racing.cursor())?.generation, resumedGeneration, 'start writes a cursor tagged with the post-resume generation');
   await racing.run('start');
   await racing.turn('SYNTHETIC_FIRST_AFTER_RESUME');
   await racing.turn('SYNTHETIC_SECOND_AFTER_RESUME');
