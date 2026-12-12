@@ -4,8 +4,8 @@
     "name": "cairn-memory-local-preview",
     "version": "0.0.0-preview.1"
   },
-  "sha256": "cba22afc9015a6646b3ebb50be95b01aec58c104dedfc3072e570bb026870fdd",
-  "bytes": 1503643,
+  "sha256": "bf544ef2e58a66615ef7a07f2f7a09a05620a14a5f038fa351df91465b01675f",
+  "bytes": 1504883,
   "files": [
     "LICENSE",
     "README.md",
@@ -562,7 +562,7 @@
     "core/prompts/relate-rationale.md": "b00cc2511e7e01d6507f9d13abf6115b315cca8208866a5e15721b6bee212615",
     "core/prompts/relate-claim-focus.md": "17ba366ce9d34f9cef84ad4fea20ba86a9399ff9a34afcd7b4e900cefca332ec",
     "core/recall.mjs": "11169149f6a7105bcbb9402d21512ec334e3536cdce167f4687a0f28284d385d",
-    "core/runtime.mjs": "6b8f3170ddc4cb387e45ff1e4a5dceb95dab3e1bbd2fc16b5ab08fd5ee38245e",
+    "core/runtime.mjs": "85d66885ede8b7b392fb7a8e822a18c06209098cc2a606acec2fc17a81b14fb2",
     "core/supersession-storage.mjs": "b13c88bc377cdb9759481214ab3eefd07aec39d15139978e6c4f09871e41b20d",
     "core/validation.mjs": "fb8fa11ee5951ebd2c6bd0b67e3b528ca7cacfd95cd7ddefc22c242a71e1aa0d",
     "core/suppression-content.mjs": "823e47a6c5e4f12c19c7ddd2ab7453bc564bd4a41538537efa0dd30bf3fe4f7a",
@@ -838,6 +838,6 @@
   "generatedHashes": {
     "package.json": "e255ff4d23e921de9bed8e058c64e57aed3e1bc6a8ed242cee52a716add2d69c",
     "npm-shrinkwrap.json": "1bcaa3995fdde15843828c31616051431ce95fff4bf5350f887f5bf2a66e9dc8",
-    "engine-build.json": "29abb031c996b5a7cd60a9b9cfd6284eb4cf49fc006e59d9295064b119f92ee8"
+    "engine-build.json": "bba9e348cb5f8a1bd7dc499806c67e4d9f2f0318b5d8b7400cc8e3866a479ace"
   }
 }
