@@ -197,6 +197,31 @@ test("a key header with millions of names is masked whole", () => {
   assert.equal(maskMemoryText(text), "[REDACTED]");
 });
 
+test("a key whose name has digits and dashes is masked by the memory rule", () => {
+  // Only the memory rule accepts this name, so a list that used the other rule would miss it.
+  const text = "-----BEGIN X9-62 PRIVATE KEY-----\nFAKE\n-----END X9-62 PRIVATE KEY-----";
+  assert.deepEqual(current.redact.memorySecretMasks(text), [[0, 70]]);
+  assert.equal(text.length, 70);
+  assert.equal(maskMemoryText(text), "[REDACTED]");
+});
+
+test("text that is not a string is rejected as before", () => {
+  const inputs = [null, undefined, 5, true, {}];
+  for (const [name, surface] of Object.entries(surfaces)) {
+    for (const input of inputs) {
+      /** @param {Function} run */
+      const outcome = run => {
+        try {
+          return { value: run(input) };
+        } catch (error) {
+          return { error: error?.constructor?.name };
+        }
+      };
+      assert.deepEqual(outcome(surface(current)), outcome(surface(original)), `${name}(${String(input)})`);
+    }
+  }
+});
+
 test("a multi-line key collapsed onto one line is still masked", () => {
   const collapsed = block("RSA ").replace(/\s+/gu, " ").trim();
   for (const text of [collapsed, `Note ${collapsed} end`]) {

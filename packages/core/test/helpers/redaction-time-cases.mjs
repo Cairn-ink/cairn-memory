@@ -65,6 +65,8 @@ add("SECRET_TOKENS[2]", R.SECRET_TOKENS[2], ...fixed);
 add("SECRET_TOKENS[3]", R.SECRET_TOKENS[3], ...jwt);
 named(R, "URL_CREDENTIALS", "Dotted scheme with incomplete separator", "a.", "", ":/");
 add("URL_CREDENTIALS separator", R.URL_CREDENTIALS, "Dotted scheme, separator, password with no host", "a.", "", "://u:p");
+add("URL_CREDENTIALS late scheme start", R.URL_CREDENTIALS, "A long run of dashes before the scheme's first letter, then a credential",
+  "-", "", "a://u:p@h");
 add("urlCredentialMasks", R.urlCredentialMasks, "Dotted scheme with incomplete separator", "a.", "", ":/");
 add("maskMemoryText scheme run", T.maskMemoryText, "Dotted scheme with incomplete separator", "a.", "", "://");
 named(R, "MEMORY_BEARER", ...bearer);
@@ -96,6 +98,8 @@ const triggers = [
 assert.equal(R.MEMORY_SECRET_TRIGGERS_V1.length, triggers.length);
 triggers.forEach(([name, ...args], index) => add(`trigger ${name}`, R.MEMORY_SECRET_TRIGGERS_V1[index], ...args));
 add("memorySecretMasks bearer dots", R.memorySecretMasks, "Bearer token of dots ending in a letter", ".", "Bearer ", "x");
+add("memorySecretMasks bearer trailing dots", R.memorySecretMasks, "Bearer token ending in a long run of dots", ".",
+  "Bearer abcdefghijkl");
 copy(R, "CUE_VALUE", "R");
 copy(R, "VERB_COLON_VALUE", "R");
 copy(R, "PASSWORD_VALUE", "R");
@@ -162,7 +166,7 @@ add("maskedComparisonTexts", T.maskedComparisonTexts, ...pem);
 add("maskMemoryText after whitespace collapse",
   text => T.maskMemoryText(text.replace(/\s+/gu, " ").trim()), "Newline-separated BEGIN headers, collapsed",
   "-----BEGIN PRIVATE KEY-----\n");
-assert.equal(timeCases.length, 114);
+assert.equal(timeCases.length, 116);
 
 /** The adversarial input for a case, exactly `length` UTF-16 units long. */
 export function caseInput({ repeat, prefix, suffix }, length) {
@@ -187,5 +191,6 @@ export function caseCall(entry, input) {
 /** Cases also timed on a larger input, where a quadratic version of their rule is far past the bound. */
 export const largeCaseNames = Object.freeze(["PEM", "MEMORY_PEM", "MEMORY_PEM header names", "MEMORY_PEM long names",
   "MEMORY_PEM joined blocks", "MEMORY_PEM keyless footers", "URL_CREDENTIALS",
-  "URL_CREDENTIALS separator", "memorySecretMasks bearer dots"]);
+  "URL_CREDENTIALS separator", "URL_CREDENTIALS late scheme start", "memorySecretMasks bearer dots",
+  "memorySecretMasks bearer trailing dots"]);
 for (const name of largeCaseNames) assert.ok(timeCases.some(entry => entry.name === name), name);
