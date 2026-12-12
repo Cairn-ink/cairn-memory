@@ -19,7 +19,7 @@ Revoking does not remove Cairn notes that are already in the agent's conversatio
 
 ## Owner-only Gateway settings
 
-Setup refuses before asking for a token if any setting below fails to show that only you can reach the agent. At runtime, the same checks determine whether Cairn offers the tools and whether a call goes through. If only the pairing or device check fails, the tools stay listed, but Cairn refuses every call with `cairn_agent_not_private`. Cairn checks again before returning results. A refusal leaves any existing token in place.
+Setup checks the configuration settings and the pairing and device records. If they do not show that only you can reach the agent, setup refuses before asking for a token. On every turn, Cairn repeats those checks and requires the owner list saved by setup. It also checks two things setup cannot see. The memory provider OpenClaw actually loaded must be the native one, and the turn must carry the owner’s private audience. If only the pairing or device check fails, the tools stay listed, but Cairn refuses every call with `cairn_agent_not_private`. Cairn checks again before returning results. A refusal leaves any existing token in place.
 
 Setup shows any accounts OpenClaw treats as the owner and asks you to confirm them. If no command owner is configured, approving a pairing from the command line makes that sender the command owner. If the list gains an unconfirmed entry, Cairn stops until you remove that entry or run `openclaw cairn setup` again and confirm the list.
 

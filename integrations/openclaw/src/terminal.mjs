@@ -9,6 +9,7 @@ export function createTerminal(input = process.stdin, output = process.stdout) {
   const ask = (prompt, hidden = false) => new Promise((resolve, reject) => {
     const decoder = new StringDecoder("utf8");
     const characters = [];
+    const shouldEcho = (character) => !hidden && !/\p{Cc}/u.test(character);
     const wasRaw = Boolean(input.isRaw);
     const cleanup = () => {
       input.removeListener("data", data); input.removeListener("end", ended); input.removeListener("error", ended);
@@ -20,10 +21,12 @@ export function createTerminal(input = process.stdin, output = process.stdout) {
         if (c === "\x03" || c === "\x04" || c === "\x1b") { ended(); return; }
         if (c === "\r" || c === "\n") { cleanup(); resolve(characters.join("")); return; }
         if (c === "\x7f" || c === "\b") {
-          if (characters.length) { characters.pop(); if (!hidden) output.write("\b \b"); }
-        } else if (!/\p{Cc}/u.test(c)) {
+          const removed = characters.pop();
+          if (removed !== undefined && shouldEcho(removed)) output.write("\b \b");
+        } else {
           if (characters.length >= 16384) { ended(); return; }
-          characters.push(c); if (!hidden) output.write(c);
+          characters.push(c);
+          if (shouldEcho(c)) output.write(c);
         }
       }
     };

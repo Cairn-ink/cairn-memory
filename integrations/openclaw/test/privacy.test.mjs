@@ -324,8 +324,49 @@ for (const hidden of [false, true]) {
   });
 }
 
-for (const answer of ["y？", "ｙ", "y \u00a0x", "yes！", "y", " YeS "]) {
-  test("terminal owner confirmation: " + JSON.stringify(answer), async (t) => {
+test("terminal retains Tab and C1 without echoing either", async () => {
+  const { input, io, transcript } = fakeTerminal();
+  const answer = io.ask("Answer:");
+  input.write("a\tb\u0085c\r");
+  assert.equal(await answer, "a\tb\u0085c");
+  assert.equal(transcript(), "Answer: abc\n");
+});
+
+test("terminal backspace removes a control without erasing visible text", async () => {
+  const { input, io, transcript } = fakeTerminal();
+  const answer = io.ask("Answer:");
+  input.write("a\t\bb\r");
+  assert.equal(await answer, "ab");
+  assert.equal(transcript(), "Answer: ab\n");
+});
+
+test("terminal counts retained controls toward the input limit", async () => {
+  const { input, io } = fakeTerminal();
+  const answer = io.ask("Answer:");
+  input.write("\0".repeat(16384) + "a\r");
+  await assert.rejects(answer, /cairn_input_unavailable/);
+  assert.equal(input.isRaw, false);
+});
+
+test("setup rejects a hidden token containing a control before sending it", async (t) => {
+  const cloud = await fakeCloud(t), { api } = host(cloud);
+  const { input, io, transcript } = fakeTerminal();
+  const answers = ["y", cloud.endpoint, TOKEN.slice(0, 4) + "\t" + TOKEN.slice(4)];
+  const ask = io.ask;
+  io.ask = (prompt, hidden) => {
+    const result = ask(prompt, hidden);
+    input.write(answers.length ? answers.shift() + "\r" : "\x03");
+    return result;
+  };
+  assert.equal(await runSetup(api, { io }), false);
+  assert.equal(cloud.requests.length, 0);
+  assert.ok(transcript().endsWith("Memory-only token: \nInvalid or revoked token. Nothing saved.\n"));
+  assert.deepEqual(await readdir(cloud.root), []);
+});
+
+const accepted = ["y", " YeS ", " y\t"];
+for (const answer of ["y？", "ｙ", "y \u00a0x", "yes！", "y\tes", "ye\x01s", "y\0", "y\u0085", ...accepted]) {
+  test("terminal owner confirmation: " + JSON.stringify(answer).replace("\u0085", "\\u0085"), async (t) => {
     const cloud = await fakeCloud(t), { api, config } = host(cloud);
     const before = JSON.stringify(config);
     const { io, input, transcript } = fakeTerminal();
@@ -340,14 +381,14 @@ for (const answer of ["y？", "ｙ", "y \u00a0x", "yes！", "y", " YeS "]) {
       return result;
     };
     const result = await runSetup(api, { io });
-    if (answer === "y" || answer === " YeS ") {
+    if (accepted.includes(answer)) {
       assert.equal(prompts[0], question);
       assert.match(prompts[1], /^Cairn endpoint /);
     } else {
       assert.equal(result, false);
       assert.deepEqual(prompts, [question]);
       assert.equal(transcript(), ["OpenClaw treats these accounts as the owner:", "- Chat:Me", "- 42",
-        question + " " + answer, "Cairn was not set up: the owner list was not confirmed.", "Nothing saved.", ""].join("\n"));
+        question + " " + answer.replace(/[\t\x01\0\u0085]/g, ""), "Cairn was not set up: the owner list was not confirmed.", "Nothing saved.", ""].join("\n"));
     }
     assert.equal(cloud.requests.length, 0);
     assert.equal(writes.mock.callCount(), 0);
