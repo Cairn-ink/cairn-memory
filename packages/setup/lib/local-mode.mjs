@@ -26,6 +26,17 @@ const exists = path => lstat(path).then(() => true, error => { if (error.code ==
 const readEntries = path => readdir(path, { withFileTypes: true }).catch(() => []);
 const retryAsCutover = Symbol('retryAsCutover');
 
+async function canWithdraw(root, descriptor, { underLock = false } = {}) {
+  if (!descriptor?.migration?.cutover) return false;
+  try {
+    if (!underLock && await exists(join(root, '.setup.lock'))) return false;
+    await ownedLocalTree(root);
+  }
+  catch { return false; }
+  const { canWithdrawProviderConsent } = await import('./local-cutover-release.mjs');
+  return canWithdrawProviderConsent(root, descriptor);
+}
+
 async function retainedCutover(root, includeAttemptsWithEngine = false) {
   if (!(await lstat(root).catch(() => undefined))?.isDirectory()) return false;
   const entries = await readEntries(root);
@@ -288,6 +299,10 @@ async function routeLocalCommand(options, selection, context) {
       (action !== 'setup' && flags.length)) { context.beforeRouting?.(); throw new SetupError('unknown_command', 2); }
   if (!context.supportedNode(context.nodeVersion)) { context.beforeRouting?.(); throw new SetupError('node_required'); }
   const { write, t, interactive, prompt } = context;
+  if (options.withdrawCardEmbeddings) {
+    const { withdrawProviderConsent } = await import('./local-cutover-release.mjs');
+    return { handled: true, code: await withdrawProviderConsent(await localRoot(context.env), context) };
+  }
   const detection = await detectLocalMode(context);
   const { states, descriptor, union } = detection;
   if (context.progress && (descriptor?.version === 'cairn-local-installation-v2' || detection.retainedStore)) {
@@ -345,7 +360,12 @@ async function routeLocalCommand(options, selection, context) {
       }
     }
     if (action === 'uninstall' && options.local) {
-      if (!target) return refusal(await pendingCutover(detection.root, descriptor) ?? 'local_recovery_required', detection, context);
+      const pending = !target && await pendingCutover(detection.root, descriptor);
+      if (options.purgeConfig && await canWithdraw(detection.root, descriptor)) {
+        if (pending) refusal(pending, detection, context);
+        return refusal('local_purge_withdraw_consent', detection, context);
+      }
+      if (!target) return refusal(pending || 'local_recovery_required', detection, context);
       if (options.purgeConfig) return refusal('local_recovery_required', detection, context);
       validateLocalOptions(options, selection, descriptor);
       return { handled: true, code: await uninstallLocal(options, selection, detection, context) };
@@ -770,11 +790,23 @@ async function uninstallLocal(options, selection, detection, context) {
       throw error;
     });
     // A cutover prepared while this command waited for the lock gets the pending refusal.
-    if (!active && descriptor?.version === 'cairn-local-installation-v2') throw await pendingRefusal(root, descriptor);
+    if (!active && descriptor?.version === 'cairn-local-installation-v2') {
+      const pending = await pendingRefusal(root, descriptor);
+      if (options.purgeConfig && await canWithdraw(root, descriptor, { underLock: true })) {
+        if (pending.key !== 'local_recovery_required') refusal(pending.key, detection, context);
+        return refusal('local_purge_withdraw_consent', detection, context).code;
+      }
+      throw pending;
+    }
     if (!descriptor && await retainedCutover(root, true)) {
       return refusal(detection.descriptorError?.key ?? 'local_orphan', { ...detection, retainedStore: true }, context).code;
     }
-    if (options.purgeConfig && (descriptor?.migration?.cutover || await retainedCutover(root))) throw new SetupError('local_recovery_required', 2);
+    if (options.purgeConfig && (descriptor?.migration?.cutover || await retainedCutover(root))) {
+      if (await canWithdraw(root, descriptor, { underLock: true })) {
+        return refusal('local_purge_withdraw_consent', detection, context).code;
+      }
+      throw new SetupError('local_recovery_required', 2);
+    }
     let activeTarget, activeDaemon, disableCapture;
     if (active) {
       if (JSON.stringify(descriptor) !== JSON.stringify(detection.descriptor)) throw new SetupError('local_recovery_required', 2);

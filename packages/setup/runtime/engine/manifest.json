@@ -4,8 +4,8 @@
     "name": "cairn-memory-local-preview",
     "version": "0.0.0-preview.1"
   },
-  "sha256": "6b0de0cfd668afd489ba9ddde4d08a0a04a0e04da399fd4e527e3eaf388b9d3a",
-  "bytes": 1503812,
+  "sha256": "b37bfb34805a3fdd9fcd165fbcd73c64b3bae27476d38598735dabaed1c97511",
+  "bytes": 1504028,
   "files": [
     "LICENSE",
     "README.md",
@@ -683,7 +683,7 @@
     "docs/raw-local-journal.md": "db3f26c4e4273628efa44b9cf169e10d979b1eba0b8b7b359ccf36e802f4a7c0",
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
     "docs/context-read-local.md": "5a14fc8a6e5c2c23b3af90abfb663c877e77d9e9e46dbc67c99ae75961752ceb",
-    "docs/defaults.md": "81ae91e86968e42c2631cefbd7a3663584fdd43c1dbffc0afc0b7c14b3c784b5",
+    "docs/defaults.md": "3923a8c7661b9215fe1c074e9152a12a4875cce626d51e8332579096647ba767",
     "docs/method-packages-local.md": "3912f7d95956e74be91d031c6eeba1ead4ca194fdb15854d0ded05de196a3815",
     "docs/assets-local.md": "4553ca1854b9d4862ac76ae25ce90e451c6ee875d806b84c51d4c00e6b828c5c",
     "docs/v1-preview-integration.md": "d5e5e95fb971224ff1e6b530f7fbb91b8e523dd200729454ded02eaaa07b03b9",
@@ -838,6 +838,6 @@
   "generatedHashes": {
     "package.json": "e255ff4d23e921de9bed8e058c64e57aed3e1bc6a8ed242cee52a716add2d69c",
     "npm-shrinkwrap.json": "1bcaa3995fdde15843828c31616051431ce95fff4bf5350f887f5bf2a66e9dc8",
-    "engine-build.json": "1aa82c6951df4ecd7189cd82d74c6a1308367a5793322c09e6464923d0888c69"
+    "engine-build.json": "e052335ef4be8879dadb1cbdb6aa1a556089ea5095ef354a4ac4f172ad3beaf8"
   }
 }
