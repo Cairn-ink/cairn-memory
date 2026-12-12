@@ -121,15 +121,46 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
       });
     }
 
-    /** @param {number} generation @param {MemoryRow[]} [candidates] */
-    const recheckBeforeSend = (generation, candidates = []) => runWithCurrentRows({ readOnly: true, pauseLock: true }, async (tx, readRows) => {
+    /** @param {Tx} tx @param {number} generation @param {MemoryRow} memory @param {MemoryRow[]} candidates */
+    async function prepareRequest(tx, generation, memory, candidates) {
+      const statements = await statementsById(tx, [ref, ...candidates.map(row => memoryRef(scope, row.id))]);
+      const times = [memory, ...candidates].map(row => statementTime(row, statements.get(row.id)?.latestAtMs));
+      const ordered = [...new Set(times.filter(time => time !== null))].sort((a, b) => a - b);
+      const [statedOrder, ...candidateOrders] = times.map(time => time === null ? null : ordered.indexOf(time) + 1);
+      const evidenceRole = memory.origin === "explicit" || statements.get(id)?.roles.includes("user") ? "user" : "assistant";
+      return /** @type {const} */ ({
+        status: "ready", memory: { ...memory, statedOrder }, evidenceRole, generation,
+        candidates: candidates.map((row, index) => ({ ...row, statedOrder: candidateOrders[index],
+          speakers: speakerOrder.filter(role => statements.get(row.id)?.roles.includes(role)) })),
+      });
+    }
+
+    /** @typedef {Awaited<ReturnType<typeof prepareRequest>>} Prepared */
+    /** @param {number} generation @param {Prepared} [request] */
+    const recheckBeforeSend = (generation, request) => runWithCurrentRows({ readOnly: true, pauseLock: true }, async (tx, readRows) => {
       const state = await pause.get(tx, owner);
       if (state.paused || state.generation !== generation) return pausedResult;
+      const candidates = request?.candidates ?? [];
       const { current: rows, masked } = await readRows([ref, ...candidates.map(row => memoryRef(scope, row.id))]);
-      if (rows.get(id)?.revision !== expectedRevision) return skippedResult("stale");
+      const memory = rows.get(id);
+      if (memory?.revision !== expectedRevision) return skippedResult("stale");
       if (masked.has(id)) return skippedResult("no_candidates");
-      if (candidates.some(row => rows.get(row.id)?.revision !== row.revision)) return skippedResult("stale");
-      if (masked.size) return { candidates: candidates.filter(row => !masked.has(row.id)) };
+      if (!request) return; // Fallback embedding has no candidates yet.
+      const visible = [];
+      for (const candidate of candidates) {
+        const row = rows.get(candidate.id);
+        if (row?.revision !== candidate.revision) return skippedResult("stale");
+        if (!masked.has(row.id)) visible.push(row);
+      }
+      if (!visible.length) return skippedResult("no_candidates");
+
+      // A receipt can be masked without changing the memory revision or removing a candidate.
+      const fresh = await prepareRequest(tx, generation, memory, visible);
+      if (visible.length !== candidates.length || fresh.evidenceRole !== request.evidenceRole ||
+          fresh.memory.statedOrder !== request.memory.statedOrder || fresh.candidates.some((row, i) =>
+            row.statedOrder !== candidates[i].statedOrder || row.speakers.join() !== candidates[i].speakers.join())) {
+        return fresh;
+      }
     });
 
     /** @param {{ query: Float32Array; generation: number }} [fallback] */
@@ -158,23 +189,14 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
         return row && !masked.has(row.id) ? [row] : [];
       });
       if (!candidates.length) return skippedResult("no_candidates");
-      const statements = await statementsById(tx, [ref, ...candidates.map(row => memoryRef(scope, row.id))]);
-      const times = [memory, ...candidates].map(row => statementTime(row, statements.get(row.id)?.latestAtMs));
-      const ordered = [...new Set(times.filter(time => time !== null))].sort((a, b) => a - b);
-      const [statedOrder, ...candidateOrders] = times.map(time => time === null ? null : ordered.indexOf(time) + 1);
-      const evidenceRole = memory.origin === "explicit" || statements.get(id)?.roles.includes("user") ? "user" : "assistant";
-      return /** @type {const} */ ({
-        status: "ready", memory: { ...memory, statedOrder }, evidenceRole, generation: state.generation,
-        candidates: candidates.map((row, index) => ({ ...row, statedOrder: candidateOrders[index],
-          speakers: speakerOrder.filter(role => statements.get(row.id)?.roles.includes(role)) })),
-      });
+      return prepareRequest(tx, state.generation, memory, candidates);
     });
 
     let discovery = await discover();
     if (discovery.status === "embed") {
       await gate.assertOpen(owner, "dispatch");
       const blocked = await recheckBeforeSend(discovery.generation);
-      if (blocked && "status" in blocked) return blocked;
+      if (blocked && blocked.status !== "ready") return blocked;
       checkCallOptions(options, clock);
       const [query] = await embedder.embed([normalizeForHash(discovery.text)], options);
       if (!validWriteEmbedding(query, embedder.dimensions)) throw new CoreError("embedding_failed");
@@ -184,22 +206,22 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
       if (discovery.status === "embed") throw new CoreError("internal_error");
       return discovery;
     }
-    const { memory, evidenceRole, generation } = discovery;
-    let { candidates } = discovery;
+    const { generation } = discovery;
+    let request = discovery;
     const remaining = checkCallOptions(options, clock);
     const deadline = createCaptureDeadline(Math.min(config.deadlines?.reconcile ?? 30_000, remaining), clock);
-    /** @type {Awaited<ReturnType<typeof judgeMemoryRelations>> | undefined} */
-    let verdicts;
-    while (candidates.length) {
+    let sent;
+    while (true) {
+      const { memory, candidates, evidenceRole } = request;
       try {
-        verdicts = await judgeMemoryRelations(model, memory, candidates, {
+        const verdicts = await judgeMemoryRelations(model, memory, candidates, {
           gate, owner, deadline, signal: options.signal, onDiagnostic: options.onDiagnostic ?? diagnostics,
           async refresh() {
-            const refresh = await recheckBeforeSend(generation, candidates);
+            const refresh = await recheckBeforeSend(generation, request);
             if (!refresh) return;
-            if ("candidates" in refresh) {
+            if (refresh.status === "ready") {
               // Rebuild the request and its indices before either refresh can send the old inputs.
-              candidates = refresh.candidates;
+              request = refresh;
               throw candidatesChangedBeforeSend;
             }
             if (refresh.status === "paused") throw pausedBeforeSend;
@@ -207,6 +229,7 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
             throw staleBeforeSend;
           },
         }, evidenceRole);
+        sent = { candidates, verdicts };
         break;
       } catch (error) {
         if (error === pausedBeforeSend) return pausedResult;
@@ -215,7 +238,7 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
         if (error !== candidatesChangedBeforeSend) throw error;
       }
     }
-    if (!verdicts) return skippedResult("no_candidates");
+    const { candidates, verdicts } = sent;
 
     return runWithCurrentRows({ pauseLock: true }, async (tx, readRows) => {
       const state = await pause.get(tx, owner);
