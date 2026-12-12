@@ -24,7 +24,7 @@ try {
 const scope = { owner: "fixture-owner", namespace: null };
 const source = { kind: "mcp", client: null, sessionId: null };
 const sha256Hex = text => createHash("sha256").update(text).digest("hex");
-const receipt = role => ({ client: "fixture-client", sessionId: "conversation", messageId: role, role, occurredAtMs: 1 });
+const receipt = role => ({ client: "fixture-client", sessionId: "conversation", messageId: role, role, occurredAtMs: 2 });
 const verdict = (relation, predecessorIndex = 0) => ({
   replacementIndex: 0, predecessorIndex, evidenceIndices: [0], statementKind: "lasting_single_value",
   changeStated: "stated", predecessorRemainder: "none", relation, valueChange: "changed", adoption: "explicit",
@@ -40,6 +40,10 @@ async function fixture({ origin = "inferred", receipts = [], missing = false, re
       roles(tx, selection, refs) {
         roleReadModes.push(tx.readOnly);
         return receiptRoles.roles(tx, selection, refs);
+      },
+      statements(tx, selection, refs) {
+        roleReadModes.push(tx.readOnly);
+        return receiptRoles.statements(tx, selection, refs);
       },
     } },
     clock: { nowMs: () => 3, monotonicMs: () => 0, sha256Hex, hmacHex: () => assert.fail("Unexpected HMAC") },
