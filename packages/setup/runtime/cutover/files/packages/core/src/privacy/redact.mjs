@@ -9,7 +9,9 @@ const PEM_START = "-----BEGIN";
 /** @typedef {{ readonly blocks: (text: string) => Generator<RegExpExecArray, void, undefined> }} BlockRule */
 /** @typedef {RegExp | BlockRule} TextRule */
 
-/** A match of `text` from `start` to `end`, shaped as `RegExp.prototype.exec` returns it.
+/** A match of `text` from `start` to `end`, with the fields the callers read from a
+ * `RegExp.prototype.exec` match: the matched text, `index`, `input` and named `groups`.
+ * Numbered captures are not filled in.
  * @param {string} text @param {number} start @param {number} end @param {Record<string, string>} [groups]
  */
 function blockMatch(text, start, end, groups) {
@@ -118,12 +120,16 @@ function* memoryPemBlocks(text) {
 
 /** @param {string} text @param {TextRule} rule @returns {IterableIterator<RegExpExecArray>} */
 function ruleMatches(text, rule) {
-  return rule instanceof RegExp ? text.matchAll(rule) : rule.blocks(text);
+  if (rule instanceof RegExp) return text.matchAll(rule);
+  // A scan rejects what `matchAll` rejected when the rule was a pattern.
+  if (typeof text.matchAll !== "function") throw new TypeError("text.matchAll is not a function");
+  return rule.blocks(text);
 }
 
 /** Replacement text is inserted as is. @param {string} text @param {TextRule} rule @param {string} replacement */
 function replaceRule(text, rule, replacement) {
   if (rule instanceof RegExp) return text.replace(rule, replacement);
+  if (typeof text.replace !== "function") throw new TypeError("text.replace is not a function");
   let result = "";
   let last = 0;
   for (const { index, 0: block } of rule.blocks(text)) {
