@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { compareUtf8, CoreError, factBlocksIncoming, factBody, factHidesRow, hasLegacyPassageDigest, validateSuppressionFact } from "../../core/src/index.mjs";
+import { compareUtf8, CoreError, factBlocksIncoming, factBody, factHidesRow, hasLegacyPassageDigest, missingMaskComparisonEvidence, validateSuppressionFact } from "../../core/src/index.mjs";
 import { scrubMigratedReceiptCards } from "./document-cards.mjs";
 import { attestedReceiptScrubber, decodeJson, readEntry, readReceipts, readSuppressionEpoch } from "./memory-rows.mjs";
 import { legacyRawHash, opaqueSessionHash } from "./migrate/raw-privacy.mjs";
@@ -78,7 +78,8 @@ function copyFact(input) {
     case "identity":
       return { ...base, kind, memoryId: fact.memoryId, throughRevision: fact.throughRevision };
     case "text": {
-      const { digests, embedding, shingles, keyId, preimageByteLengths } = fact.text;
+      const { digests, embedding, shingles, keyId, preimageByteLengths,
+        maskedSpans, bracketGrams, exactAnchors } = fact.text;
       const source = fact.sourceMemory;
       return {
         ...base, kind, mode: fact.mode,
@@ -90,6 +91,9 @@ function copyFact(input) {
           shingles: shingles == null ? shingles : [...shingles],
           keyId,
           ...(preimageByteLengths && { preimageByteLengths }),
+          ...(maskedSpans !== undefined && { maskedSpans }),
+          ...(bracketGrams !== undefined && { bracketGrams }),
+          ...(exactAnchors !== undefined && { exactAnchors }),
         },
       };
     }
@@ -533,10 +537,21 @@ export function createSuppressionStore(port, hashSession, markDirty, migratedRaw
         if (typeof incarnation !== "string" || !/^[0-9a-f]{64}$/u.test(incarnation)) invalidInput();
         const { owner, namespace = null, actionId } = fact;
         const keys = [...scopeKey({ owner, namespace }), factSlot(fact)];
-        const previous = db.prepare(`SELECT fact_id, incarnation, epoch, created_at_ms FROM cairn_suppression_facts
+        const previous = db.prepare(`SELECT fact_id, incarnation, epoch, created_at_ms, action_id, body FROM cairn_suppression_facts
           WHERE owner_id = ? AND namespace_key = ? AND slot = ?`).get(...keys);
         if (previous) {
           if (previous.incarnation !== incarnation) throw new CoreError("fact_conflict");
+          if (fact.kind === "text" && fact.text.maskedSpans !== undefined) {
+            const prior = { ...decodeJson(previous.body), owner, actionId: decodeJson(previous.action_id) };
+            const evidence = missingMaskComparisonEvidence(prior, fact);
+            if (evidence) {
+              db.prepare(`UPDATE cairn_suppression_facts SET body = json_patch(body, ?)
+                WHERE owner_id = ? AND namespace_key = ? AND slot = ?`)
+                .run(JSON.stringify({ text: evidence }), ...keys);
+              advanceSuppressionEpoch(db, owner);
+              markDirty?.(db, tx);
+            }
+          }
           return {
             factId: String(previous.fact_id), epoch: BigInt(String(previous.epoch)),
             createdAtMs: Number(previous.created_at_ms), created: false,
@@ -562,6 +577,12 @@ export function createSuppressionStore(port, hashSession, markDirty, migratedRaw
         markDirty?.(db, tx);
         return { factId, epoch, createdAtMs, created: true };
       });
+    },
+    hasMarkedTextFacts(tx, scope) {
+      return port(tx, scope?.owner, {}, db => !!db.prepare(`SELECT 1 FROM cairn_suppression_facts
+        WHERE owner_id = ? AND namespace_key = ? AND json_extract(body, '$.kind') = 'text'
+          AND json_type(body, '$.text.maskedSpans') = 'integer'
+          AND json_extract(body, '$.text.maskedSpans') > 0 LIMIT 1`).get(...scopeKey(scope)));
     },
     snapshot(tx, scope, candidates) {
       return port(tx, scope?.owner, {}, db => {

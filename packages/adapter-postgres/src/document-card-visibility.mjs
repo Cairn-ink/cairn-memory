@@ -5,6 +5,7 @@ import { buildDocumentCard, documentCardVisible } from "../../core/src/routing/i
 import { LIVE_CARD, PERSONAL_CARD, unionLinks } from "./document-card-rows.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { createCaptureProofs } from "./capture-source.mjs";
+import { createMaskedFactCheck, retainedDigester } from "./masked-judgment.mjs";
 import { CREATED_MS, readCandidate, selectMemory, readReceipts, sourceAddressClientPredicates } from "./memory-rows.mjs";
 import { createRowFactCheck, readVisibility, readVisibilityFacts, rowFactCandidate, rowVisibilityPolicy } from "./memory-visibility.mjs";
 import { rawSpanFilter } from "./raw-import.mjs";
@@ -14,15 +15,19 @@ import { RAW_READ_COLUMNS, RAW_READ_FILTER, decodeRawSegment } from "./raw-read.
 import { prepareRawTextMatcher } from "./raw-purge.mjs";
 import { conversationSessionBatch, conversationSessions, rawSession } from "./raw-session.mjs";
 import { createRawScanFingerprints, verifyForgetGrams } from "./raw-text-fingerprints.mjs";
-import { createRawVisibility } from "./raw-visibility.mjs";
+import { cachedMaskVerdict, maskDigest, maskKeyRingDigest } from "./regroup-mask-cache.mjs";
+import { createDeferredRawVisibility } from "./raw-visibility.mjs";
 
 /** @import { FingerprintKey, StoredFact, TextFact } from "../../core/src/index.mjs" */
 /** @import { FactMatchRow, PreparedRowMatchFact } from "../../core/src/index.mjs" */
 /** @import { DocumentCardSourceMessage, Receipt, Scope } from "../../core/src/ports/index.d.ts" */
 /** @import { ForgetFactTexts } from "../../core/src/ports/privacy.d.ts" */
-/** @import { DocumentCardMemoryState, DocumentCardVisibilityInput } from "../../core/src/routing/visibility.mjs" */
+/** @import { DocumentCardMemoryState, DocumentCardTransientDisposition, DocumentCardVisibility, DocumentCardVisibilityInput } from "../../core/src/routing/visibility.mjs" */
 /** @import { CardWrite, Links } from "./document-card-rows.mjs" */
 /** @import { CandidateEntry, MemoryEntry, Query } from "./memory-rows.mjs" */
+/** @import { MaskedTextJudge, MaskedTextVerdict } from "./masked-judgment.d.mts" */
+/** @import { DocumentCardAmendment } from "../../core/src/ports/index.d.ts" */
+/** @import { DocumentCardHiddenReason } from "../../core/src/routing/visibility.mjs" */
 /** @import { RawReadOptions } from "./raw-visibility.mjs" */
 /** @typedef {Partial<RawReadOptions> & {
  *   sessionKey?: (client: string, sessionId: string) => string,
@@ -30,6 +35,35 @@ import { createRawVisibility } from "./raw-visibility.mjs";
  * }} DocumentCardOptions */
 
 const MISSING_RAW = "missing_raw";
+/** @typedef {() => Promise<DocumentCardTransientDisposition | undefined>} SourceDisposition */
+/** @typedef {() => Promise<MaskedTextVerdict>} SourceMaskCheck */
+/** @typedef {boolean | null | typeof MISSING_RAW | SourceMaskCheck[]} SourceEvidence */
+
+/** @param {readonly SourceEvidence[]} evidence @returns {SourceDisposition | undefined} */
+function sourceDispositionFor(evidence) {
+  if (!evidence.some(Array.isArray)) return;
+  const checks = new Set(evidence.flatMap(result => Array.isArray(result) ? result : []));
+  return async () => {
+    /** @type {DocumentCardTransientDisposition | undefined} */
+    let disposition;
+    for (const check of checks) {
+      const verdict = await check();
+      if (verdict === "masked") disposition = "masked-only";
+      else if (verdict === "unavailable") disposition ??= "unavailable";
+    }
+    return disposition;
+  };
+}
+
+/** @param {SourceMaskCheck[]} checks */
+function queueSourceChecks(checks) {
+  return { queueMaskCheck(/** @type {SourceMaskCheck} */ check) {
+    /** @type {ReturnType<SourceMaskCheck> | undefined} */
+    let result;
+    checks.push(() => result ??= check());
+  } };
+}
+
 const LINEAGE_SOURCE_SESSIONS = `SELECT DISTINCT a.key, a.client, a.message_id, l.session_id
   FROM jsonb_to_recordset($2::jsonb)
   AS a(key text, client text, session_id text, message_id text, content text, message_mac text, content_mac text)
@@ -153,18 +187,20 @@ export function createCardVisibility({
 }) {
   /** @param {string} owner */
   async function readKeys(owner) {
-    const keys = await fingerprintKeys?.(owner) ?? [];
-    const active = fingerprintKey ? await fingerprintKey(owner) : keys[0] ?? null;
+    const keys = (await fingerprintKeys?.(owner) ?? []).map(({ id, signingKey }) => ({ id, signingKey }));
+    const provided = fingerprintKey ? await fingerprintKey(owner) : keys[0] ?? null;
+    const active = provided ? { id: provided.id, signingKey: provided.signingKey } : null;
     return { active, keys: active ? [active, ...keys.filter(key => key.id !== active.id)] : keys };
   }
   const captureProofs = lineageSecret === undefined ? null : createCaptureProofs(lineageSecret);
-  const rawVisibility = lineageSecret === undefined ? null : createRawVisibility({
+  const rawVisibility = lineageSecret === undefined ? null : createDeferredRawVisibility({
     lineageSecret, hashSessionKey, onLineageOverflow, fingerprintKeys: async owner => (await readKeys(owner)).keys,
   });
 
   /** @param {Query} query @param {Scope} scope
-   * @param {{actionId: string, factIds: readonly string[], forgetTexts?: ForgetFactTexts}} [action] */
-  function reader(query, scope, action) {
+   * @param {{actionId: string, factIds: readonly string[], forgetTexts?: ForgetFactTexts}} [action]
+   * @param {import("./regroup-mask-cache.mjs").RegroupMaskCache} [regroupCache] */
+  function reader(query, scope, action, regroupCache) {
     const owner = scope.owner;
     const hashSession = hashSessionKey && memoizeSessionKeys(hashSessionKey);
     const canonicalSession = sessionKey === hashSessionKey && hashSession ? hashSession : memoizeSessionKeys(sessionKey);
@@ -183,7 +219,7 @@ export function createCardVisibility({
       rows.map(stored => ({ stored, prepared: prepareRowMatchFact(stored) })));
     /** @type {Map<string, Promise<LinkEntry | null>>} */
     const memories = new Map();
-    /** @type {Map<string, Promise<boolean | null | typeof MISSING_RAW>>} */
+    /** @type {Map<string, Promise<SourceEvidence>>} */
     const verdicts = new Map();
     /** @type {Map<string, string>} */
     const routerIds = new Map();
@@ -326,7 +362,7 @@ export function createCardVisibility({
       if (!addresses.length) return;
       const policy = await facts();
       const visibility = rawVisibility && await (raw ??= rawVisibility(query, owner, null, {
-        facts: policy, hashSessionKey: hashSession, fingerprintKeys: async () => (await (keys ??= readKeys(owner))).keys,
+        facts: policy, hashSessionKey: hashSession, regroupCache, fingerprintKeys: async () => (await (keys ??= readKeys(owner))).keys,
       }));
       const encoded = JSON.stringify(addresses.map(({ key, source, clients }) =>
         ({ key, client: source.client, session_id: source.sessionId, message_id: source.messageId, clients,
@@ -414,16 +450,28 @@ export function createCardVisibility({
         verdicts.set(key, Promise.resolve(true));
       }
       if (visibility && captureProofs && segments.size) {
-        const visible = new Set((await visibility.visibleBatch([...segments.values()])).map(({ ref }) => ref.id));
+        /** @type {Map<string, SourceMaskCheck[]>} */
+        const visible = new Map();
+        for (const [id, segment] of segments) {
+          /** @type {SourceMaskCheck[]} */
+          const checks = [];
+          const allowed = await visibility.visible(segment, queueSourceChecks(checks));
+          if (allowed) visible.set(id, checks);
+        }
         const lineage = [];
         const blocked = new Set(candidates.keys());
+        /** @type {Map<string, SourceMaskCheck[]>} */
+        const maskChecks = new Map();
         for (const [key, rows] of candidates) {
           if (rows.some((/** @type {any} */ row) => !visible.has(row.id))) continue;
+          /** @type {SourceMaskCheck[]} */
+          const checks = rows.flatMap((/** @type {any} */ row) => visible.get(row.id) ?? []);
+          const queue = queueSourceChecks(checks);
           const originals = rows.map((/** @type {any} */ row) => segments.get(row.id));
           const corrections = await Promise.all(rows.map(async (/** @type {any} */ row, /** @type {number} */ i) => {
             const original = originals[i];
             const history = await decodePostgresCorrectionHistory(row, rawCorrectionAddress(original));
-            return visibleRawCorrection(original, history, visibility.visible);
+            return visibleRawCorrection(original, history, segment => visibility.visible(segment, queue));
           }));
           if (corrections.some(result => !result)) continue;
           const proofs = await Promise.all(originals.map(async (/** @type {ReturnType<typeof decodeRawSegment>} */ original) => {
@@ -433,6 +481,7 @@ export function createCardVisibility({
           }));
           if (proofs.some(proof => !proof)) continue;
           blocked.delete(key);
+          if (checks.length) maskChecks.set(key, checks);
           lineage.push(...proofs);
         }
         // A session fence can cross the whole component. A source denial follows only its own turn.
@@ -443,7 +492,9 @@ export function createCardVisibility({
             for (const { key } of forgotten) blocked.add(key);
           }
         }
-        for (const key of candidates.keys()) verdicts.set(key, Promise.resolve(blocked.has(key)));
+        for (const key of candidates.keys()) {
+          verdicts.set(key, Promise.resolve(blocked.has(key) ? true : maskChecks.get(key) ?? false));
+        }
       }
     }
 
@@ -498,10 +549,28 @@ export function createCardVisibility({
       return result;
     }
 
-    /** @param {DocumentCardSourceMessage} source */
-    async function withheld(source) {
+    /** @param {DocumentCardSourceMessage} source @param {boolean} [delivery] */
+    async function withheld(source, delivery = false) {
       const verdict = await sourceEvidence(source);
+      if (Array.isArray(verdict)) return delivery && (await sourceDispositionFor([verdict])?.()) !== undefined;
       return verdict === MISSING_RAW ? null : verdict;
+    }
+
+    /** @type {MaskedTextJudge | null | undefined} */
+    let storedTextCheck;
+    /**
+     * Delivery of an amendment by get and list: its source verdict with any queued masked checks,
+     * then its own stored sentence and quote through the masked lane. The stored text is checked
+     * even when its Raw source is missing or unrelated. Forget never erases text for a masked-only match.
+     * @param {Pick<DocumentCardAmendment, "sourceMessage" | "sentence" | "quote">} amendment
+     */
+    async function amendmentWithheld({ sourceMessage, sentence, quote }) {
+      if (await withheld(sourceMessage, true) === true) return true;
+      if (storedTextCheck === undefined) {
+        storedTextCheck = createMaskedFactCheck(scope, await facts(),
+          async () => (await (keys ??= readKeys(owner))).keys, "card") ?? null;
+      }
+      return storedTextCheck !== null && await storedTextCheck([sentence, quote]) !== "clear";
     }
 
     /** @param {PreparedRowMatchFact[]} prepared @param {StoredFact[]} [forgetFacts] */
@@ -583,12 +652,33 @@ export function createCardVisibility({
     let sharedTextFacts;
     /** @type {DocumentCardVisibilityInput["legacyFingerprint"]} */
     let legacyFingerprint;
+    /** @type {DocumentCardVisibilityInput["maskedTextKeys"] | null | undefined} */
+    let maskKeys;
+
+    /** @param {StoredFact<TextFact>[]} facts */
+    function cardMaskKeys(facts) {
+      const marked = facts.filter(({ fact }) => fact.text.maskedSpans !== undefined);
+      if (!marked.length) return null;
+      const required = new Set(marked.flatMap(({ fact: { text } }) => [
+        ...(text.keyId != null ? [text.keyId] : []),
+        ...text.digests.flatMap(({ keyId }) => keyId != null ? [keyId] : []),
+      ]));
+      return async () => {
+        const { active, keys: available } = await (keys ??= readKeys(owner));
+        const matching = [...new Map(available.filter(key => required.has(key.id)).map(key => [key.id, key])).values()];
+        if (matching.length !== required.size) throw new CoreError("fingerprint_unavailable");
+        const fingerprintKey = matching.find(key => key === active) ?? matching[0] ?? active;
+        const digesters = matching.filter(key => key !== fingerprintKey).map(retainedDigester);
+        return { fingerprintKey, ...(digesters.length && { digesters }) };
+      };
+    }
 
     /** @param {CardWrite} card @param {boolean} [requireRaw] @returns {Promise<DocumentCardVisibilityInput>} */
     async function input(card, requireRaw = true) {
       const { id, origin, sourceMessage, title, body, sourceMemories } = card;
       const policy = await selected();
       const text = selectedText ??= textFacts(policy);
+      /** @type {SourceEvidence[]} */
       const verdicts = [];
       for (const source of bindings(card)) verdicts.push(await sourceEvidence(source));
       const blocked = verdicts.includes(true) || (sourceMessage !== null && text.length > 0 &&
@@ -599,21 +689,89 @@ export function createCardVisibility({
       const memoryStates = new Map();
       for (const link of sourceMemories) memoryStates.set(link.id, await memoryState(link));
       const active = text.length ? (await (keys ??= readKeys(owner))).active : null;
+      if (!action && maskKeys === undefined) maskKeys = cardMaskKeys(text);
+      // A definite original hide wins. An unresolved original (null) keeps its queued checks so failure
+      // recording can tell a masked-only or unavailable source from an ordinary uncertain one.
+      const sourceDisposition = sourceWithheld === true ? undefined : sourceDispositionFor(verdicts);
       if (active) legacyFingerprint ??= { key: active, labels: HOSTED_FINGERPRINT_LABELS };
       return { card: { id, scope, origin, sourceMessage, title, body, sourceMemories,
         canonicalSessionKey: sourceMessage ? canonicalSession(sourceMessage.client, sourceMessage.sessionId) : null },
         requestedScope: scope, memoryStates, sourceWithheld, textFacts: sharedTextFacts ??= text.map(({ fact }) => fact),
-        fingerprintKey: active, ...(legacyFingerprint && { legacyFingerprint }) };
+        fingerprintKey: active, ...(legacyFingerprint && { legacyFingerprint }),
+        ...(sourceDisposition && { sourceDisposition }), ...(maskKeys && { maskedTextKeys: maskKeys }) };
     }
 
     /** @type {ReturnType<typeof documentCardVisible.forRequest> | undefined} */
     let verifyRequest;
+    /** @type {ReturnType<typeof documentCardVisible.maskedForRequest> | undefined} */
+    let verifyMask;
+    /** @type {Promise<string | undefined> | undefined} */
+    let cardMaskContext;
+
     /** @param {DocumentCardVisibilityInput} evidence */
-    function check(evidence) {
+    async function cardMaskVerdict(evidence) {
+      const compare = () => (verifyMask ??= documentCardVisible.maskedForRequest(evidence))(evidence.card);
+      if (!regroupCache) return compare();
+      cardMaskContext ??= Promise.all([selected(),
+        (keys ??= readKeys(owner)).then(async ({ active, keys }) =>
+          [!!active, await maskKeyRingDigest([...(active ? [active] : []), ...keys])]),
+      ]).then(([facts, ring]) => maskDigest([scope.namespace, facts, ring])).catch(() => undefined);
+      const context = await cardMaskContext;
+      if (context === undefined) {
+        regroupCache.miss?.();
+        return compare();
+      }
+      const { id, title, body } = evidence.card;
+      const outcome = await cachedMaskVerdict(regroupCache, owner,
+        maskDigest(["card", context, id, maskDigest([title, body])]), async () => {
+          const result = await compare();
+          return result === "masked-only" ? "masked" : result ?? "clear";
+        });
+      return outcome === "masked" ? "masked-only" : outcome === "unavailable" ? outcome : undefined;
+    }
+
+    /** @param {DocumentCardVisibilityInput} evidence */
+    async function checkOriginal(evidence) {
       // The reader already captures one scope's facts and keys for all cards.
-      verifyRequest ??= documentCardVisible.forRequest(evidence);
+      verifyRequest ??= documentCardVisible.forRequest({ ...evidence, maskedTextKeys: undefined });
       const { card, memoryStates, sourceWithheld } = evidence;
-      return verifyRequest({ card, memoryStates, sourceWithheld });
+      const original = await verifyRequest({ card, memoryStates, sourceWithheld });
+      // The core authored-card verdict does not inspect Raw sentence bindings.
+      if (original.visible && card.sourceMessage === null && sourceWithheld !== false) {
+        return /** @type {const} */ ({ visible: false, reason: sourceWithheld ? "source_withheld" : "uncertain" });
+      }
+      return original;
+    }
+
+    /** @param {DocumentCardVisibilityInput} evidence @param {SourceDisposition} [source]
+     * @returns {Promise<DocumentCardVisibility | undefined>}
+     */
+    async function masked(evidence, source) {
+      const sourceMask = await source?.();
+      if (sourceMask) return transientHide("source_withheld", sourceMask);
+      if (!evidence.maskedTextKeys) return;
+      const textMask = await cardMaskVerdict(evidence);
+      if (textMask) return transientHide(evidence.card.sourceMessage ? "source_withheld" : "text_withheld", textMask);
+    }
+
+    /** @param {DocumentCardHiddenReason} reason @param {DocumentCardTransientDisposition} disposition
+     * @returns {DocumentCardVisibility}
+     */
+    function transientHide(reason, disposition) {
+      return Object.defineProperty({ visible: false, reason }, "disposition", { value: disposition });
+    }
+
+    /** @param {DocumentCardVisibilityInput} evidence */
+    async function check(evidence) {
+      const { sourceWithheld } = evidence;
+      const original = await checkOriginal(evidence);
+      const source = typeof evidence.sourceDisposition === "function" ? evidence.sourceDisposition : undefined;
+      if (!original.visible) {
+        // Only an unresolved original runs its queued checks here; the original reason name is kept (G4).
+        const disposition = sourceWithheld === null && original.reason === "uncertain" ? await source?.() : undefined;
+        return disposition ? transientHide(original.reason, disposition) : original;
+      }
+      return await masked(evidence, source) ?? original;
     }
 
     /** The caller has validated the stored card and checked that every linked revision is current.
@@ -621,11 +779,11 @@ export function createCardVisibility({
     async function checkFileable(evidence) {
       const { card, memoryStates, sourceWithheld } = evidence;
       const id = card.sourceMessage && routerIds.get(sourceKey(card.sourceMessage));
-      if (owner && id && sourceWithheld === false && memoryStates && [...memoryStates.values()].every(state =>
+      if (owner && id && sourceWithheld === false && !evidence.sourceDisposition && !evidence.maskedTextKeys && memoryStates && [...memoryStates.values()].every(state =>
         state.status === "visible" && !state.unresolvedCorrection && state.correctedRevisions.length === 0)) {
-        return card.id === id;
+        return { visible: card.id === id };
       }
-      return (await check(evidence)).visible;
+      return check(evidence);
     }
 
     /** @param {CardWrite} card */
@@ -635,25 +793,31 @@ export function createCardVisibility({
       return (await check(evidence)).visible;
     }
 
-    /** @param {CardWrite} card @param {typeof check} [verify] */
-    async function stored(card, verify = documentCardVisible) {
-      // Draft records can predate Raw or the linked memories. Delivery requires
-      // the stricter verdict even when the store can return a draft.
+    /** @param {CardWrite} card @param {typeof checkOriginal} [verify] @param {boolean} [delivery] */
+    async function stored(card, verify = documentCardVisible, delivery = false) {
+      // Get and list can return drafts that predate Raw or linked memories.
       const evidence = await input(card);
       if (evidence.sourceWithheld === true) return false;
       if (card.sourceMessage === null && !(await verify({
-        ...evidence, card: { ...evidence.card, sourceMemories: [] },
+        ...evidence, sourceDisposition: undefined, maskedTextKeys: undefined,
+        card: { ...evidence.card, sourceMemories: [] },
       })).visible) return false;
-      return card.sourceMemories.every(({ id, revision }) => {
+      const linked = card.sourceMemories.every(({ id, revision }) => {
         const state = evidence.memoryStates.get(id);
         if (!state || state.status === "unknown") return revision > 0;
         if (state.status !== "visible" && state.status !== "historical") return false;
         return state.revision >= revision && !state.unresolvedCorrection && !state.correctedRevisions.includes(revision) &&
           (card.sourceMessage !== null || (state.status === "visible" && state.revision === revision));
       });
+      if (!linked || !delivery) return linked;
+      // A draft can have missing Raw for one binding and a queued verdict for another.
+      const source = typeof evidence.sourceDisposition === "function" ? evidence.sourceDisposition :
+        sourceDispositionFor(await Promise.all(bindings(card).map(sourceEvidence)));
+      return !await masked(evidence, source);
     }
 
-    return { input, visible, stored, check, checkFileable, simpleProofs, withheld, memory, correction, erasedMemoryText, prime };
+    return { input, visible, stored, checkOriginal, check, checkFileable, withheld, amendmentWithheld, memory,
+      correction, erasedMemoryText, simpleProofs, prime };
   }
 
   return reader;

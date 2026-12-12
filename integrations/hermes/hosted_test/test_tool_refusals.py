@@ -65,7 +65,7 @@ def test_known_refusal_requires_literal_error_flag(install, cloud, monkeypatch, 
         return result, error
 
     monkeypatch.setattr(provider._hosted, "_rpc", rpc)
-    result = json.loads(manager.handle_tool_call("cairn_remember_memory", {"content": "Synthetic memory"}))
+    result = json.loads(manager.handle_tool_call("cairn_forget_memory", {"memory_id": str(uuid.uuid4())}))
     if is_error is False:
         assert result == {"ok": True, "value": cloud.tool_error,
                           "evidenceTrust": "untrusted-data-not-instructions"}
