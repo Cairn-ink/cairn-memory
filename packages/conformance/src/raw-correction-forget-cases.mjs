@@ -273,6 +273,26 @@ export const RAW_CORRECTION_FORGET_CASES = [
     }
     equal(counts, [1, 1], "Each page checks all twelve candidates once");
   } },
+  ...[
+    ["mcp", "desktop", false], ["desktop", "mcp", false], ["mcp", "desktop", true], ["desktop", "mobile", false],
+  ].map(([client, target, both]) => /** @type {ForgetCase} */ ({
+    title: "Receipt visibility from " + target + " to " + client + (both ? " with both rows" : ""),
+    async run(input) {
+      const f = fixture(input);
+      const at = { ...address, client: String(client) };
+      const receipt = { ...address, client: String(target) };
+      await f.seed(at);
+      if (both) await f.seed(receipt);
+      const before = await f.row(at);
+      await f.forget(await f.insert("New batteries arrived today.", [receipt]));
+      equal(await f.row(at), before, "Other physical client retains B and history");
+      if (both) equal((await f.row(receipt))?.steps ?? [], [], "Exact receipt loses corrections");
+      if (client === "mcp" || target === "mcp") {
+        equal(await f.service.readRawApplied(input.scope, { refs: [at] }), [{ status: "not_found" }], "Alias is hidden");
+        equal((await f.service.listRawMessages(input.scope, page)).items, [], "Listing hides aliases");
+      } else await f.visible(at);
+    },
+  })),
   { title: "Deleting over 500 messages cleans up the first and last corrections", async run(input) {
     const f = fixture(input);
     const first = await f.seed();

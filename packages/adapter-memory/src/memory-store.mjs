@@ -9,7 +9,7 @@ import { invalidateRationale } from "./rationale.mjs";
 import { addKeyedDigest, recordTextReplacement } from "./privacy.mjs";
 import { rawId } from "./raw.mjs";
 import { deleteRawCorrections } from "./raw-corrections.mjs";
-import { receiptAddressKey, receiptExcerptDenial, receiptIdentityKey, withdrawnReceiptAddressKey } from "./receipt-read-safety.mjs";
+import { receiptAddressKey, receiptExcerptDenial, receiptIdentityKey, withdrawReceiptAddress } from "./receipt-read-safety.mjs";
 import { advanceInspectEpoch, advanceRawInspectEpoch, copyPublicRow, dropMemoryPlacement } from "./unit-of-work.mjs";
 import {
   attachReceipts, copyContent, copyDuplicateBatch, copyMerge, copyReceipts, validateLimit, validateMemoryId,
@@ -376,8 +376,7 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
           if (!entries || !entry) return false;
           // A receipt withdrawn by a forgotten Memory differs from a deleted Raw row.
           for (const receipt of entry.receipts) {
-            state.receiptDenials.add(receiptAddressKey(namespace, receipt));
-            state.receiptDenials.add(withdrawnReceiptAddressKey(namespace, receipt));
+            withdrawReceiptAddress(state, namespace, receipt);
           }
           const target = { owner: tx.owner, namespace };
           const ids = new Set(entry.receipts.map(receipt => rawId(target, receipt, receipt.messageId)));

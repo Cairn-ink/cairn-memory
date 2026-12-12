@@ -32,14 +32,41 @@ function forgottenLogicalAddressKey(namespace, { sessionId, messageId }) {
 export function hasForgottenSource(denials, namespace, source) {
   if (!denials.size) return false;
   if (denials.has(receiptAddressKey(namespace, source))) return true;
+  return hasExplicitSaveAlias(denials, namespace, source);
+}
+
+/** @param {ReadonlySet<string>} denials @param {Scope["namespace"]} namespace
+ * @param {Parameters<typeof receiptAddressKey>[1]} source @param {string} [prefix] */
+function hasExplicitSaveAlias(denials, namespace, source, prefix = "") {
   if (!source.sessionId.startsWith("mcp-save:")) return false;
-  return denials.has(source.client === "mcp" ? forgottenLogicalAddressKey(namespace, source) :
-    receiptAddressKey(namespace, { ...source, client: "mcp" }));
+  const alias = source.client === "mcp" ? forgottenLogicalAddressKey(namespace, source) :
+    receiptAddressKey(namespace, { ...source, client: "mcp" });
+  return denials.has(prefix + alias);
+}
+
+const WITHDRAWN = "forgotten-memory:";
+
+/** @param {State} state @param {Scope["namespace"]} namespace
+ * @param {Parameters<typeof receiptAddressKey>[1]} receipt */
+export function withdrawReceiptAddress(state, namespace, receipt) {
+  const key = receiptAddressKey(namespace, receipt);
+  state.receiptDenials.add(key);
+  state.receiptDenials.add(WITHDRAWN + key);
+  if (receipt.client !== "mcp" && receipt.sessionId.startsWith("mcp-save:")) {
+    state.receiptDenials.add(WITHDRAWN + forgottenLogicalAddressKey(namespace, receipt));
+  }
+}
+
+/** @param {ReadonlySet<string>} denials @param {Scope["namespace"]} namespace
+ * @param {Parameters<typeof receiptAddressKey>[1]} source */
+export function hasRawReceiptDenial(denials, namespace, source) {
+  return denials.size > 0 && (denials.has(receiptAddressKey(namespace, source)) ||
+    hasExplicitSaveAlias(denials, namespace, source, WITHDRAWN));
 }
 
 /** @param {Scope["namespace"]} namespace @param {Parameters<typeof receiptAddressKey>[1]} receipt */
 export function withdrawnReceiptAddressKey(namespace, receipt) {
-  return "forgotten-memory:" + receiptAddressKey(namespace, receipt);
+  return WITHDRAWN + receiptAddressKey(namespace, receipt);
 }
 
 /** @param {State} state @param {Scope["namespace"]} namespace
