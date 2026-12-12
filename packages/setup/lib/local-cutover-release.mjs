@@ -18,14 +18,17 @@ const { pinColdFile } = await cutoverImport('paths');
 const { documentCardsReady, localProviderConsentFile,
   localModelKey, localProviderConsentText, localProviderConsentVersion } = await cutoverImport('provider');
 
+export function activationVector(descriptor, target, engineId = descriptor.migration?.targetEngineId, node = descriptor.node) {
+  return { engineId, node, databasePath: target, ownerId: descriptor.ownerId, projectId: descriptor.projectId };
+}
+
 export async function checkActivationClients({ root, descriptor, env, context, target, resume = false, rollback = false }) {
   const { runClaude, inspection, write, t } = context ?? {};
   if (typeof write !== 'function' || typeof t !== 'function') throw refuse('cutover_arguments');
   const clients = [];
   for (const [name, record] of Object.entries(descriptor.clients)) {
     if (!record) continue;
-    const candidate = { ...record.vector, engineId: descriptor.migration?.targetEngineId,
-      node: descriptor.node, databasePath: target };
+    const candidate = activationVector(descriptor, target);
     const previous = rollback ? candidate : record.vector;
     const desired = rollback ? record.vector : candidate;
     let entry, register;

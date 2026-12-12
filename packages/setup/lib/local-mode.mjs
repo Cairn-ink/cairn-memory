@@ -316,6 +316,9 @@ async function routeLocalCommand(options, selection, context) {
   if (descriptor?.migration?.cutover && !detection.descriptorError) {
     if (action === 'raw') return { handled: true, code: await rawLocal(options, selection, detection, context) };
     if (action === 'setup' && options.cloud) return refusal('mode_conflict_local', detection, context);
+    if (action === 'setup' && descriptor.state === 'uninstalling' && !Object.values(descriptor.clients).some(Boolean)) {
+      return refusal('local_operation_pending', detection, context);
+    }
     const { activeCutoverTarget, checkSetupProvider, pendingCutover, showInstalledCutover } = await import('./local-cutover-command.mjs');
     const target = await activeCutoverTarget(detection.root, descriptor).catch(() => undefined);
     if (action === 'setup' && ['uninstalled', 'pending'].includes(descriptor.state)) {
@@ -511,21 +514,44 @@ async function localDryRun(options, selection, detection, context) {
   if (descriptor?.operation) writeLocalResume(write, t, 'local_resume_hint');
   return 0;
 }
-async function setupLocal(options, selection, detection, context, { requireAbsentStore = false, finishUpgrade = false } = {}) {
-  const { write, t, prompt, interactive, env, runClaude, installerVersion, progress = {} } = context;
-  write(t('local_legacy_privacy'));
-  let selected = detection.descriptor?.operation?.clients;
-  if (!selected) {
-    selected = [];
-    for (const client of clientNames) {
-      const state = detection.states[client];
-      if (!state.available || (selection.client && selection.client !== client)) continue;
-      if (recorded(detection.descriptor, client)) { selected.push(client); continue; }
-      if (!interactive) { if (options.local) selected.push(client); else { write(client === 'claude' ? 'Claude Code' : 'Codex'); write(t('local_status_registration', { state: t('local_registration_missing') })); writeLocalResume(write, t, 'local_resume_hint'); } continue; }
+async function setupClients(local, { client: requested }, { descriptor, states }, { write, t, prompt, interactive }) {
+  const selected = [];
+  for (const client of clientNames) {
+    if (!states[client].available || (requested && requested !== client)) continue;
+    if (recorded(descriptor, client)) { selected.push(client); continue; }
+    if (interactive) {
       const answer = await prompt(t('connect_' + client));
       if (yes(answer) || (client === 'claude' && !answer.trim())) selected.push(client);
+    } else if (local) selected.push(client);
+    else {
+      write(client === 'claude' ? 'Claude Code' : 'Codex');
+      write(t('local_status_registration', { state: t('local_registration_missing') }));
+      writeLocalResume(write, t, 'local_resume_hint');
     }
-  } else if (selection.client && selected.some(client => client !== selection.client)) throw new SetupError('local_option_invalid', 2);
+  }
+  return selected;
+}
+
+export async function activeSetupClients(options, selection, detection, context) {
+  const { descriptor, states } = detection;
+  const { client } = selection;
+  // Inferred local mode only repairs existing registrations on an installed store.
+  const selected = !options.local && descriptor.state === 'installed'
+    ? clientNames.filter(name => descriptor.clients[name] && (!client || client === name))
+    : await setupClients(true, selection, detection, context);
+  if (!selected.length) {
+    if (client && !states[client].available) refusal('mode_unknown', detection, context, { client, probe: 'CLI' });
+    else refusal(Object.values(states).some(state => state.available) ? 'clients_declined' : 'clients_missing', detection, context);
+  }
+  return selected;
+}
+
+async function setupLocal(options, selection, detection, context, { requireAbsentStore = false, finishUpgrade = false } = {}) {
+  const { write, t, env, runClaude, installerVersion, progress = {} } = context;
+  write(t('local_legacy_privacy'));
+  const pending = detection.descriptor?.operation?.clients;
+  if (pending && selection.client && pending.some(client => client !== selection.client)) throw new SetupError('local_option_invalid', 2);
+  const selected = pending ?? await setupClients(options.local, selection, detection, context);
   if (!selected.length) { write(t(detection.descriptor ? 'local_done' : 'clients_declined')); return 0; }
   if (selected.includes('codex') && !['done', 'manual'].includes(detection.descriptor?.operation?.checkpoints.codex?.state)) await checkCodexLock(dirname(detection.destinations.codex));
   let codexCapable;
