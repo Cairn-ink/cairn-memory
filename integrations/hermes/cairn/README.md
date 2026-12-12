@@ -14,6 +14,14 @@ hermes plugins install https://github.com/Cairn-ink/cairn-memory/tree/main/integ
 hermes --profile <name> memory setup
 ```
 
+**Before anyone else can message this agent, revoke the Cairn token.** Hermes treats every
+person on a platform allowlist as the operator. Someone you add can make the agent print your
+Cairn token from the profile's `.env`, and read the Cairn notes that came up in your earlier
+sessions. With the token they can read, save and forget your Cairn memory from anywhere.
+To revoke it, open **cairn.ink → Settings → Tokens**, open the actions menu on the token's row,
+choose **Revoke** and confirm. Once revoked, the token no longer authorizes new Cairn requests.
+Revoking does not remove Cairn notes that are already in the agent's session history.
+
 Alternatively, copy this directory into the profile's `plugins/cairn/`, then run
 setup. Choose `cairn`, then `hosted` (the default). Use `https://cairn.ink` or
 your server's HTTPS origin, with no path, query, userinfo or fragment.

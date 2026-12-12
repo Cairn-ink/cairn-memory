@@ -7,6 +7,16 @@ openclaw plugins install clawhub:@cairn-ink/openclaw-memory
 openclaw cairn setup
 ```
 
+**Before anyone else can message this agent, revoke the Cairn token.** In OpenClaw, anyone who
+can send the agent a message can make it use its tools. A person you approve for direct
+messages, or a member of a group you open to the agent, can make it read your Cairn token from
+the Gateway host and read the Cairn notes that came up in your conversations. Other ways of
+giving someone access to the agent, including a paired device that can send messages, can carry
+the same risk. With the token they can read, save and forget your Cairn memory from anywhere.
+To revoke it, open **cairn.ink → Settings → Tokens**, open the actions menu on the token's row,
+choose **Revoke** and confirm. Once revoked, the token no longer authorizes new Cairn requests.
+Revoking does not remove Cairn notes that are already in the agent's conversation history.
+
 To install from a checkout of this repository instead, run `openclaw plugins install -l ./integrations/openclaw`. OpenClaw then asks you to confirm a source outside ClawHub review, and to accept the plugin's capabilities. Without a terminal it stops at each question unless you pass `--force --accept-capabilities`.
 
 Setup defaults to `https://cairn.ink`. It accepts HTTPS origins, or HTTP on loopback for development. Enter the token at the hidden prompt. A noninteractive terminal fails without collecting a token. Setup checks `GET /api/cli-auth/v1/credential` before writing anything. Full-access credentials (`scopes: null`), extra or missing scopes, revoked credentials, invalid identifiers and expired credentials are refused. At **cairn.ink → Settings → Tokens → New token**, tick **Memory only**. That token has exactly `memory:capture` and `memory:recall`.
