@@ -18,10 +18,22 @@ test("Postgres Raw correction forget conformance", { ...migrationDbTest, timeout
   const documentCards = createPostgresDocumentCardStore(options);
   const writes = { ...options, purgeCards: documentCards.purgeCards };
   const { raw, sessionLineage } = createPostgresRawPorts(writes);
+  let histories = 0;
+  const batches = [];
+  const observed = {
+    async connect() {
+      const client = await source.connect();
+      return { ...client, query(sql, values) {
+        if (/FROM core_raw_corrections c/u.test(sql)) histories++;
+        if (sql.startsWith("WITH corrections AS")) batches.push(values[1]);
+        return client.query(sql, values);
+      } };
+    },
+  };
   const storage = {
     name: "postgres", capabilities: capabilities({ rawArchive: true, rawCorrections: true, rawSpans: true,
       sessionLineage: true, documentCards: true }),
-    uow: createPostgresUnitOfWork(source), capture: createPostgresCapturePorts(options),
+    uow: createPostgresUnitOfWork(observed), capture: createPostgresCapturePorts(options),
     memories: createPostgresMemoryStore(writes), imports: createPostgresImportStore(), sessionLineage,
     suppressions: createPostgresSuppressionStore(options), pause: createPostgresPauseStore(),
     keys: { async userKey() { return null; } }, documentCards,
@@ -37,6 +49,12 @@ test("Postgres Raw correction forget conformance", { ...migrationDbTest, timeout
       await pool.query("INSERT INTO core_owner_state (user_id, legacy_facts_ready) VALUES ($1, true), ($2, true)",
         [scope.owner, other.owner]);
       await run({ storage, scope, other, sessionHash: at => hashSessionKey(at.client, at.sessionId),
+        historyQueries: () => histories,
+        async observeCleanup(erase) {
+          const start = batches.length;
+          await erase();
+          return batches.slice(start);
+        },
         async eraseSession(tx, at) {
           return raw.eraseSessions(tx, scope, await sessionLineage.provenClosure(tx, scope, [at]));
         },

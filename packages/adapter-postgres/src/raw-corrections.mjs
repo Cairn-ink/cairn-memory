@@ -1,3 +1,4 @@
+import { RAW_MESSAGE_MAX_UNITS } from "../../core/src/routing/card.mjs";
 import { CoreError } from "../../core/src/errors.mjs";
 import { compareUtf8 } from "../../core/src/utf8.mjs";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
@@ -197,6 +198,9 @@ export function createPostgresRawCorrectionStore({ lineageSecret } = {}) {
         if (new Set(members.map(({ rawId }) => rawId)).size !== members.length) throw new CoreError("invalid_input");
         const plans = await Promise.all(members.map((member, index) =>
           planCorrection(member, current[index].content, current[index].steps)));
+        if (plans.some(({ applied }) => applied && applied.text.length > RAW_MESSAGE_MAX_UNITS)) {
+          throw new CoreError("invalid_input");
+        }
         if (new Set(plans.map(({ step }) => step.correctionId)).size !== plans.length) throw new CoreError("invalid_input");
 
         for (const { rawId, address: { client, sessionId, messageId }, rawDigest, messageMac, contentMac, step,

@@ -538,10 +538,9 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
   function* rawTextVersions(state, row) {
     yield row;
     const applied = state.rawCorrections.applied.get(row.ref.id);
-    if (!applied) return;
-    yield { ...row, content: applied.text };
+    if (applied) yield { ...row, content: applied.text };
     const steps = state.rawCorrections.byRaw.get(row.ref.id) ?? [];
-    for (let k = 1; k < steps.length; k++) {
+    for (let k = 1; k <= steps.length; k++) {
       yield { ...row, content: appliedTextAtVersion(row.content, steps, k) };
     }
   }
@@ -604,7 +603,8 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
         return !maskedHides || !await hideMaskedRaw(() => maskedHides(version.content), selection.queueMaskCheck);
       };
       if (!await visible(row)) continue;
-      if (rawCorrections && state.rawCorrections.applied.has(row.ref.id) && facts.some(({ fact }) => fact.kind === "text")) {
+      if (rawCorrections && (state.rawCorrections.byRaw.has(row.ref.id) || state.rawCorrections.applied.has(row.ref.id)) &&
+          facts.some(({ fact }) => fact.kind === "text")) {
         const [history] = await readMemoryCorrectionHistory(state, scope, [row]);
         if (!await visibleRawCorrection(row, history, visible)) continue;
       }
@@ -1116,7 +1116,8 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
           if (!candidates.length) return { rawDeleted: 0, ledgerBlanked: 0, ...(sources && { deletedSources: sources }) };
           const state = getState();
           const deleted = [];
-          const deletedSources = new Set();
+          /** @type {Map<string, string>} */
+          const deletedSources = new Map();
           const hasEdges = state.rationale.has(target.namespace);
           let denied = false;
           let rawDeleted = 0;
@@ -1136,7 +1137,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
               state.receiptDenials.add(await receiptAddressKey(target.namespace, row));
               if (hasEdges) deleted.push(row);
               const { client, sessionId, messageId } = row;
-              deletedSources.add(id);
+              deletedSources.set(id, row.content);
               onDelete?.({ client, sessionId, messageId });
               sources?.push(sourceTuple(row));
               rawDeleted++;
@@ -1150,7 +1151,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
             }
             return candidates.some((stored) => factHidesRow(stored, candidate, policy) === true);
           }
-          deleteRawCorrections(state.rawCorrections, [...deletedSources]);
+          deleteRawCorrections(state.rawCorrections, [...deletedSources.keys()]);
           await invalidateRationaleSources(state, target.namespace, deleted);
           /** @type {Map<string, {erased: string[], retained: string[]}>} */
           const ledgerCopies = new Map();
@@ -1158,7 +1159,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
             ({ client, sessionId }, { id: messageId, content, occurredAtMs }) => {
               const source = { client, sessionId, messageId, content, occurredAtMs };
               const id = rawId(target, source, messageId);
-              return matches(source, candidates, !state.rawRows.has(id) && !deletedSources.has(id));
+              return deletedSources.get(id) === content || matches(source, candidates, !state.rawRows.has(id) && !deletedSources.has(id));
             }, (source, content) => {
               const id = rawId(target, source, source.messageId);
               if (state.rawRows.has(id) || deletedSources.has(id)) return;

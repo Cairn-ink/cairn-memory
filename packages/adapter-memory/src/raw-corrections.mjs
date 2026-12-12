@@ -1,3 +1,4 @@
+import { RAW_MESSAGE_MAX_UNITS } from "../../core/src/routing/card.mjs";
 import { compareUtf8, CoreError } from "@cairn-ink/core";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import {
@@ -142,6 +143,9 @@ export function createMemoryRawCorrectionStore(port, captureProofs) {
 
           const groupId = correctionUuid(givenGroupId);
           const plans = await Promise.all(current.map(({ member, original, history }) => planCorrection(member, original, history)));
+          if (plans.some(({ applied }) => applied && applied.text.length > RAW_MESSAGE_MAX_UNITS)) {
+            throw new CoreError("invalid_input");
+          }
           const rawIds = new Set();
           const correctionIds = new Set();
           for (const { rawId, step } of plans) {

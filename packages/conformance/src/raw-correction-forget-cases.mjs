@@ -1,7 +1,7 @@
 import { coreDigest } from "@cairn-ink/core";
 import { buildDocumentCard } from "@cairn-ink/core/routing";
 import { contextReadTestService } from "./context-read-cases.mjs";
-import { check, equal } from "./support.mjs";
+import { check, equal, rejects } from "./support.mjs";
 
 /** @import { SuppressionFact } from "@cairn-ink/core" */
 /** @import { RawCorrectionAddress, RawCorrectionMember, Scope, StorageAdapter, StoredDocumentCardRecord, Tx } from "@cairn-ink/core/ports" */
@@ -10,6 +10,7 @@ import { check, equal } from "./support.mjs";
  * storage: Adapter & Required<Pick<Adapter, "raw" | "rawCorrections" | "documentCards">>, scope: Scope, other: Scope,
  * sessionHash(address: RawCorrectionAddress): string, checkPurgedCard(id: string): Promise<void>,
  * eraseSession(tx: Tx, address: RawCorrectionAddress): Promise<{rawDeleted: number}>,
+ * observeCleanup(erase: () => Promise<void>): Promise<string[][]>, historyQueries?(): number,
  * context?(query: string): Promise<string[]>
  * }} Fixture */
 /** @typedef {{title: string, adapter?: "postgres" | "memory", run(input: Fixture): Promise<void>}} ForgetCase */
@@ -67,11 +68,11 @@ function fixture(input, scope = input.scope) {
   async function correct(member, after, before = "alder", amends = null, groupId = crypto.randomUUID()) {
     const correctionId = crypto.randomUUID();
     const start = original.indexOf("alder");
-    const expectedVersion = amends ? 1 : 0;
+    const expectedVersion = amends ? (await row(member.address))?.version ?? 0 : 0;
     const saveId = saveIdFor(member.address);
     await write(async tx => {
       const result = await store.write(tx, scope, { groupId, members: [{ ...member, expectedVersion,
-        step: { correctionId, start, end: start + before.length, after, createdAtMs: 2000 - expectedVersion, amends, state: "active" } }] });
+        step: { correctionId, start, end: start + before.length, after, createdAtMs: 2000 - expectedVersion, amends, state: after === before ? "withdrawn" : "active" } }] });
       equal(result.status, "written", "Correction was stored");
       if (!amends) await store.recordReceipt(tx, scope, { correctionId, saveId, receipt: { correctionId } });
     });
@@ -183,6 +184,95 @@ function fixture(input, scope = input.scope) {
 
 /** @type {ForgetCase[]} */
 export const RAW_CORRECTION_FORGET_CASES = [
+  ...[false, true].flatMap(masked => [false, true].map(withdraw => /** @type {ForgetCase} */ ({
+    title: (masked ? "Hide a masked match on " : "Purge a match on ") + (withdraw ? "withdrawn history" : "the second historical prefix"),
+    async run(input) {
+      const f = fixture(input);
+      const word = masked ? "fixture@example.net" : withdraw ? "jasper" : "quartz";
+      const member = await f.seed(address, withdraw ? word : "jasper");
+      if (withdraw) await f.correct(member, "alder", "alder", member.first);
+      else {
+        const second = await f.correct(member, word, "alder", member.first);
+        await f.correct(member, "cobalt", "alder", second);
+      }
+      const stored = await f.row(address);
+      equal(stored?.applied?.text ?? null, withdraw ? null : corrected, "Expected final projection");
+      const text = original.replace("alder", masked ? "[REDACTED]" : word);
+      const purge = await f.suppress({ ...input.scope, kind: "text", origin: "forget", actionId: crypto.randomUUID(),
+        mode: "exact", text: { digests: [await coreDigest(text)], ...(masked && { maskedSpans: 1 }) } });
+      equal((await purge()).rawDeleted, masked ? 0 : 1, "Only unmasked matches delete");
+      if (masked) equal(await f.row(address), stored, "History remains intact");
+      else await f.gone(member);
+      await f.hidden(member);
+    },
+  }))),
+  ...[false, true].flatMap(prior => /** @type {ForgetCase[]} */ ([
+    { title: "A matching " + (prior ? "prior version" : "projection") + " blanks the admitted original", async run(input) {
+      const f = fixture(input);
+      const { capture } = input.storage;
+      const { admit, load } = capture;
+      check(admit && load, "Capture ledger is available");
+      const { key, message } = f.capture(address, original);
+      const other = { ...message, id: "other" };
+      const conflict = { ...key, eventId: "conflict" };
+      const different = { ...message, content: "A different specimen." };
+      await f.write(async tx => {
+        equal((await admit.call(capture, tx, key, [message, other])).status, "admitted", "Admitted original");
+        equal((await admit.call(capture, tx, conflict, [different])).status, "admitted", "Admitted conflict");
+      });
+      const member = await f.seed(address, "jasper");
+      if (prior) await f.correct(member, "cobalt", "alder", member.first);
+      await f.forget(await f.insert(intermediate));
+      await f.gone(member);
+      equal((await f.read(tx => load.call(capture, tx, key)))?.messages, [{ ...message, content: "" }, other],
+        "Only the corresponding admitted copy is blank");
+      equal((await f.read(tx => load.call(capture, tx, conflict)))?.messages, [different], "Conflicting text survives");
+    } },
+    { title: "An edit fact alone fences " + (prior ? "history" : "B") + " in the original listing", async run(input) {
+      const f = fixture(input);
+      const member = await f.seed(address, "jasper");
+      if (prior) await f.correct(member, "cobalt", "alder", member.first);
+      await f.suppress({ ...input.scope, kind: "text", origin: "edit", actionId: crypto.randomUUID(),
+        mode: "exact", text: { digests: [await coreDigest(intermediate)] } });
+      equal((await f.service.listRawMessages(input.scope, page)).items, [], "Listing withholds A without a forget denial");
+    } },
+  ])),
+  { title: "Oversized rebuilt Raw is invalid before storage", async run(input) {
+    const f = fixture(input);
+    await f.archive(address, original.padEnd(19_990, "x"));
+    const { root } = await f.component(address);
+    await rejects(() => f.correct(root, "x".repeat(20)), "invalid_input");
+    await f.gone(root, true);
+  } },
+  { title: "Receipt cleanup preserves a corrected neighbor in the same session", async run(input) {
+    const f = fixture(input);
+    await f.seed();
+    const neighbor = { ...address, messageId: "uncited" };
+    await f.seed(neighbor, "walnut");
+    const before = await f.row(neighbor);
+    await f.forget(await f.insert("New batteries arrived today.", [address]));
+    equal(await f.row(neighbor), before, "Uncited history survives");
+    await f.visible(neighbor, original.replace("alder", "walnut"));
+    equal(await f.read(tx => input.storage.rawCorrections.countBySessions(tx, input.scope, [address])), [1],
+      "One active correction remains");
+  } },
+  { title: "Paged search checks one history batch at either page size", adapter: "postgres", async run(input) {
+    const f = fixture(input);
+    const { scope, storage, historyQueries } = input;
+    check(historyQueries, "History counter available");
+    for (let i = 0; i < 12; i++) await f.archive({ ...address, messageId: "hit-" + i }, original);
+    await f.suppress({ ...scope, kind: "text", origin: "forget", actionId: crypto.randomUUID(),
+      mode: "exact", text: { digests: [await coreDigest("New batteries arrived today.")] } });
+    const counts = [];
+    for (const limit of [1, 12]) {
+      const start = historyQueries();
+      const result = await f.read(tx => storage.raw.raw(tx, { owner: scope.owner, namespaces: [scope.namespace] },
+        "alder", "search", { limit, offset: 0 }));
+      equal(result.segments.length, limit, "Returned requested page");
+      counts.push(historyQueries() - start);
+    }
+    equal(counts, [1, 1], "Each page checks all twelve candidates once");
+  } },
   { title: "Deleting over 500 messages cleans up the first and last corrections", async run(input) {
     const f = fixture(input);
     const first = await f.seed();
@@ -191,7 +281,20 @@ export const RAW_CORRECTION_FORGET_CASES = [
     const { raw } = input.storage;
     equal((await f.write(tx => raw.archive(tx, key, middle))).archived, middle.length, "Archived the middle of the batch");
     const last = await f.seed({ ...address, messageId: "last" });
-    equal((await f.write(tx => raw.deleteConversation(tx, input.scope, address))).rawDeleted, 501, "Deleted the entire batch");
+    const ids = [first.rawId, last.rawId];
+    for (let i = 0; i < middle.length; i += 200) {
+      const batch = middle.slice(i, i + 200).map(({ id }) => ({ ...address, messageId: id }));
+      const rows = await f.read(tx => input.storage.rawCorrections.forAddresses(tx, input.scope, batch));
+      for (const row of rows) {
+        check(row, "Archived middle row");
+        ids.push(row.rawId);
+      }
+    }
+    const batches = await input.observeCleanup(async () => {
+      equal((await f.write(tx => raw.deleteConversation(tx, input.scope, address))).rawDeleted, 501, "Deleted the entire batch");
+    });
+    equal(batches.map(batch => batch.length), [500, 1], "Cleanup respects the batch ceiling");
+    equal(batches.flat().sort(), ids.sort(), "Each deleted ID appears exactly once");
     await f.gone(first);
     await f.gone(last);
   } },
@@ -257,6 +360,7 @@ export const RAW_CORRECTION_FORGET_CASES = [
     const { storage, scope } = input;
     const f = fixture(input);
     const shared = await f.seed();
+    const card = await f.card(address);
     if (input.context) check((await input.context("cobalt")).includes(address.sessionId), "Context Read finds B before erasure");
     const second = await f.seed(copy("secondary"));
     const neighbor = copy("neighbor");
@@ -266,6 +370,7 @@ export const RAW_CORRECTION_FORGET_CASES = [
     await f.visible(address);
     equal((await f.service.find(scope, "cobalt", { kinds: ["raw"], limit: 10 })).raw.length, 2, "Both receipts match B");
     await f.forget(id);
+    await input.checkPurgedCard(card);
     check(await f.read(tx => storage.memories.get(tx, scope, sibling)), "Sibling memory remains live");
     for (const member of [shared, second]) {
       await f.hidden(member);

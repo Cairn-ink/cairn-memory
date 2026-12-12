@@ -1,4 +1,5 @@
 import { allDigests, coreDigest, CoreError, NEAR_DUPLICATE_DISTANCE, compareUtf8, receiptExcerpt } from "@cairn-ink/core";
+import { purgeDeletedDocumentSources } from "./document-cards.mjs";
 import { exactReceiptTurn } from "./context-raw-read.mjs";
 import { cosineDistance } from "./cosine.mjs";
 import { decodeCursor, encodeCursor, newestFirst } from "./cursor.mjs";
@@ -378,8 +379,11 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
             state.receiptDenials.add(receiptAddressKey(namespace, receipt));
             state.receiptDenials.add(withdrawnReceiptAddressKey(namespace, receipt));
           }
-          deleteRawCorrections(state.rawCorrections, entry.receipts.map(receipt =>
-            rawId({ owner: tx.owner, namespace }, receipt, receipt.messageId)));
+          const target = { owner: tx.owner, namespace };
+          const ids = new Set(entry.receipts.map(receipt => rawId(target, receipt, receipt.messageId)));
+          deleteRawCorrections(state.rawCorrections, [...ids]);
+          if (ids.size) purgeDeletedDocumentSources(state, namespace, source =>
+            ids.has(rawId(target, source, source.messageId)));
           if (capabilities.inspect || capabilities.contextRead) {
             // Retain only opaque suppression coordinates before erasing the source links.
             for (const receipt of entry.receipts) {

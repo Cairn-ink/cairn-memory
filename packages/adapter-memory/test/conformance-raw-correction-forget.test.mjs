@@ -1,10 +1,24 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { registerHooks } from "node:module";
 import test from "node:test";
 import { assemblyClock, fixtureCount, formatAssembly } from "@cairn-ink/conformance/context-assembly";
 import { RAW_CORRECTION_FORGET_CASES } from "@cairn-ink/conformance/raw-correction-forget";
 import { createMemoryService } from "../../core/src/service/index.mjs";
-import { createMemoryAdapter } from "../src/index.mjs";
+
+const corrections = new URL("../src/raw-corrections.mjs", import.meta.url);
+const hooks = registerHooks({
+  load(url, context, nextLoad) {
+    const result = nextLoad(url, context);
+    if (url !== corrections.href) return result;
+    const source = result.source.toString().replace(/function deleteBatch\([^)]*\) \{/u,
+      "$& cleanupBatches.push([...ids]);");
+    return { ...result, source: source + "\nexport const cleanupBatches = [];" };
+  },
+});
+const { cleanupBatches } = await import(corrections.href);
+hooks.deregister();
+const { createMemoryAdapter } = await import("../src/index.mjs");
 
 for (const { title, adapter, run } of RAW_CORRECTION_FORGET_CASES) {
   if (adapter && adapter !== "memory") continue;
@@ -19,6 +33,11 @@ for (const { title, adapter, run } of RAW_CORRECTION_FORGET_CASES) {
     await run({ storage, scope, other: { owner: "other", namespace: null },
       sessionHash: at => hashSessionKey(at.client, at.sessionId),
       eraseSession: (tx, at) => storage.raw.eraseSessions(tx, scope, [at]),
+      async observeCleanup(erase) {
+        const start = cleanupBatches.length;
+        await erase();
+        return cleanupBatches.slice(start);
+      },
       async context(query) {
         const { assembly } = await readContext({ owner: scope.owner, namespaces: [null], accessGenerations: [1] },
           { query, types: ["memory"], intent: "current", semantic: false, representation: "representation-v2" });

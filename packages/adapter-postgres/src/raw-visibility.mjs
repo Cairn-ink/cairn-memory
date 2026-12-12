@@ -1,3 +1,4 @@
+import { RAW_MESSAGE_MAX_UNITS } from "../../core/src/routing/card.mjs";
 import {
   allDigests, CoreError, coreDigest, isCoreError, legacyExactMac, passageShingles, prepareRowMatchFact,
   PRIVACY_REDACTION_VERSIONS, redactV1,
@@ -35,7 +36,6 @@ import { signFilteredShingles } from "./raw-text-fingerprints.mjs";
  *   regroupCache?: import("./regroup-mask-cache.mjs").RegroupMaskCache,
  * }} RawFactVerdictOptions */
 
-const MAX_MESSAGE_UNITS = 20_000;
 const TEXT_VERDICT_ENTRIES = 4_096;
 const TEXT_VERDICT_UTF16 = 1_048_576;
 const sentenceBreaks = /([.!?。！？．]+)(["'”’」』）)\]]*)|\r\n?|[\n\u2028\u2029]/gu;
@@ -148,7 +148,7 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
         if (match !== false) return match === true ? "withheld" : "unavailable";
       }
       if (!textFacts.length) return checkMask ? await resolveMask(() => checkMask(content, [], address), queue) : "visible";
-      if (content.length > MAX_MESSAGE_UNITS) return "unavailable";
+      if (content.length > RAW_MESSAGE_MAX_UNITS) return "unavailable";
       // The text checks depend only on the content for a Raw row, so equal copies share one verdict.
       const queuedMask = queue && checkMask;
       const memoKey = recover ? undefined : (queuedMask ? "queued:" : "") + (positiveOnly ? "positive:" : "any:") + content;
@@ -320,7 +320,7 @@ function rawVisibilityReader({ lineageSecret, hashSessionKey, fingerprintKeys, o
           for (const [i, segment] of batch.entries()) {
             const history = histories[i];
             if (!history) continue;
-            if (!history.applied || await visibleRawCorrection(segment, history,
+            if (await visibleRawCorrection(segment, history,
               async row => await verdict(row, false, false, queue) === "visible")) result.push(segment);
           }
         }
