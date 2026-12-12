@@ -86,6 +86,7 @@ def test_actual_agent_cross_session_lifecycle(isolated_profile, request, mode):
             assert expected <= set(discover_mcp_tools())
         agent = AIAgent(api_key="synthetic-no-network", base_url="http://127.0.0.1:1/v1",
                         model="synthetic-model", platform="cli", session_id=session,
+                        gateway_session_key=f"agent:test:local:dm:{session}",
                         enabled_toolsets=["memory" if mode == "native" else "mcp-cairn"],
                         skip_context_files=True, skip_memory=mode != "native",
                         skip_background_review=True, quiet_mode=True, max_iterations=4)

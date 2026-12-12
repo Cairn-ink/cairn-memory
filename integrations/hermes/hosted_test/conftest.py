@@ -238,7 +238,7 @@ def install(tmp_path, monkeypatch, cloud):
     monkeypatch.setenv("CAIRN_MEMORY_TOKEN", "")
     monkeypatch.setenv("CAIRN_MEMORY_OPENAI_API_KEY", "")
 
-    def make(name="profile", *, configured=True, initialize=True, cap="250"):
+    def make(name="profile", *, configured=True, initialize=True, cap="250", session_id="conversation"):
         home = tmp_path / name
         shutil.copytree(Path(__file__).parents[1] / "cairn", home / "plugins" / "cairn",
                         ignore=shutil.ignore_patterns("__pycache__"))
@@ -259,8 +259,8 @@ def install(tmp_path, monkeypatch, cloud):
         managers.append(manager)
         manager.add_provider(provider)
         if initialize:
-            manager.initialize_all(session_id="conversation", hermes_home=str(home),
-                                   platform="cli", agent_context="primary")
+            manager.initialize_all(session_id=session_id, hermes_home=str(home),
+                                   platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
         return home, provider, manager, hosted
 
     yield make

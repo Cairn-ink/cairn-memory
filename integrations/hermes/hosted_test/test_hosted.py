@@ -10,7 +10,7 @@ import pytest
 
 
 def call(manager, action, **arguments):
-    return json.loads(manager.handle_tool_call("cairn_" + action + "_memory", arguments))
+    return json.loads(manager.handle_tool_call("cairn_" + action + "_memory", arguments, caller_gsk="agent:test:local:dm:1"))
 
 
 def code(result):
@@ -100,7 +100,7 @@ def test_availability_fails_closed_without_network(install, cloud, monkeypatch, 
     monkeypatch.setenv("CAIRN_MEMORY_TOKEN", token)
     assert not provider.is_available()
     with pytest.raises(ValueError):
-        provider.initialize("conversation", hermes_home=str(home), platform="cli", agent_context="primary")
+        provider.initialize("conversation", hermes_home=str(home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
     assert not cloud.requests
 
 
@@ -145,14 +145,14 @@ def test_fast_partial_recall_and_formatting(install, cloud):
     headers = cloud.requests[0][2]
     assert "X-Cairn-Memory-Partial-Support" not in headers
     assert len(provider.system_prompt_block().splitlines()) <= 3
-    assert provider.prefetch(" \n\t") == ""
+    assert provider.prefetch(" \n\t", session_id="conversation") == ""
     assert provider.recall_status() is None
 
 
 @pytest.mark.parametrize("session,valid", [("abc._:-012", True), ("x" * 200, True), ("x" * 201, False),
     ("", False), ("abc\n", False), ("abc\r", False), ("a b", False), (None, False), (3, False)])
 def test_recall_session_id_only_when_valid(install, cloud, session, valid):
-    _, provider, _, _ = install()
+    _, provider, _, _ = install(session_id=session)
     assert provider.prefetch("synthetic query", session_id=session)
     body = cloud.requests_for("/api/memory/recall")[0][1]
     assert ("session_id" in body) is valid
@@ -172,11 +172,11 @@ def test_query_and_memory_bounds(install, cloud):
     for line in block.splitlines()[1:]:
         assert len(line.split(" [", 1)[0][2:]) == 500
     cloud.recall_value = {"memories": [{"id": str(uuid.uuid4()), "kind": "fact\ncontext", "content": "a\nb"}]}
-    assert len(provider.prefetch("synthetic query").splitlines()) == 2
+    assert len(provider.prefetch("synthetic query", session_id="conversation").splitlines()) == 2
 
 
 def test_slow_late_once_and_one_inflight_per_conversation(install, cloud):
-    _, provider, _, _ = install()
+    _, provider, _, _ = install(session_id="same")
     cloud.recall_release.clear()
     started = time.monotonic()
     assert provider.prefetch("synthetic first", session_id="same") == ""
@@ -203,7 +203,7 @@ def test_slow_late_once_and_one_inflight_per_conversation(install, cloud):
 
 
 def test_late_results_do_not_cross_conversations(install, cloud):
-    _, provider, _, _ = install()
+    _, provider, _, _ = install(session_id="first")
     cloud.recall_release.clear()
     assert provider.prefetch("synthetic first", session_id="first") == ""
     cloud.recall_release.set()
@@ -211,6 +211,7 @@ def test_late_results_do_not_cross_conversations(install, cloud):
     wait_prefetch_completion(provider)
     assert "first" in provider._hosted._late
     cloud.recall_release.clear()
+    provider.on_session_switch("other", reason="compression", parent_session_id="first")
     assert provider.prefetch("synthetic other", session_id="other") == ""
     assert len(cloud.requests_for("/api/memory/recall")) == 2
     cloud.recall_release.set()
@@ -222,7 +223,7 @@ def test_late_results_do_not_cross_conversations(install, cloud):
 def test_prefetch_http_failures(install, cloud, status):
     _, provider, _, _ = install()
     cloud.recall_status = status
-    assert provider.prefetch("synthetic query") == ""
+    assert provider.prefetch("synthetic query", session_id="conversation") == ""
     assert provider.recall_status() is None
 
 
@@ -233,17 +234,17 @@ def test_prefetch_http_failures(install, cloud, status):
 def test_prefetch_bad_response(install, cloud, value):
     _, provider, _, _ = install()
     cloud.recall_value = value
-    assert provider.prefetch("synthetic query") == ""
+    assert provider.prefetch("synthetic query", session_id="conversation") == ""
 
 
 def test_prefetch_json_and_network_failures(install, cloud, monkeypatch):
     _, provider, _, _ = install()
     cloud.invalid_json = True
-    assert provider.prefetch("synthetic query") == ""
+    assert provider.prefetch("synthetic query", session_id="conversation") == ""
     def fail(*args, **kwargs):
         raise OSError("synthetic private diagnostic")
     monkeypatch.setattr(provider._hosted._client, "request", fail)
-    assert provider.prefetch("synthetic private query") == ""
+    assert provider.prefetch("synthetic private query", session_id="conversation") == ""
 
 
 def test_tools_round_trip_via_memory_manager_and_protocol_pin(install, cloud):
@@ -290,8 +291,8 @@ def test_invalid_tool_args_no_request(install, cloud, action, arguments):
 
 def test_unknown_tool_and_non_object_args(install, cloud):
     _, provider, _, _ = install()
-    assert code(json.loads(provider.handle_tool_call("cairn_inspect_memory", {}))) == "invalid_input"
-    assert code(json.loads(provider.handle_tool_call("cairn_remember_memory", []))) == "invalid_input"
+    assert code(json.loads(provider.handle_tool_call("cairn_inspect_memory", {}, caller_gsk="agent:test:local:dm:1"))) == "invalid_input"
+    assert code(json.loads(provider.handle_tool_call("cairn_remember_memory", [], caller_gsk="agent:test:local:dm:1"))) == "invalid_input"
     assert not cloud.requests
 
 
@@ -361,8 +362,8 @@ def test_success_text_is_bounded_untrusted_data(install, cloud):
 def test_context_gate_leaves_provider_inert(install, cloud, platform, context):
     home, provider, manager, _ = install()
     with pytest.raises(ValueError, match="cairn_unsupported_context"):
-        provider.initialize("conversation", hermes_home=str(home), platform=platform, agent_context=context)
-    assert provider.prefetch("Synthetic private query") == ""
+        provider.initialize("conversation", hermes_home=str(home), platform=platform, agent_context=context, gateway_session_key="agent:test:local:dm:1")
+    assert provider.prefetch("Synthetic private query", session_id="conversation") == ""
     assert code(call(manager, "remember", content="Synthetic memory")) == "cairn_not_initialized"
     assert not cloud.requests
 
@@ -371,12 +372,12 @@ def test_tool_context_gate_and_shutdown(install, cloud):
     _, provider, _, _ = install()
     for context in ("subagent", "cron"):
         assert code(json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic memory"},
-                                                        agent_context=context))) == "cairn_unsupported_context"
+                                                        agent_context=context, caller_gsk="agent:test:local:dm:1"))) == "cairn_unsupported_context"
     provider.shutdown()
-    assert provider.prefetch("synthetic query") == ""
+    assert provider.prefetch("synthetic query", session_id="conversation") == ""
     assert provider.recall_status() is None
     assert provider.system_prompt_block() == ""
-    assert code(json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic memory"}))) == "cairn_not_initialized"
+    assert code(json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic memory"}, caller_gsk="agent:test:local:dm:1"))) == "cairn_not_initialized"
     assert not cloud.requests
 
 
@@ -402,30 +403,32 @@ def test_local_config_and_routing_unchanged_without_optional_sdk(install, monkey
     assert json.loads((home / "cairn.json").read_text()) == config
     module = importlib.import_module(provider.__class__.__module__)
     observed = []
-    def request(operation, database, owner, **fields):
+    def request(operation, database, owner, *, permit, **fields):
         observed.append((operation, fields))
         if operation == "list":
             return [{"name": name, "inputSchema": {"type": "object"}} for name in module.TOOLS]
         return {"ok": True, "value": "synthetic local value"}
     monkeypatch.setattr(provider, "_request", request)
     assert len(provider.get_tool_schemas()) == 5
-    provider.initialize("conversation", hermes_home=str(home), platform="cli", agent_context="primary")
-    assert json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "synthetic local memory"}))["ok"]
+    provider.initialize("conversation", hermes_home=str(home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
+    assert json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "synthetic local memory"}, caller_gsk="agent:test:local:dm:1"))["ok"]
     assert observed[-1] == ("call", {"name": "remember_memory", "arguments": {"content": "synthetic local memory"}})
     assert provider._hosted is None
-    assert provider.prefetch("synthetic query") == ""
+    assert provider.prefetch("synthetic query", session_id="conversation") == ""
     assert not cloud.requests
 
 
 def test_hosted_never_uses_local_bridge_and_static_schemas(install, monkeypatch):
     _, provider, manager, hosted = install()
     monkeypatch.setattr(provider, "_request", lambda *a, **k: pytest.fail("hosted called local bridge"))
+    read_text = Path.read_text
     monkeypatch.setattr(Path, "read_text", lambda *a, **k: pytest.fail("schema accessed profile"))
     schemas = provider.get_tool_schemas()
     assert {s["name"] for s in schemas} == {"cairn_remember_memory", "cairn_recall_memory", "cairn_forget_memory"}
     schemas[0]["parameters"].clear()
     assert provider.get_tool_schemas()[0]["parameters"]
     assert hosted.HostedMemoryProvider().get_tool_schemas()[0]["parameters"]
+    monkeypatch.setattr(Path, "read_text", read_text)
     assert call(manager, "remember", content="Synthetic memory")["ok"]
 
 
@@ -448,18 +451,18 @@ def test_profile_instances_bind_only_at_initialize(install, cloud, monkeypatch):
     assert first._hosted._home == first_home
     assert second._hosted._home == second_home
     with pytest.raises(ValueError):
-        first.initialize("conversation", hermes_home=str(second_home), platform="cli", agent_context="primary")
-    assert first.prefetch("synthetic query") == ""
+        first.initialize("conversation", hermes_home=str(second_home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
+    assert first.prefetch("synthetic query", session_id="conversation") == ""
     assert not cloud.requests
     monkeypatch.setenv("HERMES_HOME", str(first_home))
-    first.initialize("conversation", hermes_home=str(first_home), platform="cli", agent_context="primary")
+    first.initialize("conversation", hermes_home=str(first_home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
     assert call(first_manager, "remember", content="Synthetic profile note")["ok"]
 
 
 def test_initialize_uses_explicit_home_not_ambient_profile(install, cloud):
     first_home, first, _, _ = install("first", initialize=False)
     second_home, _, _, _ = install("second")
-    first.initialize("conversation", hermes_home=str(first_home), platform="cli", agent_context="primary")
+    first.initialize("conversation", hermes_home=str(first_home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
     assert first._hosted._home == first_home
     assert first._hosted._home != second_home
     assert not cloud.requests
@@ -469,7 +472,7 @@ def test_concurrent_tools_initialize_once(install, cloud):
     _, provider, _, _ = install()
     results = []
     threads = [threading.Thread(target=lambda: results.append(json.loads(provider.handle_tool_call(
-        "cairn_remember_memory", {"content": "Synthetic concurrent note"})))) for _ in range(4)]
+        "cairn_remember_memory", {"content": "Synthetic concurrent note"}, caller_gsk="agent:test:local:dm:1")))) for _ in range(4)]
     for thread in threads:
         thread.start()
     for thread in threads:

@@ -15,7 +15,7 @@ from agent.memory_provider import MemoryProvider
 from agent.secret_scope import get_secret
 from hermes_constants import get_hermes_home
 
-from . import hosted
+from . import hosted, privacy
 
 TOOLS = frozenset({"remember_memory", "recall_memory", "inspect_memory", "correct_memory", "forget_memory"})
 TIMEOUT_SECONDS = 45
@@ -67,9 +67,10 @@ def validate_config(value):
     if isinstance(value, dict) and value.get("mode") == "hosted":
         return hosted.validate_config(value)
     required = {"node_path", "executable_path"}
-    optional = {"capture_qualification", "capture_deadline_ms", "classification_recovery", "recall_context", "mode"}
+    optional = {"owner_ids", "capture_qualification", "capture_deadline_ms", "classification_recovery", "recall_context", "mode"}
     if not isinstance(value, dict) or not required <= set(value) or not set(value) <= required | optional:
         raise ValueError("cairn_invalid_configuration")
+    privacy.owner_ids(value)
     if "mode" in value and value["mode"] != "local":
         raise ValueError("cairn_invalid_configuration")
     if "capture_qualification" in value and value["capture_qualification"] != "source-bound-v2":
@@ -128,7 +129,7 @@ class CairnMemoryProvider(MemoryProvider):
         self._home = None
         self._config = None
         self._schemas = None
-        self._ready = False
+        privacy.reset_session(self)
         self._closed = False
         self._lock = threading.Lock()
         self._process = None
@@ -222,7 +223,7 @@ class CairnMemoryProvider(MemoryProvider):
             self._home = get_hermes_home().resolve()
             self._config = configuration(self._home)
             with tempfile.TemporaryDirectory(prefix="cairn-hermes-schema-") as directory:
-                result = self._request("list", Path(directory) / "memory.sqlite", "synthetic-schema-owner")
+                result = self._listing(Path(directory) / "memory.sqlite")
             tools = configured_tools(self._config)
             names = ([item.get("name") if isinstance(item, dict) else None for item in result]
                      if isinstance(result, list) else None)
@@ -236,20 +237,24 @@ class CairnMemoryProvider(MemoryProvider):
                               "parameters": item["inputSchema"]} for item in result]
         return copy.deepcopy(self._schemas)
 
+    def _listing(self, database):
+        with privacy.Operation(self._home, self._config).permit() as permit:
+            return self._request("list", database, "synthetic-schema-owner", permit=permit)
+
     def initialize(self, session_id, **kwargs):
         self._ready = False
         if self._closed:
             raise ValueError("cairn_unsupported_context")
         if self._hosted is not None:
             return self._hosted.initialize(session_id, **kwargs)
-        if self._closed or kwargs.get("platform") != "cli" or kwargs.get("agent_context") != "primary":
-            raise ValueError("cairn_unsupported_context")
+        privacy.initialize(self, session_id, kwargs)
         home = Path(kwargs["hermes_home"]).resolve()
         if self._home is None and configuration(home).get("mode") == "hosted":
             self._hosted = hosted.HostedMemoryProvider()
             return self._hosted.initialize(session_id, **kwargs)
         if self._home is None or home != self._home or configuration(home) != self._config:
             raise ValueError("cairn_profile_binding_changed")
+        privacy.verify_initial(self, home, self._config)
         self._ready = True
 
     def handle_tool_call(self, tool_name, args, **kwargs):
@@ -257,10 +262,14 @@ class CairnMemoryProvider(MemoryProvider):
             return error("cairn_not_initialized")
         if self._hosted is not None:
             return self._hosted.handle_tool_call(tool_name, args, **kwargs)
-        if not self._ready or self._closed:
-            return error("cairn_not_initialized")
-        if kwargs.get("platform", "cli") != "cli" or kwargs.get("agent_context", "primary") != "primary":
-            return error("cairn_unsupported_context")
+        operation = privacy.Operation(self._home, self._config, self, caller=kwargs)
+        try:
+            operation.verify()
+            return self._tool(operation, tool_name, args)
+        except privacy.Refused as exc:
+            return error(str(exc))
+
+    def _tool(self, operation, tool_name, args):
         name = tool_name.removeprefix("cairn_")
         if tool_name != "cairn_" + name or name not in configured_tools(self._config) or not isinstance(args, dict):
             return error("invalid_input")
@@ -276,12 +285,15 @@ class CairnMemoryProvider(MemoryProvider):
             if directory.is_symlink() or (directory / "memory.sqlite").is_symlink():
                 return error("cairn_invalid_configuration")
             owner = profile_owner(directory)
-            return json.dumps(self._request("call", directory / "memory.sqlite", owner,
-                                            name=name, arguments=arguments))
+            with operation.permit() as permit:
+                return json.dumps(self._request("call", directory / "memory.sqlite", owner,
+                                                permit=permit, name=name, arguments=arguments))
+        except privacy.Refused:
+            raise
         except (ValueError, OSError, TypeError):
             return error("cairn_transport_failed")
 
-    def _request(self, operation, database, owner, **fields):
+    def _request(self, operation, database, owner, *, permit=None, **fields):
         import subprocess
 
         # Isolate SDK diagnostics and its inherited environment from the Hermes process.
@@ -294,6 +306,7 @@ class CairnMemoryProvider(MemoryProvider):
             uses_extended_timeout = operation == "call" and fields.get("name") in {"capture_memory", "classify_unfiled_memories"}
             if operation == "call" and fields.get("name") in {"recall_memory", "capture_memory", "classify_unfiled_memories"}:
                 environment["OPENAI_API_KEY"] = get_secret("CAIRN_MEMORY_OPENAI_API_KEY", "")
+            privacy.consume(permit).verify()
             process = subprocess.Popen([sys.executable, "-I", str(Path(__file__).with_name("bridge.py"))],
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                        env=environment, start_new_session=True)
@@ -338,6 +351,8 @@ class CairnMemoryProvider(MemoryProvider):
     def on_session_switch(self, new_session_id, **kwargs):
         if not self._closed and self._hosted is not None:
             self._hosted.on_session_switch(new_session_id, **kwargs)
+        elif not self._closed:
+            privacy.switch(self, new_session_id, kwargs)
 
     def recall_status(self):
         if self._closed:

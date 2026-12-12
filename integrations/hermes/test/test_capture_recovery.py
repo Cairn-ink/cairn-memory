@@ -100,12 +100,12 @@ def test_native_deadline_cold_inspection_and_scripted_recovery(isolated_profile,
         result = MemoryManager()
         result.add_provider(provider)
         assert {tool["name"] for tool in result.get_all_tool_schemas()} == expected
-        result.initialize_all(session_id=session, hermes_home=str(home), platform="cli", agent_context="primary")
+        result.initialize_all(session_id=session, hermes_home=str(home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
         managers.append(result)
         return result
 
     def invoke(target, name, **arguments):
-        return json.loads(target.handle_tool_call("cairn_" + name, arguments))
+        return json.loads(target.handle_tool_call("cairn_" + name, arguments, caller_gsk="agent:test:local:dm:1"))
 
     def value(raw):
         result = json.loads(raw) if isinstance(raw, str) else raw
@@ -174,6 +174,7 @@ def test_native_deadline_cold_inspection_and_scripted_recovery(isolated_profile,
         with patch("agent.process_bootstrap.OpenAI"):
             agent = AIAgent(api_key="synthetic-no-network", base_url="http://127.0.0.1:1/v1",
                 model="synthetic-model", platform="cli", session_id="synthetic-recovery-agent",
+                gateway_session_key="agent:test:local:dm:synthetic-recovery-agent",
                 enabled_toolsets=["memory"], skip_context_files=True, skip_memory=False,
                 skip_background_review=True, quiet_mode=True, max_iterations=4)
             assert {tool["function"]["name"] for tool in agent.tools} == expected
