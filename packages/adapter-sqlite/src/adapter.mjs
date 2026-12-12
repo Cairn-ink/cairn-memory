@@ -9,6 +9,7 @@ import { createDocumentCards } from "./document-cards.mjs";
 import { handleWriteRejections } from "./errors.mjs";
 import { createIndexRevisions } from "./index-revisions.mjs";
 import { anchorsVisible, createInspectStore, receiptProjector } from "./inspect.mjs";
+import { withMaskRead } from "./masked-read.mjs";
 import { createRelationStores } from "./memory-relations.mjs";
 import { createMemoryStore } from "./memories.mjs";
 import { migratedCaptureControls } from "./migrate/capture-controls.mjs";
@@ -100,8 +101,9 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
   const inspect = { ...createInspectStore(port, hashSessionKey, receiptReadSafety, visibility, inspectFlags, legacyInspectPlacements,
     flags.documentCards ? cardVisibility : undefined),
     identityForFind };
-  const proceduralTags = createProceduralTagStore(port, hashSessionKey, (db, scope, policy, id, anchors) =>
-    anchorsVisible(db, scope, id, receiptProjector(db, scope, policy, receiptReadSafety), anchors), index.markDirty);
+  const proceduralTags = createProceduralTagStore(port, hashSessionKey, (db, scope, policy, id, anchors, maskedRead) =>
+    withMaskRead(maskedRead, mode => anchorsVisible(db, scope, id, receiptProjector(db, scope, policy, receiptReadSafety, mode),
+      anchors), null), index.markDirty);
   const contextSources = flags.contextRawRead || (flags.contextRead && loadCards)
     ? createContextRawRead(port, hashSessionKey, sessionHashKey, lineage, receiptReadSafety, monotonicMs,
       migratedRaw, captureControls, loadCards && cardSourceConflictKey) : undefined;
@@ -148,7 +150,12 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     pause: createPauseStore(port),
     keys: { async userKey(/** @type {string} */ _owner) { return null; } },
     hashSessionKey,
-    async close() { await close(); vectorCache?.close(); cardVector?.clear(); },
+    async close() {
+      // Searches keep no tokens once closing starts; the map is dropped again after the close, belt and braces.
+      contextSources?.closeRawTokens();
+      try { await close(); } finally { contextSources?.closeRawTokens(); }
+      vectorCache?.close(); cardVector?.clear();
+    },
   };
   assertAdapterCapabilities(adapter);
   if (vectorCache) {

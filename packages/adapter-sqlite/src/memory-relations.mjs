@@ -1,3 +1,4 @@
+import { readMaskedProjection } from "./masked-read.mjs";
 import { canonicalPair, compareUtf8, CoreError } from "@cairn-ink/core";
 import { decodeJson, LIVE_SCOPE } from "./memory-rows.mjs";
 import { exactScope, placementPort } from "./placement-visibility.mjs";
@@ -121,7 +122,8 @@ export function createRelationStores(port, index, visibility) {
       return rows?.get(id) ?? { supersededBy: null, supersedes: [] };
     },
     readMany(tx, callerScope, ids) {
-      return access(tx, callerScope, {}, (db, scope) => readSupersessions(db, scope, ids, visibility(db, scope)));
+      return readMaskedProjection(maskedRead => access(tx, callerScope, {}, (db, scope) =>
+        readSupersessions(db, scope, ids, visibility(db, scope, undefined, { maskedRead }))));
     },
     incomingCount(tx, callerScope, id) {
       return access(tx, callerScope, {}, (db, scope) => Number(db.prepare(`SELECT count(*) AS count
@@ -150,7 +152,8 @@ export function createRelationStores(port, index, visibility) {
       return rows?.get(id) ?? [];
     },
     readMany(tx, callerScope, ids) {
-      return access(tx, callerScope, {}, (db, scope) => readConflicts(db, scope, ids, visibility(db, scope)));
+      return readMaskedProjection(maskedRead => access(tx, callerScope, {}, (db, scope) =>
+        readConflicts(db, scope, ids, visibility(db, scope, undefined, { maskedRead }))));
     },
     invalidate(tx, callerScope, id) {
       return access(tx, callerScope, write, (db, scope) => {

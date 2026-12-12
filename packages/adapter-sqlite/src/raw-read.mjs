@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { compareUtf8, CoreError, tokenizeT1 } from "@cairn-ink/core";
+import { maskedTextReader, resolveMaskedRows } from "./masked-read.mjs";
 import { rawFactPolicy } from "./raw-facts.mjs";
 import { decodeJson } from "./memory-rows.mjs";
 import { hasRawFence } from "./raw-lineage.mjs";
@@ -15,6 +16,8 @@ import { scopedSuppression } from "./suppressions.mjs";
 /** @import { SessionHasher } from "./suppressions.mjs" */
 /** @import { MigratedRawPolicy } from "./migrate/raw-privacy.mjs" */
 /** @import { MigratedCaptureControls } from "./migrate/capture-controls.mjs" */
+/** @typedef {import("./masked-read.mjs").MaskCheck} MaskCheck */
+/** @typedef {{ row: RawSegment, masked?: MaskCheck }} RawCandidate */
 /** @typedef {Pick<RawSegment, "occurredAtMs"> & {ref: {id: string}}} PageKey */
 /** @typedef {{id: string, client: string, sessionId: string, firstEventAt: string | null, lastEventAt: string | null,
  * messageCount: number, byteCount: number, fenced: boolean, hidden: boolean}} Conversation */
@@ -59,16 +62,30 @@ function refAddress({ owner, namespace }, id) {
   }
 }
 
+/** A candidate carries the original comparison and any postponed comparison for
+ * this exact message version. The policy has already captured the scoped facts.
+ * @param {ReturnType<typeof rawFactPolicy>} policy
+ * @param {RawRow["message"]} message
+ * @param {ReturnType<typeof maskedTextReader>} masked
+ * @returns {false | true | MaskCheck}
+ */
+export function rawContentCandidate(policy, message, masked) {
+  if (policy.hides(message)) return false;
+  return masked ? () => masked(message.content) : true;
+}
+
 /** @param {Port} port @param {SessionHasher} hashSession @param {string} storeKey
  * @param {MigratedRawPolicy} [migratedRaw] @param {MigratedCaptureControls} [controls] */
 export function createRawReads(port, hashSession, storeKey, migratedRaw, controls) {
   const stateToken = createSnapshotToken(storeKey);
   const binding = randomUUID();
 
-  /** @param {Connection} db @param {Scope} scope @param {Pick<RetrievalScope, "clients" | "window">} selection */
+  /** @param {Connection} db @param {Scope} scope @param {Pick<RetrievalScope, "clients" | "window">} selection
+   * @returns {(row: RawRow) => false | true | MaskCheck} */
   function visibility(db, scope, { clients, window }) {
     if (controls && !controls.rawReadable(scope)) return () => false;
     const { facts, withholdsForgottenSource } = scopedSuppression(db, scope, hashSession);
+    const readMasked = maskedTextReader(scope, facts);
     /** @type {Map<string, ReturnType<typeof rawFactPolicy> | null>} */
     const sessions = new Map();
     return (/** @type {RawRow} */ row) => {
@@ -86,12 +103,13 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
           : hasRawFence(db, scope, candidate.sessionKeyHash)) ? null : candidate;
         sessions.set(key, policy);
       }
-      return policy !== null && !withholdsForgottenSource({ ...row, messageId: row.message.id }) &&
-        !policy.hides(row.message) && !migratedRaw?.blocksUuid(db, scope, row, row.message.id);
+      if (policy === null || withholdsForgottenSource({ ...row, messageId: row.message.id })) return false;
+      const candidate = rawContentCandidate(policy, row.message, readMasked);
+      return candidate && !migratedRaw?.blocksUuid(db, scope, row, row.message.id) ? candidate : false;
     };
   }
 
-  /** @param {Connection} db @param {RetrievalScope} selection */
+  /** @param {Connection} db @param {RetrievalScope} selection @returns {Generator<RawCandidate>} */
   function* visibleRows(db, selection) {
     for (const namespace of selection.namespaces) {
       if (namespace === "") continue;
@@ -99,7 +117,8 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
       const visible = visibility(db, scope, selection);
       for (const record of rawRows(db, scope)) {
         const row = decodeRawRow(record);
-        if (visible(row)) yield rawSegment(scope, row, 0);
+        const candidate = visible(row);
+        if (candidate) yield { row: rawSegment(scope, row, 0), masked: candidate === true ? undefined : candidate };
       }
     }
   }
@@ -108,12 +127,14 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
    * conversations(tx: import("@cairn-ink/core/ports").Tx, scope: Scope, id?: string): Promise<Conversation[]>
    * }} */
   const reads = {
-    conversations(tx, scope, id) {
-      return port(tx, scope?.owner, {}, db => {
+    async conversations(tx, scope, id) {
+      const { summaries, checks } = await port(tx, scope?.owner, {}, db => {
         const selection = { owner: tx.owner, namespace: scope.namespace };
         const visible = visibility(db, selection, {});
         /** @type {Map<string, Conversation>} */
         const conversations = new Map();
+        /** @type {Map<Conversation, MaskCheck[]>} */
+        const checks = new Map();
         const encodeText = new TextEncoder();
         /** @type {Map<unknown, Map<unknown, string>>} */
         const addresses = new Map();
@@ -142,13 +163,30 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
           }
           summary.messageCount++;
           summary.byteCount += encodeText.encode(message.content).length;
-          if (summary.hidden && visible(row)) summary.hidden = false;
+          if (!summary.hidden) continue;
+          const candidate = visible(row);
+          if (candidate === true) {
+            summary.hidden = false;
+            checks.delete(summary);
+          } else if (candidate) {
+            let pending = checks.get(summary);
+            if (!pending) checks.set(summary, pending = []);
+            pending.push(candidate);
+          }
         }
-        return [...conversations.values()].sort((left, right) => compareUtf8(left.id, right.id));
+        return { summaries: [...conversations.values()], checks };
       });
+      for (const [summary, pending] of checks) {
+        for (const check of pending) {
+          if (await check() !== "clear") continue;
+          summary.hidden = false;
+          break;
+        }
+      }
+      return summaries.sort((left, right) => compareUtf8(left.id, right.id));
     },
-    raw(tx, scope, query, intent, options) {
-      return port(tx, scope?.owner, {}, db => {
+    async raw(tx, scope, query, intent, options) {
+      const { terms, candidates, limit, offset } = await port(tx, scope?.owner, {}, db => {
         const selection = readSet(tx.owner, scope);
         if (typeof query !== "string" || (intent !== "search" && intent !== "context") ||
             !options || typeof options !== "object") invalidInput();
@@ -156,18 +194,19 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
         validateLimit(limit);
         if (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) invalidInput();
         const terms = tokenizeT1(query);
-        const documents = terms.length === 0 ? [] : Array.from(visibleRows(db, selection), row => ({ ...row, text: row.content }));
-        const pool = rankLexical(documents, terms, offset === undefined ? limit : 100);
-        const coverage = { complete: true };
-        if (offset === undefined) return { segments: pool, coverage };
-        const members = documents.map(({ ref }) => ref.id).sort();
-        const state = sha256(JSON.stringify([members, pool]));
-        return { segments: pool.slice(offset, offset + limit), coverage, page: { state, hasMore: offset + limit < pool.length } };
+        return { terms, candidates: terms.length === 0 ? [] : Array.from(visibleRows(db, selection)), limit, offset };
       });
+      const documents = (await resolveMaskedRows(candidates)).map(row => ({ ...row, text: row.content }));
+      const pool = rankLexical(documents, terms, offset === undefined ? limit : 100);
+      const coverage = { complete: true };
+      if (offset === undefined) return { segments: pool, coverage };
+      const members = documents.map(({ ref }) => ref.id).sort();
+      const state = sha256(JSON.stringify([members, pool]));
+      return { segments: pool.slice(offset, offset + limit), coverage, page: { state, hasMore: offset + limit < pool.length } };
     },
 
-    listRaw(tx, scope, page) {
-      return port(tx, scope?.owner, {}, db => {
+    async listRaw(tx, scope, page) {
+      const { candidates, token, limit } = await port(tx, scope?.owner, {}, db => {
         const selection = readSet(tx.owner, scope);
         if (!page || typeof page !== "object") invalidInput();
         const { limit, cursor } = page;
@@ -175,13 +214,15 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
         const after = cursor === null ? null : decode(cursor);
         const token = stateToken(db, selection);
         if (after && (after.token !== token || after.binding !== binding)) throw new CoreError("cursor_stale");
-        const rows = Array.from(visibleRows(db, selection))
-          .filter(row => !after || pageOrder(row, after) > 0).sort(pageOrder);
-        const items = rows.slice(0, limit);
-        const last = items.at(-1);
-        const nextCursor = last && rows.length > limit ? encode([token, binding, last.occurredAtMs, last.ref.id]) : null;
-        return { items, nextCursor };
+        const candidates = Array.from(visibleRows(db, selection)).filter(({ row }) => !after || pageOrder(row, after) > 0);
+        return { candidates, token, limit };
       });
+      candidates.sort((left, right) => pageOrder(left.row, right.row));
+      const rows = await resolveMaskedRows(candidates, limit + 1);
+      const items = rows.slice(0, limit);
+      const last = items.at(-1);
+      const nextCursor = last && rows.length > limit ? encode([token, binding, last.occurredAtMs, last.ref.id]) : null;
+      return { items, nextCursor };
     },
   };
 
@@ -189,7 +230,7 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
   function visibleRawRows(db, selection, refs) {
     /** @type {Map<Scope["namespace"], ReturnType<typeof visibility>>} */
     const policies = new Map();
-    /** @type {Map<string, RawSegment>} */
+    /** @type {Map<string, RawCandidate>} */
     const found = new Map();
     for (const { type, id, namespace } of refs) {
       if (type !== "raw" || namespace === "" || !selection.namespaces.includes(namespace) || found.has(id)) continue;
@@ -203,7 +244,8 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
         visible = visibility(db, scope, selection);
         policies.set(namespace, visible);
       }
-      if (visible(row)) found.set(id, rawSegment(scope, row, 0));
+      const candidate = visible(row);
+      if (candidate) found.set(id, { row: rawSegment(scope, row, 0), masked: candidate === true ? undefined : candidate });
     }
     return [...found.values()];
   }

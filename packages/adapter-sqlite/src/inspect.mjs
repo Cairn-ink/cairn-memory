@@ -1,4 +1,5 @@
 import { CoreError } from "@cairn-ink/core";
+import { readMaskedProjection, withMaskRead } from "./masked-read.mjs";
 import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS, readEntry } from "./memory-rows.mjs";
 import { readConflicts, storedSupersession } from "./memory-relations.mjs";
 import { readProceduralTag } from "./procedural-tags.mjs";
@@ -48,10 +49,12 @@ function resolveReceiptAnchor(db, scope, id, anchor) {
 }
 
 /** @param {Connection} db @param {Scope} scope @param {Policy} policy @param {ReceiptReadSafety} receiptReadSafety
- * @returns {ReceiptProjector}
+ * @template {import("./receipt-read-safety.mjs").ReceiptMaskRead | undefined} [M=undefined] @param {M} maskedRead
+ * @param {import("./masked-read.mjs").RegroupReceiptTextChecks} [regroupText]
  */
-export function receiptProjector(db, scope, policy, receiptReadSafety) {
-  return ({ body, legacy_receipt_key, memory_id, id, excerpt, position, time }) => {
+export function receiptProjector(db, scope, policy, receiptReadSafety, maskedRead = /** @type {M} */ (undefined), regroupText) {
+  /** @param {Record<string, SQLOutputValue>} row */
+  return ({ body, legacy_receipt_key, memory_id, id, excerpt, position, time }) => withMaskRead(maskedRead, mode => {
     if (typeof excerpt !== "string" || !excerpt || excerpt.length > 800 || /[\u0000\uD800-\uDFFF]/u.test(excerpt) ||
         typeof id !== "string" || !id) return null;
     const stored =
@@ -59,10 +62,11 @@ export function receiptProjector(db, scope, policy, receiptReadSafety) {
     const { client, sessionId, messageId, role, occurredAtMs, receiptKey } = stored;
     const source = { client, sessionId, messageId, role, occurredAtMs, excerpt };
     const legacyKey = typeof legacy_receipt_key === "string" ? legacy_receipt_key : undefined;
-    if (!receiptReadSafety(db, scope, policy, source, receiptKey ?? legacyKey, legacyKey, stored, typeof memory_id === "string" ? memory_id : undefined)) return null;
+    if (!receiptReadSafety(db, scope, policy, source, receiptKey ?? legacyKey, legacyKey, stored, typeof memory_id === "string" ? memory_id : undefined,
+      undefined, undefined, undefined, mode, regroupText)) return null;
     const createdAtMs = Number(BigInt(String(time)) / 1000n);
     return { position: Number(position), receipt: { ...source, id, eventId: messageId, createdAtMs } };
-  };
+  }, null);
 }
 
 /** @param {Connection} db @param {Scope} scope @param {string} id @param {ReceiptProjector} project
@@ -164,12 +168,12 @@ export function createInspectStore(port, hashSession, receiptReadSafety, visibil
     },
 
     async list(tx, callerScope, { states, limit, after, expectedEpoch }) {
-      return port(tx, callerScope.owner, {}, db => {
+      return readMaskedProjection(maskedRead => port(tx, callerScope.owner, {}, db => {
         const scope = { owner: tx.owner, namespace: callerScope.namespace };
         const epoch = readEpoch(db, scope, expectedEpoch);
         const policy = scopedSuppression(db, scope, hashSession);
-        const project = receiptProjector(db, scope, policy, receiptReadSafety);
-        const memberships = flags.placement ? topicMembershipReader(db, scope, visibility(db, scope, policy)) : undefined;
+        const project = receiptProjector(db, scope, policy, receiptReadSafety, maskedRead);
+        const memberships = flags.placement ? topicMembershipReader(db, scope, visibility(db, scope, policy, { maskedRead })) : undefined;
         const anchor = after && after.updatedAtUs <= maxSqlTime ? after : undefined;
         /** @type {SQLInputValue[]} */
         const stateKey = states.length === 1 ? [Number(states[0] === "historical")] : [];
@@ -189,15 +193,15 @@ export function createInspectStore(port, hashSession, receiptReadSafety, visibil
           if (rows.length > limit) break;
         }
         return { epoch, rows };
-      });
+      }));
     },
 
     async item(tx, callerScope, memoryId, { limit, after, expectedEpoch, includeQualification }) {
-      const result = await port(tx, callerScope.owner, {}, db => {
+      const result = await readMaskedProjection(maskedRead => port(tx, callerScope.owner, {}, db => {
         const scope = { owner: tx.owner, namespace: callerScope.namespace };
         const epoch = readEpoch(db, scope, expectedEpoch);
         const policy = scopedSuppression(db, scope, hashSession);
-        const project = receiptProjector(db, scope, policy, receiptReadSafety);
+        const project = receiptProjector(db, scope, policy, receiptReadSafety, maskedRead);
         const entry = readEntry(db, scope, memoryId);
         if (!entry || policy.hides(entry)) return { epoch, item: null, nextAnchor: null };
         const anchor = after ? resolveReceiptAnchor(db, scope, memoryId, after) : undefined;
@@ -215,7 +219,7 @@ export function createInspectStore(port, hashSession, receiptReadSafety, visibil
           ? { procedural: tag.positive, tagRevision: tag.tagRevision, origin: tag.origin, anchors: tag.anchors }
           : stored?.procedural ? /** @type {Procedural} */ (decodeJson(stored.procedural)) : undefined;
         const proceduralSafety = procedural ? anchorsVisible(db, scope, memoryId, project, procedural.anchors) : undefined;
-        const visible = flags.placement || flags.conflictEdges || flags.supersession ? visibility(db, scope, policy) : undefined;
+        const visible = flags.placement || flags.conflictEdges || flags.supersession ? visibility(db, scope, policy, { maskedRead }) : undefined;
         const placed = flags.placement && visible ? topicMembershipReader(db, scope, visible)(memoryId) : null;
         const filing = placed ? (placed.length ? "filed" : "unfiled") : stored?.filing;
         const memory = { ...metadata(db, entry.row, project, filing), text: entry.row.text };
@@ -238,7 +242,7 @@ export function createInspectStore(port, hashSession, receiptReadSafety, visibil
             ...(entry.row.historical && { supersession: supersession(db, scope, policy, project, legacyLink, link, visible) }),
           },
         };
-      });
+      }));
       const { topicDetails, ...page } = result;
       if (page.item && topicDetails) page.item.placements = await topicDetails();
       return page;

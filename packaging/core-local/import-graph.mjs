@@ -57,6 +57,7 @@ const hostBuiltins = new Map([
 ]);
 const fileGlobals = new Map([
   [continuations, new Set(['setTimeout', 'clearTimeout'])],
+  [coreSource + 'service/context-read-find.mjs', new Set(['setTimeout', 'clearTimeout'])],
   [coreSource + 'service/find.mjs', new Set(['setTimeout'])],
   ...['context-lexical.mjs', 'context-raw-read.mjs', 'context-read.mjs', 'context-read-state.mjs',
     'migrate/raw-privacy.mjs', 'procedural-tags.mjs', 'raw-lineage.mjs', 'uow.mjs'].map(path =>

@@ -5,12 +5,13 @@ import { CoreError } from "../errors.mjs";
 import { planConflictInsert, planSupersede } from "../memory-policy/index.mjs";
 import { RELATION_LIMIT } from "../memory-policy/relation-limits.mjs";
 import { normalizeForHash } from "../privacy/text.mjs";
+import { readTimeMaskedTextWithholding } from "../privacy/withholds.mjs";
 import { judgeMemoryRelations } from "../relations/judge.mjs";
 import { compareSortKey, compareUtf8 } from "../utf8.mjs";
 import { entry, scopeOf } from "./entry.mjs";
 import { validWriteEmbedding } from "./writes.mjs";
 
-/** @import { ItemRef, MemoryRow, MemoryService, Scope, Tx } from "../ports/index.d.ts" */
+/** @import { ItemRef, MemoryRow, MemoryService, Scope, Tx, UnitOfWorkOptions } from "../ports/index.d.ts" */
 /** @import { MemoryServiceDeps } from "./index.d.mts" */
 /** @typedef {NonNullable<MemoryService["judgeRelations"]>} JudgeRelations */
 
@@ -32,10 +33,13 @@ const skippedResult = reason => /** @type {const} */ ({ status: "skipped", reaso
 const pausedResult = Object.freeze({ status: "paused" });
 const pausedBeforeSend = new CoreError("capture_paused");
 const staleBeforeSend = new CoreError("snapshot_stale");
+const noCandidatesBeforeSend = new CoreError("snapshot_stale");
+const candidatesChangedBeforeSend = new CoreError("snapshot_stale");
 
 /** @param {MemoryServiceDeps} deps */
 export function relationJudgeMethods({ storage, model, embedder, gate, clock, config, diagnostics }) {
-  const { uow, pause, hydrate, receiptRoles, fence, vector, supersession, conflicts, memories, capabilities } = storage;
+  const { uow, pause, hydrate, receiptRoles, fence, vector, supersession, conflicts, memories, capabilities,
+    suppressions, keys } = storage;
 
   /** @type {JudgeRelations} */
   const judgeRelations = entry(async (scope, { id, revision: expectedRevision }, options = {}) => {
@@ -54,37 +58,73 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
       return memory.origin === "explicit" || roles?.includes("user") ? "user" : "assistant";
     };
 
-    /** @param {Tx} tx @param {ItemRef[]} refs */
-    async function currentRows(tx, refs) {
+    const loadKeys = async () => ({
+      fingerprintKey: await keys?.userKey(owner) ?? null,
+      digesters: await keys?.retainedDigesters?.(owner),
+    });
+
+    /** @param {Tx} tx @param {typeof loadKeys} keysForRead */
+    async function readMasks(tx, keysForRead) {
+      if (await suppressions.hasMarkedTextFacts?.(tx, scope) === false) return;
+      const { passages } = await suppressions.snapshot(tx, scope, {});
+      return readTimeMaskedTextWithholding(scope, passages.map(({ fact }) => fact), keysForRead, { allOrigins: true });
+    }
+
+    /** @param {Tx} tx @param {ItemRef[]} refs @param {() => ReturnType<typeof readMasks>} masksForRun */
+    async function currentRows(tx, refs, masksForRun) {
       const rows = await hydrate.hydrate(tx, selection, refs, "read");
       const visible = new Set((await fence.assertVisible(tx, selection, refs, "read"))
         .filter(ref => ref.type === "memory" && ref.namespace === namespace).map(ref => ref.id));
       /** @type {Map<string, MemoryRow>} */
       const current = new Map();
+      const masked = new Set();
       for (const { ref, memory } of rows) {
         if (ref.type === "memory" && ref.namespace === namespace && visible.has(ref.id) &&
             memory?.id === ref.id && memory.scope.owner === owner && memory.scope.namespace === namespace &&
-            !memory.historical) current.set(ref.id, memory);
+            !memory.historical) {
+          current.set(ref.id, memory);
+          const withholds = await masksForRun();
+          if (await withholds?.([memory.text])) masked.add(ref.id);
+        }
       }
-      return current;
+      return { current, masked };
     }
 
-    /** @param {number} generation @param {ReturnType<typeof endpoint>[]} [candidates] */
-    const recheckBeforeSend = (generation, candidates = []) => uow.run(owner, { readOnly: true, pauseLock: true }, async tx => {
+    /** @template T @param {UnitOfWorkOptions} options
+     * @param {(tx: Tx, readRows: (refs: ItemRef[]) => ReturnType<typeof currentRows>) => Promise<T>} read */
+    async function runWithCurrentRows(options, read) {
+      // A key provider can open its own run. Only the mask reader needs to see key failures.
+      const keysForRead = await loadKeys().then(
+        loaded => async () => loaded,
+        error => async () => { throw error; },
+      );
+      return uow.run(owner, options, tx => {
+        /** @type {ReturnType<typeof readMasks> | undefined} */
+        let masks;
+        const masksForRun = () => masks ??= readMasks(tx, keysForRead);
+        return read(tx, refs => currentRows(tx, refs, masksForRun));
+      });
+    }
+
+    /** @param {number} generation @param {MemoryRow[]} [candidates] */
+    const recheckBeforeSend = (generation, candidates = []) => runWithCurrentRows({ readOnly: true, pauseLock: true }, async (tx, readRows) => {
       const state = await pause.get(tx, owner);
       if (state.paused || state.generation !== generation) return pausedResult;
-      const rows = await currentRows(tx, [ref, ...candidates.map(row => memoryRef(scope, row.id))]);
-      if (rows.get(id)?.revision !== expectedRevision || candidates.some(row => rows.get(row.id)?.revision !== row.revision)) {
-        return skippedResult("stale");
-      }
+      const { current: rows, masked } = await readRows([ref, ...candidates.map(row => memoryRef(scope, row.id))]);
+      if (rows.get(id)?.revision !== expectedRevision) return skippedResult("stale");
+      if (masked.has(id)) return skippedResult("no_candidates");
+      if (candidates.some(row => rows.get(row.id)?.revision !== row.revision)) return skippedResult("stale");
+      if (masked.size) return { candidates: candidates.filter(row => !masked.has(row.id)) };
     });
 
     /** @param {{ query: Float32Array; generation: number }} [fallback] */
-    const discover = fallback => uow.run(owner, { readOnly: true, pauseLock: true }, async tx => {
+    const discover = fallback => runWithCurrentRows({ readOnly: true, pauseLock: true }, async (tx, readRows) => {
       const state = await pause.get(tx, owner);
       if (state.paused || (fallback && state.generation !== fallback.generation)) return pausedResult;
-      const memory = (await currentRows(tx, [ref])).get(id);
+      const { current: subjects, masked: maskedSubjects } = await readRows([ref]);
+      const memory = subjects.get(id);
       if (memory?.revision !== expectedRevision) return skippedResult("stale");
+      if (maskedSubjects.has(id)) return skippedResult("no_candidates");
       const stored = memory.embedding?.model === embeddingModel ? memory.embedding : null;
       const query = stored ? new Float32Array(stored.vector) : fallback?.query;
       if (!query) return /** @type {const} */ ({ status: "embed", text: memory.text, generation: state.generation });
@@ -97,10 +137,10 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
           compareUtf8(b.ref.id, a.ref.id))
         .slice(0, RELATION_JUDGE_CANDIDATES);
       if (!nearby.length) return skippedResult("no_candidates");
-      const hydrated = await currentRows(tx, nearby.map(({ ref }) => ref));
+      const { current: hydrated, masked } = await readRows(nearby.map(({ ref }) => ref));
       const candidates = nearby.flatMap(({ ref }) => {
         const row = hydrated.get(ref.id);
-        return row ? [row] : [];
+        return row && !masked.has(row.id) ? [row] : [];
       });
       if (!candidates.length) return skippedResult("no_candidates");
       const evidenceRole = await evidenceRoleFor(tx, memory);
@@ -111,7 +151,7 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
     if (discovery.status === "embed") {
       await gate.assertOpen(owner, "dispatch");
       const blocked = await recheckBeforeSend(discovery.generation);
-      if (blocked) return blocked;
+      if (blocked && "status" in blocked) return blocked;
       checkCallOptions(options, clock);
       const [query] = await embedder.embed([normalizeForHash(discovery.text)], options);
       if (!validWriteEmbedding(query, embedder.dimensions)) throw new CoreError("embedding_failed");
@@ -121,33 +161,46 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
       if (discovery.status === "embed") throw new CoreError("internal_error");
       return discovery;
     }
-    const { memory, candidates, evidenceRole, generation } = discovery;
+    const { memory, evidenceRole, generation } = discovery;
+    let { candidates } = discovery;
     const remaining = checkCallOptions(options, clock);
     const deadline = createCaptureDeadline(Math.min(config.deadlines?.reconcile ?? 30_000, remaining), clock);
+    /** @type {Awaited<ReturnType<typeof judgeMemoryRelations>> | undefined} */
     let verdicts;
-    try {
-      verdicts = await judgeMemoryRelations(model, memory, candidates, {
-        gate, owner, deadline, signal: options.signal, onDiagnostic: options.onDiagnostic ?? diagnostics,
-        // The model wrapper checks these same revisions on both sides of dispatch authorization.
-        async refresh() {
-          const blocked = await recheckBeforeSend(generation, candidates);
-          if (blocked?.status === "paused") throw pausedBeforeSend;
-          if (blocked) throw staleBeforeSend;
-        },
-      }, evidenceRole);
-    } catch (error) {
-      if (error === pausedBeforeSend) return pausedResult;
-      if (error === staleBeforeSend) return skippedResult("stale");
-      throw error;
+    while (candidates.length) {
+      try {
+        verdicts = await judgeMemoryRelations(model, memory, candidates, {
+          gate, owner, deadline, signal: options.signal, onDiagnostic: options.onDiagnostic ?? diagnostics,
+          async refresh() {
+            const refresh = await recheckBeforeSend(generation, candidates);
+            if (!refresh) return;
+            if ("candidates" in refresh) {
+              // Rebuild the request and its indices before either refresh can send the old inputs.
+              candidates = refresh.candidates;
+              throw candidatesChangedBeforeSend;
+            }
+            if (refresh.status === "paused") throw pausedBeforeSend;
+            if (refresh.reason === "no_candidates") throw noCandidatesBeforeSend;
+            throw staleBeforeSend;
+          },
+        }, evidenceRole);
+        break;
+      } catch (error) {
+        if (error === pausedBeforeSend) return pausedResult;
+        if (error === noCandidatesBeforeSend) return skippedResult("no_candidates");
+        if (error === staleBeforeSend) return skippedResult("stale");
+        if (error !== candidatesChangedBeforeSend) throw error;
+      }
     }
+    if (!verdicts) return skippedResult("no_candidates");
 
-    return uow.run(owner, { pauseLock: true }, async tx => {
+    return runWithCurrentRows({ pauseLock: true }, async (tx, readRows) => {
       const state = await pause.get(tx, owner);
       if (state.paused || state.generation !== generation) return pausedResult;
-      const rows = await currentRows(tx, [ref, ...verdicts.map(({ predecessorIndex }) =>
+      const { current: rows, masked } = await readRows([ref, ...verdicts.map(({ predecessorIndex }) =>
         memoryRef(scope, candidates[predecessorIndex].id))]);
       const replacement = rows.get(id);
-      if (replacement?.revision !== expectedRevision) return skippedResult("stale");
+      if (replacement?.revision !== expectedRevision || masked.has(id)) return skippedResult("stale");
       const replacementRole = await evidenceRoleFor(tx, replacement);
 
       const superseded = [];
@@ -157,6 +210,7 @@ export function relationJudgeMethods({ storage, model, embedder, gate, clock, co
         for (const verdict of verdicts) {
           if (verdict.relation !== relation) continue;
           const original = candidates[verdict.predecessorIndex];
+          if (masked.has(original.id)) continue;
           const candidate = rows.get(original.id);
           if (candidate?.revision !== original.revision) {
             skipped++;
