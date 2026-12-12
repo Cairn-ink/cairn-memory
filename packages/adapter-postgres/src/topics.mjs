@@ -8,7 +8,7 @@ import { LIVE_CARD, nonempty, PERSONAL_CARD } from "./document-card-rows.mjs";
 import { advanceIndex, CREATED_AT_US, memorySourceDenied, readCandidate, sourceAddressClientPredicates, timestampUs } from "./memory-rows.mjs";
 import { createMaskedFactCheck, createRegroupReceiptCheck, hasMarkedCardFacts, MARKED_CARD_FACTS } from "./masked-judgment.mjs";
 import { readVisibility } from "./memory-visibility.mjs";
-import { createRegroupMaskReads } from "./regroup-mask-cache.mjs";
+import { createRegroupMaskReads, regroupMaskKeys } from "./regroup-mask-cache.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
 
 /** @import { NewPlacementTopic, PlacementProposal } from "../../core/src/index.mjs" */
@@ -756,9 +756,15 @@ export function createPostgresTopicStore({
    * @param {import("./regroup-mask-cache.mjs").RegroupMaskCache} cache */
   async function regroupSnapshot(query, owner, run, indexRevision, cache) {
     const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
+    const facts = visibility.selectedFacts([null]);
+    const keys = regroupMaskKeys(() => fingerprintKeys?.(owner) ?? []);
+    // A match only rules out a context change. Receipt and card evidence still need their own verdicts.
+    // Keys only matter once a fact masks text; without one, the writer does not load them, as before, so a
+    // key outage cannot stop an owner who has nothing masked. A newly marked fact changes the facts digest.
+    const masksText = facts.some(({ fact }) => fact.kind === "text" && fact.text.maskedSpans !== undefined);
+    cache.context?.(facts, masksText ? await keys.digest() : null);
     const originalIds = await visibleTitleSources(query, owner, visibility);
-    const check = createRegroupReceiptCheck({ owner, namespace: null }, visibility.selectedFacts([null]),
-      () => fingerprintKeys?.(owner) ?? [], cache);
+    const check = createRegroupReceiptCheck({ owner, namespace: null }, facts, keys, cache);
     const hiddenSources = check && await hiddenReceiptMemories(query, owner, originalIds, check, true);
     const sourceIds = hiddenSources?.size ? originalIds.filter(id => !hiddenSources.has(id)) : originalIds;
     /** @type {Set<string>} */
