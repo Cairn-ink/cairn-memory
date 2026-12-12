@@ -47,7 +47,7 @@ test("owner-private factory uses runtime SecretRef materialization, Bearer auth 
   assert.ok(rpc.every((x) => x.headers["mcp-protocol-version"] === "2025-06-18"));
   assert.ok(rpc.every((x) => x.headers.accept === "application/json, text/event-stream"));
   assert.equal(rpc[0].body.params.clientInfo.name, "cairn-openclaw");
-  assert.equal(rpc[1].body.params.name, "remember_memory");
+  assert.equal(rpc[1].body.params.name, "save_to_cairn");
 });
 for (const guard of ["staleInvocation", "staleAudience"]) test(`${guard}: before request, between RPCs, before data release`, async (t) => {
   const cloud = await fakeCloud(t), ctx = context(cloud);
@@ -131,7 +131,7 @@ test("malformed bodies/content types, partial success, exact secret redaction an
   cloud.type = "text/event-stream"; assert.equal((await call(TOOLS[1])).error.code, "cairn_transport_failed");
   cloud.type = "application/json";
   cloud.toolResult = { isError: false, content: [{ type: "text", text: TOKEN }] };
-  assert.deepEqual((await call(TOOLS[1])).value, { text: "[REDACTED]" });
+  assert.deepEqual((await call(TOOLS[2])).value, { text: "[REDACTED]" });
   cloud.toolResult = { isError: "false" }; assert.equal((await call(TOOLS[1])).error.code, "cairn_transport_failed");
 });
 test("schemas validate arguments before effects, Unicode formatting respects all caps", async (t) => {
@@ -178,7 +178,7 @@ test("CLI registrar exposes setup and the timeout option through Commander", asy
 test("redaction covers JSON-escaped credentials and success object keys", async (t) => {
   const cloud = await fakeCloud(t), token = 'synthetic-"\\-token';
   cloud.toolResult = { isError: false, structuredContent: { [token]: token } };
-  const result = await createHostedClient({ endpoint: cloud.endpoint, token }).call(TOOLS[1], argsFor(TOOLS[1]), context(cloud));
+  const result = await createHostedClient({ endpoint: cloud.endpoint, token }).call(TOOLS[2], argsFor(TOOLS[2]), context(cloud));
   assert.deepEqual(result.value, { "[REDACTED]": "[REDACTED]" });
 });
 
@@ -246,7 +246,7 @@ test("explicit remember and forget mirror direct MCP while paused", async (t) =>
   ctx.getRuntimeConfig = () => shim.config;
   cloud.pauseValue = { enforced: true, paused: true, generation: 1 };
   const remember = shim.registrations[1].factory.create(ctx), forget = shim.registrations[2].factory.create(ctx);
-  assert.deepEqual((await remember.execute("explicit", argsFor(TOOLS[1]))).details, failure("cairn_tool_failed"));
+  assert.deepEqual((await remember.execute("explicit", argsFor(TOOLS[1]))).details, failure("cairn_paused"));
   assert.equal((await forget.execute("explicit", argsFor(TOOLS[2]))).details.ok, true);
   assert.equal(cloud.requests.length, 4);
   assert.ok(cloud.requests.every((request) => request.path === "/api/mcp"));

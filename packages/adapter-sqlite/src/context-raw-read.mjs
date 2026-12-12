@@ -1,3 +1,4 @@
+import { collectMaskedReads, createMaskReaders, maskedOutcome, withMaskRead } from "./masked-read.mjs";
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import { rankScores, scoreBM25, termFrequencies, tokenizeT1 } from "@cairn-ink/core";
 import { contextDeadline, contextEpochs } from "./context-read-state.mjs";
@@ -5,7 +6,7 @@ import { receiptProjector } from "./inspect.mjs";
 import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS } from "./memory-rows.mjs";
 import { importTextBlocked, rawFactPolicy } from "./raw-facts.mjs";
 import { rawFenceReader } from "./raw-lineage.mjs";
-import { decodeRawRow, rawRows, rawSegment, rawSessionKey, readRawRow } from "./raw-rows.mjs";
+import { decodeRawRow, rawSegment, rawSessionKey, readRawRow } from "./raw-rows.mjs";
 import { receiptIdentityKey } from "./receipt-identity.mjs";
 import { archivedReceiptExcerpt, scopeKey, sha256 } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
@@ -218,8 +219,20 @@ export function withRawEvidence(scope, receipt, { client, sessionId, message }) 
  * @param {ReceiptReadSafety} receiptReadSafety @param {Record<string, SQLOutputValue>} row
  * @param {ReturnType<typeof captureTurnReader>} [exactTurn]
  * @param {RawRow} [searched]
+ * @template {import("./receipt-read-safety.mjs").ReceiptMaskRead | undefined} [M=undefined] @param {M} maskedRead
  */
-export function addressReceipt(db, scope, memoryId, policy, receiptReadSafety, { body, legacy_receipt_key, id, time },
+export function addressReceipt(db, scope, memoryId, policy, receiptReadSafety, row, exactTurn, searched,
+  maskedRead = /** @type {M} */ (undefined)) {
+  return withMaskRead(maskedRead, mode => projectAddressReceipt(db, scope, memoryId, policy, receiptReadSafety,
+    row, mode, exactTurn, searched), undefined);
+}
+
+/** @param {Connection} db @param {Scope} scope @param {string} memoryId @param {Policy} policy
+ * @param {ReceiptReadSafety} receiptReadSafety @param {Record<string, SQLOutputValue>} row
+ * @param {import("./receipt-read-safety.mjs").ReceiptMaskRead} maskedRead
+ * @param {ReturnType<typeof captureTurnReader>} [exactTurn] @param {RawRow} [searched]
+ */
+function projectAddressReceipt(db, scope, memoryId, policy, receiptReadSafety, { body, legacy_receipt_key, id, time }, maskedRead,
   exactTurn = (scope, id, receipt, row) => exactReceiptTurn(db, scope, id, receipt, row), searched) {
   if (typeof id !== "string" || !id) return;
   const stored = /** @type {StoredReceipt} */ (decodeJson(body));
@@ -227,9 +240,16 @@ export function addressReceipt(db, scope, memoryId, policy, receiptReadSafety, {
   const { client, sessionId, messageId, role, occurredAtMs } = stored;
   const address = { client, sessionId, messageId, role, occurredAtMs };
   const legacyKey = typeof legacy_receipt_key === "string" ? legacy_receipt_key : undefined;
+  /** @type {Parameters<import("./masked-read.mjs").MaskRead>[]} */
+  const pending = [];
+  /** @type {import("./receipt-read-safety.mjs").ReceiptMaskRead} */
+  const collect = maskedRead ? (...args) => {
+    pending.push(args);
+    return false;
+  } : false;
   /** @type {RawRow | undefined} */
   let archived;
-  if (!receiptReadSafety(db, scope, policy, address, legacyKey, legacyKey, stored, memoryId, undefined, row => { archived = row; }, searched) ||
+  if (!receiptReadSafety(db, scope, policy, address, legacyKey, legacyKey, stored, memoryId, undefined, row => { archived = row; }, searched, collect) ||
       !archived || !exactTurn(scope, memoryId, address, archived)) return;
   const excerpt = archivedReceiptExcerpt(archived.message.content);
   if (!excerpt) return;
@@ -237,10 +257,11 @@ export function addressReceipt(db, scope, memoryId, policy, receiptReadSafety, {
   /** @type {RawRow | undefined} */
   let checkedArchive;
   if (!receiptReadSafety(db, scope, policy, receipt, receiptIdentityKey(receipt), legacyKey, stored, memoryId, undefined,
-    row => { checkedArchive = row; }, searched) || !checkedArchive || checkedArchive.client !== archived.client ||
+    row => { checkedArchive = row; }, searched, collect) || !checkedArchive || checkedArchive.client !== archived.client ||
     checkedArchive.sessionId !== archived.sessionId || checkedArchive.message.id !== archived.message.id) return;
   if (searched && (searched.message.role !== archived.message.role || searched.message.content !== archived.message.content) &&
       !exactTurn(scope, memoryId, receipt, searched)) return;
+  if (maskedRead && pending.some(args => maskedRead(...args))) return;
   return withRawEvidence(scope, { ...receipt, id, eventId: messageId,
     createdAtMs: Number(BigInt(String(time)) / 1000n) }, archived);
 }
@@ -255,9 +276,10 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
   // Tokenizing every Raw row again on each read is most of a search's time, so this open store keeps, in memory only,
   // the tokens of the rows the last search counted. An entry is keyed by the row's identity and is used only while its
   // text still equals the row's, since another process may delete a row and write other text under the same identity.
-  // It is looked up only after the row passes the visibility checks. Each search starts a new map and keeps only the
-  // rows it counts, whether it finishes, stops at the cap or deadline, or fails, so a row that is now forgotten,
-  // withheld or deleted leaves the cache on the next search. Once the store starts closing, the map is dropped and
+  // It is looked up only after the row passes the visibility checks, and kept only once the row's mask checks come
+  // back clear and the row is counted. Each search starts a new map and keeps only the rows it counts, whether it
+  // finishes, stops at the cap or deadline, or fails, so a row that is now forgotten, withheld, masked or deleted
+  // leaves the cache on the next search. Once the store starts closing, the map is dropped and
   // no search keeps anything, including reads the close is still waiting for.
   /** @type {Map<string, { content: string, tokens: ReturnType<typeof termFrequencies> }>} */
   let tokenCache = new Map();
@@ -274,7 +296,7 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
 
   /** @param {Connection} db @param {() => boolean} stopped @param {number} [memoryCacheLimit] @param {boolean} [amendment] */
   function visibility(db, stopped, memoryCacheLimit = MAX_INVENTORY, amendment = false) {
-    /** @type {Map<Scope["namespace"], {policy: Policy, project: ReturnType<typeof receiptProjector>, current: Map<string, boolean>}>} */
+    /** @type {Map<Scope["namespace"], {policy: Policy, current: Map<string, boolean>}>} */
     const scopes = new Map();
     let cachedMemories = 0;
     /** @type {ReturnType<Connection["prepare"]> | undefined} */
@@ -298,6 +320,7 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
       }
       return value;
     };
+    const maskReaders = createMaskReaders();
     const fenced = rawFenceReader(db), rootsVisible = lineage.receiptRootReader(db, hash), exactTurn = captureTurnReader(db, stopped);
 
     /** @param {Scope} scope */
@@ -305,7 +328,7 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
       let scoped = scopes.get(scope.namespace);
       if (!scoped) {
         const policy = scopedSuppression(db, scope, hash);
-        scoped = { policy, project: receiptProjector(db, scope, policy, receiptReadSafety), current: new Map() };
+        scoped = { policy, current: new Map() };
         scopes.set(scope.namespace, scoped);
       }
       return scoped;
@@ -326,8 +349,8 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
       return visible;
     }
 
-    /** @param {Scope} scope @param {RawRow} row */
-    function directlyVisible(scope, row) {
+    /** @param {Scope} scope @param {RawRow} row @param {import("./masked-read.mjs").MaskRead} maskedRead */
+    function directlyVisible(scope, row, maskedRead) {
       const { message } = row, { policy } = forScope(scope);
       const address = { client: row.client, sessionId: row.sessionId, messageId: message.id };
       const rawPolicy = rawFactPolicy(scope, row, policy.facts, hash);
@@ -337,7 +360,8 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
           (!policy.withholdsForgottenSource(address) &&
             !policy.withholdsReceipt({ ...address, role: message.role, occurredAtMs: message.occurredAtMs }))) &&
         !rawPolicy.hides(message) && !importTextBlocked([], message.content, policy.legacy) &&
-        !migratedRaw?.blocks(db, scope, row, [message]) && (!amendment || !sourceDenied(scope, address));
+        !migratedRaw?.blocks(db, scope, row, [message]) && (!amendment || !sourceDenied(scope, address)) &&
+        !maskedRead(scope, policy.facts, message.content);
     }
 
     /** @param {Scope} scope @param {DocumentCardSourceMessage} source */
@@ -347,8 +371,9 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
         migratedRaw?.reservesMessage(db, scope, source, source.messageId);
     }
 
-    /** @param {Scope} scope @param {RawRow} row */
-    const cheap = (scope, row) => directlyVisible(scope, row) && rootsVisible(scope, row, directlyVisible);
+    /** @param {Scope} scope @param {RawRow} row @param {import("./masked-read.mjs").MaskRead} maskedRead */
+    const cheap = (scope, row, maskedRead) => directlyVisible(scope, row, maskedRead) &&
+      rootsVisible(scope, row, (target, root) => directlyVisible(target, root, maskedRead));
 
     /** @param {Scope} scope @param {RawRow} row */
     function citingMemoriesVisible(scope, row) {
@@ -361,9 +386,11 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
       return true;
     }
 
-    /** @param {Scope} scope @param {RawRow} row @param {DocumentCardSourceMessage} [source] */
-    function prove(scope, row, source = { ...row, messageId: row.message.id }) {
-      const { policy, project } = forScope(scope);
+    /** @param {Scope} scope @param {RawRow} row @param {import("./masked-read.mjs").MaskRead} maskedRead
+     * @param {DocumentCardSourceMessage} [source] */
+    function prove(scope, row, maskedRead, source = { ...row, messageId: row.message.id }) {
+      const { policy } = forScope(scope);
+      const project = receiptProjector(db, scope, policy, receiptReadSafety, maskedRead);
       const sourceKey = JSON.stringify([source.client, source.sessionId, source.messageId]);
       let linkCount = 0;
       for (const record of possibleReceipts.iterate(...scopeKey(scope), sourceKey, MAX_LINKS + 1)) {
@@ -377,13 +404,13 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
             // A capture may retain only the address. Prove it against the finished capture below.
             const stored = /** @type {StoredReceipt} */ (decodeJson(record.body));
             const legacy = typeof record.legacy_receipt_key === "string" ? record.legacy_receipt_key : undefined;
-            if (!receiptReadSafety(db, scope, policy, stored, stored.receiptKey ?? legacy, legacy, stored, id)) return false;
+            if (!receiptReadSafety(db, scope, policy, stored, stored.receiptKey ?? legacy, legacy, stored, id, undefined, undefined, undefined, maskedRead)) return false;
             receipt = stored;
           }
           if (!receipt || receipt.client !== source.client || receipt.sessionId !== source.sessionId ||
               receipt.messageId !== source.messageId || !exactReceiptTurn(db, scope, id, receipt, row)) return false;
         } else if (record.excerpt === null) {
-          if (!addressReceipt(db, scope, id, policy, receiptReadSafety, record, exactTurn, row)) return false;
+          if (!addressReceipt(db, scope, id, policy, receiptReadSafety, record, exactTurn, row, maskedRead)) return false;
         } else {
           const receipt = project(record)?.receipt;
           if (!receipt || !exactTurn(scope, id, receipt, row)) return false;
@@ -391,7 +418,7 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
       }
       return true;
     }
-    return { cheap, citingMemoriesVisible, prove, forScope, sourceDenied };
+    return { cheap, citingMemoriesVisible, prove, forScope, sourceDenied, maskReaders };
   }
 
   /** @type {ContextRawReadStore} */
@@ -401,77 +428,107 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
       const previous = tokenCache;
       tokenCache = new Map();
       const counted = closing ? new Map() : tokenCache;
-      return port(tx, readSet.owner, {}, db => {
-        const stopped = contextDeadline(options, monotonicMs), fence = inventoryFence(contextEpochs(db, readSet));
-        const published = publishedInventory(db, readSet, fence);
-        const { cheap, citingMemoriesVisible, prove } = visibility(db, stopped, Infinity);
-        /** @type {Document[]} */
-        const documents = [];
-        /** @type {Map<string, number>} */
-        const df = new Map();
-        const terms = [...new Set(tokenizeT1(query))], stats = { N: 0, totalLength: 0, df };
-        let examined = 0, textUnits = 0, complete = true;
-
-        inventory: for (const namespace of readSet.namespaces) {
-          const scope = { owner: readSet.owner, namespace };
-          for (const record of rawRows(db, scope)) {
-            if (stopped()) return { turns: [], coverage: "partial" };
-            examined++;
-            const row = decodeRawRow(record);
-            if (!cheap(scope, row) || !citingMemoriesVisible(scope, row)) continue;
-            const key = rawRowIdentity(scope, record), cached = previous.get(key), { content } = row.message;
-            const tokens = cached?.content === content ? cached.tokens : termFrequencies(content);
-            const matched = terms.filter(term => tokens.frequencies.has(term));
-            if (matched.length && !prove(scope, row)) continue;
-            const size = content.length;
-            if (stats.N === MAX_INVENTORY || textUnits + size > MAX_TEXT_UNITS) {
-              complete = false;
-              break inventory;
-            }
-            stats.N++;
-            stats.totalLength += tokens.length;
-            textUnits += size;
-            counted.set(key, cached?.tokens === tokens ? cached : { content, tokens });
-            if (matched.length) {
-              for (const term of matched) df.set(term, (df.get(term) ?? 0) + 1);
-              documents.push({ ref: rawSegment(scope, row, 0).ref, tokens, scope, row });
+      const stopped = contextDeadline(options, monotonicMs);
+      const { fence, published } = await port(tx, readSet.owner, {}, db => {
+        const fence = inventoryFence(contextEpochs(db, readSet));
+        return { fence, published: publishedInventory(db, readSet, fence) };
+      });
+      const terms = [...new Set(tokenizeT1(query))];
+      /** @type {Map<string, number>} */
+      const df = new Map();
+      const stats = { N: 0, totalLength: 0, df };
+      /** @type {Document[]} */
+      const documents = [];
+      let textUnits = 0, examined = 0, namespaceIndex = 0, complete = true;
+      let after = ["", "", ""];
+      // Each SQL scope closes before masking. The next batch seeks in the same transaction.
+      inventory: while (namespaceIndex < readSet.namespaces.length && stats.N < MAX_INVENTORY && textUnits < MAX_TEXT_UNITS) {
+        const candidates = await port(tx, readSet.owner, {}, db => {
+          const { cheap, citingMemoriesVisible, prove, maskReaders } = visibility(db, stopped, Infinity);
+          const rows = db.prepare(`SELECT * FROM cairn_raw_messages WHERE owner_id = ? AND namespace_key = ?
+            AND (client_key, session_key, message_key) > (?, ?, ?) ORDER BY client_key, session_key, message_key`);
+          /** @type {Array<{scope: Scope, row: RawRow, matched: string[], tokens: Document["tokens"],
+           * checks: import("./masked-read.mjs").MaskCheck[], key: string,
+           * cached: { content: string, tokens: ReturnType<typeof termFrequencies> } | undefined}>} */
+          const candidates = [];
+          let pendingUnits = textUnits;
+          for (; namespaceIndex < readSet.namespaces.length; namespaceIndex++, after = ["", "", ""]) {
+            const scope = { owner: readSet.owner, namespace: readSet.namespaces[namespaceIndex] };
+            for (const record of rows.iterate(...scopeKey(scope), ...after)) {
+              if (stopped()) return null;
+              examined++;
+              after = [String(record.client_key), String(record.session_key), String(record.message_key)];
+              const row = decodeRawRow(record);
+              /** @type {import("./masked-read.mjs").MaskCheck[]} */
+              const checks = [];
+              const maskedRead = collectMaskedReads(checks, maskReaders);
+              if (!cheap(scope, row, maskedRead) || !citingMemoriesVisible(scope, row)) continue;
+              const key = rawRowIdentity(scope, record), cached = previous.get(key), { content } = row.message;
+              const tokens = cached?.content === content ? cached.tokens : termFrequencies(content);
+              const matched = terms.filter(term => tokens.frequencies.has(term));
+              if (matched.length && !prove(scope, row, maskedRead)) continue;
+              candidates.push({ scope, row, matched, tokens, checks, key, cached });
+              pendingUnits += content.length;
+              if (stats.N + candidates.length === MAX_INVENTORY || pendingUnits >= MAX_TEXT_UNITS) return candidates;
             }
           }
-        }
-
-        const ranked = [];
-        for (const document of documents) {
+          return candidates;
+        });
+        if (!candidates) return { turns: [], coverage: "partial" };
+        for (const { scope, row, tokens, matched, checks, key, cached } of candidates) {
           if (stopped()) return { turns: [], coverage: "partial" };
-          ranked.push({ ...document, score: /** @type {number} */ (scoreBM25(terms, document.tokens, stats)) });
+          if (checks.length && await maskedOutcome(checks) !== "clear") continue;
+          const size = row.message.content.length;
+          if (textUnits + size > MAX_TEXT_UNITS) {
+            complete = false;
+            break inventory;
+          }
+          stats.N++;
+          stats.totalLength += tokens.length;
+          textUnits += size;
+          counted.set(key, cached?.tokens === tokens ? cached : { content: row.message.content, tokens });
+          if (matched.length) {
+            for (const term of matched) df.set(term, (df.get(term) ?? 0) + 1);
+            documents.push({ ref: rawSegment(scope, row, 0).ref, tokens, scope, row });
+          }
         }
-        rankScores(ranked);
+      }
+      const ranked = [];
+      for (const document of documents) {
         if (stopped()) return { turns: [], coverage: "partial" };
-        const rows = ranked.slice(0, limit);
-        return { turns: rows.map(({ scope, row }) => witnessedTurn(scope, row, fence)),
-          coverage: complete && examined === published && rows.length === ranked.length ? "included" : "partial" };
-      });
+        ranked.push({ ...document, score: /** @type {number} */ (scoreBM25(terms, document.tokens, stats)) });
+      }
+      rankScores(ranked);
+      if (stopped()) return { turns: [], coverage: "partial" };
+      const rows = ranked.slice(0, limit);
+      return { turns: rows.map(({ scope, row }) => witnessedTurn(scope, row, fence)),
+        coverage: complete && examined === published && rows.length === ranked.length ? "included" : "partial" };
     },
     async revalidate(tx, readSet, turns) {
-      return port(tx, readSet.owner, {}, db => {
+      const checks = await port(tx, readSet.owner, {}, db => {
         const fence = inventoryFence(contextEpochs(db, readSet));
-        const { cheap, prove } = visibility(db, () => false);
+        const { cheap, prove, maskReaders } = visibility(db, () => false);
+        /** @type {import("./masked-read.mjs").MaskCheck[]} */
+        const checks = [];
+        const maskedRead = collectMaskedReads(checks, maskReaders);
         for (const turn of turns) {
           const { scope } = turn;
-          if (scope.owner !== readSet.owner || !readSet.namespaces.includes(scope.namespace)) return false;
+          if (scope.owner !== readSet.owner || !readSet.namespaces.includes(scope.namespace)) return null;
           let session;
           try {
             session = JSON.parse(turn.conversationId);
           } catch {
-            return false;
+            return null;
           }
-          if (!Array.isArray(session) || session.length !== 2 || !session.every(value => typeof value === "string" && value)) return false;
+          if (!Array.isArray(session) || session.length !== 2 || !session.every(value => typeof value === "string" && value)) return null;
           const [client, sessionId] = session;
           const row = readRawRow(db, scope, { client, sessionId }, turn.messageId);
-          if (!row || !cheap(scope, row) || !prove(scope, row) ||
-              JSON.stringify(witnessedTurn(scope, row, fence)) !== JSON.stringify(turn)) return false;
+          if (!row || !cheap(scope, row, maskedRead) || !prove(scope, row, maskedRead) ||
+              JSON.stringify(witnessedTurn(scope, row, fence)) !== JSON.stringify(turn)) return null;
         }
-        return true;
+        return checks;
       });
+      return checks !== null && await maskedOutcome(checks) === "clear";
     },
   };
 
@@ -479,25 +536,31 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
   async function documentCardAmendmentSource(tx, readSet, scope, { sourceMessage, quote }) {
     if (scope.owner !== readSet.owner || !readSet.namespaces.includes(scope.namespace) ||
         typeof quote !== "string" || !quote) return null;
-    return port(tx, readSet.owner, {}, db => {
+    const candidate = await port(tx, readSet.owner, {}, db => {
       const session = migratedRaw?.storageSession(db, scope, sourceMessage) ?? sourceMessage;
       const row = readRawRow(db, scope, session, sourceMessage.messageId);
       if (row?.message.role !== "user" || !row.message.content.includes(quote)) return null;
-      const { cheap, prove, forScope, sourceDenied } = visibility(db, () => false, MAX_INVENTORY, true);
-      if (!cheap(scope, row) || !prove(scope, row)) return null;
+      const { cheap, prove, forScope, sourceDenied, maskReaders } = visibility(db, () => false, MAX_INVENTORY, true);
+      /** @type {import("./masked-read.mjs").MaskCheck[]} */
+      const checks = [];
+      const maskedRead = collectMaskedReads(checks, maskReaders);
+      if (!cheap(scope, row, maskedRead) || !prove(scope, row, maskedRead)) return null;
       const { policy } = forScope(scope);
       if (session !== sourceMessage && (policy.withholdsForgottenSource(sourceMessage) || sourceDenied(scope, sourceMessage) ||
           !receiptReadSafety(db, scope, policy, { ...sourceMessage, role: row.message.role,
-            occurredAtMs: row.message.occurredAtMs }, undefined, undefined) ||
-          !prove(scope, row, sourceMessage))) return null;
+            occurredAtMs: row.message.occurredAtMs }, undefined, undefined, undefined, undefined, undefined, undefined, undefined, maskedRead) ||
+          !prove(scope, row, maskedRead, sourceMessage))) return null;
       const rawPolicy = rawFactPolicy(scope, row, policy.facts, hashSession);
       const { sessionKeyHash } = rawPolicy;
       return {
-        sourceIdentity: { sessionKeyHash, messageKey: sourceMessage.messageId },
+        checks, sourceIdentity: { sessionKeyHash, messageKey: sourceMessage.messageId },
         source: { rawRows: [rawPolicy.evidence(row.message)], sourceLengthUtf16: row.message.content.length,
           facts: policy.facts, sourceExcluded: false, policy: { rowShingles: false } },
       };
     });
+    if (!candidate) return null;
+    const { checks, ...evidence } = candidate;
+    return await maskedOutcome(checks) === "clear" ? evidence : null;
   }
 
   tokenCacheKeys.set(raw, () => [...tokenCache.keys()]);

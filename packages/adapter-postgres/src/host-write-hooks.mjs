@@ -4,7 +4,7 @@ import { assertOutsideHostWriteHook, createHookAuthorizer, guardHostWriteContext
 import { requireHostFinish } from "./capture-finish.mjs";
 import { namespaceKey } from "./memory-input.mjs";
 import { advanceIndex, decodeReceipts, forgottenReceiptAtAddress, memoryReceiptsSql } from "./memory-rows.mjs";
-import { createRawVisibility } from "./raw-visibility.mjs";
+import { createOriginalRawVisibility } from "./raw-visibility.mjs";
 import { isReadStatement } from "./read-only.mjs";
 import { requireLiveRun, runHostOperation, runOperation } from "./uow.mjs";
 
@@ -45,7 +45,8 @@ function copyOperation({ sql, mode }) {
 /** @type {typeof createPort} */
 export function createPostgresHostWriteHookPort({ context, operations = {}, rawVisibility }) {
   const statements = new Map(Object.entries(operations).map(([name, operation]) => [name, copyOperation(operation)]));
-  const raw = rawVisibility && createRawVisibility(rawVisibility);
+  // captureSources admits writes by original spellings only (07 R3).
+  const raw = rawVisibility && createOriginalRawVisibility(rawVisibility);
   const guardedContext = guardHostWriteContext(context);
   registerHostWriteContext(guardedContext);
   const authority = createHookAuthorizer();

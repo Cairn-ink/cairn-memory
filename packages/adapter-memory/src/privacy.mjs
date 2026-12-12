@@ -1,8 +1,9 @@
 import {
-  CoreError, compareUtf8, factIncarnationBody, pauseGenerationAfter, userFingerprintKey,
+  CoreError, compareUtf8, factIncarnationBody, missingMaskComparisonEvidence, pauseGenerationAfter, userFingerprintKey,
   validateFingerprintLabels, validateSuppressionFact,
 } from "@cairn-ink/core";
 import { compareValidatedDigests } from "../../core/src/privacy/withholds.mjs";
+import { hasMaskEvidence } from "../../core/src/privacy/mask-evidence.mjs";
 import { copySuppressionCandidates, createFactMatcher } from "./fact-match.mjs";
 import { advanceInspectEpoch, advanceRawInspectEpoch } from "./unit-of-work.mjs";
 import { readEmbedding, snapshotArray } from "./validation.mjs";
@@ -196,6 +197,14 @@ function storeFact(state, fact, incarnation, { newId = () => crypto.randomUUID()
   const previous = state.facts.get(slot);
   if (previous) {
     if (previous.incarnation !== incarnation) throw new CoreError("fact_conflict");
+    const evidence = missingMaskComparisonEvidence(previous.fact, fact);
+    if (evidence && previous.fact.kind === "text") {
+      const updated = { ...previous.fact, text: { ...previous.fact.text, ...evidence } };
+      state.facts.set(slot, { ...previous, fact: updated });
+      state.epoch = (state.epoch ?? 0n) + 1n;
+      advanceInspectEpoch(state, fact.namespace ?? null);
+      if (state.rawAnchors.size) advanceRawInspectEpoch(state);
+    }
     const { factId, epoch, createdAtMs } = previous;
     return { factId, epoch, createdAtMs, created: false };
   }
@@ -249,6 +258,15 @@ export function createFactStore(port, runSeed, options, matchFacts = createFactM
           }
           return result;
         };
+      });
+    },
+    async hasMarkedTextFacts(tx, scope) {
+      return port(tx, scope, false, state => {
+        for (const { fact } of state.facts.values()) {
+          if (fact.kind === "text" && fact.owner === tx.owner && (fact.namespace ?? null) === scope.namespace &&
+              hasMaskEvidence(fact)) return true;
+        }
+        return false;
       });
     },
     async snapshot(tx, scope, candidates) {
