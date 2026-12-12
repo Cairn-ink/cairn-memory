@@ -6,7 +6,31 @@ import { getMemoryCapabilityRegistration } from "openclaw/plugin-sdk/memory-host
 import { DEFAULT_ENDPOINT, DEFAULT_TIMEOUT_MS, OFF_SWITCH, PAUSE_NOTICE, WINDOWS_NOTICE, activeMemoryBudget, mergedRecallTools, recallPrompt, worstCaseBlockingMs, endpointOrigin, mergeSetup, timeoutValue } from "./config.mjs";
 import { checkCredential } from "./hosted.mjs";
 import { createTerminal } from "./terminal.mjs";
-export async function runSetup(api, { io, timeoutMs = api.pluginConfig?.activeMemoryTimeoutMs ?? DEFAULT_TIMEOUT_MS } = {}) {
+import { advice, withSetupPermit } from "./privacy.mjs";
+
+export function runSetup(api, options = {}) {
+  const print = (line) => options.io ? options.io.print(line) : process.stderr.write(line + "\n");
+  async function confirm(entries) {
+    print("OpenClaw treats these accounts as the owner:");
+    for (const entry of entries) print(`- ${entry}`);
+    try {
+      const answer = await (options.io ?? createTerminal()).ask("Are all of these your own accounts? [y/N]");
+      if (["y", "yes"].includes(answer.trim().toLowerCase())) return true;
+    } catch {}
+    print("Cairn was not set up: the owner list was not confirmed.");
+    print("Nothing saved.");
+    return false;
+  }
+  return withSetupPermit(api, confirm, (permit, snapshot, owners) => configure(api, options, permit, snapshot, owners), (failures) => {
+    print("Cairn was not set up: someone other than the owner could reach this agent, or a setting does not show that nobody can.");
+    for (const rule of failures) print(`- ${rule}: ${advice[rule]}`);
+    print("These checks cannot stop someone you add later from reading the token before the next check. Revoke the token before you let anyone else use this agent.");
+    print("If someone else can already reach this agent, revoke the token at cairn.ink → Settings → Tokens.");
+    print("Nothing saved.");
+    return false;
+  });
+}
+async function configure(api, { io, timeoutMs = api.pluginConfig?.activeMemoryTimeoutMs ?? DEFAULT_TIMEOUT_MS }, permit, snapshot, ownerAccounts) {
   let secretPath, secretCreated = false, directory, directoryCreated = false, published = false;
   try {
     io ??= createTerminal();
@@ -14,10 +38,9 @@ export async function runSetup(api, { io, timeoutMs = api.pluginConfig?.activeMe
     timeoutMs = timeoutValue(timeoutMs);
     const endpoint = endpointOrigin((await io.ask(`Cairn endpoint [${DEFAULT_ENDPOINT}]:`)).trim() || DEFAULT_ENDPOINT);
     const token = await io.ask("Memory-only token:", true);
-    const checked = await checkCredential(endpoint, token);
+    const checked = await checkCredential(endpoint, token, permit);
     if (!checked.ok) { io.print(checked.message); return false; }
     io.print("Memory-only token accepted.");
-    const snapshot = api.runtime.config.current();
     const budget = activeMemoryBudget(snapshot, timeoutMs);
     const answer = await io.ask(recallPrompt(budget.timeoutMs, budget.setupGraceTimeoutMs, budget.cliTimeoutMs));
     io.print(OFF_SWITCH);
@@ -46,7 +69,7 @@ export async function runSetup(api, { io, timeoutMs = api.pluginConfig?.activeMe
       afterWrite: { mode: "none", reason: "Local Cairn setup: operator restarts the Gateway after completion." },
       mutate(draft) {
         if (automatic && JSON.stringify(activeMemoryBudget(draft, timeoutMs)) !== JSON.stringify(budget)) throw new Error("cairn_setup_conflict");
-        mergeSetup(draft, { endpoint, provider, secretPath, automatic, timeoutMs, memoryRegistration });
+        mergeSetup(draft, { endpoint, ownerAccounts, provider, secretPath, automatic, timeoutMs, memoryRegistration });
       },
     });
     published = true;
@@ -54,7 +77,8 @@ export async function runSetup(api, { io, timeoutMs = api.pluginConfig?.activeMe
       io.print("Automatic recall had been turned off globally and is now on.");
     }
     io.print("Cairn configured through OpenClaw's transactional config API. Restart the Gateway and start a new session.");
-    io.print("Revoke the token at cairn.ink → Settings → Tokens.");
+    io.print("Before anyone else can message this agent, revoke the Cairn token. In OpenClaw, anyone who can send the agent a message can make it use its tools. A person you approve for direct messages, or a member of a group you open to the agent, can make it read your Cairn token from the Gateway host and read the Cairn notes that came up in your conversations. Other ways of giving someone access to the agent, including a paired device that can send messages, can carry the same risk. With the token they can read, save and forget your Cairn memory from anywhere. To revoke it, open cairn.ink → Settings → Tokens, open the actions menu on the token's row, choose Revoke and confirm. Once revoked, the token no longer authorizes new Cairn requests. Revoking does not remove Cairn notes that are already in the agent's conversation history.");
+    io.print("Cairn turns itself off while anyone but you can reach this agent.");
     return true;
   } catch (error) {
     // Output failure after an accepted config write must never remove its live credential.

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { validateToolArguments } from "openclaw/plugin-sdk/llm";
-import { createHostedClient, failure } from "../src/hosted.mjs";
+import { createHostedClient, runtimeConfig } from "./private-host.mjs";
+import { failure } from "../src/hosted.mjs";
 import plugin from "../src/index.mjs";
 import { toolSchemas } from "../src/tools.mjs";
 import { context, fakeCloud, ID, TOKEN } from "./cloud.mjs";
@@ -54,7 +55,7 @@ test("host validation lets the registered save tool reject a 301-character note 
   const tools = new Map();
   plugin.register({ registerTool: (factory, { name }) => tools.set(name, factory), registerCli() {} });
   const ctx = context(cloud);
-  ctx.getRuntimeConfig = () => ({ plugins: { entries: { [plugin.id]: { config: { endpoint: cloud.endpoint, token: TOKEN } } } } });
+  ctx.getRuntimeConfig = () => runtimeConfig(cloud);
   const tool = tools.get(remember).create(ctx);
   const args = validateToolArguments(tool, { name: remember, arguments: { content: "x".repeat(301) } });
   const result = await tool.execute("save", args);

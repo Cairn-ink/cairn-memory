@@ -1,6 +1,6 @@
 # Cairn memory for OpenClaw
 
-Hosted memory tools for OpenClaw, using a memory-only Cairn token. Checked on OpenClaw **2026.11.3** and **2026.12.7**. OpenClaw itself requires Node `>=24.16.0 <25` or `>=26.1.0`. Install, then run setup in an interactive terminal:
+Hosted memory tools for OpenClaw, using a memory-only Cairn token. Requires **OpenClaw 2026.12.7 or later** with the **Knowledge** memory provider. OpenClaw itself requires Node `>=24.16.0 <25` or `>=26.1.0`. Check the owner-only settings below, install, then run setup in an interactive terminal:
 
 ```sh
 openclaw plugins install clawhub:@cairn-ink/openclaw-memory
@@ -16,6 +16,30 @@ the same risk. With the token they can read, save and forget your Cairn memory f
 To revoke it, open **cairn.ink → Settings → Tokens**, open the actions menu on the token's row,
 choose **Revoke** and confirm. Once revoked, the token no longer authorizes new Cairn requests.
 Revoking does not remove Cairn notes that are already in the agent's conversation history.
+
+## Owner-only Gateway settings
+
+Setup refuses before asking for a token if anyone else can reach the agent or Cairn cannot verify the settings. The tools turn off under the same conditions. Cairn checks again before returning results. A refusal leaves any existing token in place.
+
+Setup shows any accounts OpenClaw treats as the owner and asks you to confirm them. OpenClaw automatically adds the first person whose pairing you approve to this list. If the list gains an unconfirmed entry, Cairn stops until you run `openclaw cairn setup` again and confirm the list.
+
+- Set `plugins.slots.memory` to `"knowledge"`. The Gateway must load its native memory provider and mark the turn `owner-private`, including for Active Memory recall.
+- List only your own accounts in `commands.ownerAllowFrom`. Use `channel:id` to limit an ID to one channel. A bare ID applies everywhere. Without a list, leave all sender lists and pairing approvals empty.
+- Write `dmPolicy` and `groupPolicy` on **each channel**. Accounts inherit them unless overridden. For direct messages choose `disabled`, `pairing` or `allowlist`. An allowlist needs at least one sender. Every `allowFrom` entry and every approved pairing on every account must be yours, even under other policies. Remove wildcards, access groups and legacy `dm.policy` and `dm.allowFrom` settings.
+- Use `disabled` or `allowlist` for groups, including any `channels.defaults.groupPolicy`. Leave `groups`, `guilds`, `channels`, `rooms` and `groupAllowFrom` empty on each channel and account.
+- Remove paired nodes and devices unless their only role, including token roles, is `operator` and their approved scopes include `operator.admin`.
+- Set `tools.sessions.visibility` explicitly to `self` or `tree`. Remove `tools.agentToAgent.send` from every agent entry.
+- Set `gateway.bind` to `loopback`. Keep Tailscale off, disable the Chat Completions and Responses HTTP endpoints, hooks, `session-share`, `admin-http-rpc` and `gateway.openclawId`. Remove `channels.a2a`, `gateway.roles` and `gateway.auth.identityScopes`.
+
+### What the checks cannot do
+
+Someone you give access to can use the host's tools to read the token file before the next check. Revoke the token first.
+
+Cairn content already returned stays in OpenClaw's conversation history and state files. Someone added later can read it. Neither these checks nor revoking the token removes it.
+
+Cairn cannot verify who controls an account on the owner list, who belongs to an allowed group or who else holds the Gateway's own credentials.
+
+## Setup
 
 To install from a checkout of this repository instead, run `openclaw plugins install -l ./integrations/openclaw`. OpenClaw then asks you to confirm a source outside ClawHub review, and to accept the plugin's capabilities. Without a terminal it stops at each question unless you pass `--force --accept-capabilities`.
 
@@ -52,6 +76,8 @@ A representative configuration follows. `SECRET_FILE` is a placeholder for the a
 
 ```json
 {
+  "gateway": { "bind": "loopback" },
+  "tools": { "sessions": { "visibility": "tree" } },
   "secrets": {
     "providers": {
       "cairn-example": { "source": "file", "path": "SECRET_FILE", "mode": "singleValue" }
@@ -67,10 +93,12 @@ A representative configuration follows. `SECRET_FILE` is a placeholder for the a
     }
   },
   "plugins": {
+    "slots": { "memory": "knowledge" },
     "entries": {
       "cairn-memory": {
         "enabled": true,
         "config": {
+          "ownerAccounts": [],
           "endpoint": "https://cairn.ink",
           "token": { "source": "file", "provider": "cairn-example", "id": "value" },
           "activeMemoryTimeoutMs": 5000
@@ -83,7 +111,7 @@ A representative configuration follows. `SECRET_FILE` is a placeholder for the a
           "mode": "always",
           "allowedChatTypes": ["direct"],
           "queryMode": "message",
-          "toolsAllow": ["memory_search", "memory_get", "cairn_recall_memory"],
+          "toolsAllow": ["knowledge_grep", "knowledge_lookup", "knowledge_record", "cairn_recall_memory"],
           "timeoutMs": 5000,
           "setupGraceTimeoutMs": 0
         }
@@ -93,7 +121,7 @@ A representative configuration follows. `SECRET_FILE` is a placeholder for the a
 }
 ```
 
-Answering no leaves the entire existing Active Memory entry unchanged and does not create one. Answering yes enables both its outer and inner switches, appends `main` to existing agents and adds `cairn_recall_memory` to `toolsAllow`. An already-enabled entry keeps all other settings, including absent keys and OpenClaw’s default behavior. Only when setup turns Active Memory on does it fill absent `mode`, `queryMode`, `timeoutMs`, `setupGraceTimeoutMs` and `allowedChatTypes` keys with the defaults above. Existing broader chat types remain audience-gated. When `toolsAllow` is absent or OpenClaw filters every entry out (including empty lists, `*`, `group:*` and reserved core tools), setup keeps the literal entries and consults the selected provider's SDK `recallToolNames`, preserving those tools alongside ours. The documented built-in fallback is `memory_search` plus `memory_get`; LanceDB's is `memory_recall`. An unknown provider without a loaded capability refuses setup before writing, rather than guessing. See `docs/concepts/active-memory/memory-tools.md:11–25` and `openclaw/plugin-sdk/memory-host-core`.
+Answering no leaves the entire existing Active Memory entry unchanged and does not create one. Answering yes enables both its outer and inner switches, appends `main` to existing agents and adds `cairn_recall_memory` to `toolsAllow`. An already-enabled entry keeps all other settings, including absent keys and OpenClaw’s default behavior. Only when setup turns Active Memory on does it fill absent `mode`, `queryMode`, `timeoutMs`, `setupGraceTimeoutMs` and `allowedChatTypes` keys with the defaults above. Existing broader chat types remain audience-gated. When `toolsAllow` is absent or OpenClaw filters every entry out (including empty lists, `*`, `group:*` and reserved core tools), setup keeps the literal entries and consults the selected provider's SDK `recallToolNames`, preserving those tools alongside ours. If the CLI cannot see Knowledge's recall names, setup uses `knowledge_grep`, `knowledge_lookup` and `knowledge_record` from `docs/plugins/knowledge/memory-provider.md:60–63`.
 
 Setup merges grants with the existing main-agent policy. When `allow` already exists, it extends that array; otherwise it extends `alsoAllow`. It preserves profiles and denies and refuses a scope containing both fields. OpenClaw policy restrictions still apply: an `allow` list cannot restore a tool excluded by the selected profile, and a deny still wins. Adjust restrictive layered policy explicitly if needed. See `docs/concepts/active-memory/memory-tools.md:11–44,104–109`.
 
@@ -109,6 +137,7 @@ Each tool is a `contextVersion: 2` factory. Conversation or unknown audiences ge
 
 Error codes from the memory tools, and what to do:
 
+- `cairn_agent_not_private` — Revoke the token if others have access. Restore the owner-only settings above, check pairings and confirm Knowledge is loaded before using Cairn again.
 - `cairn_note_too_long`: the note is over 300 characters and was not saved. Save it as several shorter notes that each make sense alone.
 - `cairn_paused`: saving is paused for this Cairn account and the note was not saved. Resume saving in Cairn, then ask again.
 - `cairn_previously_forgotten`: the note matches something you asked Cairn to forget and was not saved. A forgotten note stays forgotten; this plugin cannot restore it.
@@ -121,7 +150,7 @@ Active Memory can call the existing provider tools and `cairn_recall_memory`, wi
 
 ## Offline verification
 
-Runtime SDK imports resolve from the OpenClaw host, declared as a peer dependency with 2026.11.3 as its lowest version. The plugin is plain ESM JavaScript using `definePluginEntry`, whose mixed tool/CLI contract does not require TypeScript compilation. No install or postinstall scripts are needed.
+Runtime SDK imports resolve from the OpenClaw host, declared as a peer dependency with 2026.12.7 as its lowest version. The plugin is plain ESM JavaScript using `definePluginEntry`, whose mixed tool/CLI contract does not require TypeScript compilation. No install or postinstall scripts are needed.
 
 Supply an existing complete offline OpenClaw dependency tree to the test runner:
 
@@ -130,7 +159,7 @@ node integrations/openclaw/testing/run.mjs test "$OFFLINE_NODE_MODULES"
 node integrations/openclaw/testing/run.mjs config-smoke "$OFFLINE_NODE_MODULES"
 ```
 
-The runner copies this package into a temporary directory outside the checkout and symlinks that directory's parent `node_modules` to the supplied read-only tree. Nothing is installed or linked into the repository. Each child runs with fresh HOME, XDG and OpenClaw directories, a fresh config path, no inherited OpenClaw credentials, and a loopback-only connection guard. The `test` command invokes `node --test` with bounded test time and serial files; test fixtures use synthetic tokens. `config-smoke` exercises setup through the real SDK config mutation API, without a live Gateway or model.
+The runner copies this package into a temporary directory outside the checkout and symlinks that directory's parent `node_modules` to the supplied read-only tree. Nothing is installed or linked into the repository. Each child runs with fresh HOME, XDG and OpenClaw directories, a fresh config path, no inherited OpenClaw credentials, and a loopback-only connection guard. The `test` command invokes `node --test` with bounded test time and serial files; test fixtures use synthetic tokens. `config-smoke` exercises the SDK config write with Knowledge, tree visibility and a loopback Gateway.
 
 OpenClaw's `plugins validate` and `plugins build --check` authoring commands cover scaffold-generated tool and feature plugins; this general `definePluginEntry` plugin with v2 factories uses ClawHub's `package validate` as its gate (see `docs/cli/plugins/authoring.md`). Contributors can run `bash integrations/openclaw/testing/validate-package.sh "$OFFLINE_CLAWHUB_BIN" "$OFFLINE_NODE_MODULES/openclaw"` with existing offline dependencies; it isolates HOME, XDG and OpenClaw state, blocks non-loopback connections, retains reports in a temporary directory, and runs separately from `node --test`. The host-shim tests independently check the manifest, factory registration and config schema.
 

@@ -6,13 +6,15 @@ import { createServer } from "node:http";
 import { runSetup } from "../src/setup.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 await mkdir(dirname(process.env.OPENCLAW_CONFIG_PATH), { recursive: true });
-await writeFile(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify({ plugins: { load: { paths: [root] } } }));
+const fixture = { plugins: { load: { paths: [root] }, slots: { memory: "knowledge" } },
+  tools: { sessions: { visibility: "tree" } }, gateway: { bind: "loopback" } };
+await writeFile(process.env.OPENCLAW_CONFIG_PATH, JSON.stringify(fixture));
 const server = createServer((_req, res) => { res.setHeader("Content-Type", "application/json");
   res.end(JSON.stringify({ valid: true, token_id: "synthetic-id", expires_at: null, scopes: ["memory:capture", "memory:recall"] })); });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 try {
   const answers = [`http://127.0.0.1:${server.address().port}`, "synthetic-memory-token", ""];
-  const ok = await runSetup({ runtime: { state: { resolveStateDir: () => process.env.OPENCLAW_STATE_DIR }, config: { mutateConfigFile, current: () => ({}) } } },
+  const ok = await runSetup({ runtime: { state: { resolveStateDir: () => process.env.OPENCLAW_STATE_DIR }, config: { mutateConfigFile, current: () => fixture } } },
     { io: { ask: async (prompt, hidden) => { process.stdout.write(prompt + (hidden ? " [REDACTED]" : "") + "\n"); return answers.shift(); },
       print: (text) => process.stdout.write(text + "\n") } });
   if (!ok) process.exitCode = 1;

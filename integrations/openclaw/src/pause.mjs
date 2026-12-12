@@ -1,3 +1,4 @@
+import { requirePermit } from "./privacy.mjs";
 import { deferHostedPauseStatus } from "../lib/hosted-pause.mjs";
 import { privateDirectory } from "../lib/private-state.mjs";
 
@@ -13,6 +14,7 @@ export async function withRecallPause(config, token, context, callerSignal, reca
   const guardedConfig = { root: config.root, get endpoint() {
     signal.throwIfAborted();
     context.assertInvocationCurrent(); context.assertMemoryAudienceCurrent?.();
+    requirePermit(config.permit);
     return config.endpoint;
   } };
   const observation = deferHostedPauseStatus(guardedConfig, token, signal);
