@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { localClock } from "../../../packaging/core-local/local-provider.mjs";
-import { formatBlock } from "../../../packaging/core-local/wire-tools.mjs";
+import tokenizer from "../../../packaging/core-local/vendor/tiktoken/tiktoken.cjs";
+import { createMemoryService } from "../../core/src/service/index.mjs";
+import { callTool, compactBlockParts, formatBlock } from "../../../packaging/core-local/wire-tools.mjs";
 import { buildDocumentCard } from "../../core/src/routing/card.mjs";
 import { fetchForAssembly } from "../../core/src/service/context-read-assembly-evidence.mjs";
 import { responseBytes } from "../../core/src/service/context-read-evidence.mjs";
@@ -59,6 +61,7 @@ async function fixture() {
         const result = await port.cardVector(...args);
         vectorDeadline = args.at(-1).deadlineAtMs;
         if (fault === "semantic") now = vectorDeadline;
+        if (fault === "deadline") now = 1000;
         return result;
       },
     };
@@ -142,7 +145,7 @@ test("disabled session selection keeps the primary diagnostics", async () => {
   assert.deepEqual(result.candidates.channels, result.primary.channels);
 });
 
-test("byte trials reserve both channel marks at the response cap", async () => {
+test("session byte trials keep the lexical boundary and fit the semantic mark", async t => {
   const read = await fixture();
   const cap = 65_536;
   let fits = 1, exceeds = cap;
@@ -153,12 +156,81 @@ test("byte trials reserve both channel marks at the response cap", async () => {
     else exceeds = padding;
   }
   // The empty arrays already include brackets. Changing complete to partial saves one byte.
-  const reserve = Buffer.byteLength(JSON.stringify("card_index_rebuilding") + JSON.stringify("timeout")) - 1;
+  const reserve = Buffer.byteLength(JSON.stringify("card_index_rebuilding")) - 1;
   const padding = fits - reserve;
+  // The total alone cannot distinguish a funded timeout from a lexical-only trial.
+  const stringify = t.mock.method(JSON, "stringify");
   const { assembly, diagnostics, snapshot } = await read("semantic", { padding });
+  stringify.mock.restore();
   assert.equal(assembly.items.length, 1);
   assert.equal((await read("semantic", { padding: padding + 1 })).assembly.items.length, 0);
+  const trials = stringify.mock.calls.map(({ arguments: [arg] }) => arg?.value?.diagnostics)
+    .filter(d => d?.items.length && d.candidates.channels.lexical.causes.includes("card_index_rebuilding"));
+  assert.ok(trials.length > 0);
+  for (const trial of trials) assert.deepEqual(trial.candidates.channels.semantic.causes, ["timeout"]);
   assert.deepEqual(diagnostics.candidates.channels.semantic.causes, ["timeout"]);
   const bytes = responseBytes({ metered: assembly, diagnostics, snapshot }) + padding;
   assert.ok(bytes <= cap && bytes > cap - 256, String(bytes));
+});
+
+test("a mixed timeout returned at the read deadline preserves the stopped memory pack", async () => {
+  const read = await fixture();
+  const control = await read("deadline", { hidePartial: true });
+  const result = await read("deadline");
+  assert.equal(result.vectorDeadline, 250);
+  assert.equal(result.mixed.coverage.status, "partial");
+  assert.deepEqual(result.mixed.channels.semantic.causes, ["timeout"]);
+  assert.equal(result.diagnostics.stops.deadline, true);
+  assert.equal(result.assembly.items.length, 1);
+  assert.deepEqual(result.assembly, control.assembly);
+  assert.deepEqual(result.diagnostics.budget, control.diagnostics.budget);
+  assert.equal(result.candidates.coverage.status, "partial");
+  assert.deepEqual(result.candidates.channels.semantic.causes, ["timeout"]);
+});
+
+test("complete session ranking keeps 64 memories at both default token budgets", async t => {
+  const clock = { ...localClock, nowMs: () => 1700000000000, monotonicMs: () => 0 };
+  const personal = { owner: "owner", namespace: "personal\0" };
+  const storage = createMemoryAdapter({ now: clock.nowMs, monotonicMs: clock.monotonicMs,
+    capabilities: { contextRead: true, documentCards: true, rawArchive: true } });
+  const encoding = tokenizer.get_encoding("o200k_base");
+  t.after(() => encoding.free());
+  const count = text => encoding.encode(text, [], []).length;
+  const writer = createMemoryService({ storage, clock, config: {}, model: null, embedder: null,
+    gate: { async assertOpen() {} }, tokens: { countTokens: count } });
+  const handles = { issue: () => null };
+  // Repeated punctuation keeps the formatted block small in tokens but near the response byte cap.
+  for (let i = 0; i < 64; i++) {
+    const content = ("dome " + String(i).padStart(2, "0") + " ").padEnd(i < 62 ? 533 : 532, "=");
+    const saved = await callTool(writer, personal, handles, "remember_memory", { content });
+    assert.ok(!saved.isError, saved.content[0].text);
+  }
+  const methods = findCandidatesMethod({ storage, clock });
+  const rankings = [];
+  const reader = readContextMethod({ storage, clock, counter: { count, compactBlockParts }, format: formatBlock,
+    sessionLinkedCards: true, fetch: fetchForAssembly(storage), startEmbedding: methods.startAssemblyEmbedding,
+    async find(...args) {
+      const found = await methods.findForAssembly(...args);
+      if (args[1].types.includes("card")) rankings.push(found.result.coverage.status);
+      return found;
+    } });
+  const query = { query: "dome", types: ["memory", "card"], intent: "current" };
+  async function hostRead() {
+    let result;
+    const host = { async readContext(...args) {
+      result = await reader(...args);
+      return result;
+    } };
+    const wire = await callTool(host, personal, handles, "read_memory_context", query, undefined, undefined, true);
+    assert.ok(!wire.isError, wire.content[0].text);
+    return result;
+  }
+  await hostRead(); // Publish the indexes before measuring either budget.
+  rankings.length = 0;
+  const local = await hostRead();
+  const engine = await reader({ ...readSet, namespaces: [personal.namespace] },
+    { ...query, representation: "context-compact-v2", raw: false, includeCardFetchRefs: true });
+  assert.deepEqual(rankings, ["complete", "complete"]);
+  assert.deepEqual([local, engine].map(r => r.diagnostics.budget.maxTokens), [3000, 6000]);
+  assert.deepEqual([local, engine].map(r => r.assembly.items.length), [64, 64]);
 });
