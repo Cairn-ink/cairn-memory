@@ -2,7 +2,7 @@ import { readTimeMaskedPassageWithholding } from "../../core/src/privacy/legacy-
 import { readTimeMaskedTextWithholding } from "../../core/src/privacy/withholds.mjs";
 import { CoreError } from "../../core/src/errors.mjs";
 import { CREATED_AT_US } from "./memory-rows.mjs";
-import { cachedMaskVerdict, maskDigest, maskKeyRingDigest } from "./regroup-mask-cache.mjs";
+import { cachedMaskVerdict, maskDigest, regroupMaskKeys } from "./regroup-mask-cache.mjs";
 import { decodeCoreFact } from "./memory-visibility.mjs";
 
 /** @import { FingerprintKey, StoredFact, TextFact } from "../../core/src/index.mjs" */
@@ -159,24 +159,17 @@ export function createMaskedFactCheck(scope, facts, loadKeys, surface) {
 
 /**
  * @param {Scope} scope @param {readonly StoredFact[]} facts
- * @param {() => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>} loadKeys
+ * @param {ReturnType<typeof regroupMaskKeys>} keys
  * @param {import("./regroup-mask-cache.mjs").RegroupMaskCache} cache
  */
-export function createRegroupReceiptCheck(scope, facts, loadKeys, cache) {
+export function createRegroupReceiptCheck(scope, facts, keys, cache) {
   const marked = facts.filter(({ fact }) => fact.kind === "text" && fact.text.maskedSpans !== undefined);
   if (!marked.length) return;
   const factKey = maskDigest(marked);
-  const check = /** @type {MaskedTextJudge} */ (createMaskedFactCheck(scope, marked, load, "raw"));
-  /** @type {Promise<readonly FingerprintKey[]> | undefined} */
-  let keys;
-  /** @type {Promise<string | undefined> | undefined} */
-  let ring;
-  function load() {
-    return keys ??= Promise.resolve().then(loadKeys).then(keys => keys.map(({ id, signingKey }) => ({ id, signingKey })));
-  }
+  const check = /** @type {MaskedTextJudge} */ (createMaskedFactCheck(scope, marked, keys.load, "raw"));
   /** @param {readonly string[]} texts @param {unknown} evidence */
   return async (texts, evidence) => {
-    const key = await (ring ??= load().then(maskKeyRingDigest).catch(() => undefined));
+    const key = await keys.digest();
     if (key === undefined) {
       cache.miss?.();
       return check(texts);
@@ -194,7 +187,7 @@ export function createMaskedRawRead(scope, facts, cache) {
   /** @type {readonly FingerprintKey[] | undefined} */
   let loaded;
   const load = () => loaded ?? [];
-  const cached = cache && createRegroupReceiptCheck(scope, facts, load, cache);
+  const cached = cache && createRegroupReceiptCheck(scope, facts, regroupMaskKeys(load), cache);
   const check = cached ?? /** @type {MaskedTextJudge} */ (createMaskedFactCheck(scope, facts, load, "raw"));
   return async (/** @type {string} */ content, /** @type {readonly FingerprintKey[]} */ keys,
     /** @type {unknown} */ address) => {
