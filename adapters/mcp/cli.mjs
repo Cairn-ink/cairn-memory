@@ -75,7 +75,9 @@ A failed migration keeps admissions closed; backups are not serving restores.
 Keep the database outside node_modules; its parent directory must exist.
 Reuse the exact database, owner and project across sessions.
 Normal startup waits for an MCP client on stdin; stdout is protocol-only.
-Tools: remember_memory, recall_memory, inspect_memory, correct_memory, forget_memory.
+Default tools: find_memory_candidates, fetch_memory_candidate_evidence,
+read_memory_context, remember_memory, recall_memory, inspect_memory,
+correct_memory and forget_memory. --no-context-read removes the first three.
 --retained-raw-profile selects one existing private schema29 store and exact namespace.
 Attested safety v48 stores use an exact safety capability pin.
 It is exclusive, Linux/WSL + Node>=22.16, and keyless: it never inspects a model key.

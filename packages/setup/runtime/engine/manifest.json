@@ -4,8 +4,8 @@
     "name": "cairn-memory-local-preview",
     "version": "0.0.0-preview.1"
   },
-  "sha256": "b37bfb34805a3fdd9fcd165fbcd73c64b3bae27476d38598735dabaed1c97511",
-  "bytes": 1504028,
+  "sha256": "aa15d75ef2a256885f62f8abfe28e5163c42cc408adf6711b9cd4ee97282251f",
+  "bytes": 1504102,
   "files": [
     "LICENSE",
     "README.md",
@@ -580,7 +580,7 @@
     "core/prompts/recall-rank-source-evidence.md": "c9cb1fbf0bee20a0e8568d405cc3ac9fb81ceb65926f47389ad13975d96326da",
     "core/prompts/recall-rank-rationale-evidence.md": "e13943a0217c15423d8bed5bfb8a791f2b358bed97fe258288fdb3ee1d86a24b",
     "core/prompts/recall-select.md": "41cc02441ede2b53763bc0afad5eb26d9b35441defd9a5a2e2746216c9ba1880",
-    "adapters/mcp/cli.mjs": "78c572779ee678400693c2d83692c4e8a68f69e886204cc4b3f5f6775c0d1375",
+    "adapters/mcp/cli.mjs": "2026d2f224073bc9ea393d87cf4cfec1a500dc17e1684b946318170475238248",
     "adapters/mcp/raw-command.mjs": "07cbc43031ce08eeb23e5632225a547c376a19ecd80bcc765c4a9aca999cdd36",
     "adapters/mcp/asset-access.mjs": "a58ffd7331daef74d1cac4dc90e5c72cd13b3adbdf4f754e09a1095d04091b93",
     "adapters/mcp/asset-command.mjs": "82ac95243e0c725191f9296299cf4cfba89d5e356fb0f96ecc7fab4fc3b60a3c",
@@ -831,13 +831,13 @@
     "core/engine-card-storage.mjs": "914908d352a6c986aed1e1dda3e4278c4ecddfbdc92e6e3f3baa8c0d0fce149c",
     "docs/engine-cards.md": "e43a0545427c7d2b2cffa9d1bbdee2520232ec59201093104fee12c3c7e4be1c",
     "bin/cairn-memory.mjs": "63eebac7c7d2bf792a4d09ce458a04344eb47bc843434f878c33e31c282213ae",
-    "README.md": "c69cc385f74cfc658b2e3a00dd842ea84fe595a6ecdf9f9cda9b16049b6dc588",
+    "README.md": "ee647d3b065dc4d7743744eda38f55ae8217eea48246920d04665880a3f79dc2",
     "THIRD_PARTY_NOTICES.md": "f53d69106bd47f5c23acf119a83d3adc61ddcdcaf4ec908a1cf4f6cee9e4f23c",
     "licenses/tiktoken-LICENSE": "1432b164b5be63a7fe11b89a5b5ca87a26153d0db1d6855cd89ef27c728f433b"
   },
   "generatedHashes": {
     "package.json": "e255ff4d23e921de9bed8e058c64e57aed3e1bc6a8ed242cee52a716add2d69c",
     "npm-shrinkwrap.json": "1bcaa3995fdde15843828c31616051431ce95fff4bf5350f887f5bf2a66e9dc8",
-    "engine-build.json": "e052335ef4be8879dadb1cbdb6aa1a556089ea5095ef354a4ac4f172ad3beaf8"
+    "engine-build.json": "8e19c40d1bd16fab50577e825d1ac6a8cb604d5fa6d11ef70c1a1de9b5297064"
   }
 }
