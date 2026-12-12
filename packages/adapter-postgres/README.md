@@ -221,7 +221,10 @@ copy of `0011_core_topic_cards.sql` as a Drizzle migration. Make subsequent
 changes to these tables through adapter-postgres migrations.
 
 Register `createPostgresTopicStore()` as the `placement` port with
-`capabilities({ placement: true })` when composing the adapter. The topic store
+`capabilities({ placement: true })` when composing the adapter. Pass the same
+`fingerprintKeys` provider used by the Raw readers and document card store, with
+the active key first. Without it, keyed marked facts hide titles with nonempty
+archived Raw receipt evidence until the keys are available. The topic store
 supports single-memory and batch annotations. Its cursors incorporate both the
 hosted topic revision and the core owner index revision.
 

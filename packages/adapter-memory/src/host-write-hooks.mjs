@@ -30,7 +30,7 @@ export function createMemoryHostWriteHooks({ uow, port, hostRead, hostWrite }, r
         const output = [];
         const state = getState();
         for (const { client, sessionId, messageId, role } of active) {
-          const row = await raw.findVisibleSource(state, scope, { client, sessionId, messageId });
+          const row = await raw.findVisibleSource(state, scope, { client, sessionId, messageId }, { maskedRead: false });
           if (row?.role === role) output.push({ client, sessionId, messageId });
         }
         return output;
@@ -61,10 +61,10 @@ export function createMemoryHostWriteHooks({ uow, port, hostRead, hostWrite }, r
         const verified = [];
         for (const source of sources) {
           if (state.receiptDenials.size && state.receiptDenials.has(await receiptAddressKey(scope.namespace, source))) continue;
-          const row = await raw.findVisibleSource(state, scope, source);
+          const row = await raw.findVisibleSource(state, scope, source, { maskedRead: false });
           if (row?.content && row.content === messages[source.position].content &&
               row.role === source.role && row.occurredAtMs === source.occurredAtMs &&
-              await raw.sourceLineageVisible(state, scope, row)) verified.push(source);
+              await raw.sourceLineageVisible(state, scope, row, { maskedRead: false })) verified.push(source);
         }
         return verified;
       }, true);
