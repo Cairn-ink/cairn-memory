@@ -1,7 +1,7 @@
 import type { ErrorCode } from '../errors.mjs';
 import type {
-  CardPlacementProposal, DocumentCardStore, Scope, StoredDocumentCardRecord, TopicCardGuard, TopicCardPlacementGuard,
-  TopicStore, UnitOfWork, VisibilityFence,
+  CardPlacementProposal, CardPlacementVisibility, Scope, TopicCardGuard, TopicCardPlacementGuard, TopicStore, UnitOfWork,
+  VisibilityFence,
 } from '../ports/index.d.ts';
 import type { ClassificationCatalog, ClassifyPlacementOptions } from './classify.mjs';
 
@@ -9,7 +9,7 @@ export interface PlacePendingCardsBatchOptions {
   uow: UnitOfWork;
   scope: Scope;
   placement: TopicStore;
-  documentCards: Pick<DocumentCardStore<StoredDocumentCardRecord>, 'get' | 'visibilityInputs'>;
+  documentCards: CardPlacementVisibility;
   fence: VisibilityFence;
   /** Catalog page size. Integer from 1 to 200, default 100. */
   catalogLimit?: number;
@@ -23,7 +23,7 @@ export type PlacePendingCardsOptions = Omit<PlacePendingCardsBatchOptions, 'clas
 
 export type PlacePendingCardsResult =
   | { status: 'idle' }
-  | ({ status: 'applied' } & Awaited<ReturnType<TopicStore['applyCardPlacement']>>)
+  | ({ status: 'applied' } & Omit<Awaited<ReturnType<TopicStore['applyCardPlacement']>>, 'skipped'>)
   | { status: 'failed'; error: { code: ErrorCode; retryable: boolean } }
   | ({
     status: 'failed';
@@ -36,8 +36,9 @@ export type PlacePendingCardsResult =
       cards?: never;
       /** `true` means core committed the single-item failure write for this card.
        * The store records the failure unless the card changed after the pick (new hash or offer state,
-       * hidden or removed). In that case nothing is recorded and the changed card is offered again on
-       * its own terms. The caller proceeds without splitting or backing off in either case. */
+       * hidden or removed) or a mask-aware store finds it transiently hidden. In that case nothing is
+       * recorded and the card is offered again on its own terms. The caller proceeds without splitting
+       * or backing off in either case. */
       receipt?: true;
     }
   ));

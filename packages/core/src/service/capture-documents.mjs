@@ -6,8 +6,10 @@ import { reconcileLedgerQuantities } from "../ledger/index.mjs";
 import { QUANTITY_TEXT_FIELDS } from "../ledger/quantities.mjs";
 import { readReceiptNumbers, roundReceiptNumber } from "../ledger/receipt-numbers.mjs";
 import { sha256Hex } from "../privacy/fingerprint.mjs";
-import { receiptExcerpt } from "../privacy/text.mjs";
-import { createTextWithholding } from "../privacy/withholds.mjs";
+import { prepareMaskedShaRead } from "../privacy/legacy-passages.mjs";
+import { hasMaskEvidence } from "../privacy/mask-evidence.mjs";
+import { receiptExcerpt, maskMemoryText } from "../privacy/text.mjs";
+import { createTextWithholding, prepareMaskedTextRead } from "../privacy/withholds.mjs";
 import {
   buildDocumentCard, buildVerifyRequest, cardPassageTexts, checkChangeCandidates, detectCardAmendments, detectCardExcerpts,
   documentCardEmbeddingPayload, documentCardEmbeddingText, documentCardMemoryLinks, documentCardVisible, routeDocumentMessages,
@@ -37,7 +39,7 @@ import { validWriteEmbedding } from "./writes.mjs";
  *   unchangedPositions: (tx: Tx, positions: number[]) => Promise<number[]>,
  *   selectWriteKey: (tx: Tx) => Promise<FingerprintKey>,
  *   filterSources: (positions: number[], passages: import("../ports/privacy.d.ts").SuppressionSnapshot["passages"],
- *     writeKey: FingerprintKey) => Promise<number[]>,
+ *     writeKey: FingerprintKey) => Promise<{allowed: number[], forModel: number[]}>,
  *   abandonKeyMismatch: (tx: Tx) => Promise<KeyMismatch>,
  *   readEligible: (tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[]) => Promise<number[]>,
  *   runAtGeneration: <T>(work: (tx: Tx) => Promise<T>, deadline?: CaptureDeadline) => Promise<T | null>,
@@ -132,16 +134,30 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
   }
 
   /**
-   * @param {Tx} tx @param {CaptureKey["scope"]} scope @param {boolean} [allOrigins]
+   * @param {Tx} tx @param {CaptureKey["scope"]} scope
+   * @param {{allOrigins?: boolean, card?: boolean}} [options]
    * @returns {Promise<(texts: readonly string[], legacyTexts?: readonly string[]) => Promise<boolean>>}
    */
-  async function readTextWithholding(tx, scope, allOrigins = false) {
+  async function readTextWithholding(tx, scope, { allOrigins = false, card = false } = {}) {
     const textFacts = (await suppressions.snapshot(tx, scope, {})).passages.map(({ fact }) => fact);
-    return createTextWithholding(scope, textFacts, async () => ({
+    const loadKeys = async () => ({
       fingerprintKey: capabilities.fingerprintKey
         ? await (keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(scope.owner)) : null,
       digesters: await keys.retainedDigesters?.(scope.owner),
-    }), allOrigins);
+    });
+    /** @type {ReturnType<typeof loadKeys> | undefined} */
+    let loadedKeys;
+    const getKeys = () => loadedKeys ??= loadKeys();
+    const original = await createTextWithholding(scope, textFacts, getKeys, allOrigins);
+    if (!textFacts.some(hasMaskEvidence)) return original;
+    const masked = await prepareMaskedTextRead(scope, textFacts, getKeys,
+      { allOrigins: card || allOrigins, legacyPassages: !card });
+    return async (texts, legacyTexts = texts) => {
+      if (await original(texts, legacyTexts)) return true;
+      const { outcome, plan } = await masked(texts, legacyTexts, card);
+      return outcome !== "clear" || (card && prepareMaskedShaRead(scope, textFacts,
+        { allOrigins: true, fingerprintKey: (await loadedKeys)?.fingerprintKey, plan })(legacyTexts) !== "clear");
+    };
   }
 
   /** @param {{body: string, sentences: readonly {start: number, end: number}[]}} card */
@@ -168,18 +184,18 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     const written = (mapped ? surviving : []).map(({ receipts }, index) => ({
       ...result.memories[index], receipts, quantities: quantities?.get(receipts),
     }));
-    /** @type {ReturnType<typeof readTextWithholding> | undefined} */
-    let textWithholding;
     const canonicalSessionKey = cards && sessionKey({ client, sessionId });
     if (cards && canonicalSessionKey) {
       const cardSources = allowed.filter(({ id }) => !ambiguous.has(id) && (!embedder || screenedForEmbedding?.has(id)));
       const chosen = writtenCards ? cardSources
         : routeDocumentMessages(cardSources).chosen.map(({ position }) => cardSources[position]);
+      /** @type {ReturnType<typeof readTextWithholding> | undefined} */
+      let textWithholding;
       for (const message of chosen) {
         const { card } = await buildDocumentCard(message, { scope, client, canonicalSessionKey });
         if (!card) continue;
         // Whole-source and extracted-memory checks can miss an exact forget of the title or a sentence.
-        const withholds = await (textWithholding ??= readTextWithholding(tx, scope));
+        const withholds = await (textWithholding ??= readTextWithholding(tx, scope, { card: true }));
         if (await withholds(cardPassageTexts(card), card.title ? [card.body, card.title] : [card.body])) continue;
         const sourceMessage = { client, sessionId, messageId: message.id };
         const sourceMemories = documentCardMemoryLinks(sourceMessage, written);
@@ -202,6 +218,8 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       }
     }
     if (ledger) {
+      /** @type {ReturnType<typeof readTextWithholding> | undefined} */
+      let textWithholding;
       const byMessage = new Map(allowed.map(message => [message.id, message]));
       const eligible = written.filter(({ quantities, receipts }) => quantities?.length &&
         receipts.every(receipt => {
@@ -266,10 +284,17 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
         const withholds = await (textWithholding ??= readTextWithholding(tx, scope));
         const permitted = [];
         for (const quantityRow of rows) {
-          if (await withholds(QUANTITY_TEXT_FIELDS.map(field => quantityRow[field]))) {
+          const original = QUANTITY_TEXT_FIELDS.map(field => quantityRow[field]);
+          const masked = { ...quantityRow,
+            measure: maskMemoryText(quantityRow.measure),
+            unit: maskMemoryText(quantityRow.unit),
+            category: maskMemoryText(quantityRow.category),
+          };
+          const changed = QUANTITY_TEXT_FIELDS.filter(field => masked[field] !== quantityRow[field]);
+          if (await withholds([...original, ...changed.map(field => masked[field])])) {
             emitDiagnostic(diagnostics, "extract", "core_finish", "ledger_text_withheld");
           } else {
-            permitted.push(quantityRow);
+            permitted.push(masked);
           }
         }
         if (permitted.length) await ledger.put(tx, scope, permitted);
@@ -323,7 +348,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
           if (!source || (source.client === client && source.sessionId === sessionId)) continue;
           const date = utcDate(card.date);
           if (date === null || date > dates[0] || !await visible(tx, scope, card.id)) continue;
-          const withholds = await (textWithholding ??= readTextWithholding(tx, scope, true));
+          const withholds = await (textWithholding ??= readTextWithholding(tx, scope, { allOrigins: true, card: true }));
           if (await withholds([card.body, ...sentenceTexts(card), ...detectCardExcerpts(card)])) continue;
           eligible.push({ ...card, date });
         }
@@ -348,7 +373,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
           detectionInvalidated = true;
           return false;
         }
-        const withholds = await readTextWithholding(tx, scope, true);
+        const withholds = await readTextWithholding(tx, scope, { allOrigins: true, card: true });
         for (const { id, date, sourceMessage } of listedCards) {
           const card = await cards?.get(tx, scope, id);
           if (!card?.sourceMessage || card.contentHash !== byCard.get(id)?.contentHash || utcDate(card.date) !== date ||
@@ -457,7 +482,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
             return guarded(options?.signal, signal => verifyChange.call(model, request, { signal }), {
               eligible: deadline => run({ pauseLock: true }, async tx => {
                 if (!card || !texts.length || !await refreshDetection(tx)) return false;
-                const withholds = await readTextWithholding(tx, scope, true);
+                const withholds = await readTextWithholding(tx, scope, { allOrigins: true, card: true });
                 return !await withholds([card.body, ...sentenceTexts(card), ...texts]);
               }, { deadline }),
               skip: () => {
@@ -482,7 +507,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
               emitDiagnostic(diagnostics, "amendment", "core_finish", "verify_skipped_ineligible");
               return;
             }
-            const withholds = await readTextWithholding(tx, scope, true);
+            const withholds = await readTextWithholding(tx, scope, { allOrigins: true, card: true });
             let publishing = false;
             for (const { cardId, amendment } of amendments) {
               const card = byCard.get(cardId);
@@ -552,9 +577,9 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       if (!unchanged.length) return [];
       const allowed = await currentSources(tx, unchanged);
       if (allowed === null) return abandonKeyMismatch(tx);
-      if (allowed.length) await capture.assertEligible(tx, key, allowed);
+      if (allowed.allowed.length) await capture.assertEligible(tx, key, allowed.allowed);
       if (archive && await archive.archiveAllowed(tx, key) !== true) return [];
-      return screenReceipts(tx, key, allowedMessages(allowed), !!archive);
+      return screenReceipts(tx, key, allowedMessages(allowed.forModel), !!archive);
     }
 
     /** @param {CaptureDeadline} deadline @param {number[]} positions */
@@ -592,7 +617,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
           if ("status" in eligible) return eligible;
           const allowed = new Set(eligible);
           if (!allowed.size) return [];
-          const withholds = await readTextWithholding(tx, scope, true);
+          const withholds = await readTextWithholding(tx, scope, { allOrigins: true, card: true });
           const survivors = [];
           for (const { message, card } of batch) {
             if (!allowed.has(message)) continue;
@@ -664,7 +689,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
         const eligible = new Set(await readEligible(tx, key, messages));
         return positions.every(position => eligible.has(position)) &&
           (await unchangedPositions(tx, positions)).length === positions.length &&
-          (await currentSources(tx, positions))?.length === positions.length;
+          (await currentSources(tx, positions))?.forModel.length === positions.length;
       }, run);
     }
 
@@ -688,14 +713,15 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
         if (allowed === null) return abandonKeyMismatch(tx);
         checkAbort(signal, deadline);
         const result = await finish(tx, []);
-        const rawMessages = allowedMessages(allowed);
+        const rawMessages = allowedMessages(allowed.allowed);
+        const documentMessages = allowedMessages(allowed.forModel);
         if (archive && rawMessages.length && await archive.archiveAllowed(tx, key) === true) {
           await archive.archive(tx, key, rawMessages);
-          await finishDocuments(tx, rawMessages, [], result);
+          await finishDocuments(tx, documentMessages, [], result);
         } else if (!archive) {
-          await finishDocuments(tx, rawMessages, [], result);
+          await finishDocuments(tx, documentMessages, [], result);
         }
-        if (finishHook) await finishHook(tx, result, allowed);
+        if (finishHook) await finishHook(tx, result, allowed.allowed);
         return result;
       }, deadline);
       if (result === null) return /** @type {const} */ ({ status: "paused" });

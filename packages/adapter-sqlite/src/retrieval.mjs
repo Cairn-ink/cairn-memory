@@ -1,3 +1,4 @@
+import { readMaskedProjection, resolveMaskedRows } from "./masked-read.mjs";
 import { compareSortKey, compareUtf8, CoreError, createBM25, rankScores, scoreBM25, termFrequencies, tokenizeT1 } from "@cairn-ink/core";
 import { addressReceipt } from "./context-raw-read.mjs";
 import { contextDeadline } from "./context-read-state.mjs";
@@ -749,39 +750,42 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
     fence: {
       async assertVisible(tx, scope, refs, intent) {
         // Core supplies a new read transaction for the final delivery check.
-        const { selection, references, visible, raw } = await port(tx, scope?.owner, {}, db => {
+        const { selection, references, visible, raw: candidates } = await port(tx, scope?.owner, {}, db => {
           const selection = readSet(tx.owner, scope);
           const references = copyArray(refs);
           const visible = Array.from(visibleRefs(db, selection, references, intent === "read"), ({ entry }) => memoryRef(entry.row));
-          const raw = visibleRawRows(db, selection, references).map(({ ref: { type, id, namespace } }) => ({ type, id, namespace }));
+          const raw = visibleRawRows(db, selection, references);
           return { selection, references, visible, raw };
         });
+        const raw = (await resolveMaskedRows(candidates)).map(({ ref: { type, id, namespace } }) => ({ type, id, namespace }));
         if (!visibleCardRefs || !references.some(ref => ref.type === "card")) return [...visible, ...raw];
         const cards = await visibleCardRefs(tx, selection, references);
         const qualified = new Set([...visible, ...cards].map(({ type, namespace, id }) => JSON.stringify([type, namespace, id])));
         return [...references.filter(({ type, namespace, id }) => qualified.has(JSON.stringify([type, namespace, id]))), ...raw];
       },
-      readVisibleRawApplied(tx, scope, refs) {
-        return port(tx, scope?.owner, {}, db => {
+      async readVisibleRawApplied(tx, scope, refs) {
+        const candidates = await port(tx, scope?.owner, {}, db => {
           const selection = readSet(tx.owner, scope);
           const references = selection.namespaces.flatMap(namespace => refs.map(ref => ({
             type: /** @type {const} */ ("raw"), namespace,
             id: typeof ref === "string" ? ref : JSON.stringify([tx.owner, namespace, ref.client, ref.sessionId, ref.messageId]),
           })));
-          return visibleRawRows(db, selection, references).map(original =>
-            ({ original, text: original.content, steps: [], appliedVersion: 0 }));
+          return visibleRawRows(db, selection, references);
         });
+        return (await resolveMaskedRows(candidates)).map(original =>
+          ({ original, text: original.content, steps: [], appliedVersion: 0 }));
       },
-      readVisibleRaw(tx, scope, refs, matchesVersion) {
-        return port(tx, scope?.owner, {}, db => {
+      async readVisibleRaw(tx, scope, refs, matchesVersion) {
+        const candidates = await port(tx, scope?.owner, {}, db => {
           const selection = readSet(tx.owner, scope);
-          return visibleRawRows(db, selection, copyArray(refs)).filter(row => matchesVersion(row));
+          return visibleRawRows(db, selection, copyArray(refs));
         });
+        return (await resolveMaskedRows(candidates)).filter(row => matchesVersion(row));
       },
     },
     receiptRoles: {
       roles(tx, scope, refs) {
-        return port(tx, scope?.owner, {}, db => {
+        return readMaskedProjection(maskedRead => port(tx, scope?.owner, {}, db => {
           const selection = readSet(tx.owner, scope);
           const seen = new Set();
           /** @type {Map<number, Role[]>} */
@@ -791,7 +795,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
             const key = JSON.stringify([target.namespace, id]);
             if (seen.has(key)) continue;
             seen.add(key);
-            const project = receiptProjector(db, target, policy, receiptReadSafety);
+            const project = receiptProjector(db, target, policy, receiptReadSafety, maskedRead);
             const roles = new Set();
             for (const { receipt } of visibleReceipts(db, target, id, project)) {
               roles.add(receipt.role);
@@ -803,7 +807,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
                 WHERE i.owner_id = ? AND i.namespace_key = ? AND i.memory_id = ? AND i.excerpt IS NULL`)
                 .iterate(...scopeKey(target), id);
               for (const address of addresses) {
-                const receipt = addressReceipt(db, target, id, policy, receiptReadSafety, address);
+                const receipt = addressReceipt(db, target, id, policy, receiptReadSafety, address, undefined, undefined, maskedRead);
                 if (receipt) roles.add(receipt.role);
                 if (roles.size === 2) break;
               }
@@ -811,7 +815,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
             result.set(position, [...roles]);
           }
           return result;
-        });
+        }));
       },
     },
     hydrate: {

@@ -178,6 +178,16 @@ export function createSuppressionReads({ hashSessionKey, allowNonNullNamespace =
   const capture = /** @type {const} */ ({ hashSessionKey, mode: "capture" });
   const captureProofs = lineageSecret === undefined ? undefined : createCaptureProofs(lineageSecret);
 
+  /** @type {NonNullable<SuppressionStore["hasMarkedTextFacts"]>} */
+  async function hasMarkedTextFacts(tx, scope) {
+    const { owner, namespace } = readScope(tx, scope, allowNonNullNamespace);
+    return runOperation(tx, async query => {
+      const { rows } = await query(`SELECT 1 FROM core_suppression_facts f
+        WHERE ${FACT_SCOPE} AND f.kind = 'text' AND (f.body -> 'text') ? 'maskedSpans' LIMIT 1`, [owner, namespace]);
+      return rows.length !== 0;
+    });
+  }
+
   /** @type {SuppressionStore["snapshot"]} */
   async function snapshot(tx, scope, candidates) {
     const scoped = readScope(tx, scope, allowNonNullNamespace, true);
@@ -310,5 +320,5 @@ export function createSuppressionReads({ hashSessionKey, allowNonNullNamespace =
     });
   }
 
-  return { snapshot, receiptWithheld, factsFor };
+  return { hasMarkedTextFacts, snapshot, receiptWithheld, factsFor };
 }

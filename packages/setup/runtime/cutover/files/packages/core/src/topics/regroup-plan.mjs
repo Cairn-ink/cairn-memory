@@ -31,20 +31,25 @@ export const MAX_NAME_TOPICS = 5;
 
 /** @param {number} indexRevision @param {Topic[]} catalog @param {ReadonlyMap<string, number>} counts
  * @param {ReadonlyMap<string, TopicTitleSource[]>} sources
- * @param {ReadonlyMap<string, TopicTitleCardSource[]>} [cards] @returns {TopicRegroupSnapshot} */
-export function topicRegroupSnapshot(indexRevision, catalog, counts, sources, cards = new Map()) {
+ * @param {ReadonlyMap<string, TopicTitleCardSource[]> | TopicRegroupSnapshot['modeBasis']} [cardsOrBasis]
+ * @param {TopicRegroupSnapshot['modeBasis']} [modeBasis] @returns {TopicRegroupSnapshot} */
+export function topicRegroupSnapshot(indexRevision, catalog, counts, sources, cardsOrBasis, modeBasis) {
+  const cards = cardsOrBasis && 'get' in cardsOrBasis ? cardsOrBasis : undefined;
+  const basis = cardsOrBasis && 'islands' in cardsOrBasis ? cardsOrBasis : modeBasis;
   /** @param {string} id @param {string | null} title */
   const titleSources = (id, title) => title === null ? [] :
     [...(sources.get(id) ?? [])].sort((a, b) => compareUtf8(a.memoryId, b.memoryId));
+  /** @param {string} id @param {string | null} title */
+  const cardEvidence = (id, title) => cards && { cardSources: title === null ? [] : cards.get(id) ?? [] };
   const islands = new Map(catalog.filter(({ level }) => level === 'L2')
-    .map(({ id, title }) => [id, { id, title, titleSources: titleSources(id, title), cardSources: title === null ? [] : cards.get(id) ?? [], topicIds: /** @type {string[]} */ ([]) }]));
+    .map(({ id, title }) => [id, { id, title, titleSources: titleSources(id, title), ...cardEvidence(id, title), topicIds: /** @type {string[]} */ ([]) }]));
   const topics = catalog.filter(({ level }) => level === 'L1').sort(byId).map(({ id, title, parentIds }) => {
     const parents = parentIds.filter(parent => islands.has(parent)).sort(compareUtf8);
     for (const parent of parents) islands.get(parent)?.topicIds.push(id);
     return { id, title, parentIds: parents, members: counts.get(id) ?? 0,
-      titleSources: titleSources(id, title), cardSources: title === null ? [] : cards.get(id) ?? [] };
+      titleSources: titleSources(id, title), ...cardEvidence(id, title) };
   });
-  return { indexRevision, topics, islands: [...islands.values()].sort(byId) };
+  return { indexRevision, topics, islands: [...islands.values()].sort(byId), ...(basis !== undefined && { modeBasis: basis }) };
 }
 
 /** @param {{id: string}} a @param {{id: string}} b */
@@ -105,10 +110,12 @@ export function fullRegroupCandidates(snapshot) {
 }
 
 /** @param {TopicRegroupSnapshot} snapshot @param {ReadonlySet<string>} [newTopicIds] @returns {'idle' | 'join' | 'full'} */
-export function regroupMode(snapshot, newTopicIds) {
+function laneMode(snapshot, newTopicIds) {
   const visible = regroupCandidates(snapshot, 'full');
   const { islands } = snapshot;
-  if (!islands.length) return visible.filter(({ members }) => members > 0).length >= 2 ? 'full' : 'idle';
+  if (!islands.length) {
+    return visible.filter(({ members }) => members > 0).length >= 2 ? 'full' : 'idle';
+  }
   if (repairableIslandNames(snapshot).length) return 'full';
   if (islands.length > MAX_ISLANDS) {
     const targets = new Set(regroupTargets(snapshot).map(({ id }) => id));
@@ -119,6 +126,20 @@ export function regroupMode(snapshot, newTopicIds) {
     }
   }
   return newTopicIds?.size && visible.some(({ id, parentIds }) => newTopicIds.has(id) && !parentIds.length) ? 'join' : 'idle';
+}
+
+/** @param {TopicRegroupSnapshot} snapshot @param {ReadonlySet<string>} [newTopicIds] */
+export function regroupMode(snapshot, newTopicIds) {
+  const masked = laneMode(snapshot, newTopicIds);
+  const { modeBasis, indexRevision } = snapshot;
+  if (!modeBasis) return masked;
+  const original = laneMode({
+    indexRevision,
+    islands: modeBasis.islands.map(({ id, named }) => ({ id, title: named ? 'named' : null, topicIds: [], titleSources: [] })),
+    topics: modeBasis.topics.map(({ id, named, parentIds, members }) =>
+      ({ id, title: named ? 'named' : null, parentIds, members, titleSources: [] })),
+  }, newTopicIds);
+  return masked === 'idle' || original === 'idle' ? 'idle' : masked === 'join' || original === 'join' ? 'join' : 'full';
 }
 
 /** @returns {never} */
@@ -161,7 +182,8 @@ export function validateRegroupProposal(snapshot, mode, output, decodeId = id =>
     });
     uniqueIds(assigned.map(row => row.topicId), topics.size);
     if (newIsland === undefined) return { mode, ...batch, assignments: assigned };
-    if (snapshot.islands.length >= MAX_ISLANDS) return invalid();
+    const stored = Math.max(snapshot.islands.length, snapshot.modeBasis?.islands.length ?? 0);
+    if (stored >= MAX_ISLANDS) return invalid();
     const { title, topicIds, nameFrom } = validateObject(newIsland, ['title', 'topicIds', 'nameFrom']);
     const group = namedGroup(title, topicIds, nameFrom);
     const existingAssignments = new Set(assigned.filter(({ islandIds }) => islandIds.length).map(({ topicId }) => topicId));
@@ -266,7 +288,9 @@ export function planTopicRegroup(snapshot, callerProposal, newId) {
     }
   } else {
     const targets = new Set(protectedTargets(snapshot, protectedIds).map(({ id }) => id));
-    let free = Math.max(0, MAX_ISLANDS - protectedIds.size);
+    const stored = Math.max(snapshot.islands.length, snapshot.modeBasis?.islands.length ?? 0);
+    const hidden = stored - snapshot.islands.length;
+    let free = Math.max(0, MAX_ISLANDS - protectedIds.size - hidden);
     const destinations = free ? shown : new Set([...targets].filter(id => shown.has(id)));
     const groups = matchIslands(snapshot, proposal.islands, covered, destinations);
     const grouped = new Set(proposal.islands.flatMap(({ topicIds }) => topicIds));
