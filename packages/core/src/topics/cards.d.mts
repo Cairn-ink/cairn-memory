@@ -30,7 +30,13 @@ export type PlacePendingCardsResult =
     error: { code: ErrorCode; retryable: boolean };
     phase: 'snapshot' | 'pre_model';
   } & (
-    | { blame: 'batch'; cards: TopicCardPlacementGuard[]; receipt?: never }
+    | {
+      blame: 'batch';
+      /** Only picked cards core confirmed visible. Before visibility is known, all picks
+       * are listed only if the store reports no masked card facts for them. Otherwise blame is 'none'. */
+      cards: TopicCardPlacementGuard[];
+      receipt?: never;
+    }
     | {
       blame?: 'none';
       cards?: never;

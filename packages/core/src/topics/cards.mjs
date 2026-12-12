@@ -150,6 +150,8 @@ async function runPendingCards({
 
   /** @type {PendingCard[]} */
   let picked = [];
+  /** @type {Set<string> | undefined} */
+  let visibleIds;
   const snapshotRead = { step: /** @type {'transaction' | 'pending' | 'catalog' | 'items'} */ ('transaction') };
   /** @param {Tx} tx */
   async function readBatch(tx) {
@@ -158,11 +160,13 @@ async function runPendingCards({
     snapshotRead.step = 'transaction';
     if (!pending.length) return null;
     picked = pending;
+    visibleIds = undefined;
     snapshotRead.step = 'catalog';
     const { indexRevision, catalogView } = await readClassificationCatalog(placement, tx, scope, catalogLimit);
     snapshotRead.step = 'items';
     const cards = await readCards(tx, pending);
     const { visible, skipped } = await visibleSources(tx, pending, cards);
+    visibleIds = new Set(visible.keys());
     const shownL1 = new Set(catalogView.map.filter(({ moc }) => moc.level === 'L1').map(({ moc }) => moc.id));
     /** @type {Map<string, string[]>} */
     const topicsByMemory = new Map();
@@ -226,7 +230,21 @@ async function runPendingCards({
     if (perItem && (kind === 'internal' || kind === 'invalid_input')) {
       const cards = picked.map(({ cardId, contentHash, offerState }) =>
         ({ cardId, contentHash, ...(offerState !== undefined && { offerState }) }));
-      if (cards.length > 1) return { ...failure, blame: 'batch', cards };
+      if (cards.length > 1) {
+        const ids = visibleIds;
+        if (ids) {
+          const confirmed = cards.filter(({ cardId }) => ids.has(cardId));
+          if (confirmed.length) return { ...failure, blame: 'batch', cards: confirmed };
+        } else {
+          try {
+            const masked = await uow.run(owner, { readOnly: true },
+              async tx => documentCards.hasMaskedCardFacts?.(tx, scope, cardRefs(picked)) ?? false);
+            if (masked === false) return { ...failure, blame: 'batch', cards };
+          } catch {
+            // Without a reliable mask check, withhold the whole pick.
+          }
+        }
+      }
       if (cards.length === 1) {
         try {
           await uow.run(owner, {}, tx => placement.markCardsFailed(tx, scope, [cards[0].cardId], code, cards, { guardsOnly: true }));

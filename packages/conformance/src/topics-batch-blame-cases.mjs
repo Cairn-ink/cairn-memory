@@ -1,7 +1,8 @@
-import { CoreError, placePendingBatch, placePendingCardsBatch } from "@cairn-ink/core";
+import { CoreError, coreDigest, placePendingBatch, placePendingCardsBatch } from "@cairn-ink/core";
+import { documentCardVisible } from "@cairn-ink/core/routing";
 import { check, equal, source } from "./support.mjs";
 
-/** @import { ErrorCode, PlacePendingCardsBatchOptions } from "@cairn-ink/core" */
+/** @import { ErrorCode, PlacePendingCardsBatchOptions, TextFact } from "@cairn-ink/core" */
 /** @import { DocumentCardStore, MemoryStore, Scope, StoredDocumentCardRecord, TopicCardPlacementGuard, TopicMemoryGuard, Tx } from "@cairn-ink/core/ports" */
 /** @typedef {"card" | "memory"} Kind */
 /** @typedef {Pick<PlacePendingCardsBatchOptions, "uow" | "placement"> & {
@@ -155,6 +156,89 @@ async function fixture(adapter, kind, count) {
 
 /** @type {Array<[name: string, verify: Case]>} */
 export const topicBatchBlameCases = [];
+
+/** @typedef {Omit<Adapter, "attempts"> & {
+ *   documentCards: Required<PlacePendingCardsBatchOptions["documentCards"]>;
+ *   fence: PlacePendingCardsBatchOptions["fence"];
+ *   seedFact: (fact: TextFact) => Promise<unknown>;
+ * }} MaskAdapter */
+
+/** @type {Array<[name: string, verify: (adapter: MaskAdapter) => Promise<void>]>} */
+export const maskedCardBatchBlameCases = [];
+
+for (const [name, masked, afterVisibility] of /** @type {const} */ ([
+  ["a read failure with a masked pick withholds the entire list", true, false],
+  ["a forMemory failure lists only the visible picks in order", true, true],
+  ["a read failure with no masked facts lists the entire pick", false, false],
+])) {
+  maskedCardBatchBlameCases.push([name, async ({ uow, scope, memories, placement, documentCards, fence, seedFact }) => {
+    const text = "Evidence for the kiln guide.";
+    const textHash = "sha256:" + await digest(text);
+    const { id, revision } = await uow.run(scope.owner, { pauseLock: true }, tx => memories.insert(tx, scope, {
+      text, textHash, source, kind: "fact", origin: "explicit", confidence: 1,
+      embedding: { model: "fixture", vector: [1, ...Array(1535).fill(0)] },
+    }, [], 1));
+    const contact = "The kiln contact is fixture@example.net.";
+    const contactHash = await digest(contact);
+    for (const [cardId, body] of [["shelves", "The shelves hold ten molds."], ["contact", contact], ["clay", "Dry clay."]]) {
+      const contentHash = await digest(body);
+      const result = await uow.run(scope.owner, {}, tx => documentCards.put(tx, scope, {
+        id: cardId, scope, origin: "manual", title: "Kiln notes", body, contentHash, date: null, sourceMessage: null,
+        sourceMemories: [{ id, revision }], sentences: [], stale: [],
+      }));
+      equal(result.status, "inserted", "Fixture card was inserted");
+    }
+    // Replay a genuine pick from before the mask. A new selection would already omit the contact.
+    const picked = await uow.run(scope.owner, { readOnly: true }, tx =>
+      placement.pendingCards(tx, scope, { limit: 5, includeTitleSources: true, includeOfferState: true }));
+    const guards = picked.map(({ titleSources, ...guard }) => guard);
+    equal(guards.length, 3, "All three cards were pending before the mask");
+    if (masked) {
+      await seedFact({ ...scope, kind: "text", origin: "edit", mode: "exact", actionId: "text-fact",
+        text: { digests: [await coreDigest("The kiln contact is [REDACTED].")], maskedSpans: 1 } });
+      const [input] = await uow.run(scope.owner, { readOnly: true }, tx =>
+        documentCards.visibilityInputs(tx, scope, [{ type: "card", id: "contact", namespace: scope.namespace }]));
+      check(input && (await documentCardVisible(input)).disposition === "masked-only", "Contact is transiently masked");
+    }
+    /** @type {Array<{ found: boolean, readOnly: boolean, ids: string[] }>} */
+    const probes = [];
+    const result = await placePendingCardsBatch({
+      uow, scope, fence,
+      placement: {
+        ...placement,
+        async pendingCards() { return picked; },
+        async forMemory() {
+          check(afterVisibility, "The read fault must precede topic lookup");
+          throw new CoreError("internal_error");
+        },
+      },
+      documentCards: {
+        ...documentCards,
+        async get(tx, target, cardId) {
+          if (!afterVisibility && cardId === "shelves") throw new CoreError("internal_error");
+          return documentCards.get(tx, target, cardId);
+        },
+        async hasMaskedCardFacts(tx, target, refs) {
+          const found = await documentCards.hasMaskedCardFacts(tx, target, refs);
+          probes.push({ found, readOnly: tx.readOnly, ids: refs.map(ref => ref.id) });
+          return found;
+        },
+      },
+      async classify() { throw new Error("Snapshot failure must prevent classification"); },
+    });
+    if (masked) {
+      const serialized = JSON.stringify(result);
+      check(!serialized.includes("contact") && !serialized.includes(contactHash), "Masked id and hash stay private");
+    }
+    const cards = guards.filter(guard => !masked || guard.cardId !== "contact");
+    const blame = masked && !afterVisibility ? { blame: "none" } : { blame: "batch", cards };
+    equal(result, { ...failure("internal_error"), ...blame }, "Snapshot failure exposes only safe guards");
+    if (!afterVisibility) {
+      equal(probes, [{ found: masked, readOnly: true, ids: guards.map(guard => guard.cardId) }],
+        "The store checked the whole pick for masked facts");
+    }
+  }]);
+}
 
 for (const kind of /** @type {const} */ (["card", "memory"])) {
   topicBatchBlameCases.push(

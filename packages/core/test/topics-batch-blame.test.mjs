@@ -149,18 +149,99 @@ test('hidden-card markFailed failure writes a guarded receipt in a new transacti
   assert.deepEqual(receipts, [{ ids: [card.id], code: 'invalid_input', guards: [cardGuard], options: { guardsOnly: true } }]);
 });
 
-test('hidden-card failure blames the full pick even when another card is missing', async () => {
+test('hidden-card failure has no blame when the other picked card is missing', async () => {
   const { options, runs, receipts } = fixture();
   const missing = { cardId: 'absent', contentHash: 'older-hash' };
   options.placement.pendingCards = async () => [missing, cardGuard];
   options.documentCards.get = async (_tx, _scope, id) => id === card.id ? card : null;
   options.fence.assertVisible = async () => [];
   options.placement.markCardsFailed = fault();
-  assert.deepEqual(await placePendingCardsBatch(options), failed('internal_error', 'pre_model',
-    { blame: 'batch', cards: [missing, cardGuard] }));
+  assert.deepEqual(await placePendingCardsBatch(options), failed('internal_error', 'pre_model', { blame: 'none' }));
   assert.deepEqual(runs, ['read', 'write']);
   assert.deepEqual(receipts, []);
 });
+
+for (const probe of [true, false, 'throws', 'absent']) {
+  test(`card read failure before visibility with hasMaskedCardFacts ${probe}`, async () => {
+    const { options, runs, receipts } = fixture();
+    const picked = [{ cardId: 'second', contentHash: 'second-hash' }, cardGuard];
+    options.placement.pendingCards = async () => picked;
+    let failedTx;
+    options.documentCards.get = tx => {
+      failedTx = tx;
+      throw new CoreError('internal_error');
+    };
+    const checks = [];
+    if (probe !== 'absent') {
+      options.documentCards.hasMaskedCardFacts = async (tx, target, refs) => {
+        checks.push({ fresh: tx !== failedTx, readOnly: tx.readOnly, target, refs });
+        if (probe === 'throws') throw new Error('Mask evidence unavailable');
+        return probe;
+      };
+    }
+    const blame = probe === false || probe === 'absent' ? { blame: 'batch', cards: picked } : { blame: 'none' };
+    assert.deepEqual(await placePendingCardsBatch(options), failed('internal_error', 'snapshot', blame));
+    assert.deepEqual(runs, ['read', 'read']);
+    assert.deepEqual(checks, probe === 'absent' ? [] : [{ fresh: true, readOnly: true, target: scope,
+      refs: picked.map(({ cardId: id }) => ({ type: 'card', id, namespace: scope.namespace })) }]);
+    assert.deepEqual(receipts, []);
+  });
+}
+
+function maskedPick(others) {
+  const f = fixture();
+  const { placement, documentCards, fence } = f.options;
+  const picked = [...others, { cardId: 'masked', contentHash: 'masked-hash', offerState: 2 }];
+  const records = new Map(picked.map(({ cardId: id, contentHash }) => [id, { ...card, id, contentHash }]));
+  placement.pendingCards = async () => picked;
+  documentCards.get = async (_tx, _scope, id) => records.get(id);
+  fence.assertVisible = async (_tx, _scope, refs) => refs.filter(({ id }) => id !== 'fenced');
+  documentCards.visibilityInputs = async (_tx, _scope, refs) => refs.map(({ id }) => ({
+    card: records.get(id), memoryStates, textFacts: [], ...(id === 'masked' && { sourceDisposition: 'masked-only' }),
+  }));
+  return f;
+}
+
+test('a failure midway through visibility still checks the entire pick for masks', async () => {
+  const { options, runs, receipts } = maskedPick([cardGuard]);
+  options.documentCards.visibilityInputs = async () => [
+    { card, memoryStates, textFacts: [] },
+    { get card() { throw new CoreError('invalid_input'); } },
+  ];
+  const probes = [];
+  options.documentCards.hasMaskedCardFacts = async (_tx, _scope, refs) => {
+    probes.push(refs.map(ref => ref.id));
+    return true;
+  };
+  assert.deepEqual(await placePendingCardsBatch(options), failed('invalid_input', 'snapshot', { blame: 'none' }));
+  assert.deepEqual(probes, [[card.id, 'masked']]);
+  assert.deepEqual(runs, ['read', 'read']);
+  assert.deepEqual(receipts, []);
+});
+
+test('forMemory failure blames only the visible pick alongside a masked card', async () => {
+  const { options, runs, receipts } = maskedPick([cardGuard]);
+  options.placement.forMemory = fault();
+  assert.deepEqual(await placePendingCardsBatch(options), failed('internal_error', 'snapshot',
+    { blame: 'batch', cards: [cardGuard] }));
+  assert.deepEqual(runs, ['read']);
+  assert.deepEqual(receipts, []);
+});
+
+for (const visible of [[cardGuard], []]) {
+  test(`hidden-card write failure alongside a masked card with ${visible.length} visible`, async () => {
+    const fenced = { cardId: 'fenced', contentHash: 'fenced-hash' };
+    const { options, runs, receipts } = maskedPick([fenced, ...visible]);
+    options.placement.markCardsFailed = (_tx, _scope, ids, code, guards) => {
+      assert.deepEqual([ids, code, guards], [['fenced'], 'source_excluded', [fenced]]);
+      throw new CoreError('invalid_input');
+    };
+    const blame = visible.length ? { blame: 'batch', cards: visible } : { blame: 'none' };
+    assert.deepEqual(await placePendingCardsBatch(options), failed('invalid_input', 'pre_model', blame));
+    assert.deepEqual(runs, ['read', 'write']);
+    assert.deepEqual(receipts, []);
+  });
+}
 
 for (const { kind, run, withModel, setReadFault } of [
   { kind: 'card', run: placePendingCardsBatch, withModel: placePendingCards,
