@@ -7,6 +7,7 @@ import { golden, withStdio } from '../../../packaging/test/fixtures/local-host-w
 import { providerFixture, readJSON } from './local-cutover-fix-support.mjs';
 
 const supported = ['linux', 'darwin'].includes(process.platform);
+const testTimeoutMs = 240_000;
 const { buildInstalledDocumentCards, confirmInstalledUpgrade, documentTopics, legacyKeyedFixture, scalar,
   setupInstalledConsent, withUpgradeInstallers } = supported ? await loadKeyedFixture() : {};
 const contextTools = ['find_memory_candidates', 'read_memory_context'];
@@ -62,8 +63,12 @@ function onPermit(name, work) {
     work();
   };
   const watcher = watch(parent, { persistent: false }, accept);
+  // fs.watch can drop a directory change notice on slow runners (macOS); poll as a fallback.
+  const poll = setInterval(accept, 250);
+  poll.unref();
   const stop = () => {
     waiting = false;
+    clearInterval(poll);
     watcher.close();
   };
   queueMicrotask(accept);
@@ -195,12 +200,16 @@ if (!hook) {
     };
     const watcher = watch(trace, check);
     watcher.on('error', reject);
+    // fs.watch can drop or delay a change notice on slow runners (macOS); poll as a fallback.
+    const poll = setInterval(check, 250);
+    // The deadline follows the test's timeout, leaving room to report which event is missing.
     const deadline = setTimeout(() => reject(new Error(
-      `No ${kind} event ${sequence} from PID ${pid ?? 'any'}: ${JSON.stringify(events(undefined, pid))}`)), 10_000);
+      `No ${kind} event ${sequence} from PID ${pid ?? 'any'}: ${JSON.stringify(events(undefined, pid))}`)), testTimeoutMs / 4);
     try {
       check();
       return await promise;
     } finally {
+      clearInterval(poll);
       clearTimeout(deadline);
       watcher.close();
     }
@@ -291,7 +300,7 @@ async function assertRuntimeSwap(observer, pid) {
     events.findIndex(event => event.kind === 'runtime-closed'), 'sweep cancellation preceded completed close');
 }
 
-test('withdrawal with a running keyed session and installed capture', { skip: !supported, timeout: 240_000 }, async t => {
+test('withdrawal with a running keyed session and installed capture', { skip: !supported, timeout: testTimeoutMs }, async t => {
   await withUpgradeInstallers(async installers => {
     await t.test('control: the open keyed session sends hook-built cards to the provider stub', async t => {
       const { observer, start, capture } = await installed(installers, 'sweep-control');
