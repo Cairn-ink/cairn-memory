@@ -25,6 +25,7 @@ export async function openLocalService(storageOptions, shared) {
         return await openStorage(storageOptions.database, undefined, {
           provider: storageOptions.provider,
           contextReadLinkedCards: linkedCardMode(storageOptions),
+          contextReadOrder: storageOptions.contextReadOrder,
           ...(storageOptions.owner !== undefined && { lexicalWarmup: {
             scope: hostScope(storageOptions), authorize: shared && (signal => shared.authorize(signal)),
             schedule: storageOptions.warmSchedule, cardWarmup: shared?.cardWarmup,

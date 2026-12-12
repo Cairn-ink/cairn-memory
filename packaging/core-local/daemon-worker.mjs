@@ -31,16 +31,18 @@ async function reap(directory, paths, live, predecessor) {
 }
 
 async function run(args) {
-  const generation = managedGeneration(), vector = daemonVector(args, { allowLinkedCards: true });
+  const readerOptions = { allowLinkedCards: true, allowContextReadOrder: true };
+  const generation = managedGeneration(), vector = daemonVector(args, readerOptions);
   if (!generation || !vector.eligible) throw refuse('daemon_active_store');
-  const { path, namespace, contextReadLinkedCards } = vector.configuration;
-  const options = { database: path, owner: namespace.ownerId, project: namespace.projectId ?? undefined, contextReadLinkedCards };
+  const { path, namespace, contextReadLinkedCards, contextReadOrder } = vector.configuration;
+  const options = { database: path, owner: namespace.ownerId, project: namespace.projectId ?? undefined,
+    contextReadLinkedCards, contextReadOrder };
   const store = await assertActiveAuthority(generation, options);
   const directory = await runtimeDirectory();
   await assertStoreLocation(path, directory);
   const { eligible, record, digest } = await createIdentity(args, {
     key: await identityKey(directory), build: generation.build, root: generation.packageRoot,
-    environment: selectedEnvironment(undefined, { providerKeys: false }), allowLinkedCards: true,
+    environment: selectedEnvironment(undefined, { providerKeys: false }), ...readerOptions,
   });
   if (!eligible || canonical(record.store) !== canonical(store)) throw refuse('daemon_active_store');
   const paths = endpointPaths(directory, digest), owner = localProcessIdentity();

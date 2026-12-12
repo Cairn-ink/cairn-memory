@@ -195,7 +195,7 @@ function freezeDeps(input) {
 
 /** @param {import("./index.d.mts").KeylessMemoryServiceDeps["storage"] | import("./index.d.mts").MemoryServiceDeps["storage"]} storage
  * @param {import("../ports/index.d.ts").ClockAndHash} clock
- * @param {Pick<import("./index.d.mts").MemoryServiceDeps, "contextReadCounter" | "contextReadFormat" | "contextReadLinkedCards" | "embedQuery"> &
+ * @param {Pick<import("./index.d.mts").MemoryServiceDeps, "contextReadCounter" | "contextReadFormat" | "contextReadLinkedCards" | "contextReadOrder" | "embedQuery"> &
  *   Partial<Pick<import("./index.d.mts").MemoryServiceDeps, "gate">>} host
  * @param {import("./index.d.mts").MemoryServiceConfig["quantityLedger"]} [quantityLedger]
  * @returns {Required<Pick<import("../ports/index.d.ts").MemoryService, "findCandidates" | "fetchEvidence" | "readContext" | "inspect">>}
@@ -208,7 +208,7 @@ function readContractMethods(storage, clock, host, quantityLedger) {
     findCandidates,
     fetchEvidence: fetchEvidenceMethod(storage, clock, sessionLinkedCards),
     readContext: readContextMethod({ storage, clock, find: findForAssembly, startEmbedding: startAssemblyEmbedding,
-      fetch: fetchForAssembly(storage), sessionLinkedCards,
+      fetch: fetchForAssembly(storage), sessionLinkedCards, compactOrder: host.contextReadOrder,
       counter: host.contextReadCounter, format: host.contextReadFormat,
       calendarReading: quantityLedger?.enabled === true && quantityLedger.calendarReading === true }),
     inspect: inspectMethod(storage, clock),

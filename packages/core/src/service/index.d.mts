@@ -89,6 +89,8 @@ export interface MemoryServiceDeps {
   readonly contextReadFormat?: ContextReadBlockFormatter;
   /** Installed local mixed Context Read can attach cards ranked by the question and picked by receipt session. */
   readonly contextReadLinkedCards?: "session";
+  /** Render fitted compact items by date (default) or candidate rank. */
+  readonly contextReadOrder?: "date" | "rank";
   /** Capture emits extract/core_finish/candidate_withheld once per core-filtered candidate after commit.
    * It emits extract/core_validation/ungrounded_extraction_quantity once per ungrounded ledger record. */
   readonly diagnostics?: (e: DiagnosticEvent) => void;
