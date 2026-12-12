@@ -35,6 +35,7 @@ export declare class CoreError extends Error {
   readonly name: "CoreError";
   readonly code: ErrorCode;
   readonly kind: ErrorKind;
+  /** A read may mark a refusal retryable even when its error code defaults to false. */
   readonly retryable: boolean;
 }
 

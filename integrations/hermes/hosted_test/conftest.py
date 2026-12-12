@@ -72,6 +72,7 @@ class FakeCloud:
         self.protocol = "2025-06-18"
         self.missing_tool = False
         self.tool_error = None
+        self.tool_result = None
         self.text_result = None
         self.memories = {}
         self.requests = []
@@ -193,6 +194,14 @@ def cloud():
                                          "content": [{"type": "text", "text": "synthetic server diagnostic"}]}
                 elif state.text_result is not None:
                     result["result"] = {"isError": False, "content": [{"type": "text", "text": state.text_result}]}
+                elif state.tool_result is not None:
+                    result["result"] = state.tool_result
+                elif name == "save_to_cairn":
+                    memory = {"id": str(uuid.uuid4()), "content": args["text"], "kind": "fact"}
+                    state.memories[memory["id"]] = memory
+                    result["result"] = {"structuredContent": {"saved": True, "kind": "memory",
+                        "memory": {"id": memory["id"]}, "duplicate": False, "redacted": False,
+                        "id": memory["id"], "content": memory["content"]}}
                 elif name == "remember_memory":
                     memory = {"id": str(uuid.uuid4()), "content": args["content"], "kind": args.get("kind", "fact")}
                     state.memories[memory["id"]] = memory

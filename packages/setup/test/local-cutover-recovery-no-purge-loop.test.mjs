@@ -182,7 +182,8 @@ test('L2: uninstall does not say active data can be deleted', linux, async t => 
   const store = snapshot(target), registrations = snapshot(join(f.home, '.claude.json'));
   await t.test('purge refused at the lock', () => {
     const output = operator(f, [...detach, '--purge-config'], { code: 2, preload });
-    assert.ok(output.includes(issue), output);
+    assert.match(output, /\nnpx @cairn-ink\/memory setup --local --withdraw-card-embeddings\n/u);
+    assert.ok(!output.includes(issue), output);
     assert.doesNotMatch(output, /You may delete it|purge-config/u);
     assert.deepEqual(readFileSync(record), active);
     assert.deepEqual(snapshot(target), store);
@@ -241,14 +242,15 @@ test('L4: malformed legacy capture settings keep the base recovery and retry tex
   });
 });
 
-test('the zh active cutover refusal gives the requested privacy text, link, and diagnostic', linux, async t => {
+test('the zh active cutover purge refusal gives the card-embedding withdrawal advice', linux, async t => {
   const { f } = await activeFixture(t);
   const result = launch(f, installer, [...detach, '--purge-config', '--lang', 'zh']);
   assert.equal(result.status, 2, result.stdout + result.stderr);
-  const expected = '你的記憶仍在這台電腦上。請不要刪除 Cairn 的任何檔案，也先不要再執行 Cairn 的安裝或解除指令。請到下列網址開 issue。issue 是公開的，只要附下面這一行，不要貼記憶內容或檔案路徑。';
+  const expected = 'Cairn 會保留已升級的本機儲存庫設定。若只要刪除卡片 embedding 的同意紀錄，請執行';
   // The display writer may wrap between Chinese characters or at a space.
   assert.ok(result.stdout.replace(/\s+/gu, '').includes(expected.replace(/\s+/gu, '')), result.stdout);
-  assert.ok(result.stdout.includes(`\n${issue}\nlocal_recovery_required ${installerPackage.version}\n`), result.stdout);
+  assert.match(result.stdout, /\nnpx @cairn-ink\/memory setup --local --withdraw-card-embeddings\n/u);
+  assert.ok(!result.stdout.includes(issue), result.stdout);
 });
 
 test('a confirmed cutover refuses configuration removal before detaching or changing files', linux, async t => {
@@ -257,7 +259,12 @@ test('a confirmed cutover refuses configuration removal before detaching or chan
   writeFileSync(join(f.root, '.legacy-cutover.json'), '{}\n', { mode: 0o600 });
   const before = [snapshot(f.root), snapshot(target), snapshot(join(f.home, '.claude.json'))];
   for (const args of [['uninstall', '--local', '--purge-config'], [...detach, '--purge-config']]) {
-    issueAdvice(operator(f, args, { code: 2 }), f);
+    const output = operator(f, args, { code: 2 });
+    const withdrawal = /\nnpx @cairn-ink\/memory setup --local --withdraw-card-embeddings\n/u;
+    assert.match(output, withdrawal);
+    assert.doesNotMatch(output.replace(withdrawal, '\n'), /purge|npx @cairn-ink\/memory|rm (?:--|-rf)/iu, output);
+    assert.ok(!output.includes(f.root), output);
+    assert.ok(!output.includes(issue), output);
     assert.deepEqual([snapshot(f.root), snapshot(target), snapshot(join(f.home, '.claude.json'))], before);
   }
 });

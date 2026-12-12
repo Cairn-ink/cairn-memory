@@ -475,7 +475,8 @@ async function commitUnderGate(config, remote) {
   if (changed) {
     // Root authority precedes target authority; both are exclusively under the
     // gate, as are rotation and completion. Crash receipts remain binding.
-    if (!previous || remote.generation !== previous.generation)
+    if (!previous || remote.generation !== previous.generation ||
+        (previous.paused === true && remote.paused === false))
       await privateWrite(rotationPath(config.root), randomUUID(), { hostParent: true });
     const directory = intentDirectory(config);
     await privateDirectory(directory);

@@ -68,6 +68,8 @@ export async function serveStdio(input, output, options, { shared, closed = () =
   const handles = createContinuations();
   const scope = options && hostScope(options);
   let runtime;
+  let openedWithProvider = false;
+  let retiringRuntime;
   const send = reply => { if (!closed()) output.write(JSON.stringify(reply) + '\n'); };
   try {
     for await (const line of lines) {
@@ -110,17 +112,34 @@ export async function serveStdio(input, output, options, { shared, closed = () =
           const error = toolInputError(tool, args);
           if (scope && !error) {
             try {
-              const previous = runtime;
-              finishForeground = previous?.sweep?.enter();
+              finishForeground = runtime?.sweep?.enter();
               const release = await shared?.enter?.();
               let result;
               try {
                 await shared?.authorize();
                 if (closed()) break;
+                if (openedWithProvider && shared?.withdrawn) {
+                  // The direct stdio session owns this runtime. Release its
+                  // foreground marker before draining the old sweep and storage.
+                  finishForeground?.();
+                  finishForeground = undefined;
+                  const retiring = shared.runtime;
+                  shared.runtime = undefined;
+                  runtime = undefined;
+                  openedWithProvider = false;
+                  retiringRuntime = retiring?.then(old => old.close());
+                }
+                if (retiringRuntime) {
+                  await retiringRuntime;
+                  retiringRuntime = undefined;
+                }
+                const previous = runtime;
+                const withProvider = options.provider !== undefined;
                 runtime = shared ? await openLocalService(options, shared) : runtime ?? await openLocalService(options);
                 if (runtime !== previous) {
                   finishForeground?.();
                   finishForeground = runtime.sweep?.enter();
+                  openedWithProvider = withProvider;
                 }
                 if (runtime.sweep) await runtime.sweep.waitForWarmup();
                 if (closed()) break;

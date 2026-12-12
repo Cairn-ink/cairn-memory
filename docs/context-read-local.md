@@ -307,7 +307,10 @@ Semantic failure preserves lexical BM25. An unusable lexical generation gives
 `index_unavailable`, never a successful no-matches result. Coverage includes
 authorized eligible/indexed/embedded/scanned counts, fractions, freshness,
 maintenance reason/state/progress, channel depths and deadline/budget stops.
-Only `storage_busy` is retryable. Cursors and snapshots are bounded opaque HMACs;
+`storage_busy` is retryable. `index_unavailable` is retryable only while a
+previously published memory index is being replaced and the request is still
+live; a first build, a stale generation and every other refusal are not.
+Cursors and snapshots are bounded opaque HMACs;
 changed semantics, generations, access or configuration require restarting.
 
 `<absolute-store-path>.context-read-v1.sqlite` is sensitive local derived data:

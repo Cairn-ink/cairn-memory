@@ -167,7 +167,9 @@ const durabilityRuntimeChanges = new Map([
     // Comment-only removal of a source-evidence note; runtime behavior is unchanged.
     previousSourceNote: '355ee562215c9f11f40b85b9b4a0b1cc53b9cd6b4bc01e900701650fe4b48398',
     // The pinned root delegates to the caller's config; guarded endpoint accessors are read live.
-    current: 'ecbad7a62ca1908baf6e5e39553d82408b66cec85bb0d4d70dac998a5f6afb15',
+    previousLiveAccessors: 'ecbad7a62ca1908baf6e5e39553d82408b66cec85bb0d4d70dac998a5f6afb15',
+    // A website resume at the same hosted generation also rotates the local capture generation.
+    current: 'd33a13ee4d37bbd86bc999023de0758c9cf0538d0c510a3817a81eaf659a8039',
   }],
   ['integrations/codex/installed.mjs', {
     historical: '778cfefb7f6aed93f68258c2a2ffc32de5110d2b41cd62b7ac922ae6dddf20ea',
