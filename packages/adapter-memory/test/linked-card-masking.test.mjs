@@ -14,7 +14,10 @@ const factory = {
   },
 };
 
-for (const candidate of linkedCardMaskingCases(assembly)) {
+for (const candidate of linkedCardMaskingCases(assembly, {
+  // Memory ignores an unproven sentence receipt on ordinary reads.
+  servesUnmaskedAfterReceipt: true,
+})) {
   test(candidate.id + " " + candidate.title, async () => {
     assert.equal(await runCase(factory, candidate), null);
   });

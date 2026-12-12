@@ -215,7 +215,7 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
           } else {
             // Ordinary reads defer sentence lookups until the original verdict passes.
             sourceChecks.push(async () => {
-              const verdict = await rawSourceVisible(state, scope, source);
+              const verdict = await rawSourceVisible(state, scope, source, { masksOnly: true });
               if (typeof verdict === "function") return verdict();
             });
           }
