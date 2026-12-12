@@ -1,6 +1,6 @@
 import type { ErrorCode } from '../errors.mjs';
 import type {
-  CardPlacementProposal, DocumentCardStore, Scope, StoredDocumentCardRecord, TopicCardGuard, TopicStore, UnitOfWork, VisibilityFence,
+  CardPlacementProposal, CardPlacementVisibility, Scope, TopicCardGuard, TopicStore, UnitOfWork, VisibilityFence,
 } from '../ports/index.d.ts';
 import type { ClassificationCatalog, ClassifyPlacementOptions } from './classify.mjs';
 
@@ -8,7 +8,7 @@ export interface PlacePendingCardsBatchOptions {
   uow: UnitOfWork;
   scope: Scope;
   placement: TopicStore;
-  documentCards: Pick<DocumentCardStore<StoredDocumentCardRecord>, 'get' | 'visibilityInputs'>;
+  documentCards: CardPlacementVisibility;
   fence: VisibilityFence;
   /** Catalog page size. Integer from 1 to 200, default 100. */
   catalogLimit?: number;
@@ -22,7 +22,7 @@ export type PlacePendingCardsOptions = Omit<PlacePendingCardsBatchOptions, 'clas
 
 export type PlacePendingCardsResult =
   | { status: 'idle' }
-  | ({ status: 'applied' } & Awaited<ReturnType<TopicStore['applyCardPlacement']>>)
+  | ({ status: 'applied' } & Omit<Awaited<ReturnType<TopicStore['applyCardPlacement']>>, 'skipped'>)
   | { status: 'failed'; error: { code: ErrorCode; retryable: boolean } };
 
 export function placePendingCardsBatch(options: PlacePendingCardsBatchOptions): Promise<PlacePendingCardsResult>;

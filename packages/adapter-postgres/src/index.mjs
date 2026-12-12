@@ -19,6 +19,7 @@ export { backfillPostgresHostedDigests, createPostgresDigestGate } from "./diges
 export { createPostgresMemoryCandidates } from "./memory-candidates.mjs";
 export { createPostgresRawReads } from "./raw-read.mjs";
 export { createRawVisibility } from "./raw-visibility.mjs";
+export { createMaskedTextJudgment } from "./masked-judgment.mjs";
 export { createPostgresMemoryReads } from "./memory-read.mjs";
 export { createPostgresPauseStore } from "./pause-store.mjs";
 export { createPostgresSupersessionStore } from "./supersession-store.mjs";

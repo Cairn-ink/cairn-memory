@@ -11,3 +11,22 @@ export declare function normalizeForHash(text: string): string;
 /** New-content pipeline: clean, NFKC, mask, collapse whitespace, then trim. */
 export declare function prepareCoreText(raw: string): string;
 export declare function receiptExcerpt(text: string): string;
+
+/** Mask contacts and secrets without changing other text. */
+export declare function maskMemoryText(text: string): string;
+export declare const MEMORY_MASK_RULES: readonly Readonly<{
+  version: number;
+  mask: (text: string) => string;
+  triggers: readonly RegExp[];
+}>[];
+export declare function mayMaskMemoryText(text: string): boolean;
+export declare const MASKED_MEMORY_MAX_UNITS: 600;
+/** Maximum cumulative UTF-16 inputs to the keyless read-time masking pass. */
+export declare const KEYLESS_MASK_WORK_UNITS: number;
+export declare function exceedsMaskedMemoryLimit(raw: string): boolean;
+export declare function maskedComparisonTexts(text: string, wholeSpellings?: Set<string>): string[];
+export declare function maskedComparisonTexts(
+  text: string, wholeSpellings: Set<string> | undefined, workLimit: number | undefined,
+): string[] | null;
+export declare function normalizeMemoryText(raw: string): string;
+export declare function prepareMemoryText(raw: string): string;

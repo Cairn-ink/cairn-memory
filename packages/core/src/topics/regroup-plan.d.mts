@@ -12,7 +12,9 @@ export function protectedTargets(snapshot: TopicRegroupSnapshot, protectedIds: R
 export function regroupTargets(snapshot: TopicRegroupSnapshot): TopicRegroupSnapshot['islands'];
 export function repairableIslandNames(snapshot: TopicRegroupSnapshot): TopicRegroupSnapshot['islands'];
 export function topicRegroupSnapshot(indexRevision: number, catalog: Topic[], counts: ReadonlyMap<string, number>,
-  sources: ReadonlyMap<string, TopicTitleSource[]>, cards?: ReadonlyMap<string, TopicTitleCardSource[]>): TopicRegroupSnapshot;
+  sources: ReadonlyMap<string, TopicTitleSource[]>,
+  cardsOrBasis?: ReadonlyMap<string, TopicTitleCardSource[]> | TopicRegroupSnapshot['modeBasis'],
+  modeBasis?: TopicRegroupSnapshot['modeBasis']): TopicRegroupSnapshot;
 export function regroupCandidates(snapshot: TopicRegroupSnapshot, mode: TopicRegroupProposal['mode']): TopicRegroupSnapshot['topics'];
 export function fullRegroupCandidates(snapshot: TopicRegroupSnapshot): TopicRegroupSnapshot['topics'];
 export function regroupMode(snapshot: TopicRegroupSnapshot, newTopicIds?: ReadonlySet<string>): 'idle' | 'join' | 'full';

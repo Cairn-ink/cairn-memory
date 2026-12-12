@@ -54,7 +54,7 @@ export async function runSetup(api, { io, timeoutMs = api.pluginConfig?.activeMe
       io.print("Automatic recall had been turned off globally and is now on.");
     }
     io.print("Cairn configured through OpenClaw's transactional config API. Restart the Gateway and start a new session.");
-    io.print("Revoke the token at cairn.ink → Settings → Connections.");
+    io.print("Revoke the token at cairn.ink → Settings → Tokens.");
     return true;
   } catch (error) {
     // Output failure after an accepted config write must never remove its live credential.

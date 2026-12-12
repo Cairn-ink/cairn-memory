@@ -1,4 +1,5 @@
 import { CoreError } from "@cairn-ink/core";
+import { readMaskedProjection } from "./masked-read.mjs";
 import { decodeJson, readEntry } from "./memory-rows.mjs";
 import { invalidInput, scopeKey, validateId } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
@@ -7,7 +8,7 @@ import { scopedSuppression } from "./suppressions.mjs";
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @import { SessionHasher } from "./suppressions.mjs" */
 /** @import { Policy } from "./receipt-read-safety.mjs" */
-/** @typedef {(db: Connection, scope: Scope, policy: Policy, id: string, anchors: ProceduralTag["anchors"]) => boolean | null} AnchorVisibility */
+/** @typedef {(db: Connection, scope: Scope, policy: Policy, id: string, anchors: ProceduralTag["anchors"], maskedRead: import("./receipt-read-safety.mjs").ReceiptMaskRead) => boolean | null} AnchorVisibility */
 
 const inMemory = "owner_id = ? AND namespace_key = ? AND memory_id = ?";
 
@@ -68,7 +69,7 @@ export function createProceduralTagStore(port, hashSession, anchorsVisible, mark
           const { receiptId, digest, start, end } = anchor;
           return { receiptId, digest, start, end };
         });
-        if (positive && !anchorsVisible(db, scope, policy, id, stored)) invalidInput();
+        if (positive && !anchorsVisible(db, scope, policy, id, stored, false)) invalidInput();
         db.prepare(`INSERT INTO cairn_procedural_tags
           (owner_id, namespace_key, memory_id, tag_revision, positive, origin, anchors) VALUES (?, ?, ?, 1, ?, ?, ?)
           ON CONFLICT (owner_id, namespace_key, memory_id) DO UPDATE SET tag_revision = tag_revision + 1,
@@ -90,14 +91,14 @@ export function createProceduralTagStore(port, hashSession, anchorsVisible, mark
     },
 
     read(tx, scope, id) {
-      return port(tx, scope?.owner, {}, db => {
+      return readMaskedProjection(maskedRead => port(tx, scope?.owner, {}, db => {
         validateId(id);
         const entry = readEntry(db, scope, id);
         const policy = scopedSuppression(db, scope, hashSession);
         if (!entry || policy.hides(entry)) return null;
         const tag = readProceduralTag(db, scope, id);
-        return tag?.positive && !anchorsVisible(db, scope, policy, id, tag.anchors) ? null : tag;
-      });
+        return tag?.positive && !anchorsVisible(db, scope, policy, id, tag.anchors, maskedRead) ? null : tag;
+      }));
     },
   };
 }

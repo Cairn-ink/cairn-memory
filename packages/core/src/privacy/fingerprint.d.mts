@@ -51,6 +51,12 @@ export declare function allDigests(raw: string, key?: FingerprintKey | null): Pr
 /** @internal */
 export declare const coreFingerprintLabels: FingerprintLabels;
 /** @internal */
+export declare function digestAliasInputs(raw: string): Array<{
+  text: string;
+  pipeline: TextDigest["pipeline"];
+  redactionVersion: number;
+}>;
+/** @internal */
 export declare function addDigest(digests: TextDigest[], digest: TextDigest): void;
 /** @internal Lists the current and historical spellings with their pipeline and redactor version. */
 export declare function textVariants(raw: string, text: string): Array<[string, TextDigest["pipeline"], number]>;
@@ -59,7 +65,7 @@ export declare function unkeyedForgetDigests(raw: string, text: string, allows: 
 /** @internal Builds the current and historical fingerprints used by memory withholding. */
 export declare function fingerprintMemoryPassages(
   raw: string, text: string, key: FingerprintKey | null, sha256Hex?: (text: string) => Promise<string>,
-  digesters?: readonly RetainedDigester[],
+  digesters?: readonly RetainedDigester[], options?: { requireRetainedEvidence?: boolean },
 ): Promise<PassageFingerprint[]>;
 /** @internal Builds the same keyless fingerprints using a synchronous SHA-256 implementation. */
 export declare function fingerprintUnkeyedMemoryPassages(
