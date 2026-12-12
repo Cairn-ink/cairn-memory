@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { PassThrough } from "node:stream";
+import { createTerminal } from "../src/terminal.mjs";
 import { join } from "node:path";
 import { registerHooks } from "node:module";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
@@ -273,7 +275,7 @@ test("default setup without a CLI registration preserves Knowledge recall and pr
   const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
   const warning = readme.split("\n\n").find((part) => part.startsWith("**Before anyone else"));
   assert.equal(lines.at(-2), warning.replaceAll("**", "").replaceAll("\n", " "));
-  assert.equal(lines.at(-1), "Cairn turns itself off while anyone but you can reach this agent.");
+  assert.equal(lines.at(-1), "Cairn turns itself off when these settings no longer show that only you can reach this agent.");
 });
 
 reject("O2", "setup predates ownerAccounts", ({ config }) => { delete settings(config).ownerAccounts; });
@@ -300,6 +302,60 @@ test("a shorter host list still uses pinned accounts for senders and pairings", 
 });
 
 const question = "Are all of these your own accounts? [y/N]";
+function fakeTerminal() {
+  const input = new PassThrough();
+  input.isTTY = true;
+  input.setRawMode = (value) => { input.isRaw = value; };
+  let output = "";
+  const io = createTerminal(input, { isTTY: true, write(value) { output += value; } });
+  return { input, io, transcript: () => output };
+}
+
+for (const hidden of [false, true]) {
+  test("terminal keeps Unicode and erases a whole astral character, hidden=" + hidden, async () => {
+    const { input, io, transcript } = fakeTerminal();
+    const answer = io.ask("Answer:", hidden);
+    const bytes = Buffer.from("茶？🙂🚀\x7f\r");
+    input.write(bytes.subarray(0, 1));
+    input.write(bytes.subarray(1));
+    assert.equal(await answer, "茶？🙂");
+    assert.equal(input.isRaw, false);
+    if (hidden) assert.equal(transcript(), "Answer: \n");
+  });
+}
+
+for (const answer of ["y？", "ｙ", "y \u00a0x", "yes！", "y", " YeS "]) {
+  test("terminal owner confirmation: " + JSON.stringify(answer), async (t) => {
+    const cloud = await fakeCloud(t), { api, config } = host(cloud);
+    const before = JSON.stringify(config);
+    const { io, input, transcript } = fakeTerminal();
+    const writes = t.mock.fn();
+    api.runtime.config.mutateConfigFile = writes;
+    const prompts = [];
+    const ask = io.ask;
+    io.ask = (prompt, hidden) => {
+      prompts.push(prompt);
+      const result = ask(prompt, hidden);
+      input.write(prompts.length === 1 ? answer + "\r" : "\x03");
+      return result;
+    };
+    const result = await runSetup(api, { io });
+    if (answer === "y" || answer === " YeS ") {
+      assert.equal(prompts[0], question);
+      assert.match(prompts[1], /^Cairn endpoint /);
+    } else {
+      assert.equal(result, false);
+      assert.deepEqual(prompts, [question]);
+      assert.equal(transcript(), ["OpenClaw treats these accounts as the owner:", "- Chat:Me", "- 42",
+        question + " " + answer, "Cairn was not set up: the owner list was not confirmed.", "Nothing saved.", ""].join("\n"));
+    }
+    assert.equal(cloud.requests.length, 0);
+    assert.equal(writes.mock.callCount(), 0);
+    assert.equal(JSON.stringify(config), before);
+    assert.deepEqual(await readdir(cloud.root), []);
+  });
+}
+
 for (const answer of ["n", "", "maybe", undefined, "non-interactive"]) {
   test("owner confirmation refuses before credentials: " + String(answer), async (t) => {
     const cloud = await fakeCloud(t), { api, config } = host(cloud);
