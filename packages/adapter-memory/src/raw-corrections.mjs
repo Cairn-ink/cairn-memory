@@ -46,6 +46,33 @@ export function readMemoryCorrectionHistory(state, scope, addresses) {
   }));
 }
 
+/** @param {CorrectionState} state @param {readonly string[]} ids */
+export function deleteRawCorrections(state, ids) {
+  const counts = { corrections: 0, applied: 0 };
+  for (let offset = 0; offset < ids.length; offset += 500) {
+    const removed = deleteBatch(state, ids.slice(offset, offset + 500));
+    counts.corrections += removed.corrections;
+    counts.applied += removed.applied;
+  }
+  return counts;
+}
+
+/** @param {CorrectionState} state @param {readonly string[]} ids */
+function deleteBatch({ rows, byRaw, bySave, applied }, ids) {
+  let corrections = 0;
+  let projections = 0;
+  for (const id of ids) {
+    for (const row of byRaw.get(id) ?? []) {
+      if (row.saveId !== null) bySave.delete(row.saveId);
+      rows.delete(row.correctionId);
+      corrections++;
+    }
+    byRaw.delete(id);
+    if (applied.delete(id)) projections++;
+  }
+  return { corrections, applied: projections };
+}
+
 /** @param {import("./unit-of-work.mjs").Work["port"]} port
  * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["captureProofs"]} captureProofs
  * @returns {RawCorrectionStore} */
@@ -169,19 +196,9 @@ export function createMemoryRawCorrectionStore(port, captureProofs) {
 
     deleteFor(tx, scope, rawIds) {
       return port.write(tx, scope, "conditional", () => {
-        const ids = new Set(correctionBatch(rawIds, 500, correctionText));
+        const ids = correctionBatch(rawIds, 500, correctionText);
         return (getState, _markDirty, run) => {
-          const { rows, byRaw, bySave, applied } = getState().rawCorrections;
-          const counts = { corrections: 0, applied: 0 };
-          for (const id of ids) {
-            for (const row of byRaw.get(id) ?? []) {
-              if (row.saveId !== null) bySave.delete(row.saveId);
-              rows.delete(row.correctionId);
-              counts.corrections++;
-            }
-            byRaw.delete(id);
-            if (applied.delete(id)) counts.applied++;
-          }
+          const counts = deleteRawCorrections(getState().rawCorrections, ids);
           if (counts.corrections || counts.applied) run.stateWritten = true;
           return counts;
         };

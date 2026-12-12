@@ -6,6 +6,8 @@ import { prepareTrustedRowMatcher } from "../../core/src/privacy/fact-match.mjs"
 import { normalizeForHash, prepareCoreText } from "../../core/src/privacy/text.mjs";
 import { forgetPassageMatcher, MAX_LEGACY_PASSAGE_SENTENCES } from "../../core/src/privacy/legacy-passages.mjs";
 import { createCaptureProofs, readLineageFence } from "./capture-source.mjs";
+import { rawCorrectionAddress, visibleRawCorrection } from "../../core/src/service/raw-correction-verdict.mjs";
+import { readPostgresCorrectionHistory } from "./raw-corrections.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { createMaskedRawRead } from "./masked-judgment.mjs";
 import { isRegroupMaskMiss, maskDigest } from "./regroup-mask-cache.mjs";
@@ -305,9 +307,22 @@ function rawVisibilityReader({ lineageSecret, hashSessionKey, fingerprintKeys, o
       async visible(segment, options) { return await verdict(segment, false, false, queueOf(options)) === "visible"; },
       /** @param {readonly RawSegment[]} segments @param {RawVisibilityCheck} [options] */
       async visibleBatch(segments, options) {
-        const result = [];
+        const originals = [];
+        const queue = queueOf(options);
         for (const segment of segments) {
-          if (await verdict(segment, false, false, queueOf(options)) === "visible") result.push(segment);
+          if (await verdict(segment, false, false, queue) === "visible") originals.push(segment);
+        }
+        if (!masked || !facts.some(({ fact }) => fact.kind === "text")) return originals;
+        const result = [];
+        for (let start = 0; start < originals.length; start += 200) {
+          const batch = originals.slice(start, start + 200);
+          const histories = await readPostgresCorrectionHistory(query, scope, batch.map(rawCorrectionAddress));
+          for (const [i, segment] of batch.entries()) {
+            const history = histories[i];
+            if (!history) continue;
+            if (!history.applied || await visibleRawCorrection(segment, history,
+              async row => await verdict(row, false, false, queue) === "visible")) result.push(segment);
+          }
         }
         return result;
       },

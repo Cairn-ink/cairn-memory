@@ -7,6 +7,7 @@ import { eraseRelations } from "./memory-relations.mjs";
 import { invalidateRationale } from "./rationale.mjs";
 import { addKeyedDigest, recordTextReplacement } from "./privacy.mjs";
 import { rawId } from "./raw.mjs";
+import { deleteRawCorrections } from "./raw-corrections.mjs";
 import { receiptAddressKey, receiptExcerptDenial, receiptIdentityKey, withdrawnReceiptAddressKey } from "./receipt-read-safety.mjs";
 import { advanceInspectEpoch, advanceRawInspectEpoch, copyPublicRow, dropMemoryPlacement } from "./unit-of-work.mjs";
 import {
@@ -377,6 +378,8 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
             state.receiptDenials.add(receiptAddressKey(namespace, receipt));
             state.receiptDenials.add(withdrawnReceiptAddressKey(namespace, receipt));
           }
+          deleteRawCorrections(state.rawCorrections, entry.receipts.map(receipt =>
+            rawId({ owner: tx.owner, namespace }, receipt, receipt.messageId)));
           if (capabilities.inspect || capabilities.contextRead) {
             // Retain only opaque suppression coordinates before erasing the source links.
             for (const receipt of entry.receipts) {

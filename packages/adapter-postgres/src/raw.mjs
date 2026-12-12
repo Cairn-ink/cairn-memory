@@ -5,6 +5,7 @@ import {
 import { refreshFinishRevisions } from "./capture-finish.mjs";
 import { checkSourceLineage, createCaptureProofs, filterSources } from "./capture-source.mjs";
 import { pauseLockedWrite } from "./capture-lock.mjs";
+import { deleteRawCorrections } from "./raw-corrections.mjs";
 import { blankForgottenMessages, terminateDirectClaims } from "./capture.mjs";
 import { toPostgresError } from "./errors.mjs";
 import { namespaceKey } from "./memory-input.mjs";
@@ -77,9 +78,10 @@ async function changeSessions(query, scope, sessions, statement, deletedSources)
   if (!sessions.length) return 0;
   const target = sessions.map(({ client, sessionId }) => ({ client, session_id: sessionId,
     ...(statement === SUPPRESS && { id: crypto.randomUUID() }) }));
-  const { rows } = await query(statement === DELETE ? `${DELETE} RETURNING ${deletedSources ? RAW_SOURCE_COLUMNS : "1"}` : statement,
+  const { rows } = await query(statement === DELETE ? `${DELETE} RETURNING r.id${deletedSources ? ", " + RAW_SOURCE_COLUMNS : ""}` : statement,
     [scope.owner, JSON.stringify(target)]);
-  if (deletedSources) for (const row of rows) deletedSources.push(row);
+  if (statement === DELETE) await deleteRawCorrections(query, scope.owner, rows.map(row => row.id));
+  if (deletedSources) for (const { id, ...source } of rows) deletedSources.push(source);
   return rows.length;
 }
 
