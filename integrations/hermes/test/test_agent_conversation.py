@@ -71,7 +71,10 @@ def test_actual_agent_cross_session_lifecycle(isolated_profile, request, mode):
 
     from run_agent import AIAgent
     from tools.mcp_tool_discovery import discover_mcp_tools
-    from tools.mcp_tool_lifecycle import shutdown_mcp_servers
+    try:
+        from tools.mcp import shutdown_mcp_servers  # Hermes 1.0 and later
+    except ImportError:
+        from tools.mcp_tool_lifecycle import shutdown_mcp_servers
 
     prefix = "cairn_" if mode == "native" else "mcp__cairn__"
     expected = {prefix + action + "_memory" for action in
@@ -80,14 +83,16 @@ def test_actual_agent_cross_session_lifecycle(isolated_profile, request, mode):
 
     def new_agent(session):
         if mode == "mcp":
-            assert set(discover_mcp_tools()) == expected
+            assert expected <= set(discover_mcp_tools())
         agent = AIAgent(api_key="synthetic-no-network", base_url="http://127.0.0.1:1/v1",
                         model="synthetic-model", platform="cli", session_id=session,
                         enabled_toolsets=["memory" if mode == "native" else "mcp-cairn"],
                         skip_context_files=True, skip_memory=mode != "native",
                         skip_background_review=True, quiet_mode=True, max_iterations=4)
         agents.append(agent)
-        assert {tool["function"]["name"] for tool in agent.tools} == expected
+        offered = {tool["function"]["name"] for tool in agent.tools}
+        # The plugin gives Hermes exactly its own tools; a direct MCP connection lists all the program has.
+        assert (offered == expected) if mode == "native" else (expected <= offered)
         agent.compression_enabled = False
         agent.save_trajectories = False
         agent._use_prompt_caching = False
@@ -99,7 +104,8 @@ def test_actual_agent_cross_session_lifecycle(isolated_profile, request, mode):
         captured = []
 
         def complete(**kwargs):
-            assert {tool["function"]["name"] for tool in kwargs["tools"]} == expected
+            sent = {tool["function"]["name"] for tool in kwargs["tools"]}
+            assert (sent == expected) if mode == "native" else (expected <= sent)
             captured.append(kwargs)
             if len(captured) == 1:
                 return response(name, arguments)

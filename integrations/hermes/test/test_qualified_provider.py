@@ -201,7 +201,10 @@ def test_discovery_uses_keyless_synthetic_db_and_matching_tool_allowlists(provid
             assert {schema["name"] for schema in schemas} == {"cairn_" + name for name in expected}
             assert manager.get_all_tool_names() == {"cairn_" + name for name in expected}
             installed = provider._request("list", tmp_path / (home.name + ".sqlite"), "synthetic-schema-owner")
-            assert {entry["name"]: entry["inputSchema"] for entry in installed} == {
+            listed = {entry["name"]: entry["inputSchema"] for entry in installed}
+            # The installed program may list tools this plugin does not use.
+            assert len(listed) == len(installed) and expected <= set(listed)
+            assert {name: listed[name] for name in expected} == {
                 schema["name"].removeprefix("cairn_"): schema["parameters"] for schema in schemas}
             schemas[0]["parameters"].clear()
             assert manager.get_all_tool_schemas()[0]["parameters"]
@@ -368,7 +371,7 @@ def test_provider_outer_transport_uses_extended_envelope_only_for_capture_and_cl
             return 0
 
     module = importlib.import_module(provider.__class__.__module__)
-    monkeypatch.setattr(module.subprocess, "Popen", lambda *args, **kwargs: Completed())
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: Completed())
     for operation in ["recall_memory", "capture_memory", "classify_unfiled_memories",
                       "inspect_capture_admission", "inspect_memory"]:
         assert provider._request("call", tmp_path / "unused.sqlite", "synthetic-owner",
