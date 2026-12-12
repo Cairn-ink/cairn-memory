@@ -5,7 +5,7 @@ import { receiptAddressKey } from "./receipt-read-safety.mjs";
 
 /** @import { ContextEvidenceRow, ContextMemoryRef, ContextRawReadStore, ContextRawTurn, ContextReadSet, ContextReadStore,
  * DocumentCardSourceMessage, Receipt, Scope } from "@cairn-ink/core/ports" */
-/** @import { RawEntry } from "./raw.mjs" */
+/** @import { RawEntry, RawLineageOptions, RawReadRequest, QueueMaskCheck, SourceMaskCheck } from "./raw.mjs" */
 /** @import { StoredReceipt } from "./receipt-read-safety.mjs" */
 /** @import { State } from "./unit-of-work.mjs" */
 /** @typedef {Extract<ContextEvidenceRow, { type: "memory" }>["receipts"][number]} QualifiedReceipt */
@@ -89,16 +89,17 @@ function receiptLinks(state, readSet, candidates, expired) {
 
 /** @param {State} state @param {NonNullable<ReturnType<typeof receiptLinks>>} links
  * @param {Archive["sourceLineageVisible"]} sourceLineageVisible
- * @param {(ref: ContextMemoryRef) => Promise<readonly QualifiedReceipt[]>} readQualified
- * @param {(ref: ContextMemoryRef, receipt: StoredReceipt) => boolean} [retainsAddress] */
-function checkLineage(state, links, sourceLineageVisible, readQualified, retainsAddress) {
+ * @param {(ref: ContextMemoryRef, options?: { queueMaskCheck: QueueMaskCheck, receiptId: string }) => Promise<readonly QualifiedReceipt[]>} readQualified
+ * @param {(ref: ContextMemoryRef, receipt: StoredReceipt) => boolean} [retainsAddress]
+ * @param {RawLineageOptions} [options] */
+function checkLineage(state, links, sourceLineageVisible, readQualified, retainsAddress, options) {
   /** @type {Map<string, readonly QualifiedReceipt[]>} */
   const qualified = new Map();
-  /** @param {Scope} scope @param {RawEntry} row */
-  return async (scope, row) => {
+  /** @param {Scope} scope @param {RawEntry} row @param {QueueMaskCheck} [queueMaskCheck] */
+  return async (scope, row, queueMaskCheck) => {
     if (!row.content ||
         (state.receiptDenials.size && state.receiptDenials.has(await receiptAddressKey(scope.namespace, row))) ||
-        !await sourceLineageVisible(state, scope, row)) return false;
+        !await sourceLineageVisible(state, scope, row, { ...options, queueMaskCheck })) return false;
     // A possible receipt link must still point to a qualified current Memory.
     // Missing ancestry is a denial.
     for (const { ref, receipt } of links.get(sourceSlot(scope, row)) ?? []) {
@@ -108,10 +109,10 @@ function checkLineage(state, links, sourceLineageVisible, readQualified, retains
       }
       if (!exactLineage(state, ref, receipt, row)) return false;
       const key = JSON.stringify([ref.scope.namespace, ref.id]);
-      let receipts = qualified.get(key);
+      let receipts = queueMaskCheck ? undefined : qualified.get(key);
       if (!receipts) {
-        receipts = await readQualified(ref);
-        qualified.set(key, receipts);
+        receipts = await readQualified(ref, queueMaskCheck && { queueMaskCheck, receiptId: receipt.id });
+        if (!queueMaskCheck) qualified.set(key, receipts);
       }
       if (!receipts.some(source => source.id === receipt.id)) return false;
     }
@@ -142,38 +143,54 @@ function markersWithhold(state, scope, row) {
 /** @param {Archive} archive
  * @param {ReturnType<typeof import("./fact-match.mjs").createFactMatcher>} matchFacts
  * @param {Parameters<typeof currentMemoryReceipts>[3]} receiptReadSafety */
-export function createCardRawSourceChecks({ findVisibleSource, sourceLineageVisible, lineageRootAddresses, appliedRows },
+export function createCardRawSourceChecks({ findVisibleSource, findOriginalSource, sourceLineageVisible, lineageRootAddresses, appliedRows },
   matchFacts, receiptReadSafety) {
-  /** @param {State} state @param {Scope} scope @param {RawEntry} row */
-  async function lineageVisible(state, scope, row) {
+  /** @param {State} state @param {Scope} scope @param {RawEntry} row @param {QueueMaskCheck} [queueMaskCheck] */
+  async function lineageVisible(state, scope, row, queueMaskCheck) {
     const links = receiptLinks(state, { owner: scope.owner, namespaces: [scope.namespace] },
       new Set([sourceSlot(scope, row)]), () => false);
     if (!links) return false;
     const policy = matchFacts(state.facts, scope, state.forgottenSources);
-    const current = checkLineage(state, links, (state, scope, row) => sourceLineageVisible(state, scope, row, markersWithhold),
-      ref => currentMemoryReceipts(state, ref, policy, receiptReadSafety),
+    const current = checkLineage(state, links, sourceLineageVisible,
+      (ref, options) => currentMemoryReceipts(state, ref, policy, options
+        ? (state, scope, receipt, key, policy) => receiptReadSafety(state, scope, receipt, key, policy,
+          { queueMaskCheck: receipt.id === options.receiptId ? options.queueMaskCheck : () => {} })
+        : receiptReadSafety),
       ({ id, revision }, receipt) => {
         const entry = state.rows.get(scope.namespace)?.get(id);
         return entry?.row.revision === revision && !entry.row.historical && !policy.hides(entry) &&
           entry.receipts.some(source => source.client === receipt.client && source.sessionId === receipt.sessionId &&
             source.messageId === receipt.messageId && source.captureEventId === receipt.captureEventId);
-      });
-    return current(scope, row);
+      }, { cardRootWithheld: markersWithhold });
+    return current(scope, row, queueMaskCheck);
   }
 
   /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source */
   async function sourceVisible(state, scope, source) {
-    const row = await findVisibleSource(state, scope, source);
+    /** @type {SourceMaskCheck[]} */
+    const checks = [];
+    /** @type {QueueMaskCheck} */
+    const queueMaskCheck = check => { checks.push(check); };
+    const row = await findVisibleSource(state, scope, source, { queueMaskCheck });
     // Conflict and withdrawal markers invalidate whole-message evidence for cards.
-    return !!row && !markersWithhold(state, scope, row) && await lineageVisible(state, scope, row) &&
-      (await appliedRows(state, scope.owner, [row])).length === 1;
+    if (!row || markersWithhold(state, scope, row) || !await lineageVisible(state, scope, row, queueMaskCheck) ||
+        (await appliedRows(state, scope.owner, [row], queueMaskCheck)).length !== 1) return false;
+    if (!checks.length) return true;
+    return async () => {
+      for (const check of checks) {
+        const outcome = await check();
+        if (outcome === "unavailable") return /** @type {const} */ ("unavailable");
+        if (outcome === "masked") return /** @type {const} */ ("masked-only");
+      }
+    };
   }
 
   /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source */
   async function sentenceSourceMarked(state, scope, source) {
-    const row = await findVisibleSource(state, scope, source);
-    if (addressMarkersWithhold(state, scope, source, !!row)) return true;
-    if (!row) return false;
+    if (addressMarkersWithhold(state, scope, source, true)) return true;
+    // Marker discovery uses original visibility so it runs on both read lanes.
+    const row = await findOriginalSource(state, scope, source);
+    if (!row) return addressMarkersWithhold(state, scope, source, false);
     for await (const { target, source: root, hasRow } of lineageRootAddresses(state, scope, row)) {
       if (addressMarkersWithhold(state, target, root, hasRow)) return true;
     }
@@ -182,13 +199,37 @@ export function createCardRawSourceChecks({ findVisibleSource, sourceLineageVisi
   return { sourceVisible, lineageVisible, sentenceSourceMarked };
 }
 
+/** @param {Archive} archive */
+export function createContextRawEvidence({ findVisibleSource }) {
+  /** @param {State} state @param {RawReadRequest} request @param {(ContextEvidenceRow | null)[]} rows */
+  return function evidence(state, request, rows) {
+    return Promise.all(rows.map(async row => {
+      if (row?.type !== "memory" || row.sourceAccess !== "available") return row;
+      const { scope, id } = row.ref;
+      const stored = state.rows.get(scope.namespace)?.get(id)?.receipts;
+      const receipts = await Promise.all(row.receipts.map(async receipt => {
+        // Only enrich a receipt already qualified by the evidence store.
+        const slot = sourceSlot(scope, receipt);
+        const source = stored?.find(source => source.id === receipt.id && sourceSlot(scope, source) === slot);
+        if (!source?.captureEventId) return receipt;
+        const visible = await findVisibleSource(state, scope, receipt, { request });
+        if (!visible || !exactLineage(state, row.ref, source, visible)) return receipt;
+        return { ...receipt, rawTurns: [{ scope, conversationId: conversation(visible), messageId: visible.messageId }],
+          ...(visible.occurredAtMs !== null && { sourceTimesMs: [visible.occurredAtMs] }) };
+      }));
+      return { ...row, receipts };
+    }));
+  };
+}
+
 /** @param {ReturnType<typeof import("./unit-of-work.mjs").createUnitOfWork>} work
  * @param {Archive} archive @param {ContextReadStore} store
  * @param {Parameters<typeof createCardRawSourceChecks>[1]} matchFacts
  * @param {Parameters<typeof createCardRawSourceChecks>[2]} receiptReadSafety
  * @param {{ raw: boolean, amendmentLineage?: ReturnType<typeof createCardRawSourceChecks>["lineageVisible"] }} options
  * @returns {ContextReadStore} */
-export function withContextRawRead({ port }, { findVisibleSource, sourceLineageVisible, amendmentSource, appliedRows }, store, matchFacts, receiptReadSafety,
+export function withContextRawRead({ port }, { createRawReadRequest, findVisibleSource, sourceLineageVisible, amendmentSource, appliedRows },
+  store, matchFacts, receiptReadSafety,
   { raw: rawEnabled, amendmentLineage }) {
   /** @type {ContextReadStore} */
   const context = amendmentLineage ? {
@@ -201,15 +242,18 @@ export function withContextRawRead({ port }, { findVisibleSource, sourceLineageV
   } : store;
   if (!rawEnabled) return context;
 
-  /** @param {State} state @param {NonNullable<ReturnType<typeof receiptLinks>>} links */
-  function currentLineage(state, links) {
-    return checkLineage(state, links, sourceLineageVisible, ref =>
-      currentMemoryReceipts(state, ref, matchFacts(state.facts, ref.scope), receiptReadSafety));
+  /** @param {State} state @param {NonNullable<ReturnType<typeof receiptLinks>>} links @param {RawReadRequest} request */
+  function currentLineage(state, links, request) {
+    const readQualified = (/** @type {ContextMemoryRef} */ ref) =>
+      currentMemoryReceipts(state, ref, matchFacts(state.facts, ref.scope),
+        (state, scope, receipt, key, policy) => receiptReadSafety(state, scope, receipt, key, policy, { request }));
+    return checkLineage(state, links, sourceLineageVisible, readQualified, undefined, { request });
   }
   /** @type {ContextRawReadStore} */
   const raw = {
     async search(tx, readSet, query, { limit, deadlineAtMs, signal }) {
       return port(tx, readSet, false, async state => {
+        const request = createRawReadRequest(readSet.owner);
         const expired = () => signal?.aborted || performance.now() >= (deadlineAtMs ?? Infinity);
         /** @type {ReturnType<ContextRawReadStore["search"]> extends Promise<infer T> ? T : never} */
         const partial = { turns: [], coverage: "partial" };
@@ -222,7 +266,7 @@ export function withContextRawRead({ port }, { findVisibleSource, sourceLineageV
         /** @type {RawEntry[]} */
         const batch = [];
         async function appendVisible() {
-          const shown = await appliedRows(state, readSet.owner, batch.splice(0));
+          const shown = await appliedRows(state, readSet.owner, batch.splice(0), undefined, request);
           for (const { original, text } of shown) {
             if (expired()) return false;
             textUnits += text.length;
@@ -240,12 +284,12 @@ export function withContextRawRead({ port }, { findVisibleSource, sourceLineageV
           if (expired()) return partial;
           if (!readSet.namespaces.includes(row.ref.namespace)) continue;
           const scope = { owner: readSet.owner, namespace: row.ref.namespace };
-          const visible = await findVisibleSource(state, scope, row);
+          const visible = await findVisibleSource(state, scope, row, { request });
           if (!visible) continue;
           if (!current) {
             const links = receiptLinks(state, readSet, undefined, expired);
             if (!links) return partial;
-            current = currentLineage(state, links);
+            current = currentLineage(state, links, request);
           }
           if (!await current(scope, visible)) continue;
           batch.push(visible);
@@ -273,6 +317,7 @@ export function withContextRawRead({ port }, { findVisibleSource, sourceLineageV
     },
     async revalidate(tx, readSet, turns) {
       return port(tx, readSet, false, async state => {
+        const request = createRawReadRequest(readSet.owner);
         const requested = [];
         for (const turn of turns) {
           if (turn.scope.owner !== readSet.owner || !readSet.namespaces.includes(turn.scope.namespace)) return false;
@@ -284,14 +329,14 @@ export function withContextRawRead({ port }, { findVisibleSource, sourceLineageV
         }
         const links = receiptLinks(state, readSet, new Set(requested.map(({ slot }) => slot)), () => false);
         if (!links) return false;
-        const current = currentLineage(state, links);
+        const current = currentLineage(state, links, request);
         const originals = [];
         for (const { turn, source } of requested) {
-          const row = await findVisibleSource(state, turn.scope, source);
+          const row = await findVisibleSource(state, turn.scope, source, { request });
           if (!row || !await current(turn.scope, row)) return false;
           originals.push(row);
         }
-        const visible = await appliedRows(state, readSet.owner, originals);
+        const visible = await appliedRows(state, readSet.owner, originals, undefined, request);
         const byId = new Map(visible.map(({ original, text }) => [original.ref.id, { ...original, content: text }]));
         for (const [index, { turn }] of requested.entries()) {
           const row = byId.get(originals[index].ref.id);
@@ -301,26 +346,5 @@ export function withContextRawRead({ port }, { findVisibleSource, sourceLineageV
       });
     },
   };
-  return {
-    ...context, raw,
-    async evidence(tx, readSet, refs, intent) {
-      const rows = await store.evidence(tx, readSet, refs, intent);
-      return port(tx, readSet, false, state => Promise.all(rows.map(async row => {
-        if (row?.type !== "memory" || row.sourceAccess !== "available") return row;
-        const { scope, id } = row.ref;
-        const stored = state.rows.get(scope.namespace)?.get(id)?.receipts;
-        const receipts = await Promise.all(row.receipts.map(async receipt => {
-          // Only enrich a receipt already qualified by the evidence store.
-          const slot = sourceSlot(scope, receipt);
-          const source = stored?.find(source => source.id === receipt.id && sourceSlot(scope, source) === slot);
-          if (!source?.captureEventId) return receipt;
-          const visible = await findVisibleSource(state, scope, receipt);
-          if (!visible || !exactLineage(state, row.ref, source, visible)) return receipt;
-          return { ...receipt, rawTurns: [{ scope, conversationId: conversation(visible), messageId: visible.messageId }],
-            ...(visible.occurredAtMs !== null && { sourceTimesMs: [visible.occurredAtMs] }) };
-        }));
-        return { ...row, receipts };
-      })));
-    },
-  };
+  return { ...context, raw };
 }
