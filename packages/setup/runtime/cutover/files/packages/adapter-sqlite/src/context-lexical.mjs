@@ -444,7 +444,8 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
     return port(tx, readSet.owner, {}, db => {
       const epochs = contextEpochs(db, readSet);
       const memory = generation(db, projectionKey(readSet, selection));
-      const memoryReady = published(memory, fence(epochs, readSet, selection));
+      const captured = fence(epochs, readSet, selection);
+      const memoryReady = published(memory, captured);
       const cards = readsCards(selection);
       const card = cards ? generation(db, cardProjectionKey(readSet, selection, unicodeVersion)) : undefined;
       const capturedCardFence = cards ? cardFence(db, readSet, epochs) : null;
@@ -459,7 +460,8 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
         const scanned = card && card.fence === capturedCardFence ? card.phase : 0;
         maintenance.cardPendingUnits = readSet.namespaces.length - scanned + 1;
       }
-      if (!memoryReady) return { ready: false, indexState: "", byType: {}, maintenance };
+      if (!memoryReady) return { ready: false, indexState: "", byType: {}, maintenance,
+        memoryReplacementInProgress: memory?.published === 0 && memory.fence === captured && memory.base_sequence > 0 };
       if (!cardPending && current) {
         maintenance.state = "ready";
         maintenance.buildState = current.rebuilt ? "rebuilt" : "ready";
