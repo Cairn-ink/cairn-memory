@@ -613,18 +613,14 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
         }
         for (const { receipt } of visibleReceipts(db, target, id, project)) {
           addReceipt(receipt);
-          if (!includeTime && roles.size === 2) break;
         }
-        if (includeTime || roles.size < 2) {
-          const addresses = db.prepare(`SELECT i.id, CAST(i.created_at_us AS TEXT) AS time, r.body, r.legacy_receipt_key
-                FROM cairn_inspect_receipts i JOIN cairn_receipts r USING (owner_id, namespace_key, memory_id, ordinal)
-                WHERE i.owner_id = ? AND i.namespace_key = ? AND i.memory_id = ? AND i.excerpt IS NULL`)
-                .iterate(...scopeKey(target), id);
-          for (const address of addresses) {
-            const receipt = addressReceipt(db, target, id, policy, receiptReadSafety, address, undefined, undefined, maskedRead);
-            if (receipt) addReceipt(receipt);
-            if (!includeTime && roles.size === 2) break;
-          }
+        const addresses = db.prepare(`SELECT i.id, CAST(i.created_at_us AS TEXT) AS time, r.body, r.legacy_receipt_key
+              FROM cairn_inspect_receipts i JOIN cairn_receipts r USING (owner_id, namespace_key, memory_id, ordinal)
+              WHERE i.owner_id = ? AND i.namespace_key = ? AND i.memory_id = ? AND i.excerpt IS NULL`)
+              .iterate(...scopeKey(target), id);
+        for (const address of addresses) {
+          const receipt = addressReceipt(db, target, id, policy, receiptReadSafety, address, undefined, undefined, maskedRead);
+          if (receipt) addReceipt(receipt);
         }
         result.set(position, { roles: [...roles], latestAtMs });
       }

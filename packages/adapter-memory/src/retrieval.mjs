@@ -506,7 +506,6 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
               latestAtMs = Math.max(latestAtMs ?? -Infinity, occurredAtMs);
             }
           }
-          if (!includeTime && roles.size === 2) break;
         }
         result.set(position, { roles: [...roles], latestAtMs });
       }

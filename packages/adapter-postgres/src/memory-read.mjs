@@ -136,15 +136,13 @@ export function createPostgresMemoryReads(options = {}) {
         const roles = new Set();
         let latestAtMs = null;
         for (const receipt of receipts.get(memory.id) ?? []) {
-          if ((includeTime || !roles.has(receipt.role)) &&
-              await retainedReceiptVisible(query, memory.scope, receipt, receiptProofs, hashSessionKey, readFact, fingerprintKeys)) {
+          if (await retainedReceiptVisible(query, memory.scope, receipt, receiptProofs, hashSessionKey, readFact, fingerprintKeys)) {
             roles.add(receipt.role);
             const { occurredAtMs } = receipt;
             if (includeTime && occurredAtMs !== null && Number.isFinite(occurredAtMs)) {
               latestAtMs = Math.max(latestAtMs ?? -Infinity, occurredAtMs);
             }
           }
-          if (!includeTime && roles.size === 2) break;
         }
         result.set(position, { roles: [...roles], latestAtMs });
       }
