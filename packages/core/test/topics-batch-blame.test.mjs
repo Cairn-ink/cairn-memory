@@ -61,10 +61,12 @@ const cardSteps = {
   'documentCards.get': options => { options.documentCards.get = fault(); },
   'fence.assertVisible': options => { options.fence.assertVisible = fault(); },
   'documentCards.visibilityInputs': options => { options.documentCards.visibilityInputs = fault(); },
-  visibleDocumentCardRows(options) {
-    let idReads = 0;
+  documentCardVisible(options) {
+    // The visibility check reads origin once inside its own guard; the masked step's
+    // second read escapes, so the error reaches core as a failure at the items step.
+    let originReads = 0;
     options.documentCards.visibilityInputs = async () => [{
-      card: { ...card, get id() { if (++idReads === 1) return card.id; throw new CoreError('internal_error'); } },
+      card: { ...card, get origin() { if (++originReads === 1) return card.origin; throw new CoreError('internal_error'); } },
       memoryStates, textFacts: [],
     }];
   },
