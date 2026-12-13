@@ -512,6 +512,8 @@ const notApplicable = {
   proceduralTags: ["K-PROC-1", "K-PROC-2", "K-PROC-3", "K-PROC-4", "K-PROC-5", "K-PROC-6",
     "K-PROC-7", "K-PROC-8", "K-PROC-9", "K-PROC-10", "K-PROC-11", "K-PROC-12"],
   "memories.insert and touchDuplicate return no stored receipt IDs": ["K-RID-1", "K-RID-2"],
+  "hosted profile has no contextRawRead": ["K-RROLE-6"],
+  "run by receipt-role-conformance.test.mjs": ["K-RROLE-7"],
   "K-FACT-4 expects changed pipeline, key ID, and redaction version to share an algorithm/value slot. Postgres slots include the full digest domain": ["K-FACT-4"],
   "K-KD-9 expects two missing domains. Its direct insert supplies no current digest, so Postgres counts three": ["K-KD-9"],
   "snapshot retains ineligible full facts in the no-key profile": ["K-SNAP-C2"],
