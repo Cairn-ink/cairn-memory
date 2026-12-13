@@ -25,7 +25,7 @@ for (const { title, adapter, run } of RAW_CORRECTION_FORGET_CASES) {
   test(title, async () => {
     const hashSessionKey = (client, id) => createHash("sha256").update(JSON.stringify([client, id])).digest("hex");
     const storage = createMemoryAdapter({ hashSessionKey, capabilities: {
-      rawArchive: true, rawCorrections: true, rawSpans: true, documentCards: true, contextRead: true, contextRawRead: true, inspect: true,
+      rawArchive: true, rawCorrections: true, rawSpans: true, documentCards: true, documentCardSearch: true, contextRead: true, contextRawRead: true, inspect: true,
     } });
     const scope = { owner: "owner", namespace: null };
     const { readContext } = createMemoryService({ profile: "keyless-local", storage, clock: assemblyClock(),
