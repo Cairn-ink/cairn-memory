@@ -12,7 +12,11 @@ let dataDir;
 let workerEnv;
 const token = process.env.CLAUDE_PLUGIN_OPTION_API_TOKEN ?? "";
 
-if (!token || process.env.CAIRN_MEMORY_CAPTURE === "off") process.exit(0);
+// Automatic memory stays off until the user turns on the automatic_memory option.
+const automaticMemoryOn = /^(?:1|true|yes|on)$/i.test(
+  process.env.CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY ?? "false",
+);
+if (!automaticMemoryOn || !token || process.env.CAIRN_MEMORY_CAPTURE === "off") process.exit(0);
 try {
   normalizeEndpoint(
     process.env.CLAUDE_PLUGIN_OPTION_API_ENDPOINT ?? "https://cairn.ink",

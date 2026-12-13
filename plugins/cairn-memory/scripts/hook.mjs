@@ -5,12 +5,37 @@ import { createHash, randomUUID, scrypt } from "node:crypto";
 import { platform } from "node:os";
 import { dirname, isAbsolute, resolve, join } from "node:path";
 import { promisify } from "node:util";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 
 const action = process.argv[2] ?? "status";
+// Automatic memory (capture, prompt recall and start telemetry) stays off until
+// the user turns on the automatic_memory plugin option. Explicit controls still run.
+// Bash-run status cannot see plugin options, so the session-start hook leaves a
+// content-free local marker while the option is off and removes it once it is on.
+const automaticMemoryOn = /^(?:1|true|yes|on)$/i.test(
+  process.env.CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY ?? "false",
+);
+const automaticOffMarker = (root) => root && isAbsolute(root) ? join(root, "automatic-memory-off") : undefined;
+if (action === "start") {
+  const marker = automaticOffMarker(process.env.CLAUDE_PLUGIN_DATA);
+  try {
+    if (marker && !automaticMemoryOn) {
+      mkdirSync(dirname(marker), { recursive: true, mode: 0o700 });
+      writeFileSync(marker, "", { mode: 0o600 });
+    } else if (marker) rmSync(marker, { force: true });
+  } catch { /* Status wording only; never block a session. */ }
+}
+if (!automaticMemoryOn && ["start-boundary", "start", "recall", "capture", "capture-detached"].includes(action)) process.exit(0);
 const captureDisabled = process.env.CAIRN_MEMORY_CAPTURE === "off";
 if (captureDisabled && ["capture", "capture-detached", "start-boundary"].includes(action)) process.exit(0);
-const captureStatusNote = action === "status" && captureDisabled
-  ? "; capture is off for this session (CAIRN_MEMORY_CAPTURE=off)" : "";
+const statusDataArgument = process.argv[3] === "--plugin-data" ? process.argv[4] : undefined;
+const statusOffMarker = action === "status" ? automaticOffMarker(
+  statusDataArgument && statusDataArgument !== "${CLAUDE_PLUGIN_DATA}"
+    ? statusDataArgument : process.env.CLAUDE_PLUGIN_DATA) : undefined;
+const captureStatusNote = (statusOffMarker && existsSync(statusOffMarker)
+  ? "; automatic memory is off (turn on Automatic memory in the plugin settings, then restart Claude Code)" : "") +
+  (action === "status" && captureDisabled
+    ? "; capture is off for this session (CAIRN_MEMORY_CAPTURE=off)" : "");
 
 // Arm before loading the client graph or resolving a binding. performance.now()
 // counts Node startup too; an exhausted startup budget exits before local work.

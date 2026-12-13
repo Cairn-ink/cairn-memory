@@ -209,7 +209,9 @@ export async function main(argv, {
   const now = authOptions.now ?? (() => performance.now());
   const save = async (values, timeout) => {
     const args = ['plugin', 'configure', plugin, '--values-stdin'];
-    let input = Buffer.from(JSON.stringify(values));
+    // Running setup is the user's explicit choice of automatic memory, which
+    // the plugin otherwise leaves off.
+    let input = Buffer.from(JSON.stringify({ ...values, automatic_memory: true }));
     const deadline = now() + (timeout ?? 120000);
     values.api_token = undefined;
     try {

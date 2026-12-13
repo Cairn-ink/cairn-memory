@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (Claude plugin)
+
+- Automatic memory in the Claude Code plugin is now off until you turn it on. While it is off, the plugin's hooks send nothing to Cairn. Turn on **Automatic memory** in the plugin's settings and enter a Cairn token, or run `npx @cairn-ink/memory setup`, which turns it on for you. `/cairn-memory:status` says when it is off.
+- The plugin's Cairn connector now uses the fixed address `https://cairn.ink/api/mcp` and signs in with your Cairn account in the browser, so it also works in claude.ai and Cowork. It no longer uses the token or a custom endpoint; those are now used only by automatic memory.
+- New `cairn` skill tells Claude which Cairn tool fits a request such as "remember this".
+- The plugin README is now a short guide for users. The previous detailed notes moved to `docs/claude-plugin-details.md`.
+
 ## 0.3.12 — 2026-12-12: a website resume no longer sends paused turns
 
 - Fixed: if you reopened an earlier conversation while capture was paused on the website, turns you typed during the pause could be sent after you resumed.

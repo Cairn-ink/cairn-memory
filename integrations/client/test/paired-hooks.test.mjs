@@ -65,7 +65,7 @@ async function setup(t, paired = true, customRoot = false) {
     CAIRN_TEST_REAL_HOME: process.env.CAIRN_TEST_REAL_HOME,
     CLAUDE_PLUGIN_DATA: join(home, "unused-plugin-root"),
     CLAUDE_PLUGIN_OPTION_PAIRING_RECORD: pending.pairingRecord,
-    CLAUDE_PLUGIN_OPTION_API_TOKEN: "synthetic-token",
+    CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: "synthetic-token",
     CLAUDE_PLUGIN_OPTION_TELEMETRY: "false",
     CLAUDE_PLUGIN_OPTION_API_ENDPOINT: `http://127.0.0.1:${server.address().port}`,
   };
@@ -262,7 +262,7 @@ test("newcomer Claude without evidence is fail-open and sends nothing", async (t
         TMPDIR: process.env.TMPDIR,
         CLAUDE_PLUGIN_DATA: join(home, "plugin"),
         CAIRN_TEST_REQUESTS: requests,
-        CLAUDE_PLUGIN_OPTION_API_TOKEN: "synthetic",
+        CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: "synthetic",
         NODE_OPTIONS: process.env.NODE_OPTIONS,
         CAIRN_TEST_REAL_HOME: process.env.CAIRN_TEST_REAL_HOME,
       },
