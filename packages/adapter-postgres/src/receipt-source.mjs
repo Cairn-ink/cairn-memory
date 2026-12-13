@@ -305,7 +305,7 @@ async function evaluateReceipts(query, scope, ids, visibility, options, topic) {
   const rawFacts = [...facts, ...spans];
   for await (const entries of receiptPages(query, scope.owner, ids)) {
     const page = [...entries].flatMap(([memoryId, list]) => list.map(receipt => ({ memoryId, receipt })));
-    const aliases = await conversationSessionBatch(query, scope, page.map(entry => entry.receipt));
+    const aliases = await conversationSessionBatch(query, scope, page.map(entry => entry.receipt), topic);
     const addresses = page.map(({ receipt: { client, sessionId, messageId } }, position) => ({
       position, client, clients: aliases[position]?.clients ?? [client, "mcp"], session_id: sessionId, message_id: messageId,
     }));
@@ -329,8 +329,8 @@ async function evaluateReceipts(query, scope, ids, visibility, options, topic) {
         return false;
       }
       if (denied.has(index)) return false;
-      // Ambiguous provenance alone is not suppression. Check both possible addresses.
-      if (!aliases[index] && lineage) {
+      // Ambiguity alone is not suppression. Check lineage across the same candidate addresses.
+      if (aliases[index]?.mixed && lineage) {
         const address = addresses[index];
         for (const client of address.clients) {
           const source = { ...receipt, client };

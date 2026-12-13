@@ -239,4 +239,57 @@ test("receipt sources", { ...migrationDbTest, timeout: 120_000 }, async t => {
       basis: ["masked", "forget", "fence"].includes(cause) ? [1] : undefined,
     }, cause + " delivery, topic membership and original decision basis");
   });
+
+  for (const cause of ["withdrawal", "span", "unrelated span"]) await t.test("mixed save with " + cause, async t => {
+    const owner = randomUUID();
+    const scope = { owner, namespace: null };
+    const sessionId = "mcp-save:example";
+    await pool.query("INSERT INTO users (id) VALUES ($1)", [owner]);
+    await pool.query("INSERT INTO core_owner_state (user_id, legacy_facts_ready) VALUES ($1, true)", [owner]);
+    const write = work => uow.run(owner, { pauseLock: true }, work);
+    const read = work => uow.run(owner, { readOnly: true }, work);
+    async function save(client, messageId, text, kind = "mcp") {
+      const textHash = "sha256:" + (await coreDigest(text)).value;
+      return write(tx => memories.insert(tx, scope, { text, textHash, kind: "fact", origin: "explicit", confidence: 1,
+        source: { kind, client, sessionId }, embedding: { model: "fixture", vector } },
+      [{ client, sessionId, messageId, role: "user", occurredAtMs: 1 }], 2));
+    }
+    const { id, revision } = await save("A", "turn", "Maintenance schedule for ovens.");
+    const { indexRevision } = await read(tx => placement.catalog(tx, scope, page));
+    const { createdTopics: [{ id: topic }] } = await write(tx => placement.applyPlacement(tx, scope, {
+      indexRevision, memoryRevisions: [{ memoryId: id, revision }],
+    }, { items: [{ memoryId: id, parentIds: [], newL1: { title: "Maintenance", parentL2Ids: [] } }] }));
+    // Keep positive B provenance even after withdrawing its turn.
+    await save("B", "other", "Independent notes.");
+    if (cause === "withdrawal") {
+      const other = await save("B", "turn", "Separate notes.");
+      await write(tx => memories.erase(tx, scope, other.id));
+    } else {
+      await write(tx => raw.archive(tx, { client: "B", sessionId, scope, eventId: "archive", payloadDigest: "a".repeat(64) },
+        [{ id: "turn", role: "user", content: "The old kiln", occurredAtMs: 1 }]));
+      const fact = { ...scope, actionId: "span", origin: "forget", kind: "rawSpan",
+        sessionKeyHash: hashSessionKey("B", sessionId), messageKey: cause === "span" ? "turn" : "unrelated",
+        startUtf16: 0, endUtf16: 3, contentDigest: await sha256Hex("The") };
+      await write(async tx => suppressions.writeFact(tx, fact, await sha256Hex(factIncarnationBody(fact))));
+    }
+    const visible = cause === "unrelated span";
+    for (const phase of ["explicit", "mixed"]) {
+      if (phase === "mixed") await save("A", "different", "Captured separately.", "capture");
+      statements = 0;
+      const annotations = await read(tx => placement.forMemories(tx, scope, [id]));
+      t.diagnostic(`F5 ${cause} ${phase} forMemories statements=${statements}`);
+      const members = await read(tx => placement.members(tx, scope, topic, page));
+      const { items: [listed] } = await read(tx => placement.list(tx, scope, page));
+      const snapshot = await read(tx => placement.regroupSnapshot(tx, scope));
+      assert.deepEqual({
+        annotations: annotations.map(row => row.memoryId), members: members.items.map(row => row.id),
+        count: listed.memberCount, title: listed.title, regroup: snapshot.topics.map(row => row.members),
+        basis: snapshot.modeBasis?.topics.map(row => row.members),
+      }, {
+        annotations: visible ? [id] : [], members: visible ? [id] : [],
+        count: Number(visible), title: visible ? "Maintenance" : null,
+        regroup: cause === "withdrawal" ? [] : [Number(visible)], basis: cause === "withdrawal" ? [1] : undefined,
+      }, cause + " with " + phase + " provenance");
+    }
+  });
 });
