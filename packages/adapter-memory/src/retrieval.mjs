@@ -4,6 +4,7 @@ import { DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardSearchText, documentCard
 import { cardEmbedding, screenCardEmbeddingRows } from "./document-cards.mjs";
 import { fingerprintMemoryPassages } from "../../core/src/privacy/fingerprint.mjs";
 import { prepareCoreText } from "../../core/src/privacy/text.mjs";
+import { hasMaskEvidence } from "../../core/src/privacy/mask-evidence.mjs";
 import { passageWithholding, requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
 import { cosineDistance } from "./cosine.mjs";
 import { decodePayload, decodeSortKey, encodePayload, newestFirst } from "./cursor.mjs";
@@ -21,7 +22,7 @@ import { copyReadScope, copyRefs, readEmbedding, validateLimit } from "./validat
 /** @typedef {import("@cairn-ink/core/ports").Receipt} Receipt */
 /** @typedef {import("./unit-of-work.mjs").State} State */
 /** @typedef {import("./unit-of-work.mjs").Row} Row */
-/** @import { DocumentCardMemoryState, DocumentCardVisibilityInput } from "@cairn-ink/core/routing" */
+/** @import { DocumentCardMemoryState, DocumentCardTransientDisposition, DocumentCardVisibilityInput } from "@cairn-ink/core/routing" */
 /** @import { FingerprintKey } from "@cairn-ink/core" */
 /** @import { DocumentCardSourceMessage, FingerprintKeyProvider, ReadSnapshot, Scope, Tx } from "@cairn-ink/core/ports" */
 /** @import { CardWrite } from "./document-cards.mjs" */
@@ -133,11 +134,15 @@ async function passage(text, key) {
 
 /** @param {ReturnType<typeof createFactMatcher>} matchFacts @param {FingerprintKeyProvider} keys
  * @param {Pick<ReturnType<typeof import("./context-raw-read.mjs").createCardRawSourceChecks>,
- *   "sourceVisible" | "sentenceSourceMarked">} [cardRawSources]
+ *   "sourceVisible" | "sentenceSourceMarked"> | ReturnType<typeof import("./context-raw-read.mjs").createCardRawSourceChecks>["sourceVisible"]} [cardRawSources]
  * @param {RawSourceWithholding} [rawSourceWithholding]
- * @param {ReturnType<typeof import("./document-cards.mjs").createForgottenReceiptCheck>} [forgottenReceiptCheck] */
-export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, rawSourceWithholding, forgottenReceiptCheck) {
-  const { sourceVisible: rawSourceVisible, sentenceSourceMarked } = cardRawSources ?? {};
+ * @param {ReturnType<typeof import("./document-cards.mjs").createForgottenReceiptCheck>} [forgottenReceiptCheck]
+ * @param {ReturnType<typeof import("./privacy.mjs").createFingerprintProvider>["retainedDigestersForFacts"]} [retainedDigestersForFacts]
+ * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["maskedStoredTextReader"]} [maskedStoredTextReader] */
+export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, rawSourceWithholding, forgottenReceiptCheck,
+  retainedDigestersForFacts, maskedStoredTextReader) {
+  const { sourceVisible: rawSourceVisible, sentenceSourceMarked } = typeof cardRawSources === "function"
+    ? { sourceVisible: cardRawSources } : cardRawSources ?? {};
   /** @type {WeakMap<Tx, Promise<FingerprintKey | null>>} */
   const fingerprintKeys = new WeakMap();
   /** @param {Tx} tx */
@@ -153,8 +158,9 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {CardWrite} card
    * @param {boolean} [requireRaw] @param {State["facts"]} [purgeFacts]
    * @param {ReturnType<ReturnType<typeof createFactMatcher>>} [sharedPolicy]
+   * @param {"ref" | "page"} [linkedCardProof]
    * @returns {Promise<DocumentCardVisibilityInput | null>} */
-  async function cardVisibilityInput(tx, state, scope, card, requireRaw = false, purgeFacts, sharedPolicy) {
+  async function cardVisibilityInput(tx, state, scope, card, requireRaw = false, purgeFacts, sharedPolicy, linkedCardProof) {
     const definiteOnly = purgeFacts !== undefined;
     const policy = sharedPolicy ?? matchFacts(purgeFacts ?? state.facts, scope, state.forgottenSources);
     const rows = state.rows.get(scope.namespace);
@@ -186,11 +192,40 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
     const { id, scope: cardScope, origin, sourceMessage, sourceMemories, title, body } = card;
     let canonicalSessionKey = null;
     let sourceWithheld = /** @type {boolean | null} */ (false);
+    /** @type {DocumentCardVisibilityInput["sourceDisposition"]} */
+    let sourceDisposition;
     /** @type {FingerprintKey | null} */
     let fingerprintKey = null;
     const { textFacts } = policy;
+    const maskMarked = !definiteOnly && textFacts.some(hasMaskEvidence);
     try {
-      if (textFacts.length) fingerprintKey = await fingerprintKeyFor(tx);
+      /** @type {Array<() => Promise<DocumentCardTransientDisposition | undefined>>} */
+      const sourceChecks = [];
+      if (linkedCardProof || (!definiteOnly && rawSourceVisible && card.sentences?.length &&
+          hasMaskedCardFacts(state, scope, [{ card }]))) {
+        const seen = new Set(sourceMessage ? [JSON.stringify([sourceMessage.client, sourceMessage.sessionId, sourceMessage.messageId])] : []);
+        for (const { source } of card.sentences) {
+          const key = JSON.stringify([source.client, source.sessionId, source.messageId]);
+          if (seen.has(key)) continue;
+          if (!rawSourceVisible) return null;
+          if (linkedCardProof) {
+            const verdict = await rawSourceVisible(state, scope, source);
+            if (!verdict) return null;
+            if (typeof verdict === "function") sourceChecks.push(verdict);
+          } else {
+            // Ordinary reads defer sentence lookups until the original verdict passes.
+            sourceChecks.push(async () => {
+              const verdict = await rawSourceVisible(state, scope, source, { masksOnly: true });
+              if (typeof verdict === "function") return verdict();
+            });
+          }
+          seen.add(key);
+        }
+      }
+      if (textFacts.length && (!maskMarked ||
+          textFacts.some(({ text }) => text.digests.some(({ alg }) => alg === "hmac") || text.shingles?.length))) {
+        fingerprintKey = await fingerprintKeyFor(tx);
+      }
       if (sourceMessage) {
         canonicalSessionKey = policy.canonicalSessionKey(sourceMessage);
         if (purgeFacts !== undefined) {
@@ -200,7 +235,9 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
           }
         } else {
           if (requireRaw && (!rawSourceVisible || !canonicalSessionKey)) return null;
-          sourceWithheld = rawSourceVisible !== undefined && !await rawSourceVisible(state, scope, sourceMessage);
+          const verdict = await rawSourceVisible?.(state, scope, sourceMessage);
+          if (typeof verdict === "function") sourceChecks.unshift(verdict);
+          else sourceWithheld = rawSourceVisible !== undefined && !verdict;
         }
         if (sourceWithheld !== true) {
           // The retained projection also checks identity facts against linked revisions.
@@ -221,6 +258,14 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
           }
         }
       }
+      if (sourceChecks.length) {
+        sourceDisposition = async () => {
+          for (const check of sourceChecks) {
+            const disposition = await check();
+            if (disposition) return disposition;
+          }
+        };
+      }
       if (!definiteOnly && sentenceSourceMarked) {
         for (const { source } of card.sentences ?? []) {
           if (await sentenceSourceMarked(state, scope, source)) {
@@ -238,6 +283,14 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
         body, canonicalSessionKey },
       requestedScope: scope, memoryStates,
       sourceWithheld, textFacts, fingerprintKey,
+      ...(sourceDisposition !== undefined && { sourceDisposition }),
+      ...(maskMarked && {
+        maskedTextKeys: async () => {
+          const fingerprintKey = await fingerprintKeyFor(tx);
+          const digesters = await retainedDigestersForFacts?.(scope.owner, state.facts);
+          return { fingerprintKey, ...(digesters !== undefined && { digesters }) };
+        },
+      }),
     };
   }
 
@@ -273,36 +326,83 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
       policy ??= matchFacts(state.facts, scope, state.forgottenSources));
   }
 
-  return { cardVisibilityInput: Object.assign(cardVisibilityInput, { forScope }), amendmentWithheld };
+  /** @param {State} state @param {Scope} scope */
+  function amendmentMaskReader(state, scope) {
+    if (![...state.facts.values()].some(({ fact }) =>
+      fact.owner === scope.owner && fact.kind === "text" && hasMaskEvidence(fact))) return;
+    const read = maskedStoredTextReader?.(state, scope);
+    /** @param {Pick<import("@cairn-ink/core/ports").DocumentCardAmendment, "sourceMessage" | "sentence" | "quote">} amendment */
+    return async ({ sourceMessage, sentence, quote }) => {
+      try {
+        const source = await rawSourceVisible?.(state, scope, sourceMessage);
+        if (typeof source === "function" && await source()) return false;
+        return !read || (await read(sentence) === "clear" && await read(quote) === "clear");
+      } catch {
+        return false;
+      }
+    };
+  }
+
+  return { cardVisibilityInput: Object.assign(cardVisibilityInput, { forScope }), amendmentWithheld, amendmentMaskReader };
+}
+
+/** @param {State} state @param {Scope} scope
+ * @param {Iterable<{card: Pick<CardWrite, "sourceMessage" | "sentences"> | null}>} candidates */
+export function hasMaskedCardFacts(state, { owner, namespace }, candidates) {
+  /** @type {Set<Scope["namespace"]>} */
+  const marked = new Set();
+  for (const { fact } of state.facts.values()) {
+    if (fact.owner !== owner || fact.kind !== "text" || !hasMaskEvidence(fact)) continue;
+    const factNamespace = fact.namespace ?? null;
+    if (factNamespace === namespace) return true;
+    marked.add(factNamespace);
+  }
+  if (!marked.size) return false;
+  // A matching Raw ancestor can carry masked evidence from its own namespace.
+  for (const { card } of candidates) {
+    if (!card) continue;
+    const sources = (card.sentences ?? []).map(({ source }) => source);
+    if (card.sourceMessage) sources.push(card.sourceMessage);
+    for (const { client, messageId } of sources) {
+      for (const anchor of state.rawAnchors.get(client)?.values() ?? []) {
+        if (marked.has(anchor.namespace) && anchor.messages.has(messageId)) return true;
+      }
+    }
+  }
+  return false;
 }
 
 /** @param {ReturnType<typeof createCardVisibilityInputs>["cardVisibilityInput"]} buildInput */
 export function createCardVisibility(buildInput) {
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {CardWrite} card @param {boolean} [requireRaw] */
   async function visible(tx, state, scope, card, requireRaw) {
-    const input = await buildInput(tx, state, scope, card, requireRaw);
-    return input !== null && (await documentCardVisible(input)).visible;
+    return (await dispositionForScope(tx, state, scope)(card, requireRaw)) === "visible";
   }
 
-  /** @param {Tx} tx @param {State} state @param {Scope} scope */
-  function forScope(tx, state, scope) {
-    /** @param {CardWrite} card @param {boolean} [requireRaw] */
-    const current = (card, requireRaw) => visible(tx, state, scope, card, requireRaw);
-    // A write in the same transaction can change suppression between cards.
-    if (!tx.readOnly) return current;
-    const inputFor = buildInput.forScope(tx, state, scope);
+  /** @param {Tx} tx @param {State} state @param {Scope} scope @param {boolean} [originalOnly] */
+  function dispositionForScope(tx, state, scope, originalOnly = false) {
+    const inputFor = tx.readOnly ? buildInput.forScope?.(tx, state, scope) : undefined;
     /** @type {ReturnType<typeof documentCardVisible.forRequest> | undefined} */
     let check;
     /** @param {CardWrite} card @param {boolean} [requireRaw] */
     return async (card, requireRaw) => {
-      const input = await inputFor(card, requireRaw);
-      if (!input) return false;
-      check ??= documentCardVisible.forRequest(input);
-      return (await check({ card: input.card, memoryStates: input.memoryStates, sourceWithheld: input.sourceWithheld })).visible;
+      const evidence = inputFor ? await inputFor(card, requireRaw) : await buildInput(tx, state, scope, card, requireRaw);
+      if (!evidence) return "original-hidden";
+      const input = originalOnly ? { ...evidence, sourceDisposition: undefined, maskedTextKeys: undefined } : evidence;
+      if (tx.readOnly) check ??= documentCardVisible.forRequest(input);
+      const verdict = await (check ?? documentCardVisible)(input);
+      return verdict.disposition ?? (verdict.visible ? "visible" : "original-hidden");
     };
   }
 
-  return Object.assign(visible, { forScope });
+  /** @param {Tx} tx @param {State} state @param {Scope} scope @param {boolean} [originalOnly] */
+  function forScope(tx, state, scope, originalOnly = false) {
+    const check = dispositionForScope(tx, state, scope, originalOnly);
+    /** @param {CardWrite} card @param {boolean} [requireRaw] */
+    return async (card, requireRaw) => (await check(card, requireRaw)) === "visible";
+  }
+
+  return Object.assign(visible, { forScope, dispositionForScope });
 }
 
 /** @param {Parameters<typeof createRetrievalPorts>[0]} port
@@ -429,7 +529,6 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
               latestAtMs = Math.max(latestAtMs ?? -Infinity, occurredAtMs);
             }
           }
-          if (!includeTime && roles.size === 2) break;
         }
         result.set(position, { roles: [...roles], latestAtMs });
       }

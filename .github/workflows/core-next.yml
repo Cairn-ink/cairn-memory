@@ -6,6 +6,12 @@ on:
     branches: [core-next, "release/**"]
 permissions:
   contents: read
+# A new push to a pull request cancels that pull request's older run. Each push
+# run (core-next, release/**) gets its own group, so post-merge CI is never
+# cancelled or held behind another run.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number || github.ref) || format('{0}-push-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   core:
     runs-on: ubuntu-latest
@@ -75,6 +81,7 @@ jobs:
       - run: node --test packaging/test/core-local-candidate.check.mjs packaging/test/core-local-inventory.check.mjs
         working-directory: .
       - run: node --test ../../packaging/test/local-host-wire.check.mjs
+      - run: node --test ../../packaging/test/core-local-linked-card-wire.check.mjs
       # Reporting and cleanup never change the job's result.
       - name: Report and remove the tmpfs directory
         if: always()

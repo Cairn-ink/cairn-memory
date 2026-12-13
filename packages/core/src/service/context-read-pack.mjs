@@ -1,13 +1,14 @@
 import { isWellFormedText } from "../capture/validate.mjs";
 import { renderCardAmendments } from "../routing/amendment-read.mjs";
 import { CoreError } from "../errors.mjs";
+import { OMISSIONS_NOTICE, withOmissions } from "./context-read-evidence.mjs";
 import { assemblyRefKey, COMPACT_CONTEXT_MAX_CARDS, COMPACT_MEMORY_REPRESENTATION } from "./context-read-input.mjs";
 import { canReplaceCitedMemory, cardHits, citesMemory, compareDates, FRAMING, prepareItem, sourceDate, wireItem } from "./context-read-projection.mjs";
 
 /** @import { ContextAssemblyDiagnostics, ContextAssemblyItem, ContextAssemblyPolicy,
   ContextAssemblySource, ContextAssemblyValue, ContextCompactAssemblyItem, ContextCompactV2ItemDetails, ContextLedgerDiagnostics, ContextLedgerDigest,
   ContextReadBlockFormatter, ContextReadSet } from "../ports/index.d.ts" */
-/** @import { LedgerReading, LinkedCards } from "./context-read-assembly-evidence.mjs" */
+/** @import { LedgerReading, LinkedCardPick } from "./context-read-assembly-evidence.mjs" */
 /** @import { LedgerLine } from "../ledger/digest.mjs" */
 /** @import { PreparedItem, Source } from "./context-read-projection.mjs" */
 /** @typedef {ContextAssemblyDiagnostics<ContextCompactV2ItemDetails>} AssemblyDiagnostics */
@@ -18,7 +19,7 @@ import { canReplaceCitedMemory, cardHits, citesMemory, compareDates, FRAMING, pr
 /** @typedef {{ budget: Budget, policy: ContextAssemblyPolicy, representation: Exclude<ContextAssemblyDiagnostics["representation"], "context-compact-v2">,
  * now: () => number, deadline: number, ledger?: ContextLedgerDigest, includeCompactItemRank?: boolean,
  * format: ContextReadBlockFormatter, count: (text: string) => number,
- * compactBlockParts?: (text: string) => Iterable<string>,
+ * compactBlockParts?: (text: string) => Iterable<string>, reserveOmissions?: boolean,
  * fitsBytes: (value: AssemblyValue, text: string, details: PackDiagnostics, selected: PreparedItem[], used: number) => boolean }} PackOptions */
 /** @typedef {{ tokens: number, sources: { source: Source, tokens: number }[],
  * body?: string, amendmentSources?: Source[] }} Choice */
@@ -29,56 +30,70 @@ const ledgerDropOrder = { subtotal: 0, category: 1, group: 2, measure: 2, goal: 
 const LINKED_CARD_TOKENS = 3000;
 
 /** @param {Projection & { used: number, diagnostics: PackDiagnostics }} packed
- * @param {LinkedCards} linkedCards @param {ContextReadSet} readSet @param {string} query
- * @param {PackOptions} options @param {ReturnType<typeof meter>} metering @param {() => void} active */
-export function packLinkedCards(packed, linkedCards, readSet, query, { fitsBytes, includeCompactItemRank }, metering, active) {
-  const { block, tokens, trace } = metering;
-  /** @type {Map<string, { card: PreparedItem, detail: PackDiagnostics["items"][number] }[]>} */
+ * @param {readonly LinkedCardPick[]} picks @param {ContextReadSet} readSet @param {string} query
+ * @param {PackOptions} options @param {ReturnType<typeof meter>} metering @param {() => void} active
+ * @param {(accepted: number) => boolean} [itemsOmitted] */
+export function packLinkedCards(packed, picks, readSet, query, { fitsBytes, includeCompactItemRank, reserveOmissions }, metering, active, itemsOmitted) {
+  const { block, tokens, trace, countBlock } = metering;
+  /** @type {Map<string, { card: PreparedItem, detail: PackDiagnostics["items"][number], item: ContextCompactAssemblyItem }[]>} */
   const attached = new Map();
   const seen = new Set();
   let remaining = LINKED_CARD_TOKENS, accepted = 0;
   let result = packed;
-  // The selected evidence retains rank order. The rendered items and details follow date order.
-  memories: for (const memory of packed.selected) {
-    const linkedFrom = memory.evidence.item.ref;
-    if (linkedFrom.type !== "memory") continue;
+  const ranks = new Map(packed.selected.map(item => [assemblyRefKey(item.evidence.item.ref), item.rank]));
+  for (const { memory: linkedFrom, evidence } of picks) {
+    if (accepted === COMPACT_CONTEXT_MAX_CARDS) break;
+    active();
     const key = assemblyRefKey(linkedFrom);
-    for (const evidence of linkedCards.get(key) ?? []) {
-      if (accepted === COMPACT_CONTEXT_MAX_CARDS) break memories;
-      active();
-      const ref = evidence.item.ref;
-      if (ref.type !== "card") continue;
-      const cardKey = assemblyRefKey(ref);
-      if (seen.has(cardKey)) continue;
-      seen.add(cardKey);
-      const card = prepareItem(evidence, readSet, memory.rank, "current", query);
-      active();
-      const cost = tokens(card.body);
-      active();
-      if (cost > remaining) continue;
-      /** @type {PackDiagnostics["items"][number]} */
-      const detail = { ref, linkedFrom, excerpted: card.excerpted, body: { tokens: cost }, fence: evidence.fence, sources: [],
-        ...(includeCompactItemRank && { rank: memory.rank }) };
-      const previous = attached.get(key) ?? [];
-      attached.set(key, [...previous, { card, detail }]);
-      const details = packed.details.flatMap(detail =>
-        [detail, ...(attached.get(assemblyRefKey(detail.ref)) ?? []).map(entry => entry.detail)]);
-      const value = { ...packed.value, items: packed.value.items.flatMap((item, i) =>
-        [item, ...(attached.get(assemblyRefKey(packed.details[i].ref)) ?? []).map(({ card }) => ({ date: card.date ?? null, body: card.body }))]) };
-      const selected = packed.selected.flatMap(item =>
-        [item, ...(attached.get(assemblyRefKey(item.evidence.item.ref)) ?? []).map(entry => entry.card)]);
-      const diagnostics = { ...packed.diagnostics, items: details, trace: trace() };
-      active();
-      const formatted = block(value, details);
-      active();
-      if (!fitsBytes(value, formatted, diagnostics, selected, packed.used)) {
-        attached.set(key, previous);
-        continue;
-      }
-      result = { ...packed, value, details, selected, diagnostics };
-      remaining -= cost;
-      accepted++;
+    const rank = ranks.get(key);
+    if (rank === undefined) continue;
+    const ref = evidence.item.ref;
+    if (ref.type !== "card") continue;
+    const cardKey = assemblyRefKey(ref);
+    if (seen.has(cardKey) || (reserveOmissions && !evidence.cardFetchRef)) continue;
+    seen.add(cardKey);
+    const card = prepareItem(evidence, readSet, rank, "current", query);
+    active();
+    let cost = reserveOmissions ? 0 : tokens(card.body);
+    active();
+    if (cost > remaining) continue;
+    /** @type {PackDiagnostics["items"][number]} */
+    const detail = { ref, linkedFrom, excerpted: card.excerpted, body: { tokens: cost }, fence: evidence.fence, sources: [],
+      ...(includeCompactItemRank && { rank }) };
+    const previous = attached.get(key) ?? [];
+    /** @type {ContextCompactAssemblyItem} */
+    const item = { date: card.date ?? null, body: card.body, ...(reserveOmissions && evidence.cardFetchRef && {
+      ...(card.excerpted && { excerpt: /** @type {const} */ ("Card excerpt.") }), ref: evidence.cardFetchRef,
+    }) };
+    attached.set(key, [...previous, { card, detail, item }]);
+    const details = packed.details.flatMap(detail =>
+      [detail, ...(attached.get(assemblyRefKey(detail.ref)) ?? []).map(entry => entry.detail)]);
+    const value = { ...packed.value, items: packed.value.items.flatMap((item, i) =>
+      [item, ...(attached.get(assemblyRefKey(packed.details[i].ref)) ?? []).map(({ item }) => item)]) };
+    const selected = packed.selected.flatMap(item =>
+      [item, ...(attached.get(assemblyRefKey(item.evidence.item.ref)) ?? []).map(entry => entry.card)]);
+    const diagnostics = { ...packed.diagnostics, items: details, trace: trace() };
+    active();
+    const formatted = block(value, details);
+    const withoutNotice = reserveOmissions ? withOmissions(value, false) : null;
+    const plain = withoutNotice ? block(withoutNotice, details) : null;
+    let exceedsCardBudget = cost > remaining;
+    if (itemsOmitted && plain !== null) {
+      const notice = itemsOmitted(accepted + 1);
+      const total = tokens(notice ? formatted : plain, countBlock);
+      cost = Math.max(0, total - tokens(block(withOmissions(result.value, notice), result.details), countBlock));
+      detail.body.tokens = cost;
+      exceedsCardBudget = total - tokens(block(withOmissions(packed.value, notice), packed.details), countBlock) > LINKED_CARD_TOKENS;
     }
+    active();
+    if (exceedsCardBudget || !fitsBytes(value, formatted, diagnostics, selected, packed.used) ||
+        (withoutNotice && plain !== null && !fitsBytes(withoutNotice, plain, diagnostics, selected, packed.used))) {
+      attached.set(key, previous);
+      continue;
+    }
+    result = { ...packed, value, details, selected, diagnostics };
+    remaining -= cost;
+    accepted++;
   }
   if (accepted) {
     const cardTrace = trace();
@@ -118,7 +133,7 @@ function freezeTree(value) {
 }
 
 /** @param {PackOptions} options */
-export function meter({ budget, now, deadline, format, count, compactBlockParts, fitsBytes, representation }) {
+export function meter({ budget, now, deadline, format, count, compactBlockParts, fitsBytes, representation, reserveOmissions }) {
   const started = now(), stops = { budget: false, items: false, deadline: false };
   let counterCalls = 0;
   /** @type {Map<string, number> | undefined} */
@@ -194,9 +209,15 @@ export function meter({ budget, now, deadline, format, count, compactBlockParts,
       return { used, fits: false };
     }
     const bytes = fitsBytes(projection.value, text, diagnostics(projection), projection.selected, used);
+    if (reserveOmissions && bytes && used <= budget.maxTokens) {
+      const plain = withOmissions(projection.value, false);
+      const plainText = block(plain, projection.details);
+      const plainTokens = tokens(plainText, countBlock);
+      return { used, fits: plainTokens <= budget.maxTokens && fitsBytes(plain, plainText, diagnostics(projection), projection.selected, plainTokens) };
+    }
     return { used, fits: used <= budget.maxTokens && bytes };
   }
-  return { stops, expired, tokens, block, trace, check };
+  return { stops, expired, tokens, block, trace, check, countBlock };
 }
 
 /**
@@ -336,7 +357,8 @@ export function packContext(items, options, metering) {
       details.push({ ref: item.evidence.item.ref, metadata: item.metadata, body: { tokens }, sources: sourceDetails });
       return wireItem(item, representation, sources, item.sourcesComplete && included.length === eligibleSources.length, body);
     });
-    return { value: { framing: FRAMING, ...(ledger && { ledgerDigest: ledger }), items: wire }, details, selected,
+    return { value: { framing: FRAMING, ...(ledger && { ledgerDigest: ledger }), items: wire,
+      ...(options.reserveOmissions && { omissions: OMISSIONS_NOTICE }) }, details, selected,
       amendmentSourceCount: selected.reduce((n, item) => n + (selection.get(item)?.amendmentSources?.length ?? 0), 0) };
   }
 

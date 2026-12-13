@@ -47,6 +47,12 @@ export interface IdentityFact extends FactBase {
   throughRevision?: number;
 }
 
+export interface MaskComparisonEvidence {
+  maskedSpans?: number;
+  bracketGrams?: number;
+  exactAnchors?: number;
+}
+
 /** Withholds a passage wherever it appears. Holds no plaintext. Matching is the UNION of all digests. */
 export interface TextFact extends FactBase {
   kind: "text";
@@ -55,7 +61,7 @@ export interface TextFact extends FactBase {
   legacyTextHash?: string;
   /** Full mode only. Epoch microseconds, "-infinity", or "infinity". On reads, only forget, correct, and backfill can exempt later explicit rows. */
   explicitSaveExemptAfterUs?: string;
-  text: {
+  text: MaskComparisonEvidence & {
     /** Non-empty, deduped by (alg, value) for old digests and by signing domain, pipeline, version and value for labelled MACs. */
     digests: readonly TextDigest[];
     preimageByteLengths?: PreimageByteLengths;
@@ -128,3 +134,4 @@ export declare function copyPreimageByteLengths(value: unknown): PreimageByteLen
 export declare function factBody(fact: SuppressionFact): string;
 /** What the incarnation hashes: factBody without a text fact's embedding and preimage byte lengths. */
 export declare function factIncarnationBody(fact: SuppressionFact): string;
+export declare function missingMaskComparisonEvidence(previous: SuppressionFact, incoming: SuppressionFact): Partial<MaskComparisonEvidence> | undefined;

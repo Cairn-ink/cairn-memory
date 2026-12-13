@@ -112,7 +112,7 @@ for (const [label, origin, receipts] of [
     assert.equal(f.requests[0].messages[0].role, "user");
     assert.deepEqual(result.superseded, [f.previous.id]);
     assert.equal((await f.state()).previous.historical, true);
-    assert.deepEqual(f.roleReadModes, [true, false]);
+    assert.deepEqual(f.roleReadModes, [true, true, true, false]);
   });
 }
 

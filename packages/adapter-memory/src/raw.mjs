@@ -1,8 +1,9 @@
 import { allDigests, cleanContent, compareUtf8, CoreError, coreDigest, factHidesRow, tokenizeT1, RAW_FIND_DEPTH,
   legacyExactMac, PRIVACY_REDACTION_VERSIONS } from "@cairn-ink/core";
 import { fingerprintMemoryPassages, sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
-import { forgetPassageMatcher } from "../../core/src/privacy/legacy-passages.mjs";
-import { passageWithholding, requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
+import { forgetPassageMatcher, readTimeMaskedPassageWithholding } from "../../core/src/privacy/legacy-passages.mjs";
+import { hasMaskEvidence } from "../../core/src/privacy/mask-evidence.mjs";
+import { passageWithholding, readTimeMaskedTextWithholding, requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
 import { redactDocumentText } from "../../core/src/routing/redaction.mjs";
 import { prepareMessageContent } from "../../core/src/service/capture.mjs";
 import { originalRaw, visibleRawCorrectionBatch } from "../../core/src/service/raw-correction-verdict.mjs";
@@ -25,6 +26,12 @@ import { admissionScope, copyCaptureMessages, copyReadScope, guardCaptureScope, 
 /** @typedef {Omit<RawSegment, "score">} RawEntry */
 /** @typedef {Pick<RawEntry, "client" | "sessionId">} Session */
 /** @typedef {Pick<RawEntry, "client" | "sessionId" | "messageId" | "occurredAtMs" | "content">} RawEvidence */
+/** @typedef {import("../../core/src/privacy/withholds.mjs").MaskedReadOutcome} MaskedReadOutcome */
+/** @typedef {() => MaskedReadOutcome | Promise<MaskedReadOutcome>} SourceMaskCheck */
+/** @typedef {(check: SourceMaskCheck) => void} QueueMaskCheck */
+/** @typedef {ReturnType<ReturnType<typeof createRawPorts>["createRawReadRequest"]>} RawReadRequest */
+/** @typedef {{ maskedRead?: boolean, queueMaskCheck?: QueueMaskCheck, request?: RawReadRequest }} RawReadOptions */
+/** @typedef {RawReadOptions & { cardRootWithheld?: (state: State, scope: Scope, row: RawEntry) => boolean }} RawLineageOptions */
 /** @typedef {Pick<RawEntry, "occurredAtMs"> & {ref: {id: string}}} PageKey */
 /** @typedef {{id: string, digest: string | null}} CaptureProof */
 /** @typedef {{namespace: Namespace, sessionId: string, messages: Map<string, Set<CaptureProof["digest"]>>}} AnchorSession */
@@ -422,6 +429,110 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     };
   }
 
+  /** @param {Scope["owner"]} owner */
+  function maskedKeyLoader(owner) {
+    const load = async () => ({
+      fingerprintKey: await keys.userKey(owner),
+      digesters: await keys.retainedDigesters?.(owner),
+    });
+    /** @type {ReturnType<typeof load> | undefined} */
+    let loaded;
+    return () => loaded ??= load();
+  }
+
+  /** @param {Scope["owner"]} owner */
+  function createRawReadRequest(owner) {
+    /** @type {Map<Namespace, ReturnType<typeof rawWithholdingEvidence>>} */
+    const originalEvidence = new Map();
+    /** @type {Map<Namespace, ReturnType<typeof maskedRawWithholding>>} */
+    const maskedReaders = new Map();
+    return {
+      loadKeys: maskedKeyLoader(owner),
+      originalEvidence,
+      /** @param {Namespace} namespace @param {() => ReturnType<typeof maskedRawWithholding>} prepare */
+      maskedReader(namespace, prepare) {
+        if (!maskedReaders.has(namespace)) maskedReaders.set(namespace, prepare());
+        return maskedReaders.get(namespace);
+      },
+    };
+  }
+
+  /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {ReturnType<typeof maskedKeyLoader>} loadKeys
+   * @param {boolean} [allOrigins] */
+  function maskedRawWithholding(scope, facts, loadKeys, allOrigins = false) {
+    const textFacts = facts.flatMap(({ fact, factId, incarnation }) =>
+      fact.kind === "text" && hasMaskEvidence(fact) ? [{ ...fact, factId, incarnation }] : []);
+    if (!textFacts.length) return undefined;
+    /** @type {ReturnType<typeof readTimeMaskedTextWithholding> | undefined} */
+    let reader;
+    /** @type {ReturnType<typeof readTimeMaskedPassageWithholding> | undefined} */
+    let unplannedPassage;
+    return async (/** @type {string} */ content) => {
+      try {
+        const readText = await (reader ??= readTimeMaskedTextWithholding(
+          scope, textFacts, loadKeys, { allOrigins: true, legacyPassages: false },
+        ));
+        const texts = [content];
+        const detailed = await readText.detailed?.(texts);
+        if (detailed && detailed.outcome !== "clear") return detailed.outcome;
+        const legacy = detailed ? undefined : await readText.withAnchorPlan(texts);
+        if (legacy?.withheld) return "masked";
+        const plan = detailed?.plan ?? legacy?.plan;
+        const { fingerprintKey } = await loadKeys();
+        // The SHA reader selects forget facts. A plan binds skips to these specific inputs.
+        const passage = plan ? readTimeMaskedPassageWithholding(scope, textFacts, { fingerprintKey, plan, allOrigins })
+          : unplannedPassage ??= readTimeMaskedPassageWithholding(scope, textFacts, { fingerprintKey, allOrigins });
+        return passage.detailed?.(texts) ?? (passage(texts) ? "masked" : "clear");
+      } catch {
+        return "unavailable";
+      }
+    };
+  }
+
+  /** @param {State} state @param {Scope} scope */
+  function maskedStoredTextReader(state, scope) {
+    return maskedRawWithholding(scope, scopedFacts(state, scope), maskedKeyLoader(scope.owner), true);
+  }
+
+  /** @param {State} state @param {Scope} scope */
+  function maskedTopicSourceReader(state, scope) {
+    if (![...state.facts.values()].some(({ fact }) =>
+      fact.owner === scope.owner && fact.kind === "text" && hasMaskEvidence(fact))) return;
+    const request = createRawReadRequest(scope.owner);
+    const readExcerpt = maskedRawWithholding(scope, scopedFacts(state, scope), request.loadKeys, true);
+    /** @param {readonly import("./receipt-read-safety.mjs").StoredReceipt[]} receipts */
+    return async receipts => {
+      try {
+        for (const receipt of receipts) {
+          if (readExcerpt && receipt.excerpt !== undefined && await readExcerpt(receipt.excerpt) !== "clear") return false;
+          /** @type {SourceMaskCheck[]} */
+          const checks = [];
+          await receiptSourcesVisible(state, scope, receipt, undefined, { request, queueMaskCheck: check => checks.push(check) });
+          for (const check of checks) if (await check() !== "clear") return false;
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    };
+  }
+
+  /** @param {SourceMaskCheck} check @param {QueueMaskCheck} [queueMaskCheck] */
+  async function hideMaskedRaw(check, queueMaskCheck) {
+    if (!queueMaskCheck) return await check() !== "clear";
+    queueMaskCheck(check);
+    return false;
+  }
+
+  /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {RawReadRequest} request
+   * @param {QueueMaskCheck} [queueMaskCheck] */
+  function readTimeRawWithholds(scope, facts, request, queueMaskCheck) {
+    const originalHides = rawWithholds(scope, facts);
+    const maskedHides = request.maskedReader(scope.namespace, () => maskedRawWithholding(scope, facts, request.loadKeys));
+    return maskedHides ? async (/** @type {RawEvidence} */ row) =>
+      await originalHides(row) || await hideMaskedRaw(() => maskedHides(row.content), queueMaskCheck) : originalHides;
+  }
+
   /** @param {State} state @param {StoredFact<TextFact>} stored */
   async function denyForgottenTextSources(state, stored) {
     const { owner, namespace = null } = stored.fact;
@@ -439,34 +550,46 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     });
   }
 
-  /** @param {Pick<State, "facts" | "forgottenSources" | "rawFences" | "rawRows">} state @param {RetrievalScope} selection */
+  /** @param {Pick<State, "facts" | "forgottenSources" | "rawFences" | "rawRows">} state
+   * @param {RetrievalScope & RawReadOptions & { page?: { after: PageKey | null, limit: number } }} selection */
   async function visibleRows(state, selection) {
-    const byNamespace = new Map(selection.namespaces.map((namespace) => {
-      const scope = { owner: selection.owner, namespace };
-      return [namespace, rawWithholdingEvidence(scope, scopedFacts(state, scope))];
-    }));
+    const request = selection.request ?? createRawReadRequest(selection.owner);
+    const namespaces = new Set(selection.namespaces);
     const clients = selection.clients && new Set(selection.clients);
+    const after = selection.page?.after;
     const eligible = [...state.rawRows.values()].filter((row) =>
-      byNamespace.has(row.ref.namespace) && (!clients || clients.has(row.client)) &&
+      namespaces.has(row.ref.namespace) && (!clients || clients.has(row.client)) &&
       withinWindow(selection.window, row.occurredAtMs) &&
       !state.rawFences.has(sessionSlot(row.ref.namespace, row)) &&
-      !hasForgottenSource(state.forgottenSources, row.ref.namespace, row));
+      !hasForgottenSource(state.forgottenSources, row.ref.namespace, row) &&
+      (!after || pageOrder(row, after) > 0));
+    if (selection.page) eligible.sort(pageOrder);
     const rows = [];
     for (const row of eligible) {
-      const match = byNamespace.get(row.ref.namespace);
-      if (!match) continue;
+      const scope = { owner: selection.owner, namespace: row.ref.namespace };
+      let match = request.originalEvidence.get(scope.namespace);
+      if (!match) {
+        match = rawWithholdingEvidence(scope, scopedFacts(state, scope));
+        request.originalEvidence.set(scope.namespace, match);
+      }
       if (match.facts.length) {
         const candidate = await match.project(row);
         if (match.facts.some((stored) => factHidesRow(stored, candidate, policy) !== false)) continue;
         if (match.passage?.(row.content)) continue;
       }
+      const facts = match.facts;
+      const maskedHides = selection.maskedRead !== false
+        ? request.maskedReader(scope.namespace, () => maskedRawWithholding(scope, facts, request.loadKeys)) : undefined;
+      if (maskedHides && await hideMaskedRaw(() => maskedHides(row.content), selection.queueMaskCheck)) continue;
       rows.push(row);
+      if (selection.page && rows.length > selection.page.limit) break;
     }
     return rows;
   }
 
-  /** @param {State} state @param {Scope["owner"]} owner @param {readonly RawEntry[]} rows */
-  async function appliedRows(state, owner, rows) {
+  /** @param {State} state @param {Scope["owner"]} owner @param {readonly RawEntry[]} rows
+   * @param {QueueMaskCheck} [queueMaskCheck] @param {RawReadRequest} [request] */
+  async function appliedRows(state, owner, rows, queueMaskCheck, request) {
     if (!rawCorrections) return rows.map(originalRaw);
     /** @type {Map<Namespace, RawEntry[]>} */
     const groups = new Map();
@@ -478,9 +601,10 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     }
     /** @type {VisibleRawCorrection[]} */
     const result = [];
+    request ??= createRawReadRequest(owner);
     for (const [namespace, group] of groups) {
       const scope = { owner, namespace };
-      const withholds = rawWithholds(scope, scopedFacts(state, scope));
+      const withholds = readTimeRawWithholds(scope, scopedFacts(state, scope), request, queueMaskCheck);
       const visible = await visibleRawCorrectionBatch(group, addresses => readMemoryCorrectionHistory(state, scope, addresses),
         async row => !await withholds(row));
       for (const row of visible) {
@@ -490,13 +614,28 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     return result;
   }
 
-  /** @param {State} state @param {Scope} scope @param {Session & {messageId: string}} receipt */
-  async function findVisibleSource(state, scope, receipt) {
-    const id = rawId(scope, receipt, receipt.messageId);
+  /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source */
+  function archivedSource(state, scope, source) {
+    const id = rawId(scope, source, source.messageId);
     const row = state.rawRows.get(id);
     if (!row || (rationaleEdges && state.rawConflicts.has(id))) return undefined;
-    const [visible] = await visibleRows({ ...state, rawRows: new Map([[id, row]]) },
-      { owner: scope.owner, namespaces: [scope.namespace] });
+    return row;
+  }
+
+  /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source */
+  async function findOriginalSource(state, scope, source) {
+    const row = archivedSource(state, scope, source);
+    if (!row || row.ref.namespace !== scope.namespace || hasForgottenSource(state.forgottenSources, scope.namespace, row)) return;
+    if (await sourceWithholding(state, scope, source) === false) return row;
+  }
+
+  /** @param {State} state @param {Scope} scope @param {Session & {messageId: string}} receipt
+   * @param {RawReadOptions} [options] */
+  async function findVisibleSource(state, scope, receipt, { maskedRead = true, queueMaskCheck, request } = {}) {
+    const row = archivedSource(state, scope, receipt);
+    if (!row) return undefined;
+    const [visible] = await visibleRows({ ...state, rawRows: new Map([[row.ref.id, row]]) },
+      { owner: scope.owner, namespaces: [scope.namespace], maskedRead, queueMaskCheck, request });
     return visible;
   }
 
@@ -521,19 +660,19 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     const roots = await matchedLineageRoots(state, scope, archived);
     if (!roots) return;
     for (const { target, source } of roots) {
-      const hasRow = !!await findVisibleSource(state, target, source);
+      const hasRow = !!await findOriginalSource(state, target, source);
       yield { target, source, hasRow };
     }
   }
 
   /** @param {State} state @param {Scope} scope @param {RawEvidence & Pick<RawEntry, "role">} archived
-   * @param {(state: State, scope: Scope, row: RawEntry) => boolean} [cardRootWithheld] */
-  async function sourceLineageVisible(state, scope, archived, cardRootWithheld) {
+   * @param {RawLineageOptions} [options] */
+  async function sourceLineageVisible(state, scope, archived, { maskedRead = true, queueMaskCheck, request, cardRootWithheld } = {}) {
     const { role } = archived;
     const roots = await matchedLineageRoots(state, scope, archived);
     if (!roots) return false;
     for (const { target, source } of roots) {
-      const row = await findVisibleSource(state, target, source);
+      const row = await findVisibleSource(state, target, source, { maskedRead, queueMaskCheck, request });
       if (!row?.content || row.role !== role ||
           (state.receiptDenials.size && state.receiptDenials.has(await receiptAddressKey(target.namespace, source))) ||
           cardRootWithheld?.(state, target, row)) return false;
@@ -559,8 +698,8 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
   }
 
   /** @param {State} state @param {Scope} scope @param {import("./receipt-read-safety.mjs").StoredReceipt} receipt
-   * @param {string} [admittedContent] */
-  async function receiptSourcesVisible(state, scope, receipt, admittedContent) {
+   * @param {string} [admittedContent] @param {RawReadOptions} [options] */
+  async function receiptSourcesVisible(state, scope, receipt, admittedContent, { maskedRead = true, queueMaskCheck, request } = {}) {
     const { client, sessionId, messageId, role } = receipt;
     const roots = state.rawAnchors.get(client);
     const id = rawId(scope, receipt, messageId);
@@ -575,7 +714,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
         return facts.every(stored =>
           (placeholder && stored.fact.kind === "window" && stored.fact.unknownTime === true) ||
           factHidesRow(stored, candidate, policy) === false) &&
-          sourceLineageVisible(state, scope, source);
+          sourceLineageVisible(state, scope, source, { maskedRead, queueMaskCheck, request });
       }
       if (roots?.has(slot)) return false;
       // Without the archived turn, the excerpt cannot disambiguate matching IDs.
@@ -585,13 +724,13 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
       }
       return true;
     }
-    const archived = await findVisibleSource(state, scope, receipt);
+    const archived = await findVisibleSource(state, scope, receipt, { maskedRead, queueMaskCheck, request });
     if (!archived?.content || archived.role !== role ||
         (admittedContent !== undefined && admittedContent !== archived.content)) return false;
-    return sourceLineageVisible(state, scope, archived);
+    return sourceLineageVisible(state, scope, archived, { maskedRead, queueMaskCheck, request });
   }
 
-  /** @param {State} state @param {RetrievalScope} selection @param {readonly ItemRef[]} refs */
+  /** @param {State} state @param {RetrievalScope & Pick<RawReadOptions, "request">} selection @param {readonly ItemRef[]} refs */
   async function visibleRawRows(state, selection, refs) {
     /** @type {State["rawRows"]} */
     const rawRows = new Map();
@@ -609,8 +748,29 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     const selected = selection.namespaces.flatMap(namespace =>
       refs.map(ref => ({ type: /** @type {const} */ ("raw"), namespace, id: typeof ref === "string"
         ? ref : rawId({ owner: selection.owner, namespace }, ref, ref.messageId) })));
-    const rows = await visibleRawRows(state, selection, selected);
-    return corrections ? appliedRows(state, selection.owner, rows) : rows.map(originalRaw);
+    const request = createRawReadRequest(selection.owner);
+    const rows = await visibleRawRows(state, { ...selection, request }, selected);
+    if (!corrections) return rows.map(originalRaw);
+    const applied = await appliedRows(state, selection.owner, rows, undefined, request);
+    /** @type {typeof applied} */
+    const delivered = [];
+    for (const row of applied) {
+      const { ref: { namespace }, content } = row.original;
+      const scope = { owner: selection.owner, namespace };
+      const read = row.steps.length && request.maskedReader(namespace,
+        () => maskedRawWithholding(scope, scopedFacts(state, scope), request.loadKeys));
+      let visible = true;
+      if (read) {
+        for (const { start, end, after } of row.steps) {
+          if (await read(after) !== "clear" || await read(content.slice(start, end)) !== "clear") {
+            visible = false;
+            break;
+          }
+        }
+      }
+      if (visible) delivered.push(row);
+    }
+    return delivered;
   }
 
   /** @param {RawSourceTuple} row */
@@ -850,7 +1010,8 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     },
     async raw(tx, scope, query, intent, options) {
       return port.read(tx, scope, async (getState) => {
-        const selection = copyReadScope(tx.owner, scope);
+        const request = createRawReadRequest(tx.owner);
+        const selection = { ...copyReadScope(tx.owner, scope), request };
         if (typeof query !== "string" || (intent !== "search" && intent !== "context") ||
             !options || typeof options !== "object") throw new CoreError("invalid_input");
         const { limit, offset } = options;
@@ -861,7 +1022,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
         if (terms.length === 0) return { segments: [], coverage };
         const snapshot = getState();
         const rows = await visibleRows(snapshot, selection);
-        const projections = await appliedRows(snapshot, selection.owner, rows);
+        const projections = await appliedRows(snapshot, selection.owner, rows, undefined, request);
         const documents = projections.map(({ original, text }) => ({ ...original, content: text, text }));
         const witnesses = rawCorrections ? new Map(projections.flatMap(({ original, witness }) =>
           witness === undefined ? [] : [[original.ref.id, witness]])) : undefined;
@@ -886,7 +1047,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
         const state = getState();
         const token = stateToken(selection, state.indexRevision);
         if (after && (after.token !== token || after.binding !== cursorBinding)) throw new CoreError("cursor_stale");
-        const rows = (await visibleRows(state, selection)).filter((row) => !after || pageOrder(row, after) > 0).sort(pageOrder);
+        const rows = await visibleRows(state, { ...selection, page: { after, limit } });
         const items = rows.slice(0, limit).map((row) => publicSegment({ ...row, score: 0 }));
         const last = items.at(-1);
         return { items, nextCursor: last && rows.length > limit ?
@@ -1020,8 +1181,9 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     }));
   }
 
-  return { raw, denyForgottenTextSources, cardSourceForgotten, findVisibleSource, visibleRawRows, appliedRows, readVisibleRawApplied,
-    captureProofs, hasRawFence, lineageFenced, sourceWithholding, sourceLineageVisible, lineageRootAddresses,
+  return { raw, createRawReadRequest, denyForgottenTextSources, cardSourceForgotten, findVisibleSource, visibleRawRows, appliedRows, readVisibleRawApplied,
+    maskedStoredTextReader, maskedTopicSourceReader,
+    captureProofs, hasRawFence, lineageFenced, sourceWithholding, sourceLineageVisible, findOriginalSource, lineageRootAddresses,
     amendmentSource, receiptSourcesVisible, seedClientlessRaw,
     counters: () => ({ rawKeyConflict, rawArchiveRefused }) };
 }

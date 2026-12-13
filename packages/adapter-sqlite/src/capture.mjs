@@ -207,7 +207,7 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
             if (stored.role !== role || stored.occurredAtMs !== occurredAtMs) return false;
             const key = stored.receiptKey ?? row.legacy_receipt_key;
             if (row.excerpt === null && key === null) {
-              const projected = addressReceipt(db, scope, memoryId, policy, receiptReadSafety, row);
+              const projected = addressReceipt(db, scope, memoryId, policy, receiptReadSafety, row, undefined, undefined, false);
               return projected !== undefined && projected.excerpt === excerpt;
             }
             return excerpt !== undefined && row.excerpt === excerpt && key === receiptIdentityKey({ ...receipt, excerpt });
