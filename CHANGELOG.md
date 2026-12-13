@@ -6,7 +6,7 @@
 - On a shared machine, a pack with cards grew from roughly 2,900 to 4,100 tokens, and the median warm read went from roughly 240 ms to 420 ms. With some reader models, answers to questions that do not depend on earlier assistant replies can be slightly less accurate.
 - Add `--context-read-linked-cards off` to the local host's startup arguments to turn off card attachment. Use `--context-read-linked-cards on` to attach cards through the link table.
 - When session-card ranking returns a partial result, the read now reports partial coverage and includes any semantic timeout in its diagnostics.
-- On slow computers, the first memory read after startup now tells you if meaning search could miss stored memories. Later reads finish preparing them.
+- On slow computers, the first memory read after startup now tells you if meaning search could miss stored memories. Later reads can continue preparing them.
 
 ## 0.3.12 — 2026-12-12: a website resume no longer sends paused turns
 

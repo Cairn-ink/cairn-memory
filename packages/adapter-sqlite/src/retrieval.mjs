@@ -492,14 +492,18 @@ export function createVectorCache(uow, port, hashSession, now) {
       if (readOnly && epoch > generation.epoch) publishCommitted(epoch);
       return undefined;
     },
-    /** @param {Connection} db @param {object} tx @param {CallOptions} options @param {() => number} monotonicMs */
+    /** @param {Connection} db @param {object} tx
+     * @param {CallOptions & { priorFillCause?: "timeout" | "unavailable" }} options @param {() => number} monotonicMs */
     completeStartup(db, tx, options, monotonicMs) {
       /** @param {"timeout" | "unavailable"} reason */
       const incomplete = reason => {
         options.onDiagnostic?.({ version: 1, layer: "storage", stage: "memory_vector_fill", reason });
         return undefined;
       };
-      if (closed || !startupFill || (generation && generation.status !== "building")) return incomplete("unavailable");
+      // A ranking miss after preflight shares its outcome, never another allowance.
+      if (options.priorFillCause) return incomplete(options.priorFillCause);
+      if (!startupFill) return;
+      if (closed || (generation && generation.status !== "building")) return incomplete("unavailable");
       if (attempted.has(tx)) return incomplete("timeout");
       attempted.add(tx);
       const started = monotonicMs();

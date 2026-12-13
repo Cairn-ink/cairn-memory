@@ -26,7 +26,7 @@ import { embedRecallQuery } from "./recall.mjs";
 /** @typedef {Awaited<ReturnType<EmbedQuery["embedQuery"]>>} Embedding */
 /** @typedef {{ result?: Promise<EmbeddingAttempt>, preflight?: Promise<boolean>, attempt?: EmbeddingAttempt,
  * fillCause?: "timeout" | "unavailable" }} QueryEmbedding */
-/** @typedef {{ embedding: Embedding, elapsed: number } | { cause: "unavailable" | "timeout", elapsed: number }} EmbeddingAttempt */
+/** @typedef {{ embedding: Embedding, elapsed: number } | { cause: "unavailable" | "timeout", elapsed: number, skipped?: boolean }} EmbeddingAttempt */
 /** @typedef {{ ref: ItemRef, score: number, qualified: ContextMemoryRef }} SemanticMemoryRow */
 /** @typedef {Awaited<ReturnType<NonNullable<ContextReadStore["cardVector"]>>>} CardVectorResult */
 /** @typedef {Pick<ReadContractStorage<StoredDocumentCardRecord>, "contextRead" | "fence" | "uow" | "capabilities" | "documentCards"> &
@@ -124,8 +124,12 @@ async function attemptEmbedding(embedQuery, gate, owner, query, now, options, pr
     if (signal.aborted) onAbort();
     else signal.addEventListener("abort", onAbort, { once: true });
   });
+  let skipped = false;
   async function request() {
-    if (preflight && !await preflight({ signal, deadlineAtMs })) return;
+    if (preflight && !await preflight({ signal, deadlineAtMs })) {
+      skipped = true;
+      return;
+    }
     await gate?.assertOpen(owner, "dispatch");
     if (signal.aborted || now() >= deadlineAtMs) return;
     return embedRecallQuery(embedQuery, owner, prepareCoreText(query), { signal, deadlineAtMs });
@@ -137,7 +141,7 @@ async function attemptEmbedding(embedQuery, gate, owner, query, now, options, pr
     if (signal.aborted || ended >= deadlineAtMs) return { cause: "timeout", elapsed };
     if (embedding && typeof embedding.model === "string" && embedding.model &&
         embedding.vector instanceof Float32Array && embedding.vector.length > 0) return { embedding, elapsed };
-    return { cause: "unavailable", elapsed };
+    return { cause: "unavailable", elapsed, skipped };
   } catch (error) {
     const ended = now();
     const timeout = signal.aborted || ended >= deadlineAtMs || (error instanceof CoreError && error.code === "model_timeout");
@@ -367,6 +371,8 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
     /** @param {EmbeddingAttempt} attempt */
     function recordEmbedding(attempt) {
       diagnostics.trace.timings.embeddingMs = attempt.elapsed;
+      // Failed preflight skips the model. Only the fill failed in this case.
+      if ("cause" in attempt && attempt.skipped && memo.fillCause) return;
       if ("cause" in attempt) diagnostics.channels.semantic = { state: "unavailable", causes: [attempt.cause] };
       else diagnostics.trace.embedder = attempt.embedding.model;
     }
@@ -379,9 +385,11 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
       let memory;
       let card;
       try {
-        if (memoryVector && !memo.fillCause) {
-          memory = await semanticCandidates(storage, tx, readSet, attempt.embedding, channelHorizon,
-            { ...portOptions, onDiagnostic: observeFill(memo) });
+        if (memoryVector) {
+          // Always check this snapshot. Only a cache miss reasserts the prior cause.
+          const lookup = { ...portOptions, onDiagnostic: observeFill(memo), priorFillCause: memo.fillCause };
+          if (memo.fillCause) delete memo.fillCause;
+          memory = await semanticCandidates(storage, tx, readSet, attempt.embedding, channelHorizon, lookup);
         }
       } catch {
         diagnostics.channels.semantic = { state: "unavailable", causes: ["unavailable"] };
@@ -610,8 +618,10 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
       }
       if (memo.fillCause) {
         diagnostics.coverage.status = "partial";
+        const { state, causes } = diagnostics.channels.semantic;
         diagnostics.channels.semantic = {
-          state: semanticState === "ready" ? "ready" : memo.fillCause, causes: [memo.fillCause],
+          state: state === "ready" ? "ready" : memo.fillCause,
+          causes: state === "absent" ? [memo.fillCause] : [...new Set([...causes, memo.fillCause])],
         };
       }
       if (compact) diagnostics.coverage.omitted.horizon = fused.unionSize - items.length;
