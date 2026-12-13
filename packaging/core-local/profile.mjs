@@ -50,10 +50,22 @@ const guardRequired = ['memoryId', 'expectedRevision'];
 const page = int(1, 50);
 const selection = "Requires source context, either explicit per call or configured at startup. Complete small maps send all eligible sources to rank, including possibly irrelevant sources; larger maps retain model selection. Existing bounds remain. No semantic completeness guarantee.";
 
+export const cardPageSchema = record({ ref: str(1, 1024), cursor: str(1, 128) }, ['ref']);
+const legacyFetch = { refs: array(1, 24, or(or(fullMemory, fullCard), compact)), intent, snapshot: str(1, 16384),
+  responseByteLimit: int(1, 65536) };
+export const legacyFetchSchema = record(legacyFetch, [], true);
+const linkedFetchSchema = {
+  type: 'object', $schema: legacyFetchSchema.$schema,
+  anyOf: [
+    record({ refs: legacyFetch.refs, intent, responseByteLimit: legacyFetch.responseByteLimit }, ['refs', 'intent']),
+    record({ snapshot: legacyFetch.snapshot, responseByteLimit: legacyFetch.responseByteLimit }, ['snapshot']),
+    cardPageSchema,
+  ],
+};
+
 const schemas = [
   record({ ...search, limit: int(1, 24), deadlineMs, cursor }, searchRequired, true),
-  record({ refs: array(1, 24, or(or(fullMemory, fullCard), compact)), intent, snapshot: str(1, 16384),
-    responseByteLimit: int(1, 65536) }, [], true),
+  legacyFetchSchema,
   record({ ...search, maxTokens: int(64, 6000), maxItems: int(1, 24),
     policy: record({ id: choice('rank-first-whole-v1', 'coverage-first-v1', 'rank-first-first-source-v1') }, ['id']),
     representation: choice('representation-v2', 'representation-v2-dated'), deadlineMs }, searchRequired, true),
@@ -96,3 +108,11 @@ const registrations = [
 
 export const tools = registrations.map(([name, description, readOnlyHint, destructiveHint, openWorldHint], index) =>
   ({ name, description, inputSchema: schemas[index], annotations: { readOnlyHint, destructiveHint, openWorldHint } }));
+
+export const linkedCardTools = tools.map(tool => {
+  if (tool.name === 'fetch_memory_candidate_evidence') return { ...tool, inputSchema: linkedFetchSchema,
+    description: tool.description + ' Fetch a whole card by ref, passing nextCursor as cursor for each subsequent page.' };
+  if (tool.name === 'read_memory_context') return { ...tool,
+    description: tool.description + ' With the representation omitted, current reads for both Memory and Card return compact Memory items and up to two linked cards with refs. Long cards are labeled as excerpts.' };
+  return tool;
+});

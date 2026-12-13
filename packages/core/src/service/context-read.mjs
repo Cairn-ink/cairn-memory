@@ -2,8 +2,8 @@ import { revision, validateObject } from "../capture/validate.mjs";
 import { CoreError } from "../errors.mjs";
 import { hasLedgerCue } from "../ledger/terms.mjs";
 import { staleLedger } from "./context-read-assembly-evidence.mjs";
-import { legacyRef, responseBytes, snapshotContextCall } from "./context-read-evidence.mjs";
-import { COMPACT_CONTEXT_REPRESENTATION, COMPACT_MEMORY_LEGACY_MAX_ITEMS, COMPACT_MEMORY_MAX_ITEMS, COMPACT_MEMORY_REPRESENTATION,
+import { legacyRef, responseBytes, snapshotContextCall, withOmissions } from "./context-read-evidence.mjs";
+import { assemblyRefKey, COMPACT_CONTEXT_REPRESENTATION, COMPACT_MEMORY_LEGACY_MAX_ITEMS, COMPACT_MEMORY_MAX_ITEMS, COMPACT_MEMORY_REPRESENTATION,
   contextReadSet, CONTEXT_HORIZON, findCandidatesInput } from "./context-read-input.mjs";
 import { fitLedgerDigest, meter, packContext, packLinkedCards } from "./context-read-pack.mjs";
 import { prepareItem } from "./context-read-projection.mjs";
@@ -12,12 +12,12 @@ import { CONTEXT_VERSION } from "./context-read-tokens.mjs";
 import { entry } from "./entry.mjs";
 
 /** @import { CallOptions, ClockAndHash,
-  ContextLedgerDiagnostics, ContextLedgerErrorStage, ContextReadError, ContextReadSet,
+  ContextLedgerDiagnostics, ContextLedgerErrorStage, ContextReadChannel, ContextReadError, ContextReadRef, ContextReadSet,
   MemoryService, ReadCompactContextInput, ReadCompactContextV2Input, ReadContextInput, ReadContractStorage } from "../ports/index.d.ts" */
 /** @import { AssemblyDiagnostics, PackOptions, Projection } from "./context-read-pack.mjs" */
 /** @import { LedgerCheck, LedgerReading, LedgerSelection } from "./context-read-assembly-evidence.mjs" */
 /** @import { KeylessMemoryServiceDeps } from "./index.d.mts" */
-/** @typedef {KeylessMemoryServiceDeps["storage"] & Partial<Pick<ReadContractStorage, "quantityLedger" | "memories">>} KeylessStorage */
+/** @typedef {KeylessMemoryServiceDeps["storage"] & Partial<Pick<ReadContractStorage, "quantityLedger" | "memories" | "documentCards">>} KeylessStorage */
 /** @typedef {ReturnType<typeof import("./context-read-find.mjs").findCandidatesMethod>} CandidateMethods */
 /** @typedef {Awaited<ReturnType<CandidateMethods["findForAssembly"]>>} AssemblyCandidates */
 /** @typedef {{ witness: string, selection?: LedgerSelection }} RollingWitness */
@@ -31,6 +31,7 @@ const representations = /** @type {const} */ (["representation-v2-dated", "repre
 const encoder = new TextEncoder();
 const refreshAssembly = new Error("refresh context assembly");
 const stopLinkedCards = new Error("linked card work stopped");
+const skipLinkedCards = new Error("linked card ranking unavailable");
 /** @param {string} text */
 const bytes = text => encoder.encode(text).length;
 // Legacy context-read-assembly.mjs:36–48. Subtract the exact transport
@@ -55,8 +56,8 @@ function select(value, choices) {
 /** @param {unknown} value @param {number} compactMaxItems @param {boolean} hostedRead */
 function readInput(value, compactMaxItems, hostedRead) {
   // An omitted semantic flag leaves Raw in its default mode.
-  const { query, types, intent, semantic, deadlineMs, budget, policy, representation, raw } = validateObject(value,
-    ["query", "types", "intent", "semantic", "deadlineMs", "budget", "policy", "representation", "raw"]);
+  const { query, types, intent, semantic, deadlineMs, budget, policy, representation, raw, includeCardFetchRefs } = validateObject(value,
+    ["query", "types", "intent", "semantic", "deadlineMs", "budget", "policy", "representation", "raw", "includeCardFetchRefs"]);
   const linked = representation === COMPACT_CONTEXT_REPRESENTATION;
   const compact = representation === COMPACT_MEMORY_REPRESENTATION || linked;
   const candidate = findCandidatesInput({ query, types, intent, semantic, deadlineMs, limit: CONTEXT_HORIZON }, hostedRead && compact);
@@ -69,9 +70,13 @@ function readInput(value, compactMaxItems, hostedRead) {
       (!linked && candidate.types.length !== 1) || raw !== false)) {
     throw new CoreError("invalid_input");
   }
+  if (includeCardFetchRefs !== undefined && (includeCardFetchRefs !== true || !linked || candidate.types.length !== 2)) {
+    throw new CoreError("invalid_input");
+  }
   const maxItems = compact ? compactMaxItems : CONTEXT_HORIZON;
   return {
     candidate: linked ? { ...candidate, types: /** @type {const} */ (["memory"]) } : candidate,
+    includeCardFetchRefs: includeCardFetchRefs === true,
     includeLinkedCards: linked && candidate.types.includes("card"),
     policy: select(selectedPolicy, policies), representation: compact ? representation : select(representation, representations),
     budget: { maxTokens: integer(limits.maxTokens, 6000, 64, 6000), maxItems: integer(limits.maxItems, maxItems, 1, maxItems) },
@@ -119,11 +124,12 @@ async function beforeLedgerDeadline(now, deadline, signal, waitForStore, attempt
  * find: CandidateMethods["findForAssembly"], startEmbedding?: CandidateMethods["startAssemblyEmbedding"],
  * fetch: ReturnType<typeof import("./context-read-assembly-evidence.mjs").fetchForAssembly>,
  * includeCompactItemRank?: boolean,
+ * sessionLinkedCards?: boolean,
  * calendarReading?: boolean,
  * counter?: KeylessMemoryServiceDeps["contextReadCounter"], format?: KeylessMemoryServiceDeps["contextReadFormat"] }} deps
  * @returns {NonNullable<MemoryService["readContext"]>} */
 export function readContextMethod({ storage, clock, find, startEmbedding, fetch, counter, format, calendarReading = false,
-  includeCompactItemRank = false }) {
+  includeCompactItemRank = false, sessionLinkedCards = false }) {
   const compactBlockParts = counter?.compactBlockParts?.bind(counter);
   const compactMaxItems = compactBlockParts ? COMPACT_MEMORY_MAX_ITEMS : COMPACT_MEMORY_LEGACY_MAX_ITEMS;
   const now = () => clock.monotonicMs();
@@ -135,7 +141,8 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
    * @param {Parameters<typeof find>[3]} embedding @param {OverlappingRaw | undefined} overlappingRaw
    * @param {RollingWitness & { asOfMs: number, candidates: AssemblyCandidates }} [expectedRolling] */
   async function assemble(readSet, input, options, deadline, includeLedger, embedding, overlappingRaw, expectedRolling) {
-    const { candidate, budget, policy, representation, raw, lexicalOnly, includeLinkedCards } = input;
+    const { candidate, budget, policy, representation, raw, lexicalOnly, includeLinkedCards, includeCardFetchRefs } = input;
+    const pickBySession = sessionLinkedCards && includeCardFetchRefs && !hostedRead;
     const compactRepresentation = representation === COMPACT_MEMORY_REPRESENTATION || representation === COMPACT_CONTEXT_REPRESENTATION
       ? representation : undefined;
     const compact = compactRepresentation !== undefined;
@@ -167,12 +174,25 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       ...(channels.semantic.state === "ready" && { ranks: items.map(({ channels }) => ({
         lexical: channels.lexical?.rank ?? null, semantic: channels.semantic?.rank ?? null,
       })) }) };
+    /** @param {ContextReadChannel["causes"]} causes */
+    const partialCandidates = causes => ({
+      ...candidates,
+      channels: { ...channels, lexical: { ...channels.lexical, causes } },
+      coverage: { ...coverage, status: /** @type {const} */ ("partial") },
+    });
+    let readCandidates = candidates;
+    const lexicalCauses = channels.lexical.causes;
+    const boundedCandidates = pickBySession ? partialCandidates([...lexicalCauses, "card_index_rebuilding"]) : candidates;
+    /** @param {ContextReadChannel["causes"][number]} cause */
+    const markPartialRanking = cause => {
+      readCandidates = partialCandidates(lexicalCauses.includes(cause) ? lexicalCauses : [...lexicalCauses, cause]);
+    };
     const rawRead = compact ? { turns: [], coverage: /** @type {const} */ ("unavailable") } : await (pendingRaw ?? readRaw());
     const ledgerRequest = !compact && includeLedger && storage.capabilities.quantityLedger === true && storage.quantityLedger && storage.memories &&
       candidate.types.includes("memory") && hasLedgerCue(candidate.query)
       ? { query: candidate.query, asOfMs: expectedRolling?.asOfMs ?? clock.nowMs(), calendarReading } : undefined;
     const evidence = await fetch(readSet, candidate, found.generations, items.map(item => item.ref), ledgerRequest,
-      compactRepresentation, options.signal);
+      compactRepresentation, options.signal, includeCardFetchRefs, pickBySession);
     const prepared = evidence.rows.flatMap((row, i) => row
       ? [prepareItem(row, readSet, items[i].rank, candidate.intent, candidate.query)] : []);
     let rawCoverage = rawRead.coverage;
@@ -188,29 +208,31 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
 
     /** @param {import("./context-read-pack.mjs").PackDiagnostics} details @param {number} used
      * @returns {AssemblyDiagnostics} */
-    const diagnostics = (details, used) => ({
+    const diagnostics = (details, used, candidateDetails = candidates) => ({
       version: CONTEXT_VERSION, policy: { id: policy }, representation, counter: COUNTER, items: details.items,
       budget: { ...budget, used }, omitted: { ...details.omitted, unavailable }, dedup: details.dedup,
-      stops: details.stops, trace: details.trace, coverage: { raw: rawCoverage }, candidates,
+      stops: details.stops, trace: details.trace, coverage: { raw: rawCoverage }, candidates: candidateDetails,
       ...(ledgerDetails && Object.keys(ledgerDetails).length && { ledger: ledgerDetails }),
     });
     /** @type {PackOptions} */
     const packing = { budget, policy,
       representation: representation === COMPACT_CONTEXT_REPRESENTATION ? COMPACT_MEMORY_REPRESENTATION : representation,
-      includeCompactItemRank, now, deadline,
+      includeCompactItemRank, now, deadline, reserveOmissions: includeCardFetchRefs,
       format, count: text => counter.count(text),
       compactBlockParts: compact ? compactBlockParts : undefined,
       fitsBytes(assembly, text, details, selected) {
         // Bound the mutable diagnostic scalars, including the final clock
         // reading. The snapshot is measured without signing a trial token.
-        const bounded = diagnostics(details, budget.maxTokens);
+        // Only a nonempty memory pack can run the optional ranking. Reserve
+        // its longest diagnostic cause in every byte trial for such a pack.
+        const bounded = diagnostics(details, budget.maxTokens, selected.length ? boundedCandidates : candidates);
         const hasLinkedCards = compactRepresentation === COMPACT_CONTEXT_REPRESENTATION && selected.some(item => item.compact.type === "card");
         // Use the original byte allowance while fixing the memory pack.
-        if (compact && !hasLinkedCards) bounded.representation = COMPACT_MEMORY_REPRESENTATION;
+        if (compact && !hasLinkedCards && !includeCardFetchRefs) bounded.representation = COMPACT_MEMORY_REPRESENTATION;
         bounded.omitted.oversized = unitCount;
         bounded.stops = { budget: false, items: false, deadline: false };
         bounded.trace = { timings: { assemblyMs: -0.0000010000000000000002 },
-          counterCalls: rawPacking || packing.ledger || hasLinkedCards ? Number.MAX_SAFE_INTEGER : 2 + 3 * unitCount + 7 * amendmentTrials };
+          counterCalls: rawPacking || packing.ledger || hasLinkedCards || includeCardFetchRefs ? Number.MAX_SAFE_INTEGER : 2 + 3 * unitCount + 7 * amendmentTrials };
         const snapshotSize = !compact && selected.length
           ? Math.ceil(4 * bytes(JSON.stringify(evidence.payload(selected.map(item => item.evidence)))) / 3) + 44
           : 0;
@@ -220,9 +242,10 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
         if (compact && full <= MAX_BYTES) compactSnapshotRoom = MAX_BYTES - full - (representation.length - bounded.representation.length);
         return snapshotSize <= SNAPSHOT_LIMIT && full <= MAX_BYTES;
       } };
-    /** @param {Projection} pack @param {AbortSignal | undefined} signal @param {LedgerCheck} [ledgerCheck] */
-    function deliver(pack, signal, ledgerCheck) {
-      return evidence.deliver(pack.selected.map(item => item.evidence), rawPacking ? rawRead.turns : [], signal, ledgerCheck);
+    /** @param {Projection} pack @param {AbortSignal | undefined} signal @param {LedgerCheck} [ledgerCheck]
+     * @param {{ refs: readonly ContextReadRef[], qualified: number }} [notice] */
+    function deliver(pack, signal, ledgerCheck, notice) {
+      return evidence.deliver(pack.selected.map(item => item.evidence), rawPacking ? rawRead.turns : [], signal, ledgerCheck, notice);
     }
     function packEvidence() {
       let packed = rawPacking ? packRawContext(prepared, rawRead, readSet, candidate.query, packing, meter(packing)) : null;
@@ -236,10 +259,40 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
     }
     /** @param {ReturnType<typeof packEvidence>} packed @param {string | null} snapshot */
     function response(packed, snapshot) {
-      return { assembly: packed.value, diagnostics: diagnostics(packed.diagnostics, packed.used), snapshot };
+      return { assembly: packed.value, diagnostics: diagnostics(packed.diagnostics, packed.used, readCandidates), snapshot };
     }
     async function finishOrdinary() {
       let packed = packEvidence();
+      const memoryPack = packed;
+      /** @type {ContextReadRef[]} */
+      const qualifiedCards = [];
+      const linkedMeter = includeCardFetchRefs ? meter(packing) : undefined;
+      const issue = includeCardFetchRefs ? { nowMs: () => clock.nowMs(), qualified(/** @type {ContextReadRef} */ ref) { qualifiedCards.push(ref); } } : undefined;
+      const deliveredMemories = memoryPack.selected.length;
+      const { depths, omitted } = coverage;
+      const memoryOmitted = items.length > deliveredMemories || (omitted.horizon ?? 0) > 0 ||
+        ((omitted.lexical ?? 0) > 0 && depths.lexical + (omitted.lexical ?? 0) > deliveredMemories) ||
+        (channels.semantic.state === "ready" && (omitted.semantic ?? 0) > 0 &&
+          depths.semantic + (omitted.semantic ?? 0) > deliveredMemories);
+      function settle(cardsOmitted = qualifiedCards.length > packed.selected.length - deliveredMemories) {
+        if (!linkedMeter) return;
+        const omittedItems = memoryOmitted || cardsOmitted;
+        const memoryValue = withOmissions(memoryPack.value, omittedItems);
+        const used = linkedMeter.tokens(linkedMeter.block(memoryValue, memoryPack.details), linkedMeter.countBlock);
+        const value = withOmissions(packed.value, omittedItems);
+        const text = linkedMeter.block(value, packed.details);
+        if (used > budget.maxTokens || !packing.fitsBytes(value, text, packed.diagnostics, packed.selected, used)) {
+          throw new CoreError("context_item_too_large");
+        }
+        packed = { ...packed, value, used };
+      }
+      function dropCardsAfterDeadline() {
+        if (!includeCardFetchRefs || packed.selected.length === deliveredMemories || now() < deadline) return false;
+        packed = memoryPack;
+        packed.diagnostics.stops.deadline = true;
+        settle();
+        return true;
+      }
       let signal = options.signal;
       if (includeLinkedCards && packed.selected.length && now() < deadline && !signal?.aborted) {
         const memorySnapshotRoom = compactSnapshotRoom;
@@ -247,21 +300,57 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
           if (now() >= deadline || signal?.aborted) throw stopLinkedCards;
         };
         try {
-          const linkedCards = await evidence.prepareLinkedCards(packed.selected.map(item => item.evidence.item.ref), active);
+          let rankedCards;
+          if (pickBySession && typeof storage.documentCards?.cardsForMemorySessions === "function") {
+            active();
+            const ranking = await find(readSet, { ...candidate, types: ["memory", "card"] },
+              { ...options, deadlineAtMs: deadline }, embedding, false, CONTEXT_HORIZON).catch(error => {
+                // The mixed ranking is optional card work. An index that cannot serve it leaves the Memory pack as delivered.
+                // A stop keeps today's handling.
+                throw error instanceof CoreError && (error.code === "index_unavailable" || error.code === "evidence_unavailable") &&
+                  now() < deadline && !signal?.aborted ? skipLinkedCards : error;
+              });
+            active();
+            if (ranking.result.coverage.status === "partial") {
+              const { causes } = ranking.result.channels.lexical;
+              if (causes.includes("timeout")) markPartialRanking("timeout");
+              else if (causes.includes("card_index_rebuilding")) markPartialRanking("card_index_rebuilding");
+            }
+            rankedCards = ranking.result.items.flatMap(({ ref }) => ref.type === "card" ? [ref] : []);
+          }
+          const memoryRefs = pickBySession ? packed.details.map(({ ref }) => ref)
+            : packed.selected.map(item => item.evidence.item.ref);
+          const linkedCards = await evidence.prepareLinkedCards(memoryRefs, active, issue, rankedCards);
           active();
-          if (linkedCards?.size) {
-            const withCards = packLinkedCards(packed, linkedCards, readSet, candidate.query, packing, meter(packing), active);
+          if (linkedCards?.length) {
+            const withCards = packLinkedCards(packed, linkedCards, readSet, candidate.query, packing,
+              linkedMeter ?? meter(packing), active, issue && (accepted => memoryOmitted || qualifiedCards.length > accepted));
             active();
             packed = withCards;
           }
         } catch (error) {
-          if (hostedReadFailed(error) || error !== stopLinkedCards && now() < deadline && !signal?.aborted) throw error;
+          const skipped = error === skipLinkedCards;
+          if (!skipped && (hostedReadFailed(error) || error !== stopLinkedCards && now() < deadline && !signal?.aborted)) throw error;
+          if (skipped) markPartialRanking("unavailable");
           compactSnapshotRoom = memorySnapshotRoom;
+          if (!skipped && includeCardFetchRefs && now() >= deadline) packed.diagnostics.stops.deadline = true;
           // Cancellation of optional card work leaves the fixed memory delivery in place.
           if (signal?.aborted) signal = undefined;
         }
       }
-      let snapshot = await deliver(packed, signal);
+      /** Deliver, keeping a card-only omission notice only while the delivery snapshot still qualifies an omitted card.
+       * @param {AbortSignal | undefined} signal */
+      async function deliverLinked(signal) {
+        const delivered = new Set(packed.selected.flatMap(({ evidence: { item } }) => item.type === "card" ? [assemblyRefKey(item.ref)] : []));
+        const refs = memoryOmitted ? [] : qualifiedCards.filter(ref => !delivered.has(assemblyRefKey(ref)));
+        const notice = refs.length ? { refs, qualified: refs.length } : undefined;
+        const snapshot = await deliver(packed, signal, undefined, notice);
+        if (notice?.qualified === 0) settle(false);
+        return snapshot;
+      }
+      if (!dropCardsAfterDeadline()) settle();
+      let snapshot = await deliverLinked(signal);
+      if (dropCardsAfterDeadline()) snapshot = await deliverLinked(signal);
       if (snapshot === undefined) {
         rawCoverage = "partial";
         rawPacking = false;
@@ -293,8 +382,8 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       return withDiagnostics(ordinary, counts, errors);
     }
     // The ordinary pack establishes whether this read can deliver a ranked item.
-    const rankedType = ordinary.assembly.items.some(item => "ref" in item && item.ref.type === "memory") ? "memory" :
-      ordinary.assembly.items.some(item => "ref" in item && item.ref.type === "card") ? "card" : undefined;
+    const rankedType = ordinary.assembly.items.some(item => "ref" in item && typeof item.ref === "object" && item.ref.type === "memory") ? "memory" :
+      ordinary.assembly.items.some(item => "ref" in item && typeof item.ref === "object" && item.ref.type === "card") ? "card" : undefined;
     /** @type {RollingWitness | undefined} */
     let refreshRolling;
     let scannedLedger = false;
@@ -346,7 +435,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
           try {
             const packed = packEvidence();
             if (ordinaryHasRaw && !rawPacking) return;
-            if (rankedType && !packed.value.items.some(item => "ref" in item && item.ref.type === rankedType)) return;
+            if (rankedType && !packed.value.items.some(item => "ref" in item && typeof item.ref === "object" && item.ref.type === rankedType)) return;
             return packed;
           } catch (error) {
             if (!(error instanceof CoreError) || error.code !== "context_item_too_large") throw error;
