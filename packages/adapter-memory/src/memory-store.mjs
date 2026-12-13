@@ -10,7 +10,7 @@ import { addKeyedDigest, recordTextReplacement } from "./privacy.mjs";
 import { rawId } from "./raw.mjs";
 import { deleteRawCorrections } from "./raw-corrections.mjs";
 import { receiptAddressKey, receiptExcerptDenial, receiptIdentityKey, withdrawReceiptAddress } from "./receipt-read-safety.mjs";
-import { advanceInspectEpoch, advanceRawInspectEpoch, copyPublicRow, dropMemoryPlacement } from "./unit-of-work.mjs";
+import { advanceInspectEpoch, advanceRawInspectEpoch, copyPublicRow, dropMemoryPlacement, recordCardWrite } from "./unit-of-work.mjs";
 import {
   attachReceipts, copyContent, copyDuplicateBatch, copyMerge, copyReceipts, validateLimit, validateMemoryId,
   validateSource, validateTime, writeNamespace, writeTime,
@@ -368,7 +368,7 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
       return port.write(tx, scope, true, () => {
         validateMemoryId(id);
         const namespace = writeNamespace(scope);
-        return async (getState) => {
+        return async (getState, _markDirty, run) => {
           const state = getState();
           eraseRelations(state, namespace, id);
           const entries = state.rows.get(namespace);
@@ -381,8 +381,11 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
           const target = { owner: tx.owner, namespace };
           const ids = new Set(entry.receipts.map(receipt => rawId(target, receipt, receipt.messageId)));
           deleteRawCorrections(state.rawCorrections, [...ids]);
-          if (ids.size) purgeDeletedDocumentSources(state, namespace, source =>
-            ids.has(rawId(target, source, source.messageId)));
+          if (ids.size) {
+            const { hidden } = purgeDeletedDocumentSources(state, namespace, source =>
+              ids.has(rawId(target, source, source.messageId)));
+            if (hidden) recordCardWrite(run, namespace);
+          }
           if (capabilities.inspect || capabilities.contextRead) {
             // Retain only opaque suppression coordinates before erasing the source links.
             for (const receipt of entry.receipts) {

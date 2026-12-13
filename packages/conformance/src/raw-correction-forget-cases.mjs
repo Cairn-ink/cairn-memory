@@ -5,7 +5,7 @@ import { check, equal, rejects } from "./support.mjs";
 
 /** @import { SuppressionFact } from "@cairn-ink/core" */
 /** @import { RawCorrectionAddress, RawCorrectionMember, Scope, StorageAdapter, StoredDocumentCardRecord, Tx } from "@cairn-ink/core/ports" */
-/** @typedef {StorageAdapter<StoredDocumentCardRecord>} Adapter */
+/** @typedef {StorageAdapter<StoredDocumentCardRecord> & { contextRead?: import("@cairn-ink/core/ports").ContextReadStore }} Adapter */
 /** @typedef {{
  * storage: Adapter & Required<Pick<Adapter, "raw" | "rawCorrections" | "documentCards">>, scope: Scope, other: Scope,
  * sessionHash(address: RawCorrectionAddress): string, checkPurgedCard(id: string): Promise<void>,
@@ -184,6 +184,116 @@ function fixture(input, scope = input.scope) {
 
 /** @type {ForgetCase[]} */
 export const RAW_CORRECTION_FORGET_CASES = [
+  ...[
+    ["mcp", "desktop"], ["desktop", "mcp"], ["mcp", "mcp"], ["desktop", "mobile"],
+  ].flatMap(([client, survivor]) => (client === survivor ? [false] : [false, true]).flatMap(both =>
+    [original, corrected].map(excerpt => /** @type {ForgetCase} */ ({
+      title: `Live receipt ${client} to ${survivor}, ${both ? "two rows" : "one row"}, excerpt ${excerpt === original ? "A" : "B"}`,
+      async run(input) {
+        const f = fixture(input);
+        const { scope, storage } = input;
+        const at = { ...address, client };
+        const other = { ...address, client: survivor };
+        await f.seed(at);
+        if (both) await f.seed(other);
+        const before = both && await f.row(other);
+        const forgotten = await f.insert("New batteries arrived today.", [at]);
+        const receipt = { ...other, excerpt };
+        const id = await f.insert("The display is portable.", [receipt]);
+        const set = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [1] };
+        const refs = [{ type: /** @type {const} */ ("memory"), namespace: scope.namespace, id }];
+        const hydrate = () => f.read(tx => storage.hydrate.hydrate(tx, set, refs, "read"));
+        equal((await hydrate())[0]?.receipts?.length, 1, "Live receipt starts attached");
+        await f.forget(forgotten);
+        if (both) equal(await f.row(other), before, "Withdrawal leaves the other physical correction intact");
+        const independent = survivor === "mobile";
+        const [item] = await hydrate();
+        check(item?.memory && storage.receiptRoles, "Surviving memory and role port exist");
+        const roles = storage.receiptRoles;
+        const { revision } = item.memory;
+        const actual = await f.read(tx => roles.roles(tx, set, refs));
+        const { contextRead } = storage;
+        if (storage.capabilities.inspect && contextRead) {
+          const detail = await f.service.inspect(scope, { memoryId: id });
+          check(detail.mode === "item", "Inspect returns the live sibling");
+          const [row] = await f.read(tx => contextRead.evidence(tx, set,
+            [{ type: "memory", scope, id, revision }], "current"));
+          check(row?.type === "memory", "Context Read returns the live sibling");
+          const expected = independent ? [excerpt] : [];
+          equal([detail.receipts.map(r => r.excerpt), detail.memory.receiptCount, row.receipts.map(r => r.excerpt)],
+            [expected, expected.length, expected], "Inspect, count and evidence respect withdrawal");
+        }
+        equal([item.receipts?.length, actual.get(0)], independent ? [1, ["user"]] : [0, []],
+          "Hydration and roles respect withdrawal");
+      },
+    })))),
+  ...["sentence", "top-level", "hidden"].map(kind => /** @type {ForgetCase} */ ({
+    title: "Receipt cleanup and card generation for " + kind + " citation",
+    async run(input) {
+      const f = fixture(input);
+      const { scope, storage } = input;
+      const { documentCards, contextRead } = storage;
+      const turn = { client: "desktop", sessionId: "field", messageId: "report" };
+      await f.seed(turn);
+      /** @param {string} key @param {string} body @param {boolean} [cite] */
+      async function manual(key, body, cite = false) {
+        const contentHash = "sha256:" + (await coreDigest(body)).value;
+        const result = await f.write(tx => documentCards.put(tx, scope, { id: key, scope, title: key, body,
+          contentHash, date: null, origin: "manual", sourceMessage: null, sourceMemories: [], stale: [],
+          sentences: cite ? [{ start: 0, end: body.length, source: turn }] : [] }));
+        equal(result.status, "inserted", "Stored manual card");
+        return key;
+      }
+      const card = kind === "sentence" ? await manual("specimen", corrected, true) : await f.card(turn);
+      equal((await f.service.readCard(scope, card)).status, "found", "Cited card starts visible");
+      const content = "New batteries arrived today.";
+      // The memory card reader requires a finished capture for top-level receipt lineage.
+      async function capturedMemory() {
+        const { key, message } = f.capture(turn, original);
+        const { capture } = storage;
+        const { admit } = capture;
+        check(admit, "Capture admission available");
+        await f.write(tx => admit.call(capture, tx, key, [message]));
+        const claim = await f.write(tx => capture.claim(tx, key, [message], { leaseMs: 60000 }));
+        check(claim.status === "claimed", "Claimed the cited turn");
+        const textHash = "sha256:" + (await coreDigest(content)).value;
+        const result = await f.write(async tx => {
+          await capture.assertEligible(tx, key, [0]);
+          return capture.finish(tx, claim.token, [{ content, textHash, kind: "fact",
+            confidence: 1, embedding: null, receipts: [{ ...turn, role: "user", occurredAtMs: 1200 }] }]);
+        });
+        return result.memories[0].id;
+      }
+      const id = contextRead && kind !== "sentence" ? await capturedMemory() : await f.insert(content, [turn]);
+      if (kind === "hidden") {
+        await f.write(tx => documentCards.hideWhere(tx, scope, { sourceMessage: turn }, "forget", { retainText: true }));
+        equal((await f.service.readCard(scope, card)).status, "not_found", "Card already hidden");
+      }
+      const set = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [1] };
+      const generation = async () => contextRead && (await f.read(tx => contextRead.snapshotState(tx, set, ["card"])))[0].card;
+      const find = (/** @type {string} */ cursor = "") => f.service.find(scope, "cedar",
+        { kinds: ["card"], limit: 1, cursors: cursor ? { card: cursor } : {} });
+      let cursor;
+      if (storage.documentCardCandidates && kind !== "hidden") {
+        for (const key of ["first", "second", "third"]) await manual(key, "Cedar grove " + key);
+        cursor = (await find()).layers.card?.nextCursor;
+        check(cursor, "Unrelated cards provide a continuation");
+      }
+      if (kind !== "hidden") equal((await f.service.readCard(scope, card)).status, "found", "Visible before erase");
+      const before = await generation();
+      if (kind === "sentence") await f.forget(id);
+      else check(await f.write(tx => storage.memories.erase(tx, scope, id)), "Erased directly");
+      equal((await f.service.readCard(scope, card)).status, "not_found", "Citation removed");
+      await input.checkPurgedCard(card);
+      if (contextRead) {
+        const after = await generation();
+        const layer = cursor && (await find(cursor)).layers.card;
+        if (cursor) equal(layer && layer.status === "unavailable" && layer.code, "cursor_stale", "Prior card cursor is stale");
+        check(typeof before === "number" && typeof after === "number" &&
+          (kind === "hidden" ? after === before : after > before), "Only visible removal advances generation");
+      }
+    },
+  })),
   ...[false, true].flatMap(masked => [false, true].map(withdraw => /** @type {ForgetCase} */ ({
     title: (masked ? "Hide a masked match on " : "Purge a match on ") + (withdraw ? "withdrawn history" : "the second historical prefix"),
     async run(input) {

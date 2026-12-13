@@ -72,7 +72,8 @@ export function withdrawnReceiptAddressKey(namespace, receipt) {
 /** @param {State} state @param {Scope["namespace"]} namespace
  * @param {Parameters<typeof receiptAddressKey>[1]} receipt */
 export function receiptAddressWithdrawn(state, namespace, receipt) {
-  return state.receiptDenials.size > 0 && state.receiptDenials.has(withdrawnReceiptAddressKey(namespace, receipt));
+  return state.receiptDenials.size > 0 && (state.receiptDenials.has(withdrawnReceiptAddressKey(namespace, receipt)) ||
+    hasExplicitSaveAlias(state.receiptDenials, namespace, receipt, WITHDRAWN));
 }
 
 /** @param {State} state @param {Scope["namespace"]} namespace
@@ -107,7 +108,7 @@ export function createReceiptReadSafety(ringKeys, rawSourcesVisible, retainedDig
     if (state.receiptDenials.size) {
       const { namespace } = scope;
       if (state.receiptDenials.has(JSON.stringify([namespace, key ?? await receiptIdentityKey(receipt)])) ||
-          state.receiptDenials.has(await receiptAddressKey(namespace, receipt)) ||
+          hasRawReceiptDenial(state.receiptDenials, namespace, receipt) ||
           (excerpt !== undefined && excerpt.length >= 799 &&
             state.receiptDenials.has(await receiptExcerptDenial(namespace, excerpt)))) return true;
     }
