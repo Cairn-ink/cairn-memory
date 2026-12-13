@@ -233,6 +233,8 @@ def cloud():
 @pytest.fixture
 def install(tmp_path, monkeypatch, cloud):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("hermes_constants.account_default_hermes_home", lambda: tmp_path / ".hermes")
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda *, all_profiles: [])
     managers = []
     providers = []
     monkeypatch.setenv("CAIRN_MEMORY_TOKEN", "")

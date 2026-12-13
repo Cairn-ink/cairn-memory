@@ -109,11 +109,11 @@ class DeadlineClient:
             task.add_done_callback(finished)
             if state["cancelled"]:
                 raise asyncio.CancelledError
-            operation.verify()
             async with asyncio.timeout(remaining()):
                 if self._client is None:
                     self._client = httpx.AsyncClient(headers=self._headers, follow_redirects=False,
                                                     trust_env=False)
+                operation.verify()
                 async with self._client.stream(method, url, timeout=httpx.Timeout(remaining()), **kwargs) as response:
                     body = bytearray()
                     chunks = response.aiter_bytes()
@@ -232,9 +232,8 @@ def endpoint_origin(value):
 def validate_config(value):
     if (not isinstance(value, dict) or value.get("mode") != "hosted"
             or not {"mode", "api_endpoint"} <= value.keys()
-            or not value.keys() <= {"mode", "api_endpoint", "prefetch_timeout_ms", "owner_ids"}):
+            or not value.keys() <= {"mode", "api_endpoint", "prefetch_timeout_ms"}):
         raise ValueError("cairn_invalid_configuration")
-    privacy.owner_ids(value)
     endpoint_origin(value["api_endpoint"])
     cap = value.get("prefetch_timeout_ms", "2500")
     if (not isinstance(cap, str) or not re.fullmatch(r"[1-9][0-9]{2,3}", cap)
@@ -376,7 +375,6 @@ def post_setup(provider, hermes_home, config):
         else:
             print("Choose hosted or local. Nothing saved.")
             return
-        values.update(operation.config)
         operation.verify()
         # Snapshot everything before the first write. Secrets stay behind Hermes's
         # public API; only our own non-secret config is restored as raw bytes.
@@ -405,7 +403,7 @@ def post_setup(provider, hermes_home, config):
                   "anywhere. To revoke it, open cairn.ink → Settings → Tokens, open the actions menu on the "
                   "token's row, choose Revoke and confirm. Once revoked, the token no longer authorizes new "
                   "Cairn requests. Revoking does not remove Cairn notes that are already in the agent's session history.")
-            print("Cairn turns itself off while anyone but you can reach this agent.")
+            print("Cairn turns itself off when it sees a messaging platform or another way in.")
     except privacy.Refused as exc:
         exc.inspection.refuse()
     except (Exception, KeyboardInterrupt):
@@ -649,10 +647,6 @@ class HostedMemoryProvider(MemoryProvider):
         if not self._ready or self._closed or not isinstance(query, str) or not query.strip():
             return ""
         operation = privacy.Operation(self._home, self._config, self, session_id=session_id)
-        try:
-            operation.verify()
-        except privacy.Refused:
-            return ""
         key = session_id if isinstance(session_id, str) else ""
         cap = int(self._config.get("prefetch_timeout_ms", "2500")) / 1000
 
@@ -668,6 +662,8 @@ class HostedMemoryProvider(MemoryProvider):
         try:
             remote = self._observe_pause(operation, started + cap, boundary=state)
             reason = "paused" if remote["paused"] else None
+        except privacy.Refused:
+            return ""
         except Exception:
             reason = "pause_unavailable"
         if reason:
@@ -675,7 +671,7 @@ class HostedMemoryProvider(MemoryProvider):
             return ""
 
         def inject(result):
-            if self._closed or not self._ready:
+            if self._closed or not self._ready or not result[0]:
                 return ""
             try:
                 operation.verify()

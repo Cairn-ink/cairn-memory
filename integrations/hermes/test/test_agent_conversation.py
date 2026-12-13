@@ -31,6 +31,8 @@ def isolated_profile(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("hermes_constants.account_default_hermes_home", lambda: tmp_path / ".hermes")
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda *, all_profiles: [])
     monkeypatch.chdir(tmp_path)
     connect = socket.socket.connect
     connect_ex = socket.socket.connect_ex

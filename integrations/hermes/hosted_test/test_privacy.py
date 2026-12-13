@@ -30,8 +30,6 @@ def denied(provider, cloud, code=PRIVATE, session="conversation"):
 @pytest.fixture
 def ready(install):
     home, provider, _, hosted = install(initialize=False)
-    owners = {p: [" Me ", "123"] for p in hosted.privacy.KNOWN}
-    provider.save_config({**json.loads((home / "cairn.json").read_text()), "owner_ids": owners}, home)
     provider.initialize("conversation", hermes_home=home, **CONTEXT)
     return home, provider, hosted.privacy
 
@@ -64,66 +62,32 @@ def source(home, monkeypatch, where, values):
 
 @pytest.mark.parametrize("where", ["file", "second", "process", "scope"])
 @pytest.mark.parametrize("rule,values", [
-    ("H1", {"IRC_SERVER": "server"}),
-    ("H2", {"TELEGRAM_BOT_TOKEN": "test", "TELEGRAM_ALLOWED_USERS": "me,other"}),
-    ("H3", {"GATEWAY_ALLOW_ALL_USERS": "unknown"}),
-    ("H4", {"DISCORD_ALLOWED_ROLES": "role"}),
-    ("H6", {"WEBHOOK_ENABLED": "1"}),
+    ("M1", {"HERMES_CONFIG_BACKEND": "remote"}),
+    ("M3", {"IRC_SERVER": "server"}),
+    ("M3", {"TELEGRAM_BOT_TOKEN": "test", "TELEGRAM_ALLOWED_USERS": "me"}),
+    ("M4", {"HERMES_ENABLE_PROJECT_PLUGINS": ""}),
+    ("M6", {"GATEWAY_ALLOW_ALL_USERS": "off"}),
+    ("M6", {"CUSTOM_ALLOW_ALL_USERS": ""}),
+    ("M6", {"MSGRAPH_WEBHOOK_SECRET": "test"}),
+    ("M6", {"HERMES_ROOM_LINK_URL": "test"}),
+    ("M6", {"HERMES_TUI_GATEWAY_URL": "test"}),
+    ("M6", {"WEBHOOK_ENABLED": "1"}),
 ])
 def test_sources(ready, cloud, monkeypatch, where, rule, values):
     home, provider, privacy = ready
     source(home, monkeypatch, where, values)
-    assert rule in privacy.check(home, provider._hosted._config).failed
-    denied(provider, cloud)
-
-
-def test_owner_union(ready, cloud, monkeypatch):
-    home, provider, _ = ready
-    source(home, monkeypatch, "process", {"TELEGRAM_BOT_TOKEN": "test", "GATEWAY_ALLOWED_USERS": "me"})
-    source(home, monkeypatch, "scope", {"TELEGRAM_ALLOWED_USERS": '["ME", 123]'})
-    (home / "config.yaml").write_text("platforms: {telegram: {extra: {allow_from: [Me, 123]}}}")
-    assert call(provider, caller_gsk=KEY)["ok"]
-    cloud.requests.clear()
-    monkeypatch.setenv("GATEWAY_ALLOWED_USERS", "me,other")
+    assert rule in privacy.check(home).failed
     denied(provider, cloud)
 
 
 def test_platform_matrix(ready, cloud, monkeypatch):
     home, provider, privacy = ready
-    for platform, keys in privacy.KNOWN.items():
+    for platform, keys in privacy.PLATFORMS.items():
         for key in keys:
             with monkeypatch.context() as patch:
                 patch.setenv(key, "1")
+                patch.setenv(platform.upper() + "_ALLOWED_USERS", "me")
                 denied(provider, cloud)
-                patch.setenv(platform.upper() + "_ALLOWED_USERS", "ME, 123")
-                assert call(provider, caller_gsk=KEY)["ok"]
-                cloud.requests.clear()
-                patch.setenv(platform.upper() + "_ALLOWED_USERS", "*")
-                denied(provider, cloud)
-    for keys in (privacy.OTHER | privacy.ENTRANCES).values():
-        for key in keys:
-            with monkeypatch.context() as patch:
-                patch.setenv(key, "1")
-                denied(provider, cloud)
-    for key in (*privacy.GROUP, *(p.upper() + "_ALLOW_ALL_USERS" for p in privacy.ALLOW_ALL),
-                "TELEGRAM_ALLOW_BOTS", "SLACK_ALLOW_BOTS", "DISCORD_ALLOW_BOTS", "MATTERMOST_ALLOW_BOTS"):
-        with monkeypatch.context() as patch:
-            patch.setenv(key, "unexpected")
-            denied(provider, cloud)
-
-
-@pytest.mark.parametrize("platform", ["WHATSAPP", "WHATSAPP_CLOUD"])
-@pytest.mark.parametrize("setting", ["DM_POLICY", "GROUP_POLICY", "ALLOW_FROM"])
-def test_whatsapp(ready, monkeypatch, cloud, platform, setting):
-    home, provider, _ = ready
-    (home / "config.yaml").write_text(f"platforms: {{{platform.lower()}: {{extra: {{allowed_users: [me]}}}}}}")
-    for value in (["me"] if setting == "ALLOW_FROM" else ["pairing", "allowlist", "disabled"]):
-        monkeypatch.setenv(platform + "_" + setting, value)
-        assert call(provider, caller_gsk=KEY)["ok"]
-        cloud.requests.clear()
-    for value in ("open", "unexpected"):
-        monkeypatch.setenv(platform + "_" + setting, value)
-        denied(provider, cloud)
 
 
 @pytest.mark.parametrize("where", ["raw", "effective", "second"])
@@ -139,6 +103,12 @@ def test_whatsapp(ready, monkeypatch, cloud, platform, setting):
     *({"platforms": {"whatsapp": {"extra": {"allowed_users": "me", k: "open"}}}}
       for k in ("dm_policy", "group_policy", "allow_from", "allowFrom", "group_allow_from", "groupAllowFrom",
                 "group_allowed_chats", "allow_bots", "groups", "group_allow_admin_from")),
+    {"webapp": {"host": "0.0.0.0"}}, {"webapp": {"host": "invalid"}},
+    {"webapp": {"public_url": "url"}}, {"dashboard": {"public_url": "url"}},
+    {"room_link_url": "url"}, {"gateway": {"room_link_url": "url"}},
+    {"plugins": {"enabled": ["mcp-serve"]}}, {"plugins": {"enabled": "cairn"}},
+    {"plugins": {"enabled": ["unknown"]}}, {"plugins": []}, {"gateway": {"unknown": {}}},
+    {"Telegram ": {}}, {"Telegram-platform": {}}, {"FEISHU": {}}, {"gateway": {"api_server": {}}},
     {"platforms": []}, {"platforms": {"telegram": None}}, {"gateway": "bad"},
     {"platforms": {"telegram": {"extra": {"allowed_users": ["me", {}]}}}},
     {"platforms": {"telegram": {"extra": {"allowed_users": "${OWNER}"}}}},
@@ -161,7 +131,7 @@ def test_pairing(ready, cloud, monkeypatch, where, other):
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "telegram-pending.json").write_text("invalid")
     path = directory / "telegram-approved.json"
-    path.write_text('{" ME ": {}}')
+    path.write_text("{}")
     assert call(provider, caller_gsk=KEY)["ok"]
     cloud.requests.clear()
     for value in ('{"other": {}}', '[]', '{'):
@@ -207,15 +177,13 @@ def test_failed_config(ready, cloud, monkeypatch):
     denied(provider, cloud)
 
 
-@pytest.mark.parametrize("bad", [None, [], "me", {"": ["me"]}, {"telegram": []}, {"telegram": "me"},
-                                 {"telegram": [1]}, {"telegram": ["  "]}, {"telegram": [None]}])
-def test_owner_shape(ready, cloud, bad):
+def test_unknown_option(ready, cloud):
     home, provider, _ = ready
     module = importlib.import_module(provider.__class__.__module__)
     for values in (provider._hosted._config, {"node_path": sys.executable, "executable_path": __file__}):
         with pytest.raises(ValueError, match="cairn_invalid_configuration"):
-            module.validate_config({**values, "owner_ids": bad})
-    (home / "cairn.json").write_text(json.dumps({"owner_ids": bad}))
+            module.validate_config({**values, "unknown": {}})
+    (home / "cairn.json").write_text('{"unknown": {}}')
     denied(provider, cloud)
 
 
@@ -250,6 +218,14 @@ def test_switch(ready, cloud, kwargs):
     assert provider.prefetch("note", session_id="next")
 
 
+def test_tui_rewind(ready, cloud):
+    home, provider, _ = ready
+    provider.on_session_switch(KEY, parent_session_id="", reset=False, rewound=True)
+    denied(provider, cloud, INERT)
+    provider.initialize("conversation", hermes_home=home, **CONTEXT)
+    assert call(provider, caller_gsk=KEY)["ok"]
+
+
 def test_initial_refusal(install, cloud, monkeypatch):
     home, provider, _, _ = install(initialize=False)
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test")
@@ -262,7 +238,7 @@ def test_initial_refusal(install, cloud, monkeypatch):
     denied(provider, cloud, INERT)
 
 
-def test_hosted_h2_recovery(ready, cloud, monkeypatch):
+def test_hosted_recovery(ready, cloud, monkeypatch):
     home, provider, _ = ready
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test")
     monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "me,other")
@@ -271,6 +247,7 @@ def test_hosted_h2_recovery(ready, cloud, monkeypatch):
     denied(provider, cloud)
     monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "me")
     denied(provider, cloud)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN")
     provider.initialize("conversation", hermes_home=home, **CONTEXT)
     assert call(provider, caller_gsk=KEY)["ok"]
     assert cloud.requests
@@ -324,27 +301,24 @@ def test_setup_refusal(install, cloud, monkeypatch, capsys, old):
     capsys.readouterr()
     provider.post_setup(home, {})
     output = capsys.readouterr().out
-    assert prompts == ([] if old else ["Your own telegram account ID (comma-separated if several): "])
+    assert prompts == []
     if old:
         assert output.strip() == "Cairn needs Hermes 1.0.0 or later. Nothing saved."
     else:
         assert output.startswith("Cairn was not set up:") and output.endswith("Nothing saved.\n")
-        assert "- H2:" in output and "TELEGRAM_ALLOWED_USERS" in output and "default" in output
+        assert "- M3:" in output and "TELEGRAM_BOT_TOKEN" in output and "current" in output
     assert "stranger" not in output and not cloud.requests
     assert {p: (home / p).read_bytes() for p in originals} == originals
 
 
-@pytest.mark.parametrize("answer, expected", [("me", ["me"]), ("me, 123", ["me", "123"])])
-def test_setup_success(install, cloud, monkeypatch, capsys, answer, expected):
+def test_setup_success(install, cloud, monkeypatch, capsys):
     home, provider, _, hosted = install(configured=False)
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test")
-    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "me")
-    answers = iter([answer, "hosted", cloud.endpoint])
+    answers = iter(["hosted", cloud.endpoint])
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
     monkeypatch.setattr(hosted.getpass, "getpass", lambda *_: "synthetic-memory-token")
     provider.post_setup(home, {})
-    assert json.loads((home / "cairn.json").read_text())["owner_ids"] == {"telegram": expected}
-    assert capsys.readouterr().out.endswith("Cairn turns itself off while anyone but you can reach this agent.\n")
+    assert json.loads((home / "cairn.json").read_text()) == {"mode": "hosted", "api_endpoint": cloud.endpoint}
+    assert capsys.readouterr().out.endswith("Cairn turns itself off when it sees a messaging platform or another way in.\n")
 
 
 def test_call_gate_before_dispatch(ready, cloud, monkeypatch):
@@ -358,8 +332,8 @@ def test_call_gate_before_dispatch(ready, cloud, monkeypatch):
 
 @pytest.mark.parametrize("value", ["0", " False ", "NO", "oFF", "true", "1", "yes", "unknown"])
 @pytest.mark.parametrize("source_name", ["API_SERVER_ENABLED", "WEBHOOK_ENABLED", "MSGRAPH_WEBHOOK_ENABLED",
-                                         "api_server", "webhook", "msgraph_webhook", "relay", "a2a", "webapp"])
-def test_h6_flags(ready, cloud, value, source_name):
+                                         "WHATSAPP_ENABLED", "webapp"])
+def test_m6_flags(ready, cloud, value, source_name):
     home, provider, _ = ready
     if source_name.isupper():
         (home / ".env").write_text(f'{source_name}="{value}"')
@@ -374,7 +348,7 @@ def test_h6_flags(ready, cloud, value, source_name):
 
 
 @pytest.mark.parametrize("key", ["API_SERVER_KEY", "GATEWAY_RELAY_URL", "A2A_PORT"])
-def test_h6_non_flags(ready, cloud, key):
+def test_m6_non_flags(ready, cloud, key):
     home, provider, _ = ready
     (home / ".env").write_text(f"{key}=off")
     denied(provider, cloud)
@@ -383,16 +357,12 @@ def test_h6_non_flags(ready, cloud, key):
 def test_safe_settings(ready, cloud, monkeypatch):
     home, provider, _ = ready
     (home / "config.yaml").write_text(json.dumps({
-        "platforms": {"unknown": {"enabled": False}, "webhook": {"enabled": False},
-                      "telegram": {"extra": {"allow_from": [123], "group_allowed_chats": []}}},
-        "gateway": {"allow_all_users": False, "profile_routes": []}, "bot_peers": {},
-        "webapp": {"enabled": False}}))
+        "platforms": {}, "gateway": {"allow_all_users": False, "profile_routes": []}, "bot_peers": {},
+        "webapp": {"enabled": False, "host": "::1"}}))
     (home / "webhook_subscriptions.json").write_text("{}")
-    for value in ("0", "False", "NO", "oFF", ""):
-        monkeypatch.setenv("TELEGRAM_ALLOW_ALL_USERS", value)
-        monkeypatch.setenv("DISCORD_ALLOW_BOTS", value or "none")
-        assert call(provider, caller_gsk=KEY)["ok"]
-        cloud.requests.clear()
+    monkeypatch.setenv("HERMES_CONFIG_BACKEND", "file")
+    assert call(provider, caller_gsk=KEY)["ok"]
+    cloud.requests.clear()
     (home / "config.yaml").write_text("platforms: {telegram: {enabled: true}}")
     denied(provider, cloud)
 
@@ -484,8 +454,8 @@ def test_send_sites():
                 assert not target.startswith(("subprocess.", "os.exec", "os.spawn", "os.system", "os.popen",
                                               "asyncio.create_subprocess", "asyncio.open_connection"))
                 assert node.func.attr not in {"stream", "urlopen", "connect", "sendall", "post", "send"}
-    assert sites == {"__init__.py:310", "hosted.py:280", "hosted.py:613", "hosted.py:756",
-                     "hosted.py:797", "hosted.py:831"}
+    assert sites == {"__init__.py:310", "hosted.py:279", "hosted.py:611", "hosted.py:752",
+                     "hosted.py:793", "hosted.py:827"}
 
 
 def test_actual_parked_profile(ready, cloud):
@@ -495,7 +465,6 @@ def test_actual_parked_profile(ready, cloud):
     (parked / "config.yaml").write_text("gateway: {standalone: true}")
     (parked / "gateway.parked").touch()
     (parked / ".env").write_text("TELEGRAM_BOT_TOKEN=test\nTELEGRAM_ALLOWED_USERS=other\n")
-    (parked / "cairn.json").write_text('{"owner_ids":{"telegram":["other"]}}')
     denied(provider, cloud)
 
 
@@ -513,11 +482,11 @@ def test_refusal_names_profiles_without_ids(install, cloud, monkeypatch, capsys)
     capsys.readouterr()
     provider.post_setup(home, {})
     output = capsys.readouterr().out
-    rules = [line for line in output.splitlines() if line.startswith("- H")]
-    assert [line[:5] for line in rules] == [f"- H{i}:" for i in range(1, 7)]
+    rules = [line for line in output.splitlines() if line.startswith("- M")]
+    assert [line[:5] for line in rules] == [f"- M{i}:" for i in (3, 5, 6)]
     assert all("parked" in line for line in rules)
     assert "stranger" not in output and not cloud.requests
-    assert prompts == ["Your own telegram account ID (comma-separated if several): "]
+    assert prompts == []
     assert not any((home / name).exists() for name in ("cairn.json", "config.yaml", ".env"))
 
 
@@ -538,3 +507,488 @@ def test_change_during_setup(install, cloud, monkeypatch, capsys):
     assert len(cloud.requests) == 1
     assert "Nothing saved." in capsys.readouterr().out
     assert not any((home / name).exists() for name in ("cairn.json", "config.yaml", ".env"))
+
+
+@pytest.mark.parametrize("case", ["Telegram", "telegram-platform", "telegram ", "API_SERVER",
+    "FEISHU", "HASS", "DINGTALK", "plugin", "native", "profile", "service", "remote", "reader"])
+def test_review(ready, cloud, monkeypatch, case):
+    import hermes_constants
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_platform.resolver import known_dirs
+
+    home, provider, _ = ready
+    if case in ("Telegram", "telegram-platform", "telegram ", "API_SERVER"):
+        block = {"enabled": True} if case == "API_SERVER" else {"group_allowed_chats": "-100999"}
+        (home / "config.yaml").write_text(json.dumps({"gateway": {case: block}}))
+        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "me")
+    elif case in ("FEISHU", "HASS", "DINGTALK"):
+        values = {"FEISHU": {"FEISHU_APP_ID": "id", "FEISHU_APP_SECRET": "test"},
+                  "HASS": {"HASS_TOKEN": "test"}, "DINGTALK": {"DINGTALK_CLIENT_ID": "id"}}
+        source(home, monkeypatch, "file", values[case])
+    elif case == "plugin":
+        directory = home / "plugins" / "extra"
+        directory.mkdir()
+        (directory / "plugin.yaml").write_text("kind: platform\nname: extra")
+    elif case in ("native", "profile", "service"):
+        target = home.parent / "another"
+        if case == "service":
+            pattern = str(home.parent / "hermes-gateway*.service")
+            monkeypatch.setattr(known_dirs, "gateway_service_definition_globs", lambda: (pattern,))
+            (home.parent / "hermes-gateway.service").write_text(f'Environment="HERMES_HOME={target}"')
+        else:
+            monkeypatch.setattr(hermes_constants, "account_default_hermes_home", lambda: home.parent / "another")
+            if case == "profile":
+                target = target / "profiles" / "parked"
+        target.mkdir(parents=True)
+        (target / ".env").write_text("TELEGRAM_BOT_TOKEN=test")
+    elif case == "remote":
+        monkeypatch.setenv("HERMES_CONFIG_BACKEND", "remote")
+        monkeypatch.setattr(config, "load_config_readonly", lambda: {})
+        monkeypatch.setattr(config, "read_user_config_raw", lambda path: {"memory": {}})
+    else:
+        def unavailable():
+            raise ConfigBackendUnavailable("unavailable")
+        monkeypatch.setattr(config, "load_config_readonly", unavailable)
+    denied(provider, cloud)
+
+
+def test_stock_installation(install, cloud):
+    from gateway import status
+
+    home, provider, _, hosted = install(initialize=False)
+    path = home / "config.yaml"
+    path.unlink()
+    assert config.seed_config_file(path)
+    template = path.read_text()
+    assert template.count("\nplugins:\n") == 1
+    path.write_text(template.replace("\nplugins:\n", "\nplugins:\n  enabled: [cairn]\n"))
+    (home / ".env").write_text("OPENAI_API_KEY=synthetic-model\nCAIRN_MEMORY_TOKEN=synthetic-memory-token\n")
+    status_path = home / "gateway_state.json"
+    assert status.write_runtime_status(gateway_state="running", clear_profile_platforms=True)
+    assert status.read_runtime_status(status_path)["platforms"] == {}
+    result = hosted.privacy.check(home)
+    assert not result.failed
+    provider.initialize("conversation", hermes_home=home, **CONTEXT)
+    assert call(provider, caller_gsk=KEY)["ok"]
+    assert cloud.requests
+
+
+@pytest.mark.parametrize("origin", ["system", "pid", "topology", "record"])
+def test_other_roots(ready, cloud, monkeypatch, origin):
+    from gateway import host_topology, host_rendezvous
+    from hermes_platform.resolver import known_dirs
+    import psutil
+
+    home, provider, _ = ready
+    root = home.parent / "outside"
+    if origin == "system":
+        pattern = str(home.parent / "system*.service")
+        monkeypatch.setattr(known_dirs, "system_gateway_service_definition_globs", lambda: (pattern,))
+        (home.parent / "system.service").write_text(f'Environment="HERMES_HOME={root}"')
+    elif origin == "pid":
+        import os
+        monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda *, all_profiles: [123] if all_profiles else [])
+        process = SimpleNamespace(uids=lambda: SimpleNamespace(real=os.getuid()), environ=lambda: {"HERMES_HOME": str(root)})
+        monkeypatch.setattr(psutil, "Process", lambda pid: process)
+    elif origin == "topology":
+        monkeypatch.setattr(host_topology, "host_gateway_topology", lambda: SimpleNamespace(home=root))
+    else:
+        record = home.parent / "host-gateway.json"
+        record.write_text(json.dumps({"home": str(root)}))
+        monkeypatch.setattr(host_rendezvous, "record_path", lambda role: record)
+    target = root / "profiles" / "extra"
+    target.mkdir(parents=True)
+    assert call(provider, caller_gsk=KEY)["ok"]
+    cloud.requests.clear()
+    (target / "gateway_state.json").write_text('{"platforms":{"old":{"state":"stopped"}}}')
+    denied(provider, cloud)
+
+
+@pytest.mark.parametrize("reader", [
+    "hermes_constants.account_default_hermes_home", "hermes_constants.get_default_hermes_root",
+    "hermes_platform.resolver.known_dirs.gateway_service_definition_globs",
+    "hermes_platform.resolver.known_dirs.system_gateway_service_definition_globs",
+    "hermes_cli.gateway.find_gateway_pids", "gateway.host_topology.host_gateway_topology",
+    "gateway.status.read_runtime_status", "gateway.platform_registry.platform_registry.registered_names",
+    "hermes_cli.managed_scope.load_managed_config", "hermes_cli.managed_scope.get_managed_dir",
+    "hermes_cli.env_loader.get_secret_source_values",
+])
+def test_unavailable_sources(ready, cloud, monkeypatch, reader):
+    _, provider, _ = ready
+
+    def broken(*args, **kwargs):
+        raise PermissionError
+
+    monkeypatch.setattr(reader, broken)
+    denied(provider, cloud)
+
+
+@pytest.mark.parametrize("case", ["entry", "registered", "missing_pid_home", "bad_service", "bad_record"])
+def test_installation_sources(ready, cloud, monkeypatch, case):
+    from gateway import host_rendezvous
+    from hermes_platform.resolver import known_dirs
+    import os
+    import psutil
+
+    home, provider, privacy = ready
+    if case == "entry":
+        def entries(*, group):
+            assert group == "hermes_agent.plugins"
+            return [SimpleNamespace(name="extra")]
+        monkeypatch.setattr(privacy.metadata, "entry_points", entries)
+    elif case == "registered":
+        monkeypatch.setattr("gateway.platform_registry.platform_registry.registered_names", lambda: {"unknown"})
+    elif case == "missing_pid_home":
+        monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda **kw: [os.getpid()])
+        monkeypatch.setattr(psutil.Process, "environ", lambda self: {})
+    elif case == "bad_service":
+        monkeypatch.setattr(known_dirs, "gateway_service_definition_globs", lambda: (str(home / "*.service"),))
+        (home / "broken.service").write_bytes(b"\xff")
+    else:
+        monkeypatch.setattr(host_rendezvous, "record_path", lambda role: home / "host-gateway.json")
+        (home / "host-gateway.json").write_text("{")
+    denied(provider, cloud)
+
+
+@pytest.mark.parametrize("where", ["file", "second"])
+@pytest.mark.parametrize("relative,bad", [
+    ("plugins/custom/plugin.yaml", "name: custom"), ("plugins/mcp-serve/plugin.yaml", "name: mcp-serve"),
+    ("plugins/platforms/unknown", ""), ("plugins/cairn/plugin.yaml", "name: cairn\nkind: platform"),
+    ("plugins/cairn/plugin.yaml", "["), ("plugins/other/empty", ""),
+    ("gateway_state.json", "[]"), ("gateway_state.json", '{"platforms":[]}'),
+    ("gateway_state.json", '{"platforms":{"telegram":{}}}'), ("gateway.json", "{}"),
+    ("auth.json", '{"credential_pool":{"photon":[{}]}}'), ("auth.json", '{"providers":{"photon":{"id":1}}}'),
+    ("auth.json", '{"credential_pool":{"photon_user":[{}]}}'), ("auth.json", "[]"),
+])
+def test_other_files(ready, cloud, monkeypatch, where, relative, bad):
+    home, provider, _ = ready
+    target = second(home, monkeypatch) if where == "second" else home
+    path = target / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(bad)
+    denied(provider, cloud)
+
+
+@pytest.mark.parametrize("rule,relative,template", [
+    ("M1", ".env", "HERMES_CONFIG_BACKEND=VALUE"),
+    ("M2", "config.yaml", "gateway: {Telegram: {token: VALUE}}"),
+    ("M2", "config.yaml", "gateway: [VALUE"),
+    ("M3", ".env", "TELEGRAM_BOT_TOKEN=VALUE"),
+    ("M3", "auth.json", '{"credential_pool":{"photon_project":[{"project_secret":"VALUE"}]}}'),
+    ("M4", "config.yaml", "plugins: {enabled: [VALUE]}"),
+    ("M4", "plugins/extra/plugin.yaml", "kind: platform\nname: VALUE"),
+    ("M4", ".env", "HERMES_ENABLE_PROJECT_PLUGINS=VALUE"),
+    ("M5", "pairing/telegram-approved.json", '{"VALUE":{"name":"VALUE"}}'),
+    ("M6", ".env", "API_SERVER_KEY=VALUE"),
+    ("M6", "webhook_subscriptions.json", '{"hook":"VALUE"}'),
+    ("M7", "gateway_state.json", '{"platforms":{"telegram":{"error_message":"VALUE"}}}'),
+])
+@pytest.mark.parametrize("where", ["current", "second"])
+def test_no_values(ready, cloud, monkeypatch, capsys, caplog, rule, relative, template, where):
+    home, provider, privacy = ready
+    target = second(home, monkeypatch) if where == "second" else home
+    secret = "unprintable-synthetic-canary"
+    path = target / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = "a" if relative == ".env" else "w"
+    with path.open(mode) as stream:
+        stream.write("\n" + template.replace("VALUE", secret))
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("prompt"))
+    assert rule in privacy.check(home).failed
+    provider.post_setup(home, {})
+    denied(provider, cloud)
+    with pytest.raises(ValueError, match="^cairn_agent_not_private$") as error:
+        provider.initialize("conversation", hermes_home=home, **CONTEXT)
+    captured = capsys.readouterr()
+    assert f"- {rule}:" in captured.out and "Nothing saved." in captured.out
+    assert secret not in captured.out + captured.err + caplog.text + str(error.value)
+    assert secret not in repr(error.value.inspection.failed) + repr([vars(record) for record in caplog.records])
+    assert not cloud.requests
+
+
+def test_single_use(ready, cloud):
+    home, provider, privacy = ready
+    operation = privacy.Operation(home, provider._hosted._config, provider._hosted, caller={"caller_gsk": KEY})
+    with operation.permit() as token:
+        assert privacy.consume(token) is operation
+        with pytest.raises(ValueError, match="^cairn_agent_not_private$"):
+            privacy.consume(token)
+    assert not cloud.requests
+
+
+@pytest.mark.parametrize("name,content,rule", [
+    (".env", "HERMES_CONFIG_BACKEND=remote", "M1"),
+    (".env", "WEIXIN_TOKEN=enabled", "M3"),
+    (".env", "HERMES_ENABLE_PROJECT_PLUGINS=0", "M4"),
+    (".env", "MSGRAPH_WEBHOOK_PORT=0", "M6"),
+    ("config.yaml", "gateway: {unexpected: {}}", "M2"),
+    ("config.yaml", "plugins: {enabled: [extra]}", "M4"),
+    ("config.yaml", "dashboard: {public_url: public}", "M6"),
+    ("config.yaml", "[", "M2"),
+])
+def test_managed_files(ready, cloud, monkeypatch, name, content, rule):
+    home, provider, privacy = ready
+    directory = home / "managed"
+    directory.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(directory))
+    (directory / name).write_text(content)
+    assert rule in privacy.check(home).failed
+    denied(provider, cloud)
+
+
+def test_backend_reader_error(ready, cloud, monkeypatch, capsys, caplog):
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    home, provider, _ = ready
+    secret = "synthetic-backend-canary"
+
+    def broken(path):
+        raise ConfigBackendUnavailable(secret)
+
+    monkeypatch.setattr(config, "read_user_config_raw", broken)
+    provider.post_setup(home, {})
+    denied(provider, cloud)
+    captured = capsys.readouterr()
+    assert "- M1:" in captured.out
+    assert secret not in captured.out + captured.err + caplog.text
+
+
+@pytest.mark.parametrize("where", ["process", "scope"])
+@pytest.mark.parametrize("key", ["HERMES_CONFIG_BACKEND", "TELEGRAM_BOT_TOKEN",
+                                 "HERMES_ENABLE_PROJECT_PLUGINS", "API_SERVER_KEY"])
+def test_env_redaction(ready, cloud, monkeypatch, capsys, caplog, where, key):
+    home, provider, privacy = ready
+    secret = "synthetic-environment-canary"
+    source(home, monkeypatch, where, {key: secret})
+    provider.post_setup(home, {})
+    denied(provider, cloud)
+    with pytest.raises(privacy.Refused) as error:
+        privacy.setup_operation(home)
+    captured = capsys.readouterr()
+    assert key in captured.out
+    assert secret not in captured.out + captured.err + str(error.value) + caplog.text
+    assert secret not in repr(error.value.inspection.failed) + repr([vars(record) for record in caplog.records])
+
+
+def test_scoped_registry(ready, cloud, monkeypatch):
+    from hermes_constants import get_hermes_home
+    home, provider, _ = ready
+    other = second(home, monkeypatch)
+
+    def names():
+        return {"extra"} if get_hermes_home() == other else {"telegram"}
+
+    monkeypatch.setattr("gateway.platform_registry.platform_registry.registered_names", names)
+    denied(provider, cloud)
+    assert get_hermes_home() == home
+
+
+@pytest.mark.parametrize("where", ["file", "second"])
+def test_unreadable_plugin_directory(ready, cloud, monkeypatch, where):
+    home, provider, _ = ready
+    target = second(home, monkeypatch) if where == "second" else home
+    plugin = target / "plugins" / "unknown"
+    plugin.mkdir(parents=True)
+    plugin.chmod(0)
+    try:
+        denied(provider, cloud)
+    finally:
+        plugin.chmod(0o700)
+
+
+CONNECTOR = "hermes-mobile-app-connector"
+REMOVE = "  Remove it with: hermes plugins remove "
+MOBILE_NOTICE = (
+    "Hermes installs hermes-mobile-app-connector by default. This version of the Cairn plugin "
+    "cannot be used together with the Hermes mobile app. Disabling the connector is not enough; "
+    "it has to be removed."
+)
+
+
+def plugin_refusal(home, provider, cloud, capsys):
+    files = [home / name for name in ("config.yaml", ".env", "cairn.json")]
+
+    def snapshot():
+        return {path: path.read_bytes() for path in files if path.exists()}
+
+    before = snapshot()
+    capsys.readouterr()
+    provider.post_setup(home, {})
+    captured = capsys.readouterr()
+    assert captured.out.endswith("Nothing saved.\n")
+    assert snapshot() == before and not cloud.requests
+    lines = captured.out.splitlines()
+    m4, = [i for i, line in enumerate(lines) if line.startswith("- M4:")]
+    return lines[m4], lines[m4 + 1:], captured.out + captured.err
+
+
+def test_connector_setup_and_removal(install, cloud, monkeypatch, capsys, caplog):
+    home, provider, _, hosted = install(configured=False)
+    directory = home / "plugins" / CONNECTOR
+    directory.mkdir()
+    marker = "synthetic-connector-private-value"
+    manifest = directory / "plugin.yaml"
+    manifest.write_text(f"name: {CONNECTOR}\nkind: platform\ndescription: {marker}\n")
+    extra = directory / "settings.txt"
+    extra.write_text(marker)
+    config_path = home / "config.yaml"
+    config_path.write_text(f"plugins: {{enabled: [cairn, {CONNECTOR}]}}")
+    rule, following, output = plugin_refusal(home, provider, cloud, capsys)
+    assert f"plugins/{CONNECTOR}" in rule and "plugins.enabled" in rule
+    assert following[:2] == [REMOVE + CONNECTOR, MOBILE_NOTICE]
+    assert output.count(MOBILE_NOTICE) == 1
+    assert marker not in output + caplog.text
+
+    manifest.unlink()
+    extra.unlink()
+    directory.rmdir()
+    config_path.write_text("plugins: {enabled: [cairn]}")
+    answers = iter(["hosted", cloud.endpoint])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    monkeypatch.setattr(hosted.getpass, "getpass", lambda *_: "synthetic-memory-token")
+    provider.post_setup(home, {})
+    output = capsys.readouterr().out
+    assert "hermes plugins remove" not in output and CONNECTOR not in output
+    assert json.loads((home / "cairn.json").read_text()) == {"mode": "hosted", "api_endpoint": cloud.endpoint}
+
+
+def test_connector_config_only(ready, cloud, capsys):
+    home, provider, _ = ready
+    (home / "config.yaml").write_text(f"plugins: {{enabled: [cairn, {CONNECTOR}]}}")
+    rule, _, output = plugin_refusal(home, provider, cloud, capsys)
+    assert "plugins.enabled" in rule
+    assert "hermes plugins remove" not in output and CONNECTOR not in output
+
+
+@pytest.mark.parametrize("name", ["bad name", "bad\x1bname", "-option", "x" * 65, "name\n"])
+def test_unsafe_plugin_name(ready, cloud, capsys, name):
+    home, provider, _ = ready
+    (home / "plugins" / name).mkdir()
+    rule, _, output = plugin_refusal(home, provider, cloud, capsys)
+    assert "plugins/" in rule and "hermes plugins remove" not in output
+    assert output.count("plugins/" + name) == 1
+    assert name not in output.replace("plugins/" + name, "")
+
+
+def test_many_plugin_folders(ready, cloud, capsys):
+    home, provider, _ = ready
+    names = [f"Plugin_{i}.test-1" for i in range(7)]
+    for name in names:
+        (home / "plugins" / name).mkdir()
+    _, following, output = plugin_refusal(home, provider, cloud, capsys)
+    assert following[:5] == [REMOVE + name for name in names[:5]]
+    assert following[5] == "  …and other plugin folders."
+    assert output.count(REMOVE) == 5
+
+
+def test_connector_in_two_homes(ready, cloud, monkeypatch, capsys):
+    home, provider, _ = ready
+    for root in (home, second(home, monkeypatch)):
+        (root / "plugins" / CONNECTOR).mkdir(parents=True)
+    rule, following, output = plugin_refusal(home, provider, cloud, capsys)
+    assert rule.count("plugins/" + CONNECTOR) == 2
+    assert following[0] == REMOVE + CONNECTOR + " (in each home listed above)"
+    assert output.count(REMOVE) == output.count(MOBILE_NOTICE) == 1
+
+
+def test_default_mobile_connector(ready, cloud, capsys):
+    home, provider, privacy = ready
+    directory = home / "plugins" / "hermes-mobile-app-connector"
+    directory.mkdir()
+    (directory / "plugin.yaml").write_text("name: hermes-mobile-app-connector\nkind: platform")
+    (home / "config.yaml").write_text("plugins: {disabled: [hermes-mobile-app-connector]}")
+    assert "M4" in privacy.check(home).failed
+    rule, following, _ = plugin_refusal(home, provider, cloud, capsys)
+    assert "plugins.enabled" not in rule and following[0] == REMOVE + CONNECTOR
+    denied(provider, cloud)
+
+
+def test_stale_state_instructions(ready, cloud, capsys):
+    home, provider, _ = ready
+    (home / "gateway_state.json").write_text('{"platforms":{"retired":{"state":"stopped"}}}')
+    provider.post_setup(home, {})
+    output = capsys.readouterr().out
+    assert "- M7:" in output and "Stop the gateway and remove stale entries from gateway_state.json" in output
+    denied(provider, cloud)
+
+
+@pytest.mark.parametrize("automatic,expected", [(True, 7), (False, 4)])
+def test_installation_check_count(ready, cloud, monkeypatch, automatic, expected):
+    home, provider, privacy = ready
+    checks = []
+    check = privacy.check
+
+    def count(path):
+        checks.append(path)
+        return check(path)
+
+    monkeypatch.setattr(privacy, "check", count)
+    if automatic:
+        assert "Synthetic note" in provider.prefetch("note", session_id="conversation")
+        assert len(cloud.requests) == 3
+    else:
+        assert call(provider, caller_gsk=KEY)["ok"]
+        assert len(cloud.requests) == 1
+    assert len(checks) == expected
+    assert all(path == home for path in checks)
+
+
+@pytest.mark.parametrize("automatic", [True, False])
+def test_platform_after_permit(ready, cloud, monkeypatch, automatic):
+    home, provider, privacy = ready
+    consume = privacy.consume
+    consumed = []
+
+    def change(token):
+        operation = consume(token)
+        consumed.append(token)
+        (home / ".env").write_text("HASS_TOKEN=test")
+        return operation
+
+    monkeypatch.setattr(privacy, "consume", change)
+    if automatic:
+        assert provider.prefetch("note", session_id="conversation") == ""
+        assert provider.recall_status() is None
+    else:
+        assert call(provider, caller_gsk=KEY) == {"ok": False, "error": {"code": PRIVATE, "retryable": False}}
+    assert len(consumed) == 1
+    assert not cloud.requests
+
+
+def test_platform_during_response(ready, cloud, monkeypatch):
+    import httpx
+
+    home, provider, _ = ready
+    read = httpx.Response.aiter_bytes
+    hosted = importlib.import_module(provider._hosted.__class__.__module__)
+    buffered = []
+
+    async def change(response):
+        async for chunk in read(response):
+            yield chunk
+        (home / ".env").write_text("HASS_TOKEN=test")
+
+    monkeypatch.setattr(httpx.Response, "aiter_bytes", change)
+    monkeypatch.setattr(hosted, "BufferedResponse", lambda *args: buffered.append(True))
+    assert call(provider, caller_gsk=KEY) == {"ok": False, "error": {"code": PRIVATE, "retryable": False}}
+    assert len(cloud.requests) == 1
+    assert not buffered
+
+
+def test_platform_before_late_injection(ready, cloud, monkeypatch):
+    home, provider, _ = ready
+    hosted = provider._hosted
+    observe = hosted._observe_pause
+    hosted._late["conversation"] = ("Synthetic note", 1)
+    hosted._inflight["conversation"] = {}
+
+    def change(*args, **kwargs):
+        state = observe(*args, **kwargs)
+        (home / ".env").write_text("HASS_TOKEN=test")
+        return state
+
+    monkeypatch.setattr(hosted, "_observe_pause", change)
+    assert provider.prefetch("note", session_id="conversation") == ""
+    assert provider.recall_status() is None
+    assert not hosted._late
+    assert len(cloud.requests) == 1

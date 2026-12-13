@@ -25,6 +25,8 @@ from hermes_cli import memory_setup
 @pytest.fixture
 def provider_factory(tmp_path, monkeypatch, request):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("hermes_constants.account_default_hermes_home", lambda: tmp_path / ".hermes")
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda *, all_profiles: [])
     managers = []
 
     def make(name, enabled=True, initialize=True, source_context=False, recovery=False):

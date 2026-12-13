@@ -18,14 +18,15 @@ CONTEXT = dict(platform="cli", agent_context="primary", gateway_session_key=KEY)
 @pytest.fixture
 def local(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("hermes_constants.account_default_hermes_home", lambda: tmp_path / ".hermes")
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda *, all_profiles: [])
     home = tmp_path / "home"
     shutil.copytree(Path(__file__).parents[1] / "cairn", home / "plugins" / "cairn")
     monkeypatch.setenv("HERMES_HOME", str(home))
     (home / "config.yaml").write_text("memory: {provider: cairn}")
     provider = load_memory_provider("cairn")
     module = importlib.import_module(provider.__class__.__module__)
-    provider.save_config({"node_path": sys.executable, "executable_path": __file__,
-                          "owner_ids": {"telegram": ["me"]}}, home)
+    provider.save_config({"node_path": sys.executable, "executable_path": __file__}, home)
     calls = []
 
     class Bridge:
@@ -71,7 +72,7 @@ def denied(local, code="cairn_agent_not_private"):
 @pytest.mark.parametrize("where", ["file", "second", "scope", "process"])
 @pytest.mark.parametrize("values", [
     {"RAFT_PROFILE": "test"}, {"TELEGRAM_BOT_TOKEN": "test", "TELEGRAM_ALLOWED_USERS": "other"},
-    {"GATEWAY_ALLOW_ALL_USERS": "yes"}, {"DISCORD_ALLOW_BOTS": "yes"}, {"A2A_PORT": "9900"},
+    {"GATEWAY_ALLOW_ALL_USERS": "yes"}, {"HERMES_ENABLE_PROJECT_PLUGINS": "0"}, {"HERMES_CONFIG_BACKEND": "remote"}, {"A2A_PORT": "9900"},
 ])
 def test_local_sources(initialized, monkeypatch, where, values):
     home, provider, calls, _ = initialized
@@ -158,7 +159,7 @@ def test_local_after_response(initialized, monkeypatch):
 
     def change(*args, **kwargs):
         answer = original(*args, **kwargs)
-        (home / ".env").write_text("DISCORD_ALLOWED_ROLES=other")
+        (home / ".env").write_text("HASS_TOKEN=other")
         return answer
 
     monkeypatch.setattr(bridge, "communicate", change)
@@ -179,22 +180,22 @@ def test_local_setup(local, monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", lambda prompt: prompts.append(prompt) or "me")
     monkeypatch.setattr("getpass.getpass", lambda *_: pytest.fail("asked for secret"))
     provider.post_setup(home, {})
-    assert prompts == ["Your own telegram account ID (comma-separated if several): "]
+    assert prompts == []
     assert {p: (home / p).read_bytes() for p in original} == original
     output = capsys.readouterr().out
     assert "stranger" not in output and "Nothing saved." in output
     assert not calls
 
-    path.write_text("TELEGRAM_BOT_TOKEN=test\nTELEGRAM_ALLOWED_USERS=me\n")
-    answers = iter(["Me,123", "local", "", "", "", "", ""])
+    path.write_text("")
+    answers = iter(["local", "", "", "", "", ""])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
     monkeypatch.setattr("getpass.getpass", lambda *_: "")
     provider.post_setup(home, {})
-    assert json.loads((home / "cairn.json").read_text())["owner_ids"] == {"telegram": ["Me", "123"]}
+    assert json.loads((home / "cairn.json").read_text())["node_path"] == sys.executable
     assert not calls
 
 
-def test_local_h2_recovery(initialized, monkeypatch):
+def test_local_recovery(initialized, monkeypatch):
     home, provider, calls, _ = initialized
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test")
     monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "me,other")
@@ -203,6 +204,7 @@ def test_local_h2_recovery(initialized, monkeypatch):
     denied(initialized)
     monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "me")
     denied(initialized)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN")
     provider.initialize("one", hermes_home=home, **CONTEXT)
     assert tool(provider, caller_gsk=KEY)["value"] == "private"
     assert calls == ["started"]
@@ -211,17 +213,11 @@ def test_local_h2_recovery(initialized, monkeypatch):
 def test_local_grants(initialized, monkeypatch):
     home, provider, calls, _ = initialized
     privacy = importlib.import_module(provider.__class__.__module__).privacy
-    for keys in (privacy.OTHER | privacy.ENTRANCES).values():
+    for keys in privacy.PLATFORMS.values():
         for key in keys:
             with monkeypatch.context() as patch:
                 patch.setenv(key, "test")
                 denied(initialized)
-    for key in (*privacy.GROUP, *(p.upper() + "_ALLOW_ALL_USERS" for p in privacy.ALLOW_ALL),
-                "DISCORD_ALLOW_BOTS", "SLACK_ALLOW_BOTS", "MATTERMOST_ALLOW_BOTS", "TELEGRAM_ALLOW_BOTS",
-                "WHATSAPP_DM_POLICY", "WHATSAPP_GROUP_POLICY", "WHATSAPP_CLOUD_DM_POLICY", "WHATSAPP_CLOUD_GROUP_POLICY"):
-        with monkeypatch.context() as patch:
-            patch.setenv(key, "open")
-            denied(initialized)
     for document in ({"webapp": {"enabled": True}}, {"gateway": {"profile_routes": ["route"]}},
                      {"bot_peers": {"peer": {}}}, {"gateway": {"relay_url": "relay"}},
                      {"platforms": {"unknown": {}}}, {"platforms": {"telegram": {"extra": {"allow_from": "*"}}}},
@@ -229,5 +225,75 @@ def test_local_grants(initialized, monkeypatch):
         (home / "config.yaml").write_text(json.dumps(document))
         denied(initialized)
     (home / "config.yaml").write_text("platforms: {telegram: {extra: {allow_from: [ME]}}}")
+    denied(initialized)
+
+
+def test_local_tui_rewind(initialized):
+    _, provider, _, _ = initialized
+    provider.on_session_switch(KEY, parent_session_id="", reset=False, rewound=True)
+    denied(initialized, "cairn_not_initialized")
+
+
+@pytest.mark.parametrize("relative,content", [
+    (".env", "HERMES_CONFIG_BACKEND=CANARY"),
+    ("config.yaml", "gateway: {unknown: {token: CANARY}}"),
+    (".env", "FEISHU_APP_ID=CANARY"),
+    ("config.yaml", "plugins: {enabled: [CANARY]}"),
+    ("pairing/telegram-approved.json", '{"CANARY":{}}'),
+    (".env", "API_SERVER_KEY=CANARY"),
+    ("gateway_state.json", '{"platforms":{"telegram":{"message":"CANARY"}}}'),
+])
+def test_other_home_blocks_bridge(initialized, relative, content, capsys, caplog):
+    home, provider, calls, _ = initialized
+    target = home / "profiles" / "secondary" / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    secret = "synthetic-local-canary"
+    target.write_text(content.replace("CANARY", secret))
+    denied(initialized)
+    with pytest.raises(ValueError, match="^cairn_agent_not_private$") as error:
+        provider.initialize("one", hermes_home=home, **CONTEXT)
+    captured = capsys.readouterr()
+    assert secret not in str(error.value) + captured.out + captured.err + caplog.text
+    assert not calls
+
+
+def test_local_installation_check_count(initialized, monkeypatch):
+    _, provider, calls, bridge = initialized
+    privacy = importlib.import_module(provider.__class__.__module__).privacy
+    check = privacy.check
+    communicate = bridge.communicate
+
+    def count(path):
+        calls.append("check")
+        return check(path)
+
+    def send(*args, **kwargs):
+        calls.append("send")
+        return communicate(*args, **kwargs)
+
+    monkeypatch.setattr(privacy, "check", count)
+    monkeypatch.setattr(bridge, "communicate", send)
     assert tool(provider, caller_gsk=KEY)["value"] == "private"
-    assert calls == ["started"]
+    assert calls == ["check", "check", "started", "check", "send", "check"]
+    calls.clear()
+    assert provider.prefetch("note", session_id="one") == ""
+    assert not calls
+
+
+@pytest.mark.parametrize("after_start", [False, True])
+def test_local_platform_before_send(initialized, monkeypatch, after_start):
+    home, provider, calls, bridge = initialized
+    privacy = importlib.import_module(provider.__class__.__module__).privacy
+    target, name = (bridge, "__init__") if after_start else (privacy, "consume")
+    original = getattr(target, name)
+
+    def change(*args, **kwargs):
+        result = original(*args, **kwargs)
+        (home / ".env").write_text("HASS_TOKEN=test")
+        return result
+
+    monkeypatch.setattr(target, name, change)
+    monkeypatch.setattr(bridge, "communicate", lambda *a, **kw: pytest.fail("sent request"))
+    assert tool(provider, caller_gsk=KEY) == {"ok": False, "error": {"code": "cairn_agent_not_private", "retryable": False}}
+    assert calls == (["started"] if after_start else [])
+    assert provider._process is None

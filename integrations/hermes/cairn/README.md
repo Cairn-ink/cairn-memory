@@ -2,7 +2,9 @@
 
 ## Hosted mode (v0)
 
-Requires Hermes 1.0.0 or later in both modes.
+Both modes require Hermes 1.0.0 or later. **This version supports only
+installations with no messaging platform and no other way in.** Use the
+local CLI, TUI or desktop app on your own OS account.
 Hosted mode uses Hermes's core `httpx` dependency; no MCP SDK or Node is needed.
 
 Install the plugin:
@@ -21,7 +23,7 @@ choose **Revoke** and confirm. Once revoked, the token no longer authorizes new 
 Revoking does not remove Cairn notes that are already in the agent's session history.
 
 Alternatively, copy this directory into the profile's `plugins/cairn/`, then run
-setup. Choose `cairn`, enter your own account IDs if prompted, then choose
+setup. Choose `cairn`, then choose
 `hosted` (the default). Use `https://cairn.ink` or
 your server's HTTPS origin, with no path, query, userinfo or fragment.
 
@@ -89,26 +91,42 @@ Error codes from the memory tools, and what to do:
 
 ## Keep every profile private
 
-Only the operator's primary local CLI session can use Cairn. Messaging sessions,
-subagents, cron jobs and temporary agents cannot use it. Setup refuses to
-continue and tools and automatic recall turn off while anyone else can reach
-the agent through **any Hermes profile under your OS account**, including
-parked profiles.
+Even a platform restricted to you blocks Cairn. Setup checks before asking
+questions. Cairn checks again when a session starts and before and after
+each request. Only your primary local session can use tools or automatic
+recall. Subagents, scheduled jobs and messaging sessions cannot.
 
-For each enabled messaging platform, setup asks for your own account IDs.
-Enter only yours, separated by commas. Cairn saves them in `owner_ids` in
-that profile's `cairn.json`. Each enabled platform needs a nonempty allowlist.
-Every account on platform or gateway lists and in pairing approvals must be
-yours. Remove wildcard, group, role, bot and allow-all access. Disable open
-WhatsApp policies, unsupported platforms, API servers, webhooks, relay, A2A,
-profile routes, bot peers and the web app. Enabled external secret sources
-can supply additional access settings and also block setup.
+Cairn checks the current and native Hermes homes, their profiles (even
+parked ones), homes named by gateway services, running gateways and the
+host gateway record. It looks for
 
-If you see `cairn_agent_not_private`, check the settings and pairing approvals
-in every profile, including environment overrides. Repair unreadable files,
-remove other access and run `hermes memory setup` again to confirm your IDs.
-Start a new local session after setup. If anyone else had access, revoke the
-old token before setting up a new one.
+- A configuration backend other than local files, platform sections,
+  unknown gateway keys and legacy gateway configuration.
+- Platform credentials or switches in profile files, managed settings,
+  environment variables and the active secret scope, including Photon
+  credentials and enabled external secret sources.
+- Extra installed or enabled plugins, project plugins and Python plugins.
+- Pairing approvals, recorded platforms (even stale ones) and unexpected
+  platform registrations visible in the current process.
+- API servers, webhooks and subscriptions, relays, A2A, profile routes,
+  bot peers, room links, remote TUI connections, allow-all settings,
+  the web app and public dashboard URLs.
+
+Hermes installs `hermes-mobile-app-connector` by default. If you use the
+Hermes mobile app, you cannot use this version of the Cairn plugin.
+Even if you have never paired a phone, the connector counts as a platform.
+To use Cairn, run `hermes plugins remove hermes-mobile-app-connector`.
+Hermes does not reinstall it after you remove it. Only Cairn is recognized
+among plugins installed in your profiles. Disabling another plugin leaves
+its directory on disk and still blocks setup.
+
+If you see `cairn_agent_not_private`, stop using the agent with Cairn.
+If someone else could reach it, revoke your token at **cairn.ink → Settings
+→ Tokens**. Run `hermes memory setup` to see which settings to fix.
+Disconnect platforms and remove their settings, credentials, extra plugins
+and pairing approvals across all profiles. Repair unreadable files. Stop
+the gateway before clearing stale platform entries in `gateway_state.json`.
+Run setup again and start a new local session.
 
 ### What the checks cannot do
 
@@ -117,9 +135,17 @@ old token before setting up a new one.
 - Cairn notes already returned to the agent remain in session history and
   state files. People added later can read them. Neither the checks nor
   revoking the token removes those copies.
-- Cairn cannot verify that the IDs you enter belong to you, see a dashboard
-  or API started as a separate process, or tell your CLI session from one
-  another program starts under your OS account.
+- Cairn cannot distinguish you from another program running a local session
+  under your OS account. Keep the account and gateway tokens private.
+- Another custom `HERMES_HOME` with no running gateway or service definition
+  may go undetected. Settings confined to a service's environment or an
+  alternate gateway configuration file are invisible to these checks.
+- A separately started dashboard or API process can go undetected. **Do
+  not expose the dashboard.** An isolated plugin process also cannot see
+  registrations made only inside another process.
+- A web page, file or other content the model reads in your session can
+  instruct it to call Cairn tools. Review what you ask the agent to read.
+- The model provider sees what goes to the model, including recalled notes.
 
 Setup also offers `local` and retains the local schema prompts and optional
 secret handling. With this version, local `cairn.json` is validated before

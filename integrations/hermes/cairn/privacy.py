@@ -1,16 +1,20 @@
 """Read-only installation and session checks for Cairn."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping
 from contextlib import contextmanager
+from importlib import metadata
+from ipaddress import ip_address
 import io
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import threading
 
 # Hermes 1.0.0 gateway_env declarations and plugin env_enablement functions.
-KNOWN = {
+BUNDLED = {
+    "a2a": ("A2A_PORT",),
     "telegram": ("TELEGRAM_BOT_TOKEN",),
     "discord": ("DISCORD_BOT_TOKEN",),
     "slack": ("SLACK_BOT_TOKEN",),
@@ -22,8 +26,6 @@ KNOWN = {
     "email": ("EMAIL_ADDRESS", "EMAIL_PASSWORD", "EMAIL_IMAP_HOST", "EMAIL_SMTP_HOST"),
     "sms": ("TWILIO_ACCOUNT_SID",),
     "bluebubbles": ("BLUEBUBBLES_SERVER_URL", "BLUEBUBBLES_PASSWORD"),
-}
-OTHER = {
     "buzz": ("BUZZ_RELAY_URL", "BUZZ_PRIVATE_KEY"),
     "google_chat": ("GOOGLE_CHAT_PROJECT_ID", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CHAT_SUBSCRIPTION_NAME",
                     "GOOGLE_CHAT_SUBSCRIPTION", "GOOGLE_CHAT_HTTP_EVENTS_URL", "GOOGLE_CHAT_SERVICE_ACCOUNT_JSON"),
@@ -40,31 +42,39 @@ ENTRANCES = {
     "webhook": ("WEBHOOK_ENABLED",),
     "msgraph_webhook": ("MSGRAPH_WEBHOOK_ENABLED",),
     "relay": ("GATEWAY_RELAY_URL",),
-    "a2a": ("A2A_PORT",),
 }
-PLATFORMS = KNOWN | OTHER | ENTRANCES
-ALLOW_ALL = (KNOWN.keys() | OTHER.keys() | {"a2a", "gateway"}) - {"raft"}
-GROUP = ("TELEGRAM_GROUP_ALLOWED_USERS", "TELEGRAM_GROUP_ALLOWED_CHATS", "SIGNAL_GROUP_ALLOWED_USERS",
-         "DISCORD_ALLOWED_ROLES", "WHATSAPP_GROUP_ALLOWED_USERS", "WHATSAPP_GROUP_ALLOW_FROM",
-         "WHATSAPP_CLOUD_GROUP_ALLOW_FROM")
+MOVED = {
+    "homeassistant": ("HASS_TOKEN",),
+    "yuanbao": ("YUANBAO_APP_ID", "YUANBAO_APP_SECRET"),
+    "dingtalk": ("DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET"),
+    "wecom": ("WECOM_BOT_ID", "WECOM_SECRET"),
+    "wecom_callback": ("WECOM_CALLBACK_CORP_ID", "WECOM_CALLBACK_CORP_SECRET"),
+    "weixin": ("WEIXIN_ACCOUNT_ID", "WEIXIN_TOKEN"),
+    "qqbot": ("QQ_APP_ID", "QQ_CLIENT_SECRET"),
+    "feishu": ("FEISHU_APP_ID", "FEISHU_APP_SECRET"),
+}
+PLATFORMS = BUNDLED | MOVED | ENTRANCES
+ENABLE = {key for keys in (BUNDLED | MOVED).values() for key in keys}
+ACCESS = {key for keys in ENTRANCES.values() for key in keys} | {
+    "HERMES_ROOM_LINK_URL", "HERMES_TUI_GATEWAY_URL", "A2A_PORT",
+}
+FLAGS = {"WHATSAPP_ENABLED", "API_SERVER_ENABLED", "WEBHOOK_ENABLED", "MSGRAPH_WEBHOOK_ENABLED"}
 OFF = {"", "0", "false", "no", "off"}
-POLICIES = {"pairing", "allowlist", "disabled"}
 
-
-def _accepted_flag(key, value, accepted):
-    allowed_types = (str,) if key.isupper() else (str, bool, int)
-    return type(value) in allowed_types and str(value).strip().lower() in accepted
-
-
-def owner_ids(config):
-    ids = config.get("owner_ids", {})
-    if not isinstance(ids, dict) or any(
-        not isinstance(p, str) or not p.strip() or not isinstance(items, list) or not items
-        or any(not isinstance(item, str) or not item.strip() for item in items)
-        for p, items in ids.items()
-    ):
-        raise ValueError("cairn_invalid_configuration")
-    return {p: {item.strip().casefold() for item in items} for p, items in ids.items()}
+# Hermes 1.0 gateway defaults and the gateway loader's top-level bridge.
+GATEWAY_KEYS = frozenset("""
+    unmanaged_idle_exit_seconds signal_interrupt_grace_timeout service_install_choice
+    delivery_ledger platform_connect_timeout loop_watchdog loop_watchdog_probe_interval_s
+    loop_watchdog_probe_timeout_s loop_watchdog_max_strikes sessiondb_loop_guard
+    allow_all_users bot_loop_guard startup_watchdog startup_watchdog_timeout_seconds
+    write_sessions_json multiplex_profiles auto_multiplex_migration profile_routes
+    scale_to_zero restart_loop_guard respawn_storm message_timestamps max_inbound_media_bytes
+    trust_env strict media_delivery_allow_dirs trust_recent_files trust_recent_files_seconds
+    quick_commands stt stt_echo_transcripts group_sessions_per_user thread_sessions_per_user
+    room_link_url max_concurrent_sessions systemd_watchdog_seconds streaming reset_triggers
+    always_log_local filter_silence_narration session_store_max_age_days unauthorized_dm_behavior
+    unauthorized_dm_decline_message platforms standalone bot_peers relay_url
+""".split())
 
 
 def _mapping(value):
@@ -89,19 +99,6 @@ def _object(path):
     return _mapping(json.loads(path.read_text(encoding="utf-8")))
 
 
-def _allow_set(value):
-    if isinstance(value, str):
-        if value.strip().startswith("["):
-            value = json.loads(value)
-        else:
-            value = value.split(",")
-    if type(value) is int:
-        value = [value]
-    if not isinstance(value, list) or any(type(v) not in (str, int) or "${" in str(v) for v in value):
-        raise ValueError
-    return {str(v).strip().casefold() for v in value if str(v).strip()}
-
-
 def _dotenv(path):
     from agent.secret_scope import load_env_file
     from dotenv.parser import parse_stream
@@ -118,7 +115,8 @@ def _dotenv(path):
     if any(b.error or (b.key and b.value is None) for b in bindings):
         raise ValueError
     parsed = load_env_file(path, for_overwrite_check=True)
-    if parsed != {b.key: b.value for b in bindings if b.key}:
+    values = {b.key: b.value for b in bindings if b.key}
+    if parsed != values or len(values) != sum(b.key is not None for b in bindings):
         raise ValueError
     return parsed
 
@@ -136,262 +134,392 @@ def _raw(path):
     return result
 
 
+def _children(directory):
+    try:
+        directory.lstat()
+    except FileNotFoundError:
+        return ()
+    mode = directory.stat().st_mode
+    if not stat.S_ISDIR(mode) or not mode & 0o444 or not mode & 0o111:
+        raise ValueError
+    return sorted(directory.iterdir())
+
+
+def _services(account):
+    from hermes_cli.gateway_service_owner import service_definition_homes
+    from hermes_platform.resolver import known_dirs
+
+    patterns = (*known_dirs.gateway_service_definition_globs(),
+                *known_dirs.system_gateway_service_definition_globs())
+    for pattern in patterns:
+        if pattern.startswith("$XDG_CONFIG_HOME/") and not os.getenv("XDG_CONFIG_HOME"):
+            continue  # ~/.config is the other user glob.
+        paths = {Path(os.path.expandvars(pattern)).expanduser()}
+        if pattern.startswith("~/"):
+            paths.add(account / pattern[2:])
+        for glob in paths:
+            if not glob.is_absolute():
+                raise ValueError
+            for path in _children(glob.parent):
+                if not path.match(glob.name):
+                    continue
+                if not _file(path):
+                    raise ValueError
+                names = service_definition_homes(path.read_text(encoding="utf-8-sig"))
+                if not isinstance(names, list) or not names:
+                    raise ValueError
+                for name in names:
+                    yield Path(name.strip().strip('"'))
+
+
+def _gateway_homes():
+    import psutil
+    from hermes_cli.gateway import find_gateway_pids
+
+    pids = find_gateway_pids(all_profiles=True)
+    if not isinstance(pids, list):
+        raise ValueError
+    for pid in pids:
+        if type(pid) is not int or pid <= 0:
+            raise ValueError
+        process = psutil.Process(pid)
+        if hasattr(os, "getuid") and process.uids().real != os.getuid():
+            continue
+        yield Path(process.environ()["HERMES_HOME"])
+
+
+def _homes(current):
+    from gateway import host_rendezvous, host_topology
+    from hermes_cli.profiles import profiles_to_serve
+    from hermes_constants import account_default_hermes_home, get_default_hermes_root
+
+    homes = {}
+
+    def add(path, label):
+        if not isinstance(path, Path) or not path.is_absolute():
+            raise ValueError
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            mode = path.stat().st_mode
+            if not stat.S_ISDIR(mode) or not mode & 0o444 or not mode & 0o111:
+                raise ValueError
+        homes.setdefault(path.resolve(), label)
+
+    add(get_default_hermes_root(), "default")
+    add(current, "current")
+    native = account_default_hermes_home()
+    add(native, "native")
+    for i, path in enumerate(_services(native.parent), 1):
+        add(path, f"service {i}")
+    for i, path in enumerate(_gateway_homes(), 1):
+        add(path, f"gateway {i}")
+    topology = host_topology.host_gateway_topology()
+    if topology is not None and topology.home is not None:
+        add(topology.home, "host gateway")
+    # Topology deliberately ignores stale and other-tenant records.
+    record = host_rendezvous.record_path(host_rendezvous.ROLE_GATEWAY)
+    if _file(record):
+        add(Path(_object(record)["home"]), "host record")
+    for root, label in list(homes.items()):
+        for entry in _children(root / "profiles"):
+            if stat.S_ISDIR(entry.stat().st_mode):
+                add(entry, f"{label}/{entry.name}")
+    profiles = profiles_to_serve(True, include_standalone=True, include_parked=True, include_run_elsewhere=True)
+    if not isinstance(profiles, list) or not profiles:
+        raise ValueError
+    for pair in profiles:
+        if not isinstance(pair, tuple) or len(pair) != 2 or not isinstance(pair[0], str) or not pair[0].strip():
+            raise ValueError
+        add(pair[1], pair[0])
+    return homes
+
+
+ACTIONS = {
+    "M1": "Use the local file backend and repair unreadable settings",
+    "M2": "Remove platform blocks and unknown gateway keys or repair configuration",
+    "M3": "Remove platform credentials and enable settings or repair unreadable files",
+    "M4": "Remove other plugins and project discovery or repair the Cairn manifest",
+    "M5": "Remove pairing approvals or repair pairing files",
+    "M6": "Disable other access and remove routes, public URLs and subscriptions",
+    "M7": "Stop the gateway and remove stale entries from gateway_state.json or remove unknown platforms",
+}
+
+
+def _plugin_removal_help(failures):
+    folders = Counter()
+    for settings in failures.values():
+        for setting in settings:
+            if not setting.startswith("plugins/"):
+                continue
+            name = setting.removeprefix("plugins/")
+            if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
+                folders[name] += 1
+    for name in sorted(folders)[:5]:
+        suffix = " (in each home listed above)" if folders[name] > 1 else ""
+        print(f"  Remove it with: hermes plugins remove {name}{suffix}")
+    if len(folders) > 5:
+        print("  …and other plugin folders.")
+    if "hermes-mobile-app-connector" in folders:
+        print("Hermes installs hermes-mobile-app-connector by default. This version of the Cairn plugin "
+              "cannot be used together with the Hermes mobile app. Disabling the connector is not enough; "
+              "it has to be removed.")
+
+
 class Inspection:
     def __init__(self):
-        self.failed = defaultdict(set)
-        self.enabled = set()
+        self.failed = defaultdict(lambda: defaultdict(set))
 
-    def fail(self, rule, profile, setting):
-        self.failed[rule].add(f"{profile} ({setting})")
+    def fail(self, rule, label, setting):
+        self.failed[rule][label].add(setting)
 
     def refuse(self):
-        print("Cairn was not set up: someone other than you could reach this agent, or a setting does not show that nobody can.")
-        actions = {"H1": "Disable unsupported platforms or repair unreadable settings",
-                   "H2": "List only your own account IDs in owner_ids and the allowlists",
-                   "H3": "Turn off allow-all settings", "H4": "Remove group, role and bot grants and close open policies",
-                   "H5": "Repair pairing files and remove approvals for other accounts",
-                   "H6": "Disable other access and remove routes and subscriptions"}
-        for rule in sorted(self.failed):
-            print(f"- {rule}: {actions[rule]} in " + ", ".join(sorted(self.failed[rule])))
-        print("These checks cannot stop someone you add later from reading the token before the next check. Revoke the token before you let anyone else use this agent.")
+        print("Cairn was not set up: this Hermes installation has a messaging platform or another way in, "
+              "or a setting does not show that it has none.")
+        for rule, failures in sorted(self.failed.items()):
+            details = "; ".join(f"{label}: {', '.join(sorted(settings))}" for label, settings in failures.items())
+            print(f"- {rule}: {details} — {ACTIONS[rule]}")
+            if rule == "M4":
+                _plugin_removal_help(failures)
+        print("This version of the Cairn plugin works only where no messaging platform is connected. "
+              "Use alongside platforms will be supported in a later version.")
         print("If someone else can already reach this agent, revoke the token at cairn.ink → Settings → Tokens.")
         print("Nothing saved.")
 
 
+def _off(value):
+    return type(value) in (str, bool, int) and str(value).strip().lower() in OFF
+
+
 class _Profile:
-    def __init__(self, report, name, owners):
-        self.report, self.name, self.owners = report, name, owners
-        self.enabled = set()
-        self.lists = defaultdict(list)
+    def __init__(self, report, name):
+        self.report, self.name = report, name
 
-    def fail(self, rule, key):
-        self.report.fail(rule, self.name, key)
+    def fail(self, rule, setting):
+        self.report.fail(rule, self.name, setting)
 
-    def enable(self, p, key):
-        if p in KNOWN:
-            self.enabled.add(p)
-            self.report.enabled.add(p)
-        else:
-            if p not in ENTRANCES or p in ("a2a", "relay"):
-                self.fail("H1", key)
-            if p in ENTRANCES:
-                self.fail("H6", key)
-
-    def flag(self, source, key, rule, accepted, prefix=""):
-        if key in source and not _accepted_flag(key, source[key], accepted):
-            self.fail(rule, prefix + key)
+    def inspect(self, rule, setting, operation, *args):
+        from hermes_cli.config_backend import ConfigBackendUnavailable
+        try:
+            operation(*args)
+        except ConfigBackendUnavailable:
+            self.fail("M1", setting)
+        except (Exception, SystemExit):
+            self.fail(rule, setting)
 
     def environment(self, source):
-        source = _mapping(source)
-        for p, keys in PLATFORMS.items():
-            for key in keys:
-                if key in source and source[key] != "":
-                    if p in ENTRANCES and key.endswith("_ENABLED") and _accepted_flag(key, source[key], OFF):
-                        continue
-                    self.enable(p, key)
-                    if not isinstance(source[key], str) or "${" in source[key]:
-                        self.fail("H1", key)
-        self.flag(source, "WHATSAPP_ENABLED", "H1", OFF | {"1", "true", "yes", "on"})
-        for p in ALLOW_ALL:
-            self.flag(source, p.upper() + "_ALLOW_ALL_USERS", "H3", OFF)
-        for p in KNOWN:
-            keys = [p.upper() + "_ALLOWED_USERS", "GATEWAY_ALLOWED_USERS"]
-            if p in ("whatsapp", "whatsapp_cloud"):
-                keys.append(p.upper() + "_ALLOW_FROM")
-                for policy in ("_DM_POLICY", "_GROUP_POLICY"):
-                    self.flag(source, p.upper() + policy, "H4", POLICIES)
-            for key in keys:
-                if key in source:
-                    if not isinstance(source[key], str):
-                        self.fail("H2", key)
-                    self.lists[p].append((key, source[key]))
-        for p in ("telegram", "discord", "slack", "mattermost"):
-            self.flag(source, p.upper() + "_ALLOW_BOTS", "H4", OFF | {"none"})
-        for key in GROUP:
-            if key in source and source[key] != "":
-                self.fail("H4", key)
+        for key, value in _mapping(source).items():
+            if not isinstance(key, str) or not isinstance(value, str):
+                raise ValueError
+            if key == "HERMES_CONFIG_BACKEND" and value != "file":
+                self.fail("M1", key)
+            if key == "HERMES_ENABLE_PROJECT_PLUGINS":
+                self.fail("M4", key)
+            if key.endswith("_ALLOW_ALL_USERS"):
+                self.fail("M6", key)
+            if key in FLAGS and _off(value):
+                continue
+            if key in ENABLE and value:
+                self.fail("M3", key)
+            if key.startswith("MSGRAPH_WEBHOOK_") or (key in ACCESS and value):
+                self.fail("M6", key)
 
-    def platform(self, p, block, prefix, explicit):
-        if not isinstance(p, str) or not p.strip() or "${" in p:
-            raise ValueError
-        block = _mapping(block)
-        # Plugin adapters can auto-enable from shorthand YAML extras. Hermes ships
-        # empty WhatsApp and tuning-only gateway.api_server defaults.
-        implicit = explicit or (bool(block) and p in (*OTHER, "whatsapp", "email", "whatsapp_cloud",
-                                                      "bluebubbles", "signal", "a2a", "relay"))
-        enabled = block.get("enabled", implicit)
-        if p in ENTRANCES and _accepted_flag("enabled", enabled, OFF):
-            enabled = False
-        if enabled is not False:
-            self.enable(p, prefix + ".enabled")
-            if enabled is not True:
-                self.fail("H1", prefix + ".enabled")
-        extra = _mapping(block.get("extra", {}))
-        if p == "a2a":
-            self.flag(extra, "enabled", "H6", OFF, prefix + ".extra.")
-        for path, data in ((prefix + ".", block), (prefix + ".extra.", extra)):
-            for key in ("allow_from", "allowFrom", "allowed_users"):
-                if key in data:
-                    self.lists[p].append((path + key, data[key]))
-            self.flag(data, "allow_all_users", "H3", OFF, path)
-            self.flag(data, "allow_bots", "H4", OFF | {"none"}, path)
-            for key in ("group_allow_from", "groupAllowFrom", "group_allowed_chats", "group_allowed_users",
-                        "allowed_roles", "group_allow_admin_from", "groups"):
-                if key in data and data[key] not in (("", {}) if key == "groups" else ("", [])):
-                    self.fail("H4", path + key)
-            if p in ("whatsapp", "whatsapp_cloud"):
-                for key in ("dm_policy", "group_policy"):
-                    self.flag(data, key, "H4", POLICIES, path)
-            if p == "relay" and any(data.get(k, "") != "" for k in ("url", "relay_url")):
-                self.fail("H6", path + "relay_url")
-            if p == "api_server" and data.get("key", "") != "":
-                self.fail("H6", path + "key")
+    def entrances(self, section, prefix):
+        if not _off(section.get("allow_all_users", False)):
+            self.fail("M6", prefix + "allow_all_users")
+        for key, empty in (("profile_routes", []), ("bot_peers", {}), ("relay_url", ""), ("room_link_url", "")):
+            if section.get(key, empty) != empty:
+                self.fail("M6", prefix + key)
+        for name in ("webapp", "dashboard"):
+            block = _mapping(section.get(name, {}))
+            if block.get("public_url", "") != "":
+                self.fail("M6", prefix + name + ".public_url")
+        app = section.get("webapp", {})
+        if not _off(app.get("enabled", False)):
+            self.fail("M6", prefix + "webapp.enabled")
+        host = app.get("host", "127.0.0.1")
+        try:
+            local = isinstance(host, str) and (host == "localhost" or ip_address(host).is_loopback)
+        except ValueError:
+            local = False
+        if not local:
+            self.fail("M6", prefix + "webapp.host")
 
-    def config(self, data):
-        from hermes_cli.config import FailedConfigRead
+    def raw(self, path):
+        self.config(_raw(path))
+
+    def config(self, data, effective=False):
+        from gateway.config import platform_value
+        from hermes_cli.config import DEFAULT_CONFIG, FailedConfigRead
+
         if isinstance(data, FailedConfigRead) or not isinstance(data, dict):
             raise ValueError
         for name, settings in _mapping(data.get("secrets", {})).items():
             if name != "sources" and _mapping(settings).get("enabled", False) is not False:
-                self.fail("H1", "secrets." + name + ".enabled")
-        for prefix, section in (("", data), ("gateway.", _mapping(data.get("gateway", {})))):
-            self.flag(section, "allow_all_users", "H3", OFF, prefix)
-            for key, empty in (("profile_routes", []), ("bot_peers", {}), ("relay_url", "")):
-                if key in section and section[key] != empty:
-                    self.fail("H6", prefix + key)
-            self.flag(_mapping(section.get("webapp", {})), "enabled", "H6", OFF, prefix + "webapp.")
-            for p, block in _mapping(section.get("platforms", {})).items():
-                self.platform(p, block, prefix + "platforms." + p, True)
-            for p in PLATFORMS.keys() & section.keys():
-                self.platform(p, section[p], prefix + p, False)
+                self.fail("M3", "secrets.enabled")
+        self.inspect("M4", "plugins.enabled", self.enabled, data.get("plugins", {}))
+        for key, block in data.items():
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError
+            platform = platform_value(key)
+            if platform in PLATFORMS or platform == "local":
+                # Only the merged reader injects platform tuning sections on a clean install.
+                if effective and key in BUNDLED and key in DEFAULT_CONFIG and block == DEFAULT_CONFIG[key]:
+                    continue
+                self.fail("M2", platform)
+                if platform in ENTRANCES or platform == "a2a":
+                    self.fail("M6", platform)
+        gateway = data.get("gateway")
+        # The shipped template contains a bare gateway: followed entirely by comments.
+        gateway = {} if gateway is None else _mapping(gateway)
+        for key, block in gateway.items():
+            if effective and key == "api_server" and block == DEFAULT_CONFIG["gateway"][key]:
+                continue
+            if key not in GATEWAY_KEYS:
+                self.fail("M2", "gateway." + key)
+                if platform_value(key) in ENTRANCES or platform_value(key) == "a2a":
+                    self.fail("M6", "gateway." + key)
+        for prefix, section in (("", data), ("gateway.", gateway)):
+            if _mapping(section.get("platforms", {})):
+                self.fail("M2", prefix + "platforms")
+                if any(platform_value(k) in ENTRANCES or platform_value(k) == "a2a" for k in section["platforms"]):
+                    self.fail("M6", prefix + "platforms")
+            self.inspect("M6", prefix + "webapp / dashboard", self.entrances, section, prefix)
+
+    def enabled(self, plugins):
+        names = _mapping(plugins).get("enabled", [])
+        if not isinstance(names, list) or any(name != "cairn" for name in names):
+            self.fail("M4", "plugins.enabled")
+
+    def entry_points(self):
+        if any(ep.name != "cairn" for ep in metadata.entry_points(group="hermes_agent.plugins")):
+            self.fail("M4", "hermes_agent.plugins")
+
+    def plugins(self, directory):
+        from hermes_yaml import safe_load
+
+        for path in _children(directory):
+            mode = path.stat().st_mode
+            if not stat.S_ISDIR(mode):
+                continue
+            if not mode & 0o444 or not mode & 0o111:
+                raise ValueError
+            if path.name == "platforms" and not _children(path):
+                continue
+            if path.name != "cairn":
+                self.fail("M4", "plugins/" + path.name)
+                continue
+            manifests = [p for p in (path / "plugin.yaml", path / "plugin.yml") if _file(p)]
+            if len(manifests) != 1:
+                raise ValueError
+            manifest = _mapping(safe_load(manifests[0].read_text(encoding="utf-8-sig")))
+            if manifest.get("name") != "cairn" or manifest.get("kind", "memory") not in ("memory", "plugin"):
+                self.fail("M4", "plugins/cairn/plugin.yaml")
 
     def approvals(self, directory):
+        for path in _children(directory):
+            if path.name.endswith("-approved.json") and (not _file(path) or _object(path)):
+                self.fail("M5", path.name)
+
+    def photon(self, path):
+        if _file(path):
+            auth = _object(path)
+            pool = _mapping(auth.get("credential_pool", {}))
+            for key in ("photon_project", "photon", "photon_user"):
+                if pool.get(key, []) != []:
+                    self.fail("M3", "auth.json credential_pool." + key)
+            if _mapping(auth.get("providers", {})).get("photon", {}) != {}:
+                self.fail("M3", "auth.json providers.photon")
+
+    def registry(self, home):
+        from gateway.platform_registry import platform_registry
+        from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+
+        token = set_hermes_home_override(home)
         try:
-            directory.lstat()
-        except FileNotFoundError:
+            names = platform_registry.registered_names()
+            if not isinstance(names, set) or names - BUNDLED.keys():
+                self.fail("M7", "platform_registry")
+        finally:
+            reset_hermes_home_override(token)
+
+    def runtime(self, path):
+        from gateway.status import read_runtime_status
+        exists = _file(path)
+        status = read_runtime_status(path)
+        if status is None and not exists:
             return
-        if not directory.stat().st_mode & 0o444:
-            raise PermissionError
-        for path in directory.iterdir():
-            if path.name.endswith("-approved.json"):
-                p = path.name.removesuffix("-approved.json")
-                if not _file(path) or any(uid.strip().casefold() not in self.owners.get(p, ())
-                                         or uid.strip() == "*" for uid in _object(path)):
-                    self.fail("H5", path.name)
+        if _mapping(_mapping(status).get("platforms", {})):
+            self.fail("M7", "gateway_state.json platforms")
 
-    def check_lists(self):
-        for p in self.enabled | self.lists.keys():
-            found = False
-            for key, value in self.lists[p]:
-                try:
-                    ids = _allow_set(value)
-                    found |= bool(ids)
-                    if p in self.enabled and ("*" in ids or not ids <= self.owners.get(p, set())):
-                        self.fail("H2", key)
-                except (ValueError, TypeError):
-                    self.fail("H2", key)
-            if p in self.enabled and (not found or not self.owners.get(p)):
-                self.fail("H2", p.upper() + "_ALLOWED_USERS")
+    def read(self, home):
+        from hermes_cli import env_loader
 
-    def read(self, home, current):
-        from agent import secret_scope
-        from hermes_cli import config, env_loader, managed_scope
+        self.inspect("M3", ".env", lambda: self.environment(_dotenv(home / ".env")))
+        self.inspect("M3", "external secrets", lambda: self.environment(env_loader.get_secret_source_values(home)))
+        self.inspect("M3", "auth.json", self.photon, home / "auth.json")
+        self.inspect("M4", "plugins/", self.plugins, home / "plugins")
+        for pairing in ("platforms/pairing", "pairing"):
+            self.inspect("M5", pairing, self.approvals, home / pairing)
+        self.inspect("M7", "platform_registry", self.registry, home)
+        self.inspect("M7", "gateway_state.json", self.runtime, home / "gateway_state.json")
 
-        def inspect(rule, setting, operation):
-            try:
-                operation()
-            except Exception:
-                self.fail(rule, setting)
-
-        inspect("H1", ".env", lambda: self.environment(_dotenv(home / ".env")))
-        inspect("H1", "config.yaml", lambda: self.config(_raw(home / "config.yaml")))
-        inspect("H1", "external secrets", lambda: self.environment(env_loader.get_secret_source_values(home)))
-        inspect("H1", "managed config.yaml", lambda: self.config(managed_scope.load_managed_config(strict=True)))
-        managed = managed_scope.get_managed_dir()
-        if managed is not None:
-            inspect("H1", "managed .env", lambda: self.environment(_dotenv(managed / ".env")))
-        legacy = home / "gateway.json"
-        inspect("H1", legacy.name, lambda: self.config(_object(legacy)) if _file(legacy) else None)
-
-        def photon():
-            path = home / "auth.json"
-            if _file(path) and _mapping(_object(path).get("credential_pool", {})).get("photon_project", []) != []:
-                self.fail("H1", "auth.json credential_pool.photon_project")
-
-        inspect("H1", "auth.json", photon)
-        if current:
-            inspect("H1", "effective config.yaml", lambda: self.config(config.load_config_readonly()))
-            inspect("H1", "process environment", lambda: self.environment(os.environ))
-
-            def scoped():
-                scope = secret_scope.current_secret_scope()
-                if scope is not None:
-                    self.environment(scope)
-
-            inspect("H1", "secret scope", scoped)
-        subscriptions = home / "webhook_subscriptions.json"
+        def legacy():
+            path = home / "gateway.json"
+            if _file(path) and path.read_bytes():
+                self.fail("M2", path.name)
 
         def webhooks():
-            if _file(subscriptions) and _object(subscriptions):
-                self.fail("H6", subscriptions.name)
+            path = home / "webhook_subscriptions.json"
+            if _file(path) and _object(path):
+                self.fail("M6", path.name)
 
-        inspect("H6", subscriptions.name, webhooks)
-        if self.owners is not None:
-            for pairing in (home / "platforms" / "pairing", home / "pairing"):
-                inspect("H5", str(pairing.relative_to(home)), lambda: self.approvals(pairing))
-            self.check_lists()
+        self.inspect("M2", "gateway.json", legacy)
+        self.inspect("M6", "webhook_subscriptions.json", webhooks)
 
 
-def check(home, config):
-    """Collect failures by rule ID. A None config requests platform discovery before setup."""
+def check(home):
     result = Inspection()
+    current = _Profile(result, "current")
     try:
-        from hermes_cli.profiles import profiles_to_serve
-        from hermes_constants import get_default_hermes_root
+        current.environment(os.environ)
+        if "M1" in result.failed:
+            return result
+        from agent import secret_scope
+        from hermes_cli import managed_scope
+        scope = secret_scope.current_secret_scope()
+        if scope is not None:
+            current.environment(scope)
+        managed = _Profile(result, "managed")
+        directory = managed_scope.get_managed_dir()
+        if directory is not None:
+            managed.inspect("M3", ".env", lambda: managed.environment(_dotenv(directory / ".env")))
+        homes = _homes(Path(home))
+        for path, label in homes.items():
+            _Profile(result, label).read(path)
+        if "M1" in result.failed:
+            return result
+        from hermes_cli import config
 
-        owners = owner_ids(config) if config is not None else None
-        current = Path(home).resolve()
-        profiles = profiles_to_serve(True, include_standalone=True, include_parked=True, include_run_elsewhere=True)
-        if not isinstance(profiles, list) or not profiles:
-            raise ValueError
-        root = get_default_hermes_root().resolve()
-        homes = {root: "default"}
-        # Hermes can return only the current backend when directory listing fails.
-        try:
-            (root / "profiles").lstat()
-        except FileNotFoundError:
-            pass
-        else:
-            list((root / "profiles").iterdir())
-        for pair in profiles:
-            if not isinstance(pair, tuple) or len(pair) != 2:
-                raise ValueError
-            name, path = pair
-            if not isinstance(name, str) or not name.strip() or not isinstance(path, Path) or not path.is_absolute():
-                raise ValueError
-            homes[path.resolve()] = name
-        homes.setdefault(current, current.name)
-        for path, name in homes.items():
-            _Profile(result, name, owners).read(path, current == path)
-    except Exception:
-        result.fail("H1", "default", "profiles / config.yaml")
+        for path, label in homes.items():
+            profile = _Profile(result, label)
+            profile.inspect("M2", "config.yaml", profile.raw, path / "config.yaml")
+        if directory is not None:
+            managed.inspect("M2", "config.yaml", _file, directory / "config.yaml")
+        managed.inspect("M2", "config.yaml", lambda: managed.config(managed_scope.load_managed_config(strict=True)))
+        if "M2" not in result.failed and "M1" not in result.failed:
+            current.inspect("M2", "effective config.yaml", lambda: current.config(config.load_config_readonly(), True))
+        current.inspect("M4", "hermes_agent.plugins", current.entry_points)
+    except (Exception, SystemExit):
+        result.fail("M1", "installation", "homes / settings")
     return result
 
 
 def setup_operation(home):
-    discovery = check(home, None)
-    ids = {}
-    for platform in sorted(discovery.enabled):
-        answer = input(f"Your own {platform} account ID (comma-separated if several): ")
-        entries = [item.strip() for item in answer.split(",") if item.strip()]
-        if entries:
-            ids[platform] = entries
-    operation = Operation(home, {"owner_ids": ids} if ids else {}, setup=True)
-    result = check(home, operation.config)
-    for rule, failures in discovery.failed.items():
-        result.failed[rule].update(failures)
-    if result.failed:
-        raise Refused("cairn_agent_not_private", result)
+    operation = Operation(home, {}, setup=True)
+    operation.verify()
     return operation
 
 
@@ -434,7 +562,7 @@ def verify_initial(provider, home, config):
 
 
 def switch(provider, session_id, kwargs):
-    if (provider._ready and kwargs.get("reason") == "compression" and "parent_session_id" in kwargs
+    if (provider._ready and not kwargs.get("rewound") and kwargs.get("reason") == "compression" and "parent_session_id" in kwargs
             and kwargs["parent_session_id"] == provider._session_id):
         provider._session_id = session_id
     else:
@@ -468,18 +596,19 @@ class Operation:
                 raise Refused("cairn_unsupported_context")
         if not self.setup:
             try:
-                path = self.home / "cairn.json"
-                if not _file(path) or owner_ids(_object(path)) != owner_ids(self.config):
+                from . import configuration
+                if not _file(self.home / "cairn.json"):
                     raise ValueError
+                configuration(self.home)
             except Exception:
                 raise Refused("cairn_agent_not_private") from None
-        result = check(self.home, self.config)
+        result = check(self.home)
         if result.failed:
             raise Refused("cairn_agent_not_private", result)
 
     @contextmanager
     def permit(self):
-        self.verify()
+        """Issue a single-use token. The transport verifies at each I/O boundary."""
         token = object()
         with _lock:
             _active[token] = self
@@ -488,7 +617,6 @@ class Operation:
         finally:
             with _lock:
                 _active.pop(token, None)
-        self.verify()
 
 
 _active = {}

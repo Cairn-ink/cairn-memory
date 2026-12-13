@@ -16,6 +16,8 @@ from plugins.memory import load_memory_provider, list_memory_provider_names
 @pytest.fixture
 def install(tmp_path, monkeypatch, request):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("hermes_constants.account_default_hermes_home", lambda: tmp_path / ".hermes")
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda *, all_profiles: [])
     config = {"node_path": request.config.getoption("--cairn-node"),
               "executable_path": request.config.getoption("--cairn-executable")}
 

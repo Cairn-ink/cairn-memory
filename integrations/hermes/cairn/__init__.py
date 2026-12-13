@@ -67,10 +67,9 @@ def validate_config(value):
     if isinstance(value, dict) and value.get("mode") == "hosted":
         return hosted.validate_config(value)
     required = {"node_path", "executable_path"}
-    optional = {"owner_ids", "capture_qualification", "capture_deadline_ms", "classification_recovery", "recall_context", "mode"}
+    optional = {"capture_qualification", "capture_deadline_ms", "classification_recovery", "recall_context", "mode"}
     if not isinstance(value, dict) or not required <= set(value) or not set(value) <= required | optional:
         raise ValueError("cairn_invalid_configuration")
-    privacy.owner_ids(value)
     if "mode" in value and value["mode"] != "local":
         raise ValueError("cairn_invalid_configuration")
     if "capture_qualification" in value and value["capture_qualification"] != "source-bound-v2":
@@ -306,17 +305,23 @@ class CairnMemoryProvider(MemoryProvider):
             uses_extended_timeout = operation == "call" and fields.get("name") in {"capture_memory", "classify_unfiled_memories"}
             if operation == "call" and fields.get("name") in {"recall_memory", "capture_memory", "classify_unfiled_memories"}:
                 environment["OPENAI_API_KEY"] = get_secret("CAIRN_MEMORY_OPENAI_API_KEY", "")
-            privacy.consume(permit).verify()
+            guard = privacy.consume(permit)
+            guard.verify()
             process = subprocess.Popen([sys.executable, "-I", str(Path(__file__).with_name("bridge.py"))],
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                        env=environment, start_new_session=True)
             self._process = process
         try:
-            output, _ = process.communicate(json.dumps(request).encode(),
+            payload = json.dumps(request).encode()
+            guard.verify()
+            output, _ = process.communicate(payload,
                                             timeout=CAPTURE_TIMEOUT_SECONDS if uses_extended_timeout else TIMEOUT_SECONDS)
+            guard.verify()
             if process.returncode or len(output) > 262144:
                 raise ValueError("cairn_transport_failed")
             return json.loads(output)
+        except privacy.Refused:
+            raise
         except (subprocess.TimeoutExpired, ValueError, OSError):
             raise ValueError("cairn_transport_failed") from None
         finally:

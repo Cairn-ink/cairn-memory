@@ -246,7 +246,7 @@ def test_failed_hosted_switch_restores_local_profile(install, cloud, monkeypatch
     elif failure != "activation":
         assert restored == [("CAIRN_MEMORY_TOKEN", TOKEN)]
     captured = capsys.readouterr()
-    assert ("- H1:" if failure == "unreadable-secret" else "setup failed") in captured.out
+    assert ("- M3:" if failure == "unreadable-secret" else "setup failed") in captured.out
     assert "could not be restored" not in captured.out
     assert TOKEN not in captured.out + captured.err
     try:
