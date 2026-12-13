@@ -2,7 +2,7 @@ import { CoreError } from "@cairn-ink/core";
 import { visibleSqliteCardRows } from "./context-lexical.mjs";
 import { contextDeadline, contextEpochs, namespaceCardGenerations, namespaceEpochs } from "./context-read-state.mjs";
 import { addressReceipt, exactReceiptTurn, reconcileRawInventory, withRawEvidence } from "./context-raw-read.mjs";
-import { decodeCardVector, DOCUMENT_CARD_SEARCH_TEXT_VERSION, readCardLinks, readCardRow } from "./document-card-rows.mjs";
+import { decodeCard, decodeCardVector, DOCUMENT_CARD_SEARCH_TEXT_VERSION, readCardRow } from "./document-card-rows.mjs";
 import { readMaskedProjection } from "./masked-read.mjs";
 import { anchorsVisible, receiptProjector, storedEvidence } from "./inspect.mjs";
 import { decodeJson, readEntry } from "./memory-rows.mjs";
@@ -33,7 +33,10 @@ const RECEIPT_LIMIT = 16;
 function cardEvidence(db, scope, id, intent, policy) {
   const row = readCardRow(db, scope, id);
   if (row?.state !== "active") return null;
-  const triggerMemoryRefs = readCardLinks(db, scope, id).flatMap(({ id, revision }) => {
+  const { sourceMessage, sentences, sourceMemories } = decodeCard(db, scope, row);
+  if ((sourceMessage && policy.withholdsForgottenSource(sourceMessage)) ||
+      sentences.some(({ source }) => policy.withholdsForgottenSource(source))) return null;
+  const triggerMemoryRefs = sourceMemories.flatMap(({ id, revision }) => {
     const entry = readEntry(db, scope, id);
     return entry && (intent === "history" || !entry.row.historical) && !policy.hides(entry)
       ? [{ type: /** @type {const} */ ("memory"), scope, id, revision }] : [];

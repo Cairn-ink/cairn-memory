@@ -54,8 +54,7 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
       ? readEntry(db, scope, memoryId) : undefined;
     const retirement = historical?.row.historical && historical.row.text === excerpt &&
       historical.legacyHash === "sha256:" + historical.historyHash ? historical.historyHash : undefined;
-    if ((cardRootWithheld && policy.withholdsForgottenSource(receipt)) ||
-        policy.withholdsReceipt(receipt, key, legacyKey) || (excerpt !== undefined &&
+    if (policy.withholdsReceipt(receipt, key, legacyKey) || (excerpt !== undefined &&
         ((excerpt.length >= 799 && policy.legacy.has(receiptExcerptDenial(excerpt))) ||
         blocksExcerpt(excerpt)))) return false;
 
@@ -117,7 +116,7 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
       const rawPolicy = rawFactPolicy(target, row, scopedFacts, hashSession);
       const address = { ...row, messageId, role, occurredAtMs: message.occurredAtMs };
       const allowed = !hasRawFence(db, target, rawPolicy.sessionKeyHash) &&
-        !(cardRootWithheld && facts.withholdsForgottenSource(address)) && !facts.withholdsReceipt(address) &&
+        !facts.withholdsReceipt(address) &&
         !(regroupText ? regroupText.raw(target, scopedFacts, rawPolicy.sessionKeyHash, row, () => rawPolicy.hides(message)) :
           rawPolicy.hides(message)) &&
         !importTextBlocked([], message.content, facts.legacy) &&
