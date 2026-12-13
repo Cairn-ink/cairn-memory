@@ -2,16 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import plugin from "../src/index.mjs";
 import { configSchema, TOOLS } from "../src/config.mjs";
-import { createHostedClient, failure } from "../src/hosted.mjs";
+import { createHostedClient, runtimeConfig, channel, context } from "./private-host.mjs";
+import { failure } from "../src/hosted.mjs";
 import { formatMemories, toolArguments } from "../src/tools.mjs";
-import { fakeCloud, context, TOKEN, ID } from "./cloud.mjs";
+import { fakeCloud, TOKEN, ID } from "./cloud.mjs";
 const argsFor = (name) => name === TOOLS[0] ? { query: "preferences" } :
   name === TOOLS[1] ? { content: "Remember this synthetic preference.", kind: "preference" } : { memory_id: ID };
 function host(state) {
   const registrations = [], cli = [];
   plugin.register({ registerTool: (factory, options) => registrations.push({ factory, options }),
-    registerCli: (...args) => cli.push(args), runtime: { state: { resolveStateDir: () => state.root } } });
-  return { registrations, cli, config: { plugins: { entries: { "cairn-memory": { config: { endpoint: state.endpoint, token: TOKEN } } } } } };
+    registerCli: (...args) => cli.push(args), runtime: { channel, state: { resolveStateDir: () => state.root } } });
+  return { registrations, cli, config: runtimeConfig(state) };
 }
 test("SDK entry, static metadata, factories and absent/conversation audiences make zero requests", async (t) => {
   const cloud = await fakeCloud(t), shim = host(cloud);
@@ -159,7 +160,7 @@ test("manual manifest and package agree with runtime registration and secret-onl
   assert.ok(Object.values(manifest.toolMetadata).every((value) => value.optional === true));
   assert.deepEqual(manifest.configContracts.secretInputs.paths, [{ path: "token", expected: "string", ownerKind: "capability" }]);
   assert.deepEqual(manifest.cliCommands, [{ name: "cairn", description: "Configure hosted Cairn memory", hasSubcommands: true }]);
-  assert.equal(manifest.kind, undefined); assert.equal(pkg.peerDependencies.openclaw, ">=2026.11.3");
+  assert.equal(manifest.kind, undefined); assert.equal(pkg.peerDependencies.openclaw, ">=2026.12.7");
   assert.deepEqual(pkg.openclaw.extensions, ["./src/index.mjs"]);
   assert.equal(pkg.scripts.postinstall, undefined);
   assert.equal(plugin.configSchema.safeParse({ token: TOKEN }).success, false);

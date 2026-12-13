@@ -43,6 +43,7 @@
     "onStartup": true
   },
   "contracts": {
+    "conversationAccess": ["read"],
     "tools": [
       "cairn_recall_memory",
       "cairn_remember_memory",
