@@ -346,6 +346,8 @@ export function createVectorCache(uow, port, hashSession, now) {
   let generation;
   let latestEpoch = 0n;
   let startupFill = true;
+  // A direct probe and vector lookup in the same snapshot share one try.
+  const attempted = new WeakSet();
   let scheduled = false;
   let closed = false;
 
@@ -490,23 +492,32 @@ export function createVectorCache(uow, port, hashSession, now) {
       if (readOnly && epoch > generation.epoch) publishCommitted(epoch);
       return undefined;
     },
-    /** @param {Connection} db @param {CallOptions} options @param {() => number} monotonicMs */
-    completeStartup(db, options, monotonicMs) {
-      if (!startupFill || closed || (generation && generation.status !== "building")) return;
+    /** @param {Connection} db @param {object} tx @param {CallOptions} options @param {() => number} monotonicMs */
+    completeStartup(db, tx, options, monotonicMs) {
+      /** @param {"timeout" | "unavailable"} reason */
+      const incomplete = reason => {
+        options.onDiagnostic?.({ version: 1, layer: "storage", stage: "memory_vector_fill", reason });
+        return undefined;
+      };
+      if (closed || !startupFill || (generation && generation.status !== "building")) return incomplete("unavailable");
+      if (attempted.has(tx)) return incomplete("timeout");
+      attempted.add(tx);
       const started = monotonicMs();
       const allowance = Math.min(250, Math.max(0, (options.deadlineAtMs ?? Infinity) - started) / 3);
       const stopped = contextDeadline({ ...options, deadlineAtMs: started + allowance }, monotonicMs);
-      if (stopped()) return;
+      if (stopped()) return incomplete("timeout");
       const current = generationFor(db);
-      if (!current) return;
-      startupFill = false;
+      if (!current) return incomplete("unavailable");
       try {
         while (current.status === "building" && !stopped()) fill(db, current, stopped);
       } catch (error) {
         generation = undefined;
+        incomplete("unavailable");
         throw error;
       }
-      if (current.status === "ready") return current;
+      if (current.status === "building") return incomplete("timeout");
+      startupFill = false;
+      return current.status === "ready" ? current : incomplete("unavailable");
     },
   };
 }
@@ -522,7 +533,7 @@ export function createMemoryVectorProbe(port, cache, monotonicMs) {
     return port(tx, owner, {}, db => {
       const selection = readSet(tx.owner, { owner, namespaces });
       validateLimit(depth);
-      const generation = cache?.read(db, tx.readOnly) ?? cache?.completeStartup(db, options, monotonicMs);
+      const generation = cache?.read(db, tx.readOnly) ?? cache?.completeStartup(db, tx, options, monotonicMs);
       const modelId = generation?.models.get(model);
       if (!generation || modelId === undefined) return false;
       let eligible = 0;
@@ -692,7 +703,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
         const values = Array.from(new Float32Array(query));
         const scale = vectorScale(values);
         if (!Number.isFinite(scale)) invalidInput();
-        const snapshot = cache?.read(db, tx.readOnly) ?? (tx.readOnly ? cache?.completeStartup(db, options, monotonicMs) : undefined);
+        const snapshot = cache?.read(db, tx.readOnly) ?? (tx.readOnly ? cache?.completeStartup(db, tx, options, monotonicMs) : undefined);
         if (!snapshot) return incompleteVector();
         const generation = snapshot;
         const modelId = generation.models.get(model);
