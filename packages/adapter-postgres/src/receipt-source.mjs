@@ -5,7 +5,7 @@ import { CoreError } from "../../core/src/index.mjs";
 import { cleanContent, receiptExcerpt } from "../../core/src/privacy/text.mjs";
 import { filterSources, hasRawFence } from "./capture-source.mjs";
 import { FORGOTTEN_RECEIPT, forgottenReceiptAtAddress, receiptPages } from "./memory-rows.mjs";
-import { readRawSpanFacts, readVisibilityFacts } from "./memory-visibility.mjs";
+import { readRawSpanFacts, readReceiptSpanFacts, readVisibilityFacts } from "./memory-visibility.mjs";
 import { rawSpanFilter } from "./raw-import.mjs";
 import { visiblePostgresRawCorrections } from "./raw-read.mjs";
 import { conversationSessionBatch, conversationSessions } from "./raw-session.mjs";
@@ -154,16 +154,29 @@ async function lineageRound(query, inputs, sql) {
     const { rows } = await query(sql, inputs[0]);
     return inputs.map(() => rows);
   }
-  const params = inputs.map((values, position) =>
+  // Many receipts share the same session. Run each distinct set of
+  // parameters once and fan its rows back out to the waiting checks.
+  /** @type {unknown[][]} */
+  const unique = [];
+  /** @type {Map<string, number>} */
+  const indexes = new Map();
+  const positions = inputs.map(values => {
+    const key = JSON.stringify(values);
+    const index = indexes.get(key);
+    if (index !== undefined) return index;
+    indexes.set(key, unique.length);
+    return unique.push(values) - 1;
+  });
+  const params = unique.map((values, position) =>
     Object.fromEntries([["position", position], ...values.map((value, i) => ["p" + i, value])]));
   const statement = sql.replace(/\$(\d+)/gu, (_, n) => bindings[Number(n) - 1]);
   const { rows } = await query(`SELECT batch.position, result.* FROM
     jsonb_to_recordset($1::jsonb) AS batch(position integer, ${fields.join(", ")})
     CROSS JOIN LATERAL (${statement}) result`, [JSON.stringify(params), ...constants]);
   /** @type {any[][]} */
-  const groups = inputs.map(() => []);
+  const groups = unique.map(() => []);
   for (const { position, ...row } of rows) groups[position].push(row);
-  return groups;
+  return positions.map(position => groups[position]);
 }
 
 /** @template T @param {Query} query @param {number} size @param {(query: Query, index: number) => Promise<T>} check */
@@ -203,12 +216,13 @@ async function batchLineage(query, size, check) {
 
 const archived = selectPostgresCorrectionHistory(`SELECT r.id, r.user_id, r.client, r.session_id, r.message_id,
     r.role, r.content, floor(EXTRACT(EPOCH FROM r.occurred_at) * 1000)::text AS occurred_at_ms
-  FROM raw_messages r JOIN (
-    SELECT DISTINCT unnest(clients) AS client, session_id, message_id
-    FROM jsonb_to_recordset($2::jsonb) AS a(clients text[], session_id text, message_id text)
-  ) requested USING (client, session_id, message_id)
-  WHERE r.user_id = $1 AND $3::boolean`);
+  FROM raw_messages r
+  WHERE $3::boolean AND r.user_id = $1 AND r.client = ANY(a.clients)
+    AND r.session_id = a.session_id AND r.message_id = a.message_id
+  OFFSET 0`);
 
+// Keep Raw and correction lookups inside the address probe. Flattening this
+// join lets PostgreSQL hash every Raw turn for the owner before matching the page.
 // Keep an address row even when no turn is archived. A marked fact needs archived text.
 const sourcePage = `SELECT a.position, r.*,
     EXISTS (SELECT 1 FROM capture_raw_fences f WHERE f.user_id = $1 AND f.client = ANY(a.clients)
@@ -216,8 +230,7 @@ const sourcePage = `SELECT a.position, r.*,
     EXISTS (${forgottenReceiptAtAddress("a", "a.clients")}) AS withdrawn
   FROM (SELECT $1::text AS user_id, input.* FROM jsonb_to_recordset($2::jsonb)
     AS input(position int, client text, clients text[], session_id text, message_id text)) a
-  LEFT JOIN (${archived}) r ON r.session_id = a.session_id AND r.message_id = a.message_id
-    AND r.client = ANY(a.clients)`;
+  LEFT JOIN LATERAL (${archived} OFFSET 0) r ON true`;
 
 /** Original regroup counts require a positive match. Neither invalid addresses
  * nor unavailable comparison evidence establish a text or span match.
@@ -288,8 +301,7 @@ async function evaluateReceipts(query, scope, ids, visibility, options, topic) {
   const facts = visibility.selectedFacts([null]);
   const texts = facts.filter(({ fact }) => fact.kind === "text");
   const plain = texts.filter(({ fact }) => fact.kind === "text" && fact.text.maskedSpans === undefined);
-  const spans = personal && (!topic || visibility.spans) ? (await readVisibilityFacts(query, scope.owner, { rawSpans: true }))
-    .filter(({ fact }) => fact.kind === "rawSpan" && fact.namespace == null) : [];
+  const spans = personal && (!topic || visibility.spans) ? await readReceiptSpanFacts(query, scope.owner, ids) : [];
   const rawFacts = [...facts, ...spans];
   for await (const entries of receiptPages(query, scope.owner, ids)) {
     const page = [...entries].flatMap(([memoryId, list]) => list.map(receipt => ({ memoryId, receipt })));

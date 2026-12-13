@@ -218,6 +218,23 @@ export async function readRawSpanFacts(query, scope, messageId) {
   return rows.map(row => decodeCoreFact(row, scope.owner));
 }
 
+/** Non-span facts already came from readVisibility. Keep one personal span
+ * even if its message is absent. Correction checks require a usable session
+ * hash whenever any personal span exists, before comparing message keys.
+ * @param {Query} query @param {string} owner @param {string[]} ids */
+export async function readReceiptSpanFacts(query, owner, ids) {
+  const personal = `FROM core_suppression_facts WHERE user_id = $1 AND kind = 'rawSpan'
+    AND body ->> 'namespace' IS NULL`;
+  const { rows } = await query(`SELECT ${CORE_VISIBILITY_COLUMNS} ${personal}
+    AND body ->> 'messageKey' IN (
+      SELECT message_id FROM core_memory_receipts
+      WHERE user_id = $1 AND memory_id = ANY($2::text[]) AND forgotten_at IS NULL
+    )
+    UNION
+    (SELECT ${CORE_VISIBILITY_COLUMNS} ${personal} LIMIT 1)`, [owner, ids]);
+  return rows.map(row => decodeCoreFact(row, owner));
+}
+
 export function visibilityFactsSql({
   textOnly = "false", legacyOnly = "false", limit = "NULL", allowPendingLegacy = "false", rawSpans = "false",
   hasSource = "false", namespace = "NULL", client = "NULL", sessionId = "NULL", rowEvidence = false, forgetOnly = false,
