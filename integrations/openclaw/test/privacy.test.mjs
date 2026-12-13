@@ -574,6 +574,15 @@ for (const [name, change] of [
   await refusedPlugins(cloud, f);
 });
 
+for (const memory of ["mcp-relay", "memory-core", "unknown", ""]) {
+  test("N6 memory slot " + JSON.stringify(memory), async (t) => {
+    const cloud = await fakeCloud(t), f = host(cloud);
+    f.config.plugins.slots.memory = memory;
+    assert.deepEqual(await runtimeFailures(f.api, f.ctx), ["N6"]);
+    await refusedPlugins(cloud, f);
+  });
+}
+
 async function stateFile(cloud, sql = "CREATE TABLE config_machine_state (state_key TEXT PRIMARY KEY, value_json TEXT)") {
   await mkdir(join(cloud.root, "state"));
   const db = new DatabaseSync(join(cloud.root, "state", "openclaw.sqlite"));
