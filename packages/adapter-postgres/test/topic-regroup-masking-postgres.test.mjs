@@ -91,7 +91,7 @@ test("Postgres regroup projects titles and provenance through masked Raw receipt
           read(async tx => (await store.members(tx, scope, id, page)).topic)));
         assert.deepEqual(headers.map(({ title }) => title), titles);
         const annotations = await read(tx => store.forMemories(tx, scope, topics.map(topic => topic.titleSources[0].memoryId)));
-        assert.deepEqual(annotations.map(({ topics: [topic] }) => topic.title), titles);
+        assert.deepEqual(annotations.map(({ topics: [topic] }) => topic.title), titles.filter(title => title !== null));
       }
     });
   }

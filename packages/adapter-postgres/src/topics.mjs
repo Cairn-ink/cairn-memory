@@ -5,10 +5,12 @@ import {
 import { decodeCursor, encodeCursor, readUnfiledCursor, unfiledPage } from "../../core/src/retrieval/hosted-paging.mjs";
 import { MAX_ISLANDS } from "../../core/src/topics/regroup-plan.mjs";
 import { LIVE_CARD, nonempty, PERSONAL_CARD } from "./document-card-rows.mjs";
-import { advanceIndex, CREATED_AT_US, memorySourceDenied, readCandidate, sourceAddressClientPredicates, timestampUs } from "./memory-rows.mjs";
-import { createMaskedFactCheck, createRegroupReceiptCheck, hasMarkedCardFacts, MARKED_CARD_FACTS } from "./masked-judgment.mjs";
+import { advanceIndex, CREATED_AT_US, memorySourceDenied, readCandidate, timestampUs } from "./memory-rows.mjs";
+import { createCaptureProofs } from "./capture-source.mjs";
+import { retainedReceipts } from "./receipt-source.mjs";
+import { hasMarkedCardFacts, MARKED_CARD_FACTS } from "./masked-judgment.mjs";
 import { readVisibility } from "./memory-visibility.mjs";
-import { createRegroupMaskReads, regroupMaskKeys } from "./regroup-mask-cache.mjs";
+import { createRegroupMaskReads, maskDigest, regroupMaskKeys } from "./regroup-mask-cache.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
 
 /** @import { NewPlacementTopic, PlacementProposal } from "../../core/src/index.mjs" */
@@ -23,8 +25,6 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
 /** @typedef {PlacementProposal["items"][number] | CardPlacementProposal["items"][number]} PlacementItem */
 
 const BATCH_LIMIT = 5;
-const TITLE_SOURCE_BATCH = 200;
-const TITLE_RECEIPT_PAGE = 512;
 
 const currentPlacementJoin = `
   LEFT JOIN memory_placements p ON p.user_id = m.user_id AND p.memory_id = m.id
@@ -133,7 +133,6 @@ const newestFirst = `placed_at DESC, memory_id COLLATE "C" DESC`;
 // The hosted SELECT, window and seek predicate all use the column's default collation.
 const hostedNewestFirst = "placed_at DESC, memory_id DESC";
 const mixedNewestFirst = `placed_at DESC, member_id COLLATE "C" DESC, member_kind COLLATE "C" DESC`;
-const titleReceiptClients = sourceAddressClientPredicates("r.client", "receipt.client", "r.session_id").join(" OR ");
 
 /** @typedef {Awaited<ReturnType<typeof readVisibility>>} Visibility */
 
@@ -167,8 +166,9 @@ async function hiddenPersonalMemories(query, owner, visibility, unfiledOnly) {
   }
 }
 
-/** @param {Query} query @param {string} owner @param {Visibility} visibility @param {boolean} unfiledOnly */
-async function hostedTopicFactParams(query, owner, visibility, unfiledOnly) {
+/** @param {Query} query @param {string} owner @param {Visibility} visibility @param {boolean} unfiledOnly
+ * @param {((ids: string[]) => Promise<Set<string>>) | undefined} check */
+async function hostedTopicFactParams(query, owner, visibility, unfiledOnly, check) {
   const identities = [];
   const sessions = [];
   /** @type {Set<StoredFact>} */
@@ -185,6 +185,11 @@ async function hostedTopicFactParams(query, owner, visibility, unfiledOnly) {
     }
   }
   const hidden = residual.size ? await hiddenPersonalMemories(query, owner, visibility.restrictTo(residual), unfiledOnly) : [];
+  if (check) {
+    const { rows } = await query(`SELECT DISTINCT memory_id FROM core_memory_receipts
+      WHERE user_id = $1 AND forgotten_at IS NULL`, [owner]);
+    for (const id of await check(rows.map(row => row.memory_id))) hidden.push(id);
+  }
   return [owner, hidden, JSON.stringify(identities), JSON.stringify(sessions)];
 }
 
@@ -232,7 +237,7 @@ async function visibleTitleSources(query, owner, visibility, topicIds = null) {
  * @param {(ids: string[]) => Promise<string[]>} maskSources */
 async function visibleTitleTopics(query, owner, visibility, maskSources) {
   const pendingDenials = `EXISTS (SELECT 1 FROM core_forgotten_sources WHERE user_id = $1) AND ${memorySourceDenied("m")}`;
-  if (!visibility.selectedFacts([null]).length) {
+  if (!visibility.checkReceipts && !visibility.selectedFacts([null]).length) {
     const { rows } = await query(`SELECT s.topic_id FROM topic_title_sources s
       LEFT JOIN memories m ON m.user_id = s.user_id AND m.id = s.memory_id AND m.revision = s.memory_revision
         AND ${currentMemory("m")} AND NOT (${pendingDenials})
@@ -629,11 +634,12 @@ class WithoutDocumentCards {
  * @returns {Placement}
  */
 export function createPostgresTopicStore({
-  now = Date.now, topicRetryAfterMs = 3_600_000, topicMaxAttempts = 3, hashSessionKey, documentCards, fingerprintKeys,
+  now = Date.now, topicRetryAfterMs = 3_600_000, topicMaxAttempts = 3, hashSessionKey, documentCards, fingerprintKeys, lineageSecret,
 } = {}) {
   validateLimit(topicMaxAttempts, 3);
   if (!Number.isSafeInteger(topicRetryAfterMs) || topicRetryAfterMs < 0) throw new CoreError("invalid_input");
   const readFileableCards = documentCards?.readFileableCards;
+  const signer = lineageSecret === undefined ? undefined : createCaptureProofs(lineageSecret);
   const regroupMasks = createRegroupMaskReads();
   /** @type {WeakMap<Run, Promise<{ sources: string[], cardTopics: string[] }>>} */
   const catalogProofs = new WeakMap();
@@ -667,10 +673,8 @@ export function createPostgresTopicStore({
 
   /** @param {Query} query @param {string} owner @param {Visibility} visibility */
   function topicReceiptMask(query, owner, visibility) {
-    const scope = { owner, namespace: null };
-    const check = createMaskedFactCheck(scope, visibility.selectedFacts([null]), () => fingerprintKeys?.(owner) ?? [], "raw");
-    if (!check) return;
-    return (/** @type {string[]} */ ids) => hiddenReceiptMemories(query, owner, ids, check);
+    if (!visibility.checkReceipts) return;
+    return async (/** @type {string[]} */ ids) => (await hiddenReceiptMemories(query, owner, ids, visibility)).hidden;
   }
 
   /** @param {Query} query @param {string} owner @param {Visibility} visibility
@@ -686,49 +690,20 @@ export function createPostgresTopicStore({
     };
   }
 
-  /** @param {Query} query @param {string} owner @param {string[]} ids
-   * @param {(texts: readonly string[], evidence: unknown) => Promise<import("./masked-judgment.mjs").MaskedTextVerdict>} check
-   * @param {boolean} [keyed] */
-  async function hiddenReceiptMemories(query, owner, ids, check, keyed = false) {
+  /** @param {Query} query @param {string} owner @param {string[]} ids @param {Visibility} visibility
+   * @param {Parameters<typeof retainedReceipts>[4]} [options] */
+  async function hiddenReceiptMemories(query, owner, ids, visibility, options) {
     /** @type {Set<string>} */
     const hidden = new Set();
-    for (let offset = 0; offset < ids.length; offset += TITLE_SOURCE_BATCH) {
-      const batch = ids.slice(offset, offset + TITLE_SOURCE_BATCH);
-      /** @type {Map<string, { texts: string[], evidence: unknown[], lastRawId?: string }>} */
-      const byMemory = new Map();
-      let after = null;
-      while (true) {
-        // Fetch each archived address once per batch. Receipt identity is its primary-key tuple.
-        const { rows } = await query(`SELECT r.id, r.content,
-            CASE WHEN $5::boolean THEN encode(sha256(convert_to(r.content, 'UTF8')), 'hex') END AS content_digest,
-            jsonb_agg(DISTINCT jsonb_build_array(receipt.memory_id, receipt.client, receipt.session_id, receipt.message_id)
-              ORDER BY jsonb_build_array(receipt.memory_id, receipt.client, receipt.session_id, receipt.message_id)) AS receipts
-          FROM core_memory_receipts receipt JOIN raw_messages r ON r.user_id = receipt.user_id
-            AND r.session_id = receipt.session_id AND r.message_id = receipt.message_id AND (${titleReceiptClients})
-          WHERE receipt.user_id = $1 AND receipt.memory_id = ANY($2::text[])
-            AND receipt.forgotten_at IS NULL AND r.content <> ''
-            AND ($3::text IS NULL OR r.id COLLATE "C" > $3)
-          GROUP BY r.id ORDER BY r.id COLLATE "C" LIMIT $4`, [owner, batch, after, TITLE_RECEIPT_PAGE, keyed]);
-        for (const { id: rawId, content, content_digest, receipts } of rows) {
-          for (const receipt of receipts) {
-            const [id] = receipt;
-            let joined = byMemory.get(id);
-            if (!joined) byMemory.set(id, joined = { texts: [], evidence: [] });
-            if (joined.lastRawId !== rawId) {
-              joined.texts.push(content);
-              joined.lastRawId = rawId;
-            }
-            if (keyed) joined.evidence.push([rawId, content_digest, receipt]);
-          }
-        }
-        if (rows.length < TITLE_RECEIPT_PAGE) break;
-        after = rows.at(-1).id;
-      }
-      for (const [id, { texts, evidence }] of byMemory) {
-        if (await check(texts, evidence) !== "clear") hidden.add(id);
-      }
+    /** @type {Set<string>} */
+    const originalHidden = new Set();
+    if (visibility.checkReceipts) for (let start = 0; start < ids.length; start += 512) {
+      const result = await retainedReceipts(query, { owner, namespace: null }, ids.slice(start, start + 512),
+        visibility, { signer, hashSessionKey, fingerprintKeys, ...options });
+      for (const id of result.hidden) hidden.add(id);
+      for (const id of result.originalHidden) originalHidden.add(id);
     }
-    return hidden;
+    return { hidden, originalHidden };
   }
 
   /** @param {Query} query @param {string} owner @param {string[] | null} [ids]
@@ -770,16 +745,20 @@ export function createPostgresTopicStore({
     // Keys only matter once a fact masks text; without one, the writer does not load them, as before, so a
     // key outage cannot stop an owner who has nothing masked. A newly marked fact changes the facts digest.
     const masksText = facts.some(({ fact }) => fact.kind === "text" && fact.text.maskedSpans !== undefined);
-    cache.context?.(facts, masksText ? await keys.digest() : null);
-    const originalIds = await visibleTitleSources(query, owner, visibility);
-    const check = createRegroupReceiptCheck({ owner, namespace: null }, facts, keys, cache);
-    const hiddenSources = check && await hiddenReceiptMemories(query, owner, originalIds, check, true);
-    const sourceIds = hiddenSources?.size ? originalIds.filter(id => !hiddenSources.has(id)) : originalIds;
+    const ring = masksText ? await keys.digest() : null;
+    cache.context?.(facts, ring);
+    if (ring === undefined) cache.miss?.();
+    const options = { regroup: true, fingerprintKeys: keys.load,
+      prepared: masksText && ring !== undefined ? { cache, context: maskDigest([facts, ring]) } : undefined };
+    const candidates = await visibleTitleSources(query, owner, visibility);
+    const sourcesHidden = await hiddenReceiptMemories(query, owner, candidates, visibility, options);
+    const originalIds = candidates.filter(id => !sourcesHidden.originalHidden.has(id));
+    const sourceIds = originalIds.filter(id => !sourcesHidden.hidden.has(id));
     /** @type {Set<string>} */
     const originalCardTopics = new Set();
     const cardProofs = await visibleCardProofs(query, owner, null, originalCardTopics, cache);
     // Card-proof titles hidden only by masking also need the original side.
-    const compareOriginal = originalIds !== sourceIds || originalCardTopics.size !== cardProofs.size;
+    const compareOriginal = originalIds.length !== sourceIds.length || originalCardTopics.size !== cardProofs.size;
     const params = [owner, sourceIds, [...cardProofs.keys()]];
     const { rows: catalog } = await query(
       `SELECT ${topicColumns("$2", "$3")}${compareOriginal ? `, ${visibleTopicTitle("$4", "$5")} AS original_title` : ""}, t.title_key
@@ -802,11 +781,18 @@ export function createPostgresTopicStore({
         AND EXISTS (SELECT 1 FROM memory_topics mt WHERE mt.user_id = m.user_id
           AND mt.memory_id = m.id AND mt.memory_revision = m.revision)
       ORDER BY m.id COLLATE "C" LIMIT $3`, [owner, after?.id ?? null, size]));
-    const sourceSet = new Set(check ? originalIds : []);
-    const extraHidden = check && await hiddenReceiptMemories(query, owner,
-      members.flatMap(({ id }) => sourceSet.has(id) ? [] : [id]), check, true);
-    const hiddenMembers = new Set(check ? members.flatMap(({ id }) =>
-      hiddenSources?.has(id) || extraHidden?.has(id) ? [id] : []) : []);
+    const sourceSet = new Set(candidates);
+    const extra = await hiddenReceiptMemories(query, owner,
+      members.flatMap(({ id }) => sourceSet.has(id) ? [] : [id]), visibility, options);
+    /** @type {Set<string>} */
+    const hiddenMembers = new Set();
+    const deliveredMembers = [];
+    for (const { id } of members) {
+      const verdict = sourceSet.has(id) ? sourcesHidden : extra;
+      if (verdict.originalHidden.has(id)) continue;
+      if (verdict.hidden.has(id)) hiddenMembers.add(id);
+      else deliveredMembers.push(id);
+    }
     /** @type {Set<string>} */
     const skipped = new Set();
     /** @type {Set<string>} */
@@ -826,7 +812,7 @@ export function createPostgresTopicStore({
         UNION ALL
         SELECT ct.topic_id, count(*) FROM card_topics ct ${currentCardMemberJoin}
         WHERE ct.user_id = $1 AND ct.card_id = ANY($3::text[]) GROUP BY ct.topic_id
-      ) AS counts GROUP BY topic_id`, [owner, members.flatMap(({ id }) => hiddenMembers.has(id) ? [] : [id]), cards.map(row => row.id)]);
+      ) AS counts GROUP BY topic_id`, [owner, deliveredMembers, cards.map(row => row.id)]);
     const counts = new Map(memberCounts.map(({ topic_id, count }) => [topic_id, Number(count)]));
     const originalCounts = skipped.size || hiddenMembers.size ? new Map(counts) : counts;
     if (hiddenMembers.size) {
@@ -1013,7 +999,7 @@ export function createPostgresTopicStore({
       const owner = personalOwner(tx, scope);
       return runOperation(tx, async (query, run) => {
         const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
-        const facts = await hostedTopicFactParams(query, owner, visibility, false);
+        const facts = await hostedTopicFactParams(query, owner, visibility, false, topicReceiptMask(query, owner, visibility));
         const { rows: [row] } = await query(`WITH ${hostedTopicFactCtes}
           SELECT count(*) AS memory_count,
             count(*) FILTER (WHERE p.memory_id IS NULL OR (p.status = 'failed' AND p.attempts < $5)
@@ -1031,7 +1017,7 @@ export function createPostgresTopicStore({
         const revision = await readIndexRevision(query, owner, run);
         if (position && position.revision !== revision) throw new CoreError("cursor_stale");
         const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
-        const facts = await hostedTopicFactParams(query, owner, visibility, true);
+        const facts = await hostedTopicFactParams(query, owner, visibility, true, topicReceiptMask(query, owner, visibility));
         // Compact JSON has the same bytes as JSON.stringify on UTF-8 [id, revision] pairs.
         const { rows } = await query(`WITH ${hostedTopicFactCtes}, visible AS MATERIALIZED (
             SELECT m.id, m.revision, ${unfiledCreatedAtUs} AS created_at_us FROM memories m ${hostedTopicReceiptJoin}
@@ -1064,7 +1050,7 @@ export function createPostgresTopicStore({
         const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
         const columns = visibility.candidateColumns([null]);
         const cutoff = new Date(now() - topicRetryAfterMs);
-        const rows = await visiblePage(visibility, owner, (after, size) => query(`
+        const rows = await filteredPage((after, size) => query(`
           SELECT ${columns}, m.created_at::text AS created_at_key, p.status, ${memoryReoffers}
           FROM memories m ${currentPlacementJoin}
           WHERE m.user_id = $1 AND ${currentMemory("m")}
@@ -1074,7 +1060,7 @@ export function createPostgresTopicStore({
                 (split_part(p.code, ':', 3) = ANY($2::text[]) AND (${unfiledFailureAttempts("p", 2)}) < $3 AND p.placed_at <= $4))))
             AND ($5::timestamptz IS NULL OR (m.created_at, m.id COLLATE "C") > ($5, $6::text))
           ORDER BY m.created_at, m.id COLLATE "C" LIMIT $7`,
-        [owner, TOPIC_RETRYABLE_CODES, topicMaxAttempts, cutoff, after?.created_at_key ?? null, after?.id ?? null, size]), limit);
+        [owner, TOPIC_RETRYABLE_CODES, topicMaxAttempts, cutoff, after?.created_at_key ?? null, after?.id ?? null, size]), topicMemberVisibility(query, owner, visibility, row => row.id), limit);
         return rows.map(row => ({ memoryId: row.id, revision: row.revision,
           ...(includeOfferState && { offerState: memoryOfferState(row) }),
         }));
@@ -1199,7 +1185,7 @@ export function createPostgresTopicStore({
           FROM memories m ${currentPlacementJoin}
           WHERE m.user_id = $1 AND m.id = ANY($2::text[]) AND ${currentMemory("m")}
           ORDER BY m.id COLLATE "C" FOR UPDATE OF m`, [owner, ids]);
-        const rows = await visibleRows(visibility, owner, candidates);
+        const rows = await topicMemberVisibility(query, owner, visibility, row => row.id)(candidates);
         if (rows.length !== ids.length || rows.some(({ id, revision }) => revisions.get(id) !== revision)) {
           throw new CoreError("revision_conflict");
         }
@@ -1245,7 +1231,7 @@ export function createPostgresTopicStore({
         const { rows } = await query(`SELECT ${columns}, p.status, ${memoryReoffers}
           FROM memories m ${currentPlacementJoin}
           WHERE m.user_id = $1 AND m.id = ANY($2::text[]) AND ${currentMemory("m")}`, [owner, unique.filter(sqlText)]);
-        const visibleIds = (await visibleRows(visibility, owner, rows)).filter(row => {
+        const visibleIds = (await topicMemberVisibility(query, owner, visibility, row => row.id)(rows)).filter(row => {
           const guard = guards?.get(row.id);
           return !guard || (guard.revision === row.revision &&
             (guard.offerState === undefined || memoryOfferState(row) === guard.offerState));
@@ -1411,7 +1397,7 @@ export function createPostgresTopicStore({
             ORDER BY mt.topic_id COLLATE "C"
           ) AS topic_ids FROM memories m ${currentPlacementJoin}
           WHERE m.user_id = $1 AND m.id = $2 AND p.status = 'filed' AND ${currentMemory("m")}`, [owner, memoryId]);
-        const [row] = await visibleRows(visibility, owner, rows);
+        const [row] = await topicMemberVisibility(query, owner, visibility, row => row.id)(rows);
         return row?.topic_ids ?? [];
       });
     },
@@ -1438,7 +1424,7 @@ export function createPostgresTopicStore({
           FROM requested r JOIN memories m ON m.id = r.memory_id ${currentPlacementJoin}
           WHERE m.user_id = $1 AND ${currentMemory("m")} AND p.status IN ('filed', 'unfiled')
           ORDER BY r.position`, [owner, ids.filter(sqlText)]);
-        const visible = await visibleRows(visibility, owner, rows);
+        const visible = await topicMemberVisibility(query, owner, visibility, row => row.id)(rows);
         const topicIds = [...new Set(visible.flatMap(({ topic_ids }) => topic_ids))];
         const titles = new Map();
         if (topicIds.length) {

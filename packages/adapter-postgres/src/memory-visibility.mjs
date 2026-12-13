@@ -16,7 +16,7 @@ import { CREATED_AT_US, CREATED_MS, deniedMemorySourcesSql, MATCH_COLUMNS, readR
 /** @import { LegacySuppressionRow } from "./index.mjs" */
 
 /** @typedef {{ facts: StoredFact[], prepared: PreparedRowMatchFact[], evidence: Set<string> }} NamespaceFacts */
-/** @typedef {Map<string, Promise<Map<Scope["namespace"], NamespaceFacts>>>} VisibilityFactsCache */
+/** @typedef {Map<string, Promise<ReturnType<typeof prepareOwnerFacts>>>} VisibilityFactsCache */
 /** @typedef {{ stored: StoredFact, prepared: PreparedRowMatchFact }} PreparedVisibilityFact */
 /** @typedef {Map<string, { row: any, value: PreparedVisibilityFact }[]>} PreparedVisibilityFacts */
 /** @typedef {(row: any, owner: string) => PreparedVisibilityFact} VisibilityFactReader */
@@ -421,20 +421,42 @@ export function rowVisibilityPolicy(hashSessionKey) {
   return { vectorSuppression: true, rowShingles: false, hashSessionKey };
 }
 
+// Span facts and physical fences affect retained sources, never the memory row matcher.
+// Return the flags even when the owner has no row facts. Share the existing statement.
+const ownerFacts = `SELECT facts.*, flags.* FROM (
+  SELECT EXISTS (SELECT 1 FROM core_suppression_facts WHERE user_id = $1 AND kind = 'rawSpan') AS has_spans,
+    EXISTS (SELECT 1 FROM capture_raw_fences WHERE user_id = $1)
+      OR EXISTS (SELECT 1 FROM suppressions WHERE user_id = $1 AND kind = 'session') AS has_fences,
+    EXISTS (SELECT 1 FROM core_memory_receipts WHERE user_id = $1 AND forgotten_at IS NOT NULL) AS has_withdrawals
+) flags LEFT JOIN (${visibilityFactsSql({ rowEvidence: true })}) facts ON true`;
+
+/** @param {any[]} rows @param {string} owner @param {VisibilityFactReader} [readFact] */
+function prepareOwnerFacts(rows, owner, readFact) {
+  const [flags] = rows;
+  const byNamespace = prepareVisibilityFacts(rows.filter(row => row.legacy !== null), owner, readFact);
+  const facts = [...byNamespace.values()].flatMap(group => group.facts);
+  const lineage = Boolean(flags?.has_fences) || facts.some(usesSource);
+  const spans = Boolean(flags?.has_spans);
+  const checkReceipts = lineage || spans || Boolean(flags?.has_withdrawals) || facts.some(({ fact }) => fact.kind === "text");
+  return { byNamespace, checkReceipts, spans, lineage };
+}
+
 /** @param {Query} query @param {string} owner @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey]
  * @param {VisibilityFactsCache} [cache] @param {VisibilityFactReader} [readFact] */
 export async function readVisibility(query, owner, hashSessionKey, cache, readFact) {
   let facts = cache?.get(owner);
   if (facts === undefined) {
-    facts = query(visibilityFactsSql({ rowEvidence: true }), [owner])
-      .then(({ rows }) => prepareVisibilityFacts(rows, owner, readFact));
+    facts = query(ownerFacts, [owner])
+      .then(({ rows }) => prepareOwnerFacts(rows, owner, readFact));
     cache?.set(owner, facts);
   }
-  return visibilityForFacts(await facts, ids => readReceipts(query, owner, ids), hashSessionKey, async ids => {
+  const { byNamespace, ...receiptChecks } = await facts;
+  const visibility = visibilityForFacts(byNamespace, ids => readReceipts(query, owner, ids), hashSessionKey, async ids => {
     if (!ids.length) return new Set();
     const { rows } = await query(deniedMemorySourcesSql("$2::text[]"), [owner, ids]);
     return new Set(rows.map(({ memory_id }) => memory_id));
   }, readFact !== undefined);
+  return { ...visibility, ...receiptChecks };
 }
 
 /** @template {Pick<Receipt, "client" | "sessionId">} R

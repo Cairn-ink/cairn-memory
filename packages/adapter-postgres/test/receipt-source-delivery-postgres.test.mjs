@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { randomUUID, createHash } from "node:crypto";
+import { test } from "node:test";
+import { coreDigest, sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
+import { factSlot } from "../src/facts.mjs";
+import { factBody, factIncarnationBody } from "../../core/src/suppression-fact.mjs";
+import {
+  createPostgresContextReadStore, createPostgresMemoryCandidates, createPostgresMemoryReads, createPostgresMemoryStore,
+  createPostgresRawPorts, createPostgresSuppressionStore, createPostgresTopicStore, createPostgresUnitOfWork,
+} from "../src/index.mjs";
+import { retainedReceiptVisible } from "../src/receipt-source.mjs";
+import { createCaptureProofs } from "../src/capture-source.mjs";
+import { visibilityFactReader } from "../src/memory-visibility.mjs";
+import { runOperation } from "../src/uow.mjs";
+import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
+
+const page = { cursor: null, limit: 10 };
+const vector = Float32Array.from({ length: 1536 }, (_, i) => Number(i === 0));
+const content = "The kiln contact is fixture@example.net.";
+const session = { client: "fixture", sessionId: "archive" };
+const receipt = { ...session, messageId: "turn", role: "user", occurredAtMs: 1 };
+const hashSessionKey = (client, id) => createHash("sha256").update(JSON.stringify([client, id])).digest("hex");
+const causes = ["none", "miss", "masked", "original", "span", "forget", "fence"];
+
+test("receipt sources", { ...migrationDbTest, timeout: 120_000 }, async t => {
+  const { pool, source } = await migrationDatabase(t);
+  let statements = 0;
+  const uow = createPostgresUnitOfWork({ async connect() {
+    const connection = await source.connect();
+    return { release: connection.release, query(sql, values) {
+      statements++;
+      return connection.query(sql, values);
+    } };
+  } });
+  const options = { lineageSecret: randomUUID(), hashSessionKey };
+  const placement = createPostgresTopicStore(options);
+  const memories = createPostgresMemoryStore(options);
+  const suppressions = createPostgresSuppressionStore(options);
+  const { raw } = createPostgresRawPorts(options);
+  const { hydrate } = createPostgresMemoryReads(options);
+  const contextRead = createPostgresContextReadStore({ ...options, storeId: "fixture", cursorKey: new Uint8Array(32) });
+  for (const cause of [...causes, "batch"]) await t.test(cause, async t => {
+    const owner = "receipt-" + cause;
+    const scope = { owner, namespace: null };
+    const selection = { owner, namespaces: [null] };
+    await pool.query("INSERT INTO users (id) VALUES ($1)", [owner]);
+    await pool.query("INSERT INTO core_owner_state (user_id, legacy_facts_ready) VALUES ($1, true)", [owner]);
+    const write = work => uow.run(owner, { pauseLock: true }, work);
+    const costs = {};
+    const read = async (key, work) => {
+      statements = 0;
+      const result = await uow.run(owner, { readOnly: true }, work);
+      costs[key] = statements;
+      return result;
+    };
+    await write(tx => raw.archive(tx, { ...session, scope, eventId: "archive", payloadDigest: "a".repeat(64) },
+      [{ id: receipt.messageId, role: "user", content, occurredAtMs: 1 }]));
+    async function insert(text) {
+      const textHash = "sha256:" + (await coreDigest(text)).value;
+      return write(tx => memories.insert(tx, scope, { text, textHash, kind: "fact", origin: "explicit", confidence: 1,
+        source: { kind: "mcp", client: null, sessionId: null }, embedding: { model: "fixture", vector } },
+      [receipt], 2));
+    }
+    const { id, revision } = await insert("Maintenance schedule for ovens.");
+    const { indexRevision } = await read("catalog", tx => placement.catalog(tx, scope, page));
+    const { createdTopics: [{ id: topic }] } = await write(tx => placement.applyPlacement(tx, scope, {
+      indexRevision, memoryRevisions: [{ memoryId: id, revision }],
+    }, { items: [{ memoryId: id, parentIds: [], newL1: { title: "Maintenance", parentL2Ids: [] } }] }));
+    if (cause === "forget") {
+      const other = await insert("Separate notes.");
+      await write(tx => memories.erase(tx, scope, other.id));
+    } else if (cause === "fence") {
+      await write(tx => raw.fenceSession(tx, scope, session));
+    } else if (cause !== "none") {
+      const match = cause === "masked" ? "The kiln contact is [REDACTED]." : cause === "miss" ? "Unrelated." : content;
+      const fact = { ...scope, actionId: cause, origin: "forget", ...(cause === "span" || cause === "batch" ? {
+        kind: "rawSpan", sessionKeyHash: hashSessionKey(session.client, session.sessionId),
+        messageKey: receipt.messageId, startUtf16: 0, endUtf16: 3, contentDigest: await sha256Hex("The"),
+      } : { kind: "text", mode: "exact", text: { digests: [await coreDigest(match)], ...(cause === "masked" && { maskedSpans: 1 }) } }) };
+      const incarnation = await sha256Hex(factIncarnationBody(fact));
+      if (cause === "original") {
+        // Isolate a stored text fact before reconciliation records a whole-memory source denial.
+        const slot = factSlot(fact);
+        await pool.query(`WITH seeded AS (
+          INSERT INTO core_suppression_facts (user_id, fact_id, slot, slot_hash, incarnation, action_id, epoch, origin, kind, mode, body)
+          SELECT $1, 'text', $2, $3, $4, 'original', fact_epoch + 1, 'forget', 'text', 'exact', $5
+          FROM core_owner_state WHERE user_id = $1 RETURNING epoch
+        ) UPDATE core_owner_state SET fact_epoch = (SELECT epoch FROM seeded) WHERE user_id = $1`,
+        [owner, slot, await sha256Hex(slot), incarnation, factBody(fact)]);
+      } else await write(tx => suppressions.writeFact(tx, fact, incarnation));
+    }
+    if (cause === "batch") {
+      await pool.query(`INSERT INTO raw_messages (id, user_id, client, session_id, message_id, role, content, occurred_at)
+        SELECT 'raw-' || n, $1, 'fixture', 'archive', 'clear-' || n, 'user', 'Independent note', to_timestamp(2)
+        FROM generate_series(1, 1999) n`, [owner]);
+      await pool.query(`INSERT INTO core_memory_receipts (user_id, memory_id, client, session_id, message_id, role, occurred_at)
+        SELECT user_id, $2, client, session_id, message_id, role, occurred_at FROM raw_messages
+        WHERE user_id = $1 AND message_id LIKE 'clear-%'`, [owner, id]);
+    }
+    const ref = { type: "memory", id, namespace: null };
+    const [item] = await read("hydrate", tx => hydrate.hydrate(tx, selection, [ref], "read"));
+    const [evidence] = await read("context", tx => contextRead.evidence(tx, selection, [{ type: "memory", id, scope, revision }], "current"));
+    const members = await read("members", tx => placement.members(tx, scope, topic, page));
+    const list = await read("list", tx => placement.list(tx, scope, page));
+    const snapshot = await read("regroup", tx => placement.regroupSnapshot(tx, scope));
+    const one = await read("one", tx => placement.forMemory(tx, scope, id));
+    const many = await read("many", tx => placement.forMemories(tx, scope, [id]));
+    const count = await read("counts", tx => placement.memoryCounts(tx, scope));
+    await read("pending", tx => placement.pending(tx, scope, { limit: 1 }));
+    await read("unfiled", tx => placement.unfiled(tx, scope, page));
+    const catalog = await read("catalog", tx => placement.catalog(tx, scope, page));
+    if (cause === "none") {
+      // Exact driver totals from the same fixture before receipt filtering, including UoW boundaries.
+      assert.deepEqual(costs, { catalog: 10, hydrate: 9, context: 9, members: 13, list: 13, regroup: 15,
+        one: 8, many: 12, counts: 7, pending: 7, unfiled: 8 });
+    }
+    if (cause === "batch") {
+      t.diagnostic(JSON.stringify(costs));
+      assert.ok(costs.hydrate < 40 && costs.members < 50 && costs.regroup < 50, "batch the 2,000 receipts");
+    }
+    const visible = await read("oracle", tx => runOperation(tx, (query, run) => retainedReceiptVisible(query, scope, receipt,
+      createCaptureProofs(options.lineageSecret), hashSessionKey, visibilityFactReader(tx, run))));
+    assert.equal(visible, cause === "none" || cause === "miss", "retainedReceiptVisible fixture");
+    const candidates = createPostgresMemoryCandidates(options);
+    const result = await read("semantic", tx => candidates.vector.vector(tx, selection, vector, "fixture", 1));
+    assert.deepEqual(result.rows.map(row => row.ref.id), [id]);
+    assert.equal(result.coverage.complete, true);
+    assert.equal(item.memory.id, id);
+    assert.equal(evidence.ref.id, id);
+    const expected = cause === "batch" ? 1999 : Number(visible);
+    const date = cause === "batch" ? 2000 : visible ? 1 : null;
+    assert.deepEqual({
+      oracleAgreement: item.receipts.some(row => row.messageId === receipt.messageId),
+      receipts: item.receipts.length, dates: item.sourceDates, coverage: evidence.receiptCoverage,
+      members: members.items.map(row => row.id), count: list.items[0].memberCount,
+      newest: list.items[0].newestMemberIds, title: catalog.items[0].title,
+      single: one, annotations: many.map(row => row.memoryId), placement: count.memoryCount,
+      regroup: snapshot.topics.map(row => [row.members, row.title, row.titleSources.length]),
+      basis: snapshot.modeBasis?.topics.map(row => row.members),
+    }, {
+      oracleAgreement: visible, receipts: expected, dates: { firstMs: date, lastMs: date },
+      coverage: { status: expected ? "budget_exhausted" : "complete", included: 0, omitted: expected > 16 ? null : expected },
+      members: visible ? [id] : [], count: Number(visible), newest: visible ? [id] : [], title: visible ? "Maintenance" : null,
+      single: visible ? [topic] : [], annotations: visible ? [id] : [], placement: Number(visible),
+      regroup: visible ? [[1, "Maintenance", 1]] : ["original", "span", "batch"].includes(cause) ? [[0, null, 0]] : [],
+      basis: ["masked", "forget", "fence"].includes(cause) ? [1] : undefined,
+    }, cause + " delivery, topic membership and original decision basis");
+  });
+});
