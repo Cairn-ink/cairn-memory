@@ -29,7 +29,7 @@ export function createMaskedFactCheck(scope: Scope, facts: readonly StoredFact[]
   MaskedTextJudge | undefined;
 
 export function createRegroupReceiptCheck(scope: Scope, facts: readonly StoredFact[],
-  loadKeys: () => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>,
+  keys: ReturnType<typeof import("./regroup-mask-cache.mjs").regroupMaskKeys>,
   cache: import("./regroup-mask-cache.mjs").RegroupMaskCache):
   ((texts: readonly string[], evidence: unknown) => Promise<MaskedTextVerdict>) | undefined;
 
