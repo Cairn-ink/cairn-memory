@@ -79,6 +79,8 @@ describe('installed local worker shutdown', linux, () => {
     const { digest } = await createIdentity(args, {
       root, build: managedGeneration(root).build, key: await identityKey(runtime.directory),
       environment: isolatedEnv(f.home), node: { executable: process.execPath, version: process.version, execArgv: [] },
+      // The worker binds its linked-card mode into its identity.
+      allowLinkedCards: true,
     });
     paths = endpointPaths(runtime.directory, digest);
   });

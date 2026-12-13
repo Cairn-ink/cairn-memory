@@ -133,7 +133,7 @@ globalThis.fetch = async (url, options) => {
 }
 
 async function withProcess(root, entry, database, preload, work) {
-  const child = spawn(process.execPath, ['--import', preload, entry, '--db', database, '--owner', scope.owner], {
+  const child = spawn(process.execPath, ['--import', preload, entry, '--db', database, '--owner', scope.owner, '--context-read-linked-cards', 'off'], {
     cwd: root, env: { HOME: root, TMPDIR: tmpdir(), PATH: process.env.PATH, [localProviderProfile.providerApiKeyEnv]: 'synthetic' },
     stdio: ['pipe', 'pipe', 'pipe'],
   });

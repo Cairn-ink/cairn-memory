@@ -145,6 +145,18 @@ export type FetchEvidenceInput = {
   responseByteLimit?: number;
 };
 
+/** Redeem a signed current linked-card reference. */
+export interface FetchCardPageInput {
+  ref: string;
+  cursor?: string;
+}
+
+export interface FetchCardPageResult {
+  framing: string;
+  title: string | null;
+  page: { text: string; start: number; end: number; totalUnits: number; nextCursor: string | null; left: string };
+}
+
 export type ContextAssemblyPolicy = "rank-first-whole-v1" | "coverage-first-v1" | "rank-first-first-source-v1";
 export type ContextAssemblyRepresentation = "representation-v2-dated" | "representation-v2";
 export type ContextCompactRepresentation = "memory-compact-v1" | "context-compact-v2";
@@ -168,6 +180,7 @@ export interface ReadCompactContextInput extends Omit<ReadContextInput, "intent"
 export interface ReadCompactContextV2Input extends Omit<ReadCompactContextInput, "types" | "representation"> {
   types: readonly ["memory"] | readonly ["memory", "card"] | readonly ["card", "memory"];
   representation: "context-compact-v2";
+  includeCardFetchRefs?: true;
 }
 
 export interface ContextReadChannel {
@@ -423,7 +436,7 @@ export type ContextAssemblyItem = {
   evidence?: readonly (ContextAssemblyRawExcerpt & ({ body: string } | { sameAsBody: true }))[];
 } | (ContextAssemblyRawExcerpt & { layer: "Raw"; body: string });
 
-export type ContextCompactAssemblyItem = { date: string | null; body: string };
+export type ContextCompactAssemblyItem = { date: string | null; body: string; ref?: string; excerpt?: "Card excerpt." };
 
 export type ContextLedgerDigest = {
   body: string;
@@ -435,6 +448,7 @@ export interface ContextAssemblyValue<Item extends ContextAssemblyItem | Context
   /** Computed evidence rendered before the ranked items. Source refs are attribution. */
   ledgerDigest?: ContextLedgerDigest;
   items: readonly Item[];
+  omissions?: "Some items were omitted.";
 }
 
 export type ContextLedgerErrorStage = "terms" | "scan" | "evidence" | "seal" | "snapshot";
@@ -705,6 +719,9 @@ export interface ReceiptRoleStore {
   /** Distinct visible receipt roles for each current memory, keyed by its first input position.
    * A visible memory without visible receipts has an empty array. All other refs are omitted. */
   roles(tx: Tx, selection: RetrievalScope, refs: readonly ItemRef[]): Promise<ReadonlyMap<number, readonly Role[]>>;
+  /** The same visible roles and positions as roles(), plus the latest finite source time, if any. */
+  statements(tx: Tx, selection: RetrievalScope, refs: readonly ItemRef[]):
+    Promise<ReadonlyMap<number, { roles: readonly Role[]; latestAtMs: number | null }>>;
 }
 
 export interface ReadContractStorage<Card extends StoredDocumentCardRecord = StoredDocumentCardRecord> extends StorageAdapter<Card> {
@@ -746,6 +763,7 @@ type ForgetResult =
 export interface MemoryService {
   findCandidates?(readSet: ContextReadSet, input: FindCandidatesInput, options?: CallOptions): Promise<FindCandidatesResult>;
   fetchEvidence?(readSet: ContextReadSet, input: FetchEvidenceInput, options?: CallOptions): Promise<FetchEvidenceResult>;
+  fetchEvidence?(readSet: ContextReadSet, input: FetchCardPageInput, options?: CallOptions): Promise<FetchCardPageResult>;
   readContext?(readSet: ContextReadSet, input: ReadCompactContextInput, options?: CallOptions): Promise<ReadContextResult<ContextCompactAssemblyItem>>;
   readContext?(readSet: ContextReadSet, input: ReadCompactContextV2Input, options?: CallOptions):
     Promise<ReadContextResult<ContextCompactAssemblyItem, ContextCompactV2ItemDetails>>;
