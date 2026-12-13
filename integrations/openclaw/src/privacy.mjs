@@ -206,7 +206,7 @@ function pluginsAllowed(api, config) {
   const slots = section(plugins, "slots");
   if (!onlyKeys(plugins, ["entries", "load", "installs", "slots"]) ||
       !onlyKeys(slots, ["memory", "contextEngine"]) ||
-      !Object.hasOwn(slots, "memory") || typeof slots.memory !== "string" ||
+      !Object.hasOwn(slots, "memory") || slots.memory !== "knowledge" ||
       (Object.hasOwn(slots, "contextEngine") && slots.contextEngine !== "legacy")) return false;
   if (Object.hasOwn(plugins, "load") && (!onlyKeys(load, ["paths"]) ||
       !Object.hasOwn(load, "paths") || !list(load.paths).every(recognizedPath))) return false;
