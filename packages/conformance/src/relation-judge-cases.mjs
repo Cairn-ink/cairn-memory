@@ -285,9 +285,9 @@ export const relationJudgeCases = [
     equal(await f.judge(memory), empty, "Visible candidate result");
     equal(f.calls[0].stage, "reconcile", "Model stage");
     equal(f.request(), {
-      messages: [{ index: 0, role: "user", content: text }],
+      messages: [{ index: 0, role: "user", content: text, statedOrder: 1 }],
       items: [{ index: 0, content: text, kind: "fact", sourceIndices: [0] }],
-      candidates: [{ index: 0, content: "Visible candidate", kind: "fact", receipts: [] }],
+      candidates: [{ index: 0, content: "Visible candidate", kind: "fact", receipts: [], speakers: ["user"], statedOrder: 1 }],
     }, "Provider request disclosed noncandidate data");
   }),
 
@@ -423,7 +423,7 @@ export const relationJudgeCases = [
       const candidates = /** @type {RequestInput} */ (request.input).candidates;
       return output(...candidates.map(({ index, content }) => verdict(content === "Earlier route" ? "supersedes" : "contradicts", index)));
     } });
-    const memory = await f.insert("Current route", 0);
+    const memory = await f.insert("Current route", 0, { at: 2 });
     const previous = await f.insert("Earlier route", 0.2);
     const opposing = await f.insert("Opposing route", 0.3);
     equal(await f.judge(memory), { ...empty, superseded: [previous.id], contradicts: [opposing.id] }, "First write");
@@ -437,7 +437,7 @@ export const relationJudgeCases = [
   relationCase("15", "counts limited verdicts and still inserts the eligible pair", async ctx => {
     const f = fixture(ctx, { reply: () => output(verdict("supersedes"), verdict("contradicts", 1),
       verdict("contradicts", 2), verdict("contradicts", 3)) });
-    const memory = await f.insert("Current route", 0);
+    const memory = await f.insert("Current route", 0, { at: 2 });
     const previous = await f.insert("Earlier route", 0.1);
     const full = await f.insert("Candidate at its degree limit", 0.2);
     const eligible = await f.insert("Eligible conflict", 0.3);
@@ -530,7 +530,7 @@ export const relationJudgeCases = [
 
   relationCase("19", "retires predecessors before checking the degree of new contradictions", async ctx => {
     const f = fixture(ctx, { reply: () => output(verdict("contradicts", 1), verdict("supersedes", 0)) });
-    const memory = await f.insert("Current route", 0);
+    const memory = await f.insert("Current route", 0, { at: 2 });
     const previous = await f.insert("Earlier route", 0.2);
     const opposing = await f.insert("Opposing route", 0.3);
     await f.seedConflict(memory, previous);
