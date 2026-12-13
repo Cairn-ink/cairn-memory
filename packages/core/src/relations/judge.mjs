@@ -8,7 +8,8 @@ import { JUDGE_MEMORY_RELATIONS_PROMPT } from "./generated/prompt.mjs";
 /** @import { BuiltModelCallOptions, BuiltModelRequest } from "../capture/model-call.mjs" */
 /** @import { MemoryRow, ModelPort, Role } from "../ports/index.d.ts" */
 /** @typedef {{ predecessorIndex: number; relation: "supersedes" | "contradicts" }} RelationVerdict */
-/** @typedef {Pick<MemoryRow, "text" | "kind">} RelationMemory */
+/** @typedef {Pick<MemoryRow, "text" | "kind"> & { statedOrder?: number | null }} RelationMemory */
+/** @typedef {RelationMemory & { speakers?: readonly Role[] }} RelationCandidate */
 
 const statementKinds = ["lasting_single_value", "dated_record", "collection_member", "added_detail", "other"];
 const changeStates = ["stated", "not_stated"];
@@ -74,17 +75,18 @@ export function validateRelationVerdicts(output, { candidateCount, sourceIndices
 }
 
 /**
- * @param {RelationMemory} memory @param {readonly RelationMemory[]} candidates @param {Role} evidenceRole
+ * @param {RelationMemory} memory @param {readonly RelationCandidate[]} candidates @param {Role} evidenceRole
  * @returns {BuiltModelRequest<RelationVerdict[]>}
  */
 function buildJudgeRequest(memory, candidates, evidenceRole) {
-  const { text: content, kind } = memory;
+  const { text: content, kind, statedOrder = null } = memory;
   const sourceIndices = [0];
-  const messages = [{ index: 0, role: evidenceRole, content }];
+  const messages = [{ index: 0, role: evidenceRole, content, statedOrder }];
   const input = {
     messages,
     items: [{ index: 0, content, kind, sourceIndices }],
-    candidates: candidates.map(({ text: content, kind }, index) => ({ index, content, kind, receipts: [] })),
+    candidates: candidates.map(({ text: content, kind, speakers = [], statedOrder = null }, index) =>
+      ({ index, content, kind, receipts: [], speakers, statedOrder })),
   };
   const schema = strictObject({
     transitions: {
@@ -121,7 +123,7 @@ function buildJudgeRequest(memory, candidates, evidenceRole) {
 }
 
 /**
- * @param {ModelPort} model @param {RelationMemory} memory @param {readonly RelationMemory[]} candidates
+ * @param {ModelPort} model @param {RelationMemory} memory @param {readonly RelationCandidate[]} candidates
  * @param {BuiltModelCallOptions} options @param {Role} [evidenceRole]
  */
 export function judgeMemoryRelations(model, memory, candidates, options, evidenceRole = "user") {

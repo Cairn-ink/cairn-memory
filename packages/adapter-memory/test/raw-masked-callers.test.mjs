@@ -25,7 +25,7 @@ const callsByCallee = {
   ],
   receiptSourcesVisible: ["raw:maskedTopicSourceReader"],
   rawSourcesVisible: ["receipt-read-safety:receiptWithheld:forward"],
-  receiptWithheld: ["receipt-read-safety:receiptReadSafety", "index:receiptWithheld:off", "retrieval:roles"],
+  receiptWithheld: ["receipt-read-safety:receiptReadSafety", "index:receiptWithheld:off", "retrieval:readStatements"],
 };
 
 const defaultOn = [
