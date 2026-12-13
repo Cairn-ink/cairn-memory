@@ -32,13 +32,17 @@ export function canonical(value) {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
   return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}';
 }
-export function daemonVector(args) {
+export function daemonVector(args, { allowLinkedCards = false } = {}) {
   if (!Array.isArray(args)) return { eligible: false };
   const values = new Map(), switches = new Set(['--no-raw', '--no-raw-search', '--no-context-read']);
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
     if (values.has(flag)) return { eligible: false };
     if (switches.has(flag)) { values.set(flag, true); continue; }
+    if (flag === '--context-read-linked-cards' && allowLinkedCards && ['off', 'on', 'session'].includes(args[i + 1])) {
+      values.set(flag, args[++i]);
+      continue;
+    }
     if (!['--db', '--owner', '--project'].includes(flag) || typeof args[i + 1] !== 'string' || args[i + 1].startsWith('--')) return { eligible: false };
     values.set(flag, args[++i]);
   }
@@ -50,6 +54,8 @@ export function daemonVector(args) {
   return { eligible: true, configuration: {
     path, namespace: { ownerId: values.get('--owner'), scope: values.has('--project') ? 'project' : 'personal', projectId: values.get('--project') ?? null },
     raw: !values.has('--no-raw'), rawSearch: !values.has('--no-raw-search'), contextRead: values.has('--no-context-read') ? false : 'context-read-v1',
+    // Bind the effective mode so the two ways to select session share a daemon.
+    ...(allowLinkedCards && { contextReadLinkedCards: values.get('--context-read-linked-cards') ?? 'session' }),
   } };
 }
 // Scope this probe to one connection attempt, never to a daemon's lifetime.
@@ -145,8 +151,8 @@ export async function engineBuild(root = packageRoot) {
   return hash.digest('hex');
 }
 export async function createIdentity(args, { key, environment = selectedEnvironment(), cwd,
-  uid = process.getuid?.(), build, root = packageRoot, node = { executable: process.execPath, version: process.version, execArgv: process.execArgv }, protocol = DAEMON_PROTOCOL, filesystem } = {}) {
-  const vector = daemonVector(args);
+  uid = process.getuid?.(), build, root = packageRoot, node = { executable: process.execPath, version: process.version, execArgv: process.execArgv }, protocol = DAEMON_PROTOCOL, filesystem, allowLinkedCards = false } = {}) {
+  const vector = daemonVector(args, { allowLinkedCards });
   if (!vector.eligible) return vector;
   if (!Buffer.isBuffer(key) || key.length !== 32) throw refuse('daemon_identity_key');
   if (!Array.isArray(node.execArgv) || node.execArgv.some(arg => !['--no-warnings', '--experimental-sqlite'].includes(arg))) throw refuse('daemon_node_injection');
