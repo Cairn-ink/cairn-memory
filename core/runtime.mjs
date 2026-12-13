@@ -263,8 +263,8 @@ export function createMemoryRuntime(input, internal) {
     return db.prepare("SELECT count(*) AS n FROM receipts WHERE memory_id = ?").get(id).n;
   }
 
-  function detailDto(memory) {
-    const withCount = { ...memory, receipt_count: storedReceiptCount(memory.id) };
+  function detailDto(memory, count = storedReceiptCount(memory.id)) {
+    const withCount = { ...memory, receipt_count: count };
     return { ...metadataDto(withCount), content: memory.content };
   }
 
@@ -693,6 +693,70 @@ export function createMemoryRuntime(input, internal) {
     }
     return { visible, offsets, physical, complete: batch.length < limit && !moreVisible };
   }
+
+  // Each seed is a validated selection, including Memories with no receipts.
+  // NULL starts the time seek. An empty stored time is a real, final tie.
+  function recentReceiptPages(candidates, rows, selected, withheld) {
+    const indexes = [...new Set(selected.filter(index => candidates[index].receiptOrder === 'recent'))];
+    const pages = new Map();
+    if (!indexes.length) return pages;
+    const input = indexes.map(index => {
+      const { namespace, receiptLimit } = candidates[index];
+      pages.set(index, { visible: [], offsets: new Map(), physical: 0, complete: true, withheld: false });
+      return [...boundary(namespace), rows[index].id, receiptLimit];
+    });
+    // Reverse only the timestamp seek. Within a tie advance by id. As in
+    // fillReceiptPage, finish each physical chunk before deciding to refill.
+    const walk = db.prepare(`WITH RECURSIVE recent(slot, memory_id, chunk, total, physical, kept, stamp, receipt_id, rid, advanced) AS (
+        SELECT j.key, m.id, json_extract(j.value,'$[4]'),
+          (SELECT count(*) FROM receipts WHERE memory_id=m.id), 0, 0, NULL, NULL, NULL, 1
+        FROM json_each(?) j CROSS JOIN memories m ON m.id=json_extract(j.value,'$[3]')
+        WHERE m.owner_id=json_extract(j.value,'$[0]') AND m.scope=json_extract(j.value,'$[1]')
+          AND m.project_id=json_extract(j.value,'$[2]')
+        UNION ALL
+        SELECT w.slot, w.memory_id, w.chunk, w.total, w.physical+1,
+          w.kept + (r.id NOT IN (SELECT value FROM json_each(?))), r.created_at, r.id, r.rowid,
+          w.stamp IS NULL OR r.created_at<w.stamp OR (r.created_at=w.stamp AND r.id>w.receipt_id)
+        FROM recent w CROSS JOIN receipts r ON r.rowid=coalesce(
+          (SELECT tie.rowid FROM receipts tie INDEXED BY memory_receipts
+            WHERE tie.memory_id=w.memory_id AND tie.created_at=w.stamp AND tie.id>w.receipt_id
+            ORDER BY tie.id LIMIT 1),
+          (SELECT first.rowid FROM receipts first INDEXED BY memory_receipts
+            WHERE first.memory_id=w.memory_id AND first.created_at=CASE WHEN w.stamp IS NULL THEN
+              (SELECT newest.created_at FROM receipts newest INDEXED BY memory_receipts
+                WHERE newest.memory_id=w.memory_id ORDER BY newest.created_at DESC LIMIT 1)
+            ELSE
+              (SELECT older.created_at FROM receipts older INDEXED BY memory_receipts
+                WHERE older.memory_id=w.memory_id AND older.created_at<w.stamp
+                ORDER BY older.created_at DESC LIMIT 1)
+            END ORDER BY first.id LIMIT 1))
+        WHERE r.memory_id=w.memory_id AND w.physical<w.total
+          AND (w.kept<w.chunk OR w.physical%w.chunk<>0)
+      )
+      SELECT w.slot, w.total, w.physical, w.kept, w.advanced, r.*
+      FROM recent w LEFT JOIN receipts r ON r.rowid=w.rid AND r.memory_id=w.memory_id`);
+    for (const { slot, total, physical, kept, advanced, ...receipt } of
+      walk.iterate(JSON.stringify(input), JSON.stringify([...withheld]))) {
+      if (!advanced) fail('storage_error');
+      const index = indexes[slot];
+      const page = pages.get(index), chunk = candidates[index].receiptLimit;
+      if (!physical) { page.total = total; continue; }
+      if (physical > page.physical) {
+        page.physical = physical;
+        // A short visible page exhausted the walk. A full page is complete
+        // only after a partial last chunk with no further visible receipt.
+        page.complete = kept < chunk || (kept === chunk && physical % chunk !== 0);
+      }
+      if (withheld.has(receipt.id)) { page.withheld = true; continue; }
+      if (kept > chunk) continue;
+      // SQLite numbers the keys in database order, independent of JS string order.
+      page.visible[kept - 1] = receipt;
+      page.offsets.set(receipt.id, physical);
+    }
+    for (const page of pages.values()) if (page.total === undefined) fail('revision_conflict');
+    return pages;
+  }
+
   const receiptPageOffsets = new WeakMap();
   function receiptPage(ns, row, offset, count, recent = false, withheld) {
     const original = db.prepare(`SELECT * FROM receipts WHERE memory_id=?
@@ -704,21 +768,25 @@ export function createMemoryRuntime(input, internal) {
       ? fillReceiptPage(row.id, original, withheld, count, recent) : null;
     // Refill rows carry a physical cursor column outside the receipt record.
     const visible = page ? page.visible.map(({ cursor_row, ...receipt }) => receipt) : original;
+    return deliverReceiptPage(ns, row, offset, { ...page, visible, withheld: page !== null }, memo);
+  }
+
+  function deliverReceiptPage(ns, row, offset, page, memo, batch = false) {
+    const { visible } = page;
     const rows = safeReceipts(ns, visible, memo, new Set());
     if (!row || !contentReadSafety(db, { identity, namespace: ns, intent: 'history', memo,
+      ...(batch ? { selectedMemory: row, selectedReceipts: visible } : {}),
       ref: { type: 'memory', namespace: ns, memoryId: row.id, revision: row.revision }, receipts: rows }).allowed) fail('revision_conflict');
     const result = rows.map(receipt => ({ id: receipt.id, client: receipt.client, sessionId: receipt.session_id, eventId: receipt.event_id,
       role: receipt.role, excerpt: receipt.excerpt, createdAt: receipt.created_at }));
-    const end = offset + (page?.physical ?? original.length);
-    const offsets = rows.map(receipt => offset + (page?.offsets.get(receipt.id) ?? original.indexOf(receipt) + 1));
-    if (page?.complete && offsets.length) offsets[offsets.length - 1] = end;
-    receiptPageOffsets.set(result, { offsets, end, withheld: page !== null });
+    const end = offset + (page.physical ?? visible.length);
+    const offsets = rows.map(receipt => offset + (page.offsets?.get(receipt.id) ?? visible.indexOf(receipt) + 1));
+    const positions = { offsets, end, withheld: page.withheld, complete: page.complete };
+    if (positions.withheld && positions.complete && offsets.length) offsets[offsets.length - 1] = end;
+    receiptPageOffsets.set(result, positions);
     return result;
   }
   function receiptPrefix(ns, row, offset, count, withheld) { return receiptPage(ns, row, offset, count, false, withheld); }
-
-  // A capped recall receipt list: most recent first, ties broken by ID.
-  function receiptRecent(ns, row, count, withheld) { return receiptPage(ns, row, 0, count, true, withheld); }
 
   // Read before ranking only; the final recall snapshot rereads the same list.
   function recentReceipts(ns, ref, count) {
@@ -726,7 +794,7 @@ export function createMemoryRuntime(input, internal) {
     return transaction(db, () => {
       const row = currentRow(ns, ref.memoryId);
       if (!row || row.revision !== ref.revision) fail('revision_conflict');
-      return receiptRecent(ns, row, count);
+      return receiptPage(ns, row, 0, count, true);
     }, undefined, { deferred: true });
   }
 
@@ -880,8 +948,8 @@ export function createMemoryRuntime(input, internal) {
     ready();
     return transaction(db, () => {
       // This transaction is the return linearization point across the read set.
-      const rows = candidates.map(({ namespace, memoryId, revision }) => {
-        const row = currentRow(namespace, memoryId);
+      const rows = candidates.map(({ namespace, memoryId, revision, receiptOrder }) => {
+        const row = currentRow(namespace, memoryId, receiptOrder === 'recent');
         if (!safeMemory(namespace, row) || row.revision !== revision) fail('revision_conflict');
         return row;
       });
@@ -903,16 +971,18 @@ export function createMemoryRuntime(input, internal) {
       const receiptIndexes = includeQualification ? rows.map((_, index) => index) : selected.filter(index => candidates[index].receiptLimit > 0);
       const withheld = withheldMemoryReceiptIdsInside(db, receiptIndexes.map(index => [candidates[index].namespace, rows[index].id]));
       const qualifications = includeQualification ? rows.map((row, index) => safeQualification(candidates[index].namespace, row, withheld)) : null;
+      const recent = recentReceiptPages(candidates, rows, selected, withheld);
       return selected.map((index) => {
-        const memory = detailDto(rows[index]);
-        const capped = candidates[index].receiptOrder === 'recent';
-        const receipts = capped ? receiptRecent(candidates[index].namespace, rows[index], candidates[index].receiptLimit, withheld)
+        const batch = recent.get(index);
+        const memory = detailDto(rows[index], batch?.total);
+        const receipts = batch
+          ? deliverReceiptPage(candidates[index].namespace, rows[index], 0, batch, createContentReadMemo(db), true)
           : receiptPrefix(candidates[index].namespace, rows[index], 0, candidates[index].receiptLimit, withheld);
         const delivered = receipts.length || !receiptPageOffsets.get(receipts).withheld ? receipts : [{
           id: 'withheld', client: 'withheld', sessionId: 'withheld', eventId: 'withheld',
           role: 'user', excerpt: '[source not available]', createdAt: memory.createdAt }];
         return { memory, receipts: delivered, receiptCount: memory.receiptCount,
-          ...(capped ? { receiptsOmitted: memory.receiptCount - receipts.length } : {}),
+          ...(batch ? { receiptsOmitted: memory.receiptCount - receipts.length } : {}),
           ...(includeQualification ? { qualification: qualifications[index] } : {}) };
       });
     }, undefined, { deferred: true });

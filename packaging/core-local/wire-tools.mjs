@@ -142,7 +142,7 @@ export function missingAuthority(name) {
   return response(name, fail('authority_required'));
 }
 
-export async function callTool(service, scope, handles, name, args, checkpointForget, recall) {
+export async function callTool(service, scope, handles, name, args, checkpointForget, recall, linkedCards = false) {
   const readSet = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [0] };
   const reply = value => response(name, ok(value));
   const refuse = code => response(name, fail(code));
@@ -192,6 +192,7 @@ export async function callTool(service, scope, handles, name, args, checkpointFo
           channels, coverage, trace, nextCursor: handles.issue('cursor', nextCursor) });
       }
       case 'fetch_memory_candidate_evidence': {
+        if (linkedCards && Object.hasOwn(args, 'ref')) return reply(await service.fetchEvidence(readSet, args));
         const input = fetchInput(args, readSet, handles);
         if (input.ok === false) return response(name, input);
         const { items, snapshot } = await service.fetchEvidence(readSet, input);
@@ -199,12 +200,14 @@ export async function callTool(service, scope, handles, name, args, checkpointFo
       }
       case 'read_memory_context': {
         const { maxTokens, maxItems, ...query } = args;
-        const compact = query.representation === undefined && query.intent === 'current' &&
-          query.types.length === 1 && query.types[0] === 'memory';
+        const currentDefault = query.representation === undefined && query.intent === 'current';
+        const mixed = currentDefault && linkedCards && query.types.includes('memory') && query.types.includes('card');
+        const compact = mixed || (currentDefault && query.types.length === 1 && query.types[0] === 'memory');
         const budget = compact ? { maxTokens: maxTokens ?? 3_000, maxItems: maxItems ?? COMPACT_MEMORY_MAX_ITEMS }
           : { ...(maxTokens !== undefined && { maxTokens }), ...(maxItems !== undefined && { maxItems }) };
         const { assembly, diagnostics, snapshot } = await service.readContext(readSet, {
-          ...query, ...(compact && { representation: 'memory-compact-v1', raw: false }), budget,
+          ...query, ...(compact && { representation: mixed ? 'context-compact-v2' : 'memory-compact-v1', raw: false }),
+          ...(mixed && { includeCardFetchRefs: true }), budget,
         });
         const items = diagnostics.items.map(item => ({ ...item, ref: legacyRef(item.ref) }));
         return response(name, ok(assembly), {

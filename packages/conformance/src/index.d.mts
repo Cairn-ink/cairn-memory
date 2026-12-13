@@ -76,6 +76,7 @@ export declare const TOPICS_FOR_CARDS_CASES: readonly ConformanceCase[];
 export declare const DELIVERY_VISIBILITY_CASES: readonly ConformanceCase[];
 export declare const RECEIPT_WITHHELD_CASES: readonly ConformanceCase[];
 export declare const RECEIPT_ROLE_CASES: readonly ConformanceCase[];
+export declare const RECEIPT_STATEMENT_CASES: readonly ConformanceCase[];
 export declare const DURABLE_DELETE_CASES: readonly ConformanceCase[];
 export declare const COMMITTED_INDEX_CASES: readonly ConformanceCase[];
 export declare const PROCEDURAL_TAG_CASES: readonly ConformanceCase[];

@@ -312,7 +312,7 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
   }
 
   /** @type {NonNullable<DocumentCardStore<StoredDocumentCardRecord>["visibilityInputs"]>} */
-  async function visibilityInputs(tx, scope, refs, { requireRaw = true, newCard } = {}) {
+  async function visibilityInputs(tx, scope, refs, { requireRaw = true, newCard, linkedCardProof } = {}) {
     /** @param {NonNullable<typeof newCard>} input */
     function copyInput(input) {
       const { maskedTextKeys, sourceDisposition, ...evidence } = input;
@@ -333,7 +333,8 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
           const card = entry?.card;
           if (!entry || !card || card.scope.owner !== requestedScope.owner ||
               card.scope.namespace !== requestedScope.namespace) return null;
-          const input = await buildVisibilityInput(tx, state, requestedScope, card, requireRaw);
+          if (linkedCardProof === "page" && (card.title?.includes("\0") || card.body.includes("\0"))) return null;
+          const input = await buildVisibilityInput(tx, state, requestedScope, card, requireRaw, undefined, undefined, linkedCardProof);
           if (!input) return null;
           return { ...copyInput(input),
             version: { revision: entry.revision, bodyRevision: entry.bodyRevision } };
@@ -369,6 +370,30 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
           }
         }
         return links;
+      });
+    },
+    async cardsForMemorySessions(tx, scope, memoryIds, cardIds) {
+      const memories = new Set(snapshotArray(memoryIds, { maxLength: 64 }).map(validateCardId));
+      const cards = new Set(snapshotArray(cardIds, { maxLength: 24 }).map(validateCardId));
+      return port.read(tx, scope, getState => {
+        const { owner, namespace } = copyScope(scope);
+        const state = getState();
+        const rows = state.rows.get(namespace);
+        const entries = state.documentCards.get(namespace);
+        // One pass over the delivered Memories' receipts; each card is then a single lookup.
+        /** @type {Map<string, string[]>} */
+        const bySession = new Map();
+        for (const memoryId of memories) {
+          const sessions = new Set((rows?.get(memoryId)?.receipts ?? [])
+            .map(({ client, sessionId }) => JSON.stringify([client, sessionId])));
+          for (const key of sessions) bySession.set(key, [...(bySession.get(key) ?? []), memoryId]);
+        }
+        return [...cards].flatMap(cardId => {
+          const card = entries?.get(cardId)?.card;
+          const source = card?.sourceMessage;
+          if (!card || !source || card.scope.owner !== owner || card.scope.namespace !== namespace) return [];
+          return (bySession.get(JSON.stringify([source.client, source.sessionId])) ?? []).map(memoryId => ({ memoryId, cardId }));
+        });
       });
     },
     async embeddingBacklog(tx, readSet, options) {

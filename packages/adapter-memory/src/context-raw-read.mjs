@@ -165,17 +165,21 @@ export function createCardRawSourceChecks({ findVisibleSource, findOriginalSourc
     return current(scope, row, queueMaskCheck);
   }
 
-  /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source */
-  async function sourceVisible(state, scope, source) {
+  /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source
+   * @param {{ masksOnly?: boolean }} [options] */
+  async function sourceVisible(state, scope, source, { masksOnly = false } = {}) {
     /** @type {SourceMaskCheck[]} */
     const checks = [];
     /** @type {QueueMaskCheck} */
     const queueMaskCheck = check => { checks.push(check); };
     const row = await findVisibleSource(state, scope, source, { queueMaskCheck });
     // Conflict and withdrawal markers invalidate whole-message evidence for cards.
-    if (!row || markersWithhold(state, scope, row) || !await lineageVisible(state, scope, row, queueMaskCheck) ||
-        (await appliedRows(state, scope.owner, [row], queueMaskCheck)).length !== 1) return false;
-    if (!checks.length) return true;
+    if (!row || markersWithhold(state, scope, row)) return false;
+    const qualified = await lineageVisible(state, scope, row, queueMaskCheck) &&
+      (await appliedRows(state, scope.owner, [row], queueMaskCheck)).length === 1;
+    // An unqualified sentence can still carry a Raw or ancestor mask.
+    if (!qualified && !masksOnly) return false;
+    if (!checks.length) return qualified;
     return async () => {
       for (const check of checks) {
         const outcome = await check();

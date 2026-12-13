@@ -116,25 +116,35 @@ test("Postgres regroup writer verdict guard", { skip, timeout: 900_000 }, async 
       hidden: await placement.members(tx, scope, hidden.id, { ...page, projection: "hosted" }),
       island: await placement.members(tx, scope, hidden.island, { ...page, projection: "hosted" }),
     }));
+    // The copy runs in batches so that each statement stays well inside the 30 s statement timeout, which still
+    // applies. A single 16k-row INSERT INTO memories spends its time updating the memories indexes (hnsw, pgroonga),
+    // and on a busy CI runner it can take more than 30 s on its own.
+    const fillBatch = 4096;
     async function fillCapacity(count) {
       const prefix = owner + "-archive-copy-";
       await write(tx => runOperation(tx, async query => {
-        await query(`INSERT INTO memories
-          (id, user_id, text, kind, text_hash, embedding, embedding_model, source_kind, confidence, origin)
-          SELECT $4::text || n, user_id, 'archive inventory record ' || n, kind,
-            'sha256:' || encode(sha256(convert_to('archive inventory record ' || n, 'UTF8')), 'hex'),
-            embedding, embedding_model, source_kind, confidence, origin
-          FROM memories CROSS JOIN generate_series(1, $3::int) AS n WHERE user_id = $1 AND id = $2`,
-        [owner, anchor.memoryId, count, prefix]);
-        await query(`INSERT INTO core_memory_receipts
-          (user_id, memory_id, client, session_id, message_id, role, occurred_at, core_occurred_at_ms)
-          SELECT user_id, $4::text || n, client, session_id, message_id, role, occurred_at, core_occurred_at_ms
-          FROM core_memory_receipts CROSS JOIN generate_series(1, $3::int) AS n WHERE user_id = $1 AND memory_id = $2`,
-        [owner, anchor.memoryId, count, prefix]);
-        await query(`INSERT INTO memory_placements (user_id, memory_id, memory_revision, status)
-          SELECT $1, $3::text || n, 1, 'filed' FROM generate_series(1, $2::int) AS n`, [owner, count, prefix]);
-        await query(`INSERT INTO memory_topics (user_id, memory_id, topic_id, memory_revision)
-          SELECT $1, $3::text || n, $4, 1 FROM generate_series(1, $2::int) AS n`, [owner, count, prefix, anchor.id]);
+        for (let first = 1; first <= count; first += fillBatch) {
+          const last = Math.min(count, first + fillBatch - 1);
+          await query(`INSERT INTO memories
+            (id, user_id, text, kind, text_hash, embedding, embedding_model, source_kind, confidence, origin)
+            SELECT $5::text || n, user_id, 'archive inventory record ' || n, kind,
+              'sha256:' || encode(sha256(convert_to('archive inventory record ' || n, 'UTF8')), 'hex'),
+              embedding, embedding_model, source_kind, confidence, origin
+            FROM memories CROSS JOIN generate_series($3::int, $4::int) AS n WHERE user_id = $1 AND id = $2`,
+          [owner, anchor.memoryId, first, last, prefix]);
+          await query(`INSERT INTO core_memory_receipts
+            (user_id, memory_id, client, session_id, message_id, role, occurred_at, core_occurred_at_ms)
+            SELECT user_id, $5::text || n, client, session_id, message_id, role, occurred_at, core_occurred_at_ms
+            FROM core_memory_receipts CROSS JOIN generate_series($3::int, $4::int) AS n
+            WHERE user_id = $1 AND memory_id = $2`,
+          [owner, anchor.memoryId, first, last, prefix]);
+          await query(`INSERT INTO memory_placements (user_id, memory_id, memory_revision, status)
+            SELECT $1, $4::text || n, 1, 'filed' FROM generate_series($2::int, $3::int) AS n`,
+          [owner, first, last, prefix]);
+          await query(`INSERT INTO memory_topics (user_id, memory_id, topic_id, memory_revision)
+            SELECT $1, $4::text || n, $5, 1 FROM generate_series($2::int, $3::int) AS n`,
+          [owner, first, last, prefix, anchor.id]);
+        }
       }));
       // Refresh planner statistics after the bulk copy, as autovacuum does on a live table. The case that fills
       // capacity checks that an oversized refresh prepares its verdicts outside the writer; it is not a query-plan

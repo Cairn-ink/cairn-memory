@@ -6,7 +6,7 @@ import { receiptProjector } from "./inspect.mjs";
 import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS } from "./memory-rows.mjs";
 import { importTextBlocked, rawFactPolicy } from "./raw-facts.mjs";
 import { rawFenceReader } from "./raw-lineage.mjs";
-import { decodeRawRow, rawSegment, rawSessionKey, readRawRow } from "./raw-rows.mjs";
+import { decodeRawRow, rawRowsNewestFirst, rawSegment, rawSessionKey, readRawRow } from "./raw-rows.mjs";
 import { receiptIdentityKey } from "./receipt-identity.mjs";
 import { archivedReceiptExcerpt, scopeKey, sha256 } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
@@ -440,25 +440,24 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
       /** @type {Document[]} */
       const documents = [];
       let textUnits = 0, examined = 0, namespaceIndex = 0, complete = true;
-      let after = ["", "", ""];
+      /** @type {import("./raw-rows.mjs").RawPosition | undefined} */
+      let after;
       // Each SQL scope closes before masking. The next batch seeks in the same transaction.
       inventory: while (namespaceIndex < readSet.namespaces.length && stats.N < MAX_INVENTORY && textUnits < MAX_TEXT_UNITS) {
         const candidates = await port(tx, readSet.owner, {}, db => {
           const { cheap, citingMemoriesVisible, prove, maskReaders } = visibility(db, stopped, Infinity);
-          const rows = db.prepare(`SELECT * FROM cairn_raw_messages WHERE owner_id = ? AND namespace_key = ?
-            AND (client_key, session_key, message_key) > (?, ?, ?) ORDER BY client_key, session_key, message_key`);
           /** @type {Array<{scope: Scope, row: RawRow, matched: string[], tokens: Document["tokens"],
            * checks: import("./masked-read.mjs").MaskCheck[], key: string,
            * cached: { content: string, tokens: ReturnType<typeof termFrequencies> } | undefined}>} */
           const candidates = [];
           let pendingUnits = textUnits;
-          for (; namespaceIndex < readSet.namespaces.length; namespaceIndex++, after = ["", "", ""]) {
+          for (; namespaceIndex < readSet.namespaces.length; namespaceIndex++, after = undefined) {
             const scope = { owner: readSet.owner, namespace: readSet.namespaces[namespaceIndex] };
-            for (const record of rows.iterate(...scopeKey(scope), ...after)) {
+            for (const record of rawRowsNewestFirst(db, scope, after)) {
               if (stopped()) return null;
               examined++;
-              after = [String(record.client_key), String(record.session_key), String(record.message_key)];
               const row = decodeRawRow(record);
+              after = [row.message.occurredAtMs, String(record.client_key), String(record.session_key), String(record.message_key)];
               /** @type {import("./masked-read.mjs").MaskCheck[]} */
               const checks = [];
               const maskedRead = collectMaskedReads(checks, maskReaders);

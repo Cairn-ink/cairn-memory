@@ -8,7 +8,7 @@ import { LIVE_CARD, nonempty, PERSONAL_CARD } from "./document-card-rows.mjs";
 import { advanceIndex, CREATED_AT_US, memorySourceDenied, readCandidate, sourceAddressClientPredicates, timestampUs } from "./memory-rows.mjs";
 import { createMaskedFactCheck, createRegroupReceiptCheck, hasMarkedCardFacts, MARKED_CARD_FACTS } from "./masked-judgment.mjs";
 import { readVisibility } from "./memory-visibility.mjs";
-import { createRegroupMaskReads } from "./regroup-mask-cache.mjs";
+import { createRegroupMaskReads, regroupMaskKeys } from "./regroup-mask-cache.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
 
 /** @import { NewPlacementTopic, PlacementProposal } from "../../core/src/index.mjs" */
@@ -29,6 +29,14 @@ const TITLE_RECEIPT_PAGE = 512;
 const currentPlacementJoin = `
   LEFT JOIN memory_placements p ON p.user_id = m.user_id AND p.memory_id = m.id
     AND p.memory_revision = m.revision`;
+// Filter an owner's memberships by a member ID array once, before any join, behind an OFFSET 0 fence.
+// Without statistics the planner otherwise nests the array inside a per-member index lookup: with ANY
+// on m.id, PostgreSQL 16 scanned the owner's (user_id, created_at, id) range once per member; with ANY on
+// mt.memory_id, PostgreSQL 17 walked the whole array once per member. memories.id then stays a single
+// primary-key lookup per membership.
+/** @param {string} ids placeholder of a text[] parameter */
+const memberTopicsIn = ids => `(SELECT * FROM memory_topics WHERE user_id = $1 AND memory_id = ANY(${ids}::text[])
+    OFFSET 0) mt`;
 const currentMemberJoin = `JOIN memories m ON m.user_id = mt.user_id AND m.id = mt.memory_id
     AND m.revision = mt.memory_revision
   JOIN memory_placements p ON p.user_id = m.user_id AND p.memory_id = m.id
@@ -756,9 +764,15 @@ export function createPostgresTopicStore({
    * @param {import("./regroup-mask-cache.mjs").RegroupMaskCache} cache */
   async function regroupSnapshot(query, owner, run, indexRevision, cache) {
     const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
+    const facts = visibility.selectedFacts([null]);
+    const keys = regroupMaskKeys(() => fingerprintKeys?.(owner) ?? []);
+    // A match only rules out a context change. Receipt and card evidence still need their own verdicts.
+    // Keys only matter once a fact masks text; without one, the writer does not load them, as before, so a
+    // key outage cannot stop an owner who has nothing masked. A newly marked fact changes the facts digest.
+    const masksText = facts.some(({ fact }) => fact.kind === "text" && fact.text.maskedSpans !== undefined);
+    cache.context?.(facts, masksText ? await keys.digest() : null);
     const originalIds = await visibleTitleSources(query, owner, visibility);
-    const check = createRegroupReceiptCheck({ owner, namespace: null }, visibility.selectedFacts([null]),
-      () => fingerprintKeys?.(owner) ?? [], cache);
+    const check = createRegroupReceiptCheck({ owner, namespace: null }, facts, keys, cache);
     const hiddenSources = check && await hiddenReceiptMemories(query, owner, originalIds, check, true);
     const sourceIds = hiddenSources?.size ? originalIds.filter(id => !hiddenSources.has(id)) : originalIds;
     /** @type {Set<string>} */
@@ -807,8 +821,8 @@ export function createPostgresTopicStore({
     rows => visibleCardRows(query, owner, rows, "id", undefined, { skipped, originalCards, regroupCache: cache })) : [];
     const { rows: memberCounts } = await query(`
       SELECT topic_id, sum(count)::text AS count FROM (
-        SELECT mt.topic_id, count(*) FROM memory_topics mt ${currentMemberJoin}
-        WHERE mt.user_id = $1 AND m.id = ANY($2::text[]) AND ${currentMemory("m")} GROUP BY mt.topic_id
+        SELECT mt.topic_id, count(*) FROM ${memberTopicsIn("$2")} ${currentMemberJoin}
+        WHERE ${currentMemory("m")} GROUP BY mt.topic_id
         UNION ALL
         SELECT ct.topic_id, count(*) FROM card_topics ct ${currentCardMemberJoin}
         WHERE ct.user_id = $1 AND ct.card_id = ANY($3::text[]) GROUP BY ct.topic_id
@@ -817,8 +831,8 @@ export function createPostgresTopicStore({
     const originalCounts = skipped.size || hiddenMembers.size ? new Map(counts) : counts;
     if (hiddenMembers.size) {
       const { rows } = await query(`
-        SELECT mt.topic_id, count(*)::text AS original_count FROM memory_topics mt ${currentMemberJoin}
-        WHERE mt.user_id = $1 AND m.id = ANY($2::text[]) AND ${currentMemory("m")} GROUP BY mt.topic_id`, [owner, [...hiddenMembers]]);
+        SELECT mt.topic_id, count(*)::text AS original_count FROM ${memberTopicsIn("$2")} ${currentMemberJoin}
+        WHERE ${currentMemory("m")} GROUP BY mt.topic_id`, [owner, [...hiddenMembers]]);
       for (const { topic_id, original_count } of rows) {
         protectedTopics.add(topic_id);
         originalCounts.set(topic_id, (originalCounts.get(topic_id) ?? 0) + Number(original_count));
@@ -1289,9 +1303,9 @@ export function createPostgresTopicStore({
           const cardProofs = hosted ? undefined : await visibleCardProofs(query, owner);
           const { rows } = await query(`
             WITH direct AS (
-              SELECT mt.topic_id, mt.memory_id, mt.placed_at FROM memory_topics mt
+              SELECT mt.topic_id, mt.memory_id, mt.placed_at FROM ${memberTopicsIn("$5")}
               ${currentMemberJoin}
-              WHERE mt.user_id = $1 AND m.id = ANY($5::text[]) AND ${currentMemory("m")}
+              WHERE ${currentMemory("m")}
             ), effective AS (
               SELECT topic_id, memory_id, placed_at FROM direct WHERE $2::smallint IS DISTINCT FROM 2
               UNION ALL
@@ -1343,9 +1357,9 @@ export function createPostgresTopicStore({
         const cardProofs = await visibleCardProofs(query, owner);
         const { rows } = await query(`
           WITH direct AS (
-            SELECT mt.topic_id, mt.memory_id AS member_id, mt.placed_at, 'memory' AS member_kind FROM memory_topics mt
+            SELECT mt.topic_id, mt.memory_id AS member_id, mt.placed_at, 'memory' AS member_kind FROM ${memberTopicsIn("$5")}
             ${currentMemberJoin}
-            WHERE mt.user_id = $1 AND m.id = ANY($5::text[]) AND ${currentMemory("m")}
+            WHERE ${currentMemory("m")}
             UNION ALL
             SELECT ct.topic_id, ct.card_id, ct.placed_at, 'card' FROM card_topics ct ${currentCardMemberJoin}
             WHERE ct.user_id = $1 AND ct.card_id = ANY($7::text[])

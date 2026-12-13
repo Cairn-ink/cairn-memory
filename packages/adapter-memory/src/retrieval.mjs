@@ -22,7 +22,7 @@ import { copyReadScope, copyRefs, readEmbedding, validateLimit } from "./validat
 /** @typedef {import("@cairn-ink/core/ports").Receipt} Receipt */
 /** @typedef {import("./unit-of-work.mjs").State} State */
 /** @typedef {import("./unit-of-work.mjs").Row} Row */
-/** @import { DocumentCardMemoryState, DocumentCardVisibilityInput } from "@cairn-ink/core/routing" */
+/** @import { DocumentCardMemoryState, DocumentCardTransientDisposition, DocumentCardVisibilityInput } from "@cairn-ink/core/routing" */
 /** @import { FingerprintKey } from "@cairn-ink/core" */
 /** @import { DocumentCardSourceMessage, FingerprintKeyProvider, ReadSnapshot, Scope, Tx } from "@cairn-ink/core/ports" */
 /** @import { CardWrite } from "./document-cards.mjs" */
@@ -158,8 +158,9 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {CardWrite} card
    * @param {boolean} [requireRaw] @param {State["facts"]} [purgeFacts]
    * @param {ReturnType<ReturnType<typeof createFactMatcher>>} [sharedPolicy]
+   * @param {"ref" | "page"} [linkedCardProof]
    * @returns {Promise<DocumentCardVisibilityInput | null>} */
-  async function cardVisibilityInput(tx, state, scope, card, requireRaw = false, purgeFacts, sharedPolicy) {
+  async function cardVisibilityInput(tx, state, scope, card, requireRaw = false, purgeFacts, sharedPolicy, linkedCardProof) {
     const definiteOnly = purgeFacts !== undefined;
     const policy = sharedPolicy ?? matchFacts(purgeFacts ?? state.facts, scope, state.forgottenSources);
     const rows = state.rows.get(scope.namespace);
@@ -198,6 +199,29 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
     const { textFacts } = policy;
     const maskMarked = !definiteOnly && textFacts.some(hasMaskEvidence);
     try {
+      /** @type {Array<() => Promise<DocumentCardTransientDisposition | undefined>>} */
+      const sourceChecks = [];
+      if (linkedCardProof || (!definiteOnly && rawSourceVisible && card.sentences?.length &&
+          hasMaskedCardFacts(state, scope, [{ card }]))) {
+        const seen = new Set(sourceMessage ? [JSON.stringify([sourceMessage.client, sourceMessage.sessionId, sourceMessage.messageId])] : []);
+        for (const { source } of card.sentences) {
+          const key = JSON.stringify([source.client, source.sessionId, source.messageId]);
+          if (seen.has(key)) continue;
+          if (!rawSourceVisible) return null;
+          if (linkedCardProof) {
+            const verdict = await rawSourceVisible(state, scope, source);
+            if (!verdict) return null;
+            if (typeof verdict === "function") sourceChecks.push(verdict);
+          } else {
+            // Ordinary reads defer sentence lookups until the original verdict passes.
+            sourceChecks.push(async () => {
+              const verdict = await rawSourceVisible(state, scope, source, { masksOnly: true });
+              if (typeof verdict === "function") return verdict();
+            });
+          }
+          seen.add(key);
+        }
+      }
       if (textFacts.length && (!maskMarked ||
           textFacts.some(({ text }) => text.digests.some(({ alg }) => alg === "hmac") || text.shingles?.length))) {
         fingerprintKey = await fingerprintKeyFor(tx);
@@ -212,7 +236,7 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
         } else {
           if (requireRaw && (!rawSourceVisible || !canonicalSessionKey)) return null;
           const verdict = await rawSourceVisible?.(state, scope, sourceMessage);
-          if (typeof verdict === "function") sourceDisposition = verdict;
+          if (typeof verdict === "function") sourceChecks.unshift(verdict);
           else sourceWithheld = rawSourceVisible !== undefined && !verdict;
         }
         if (sourceWithheld !== true) {
@@ -233,13 +257,11 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
             sourceWithheld = definiteOnly ? null : true;
           }
         }
-      } else if (!definiteOnly && rawSourceVisible && card.sentences?.length &&
-          hasMaskedCardFacts(state, scope, [{ card }])) {
-        const sources = card.sentences.map(({ source }) => source);
+      }
+      if (sourceChecks.length) {
         sourceDisposition = async () => {
-          for (const source of sources) {
-            const verdict = await rawSourceVisible(state, scope, source);
-            const disposition = typeof verdict === "function" ? await verdict() : undefined;
+          for (const check of sourceChecks) {
+            const disposition = await check();
             if (disposition) return disposition;
           }
         };
@@ -339,7 +361,8 @@ export function hasMaskedCardFacts(state, { owner, namespace }, candidates) {
   // A matching Raw ancestor can carry masked evidence from its own namespace.
   for (const { card } of candidates) {
     if (!card) continue;
-    const sources = card.sourceMessage ? [card.sourceMessage] : (card.sentences ?? []).map(({ source }) => source);
+    const sources = (card.sentences ?? []).map(({ source }) => source);
+    if (card.sourceMessage) sources.push(card.sourceMessage);
     for (const { client, messageId } of sources) {
       for (const anchor of state.rawAnchors.get(client)?.values() ?? []) {
         if (marked.has(anchor.namespace) && anchor.messages.has(messageId)) return true;
@@ -477,6 +500,53 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
   visibleRawRows, cardVisible = createCardVisibility(createCardVisibilityInputs(matchFacts, {
     async userKey() { return null; },
   }).cardVisibilityInput), readVisibleRawApplied, receiptSafety) {
+  /** @param {Tx} tx @param {RetrievalScope} scope @param {readonly ItemRef[]} refs
+   * @param {boolean} includeTime */
+  async function readStatements(tx, scope, refs, includeTime) {
+    if (!receiptSafety) throw new CoreError("capability_unavailable");
+    return port.read(tx, scope, async getState => {
+      const selection = copyReadScope(tx.owner, scope);
+      const state = getState();
+      const seen = new Set();
+      /** @type {Map<number, { roles: Receipt["role"][]; latestAtMs: number | null }>} */
+      const result = new Map();
+      for (const { entry, policy, position } of visibleRefs(state, selection, copyRefs(refs), false)) {
+        if (seen.has(entry)) continue;
+        seen.add(entry);
+        const target = entry.row.scope;
+        const roles = new Set();
+        let latestAtMs = null;
+        for (const receipt of entry.receipts) {
+          if (receiptAddressWithdrawn(state, target.namespace, receipt)) continue;
+          const key = entry.receiptKeys?.get(receipt);
+          const visible = capabilities.inspect || capabilities.contextRead
+            ? await receiptSafety.receiptReadSafety(state, target, receipt, key, policy)
+            : !await receiptSafety.receiptWithheld(state, target, receipt, policy, key);
+          if (visible) {
+            roles.add(receipt.role);
+            const { occurredAtMs } = receipt;
+            if (includeTime && occurredAtMs !== null && Number.isFinite(occurredAtMs)) {
+              latestAtMs = Math.max(latestAtMs ?? -Infinity, occurredAtMs);
+            }
+          }
+        }
+        result.set(position, { roles: [...roles], latestAtMs });
+      }
+      return result;
+    });
+  }
+
+  /** @type {import("@cairn-ink/core/ports").ReceiptRoleStore | undefined} */
+  const receiptRoles = receiptSafety && {
+    async roles(tx, scope, refs) {
+      const statements = await readStatements(tx, scope, refs, false);
+      return new Map([...statements].map(([position, { roles }]) => [position, roles]));
+    },
+    statements(tx, scope, refs) {
+      return readStatements(tx, scope, refs, true);
+    },
+  };
+
   /** @param {State} state @param {RetrievalScope} scope */
   function policies(state, scope) {
     return new Map(scope.namespaces.map((namespace) =>
@@ -584,35 +654,7 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
         });
       },
     },
-    ...(receiptSafety && { receiptRoles: {
-      /** @type {import("@cairn-ink/core/ports").ReceiptRoleStore["roles"]} */
-      async roles(tx, scope, refs) {
-        return port.read(tx, scope, async getState => {
-          const selection = copyReadScope(tx.owner, scope);
-          const state = getState();
-          const seen = new Set();
-          /** @type {Map<number, Receipt["role"][]>} */
-          const result = new Map();
-          for (const { entry, policy, position } of visibleRefs(state, selection, copyRefs(refs), false)) {
-            if (seen.has(entry)) continue;
-            seen.add(entry);
-            const target = entry.row.scope;
-            const roles = new Set();
-            for (const receipt of entry.receipts) {
-              if (receiptAddressWithdrawn(state, target.namespace, receipt)) continue;
-              const key = entry.receiptKeys?.get(receipt);
-              const visible = capabilities.inspect || capabilities.contextRead
-                ? await receiptSafety.receiptReadSafety(state, target, receipt, key, policy)
-                : !await receiptSafety.receiptWithheld(state, target, receipt, policy, key);
-              if (visible) roles.add(receipt.role);
-              if (roles.size === 2) break;
-            }
-            result.set(position, [...roles]);
-          }
-          return result;
-        });
-      },
-    } }),
+    ...(receiptRoles && { receiptRoles }),
     hydrate: {
       async hydrate(tx, scope, refs, intent) {
         return port.read(tx, scope, (getState) => {

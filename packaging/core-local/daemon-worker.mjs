@@ -31,16 +31,16 @@ async function reap(directory, paths, live, predecessor) {
 }
 
 async function run(args) {
-  const generation = managedGeneration(), vector = daemonVector(args);
+  const generation = managedGeneration(), vector = daemonVector(args, { allowLinkedCards: true });
   if (!generation || !vector.eligible) throw refuse('daemon_active_store');
-  const { path, namespace } = vector.configuration;
-  const options = { database: path, owner: namespace.ownerId, project: namespace.projectId ?? undefined };
+  const { path, namespace, contextReadLinkedCards } = vector.configuration;
+  const options = { database: path, owner: namespace.ownerId, project: namespace.projectId ?? undefined, contextReadLinkedCards };
   const store = await assertActiveAuthority(generation, options);
   const directory = await runtimeDirectory();
   await assertStoreLocation(path, directory);
   const { eligible, record, digest } = await createIdentity(args, {
     key: await identityKey(directory), build: generation.build, root: generation.packageRoot,
-    environment: selectedEnvironment(undefined, { providerKeys: false }),
+    environment: selectedEnvironment(undefined, { providerKeys: false }), allowLinkedCards: true,
   });
   if (!eligible || canonical(record.store) !== canonical(store)) throw refuse('daemon_active_store');
   const paths = endpointPaths(directory, digest), owner = localProcessIdentity();
@@ -131,12 +131,16 @@ async function serve(directory, paths, identity, owner, options, authorize) {
       session.output = frameGuard({ queued, onFrame: message => ledger.response(message) });
       session.input.on('error', drop); session.output.on('error', drop);
       session.output.pipe(socket); socket.pipe(session.input); socket.resume();
+      // Heartbeats carry daemon lifecycle codes only.
       session.heartbeat = setInterval(() => {
         if (socket.writableLength + DAEMON_LIVENESS_FRAME.length > QUEUE_BYTES) drop();
         else socket.write(DAEMON_LIVENESS_FRAME);
       }, DAEMON_LIVENESS_MS);
-      // Heartbeats carry daemon lifecycle codes only.
-      await serveStdio(session.input, session.output, options, { shared, closed: () => socket.destroyed || !!closing,
+      // Destroying the input can skip 'end'. Wake readline without cancelling a running tool.
+      const reader = new AbortController();
+      session.input.once('close', () => reader.abort());
+      await serveStdio(session.input, session.output, options, { shared, signal: reader.signal,
+        closed: () => socket.destroyed || !!closing,
         onNewerStore: () => serial(async () => {
           try { await logCode(directory, paths.log, 'store_newer_than_runtime'); }
           catch { /* An optional tool diagnostic cannot fail the daemon's lifecycle queue. */ }

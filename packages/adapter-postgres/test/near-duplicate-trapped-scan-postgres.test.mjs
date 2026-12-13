@@ -40,10 +40,11 @@ function recordingUnitOfWork(source) {
   return { uow, reads };
 }
 
-test("approximate duplicate reads fall back to exact when identical vectors trap the index scan", migrationDbTest, async t => {
+test("approximate duplicate reads fall back to exact when the index scan stops short of the owner's rows", migrationDbTest, async t => {
   const { pool, source } = await migrationDatabase(t);
   // Other users' rows with the incoming vector itself. Past about 320 identical entries, the HNSW graph
-  // holds them in a cluster with no edges out, so a scan that starts at this vector reaches nothing else.
+  // usually holds them in a cluster with no edges out, so a scan that starts at this vector reaches nothing
+  // else. Whether an edge out survives depends on how the graph was built, so this trap is not certain.
   await pool.query("INSERT INTO users (id) SELECT 'other-' || n FROM generate_series(1, 400) AS n");
   await pool.query(`INSERT INTO memories (id, user_id, text, text_hash, kind, embedding, embedding_model, source_kind)
     SELECT 'copy-' || n, 'other-' || n, 'copy', md5('copy' || n) || md5('copy' || n), 'fact',
@@ -52,7 +53,9 @@ test("approximate duplicate reads fall back to exact when identical vectors trap
   await pool.query("INSERT INTO users (id) VALUES ($1)", [scope.owner]);
   await pool.query("INSERT INTO core_owner_state (user_id, legacy_facts_ready) VALUES ($1, true)", [scope.owner]);
   // Cosine distance 1 - 1/sqrt(1.04) ≈ 0.019 from the incoming vector, inside the near-duplicate distance.
-  await insert(pool, scope.owner, [["owner-near", vector(1, 0.2)], ["owner-far", vector(0, 1)]]);
+  // A cosine HNSW index leaves out zero-norm vectors, so no index scan can return "owner-zero". The owner
+  // therefore always has more eligible rows than the scan returns, whatever shape the graph took.
+  await insert(pool, scope.owner, [["owner-near", vector(1, 0.2)], ["owner-far", vector(0, 1)], ["owner-zero", vector(0, 0)]]);
 
   const { uow, reads } = recordingUnitOfWork(source);
   const memories = createPostgresMemoryStore();
@@ -64,9 +67,10 @@ test("approximate duplicate reads fall back to exact when identical vectors trap
 
     assert.deepEqual(await memories.findDuplicates(tx, scope, incoming, match, { approximateNear: true }), exact);
     // The index scan returns fewer rows than the owner has, so an exact read that cannot use the index runs.
+    // The scan returns neither owner row when the trap holds, and both indexed rows when an edge leads out.
     assert.equal(reads.length, 3);
-    assert.match(reads[0], /^approximate:[01]$/);
-    assert.deepEqual(reads.slice(1), ["eligible:2", "unindexed:2"]);
+    assert.match(reads[0], /^approximate:[012]$/);
+    assert.deepEqual(reads.slice(1), ["eligible:3", "unindexed:3"]);
 
     const policy = await memories.readWritePolicy(tx, scope, incoming, sourceRef, "full", undefined, { approximateNear: true });
     assert.deepEqual(policy.matches, exact);
