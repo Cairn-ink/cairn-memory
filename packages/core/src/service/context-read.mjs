@@ -195,20 +195,25 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       readCandidates = partialCandidates(withCause(lexical, "timeout"), semantic.causes.includes("timeout"));
     }
     const stoppedLexical = withCause(channels.lexical, "timeout");
-    const reserveSemantic = !lexicalOnly && storage.capabilities.semanticRetrieval === true &&
-      !!storage.contextRead?.cardVector && !channels.semantic.causes.includes("timeout");
     const boundedCandidates = pickBySession ? partialCandidates({ ...channels.lexical,
-      causes: [...stoppedLexical.causes, "card_index_rebuilding"] }, reserveSemantic)
+      causes: [...stoppedLexical.causes, "card_index_rebuilding"] }, true)
       : includeLinkedCards ? partialCandidates(stoppedLexical) : candidates;
+    // Every nonempty linked trial includes a memory. Its legacy ref costs at
+    // least 17 extra bytes (project), 19 for personal or 31 for null. Spend
+    // only the exact lexical growth so selection and snapshot room stay fixed.
+    // Session trials already reserve partial and a rebuilding entry.
+    const lexicalGrowth = stoppedLexical === channels.lexical ? 0 :
+      pickBySession || channels.lexical.causes.length ? 10 : 9;
+    const refCredit = pickBySession ? lexicalGrowth :
+      includeLinkedCards ? lexicalGrowth + "partial".length - coverage.status.length : 0;
     // Compact session packs count at most twice each for the empty and final blocks.
     // Each of 96 memories costs one body and two block variants for both trial and
     // minimum (no source visits or amendments). Each of 24 ranked cards has one
     // parent and costs three block counts. Thus 4 + 96 * 5 + 24 * 3 = 556 calls.
-    // The extra lexical entry costs ten bytes including its comma. Without
-    // a card vector leg it fits in the existing 16-byte counter allowance.
-    // Otherwise keep the linked-to-session gap at one rebuilding entry.
-    const sessionCounterBound = !reserveSemantic ? 999_999 :
-      channels.semantic.causes.length ? 9_999 : 99_999;
+    // Keep 16 bytes total for the counter and any new semantic timeout.
+    const semanticCauses = channels.semantic.causes;
+    const sessionCounterBound = semanticCauses.includes("timeout") ? Number.MAX_SAFE_INTEGER :
+      semanticCauses.length ? 999_999 : 9_999_999;
     const rawRead = compact ? { turns: [], coverage: /** @type {const} */ ("unavailable") } : await (pendingRaw ?? readRaw());
     const ledgerRequest = !compact && includeLedger && storage.capabilities.quantityLedger === true && storage.quantityLedger && storage.memories &&
       candidate.types.includes("memory") && hasLedgerCue(candidate.query)
@@ -260,7 +265,8 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
           ? Math.ceil(4 * bytes(JSON.stringify(evidence.payload(selected.map(item => item.evidence)))) / 3) + 44
           : 0;
         const full = responseBytes({ metered: null, diagnostics: { ...bounded, items: bounded.items.map(item => ({ ...item, ref: legacyRef(item.ref) })) }, snapshot: null }) - 8 +
-          Math.max(bytes(JSON.stringify(assembly)), bytes(text) - blockOverhead) + (snapshotSize ? snapshotSize + 2 : 4);
+          Math.max(bytes(JSON.stringify(assembly)), bytes(text) - blockOverhead) + (snapshotSize ? snapshotSize + 2 : 4) -
+          (bounded.candidates === boundedCandidates ? refCredit : 0);
         // The final metering check measures the accepted pack with a null snapshot.
         if (compact && full <= MAX_BYTES) compactSnapshotRoom = MAX_BYTES - full - (representation.length - bounded.representation.length);
         return snapshotSize <= SNAPSHOT_LIMIT && full <= MAX_BYTES;

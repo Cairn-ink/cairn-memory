@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { localClock } from "../../../packaging/core-local/local-provider.mjs";
-import { formatBlock } from "../../../packaging/core-local/wire-tools.mjs";
+import tokenizer from "../../../packaging/core-local/vendor/tiktoken/tiktoken.cjs";
+import { openSqliteAdapter } from "../../adapter-sqlite/src/adapter.mjs";
+import { scratch } from "../../adapter-sqlite/test/storage-fixtures.mjs";
+import { callTool, compactBlockParts, formatBlock } from "../../../packaging/core-local/wire-tools.mjs";
 import { buildDocumentCard } from "../../core/src/routing/card.mjs";
 import { fetchForAssembly } from "../../core/src/service/context-read-assembly-evidence.mjs";
 import { responseBytes } from "../../core/src/service/context-read-evidence.mjs";
@@ -148,14 +151,19 @@ test("cards off keeps memory diagnostics at the deadline", async () => {
     trace: { ...control.diagnostics.trace, timings: { assemblyMs: 1000 } } });
 });
 
-test("linked byte trials reserve timeout even at the last fitting byte", async t => {
-  const read = await fixture();
+async function lastLinkedPadding(read) {
   let fits = 1, exceeds = 65_536;
   while (exceeds - fits > 1) {
     const padding = Math.floor((fits + exceeds) / 2);
     if ((await read("skip", "linked", padding)).assembly.items.length) fits = padding;
     else exceeds = padding;
   }
+  return fits;
+}
+
+test("linked byte trials reserve timeout even at the last fitting byte", async t => {
+  const read = await fixture();
+  const fits = await lastLinkedPadding(read);
   const stringify = t.mock.method(JSON, "stringify");
   const result = await read("skip", "linked", fits);
   stringify.mock.restore();
@@ -167,3 +175,96 @@ test("linked byte trials reserve timeout even at the last fitting byte", async t
   const bytes = responseBytes({ metered: result.assembly, diagnostics: result.diagnostics, snapshot: result.snapshot }) + fits;
   assert.ok(bytes <= 65_536 && bytes > 65_280, String(bytes));
 });
+
+test("session trials reserve both timeouts at the exact rebuilding boundary", async t => {
+  const read = await fixture();
+  const fits = await lastLinkedPadding(read);
+  const padding = fits - (Buffer.byteLength(JSON.stringify("card_index_rebuilding")) - 1);
+  const stringify = t.mock.method(JSON, "stringify");
+  const result = await read("both", "session", padding);
+  stringify.mock.restore();
+  assert.equal(result.assembly.items.length, 1);
+  assert.equal((await read("both", "session", padding + 1)).assembly.items.length, 0);
+  const trials = stringify.mock.calls.map(({ arguments: [arg] }) => arg?.value?.diagnostics)
+    .filter(d => d?.items.length);
+  assert.ok(trials.length > 0);
+  for (const { candidates } of trials) {
+    assert.deepEqual(candidates.channels.lexical.causes, ["timeout", "card_index_rebuilding"]);
+    assert.deepEqual(candidates.channels.semantic.causes, ["timeout"]);
+  }
+  marked(result);
+  assert.deepEqual(result.diagnostics.candidates.channels.semantic.causes, ["timeout"]);
+  const bytes = responseBytes({ metered: result.assembly, diagnostics: result.diagnostics, snapshot: result.snapshot }) + padding;
+  assert.ok(bytes <= 65_536 && bytes > 65_280, String(bytes));
+});
+
+for (const sessionLinkedCards of [true, false]) {
+  const mode = sessionLinkedCards ? "session" : "linked";
+  test(mode + " card trials keep the full memory pack at both default budgets", async t => {
+    let now = 0;
+    const clock = { ...localClock, monotonicMs: () => now, nowMs: () => 1700000000000 };
+    const personal = { owner: "owner", namespace: "personal\0" };
+    const file = scratch();
+    t.after(file.remove);
+    const storage = await openSqliteAdapter(file.path, { now: clock.nowMs, monotonicMs: clock.monotonicMs,
+      capabilities: { contextRead: true, documentCards: true, semanticRetrieval: true } });
+    t.after(() => storage.close());
+    const encoding = tokenizer.get_encoding("o200k_base");
+    t.after(() => encoding.free());
+    const counter = { count: text => encoding.encode(text, [], []).length, compactBlockParts };
+    // The extra 22 bytes in the session trial cover the rebuilding cause less the status change.
+    const longer = sessionLinkedCards ? 32 : 54;
+    await storage.uow.run(personal.owner, { pauseLock: true }, async tx => {
+      for (let i = 0; i < 64; i++) {
+        const text = ("dome " + String(i).padStart(2, "0") + " ").padEnd(i < longer ? 505 : 504, "=");
+        await storage.memories.insert(tx, personal, { text, textHash: "sha256:" + digest(text), kind: "fact",
+          origin: "explicit", confidence: 1, source: { kind: "import", client: null, sessionId: null },
+          embedding: { model: "fixture", vector: [1] } }, [], 1000 + i);
+      }
+    });
+    const query = { query: "dome", types: ["memory", "card"], intent: "current" };
+    const fetch = fetchForAssembly(storage);
+    const target = { model: "fixture", dimensions: 1 };
+    for (const maxTokens of [3000, 6000]) {
+      const local = maxTokens === 3000;
+      const methods = findCandidatesMethod({ storage, clock, embedQuery: { async embedQuery() { return embedding; } },
+        ...(local && { memoryQueryTarget: target, cardQueryTarget: target }) });
+      async function run(stop) {
+        now = 0;
+        const reader = readContextMethod({ storage, clock, sessionLinkedCards, counter, format: formatBlock,
+          find: methods.findForAssembly, startEmbedding: methods.startAssemblyEmbedding,
+          async fetch(...args) {
+            const evidence = await fetch(...args);
+            return { ...evidence, async prepareLinkedCards(...params) {
+              if (stop) now = 1000;
+              return evidence.prepareLinkedCards(...params);
+            } };
+          } });
+        if (!local) return reader({ ...readSet, namespaces: [personal.namespace] },
+          { ...query, raw: false, representation: "context-compact-v2", includeCardFetchRefs: true });
+        let result;
+        const host = { async readContext(...args) {
+          result = await reader(...args);
+          return result;
+        } };
+        const reply = await callTool(host, personal, { issue: () => null }, "read_memory_context", query, undefined, undefined, true);
+        assert.equal(reply.isError, false, reply.content[0].text.slice(0, 200));
+        return result;
+      }
+      await run(false); // Publish the indexes before measuring the pack.
+      for (const stop of [false, true]) {
+        await t.test(maxTokens + (stop ? " stopped" : " uninterrupted"), async () => {
+          const result = await run(stop);
+          const { assembly, diagnostics, snapshot } = result;
+          assert.equal(assembly.items.length, 64);
+          assert.equal(diagnostics.budget.maxTokens, maxTokens);
+          assert.equal(diagnostics.budget.used, sessionLinkedCards ? 1292 : 1270);
+          assert.equal(diagnostics.stops.deadline, stop);
+          if (stop) marked(result);
+          else assert.equal(diagnostics.candidates.coverage.status, "complete");
+          assert.ok(responseBytes({ metered: assembly, diagnostics, snapshot }) <= 65_536);
+        });
+      }
+    }
+  });
+}
