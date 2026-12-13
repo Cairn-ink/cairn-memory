@@ -189,17 +189,26 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       coverage: { ...coverage, status: /** @type {const} */ ("partial") },
     });
     let readCandidates = candidates;
-    // The byte trial always reserves a full lexical entry, even if already present.
+    // A stop can follow a partial ranking. Keep its marks on both channels.
+    function markCardTimeout() {
+      const { lexical, semantic } = readCandidates.channels;
+      readCandidates = partialCandidates(withCause(lexical, "timeout"), semantic.causes.includes("timeout"));
+    }
+    const stoppedLexical = withCause(channels.lexical, "timeout");
+    const reserveSemantic = !lexicalOnly && storage.capabilities.semanticRetrieval === true &&
+      !!storage.contextRead?.cardVector && !channels.semantic.causes.includes("timeout");
     const boundedCandidates = pickBySession ? partialCandidates({ ...channels.lexical,
-      causes: [...channels.lexical.causes, "card_index_rebuilding"] }, true) : candidates;
+      causes: [...stoppedLexical.causes, "card_index_rebuilding"] }, reserveSemantic)
+      : includeLinkedCards ? partialCandidates(stoppedLexical) : candidates;
     // Compact session packs count at most twice each for the empty and final blocks.
     // Each of 96 memories costs one body and two block variants for both trial and
     // minimum (no source visits or amendments). Each of 24 ranked cards has one
     // parent and costs three block counts. Thus 4 + 96 * 5 + 24 * 3 = 556 calls.
-    // Keep the same 16 bytes in total: "timeout" uses nine, plus a comma if needed.
-    const semanticCauses = channels.semantic.causes;
-    const sessionCounterBound = semanticCauses.includes("timeout") ? Number.MAX_SAFE_INTEGER :
-      semanticCauses.length ? 999_999 : 9_999_999;
+    // The extra lexical entry costs ten bytes including its comma. Without
+    // a card vector leg it fits in the existing 16-byte counter allowance.
+    // Otherwise keep the linked-to-session gap at one rebuilding entry.
+    const sessionCounterBound = !reserveSemantic ? 999_999 :
+      channels.semantic.causes.length ? 9_999 : 99_999;
     const rawRead = compact ? { turns: [], coverage: /** @type {const} */ ("unavailable") } : await (pendingRaw ?? readRaw());
     const ledgerRequest = !compact && includeLedger && storage.capabilities.quantityLedger === true && storage.quantityLedger && storage.memories &&
       candidate.types.includes("memory") && hasLedgerCue(candidate.query)
@@ -303,6 +312,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       function dropCardsAfterDeadline() {
         if (!includeCardFetchRefs || packed.selected.length === deliveredMemories || now() < deadline) return false;
         packed = memoryPack;
+        markCardTimeout();
         packed.diagnostics.stops.deadline = true;
         settle();
         return true;
@@ -320,7 +330,6 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
             const ranking = await find(readSet, { ...candidate, types: ["memory", "card"] },
               { ...options, deadlineAtMs: deadline }, embedding, false, CONTEXT_HORIZON).catch(error => {
                 // The mixed ranking is optional card work. An index that cannot serve it leaves the Memory pack as delivered.
-                // A stop keeps today's handling.
                 throw error instanceof CoreError && (error.code === "index_unavailable" || error.code === "evidence_unavailable") &&
                   now() < deadline && !signal?.aborted ? skipLinkedCards : error;
               });
@@ -347,11 +356,14 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
           const skipped = error === skipLinkedCards;
           if (!skipped && (hostedReadFailed(error) || error !== stopLinkedCards && now() < deadline && !signal?.aborted)) throw error;
           if (skipped) readCandidates = partialCandidates(withCause(channels.lexical, "unavailable"));
+          else markCardTimeout();
           compactSnapshotRoom = memorySnapshotRoom;
           if (!skipped && includeCardFetchRefs && now() >= deadline) packed.diagnostics.stops.deadline = true;
           // Cancellation of optional card work leaves the fixed memory delivery in place.
           if (signal?.aborted) signal = undefined;
         }
+      } else if (includeLinkedCards && deliveredMemories) {
+        markCardTimeout();
       }
       /** Deliver, keeping a card-only omission notice only while the delivery snapshot still qualifies an omitted card.
        * @param {AbortSignal | undefined} signal */
