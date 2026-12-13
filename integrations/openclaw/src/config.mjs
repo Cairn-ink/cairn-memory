@@ -19,7 +19,6 @@ export const configSchema = {
   type: "object", additionalProperties: false,
   properties: {
     endpoint: { type: "string", default: DEFAULT_ENDPOINT },
-    ownerAccounts: { type: "array", maxItems: 64, items: { type: "string", minLength: 1, maxLength: 200 } },
     token: { type: "object", additionalProperties: false, required: ["source", "provider", "id"],
       properties: { source: { const: "file" }, provider: { type: "string", pattern: "^[a-z][a-z0-9_-]{0,63}$" },
         id: { const: "value" } } },
@@ -107,7 +106,7 @@ export function removeAutomaticRecall(draft) {
   const config = draft.plugins?.entries?.["active-memory"]?.config;
   if (Array.isArray(config?.toolsAllow)) config.toolsAllow = config.toolsAllow.filter((name) => name !== TOOLS[0]);
 }
-export function mergeSetup(draft, { endpoint, ownerAccounts, provider, secretPath, automatic, timeoutMs, memoryRegistration }) {
+export function mergeSetup(draft, { endpoint, provider, secretPath, automatic, timeoutMs, memoryRegistration }) {
   draft.secrets ??= {};
   draft.secrets.providers ??= {};
   if (Object.hasOwn(draft.secrets.providers, provider)) throw new Error("cairn_setup_conflict");
@@ -115,7 +114,7 @@ export function mergeSetup(draft, { endpoint, ownerAccounts, provider, secretPat
   draft.plugins ??= {};
   draft.plugins.entries ??= {};
   draft.plugins.entries[PLUGIN_ID] = { ...draft.plugins.entries[PLUGIN_ID], enabled: true,
-    config: { endpoint, ownerAccounts, token: { source: "file", provider, id: "value" }, activeMemoryTimeoutMs: timeoutMs } };
+    config: { endpoint, token: { source: "file", provider, id: "value" }, activeMemoryTimeoutMs: timeoutMs } };
   draft.agents ??= {};
   draft.agents.entries ??= {};
   draft.agents.entries.main ??= {};

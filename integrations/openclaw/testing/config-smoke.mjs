@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:http";
-import { runSetup } from "../src/setup.mjs";
+import { runSetup, channel } from "../test/private-host.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 await mkdir(dirname(process.env.OPENCLAW_CONFIG_PATH), { recursive: true });
 const fixture = { plugins: { load: { paths: [root] }, slots: { memory: "knowledge" } },
@@ -14,7 +14,7 @@ const server = createServer((_req, res) => { res.setHeader("Content-Type", "appl
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 try {
   const answers = [`http://127.0.0.1:${server.address().port}`, "synthetic-memory-token", ""];
-  const ok = await runSetup({ runtime: { state: { resolveStateDir: () => process.env.OPENCLAW_STATE_DIR }, config: { mutateConfigFile, current: () => fixture } } },
+  const ok = await runSetup({ runtime: { channel, state: { resolveStateDir: () => process.env.OPENCLAW_STATE_DIR }, config: { mutateConfigFile, current: () => fixture } } },
     { io: { ask: async (prompt, hidden) => { process.stdout.write(prompt + (hidden ? " [REDACTED]" : "") + "\n"); return answers.shift(); },
       print: (text) => process.stdout.write(text + "\n") } });
   if (!ok) process.exitCode = 1;

@@ -1,4 +1,4 @@
-import { requirePermit } from "./privacy.mjs";
+import { refreshPermit, requirePermit } from "./privacy.mjs";
 import { endpointOrigin, validToken } from "./config.mjs";
 import { formatMemories, toolArguments } from "./tools.mjs";
 export const MCP_PROTOCOL = "2025-06-18";
@@ -21,6 +21,7 @@ export async function requestJson({ permit, endpoint, token, path, body, signal,
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: path === "/api/mcp" ? "application/json, text/event-stream" : "application/json",
       "User-Agent": "cairn-openclaw/0.1.0", ...(path === "/api/mcp" ? { "MCP-Protocol-Version": MCP_PROTOCOL } : {}) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }) };
+  await refreshPermit(permit);
   assertCurrent();
   requirePermit(permit);
   const response = await fetch(endpoint + path, options);

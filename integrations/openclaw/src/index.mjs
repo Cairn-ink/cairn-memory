@@ -1,4 +1,4 @@
-import { factoryFailures, runtimeFailures, withToolPermit } from "./privacy.mjs";
+import { observeIngress, factoryFailures, runtimeFailures, withToolPermit } from "./privacy.mjs";
 import { definePluginEntry, buildJsonPluginConfigSchema } from "openclaw/plugin-sdk/plugin-entry";
 import { join } from "node:path";
 import { configSchema, DEFAULT_ENDPOINT, PLUGIN_ID, removeAutomaticRecall } from "./config.mjs";
@@ -10,9 +10,10 @@ export default definePluginEntry({
   id: PLUGIN_ID, name: "Cairn memory", description: "Owner-private hosted Cairn memory tools",
   configSchema: buildJsonPluginConfigSchema(configSchema),
   register(api) {
+    observeIngress(api);
     for (const schema of toolSchemas) api.registerTool({ contextVersion: 2,
       create(context) {
-        if (factoryFailures(context).length) return null;
+        if (factoryFailures(api, context).length) return null;
         return { ...schema, workspaceAccess: false,
           async execute(_toolCallId, params, signal) {
             let details;

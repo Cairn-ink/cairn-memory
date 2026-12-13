@@ -2,16 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import plugin from "../src/index.mjs";
 import { configSchema, TOOLS } from "../src/config.mjs";
-import { createHostedClient, runtimeConfig } from "./private-host.mjs";
+import { createHostedClient, runtimeConfig, channel, context } from "./private-host.mjs";
 import { failure } from "../src/hosted.mjs";
 import { formatMemories, toolArguments } from "../src/tools.mjs";
-import { fakeCloud, context, TOKEN, ID } from "./cloud.mjs";
+import { fakeCloud, TOKEN, ID } from "./cloud.mjs";
 const argsFor = (name) => name === TOOLS[0] ? { query: "preferences" } :
   name === TOOLS[1] ? { content: "Remember this synthetic preference.", kind: "preference" } : { memory_id: ID };
 function host(state) {
   const registrations = [], cli = [];
   plugin.register({ registerTool: (factory, options) => registrations.push({ factory, options }),
-    registerCli: (...args) => cli.push(args), runtime: { state: { resolveStateDir: () => state.root } } });
+    registerCli: (...args) => cli.push(args), runtime: { channel, state: { resolveStateDir: () => state.root } } });
   return { registrations, cli, config: runtimeConfig(state) };
 }
 test("SDK entry, static metadata, factories and absent/conversation audiences make zero requests", async (t) => {

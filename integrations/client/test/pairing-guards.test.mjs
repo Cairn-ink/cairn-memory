@@ -20,9 +20,6 @@ const allowed = new Set([
   "integrations/client/raw/local-worker-state.mjs",
   // Creates/inspects only the explicitly prepared private local-v2 root.
   "integrations/client/raw/local-host-preparation.mjs",
-  // Names the OpenClaw host setting tools.sessions.visibility in one refusal text. It reads
-  // config objects only and imports no filesystem module.
-  "integrations/openclaw/src/privacy.mjs",
 ]);
 async function sources(path) {
   const out = [];
@@ -53,12 +50,6 @@ test("sessions namespaces have exact audited owners; legacy Claude and local wor
         "preparation creates that directory exclusively, without recursive adoption",
       );
       assert.doesNotMatch(source, /capture-cursor|\bcaptureCursorPath\b|\bwriteCaptureCursor\b/);
-    }
-    if (relative(root, file) === "integrations/openclaw/src/privacy.mjs") {
-      const quoted = source.match(/['"`][^'"`\n]*\bsessions\b[^'"`\n]*['"`]/g) ?? [];
-      assert.equal(quoted.length, 1, "privacy names the host setting in exactly one text");
-      assert.ok(quoted[0].includes("tools.sessions.visibility"), "and only as the host setting's name");
-      assert.doesNotMatch(source, /node:fs|capture-cursor|\bcaptureCursorPath\b|\bwriteCaptureCursor\b/);
     }
     if (relative(root, file).endsWith("/pairing.mjs")) {
       const detector = source.slice(

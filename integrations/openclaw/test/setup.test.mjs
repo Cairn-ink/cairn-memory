@@ -4,7 +4,7 @@ import { mkdtemp, readFile, writeFile, readdir, rm, stat, symlink, link, mkdir }
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { readSecretFile } from "openclaw/plugin-sdk/secret-file";
-import { runSetup } from "../src/setup.mjs";
+import { runSetup, channel } from "./private-host.mjs";
 import { createTerminal } from "../src/terminal.mjs";
 import { configSchema, DEFAULT_TIMEOUT_MS, PAUSE_NOTICE, WINDOWS_NOTICE, activeMemoryBudget, normalizeRecallTools, defaultRecallTools, endpointOrigin, mergeSetup, removeAutomaticRecall, OFF_SWITCH, PLUGIN_ID, RECALL_PROMPT, recallPrompt, TOOLS } from "../src/config.mjs";
 import { checkCredential } from "../src/hosted.mjs";
@@ -25,7 +25,7 @@ async function fixture(t, initial = {}) {
       assert.equal(cloud.requests.length, 1); assert.equal((await readdir(root)).length, 1);
     }
     return answers.shift(); }, print: (text) => output.push(text) };
-  const api = { runtime: { state: { resolveStateDir: () => root }, config: {
+  const api = { runtime: { channel, state: { resolveStateDir: () => root }, config: {
     current: () => initial,
     async mutateConfigFile({ mutate, afterWrite }) {
       assert.equal(afterWrite.mode, "none");
@@ -224,7 +224,7 @@ test("unknown provider without a loaded capability refuses setup before writing"
   assert.equal(await runSetup(f.api, { io: f.io }), false);
   assert.equal(await readFile(f.configPath, "utf8"), f.initialBytes);
   assert.deepEqual(await readdir(f.root), ["openclaw.json"]);
-  assert.ok(f.output.includes('- O1: set plugins.slots.memory to "knowledge" (OpenClaw 2026.12.7 or later)'));
+  assert.ok(f.output.includes('- N1: set plugins.slots.memory to "knowledge" (OpenClaw 2026.12.7 or later)'));
 });
 
 const setupOptions = { endpoint: "https://cairn.ink", provider: "cairn-test", secretPath: "/synthetic/token", automatic: true, timeoutMs: 5000 };
@@ -245,7 +245,7 @@ for (const literal of [[], ["*"], ["group:memory"], ["read"]]) {
     assert.equal(await runSetup(f.api, { io: f.io }), false);
     assert.equal(await readFile(f.configPath, "utf8"), f.initialBytes);
     assert.deepEqual(await readdir(f.root), ["openclaw.json"]);
-    assert.ok(f.output.includes('- O1: set plugins.slots.memory to "knowledge" (OpenClaw 2026.12.7 or later)'));
+    assert.ok(f.output.includes('- N1: set plugins.slots.memory to "knowledge" (OpenClaw 2026.12.7 or later)'));
   });
 }
 test("full effective tool list refuses rather than truncate a tool or omit Cairn", () => {

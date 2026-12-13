@@ -1,4 +1,4 @@
-import { requirePermit } from "./privacy.mjs";
+import { refreshPermit, requirePermit } from "./privacy.mjs";
 import { deferHostedPauseStatus } from "../lib/hosted-pause.mjs";
 import { privateDirectory } from "../lib/private-state.mjs";
 
@@ -18,15 +18,19 @@ export async function withRecallPause(config, token, context, callerSignal, reca
     return config.endpoint;
   } };
   const observation = deferHostedPauseStatus(guardedConfig, token, signal);
+  async function observe() {
+    await refreshPermit(config.permit);
+    return observation.observe();
+  }
   try {
     await privateDirectory(config.root);
-    const initial = await observation.observe();
+    const initial = await observe();
     if (initial.paused) return withheld();
     // Match Codex: observe again immediately before dispatch, then before output.
-    const current = await observation.observe();
+    const current = await observe();
     if (current.paused || current.generation !== initial.generation) return withheld();
     const result = await recall(signal);
-    const final = await observation.observe();
+    const final = await observe();
     if (final.paused || final.generation !== initial.generation) return withheld();
     return result;
   } catch { return withheld(); }

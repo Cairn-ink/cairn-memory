@@ -1,22 +1,62 @@
 import { getMemoryCapabilityRegistration } from "openclaw/plugin-sdk/memory-host-core";
 import { listDevicePairing } from "openclaw/plugin-sdk/device-bootstrap";
 
-import { PLUGIN_ID, configSchema } from "./config.mjs";
+import { DatabaseSync } from "node:sqlite";
+import { isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { resolveConfigDir } from "openclaw/plugin-sdk/text-utility-runtime";
+import { listDirectoryTreeStrictSync, readRegularFileSync, statRegularFileSync } from "openclaw/plugin-sdk/file-access-runtime";
+import { allowedPlugins, channelIds, channelVariable } from "./catalog.mjs";
 
 export const advice = {
-  O1: 'set plugins.slots.memory to "knowledge" (OpenClaw 2026.12.7 or later)',
-  O2: 'the owner list changed since setup; run openclaw cairn setup again and confirm it',
-  O3: 'for every channel and account, write dmPolicy explicitly ("disabled", "allowlist" with only your own account in allowFrom, or "pairing") and remove any allowFrom entry that is not you',
-  O4: "remove pairing approvals for anyone who is not you",
-  O5: 'for every channel and account, write groupPolicy explicitly ("disabled", or "allowlist" with no groups) and remove group targets',
-  O6: "remove paired devices and nodes that do not have operator.admin",
-  O7: 'set tools.sessions.visibility to "self" or "tree" and remove agentToAgent.send',
-  O8: "keep the Gateway on loopback with HTTP endpoints, hooks, A2A, session sharing, roles and identity scopes off",
+  S1: "remove channel accounts and unrecognised plugins, start the Gateway, then run setup again",
+  N1: 'set plugins.slots.memory to "knowledge" (OpenClaw 2026.12.7 or later)',
+  N2: "remove channels and commands.ownerAllowFrom",
+  N3: "remove all channel pairing approvals and check pairing store access",
+  N4: "remove channel variables from the Gateway's environment",
+  N5: "start the Gateway without --ambient-channels, --dev-ambient-channels, --bind, --tailscale, --auth, --token or --password",
+  N6: "remove unrecognised plugins from plugins.entries, plugins.load.paths and installed plugins",
+  N7: "use loopback and token or password authentication, disable proxies, Tailscale, HTTP endpoints, hooks, sharing, roles and identity scopes",
+  N8: "remove paired nodes and devices without operator.admin",
+  N9: "use the terminal chat, the Control UI on this machine, or openclaw agent with the session key of a chat session",
+  N10: "a channel delivered a message or asked for pairing; remove the channel and restart the Gateway",
 };
 
-const permits = new WeakSet();
+const loggedFailures = new Set();
+function warnFailures(api, failures, names) {
+  if (!failures.length || loggedFailures.size >= 64) return;
+  const key = [...failures].sort().join(",");
+  if (loggedFailures.has(key)) return;
+  try {
+    const logger = api.logger;
+    if (typeof logger?.warn !== "function") return;
+    const reasons = failures.map((id) => {
+      const detail = id === "N4" && names.length
+        ? ": " + names.slice(0, 5).join(", ") + (names.length > 5 ? " and others" : "") : "";
+      return id + ": " + advice[id] + detail;
+    });
+    loggedFailures.add(key);
+    logger.warn("Cairn is off: " + reasons.join("; "));
+  } catch { /* A host logging failure must leave the refusal intact. */ }
+}
+
+let ingressSeen = false;
+export function observeIngress(api) {
+  for (const hook of ["before_channel_ingress", "channel_pairing_requested"]) {
+    try { api.on(hook, () => { ingressSeen = true; }); }
+    catch { /* Hook access depends on the host's capability grant. */ }
+  }
+}
+
+const permits = new WeakMap();
+export async function refreshPermit(permit) {
+  requirePermit(permit);
+  const check = permits.get(permit);
+  if (check && (await check()).length) permits.delete(permit);
+  requirePermit(permit);
+}
 export function requirePermit(permit) {
-  if (!permits.has(permit)) throw new Error("cairn_agent_not_private");
+  if (!permits.has(permit) || (permits.get(permit) && ingressSeen)) throw new Error("cairn_agent_not_private");
 }
 
 function record(value) {
@@ -31,72 +71,6 @@ function list(value) {
   if (!Array.isArray(value)) throw new TypeError();
   return [...value];
 }
-function id(value) {
-  const text = Number.isFinite(value) ? String(value) : typeof value === "string" ? value.trim().toLowerCase() : "";
-  if (!text || text === "*") throw new TypeError();
-  return text;
-}
-function hostOwners(config) {
-  const commands = section(config, "commands");
-  if (!Object.hasOwn(commands, "ownerAllowFrom")) return [];
-  return list(commands.ownerAllowFrom).map((value) => Number.isFinite(value) ? String(value) : value);
-}
-function ownerEntry(value) {
-  if (typeof value !== "string") throw new TypeError();
-  const text = id(value), colon = text.indexOf(":");
-  return colon < 0 ? { name: text } : { channel: id(text.slice(0, colon)), name: id(text.slice(colon + 1)) };
-}
-function pinnedOwners(values) {
-  const schema = configSchema.properties.ownerAccounts;
-  const entries = list(values);
-  if (entries.length > schema.maxItems) throw new TypeError();
-  return entries.map((value) => {
-    const entry = ownerEntry(value);
-    if ([...value].length > schema.items.maxLength) throw new TypeError();
-    return entry;
-  });
-}
-function setupOwners(config) {
-  try {
-    const entries = hostOwners(config);
-    pinnedOwners(entries);
-    return entries;
-  } catch { return undefined; }
-}
-function owned(owners, channel, value) {
-  const key = channel.toLowerCase(), text = id(value);
-  if (text.startsWith("accessgroup:")) return false;
-  const name = text.startsWith(key + ":") ? id(text.slice(key.length + 1)) : text;
-  return !name.startsWith("accessgroup:") && owners.some((owner) =>
-    (!owner.channel || owner.channel === key) && owner.name === name);
-}
-
-function directMessages({ channel, root, account }, owners) {
-  const dm = section(account, "dm");
-  if (Object.hasOwn(dm, "policy") || Object.hasOwn(dm, "allowFrom")) return false;
-  const policy = (Object.hasOwn(account, "dmPolicy") ? account : root).dmPolicy;
-  const source = Object.hasOwn(account, "allowFrom") ? account : root;
-  const allowed = Object.hasOwn(source, "allowFrom") ? list(source.allowFrom) : [];
-  return (policy === "disabled" || policy === "pairing" || (policy === "allowlist" && allowed.length > 0)) &&
-    allowed.every((entry) => owned(owners, channel, entry));
-}
-function groups({ root, account }) {
-  // The root is checked separately, so any inherited target already fails there.
-  const policy = (Object.hasOwn(account, "groupPolicy") ? account : root).groupPolicy;
-  if (policy !== "disabled" && policy !== "allowlist") return false;
-  if (Object.hasOwn(account, "groupAllowFrom") && list(account.groupAllowFrom).length) return false;
-  return ["groups", "guilds", "channels", "rooms"].every((key) => {
-    if (!Object.hasOwn(account, key)) return true;
-    const targets = account[key];
-    return Array.isArray(targets) ? !targets.length : !Object.keys(record(targets)).length;
-  });
-}
-function sessions(config) {
-  const visibility = record(record(config.tools).sessions).visibility;
-  return ["self", "tree"].includes(visibility) &&
-    Object.values(section(section(config, "agents"), "entries")).every((agent) =>
-      !Object.hasOwn(section(section(agent, "tools"), "agentToAgent"), "send"));
-}
 function off(parent, key) {
   const entry = section(parent, key);
   return !Object.hasOwn(entry, "enabled") || entry.enabled === false;
@@ -105,11 +79,14 @@ function ingress(config) {
   const gateway = section(config, "gateway"), tailscale = section(gateway, "tailscale");
   const endpoints = section(section(gateway, "http"), "endpoints");
   const plugins = section(section(config, "plugins"), "entries");
-  return gateway.bind === "loopback" && (!Object.hasOwn(tailscale, "mode") || tailscale.mode === "off") &&
+  const auth = section(gateway, "auth");
+  return (!Object.hasOwn(auth, "mode") || ["token", "password"].includes(auth.mode)) &&
+    (!Object.hasOwn(auth, "allowTailscale") || auth.allowTailscale === false) &&
+    emptyList(gateway, "trustedProxies") && gateway.bind === "loopback" && (!Object.hasOwn(tailscale, "mode") || tailscale.mode === "off") &&
     off(endpoints, "chatCompletions") && off(endpoints, "responses") && off(config, "hooks") &&
     !Object.hasOwn(section(config, "channels"), "a2a") && off(plugins, "session-share") &&
     off(plugins, "admin-http-rpc") && !Object.hasOwn(gateway, "roles") &&
-    !Object.hasOwn(section(gateway, "auth"), "identityScopes") && off(gateway, "openclawId");
+    !Object.hasOwn(auth, "identityScopes") && off(gateway, "openclawId");
 }
 
 function nativeProvider() {
@@ -117,54 +94,6 @@ function nativeProvider() {
   const capability = record(registration.capability);
   return record(capability.providerRuntime);
 }
-
-function inspect(readConfig, turn, candidate) {
-  const failed = new Set(), accounts = [];
-  function check(rule, validate) {
-    try { if (validate()) return; } catch {}
-    failed.add(rule);
-  }
-  let config, owners = [];
-  if (turn) check("O9", () => record(turn.context.memoryAudience).kind === "owner-private");
-  try { config = record(readConfig()); } catch {}
-  check("O1", () => turn ? nativeProvider() :
-    section(section(config, "plugins"), "slots").memory === "knowledge");
-  check("O2", () => {
-    if (!turn) {
-      owners = pinnedOwners(candidate);
-      return true;
-    }
-    const entries = section(section(config, "plugins"), "entries");
-    const plugin = section(section(entries, PLUGIN_ID), "config");
-    if (!Object.hasOwn(plugin, "ownerAccounts")) return false;
-    owners = pinnedOwners(plugin.ownerAccounts);
-    return hostOwners(config).map(ownerEntry).every(({ channel, name }) =>
-      owners.some((owner) => owner.channel === channel && owner.name === name));
-  });
-  check("O5", () => {
-    const defaults = section(section(config, "channels"), "defaults");
-    return !Object.hasOwn(defaults, "groupPolicy") || ["disabled", "allowlist"].includes(defaults.groupPolicy);
-  });
-  try {
-    for (const [channel, root] of Object.entries(section(config, "channels"))) {
-      if (channel === "defaults") continue;
-      const visit = (accountId, account) => {
-        const item = { channel, accountId, account: record(account), root };
-        accounts.push(item);
-        check("O3", () => directMessages(item, owners));
-        check("O5", () => groups(item));
-      };
-      visit("default", root);
-      for (const [key, account] of Object.entries(section(root, "accounts"))) visit(key, account);
-    }
-  } catch { failed.add("O3"); failed.add("O5"); }
-  check("O7", () => sessions(config));
-  check("O8", () => ingress(config));
-  return { failed, accounts, owners, config };
-}
-export const configFailures = (config) => [...inspect(() => config, undefined, setupOwners(config)).failed].sort();
-const inspectTurn = (context) => inspect(() => context.getRuntimeConfig(), { context });
-export const factoryFailures = (context) => [...inspectTurn(context).failed].sort();
 
 function operator(device) {
   const roles = [];
@@ -175,37 +104,204 @@ function operator(device) {
   return roles.length > 0 && roles.every((role) => role === "operator") &&
     scopes.every((scope) => typeof scope === "string") && scopes.includes("operator.admin");
 }
-async function complete(api, inspection) {
-  const { accounts, owners, failed } = inspection;
-  for (const { channel, accountId } of accounts) {
-    try {
-      const approvals = await api.runtime.channel.pairing.readAllowFromStore({ channel, accountId });
-      if (!list(approvals).every((entry) => owned(owners, channel, entry))) failed.add("O4");
-    } catch { failed.add("O4"); }
+
+function emptyList(parent, key) {
+  return !Object.hasOwn(parent, key) || list(parent[key]).length === 0;
+}
+
+function approvedInstalls(records) {
+  return Object.entries(record(records)).every(([id, entry]) =>
+    allowedPlugins.includes(id) && ["npm", "archive", "path", "clawhub", "git", "marketplace"].includes(record(entry).source) &&
+    (!Object.hasOwn(entry, "acceptedSurface") || list(record(entry.acceptedSurface).channels).length === 0));
+}
+
+function manifest(path) {
+  const { buffer } = readRegularFileSync({ filePath: path, maxBytes: 2 ** 20 });
+  return record(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer)));
+}
+
+// The host also recovers managed npm installs from project dependencies
+// (2026.12.7 installed-plugin-index-record-reader.ts).
+function managedPackages(root) {
+  const projects = join(root, "projects");
+  let children;
+  try { children = listDirectoryTreeStrictSync(projects, { skipDirectory: () => true }); }
+  catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    children = [];
   }
+  const roots = [];
+  if (!statRegularFileSync(join(root, "package.json")).missing) roots.push(root);
+  for (const { dirent, relativePath } of children) {
+    if (dirent.isSymbolicLink()) return false;
+    if (dirent.isDirectory()) roots.push(join(projects, relativePath));
+  }
+  for (const project of roots) {
+    const pkg = manifest(join(project, "package.json"));
+    for (const name of Object.keys(section(pkg, "dependencies"))) {
+      if (!/^(?:@[a-z0-9_-]+\/)?[a-z0-9_-][a-z0-9_.-]*$/i.test(name)) return false;
+      const dir = join(project, "node_modules", name);
+      if (!allowedPlugins.includes(manifest(join(dir, "openclaw.plugin.json")).id)) return false;
+    }
+  }
+  return true;
+}
+
+// 2026.12.7 installed-plugin-index-record-state.ts reads index.installRecords.
+// The adjacent index.plugins also lists bundled code available without installation.
+function installed(api) {
+  const root = api.runtime.state.resolveStateDir();
+  if (!isAbsolute(root) || !statRegularFileSync(join(root, "plugins", "installs.json")).missing) return false;
+  for (const dir of new Set([root, resolveConfigDir()])) {
+    if (!isAbsolute(dir) || !managedPackages(join(dir, "npm"))) return false;
+  }
+  const path = join(root, "state", "openclaw.sqlite");
+  if (statRegularFileSync(path).missing) return true;
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const row = db.prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?").get("plugins.installedIndex");
+    if (!row) return true;
+    const index = record(JSON.parse(row.value_json).index);
+    return approvedInstalls(index.installRecords) && (!Object.hasOwn(index, "plugins") ||
+      list(index.plugins).every((item) => record(item).origin === "bundled" || allowedPlugins.includes(item.pluginId)));
+  } finally { db.close(); }
+}
+
+function recognizedPath(path) {
+  if (!isAbsolute(path) || path.split(/[\\/]/).includes("..")) return false;
+  const target = resolve(path);
+  const id = manifest(join(target, "openclaw.plugin.json")).id;
+  if (id === "cairn-memory") return target === resolve(fileURLToPath(new URL("../", import.meta.url)));
+  const extensions = fileURLToPath(new URL("../extensions/", import.meta.resolve("openclaw/plugin-sdk/plugin-entry")));
+  return allowedPlugins.includes(id) && target === join(extensions, id);
+}
+
+function pluginsAllowed(api, config) {
+  const plugins = section(config, "plugins"), load = section(plugins, "load");
+  return Object.entries(section(plugins, "entries")).every(([id, entry]) => {
+    record(entry);
+    if (!Object.hasOwn(entry, "enabled")) return true;
+    const enabled = entry.enabled;
+    return enabled === false || (enabled === true && allowedPlugins.includes(id));
+  }) && (!Object.hasOwn(load, "paths") || list(load.paths).every(recognizedPath)) &&
+    approvedInstalls(section(plugins, "installs")) && installed(api);
+}
+
+const overrides = new Set(["--ambient-channels", "--dev-ambient-channels", "--bind", "--tailscale",
+  "--auth", "--token", "--password"]);
+
+function inspect(api, readConfig, turn) {
+  const failed = new Set();
+  function check(rule, validate) {
+    try { if (validate()) return; } catch {}
+    failed.add(rule);
+  }
+  let config;
+  try { config = record(readConfig()); } catch {}
+  check("N1", () => turn ? nativeProvider() : section(section(config, "plugins"), "slots").memory === "knowledge");
+  check("N2", () => Reflect.ownKeys(section(config, "channels")).length === 0 &&
+    emptyList(section(config, "commands"), "ownerAllowFrom"));
+  if (turn) {
+    check("N4", () => {
+      const env = process.env;
+      if (!env || typeof env !== "object" || Array.isArray(env)) return false;
+      for (const key of Object.keys(env)) {
+        if (!channelVariable(key) || env[key] === "") continue;
+        turn.names.push(key.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, "?"));
+        if (turn.names.length === 6) break;
+      }
+      return turn.names.length === 0;
+    });
+    check("N5", () => list(process.argv).every((arg) => typeof arg === "string" && !overrides.has(arg.split("=", 1)[0])));
+  }
+  check("N6", () => pluginsAllowed(api, config));
+  check("N7", () => ingress(config));
+  if (turn) {
+    check("N9", () => {
+      const { memoryAudience, messageChannel, senderIsOwner } = turn.context;
+      return record(memoryAudience).kind === "owner-private" &&
+        (messageChannel === undefined || messageChannel === "webchat") &&
+        (senderIsOwner === undefined || senderIsOwner === true);
+    });
+    check("N10", () => !ingressSeen);
+  }
+  return { failed, config, turn };
+}
+const inspectTurn = (api, context) => inspect(api, () => context.getRuntimeConfig(), { context, names: [] });
+export function factoryFailures(api, context) {
+  const { failed, turn } = inspectTurn(api, context);
+  const failures = [...failed];
+  warnFailures(api, failures, turn.names);
+  return failures;
+}
+
+async function noApprovals(api) {
+  const { BUNDLED_CHAT_CHANNEL_IDS } = await import("openclaw/plugin-sdk/chat-channel-ids");
+  const bundled = list(BUNDLED_CHAT_CHANNEL_IDS);
+  if (!bundled.length) return false;
+  for (const channel of new Set([...channelIds, ...bundled])) {
+    if (typeof channel !== "string" || !channel.trim()) return false;
+    const approvals = await api.runtime.channel.pairing.readAllowFromStore({ channel, accountId: "default" });
+    if (list(approvals).length) return false;
+  }
+  return true;
+}
+
+async function complete(api, { failed, turn }) {
+  try { if (!await noApprovals(api)) failed.add("N3"); } catch { failed.add("N3"); }
   try {
     const devices = record(await listDevicePairing());
-    if (!list(devices.paired).every(operator)) failed.add("O6");
-  } catch { failed.add("O6"); }
-  return [...failed].sort();
+    if (!list(devices.paired).every(operator)) failed.add("N8");
+  } catch { failed.add("N8"); }
+  if (turn && ingressSeen) failed.add("N10");
+  const failures = [...failed].sort();
+  if (turn) warnFailures(api, failures, turn.names);
+  return failures;
 }
-export const runtimeFailures = (api, context) => complete(api, inspectTurn(context));
+export const runtimeFailures = (api, context) => complete(api, inspectTurn(api, context));
 
 async function authorize(api, inspection, run, refuse) {
   const failures = await complete(api, inspection);
   if (failures.length) return refuse(failures);
   const permit = {};
-  permits.add(permit);
-  try { return await run(permit, inspection.config); }
-  finally { permits.delete(permit); }
+  const { turn } = inspection;
+  permits.set(permit, turn && (() => runtimeFailures(api, turn.context)));
+  try {
+    const result = await run(permit, inspection.config);
+    return permits.has(permit) && !(turn && ingressSeen) ? result : refuse();
+  } catch (error) {
+    if (!permits.has(permit) || (turn && ingressSeen)) return refuse();
+    throw error;
+  } finally { permits.delete(permit); }
 }
-export async function withSetupPermit(api, confirm, run, refuse) {
-  let config;
-  try { config = api.runtime.config.current(); } catch {}
-  const candidate = setupOwners(config);
-  if (candidate?.length && !await confirm(candidate)) return false;
-  return authorize(api, inspect(() => config, undefined, candidate),
-    (permit) => run(permit, config, candidate), refuse);
+
+function livePlugin(plugin) {
+  const { id, installed, enabled, origin } = record(plugin);
+  if (typeof id !== "string" || typeof installed !== "boolean" ||
+      typeof enabled !== "boolean" || typeof origin !== "string") return false;
+  if (!installed) return true;
+  if (origin !== "bundled") return id === "cairn-memory";
+  if (!enabled) return true;
+  if (!allowedPlugins.includes(id)) return false;
+  const categories = Object.hasOwn(plugin, "categories") ? list(plugin.categories) : [];
+  if (Object.hasOwn(plugin, "category")) categories.push(plugin.category);
+  const channels = Object.hasOwn(plugin, "channelIds") ? list(plugin.channelIds) : [];
+  return [...categories, ...channels].every((value) => typeof value === "string" && value.length) &&
+    !channels.length && !categories.includes("channel") && !categories.includes("channels");
+}
+async function liveGateway(call) {
+  call ??= (await import("openclaw/plugin-sdk/gateway-runtime")).callGatewayFromCli;
+  const status = record(await call("channels.status", { json: true }, {}));
+  const inventory = record(await call("plugins.list", { json: true }, {}));
+  return Object.values(record(status.channelAccounts)).every((accounts) => !list(accounts).length) &&
+    list(inventory.plugins).every(livePlugin);
+}
+export async function withSetupPermit(api, call, run, refuse) {
+  let live = false;
+  try { live = await liveGateway(call); } catch {}
+  const inspection = inspect(api, () => api.runtime.config.current());
+  if (!live) inspection.failed.add("S1");
+  return authorize(api, inspection, run, refuse);
 }
 export const withToolPermit = (api, context, run, refuse) =>
-  authorize(api, inspectTurn(context), run, refuse);
+  authorize(api, inspectTurn(api, context), run, refuse);

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { validateToolArguments } from "openclaw/plugin-sdk/llm";
-import { createHostedClient, runtimeConfig } from "./private-host.mjs";
+import { createHostedClient, runtimeConfig, channel, context } from "./private-host.mjs";
 import { failure } from "../src/hosted.mjs";
 import plugin from "../src/index.mjs";
 import { toolSchemas } from "../src/tools.mjs";
-import { context, fakeCloud, ID, TOKEN } from "./cloud.mjs";
+import { fakeCloud, ID, TOKEN } from "./cloud.mjs";
 
 const remember = "cairn_remember_memory";
 const note = " Synthetic note with spaces. ";
@@ -53,7 +53,7 @@ for (const [label, character] of [["ASCII", "x"], ["non-BMP", "🌳"]]) {
 test("host validation lets the registered save tool reject a 301-character note before any request", async (t) => {
   const cloud = await fakeCloud(t);
   const tools = new Map();
-  plugin.register({ registerTool: (factory, { name }) => tools.set(name, factory), registerCli() {} });
+  plugin.register({ registerTool: (factory, { name }) => tools.set(name, factory), registerCli() {}, runtime: { channel, state: { resolveStateDir: () => cloud.root } } });
   const ctx = context(cloud);
   ctx.getRuntimeConfig = () => runtimeConfig(cloud);
   const tool = tools.get(remember).create(ctx);

@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { PassThrough } from "node:stream";
 import { createTerminal } from "../src/terminal.mjs";
 import { join } from "node:path";
 import { registerHooks } from "node:module";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { fakeCloud, context, TOKEN } from "./cloud.mjs";
+import { fakeCloud, TOKEN } from "./cloud.mjs";
 import { sdk } from "./privacy-sdk.mjs";
 
 const hooks = registerHooks({
@@ -17,14 +18,15 @@ const hooks = registerHooks({
   },
 });
 const { default: plugin } = await import("../src/index.mjs");
-const { configFailures, runtimeFailures, withToolPermit } = await import("../src/privacy.mjs");
+const { runtimeFailures, withSetupPermit, withToolPermit } = await import("../src/privacy.mjs");
 const { requestJson, failure } = await import("../src/hosted.mjs");
 const { withRecallPause } = await import("../src/pause.mjs");
-const { runSetup } = await import("../src/setup.mjs");
-const { onboard, runtimeConfig } = await import("./private-host.mjs");
+const { onboard, runtimeConfig, runSetup, context, callGateway } = await import("./private-host.mjs");
+const isolated = await import("../src/privacy.mjs?warning-limit");
 hooks.deregister();
 
-const unreadable = () => { throw new Error("private-id"); };
+const secret = "fake-distinctive-check-value-29af";
+const unreadable = () => { throw new Error(secret); };
 const throwsOn = (obj, key) => Object.defineProperty(obj, key, { get: unreadable, enumerable: true });
 const admin = { role: "operator", approvedScopes: ["operator.admin"] };
 const denied = failure("cairn_agent_not_private");
@@ -33,55 +35,103 @@ const settings = (config) => config.plugins.entries["cairn-memory"].config;
 function host(cloud) {
   sdk.registration = () => ({ capability: { providerRuntime: {} } });
   sdk.devices = async () => ({ pending: [], paired: [admin] });
-  const config = runtimeConfig(cloud);
-  settings(config).ownerAccounts = ["chat:me", "42"];
-  config.commands = { ownerAllowFrom: ["Chat:Me", 42] };
-  const root = { dmPolicy: "pairing", groupPolicy: "disabled", accounts: { second: {} } };
-  config.channels = { chat: root };
+  const config = runtimeConfig(cloud), listeners = {};
   const reads = [], factories = {};
   const pairing = { async readAllowFromStore(input) { reads.push(input); return []; } };
-  const api = { registerCli() {}, registerTool(factory, { name }) { factories[name] = factory; },
+  const api = { registerCli() {}, on(name, cb) { listeners[name] = cb; }, registerTool(factory, { name }) { factories[name] = factory; },
     runtime: { state: { resolveStateDir: () => cloud.root }, config: { current: () => config }, channel: { pairing } } };
   plugin.register(api);
   const ctx = { ...context(cloud), getRuntimeConfig: () => config };
   const factory = factories.cairn_recall_memory;
-  return { config, ctx, api, root, pairing, reads, factory, tool: factory.create(ctx) };
+  return { config, ctx, api, listeners, pairing, reads, factories, factory, tool: factory.create(ctx) };
 }
 
-test("fresh onboard requires only the Knowledge slot and explicit session visibility in addition to loopback", () => {
-  assert.deepEqual(configFailures(onboard()), []);
-  assert.deepEqual(configFailures(onboard({ tools: { profile: "full" } })), ["O7"]);
-  const config = onboard();
-  delete config.plugins;
-  assert.deepEqual(configFailures(config), ["O1"]);
+test("factory warns once per distinct set of failed checks", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud), lines = [];
+  f.api.logger = { warn: (line) => lines.push(line) };
+  f.ctx.messageChannel = "telegram";
+  flag(f, t);
+  const reasons = "N5: start the Gateway without --ambient-channels, --dev-ambient-channels, --bind, --tailscale, --auth, --token or --password; " +
+    "N9: use the terminal chat, the Control UI on this machine, or openclaw agent with the session key of a chat session";
+  assert.equal(f.factory.create(f.ctx), null);
+  assert.deepEqual(lines, ["Cairn is off: " + reasons]);
+  assert.equal(f.factory.create(f.ctx), null);
+  await refusedCall(cloud, f);
+  assert.equal(lines.length, 1);
+  f.config.channels = { telegram: {} };
+  assert.equal(f.factory.create(f.ctx), null);
+  assert.deepEqual(lines, ["Cairn is off: " + reasons,
+    "Cairn is off: N2: remove channels and commands.ownerAllowFrom; " + reasons]);
 });
 
-test("O1–O9 pass with scoped and bare owners, overrides, inherited policies and operator tokens", async (t) => {
-  const cloud = await fakeCloud(t);
-  const { config, root, pairing, reads, tool } = host(cloud);
-  config.tools.sessions.visibility = "self";
-  config.channels.defaults = { groupPolicy: "disabled" };
-  Object.assign(root, { dmPolicy: "allowlist", allowFrom: [" CHAT:me ", "42"], groupPolicy: "allowlist",
-    groups: {}, guilds: [], rooms: {}, channels: [], groupAllowFrom: [] });
-  root.accounts.second = { dmPolicy: "disabled", allowFrom: [], groupPolicy: "disabled" };
-  root.accounts.third = {};
-  config.channels.other = { dmPolicy: "pairing", allowFrom: [42], groupPolicy: "disabled" };
-  pairing.readAllowFromStore = async (input) => { reads.push(input); return input.channel === "chat" ? ["ME"] : [42]; };
-  sdk.devices = async () => ({ pending: [{}], paired: [{ ...admin, roles: ["operator"], tokens: { a: { role: "operator" } } }] });
-  const result = await tool.execute("owner", { query: "preferences" });
-  assert.match(result.content[0].text, /Prefer small/);
-  const expected = ["default", "second", "third"].map((accountId) => ({ channel: "chat", accountId }));
-  expected.push({ channel: "other", accountId: "default" });
-  assert.deepEqual(reads, [...expected, ...expected]);
+test("a loaded module stops warning after 64 distinct failure sets", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud), lines = [];
+  f.api.logger = { warn: (line) => lines.push(line) };
+  replaceProcess(t, "env", { ...process.env });
+  replaceProcess(t, "argv", []);
+  // Combine six independent failures with a constant N9 failure.
+  f.ctx.senderIsOwner = false;
+  for (let mask = 0; mask < 64; mask++) {
+    if (mask & 1) f.config.channels = { x: {} };
+    else delete f.config.channels;
+    process.env.TELEGRAM_X = mask & 2 ? secret : "";
+    process.argv = mask & 4 ? ["--bind"] : [];
+    f.config.plugins.entries.unknown = { enabled: Boolean(mask & 8) };
+    f.config.gateway.bind = mask & 16 ? "lan" : "loopback";
+    sdk.registration = () => mask & 32 ? undefined : { capability: { providerRuntime: {} } };
+    assert.ok(isolated.factoryFailures(f.api, f.ctx).includes("N9"));
+  }
+  assert.equal(new Set(lines).size, 64);
+  f.ctx.senderIsOwner = true;
+  assert.ok(isolated.factoryFailures(f.api, f.ctx).length);
+  assert.equal(lines.length, 64);
+  assert.equal(cloud.requests.length, 0);
 });
+
+test("execute warns once before a request and stays silent on success", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud), lines = [];
+  f.api.logger = { warn: (line) => lines.push(line) };
+  const tool = f.factory.create(f.ctx);
+  assert.equal((await tool.execute("local", { query: "preferences" })).details.ok, true);
+  assert.deepEqual(lines, []);
+  cloud.requests.length = 0;
+  sdk.devices = async () => ({ paired: [{ role: "node", approvedScopes: [] }] });
+  await refusedCall(cloud, f);
+  await refusedCall(cloud, f);
+  assert.deepEqual(lines, ["Cairn is off: N8: remove paired nodes and devices without operator.admin"]);
+});
+
+test("N4 warns with at most five names even when the variables change", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud), lines = [];
+  f.api.logger = { warn: (line) => lines.push(line) };
+  const vars = { ...process.env };
+  for (let i = 1; i <= 7; i++) vars["TELEGRAM_" + i] = secret;
+  replaceProcess(t, "env", vars);
+  assert.equal(f.factory.create(f.ctx), null);
+  delete vars.TELEGRAM_1;
+  await refusedCall(cloud, f);
+  assert.deepEqual(lines, ["Cairn is off: N4: remove channel variables from the Gateway's environment: " +
+    "TELEGRAM_1, TELEGRAM_2, TELEGRAM_3, TELEGRAM_4, TELEGRAM_5 and others"]);
+});
+
+for (const [name, logger] of [["absent", undefined], ["invalid", { warn: true }], ["throwing", { warn: unreadable }]]) {
+  test("factory and execute still refuse with " + name + " logger", async (t) => {
+    const cloud = await fakeCloud(t), f = host(cloud);
+    if (logger) f.api.logger = logger;
+    f.ctx.senderIsOwner = false;
+    assert.equal(f.factory.create(f.ctx), null);
+    approval(f);
+    await refusedCall(cloud, f);
+  });
+}
 
 function reject(rule, name, change) {
   test(rule + " " + name, async (t) => {
     const cloud = await fakeCloud(t), fixture = host(cloud);
     const { api, ctx, factory, tool } = fixture;
-    change(fixture);
+    change(fixture, t);
     const created = factory.create(ctx);
-    if (["O4", "O6"].includes(rule)) assert.ok(created);
+    if (["N3", "N8"].includes(rule)) assert.ok(created);
     else assert.equal(created, null);
     assert.ok((await runtimeFailures(api, ctx)).includes(rule));
     assert.deepEqual(await tool.execute("automatic", { query: "preferences" }), refused);
@@ -91,47 +141,7 @@ function reject(rule, name, change) {
 for (const [name, reader] of [
   ["missing registration", () => undefined], ["legacy runtime", () => ({ capability: { runtime: {} } })],
   ["wrong provider type", () => ({ capability: { providerRuntime: true } })], ["registration throws", unreadable],
-]) reject("O1", name, () => { sdk.registration = reader; });
-for (const owners of ["me", null, [""], ["   "], ["*"], [false], [Infinity], [{}], ["chat:"]]) {
-  reject("O2", "owner list " + String(owners), ({ config }) => { config.commands.ownerAllowFrom = owners; });
-}
-reject("O2", "owner reader throws", ({ config }) => throwsOn(config.commands, "ownerAllowFrom"));
-for (const [name, fields] of [
-  ["undefined", { dmPolicy: undefined }], ["open", { dmPolicy: "open" }], ["unknown", { dmPolicy: "other" }],
-  ["wrong type", { dmPolicy: [] }], ["allowlist absent", { dmPolicy: "allowlist" }],
-  ["empty allowlist", { dmPolicy: "allowlist", allowFrom: [] }], ["wrong list", { allowFrom: "me" }],
-  ["legacy policy", { dm: { policy: "disabled" } }], ["legacy allowFrom", { dm: { allowFrom: [] } }],
-  ["disabled with stranger", { dmPolicy: "disabled", allowFrom: ["other"] }],
-  ["allowlist with stranger", { dmPolicy: "allowlist", allowFrom: ["me", "other"] }],
-]) reject("O3", name, ({ root }) => Object.assign(root, fields));
-for (const value of ["*", "accessGroup:friends", "other", "else:me", "", {}, true, NaN]) {
-  reject("O3", "pairing allowFrom " + String(value), ({ root }) => { root.accounts.second.allowFrom = [value]; });
-}
-reject("O3", "policy missing", ({ root }) => { delete root.dmPolicy; });
-reject("O3", "account policy overrides root", ({ root }) => { root.accounts.second.dmPolicy = "open"; });
-reject("O3", "account reader throws", ({ root }) => throwsOn(root.accounts, "second"));
-reject("O3", "malformed accounts", ({ root }) => { root.accounts = []; });
-reject("O3", "no owner list", ({ config, root }) => { delete config.commands; settings(config).ownerAccounts = []; root.allowFrom = [42]; });
-reject("O3", "owner on another channel", ({ config, root }) => { config.commands.ownerAllowFrom = settings(config).ownerAccounts = ["other:me"]; root.allowFrom = ["me"]; });
-reject("O4", "non-owner approval", ({ pairing }) => { pairing.readAllowFromStore = async ({ accountId }) => accountId === "second" ? ["other"] : []; });
-reject("O4", "absent owners", ({ config, pairing }) => { delete config.commands; settings(config).ownerAccounts = []; pairing.readAllowFromStore = async () => [42]; });
-reject("O4", "empty owners", ({ config, pairing }) => { config.commands.ownerAllowFrom = settings(config).ownerAccounts = []; pairing.readAllowFromStore = async () => [42]; });
-for (const [name, reader] of [["rejection", async () => unreadable()], ["throws", unreadable], ["non-array", async () => ({})],
-  ["invalid id", async () => [null]], ["wildcard", async () => ["*"]]]) {
-  reject("O4", name, ({ pairing }) => { pairing.readAllowFromStore = reader; });
-}
-reject("O5", "malformed groupAllowFrom", ({ root }) => { root.groupAllowFrom = {}; });
-reject("O5", "missing policy", ({ root }) => { delete root.groupPolicy; });
-for (const policy of ["open", "other", false]) {
-  reject("O5", "account " + policy, ({ root }) => { root.accounts.second.groupPolicy = policy; });
-  reject("O5", "defaults " + policy, ({ config }) => { config.channels.defaults = { groupPolicy: policy }; });
-}
-for (const key of ["groups", "guilds", "channels", "rooms", "groupAllowFrom"]) {
-  reject("O5", key, ({ root }) => { root.groupPolicy = "allowlist"; root.accounts.second[key] = ["target"]; });
-}
-reject("O5", "disabled with targets", ({ root }) => { root.groups = { room: {} }; });
-reject("O5", "malformed targets", ({ root }) => { root.rooms = ""; });
-reject("O5", "reader throws", ({ root }) => throwsOn(root, "groupPolicy"));
+]) reject("N1", name, () => { sdk.registration = reader; });
 for (const [name, device] of [
   ["node", { ...admin, role: "node" }], ["mixed roles", { ...admin, roles: ["operator", "node"] }],
   ["token role", { ...admin, tokens: { node: { role: "node" } } }], ["no roles", { approvedScopes: admin.approvedScopes }],
@@ -139,43 +149,42 @@ for (const [name, device] of [
   ["bad roles", { ...admin, roles: "operator" }], ["non-string role", { ...admin, roles: [null] }],
   ["bad tokens", { ...admin, tokens: [] }], ["missing token role", { ...admin, tokens: { a: {} } }],
   ["bad scopes", { ...admin, approvedScopes: "operator.admin" }], ["bad device", null],
-]) reject("O6", name, () => { sdk.devices = async () => ({ pending: [], paired: [admin, device] }); });
-reject("O6", "rejection", () => { sdk.devices = async () => unreadable(); });
-reject("O6", "reader throws", () => { sdk.devices = unreadable; });
-reject("O6", "missing paired", () => { sdk.devices = async () => ({}); });
-reject("O6", "non-array paired", () => { sdk.devices = async () => ({ paired: {} }); });
-reject("O7", "absent visibility", ({ config }) => { delete config.tools.sessions.visibility; });
-for (const visibility of ["all", "agent", "unknown", false]) {
-  reject("O7", String(visibility), ({ config }) => { config.tools.sessions.visibility = visibility; });
-}
-reject("O7", "send even when false", ({ config }) => { config.agents = { entries: { other: { tools: { agentToAgent: { send: false } } } } }; });
-reject("O7", "config throws", ({ ctx }) => { ctx.getRuntimeConfig = unreadable; });
-reject("O7", "malformed entries", ({ config }) => { config.agents = { entries: [] }; });
-reject("O7", "reader throws", ({ config }) => throwsOn(config.tools, "sessions"));
-reject("O8", "absent bind", ({ config }) => { delete config.gateway.bind; });
+]) reject("N8", name, () => { sdk.devices = async () => ({ pending: [], paired: [admin, device] }); });
+reject("N8", "rejection", () => { sdk.devices = async () => unreadable(); });
+reject("N8", "reader throws", () => { sdk.devices = unreadable; });
+reject("N8", "missing paired", () => { sdk.devices = async () => ({}); });
+reject("N8", "non-array paired", () => { sdk.devices = async () => ({ paired: {} }); });
+reject("N7", "absent bind", ({ config }) => { delete config.gateway.bind; });
 for (const [name, value] of Object.entries({
+  "gateway.auth.allowTailscale": true, "gateway.trustedProxies": ["proxy"],
   "gateway.bind": "lan", "gateway.tailscale.mode": "serve", "gateway.http.endpoints.chatCompletions.enabled": true,
   "gateway.http.endpoints.responses.enabled": true, "hooks.enabled": true, "channels.a2a": { dmPolicy: "disabled", groupPolicy: "disabled" },
   "plugins.entries.session-share.enabled": true, "plugins.entries.admin-http-rpc.enabled": true,
   "gateway.roles": {}, "gateway.auth.identityScopes": [], "gateway.openclawId.enabled": true,
   "gateway.http": [], "plugins.entries.session-share": { enabled: "false" },
-})) reject("O8", name, ({ config }) => {
+})) reject("N7", name, ({ config }) => {
   const keys = name.split("."), key = keys.pop();
   keys.reduce((parent, key) => parent[key] ??= {}, config)[key] = value;
 });
-reject("O8", "reader throws", ({ config }) => throwsOn(config.gateway, "bind"));
+reject("N7", "reader throws", ({ config }) => throwsOn(config.gateway, "bind"));
 for (const audience of [undefined, "owner-private", { kind: "conversation" }, { kind: "other" }]) {
-  reject("O9", "recall helper audience " + JSON.stringify(audience), ({ ctx }) => { ctx.memoryAudience = audience; });
+  reject("N9", "recall helper audience " + JSON.stringify(audience), ({ ctx }) => { ctx.memoryAudience = audience; });
 }
-reject("O9", "reader throws", ({ ctx }) => throwsOn(ctx, "memoryAudience"));
+reject("N9", "reader throws", ({ ctx }) => throwsOn(ctx, "memoryAudience"));
 
 test("second check withholds the Cairn response after a new approval", async (t) => {
-  const cloud = await fakeCloud(t), { pairing, tool } = host(cloud);
+  const cloud = await fakeCloud(t), { api, pairing, tool } = host(cloud), lines = [];
+  api.logger = { warn: (line) => lines.push(line) };
   cloud.beforeReply = (op) => {
     if (op === "/api/memory/recall") pairing.readAllowFromStore = async () => ["private-id"];
   };
   assert.deepEqual(await tool.execute("automatic", { query: "preferences" }), refused);
   assert.equal(cloud.requests.filter(({ op }) => op === "/api/memory/recall").length, 1);
+  assert.deepEqual(lines, ["Cairn is off: N3: remove all channel pairing approvals and check pairing store access"]);
+  const count = cloud.requests.length;
+  assert.deepEqual(await tool.execute("automatic", { query: "preferences" }), refused);
+  assert.equal(cloud.requests.length, count);
+  assert.equal(lines.length, 1);
 });
 
 test("requestJson rejects missing, forged and expired permits before fetch", async (t) => {
@@ -205,18 +214,18 @@ test("only requestJson sends from plugin source", async () => {
     });
     assert.doesNotMatch(source, /\b(?:https?\s*\.\s*request|XMLHttpRequest|WebSocket)\b/);
   }
-  assert.deepEqual(sites, ["hosted.mjs:26"]);
+  assert.deepEqual(sites, ["hosted.mjs:27"]);
 });
 
 for (const reason of ["all", "unreadable", "slot type", "slot missing", "slot throws", "pairing", "device"]) {
   test("setup refuses before prompting or writing: " + reason, async (t) => {
-    const cloud = await fakeCloud(t), { api, config, root, pairing } = host(cloud);
+    const cloud = await fakeCloud(t), { api, config, pairing } = host(cloud);
     delete config.commands;
     if (reason === "all") {
       config.commands = { ownerAllowFrom: ["*"] };
-      root.dmPolicy = root.groupPolicy = "open";
+      config.channels = { x: {} };
       config.plugins.slots.memory = "memory-core";
-      delete config.tools.sessions;
+      config.plugins.entries.imap = { enabled: true };
       config.gateway.bind = "lan";
     }
     if (reason === "unreadable") api.runtime.config.current = unreadable;
@@ -235,11 +244,11 @@ for (const reason of ["all", "unreadable", "slot type", "slot missing", "slot th
     assert.equal(cloud.requests.length, 0);
     assert.equal(JSON.stringify(config), bytes);
     assert.deepEqual(await readdir(cloud.root), []);
-    assert.equal(lines[0], "Cairn was not set up: someone other than the owner could reach this agent, or a setting does not show that nobody can.");
+    assert.equal(lines[0], "Cairn was not set up: this Gateway has a messaging channel or another way in, or a setting does not show that it has none.");
     assert.equal(lines.at(-1), "Nothing saved.");
     assert.doesNotMatch(lines.join("\n"), /private-id|synthetic-memory-token/);
-    if (reason === "all") assert.equal(lines[2], "- O2: the owner list changed since setup; run openclaw cairn setup again and confirm it");
-    if (reason === "all") assert.deepEqual(lines.slice(1, -3).map((line) => line.slice(2, 4)), ["O1", "O2", "O3", "O4", "O5", "O6", "O7", "O8"]);
+    if (reason === "all") assert.equal(lines[2], "- N2: remove channels and commands.ownerAllowFrom");
+    if (reason === "all") assert.deepEqual(lines.slice(1, -3).map((line) => line.slice(2, 4)), ["N1", "N2", "N3", "N6", "N7", "N8"]);
   });
 }
 
@@ -275,33 +284,8 @@ test("default setup without a CLI registration preserves Knowledge recall and pr
   const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
   const warning = readme.split("\n\n").find((part) => part.startsWith("**Before anyone else"));
   assert.equal(lines.at(-2), warning.replaceAll("**", "").replaceAll("\n", " "));
-  assert.equal(lines.at(-1), "Cairn turns itself off when these settings no longer show that only you can reach this agent.");
+  assert.equal(lines.at(-1), "Cairn turns itself off when it sees a messaging channel or another way in.");
 });
-
-reject("O2", "setup predates ownerAccounts", ({ config }) => { delete settings(config).ownerAccounts; });
-reject("O2", "pinned list throws", ({ config }) => throwsOn(settings(config), "ownerAccounts"));
-for (const [name, value] of [
-  ["scalar", "me"], ["numeric", [42]], ["blank", [" "]], ["wildcard", ["*"]], ["empty id", ["chat:"]],
-  ["too many", Array(65).fill("me")], ["too long", ["x".repeat(201)]],
-]) reject("O2", "invalid pin " + name, ({ config }) => {
-  delete config.commands;
-  settings(config).ownerAccounts = value;
-});
-reject("O2", "channel owner expanded to bare id", ({ config }) => { config.commands.ownerAllowFrom = ["me"]; });
-reject("O3", "allowFrom in host list alone", ({ config, root }) => {
-  config.commands.ownerAllowFrom.push("chat:new");
-  root.allowFrom = ["new"];
-});
-
-test("a shorter host list still uses pinned accounts for senders and pairings", async (t) => {
-  const cloud = await fakeCloud(t), { config, root, pairing, factory, ctx } = host(cloud);
-  config.commands.ownerAllowFrom = [" CHAT:ME "];
-  root.allowFrom = [42];
-  pairing.readAllowFromStore = async () => ["42"];
-  assert.match((await factory.create(ctx).execute("owner", { query: "preferences" })).content[0].text, /Prefer small/);
-});
-
-const question = "Are all of these your own accounts? [y/N]";
 function fakeTerminal() {
   const input = new PassThrough();
   input.isTTY = true;
@@ -351,7 +335,7 @@ test("terminal counts retained controls toward the input limit", async () => {
 test("setup rejects a hidden token containing a control before sending it", async (t) => {
   const cloud = await fakeCloud(t), { api } = host(cloud);
   const { input, io, transcript } = fakeTerminal();
-  const answers = ["y", cloud.endpoint, TOKEN.slice(0, 4) + "\t" + TOKEN.slice(4)];
+  const answers = [cloud.endpoint, TOKEN.slice(0, 4) + "\t" + TOKEN.slice(4)];
   const ask = io.ask;
   io.ask = (prompt, hidden) => {
     const result = ask(prompt, hidden);
@@ -363,112 +347,364 @@ test("setup rejects a hidden token containing a control before sending it", asyn
   assert.ok(transcript().endsWith("Memory-only token: \nInvalid or revoked token. Nothing saved.\n"));
   assert.deepEqual(await readdir(cloud.root), []);
 });
-
-const accepted = ["y", " YeS ", " y\t"];
-for (const answer of ["y？", "ｙ", "y \u00a0x", "yes！", "y\tes", "ye\x01s", "y\0", "y\u0085", ...accepted]) {
-  test("terminal owner confirmation: " + JSON.stringify(answer).replace("\u0085", "\\u0085"), async (t) => {
-    const cloud = await fakeCloud(t), { api, config } = host(cloud);
-    const before = JSON.stringify(config);
-    const { io, input, transcript } = fakeTerminal();
-    const writes = t.mock.fn();
-    api.runtime.config.mutateConfigFile = writes;
-    const prompts = [];
-    const ask = io.ask;
-    io.ask = (prompt, hidden) => {
-      prompts.push(prompt);
-      const result = ask(prompt, hidden);
-      input.write(prompts.length === 1 ? answer + "\r" : "\x03");
-      return result;
-    };
-    const result = await runSetup(api, { io });
-    if (accepted.includes(answer)) {
-      assert.equal(prompts[0], question);
-      assert.match(prompts[1], /^Cairn endpoint /);
-    } else {
-      assert.equal(result, false);
-      assert.deepEqual(prompts, [question]);
-      assert.equal(transcript(), ["OpenClaw treats these accounts as the owner:", "- Chat:Me", "- 42",
-        question + " " + answer.replace(/[\t\x01\0\u0085]/g, ""), "Cairn was not set up: the owner list was not confirmed.", "Nothing saved.", ""].join("\n"));
-    }
-    assert.equal(cloud.requests.length, 0);
-    assert.equal(writes.mock.callCount(), 0);
-    assert.equal(JSON.stringify(config), before);
-    assert.deepEqual(await readdir(cloud.root), []);
-  });
-}
-
-for (const answer of ["n", "", "maybe", undefined, "non-interactive"]) {
-  test("owner confirmation refuses before credentials: " + String(answer), async (t) => {
-    const cloud = await fakeCloud(t), { api, config } = host(cloud);
-    const bytes = JSON.stringify(config), lines = [], prompts = [];
-    const path = join(cloud.root, "openclaw.json");
-    await writeFile(path, bytes);
-    let writes = 0;
-    api.runtime.config.mutateConfigFile = async ({ mutate }) => {
-      writes++;
-      mutate(config);
-      await writeFile(path, JSON.stringify(config));
-    };
-    const io = { print: (line) => lines.push(line), ask(prompt) { prompts.push(prompt); return answer; } };
-    if (answer === "non-interactive") {
-      assert.ok(!process.stdin.isTTY);
-      t.mock.method(process.stderr, "write", (line) => { lines.push(line.trimEnd()); return true; });
-      assert.equal(await runSetup(api), false);
-    } else assert.equal(await runSetup(api, { io }), false);
-    assert.deepEqual(prompts, answer === "non-interactive" ? [] : [question]);
-    assert.deepEqual(lines, ["OpenClaw treats these accounts as the owner:", "- Chat:Me", "- 42",
-      "Cairn was not set up: the owner list was not confirmed.", "Nothing saved."]);
-    assert.equal(cloud.requests.length, 0);
-    assert.equal(writes, 0);
-    assert.equal(JSON.stringify(config), bytes);
-    assert.equal(await readFile(path, "utf8"), bytes);
-    assert.deepEqual(await readdir(cloud.root), ["openclaw.json"]);
-  });
-}
-
-test("first approved pairing cannot become an owner until setup confirms it", async (t) => {
-  const cloud = await fakeCloud(t), { api, config, factory, ctx, pairing } = host(cloud);
-  delete config.commands;
-  delete config.plugins.entries;
-  config.channels = { telegram: { dmPolicy: "pairing", groupPolicy: "disabled" } };
-  api.runtime.config.mutateConfigFile = ({ mutate }) => mutate(config);
-  async function setup(...confirmation) {
-    const answers = [...confirmation, cloud.endpoint, TOKEN, "n"], lines = [];
-    assert.equal(await runSetup(api, { io: { print: (line) => lines.push(line),
-      ask(prompt) { lines.push(prompt); return answers.shift(); } } }), true);
-    assert.equal(answers.length, 0);
-    // Model the Gateway resolving the stored SecretRef for the tool.
-    settings(config).token = TOKEN;
-    return lines;
-  }
-  await setup();
-  assert.deepEqual(settings(config).ownerAccounts, []);
-  const tool = factory.create(ctx);
-  assert.ok(tool);
-  cloud.requests.length = 0;
-  config.commands = { ownerAllowFrom: ["telegram:222"] };
-  pairing.readAllowFromStore = async () => [222];
-  assert.equal(factory.create(ctx), null);
-  assert.deepEqual(await tool.execute("automatic", { query: "preferences" }), refused);
-  assert.equal(cloud.requests.length, 0);
-  assert.deepEqual(await runtimeFailures(api, ctx), ["O2", "O4"]);
-
-  const lines = await setup("y");
-  assert.deepEqual(lines.slice(0, 3), ["OpenClaw treats these accounts as the owner:", "- telegram:222", question]);
-  assert.match(lines[3], /^Cairn endpoint /);
-  assert.deepEqual(settings(config).ownerAccounts, ["telegram:222"]);
-  const result = await factory.create(ctx).execute("owner", { query: "preferences" });
-  assert.match(result.content[0].text, /Prefer small/);
-  config.commands.ownerAllowFrom = [222];
-  await setup(" YeS ");
-  assert.deepEqual(settings(config).ownerAccounts, ["222"]);
-});
-
 test("owner list growth during recall withholds the response even without a pairing", async (t) => {
   const cloud = await fakeCloud(t), { config, tool } = host(cloud);
   cloud.beforeReply = (op) => {
-    if (op === "/api/memory/recall") config.commands.ownerAllowFrom.push("chat:new");
+    if (op === "/api/memory/recall") config.commands = { ownerAllowFrom: ["chat:new"] };
   };
   assert.deepEqual(await tool.execute("automatic", { query: "preferences" }), refused);
   assert.equal(cloud.requests.filter(({ op }) => op === "/api/memory/recall").length, 1);
+});
+
+for (const [name, change, rules] of [
+  ["ambient plus approval", (f, t) => { ambient(f, t); flag(f, t); approval(f); }, ["N3", "N4", "N5"]],
+  ["environment only", ambient, ["N4"]],
+  ["argument only", flag, ["N5"]],
+  ["approval only", approval, ["N3"]],
+  ["relay", ({ config }) => { config.plugins.entries["mcp-relay"] = { enabled: true }; }, ["N6"]],
+  ["X", ({ config }) => { config.channels = { x: closed() }; }, ["N2"]],
+  ["account spelling", ({ config }) => {
+    config.channels = { telegram: { ...closed(), accounts: { "Work Phone": {} } } };
+  }, ["N2"]],
+]) test("regression " + name, async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  change(f, t);
+  const created = f.factory.create(f.ctx);
+  if (name === "approval only") assert.ok(created);
+  else assert.equal(created, null);
+  await refusedCall(cloud, f);
+  assert.deepEqual(await runtimeFailures(f.api, f.ctx), rules);
+  if (rules.some((r) => ["N2", "N3", "N6"].includes(r))) await refusedSetup(cloud, f, rules[0]);
+  else await refusedSetup(cloud, f, "S1", (method) => method === "channels.status" ?
+    { channelAccounts: { telegram: [{ running: false }] } } : callGateway(method));
+});
+function closed() { return { dmPolicy: "pairing", groupPolicy: "disabled" }; }
+function ambient(f, t) { replaceProcess(t, "env", { ...process.env, TELEGRAM_BOT_TOKEN: secret }); }
+function flag(f, t) { replaceProcess(t, "argv", [...process.argv, "--ambient-channels"]); }
+function approval({ pairing }) {
+  pairing.readAllowFromStore = async ({ channel, accountId }) =>
+    channel === "telegram" && accountId === "default" ? [secret] : [];
+}
+
+function replaceProcess(t, key, value) {
+  const original = process[key];
+  t.after(() => { process[key] = original; });
+  process[key] = value;
+}
+async function refusedCall(cloud, f) {
+  assert.deepEqual(await f.tool.execute("local", { query: "preferences" }), refused);
+  assert.equal(cloud.requests.length, 0);
+}
+
+async function refusedSetup(cloud, f, rule, call = callGateway) {
+  const { io, transcript } = fakeTerminal();
+  let prompts = 0, writes = 0;
+  io.ask = () => { prompts++; throw new Error(secret); };
+  f.api.runtime.config.mutateConfigFile = () => { writes++; };
+  assert.equal(await runSetup(f.api, { io, callGateway: call }), false);
+  assert.equal(transcript().includes(secret), false);
+  assert.ok(transcript().includes("- " + rule + ":"));
+  if (rule === "S1") assert.match(transcript(), /start the Gateway, then run setup again/);
+  assert.deepEqual([prompts, writes, cloud.requests.length], [0, 0, 0]);
+  assert.doesNotMatch(transcript(), /Prefer small|synthetic-memory-token/);
+}
+
+for (const channels of [{ defaults: {} }, { x: null }, { unknown: false }, { telegram: {} }, null, [], "bad"]) {
+  reject("N2", JSON.stringify(channels), ({ config }) => { config.channels = channels; });
+}
+for (const ownerAllowFrom of [["me"], false, null, "bad"]) {
+  reject("N2", "ownerAllowFrom " + JSON.stringify(ownerAllowFrom), ({ config }) => { config.commands = { ownerAllowFrom }; });
+}
+reject("N2", "unreadable", ({ config }) => throwsOn(config, "channels"));
+reject("N2", "config throws", ({ ctx }) => { ctx.getRuntimeConfig = unreadable; });
+for (const [name, read] of [["non-array", async () => ({})], ["throws", unreadable], ["rejects", async () => unreadable()],
+  ["catalog", async ({ channel }) => channel === "zalouser" ? [secret] : []]]) {
+  reject("N3", name, ({ pairing }) => { pairing.readAllowFromStore = read; });
+}
+for (const key of ["TELEGRAM_X", "X_FOO", "A2A_X", "REEF_TEST", "DISCORD_BOT_TOKEN", "SLACK_APP_TOKEN",
+  "SLACK_BOT_TOKEN", "MATRIX_OPS_DEVICE_NAME", "QQBOT_CLIENT_SECRET", "MSTEAMS_AUTH_TYPE", "BUZZ_PRIVATE_KEY"]) {
+  reject("N4", key, (_, t) => replaceProcess(t, "env", { ...process.env, [key]: " " }));
+}
+reject("N4", "throws", (_, t) => replaceProcess(t, "env", throwsOn({ ...process.env }, "TELEGRAM_X")));
+reject("N4", "wrong type", (_, t) => replaceProcess(t, "env", { ...process.env, TELEGRAM_X: false }));
+for (const flag of ["ambient-channels", "dev-ambient-channels", "bind", "tailscale", "auth", "token", "password"]) {
+  for (const suffix of ["", "=val"]) reject("N5", flag + suffix, (_, t) => replaceProcess(t, "argv", ["--" + flag + suffix]));
+}
+reject("N5", "wrong type", (_, t) => replaceProcess(t, "argv", [null]));
+reject("N5", "throws", (_, t) => replaceProcess(t, "argv", throwsOn([], 0)));
+for (const id of ["unknown", "a2a", "reef", "telegram", "x", "mcp-relay", "mcp-events", "imap", "session-share",
+  "admin-http-rpc", "beam", "openclaw-id-access", "workboard"]) {
+  reject("N6", id, ({ config }) => { config.plugins.entries[id] = { enabled: true }; });
+}
+reject("N6", "unreadable", ({ api }) => { api.runtime.state.resolveStateDir = unreadable; });
+reject("N6", "wrong type", ({ config }) => { config.plugins.entries.openai = { enabled: "true" }; });
+reject("N6", "non-object entry", ({ config }) => { config.plugins.entries.codex = []; });
+reject("N6", "explicit undefined", ({ config }) => { config.plugins.entries.codex = { enabled: undefined }; });
+test("N6 Codex defaults pass but explicit enablement refuses", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  f.config.plugins.entries.codex = {};
+  assert.ok(f.factory.create(f.ctx));
+  assert.deepEqual(await runtimeFailures(f.api, f.ctx), []);
+  f.config.plugins.entries.codex.enabled = true;
+  assert.equal(f.factory.create(f.ctx), null);
+  assert.ok((await runtimeFailures(f.api, f.ctx)).includes("N6"));
+  await refusedCall(cloud, f);
+  await refusedSetup(cloud, f, "N6");
+});
+reject("N6", "malformed paths", ({ config }) => { config.plugins.load = { paths: {} }; });
+reject("N6", "paths", ({ config }) => { config.plugins.load = { paths: ["unknown"] }; });
+reject("N6", "entries throws", ({ config }) => throwsOn(config.plugins, "entries"));
+for (const mode of ["none", "trusted-proxy", "bad", null, true]) {
+  reject("N7", "mode " + mode, ({ config }) => { config.gateway.auth.mode = mode; });
+}
+reject("N7", "proxy type", ({ config }) => { config.gateway.trustedProxies = {}; });
+reject("N7", "allowTailscale type", ({ config }) => { config.gateway.auth.allowTailscale = "false"; });
+for (const [name, messageChannel, senderIsOwner, kind] of [
+  ["terminal chat", "webchat", true, "owner-private"],
+  ["automatic recall helper", "webchat", undefined, "owner-private"],
+  ["agent --session-key", undefined, true, "owner-private"],
+  ["agent --agent main", undefined, true, undefined],
+  ["Telegram sender", "telegram", false, "conversation"],
+  ["Telegram recall helper", "telegram", undefined, "conversation"],
+  ["webchat recall helper in conversation", "webchat", undefined, "conversation"],
+]) {
+  const setTurn = ({ ctx }) => Object.assign(ctx, { messageChannel, senderIsOwner,
+    memoryAudience: kind ? { kind, agentId: "main" } : undefined });
+  if (kind !== "owner-private") {
+    reject("N9", name, setTurn);
+    continue;
+  }
+  test("N9 " + name, async (t) => {
+    const cloud = await fakeCloud(t), f = host(cloud);
+    setTurn(f);
+    const tool = f.factory.create(f.ctx);
+    assert.ok(tool);
+    const result = await tool.execute("automatic", { query: "preferences" });
+    assert.match(result.content[0].text, /Prefer small/);
+    assert.equal(cloud.requests.filter(({ op }) => op === "/api/memory/recall").length, 1);
+  });
+}
+for (const messageChannel of ["telegram", "WebChat", "", null, false]) {
+  reject("N9", "channel " + messageChannel, ({ ctx }) => { ctx.messageChannel = messageChannel; });
+}
+for (const sender of [false, null, 1, "true"]) {
+  reject("N9", "sender " + sender, ({ ctx }) => { ctx.senderIsOwner = sender; });
+}
+reject("N9", "origin throws", ({ ctx }) => throwsOn(ctx, "messageChannel"));
+
+const bundled = { id: "openai", origin: "bundled", installed: true, enabled: true };
+function inventoryWith(row) {
+  return (method) => method === "plugins.list" ? { plugins: [row] } : callGateway(method);
+}
+test("S1 ignores unknown catalog offers and disabled bundled plugins", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  for (const row of [
+    { id: "discord", origin: "official", installed: false, enabled: false },
+    { ...bundled, id: "unknown", enabled: false },
+    { ...bundled, id: "telegram", enabled: false, category: "channel", channelIds: ["telegram"] },
+  ]) {
+    assert.equal(await withSetupPermit(f.api, inventoryWith(row), () => true, () => false), true);
+  }
+  assert.equal(cloud.requests.length, 0);
+});
+
+for (const [name, call] of [
+  ["unreachable", async () => unreadable()], ["throws", unreadable], ["missing", () => ({})],
+  ["accounts type", () => ({ channelAccounts: [] })], ["account list type", () => ({ channelAccounts: { x: {} } })],
+  ...["running", "stopped", "suppressed"].map((state) => [state, () => ({ channelAccounts: { telegram: [{ state }] } })]),
+  ...[null, {}, [null]].map((plugins) => ["plugins " + JSON.stringify(plugins), (method) =>
+    method === "plugins.list" ? { plugins } : callGateway(method)]),
+  ...Object.entries({
+    "enabled bundled channel": { id: "telegram", category: "channel" },
+    "enabled bundled entrance": { id: "mcp-relay" },
+    "enabled unknown bundled plugin": { id: "unknown" },
+    "enabled external install": { id: "unknown", origin: "global" },
+    "disabled external install": { id: "unknown", origin: "workspace", enabled: false },
+    "external install with recognised id": { origin: "global" },
+    "channel category on recognised id": { id: "knowledge", category: "channel" },
+    "channel categories": { categories: ["channels"] },
+    "declared channel ids": { channelIds: ["x"] },
+    "invalid category": { category: {} },
+    "invalid enabled": { enabled: "false" },
+    "invalid installed": { installed: "false" },
+    "invalid origin": { origin: null, id: "cairn-memory" },
+    "invalid catalog id": { id: 42, installed: false },
+    "missing catalog origin": { id: "discord", installed: false, origin: undefined },
+  }).map(([name, fields]) => [name, inventoryWith({ ...bundled, ...fields })]),
+]) test("S1 " + name, async (t) => {
+  const cloud = await fakeCloud(t);
+  await refusedSetup(cloud, host(cloud), "S1", call);
+});
+
+test("no value leaks", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  ambient(f, t);
+  f.config.gateway.auth.mode = secret;
+  const lines = [];
+  f.api.logger = { warn: (...args) => lines.push(args) };
+  const messages = [];
+  for (const stream of [process.stdout, process.stderr]) t.mock.method(stream, "write", (text) => { messages.push(String(text)); return true; });
+  try {
+    await refusedCall(cloud, f);
+    await refusedSetup(cloud, f, "N7", unreadable);
+    assert.deepEqual(await runtimeFailures(f.api, f.ctx), ["N4", "N7"]);
+  } catch (error) {
+    assert.equal(String(error).includes(secret), false);
+    throw error;
+  }
+  assert.equal(messages.join("").includes(secret), false);
+  assert.equal(JSON.stringify(lines).includes(secret), false);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0][0], /^Cairn is off: N4: remove channel variables from the Gateway's environment: TELEGRAM_BOT_TOKEN; N7: /);
+});
+
+for (const records of [{ unknown: { source: "npm" } }, { telegram: { source: "path" } }, [], null, { openai: {} }, "invalid"]) {
+  test("N6 persisted installs " + JSON.stringify(records), async (t) => {
+    const cloud = await fakeCloud(t), f = host(cloud);
+    f.config.plugins.entries.unknown = { enabled: false };
+    await mkdir(join(cloud.root, "state"));
+    const db = new DatabaseSync(join(cloud.root, "state", "openclaw.sqlite"));
+    try {
+      db.exec("CREATE TABLE config_machine_state (state_key TEXT PRIMARY KEY, value_json TEXT)");
+      const put = db.prepare("INSERT OR REPLACE INTO config_machine_state VALUES ('plugins.installedIndex', ?)");
+      put.run(JSON.stringify({ index: { installRecords: { "cairn-memory": { source: "clawhub" } } } }));
+      assert.ok(f.factory.create(f.ctx));
+      put.run(records === "invalid" ? "{" : JSON.stringify({ index: { installRecords: records } }));
+    } finally { db.close(); }
+    assert.equal(f.factory.create(f.ctx), null);
+    await refusedCall(cloud, f);
+    await refusedSetup(cloud, f, "N6");
+  });
+}
+
+test("N6 managed npm recovery", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  const project = join(cloud.root, "npm", "projects", "example");
+  const dir = join(project, "node_modules", "example");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(project, "package.json"), JSON.stringify({ dependencies: { example: "1" } }));
+  for (const id of ["cairn-memory", "unknown"]) {
+    await writeFile(join(dir, "openclaw.plugin.json"), JSON.stringify({ id }));
+    assert.equal(Boolean(f.factory.create(f.ctx)), id === "cairn-memory");
+  }
+  await refusedCall(cloud, f);
+  await refusedSetup(cloud, f, "N6");
+});
+
+test("N6 retired install store", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  await mkdir(join(cloud.root, "plugins"));
+  await writeFile(join(cloud.root, "plugins", "installs.json"), "{}");
+  assert.equal(f.factory.create(f.ctx), null);
+  await refusedCall(cloud, f);
+  await refusedSetup(cloud, f, "N6");
+});
+
+test("N6 unreadable install database", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  await mkdir(join(cloud.root, "state"));
+  await writeFile(join(cloud.root, "state", "openclaw.sqlite"), secret);
+  assert.equal(f.factory.create(f.ctx), null);
+  await refusedCall(cloud, f);
+  await refusedSetup(cloud, f, "N6");
+});
+
+test("N3 SDK channel ids unavailable", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  const blocker = registerHooks({ resolve(specifier, context, next) {
+    if (specifier === "openclaw/plugin-sdk/chat-channel-ids") unreadable();
+    return next(specifier, context);
+  } });
+  try {
+    await refusedCall(cloud, f);
+    await refusedSetup(cloud, f, "N3");
+  } finally { blocker.deregister(); }
+});
+
+test("empty controls and password authentication pass", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  f.config.commands = { ownerAllowFrom: [] };
+  f.config.channels = {};
+  f.config.gateway.auth = { mode: "password", allowTailscale: false };
+  f.config.gateway.trustedProxies = [];
+  replaceProcess(t, "env", { ...process.env, REEF_EMPTY: "" });
+  assert.deepEqual(await runtimeFailures(f.api, f.ctx), []);
+  delete f.config.gateway.auth;
+  assert.deepEqual(await runtimeFailures(f.api, f.ctx), []);
+});
+
+test("stock Gateway with Knowledge runs setup and serves local owner and helper", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  const config = onboard({ plugins: { entries: { anthropic: {}, codex: {},
+    openai: { enabled: true }, "cairn-memory": { enabled: true } } } });
+  f.api.runtime.config = { current: () => config, mutateConfigFile: ({ mutate }) => mutate(config) };
+  const answers = ["", TOKEN, ""], fetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (url, options) => fetch(url.replace("https://cairn.ink", cloud.endpoint), options));
+  assert.equal(await runSetup(f.api, { io: { ask: () => answers.shift(), print() {} } }), true);
+  assert.equal(answers.length, 0);
+  settings(config).token = TOKEN;
+  f.ctx.getRuntimeConfig = () => config;
+  f.ctx.senderIsOwner = true;
+  assert.deepEqual(await runtimeFailures(f.api, f.ctx), []);
+  for (const factory of Object.values(f.factories)) assert.ok(factory.create(f.ctx));
+  const ids = new Set(f.reads.map(({ channel }) => channel));
+  const { BUNDLED_CHAT_CHANNEL_IDS } = await import("openclaw/plugin-sdk/chat-channel-ids");
+  assert.deepEqual(ids, new Set([...BUNDLED_CHAT_CHANNEL_IDS,
+    "a2a", "reef", "telegram", "x", "agentmail", "buzz", "clickclack", "discord", "feishu", "googlechat",
+    "imessage", "irc", "line", "matrix", "mattermost", "msteams", "nextcloud-talk", "nostr", "openclaw-weixin",
+    "openclaw-zaloclawbot", "qqbot", "raft", "signal", "slack", "sms", "synology-chat", "tlon", "twitch",
+    "wecom", "whatsapp", "yuanbao", "zalo", "zalouser"]));
+  assert.ok(f.reads.every(({ accountId }) => accountId === "default"));
+  for (const owner of [true, false]) {
+    if (!owner) delete f.ctx.senderIsOwner;
+    const result = await f.factory.create(f.ctx).execute("local", { query: "preferences" });
+    assert.match(result.content[0].text, /Prefer small/);
+  }
+});
+
+test("new approval between pause checks stops further requests", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  cloud.beforeReply = () => approval(f);
+  assert.deepEqual(await f.tool.execute("local", { query: "preferences" }), refused);
+  assert.equal(cloud.requests.length, 1);
+});
+
+test("N10 a denied ingress registration still attempts the pairing hook", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  const installed = [];
+  f.api.on = (name) => { installed.push(name); throw new Error(secret); };
+  plugin.register(f.api);
+  assert.deepEqual(installed, ["before_channel_ingress", "channel_pairing_requested"]);
+  assert.ok(f.factory.create(f.ctx));
+});
+
+test("N10 denied registration still loads", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  f.api.on = unreadable;
+  plugin.register(f.api);
+  assert.equal((await f.tool.execute("local", { query: "preferences" })).details.ok, true);
+});
+test("N10 ingress disables existing and later tools", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  assert.equal((await f.tool.execute("local", { query: "preferences" })).details.ok, true);
+  cloud.requests.length = 0;
+  const lines = [];
+  f.api.logger = { warn: (line) => lines.push(line) };
+  for (const hook of ["before_channel_ingress", "channel_pairing_requested"]) {
+    const keys = Reflect.ownKeys(process);
+    f.listeners[hook](throwsOn({}, "event"));
+    assert.deepEqual(Reflect.ownKeys(process), keys);
+    assert.equal(f.factory.create(f.ctx), null);
+    assert.deepEqual(await runtimeFailures(f.api, f.ctx), ["N10"]);
+    await refusedCall(cloud, f);
+    assert.deepEqual(lines, ["Cairn is off: N10: a channel delivered a message or asked for pairing; remove the channel and restart the Gateway"]);
+    assert.equal(host(cloud).tool, null);
+    const reloadApi = { ...f.api, logger: undefined };
+    const reloaded = await import(`../src/privacy.mjs?reload=${hook}`);
+    assert.ok(!reloaded.factoryFailures(reloadApi, f.ctx).includes("N10"));
+    const listeners = {};
+    reloaded.observeIngress({ on(name, cb) { listeners[name] = cb; } });
+    listeners[hook]();
+    assert.ok(reloaded.factoryFailures(reloadApi, f.ctx).includes("N10"));
+  }
 });

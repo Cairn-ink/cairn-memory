@@ -1,6 +1,6 @@
 # Cairn memory for OpenClaw
 
-Hosted memory tools for OpenClaw, using a memory-only Cairn token. Requires **OpenClaw 2026.12.7 or later** with the **Knowledge** memory provider. OpenClaw itself requires Node `>=24.16.0 <25` or `>=26.1.0`. Check the owner-only settings below, install, then run setup in an interactive terminal:
+Hosted memory tools for OpenClaw, using a memory-only Cairn token. Requires **OpenClaw 2026.12.7 or later** with the **Knowledge** memory provider. OpenClaw itself requires Node `>=24.16.0 <25` or `>=26.1.0`. This version supports only a **Gateway with no messaging channel**. Use only the local CLI, terminal chat and Control UI on loopback. Start the Gateway before running setup in an interactive terminal.
 
 ```sh
 openclaw plugins install clawhub:@cairn-ink/openclaw-memory
@@ -17,27 +17,26 @@ To revoke it, open **cairn.ink → Settings → Tokens**, open the actions menu 
 choose **Revoke** and confirm. Once revoked, the token no longer authorizes new Cairn requests.
 Revoking does not remove Cairn notes that are already in the agent's conversation history.
 
-## Owner-only Gateway settings
+## Local Gateway requirements
 
-Setup checks the configuration settings and the pairing and device records. If they do not show that only you can reach the agent, setup refuses before asking for a token. On every turn, Cairn repeats those checks and requires the owner list saved by setup. It also checks two things setup cannot see. The memory provider OpenClaw actually loaded must be the native one, and the turn must carry the owner’s private audience. If only the pairing or device check fails, the tools stay listed, but Cairn refuses every call with `cairn_agent_not_private`. Cairn checks again before returning results. A refusal leaves any existing token in place.
+Setup asks the running Gateway for all channel accounts and its plugin list before asking you any questions. Even a stopped or suppressed account blocks setup. If the Gateway is unreachable, start it and run setup again. Use the same configuration and state directory for the CLI and the Gateway.
 
-Setup shows any accounts OpenClaw treats as the owner and asks you to confirm them. If no command owner is configured, approving a pairing from the command line makes that sender the command owner. If the list gains an unconfirmed entry, Cairn stops until you remove that entry or run `openclaw cairn setup` again and confirm the list.
+- Select Knowledge with `plugins.slots.memory`. The Gateway must load a native memory provider.
+- Remove the entire `channels` section, including defaults and disabled accounts. Leave `commands.ownerAllowFrom` empty and clear pairing approvals for every known channel's default account.
+- Keep only recognized plugins. Cairn checks plugin entries, explicit load paths and install records, including disabled installs. Remove channel plugins, remote access and automation connectors, and third-party plugins other than Cairn. In the Gateway's plugin report, setup ignores catalog items that are not installed and bundled plugins that are disabled. It refuses a bundled plugin that is enabled and is a channel or outside the list, and any other installed plugin except Cairn, enabled or not. OpenClaw 2026.12.7 distributes Codex separately, so an enabled or installed Codex plugin also blocks access.
+- Set `gateway.bind` explicitly to `loopback`. Use token or password authentication. Keep Tailscale, trusted proxies, HTTP chat and responses endpoints, hooks, sharing, admin HTTP RPC and OpenClaw ID access off. Remove roles and identity scopes. Keep only paired operator devices with `operator.admin`, and no nodes.
+- Remove channel variables from the Gateway environment, even if ambient channels are off. Start without ambient-channel, bind, Tailscale, authentication, token or password command-line overrides.
 
-- Set `plugins.slots.memory` to `"knowledge"`. The Gateway must load its native memory provider and mark the turn `owner-private`, including for Active Memory recall.
-- List only your own accounts in `commands.ownerAllowFrom`. Use `channel:id` to limit an ID to one channel. A bare ID applies everywhere. Without a list, leave all sender lists and pairing approvals empty.
-- Write `dmPolicy` and `groupPolicy` on **each channel**. Accounts inherit them unless overridden. For direct messages choose `disabled`, `pairing` or `allowlist`. An allowlist needs at least one sender. Every `allowFrom` entry and every approved pairing on every account must be yours, even under other policies. Remove wildcards, access groups and legacy `dm.policy` and `dm.allowFrom` settings.
-- Use `disabled` or `allowlist` for groups, including any `channels.defaults.groupPolicy`. Leave `groups`, `guilds`, `channels`, `rooms` and `groupAllowFrom` empty on each channel and account.
-- Remove paired nodes and devices unless their only role, including token roles, is `operator` and their approved scopes include `operator.admin`.
-- Set `tools.sessions.visibility` explicitly to `self` or `tree`. Remove `tools.agentToAgent.send` from every agent entry.
-- Set `gateway.bind` to `loopback`. Keep Tailscale off, disable the Chat Completions and Responses HTTP endpoints, hooks, `session-share`, `admin-http-rpc` and `gateway.openclawId`. Remove `channels.a2a`, `gateway.roles` and `gateway.auth.identityScopes`.
+Cairn requires an owner-private audience. The host must report `webchat` or leave the channel undefined, as it can for a local CLI turn. The owner flag must be true or undefined. Automatic recall helpers can have an undefined owner flag. Cairn repeats the checks, including pairing and device reads, before use and before releasing a result. A pairing request or channel ingress event observed by the plugin disables tools until the plugin reloads or the Gateway restarts. After a reload, the next such event disables tools again. A refusal leaves the token in place.
 
 ### What the checks cannot do
 
-Someone you give access to can use the host's tools to read the token file before the next check. Revoke the token first.
-
-Cairn content already returned stays in OpenClaw's conversation history and state files. Someone added later can read it. Neither these checks nor revoking the token removes it.
-
-Cairn cannot verify who controls an account on the owner list, who belongs to an allowed group or who else holds the Gateway's own credentials.
+- Someone you give access to can read the token file using host tools before the next check. Revoke the token first.
+- Returned notes remain in conversation history and state files. Revocation cannot erase those copies or keep someone added later from reading them.
+- Cairn cannot verify who controls a device or account, who has the Gateway token, or whether a tunnel, reverse proxy or port forward exposes the loopback port.
+- Setup checks the running Gateway. A later process using another state folder or configuration was never queried.
+- A third-party channel absent from configuration and install records may only become visible at its first message. Ingress notification needs the conversation access capability. If the host denies the hook, this signal is unavailable. Pairing notifications are separate. Neither hook can report events it never receives.
+- A web page, email or other content read in your own turn can instruct the model to call Cairn tools. The model provider sees what goes to the model.
 
 ## Setup
 
@@ -77,7 +76,6 @@ A representative configuration follows. `SECRET_FILE` is a placeholder for the a
 ```json
 {
   "gateway": { "bind": "loopback" },
-  "tools": { "sessions": { "visibility": "tree" } },
   "secrets": {
     "providers": {
       "cairn-example": { "source": "file", "path": "SECRET_FILE", "mode": "singleValue" }
@@ -98,7 +96,6 @@ A representative configuration follows. `SECRET_FILE` is a placeholder for the a
       "cairn-memory": {
         "enabled": true,
         "config": {
-          "ownerAccounts": [],
           "endpoint": "https://cairn.ink",
           "token": { "source": "file", "provider": "cairn-example", "id": "value" },
           "activeMemoryTimeoutMs": 5000
@@ -137,7 +134,7 @@ Each tool is a `contextVersion: 2` factory. Conversation or unknown audiences ge
 
 Error codes from the memory tools, and what to do:
 
-- `cairn_agent_not_private` — Revoke the token if others have access. Restore the owner-only settings above, check pairings and confirm Knowledge is loaded before using Cairn again. If you ran setup before this version, your installation has no confirmed owner list. Run `openclaw cairn setup` again to confirm it.
+- `cairn_agent_not_private` — Cairn could not verify local-only access. If you see this error or the Cairn tools are missing, look in the Gateway log for a line starting with `Cairn is off:`. It names the failed checks and tells you what to change, once per distinct cause. Revoke the token if anyone else has access. Remove channels and other entrances, check plugin and pairing records, confirm Knowledge is loaded, then restart the Gateway and start a new local chat.
 - `cairn_note_too_long`: the note is over 300 characters and was not saved. Save it as several shorter notes that each make sense alone.
 - `cairn_paused`: saving is paused for this Cairn account and the note was not saved. Resume saving in Cairn, then ask again.
 - `cairn_previously_forgotten`: the note matches something you asked Cairn to forget and was not saved. A forgotten note stays forgotten; this plugin cannot restore it.
@@ -159,7 +156,7 @@ node integrations/openclaw/testing/run.mjs test "$OFFLINE_NODE_MODULES"
 node integrations/openclaw/testing/run.mjs config-smoke "$OFFLINE_NODE_MODULES"
 ```
 
-The runner copies this package into a temporary directory outside the checkout and symlinks that directory's parent `node_modules` to the supplied read-only tree. Nothing is installed or linked into the repository. Each child runs with fresh HOME, XDG and OpenClaw directories, a fresh config path, no inherited OpenClaw credentials, and a loopback-only connection guard. The `test` command invokes `node --test` with bounded test time and serial files; test fixtures use synthetic tokens. `config-smoke` exercises the SDK config write with Knowledge, tree visibility and a loopback Gateway.
+The runner copies this package into a temporary directory outside the checkout and symlinks that directory's parent `node_modules` to the supplied read-only tree. Nothing is installed or linked into the repository. Each child runs with fresh HOME, XDG and OpenClaw directories, a fresh config path, no inherited OpenClaw credentials, and a loopback-only connection guard. The `test` command invokes `node --test` with bounded test time and serial files; test fixtures use synthetic tokens. `config-smoke` exercises the SDK config write with Knowledge, a simulated channel-free status and a loopback Gateway.
 
 OpenClaw's `plugins validate` and `plugins build --check` authoring commands cover scaffold-generated tool and feature plugins; this general `definePluginEntry` plugin with v2 factories uses ClawHub's `package validate` as its gate (see `docs/cli/plugins/authoring.md`). Contributors can run `bash integrations/openclaw/testing/validate-package.sh "$OFFLINE_CLAWHUB_BIN" "$OFFLINE_NODE_MODULES/openclaw"` with existing offline dependencies; it isolates HOME, XDG and OpenClaw state, blocks non-loopback connections, retains reports in a temporary directory, and runs separately from `node --test`. The host-shim tests independently check the manifest, factory registration and config schema.
 
