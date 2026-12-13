@@ -6,7 +6,7 @@ import { prepareTrustedIncomingMatcher, prepareTrustedRowMatchFact, prepareTrust
 import { saveVisibilityContext } from "../../core/src/privacy/withholds.mjs";
 import { factBody } from "../../core/src/suppression-fact.mjs";
 import { factSlot, matchesDecodedFactSlot } from "./facts.mjs";
-import { CREATED_AT_US, CREATED_MS, deniedMemorySourcesSql, MATCH_COLUMNS, readReceipts, storageHash, TEXT_HASH, WRITE_TIME_US } from "./memory-rows.mjs";
+import { CREATED_AT_US, CREATED_MS, deniedMemorySourcesSql, MATCH_COLUMNS, receiptPages, readReceipts, storageHash, TEXT_HASH, WRITE_TIME_US } from "./memory-rows.mjs";
 
 /** @import { FactMatchIncoming, FactMatchPolicy, FactMatchRow, StoredFact, SuppressionFact, TextDigest } from "../../core/src/index.mjs" */
 /** @import { PreparedRowMatchFact } from "../../core/src/privacy/fact-match.mjs" */
@@ -427,7 +427,8 @@ const ownerFacts = `SELECT facts.*, flags.* FROM (
   SELECT EXISTS (SELECT 1 FROM core_suppression_facts WHERE user_id = $1 AND kind = 'rawSpan') AS has_spans,
     EXISTS (SELECT 1 FROM capture_raw_fences WHERE user_id = $1)
       OR EXISTS (SELECT 1 FROM suppressions WHERE user_id = $1 AND kind = 'session') AS has_fences,
-    EXISTS (SELECT 1 FROM core_memory_receipts WHERE user_id = $1 AND forgotten_at IS NOT NULL) AS has_withdrawals
+    EXISTS (SELECT 1 FROM core_memory_receipts WHERE user_id = $1 AND forgotten_at IS NOT NULL) AS has_withdrawals,
+    EXISTS (SELECT 1 FROM core_forgotten_sources WHERE user_id = $1) AS has_denials
 ) flags LEFT JOIN (${visibilityFactsSql({ rowEvidence: true })}) facts ON true`;
 
 /** @param {any[]} rows @param {string} owner @param {VisibilityFactReader} [readFact] */
@@ -437,21 +438,35 @@ function prepareOwnerFacts(rows, owner, readFact) {
   const facts = [...byNamespace.values()].flatMap(group => group.facts);
   const lineage = Boolean(flags?.has_fences) || facts.some(usesSource);
   const spans = Boolean(flags?.has_spans);
-  const checkReceipts = lineage || spans || Boolean(flags?.has_withdrawals) || facts.some(({ fact }) => fact.kind === "text");
+  const checkReceipts = lineage || spans || Boolean(flags?.has_withdrawals || flags?.has_denials) || facts.length > 0;
   return { byNamespace, checkReceipts, spans, lineage };
 }
 
 /** @param {Query} query @param {string} owner @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey]
- * @param {VisibilityFactsCache} [cache] @param {VisibilityFactReader} [readFact] */
-export async function readVisibility(query, owner, hashSessionKey, cache, readFact) {
-  let facts = cache?.get(owner);
+ * @param {VisibilityFactsCache} [cache] @param {VisibilityFactReader} [readFact] @param {boolean} [topics] */
+export async function readVisibility(query, owner, hashSessionKey, cache, readFact, topics = false) {
+  // A cached ordinary read has no topic flags. Never use it to authorize the shortcut.
+  const cacheKey = JSON.stringify([owner, topics]);
+  let facts = cache?.get(cacheKey);
   if (facts === undefined) {
-    facts = query(ownerFacts, [owner])
+    facts = query(topics ? ownerFacts : visibilityFactsSql({ rowEvidence: true }), [owner])
       .then(({ rows }) => prepareOwnerFacts(rows, owner, readFact));
-    cache?.set(owner, facts);
+    cache?.set(cacheKey, facts);
   }
   const { byNamespace, ...receiptChecks } = await facts;
-  const visibility = visibilityForFacts(byNamespace, ids => readReceipts(query, owner, ids), hashSessionKey, async ids => {
+  const visibility = visibilityForFacts(byNamespace, async ids => {
+    if (!topics) return readReceipts(query, owner, ids);
+    /** @type {Map<string, Receipt[]>} */
+    const sources = new Map();
+    for await (const page of receiptPages(query, owner, ids)) {
+      for (const [id, list] of page) {
+        const previous = sources.get(id);
+        if (previous) previous.push(...list);
+        else sources.set(id, list);
+      }
+    }
+    return sources;
+  }, hashSessionKey, async ids => {
     if (!ids.length) return new Set();
     const { rows } = await query(deniedMemorySourcesSql("$2::text[]"), [owner, ids]);
     return new Set(rows.map(({ memory_id }) => memory_id));

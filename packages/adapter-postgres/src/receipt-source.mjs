@@ -4,7 +4,7 @@ import { cachedMaskVerdict, maskDigest } from "./regroup-mask-cache.mjs";
 import { CoreError } from "../../core/src/index.mjs";
 import { cleanContent, receiptExcerpt } from "../../core/src/privacy/text.mjs";
 import { filterSources, hasRawFence } from "./capture-source.mjs";
-import { FORGOTTEN_RECEIPT, forgottenReceiptAtAddress, readReceipts } from "./memory-rows.mjs";
+import { FORGOTTEN_RECEIPT, forgottenReceiptAtAddress, receiptPages } from "./memory-rows.mjs";
 import { readRawSpanFacts, readVisibilityFacts } from "./memory-visibility.mjs";
 import { rawSpanFilter } from "./raw-import.mjs";
 import { visiblePostgresRawCorrections } from "./raw-read.mjs";
@@ -23,7 +23,7 @@ import { createRetainedReceiptVerdict } from "./raw-visibility.mjs";
 /** @typedef {import("./raw-visibility.mjs").RawReadOptions["fingerprintKeys"]} Keys */
 /** @typedef {{ cache: import("./regroup-mask-cache.mjs").RegroupMaskCache, context: string }} Prepared */
 /** @typedef {{ rows: any[], spans: StoredFact[], texts: StoredFact[], rawFacts: StoredFact[], lineage: boolean,
- *   prepared?: Prepared, memoryId: string, original: boolean }} ReceiptEvidence */
+ *   prepared?: Prepared, memoryId: string, topic: boolean, resolvedClient?: string }} ReceiptEvidence */
 
 /**
  * @param {Query} query @param {Scope} scope @param {Receipt} receipt
@@ -61,9 +61,10 @@ export async function assertReceiptSource(query, scope, receipt, signer, hashSes
     let rawVerdict;
     for (const row of rows) {
       const occurredAtMs = row.occurred_at_ms === null ? null : Number(row.occurred_at_ms);
-      if (row.role !== role || !row.content || (occurredAtMs !== null && !Number.isSafeInteger(occurredAtMs))) {
+      if (!batch?.topic && (row.role !== role || !row.content || (occurredAtMs !== null && !Number.isSafeInteger(occurredAtMs)))) {
         throw new CoreError("suppressed");
       }
+      if (batch?.topic && !row.content) continue;
       const message = { id: messageId, role, occurredAtMs, content: row.content };
       const spanBlocked = rawSpanFilter(facts, { ...source, client: row.client }, hashSessionKey);
       // The receipt cites the stored message regardless of the excerpt it carries.
@@ -72,7 +73,8 @@ export async function assertReceiptSource(query, scope, receipt, signer, hashSes
         const original = { client: row.client, sessionId, messageId, role, occurredAtMs, content: row.content,
           ref: { type: /** @type {const} */ ("raw"), id: row.id, namespace: null } };
         async function checkText() {
-          if (excerptVerdict && !await excerptVerdict.visible({ ...original, content: receiptExcerpt(cleanContent(row.content)) })) return false;
+          const excerpt = { ...original, content: receiptExcerpt(cleanContent(row.content)) };
+          if (excerptVerdict && !await excerptVerdict.visible(excerpt)) return false;
           if (excerptVerdict?.hasMaskedFacts && !await excerptVerdict.visible(original)) return false;
           /** @type {boolean | undefined} */
           let originalVisible;
@@ -89,7 +91,12 @@ export async function assertReceiptSource(query, scope, receipt, signer, hashSes
           if (batch) {
             if (!row.steps.length && !row.applied) return true;
             const history = await decodePostgresCorrectionHistory(row, original);
-            return Boolean(await visibleRawCorrection(original, history, visible));
+            let blocked = false;
+            const valid = await visibleRawCorrection(original, history, async candidate => {
+              blocked = !await visible(candidate);
+              return !blocked;
+            });
+            return batch.topic ? !blocked : Boolean(valid);
           }
           return (await visiblePostgresRawCorrections(query, scope.owner, [original], { visible })).length > 0;
         }
@@ -97,7 +104,7 @@ export async function assertReceiptSource(query, scope, receipt, signer, hashSes
         // Span, fence, withdrawal and lineage checks still run against the transaction snapshot.
         const prepared = batch?.prepared;
         const clear = prepared ? await cachedMaskVerdict(prepared.cache, scope.owner,
-          maskDigest(["receipt", prepared.context, batch?.original, batch?.memoryId, receipt, original, row.steps, row.applied,
+          maskDigest(["receipt", prepared.context, batch?.spans, batch?.memoryId, receipt, original, row.steps, row.applied,
             row.applied_version, row.original_digests]), async () => await checkText() ? "clear" : "masked") === "clear"
           : await checkText();
         if (!clear) throw new CoreError("suppressed");
@@ -111,7 +118,7 @@ export async function assertReceiptSource(query, scope, receipt, signer, hashSes
   if (!times.length) throw new CoreError("suppressed");
   const proofs = signer ? await signer(source, messages) : [];
   await filterSources(query, source, times, proofs && [...proofs, ...(lease?.proofs ?? [])],
-    "assert", signer, hashSessionKey, false, messages, readFact);
+    "assert", signer, hashSessionKey, false, messages, readFact, batch?.resolvedClient);
 }
 
 /** @param {Query} query @param {Scope} scope @param {Receipt} receipt @param {Signer | undefined} signer
@@ -206,40 +213,89 @@ const archived = selectPostgresCorrectionHistory(`SELECT r.id, r.user_id, r.clie
 const sourcePage = `SELECT a.position, r.*,
     EXISTS (SELECT 1 FROM capture_raw_fences f WHERE f.user_id = $1 AND f.client = ANY(a.clients)
       AND f.session_id = a.session_id) AS fenced,
-    EXISTS (${forgottenReceiptAtAddress("a")}) OR EXISTS (SELECT 1 FROM core_memory_receipts f
-      WHERE f.user_id = $1 AND f.forgotten_at IS NOT NULL AND f.client = ANY(a.clients)
-        AND f.session_id = a.session_id AND f.message_id = a.message_id) AS withdrawn
+    EXISTS (${forgottenReceiptAtAddress("a", "a.clients")}) AS withdrawn
   FROM (SELECT $1::text AS user_id, input.* FROM jsonb_to_recordset($2::jsonb)
     AS input(position int, client text, clients text[], session_id text, message_id text)) a
   LEFT JOIN (${archived}) r ON r.session_id = a.session_id AND r.message_id = a.message_id
     AND r.client = ANY(a.clients)`;
 
+/** Original regroup counts require a positive match. Neither invalid addresses
+ * nor unavailable comparison evidence establish a text or span match.
+ * @param {Scope} scope @param {Receipt} receipt @param {ReceiptEvidence} evidence
+ * @param {StoredFact[]} plain @param {ReceiptOptions} options */
+async function originalSourceHidden(scope, receipt, evidence, plain, options) {
+  const { hashSessionKey, fingerprintKeys, prepared } = options;
+  for (const row of evidence.rows) {
+    if (!row.content) continue;
+    const original = { ...receipt, client: row.client, content: row.content,
+      occurredAtMs: row.occurred_at_ms === null ? null : Number(row.occurred_at_ms),
+      ref: { type: /** @type {const} */ ("raw"), id: row.id, namespace: null } };
+    async function matchesOriginal() {
+      const excerpt = { ...original, content: receiptExcerpt(cleanContent(row.content)) };
+      const history = row.steps.length ? await decodePostgresCorrectionHistory(row, original) : null;
+      for (const stored of [...evidence.spans, ...plain]) {
+        const { matches } = createRetainedReceiptVerdict(scope, [stored], { hashSessionKey, fingerprintKeys });
+        if (await matches(stored.fact.kind === "rawSpan" ? original : excerpt)) return true;
+        if (!history) continue;
+        let hit = false;
+        await visibleRawCorrection(original, history, async candidate => {
+          hit = await matches(original) || await matches(candidate);
+          return !hit;
+        });
+        if (hit) return true;
+      }
+      return false;
+    }
+    const hidden = prepared ? await cachedMaskVerdict(prepared.cache, scope.owner,
+      maskDigest(["original", prepared.context, evidence.spans, evidence.memoryId, receipt, original,
+        row.steps, row.applied, row.applied_version, row.original_digests]),
+      async () => await matchesOriginal() ? "masked" : "clear") === "masked" : await matchesOriginal();
+    if (hidden) return true;
+  }
+  return false;
+}
+
+/** @typedef {{ signer?: Signer, hashSessionKey?: CaptureOptions["hashSessionKey"], fingerprintKeys?: Keys,
+ *   regroup?: boolean, prepared?: Prepared }} ReceiptOptions */
+
+/** Exact batched retainedReceiptVisible for active receipts in one scope.
+ * Every owner gets address, role, correction, suppression and lineage checks.
+ * Returned lists preserve SQL receipt order and omit rejected receipts.
+ * @param {Query} query @param {Scope} scope @param {string[]} ids @param {Visibility} visibility
+ * @param {ReceiptOptions} options */
+export function retainedReceipts(query, scope, ids, visibility, options) {
+  return evaluateReceipts(query, scope, ids, visibility, options, false);
+}
+
+/** @type {typeof retainedReceipts} */
+export function topicReceiptExclusions(query, scope, ids, visibility, options) {
+  return evaluateReceipts(query, scope, ids, visibility, options, true);
+}
+
 /** @param {Query} query @param {Scope} scope @param {string[]} ids @param {Visibility} visibility
- * @param {{ signer?: Signer, hashSessionKey?: CaptureOptions["hashSessionKey"], fingerprintKeys?: Keys,
- *   regroup?: boolean, prepared?: Prepared }} options */
-export async function retainedReceipts(query, scope, ids, visibility, options) {
-  const { signer, hashSessionKey, fingerprintKeys, regroup, prepared } = options;
-  const receipts = await readReceipts(query, scope.owner, ids, undefined, !visibility.checkReceipts);
+ * @param {ReceiptOptions} options @param {boolean} topic */
+async function evaluateReceipts(query, scope, ids, visibility, options, topic) {
+  const { signer, hashSessionKey, fingerprintKeys, prepared } = options;
+  const regroup = topic && options.regroup;
+  const lineage = !topic || visibility.lineage;
+  /** @type {Map<string, Receipt[]>} */
+  const receipts = new Map();
   /** @type {Set<string>} */
   const hidden = new Set();
   /** @type {Set<string>} */
   const originalHidden = new Set();
-  if (!visibility.checkReceipts || !receipts.size) return { receipts, hidden, originalHidden };
-  const entries = [...receipts].flatMap(([memoryId, list]) => list.map(receipt => ({ memoryId, receipt })));
   const personal = scope.namespace === null;
   const facts = visibility.selectedFacts([null]);
   const texts = facts.filter(({ fact }) => fact.kind === "text");
   const plain = texts.filter(({ fact }) => fact.kind === "text" && fact.text.maskedSpans === undefined);
-  const spans = personal && visibility.spans ? (await readVisibilityFacts(query, scope.owner, { rawSpans: true }))
+  const spans = personal && (!topic || visibility.spans) ? (await readVisibilityFacts(query, scope.owner, { rawSpans: true }))
     .filter(({ fact }) => fact.kind === "rawSpan" && fact.namespace == null) : [];
   const rawFacts = [...facts, ...spans];
-  const originalFacts = [...plain, ...spans];
-  receipts.clear();
-  for (let start = 0; start < entries.length; start += 512) {
-    const page = entries.slice(start, start + 512);
+  for await (const entries of receiptPages(query, scope.owner, ids)) {
+    const page = [...entries].flatMap(([memoryId, list]) => list.map(receipt => ({ memoryId, receipt })));
     const aliases = await conversationSessionBatch(query, scope, page.map(entry => entry.receipt));
     const addresses = page.map(({ receipt: { client, sessionId, messageId } }, position) => ({
-      position, client, clients: aliases[position]?.clients ?? [], session_id: sessionId, message_id: messageId,
+      position, client, clients: aliases[position]?.clients ?? [client, "mcp"], session_id: sessionId, message_id: messageId,
     }));
     const { rows } = await query(sourcePage, [scope.owner, JSON.stringify(addresses), personal]);
     /** @type {any[][]} */
@@ -252,24 +308,32 @@ export async function retainedReceipts(query, scope, ids, visibility, options) {
     /** @param {Query} run @param {number} index */
     async function check(run, index) {
       const { memoryId, receipt } = page[index];
-      if (!aliases[index]) return false;
-      const evidence = { memoryId, rows: sources[index], texts, rawFacts, lineage: visibility.lineage, original: false, prepared,
+      if (!topic && !aliases[index]) return false;
+      const evidence = { memoryId, rows: sources[index], texts, rawFacts, topic, lineage, prepared,
         spans: spans.filter(({ fact }) => fact.kind === "rawSpan" && fact.messageKey === receipt.messageId) };
       // Only original text and span suppression remove an otherwise eligible member from the decision basis.
-      if (regroup && (spans.length || plain.length) && !await retainedReceiptVisible(run, scope, receipt,
-        signer, hashSessionKey, undefined, fingerprintKeys, { ...evidence, texts: plain, rawFacts: originalFacts, original: true, lineage: false })) {
+      if (regroup && (evidence.spans.length || plain.length) && await originalSourceHidden(scope, receipt, evidence, plain, options)) {
         originalHidden.add(memoryId);
         return false;
       }
       if (denied.has(index)) return false;
-      if (regroup && !visibility.lineage && texts.length === plain.length && (plain.length || spans.length)) return true;
+      // Ambiguous provenance alone is not suppression. Check both possible addresses.
+      if (!aliases[index] && lineage) {
+        const address = addresses[index];
+        for (const client of address.clients) {
+          const source = { ...receipt, client };
+          if (!await retainedReceiptVisible(run, scope, source, signer, hashSessionKey, undefined, fingerprintKeys,
+            { ...evidence, resolvedClient: client })) return false;
+        }
+        return true;
+      }
       return retainedReceiptVisible(run, scope, receipt, signer, hashSessionKey, undefined, fingerprintKeys, evidence);
     }
-    const visible = visibility.lineage ? await batchLineage(query, page.length, check)
+    const visible = lineage ? await batchLineage(query, page.length, check)
       : await Promise.all(page.map((_, i) => check(query, i)));
     page.forEach(({ memoryId, receipt }, i) => {
       if (!visible[i]) hidden.add(memoryId);
-      else {
+      else if (!topic) {
         const kept = receipts.get(memoryId) ?? [];
         kept.push(receipt);
         receipts.set(memoryId, kept);

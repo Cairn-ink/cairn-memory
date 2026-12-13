@@ -214,10 +214,8 @@ export function createPostgresMemoryReads(options = {}) {
         if (intent !== "recall" && intent !== "read" && intent !== "export") invalid();
         return runOperation(tx, async (query, run) => {
           const { rows, visibility } = await visibleSelection(query, selection, references, intent !== "recall", hashSessionKey, run.visibilityFacts);
-          // Keep one receipt statement across all namespaces on the clear path.
-          const receipts = visibility?.checkReceipts ? new Map() :
-            await readReceipts(query, tx.owner, rows.map(({ memory }) => memory.id), undefined, true);
-          if (visibility?.checkReceipts) for (const namespace of new Set(rows.map(({ memory }) => memory.scope.namespace))) {
+          const receipts = new Map();
+          if (visibility) for (const namespace of new Set(rows.map(({ memory }) => memory.scope.namespace))) {
             const ids = rows.filter(({ memory }) => memory.scope.namespace === namespace).map(({ memory }) => memory.id);
             const batch = await retainedReceipts(query, { owner: tx.owner, namespace }, ids, visibility,
               { signer: receiptProofs, hashSessionKey, fingerprintKeys });

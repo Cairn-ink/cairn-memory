@@ -3,7 +3,6 @@ import { copyReadScope, copyRefs, guardOwner, inputText, invalid, pgText } from 
 import { createCaptureProofs } from "./capture-source.mjs";
 import { retainedReceipts } from "./receipt-source.mjs";
 import { visibleRefs, visibleSelection } from "./memory-read.mjs";
-import { memoryReceiptsSql } from "./memory-rows.mjs";
 import { visibilityFactReader } from "./memory-visibility.mjs";
 import { MEMORY_FILTER, memoryScopeParams } from "./retrieval-scope.mjs";
 import { query, requireLiveRun, runIndexOperation, runOperation } from "./uow.mjs";
@@ -182,15 +181,10 @@ export function createPostgresContextReadStore(config) {
         const { rows: visible, visibility } = await visibleSelection(query, selection, references, intent === "history", hashSessionKey, undefined, readFact);
         const memories = new Map(visible.map(({ memory }) => [memory.id, memory]));
         const receiptCounts = new Map();
-        if (memories.size && visibility?.checkReceipts) {
+        if (memories.size && visibility) {
           const { receipts } = await retainedReceipts(query, { owner: tx.owner, namespace: null }, [...memories.keys()],
             visibility, { signer, hashSessionKey, fingerprintKeys: config.fingerprintKeys });
           for (const [id, list] of receipts) receiptCounts.set(id, list.length);
-        } else if (memories.size) {
-          const { rows: counts } = await query(`SELECT memory_id, count(*)::text AS count
-            FROM (${memoryReceiptsSql("$2::text[]", "NULL", true)}) AS deliverable
-            GROUP BY memory_id`, [tx.owner, [...memories.keys()]]);
-          for (const row of counts) receiptCounts.set(row.memory_id, Number(row.count));
         }
         /** @type {Map<string, MemoryEvidence>} */
         const evidence = new Map();
