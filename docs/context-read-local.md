@@ -135,9 +135,20 @@ and the median warm read went from roughly 240 ms to 420 ms. With some reader
 models, answers to questions that do not depend on earlier assistant replies
 can be slightly less accurate.
 
-Add `--context-read-linked-cards off` to the local host's startup arguments to
-turn off card attachment. Use `--context-read-linked-cards on` to attach cards
-through the link table for the delivered memories.
+To stop adding these cards, add `"--context-read-linked-cards", "off"` yourself
+at the end of the `args` list of `cairn-local` (in `~/.claude.json` for Claude
+Code, or `~/.codex/config.toml` for Codex), then restart the tool. This works
+only on the new local engine. Cards can still appear in ordinary search results.
+With `"on"` instead of `"off"`, only cards linked directly to a memory in the
+reply are added.
+
+Setup does not keep these two entries. Remove them before you run
+`setup --local` again or upgrade, and add them back afterwards. If they are
+still there, setup stops before replacing the entry, and your memories are not
+affected. Claude Code setup says "The Claude Code local entry changed. Check it
+before replacing it." and prints commands to remove and add the entry; Codex
+setup says "Codex settings changed while you answered. Setup stopped before
+writing." In either case, remove the two entries and run setup again.
 
 Pass `{ref}` to `fetch_memory_candidate_evidence` for the first page and
 `{ref,cursor}` for a continuation using the returned `nextCursor`. Each
