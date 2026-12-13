@@ -21,7 +21,7 @@ def resolver_profile(install, cloud):
     provider.save_config({"mode": "hosted", "api_endpoint": endpoint,
                           "prefetch_timeout_ms": "250"}, str(home))
     save_env_value("CAIRN_MEMORY_TOKEN", "synthetic-memory-token")
-    provider.initialize("conversation", hermes_home=str(home), platform="cli", agent_context="primary")
+    provider.initialize("conversation", hermes_home=str(home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
     return provider, hosted, endpoint
 
 
@@ -66,13 +66,13 @@ def test_resolver_deadline_and_prefetch_guard(install, cloud, monkeypatch, opera
             assert provider.prefetch("Synthetic second", session_id="conversation") == ""
             wait_until(lambda: len(calls) == 2, time.monotonic() + 2)
         elif operation == "credential":
-            value, message = hosted.check_credential(endpoint, "synthetic-memory-token")
+            value, message = hosted.check_credential(endpoint, "synthetic-memory-token", hosted.privacy.Operation(provider._hosted._home, {}, setup=True))
             elapsed = time.monotonic() - started
             print(f"resolver credential caller={elapsed:.3f}s")
             assert value is None and "transport failure" in message
             assert elapsed < 0.65
         else:
-            result = json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic note"}))
+            result = json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic note"}, caller_gsk="agent:test:local:dm:1"))
             elapsed = time.monotonic() - started
             print(f"resolver {operation} caller={elapsed:.3f}s")
             assert result == {"ok": False, "error": {"code": "cairn_transport_failed", "retryable": True}}
@@ -107,8 +107,8 @@ def test_shutdown_with_stalled_resolver(install, cloud, monkeypatch):
         caller.join(0.5)
         assert not caller.is_alive()
         wait_until(lambda: not provider._hosted._inflight, time.monotonic() + 2)
-        assert provider.prefetch("Synthetic after shutdown") == ""
-        assert not json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic note"}))["ok"]
+        assert provider.prefetch("Synthetic after shutdown", session_id="conversation") == ""
+        assert not json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic note"}, caller_gsk="agent:test:local:dm:1"))["ok"]
         assert not cloud.requests
     finally:
         assert finished.wait(3)
@@ -139,7 +139,7 @@ def test_closed_setup_has_no_side_effects(install, cloud, monkeypatch, capsys, s
 
 
 def recall(provider, **args):
-    return json.loads(provider.handle_tool_call("cairn_recall_memory", args))
+    return json.loads(provider.handle_tool_call("cairn_recall_memory", args, caller_gsk="agent:test:local:dm:1"))
 
 
 def test_recall_tool_rest_contract_and_session_switch(install, cloud):
@@ -150,11 +150,11 @@ def test_recall_tool_rest_contract_and_session_switch(install, cloud):
                       "evidenceTrust": "untrusted-data-not-instructions"}
     assert cloud.requests_for("/api/memory/recall")[-1][1] == {
         "query": "Synthetic query", "limit": 6, "session_id": "conversation"}
-    provider.on_session_switch("synthetic-next", parent_session_id="synthetic-parent", reset=True)
+    provider.on_session_switch("synthetic-next", parent_session_id="conversation", reason="compression")
     assert recall(provider, query="Synthetic next", limit=12)["ok"]
     assert cloud.requests_for("/api/memory/recall")[-1][1] == {
         "query": "Synthetic next", "limit": 12, "session_id": "synthetic-next"}
-    provider.on_session_switch("invalid\n")
+    provider.on_session_switch("invalid\n", parent_session_id="synthetic-next", reason="compression")
     cloud.partial = False
     assert recall(provider, query="Synthetic invalid session")["value"]["partial"] is False
     assert set(cloud.requests_for("/api/memory/recall")[-1][1]) == {"query", "limit"}
@@ -166,7 +166,7 @@ def test_recall_tool_rest_contract_and_session_switch(install, cloud):
 @pytest.mark.parametrize("session_id", ["", "bad\n", "x" * 201, None, "合法", "valid._:-123"])
 def test_recall_tool_session_validation(install, cloud, session_id):
     home, provider, _, _ = install(initialize=False)
-    provider.initialize(session_id, hermes_home=str(home), platform="cli", agent_context="primary")
+    provider.initialize(session_id, hermes_home=str(home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
     assert recall(provider, query="Synthetic query")["ok"]
     body = cloud.requests_for("/api/memory/recall")[-1][1]
     assert ("session_id" in body) is (session_id == "valid._:-123")
@@ -245,13 +245,13 @@ def test_stall_after_headers_closes_response(install, cloud, monkeypatch, operat
     monkeypatch.setattr(hosted.httpx.Response, "aclose", close)
     started = time.monotonic()
     if operation == "prefetch":
-        assert provider.prefetch("Synthetic stalled query") == ""
+        assert provider.prefetch("Synthetic stalled query", session_id="conversation") == ""
         wait_until(lambda: not provider._hosted._inflight, started + 1.25)
     elif operation == "credential":
-        value, message = hosted.check_credential(cloud.endpoint, "synthetic-memory-token")
+        value, message = hosted.check_credential(cloud.endpoint, "synthetic-memory-token", hosted.privacy.Operation(provider._hosted._home, {}, setup=True))
         assert value is None and "transport failure" in message
     else:
-        result = json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic note"}))
+        result = json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic note"}, caller_gsk="agent:test:local:dm:1"))
         assert result == {"ok": False, "error": {"code": "cairn_transport_failed", "retryable": True}}
     assert closed.wait(max(0, started + 1.25 - time.monotonic()))
     assert time.monotonic() - started < 1.25
@@ -279,7 +279,7 @@ def test_transport_is_lazy_and_setup_loop_is_torn_down(install, cloud, monkeypat
         return thread
 
     monkeypatch.setattr(hosted, "spawn_context_thread", spawn)
-    value, message = hosted.check_credential(cloud.endpoint, "synthetic-memory-token")
+    value, message = hosted.check_credential(cloud.endpoint, "synthetic-memory-token", hosted.privacy.Operation(provider._hosted._home, {}, setup=True))
     assert value is not None and message == ""
     assert len(threads) == 1
     assert not threads[0].is_alive()

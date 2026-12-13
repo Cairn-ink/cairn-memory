@@ -31,6 +31,8 @@ def isolated_profile(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("hermes_constants.account_default_hermes_home", lambda: tmp_path / ".hermes")
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda *, all_profiles: [])
     monkeypatch.chdir(tmp_path)
     connect = socket.socket.connect
     connect_ex = socket.socket.connect_ex
@@ -86,6 +88,7 @@ def test_actual_agent_cross_session_lifecycle(isolated_profile, request, mode):
             assert expected <= set(discover_mcp_tools())
         agent = AIAgent(api_key="synthetic-no-network", base_url="http://127.0.0.1:1/v1",
                         model="synthetic-model", platform="cli", session_id=session,
+                        gateway_session_key=f"agent:test:local:dm:{session}",
                         enabled_toolsets=["memory" if mode == "native" else "mcp-cairn"],
                         skip_context_files=True, skip_memory=mode != "native",
                         skip_background_review=True, quiet_mode=True, max_iterations=4)

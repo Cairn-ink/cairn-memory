@@ -25,6 +25,8 @@ from hermes_cli import memory_setup
 @pytest.fixture
 def provider_factory(tmp_path, monkeypatch, request):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("hermes_constants.account_default_hermes_home", lambda: tmp_path / ".hermes")
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda *, all_profiles: [])
     managers = []
 
     def make(name, enabled=True, initialize=True, source_context=False, recovery=False):
@@ -48,7 +50,7 @@ def provider_factory(tmp_path, monkeypatch, request):
         managers.append(manager)
         assert not (home / "cairn").exists()
         if initialize:
-            manager.initialize_all(session_id="synthetic", hermes_home=str(home), platform="cli", agent_context="primary")
+            manager.initialize_all(session_id="synthetic", hermes_home=str(home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
         return home, provider, manager, config
 
     yield make
@@ -57,7 +59,7 @@ def provider_factory(tmp_path, monkeypatch, request):
 
 
 def call(manager, name, **args):
-    return json.loads(manager.handle_tool_call("cairn_" + name + "_memory", args))
+    return json.loads(manager.handle_tool_call("cairn_" + name + "_memory", args, caller_gsk="agent:test:local:dm:1"))
 
 
 def test_strict_config_and_actual_native_wizard_optional_blank(provider_factory, monkeypatch):
@@ -147,7 +149,7 @@ def test_opt_in_recall_context_supplies_only_missing_default_without_mutating_ca
     _, provider, _, _ = provider_factory("source-context", source_context=True)
     observed = []
 
-    def request(operation, database, owner, **fields):
+    def request(operation, database, owner, *, permit, **fields):
         observed.append((operation, fields))
         return {"ok": True, "value": {}}
 
@@ -165,7 +167,7 @@ def test_opt_in_recall_context_supplies_only_missing_default_without_mutating_ca
     ]
     for name, arguments, expected in calls:
         original = dict(arguments)
-        assert json.loads(provider.handle_tool_call("cairn_" + name, arguments))["ok"]
+        assert json.loads(provider.handle_tool_call("cairn_" + name, arguments, caller_gsk="agent:test:local:dm:1"))["ok"]
         assert arguments == original
         assert observed[-1][0] == "call"
         assert observed[-1][1]["name"] == name
@@ -174,7 +176,7 @@ def test_opt_in_recall_context_supplies_only_missing_default_without_mutating_ca
     _, ordinary, _, _ = provider_factory("ordinary-context", source_context=False)
     monkeypatch.setattr(ordinary, "_request", request)
     arguments = {"query": "ordinary"}
-    assert json.loads(ordinary.handle_tool_call("cairn_recall_memory", arguments))["ok"]
+    assert json.loads(ordinary.handle_tool_call("cairn_recall_memory", arguments, caller_gsk="agent:test:local:dm:1"))["ok"]
     assert arguments == {"query": "ordinary"}
     assert observed[-1][1]["arguments"] == arguments
 
@@ -200,7 +202,7 @@ def test_discovery_uses_keyless_synthetic_db_and_matching_tool_allowlists(provid
             schemas = manager.get_all_tool_schemas()
             assert {schema["name"] for schema in schemas} == {"cairn_" + name for name in expected}
             assert manager.get_all_tool_names() == {"cairn_" + name for name in expected}
-            installed = provider._request("list", tmp_path / (home.name + ".sqlite"), "synthetic-schema-owner")
+            installed = provider._listing(tmp_path / (home.name + ".sqlite"))
             listed = {entry["name"]: entry["inputSchema"] for entry in installed}
             # The installed program may list tools this plugin does not use.
             assert len(listed) == len(installed) and expected <= set(listed)
@@ -211,9 +213,9 @@ def test_discovery_uses_keyless_synthetic_db_and_matching_tool_allowlists(provid
             assert not (home / "cairn").exists()
             assert observed[-1] == {"LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"}
             if not enabled:
-                assert not json.loads(provider.handle_tool_call("cairn_capture_memory", {"batchId": "synthetic", "messages": []}))["ok"]
+                assert not json.loads(provider.handle_tool_call("cairn_capture_memory", {"batchId": "synthetic", "messages": []}, caller_gsk="agent:test:local:dm:1"))["ok"]
             if not recovery:
-                assert not json.loads(provider.handle_tool_call("cairn_classify_unfiled_memories", {"refs": []}))["ok"]
+                assert not json.loads(provider.handle_tool_call("cairn_classify_unfiled_memories", {"refs": []}, caller_gsk="agent:test:local:dm:1"))["ok"]
 
 
 def test_dedicated_key_forwarded_only_capture_recall_with_no_generic_env_or_payload_authority(provider_factory, monkeypatch):
@@ -236,18 +238,18 @@ def test_dedicated_key_forwarded_only_capture_recall_with_no_generic_env_or_payl
         assert observed[-1] == {"LANG": "C.UTF-8", "PATH": "/usr/bin:/bin", "OPENAI_API_KEY": "synthetic-dedicated-key"}
     memory = call(manager, "remember", content="Synthetic manual source")["value"]["memory"]
     result = json.loads(manager.handle_tool_call("cairn_classify_unfiled_memories", {"refs": [
-        {"memoryId": memory["id"], "revision": memory["revision"]}]}))
+        {"memoryId": memory["id"], "revision": memory["revision"]}]}, caller_gsk="agent:test:local:dm:1"))
     assert result["error"]["code"] == "model_not_configured"
     assert observed[-1] == {"LANG": "C.UTF-8", "PATH": "/usr/bin:/bin", "OPENAI_API_KEY": "synthetic-dedicated-key"}
     for operation, arguments in [("inspect", {}), ("correct", {"memoryId": memory["id"], "expectedRevision": memory["revision"], "content": "Changed"}),
                                  ("forget", {"memoryId": memory["id"], "expectedRevision": 999})]:
         call(manager, operation, **arguments)
         assert observed[-1] == {"LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"}
-    json.loads(manager.handle_tool_call("cairn_inspect_capture_admission", {"batchId": "synthetic-batch"}))
+    json.loads(manager.handle_tool_call("cairn_inspect_capture_admission", {"batchId": "synthetic-batch"}, caller_gsk="agent:test:local:dm:1"))
     assert observed[-1] == {"LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"}
     current = call(manager, "inspect", memoryId=memory["id"])["value"]["memory"]
     assert json.loads(manager.handle_tool_call("cairn_classify_unfiled_memories", {"refs": [
-        {"memoryId": current["id"], "revision": current["revision"]}]}))["error"]["code"] == "model_not_configured"
+        {"memoryId": current["id"], "revision": current["revision"]}]}, caller_gsk="agent:test:local:dm:1"))["error"]["code"] == "model_not_configured"
     for authority in [{"capture_qualification": "source-bound-v2"}, {"ownerId": "foreign"},
                       {"node_path": "/synthetic/other-node"}, {"executable_path": "/synthetic/other.mjs"},
                       {"profile": "foreign"},
@@ -259,7 +261,7 @@ def test_dedicated_key_forwarded_only_capture_recall_with_no_generic_env_or_payl
                       {"ownerId": "foreign"}, {"executable_path": "/synthetic/other.mjs"},
                       {"profile": "foreign"}]:
         result = json.loads(manager.handle_tool_call("cairn_classify_unfiled_memories", {
-            "refs": [{"memoryId": current["id"], "revision": current["revision"]}], **authority}))
+            "refs": [{"memoryId": current["id"], "revision": current["revision"]}], **authority}, caller_gsk="agent:test:local:dm:1"))
         assert result["error"]["code"] in {"invalid_input", "cairn_transport_failed"}
     monkeypatch.delenv("CAIRN_MEMORY_OPENAI_API_KEY")
     call(manager, "recall", query="Synthetic")
@@ -274,11 +276,11 @@ def test_capture_config_remains_bound_to_session_and_context(provider_factory):
     assert not (home / "cairn").exists()
     provider.save_config({key: value for key, value in config.items() if key != "capture_qualification"}, str(home))
     with pytest.raises(ValueError, match="cairn_profile_binding_changed"):
-        provider.initialize("changed", hermes_home=str(home), platform="cli", agent_context="primary")
+        provider.initialize("changed", hermes_home=str(home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
     assert not call(manager, "capture", batchId="blocked", messages=[])["ok"]
     for context in ["subagent", "cron", None]:
         with pytest.raises(ValueError, match="cairn_unsupported_context"):
-            provider.initialize("invalid", hermes_home=str(home), platform="cli", agent_context=context)
+            provider.initialize("invalid", hermes_home=str(home), platform="cli", agent_context=context, gateway_session_key="agent:test:local:dm:1")
 
 
 def test_bridge_applies_operation_deadlines_and_fixed_mode_arguments(provider_factory, monkeypatch):
@@ -374,8 +376,9 @@ def test_provider_outer_transport_uses_extended_envelope_only_for_capture_and_cl
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: Completed())
     for operation in ["recall_memory", "capture_memory", "classify_unfiled_memories",
                       "inspect_capture_admission", "inspect_memory"]:
-        assert provider._request("call", tmp_path / "unused.sqlite", "synthetic-owner",
-                                 name=operation, arguments={})["ok"]
+        with module.privacy.Operation(provider._home, provider._config, provider, session_id="synthetic").permit() as permit:
+            assert provider._request("call", tmp_path / "unused.sqlite", "synthetic-owner",
+                                     name=operation, arguments={}, permit=permit)["ok"]
     assert observed == [45, 135, 135, 45, 45]
 
 
@@ -412,7 +415,7 @@ def test_extended_timeout_or_shutdown_reaps_active_helper_and_sdk_without_retry(
         {"role": "user", "content": "Synthetic"}]}) if operation == "capture" else (
         "cairn_classify_unfiled_memories", {"refs": []})
     worker = threading.Thread(target=lambda: results.append(json.loads(
-        manager.handle_tool_call(arguments[0], arguments[1]))))
+        manager.handle_tool_call(arguments[0], arguments[1], caller_gsk="agent:test:local:dm:1"))))
     worker.start()
     deadline = time.monotonic() + 5
     while not marker.exists() and time.monotonic() < deadline:

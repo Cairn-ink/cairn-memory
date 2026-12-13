@@ -19,6 +19,8 @@ def listing(names):
 @pytest.fixture
 def provider(tmp_path, monkeypatch, request):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("hermes_constants.account_default_hermes_home", lambda: tmp_path / ".hermes")
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda *, all_profiles: [])
     home = tmp_path / "home"
     shutil.copytree(Path(__file__).parents[1] / "cairn", home / "plugins" / "cairn")
     monkeypatch.setenv("HERMES_HOME", str(home))

@@ -2,9 +2,9 @@
 
 ## Hosted mode (v0)
 
-Verified on Linux with Hermes v0.23.0, commit
-`2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19`, and with Hermes v1.0.0, commit
-`2e0157dd930767521e3f9ed1a7f61a7b59a0576d`.
+Both modes require Hermes 1.0.0 or later. **This version supports only
+installations with no messaging platform and no other way in.** Use the
+local CLI, TUI or desktop app on your own OS account.
 Hosted mode uses Hermes's core `httpx` dependency; no MCP SDK or Node is needed.
 
 Install the plugin:
@@ -23,7 +23,8 @@ choose **Revoke** and confirm. Once revoked, the token no longer authorizes new 
 Revoking does not remove Cairn notes that are already in the agent's session history.
 
 Alternatively, copy this directory into the profile's `plugins/cairn/`, then run
-setup. Choose `cairn`, then `hosted` (the default). Use `https://cairn.ink` or
+setup. Choose `cairn`, then choose
+`hosted` (the default). Use `https://cairn.ink` or
 your server's HTTPS origin, with no path, query, userinfo or fragment.
 
 At **cairn.ink → Settings → Tokens → New token**, tick **Memory only**
@@ -88,22 +89,72 @@ Error codes from the memory tools, and what to do:
 
 `cairn_quota_reached` means the daily capture or recall allowance has been reached. Of the codes above, only `cairn_rate_limited` is worth retrying.
 
-**Privacy limit: primary CLI sessions only.** A gateway bot (Telegram, Discord,
-and other platforms) may serve other people and must never read the owner's
-memory. Gateway, subagent and cron contexts are refused. Per-sender identity
-is a later item.
+## Keep every profile private
+
+Even a platform restricted to you blocks Cairn. Setup checks before asking
+questions. Cairn checks again when a session starts and before and after
+each request. Only your primary local session can use tools or automatic
+recall. Subagents, scheduled jobs and messaging sessions cannot.
+
+Cairn checks the current and native Hermes homes, their profiles (even
+parked ones), homes named by gateway services, running gateways and the
+host gateway record. It looks for
+
+- A configuration backend other than local files, platform sections,
+  unknown gateway keys and legacy gateway configuration.
+- Platform credentials or switches in profile files, managed settings,
+  environment variables and the active secret scope, including Photon
+  credentials and enabled external secret sources.
+- Extra installed or enabled plugins, project plugins and Python plugins.
+- Pairing approvals, recorded platforms (even stale ones) and unexpected
+  platform registrations visible in the current process.
+- API servers, webhooks and subscriptions, relays, A2A, profile routes,
+  bot peers, room links, remote TUI connections, allow-all settings,
+  the web app and public dashboard URLs.
+
+Hermes installs `hermes-mobile-app-connector` by default. If you use the
+Hermes mobile app, you cannot use this version of the Cairn plugin.
+Even if you have never paired a phone, the connector counts as a platform.
+To use Cairn, run `hermes plugins remove hermes-mobile-app-connector`.
+Hermes does not reinstall it after you remove it. Only Cairn is recognized
+among plugins installed in your profiles. Disabling another plugin leaves
+its directory on disk and still blocks setup.
+
+If you see `cairn_agent_not_private`, stop using the agent with Cairn.
+If someone else could reach it, revoke your token at **cairn.ink → Settings
+→ Tokens**. Run `hermes memory setup` to see which settings to fix.
+Disconnect platforms and remove their settings, credentials, extra plugins
+and pairing approvals across all profiles. Repair unreadable files. Stop
+the gateway before clearing stale platform entries in `gateway_state.json`.
+Run setup again and start a new local session.
+
+### What the checks cannot do
+
+- Someone you add can already use the agent's tools to read the token from
+  `.env` before the next check. Revoke the token **before** granting access.
+- Cairn notes already returned to the agent remain in session history and
+  state files. People added later can read them. Neither the checks nor
+  revoking the token removes those copies.
+- Cairn cannot distinguish you from another program running a local session
+  under your OS account. Keep the account and gateway tokens private.
+- Another custom `HERMES_HOME` with no running gateway or service definition
+  may go undetected. Settings confined to a service's environment or an
+  alternate gateway configuration file are invisible to these checks.
+- A separately started dashboard or API process can go undetected. **Do
+  not expose the dashboard.** An isolated plugin process also cannot see
+  registrations made only inside another process.
+- A web page, file or other content the model reads in your session can
+  instruct it to call Cairn tools. Review what you ask the agent to read.
+- The model provider sees what goes to the model, including recalled notes.
 
 Setup also offers `local` and retains the local schema prompts and optional
 secret handling. With this version, local `cairn.json` is validated before
-writing activation to `config.yaml`; the historical setup ordering described
-below applies to the earlier preview. A configuration without `mode` stays
+writing activation to `config.yaml`. A configuration without `mode` stays
 local. Restart after switching modes.
 
 ## Local mode — native memory provider preview
 
-Third-party directory plugin for Linux. Its test folder, which uses a synthetic
-model and no account, passes with Hermes v0.23.0 at
-`2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19` and Hermes v1.0.0 at
+Third-party directory plugin for Linux. Earlier tests used Hermes v1.0.0 at
 `2e0157dd930767521e3f9ed1a7f61a7b59a0576d`, on Python 3.14 with host MCP SDK
 2.3.0. The earlier scripted runs and live trials recorded in this repository's
 `docs` used Hermes 0.21.1 at `c8aa5608c24e3636e77c267650c0f1f52e44adb0` with
@@ -123,7 +174,7 @@ Use the active profile, not a shared default profile:
 hermes --profile your-profile memory setup
 ```
 
-Choose `cairn`; supply absolute paths to Node >=22.16 and the installed
+Choose `cairn`, confirm your own IDs if prompted and select `local`. Supply absolute paths to Node >=22.16 and the installed
 `node_modules/.bin/cairn-memory` JavaScript entry point. Native setup selects
 `memory.provider: cairn` and saves those paths in profile `cairn.json`.
 The optional capture-mode field accepts exactly `source-bound-v2`. Omit it on a
@@ -151,11 +202,8 @@ precedence. Blank input can retain an existing value. To restore the installed
 MCP's ordinary recall default, remove `recall_context` from `cairn.json` and
 restart. This profile preference does not change MCP or core defaults.
 Restart the session after setup; schemas remain stable within a session.
-Hermes writes provider activation to `config.yaml` before validating Cairn's
-separate `cairn.json`, and can save a separately collected secret afterward.
-An invalid Cairn setting leaves the prior valid `cairn.json` intact but does
-not undo those host writes. Check the setup result before starting a new
-session.
+Setup checks privacy before asking for paths or secrets. A refusal leaves the
+existing settings intact. Check the setup result before starting a new session.
 
 Optional secret: `CAIRN_MEMORY_OPENAI_API_KEY`. Native setup manages it separately,
 never in `cairn.json`. Only explicit capture/recall/classification forwards it as `OPENAI_API_KEY`.
