@@ -16,6 +16,7 @@ import { daemonStoreKey, localProcessIdentity, startAwareAlive, takeOver } from 
 import { authenticateClient, frameGuard, queuedBytes, requestLedger } from '../../adapters/mcp/local-daemon-wire.mjs';
 import { withFileLock } from '../../integrations/client/file-lock.mjs';
 import { checkedPath, privateRead, privateWrite } from '../../integrations/client/private-state.mjs';
+import { CoreError } from '../../packages/core/src/errors.mjs';
 import { assertActiveAuthority, managedGeneration } from './daemon-authority.mjs';
 import { serveStdio } from './host.mjs';
 import { documentCardsReady, localModelKey } from './provider-config.mjs';
@@ -171,13 +172,25 @@ async function serveDirect(options, readKey, v2 = false, fallback) {
   let store;
   try { store = await assertActiveAuthority(generation, options, { modelConsent: v2 }); }
   catch (error) { if (replay) stdin.off('error', inputError); throw error; }
+  let withdrawn = false;
   const authorize = async () => {
     const current = await assertActiveAuthority(generation, options, { modelConsent: !!readKey });
-    if (current.dev !== store.dev || current.ino !== store.ino || (readKey && !current.modelConsentVersion)) {
-      throw refuse('daemon_active_store');
+    if (current.dev !== store.dev || current.ino !== store.ino) throw refuse('daemon_active_store');
+    if (readKey && current.modelConsentVersion === 0 && !withdrawn) {
+      withdrawn = true;
+      delete options.provider;
     }
+    return current;
   };
-  if (readKey) options.provider = { readKey, owner: options.owner, authorize, request: fetch };
+  if (readKey) options.provider = {
+    readKey: () => withdrawn ? undefined : readKey(),
+    owner: options.owner,
+    async authorize() {
+      await authorize();
+      if (withdrawn) throw new CoreError('embedding_failed');
+    },
+    request: fetch,
+  };
   const status = readKey && providerCallStatus('in_process');
   if (readKey && v2 && store.modelConsentVersion === 2) {
     if (status && process.platform === 'linux') {
@@ -189,9 +202,8 @@ async function serveDirect(options, readKey, v2 = false, fallback) {
       namespace: options.project === undefined ? 'personal\0' : 'project\0' + options.project };
     options.provider.authorizeV2 = async () => {
       try {
-        const current = await assertActiveAuthority(generation, options, { modelConsent: true });
-        if (current.dev === store.dev && current.ino === store.ino && current.maintenance === store.maintenance &&
-            current.modelConsentVersion === 2 && readKey()) return;
+        const current = await authorize();
+        if (!withdrawn && current.maintenance === store.maintenance && current.modelConsentVersion === 2 && readKey()) return;
       } catch { /* Uncertain local authority cannot authorize a POST. */ }
       throw refuse('card_vector_dispatch_refused');
     };
@@ -201,6 +213,7 @@ async function serveDirect(options, readKey, v2 = false, fallback) {
   const stop = () => controller.abort();
   const shared = {
     authorize,
+    get withdrawn() { return withdrawn; },
     async checkpointForget() {
       // Another stdio session can hold SQLite open. Checkpoint the forgotten
       // bytes before replying while preserving the per-session search state.

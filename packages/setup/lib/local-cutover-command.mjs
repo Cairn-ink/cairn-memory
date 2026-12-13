@@ -116,7 +116,7 @@ function writeCutoverState(state, { write, t }) {
   }
 }
 
-async function installedCutoverState(root, descriptor) {
+export async function installedCutoverState(root, descriptor) {
   const { migration } = descriptor;
   if (!migration?.cutover) return null;
   const [{ maintenanceFor }, { readActivation }] = await Promise.all([
