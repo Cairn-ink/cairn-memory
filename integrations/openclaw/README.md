@@ -19,9 +19,10 @@ Revoking does not remove Cairn notes that are already in the agent's conversatio
 
 ## Local Gateway requirements
 
-Setup asks the running Gateway for all channel accounts and its plugin list before asking you any questions. Even a stopped or suppressed account blocks setup. If the Gateway is unreachable, start it and run setup again. Use the same configuration and state directory for the CLI and the Gateway.
+Setup asks the running Gateway for all channel accounts and its plugin list before asking you any questions. Any reported account blocks setup, even if stopped or suppressed. On OpenClaw 2026.12.7, a channel configured only through environment variables can go unreported without `--ambient-channels`. Setup can then succeed, but the environment check inside the Gateway (N4) keeps Cairn off. If the Gateway is unreachable, start it and run setup again. Use the same configuration and state directory for the CLI and the Gateway.
 
-- Select Knowledge with `plugins.slots.memory`. The Gateway must load a native memory provider.
+- Run the Gateway on Node.js with SQLite as the state store. Leave `database` absent or select only SQLite, including any family overrides. Relocated state directories and named profiles are supported. Cairn stays off on Bun or with other database settings.
+- Limit `plugins` to `entries`, `load.paths`, `installs` and `slots`. Select Knowledge with `plugins.slots.memory`. The Gateway must load a native memory provider. The only other supported slot is `contextEngine`, which must be omitted or set to `"legacy"`. Other keys or engines keep Cairn off.
 - Remove the entire `channels` section, including defaults and disabled accounts. Leave `commands.ownerAllowFrom` empty and clear pairing approvals for every known channel's default account.
 - Keep only recognized plugins. Cairn checks plugin entries, explicit load paths and install records, including disabled installs. Remove channel plugins, remote access and automation connectors, and third-party plugins other than Cairn. In the Gateway's plugin report, setup ignores catalog items that are not installed and bundled plugins that are disabled. It refuses a bundled plugin that is enabled and is a channel or outside the list, and any other installed plugin except Cairn, enabled or not. OpenClaw 2026.12.7 distributes Codex separately, so an enabled or installed Codex plugin also blocks access.
 - Set `gateway.bind` explicitly to `loopback`. Use token or password authentication. Keep Tailscale, trusted proxies, HTTP chat and responses endpoints, hooks, sharing, admin HTTP RPC and OpenClaw ID access off. Remove roles and identity scopes. Keep only paired operator devices with `operator.admin`, and no nodes.
@@ -29,13 +30,18 @@ Setup asks the running Gateway for all channel accounts and its plugin list befo
 
 Cairn requires an owner-private audience. The host must report `webchat` or leave the channel undefined, as it can for a local CLI turn. The owner flag must be true or undefined. Automatic recall helpers can have an undefined owner flag. Cairn repeats the checks, including pairing and device reads, before use and before releasing a result. A pairing request or channel ingress event observed by the plugin disables tools until the plugin reloads or the Gateway restarts. After a reload, the next such event disables tools again. A refusal leaves the token in place.
 
+Cairn requests conversation read access solely because OpenClaw requires it for the `before_channel_ingress` hook. Discord sends this event. Other channels can opt in. Cairn records only that an ingress event or a separate pairing request happened. It reads nothing from either event.
+
 ### What the checks cannot do
 
 - Someone you give access to can read the token file using host tools before the next check. Revoke the token first.
 - Returned notes remain in conversation history and state files. Revocation cannot erase those copies or keep someone added later from reading them.
 - Cairn cannot verify who controls a device or account, who has the Gateway token, or whether a tunnel, reverse proxy or port forward exposes the loopback port.
 - Setup checks the running Gateway. A later process using another state folder or configuration was never queried.
-- A third-party channel absent from configuration and install records may only become visible at its first message. Ingress notification needs the conversation access capability. If the host denies the hook, this signal is unavailable. Pairing notifications are separate. Neither hook can report events it never receives.
+- Cairn cannot detect channel activity through a hook the host denies or a channel never calls. A channel that sends neither event can escape this check entirely.
+- The install check cannot see code added without a record, such as a plugin folder copied into the state directory’s `extensions` folder or a manually added hook pack. Only run code you trust in the Gateway.
+- Scheduled jobs you set up, including heartbeat checks and triggered jobs, and sub-agents the model starts can run as you while you are away. What they read can steer them into calling Cairn.
+- If you enable **Public access** for a session, anyone who can open its link can read past and future conversation text, including recalled notes quoted in replies. OpenClaw excludes raw tool results from that view.
 - A web page, email or other content read in your own turn can instruct the model to call Cairn tools. The model provider sees what goes to the model.
 
 ## Setup

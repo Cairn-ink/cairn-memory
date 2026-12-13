@@ -34,9 +34,16 @@ function bundled(id, state, runtime, group, category) {
     runtime: { state: runtime }, categories: [group], ...(category ? { category } : {}) };
 }
 export async function callGateway(method) {
-  if (method === "channels.status") return { channelAccounts: {}, channels: {}, channelLabels: {},
-    channelDefaultAccountId: {}, channelOrder: [], channelMeta: [] };
-  if (method === "plugins.list") return { plugins: [
+  if (method === "channels.status") return {
+    ts: 1797120000000,
+    eventLoop: { degraded: false, reasons: [], intervalMs: 1000, delayP99Ms: 2, delayMaxMs: 3,
+      utilization: 0.1, cpuCoreRatio: 0.1 },
+    channelAccounts: {}, channels: {}, channelLabels: {},
+    channelDefaultAccountId: {}, channelDetailLabels: {}, channelSystemImages: {}, channelOrder: [], channelMeta: [], statusIssues: [] };
+  if (method === "plugins.list") return {
+    generation: 2, mutationAllowed: true,
+    diagnostics: [{ level: "warn", message: "Official plugin catalog fallback: catalog refresh pending; refresh the plugin list to see completed enrichment" }],
+    plugins: [
     bundled("anthropic", "enabled", "unloaded", "models", "provider"),
     bundled("mcp-relay", "disabled", "unloaded", "infrastructure"),
     bundled("device-pair", "enabled", "unloaded", "security"),

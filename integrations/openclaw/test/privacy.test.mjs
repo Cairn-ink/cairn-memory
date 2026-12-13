@@ -7,10 +7,13 @@ import { join } from "node:path";
 import { registerHooks } from "node:module";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { fakeCloud, TOKEN } from "./cloud.mjs";
-import { sdk } from "./privacy-sdk.mjs";
+import { sdk, versions } from "./privacy-sdk.mjs";
 
 const hooks = registerHooks({
   resolve(specifier, context, next) {
+    if (context.parentURL?.includes("/src/privacy.mjs") && ["node:sqlite", "node:process"].includes(specifier)) {
+      return { url: new URL("./privacy-sdk.mjs", import.meta.url).href, shortCircuit: true };
+    }
     if (["openclaw/plugin-sdk/device-bootstrap", "openclaw/plugin-sdk/memory-host-core"].includes(specifier)) {
       return { url: new URL("./privacy-sdk.mjs", import.meta.url).href, shortCircuit: true };
     }
@@ -494,7 +497,7 @@ reject("N9", "origin throws", ({ ctx }) => throwsOn(ctx, "messageChannel"));
 
 const bundled = { id: "openai", origin: "bundled", installed: true, enabled: true };
 function inventoryWith(row) {
-  return (method) => method === "plugins.list" ? { plugins: [row] } : callGateway(method);
+  return (method) => method === "plugins.list" ? { plugins: [row, { ...bundled, id: "cairn-memory", origin: "global" }] } : callGateway(method);
 }
 test("S1 ignores unknown catalog offers and disabled bundled plugins", async (t) => {
   const cloud = await fakeCloud(t), f = host(cloud);
@@ -534,6 +537,183 @@ for (const [name, call] of [
 ]) test("S1 " + name, async (t) => {
   const cloud = await fakeCloud(t);
   await refusedSetup(cloud, host(cloud), "S1", call);
+});
+
+async function refusedPlugins(cloud, f) {
+  assert.equal(f.factory.create(f.ctx), null);
+  assert.ok((await runtimeFailures(f.api, f.ctx)).includes("N6"));
+  await refusedCall(cloud, f);
+  await refusedSetup(cloud, f, "N6");
+}
+
+for (const [name, change] of [
+  ...["mcp-relay", "session-share", "unknown", false, null, undefined].map((value) =>
+    ["contextEngine " + value, (p) => { p.slots.contextEngine = value; }]),
+  ...["allow", "deny", "unknown"].map((key) => ["plugins " + key, (p) => { p[key] = []; }]),
+  ["unknown slot", (p) => { p.slots.future = "legacy"; }],
+  ["unknown load key", (p) => { p.load = { paths: [], other: true }; }],
+  ["entries symbol", (p) => { p.entries[Symbol()] = {}; }],
+  ["installs symbol", (p) => { p.installs = { [Symbol()]: {} }; }],
+  ["hidden enabled entry", (p) => Object.defineProperty(p.entries, "unknown", { value: { enabled: true } })],
+  ["missing paths", (p) => { p.load = {}; }],
+  ["missing memory", (p) => { delete p.slots.memory; }],
+  ["memory type", (p) => { p.slots.memory = 1; }],
+  ["slot getter", (p) => throwsOn(p.slots, "contextEngine")],
+  ["slots type", (p) => { p.slots = []; }],
+  ["load type", (p) => { p.load = null; }],
+  ...["plugins", "slots", "load"].flatMap((key) =>
+    ["symbol", "prototype", "hidden"].map((kind) => [key + " " + kind, (p) => {
+      p.load = { paths: [] };
+      const section = key === "plugins" ? p : p[key];
+      if (kind === "prototype") Object.setPrototypeOf(section, { other: true });
+      else Object.defineProperty(section, kind === "symbol" ? Symbol() : "other", { value: true });
+    }])),
+]) test("N6 " + name, async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  change(f.config.plugins);
+  await refusedPlugins(cloud, f);
+});
+
+async function stateFile(cloud, sql = "CREATE TABLE config_machine_state (state_key TEXT PRIMARY KEY, value_json TEXT)") {
+  await mkdir(join(cloud.root, "state"));
+  const db = new DatabaseSync(join(cloud.root, "state", "openclaw.sqlite"));
+  try { db.exec(sql); } finally { db.close(); }
+}
+
+test("N6 legacy, SQLite defaults and readable empty table pass", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  f.config.plugins.slots.contextEngine = "legacy";
+  f.config.plugins.load = { paths: [] };
+  f.config.database = { engine: "sqlite", families: { state: { engine: "sqlite" }, agent: { engine: "sqlite" } } };
+  await stateFile(cloud);
+  const before = sdk.opens;
+  assert.ok(f.factory.create(f.ctx));
+  assert.equal(sdk.opens, before + 1);
+  assert.equal(await withSetupPermit(f.api, callGateway, () => true, assert.fail), true);
+  assert.equal((await f.tool.execute("local", { query: "preferences" })).details.ok, true);
+});
+
+for (const [name, change] of [
+  ...Object.entries({
+    postgres: { engine: "postgres" }, family: { families: { state: { engine: "postgres" } } },
+    otherFamily: { families: { agent: { engine: "postgres" } } },
+    extra: { postgres: {} }, unknown: { future: true }, type: [], missing: undefined,
+    badEngine: { engine: false }, badFamilies: { families: null }, badFamily: { families: { state: {} } },
+    extraFamilyKey: { families: { state: { engine: "sqlite", path: secret } } },
+    unknownFamily: { families: { other: { engine: "sqlite" } } },
+    symbol: { [Symbol()]: true }, inherited: Object.create({ engine: "sqlite" }), getter: throwsOn({}, "engine"),
+  }).map(([name, value]) => ["database " + name, (f) => { f.config.database = value; }]),
+  ["state type", (_, t) => replaceProcess(t, "env", { ...process.env, OPENCLAW_STATE_DIR: false })],
+  ["Bun", (_, t) => { versions.bun = "1.0"; t.after(() => { delete versions.bun; }); }],
+]) test("N6 never opens on " + name, async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  await stateFile(cloud);
+  change(f, t);
+  const before = sdk.opens;
+  const created = f.factory.create(f.ctx);
+  assert.equal(sdk.opens, before);
+  assert.equal(created, null);
+  await refusedPlugins(cloud, f);
+  assert.equal(sdk.opens, before);
+});
+
+for (const [name, change] of [
+  ["state getter", (_, t) => replaceProcess(t, "env", throwsOn({ ...process.env }, "OPENCLAW_HOME"))],
+  ...["OPENCLAW_STATE_DIR", "OPENCLAW_HOME", "OPENCLAW_PROFILE"].map((key) =>
+    [key, (_, t) => replaceProcess(t, "env", { ...process.env, [key]: "other" })]),
+  ...["--profile", "--profile=other", "--dev"].map((arg) => [arg, (_, t) => replaceProcess(t, "argv", arg === "--profile" ? [arg, "other"] : [arg])]),
+]) test("N6 uses the host state directory with " + name, async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  await stateFile(cloud);
+  change(f, t);
+  const before = sdk.opens;
+  assert.deepEqual(await runtimeFailures(f.api, f.ctx), []);
+  assert.equal(sdk.opens, before + 1);
+  assert.equal(sdk.lastPath, join(cloud.root, "state", "openclaw.sqlite"));
+});
+
+test("N6 refuses a third-party install in relocated state", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  replaceProcess(t, "env", { ...process.env, OPENCLAW_STATE_DIR: cloud.root });
+  await stateFile(cloud, `CREATE TABLE config_machine_state (state_key TEXT PRIMARY KEY, value_json TEXT);
+    INSERT INTO config_machine_state VALUES ('plugins.installedIndex', '{"index":{"installRecords":{"third-party":{"source":"npm"}}}}')`);
+  await refusedPlugins(cloud, f);
+  assert.equal(sdk.lastPath, join(cloud.root, "state", "openclaw.sqlite"));
+});
+
+test("N6 a slot change during a request withholds the response", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  cloud.beforeReply = () => { f.config.plugins.slots.contextEngine = "mcp-relay"; };
+  assert.deepEqual(await f.tool.execute("local", { query: "preferences" }), refused);
+  assert.equal(cloud.requests.length, 1);
+  cloud.requests.length = 0;
+  await refusedPlugins(cloud, f);
+});
+
+test("N6 missing table refuses", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  await stateFile(cloud, "CREATE TABLE unrelated (id TEXT)");
+  await refusedPlugins(cloud, f);
+});
+
+test("N6 malformed install JSON stays private", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud), lines = [];
+  const planted = "row-only-distinctive-372ac";
+  await stateFile(cloud, `CREATE TABLE config_machine_state (state_key TEXT PRIMARY KEY, value_json TEXT);
+    INSERT INTO config_machine_state VALUES ('plugins.installedIndex', '${planted}{')`);
+  f.api.logger = { warn: (...args) => lines.push(args) };
+  for (const stream of [process.stdout, process.stderr]) t.mock.method(stream, "write", (text) => {
+    lines.push(String(text));
+    return true;
+  });
+  try {
+    assert.deepEqual(await runtimeFailures(f.api, f.ctx), ["N6"]);
+    await refusedPlugins(cloud, f);
+    assert.equal(await runSetup(f.api, { io: { ask: assert.fail, print: (line) => lines.push(line) } }), false);
+    assert.equal(cloud.requests.length, 0);
+  } catch (error) {
+    assert.equal(String(error).includes(planted), false);
+    throw error;
+  }
+  assert.ok(lines.some(([line]) => line.startsWith("Cairn is off: N6")));
+  assert.equal(JSON.stringify(lines).includes(planted), false);
+});
+
+for (const [method, field, values] of [
+  ...["channels.status", "plugins.list"].map((method) => [method, "partial", [true, null, 0, undefined]]),
+  ...["channelOrder", "channelMeta", "warnings", "statusIssues"].map((key) => ["channels.status", key, [["x"], {}, null]]),
+  ...["channels", "channelLabels", "channelDetailLabels", "channelSystemImages", "channelDefaultAccountId"]
+    .map((key) => ["channels.status", key, [{ x: {} }, [], null, Object.create({ x: true }), { [Symbol()]: true }]]),
+  ["plugins.list", "plugins", [[], [bundled], [{ ...bundled, id: "cairn-memory", installed: false }]]],
+]) for (const [index, value] of [...values, unreadable].entries()) {
+  test(`S1 ${method} ${field} variant ${index}`, async (t) => {
+    const cloud = await fakeCloud(t);
+    await refusedSetup(cloud, host(cloud), "S1", async (rpc) => {
+      const result = await callGateway(rpc);
+      if (rpc !== method) return result;
+      return value === unreadable ? throwsOn(result, field) : { ...result, [field]: value };
+    });
+  });
+}
+
+for (const [index, diagnostics] of [[{ level: "error" }], {}, null, unreadable].entries()) {
+  test(`S1 ignores plugins.list diagnostics variant ${index}`, async (t) => {
+    const cloud = await fakeCloud(t), f = host(cloud);
+    const inventory = async (rpc) => {
+      const result = await callGateway(rpc);
+      if (rpc !== "plugins.list") return result;
+      return diagnostics === unreadable ? throwsOn(result, "diagnostics") : { ...result, diagnostics };
+    };
+    assert.equal(await withSetupPermit(f.api, inventory, () => true, assert.fail), true);
+    assert.equal(cloud.requests.length, 0);
+  });
+}
+
+test("S1 explicit complete replies pass", async (t) => {
+  const cloud = await fakeCloud(t), f = host(cloud);
+  const complete = async (rpc) => ({ ...await callGateway(rpc), partial: false });
+  assert.equal(await withSetupPermit(f.api, complete, () => true, assert.fail), true);
+  assert.equal(cloud.requests.length, 0);
 });
 
 test("no value leaks", async (t) => {
@@ -667,6 +847,29 @@ test("new approval between pause checks stops further requests", async (t) => {
   cloud.beforeReply = () => approval(f);
   assert.deepEqual(await f.tool.execute("local", { query: "preferences" }), refused);
   assert.equal(cloud.requests.length, 1);
+});
+
+test("N10 conversation access only records ingress and pairing", async () => {
+  const dir = new URL("../src/", import.meta.url);
+  const manifest = JSON.parse(await readFile(new URL("../openclaw.plugin.json", import.meta.url), "utf8"));
+  assert.deepEqual(manifest.contracts.conversationAccess, ["read"]);
+  // OpenClaw 2026.12.7 docs/plugins/hooks.md:125-132.
+  const otherHooks = /before_model_resolve|agent_turn_prepare|before_prompt_build|before_model_request|before_agent_reply|llm_input|llm_output|before_agent_finalize|agent_end|before_agent_run/;
+  const sites = [];
+  for (const file of await readdir(dir, { recursive: true, withFileTypes: true })) {
+    if (!file.isFile()) continue;
+    const source = await readFile(join(file.parentPath, file.name), "utf8");
+    assert.doesNotMatch(source, otherHooks);
+    const remaining = source.replace(/export function observeIngress\(api\) \{[\s\S]*?\n\}/g, (body) => {
+      sites.push(file.name);
+      assert.equal(body.replace(/\/\*[^*]*\*\//g, "").replace(/\s+/g, " "),
+        'export function observeIngress(api) { for (const hook of ["before_channel_ingress", "channel_pairing_requested"]) { ' +
+        'try { api.on(hook, () => { ingressSeen = true; }); } catch { } } }');
+      return "";
+    });
+    assert.doesNotMatch(remaining, /\bapi\s*\.\s*on\b|before_channel_ingress|channel_pairing_requested/);
+  }
+  assert.deepEqual(sites, ["privacy.mjs"]);
 });
 
 test("N10 a denied ingress registration still attempts the pairing hook", async (t) => {

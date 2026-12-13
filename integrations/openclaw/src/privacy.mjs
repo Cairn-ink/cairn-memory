@@ -1,6 +1,7 @@
 import { getMemoryCapabilityRegistration } from "openclaw/plugin-sdk/memory-host-core";
 import { listDevicePairing } from "openclaw/plugin-sdk/device-bootstrap";
 
+import { versions } from "node:process";
 import { DatabaseSync } from "node:sqlite";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -64,6 +65,9 @@ function record(value) {
       ![null, Object.prototype].includes(Object.getPrototypeOf(value))) throw new TypeError();
   return value;
 }
+function onlyKeys(value, keys) {
+  return Reflect.ownKeys(record(value)).every((key) => keys.includes(key));
+}
 function section(parent, key) {
   return Object.hasOwn(record(parent), key) ? record(parent[key]) : {};
 }
@@ -109,8 +113,15 @@ function emptyList(parent, key) {
   return !Object.hasOwn(parent, key) || list(parent[key]).length === 0;
 }
 
+function namedEntries(value) {
+  return Reflect.ownKeys(record(value)).map((key) => {
+    if (typeof key !== "string") throw new TypeError();
+    return [key, value[key]];
+  });
+}
+
 function approvedInstalls(records) {
-  return Object.entries(record(records)).every(([id, entry]) =>
+  return namedEntries(records).every(([id, entry]) =>
     allowedPlugins.includes(id) && ["npm", "archive", "path", "clawhub", "git", "marketplace"].includes(record(entry).source) &&
     (!Object.hasOwn(entry, "acceptedSurface") || list(record(entry.acceptedSurface).channels).length === 0));
 }
@@ -176,15 +187,35 @@ function recognizedPath(path) {
   return allowedPlugins.includes(id) && target === join(extensions, id);
 }
 
+// OpenClaw 2026.12.7 docs/reference/database-engines.md and docs/help/environment.md.
+function sqliteStateStore(config) {
+  if (Object.hasOwn(versions, "bun") || typeof versions.node !== "string") return false;
+  const database = section(config, "database");
+  const families = section(database, "families");
+  return onlyKeys(database, ["engine", "families"]) &&
+    (!Object.hasOwn(database, "engine") || database.engine === "sqlite") &&
+    onlyKeys(families, ["state", "agent", "workboard", "logbook", "team-reports"]) &&
+    Reflect.ownKeys(families).every((id) => {
+      const family = record(families[id]);
+      return onlyKeys(family, ["engine"]) && Object.hasOwn(family, "engine") && family.engine === "sqlite";
+    });
+}
+
 function pluginsAllowed(api, config) {
   const plugins = section(config, "plugins"), load = section(plugins, "load");
-  return Object.entries(section(plugins, "entries")).every(([id, entry]) => {
+  const slots = section(plugins, "slots");
+  if (!onlyKeys(plugins, ["entries", "load", "installs", "slots"]) ||
+      !onlyKeys(slots, ["memory", "contextEngine"]) ||
+      !Object.hasOwn(slots, "memory") || typeof slots.memory !== "string" ||
+      (Object.hasOwn(slots, "contextEngine") && slots.contextEngine !== "legacy")) return false;
+  if (Object.hasOwn(plugins, "load") && (!onlyKeys(load, ["paths"]) ||
+      !Object.hasOwn(load, "paths") || !list(load.paths).every(recognizedPath))) return false;
+  return namedEntries(section(plugins, "entries")).every(([id, entry]) => {
     record(entry);
     if (!Object.hasOwn(entry, "enabled")) return true;
     const enabled = entry.enabled;
     return enabled === false || (enabled === true && allowedPlugins.includes(id));
-  }) && (!Object.hasOwn(load, "paths") || list(load.paths).every(recognizedPath)) &&
-    approvedInstalls(section(plugins, "installs")) && installed(api);
+  }) && approvedInstalls(section(plugins, "installs")) && sqliteStateStore(config) && installed(api);
 }
 
 const overrides = new Set(["--ambient-channels", "--dev-ambient-channels", "--bind", "--tailscale",
@@ -293,8 +324,15 @@ async function liveGateway(call) {
   call ??= (await import("openclaw/plugin-sdk/gateway-runtime")).callGatewayFromCli;
   const status = record(await call("channels.status", { json: true }, {}));
   const inventory = record(await call("plugins.list", { json: true }, {}));
-  return Object.values(record(status.channelAccounts)).every((accounts) => !list(accounts).length) &&
-    list(inventory.plugins).every(livePlugin);
+  const plugins = list(inventory.plugins);
+  const accounts = record(status.channelAccounts);
+  return [status, inventory].every((reply) => !Object.hasOwn(reply, "partial") || reply.partial === false) &&
+    ["channelOrder", "channelMeta", "warnings", "statusIssues"].every((key) => emptyList(status, key)) &&
+    ["channels", "channelLabels", "channelDetailLabels", "channelSystemImages", "channelDefaultAccountId"]
+      .every((key) => onlyKeys(section(status, key), [])) &&
+    Reflect.ownKeys(accounts).every((key) => typeof key === "string" && !list(accounts[key]).length) &&
+    plugins.length > 0 && plugins.every(livePlugin) &&
+    plugins.some((row) => row.id === "cairn-memory" && row.installed === true);
 }
 export async function withSetupPermit(api, call, run, refuse) {
   let live = false;
