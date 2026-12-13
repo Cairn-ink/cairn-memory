@@ -19,3 +19,15 @@ export function lookupMaskSpellings(text, limit, memo) {
   const match = saved?.limit === limit ? saved?.spellings.get(text) : undefined;
   return match?.variants;
 }
+
+/** Each comparison collects its own whole spellings. Only the V1 results
+ * are shared by comparisons on the same scoped SQLite reader.
+ * @extends {Set<string>}
+ */
+export class ReadSpellings extends Set {
+  /** @param {Map<string, string>} v1 */
+  constructor(v1) {
+    super();
+    this.v1 = v1;
+  }
+}

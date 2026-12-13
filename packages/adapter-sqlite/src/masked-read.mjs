@@ -201,7 +201,7 @@ export function maskedTextReader(scope, facts, allPassageOrigins = false) {
   return async content => {
     try {
       const text = await (reader ??= readTimeMaskedTextWithholding(scope, textFacts, keyless,
-        { allOrigins: true, legacyPassages: false, shareSpellings: true }));
+        { allOrigins: true, legacyPassages: false, shareSpellings: true, reuseMasks: true }));
       const texts = [content];
       const { outcome, plan, memo } = await text.detailed(texts);
       if (outcome !== "clear") return outcome;

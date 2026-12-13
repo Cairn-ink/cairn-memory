@@ -1,4 +1,5 @@
 import { CoreError } from "../errors.mjs";
+import { ReadSpellings } from "./mask-spelling-memo.mjs";
 import { sentencesOf } from "./legacy-passages.mjs";
 import {
   applyMasks, mayHaveMemorySecretV1, MEMORY_SECRET_TRIGGERS_V1, memorySecretMasks, mergeMasks, redactCore, redactHostedCurrent, redactV1,
@@ -561,12 +562,20 @@ function comparisonSpellings(text, wholeSpellings, remaining) {
   }
   /** @type {Set<string>} */
   const spellings = new Set();
+  const v1 = wholeSpellings instanceof ReadSpellings ? wholeSpellings.v1 : undefined;
   const masks = MEMORY_MASK_RULES.map(({ mask, triggers }) =>
     (/** @type {string} */ input) => {
       if (mask === maskMemoryTextV1 && !/[@＠\p{Nd}]/u.test(input) && !mayHaveMemorySecretV1(input)) return input;
       if (!triggers.some(trigger => trigger.test(input))) return input;
+      // Charge even on a hit. Phone matching can depend on the entire input.
       charge(input);
-      return mask(input);
+      if (!v1 || mask !== maskMemoryTextV1) return mask(input);
+      const prior = v1.get(input);
+      if (prior !== undefined) return prior;
+      const result = mask(input);
+      // Bound retained text even for large Raw reads.
+      if (v1.size < 128 && input.length <= 4096) v1.set(input, result);
+      return result;
     });
   const cleaned = cleanContent(text);
   for (const mask of masks) {

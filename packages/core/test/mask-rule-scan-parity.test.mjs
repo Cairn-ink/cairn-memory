@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import { ReadSpellings } from "../src/privacy/mask-spelling-memo.mjs";
 
 const key = Symbol.for("cairn.test.mask-rule-scan-parity");
 const probe = globalThis[key] = { full: false, phoneScans: 0, runScans: 0, traceScans: 0 };
@@ -118,4 +119,15 @@ test("long multilingual text skips the scans that cannot produce masks", () => {
     redactCore(text);
   });
   assert.ok(probe.phoneScans > 0 && probe.runScans > 0 && probe.traceScans > 0);
+});
+
+test("a cached V1 mask still exhausts the same comparison budget", () => {
+  const text = "Kiln inventory 42.";
+  const v1 = new Map();
+  const compare = limit => maskedComparisonTexts(text, new ReadSpellings(v1), limit);
+  assert.deepEqual(compare(text.length * 2), []);
+  assert.equal(v1.get(text), text);
+  // One mask charge plus one sentence run, even when the mask is cached.
+  assert.equal(compare(text.length * 2 - 1), null);
+  assert.deepEqual(compare(text.length * 2), []);
 });

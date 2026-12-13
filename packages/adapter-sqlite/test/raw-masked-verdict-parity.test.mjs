@@ -22,6 +22,8 @@ const edits = new Map([
       'if (parityProbe.shortcut("unionMasks", !HISTORICAL_SECRET_CUE.test(text))) return [];'],
   ]],
   [new URL("text.mjs", privacy).href, [
+    ["if (prior !== undefined) return prior;",
+      'if (prior !== undefined) { parityProbe.hits.reuse = (parityProbe.hits.reuse ?? 0) + 1; return prior; }'],
     guard("bounded", "clean.length <= max"),
     guard("email", "!HAS_EMAIL_AT.test(text)"),
     guard("phone", "!PHONE_CANDIDATE.test(chunk)"),
@@ -64,6 +66,7 @@ const edits = new Map([
   [new URL("../src/masked-read.mjs", import.meta.url).href, [
     ["export function maskedTextReader(scope, facts, allPassageOrigins = false) {",
       "export function maskedTextReader(scope, facts, allPassageOrigins = false) { if (parityProbe.originalOnly) return;"],
+    ["reuseMasks: true", "reuseMasks: !parityProbe.full"],
     ["shareSpellings: true", "shareSpellings: !parityProbe.full"],
   ]],
 ]);
@@ -198,7 +201,7 @@ test("seeded Raw, receipt, card and amendment decisions agree with full comparis
       assert.deepEqual(probe.hits, {}, "full comparison took a shortcut");
       if (!originalOnly) {
         for (const name of ["redact", "unionMasks", "bounded", "email", "phone", "tail", "comparison", "input", "normalized",
-          "exact", "memo", "hosted", "engine", "span"]) {
+          "exact", "memo", "reuse", "hosted", "engine", "span"]) {
           assert.ok(optimized[name] > 0, `missing ${name} shortcut in ${JSON.stringify(optimized)}`);
         }
       }

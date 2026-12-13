@@ -9,3 +9,8 @@ export function rememberMaskSpellings(
 export function lookupMaskSpellings(
   text: string, limit: number | undefined, memo?: MaskedSpellingMemo,
 ): string[] | null | undefined;
+
+export class ReadSpellings extends Set<string> {
+  constructor(v1: Map<string, string>);
+  readonly v1: Map<string, string>;
+}

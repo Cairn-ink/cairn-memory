@@ -81,6 +81,8 @@ interface MaskedTextOptions {
   legacyPassages?: boolean;
   /** Share spelling results with the SHA comparison of the same read. */
   shareSpellings?: boolean;
+  /** Only for readers scoped to one read. */
+  reuseMasks?: boolean;
 }
 export declare function prepareMaskedTextRead(scope: Scope, facts: readonly MaskedReadFact[],
   loadKeys: Parameters<typeof createTextWithholding>[2],
