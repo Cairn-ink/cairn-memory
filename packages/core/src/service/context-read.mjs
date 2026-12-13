@@ -23,6 +23,11 @@ import { entry } from "./entry.mjs";
 /** @typedef {{ witness: string, selection?: LedgerSelection }} RollingWitness */
 /** @typedef {{ started: number, result?: ReturnType<typeof readRawChannel> }} OverlappingRaw */
 
+/** @param {ContextReadChannel} channel @param {ContextReadChannel["causes"][number] | undefined} cause */
+function withCause(channel, cause) {
+  return cause && !channel.causes.includes(cause) ? { ...channel, causes: [...channel.causes, cause] } : channel;
+}
+
 const MAX_BYTES = 65_536;
 const SNAPSHOT_LIMIT = 16_384;
 const COUNTER = /** @type {const} */ ({ id: "tiktoken-o200k_base" });
@@ -174,19 +179,27 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       ...(channels.semantic.state === "ready" && { ranks: items.map(({ channels }) => ({
         lexical: channels.lexical?.rank ?? null, semantic: channels.semantic?.rank ?? null,
       })) }) };
-    /** @param {ContextReadChannel["causes"]} causes */
-    const partialCandidates = causes => ({
+    /** @param {ContextReadChannel} lexical @param {boolean} [semanticTimeout] */
+    const partialCandidates = (lexical, semanticTimeout = false) => ({
       ...candidates,
-      channels: { ...channels, lexical: { ...channels.lexical, causes } },
+      channels: {
+        lexical,
+        semantic: withCause(channels.semantic, semanticTimeout ? "timeout" : undefined),
+      },
       coverage: { ...coverage, status: /** @type {const} */ ("partial") },
     });
     let readCandidates = candidates;
-    const lexicalCauses = channels.lexical.causes;
-    const boundedCandidates = pickBySession ? partialCandidates([...lexicalCauses, "card_index_rebuilding"]) : candidates;
-    /** @param {ContextReadChannel["causes"][number]} cause */
-    const markPartialRanking = cause => {
-      readCandidates = partialCandidates(lexicalCauses.includes(cause) ? lexicalCauses : [...lexicalCauses, cause]);
-    };
+    // The byte trial always reserves a full lexical entry, even if already present.
+    const boundedCandidates = pickBySession ? partialCandidates({ ...channels.lexical,
+      causes: [...channels.lexical.causes, "card_index_rebuilding"] }, true) : candidates;
+    // Compact session packs count at most twice each for the empty and final blocks.
+    // Each of 96 memories costs one body and two block variants for both trial and
+    // minimum (no source visits or amendments). Each of 24 ranked cards has one
+    // parent and costs three block counts. Thus 4 + 96 * 5 + 24 * 3 = 556 calls.
+    // Keep the same 16 bytes in total: "timeout" uses nine, plus a comma if needed.
+    const semanticCauses = channels.semantic.causes;
+    const sessionCounterBound = semanticCauses.includes("timeout") ? Number.MAX_SAFE_INTEGER :
+      semanticCauses.length ? 999_999 : 9_999_999;
     const rawRead = compact ? { turns: [], coverage: /** @type {const} */ ("unavailable") } : await (pendingRaw ?? readRaw());
     const ledgerRequest = !compact && includeLedger && storage.capabilities.quantityLedger === true && storage.quantityLedger && storage.memories &&
       candidate.types.includes("memory") && hasLedgerCue(candidate.query)
@@ -224,7 +237,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
         // Bound the mutable diagnostic scalars, including the final clock
         // reading. The snapshot is measured without signing a trial token.
         // Only a nonempty memory pack can run the optional ranking. Reserve
-        // its longest diagnostic cause in every byte trial for such a pack.
+        // the longest marks on both channels in every byte trial for such a pack.
         const bounded = diagnostics(details, budget.maxTokens, selected.length ? boundedCandidates : candidates);
         const hasLinkedCards = compactRepresentation === COMPACT_CONTEXT_REPRESENTATION && selected.some(item => item.compact.type === "card");
         // Use the original byte allowance while fixing the memory pack.
@@ -232,7 +245,8 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
         bounded.omitted.oversized = unitCount;
         bounded.stops = { budget: false, items: false, deadline: false };
         bounded.trace = { timings: { assemblyMs: -0.0000010000000000000002 },
-          counterCalls: rawPacking || packing.ledger || hasLinkedCards || includeCardFetchRefs ? Number.MAX_SAFE_INTEGER : 2 + 3 * unitCount + 7 * amendmentTrials };
+          counterCalls: pickBySession && selected.length ? sessionCounterBound :
+            rawPacking || packing.ledger || hasLinkedCards || includeCardFetchRefs ? Number.MAX_SAFE_INTEGER : 2 + 3 * unitCount + 7 * amendmentTrials };
         const snapshotSize = !compact && selected.length
           ? Math.ceil(4 * bytes(JSON.stringify(evidence.payload(selected.map(item => item.evidence)))) / 3) + 44
           : 0;
@@ -310,12 +324,13 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
                 throw error instanceof CoreError && (error.code === "index_unavailable" || error.code === "evidence_unavailable") &&
                   now() < deadline && !signal?.aborted ? skipLinkedCards : error;
               });
-            active();
             if (ranking.result.coverage.status === "partial") {
-              const { causes } = ranking.result.channels.lexical;
-              if (causes.includes("timeout")) markPartialRanking("timeout");
-              else if (causes.includes("card_index_rebuilding")) markPartialRanking("card_index_rebuilding");
+              const { lexical, semantic } = ranking.result.channels;
+              const cause = lexical.causes.includes("timeout") ? "timeout" :
+                lexical.causes.includes("card_index_rebuilding") ? "card_index_rebuilding" : undefined;
+              readCandidates = partialCandidates(withCause(channels.lexical, cause), semantic.causes.includes("timeout"));
             }
+            active();
             rankedCards = ranking.result.items.flatMap(({ ref }) => ref.type === "card" ? [ref] : []);
           }
           const memoryRefs = pickBySession ? packed.details.map(({ ref }) => ref)
@@ -331,7 +346,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
         } catch (error) {
           const skipped = error === skipLinkedCards;
           if (!skipped && (hostedReadFailed(error) || error !== stopLinkedCards && now() < deadline && !signal?.aborted)) throw error;
-          if (skipped) markPartialRanking("unavailable");
+          if (skipped) readCandidates = partialCandidates(withCause(channels.lexical, "unavailable"));
           compactSnapshotRoom = memorySnapshotRoom;
           if (!skipped && includeCardFetchRefs && now() >= deadline) packed.diagnostics.stops.deadline = true;
           // Cancellation of optional card work leaves the fixed memory delivery in place.
