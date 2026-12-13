@@ -10,7 +10,12 @@ export function lookupMaskSpellings(
   text: string, limit: number | undefined, memo?: MaskedSpellingMemo,
 ): string[] | null | undefined;
 
+interface MaskResults {
+  apply(input: string, rule: (input: string) => string, version: number, mode: string, scope: string): string;
+}
+export function maskResultsFor(read: object): MaskResults;
 export class ReadSpellings extends Set<string> {
-  constructor(v1: Map<string, string>);
-  readonly v1: Map<string, string>;
+  constructor(v1: MaskResults, scopeKey: string);
+  readonly v1: MaskResults;
+  readonly scopeKey: string;
 }

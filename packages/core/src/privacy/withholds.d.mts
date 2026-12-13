@@ -83,6 +83,7 @@ interface MaskedTextOptions {
   shareSpellings?: boolean;
   /** Only for readers scoped to one read. */
   reuseMasks?: boolean;
+  maskRead?: object;
 }
 export declare function prepareMaskedTextRead(scope: Scope, facts: readonly MaskedReadFact[],
   loadKeys: Parameters<typeof createTextWithholding>[2],

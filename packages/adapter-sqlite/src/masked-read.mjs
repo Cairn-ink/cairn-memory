@@ -197,11 +197,11 @@ export function maskedTextReader(scope, facts, allPassageOrigins = false) {
   /** @type {ReturnType<typeof readTimeMaskedPassageWithholding> | undefined} */
   let keylessPassage;
 
-  /** @param {string} content @returns {Promise<MaskedReadOutcome>} */
-  return async content => {
+  /** @param {string} content @param {object} [maskRead] @returns {Promise<MaskedReadOutcome>} */
+  return async (content, maskRead) => {
     try {
       const text = await (reader ??= readTimeMaskedTextWithholding(scope, textFacts, keyless,
-        { allOrigins: true, legacyPassages: false, shareSpellings: true, reuseMasks: true }));
+        { allOrigins: true, legacyPassages: false, shareSpellings: true, reuseMasks: true, maskRead }));
       const texts = [content];
       const { outcome, plan, memo } = await text.detailed(texts);
       if (outcome !== "clear") return outcome;
@@ -216,6 +216,8 @@ export function maskedTextReader(scope, facts, allPassageOrigins = false) {
 }
 
 export function createMaskReaders() {
+  // One token for the projection, including retries and distinct fact arrays.
+  const maskRead = {};
   /** @type {WeakMap<readonly StoredFact[], Map<string, ReturnType<typeof maskedTextReader>>>} */
   const prepared = new WeakMap();
   /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {boolean} allOrigins */
@@ -223,7 +225,10 @@ export function createMaskReaders() {
     let readers = prepared.get(facts);
     if (!readers) prepared.set(facts, readers = new Map());
     const key = JSON.stringify([scope.owner, scope.namespace, allOrigins]);
-    if (!readers.has(key)) readers.set(key, maskedTextReader(scope, facts, allOrigins));
+    if (!readers.has(key)) {
+      const read = maskedTextReader(scope, facts, allOrigins);
+      readers.set(key, read && (content => read(content, maskRead)));
+    }
     return readers.get(key);
   };
 }

@@ -22,8 +22,6 @@ const edits = new Map([
       'if (parityProbe.shortcut("unionMasks", !HISTORICAL_SECRET_CUE.test(text))) return [];'],
   ]],
   [new URL("text.mjs", privacy).href, [
-    ["if (prior !== undefined) return prior;",
-      'if (prior !== undefined) { parityProbe.hits.reuse = (parityProbe.hits.reuse ?? 0) + 1; return prior; }'],
     guard("bounded", "clean.length <= max"),
     guard("email", "!HAS_EMAIL_AT.test(text)"),
     guard("phone", "!PHONE_CANDIDATE.test(chunk)"),
@@ -42,6 +40,8 @@ const edits = new Map([
       'requireRetainedEvidence: true, exactOnly: parityProbe.shortcut("exact", exactOnly) }'],
   ]],
   [new URL("mask-spelling-memo.mjs", privacy).href, [
+    ["if (prior) return prior.value;",
+      'if (prior) { parityProbe.hits.reuse = (parityProbe.hits.reuse ?? 0) + 1; return prior.value; }'],
     ["return match?.variants;", 'return parityProbe.shortcut("memo", match) ? match.variants : undefined;'],
   ]],
   [new URL("../src/raw-facts.mjs", import.meta.url).href, [
@@ -251,4 +251,23 @@ test("seeded Raw, receipt, card and amendment decisions agree with full comparis
     assert.equal((await adapter.raw.conversations(tx, scope, target.id))[0].hidden, true);
   });
 
+});
+
+test("one projection shares V1 spellings across readers but evaluates each fact set", async () => {
+  const { createMaskReaders } = await import("../src/masked-read.mjs");
+  const facts = async text => [{ factId: "fixture", incarnation: "one", fact: {
+    ...scope, kind: "text", origin: "forget", mode: "exact",
+    text: { digests: [await coreDigest(text)], maskedSpans: 1 },
+  } }];
+  const unrelated = await facts("Another contact is [REDACTED].");
+  const matching = await facts("The kiln contact is [REDACTED].");
+  const readers = createMaskReaders();
+  probe.hits = {};
+  assert.equal(await readers(scope, unrelated, false)(contact), "clear");
+  const cold = probe.hits.reuse ?? 0;
+  assert.equal(await readers(scope, matching, true)(contact), "masked");
+  assert.ok(probe.hits.reuse > 2 * cold);
+  probe.hits = {};
+  assert.equal(await createMaskReaders()(scope, unrelated, false)(contact), "clear");
+  assert.equal(probe.hits.reuse ?? 0, cold);
 });

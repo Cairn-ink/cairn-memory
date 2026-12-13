@@ -562,20 +562,17 @@ function comparisonSpellings(text, wholeSpellings, remaining) {
   }
   /** @type {Set<string>} */
   const spellings = new Set();
-  const v1 = wholeSpellings instanceof ReadSpellings ? wholeSpellings.v1 : undefined;
-  const masks = MEMORY_MASK_RULES.map(({ mask, triggers }) =>
+  const read = wholeSpellings instanceof ReadSpellings ? wholeSpellings : undefined;
+  const masks = MEMORY_MASK_RULES.map(({ mask, triggers, version }) =>
     (/** @type {string} */ input) => {
       if (mask === maskMemoryTextV1 && !/[@＠\p{Nd}]/u.test(input) && !mayHaveMemorySecretV1(input)) return input;
       if (!triggers.some(trigger => trigger.test(input))) return input;
       // Charge even on a hit. Phone matching can depend on the entire input.
       charge(input);
-      if (!v1 || mask !== maskMemoryTextV1) return mask(input);
-      const prior = v1.get(input);
-      if (prior !== undefined) return prior;
-      const result = mask(input);
-      // Bound retained text even for large Raw reads.
-      if (v1.size < 128 && input.length <= 4096) v1.set(input, result);
-      return result;
+      // Only the memory comparison spelling uses this mask. Digest aliases
+      // (core, hosted-v1 and engine-legacy) run in separate pipelines.
+      if (!read || mask !== maskMemoryTextV1) return mask(input);
+      return read.v1.apply(input, mask, version, "memory-comparison", read.scopeKey);
     });
   const cleaned = cleanContent(text);
   for (const mask of masks) {

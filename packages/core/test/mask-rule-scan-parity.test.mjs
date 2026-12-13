@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
-import { ReadSpellings } from "../src/privacy/mask-spelling-memo.mjs";
+import { maskResultsFor, ReadSpellings } from "../src/privacy/mask-spelling-memo.mjs";
 
 const key = Symbol.for("cairn.test.mask-rule-scan-parity");
 const probe = globalThis[key] = { full: false, phoneScans: 0, runScans: 0, traceScans: 0 };
@@ -123,11 +123,41 @@ test("long multilingual text skips the scans that cannot produce masks", () => {
 
 test("a cached V1 mask still exhausts the same comparison budget", () => {
   const text = "Kiln inventory 42.";
-  const v1 = new Map();
-  const compare = limit => maskedComparisonTexts(text, new ReadSpellings(v1), limit);
+  const v1 = maskResultsFor({});
+  const compare = limit => maskedComparisonTexts(text, new ReadSpellings(v1, "scope"), limit);
   assert.deepEqual(compare(text.length * 2), []);
-  assert.equal(v1.get(text), text);
   // One mask charge plus one sentence run, even when the mask is cached.
   assert.equal(compare(text.length * 2 - 1), null);
   assert.deepEqual(compare(text.length * 2), []);
+});
+
+for (const part of ["input", "rule", "version", "mode", "scope", "read"]) {
+  test(`mask reuse separates each ${part}`, () => {
+    const read = {};
+    let calls = 0;
+    const rule = () => String(++calls);
+    const otherRule = () => String(++calls);
+    const key = { input: "same 42", rule, version: 1, mode: "memory-comparison", scope: "one", read };
+    const other = { input: "same 43", rule: otherRule, version: 2, mode: "hosted-v1", scope: "two", read: {} };
+    const apply = ({ input, rule, version, mode, scope, read }) =>
+      maskResultsFor(read).apply(input, rule, version, mode, scope);
+    assert.equal(apply(key), "1");
+    assert.equal(apply({ ...key, [part]: other[part] }), "2");
+    assert.equal(apply(key), "1");
+  });
+}
+
+test("a full mask cache computes every miss without evicting or aliasing entries", () => {
+  const memo = maskResultsFor({});
+  let calls = 0;
+  const rule = () => String(++calls);
+  const apply = input => memo.apply(input, rule, 1, "memory-comparison", "one");
+  const long = "a".repeat(4097);
+  assert.equal(apply(long), "1");
+  assert.equal(apply(long), "2");
+  for (let i = 0; i < 128; i++) assert.equal(apply(String(i)), String(i + 3));
+  assert.equal(apply("127"), "130");
+  assert.equal(apply("overflow"), "131");
+  assert.equal(apply("overflow"), "132");
+  assert.equal(apply("0"), "3");
 });

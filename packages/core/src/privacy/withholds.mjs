@@ -5,7 +5,7 @@ import { coreFingerprintLabels, fingerprintMemoryPassages, fingerprintUnkeyedMem
 import { legacyPassageMatcher } from "./legacy-passages.mjs";
 import { anchorPlanBinding, hasMaskEvidence, interiorMaskGrams, maskedAnchorFloor, rawAnchorGrams,
   rememberAnchorPlan } from "./mask-evidence.mjs";
-import { ReadSpellings, rememberMaskSpellings } from "./mask-spelling-memo.mjs";
+import { maskResultsFor, ReadSpellings, rememberMaskSpellings } from "./mask-spelling-memo.mjs";
 import { PRIVACY_REDACTION_VERSIONS } from "./redact.mjs";
 import { KEYLESS_MASK_WORK_UNITS, maskedComparisonTexts, prepareCoreText } from "./text.mjs";
 
@@ -657,7 +657,7 @@ export async function prepareMaskedTextRead(scope, textFacts, loadKeys, options)
 }
 
 /** @type {typeof prepareMaskedTextRead} */
-async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrigins = false, legacyPassages = true, shareSpellings = false, reuseMasks = false } = {}) {
+async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrigins = false, legacyPassages = true, shareSpellings = false, reuseMasks = false, maskRead } = {}) {
   /** @param {TextFact} fact */
   const eligible = fact => fact.kind === "text" && (allOrigins || fact.origin === "forget") && hasMaskEvidence(fact);
   const marked = textFacts.filter(eligible);
@@ -677,8 +677,8 @@ async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrig
 
   /** @typedef {Map<string, { whole: Set<string>, variants: string[] | null }>} ComparisonSpellings */
   const workLimit = fingerprintKey ? undefined : KEYLESS_MASK_WORK_UNITS;
-  /** @type {Map<string, string> | undefined} */
-  const v1 = reuseMasks ? new Map() : undefined;
+  const v1 = reuseMasks ? maskResultsFor(maskRead ?? {}) : undefined;
+  const scopeKey = v1 ? JSON.stringify([scope.owner, scope.namespace]) : "";
 
   /** @param {ComparisonSpellings} spellings
    * @param {readonly string[]} texts @param {readonly string[]} legacyTexts
@@ -719,7 +719,7 @@ async function prepareMaskedTextComparison(scope, textFacts, loadKeys, { allOrig
       const cached = spellings.get(text);
       if (cached) return cached;
       /** @type {Set<string>} */
-      const whole = v1 ? new ReadSpellings(v1) : new Set();
+      const whole = v1 ? new ReadSpellings(v1, scopeKey) : new Set();
       const result = { whole, variants: maskedComparisonTexts(text, whole, workLimit) };
       spellings.set(text, result);
       return result;
