@@ -122,6 +122,8 @@ export function createPostgresMemoryReads(options = {}) {
     const selection = copyReadScope(tx.owner, scope, allowNonNullNamespace);
     const references = copyRefs(refs);
     const positions = new Map(references.map(({ ref }, position) => [ref, position]));
+    /** @param {Receipt} receipt */
+    const time = ({ occurredAtMs }) => occurredAtMs !== null && Number.isFinite(occurredAtMs) ? occurredAtMs : -Infinity;
     return runOperation(tx, async (query, run) => {
       const readFact = visibilityFactReader(tx, run);
       const rows = await visibleRefs(query, selection, references, false, hashSessionKey, undefined, readFact);
@@ -134,17 +136,22 @@ export function createPostgresMemoryReads(options = {}) {
         if (position === undefined || seen.has(memory.id)) continue;
         seen.add(memory.id);
         const roles = new Set();
-        let latestAtMs = null;
-        for (const receipt of receipts.get(memory.id) ?? []) {
+        let latestAtMs = -Infinity;
+        const ordered = receipts.get(memory.id) ?? [];
+        // Stable sort preserves address order for ties. Only visible receipts set the cutoff.
+        ordered.sort((a, b) => time(b) - time(a));
+        for (const receipt of ordered) {
+          const at = time(receipt);
+          if (at <= latestAtMs) {
+            if (roles.size === 2) break;
+            if (roles.has(receipt.role)) continue;
+          }
           if (await retainedReceiptVisible(query, memory.scope, receipt, receiptProofs, hashSessionKey, readFact, fingerprintKeys)) {
             roles.add(receipt.role);
-            const { occurredAtMs } = receipt;
-            if (includeTime && occurredAtMs !== null && Number.isFinite(occurredAtMs)) {
-              latestAtMs = Math.max(latestAtMs ?? -Infinity, occurredAtMs);
-            }
+            latestAtMs = Math.max(latestAtMs, at);
           }
         }
-        result.set(position, { roles: [...roles], latestAtMs });
+        result.set(position, { roles: [...roles], latestAtMs: includeTime && latestAtMs !== -Infinity ? latestAtMs : null });
       }
       return result;
     });
