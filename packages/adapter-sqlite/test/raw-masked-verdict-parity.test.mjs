@@ -15,6 +15,12 @@ function guard(name, condition) {
   return [condition, `parityProbe.shortcut("${name}", ${condition})`];
 }
 const edits = new Map([
+  [new URL("redact.mjs", privacy).href, [
+    ["return HISTORICAL_SECRET_CUE.test(text)\n    ? rules.reduce",
+      'return !parityProbe.shortcut("redact", !HISTORICAL_SECRET_CUE.test(text))\n    ? rules.reduce'],
+    ["if (!HISTORICAL_SECRET_CUE.test(text)) return [];",
+      'if (parityProbe.shortcut("unionMasks", !HISTORICAL_SECRET_CUE.test(text))) return [];'],
+  ]],
   [new URL("text.mjs", privacy).href, [
     guard("bounded", "clean.length <= max"),
     guard("email", "!HAS_EMAIL_AT.test(text)"),
@@ -191,7 +197,7 @@ test("seeded Raw, receipt, card and amendment decisions agree with full comparis
       }
       assert.deepEqual(probe.hits, {}, "full comparison took a shortcut");
       if (!originalOnly) {
-        for (const name of ["bounded", "email", "phone", "tail", "comparison", "input", "normalized",
+        for (const name of ["redact", "unionMasks", "bounded", "email", "phone", "tail", "comparison", "input", "normalized",
           "exact", "memo", "hosted", "engine", "span"]) {
           assert.ok(optimized[name] > 0, `missing ${name} shortcut in ${JSON.stringify(optimized)}`);
         }
