@@ -69,9 +69,14 @@ def denied(local, code="cairn_agent_not_private"):
     assert calls == []
 
 
-def test_local_dashboard_public_url(initialized, monkeypatch):
+def test_local_dashboard_public_url(initialized, monkeypatch, capsys, caplog):
     monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", "https://dashboard-canary.invalid")
     denied(initialized)
+    home, provider, _, _ = initialized
+    assert provider.post_setup(home, {}) is None
+    captured = capsys.readouterr()
+    assert "HERMES_DASHBOARD_PUBLIC_URL" in captured.out
+    assert "dashboard-canary.invalid" not in captured.out + captured.err + caplog.text + repr(caplog.records)
 
 
 @pytest.mark.parametrize("where", ["file", "second", "scope", "process"])

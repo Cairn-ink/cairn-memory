@@ -625,7 +625,7 @@ def test_other_roots(ready, cloud, monkeypatch, origin):
     else:
         record = home.parent / "host-gateway.json"
         record.write_text(json.dumps({"home": str(root)}))
-        monkeypatch.setattr(host_rendezvous, "record_path", lambda role: record)
+        monkeypatch.setattr(host_rendezvous, "record_path", lambda role: record.with_name(f"host-{role}.json"))
     target = root / "profiles" / "extra"
     target.mkdir(parents=True)
     assert call(provider, caller_gsk=KEY)["ok"]
@@ -675,7 +675,7 @@ def test_installation_sources(ready, cloud, monkeypatch, case):
         monkeypatch.setattr(known_dirs, "gateway_service_definition_globs", lambda: (str(home / "*.service"),))
         (home / "broken.service").write_bytes(b"\xff")
     else:
-        monkeypatch.setattr(host_rendezvous, "record_path", lambda role: home / "host-gateway.json")
+        monkeypatch.setattr(host_rendezvous, "record_path", lambda role: home / f"host-{role}.json")
         (home / "host-gateway.json").write_text("{")
     denied(provider, cloud)
 
@@ -747,6 +747,7 @@ def test_single_use(ready, cloud):
 
 
 @pytest.mark.parametrize("name,content,rule", [
+    (".env", "HERMES_DASHBOARD_PUBLIC_URL=https://dashboard-canary.invalid", "M6"),
     (".env", "HERMES_CONFIG_BACKEND=remote", "M1"),
     (".env", "WEIXIN_TOKEN=enabled", "M3"),
     (".env", "HERMES_ENABLE_PROJECT_PLUGINS=0", "M4"),
@@ -780,6 +781,7 @@ def test_backend_reader_error(ready, cloud, monkeypatch, capsys, caplog):
     denied(provider, cloud)
     captured = capsys.readouterr()
     assert "- M1:" in captured.out
+    assert "config backend reader" in captured.out
     assert secret not in captured.out + captured.err + caplog.text
 
 
@@ -896,8 +898,8 @@ def test_unsafe_plugin_name(ready, cloud, capsys, name):
     (home / "plugins" / name).mkdir()
     rule, _, output = plugin_refusal(home, provider, cloud, capsys)
     assert "plugins/" in rule and "hermes plugins remove" not in output
-    assert output.count("plugins/" + name) == 1
-    assert name not in output.replace("plugins/" + name, "")
+    assert output.count("plugins/" + (escaped := name.replace("\x1b", r"\x1b").replace("\n", r"\x0a"))) == 1
+    assert escaped not in output.replace("plugins/" + escaped, "")
 
 
 def test_many_plugin_folders(ready, cloud, capsys):
@@ -917,7 +919,8 @@ def test_connector_in_two_homes(ready, cloud, monkeypatch, capsys):
         (root / "plugins" / CONNECTOR).mkdir(parents=True)
     rule, following, output = plugin_refusal(home, provider, cloud, capsys)
     assert rule.count("plugins/" + CONNECTOR) == 2
-    assert following[0] == REMOVE + CONNECTOR + " (in each home listed above)"
+    assert following[0] == REMOVE + CONNECTOR
+    assert following[1] == f"  Remove it with: hermes --profile parked plugins remove {CONNECTOR}"
     assert output.count(REMOVE) == output.count(MOBILE_NOTICE) == 1
 
 
@@ -1022,3 +1025,209 @@ def test_platform_before_late_injection(ready, cloud, monkeypatch):
     assert provider.recall_status() is None
     assert not hosted._late
     assert len(cloud.requests) == 1
+
+
+@pytest.mark.parametrize("where", ["file", "snapshot"])
+def test_empty_dashboard_sources(ready, monkeypatch, where):
+    home, _, privacy = ready
+    values = {"HERMES_DASHBOARD_PUBLIC_URL": ""}
+    if where == "snapshot":
+        monkeypatch.setattr("hermes_cli.env_loader.get_secret_source_values", lambda home: values)
+    else:
+        source(home, monkeypatch, where, values)
+    assert not privacy.check(home).failed
+
+
+@pytest.fixture
+def dashboard(tmp_path, monkeypatch):
+    from gateway import host_rendezvous
+    import psutil
+
+    monkeypatch.setattr(host_rendezvous, "host_state_dir", lambda: tmp_path)
+    monkeypatch.setattr(psutil, "Process", lambda pid: SimpleNamespace(pid=pid))
+
+    def publish(role="serve", **changes):
+        record = host_rendezvous.HostRecord(
+            role=role, pid=872613, create_time=123.5, host="dashboard-canary.invalid",
+            port=59317, protocol_version=1, token_fingerprint="abcd1234abcd1234",
+            profiles=("default",), updated_at="2026-01-01T00:00:00+00:00",
+            home=str(tmp_path / "other-home-canary"),
+        ).to_json()
+        record.update(changes)
+        path = host_rendezvous.record_path(role)
+        path.write_text(json.dumps(record))
+        return path
+
+    return publish
+
+
+@pytest.mark.parametrize("role", ["serve", "desktop-serve"])
+def test_dashboard_setup(dashboard, install, cloud, monkeypatch, capsys, caplog, role):
+    home, provider, _, hosted = install(configured=False)
+    dashboard(role)
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("prompt"))
+    monkeypatch.setattr(hosted.getpass, "getpass", lambda *_: pytest.fail("token"))
+    assert provider.post_setup(home, {}) is None
+    assert not any((home / name).exists() for name in ("cairn.json", "config.yaml", ".env"))
+    with pytest.raises(hosted.privacy.Refused, match=f"^{PRIVATE}$") as error:
+        hosted.privacy.setup_operation(home)
+    captured = capsys.readouterr()
+    assert "- M6:" in captured.out and "dashboard (running)" in captured.out
+    assert "stop hermes dashboard" in captured.out
+    observed = (captured.out + captured.err + str(error.value) + repr(error.value.inspection.failed)
+                + caplog.text + repr([vars(record) for record in caplog.records]))
+    for marker in ("872613", "dashboard-canary", "59317", "other-home-canary"):
+        assert marker not in observed
+    assert not cloud.requests
+
+
+def test_dashboard_initialize(dashboard, install, cloud):
+    home, provider, _, _ = install(initialize=False)
+    dashboard()
+    with pytest.raises(ValueError, match=f"^{PRIVATE}$"):
+        provider.initialize("conversation", hermes_home=home, **CONTEXT)
+    denied(provider, cloud)
+
+
+@pytest.mark.parametrize("automatic", [True, False])
+def test_dashboard_between_operations(dashboard, ready, cloud, automatic, capsys, caplog):
+    _, provider, _ = ready
+    assert call(provider, caller_gsk=KEY)["ok"]
+    cloud.requests.clear()
+    dashboard()
+    if automatic:
+        assert provider.prefetch("note", session_id="conversation") == ""
+    else:
+        assert call(provider, caller_gsk=KEY) == {"ok": False, "error": {"code": PRIVATE, "retryable": False}}
+    assert not cloud.requests
+    captured = capsys.readouterr()
+    for marker in ("872613", "dashboard-canary", "59317", "other-home-canary", "Synthetic note"):
+        assert marker not in captured.out + captured.err + caplog.text
+
+
+@pytest.mark.parametrize("case", ["dead", "denied", "error", "string", "bool", "zero", "missing",
+                                  "shape", "unreadable", "loopback", "oauth"])
+def test_dashboard_record(dashboard, ready, monkeypatch, case):
+    import psutil
+
+    home, _, privacy = ready
+    path = dashboard()
+    if case == "loopback":
+        dashboard(host="127.0.0.1", home="")
+    elif case == "oauth":
+        # A non-loopback bind requires authentication. The record has no auth flag.
+        dashboard(host="192.0.2.17")
+    elif case == "unreadable":
+        path.chmod(0)
+    elif case == "missing":
+        record = json.loads(path.read_text())
+        del record["profiles"]
+        path.write_text(json.dumps(record))
+    elif case == "shape":
+        path.write_text("[]")
+    elif case in ("string", "bool", "zero"):
+        dashboard(pid={"string": "872613", "bool": True, "zero": 0}[case])
+
+    def lookup(pid):
+        if case in ("oauth", "loopback"):
+            return SimpleNamespace(pid=pid)
+        if case == "denied":
+            raise psutil.AccessDenied(pid)
+        if case == "error":
+            raise RuntimeError("dashboard-canary")
+        raise psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(psutil, "Process", lookup)
+    result = privacy.check(home)
+    if case == "dead":
+        assert not result.failed
+    else:
+        assert "M6" in result.failed and "dashboard-canary" not in repr(result.failed)
+
+
+@pytest.mark.parametrize("profile", ["parked", "bad name", "bad\x1b\nname"])
+def test_profile_removal(ready, cloud, capsys, profile):
+    home, provider, _ = ready
+    (home / "profiles" / profile / "plugins" / CONNECTOR).mkdir(parents=True)
+    rule, following, output = plugin_refusal(home, provider, cloud, capsys)
+    if profile == "parked":
+        assert following[0] == f"  Remove it with: hermes --profile parked plugins remove {CONNECTOR}"
+    else:
+        assert "Remove it with:" not in output
+        if "\n" in profile:
+            assert r"bad\x1b\x0aname" in rule
+
+
+def test_record_home_removal(ready, dashboard, cloud, capsys):
+    from gateway import host_rendezvous
+
+    home, provider, _ = ready
+    root = home.parent / "other"
+    (root / "plugins" / CONNECTOR).mkdir(parents=True)
+    host_rendezvous.record_path("gateway").write_text(json.dumps({"home": str(root)}))
+    _, following, _ = plugin_refusal(home, provider, cloud, capsys)
+    assert following[0] == REMOVE + CONNECTOR + " (host record)"
+
+
+def test_escape_names(ready, cloud, capsys):
+    home, provider, _ = ready
+    name = "bad\x1b[2J\nname"
+    (home / "plugins" / name).mkdir()
+    (home / "config.yaml").write_text(json.dumps({"gateway": {name: True}}))
+    _, _, output = plugin_refusal(home, provider, cloud, capsys)
+    assert "\x1b" not in output and name not in output
+    for prefix in ("plugins/", "gateway."):
+        assert prefix + r"bad\x1b[2J\x0aname" in output
+
+
+@pytest.mark.parametrize("setting", [
+    "running gateway without HERMES_HOME", "host record without home",
+    "service definition without HERMES_HOME", "unreadable profile entry", "unreadable home",
+    "profile list", "gateway topology", "default home reader", "native home reader",
+    "running gateway reader", "service definition reader", "managed directory reader",
+    "host record reader", "secret scope reader",
+])
+def test_discovery_names(dashboard, ready, cloud, monkeypatch, capsys, setting):
+    import os
+    import psutil
+    from gateway import host_rendezvous
+
+    home, provider, _ = ready
+    marker = "discovery-canary"
+    if setting == "running gateway without HERMES_HOME":
+        monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda **kw: [os.getpid()])
+        monkeypatch.setattr(psutil, "Process", lambda pid: SimpleNamespace(
+            uids=lambda: SimpleNamespace(real=os.getuid()), environ=lambda: {"OTHER": marker}))
+    elif setting == "host record reader":
+        host_rendezvous.record_path("gateway").write_text("{")
+    elif setting == "host record without home":
+        host_rendezvous.record_path("gateway").write_text(json.dumps({"other": marker}))
+    elif setting == "service definition without HERMES_HOME":
+        monkeypatch.setattr("hermes_platform.resolver.known_dirs.gateway_service_definition_globs",
+                            lambda: (str(home / "*.service"),))
+        (home / "bad.service").write_text(f"Environment=OTHER={marker}")
+    elif setting == "unreadable profile entry":
+        (home / "profiles").mkdir(exist_ok=True)
+        (home / "profiles" / marker).symlink_to(home / "missing")
+    elif setting == "unreadable home":
+        (home / marker).touch()
+        host_rendezvous.record_path("gateway").write_text(json.dumps({"home": str(home / marker)}))
+    else:
+        def broken(*args, **kwargs):
+            raise PermissionError(marker)
+
+        monkeypatch.setattr({
+            "secret scope reader": "agent.secret_scope.current_secret_scope",
+            "profile list": "hermes_cli.profiles.profiles_to_serve",
+            "gateway topology": "gateway.host_topology.host_gateway_topology",
+            "default home reader": "hermes_constants.get_default_hermes_root",
+            "native home reader": "hermes_constants.account_default_hermes_home",
+            "running gateway reader": "hermes_cli.gateway.find_gateway_pids",
+            "service definition reader": "hermes_platform.resolver.known_dirs.gateway_service_definition_globs",
+            "managed directory reader": "hermes_cli.managed_scope.get_managed_dir",
+        }[setting], broken)
+    denied(provider, cloud)
+    provider.post_setup(home, {})
+    captured = capsys.readouterr()
+    assert any(line.startswith("- M1:") and setting in line for line in captured.out.splitlines())
+    assert marker not in captured.out + captured.err and str(home.parent) not in captured.out + captured.err

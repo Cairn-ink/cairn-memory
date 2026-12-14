@@ -97,10 +97,14 @@ Even a platform restricted to you blocks Cairn. Setup checks before asking
 questions. Cairn checks again when a session starts and before and after
 each request. Only primary CLI sessions with a local gateway session key
 can use Cairn tools or automatic recall. Sub-agents, cron jobs and messaging
-sessions cannot. Kanban tasks dispatched on this machine run as local CLI
-sessions and can use Cairn. In this setup, only your local account can
-submit kanban tasks because Cairn refuses all messaging platforms and
-remote entry points.
+sessions cannot.
+
+Anyone who can open your Hermes dashboard can submit kanban tasks.
+Tasks dispatched on this machine run as local CLI sessions and can use
+Cairn. Even on loopback, a dashboard without sign-in is open to other
+accounts on the same computer. Cairn refuses when it detects a running
+dashboard through the record Hermes writes for it. This includes
+`hermes serve` and the Hermes Desktop backend, even with sign-in enabled.
 
 Cairn checks the current and native Hermes homes, their profiles (even
 parked ones), homes named by gateway services, running gateways and the
@@ -122,9 +126,11 @@ Hermes installs some platform plugins in every profile by default. In
 Hermes 1.0.0 these are `hermes-mobile-app-connector`, `qqbot` and `weixin`;
 the list follows Hermes's plugin catalog and can change. They count as
 platforms even if you never set them up or paired a phone, so setup refuses
-and prints one `hermes plugins remove <name>` command for each. Run those
-commands, then run setup again. Hermes does not reinstall a default plugin
-you removed. If you use the Hermes mobile app, QQ or Weixin through Hermes,
+and prints up to five removal commands. For a named profile, use
+`hermes --profile <profile> plugins remove <name>`. Run a plain
+`hermes plugins remove <name>` in the indicated home or, if none is
+listed, the default home. Then run setup again. Hermes does not reinstall
+a default plugin you removed. If you use the Hermes mobile app, QQ or Weixin through Hermes,
 you cannot use this version of the Cairn plugin. Only Cairn is recognized
 among plugins installed in your profiles. Disabling another plugin leaves
 its directory on disk and still blocks setup.
@@ -153,9 +159,17 @@ Run setup again and start a new local session.
 - Another custom `HERMES_HOME` with no running gateway or service definition
   may go undetected. Settings confined to a service's environment or an
   alternate gateway configuration file are invisible to these checks.
-- A separately started dashboard or API process can go undetected. **Do
-  not expose the dashboard.** An isolated plugin process also cannot see
-  registrations made only inside another process.
+- Cairn uses a running gateway's initial `HERMES_HOME` to find its home.
+  If the gateway runs inside a container or uses `-p` to serve another
+  profile, that value may not identify the home it serves. Cairn cannot
+  inspect that home through the process alone.
+- Cairn cannot see a dashboard through its record if Hermes writes no
+  record or writes it in a different state folder. The folder depends
+  on the OS account, `HERMES_GATEWAY_LOCK_DIR`, `XDG_STATE_HOME` and
+  `HOME`, independently of `HERMES_HOME`. **Do not expose the dashboard.**
+  A separately started API process can also go undetected.
+- An isolated plugin process cannot see registrations made only inside
+  another process.
 - A web page, file or other content the model reads in your session can
   instruct it to call Cairn tools. Review what you ask the agent to read.
 - The model provider sees what goes to the model, including recalled notes.
@@ -280,9 +294,10 @@ content and receipts; stale references reject before model work. Inspect a
 memory's current filing afterward. No automatic retry or durable recovery
 history is provided.
 
-Only initialized `platform=cli`, `agent_context=primary` sessions may operate
-on memory. Gateway, subagent, cron and unknown contexts are rejected. One personal
-namespace per profile; no project selector or shared-user mode. Database:
+Only initialized primary CLI sessions with a local gateway session key
+may operate on memory. Kanban tasks dispatched on this machine qualify.
+Each profile has one personal namespace with no project selector or
+shared-user mode. Database:
 `<active-profile>/cairn/memory.sqlite`. A random UUID in `cairn/owner-id` is
 atomically published and survives restarts or moving the complete profile.
 Preserve the identity together with the database when backing up/restoring;
