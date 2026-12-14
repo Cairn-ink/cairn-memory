@@ -40,11 +40,14 @@ test("exact edit facts on long receipt sources", migrationDbTest, async t => {
   const corrections = createPostgresRawCorrectionStore(options);
   const { hydrate } = createPostgresMemoryReads(options);
   const context = createPostgresContextReadStore({ ...options, storeId: "fixture", cursorKey: new Uint8Array(32) });
-  for (const [name, match, visible] of [
+  for (const [name, match, visible, turn = content] of [
     ["original", content, false],
     ["different-ending", corrected, true],
     ["excerpt", excerpt, false],
     ["corrected", corrected, false],
+    ["at the 20,000-unit Raw limit the receipt is delivered", "unrelated schedule", true, "x".repeat(20_000)],
+    ["at 20,001 units the receipt fails closed while the memory stays delivered",
+      "unrelated schedule", false, "x".repeat(20_001)],
   ]) await t.test(name, async t => {
     const owner = "long-" + name;
     const scope = { owner, namespace: null };
@@ -56,7 +59,7 @@ test("exact edit facts on long receipt sources", migrationDbTest, async t => {
     const session = { client: "fixture", sessionId: "archive" };
     const receipt = { ...session, messageId: "turn", role: "user", occurredAtMs: 1 };
     await write(tx => raw.archive(tx, { ...session, scope, eventId: "archive", payloadDigest: "a".repeat(64) },
-      [{ id: receipt.messageId, role: receipt.role, content, occurredAtMs: 1 }]));
+      [{ id: receipt.messageId, role: receipt.role, content: turn, occurredAtMs: 1 }]));
     if (name === "corrected") {
       const { root } = await read(tx => corrections.component(tx, scope, receipt));
       const step = { correctionId: randomUUID(), start: prefix.length, end: content.length, after: "Friday",
