@@ -39,6 +39,11 @@ export function forgottenLogicalAddressDenial({ sessionId, messageId }) {
   return FORGOTTEN_RECEIPT_PREFIX + "logical-address-v1:" + sha256(JSON.stringify([sessionId, messageId]));
 }
 
+/** @param {{client: string, sessionId: string}} source */
+export function isExplicitSave(source) {
+  return explicitSaveAlias(source) !== undefined;
+}
+
 /** @param {Parameters<typeof receiptAddressDenial>[0]} source */
 export function forgottenMemoryAliasDenial(source) {
   const alias = explicitSaveAlias(source);

@@ -8,7 +8,7 @@ import { allowsRawSession } from "./raw-lineage.mjs";
 import { denyForgottenTextSources } from "./raw-purge.mjs";
 import { readRawRow } from "./raw-rows.mjs";
 import { FORGOTTEN_RECEIPT_PREFIX, forgottenMemoryAliasDenial, forgottenMemoryMarker, forgottenReceiptAddressDenial, forgottenSharerReceiptDenial, forgottenSourceAliasDenial,
-  legacyReceiptAddressDenial, receiptAddressDenial, receiptIdentityDenial, receiptIdentityKey } from "./receipt-identity.mjs";
+  isExplicitSave, legacyReceiptAddressDenial, receiptAddressDenial, receiptIdentityDenial, receiptIdentityKey } from "./receipt-identity.mjs";
 import { copyReceipts, digestAliases, invalidInput, scopeKey, sha256 } from "./storage-values.mjs";
 
 /** @import { FactMatchIncoming, FactMatchRow, RawSpanFact, StoredFact, SuppressionFact, TextDigest, TextFact } from "@cairn-ink/core" */
@@ -524,7 +524,11 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
     legacy,
     hasReceiptDenial,
     withholdsForgottenSource,
-    withholdsForgottenTextSource,
+    // Ordinary archives can survive a migrated sharer's receipt withdrawal.
+    /** @param {Parameters<typeof forgottenReceiptAddressDenial>[0]} source */
+    withholdsRawSource(source) {
+      return isExplicitSave(source) ? withholdsForgottenSource(source) : withholdsForgottenTextSource(source);
+    },
 
     /** @param {Receipt} receipt @param {string} [key] @param {string} [legacyKey] */
     withholdsReceipt(receipt, key, legacyKey) {

@@ -48,8 +48,9 @@ test("receipt and lineage reads share the card denial policy", () => {
   assert.match(reader("suppressions", "hasReceiptDenial"), /return withholdsForgottenSource\(receipt\) \|\|/);
   assert.match(reader("suppressions", "withholdsReceipt"), /hasReceiptDenial\(receipt,/);
   const raw = reader("raw-read", "visibility");
-  assert.match(raw, /explicitSaveAlias\(row\) \? withholdsForgottenSource : withholdsForgottenTextSource/);
-  assert.match(raw, /withheld\(\{ \.\.\.row, messageId: row\.message\.id \}\)/);
+  assert.match(reader("suppressions", "withholdsRawSource"),
+    /isExplicitSave\(source\) \? withholdsForgottenSource\(source\) : withholdsForgottenTextSource\(source\)/);
+  assert.match(raw, /withholdsRawSource\(\{ \.\.\.row, messageId: row\.message\.id \}\)/);
   const check = reader("receipt-read-safety", "checkReceipt");
   assert.match(check, /policy\.withholdsReceipt\(receipt,/);
   assert.match(check, /facts\.withholdsReceipt\(address\)/);
