@@ -69,6 +69,11 @@ def denied(local, code="cairn_agent_not_private"):
     assert calls == []
 
 
+def test_local_dashboard_public_url(initialized, monkeypatch):
+    monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", "https://dashboard-canary.invalid")
+    denied(initialized)
+
+
 @pytest.mark.parametrize("where", ["file", "second", "scope", "process"])
 @pytest.mark.parametrize("values", [
     {"RAFT_PROFILE": "test"}, {"TELEGRAM_BOT_TOKEN": "test", "TELEGRAM_ALLOWED_USERS": "other"},

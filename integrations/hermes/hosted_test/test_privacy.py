@@ -60,6 +60,36 @@ def source(home, monkeypatch, where, values):
                 stream.write(f"{k}={v}\n")
 
 
+@pytest.mark.parametrize("where", ["file", "second", "process", "scope", "snapshot"])
+def test_dashboard_public_url(ready, cloud, monkeypatch, capsys, caplog, where):
+    from hermes_cli import env_loader
+
+    home, provider, privacy = ready
+    key = "HERMES_DASHBOARD_PUBLIC_URL"
+    secret = "https://dashboard-canary.invalid"
+    values = {key: secret}
+    if where == "snapshot":
+        monkeypatch.setattr(env_loader, "get_secret_source_values", lambda home: values)
+    else:
+        source(home, monkeypatch, where, values)
+    denied(provider, cloud)
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("prompt"))
+    assert provider.post_setup(home, {}) is None
+    with pytest.raises(privacy.Refused) as error:
+        privacy.setup_operation(home)
+    captured = capsys.readouterr()
+    assert any(line.startswith("- M6:") and key in line for line in captured.out.splitlines())
+    assert secret not in captured.out + captured.err + str(error.value) + caplog.text
+    assert secret not in repr(error.value.inspection.failed) + repr([vars(record) for record in caplog.records])
+    assert not cloud.requests
+
+
+def test_empty_dashboard_public_url(ready, monkeypatch):
+    home, _, privacy = ready
+    monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", "")
+    assert not privacy.check(home).failed
+
+
 @pytest.mark.parametrize("where", ["file", "second", "process", "scope"])
 @pytest.mark.parametrize("rule,values", [
     ("M1", {"HERMES_CONFIG_BACKEND": "remote"}),

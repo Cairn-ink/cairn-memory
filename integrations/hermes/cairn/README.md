@@ -3,8 +3,10 @@
 ## Hosted mode (v0)
 
 Both modes require Hermes 1.0.0 or later. **This version supports only
-installations with no messaging platform and no other way in.** Use the
-local CLI, TUI or desktop app on your own OS account.
+installations with no messaging platform and no other way in.** Cairn works
+in `hermes chat` on your own OS account using the classic CLI, Hermes's
+default interface. This version refuses sessions from the TUI, the desktop
+app and the web app.
 Hosted mode uses Hermes's core `httpx` dependency; no MCP SDK or Node is needed.
 
 Install the plugin:
@@ -93,8 +95,12 @@ Error codes from the memory tools, and what to do:
 
 Even a platform restricted to you blocks Cairn. Setup checks before asking
 questions. Cairn checks again when a session starts and before and after
-each request. Only your primary local session can use tools or automatic
-recall. Subagents, scheduled jobs and messaging sessions cannot.
+each request. Only primary CLI sessions with a local gateway session key
+can use Cairn tools or automatic recall. Sub-agents, cron jobs and messaging
+sessions cannot. Kanban tasks dispatched on this machine run as local CLI
+sessions and can use Cairn. In this setup, only your local account can
+submit kanban tasks because Cairn refuses all messaging platforms and
+remote entry points.
 
 Cairn checks the current and native Hermes homes, their profiles (even
 parked ones), homes named by gateway services, running gateways and the
@@ -112,13 +118,20 @@ host gateway record. It looks for
   bot peers, room links, remote TUI connections, allow-all settings,
   the web app and public dashboard URLs.
 
-Hermes installs `hermes-mobile-app-connector` by default. If you use the
-Hermes mobile app, you cannot use this version of the Cairn plugin.
-Even if you have never paired a phone, the connector counts as a platform.
-To use Cairn, run `hermes plugins remove hermes-mobile-app-connector`.
-Hermes does not reinstall it after you remove it. Only Cairn is recognized
+Hermes installs some platform plugins in every profile by default. In
+Hermes 1.0.0 these are `hermes-mobile-app-connector`, `qqbot` and `weixin`;
+the list follows Hermes's plugin catalog and can change. They count as
+platforms even if you never set them up or paired a phone, so setup refuses
+and prints one `hermes plugins remove <name>` command for each. Run those
+commands, then run setup again. Hermes does not reinstall a default plugin
+you removed. If you use the Hermes mobile app, QQ or Weixin through Hermes,
+you cannot use this version of the Cairn plugin. Only Cairn is recognized
 among plugins installed in your profiles. Disabling another plugin leaves
 its directory on disk and still blocks setup.
+
+Right after you install Hermes or a plugin, Hermes may still be installing
+its default plugins in the background. If setup lists a folder whose name
+starts with `.install-`, wait a minute and run setup again.
 
 If you see `cairn_agent_not_private`, stop using the agent with Cairn.
 If someone else could reach it, revoke your token at **cairn.ink → Settings
@@ -174,7 +187,7 @@ Use the active profile, not a shared default profile:
 hermes --profile your-profile memory setup
 ```
 
-Choose `cairn`, confirm your own IDs if prompted and select `local`. Supply absolute paths to Node >=22.16 and the installed
+Choose `cairn` and select `local`. Supply absolute paths to Node >=22.16 and the installed
 `node_modules/.bin/cairn-memory` JavaScript entry point. Native setup selects
 `memory.provider: cairn` and saves those paths in profile `cairn.json`.
 The optional capture-mode field accepts exactly `source-bound-v2`. Omit it on a
