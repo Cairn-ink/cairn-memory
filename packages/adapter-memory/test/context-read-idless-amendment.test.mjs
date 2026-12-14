@@ -54,7 +54,7 @@ test("Context Read keeps a captured router card when its ID-less amendment loses
   const quote = "The upper drawer is now empty.";
   const countTokens = () => 1;
   const service = createMemoryService({
-    storage, config: { documentCards: { enabled: true } }, clock: assemblyClock(),
+    storage, config: { documentCards: { enabled: true, amendments: true } }, clock: assemblyClock(),
     contextReadCounter: { count: fixtureCount }, contextReadFormat: formatAssembly,
     model: { model: "test", contextWindow: 32_768, countTokens, async call(_stage, { input }) {
       const content = input.messages[0].content === quote ? quote : "The cabinet holds brass hinges.";

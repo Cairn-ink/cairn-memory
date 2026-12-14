@@ -7,6 +7,10 @@
 - Add `--context-read-linked-cards off` to the local host's startup arguments to turn off card attachment. Use `--context-read-linked-cards on` to attach cards through the link table.
 - When session-card ranking returns a partial result, the read now reports partial coverage and includes any semantic timeout in its diagnostics.
 
+### Fixed
+
+- If you used Cairn 0.7.0 with your own AI provider key, an automatic update Cairn had added to one of your cards could still show after you forgot a memory it was based on. Cards no longer show these automatic updates. 0.7.4 is affected.
+
 ## 0.3.12 — 2026-12-12: a website resume no longer sends paused turns
 
 - Fixed: if you reopened an earlier conversation while capture was paused on the website, turns you typed during the pause could be sent after you resumed.
