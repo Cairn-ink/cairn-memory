@@ -126,9 +126,11 @@ Hermes installs some platform plugins in every profile by default. In
 Hermes 1.0.0 these are `hermes-mobile-app-connector`, `qqbot` and `weixin`;
 the list follows Hermes's plugin catalog and can change. They count as
 platforms even if you never set them up or paired a phone, so setup refuses
-and prints up to five removal commands. For a named profile under the
-default root with a valid Hermes profile name, use
-`hermes --profile <profile> plugins remove <name>`. Run a plain
+and prints up to five removal commands. For a profile with a valid name
+under the Hermes root where setup ran, setup prints
+`hermes --profile <profile> plugins remove <name>`. Run it in the same
+environment as setup. The command acts on the profile of that name under
+the Hermes root of the shell where you type it. Run a plain
 `hermes plugins remove <name>` in the indicated home or, if none is
 listed, the default home. Then run setup again. Hermes does not reinstall
 a default plugin you removed. If you use the Hermes mobile app, QQ or Weixin through Hermes,
