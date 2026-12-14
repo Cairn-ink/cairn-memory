@@ -29,9 +29,8 @@ export async function conversationSessions(query, scope, ref) {
 
 /** Resolve only the explicit-save aliases in one query for the read batch.
  * @param {Query} query @param {Scope} scope @param {readonly Session[]} refs
- * @param {boolean} [topic] Include possible addresses for suppression without certifying mixed provenance.
  */
-export async function conversationSessionBatch(query, scope, refs, topic = false) {
+export async function conversationSessionBatch(query, scope, refs) {
   const ids = new Set(refs.filter(ref => scope.namespace === null && ref.sessionId.startsWith("mcp-save:"))
     .map(({ sessionId }) => sessionId));
   /** @type {Map<string, Map<string, { explicit: boolean, mixed: boolean }>>} */
@@ -52,10 +51,9 @@ export async function conversationSessionBatch(query, scope, refs, topic = false
     if (!ids.has(sessionId)) return { physical: client, clients: [client] };
     const known = provenance.get(sessionId);
     const logical = known?.get(client);
-    if (logical?.mixed && !topic) return null;
-    if (client !== "mcp" && !logical?.explicit && !logical?.mixed) return { physical: client, clients: [client] };
-    // A mixed topic input needs both its logical address and the complete physical conversation.
+    if (logical?.mixed) return null;
+    if (client !== "mcp" && !logical?.explicit) return { physical: client, clients: [client] };
     const aliases = [...(known ?? [])].flatMap(([alias, status]) => status.explicit ? [alias] : []);
-    return { physical: "mcp", clients: [...new Set([client, "mcp", ...aliases])], mixed: logical?.mixed };
+    return { physical: "mcp", clients: [...new Set([client, "mcp", ...aliases])] };
   });
 }

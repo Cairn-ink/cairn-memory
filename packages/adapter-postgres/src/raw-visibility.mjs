@@ -73,8 +73,6 @@ export function createRetainedReceiptVerdict(scope, facts, { hashSessionKey, fin
   return {
     hasMaskedFacts: maskedRead !== undefined,
     /** @param {Parameters<typeof verdict>[0]} segment */
-    async matches(segment) { return await verdict(segment, true) === "withheld"; },
-    /** @param {Parameters<typeof verdict>[0]} segment */
     async visible(segment) { return await verdict(segment) === "visible"; },
   };
 }

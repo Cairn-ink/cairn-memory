@@ -7,7 +7,6 @@ export type PostgresTopicOptions = {
   now?: () => number;
   topicRetryAfterMs?: number;
   topicMaxAttempts?: number;
-  lineageSecret?: string;
   hashSessionKey?: FactMatchPolicy["hashSessionKey"];
   fingerprintKeys?: import("./raw-visibility.mjs").RawReadOptions["fingerprintKeys"];
   documentCards?: {

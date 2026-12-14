@@ -200,12 +200,11 @@ async function lineageVerdict(query, source, proofs, { incoming, ancestors }, si
  * @param {readonly (number | null)[]} times @param {Proof[] | null} proofs @param {"read" | "assert" | "raw" | "import"} mode
  * @param {Signer | undefined} signer @param {CaptureOptions["hashSessionKey"]} hashSessionKey @param {boolean} [allowExactFence]
  * @param {readonly Pick<CaptureMessage, "id" | "content">[]} [messages]
- * @param {VisibilityFactReader} [readFact] @param {string} [resolvedClient]
+ * @param {VisibilityFactReader} [readFact]
  */
-export async function filterSources(query, source, times, proofs, mode, signer, hashSessionKey, allowExactFence = false, messages, readFact, resolvedClient) {
+export async function filterSources(query, source, times, proofs, mode, signer, hashSessionKey, allowExactFence = false, messages, readFact) {
   const { scope } = source;
-  const sessions = resolvedClient === undefined ? await conversationSessions(query, scope, source) :
-    [{ client: resolvedClient, sessionId: source.sessionId }];
+  const sessions = await conversationSessions(query, scope, source);
   const cleanup = allowExactFence && await hasRawFence(query, source);
   const policy = /** @type {const} */ ({ mode: "capture", hashSessionKey });
   let positions = Array.from(times.keys());
