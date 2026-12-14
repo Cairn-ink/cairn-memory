@@ -88,7 +88,7 @@ export function createPostgresMemoryStore(
     & { nearDuplicate?: boolean; allowNonNullNamespace?: boolean },
 ): MemoryStore;
 /** Use one deployment ID and an independent HMAC-SHA256 key of at least 32 bytes across replicas. */
-export function createPostgresContextReadStore(config: { storeId: string; cursorKey: Uint8Array; monotonicMs?: () => number } & SessionHashOptions): ContextReadStore;
+export function createPostgresContextReadStore(config: { storeId: string; cursorKey: Uint8Array; monotonicMs?: () => number } & SessionHashOptions & Partial<Pick<RawReadOptions, "lineageSecret" | "fingerprintKeys">>): ContextReadStore;
 export interface HostedContextReadInput {
   query: string;
   maxItems: number;
