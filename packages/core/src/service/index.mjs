@@ -198,9 +198,10 @@ function freezeDeps(input) {
  * @param {Pick<import("./index.d.mts").MemoryServiceDeps, "contextReadCounter" | "contextReadFormat" | "contextReadLinkedCards" | "embedQuery"> &
  *   Partial<Pick<import("./index.d.mts").MemoryServiceDeps, "gate">>} host
  * @param {import("./index.d.mts").MemoryServiceConfig["quantityLedger"]} [quantityLedger]
+ * @param {boolean} [amendments]
  * @returns {Required<Pick<import("../ports/index.d.ts").MemoryService, "findCandidates" | "fetchEvidence" | "readContext" | "inspect">>}
  */
-function readContractMethods(storage, clock, host, quantityLedger) {
+function readContractMethods(storage, clock, host, quantityLedger, amendments) {
   const sessionLinkedCards = host.contextReadLinkedCards === "session" && typeof storage.uow.runContextRead !== "function";
   const { findCandidates, findForAssembly, startAssemblyEmbedding } =
     findCandidatesMethod({ storage, clock, embedQuery: host.embedQuery, gate: host.gate });
@@ -208,7 +209,7 @@ function readContractMethods(storage, clock, host, quantityLedger) {
     findCandidates,
     fetchEvidence: fetchEvidenceMethod(storage, clock, sessionLinkedCards),
     readContext: readContextMethod({ storage, clock, find: findForAssembly, startEmbedding: startAssemblyEmbedding,
-      fetch: fetchForAssembly(storage), sessionLinkedCards,
+      fetch: fetchForAssembly(storage, amendments), sessionLinkedCards,
       counter: host.contextReadCounter, format: host.contextReadFormat,
       calendarReading: quantityLedger?.enabled === true && quantityLedger.calendarReading === true }),
     inspect: inspectMethod(storage, clock),
@@ -233,7 +234,8 @@ export function createMemoryService(input) {
         requireMethods(storage.fence, "assertVisible");
         requireMethods(clock, "nowMs", "monotonicMs");
         return readContractMethods(storage, clock, { contextReadCounter: input.contextReadCounter, contextReadFormat: input.contextReadFormat },
-          freezeQuantityLedger("config" in input ? input.config?.quantityLedger : undefined));
+          freezeQuantityLedger("config" in input ? input.config?.quantityLedger : undefined),
+          "config" in input ? input.config?.documentCards?.amendments : undefined);
       }
       return { inspect: inspectMethod(storage, clock) };
     }
@@ -246,7 +248,7 @@ export function createMemoryService(input) {
       ...writeMethods(deps),
       ...relationJudgeMethods(deps),
       ...captureMethods(deps),
-      ...readContractMethods(deps.storage, deps.clock, deps, deps.config.quantityLedger),
+      ...readContractMethods(deps.storage, deps.clock, deps, deps.config.quantityLedger, deps.config.documentCards?.amendments),
       forget: forgetMethod(deps),
       recall: recallMethod(deps),
       find: findMethod(deps),
