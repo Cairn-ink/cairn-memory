@@ -5,13 +5,14 @@ import { createHash, randomUUID, scrypt } from "node:crypto";
 import { platform } from "node:os";
 import { dirname, isAbsolute, resolve, join } from "node:path";
 import { promisify } from "node:util";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 
 const action = process.argv[2] ?? "status";
 // Automatic memory (capture, prompt recall and start telemetry) stays off until
 // the user turns on the automatic_memory plugin option. Explicit controls still run.
-// Bash-run status cannot see plugin options, so the session-start hook leaves a
-// content-free local marker while the option is off and removes it once it is on.
+// Bash-run status cannot see plugin options, so the session-start hook leaves an
+// empty marker directory while the option is off and removes it once it is on.
+// A directory keeps the marker content-free without opening any file.
 const automaticMemoryOn = /^(?:1|true|yes|on)$/i.test(
   process.env.CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY ?? "false",
 );
@@ -20,9 +21,8 @@ if (action === "start") {
   const marker = automaticOffMarker(process.env.CLAUDE_PLUGIN_DATA);
   try {
     if (marker && !automaticMemoryOn) {
-      mkdirSync(dirname(marker), { recursive: true, mode: 0o700 });
-      writeFileSync(marker, "", { mode: 0o600 });
-    } else if (marker) rmSync(marker, { force: true });
+      mkdirSync(marker, { recursive: true, mode: 0o700 });
+    } else if (marker) rmSync(marker, { recursive: true, force: true });
   } catch { /* Status wording only; never block a session. */ }
 }
 if (!automaticMemoryOn && ["start-boundary", "start", "recall", "capture", "capture-detached"].includes(action)) process.exit(0);
