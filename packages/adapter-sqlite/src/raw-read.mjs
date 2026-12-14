@@ -84,7 +84,8 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
    * @returns {(row: RawRow) => false | true | MaskCheck} */
   function visibility(db, scope, { clients, window }) {
     if (controls && !controls.rawReadable(scope)) return () => false;
-    const { facts, withholdsForgottenSource } = scopedSuppression(db, scope, hashSession);
+    // A withdrawn receipt need not withdraw an independently retained Raw turn.
+    const { facts, withholdsForgottenTextSource } = scopedSuppression(db, scope, hashSession);
     const readMasked = maskedTextReader(scope, facts);
     /** @type {Map<string, ReturnType<typeof rawFactPolicy> | null>} */
     const sessions = new Map();
@@ -103,7 +104,7 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
           : hasRawFence(db, scope, candidate.sessionKeyHash)) ? null : candidate;
         sessions.set(key, policy);
       }
-      if (policy === null || withholdsForgottenSource({ ...row, messageId: row.message.id })) return false;
+      if (policy === null || withholdsForgottenTextSource({ ...row, messageId: row.message.id })) return false;
       const candidate = rawContentCandidate(policy, row.message, readMasked);
       return candidate && !migratedRaw?.blocksUuid(db, scope, row, row.message.id) ? candidate : false;
     };

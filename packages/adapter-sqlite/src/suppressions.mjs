@@ -473,6 +473,7 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
     legacy,
     hasReceiptDenial,
     withholdsForgottenSource,
+    withholdsForgottenTextSource,
 
     /** @param {Receipt} receipt @param {string} [key] @param {string} [legacyKey] */
     withholdsReceipt(receipt, key, legacyKey) {

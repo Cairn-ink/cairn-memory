@@ -47,7 +47,7 @@ test("card reads route both source kinds through the scoped forgotten-source pol
 test("receipt and lineage reads share the card denial policy", () => {
   assert.match(reader("suppressions", "hasReceiptDenial"), /return withholdsForgottenSource\(receipt\) \|\|/);
   assert.match(reader("suppressions", "withholdsReceipt"), /hasReceiptDenial\(receipt,/);
-  assert.match(reader("raw-read", "visibility"), /withholdsForgottenSource\(\{ \.\.\.row, messageId: row\.message\.id \}\)/);
+  assert.match(reader("raw-read", "visibility"), /withholdsForgottenTextSource\(\{ \.\.\.row, messageId: row\.message\.id \}\)/);
   const check = reader("receipt-read-safety", "checkReceipt");
   assert.match(check, /policy\.withholdsReceipt\(receipt,/);
   assert.match(check, /facts\.withholdsReceipt\(address\)/);
