@@ -1,4 +1,3 @@
-import { setTimeout } from "node:timers/promises";
 import { CoreError } from "@cairn-ink/core";
 import { visibleSqliteCardRows } from "./context-lexical.mjs";
 import { contextDeadline, contextEpochs, namespaceCardGenerations, namespaceEpochs } from "./context-read-state.mjs";
@@ -12,6 +11,7 @@ import { compareNamespaces, compareStrings } from "./retrieval-snapshot.mjs";
 import { keepBest } from "./retrieval.mjs";
 import { invalidInput, scopeKey } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
+import { yieldToWaitingWriter } from "./uow.mjs";
 
 /** @import { CallOptions, ContextCardRef, ContextEvidenceRow, ContextReadFields, ContextReadIntent, ContextReadSet, ContextReadStore,
  * Scope, Tx, UnitOfWork } from "@cairn-ink/core/ports" */
@@ -141,7 +141,7 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
       });
       // A waiting process retries every 25 ms. Yield outside the transaction
       // so back-to-back searches cannot reacquire the writer on every retry.
-      if (yieldWriter) await setTimeout(35);
+      if (yieldWriter) await yieldToWaitingWriter();
       return result;
     },
     observeIndex: index.observeIndex,

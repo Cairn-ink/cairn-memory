@@ -50,6 +50,11 @@ export function regroupStorageVersion(db) {
 const WRITE_LOCK_BACKOFF_MS = 25;
 const WRITE_LOCK_BUDGET_MS = 250;
 
+// Leave one full retry interval plus scheduling slack after a maintenance commit.
+export function yieldToWaitingWriter() {
+  return setTimeout(WRITE_LOCK_BACKOFF_MS + 10);
+}
+
 /** @param {DatabaseSync} db */
 async function beginWrite(db) {
   const deadline = performance.now() + WRITE_LOCK_BUDGET_MS;
