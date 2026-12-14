@@ -1,5 +1,5 @@
 """Read-only installation and session checks for Cairn."""
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Mapping
 from contextlib import contextmanager
 from importlib import metadata
@@ -146,6 +146,20 @@ def _children(directory):
     return sorted(directory.iterdir())
 
 
+class _DiscoveryError(Exception):
+    """Only a fixed setting name may reach the refusal."""
+
+
+@contextmanager
+def _discover(setting):
+    try:
+        yield
+    except _DiscoveryError:
+        raise
+    except (Exception, SystemExit):
+        raise _DiscoveryError(setting) from None
+
+
 def _services(account):
     from hermes_cli.gateway_service_owner import service_definition_homes
     from hermes_platform.resolver import known_dirs
@@ -168,7 +182,7 @@ def _services(account):
                     raise ValueError
                 names = service_definition_homes(path.read_text(encoding="utf-8-sig"))
                 if not isinstance(names, list) or not names:
-                    raise ValueError
+                    raise _DiscoveryError("service definition without HERMES_HOME")
                 for name in names:
                     yield Path(name.strip().strip('"'))
 
@@ -186,7 +200,10 @@ def _gateway_homes():
         process = psutil.Process(pid)
         if hasattr(os, "getuid") and process.uids().real != os.getuid():
             continue
-        yield Path(process.environ()["HERMES_HOME"])
+        name = process.environ().get("HERMES_HOME")
+        if not name:
+            raise _DiscoveryError("running gateway without HERMES_HOME")
+        yield Path(name)
 
 
 def _homes(current):
@@ -196,74 +213,132 @@ def _homes(current):
 
     homes = {}
 
-    def add(path, label):
-        if not isinstance(path, Path) or not path.is_absolute():
-            raise ValueError
-        try:
-            path.lstat()
-        except FileNotFoundError:
-            pass
-        else:
-            mode = path.stat().st_mode
-            if not stat.S_ISDIR(mode) or not mode & 0o444 or not mode & 0o111:
+    def add(path, label, profile=None):
+        with _discover("unreadable home"):
+            if not isinstance(path, Path) or not path.is_absolute():
                 raise ValueError
-        homes.setdefault(path.resolve(), label)
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                mode = path.stat().st_mode
+                if not stat.S_ISDIR(mode) or not mode & 0o444 or not mode & 0o111:
+                    raise ValueError
+            resolved = path.resolve()
+            existing = homes.get(resolved)
+            if existing is None or (profile and existing[0] != "default" and existing[1] is None):
+                homes[resolved] = (label, profile)
 
-    add(get_default_hermes_root(), "default")
+    with _discover("default home reader"):
+        add(get_default_hermes_root(), "default")
     add(current, "current")
-    native = account_default_hermes_home()
-    add(native, "native")
-    for i, path in enumerate(_services(native.parent), 1):
-        add(path, f"service {i}")
-    for i, path in enumerate(_gateway_homes(), 1):
-        add(path, f"gateway {i}")
-    topology = host_topology.host_gateway_topology()
-    if topology is not None and topology.home is not None:
-        add(topology.home, "host gateway")
+    with _discover("native home reader"):
+        native = account_default_hermes_home()
+        add(native, "native")
+    with _discover("service definition reader"):
+        for i, path in enumerate(_services(native.parent), 1):
+            add(path, f"service {i}")
+    with _discover("running gateway reader"):
+        for i, path in enumerate(_gateway_homes(), 1):
+            add(path, f"gateway {i}")
+    with _discover("gateway topology"):
+        topology = host_topology.host_gateway_topology()
+        if topology is not None and topology.home is not None:
+            add(topology.home, "host gateway")
     # Topology deliberately ignores stale and other-tenant records.
-    record = host_rendezvous.record_path(host_rendezvous.ROLE_GATEWAY)
-    if _file(record):
-        add(Path(_object(record)["home"]), "host record")
-    for root, label in list(homes.items()):
-        for entry in _children(root / "profiles"):
-            if stat.S_ISDIR(entry.stat().st_mode):
-                add(entry, f"{label}/{entry.name}")
-    profiles = profiles_to_serve(True, include_standalone=True, include_parked=True, include_run_elsewhere=True)
-    if not isinstance(profiles, list) or not profiles:
-        raise ValueError
-    for pair in profiles:
-        if not isinstance(pair, tuple) or len(pair) != 2 or not isinstance(pair[0], str) or not pair[0].strip():
+    with _discover("host record reader"):
+        record = host_rendezvous.record_path(host_rendezvous.ROLE_GATEWAY)
+        if _file(record):
+            name = _object(record).get("home")
+            if not isinstance(name, str) or not name:
+                raise _DiscoveryError("host record without home")
+            add(Path(name), "host record")
+    with _discover("unreadable profile entry"):
+        for root, (label, _) in list(homes.items()):
+            for entry in _children(root / "profiles"):
+                if stat.S_ISDIR(entry.stat().st_mode):
+                    add(entry, f"{label}/{entry.name}", entry.name)
+    with _discover("profile list"):
+        profiles = profiles_to_serve(True, include_standalone=True, include_parked=True, include_run_elsewhere=True)
+        if not isinstance(profiles, list) or not profiles:
             raise ValueError
-        add(pair[1], pair[0])
+        for pair in profiles:
+            if not isinstance(pair, tuple) or len(pair) != 2 or not isinstance(pair[0], str) or not pair[0].strip():
+                raise ValueError
+            name, path = pair
+            add(path, name, None if name == "default" else name)
     return homes
 
 
+def _dashboard_running():
+    from gateway import host_rendezvous as hr
+    import psutil
+
+    for role in (hr.ROLE_SERVE, hr.ROLE_DESKTOP_SERVE):
+        path = hr.record_path(role)
+        if not _file(path):
+            continue
+        data = _object(path)
+        record = hr.HostRecord.from_json(data)
+        # Hermes normalizes missing and mistyped fields for legacy attach clients.
+        # Require the complete published shape before accepting even a dead PID.
+        if (record is None or record.role != role or record.protocol_version != hr.HOST_PROTOCOL_VERSION
+                or type(data["pid"]) is not int or type(data["protocolVersion"]) is not int
+                or type(data["port"]) is not int or record.port is None or not record.host
+                or not record.updated_at or not record.token_fingerprint or record.to_json() != data
+                or type(data["createTime"]) not in (int, float, type(None))
+                or type(data["startTime"]) not in (int, type(None))):
+            raise ValueError
+        try:
+            psutil.Process(record.pid)
+        except psutil.ZombieProcess:
+            raise
+        except psutil.NoSuchProcess:
+            continue
+        return True
+    return False
+
+
 ACTIONS = {
-    "M1": "Use the local file backend and repair unreadable settings",
+    "M1": ("Check HERMES_HOME for gateways and services, repair unreadable homes and settings, "
+           "and use the local file backend"),
     "M2": "Remove platform blocks and unknown gateway keys or repair configuration",
     "M3": "Remove platform credentials and enable settings or repair unreadable files",
     "M4": "Remove other plugins and project discovery or repair the Cairn manifest",
     "M5": "Remove pairing approvals or repair pairing files",
-    "M6": "Disable other access and remove routes, public URLs and subscriptions",
+    "M6": ("Disable other access, stop hermes dashboard or hermes serve, quit Hermes Desktop "
+           "and remove routes, public URLs and subscriptions"),
     "M7": "Stop the gateway and remove stale entries from gateway_state.json or remove unknown platforms",
 }
 
 
-def _plugin_removal_help(failures):
-    folders = Counter()
-    for settings in failures.values():
+def _printable(value):
+    return "".join(c if c.isprintable() else f"\\x{ord(c):02x}" if ord(c) < 256
+                   else c.encode("unicode_escape").decode("ascii") for c in value)
+
+
+def _plugin_removal_help(failures, profiles):
+    safe = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+    folders = []
+    connector = False
+    for label, settings in failures.items():
+        profile = profiles.get(label)
         for setting in settings:
             if not setting.startswith("plugins/"):
                 continue
             name = setting.removeprefix("plugins/")
-            if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
-                folders[name] += 1
-    for name in sorted(folders)[:5]:
-        suffix = " (in each home listed above)" if folders[name] > 1 else ""
-        print(f"  Remove it with: hermes plugins remove {name}{suffix}")
+            connector |= name == "hermes-mobile-app-connector"
+            if safe.fullmatch(name) and (profile is None or safe.fullmatch(profile)):
+                folders.append((name, label))
+    for name, label in sorted(folders)[:5]:
+        profile = profiles.get(label)
+        flag = f" --profile {profile}" if profile else ""
+        suffix = "" if profile or label == "default" else f" ({_printable(label)})"
+        print(f"  Remove it with: hermes{flag} plugins remove {name}{suffix}")
     if len(folders) > 5:
         print("  …and other plugin folders.")
-    if "hermes-mobile-app-connector" in folders:
+    if connector:
         print("Hermes installs hermes-mobile-app-connector by default. This version of the Cairn plugin "
               "cannot be used together with the Hermes mobile app. Disabling the connector is not enough; "
               "it has to be removed.")
@@ -271,6 +346,7 @@ def _plugin_removal_help(failures):
 
 class Inspection:
     def __init__(self):
+        self.profiles = {}
         self.failed = defaultdict(lambda: defaultdict(set))
 
     def fail(self, rule, label, setting):
@@ -281,9 +357,9 @@ class Inspection:
               "or a setting does not show that it has none.")
         for rule, failures in sorted(self.failed.items()):
             details = "; ".join(f"{label}: {', '.join(sorted(settings))}" for label, settings in failures.items())
-            print(f"- {rule}: {details} — {ACTIONS[rule]}")
+            print(f"- {rule}: {_printable(details)} — {ACTIONS[rule]}")
             if rule == "M4":
-                _plugin_removal_help(failures)
+                _plugin_removal_help(failures, self.profiles)
         print("This version of the Cairn plugin works only where no messaging platform is connected. "
               "Use alongside platforms will be supported in a later version.")
         print("If someone else can already reach this agent, revoke the token at cairn.ink → Settings → Tokens.")
@@ -306,7 +382,7 @@ class _Profile:
         try:
             operation(*args)
         except ConfigBackendUnavailable:
-            self.fail("M1", setting)
+            self.fail("M1", "config backend reader")
         except (Exception, SystemExit):
             self.fail(rule, setting)
 
@@ -485,26 +561,35 @@ def check(home):
     result = Inspection()
     current = _Profile(result, "current")
     try:
+        if _dashboard_running():
+            result.fail("M6", "installation", "dashboard (running)")
+    except (Exception, SystemExit):
+        result.fail("M6", "installation", "dashboard record or process")
+    try:
         current.environment(os.environ)
         if "M1" in result.failed:
             return result
         from agent import secret_scope
         from hermes_cli import managed_scope
-        scope = secret_scope.current_secret_scope()
-        if scope is not None:
-            current.environment(scope)
+        with _discover("secret scope reader"):
+            scope = secret_scope.current_secret_scope()
+            if scope is not None:
+                current.environment(scope)
         managed = _Profile(result, "managed")
-        directory = managed_scope.get_managed_dir()
+        with _discover("managed directory reader"):
+            directory = managed_scope.get_managed_dir()
         if directory is not None:
             managed.inspect("M3", ".env", lambda: managed.environment(_dotenv(directory / ".env")))
         homes = _homes(Path(home))
-        for path, label in homes.items():
+        for path, (label, profile_name) in homes.items():
+            if profile_name is not None:
+                result.profiles[label] = profile_name
             _Profile(result, label).read(path)
         if "M1" in result.failed:
             return result
         from hermes_cli import config
 
-        for path, label in homes.items():
+        for path, (label, _) in homes.items():
             profile = _Profile(result, label)
             profile.inspect("M2", "config.yaml", profile.raw, path / "config.yaml")
         if directory is not None:
@@ -513,8 +598,10 @@ def check(home):
         if "M2" not in result.failed and "M1" not in result.failed:
             current.inspect("M2", "effective config.yaml", lambda: current.config(config.load_config_readonly(), True))
         current.inspect("M4", "hermes_agent.plugins", current.entry_points)
+    except _DiscoveryError as error:
+        result.fail("M1", "installation", str(error))
     except (Exception, SystemExit):
-        result.fail("M1", "installation", "homes / settings")
+        result.fail("M1", "installation", "config backend reader")
     return result
 
 
