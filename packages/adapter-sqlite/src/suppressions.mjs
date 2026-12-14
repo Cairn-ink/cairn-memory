@@ -382,16 +382,6 @@ function olderStoreClients(db, owner) {
   return [...clients];
 }
 
-// Only an exact memory denial can make a recovered name affect visibility.
-// Include other namespaces because a card may rely on an inherited Raw root.
-// Canonicalize the same set used by the reader, independent of row order.
-/** @param {Connection} db @param {string} owner */
-export function recoveredClientFence(db, owner) {
-  const denied = db.prepare(`SELECT 1 FROM cairn_legacy_denials
-    WHERE owner_id = ? AND fingerprint GLOB 'forgotten-memory:*' LIMIT 1`).get(owner);
-  return denied ? [olderStoreClients(db, owner).sort()] : [];
-}
-
 /** @param {Connection} db @param {Scope} scope @param {SessionHasher} hashSession
  * @param {ReadonlySet<string>} [forgetFactIds]
  */
