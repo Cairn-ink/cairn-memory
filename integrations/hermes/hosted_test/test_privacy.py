@@ -2,6 +2,7 @@
 import ast
 import importlib
 import json
+import logging
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -1187,12 +1188,12 @@ def test_escape_names(ready, cloud, capsys):
     "running gateway reader", "service definition reader", "managed directory reader",
     "host record reader", "secret scope reader",
 ])
-def test_discovery_names(dashboard, ready, cloud, monkeypatch, capsys, setting):
+def test_discovery_names(dashboard, ready, cloud, monkeypatch, capsys, caplog, setting):
     import os
     import psutil
     from gateway import host_rendezvous
 
-    home, provider, _ = ready
+    home, provider, privacy = ready
     marker = "discovery-canary"
     if setting == "running gateway without HERMES_HOME":
         monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda **kw: [os.getpid()])
@@ -1231,3 +1232,150 @@ def test_discovery_names(dashboard, ready, cloud, monkeypatch, capsys, setting):
     captured = capsys.readouterr()
     assert any(line.startswith("- M1:") and setting in line for line in captured.out.splitlines())
     assert marker not in captured.out + captured.err and str(home.parent) not in captured.out + captured.err
+    with pytest.raises(privacy.Refused, match=f"^{PRIVATE}$") as error:
+        privacy.setup_operation(home)
+    observed = (str(error.value) + repr(error.value.inspection.failed) + caplog.text
+                + repr([vars(record) for record in caplog.records]))
+    assert marker not in observed
+
+
+@pytest.fixture(autouse=True)
+def debug_logs(caplog):
+    caplog.set_level(logging.DEBUG)
+
+
+def test_dead_serve_live_desktop(dashboard, ready, monkeypatch):
+    import psutil
+
+    home, _, privacy = ready
+    dashboard(pid=712345)
+    dashboard("desktop-serve", pid=712346)
+
+    def lookup(pid):
+        if pid == 712345:
+            raise psutil.NoSuchProcess(pid)
+        assert pid == 712346
+        return SimpleNamespace(pid=pid)
+
+    monkeypatch.setattr(psutil, "Process", lookup)
+    assert privacy.check(home).failed["M6"]["installation"] == {"dashboard (running)"}
+
+
+@pytest.mark.parametrize("field,value", [
+    ("role", "desktop-serve"), ("protocolVersion", 2), ("protocolVersion", True),
+    ("port", True), ("port", None), ("host", ""), ("updatedAt", ""),
+    ("tokenFingerprint", ""), ("createTime", True),
+])
+def test_dead_dashboard_shape(dashboard, ready, monkeypatch, field, value):
+    import psutil
+
+    def dead(pid):
+        raise psutil.NoSuchProcess(pid)
+
+    home, _, privacy = ready
+    monkeypatch.setattr(psutil, "Process", dead)
+    path = dashboard()
+    assert not privacy.check(home).failed
+    data = json.loads(path.read_text())
+    data[field] = value
+    path.write_text(json.dumps(data))
+    assert privacy.check(home).failed["M6"]["installation"] == {"dashboard record or process"}
+
+
+@pytest.mark.parametrize("case", ["syntax", "directory", "dangling"])
+def test_invalid_dashboard_path(dashboard, ready, case):
+    home, _, privacy = ready
+    path = dashboard()
+    path.unlink()
+    if case == "syntax":
+        path.write_text("{")
+    elif case == "directory":
+        path.mkdir()
+    else:
+        path.symlink_to(path.with_name("missing"))
+    assert privacy.check(home).failed["M6"]["installation"] == {"dashboard record or process"}
+
+
+def test_dashboard_field_privacy(dashboard, ready, cloud, capsys, caplog):
+    home, provider, privacy = ready
+    fields = dict(pid=897654, host="host-marker.invalid", port=58391, home="/home-marker",
+                  tokenFingerprint="deadcafe9876abcd", createTime=1723456789.25,
+                  updatedAt="2025-04-03T12:34:56Z", profiles=["profile-marker"],
+                  startTime=87456321, bootEpoch="epoch-marker")
+    dashboard(**fields)
+    result = call(provider, caller_gsk=KEY)
+    assert result == {"ok": False, "error": {"code": PRIVATE, "retryable": False}}
+    assert provider.prefetch("note", session_id="conversation") == ""
+    assert provider.post_setup(home, {}) is None
+    with pytest.raises(privacy.Refused, match=f"^{PRIVATE}$") as error:
+        privacy.setup_operation(home)
+    captured = capsys.readouterr()
+    assert "dashboard (running)" in captured.out and not cloud.requests
+    observed = (captured.out + captured.err + repr(result) + str(error.value)
+                + repr(error.value.inspection.failed) + caplog.text
+                + repr([vars(record) for record in caplog.records]))
+    for marker in (*fields.values(), *fields["profiles"]):
+        assert str(marker) not in observed
+
+
+def test_dashboard_stale_advice(dashboard, ready, capsys):
+    home, provider, _ = ready
+    dashboard()
+    provider.post_setup(home, {})
+    output = capsys.readouterr().out
+    assert "dashboard (running)" in output
+    assert "If none is running" in output and "stop it cleanly" in output
+
+
+def test_missing_host_import(ready, monkeypatch):
+    home, _, privacy = ready
+    monkeypatch.delattr(profiles, "profiles_to_serve")
+    assert privacy.check(home).failed["M1"]["installation"] == {"installation reader"}
+
+
+@pytest.mark.parametrize("source", ["current", "gateway", "service"])
+def test_profile_found_first(ready, monkeypatch, capsys, source):
+    home, _, privacy = ready
+    target = home / "profiles" / "work"
+    (target / "plugins" / CONNECTOR).mkdir(parents=True)
+    if source == "gateway":
+        monkeypatch.setattr(privacy, "_gateway_homes", lambda: [target])
+    elif source == "service":
+        monkeypatch.setattr(privacy, "_services", lambda account: [target])
+    inspection = privacy.check(target if source == "current" else home)
+    inspection.refuse()
+    assert f"hermes --profile work plugins remove {CONNECTOR}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("listed", [False, True])
+def test_other_root_profile(ready, monkeypatch, capsys, listed):
+    home, _, privacy = ready
+    root = home.parent / "custom"
+    target = root / "profiles" / "work"
+    (target / "plugins" / CONNECTOR).mkdir(parents=True)
+    if listed:
+        monkeypatch.setattr(profiles, "profiles_to_serve", lambda *a, **kw: [("work", target)])
+    else:
+        monkeypatch.setattr(privacy, "_gateway_homes", lambda: [root])
+    privacy.check(home).refuse()
+    output = capsys.readouterr().out
+    label = "work" if listed else "gateway 1/work"
+    assert REMOVE + CONNECTOR + f" ({label})" in output
+    assert "--profile" not in output
+
+
+@pytest.mark.parametrize("name", ["Work", "a.b", "default"])
+def test_invalid_profile_command(ready, cloud, capsys, name):
+    home, provider, _ = ready
+    (home / "profiles" / name / "plugins" / CONNECTOR).mkdir(parents=True)
+    rule, _, output = plugin_refusal(home, provider, cloud, capsys)
+    assert CONNECTOR in rule and "Remove it with:" not in output
+
+
+def test_escape_control_characters(ready, cloud, capsys):
+    home, provider, _ = ready
+    name = "bad\r\a\x9b\u202ename"
+    (home / "plugins" / name).mkdir()
+    rule, _, output = plugin_refusal(home, provider, cloud, capsys)
+    assert r"plugins/bad\x0d\x07\x9b\u202ename" in rule
+    assert all(c not in output for c in "\r\a\x9b\u202e")
