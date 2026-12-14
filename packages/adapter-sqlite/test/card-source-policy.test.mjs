@@ -10,7 +10,7 @@ function reader(module, name) {
   const start = new RegExp(`^( *)(?:export )?(?:async )?(?:function )?${name}\\(`, "m").exec(text);
   assert.ok(start, `${module}.${name}`);
   const body = text.slice(start.index).split(new RegExp(`\\n${start[1]}\\}`), 1)[0];
-  assert.doesNotMatch(body, /forgottenSharerReceiptDenial|forgottenReceiptAddressDenial|forgottenSourceAliasDenial|forgotten-memory:|mcp-save:/);
+  assert.doesNotMatch(body, /forgottenSharerReceiptDenial|forgottenReceiptAddressDenial|forgottenSourceAliasDenial|forgottenMemoryAliasDenial|forgottenMemoryMarker|forgotten-memory:|mcp-save:/);
   return body.replace(/\s+/g, " ");
 }
 
@@ -30,7 +30,7 @@ test("card reads route both source kinds through the scoped forgotten-source pol
   assert.match(reader(visibility, "amendmentVisible"), /withheld\(sourceMessage, checks\)/);
   assert.match(reader(visibility, "withheld"), /compute\(source,/);
   assert.match(reader(visibility, "compute"), /if \(policy\.withholdsForgottenSource\(source\) \|\| \(row && policy\.withholdsForgottenSource\(/);
-  assert.match(reader("context-read", "evidence"), /cardEvidence\(/);
+  assert.match(reader("context-read", "evidence"), /await getCard\(tx, ref.scope, ref.id\).*visible\.has\(ref\) \? cardEvidence\(/);
   const evidence = reader("context-read", "cardEvidence");
   assert.match(evidence, /policy\.withholdsForgottenSource\(sourceMessage\)/);
   assert.match(evidence, /sentences\.some\(\(\{ source \}\) => policy\.withholdsForgottenSource\(source\)\)/);
@@ -47,7 +47,9 @@ test("card reads route both source kinds through the scoped forgotten-source pol
 test("receipt and lineage reads share the card denial policy", () => {
   assert.match(reader("suppressions", "hasReceiptDenial"), /return withholdsForgottenSource\(receipt\) \|\|/);
   assert.match(reader("suppressions", "withholdsReceipt"), /hasReceiptDenial\(receipt,/);
-  assert.match(reader("raw-read", "visibility"), /withholdsForgottenTextSource\(\{ \.\.\.row, messageId: row\.message\.id \}\)/);
+  const raw = reader("raw-read", "visibility");
+  assert.match(raw, /explicitSaveAlias\(row\) \? withholdsForgottenSource : withholdsForgottenTextSource/);
+  assert.match(raw, /withheld\(\{ \.\.\.row, messageId: row\.message\.id \}\)/);
   const check = reader("receipt-read-safety", "checkReceipt");
   assert.match(check, /policy\.withholdsReceipt\(receipt,/);
   assert.match(check, /facts\.withholdsReceipt\(address\)/);

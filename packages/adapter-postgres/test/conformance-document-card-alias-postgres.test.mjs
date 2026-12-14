@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import test from "node:test";
-import { DOCUMENT_CARD_ALIAS_CASES } from "@cairn-ink/conformance/document-card-alias";
+import { DOCUMENT_CARD_ALIAS_CASES, RAW_ALIAS_CASES } from "@cairn-ink/conformance/document-card-alias";
 import { capabilities } from "@cairn-ink/core";
 import * as pg from "../src/index.mjs";
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
@@ -42,6 +42,21 @@ test("Explicit save card sources", migrationDbTest, async t => {
           [owner, client]);
         if (rowCount !== 0) throw new Error("Original Raw remains");
       });
+    });
+  }
+  for (const { title, run } of RAW_ALIAS_CASES) {
+    await t.test(title, async () => {
+      const owners = [randomUUID(), randomUUID()];
+      for (const owner of owners) {
+        await pool.query("INSERT INTO users (id) VALUES ($1)", [owner]);
+        await pool.query("INSERT INTO core_owner_state (user_id, legacy_facts_ready) VALUES ($1, true)", [owner]);
+      }
+      // Hosted Raw is personal-only. A project denial on the control
+      // account must leave its personal copies readable on all five paths.
+      await pool.query(`INSERT INTO core_forgotten_sources
+        (user_id, client, session_id, message_id, core_namespace)
+        VALUES ($1, 'mcp', 'mcp-save:report', 'report', $2)`, [owners[1], JSON.stringify("project")]);
+      await run(storage, ...owners);
     });
   }
 });

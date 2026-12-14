@@ -64,7 +64,8 @@ function cardFence(db, readSet, { canonical, suppression, raw }) {
   const nonCardRevision = db.prepare(`SELECT COALESCE((SELECT revision FROM cairn_index_revisions WHERE owner_id = ?), 0)
     - COALESCE((SELECT SUM(generation) FROM cairn_document_card_generations WHERE owner_id = ?), 0) AS revision`)
     .get(readSet.owner, readSet.owner)?.revision;
-  return sha256(JSON.stringify([readSet.accessGenerations, canonical, suppression, raw, nonCardRevision,
+  // Reconcile pre-alias postings in place, even when no store epoch changed.
+  return sha256(JSON.stringify(["card-visibility-v2", readSet.accessGenerations, canonical, suppression, raw, nonCardRevision,
     namespaceCardGenerations(db, readSet)]));
 }
 

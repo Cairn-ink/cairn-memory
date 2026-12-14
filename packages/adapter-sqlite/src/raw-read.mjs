@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { compareUtf8, CoreError, tokenizeT1 } from "@cairn-ink/core";
+import { explicitSaveAlias } from "@cairn-ink/core/routing";
 import { maskedTextReader, resolveMaskedRows } from "./masked-read.mjs";
 import { rawFactPolicy } from "./raw-facts.mjs";
 import { decodeJson } from "./memory-rows.mjs";
@@ -84,8 +85,7 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
    * @returns {(row: RawRow) => false | true | MaskCheck} */
   function visibility(db, scope, { clients, window }) {
     if (controls && !controls.rawReadable(scope)) return () => false;
-    // A withdrawn receipt need not withdraw an independently retained Raw turn.
-    const { facts, withholdsForgottenTextSource } = scopedSuppression(db, scope, hashSession);
+    const { facts, withholdsForgottenTextSource, withholdsForgottenSource } = scopedSuppression(db, scope, hashSession);
     const readMasked = maskedTextReader(scope, facts);
     /** @type {Map<string, ReturnType<typeof rawFactPolicy> | null>} */
     const sessions = new Map();
@@ -104,7 +104,10 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
           : hasRawFence(db, scope, candidate.sessionKeyHash)) ? null : candidate;
         sessions.set(key, policy);
       }
-      if (policy === null || withholdsForgottenTextSource({ ...row, messageId: row.message.id })) return false;
+      // Both delivery and ref revalidation must veto explicit saves. Ordinary
+      // archives can survive a migrated sharer's receipt withdrawal.
+      const withheld = explicitSaveAlias(row) ? withholdsForgottenSource : withholdsForgottenTextSource;
+      if (policy === null || withheld({ ...row, messageId: row.message.id })) return false;
       const candidate = rawContentCandidate(policy, row.message, readMasked);
       return candidate && !migratedRaw?.blocksUuid(db, scope, row, row.message.id) ? candidate : false;
     };

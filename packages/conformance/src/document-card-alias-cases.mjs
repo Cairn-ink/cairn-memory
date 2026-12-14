@@ -134,3 +134,70 @@ export const DOCUMENT_CARD_ALIAS_CASES = [
   sentenceCase("desktop", "mobile", "erase"),
   sentenceCase("mcp", "desktop", "erase", true),
 ];
+
+// Capture refs before withdrawal so a delivery filter cannot mask a stale fence.
+export const RAW_ALIAS_CASES = [["mcp", "desktop"], ["desktop", "mcp"], ["mcp", "mobile"]]
+  .flatMap(([client, alias]) => ["forget", "erase"].map(action => ({
+    title: `Raw explicit save ${client} to ${alias}, ${action}`,
+    /** @param {Storage} storage @param {string} owner @param {string} other */
+    async run(storage, owner, other) {
+      const { raw: archive, uow, memories, fence } = storage;
+      check(archive && fence.readVisibleRaw, "Expected Raw delivery and fence");
+      const raw = archive;
+      const revalidate = fence.readVisibleRaw;
+      const service = contextReadTestService(storage);
+      const scope = { owner, namespace: null };
+      const at = { client, sessionId: "mcp-save:report", messageId: "report" };
+      const page = { cursor: null, limit: 10 };
+      const controls = [{ owner: other, namespace: null }];
+      // Hosted Raw is personal-only.
+      const scopes = storage.name === "postgres" ? controls : [...controls, { owner, namespace: "project" }];
+      const failures = /** @type {string[]} */ ([]);
+      for (const target of [scope, ...scopes]) {
+        for (const name of [client, alias]) {
+          const key = { scope: target, client: name, sessionId: at.sessionId, eventId: at.messageId, payloadDigest: "a".repeat(64) };
+          await uow.run(target.owner, { pauseLock: true }, tx => raw.archive(tx, key, [
+            { id: at.messageId, role: "user", content: body, occurredAtMs: 1200 },
+          ]));
+        }
+      }
+      /** @param {import("@cairn-ink/core/ports").Scope} target */
+      async function observe(target) {
+        const selection = { owner: target.owner, namespaces: [target.namespace] };
+        const exported = await service.listRawMessages(target, page);
+        return uow.run(target.owner, { readOnly: true }, async tx => ({
+          exported: exported.items,
+          listed: (await raw.listRaw(tx, selection, page)).items,
+          search: (await raw.raw(tx, selection, "alder", "search", { limit: 10 })).segments,
+          context: (await raw.raw(tx, selection, "alder", "context", { limit: 10 })).segments,
+          fence: await revalidate(tx, selection, refs ?? exported.items.map(row => row.ref), () => true),
+        }));
+      }
+      /** @type {import("@cairn-ink/core/ports").ItemRef[] | undefined} */
+      let refs;
+      /** @param {Awaited<ReturnType<typeof observe>>} reads @param {boolean} live */
+      function verify(reads, live) {
+        for (const [name, rows] of Object.entries(reads)) {
+          const clients = rows.map(row => row.client).sort();
+          if (JSON.stringify(clients) !== JSON.stringify(live ? [client, alias].sort() : [])) {
+            failures.push(`${name} expected ${live ? "live" : "withheld"}, saw ${clients}`);
+          }
+        }
+      }
+      const initial = await observe(scope);
+      verify(initial, true);
+      refs = initial.listed.map(row => row.ref);
+      const text = "specimen is alder";
+      const textHash = "sha256:" + (await coreDigest(text)).value;
+      const memory = await uow.run(owner, { pauseLock: true }, tx => memories.insert(tx, scope, {
+        text, textHash, kind: "fact", origin: "explicit", confidence: 1, source,
+        embedding: { model: "fixture", vector: Float32Array.from({ length: 1536 }, (_, i) => Number(i === 0)) },
+      }, [{ ...at, role: "user", occurredAtMs: 1200 }], 1200));
+      if (action === "erase") check(await uow.run(owner, { pauseLock: true }, tx => memories.erase(tx, scope, memory.id)), "erase");
+      else equal((await service.forget(scope, memory.id, source)).status, "forgotten", "forget");
+      verify(await observe(scope), false);
+      refs = undefined;
+      for (const target of scopes) verify(await observe(target), true);
+      check(!failures.length, failures.join(", "));
+    },
+  })));

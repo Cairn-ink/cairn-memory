@@ -82,10 +82,12 @@ function receiptEvidence(db, scope, id, project, policy, receiptReadSafety, curr
  * @param {UnitOfWork} uow @param {Port} port @param {SessionHasher} hashSession @param {ReceiptReadSafety} receiptReadSafety
  * @param {ContextReadStore["identity"]} identity @param {ReturnType<typeof import("./context-lexical.mjs").createContextLexical>} index
  * @param {string} storeKey @param {() => number} monotonicMs @param {ContextReadStore["raw"]} [raw]
- * @param {ContextReadStore["documentCardAmendmentSource"]} [documentCardAmendmentSource] @returns {ContextReadStore}
+ * @param {ContextReadStore["documentCardAmendmentSource"]} [documentCardAmendmentSource]
+ * @param {import("@cairn-ink/core/ports").DocumentCardStore<import("@cairn-ink/core/ports").StoredDocumentCardRecord>["get"]} [getCard]
+ * @returns {ContextReadStore}
  */
 export function createContextReadStore(uow, port, hashSession, receiptReadSafety, identity, index, storeKey, monotonicMs, raw,
-  documentCardAmendmentSource) {
+  documentCardAmendmentSource, getCard) {
   const cards = Boolean(documentCardAmendmentSource);
   return {
     maintenanceAvailable: true,
@@ -141,6 +143,15 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
       });
     },
     async evidence(tx, readSet, refs, intent) {
+      // Resolve lineage roots and masked sources through the stored reader
+      // in this transaction before projecting any card body.
+      const visible = new Set();
+      if (cards && getCard) {
+        for (const ref of refs) {
+          if (ref.type === "card" && ref.scope.owner === readSet.owner && readSet.namespaces.includes(ref.scope.namespace)
+              && await getCard(tx, ref.scope, ref.id)) visible.add(ref);
+        }
+      }
       return readMaskedProjection(maskedRead => port(tx, readSet.owner, {}, db => {
         /** @param {Scope} scope */
         const inScope = scope => scope.owner === readSet.owner && readSet.namespaces.includes(scope.namespace);
@@ -160,7 +171,7 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
         }
         return refs.map(ref => {
           const { scope, id, type } = ref;
-          if (type === "card") return cards && inScope(scope) ? cardEvidence(db, scope, id, intent, policyFor(scope)) : null;
+          if (type === "card") return visible.has(ref) ? cardEvidence(db, scope, id, intent, policyFor(scope)) : null;
           const entry = type === "memory" ? readEntry(db, scope, id) : undefined;
           if (!entry || (intent === "current" && entry.row.historical)) return null;
           const policy = policyFor(scope);

@@ -5,7 +5,7 @@ import { forgottenMemoryMarker, forgottenSharerReceiptDenial } from "../src/rece
 import { topicRegroupFixture } from "@cairn-ink/conformance/topics-regroup";
 import { regroupTopics } from "@cairn-ink/core";
 import test from "node:test";
-import { DOCUMENT_CARD_ALIAS_CASES } from "@cairn-ink/conformance/document-card-alias";
+import { DOCUMENT_CARD_ALIAS_CASES, RAW_ALIAS_CASES } from "@cairn-ink/conformance/document-card-alias";
 import { assemblyClock, fixtureCount, formatAssembly } from "@cairn-ink/conformance/context-assembly";
 import { createMemoryService } from "@cairn-ink/core/service";
 import { openSqliteAdapter } from "../src/adapter.mjs";
@@ -128,4 +128,17 @@ function olderStore(path, kind, client, storedVector) {
   } finally {
     db.close();
   }
+}
+
+for (const { title, run } of RAW_ALIAS_CASES) {
+  test(title, async t => {
+    const { path, remove } = scratch();
+    t.after(remove);
+    const storage = await openSqliteAdapter(path);
+    try {
+      await run(storage, "owner", "other");
+    } finally {
+      await storage.close();
+    }
+  });
 }

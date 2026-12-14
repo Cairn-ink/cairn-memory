@@ -110,7 +110,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
   const rawContext = flags.contextRawRead ? contextSources?.raw : undefined;
   const contextRead = flags.contextRead ? createContextReadStore(uow, port, hashSessionKey, receiptReadSafety, inspect.identity,
     createContextLexical(port, hashSessionKey, sessionHashKey, monotonicMs, loadCards), sessionHashKey, monotonicMs, rawContext,
-    loadCards && contextSources?.documentCardAmendmentSource) : undefined;
+    loadCards && contextSources?.documentCardAmendmentSource, documentCards?.get) : undefined;
   const vectorClock = () => performance.now();
   const vectorCache = flags.semanticRetrieval ? createVectorCache(uow, port, hashSessionKey, vectorClock) : undefined;
   const adapter = {

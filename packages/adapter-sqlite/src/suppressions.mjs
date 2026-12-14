@@ -7,7 +7,7 @@ import { rawFactPolicy } from "./raw-facts.mjs";
 import { allowsRawSession } from "./raw-lineage.mjs";
 import { denyForgottenTextSources } from "./raw-purge.mjs";
 import { readRawRow } from "./raw-rows.mjs";
-import { FORGOTTEN_RECEIPT_PREFIX, forgottenMemoryAliasDenial, forgottenReceiptAddressDenial, forgottenSharerReceiptDenial, forgottenSourceAliasDenial,
+import { FORGOTTEN_RECEIPT_PREFIX, forgottenMemoryAliasDenial, forgottenMemoryMarker, forgottenReceiptAddressDenial, forgottenSharerReceiptDenial, forgottenSourceAliasDenial,
   legacyReceiptAddressDenial, receiptAddressDenial, receiptIdentityDenial, receiptIdentityKey } from "./receipt-identity.mjs";
 import { copyReceipts, digestAliases, invalidInput, scopeKey, sha256 } from "./storage-values.mjs";
 
@@ -272,7 +272,8 @@ function repairSourceAddress(key) {
 // address denials from the scoped legacy hashes before scrubbing that evidence.
 /** @param {Connection} db */
 export function repairMigratedReceiptDenials(db) {
-  if (db.prepare(`SELECT json_extract(source_evidence, '$.forgottenReceiptRepair') AS repaired
+  if (db.prepare(`SELECT json_extract(source_evidence, '$.forgottenReceiptRepair') = 1
+    AND json_extract(source_evidence, '$.forgottenAliasRepair') = 1 AS repaired
     FROM cairn_migration WHERE singleton = 1`).get()?.repaired === 1) return [];
   const candidates = db.prepare(`SELECT r.owner_id, r.namespace_key, r.memory_id, r.ordinal, r.body, r.source_key,
         r.legacy_receipt_key, i.id
@@ -286,9 +287,15 @@ export function repairMigratedReceiptDenials(db) {
   const added = [];
   // Write all the address markers first so matching another role also withholds.
   for (const { row: { owner_id, namespace_key }, receipt } of candidates) {
-    if (!receipt || !denied.get(owner_id, namespace_key, legacyReceiptAddressDenial(receipt))) continue;
-    const marker = [owner_id, namespace_key, forgottenSharerReceiptDenial(receipt)];
-    if (insert.run(...marker).changes) added.push(marker);
+    if (!receipt) continue;
+    const exact = forgottenSharerReceiptDenial(receipt);
+    if (!denied.get(owner_id, namespace_key, exact) &&
+        !denied.get(owner_id, namespace_key, legacyReceiptAddressDenial(receipt))) continue;
+    for (const fingerprint of [exact, forgottenMemoryMarker(receipt)]) {
+      if (!fingerprint) continue;
+      const marker = [owner_id, namespace_key, fingerprint];
+      if (insert.run(...marker).changes) added.push(marker);
+    }
   }
   const scrub = attestedReceiptScrubber(db);
   const siblingAtAddress = db.prepare(`SELECT 1 FROM cairn_receipts
@@ -323,7 +330,8 @@ export function repairMigratedReceiptDenials(db) {
     // inspect row without generating a potentially unrelated address denial.
     scrub(keys, memory_id, ordinal, id, !receipt || !addressDenied);
   }
-  db.exec(`UPDATE cairn_migration SET source_evidence = json_set(source_evidence, '$.forgottenReceiptRepair', 1)
+  db.exec(`UPDATE cairn_migration SET source_evidence = json_set(source_evidence,
+    '$.forgottenReceiptRepair', 1, '$.forgottenAliasRepair', 1)
     WHERE singleton = 1`);
   return added;
 }
