@@ -10,12 +10,13 @@ const body = "The specimen is alder. Its case is sealed.";
 const source = { kind: /** @type {const} */ ("mcp"), client: null, sessionId: null };
 
 /** @param {string} client @param {string} cited @param {string} action */
-function sentenceCase(client, cited, action, topLevel = false) {
+function sentenceCase(client, cited, action, topLevel = false, legacy = "") {
   return {
-    title: `Alias ${topLevel ? "card" : "sentence"} ${client} to ${cited}, ${action}`,
+    title: legacy ? `Older erase with zero original Raw in scope, ${client}, ${legacy}` : `Alias ${topLevel ? "card" : "sentence"} ${client} to ${cited}, ${action}`,
     /** @param {Storage} storage @param {string} owner @param {(client: string, sessionId: string) => string} sessionKey
-     * @param {(id: string, contentHash: string, visible: boolean, failures: string[], reads: Map<string, unknown>) => Promise<void>} [extraReads] */
-    async run(storage, owner, sessionKey, extraReads) {
+     * @param {(id: string, contentHash: string, visible: boolean, failures: string[], reads: Map<string, unknown>) => Promise<void>} [extraReads]
+     * @param {(kind: string, client: string) => Promise<void>} [olderStore] */
+    async run(storage, owner, sessionKey, extraReads, olderStore) {
       const scope = { owner, namespace: null };
       const { raw, uow, memories, documentCards } = storage;
       check(raw && documentCards, "Expected Raw and card ports");
@@ -109,12 +110,24 @@ function sentenceCase(client, cited, action, topLevel = false) {
         if (action === "erase") check(await write(tx => memories.erase(tx, scope, memory.id)), "Erased memory");
         else equal((await service.forget(scope, memory.id, source)).status, "forgotten", "Forgot memory");
       }
+      if (legacy) {
+        check(olderStore, "Missing older store fixture");
+        await olderStore(legacy, client);
+        const unknown = legacy === "SQLite limitation, unknown client" || legacy === "other owner only";
+        await verify(storage.name !== "postgres" && unknown);
+        return;
+      }
       await verify(action === "live" || (client !== "mcp" && cited !== "mcp"));
     },
   };
 }
 
 export const DOCUMENT_CARD_ALIAS_CASES = [
+  ...["Raw elsewhere", "withdrawn receipt", "memory source", "withdrawn span", "capture claim", "lineage",
+    "migrated privacy", "consent", "rawControls", "session", "window", "card source", "amendment",
+    "SQLite limitation, unknown client", "other owner only"].map(kind =>
+    sentenceCase("custom-client", "mcp", "erase", false, kind)),
+  ...["claude-code", "codex", "cairn-local-mcp"].map(client => sentenceCase(client, "mcp", "erase", false, "built-in only")),
   ...[["mcp", "desktop"], ["desktop", "mcp"], ["mcp", "mobile"]].flatMap(([client, cited]) =>
     ["live", "forget", "erase", "text forget"].map(action => sentenceCase(client, cited, action))),
   sentenceCase("desktop", "mobile", "forget"),

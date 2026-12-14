@@ -328,6 +328,52 @@ export function repairMigratedReceiptDenials(db) {
   return added;
 }
 
+// These are receipt/capture IDs, not setup profile names or MCP handshake names.
+// Keep this SQLite compatibility list in sync with local capture and wire-tools.
+const localClients = ["claude-code", "codex", "cairn-local-mcp"];
+
+// Older stores only have exact digests. Recover client names across the owner's
+// namespaces, but test those digests only against the original scope. Keep keys
+// JSON-encoded through DISTINCT so embedded NULs survive the SQLite boundary.
+// Capture children and migrated maps have a matching claim or Raw parent.
+// Native session fences contain only a hash. Migrated UUID fences retain a client.
+const clientQueries = [
+  "SELECT DISTINCT client_key FROM cairn_raw_messages WHERE owner_id = ?",
+  "SELECT DISTINCT client_key FROM cairn_capture_claims WHERE owner_id = ?",
+  "SELECT DISTINCT client_key FROM cairn_raw_anchors WHERE owner_id = ?",
+  "SELECT DISTINCT client_key FROM cairn_migrated_raw_privacy WHERE owner_id = ? AND client_key <> ''",
+  "SELECT DISTINCT client_key FROM cairn_document_card_sources WHERE owner_id = ?",
+  "SELECT DISTINCT client_key FROM cairn_document_card_amendments WHERE owner_id = ?",
+  "SELECT DISTINCT source_key -> 0 AS client_key FROM cairn_receipts WHERE owner_id = ?",
+  "SELECT DISTINCT body -> '$.source.client' AS client_key FROM cairn_memories WHERE owner_id = ? AND deleted = 0",
+  `SELECT DISTINCT span.value -> 'client' AS client_key
+    FROM cairn_memories, json_each(body, '$.withdrawnRawSpans') span WHERE owner_id = ? AND deleted = 0`,
+  "SELECT DISTINCT body -> '$.session.client' AS client_key FROM cairn_suppression_facts WHERE owner_id = ?",
+  "SELECT DISTINCT body -> '$.client' AS client_key FROM cairn_suppression_facts WHERE owner_id = ?",
+];
+
+/** @param {Connection} db @param {string} owner */
+function olderStoreClients(db, owner) {
+  const clients = new Set(localClients);
+  /** @param {string} sql */
+  function collect(sql) {
+    for (const { client_key } of db.prepare(sql).all(owner)) {
+      const client = decodeJson(client_key);
+      if (typeof client === "string") clients.add(client);
+    }
+  }
+  for (const sql of clientQueries) collect(sql);
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'cairn_migration'").get()) {
+    for (const field of ["consent", "rawControls"]) {
+      collect(`SELECT DISTINCT entry.value -> 'client' AS client_key
+        FROM cairn_migration, json_each(source_evidence, '$.${field}') entry
+        WHERE singleton = 1 AND entry.value ->> 'owner_id' = ?`);
+    }
+  }
+  clients.delete("mcp"); // Already checked against the exact denial.
+  return [...clients];
+}
+
 /** @param {Connection} db @param {Scope} scope @param {SessionHasher} hashSession
  * @param {ReadonlySet<string>} [forgetFactIds]
  */
@@ -419,10 +465,7 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
     if (!alias) return false;
     if (legacy.has(alias)) return true;
     if (receipt.client !== "mcp") return false;
-    // Older stores have only exact digests. Recover possible original clients
-    // from this scope, without relying on the forgotten receipt still existing.
-    archivedClients ??= db.prepare(`SELECT DISTINCT client_key FROM cairn_raw_messages
-      WHERE owner_id = ? AND namespace_key = ?`).all(...scopeKey(scope)).map(row => String(decodeJson(row.client_key)));
+    archivedClients ??= olderStoreClients(db, scope.owner);
     return archivedClients.some(client => legacy.has(forgottenSharerReceiptDenial({ ...receipt, client })));
   }
   /** @type {string[] | undefined} */

@@ -35,7 +35,13 @@ test("Explicit save card sources", migrationDbTest, async t => {
       const owner = randomUUID();
       await pool.query("INSERT INTO users (id) VALUES ($1)", [owner]);
       await pool.query("INSERT INTO core_owner_state (user_id, legacy_facts_ready) VALUES ($1, true)", [owner]);
-      await run(storage, owner, hashSessionKey);
+      await run(storage, owner, hashSessionKey, undefined, async (_kind, client) => {
+        // Hosted erasure retains its own source evidence and needs no client enumeration.
+        await pool.query("DELETE FROM raw_messages WHERE user_id = $1 AND client = $2", [owner, client]);
+        const { rowCount } = await pool.query("SELECT 1 FROM raw_messages WHERE user_id = $1 AND client = $2",
+          [owner, client]);
+        if (rowCount !== 0) throw new Error("Original Raw remains");
+      });
     });
   }
 });
