@@ -1,3 +1,4 @@
+import { setTimeout } from "node:timers/promises";
 import { CoreError } from "@cairn-ink/core";
 import { visibleSqliteCardRows } from "./context-lexical.mjs";
 import { contextDeadline, contextEpochs, namespaceCardGenerations, namespaceEpochs } from "./context-read-state.mjs";
@@ -100,11 +101,17 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
     async prepareLexical(readSet, selection, options) {
       const stopped = contextDeadline(options, monotonicMs);
       if (options.background && stopped()) return { progressed: 0 };
-      return uow.run(readSet.owner, {}, async tx => {
+      const cardOnly = cards && selection.types.includes("card") && !selection.types.includes("memory");
+      let yieldWriter = false;
+      const result = await uow.run(readSet.owner, {}, async tx => {
+        // Start after BEGIN IMMEDIATE, before shared upkeep. Leave room for
+        // the last visibility page, checkpoint, commit and a writer retry.
+        const holdUntil = cardOnly ? monotonicMs() + 100 : Infinity;
+        const maintenanceStopped = cardOnly ? () => stopped() || monotonicMs() >= holdUntil : stopped;
         const { metrics, progressed } = await port(tx, readSet.owner, { write: true }, db => {
           const epochs = contextEpochs(db, readSet);
-          const result = index.reconcile(db, readSet, selection, epochs, stopped, options.background === true);
-          if (raw) reconcileRawInventory(db, readSet, epochs, storeKey, stopped);
+          const result = index.reconcile(db, readSet, selection, epochs, maintenanceStopped, options.background === true);
+          if (raw) reconcileRawInventory(db, readSet, epochs, storeKey, maintenanceStopped);
           return result;
         });
         if (!cards || !selection.types.includes("card")) {
@@ -118,8 +125,9 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
         const deadlineAtMs = options.background ? deadline
           : bounded ? deadline - remaining + Math.min(250, remaining / 5)
           : deadline - Math.min(250, remaining / 2);
-        const cardStopped = contextDeadline({ ...options, deadlineAtMs }, monotonicMs);
+        const cardStopped = contextDeadline({ ...options, deadlineAtMs: Math.min(deadlineAtMs, holdUntil) }, monotonicMs);
         const card = await index.reconcileCards(tx, readSet, selection, cardStopped, bounded);
+        yieldWriter = cardOnly && (card.pending === true || monotonicMs() >= holdUntil);
         const cardMetrics = card.metrics;
         return {
           canonicalRows: metrics.canonicalRows + cardMetrics.canonicalRows,
@@ -131,6 +139,10 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
           ...(options.background && { progressed: Number(progressed || card.progressed) }),
         };
       });
+      // A waiting process retries every 25 ms. Yield outside the transaction
+      // so back-to-back searches cannot reacquire the writer on every retry.
+      if (yieldWriter) await setTimeout(35);
+      return result;
     },
     observeIndex: index.observeIndex,
     lexical: index.lexical,

@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { contextReadTestService } from "@cairn-ink/conformance/context-read";
 import { openSqliteAdapter } from "../src/adapter.mjs";
 import { contextEpochs, namespaceCardGenerations } from "../src/context-read-state.mjs";
+import { forgottenMemoryMarker } from "../src/receipt-identity.mjs";
 import { editFixture } from "./legacy/fixtures.mjs";
 import { scratch, sha256 } from "./storage-fixtures.mjs";
 
@@ -37,9 +41,9 @@ async function fixture(t) {
       embedding: { model: "fixture", vector: Float32Array.from({ length: 1536 }, (_, i) => Number(i === 0)) },
     }, [{ ...at, role: "user", occurredAtMs: 1200 }], 1200));
   }
-  async function card(id, text, at) {
-    const result = await write(tx => storage.documentCards.put(tx, scope, {
-      id, scope, title: "Field notes", body: text, contentHash: "sha256:" + sha256(text), date: null,
+  async function card(id, text, at, target = scope) {
+    const result = await write(tx => storage.documentCards.put(tx, target, {
+      id, scope: target, title: "Field notes", body: text, contentHash: "sha256:" + sha256(text), date: null,
       origin: "manual", sourceMemories: [], stale: [], sourceMessage: null,
       sentences: at ? [{ start: 0, end: text.length, source: at }] : [],
     }));
@@ -52,11 +56,11 @@ async function fixture(t) {
     if (action === "erase") assert.ok(await write(tx => storage.memories.erase(tx, scope, id)));
     else assert.equal((await service.forget(scope, id, source)).status, "forgotten");
   }
-  async function reopen() {
+  async function reopen(oldFence = true) {
     await storage.close();
     // Give the live postings the unversioned fence the old reader would
     // have published after withdrawal, including the post-write epochs.
-    editFixture(path, db => {
+    if (oldFence) editFixture(path, db => {
       const { canonical, suppression, raw } = contextEpochs(db, set);
       const { revision } = db.prepare(`SELECT COALESCE((SELECT revision FROM cairn_index_revisions WHERE owner_id = ?), 0)
         - COALESCE((SELECT SUM(generation) FROM cairn_document_card_generations WHERE owner_id = ?), 0) AS revision`)
@@ -69,7 +73,7 @@ async function fixture(t) {
     storage = await open();
     return contextReadTestService(storage);
   }
-  return { storage, read, write, service, memory, archive, card, withdraw, reopen, path };
+  return { get storage() { return storage; }, read, write, service, memory, archive, card, withdraw, reopen, path };
 }
 
 for (const action of ["forget", "erase"]) {
@@ -112,4 +116,123 @@ test("both read span ports withhold aliases while later forget still selects the
   assert.deepEqual(await counts(), [0, 0]);
   assert.equal((await f.write(tx => spans.resolveSpans(tx, scope, id))).length, 1);
   assert.equal((await f.service.forget(scope, id, source)).status, "forgotten");
+});
+
+for (const action of ["forget", "erase"]) {
+  test(`a recovered client in another namespace invalidates a warm publication after ${action}`, async t => {
+    const f = await fixture(t);
+    await f.card("old", body, alias);
+    await f.withdraw(action);
+    assert.equal((await f.write(tx => f.storage.raw.deleteConversation(tx, scope, original))).rawDeleted, 1);
+    // Simulate a store with only the exact denial and no surviving desktop name.
+    editFixture(f.path, db => assert.equal(db.prepare("DELETE FROM cairn_legacy_denials WHERE fingerprint = ?")
+      .run(forgottenMemoryMarker(original)).changes, 1));
+    const api = await f.reopen(false);
+    const warm = await api.findCandidates(set, query);
+    assert.equal(warm.items.length, 1);
+    assert.equal(warm.coverage.byType.card.indexed, 1);
+    const terms = () => editFixture(f.path, db =>
+      db.prepare("SELECT COUNT(*) AS n FROM cairn_context_terms WHERE id = 'old'").get().n);
+    assert.ok(terms() > 0);
+    await f.card("other", "Independent field note", { ...original, sessionId: "different" },
+      { owner: scope.owner, namespace: "other" });
+    for (const reopen of [false, true]) {
+      const service = reopen ? await f.reopen(false) : api;
+      const found = await service.findCandidates(set, query);
+      assert.deepEqual(found.items, []);
+      assert.equal(found.coverage.byType.card.eligible, 0);
+      assert.equal(found.coverage.byType.card.indexed, 0);
+      assert.equal(terms(), 0);
+    }
+  });
+}
+
+function addBoundCards(path) {
+  editFixture(path, db => {
+    const text = "Independent spruce report.";
+    db.exec("BEGIN");
+    const card = db.prepare(`INSERT INTO cairn_document_cards VALUES
+      ('owner', 'null', ?, 'manual', 'Field notes', ?, ?, NULL, 1, 1, 1, 1, '[]', 'active', NULL)`);
+    const raw = db.prepare("INSERT INTO cairn_raw_messages VALUES ('owner', 'null', ?, ?, ?, 'user', ?, 1200)");
+    const bind = db.prepare("INSERT INTO cairn_document_card_sources VALUES ('owner', 'null', ?, 1, ?, ?, ?, 0, ?)");
+    for (let i = 1; i < 4000; i++) {
+      const id = "z" + i;
+      const keys = ["mcp", "mcp-save:" + id, id].map(value => JSON.stringify(value));
+      card.run(id, text, "sha256:" + sha256(text));
+      raw.run(...keys, JSON.stringify(text));
+      bind.run(id, ...keys, text.length);
+    }
+    db.exec("COMMIT");
+  });
+}
+
+// Open before contention. A second adapter in this process shares the file reservation.
+async function competingWriter(t, path) {
+  const adapter = new URL("../src/adapter.mjs", import.meta.url);
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { once } from "node:events";
+    import { openSqliteAdapter } from "${adapter.href}";
+    const storage = await openSqliteAdapter(process.argv[1]);
+    const start = once(process, "message");
+    process.send("ready");
+    await start;
+    const before = performance.now();
+    let status = "ok";
+    try { await storage.uow.run("owner", { pauseLock: true }, () => {}); }
+    catch (error) { status = error.code; }
+    await storage.close();
+    process.send({ status, elapsed: performance.now() - before });
+    process.disconnect();
+  `, path], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  t.after(() => { if (child.connected) child.disconnect(); });
+  const exit = once(child, "exit");
+  const message = () => Promise.race([once(child, "message"), exit]);
+  assert.equal((await message())[0], "ready");
+  return { start: () => child.send("go"), result: message(), exit };
+}
+
+test("a 4000-card upgrade yields the writer and withholds stale counts until publication", async t => {
+  const f = await fixture(t);
+  await f.card("old", body, alias);
+  addBoundCards(f.path);
+  async function publish(service, expected) {
+    for (let call = 1; call <= 200; call++) {
+      const found = await service.findCandidates(set, query);
+      const { eligible, indexed } = found.coverage.byType.card;
+      assert.equal(eligible, indexed);
+      if (indexed !== null) {
+        assert.equal(indexed, expected);
+        assert.deepEqual(found.items.map(item => item.ref.id), expected === 4000 ? ["old"] : []);
+        return call;
+      }
+      assert.deepEqual(found.items, []);
+    }
+    assert.fail("card reconciliation did not finish");
+  }
+  await publish(f.service, 4000);
+  await f.withdraw("erase");
+  const service = await f.reopen();
+  const writer = await competingWriter(t, f.path);
+  const holds = [];
+  const exec = DatabaseSync.prototype.exec;
+  let start;
+  const mock = t.mock.method(DatabaseSync.prototype, "exec", function (sql) {
+    const result = exec.call(this, sql);
+    if (sql === "BEGIN IMMEDIATE") {
+      start = performance.now();
+      if (!holds.length) writer.start();
+    } else if (sql === "COMMIT" && start !== undefined) {
+      holds.push(performance.now() - start);
+      start = undefined;
+    }
+    return result;
+  });
+  const calls = await publish(service, 3999);
+  mock.mock.restore();
+  const [contender] = await writer.result;
+  assert.equal((await writer.exit)[0], 0);
+  t.diagnostic(JSON.stringify({ calls, holds, contender }));
+  assert.ok(holds.length > 1 && Math.max(...holds) < 225, "reserve one writer retry before 250 ms");
+  assert.equal(contender.status, "ok");
+  editFixture(f.path, db => assert.equal(db.prepare("SELECT 1 FROM cairn_context_terms WHERE id = 'old'").get(), undefined));
 });

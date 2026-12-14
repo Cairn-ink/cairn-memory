@@ -6,7 +6,7 @@ import { hasOwnerMaskedFacts } from "./masked-read.mjs";
 import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS } from "./memory-rows.mjs";
 import { exactScope } from "./placement-visibility.mjs";
 import { scopeKey, sha256 } from "./storage-values.mjs";
-import { scopedSuppression } from "./suppressions.mjs";
+import { recoveredClientFence, scopedSuppression } from "./suppressions.mjs";
 
 /** @import { ContextIndexObservation, ContextReadRef, ContextReadSelection, ContextReadSet, ContextReadStore,
  * ItemRef, Scope, Tx } from "@cairn-ink/core/ports" */
@@ -66,7 +66,7 @@ function cardFence(db, readSet, { canonical, suppression, raw }) {
     .get(readSet.owner, readSet.owner)?.revision;
   // Reconcile pre-alias postings in place, even when no store epoch changed.
   return sha256(JSON.stringify(["card-visibility-v2", readSet.accessGenerations, canonical, suppression, raw, nonCardRevision,
-    namespaceCardGenerations(db, readSet)]));
+    namespaceCardGenerations(db, readSet), ...recoveredClientFence(db, readSet.owner)]));
 }
 
 /** @param {Connection} db @param {string} key */
@@ -438,7 +438,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
     const postingsChanged = budget !== undefined && budget.remaining < CARD_POSTING_BUDGET;
     const progressed = state.phase !== phase || state.last_id !== lastId || state.published === 1 ||
       metrics.removed > 0 || postingsChanged;
-    return { metrics, progressed };
+    return { metrics, progressed, pending: state.published === 0 };
   }
 
   /** @type {ContextReadStore["observeIndex"]} */
