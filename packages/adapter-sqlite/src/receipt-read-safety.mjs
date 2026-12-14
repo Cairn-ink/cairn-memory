@@ -156,6 +156,20 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
       typeof visible === "boolean" ? deliver(visible) : visible.then(deliver));
   }
 
+  /** @param {Connection} db @param {Scope} scope @param {Policy} policy
+   * @param {DocumentCardSourceMessage} source @param {MaskRead} maskedRead */
+  receiptReadSafety.cardEvidenceSourceVisible = (db, scope, policy, source, maskedRead) => {
+    const session = migratedRaw?.storageSession(db, scope, source) ?? source;
+    if (policy.withholdsForgottenSource(source) || (session !== source &&
+        policy.withholdsForgottenSource({ ...session, messageId: source.messageId }))) return false;
+    const row = readRawRow(db, scope, session, source.messageId) ??
+      (session === source ? undefined : readRawRow(db, scope, source, source.messageId));
+    const address = { ...source, role: row?.message.role ?? /** @type {const} */ ("user"),
+      occurredAtMs: row?.message.occurredAtMs ?? null };
+    return receiptReadSafety(db, scope, policy, address, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, maskedRead);
+  };
+
   /** @param {Connection} db @param {Scope} scope @param {Policy} policy @param {Receipt} address
    * @param {CardRootWithhold} rootWithheld
    * @template {ReceiptMaskRead | undefined} [M=undefined] @param {M} maskedRead @param {RegroupReceiptTextChecks} [regroupText] */

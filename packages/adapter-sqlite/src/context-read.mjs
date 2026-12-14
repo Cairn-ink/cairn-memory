@@ -28,14 +28,17 @@ import { scopedSuppression } from "./suppressions.mjs";
 const RECEIPT_LIMIT = 16;
 
 /** @param {Connection} db @param {Scope} scope @param {string} id @param {ContextReadIntent} intent
- * @param {ReturnType<typeof scopedSuppression>} policy @returns {ContextEvidenceRow | null}
+ * @param {Policy} policy @param {ReceiptReadSafety} receiptReadSafety
+ * @param {import("./masked-read.mjs").MaskRead} maskedRead @returns {ContextEvidenceRow | null}
  */
-function cardEvidence(db, scope, id, intent, policy) {
+function cardEvidence(db, scope, id, intent, policy, receiptReadSafety, maskedRead) {
   const row = readCardRow(db, scope, id);
   if (row?.state !== "active") return null;
   const { sourceMessage, sentences, sourceMemories } = decodeCard(db, scope, row);
-  if ((sourceMessage && policy.withholdsForgottenSource(sourceMessage)) ||
-      sentences.some(({ source }) => policy.withholdsForgottenSource(source))) return null;
+  // Check source lineage here. Core evaluates linked memory identities at fetch time.
+  /** @param {import("@cairn-ink/core/ports").DocumentCardSourceMessage} source */
+  const visible = source => receiptReadSafety.cardEvidenceSourceVisible(db, scope, policy, source, maskedRead);
+  if ((sourceMessage && !visible(sourceMessage)) || sentences.some(({ source }) => !visible(source))) return null;
   const triggerMemoryRefs = sourceMemories.flatMap(({ id, revision }) => {
     const entry = readEntry(db, scope, id);
     return entry && (intent === "history" || !entry.row.historical) && !policy.hides(entry)
@@ -83,11 +86,10 @@ function receiptEvidence(db, scope, id, project, policy, receiptReadSafety, curr
  * @param {ContextReadStore["identity"]} identity @param {ReturnType<typeof import("./context-lexical.mjs").createContextLexical>} index
  * @param {string} storeKey @param {() => number} monotonicMs @param {ContextReadStore["raw"]} [raw]
  * @param {ContextReadStore["documentCardAmendmentSource"]} [documentCardAmendmentSource]
- * @param {import("@cairn-ink/core/ports").DocumentCardStore<import("@cairn-ink/core/ports").StoredDocumentCardRecord>["get"]} [getCard]
  * @returns {ContextReadStore}
  */
 export function createContextReadStore(uow, port, hashSession, receiptReadSafety, identity, index, storeKey, monotonicMs, raw,
-  documentCardAmendmentSource, getCard) {
+  documentCardAmendmentSource) {
   const cards = Boolean(documentCardAmendmentSource);
   return {
     maintenanceAvailable: true,
@@ -143,15 +145,6 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
       });
     },
     async evidence(tx, readSet, refs, intent) {
-      // Resolve lineage roots and masked sources through the stored reader
-      // in this transaction before projecting any card body.
-      const visible = new Set();
-      if (cards && getCard) {
-        for (const ref of refs) {
-          if (ref.type === "card" && ref.scope.owner === readSet.owner && readSet.namespaces.includes(ref.scope.namespace)
-              && await getCard(tx, ref.scope, ref.id)) visible.add(ref);
-        }
-      }
       return readMaskedProjection(maskedRead => port(tx, readSet.owner, {}, db => {
         /** @param {Scope} scope */
         const inScope = scope => scope.owner === readSet.owner && readSet.namespaces.includes(scope.namespace);
@@ -171,7 +164,8 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
         }
         return refs.map(ref => {
           const { scope, id, type } = ref;
-          if (type === "card") return visible.has(ref) ? cardEvidence(db, scope, id, intent, policyFor(scope)) : null;
+          if (type === "card") return cards && inScope(scope)
+            ? cardEvidence(db, scope, id, intent, policyFor(scope), receiptReadSafety, maskedRead) : null;
           const entry = type === "memory" ? readEntry(db, scope, id) : undefined;
           if (!entry || (intent === "current" && entry.row.historical)) return null;
           const policy = policyFor(scope);
