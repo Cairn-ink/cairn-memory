@@ -1,6 +1,7 @@
 """Use a recording bridge double. No installed Cairn executable is needed."""
 import importlib
 import json
+import logging
 from pathlib import Path
 import shutil
 import subprocess
@@ -307,3 +308,34 @@ def test_local_platform_before_send(initialized, monkeypatch, after_start):
     assert tool(provider, caller_gsk=KEY) == {"ok": False, "error": {"code": "cairn_agent_not_private", "retryable": False}}
     assert calls == (["started"] if after_start else [])
     assert provider._process is None
+
+
+@pytest.fixture(autouse=True)
+def debug_logs(caplog):
+    caplog.set_level(logging.DEBUG)
+
+
+def test_live_dashboard_blocks_bridge(initialized, monkeypatch, capsys, caplog):
+    import psutil
+    from types import SimpleNamespace
+    from hermes_cli import version_info
+    from gateway import host_rendezvous as hr
+
+    home, provider, calls, _ = initialized
+    monkeypatch.setattr(version_info, "get_version_info", lambda: SimpleNamespace(base_version="1.0.0"))
+    monkeypatch.setattr(psutil, "Process", lambda pid: object())
+    record = hr.HostRecord(
+        role="serve", pid=876321, create_time=1734590123.5, host="local-marker.invalid",
+        port=53179, protocol_version=1, token_fingerprint="abcd5678abcd5678",
+        profiles=("profile-marker",), updated_at="2025-07-08T01:23:45Z", home="/local-marker",
+    )
+    hr.record_path(record.role).write_text(json.dumps(record.to_json()))
+    denied(initialized)
+    assert provider.post_setup(home, {}) is None
+    assert calls == []
+    captured = capsys.readouterr()
+    assert "dashboard (running)" in captured.out
+    observed = captured.out + captured.err + caplog.text + repr([vars(r) for r in caplog.records])
+    for marker in (record.pid, record.create_time, record.host, record.port, record.token_fingerprint,
+                   *record.profiles, record.updated_at, record.home):
+        assert str(marker) not in observed

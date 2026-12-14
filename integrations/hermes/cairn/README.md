@@ -126,7 +126,8 @@ Hermes installs some platform plugins in every profile by default. In
 Hermes 1.0.0 these are `hermes-mobile-app-connector`, `qqbot` and `weixin`;
 the list follows Hermes's plugin catalog and can change. They count as
 platforms even if you never set them up or paired a phone, so setup refuses
-and prints up to five removal commands. For a named profile, use
+and prints up to five removal commands. For a named profile under the
+default root with a valid Hermes profile name, use
 `hermes --profile <profile> plugins remove <name>`. Run a plain
 `hermes plugins remove <name>` in the indicated home or, if none is
 listed, the default home. Then run setup again. Hermes does not reinstall
@@ -162,12 +163,21 @@ Run setup again and start a new local session.
 - Cairn uses a running gateway's initial `HERMES_HOME` to find its home.
   If the gateway runs inside a container or uses `-p` to serve another
   profile, that value may not identify the home it serves. Cairn cannot
-  inspect that home through the process alone.
+  inspect that home through the process alone. A gateway started with
+  `HERMES_HOME` set to a named profile under a custom root can serve every
+  profile under that root. The initial value alone does not tell Cairn
+  to check the root or the profile's siblings.
 - Cairn cannot see a dashboard through its record if Hermes writes no
-  record or writes it in a different state folder. The folder depends
+  record or writes it in a different state folder. If a second dashboard
+  or `hermes serve` starts listening while another still holds the record
+  lock, it writes no record of its own. The same applies to a second
+  Desktop backend under Desktop's separate lock. Once the first exits
+  and removes its record, Cairn cannot see the second through that record.
+  The state folder depends
   on the OS account, `HERMES_GATEWAY_LOCK_DIR`, `XDG_STATE_HOME` and
   `HOME`, independently of `HERMES_HOME`. **Do not expose the dashboard.**
   A separately started API process can also go undetected.
+- Kanban tasks submitted while a dashboard was running stay queued and can still run with Cairn after you stop it. On a shared computer, do not run the dashboard while you use Cairn, and review pending kanban tasks after stopping one.
 - An isolated plugin process cannot see registrations made only inside
   another process.
 - A web page, file or other content the model reads in your session can

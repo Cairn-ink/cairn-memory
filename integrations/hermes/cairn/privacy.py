@@ -226,12 +226,17 @@ def _homes(current):
                 if not stat.S_ISDIR(mode) or not mode & 0o444 or not mode & 0o111:
                     raise ValueError
             resolved = path.resolve()
+            if profile is not None:
+                under_default = path == resolved and resolved.parent == default_profiles and resolved.name == profile
+                profile = (profile, under_default)
             existing = homes.get(resolved)
             if existing is None or (profile and existing[0] != "default" and existing[1] is None):
                 homes[resolved] = (label, profile)
 
     with _discover("default home reader"):
-        add(get_default_hermes_root(), "default")
+        root = get_default_hermes_root()
+        default_profiles = root.resolve() / "profiles"
+        add(root, "default")
     add(current, "current")
     with _discover("native home reader"):
         native = account_default_hermes_home()
@@ -308,7 +313,10 @@ ACTIONS = {
     "M4": "Remove other plugins and project discovery or repair the Cairn manifest",
     "M5": "Remove pairing approvals or repair pairing files",
     "M6": ("Disable other access, stop hermes dashboard or hermes serve, quit Hermes Desktop "
-           "and remove routes, public URLs and subscriptions"),
+           "and remove routes, public URLs and subscriptions. If none is running and Cairn still "
+           "reports a dashboard, a stale record may remain. On a private computer, start "
+           "hermes dashboard and stop it cleanly, or reopen and quit Desktop for its separate "
+           "record. This can clear the old record if the new backend publishes successfully"),
     "M7": "Stop the gateway and remove stale entries from gateway_state.json or remove unknown platforms",
 }
 
@@ -319,20 +327,22 @@ def _printable(value):
 
 
 def _plugin_removal_help(failures, profiles):
+    from hermes_constants import PROFILE_ID_RE
+
     safe = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
     folders = []
     connector = False
     for label, settings in failures.items():
-        profile = profiles.get(label)
+        profile, under_default = profiles.get(label, (None, False))
+        valid = profile is None or (profile != "default" and PROFILE_ID_RE.fullmatch(profile))
         for setting in settings:
             if not setting.startswith("plugins/"):
                 continue
             name = setting.removeprefix("plugins/")
             connector |= name == "hermes-mobile-app-connector"
-            if safe.fullmatch(name) and (profile is None or safe.fullmatch(profile)):
-                folders.append((name, label))
-    for name, label in sorted(folders)[:5]:
-        profile = profiles.get(label)
+            if safe.fullmatch(name) and valid:
+                folders.append((name, label, profile if under_default else None))
+    for name, label, profile in sorted(folders)[:5]:
         flag = f" --profile {profile}" if profile else ""
         suffix = "" if profile or label == "default" else f" ({_printable(label)})"
         print(f"  Remove it with: hermes{flag} plugins remove {name}{suffix}")
@@ -581,9 +591,9 @@ def check(home):
         if directory is not None:
             managed.inspect("M3", ".env", lambda: managed.environment(_dotenv(directory / ".env")))
         homes = _homes(Path(home))
-        for path, (label, profile_name) in homes.items():
-            if profile_name is not None:
-                result.profiles[label] = profile_name
+        for path, (label, profile_info) in homes.items():
+            if profile_info is not None:
+                result.profiles[label] = profile_info
             _Profile(result, label).read(path)
         if "M1" in result.failed:
             return result
@@ -601,7 +611,7 @@ def check(home):
     except _DiscoveryError as error:
         result.fail("M1", "installation", str(error))
     except (Exception, SystemExit):
-        result.fail("M1", "installation", "config backend reader")
+        result.fail("M1", "installation", "installation reader")
     return result
 
 
