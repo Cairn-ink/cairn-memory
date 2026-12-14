@@ -1025,6 +1025,7 @@
     "packages/core/src/privacy/text.mjs": [
       "packages/core/src/errors.mjs",
       "packages/core/src/privacy/legacy-passages.mjs",
+      "packages/core/src/privacy/mask-spelling-memo.mjs",
       "packages/core/src/privacy/redact.mjs"
     ],
     "packages/core/src/privacy/withholds.mjs": [
@@ -1380,7 +1381,7 @@
     "packages/adapter-sqlite/src/legacy/refusal.mjs": "0f57f17691041d238c34dd94f8928274ede60a14eb92696be48b5d5b66cb4f23",
     "packages/adapter-sqlite/src/legacy/schema.mjs": "38476e7ae5a41992f46c31d21fe3fe28742d1697842415ed29ba64f09c7023b9",
     "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs": "36f481fe10d1522d1fa1067c059d3f19909d398f516779e17ca7a7d797162c9e",
-    "packages/adapter-sqlite/src/masked-read.mjs": "94629863ee768e8c9adc4526c9ebb119879bf01d491e32faffc76b34a6f3f7f4",
+    "packages/adapter-sqlite/src/masked-read.mjs": "0d02f32d5671be049f5b670646d6731fd09a008c06b10fa2f6c6e16fef8a0ba3",
     "packages/adapter-sqlite/src/memory-rows.mjs": "864ae973d77183575fc0123fbfd62d857e57a247eeb23bbcdaaf87e6e70bfa9e",
     "packages/adapter-sqlite/src/migrate/capture-controls.mjs": "b25f42e3044ef9a94dbea9b833340cf095e46d90fd4fdd60d3e94ffce2856e98",
     "packages/adapter-sqlite/src/migrate/guard.mjs": "144bfa268d0ec7d12da332bfd2a75fc5369f0f6d852755c4e31f1ceaafc7e597",
@@ -1434,12 +1435,12 @@
     "packages/core/src/privacy/forget-steps.mjs": "404cb33d80def660424d7ae312f548eca76ebefd6cb73eeb14ab75a40776db3f",
     "packages/core/src/privacy/legacy-passages.mjs": "7a069688017bd673b14c7ad2f0a8b27f905f6a7e506edc9d2775ea6fd5dddfee",
     "packages/core/src/privacy/mask-evidence.mjs": "f7db4ac842772a8be61340f0fbf2cdf8b86f0a63146105191e1f6a3914b854dc",
-    "packages/core/src/privacy/mask-spelling-memo.mjs": "e54e1da32b74b5f6ea315cdbfa40927116e6aec2ec9071a7bf111ddc25bc74b8",
+    "packages/core/src/privacy/mask-spelling-memo.mjs": "d96632a9ff213456aeaebaec55e2cd331e221c80dc2c8ce90f539a4cf01e6a97",
     "packages/core/src/privacy/pause.mjs": "02b0f7615a67fda1f80ef499c490726f61ef050d3854c390526a71dcb6b3c830",
     "packages/core/src/privacy/redact.mjs": "1ebafe57deac72cd917a67f5d5ad6d93ee06bebf76058a991e71bd884674519f",
     "packages/core/src/privacy/streaming-sha256.mjs": "3541963fb152b146e54d1f1da25fc6503e77ad2367e58fc69b76fc014f89bd75",
-    "packages/core/src/privacy/text.mjs": "e140ef41ddc8b322ba44034e1305d136e382367be7acc260588f3e46fecb2d95",
-    "packages/core/src/privacy/withholds.mjs": "e6052452c1b007038eabbd21fadf285a320ce24473ce09c146b6b57f538affed",
+    "packages/core/src/privacy/text.mjs": "79818854cee6beaf7d46cd7cf3d8e7efdd5c5008856d0079d3b00b650f679faf",
+    "packages/core/src/privacy/withholds.mjs": "9d69744e1178efa1b867e77fb7c946739c848e8ee9787b55e074137a3da0df41",
     "packages/core/src/rationale/decision-context.mjs": "99986127071d34d83d39f460eab2115aeeb11193e91cf344a27577ddb7b29c99",
     "packages/core/src/rationale/generated/prompt.mjs": "ae19a5cb10f294cc8aba3b3bd097880010227393c678126294dd6bb06be604da",
     "packages/core/src/rationale/index.mjs": "8e27987309a54d16bcc56d58d576757ab3b9c29299442432d5215e12c8d618fe",

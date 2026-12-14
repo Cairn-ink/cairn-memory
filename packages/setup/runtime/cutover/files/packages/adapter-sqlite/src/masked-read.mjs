@@ -5,7 +5,7 @@ import { ownerKey, sha256 } from "./storage-values.mjs";
 /** @import { Scope, TopicRegroupSnapshot, Tx } from "@cairn-ink/core/ports" */
 /** @import { RegroupMaskPreparation } from "../../core/src/topics/regroup.d.mts" */
 /** @import { MaskedReadOutcome } from "@cairn-ink/core/routing" */
-/** @typedef {() => Promise<MaskedReadOutcome>} MaskCheck */
+/** @typedef {(maskRead?: object) => Promise<MaskedReadOutcome>} MaskCheck */
 /** @typedef {(scope: Scope, facts: readonly StoredFact[], content: string, allPassageOrigins?: boolean, evidence?: readonly unknown[]) => boolean} MaskRead */
 
 // Leave room for multiple facts and sources per topic while bounding owner retention.
@@ -192,16 +192,24 @@ export function maskedTextReader(scope, facts, allPassageOrigins = false) {
   if (!facts.some(({ fact }) => fact.kind === "text" && hasMaskEvidence(fact))) return;
   const textFacts = facts.flatMap(({ fact, factId, incarnation }) =>
     fact.kind === "text" ? [{ ...fact, factId, incarnation }] : []);
-  /** @type {ReturnType<typeof readTimeMaskedTextWithholding> | undefined} */
-  let reader;
+  // A prepared comparison itself closes over the results. A shared source
+  // check must not keep a completed card's comparison alive.
+  const standalone = {};
+  /** @type {WeakMap<object, ReturnType<typeof readTimeMaskedTextWithholding>>} */
+  const readers = new WeakMap();
   /** @type {ReturnType<typeof readTimeMaskedPassageWithholding> | undefined} */
   let keylessPassage;
 
-  /** @param {string} content @returns {Promise<MaskedReadOutcome>} */
-  return async content => {
+  /** @param {string} content @param {object} [maskRead] @returns {Promise<MaskedReadOutcome>} */
+  return async (content, maskRead = standalone) => {
     try {
-      const text = await (reader ??= readTimeMaskedTextWithholding(scope, textFacts, keyless,
-        { allOrigins: true, legacyPassages: false, shareSpellings: true }));
+      let reader = readers.get(maskRead);
+      if (!reader) {
+        reader = readTimeMaskedTextWithholding(scope, textFacts, keyless,
+          { allOrigins: true, legacyPassages: false, shareSpellings: true, reuseMasks: true, maskRead });
+        readers.set(maskRead, reader);
+      }
+      const text = await reader;
       const texts = [content];
       const { outcome, plan, memo } = await text.detailed(texts);
       if (outcome !== "clear") return outcome;
@@ -216,6 +224,8 @@ export function maskedTextReader(scope, facts, allPassageOrigins = false) {
 }
 
 export function createMaskReaders() {
+  // One token for the projection, including retries and distinct fact arrays.
+  const maskRead = {};
   /** @type {WeakMap<readonly StoredFact[], Map<string, ReturnType<typeof maskedTextReader>>>} */
   const prepared = new WeakMap();
   /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {boolean} allOrigins */
@@ -223,15 +233,19 @@ export function createMaskReaders() {
     let readers = prepared.get(facts);
     if (!readers) prepared.set(facts, readers = new Map());
     const key = JSON.stringify([scope.owner, scope.namespace, allOrigins]);
-    if (!readers.has(key)) readers.set(key, maskedTextReader(scope, facts, allOrigins));
+    if (!readers.has(key)) {
+      const read = maskedTextReader(scope, facts, allOrigins);
+      readers.set(key, read && ((content, token = maskRead) => read(content, token)));
+    }
     return readers.get(key);
   };
 }
 
-/** @param {readonly MaskCheck[]} checks @returns {Promise<MaskedReadOutcome>} */
-export async function maskedOutcome(checks) {
+/** @param {readonly MaskCheck[]} checks @param {object} [maskRead]
+ * @returns {Promise<MaskedReadOutcome>} */
+export async function maskedOutcome(checks, maskRead) {
   for (const check of checks) {
-    const outcome = await check();
+    const outcome = await check(maskRead);
     if (outcome !== "clear") return outcome;
   }
   return "clear";
@@ -259,7 +273,9 @@ export function collectMaskedReads(checks, readers, cache, keyFor) {
     const read = readers(scope, facts, allOrigins);
     if (read) {
       const key = keyFor?.(scope, facts, content, allOrigins, evidence);
-      checks.push(cache && key ? () => cachedMaskVerdict(cache, scope.owner, key, () => read(content)) : () => read(content));
+      checks.push(cache && key
+        ? token => cachedMaskVerdict(cache, scope.owner, key, () => read(content, token))
+        : token => read(content, token));
     }
     return false;
   };
@@ -339,7 +355,8 @@ export function sourceDisposition(checks) {
   /** @type {ReturnType<typeof maskedOutcome> | undefined} */
   let result;
   return async () => {
-    const outcome = await (result ??= maskedOutcome(checks));
+    // Only this invocation owns the checks and their shared read token.
+    const outcome = await (result ??= maskedOutcome(checks.splice(0), {}));
     return outcome === "clear" ? undefined : outcome === "masked" ? /** @type {const} */ ("masked-only") : outcome;
   };
 }
