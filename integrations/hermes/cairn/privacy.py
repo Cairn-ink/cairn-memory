@@ -57,6 +57,7 @@ PLATFORMS = BUNDLED | MOVED | ENTRANCES
 ENABLE = {key for keys in (BUNDLED | MOVED).values() for key in keys}
 ACCESS = {key for keys in ENTRANCES.values() for key in keys} | {
     "HERMES_ROOM_LINK_URL", "HERMES_TUI_GATEWAY_URL", "A2A_PORT",
+    "HERMES_DASHBOARD_PUBLIC_URL",
 }
 FLAGS = {"WHATSAPP_ENABLED", "API_SERVER_ENABLED", "WEBHOOK_ENABLED", "MSGRAPH_WEBHOOK_ENABLED"}
 OFF = {"", "0", "false", "no", "off"}
