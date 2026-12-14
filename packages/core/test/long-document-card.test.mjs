@@ -77,7 +77,7 @@ async function captureGuide({ content = body, count = fixtureCount, clock = asse
   const { deps } = serviceFake({ writes: true, capture: true, hasKey: false });
   const sent = [];
   const service = createMemoryService({
-    ...deps, storage, clock, config: { documentCards: { enabled: true } },
+    ...deps, storage, clock, config: { documentCards: { enabled: true, amendments: true } },
     model: fingerprintKey ? { ...deps.model, async call() { return { items: [] }; } } : null,
     embedder: { ...deps.embedder, async embed(texts) {
       sent.push(...texts);
