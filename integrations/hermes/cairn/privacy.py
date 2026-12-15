@@ -11,6 +11,8 @@ import re
 import stat
 import threading
 
+_DEFAULT_MANAGED_DIR = Path("/etc/hermes")
+
 # Hermes 1.0.0 platform names, including adapters moved out of core.
 BUNDLED = frozenset("""
     a2a telegram discord slack mattermost matrix signal whatsapp whatsapp_cloud
@@ -182,6 +184,7 @@ ACTIONS = {
            "record. This can clear the old record if the new backend publishes successfully"),
     "M8": "Use the default profile and remove the others. Check HERMES_HOME",
     "M9": "Stop and uninstall the listed Hermes gateway services",
+    "M11": "Remove the managed config layer, or don't use Cairn on this machine.",
     "M10": "Stop the live gateway for this profile before using Cairn",
     "M7": "Stop the gateway and remove stale entries from gateway_state.json or remove unknown platforms",
 }
@@ -284,32 +287,36 @@ class _Profile:
         if not local:
             self.fail("M6", prefix + "webapp.host")
 
+    def managed(self):
+        override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
+        directory = Path(override) if override else _DEFAULT_MANAGED_DIR
+        try:
+            (directory / "config.yaml").stat()
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        self.fail("M11", "managed config.yaml")
+
     def config(self, home):
         from gateway.config import platform_value
-        from hermes_cli.config import DEFAULT_CONFIG, FailedConfigRead, load_config_readonly
+        from hermes_cli.config import FailedConfigRead, read_raw_config_readonly
 
         _file(home / "config.yaml")
-        data = load_config_readonly()
+        data = read_raw_config_readonly()
         if isinstance(data, FailedConfigRead) or not isinstance(data, dict):
             raise ValueError
         self.inspect("M4", "plugins.enabled", self.enabled, data.get("plugins", {}))
-        for key, block in data.items():
+        for key in data:
             if not isinstance(key, str) or not key.strip():
                 raise ValueError
             platform = platform_value(key)
             if platform in PLATFORMS or platform == "local":
-                # Only the merged reader injects platform tuning sections on a clean install.
-                if key in BUNDLED and key in DEFAULT_CONFIG and block == DEFAULT_CONFIG[key]:
-                    continue
                 self.fail("M2", platform)
                 if platform in ENTRANCES or platform == "a2a":
                     self.fail("M6", platform)
         gateway = data.get("gateway")
         # The shipped template contains a bare gateway: followed entirely by comments.
         gateway = {} if gateway is None else _mapping(gateway)
-        for key, block in gateway.items():
-            if key == "api_server" and block == DEFAULT_CONFIG["gateway"][key]:
-                continue
+        for key in gateway:
             if key not in GATEWAY_KEYS:
                 self.fail("M2", "gateway." + key)
                 if platform_value(key) in ENTRANCES or platform_value(key) == "a2a":
@@ -413,6 +420,7 @@ def check(home):
 
         home = Path(home).resolve(strict=True)
         current.environment()
+        current.inspect("M11", "managed config.yaml", current.managed)
         _installation(home, result)
         if home != get_hermes_home().resolve(strict=True) or home != get_process_hermes_home().resolve():
             result.fail("M8", "installation", "current profile differs from the bound home")
@@ -429,7 +437,7 @@ def check(home):
                 continue
             current.inspect("M5", pairing, current.approvals, home / pairing)
         if "M1" not in result.failed:
-            current.inspect("M2", "effective config.yaml", current.config, home)
+            current.inspect("M2", "config.yaml", current.config, home)
         current.inspect("M7", "platform_registry", current.registry)
     except _DiscoveryError as error:
         result.fail("M1", "installation", str(error))

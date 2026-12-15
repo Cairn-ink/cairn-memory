@@ -128,7 +128,7 @@ def test_platform_matrix(ready, cloud, monkeypatch):
         denied(provider, cloud)
 
 
-@pytest.mark.parametrize("where", ["raw", "effective", "second"])
+@pytest.mark.parametrize("where", ["raw", "reader", "second"])
 @pytest.mark.parametrize("data", [
     {"platforms": {"other": {}}}, {"platforms": {"telegram": {"enabled": "false"}}},
     {"platforms": {"telegram": {"extra": {"allow_from": ["me", "other"]}}}},
@@ -153,15 +153,12 @@ def test_platform_matrix(ready, cloud, monkeypatch):
 ])
 def test_config_sources(ready, cloud, monkeypatch, where, data):
     home, provider, _ = ready
-    if where == "effective":
-        monkeypatch.setattr(config, "load_config_readonly", lambda: data)
+    if where == "reader":
+        monkeypatch.setattr(config, "read_raw_config_readonly", lambda: data)
     else:
         target = second(home, monkeypatch) if where == "second" else home
         (target / "config.yaml").write_text(json.dumps(data))
-    if where == "raw" and data == {"gateway": {"api_server": {}}}:
-        assert call(provider, caller_gsk=KEY)["ok"]
-    else:
-        denied(provider, cloud)
+    denied(provider, cloud)
 
 
 @pytest.mark.parametrize("where", ["", "platforms"])
@@ -202,7 +199,7 @@ def test_bad_files(ready, cloud, monkeypatch, name, bad):
 
 
 @pytest.mark.parametrize("module,reader", [(profiles, "profiles_to_serve"), (config, "read_user_config_raw"),
-    (config, "load_config_readonly"), (secret_scope, "load_env_file"), (secret_scope, "current_secret_scope")])
+    (config, "read_raw_config_readonly"), (secret_scope, "load_env_file"), (secret_scope, "current_secret_scope")])
 def test_read_errors(ready, cloud, monkeypatch, module, reader):
     _, provider, _ = ready
 
@@ -210,7 +207,7 @@ def test_read_errors(ready, cloud, monkeypatch, module, reader):
         raise PermissionError
 
     monkeypatch.setattr(module, reader, broken)
-    if reader == "load_config_readonly":
+    if reader == "read_raw_config_readonly":
         denied(provider, cloud)
         monkeypatch.delattr(module, reader)
         denied(provider, cloud)
@@ -222,7 +219,7 @@ def test_read_errors(ready, cloud, monkeypatch, module, reader):
 
 def test_failed_config(ready, cloud, monkeypatch):
     _, provider, _ = ready
-    monkeypatch.setattr(config, "load_config_readonly", lambda: config.FailedConfigRead(error=ValueError()))
+    monkeypatch.setattr(config, "read_raw_config_readonly", lambda: config.FailedConfigRead(error=ValueError()))
     denied(provider, cloud)
 
 
@@ -439,17 +436,18 @@ def test_unreadable(ready, cloud, monkeypatch, where, relative):
 
 @pytest.mark.parametrize("where", ["managed_env", "managed_config", "snapshot", "external", "profile_list"])
 def test_additional_sources(ready, cloud, monkeypatch, where):
-    from hermes_cli import env_loader, managed_scope
+    from hermes_cli import env_loader
 
-    home, provider, _ = ready
-    if where == "managed_env":
+    home, provider, privacy = ready
+    if where in ("managed_env", "managed_config"):
         directory = home / "managed"
         directory.mkdir()
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(directory))
+    if where == "managed_env":
         (directory / ".env").write_text("WEBHOOK_ENABLED=1")
-        monkeypatch.setattr(managed_scope, "get_managed_dir", lambda: directory)
     elif where == "managed_config":
         (home / "config.yaml").write_text("memory: {provider: cairn}")
-        monkeypatch.setattr(managed_scope, "load_managed_config", lambda **kw: {"allow_all_users": True})
+        (directory / "config.yaml").write_text("allow_all_users: true")
     elif where == "snapshot":
         monkeypatch.setattr(env_loader, "get_secret_source_values", lambda home: {"API_SERVER_KEY": "test"})
     elif where == "external":
@@ -457,6 +455,7 @@ def test_additional_sources(ready, cloud, monkeypatch, where):
     else:
         monkeypatch.setattr(profiles, "profiles_to_serve", lambda *a, **kw: [])
     if where == "managed_config":
+        assert "M11" in privacy.check(home).failed
         denied(provider, cloud)
     else:
         assert call(provider, caller_gsk=KEY)["ok"]
@@ -604,12 +603,12 @@ def test_review(ready, cloud, monkeypatch, case):
         (target / ".env").write_text("TELEGRAM_BOT_TOKEN=test")
     elif case == "remote":
         monkeypatch.setenv("HERMES_CONFIG_BACKEND", "remote")
-        monkeypatch.setattr(config, "load_config_readonly", lambda: {})
+        monkeypatch.setattr(config, "read_raw_config_readonly", lambda: {})
         monkeypatch.setattr(config, "read_user_config_raw", lambda path: {"memory": {}})
     else:
         def unavailable():
             raise ConfigBackendUnavailable("unavailable")
-        monkeypatch.setattr(config, "load_config_readonly", unavailable)
+        monkeypatch.setattr(config, "read_raw_config_readonly", unavailable)
     denied(provider, cloud)
 
 
@@ -688,7 +687,8 @@ def test_unavailable_sources(ready, cloud, monkeypatch, reader):
 
     monkeypatch.setattr(reader, broken)
     if reader in ("hermes_cli.gateway.find_gateway_pids", "gateway.host_topology.host_gateway_topology",
-                  "hermes_cli.env_loader.get_secret_source_values", "hermes_cli.managed_scope.load_managed_config"):
+                  "hermes_cli.env_loader.get_secret_source_values", "hermes_cli.managed_scope.load_managed_config",
+                  "hermes_cli.managed_scope.get_managed_dir"):
         assert call(provider, caller_gsk=KEY)["ok"]
     else:
         denied(provider, cloud)
@@ -800,27 +800,27 @@ def test_single_use(ready, cloud):
     assert not cloud.requests
 
 
-@pytest.mark.parametrize("name,content,rule", [
-    (".env", "HERMES_DASHBOARD_PUBLIC_URL=https://dashboard-canary.invalid", "M6"),
-    (".env", "HERMES_CONFIG_BACKEND=remote", "M1"),
-    (".env", "WEIXIN_TOKEN=enabled", "M3"),
-    (".env", "HERMES_ENABLE_PROJECT_PLUGINS=0", "M4"),
-    (".env", "MSGRAPH_WEBHOOK_PORT=0", "M6"),
-    ("config.yaml", "gateway: {unexpected: {}}", "M2"),
-    ("config.yaml", "plugins: {enabled: [extra]}", "M4"),
-    ("config.yaml", "dashboard: {public_url: public}", "M6"),
-    ("config.yaml", "[", "M2"),
+@pytest.mark.parametrize("name,content", [
+    (".env", "HERMES_DASHBOARD_PUBLIC_URL=https://dashboard-canary.invalid"),
+    (".env", "HERMES_CONFIG_BACKEND=remote"),
+    (".env", "WEIXIN_TOKEN=enabled"),
+    (".env", "HERMES_ENABLE_PROJECT_PLUGINS=0"),
+    (".env", "MSGRAPH_WEBHOOK_PORT=0"),
+    ("config.yaml", "gateway: {unexpected: {}}"),
+    ("config.yaml", "plugins: {enabled: [extra]}"),
+    ("config.yaml", "dashboard: {public_url: public}"),
+    ("config.yaml", "["),
 ])
-def test_managed_files(ready, cloud, monkeypatch, name, content, rule):
+def test_managed_files(ready, cloud, monkeypatch, name, content):
     home, provider, privacy = ready
     directory = home / "managed"
     directory.mkdir()
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(directory))
     (directory / name).write_text(content)
-    if name == ".env" or content == "[":
+    if name == ".env":
         assert not privacy.check(home).failed
         return
-    assert rule in privacy.check(home).failed
+    assert "M11" in privacy.check(home).failed
     denied(provider, cloud)
 
 
@@ -833,7 +833,7 @@ def test_backend_reader_error(ready, cloud, monkeypatch, capsys, caplog):
     def broken():
         raise ConfigBackendUnavailable(secret)
 
-    monkeypatch.setattr(config, "load_config_readonly", broken)
+    monkeypatch.setattr(config, "read_raw_config_readonly", broken)
     provider.post_setup(home, {})
     denied(provider, cloud)
     captured = capsys.readouterr()
@@ -1290,18 +1290,14 @@ def test_discovery_names(dashboard, ready, cloud, monkeypatch, capsys, caplog, s
         assert rule in privacy.check(home).failed
         denied(provider, cloud)
         return
-    if setting not in ("default home reader", "native home reader", "service definition reader",
-                        "managed directory reader"):
+    if setting not in ("default home reader", "native home reader", "service definition reader"):
         assert not privacy.check(home).failed
         assert marker not in caplog.text
         return
     denied(provider, cloud)
     provider.post_setup(home, {})
     captured = capsys.readouterr()
-    if setting == "managed directory reader":
-        assert "- M2:" in captured.out and "effective config.yaml" in captured.out
-    else:
-        assert any(line.startswith("- M1:") and setting in line for line in captured.out.splitlines())
+    assert any(line.startswith("- M1:") and setting in line for line in captured.out.splitlines())
     assert marker not in captured.out + captured.err and str(home.parent) not in captured.out + captured.err
     with pytest.raises(privacy.Refused, match=f"^{PRIVATE}$") as error:
         privacy.setup_operation(home)

@@ -124,8 +124,9 @@ Setup reports the following reasons. An unavailable required check blocks use.
 
 - **M1** checks the file backend (`HERMES_CONFIG_BACKEND`) and whether
   the home and service directories can be checked. Repair unreadable paths.
-- **M2** checks the current profile's effective Hermes configuration for
-  platform sections and unrecognized gateway keys. Remove those settings.
+- **M2** reads the current profile's `config.yaml` as written, without
+  merging defaults or the managed layer or expanding `${VAR}` references.
+  Remove platform sections and unrecognized gateway keys.
 - **M3** checks the connected platform names in Hermes’s YAML configuration and
   `WHATSAPP_ENABLED`. Disconnect platforms, remove their settings and restart.
 - **M4** checks local plugin directory names, the Cairn manifest's name and
@@ -134,7 +135,7 @@ Setup reports the following reasons. An unavailable required check blocks use.
 - **M5** checks existence and file size for `*-approved.json` under
   `pairing/` and `platforms/pairing/`. Remove nonempty approval files, even
   those containing only `{}`.
-- **M6** checks effective allow-all settings, profile routes, bot peers,
+- **M6** checks the profile’s allow-all settings, profile routes, bot peers,
   relay and room links, web app enablement and bind host, and public web app
   and dashboard URLs. It checks dashboard and Desktop serve records for
   valid shape and a live PID. Stop these services and remove access settings.
@@ -155,16 +156,26 @@ Setup reports the following reasons. An unavailable required check blocks use.
 - **M9** lists names matching Hermes's user and system gateway service
   patterns, including the XDG and account home locations. Stop and uninstall
   matching services, even if they serve another home.
-- **M10** checks Hermes's live gateway PID for this home on every check.
-  A gateway in another process refuses. The gateway that Cairn itself runs
-  in does not: `hermes chat` starts it for each session. Stop the other
-  gateway before using Cairn.
+- **M10** checks the live gateway PID for this home. The chat client
+  attaches to the home's running gateway, whether started by
+  `hermes gateway run`, a service or Desktop. If none is running, the
+  client starts one that exits when idle. M10 refuses only a gateway in
+  another process. It protects setup and other processes. In a chat,
+  Cairn runs inside that gateway, so M10 passes. Stop the other gateway
+  before using Cairn.
+- **M11** checks for a managed `config.yaml` at setup and on every operation.
+  Cairn uses only the directory named by `HERMES_MANAGED_DIR` after trimming
+  whitespace, even if that directory is missing. An unset or blank value
+  selects `/etc/hermes`. Cairn checks file metadata without opening the file.
+  A file or an error that prevents checking for it blocks use.
+  Remove the managed config layer, or don't use Cairn on this machine.
 
 Cairn's privacy code never opens a service definition, another profile's
-files, pairing contents, `.env`, `auth.json`, `gateway.json` or
-`webhook_subscriptions.json`. It never requests external secret values,
-reads another process's environment or looks up credential values in the
-process environment. Hermes resolves its own configuration internally.
+files, pairing contents, either `.env`, `auth.json`, `gateway.json` or
+`webhook_subscriptions.json`. It never requests external secret values or
+reads another process's environment. In its own process it checks variable
+names and reads paths, backend settings and named access switches, without
+looking up credential values.
 Credential handling for Cairn itself goes through Hermes separately.
 
 Hermes installs some platform plugins in every profile by default. In
@@ -211,11 +222,15 @@ Run setup again and start a new local session.
   with a running gateway. Service environments and alternate gateway
   configuration files can also be invisible.
 - Setup does not see a platform configured only by credentials in the
-  process environment, a secret source or `.env`. Hermes 1.0.0's full
-  gateway loader changes the process environment, so Cairn reads the
-  effective YAML configuration instead. In a chat, the session's own
-  gateway connects such a platform and records it before the first turn,
-  and M7 refuses every call.
+  process environment, a secret source or either `.env` file. A managed
+  `.env` alone does not trigger M11. Hermes loads non-credential switches
+  from both the profile and managed `.env` into the process environment,
+  where Cairn's environment check (P10) reads them by name. In a chat,
+  M7 catches token-only platforms once the gateway records them before
+  the first turn.
+- If Hermes adds a new managed location, setup will miss it. In a chat,
+  M7 still refuses platforms recorded by the gateway, but it cannot
+  detect access through a relay URL or web app configured there.
 - Cairn cannot see a dashboard through its record if Hermes writes no
   record or writes it in a different state folder. If a second dashboard
   or `hermes serve` starts listening while another still holds the record

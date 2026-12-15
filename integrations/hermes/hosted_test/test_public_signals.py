@@ -95,7 +95,7 @@ def test_connected_only(bound, monkeypatch, answer):
                                      {"webapp": {"enabled": True}}])
 def test_config_first(bound, monkeypatch, config):
     home, _, privacy = bound
-    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: config)
+    monkeypatch.setattr("hermes_cli.config.read_raw_config_readonly", lambda: config)
     monkeypatch.setattr("gateway.config.GatewayConfig.from_dict", lambda data: pytest.fail("P1 before P2"))
     assert privacy.check(home).failed
 
@@ -258,6 +258,67 @@ def test_named_flags_only(bound, monkeypatch):
     assert failed["M6"]["current"] == {"CUSTOM_ALLOW_ALL_USERS"}
 
 
+@pytest.mark.parametrize("section", ["telegram", "api_server"])
+def test_explicit_tuning_block(bound, section):
+    from hermes_cli.config import DEFAULT_CONFIG
+
+    home, _, privacy = bound
+    data = ({"gateway": {"api_server": DEFAULT_CONFIG["gateway"]["api_server"]}}
+            if section == "api_server" else {section: DEFAULT_CONFIG[section]})
+    (home / "config.yaml").write_text(json.dumps(data))
+    assert "M2" in privacy.check(home).failed
+
+
+@pytest.mark.parametrize("case", ["config", "missing", "permission", "env"])
+def test_managed_layer(bound, monkeypatch, tmp_path, case):
+    from hermes_cli.managed_scope import get_managed_dir
+
+    home, provider, privacy = bound
+    default = tmp_path / "default"
+    default.mkdir()
+    (default / "config.yaml").touch()
+    monkeypatch.setattr(privacy, "_DEFAULT_MANAGED_DIR", default, raising=False)
+    directory = tmp_path / "override"
+    config = directory / "config.yaml"
+    if case != "missing":
+        directory.mkdir()
+    if case == "env":
+        (directory / ".env").write_text("TELEGRAM_BOT_TOKEN=synthetic")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", f"  {directory}  ")
+    expected = get_managed_dir()
+    assert expected == (None if case == "missing" else directory)
+    operation = privacy.Operation(home, {}, provider._hosted, caller={"caller_gsk": KEY})
+    operation.verify()
+    if case == "config":
+        config.touch()
+    probes = []
+    original = Path.stat
+
+    def observe(path, *args, **kwargs):
+        if path in (config, default / "config.yaml"):
+            probes.append(path)
+            if case == "permission":
+                raise PermissionError
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", observe)
+    for verify in (lambda: privacy.setup_operation(home), operation.verify):
+        probes.clear()
+        if case in ("config", "permission"):
+            with pytest.raises(privacy.Refused) as refused:
+                verify()
+            assert set(refused.value.inspection.failed) == {"M11"}
+        else:
+            verify()
+        assert set(probes) == {config}
+        selected = probes[0].parent
+        assert (selected if selected.is_dir() else None) == expected
+
+    # Hermes skips its default under pytest. Exercise Cairn's default separately.
+    monkeypatch.setenv("HERMES_MANAGED_DIR", "  ")
+    assert "M11" in privacy.check(home).failed
+
+
 def audit(home):
     import shutil
 
@@ -272,7 +333,9 @@ def audit(home):
     import hermes_constants
 
     shutil.copytree(Path(__file__).parents[1] / "cairn", home / "plugins" / "cairn")
-    (home / "config.yaml").write_text("memory: {provider: cairn}")
+    (home / "config.yaml").write_text('memory: {provider: cairn}\nmodel: {api_key: "${CAIRN_AUDIT_CANARY}"}')
+    managed = Path(os.environ["HERMES_MANAGED_DIR"]) / "config.yaml"
+    managed.parent.mkdir()
     provider = load_memory_provider("cairn")
     provider.save_config({"mode": "hosted", "api_endpoint": "https://example.invalid"}, str(home))
     service = home.parent / "units"
@@ -304,27 +367,78 @@ def audit(home):
     metadata.entry_points(group="hermes_agent.plugins")
     safe_load("name: cairn")
     package_dirs = {raw for event, raw in events if event in ("os.listdir", "os.scandir")}
-    for phase in ("setup", "tool", "loader"):
-        events.clear()
-        if phase == "setup":
-            provider.post_setup(home, {})
-        elif phase == "tool":
-            result = tool(provider)
-        else:
+    privacy = sys.modules[provider.__class__.__module__].privacy
+    operation = privacy.Operation(home, {}, provider._hosted, caller={"caller_gsk": KEY})
+    environ = type(os.environ)
+    getitem, get = environ.__getitem__, environ.get
+    reads = set()
+    calls = set()
+    mappings = []
+
+    def record(method):
+        def wrapped(self, key, *args):
+            reads.add(key)
+            return method(self, key, *args)
+        return wrapped
+
+    def trace(frame, event, result):
+        if event == "call" and frame.f_globals.get("__name__") == "agent.secret_scope":
+            calls.add(frame.f_code.co_name)
+        if event == "return" and frame.f_code is privacy._Profile.config.__code__:
+            data = frame.f_locals.get("data", {})
+            mappings.append((data.get("model", {}).get("api_key") == "${CAIRN_AUDIT_CANARY}",
+                             "synthetic-audit-value" in repr(data)))
+
+    for phase in ("setup", "tool", "loader", "setup_verify", "bound_verify", "managed"):
+        if phase == "loader":
             unit.unlink()
             (home / "gateway.json").unlink()
-            privacy = sys.modules[provider.__class__.__module__].privacy
-            inspection = privacy.check(home)
-        bad = set()
+        if phase == "managed":
+            managed.write_text("{}")
+        before = fingerprints()
+        events.clear()
+        reads.clear()
+        calls.clear()
+        mappings.clear()
+        environ.__getitem__, environ.get = record(getitem), record(get)
+        sys.setprofile(trace)
+        try:
+            if phase == "setup":
+                provider.post_setup(home, {})
+            elif phase == "tool":
+                result = tool(provider)
+            elif phase == "setup_verify":
+                privacy.setup_operation(home)
+            elif phase == "bound_verify":
+                operation.verify()
+            elif phase == "managed":
+                layered = privacy.check(home)
+            else:
+                inspection = privacy.check(home)
+        finally:
+            sys.setprofile(None)
+            environ.__getitem__, environ.get = getitem, get
+        bad = calls & {"current_secret_scope", "get_secret"}
+        bad.update(reads & {"CAIRN_AUDIT_CANARY"})
+        if fingerprints() != before:
+            bad.add("environment changed")
+        if phase not in ("setup", "tool") and not mappings:
+            bad.add("missing mapping")
+        if any(not literal for literal, _ in mappings):
+            bad.add("missing literal")
+        if any(expanded for _, expanded in mappings):
+            bad.add("expanded mapping")
+        if phase == "managed" and set(layered.failed) != {"M11"}:
+            bad.add("missing M11")
         for event, raw in events:
             if isinstance(raw, int) and event == "open":
                 continue
             path = Path(os.fsdecode(raw or ".")).absolute()
             if event == "open":
-                if path.name in names or path.match("/proc/*/environ"):
+                if path == managed or path.name in names or path.match("/proc/*/environ"):
                     bad.add(path.name)
             elif not path.is_relative_to(home) and path != service:
-                if phase != "loader" or raw not in package_dirs:
+                if phase in ("setup", "tool") or raw not in package_dirs:
                     bad.add(str(path))
         print(phase, len(events), sorted(bad), flush=True)
         if bad:
@@ -354,6 +468,8 @@ def test_audit(tmp_path):
     home = tmp_path / ".hermes"
     process = subprocess.run([sys.executable, __file__, str(home)], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                              env={"HOME": str(tmp_path), "HERMES_HOME": str(home),
+                                  "HERMES_MANAGED_DIR": str(tmp_path / "managed"),
+                                  "CAIRN_AUDIT_CANARY": "synthetic-audit-value",
                                   "CAIRN_MEMORY_TOKEN": "synthetic-memory-token", "PATH": os.environ["PATH"],
                                   "TMPDIR": str(tmp_path), "LANG": "C.UTF-8"})
     assert process.returncode == 0, process.stdout + process.stderr

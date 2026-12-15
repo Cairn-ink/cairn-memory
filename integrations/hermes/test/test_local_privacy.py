@@ -136,7 +136,7 @@ def test_discovery_refuses(local, monkeypatch):
     def broken():
         raise OSError
 
-    monkeypatch.setattr(config, "load_config_readonly", broken)
+    monkeypatch.setattr(config, "read_raw_config_readonly", broken)
     with pytest.raises(ValueError, match="cairn_agent_not_private"):
         provider.get_tool_schemas()
     assert calls == []
