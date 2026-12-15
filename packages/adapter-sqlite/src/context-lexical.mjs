@@ -351,7 +351,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
     if (!state) return { metrics, progressed: false };
 
     const { phase, last_id: lastId } = state;
-    // Only the first card may overrun the slice, including its posting batches.
+    // Only the first card chunk (including postings) or empty page may overrun the slice.
     let first = true, chunkSize = 1;
     const chunkStopped = () => first ? Boolean(signal?.aborted) : stopped();
     const budget = bounded ? { remaining: CARD_POSTING_BUDGET, stopped: chunkStopped } : undefined;
@@ -381,6 +381,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
           const id = String(row.id);
           const text = documentCardSearchText({ title: String(row.title), body: String(row.body) });
           candidates.push({ ref: { type: "card", namespace, id }, revision: Number(row.revision), text });
+          if (stopped()) { ended = false; break; }
         }
         return { candidates, ended: ended && candidates.length < limit };
       });
@@ -427,6 +428,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
         if (!bounded) chunkSize = Math.min(32, chunkSize * 2);
       }
       if (ended) {
+        first = false;
         state.phase++;
         state.last_id = "";
       } else if (candidates.length < limit) break;
@@ -434,7 +436,8 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
 
     first = false; // A sweep without candidates still respects the deadline.
     const scanned = state.phase === readSet.namespaces.length && !stopped();
-    if (checkpoint || scanned) {
+    const cursorMoved = state.phase !== phase || state.last_id !== lastId;
+    if (checkpoint || scanned || cursorMoved) {
       await port(tx, readSet.owner, { write: true }, db => {
         beginCheckpoint(db);
         if (scanned) sweep(documentWriter(db, key, state), state, metrics, MAX_ROWS, budget);
@@ -443,8 +446,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
     }
     // Posting batches can advance a staged document before its cursor moves.
     const postingsChanged = budget !== undefined && budget.remaining < CARD_POSTING_BUDGET;
-    const progressed = state.phase !== phase || state.last_id !== lastId || state.published === 1 ||
-      metrics.removed > 0 || postingsChanged;
+    const progressed = checkpoint && (cursorMoved || state.published === 1 || metrics.removed > 0 || postingsChanged);
     return { metrics, progressed };
   }
 

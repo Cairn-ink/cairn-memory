@@ -18,10 +18,24 @@ async function fixture(t, cost, { long = false, excluded = false, cards = ids } 
   let time = 0;
   const clock = {};
   const monotonicMs = () => time;
+  function traceCandidates(db) {
+    return { prepare(sql) {
+      const statement = db.prepare(sql);
+      if (!sql.includes("SELECT id, revision, title, body FROM cairn_document_cards")) return statement;
+      return { *iterate(...args) {
+        for (const row of statement.iterate(...args)) {
+          clock.reads.push([row.id, time]);
+          time += clock.rowCost;
+          yield row;
+        }
+        time += clock.endCost;
+      } };
+    } };
+  }
   async function open(path) {
     const backend = await openStorage(path);
     const storage = createSqliteAdapter({ ...backend, async port(tx, owner, options, work) {
-      const result = await backend.port(tx, owner, options, work);
+      const result = await backend.port(tx, owner, options, clock.reads ? db => work(traceCandidates(db)) : work);
       // Charge each visibility input before the loader checks for cancellation again.
       if (!tx.readOnly && Array.isArray(result)) {
         for (const row of result) {
@@ -79,7 +93,11 @@ async function fixture(t, cost, { long = false, excluded = false, cards = ids } 
     contextReadCounter: { count: fixtureCount }, contextReadFormat: formatAssembly });
   const prepare = signal => storage.contextRead.prepareLexical(readSet, mixed,
     { background: true, deadlineAtMs: time + 75, signal });
-  return { cards, clock, snapshot, prepare, find: (selection = mixed) => api.findCandidates(readSet, selection) };
+  function timedPrepare(background, set = readSet) {
+    return storage.contextRead.prepareLexical(set, background ? mixed : { ...mixed, types: ["card"] },
+      { background, deadlineAtMs: time + (background ? 75 : 150) });
+  }
+  return { cards, clock, snapshot, prepare, timedPrepare, find: (selection = mixed) => api.findCandidates(readSet, selection) };
 }
 
 async function publish(f, selection = mixed, perRead) {
@@ -149,3 +167,43 @@ test("deadline checkpoints preserve the unlimited visible projection", async t =
 test("finite card-only reads publish long cards across interrupted chunks", async t => {
   await publish(await fixture(t, 110, { long: true }), { ...mixed, types: ["card"] });
 });
+
+for (const background of [true, false]) {
+  const mode = background ? "background" : "card-only foreground";
+
+  for (const namespaces of [[null], [null, "other"]]) {
+    test(`${mode} checkpoints one expired empty page per call across ${namespaces.length} namespaces`, async t => {
+      const f = await fixture(t, 0, { cards: [] });
+      Object.assign(f.clock, { reads: [], rowCost: 0, endCost: 80 });
+      const set = { ...readSet, namespaces, accessGenerations: namespaces.map(() => 1) };
+      let before = (await f.snapshot()).cursors;
+      for (let phase = 1; phase <= namespaces.length + 1; phase++) {
+        const result = await f.timedPrepare(background, set);
+        const { cursors } = await f.snapshot();
+        if (background) assert.equal(result.progressed, 1);
+        assert.notDeepEqual(cursors, before);
+        assert.equal(cursors.length, 2);
+        if (phase <= namespaces.length) {
+          const card = cursors.find(row => !row.published);
+          assert.equal(card?.phase, phase);
+          assert.equal(card.checkpoint, phase);
+        } else assert.ok(cursors.every(row => row.published));
+        before = cursors;
+      }
+      const idle = await f.timedPrepare(background, set);
+      if (background) assert.equal(idle.progressed, 0);
+      assert.deepEqual((await f.snapshot()).cursors, before);
+    });
+  }
+
+  test(`${mode} stops before reading a second row after expiry`, async t => {
+    const f = await fixture(t, 0, { cards: ["a", "b"] });
+    Object.assign(f.clock, { reads: [], rowCost: 80, endCost: 0 });
+    await f.timedPrepare(background);
+    assert.deepEqual(f.clock.reads, [["a", 0]]);
+    assert.deepEqual((await f.snapshot()).documents.map(row => row.id), ["a"]);
+    await f.timedPrepare(background);
+    assert.deepEqual(f.clock.reads, [["a", 0], ["b", 80]]);
+    assert.deepEqual((await f.snapshot()).documents.map(row => row.id), ["a", "b"]);
+  });
+}
