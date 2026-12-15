@@ -1,3 +1,4 @@
+import { candidateMarks } from "./text-marks.mjs";
 import { allDigests, CoreError } from "../../core/src/index.mjs";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { readSourceKind } from "./memory-metadata.mjs";
@@ -103,6 +104,7 @@ export function readCandidate(row, owner) {
     text: /** @type {string | undefined} */ (row.text ?? undefined),
     embedding: row.embedding == null ? undefined : { vector: /** @type {number[]} */ (JSON.parse(row.embedding)) },
   };
+  if (row.core_text_marks != null) candidateMarks.set(memory, row.core_text_marks);
   return { memory, digests: /** @type {TextDigest[] | null} */ (row.core_digests), ...physicalSource(row) };
 }
 

@@ -85,7 +85,7 @@ export type { RawOptions } from "./raw-options.mjs";
 
 export function createPostgresMemoryStore(
   options?: SessionHashOptions & Pick<import("./raw-options.mjs").RawOptions, "purgeCards">
-    & { nearDuplicate?: boolean; allowNonNullNamespace?: boolean },
+    & { textMarks?: boolean; nearDuplicate?: boolean; allowNonNullNamespace?: boolean },
 ): MemoryStore;
 /** Use one deployment ID and an independent HMAC-SHA256 key of at least 32 bytes across replicas. */
 export function createPostgresContextReadStore(config: { storeId: string; cursorKey: Uint8Array; monotonicMs?: () => number } & SessionHashOptions & Partial<Pick<RawReadOptions, "lineageSecret" | "fingerprintKeys">>): ContextReadStore;
@@ -171,6 +171,7 @@ interface MemoryVisibilityCheck {
     exact?: boolean;
     distance?: boolean;
     skipEmbedding?: boolean;
+    textMarks?: boolean;
   }): string;
   check<T extends MemoryEntry | CandidateEntry>(entries: readonly T[], includeReceipts?: boolean):
     Promise<(T & { evidence: Receipt[]; hidden: boolean })[]>;
@@ -192,7 +193,7 @@ export function readVisibility(
  */
 export function selectMemory(query: Connection["query"], owner: string, namespace: null, id: string): Promise<MemoryEntry | null>;
 
-type MemoryReadOptions = SessionHashOptions & { allowNonNullNamespace?: boolean };
+type MemoryReadOptions = SessionHashOptions & { textMarks?: boolean; allowNonNullNamespace?: boolean };
 export function createPostgresMemoryCandidates(options?: MemoryReadOptions): { lexical: LexicalCandidates; vector: VectorCandidates };
 export function createPostgresRawReads(options: RawReadOptions): RawCandidates & ListRawMessages;
 export function createPostgresMemoryReads(options?: MemoryReadOptions | (MemoryReadOptions & RawReadOptions)): {

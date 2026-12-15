@@ -1,3 +1,4 @@
+import { candidateMarks, decodeTextMarks } from "./text-marks.mjs";
 import {
   allDigests, compareUtf8, CoreError, factBlocksIncoming, PRIVACY_REDACTION_VERSIONS,
   validateSuppressionFact,
@@ -390,7 +391,8 @@ export async function rowFactCandidate({ memory, digests, sourceKind, createdAtU
     const aliases = text !== undefined &&
       facts.some(({ fact }) => fact.kind === "text" && fact.text.digests.some(d => d.alg === "sha256"));
     const evidence = digests ?? [];
-    candidate.digests = digestAliases({ textHash, digests: aliases ? [...evidence, ...await allDigests(text)] : evidence });
+    const sha = aliases ? decodeTextMarks(candidateMarks.get(memory), revision) ?? await allDigests(text) : undefined;
+    candidate.digests = digestAliases({ textHash, digests: sha ? [...evidence, ...sha] : evidence });
   }
   return candidate;
 }
@@ -505,8 +507,8 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDenie
     return namespaces.flatMap(namespace => byNamespace.get(namespace)?.facts ?? []);
   }
 
-  /** @param {readonly Scope["namespace"][]} namespaces @param {{exact?: boolean, distance?: boolean, skipEmbedding?: boolean}} [options] */
-  function candidateColumns(namespaces, { exact, distance, skipEmbedding } = {}) {
+  /** @param {readonly Scope["namespace"][]} namespaces @param {{exact?: boolean, distance?: boolean, skipEmbedding?: boolean, textMarks?: boolean}} [options] */
+  function candidateColumns(namespaces, { exact, distance, skipEmbedding, textMarks = false } = {}) {
     const projections = new Set(namespaces.flatMap(namespace => [...(byNamespace.get(namespace)?.evidence ?? [])]));
     if (!skipEmbedding && distance) projections.add("needs_vector");
     if (skipEmbedding) projections.delete("needs_vector");
@@ -515,6 +517,7 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDenie
     for (const [key, { columns: required }] of evidence) {
       if (projections.has(key)) columns.push(...Object.entries(required).map(([name, sql]) => `${sql} AS ${name}`));
     }
+    if (textMarks && projections.has("needs_digests")) columns.push("core_text_marks AS core_text_marks");
     return columns.join(", ");
   }
 
