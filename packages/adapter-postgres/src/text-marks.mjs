@@ -3,9 +3,39 @@ import { allDigests, PRIVACY_REDACTION_VERSIONS } from "../../core/src/index.mjs
 /** @import { TextDigest } from "../../core/src/index.mjs" */
 
 const { core, v1 } = PRIVACY_REDACTION_VERSIONS;
-// This package typechecks without Node ambient declarations.
-const { process } = /** @type {typeof globalThis & { process?: { versions?: { unicode?: string } } }} */ (globalThis);
-const unicode = process?.versions?.unicode;
+async function computeUnicodeIdentity() {
+  const assigned = [];
+  for (let cp = 0; cp <= 0x3ffff; cp++) {
+    if (cp >= 0xd800 && cp <= 0xdfff) continue;
+    const char = String.fromCodePoint(cp);
+    if (/\P{Cn}/u.test(char)) assigned.push(char);
+  }
+  if (!assigned.length) return;
+  const text = assigned.join("");
+  const bytes = new TextEncoder().encode(text.normalize("NFKC") + "\u0000" + text.toLowerCase());
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  const hex = Array.from(new Uint8Array(hash, 0, 8), byte => byte.toString(16).padStart(2, "0")).join("");
+  return `cp:${assigned.length}:${hex}`;
+}
+
+let compute = computeUnicodeIdentity;
+/** @type {Promise<string | undefined> | undefined} */
+let identity;
+/** @type {string | undefined} */
+let unicode;
+
+export function unicodeIdentity() {
+  // Cache failure too. Every caller must fall back if this isolate cannot identify its Unicode tables.
+  return identity ??= Promise.resolve().then(compute).catch(() => undefined).then(value => unicode = value);
+}
+
+/** @param {typeof computeUnicodeIdentity} [override] */
+export function setUnicodeIdentityForTest(override = computeUnicodeIdentity) {
+  compute = override;
+  identity = undefined;
+  unicode = undefined;
+}
+
 const pipelines = ["core", "hosted-v1", "engine-legacy"];
 
 // Keep candidate evidence private even when visibility.check spreads an entry into its result.
@@ -14,6 +44,8 @@ export const candidateMarks = new WeakMap();
 
 /** @param {string} text @param {number} revision @param {TextDigest[]} [unkeyed] */
 export async function encodeTextMarks(text, revision, unkeyed) {
+  const unicode = await unicodeIdentity();
+  if (!unicode) return null;
   const sha = (unkeyed ?? await allDigests(text)).map(({ pipeline, value }) => ({ pipeline, value }));
   return JSON.stringify({ v: 1, revision, versions: { core, v1, unicode }, sha });
 }

@@ -1,4 +1,4 @@
-import { candidateMarks, decodeTextMarks } from "./text-marks.mjs";
+import { candidateMarks, decodeTextMarks, unicodeIdentity } from "./text-marks.mjs";
 import {
   allDigests, compareUtf8, CoreError, factBlocksIncoming, PRIVACY_REDACTION_VERSIONS,
   validateSuppressionFact,
@@ -16,7 +16,7 @@ import { CREATED_AT_US, CREATED_MS, deniedMemorySourcesSql, MATCH_COLUMNS, readR
 /** @import { CandidateEntry, MemoryEntry, Query } from "./memory-rows.mjs" */
 /** @import { LegacySuppressionRow } from "./index.mjs" */
 
-/** @typedef {{ facts: StoredFact[], prepared: PreparedRowMatchFact[], evidence: Set<string> }} NamespaceFacts */
+/** @typedef {{ facts: StoredFact[], prepared: PreparedRowMatchFact[], evidence: Set<string>, needsSha: boolean }} NamespaceFacts */
 /** @typedef {Map<string, Promise<Map<Scope["namespace"], NamespaceFacts>>>} VisibilityFactsCache */
 /** @typedef {{ stored: StoredFact, prepared: PreparedRowMatchFact }} PreparedVisibilityFact */
 /** @typedef {Map<string, { row: any, value: PreparedVisibilityFact }[]>} PreparedVisibilityFacts */
@@ -32,9 +32,9 @@ function digestValue(value) {
   return SHA256.test(value) ? value.replace(/^sha256:/u, "") : null;
 }
 
-/** @param {Pick<DuplicateQuery, "textHash" | "legacyHash" | "digests">} candidate */
-function digestAliases({ textHash, legacyHash, digests = [] }) {
-  const result = [...digests];
+/** @param {Pick<DuplicateQuery, "textHash" | "legacyHash" | "digests">} candidate @param {TextDigest[]} [sha] */
+function digestAliases({ textHash, legacyHash, digests = [] }, sha) {
+  const result = sha ? [...digests, ...sha] : [...digests];
   for (const hash of [textHash, legacyHash]) {
     const value = hash === undefined ? null : digestValue(hash);
     if (value && !result.some(digest => digest.alg === "sha256" && digest.label === undefined && digest.value === value)) {
@@ -389,16 +389,17 @@ export function needsTextMarks(facts) {
 
 export const textMarkFallback = { allDigests };
 
-/** @param {MemoryEntry | CandidateEntry} entry @param {readonly StoredFact[]} facts @returns {Promise<FactMatchRow>} */
-export async function rowFactCandidate({ memory, digests, sourceKind, createdAtUs }, facts) {
+/** @param {MemoryEntry | CandidateEntry} entry @param {readonly StoredFact[]} facts @param {boolean} [needsSha] @returns {Promise<FactMatchRow>} */
+export async function rowFactCandidate({ memory, digests, sourceKind, createdAtUs }, facts, needsSha) {
   const { scope, id, revision, text, textHash, embedding } = memory;
   /** @type {FactMatchRow} */
   const candidate = { type: "memory", scope, memoryId: id, revision, embedding: embedding?.vector, sourceKind, createdAtUs };
   if (facts.some(({ fact }) => fact.kind === "text")) {
-    const aliases = text !== undefined && needsTextMarks(facts);
-    const evidence = digests ?? [];
-    const sha = aliases ? decodeTextMarks(candidateMarks.get(memory), revision) ?? await textMarkFallback.allDigests(text) : undefined;
-    candidate.digests = digestAliases({ textHash, digests: sha ? [...evidence, ...sha] : evidence });
+    const aliases = text !== undefined && (needsSha ?? needsTextMarks(facts));
+    const marks = aliases ? candidateMarks.get(memory) : undefined;
+    if (marks != null) await unicodeIdentity();
+    const sha = aliases ? decodeTextMarks(marks, revision) ?? await textMarkFallback.allDigests(text) : undefined;
+    candidate.digests = digestAliases({ textHash, digests: digests ?? [] }, sha);
   }
   return candidate;
 }
@@ -480,13 +481,14 @@ function prepareVisibilityFacts(rows, owner, readFact = prepareVisibilityFact) {
     const { stored, prepared } = readFact(row, owner);
     const ns = stored.fact.namespace ?? null;
     let selected = byNamespace.get(ns);
-    if (!selected) byNamespace.set(ns, selected = { facts: [], prepared: [], evidence: new Set() });
+    if (!selected) byNamespace.set(ns, selected = { facts: [], prepared: [], evidence: new Set(), needsSha: false });
     selected.facts.push(stored);
     selected.prepared.push(prepared);
     for (const [key] of evidence) {
       if (row[key]) selected.evidence.add(key);
     }
   }
+  for (const selected of byNamespace.values()) selected.needsSha = needsTextMarks(selected.facts);
   return byNamespace;
 }
 
@@ -532,7 +534,7 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDenie
     const selected = byNamespace.get(entry.memory.scope.namespace);
     if (!selected) return false;
     const { facts, prepared } = selected;
-    const candidate = await rowFactCandidate(entry, facts);
+    const candidate = await rowFactCandidate(entry, facts, selected.needsSha);
     const matches = createRowFactCheck(candidate, evidence, policy, entry.memory);
     return facts.some((stored, index) => matches(stored, prepared[index]));
   }

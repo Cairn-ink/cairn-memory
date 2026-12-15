@@ -12,6 +12,7 @@ import {
   createPostgresMemoryCandidates, createPostgresMemoryReads, createPostgresMemoryStore, createPostgresPauseStore,
   createPostgresRawPorts, createPostgresSuppressionStore, createPostgresUnitOfWork,
 } from "../src/index.mjs";
+import { setUnicodeIdentityForTest, unicodeIdentity } from "../src/text-marks.mjs";
 import { MEMORY_COLUMNS, readCandidate } from "../src/memory-rows.mjs";
 import { textMarkFallback, createRowFactCheck, readVisibility, readVisibilityFacts, rowFactCandidate, rowVisibilityPolicy } from "../src/memory-visibility.mjs";
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
@@ -72,7 +73,7 @@ async function fixture(t, flags = { textMarks: true }) {
 
 async function usable(row) {
   const expected = await allDigests(row.text);
-  assert.deepEqual(row.marks, { v: 1, revision: row.revision, versions: { core, v1, unicode: process.versions.unicode },
+  assert.deepEqual(row.marks, { v: 1, revision: row.revision, versions: { core, v1, unicode: await unicodeIdentity() },
     sha: expected.map(({ pipeline, value }) => ({ pipeline, value })) });
   const { decodeTextMarks } = await import("../src/text-marks.mjs");
   assert.deepEqual(decodeTextMarks(row.marks, row.revision), expected);
@@ -221,17 +222,29 @@ for (const flags of [{}, { textMarks: false }]) {
   });
 }
 
-test("TM-01 incompatible Unicode marks recompute exact SHA across upgrades and restores", migrationDbTest, async t => {
+test("TM-01 Unicode identity has a positive count and a SHA-256 prefix", async () => {
+  assert.match(await unicodeIdentity(), /^cp:[1-9]\d*:[0-9a-f]{16}$/u);
+});
+
+test("TM-01 a different assigned count recomputes U+A7CE", migrationDbTest, async t => {
+  await checkForeignIdentity(t, ([prefix, count, hash]) => [prefix, Number(count) + 1, hash]);
+});
+
+test("TM-01 the same count with a different fingerprint recomputes U+A7CE", migrationDbTest, async t => {
+  await checkForeignIdentity(t, ([prefix, count, hash]) => [prefix, count, (hash[0] === "0" ? "1" : "0") + hash.slice(1)]);
+});
+
+async function checkForeignIdentity(t, change) {
   const { query, write, addFact, storage } = await fixture(t);
   const text = "kiln \uA7CE";
   const row = await write(text);
-  const unicode = process.versions.unicode;
+  const unicode = await unicodeIdentity();
   const old = text.toLowerCase() === text;
   const value = await sha256Hex(old ? "kiln \uA7CF" : text);
   const digest = await coreDigest(text);
   assert.notEqual(value, digest.value);
   await addFact(digest);
-  const foreign = { ...row.marks, versions: { core, v1, unicode: old ? "17.0" : "16.0" },
+  const foreign = { ...row.marks, versions: { core, v1, unicode: change(unicode.split(":")).join(":") },
     sha: [{ pipeline: "core", value }] };
   const read = async marks => {
     await query("UPDATE memories SET core_text_marks = $2 WHERE id = $1", [row.id, marks]);
@@ -241,6 +254,41 @@ test("TM-01 incompatible Unicode marks recompute exact SHA across upgrades and r
   assert.equal((await read(foreign)).rows.length, 0);
   assert.equal((await read({ ...foreign, versions: { core, v1, unicode } })).rows.length, 1);
   assert.equal(row.marks.versions.unicode, unicode);
+}
+
+test("TM-01 identity failure disables writes and recomputes both verdicts", migrationDbTest, async t => {
+  const { write } = await fixture(t);
+  const row = await write(mixed);
+  const otherRow = await write(rawText);
+  const wrong = { ...row.marks, sha: otherRow.marks.sha };
+  const facts = [exact(await coreDigest(mixed)), exact(await coreDigest(rawText))];
+  const verdicts = marks => Promise.all(facts.map(fact => hides(fact, row, marks)));
+  const expected = await verdicts(null);
+  assert.deepEqual(expected, [true, false]);
+  assert.deepEqual(await verdicts(wrong), [false, true]);
+  t.after(() => setUnicodeIdentityForTest());
+  setUnicodeIdentityForTest(() => { throw new Error("identity unavailable"); });
+  assert.deepEqual(await verdicts(wrong), expected);
+  assert.equal((await write("Another kiln delivery.")).marks, null);
+  assert.equal((await write("Changed delivery.", row)).marks, null);
+});
+
+test("TM-01 identity runs once across concurrent reads and repeated writes", migrationDbTest, async t => {
+  const { write } = await fixture(t);
+  const row = await write(mixed);
+  const fact = exact(await coreDigest(mixed));
+  let calls = 0;
+  t.after(() => setUnicodeIdentityForTest());
+  setUnicodeIdentityForTest(async () => {
+    calls++;
+    return row.marks.versions.unicode;
+  });
+  assert.equal(await hides(fact, row, null), true);
+  assert.equal(calls, 0);
+  await Promise.all(Array.from({ length: 16 }, async () => assert.equal(await hides(fact, row, row.marks), true)));
+  assert.equal(calls, 1);
+  for (let i = 0; i < 5; i++) await usable(await write("Kiln delivery " + i));
+  assert.equal(calls, 1);
 });
 
 test("TM-04 distinct non-core aliases each match alone, including generated unkeyed digests", migrationDbTest, async t => {
