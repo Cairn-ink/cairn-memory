@@ -81,6 +81,8 @@ jobs:
       - run: node --test packaging/test/core-local-candidate.check.mjs packaging/test/core-local-inventory.check.mjs
         working-directory: .
       - run: node --test ../../packaging/test/local-host-wire.check.mjs
+      - run: node --test ../../packaging/test/core-local-linked-card-wire.check.mjs
+      - run: node --test ../../packaging/test/amendment-read-core.check.mjs ../../packaging/test/amendment-read-local.check.mjs
       # Reporting and cleanup never change the job's result.
       - name: Report and remove the tmpfs directory
         if: always()

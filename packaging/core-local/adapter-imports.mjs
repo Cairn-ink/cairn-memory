@@ -29,6 +29,7 @@ export const adapterImports = {
   "raw-lineage.mjs": { crypto: "createHmac", core: "CoreError factHidesRow" },
   "raw-read.mjs": { crypto: "randomUUID", core: "compareUtf8 CoreError tokenizeT1" },
   "raw.mjs": { core: "CoreError forgetPassageMatcher" },
+  "receipt-identity.mjs": { routing: "explicitSaveAlias" },
   "receipt-read-safety.mjs": { core: "receiptExcerpt" },
   "retrieval-snapshot.mjs": { crypto: "createHmac", core: "compareUtf8 CoreError" },
   "retrieval.mjs": { core: "compareSortKey compareUtf8 CoreError createBM25 rankScores scoreBM25 termFrequencies tokenizeT1" },

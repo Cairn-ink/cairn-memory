@@ -30,7 +30,7 @@ const json = path => JSON.parse(readFileSync(path, 'utf8'));
 // failure to an assertion in cleanup.
 async function withInstalledMcp(f, work, { key, preload } = {}) {
   const { command, args } = json(join(f.home, '.claude.json')).mcpServers['cairn-local'];
-  const child = spawn(command, ['--import', preload, ...args], {
+  const child = spawn(command, ['--import', preload, ...args, '--context-read-linked-cards', 'off'], {
     cwd: f.parent, env: { ...f.environment, ...(key && { OPENAI_API_KEY: key }) }, stdio: ['pipe', 'pipe', 'pipe'],
   });
   const closed = once(child, 'close');

@@ -5,7 +5,7 @@ import { MEMORY_COLUMNS, memorySourceDenied, readEntry, readReceipts, timestampU
 import { readVisibility, visibilityFactReader } from "./memory-visibility.mjs";
 import { createRawAppliedRefReader, createRawRefReader } from "./raw-read.mjs";
 import { decode, encode, readStateToken, validateToken } from "./read-snapshot.mjs";
-import { retainedReceiptVisible } from "./receipt-source.mjs";
+import { retainedReceiptVisible, retainedReceipts } from "./receipt-source.mjs";
 import { MEMORY_FILTER, memoryScopeParams } from "./retrieval-scope.mjs";
 import { readSupersessionViews } from "./supersession-store.mjs";
 import { runOperation } from "./uow.mjs";
@@ -71,21 +71,26 @@ export function memoryPage(tx, scope, page, historical, hashSessionKey) {
 /** @param {Query} query @param {ReadSet} scope @param {ReturnType<typeof copyRefs>} refs
  * @param {boolean} historical @param {FactMatchPolicy["hashSessionKey"]} hashSessionKey
  * @param {VisibilityFactsCache} [cache] @param {VisibilityFactReader} [readFact] */
-export async function visibleRefs(query, scope, refs, historical, hashSessionKey, cache, readFact) {
+export async function visibleSelection(query, scope, refs, historical, hashSessionKey, cache, readFact) {
   const keys = new Set(scope.keys);
   const selected = refs.filter(({ ref, key }) => ref.type === "memory" && keys.has(key));
-  if (!selected.length) return [];
+  if (!selected.length) return { rows: [], visibility: undefined };
   const { rows } = await query(`SELECT ${MEMORY_COLUMNS} FROM memories WHERE ${MEMORY_FILTER} AND id = ANY($7::text[])`,
     [...memoryScopeParams(scope, historical), [...new Set(selected.map(({ ref }) => ref.id))]]);
   const visibility = await readVisibility(query, scope.owner, hashSessionKey, cache, readFact);
   const checked = await visibility.check(rows.map(row => readEntry(row, scope.owner)));
   const byId = new Map(checked.map(entry => [entry.memory.id, entry]));
-  return selected.flatMap(({ ref }) => {
+  return { visibility, rows: selected.flatMap(({ ref }) => {
     const entry = byId.get(ref.id);
     return entry && !entry.hidden && entry.memory.scope.namespace === ref.namespace
       ? [{ ref, memory: entry.memory }]
       : [];
-  });
+  }) };
+}
+
+/** @param {Parameters<typeof visibleSelection>} args */
+export async function visibleRefs(...args) {
+  return (await visibleSelection(...args)).rows;
 }
 
 /** @param {readonly Receipt[]} receipts */
@@ -114,6 +119,48 @@ export function createPostgresMemoryReads(options = {}) {
   /** @param {ReturnType<typeof copyRefs>} references */
   const rawIds = references => references.flatMap(({ ref }) =>
     ref.type === "raw" && ref.namespace === null ? [ref.id] : []);
+
+  /** @param {Tx} tx @param {import("../../core/src/ports/index.d.ts").RetrievalScope} scope @param {readonly import("../../core/src/ports/index.d.ts").ItemRef[]} refs
+   * @param {boolean} includeTime */
+  async function readStatements(tx, scope, refs, includeTime) {
+    guardOwner(tx, scope);
+    const selection = copyReadScope(tx.owner, scope, allowNonNullNamespace);
+    const references = copyRefs(refs);
+    const positions = new Map(references.map(({ ref }, position) => [ref, position]));
+    /** @param {Receipt} receipt */
+    const time = ({ occurredAtMs }) => occurredAtMs !== null && Number.isFinite(occurredAtMs) ? occurredAtMs : -Infinity;
+    return runOperation(tx, async (query, run) => {
+      const readFact = visibilityFactReader(tx, run);
+      const rows = await visibleRefs(query, selection, references, false, hashSessionKey, undefined, readFact);
+      const receipts = await readReceipts(query, tx.owner, [...new Set(rows.map(({ memory }) => memory.id))], undefined, true);
+      const seen = new Set();
+      /** @type {Map<number, { roles: Receipt["role"][]; latestAtMs: number | null }>} */
+      const result = new Map();
+      for (const { ref, memory } of rows) {
+        const position = positions.get(ref);
+        if (position === undefined || seen.has(memory.id)) continue;
+        seen.add(memory.id);
+        const roles = new Set();
+        let latestAtMs = -Infinity;
+        const ordered = receipts.get(memory.id) ?? [];
+        // Stable sort preserves address order for ties. Only visible receipts set the cutoff.
+        ordered.sort((a, b) => time(b) - time(a));
+        for (const receipt of ordered) {
+          const at = time(receipt);
+          if (at <= latestAtMs) {
+            if (roles.size === 2) break;
+            if (roles.has(receipt.role)) continue;
+          }
+          if (await retainedReceiptVisible(query, memory.scope, receipt, receiptProofs, hashSessionKey, readFact, fingerprintKeys)) {
+            roles.add(receipt.role);
+            latestAtMs = Math.max(latestAtMs, at);
+          }
+        }
+        result.set(position, { roles: [...roles], latestAtMs: includeTime && latestAtMs !== -Infinity ? latestAtMs : null });
+      }
+      return result;
+    });
+  }
 
   /** @type {ReadSnapshot["stateToken"]} */
   async function memoryStateToken(tx, scope) {
@@ -172,33 +219,11 @@ export function createPostgresMemoryReads(options = {}) {
     },
     receiptRoles: {
       async roles(tx, scope, refs) {
-        guardOwner(tx, scope);
-        const selection = copyReadScope(tx.owner, scope, allowNonNullNamespace);
-        const references = copyRefs(refs);
-        const positions = new Map(references.map(({ ref }, position) => [ref, position]));
-        return runOperation(tx, async (query, run) => {
-          const readFact = visibilityFactReader(tx, run);
-          const rows = await visibleRefs(query, selection, references, false, hashSessionKey, undefined, readFact);
-          const receipts = await readReceipts(query, tx.owner, [...new Set(rows.map(({ memory }) => memory.id))], undefined, true);
-          const seen = new Set();
-          /** @type {Map<number, Receipt["role"][]>} */
-          const result = new Map();
-          for (const { ref, memory } of rows) {
-            const position = positions.get(ref);
-            if (position === undefined || seen.has(memory.id)) continue;
-            seen.add(memory.id);
-            const roles = new Set();
-            for (const receipt of receipts.get(memory.id) ?? []) {
-              if (!roles.has(receipt.role) &&
-                  await retainedReceiptVisible(query, memory.scope, receipt, receiptProofs, hashSessionKey, readFact, fingerprintKeys)) {
-                roles.add(receipt.role);
-              }
-              if (roles.size === 2) break;
-            }
-            result.set(position, [...roles]);
-          }
-          return result;
-        });
+        const statements = await readStatements(tx, scope, refs, false);
+        return new Map([...statements].map(([position, { roles }]) => [position, roles]));
+      },
+      statements(tx, scope, refs) {
+        return readStatements(tx, scope, refs, true);
       },
     },
     hydrate: {
@@ -208,8 +233,14 @@ export function createPostgresMemoryReads(options = {}) {
         const references = copyRefs(refs);
         if (intent !== "recall" && intent !== "read" && intent !== "export") invalid();
         return runOperation(tx, async (query, run) => {
-          const rows = await visibleRefs(query, selection, references, intent !== "recall", hashSessionKey, run.visibilityFacts);
-          const receipts = await readReceipts(query, tx.owner, rows.map(({ memory }) => memory.id), undefined, true);
+          const { rows, visibility } = await visibleSelection(query, selection, references, intent !== "recall", hashSessionKey, run.visibilityFacts);
+          const receipts = new Map();
+          if (visibility) for (const namespace of new Set(rows.map(({ memory }) => memory.scope.namespace))) {
+            const ids = rows.filter(({ memory }) => memory.scope.namespace === namespace).map(({ memory }) => memory.id);
+            const batch = await retainedReceipts(query, { owner: tx.owner, namespace }, ids, visibility,
+              { signer: receiptProofs, hashSessionKey, fingerprintKeys });
+            for (const [id, sources] of batch.receipts) receipts.set(id, sources);
+          }
           if (intent === "read") {
             const historical = rows.map(({ memory }) => memory).filter(memory => memory.historical);
             for (const namespace of new Set(historical.map(memory => memory.scope.namespace))) {

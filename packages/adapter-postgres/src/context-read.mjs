@@ -1,7 +1,8 @@
 import { CoreError, tokenizeT1 } from "../../core/src/index.mjs";
 import { copyReadScope, copyRefs, guardOwner, inputText, invalid, pgText } from "./memory-input.mjs";
-import { visibleRefs } from "./memory-read.mjs";
-import { memoryReceiptsSql } from "./memory-rows.mjs";
+import { createCaptureProofs } from "./capture-source.mjs";
+import { retainedReceipts } from "./receipt-source.mjs";
+import { visibleRefs, visibleSelection } from "./memory-read.mjs";
 import { visibilityFactReader } from "./memory-visibility.mjs";
 import { MEMORY_FILTER, memoryScopeParams } from "./retrieval-scope.mjs";
 import { query, requireLiveRun, runIndexOperation, runOperation } from "./uow.mjs";
@@ -88,7 +89,7 @@ function readWithinDeadline(tx, { deadlineAtMs = Infinity, signal }, now, read) 
 
 /**
  * The host configures this port and the contextRead capability together.
- * @param {{ storeId: string, cursorKey: Uint8Array } & Pick<FactMatchPolicy, "hashSessionKey"> & { monotonicMs?: () => number }} config
+ * @param {{ storeId: string, cursorKey: Uint8Array } & Pick<FactMatchPolicy, "hashSessionKey"> & { monotonicMs?: () => number } & Partial<import("./raw-visibility.mjs").RawReadOptions>} config
  * @returns {ContextReadStore}
  */
 export function createPostgresContextReadStore(config) {
@@ -96,6 +97,7 @@ export function createPostgresContextReadStore(config) {
   if (!pgText(storeId) || !storeId || !(cursorKey instanceof Uint8Array) || cursorKey.byteLength < 32) {
     throw new CoreError("invalid_input");
   }
+  const signer = config.lineageSecret === undefined ? undefined : createCaptureProofs(config.lineageSecret);
   const signingKey = new Uint8Array(cursorKey);
   const identity = () => ({ storeId, cursorKey: signingKey.slice() });
 
@@ -176,12 +178,14 @@ export function createPostgresContextReadStore(config) {
       const references = copyRefs(requested.filter(ref => ref !== null));
       return runOperation(tx, async (query, run) => {
         const readFact = visibilityFactReader(tx, run);
-        const visible = await visibleRefs(query, selection, references, intent === "history", hashSessionKey, undefined, readFact);
+        const { rows: visible, visibility } = await visibleSelection(query, selection, references, intent === "history", hashSessionKey, undefined, readFact);
         const memories = new Map(visible.map(({ memory }) => [memory.id, memory]));
-        const { rows: counts } = memories.size ? await query(`SELECT memory_id, count(*)::text AS count
-          FROM (${memoryReceiptsSql("$2::text[]", "NULL", true)}) AS deliverable
-          GROUP BY memory_id`, [tx.owner, [...memories.keys()]]) : { rows: [] };
-        const receiptCounts = new Map(counts.map(row => [row.memory_id, Number(row.count)]));
+        const receiptCounts = new Map();
+        if (memories.size && visibility) {
+          const { receipts } = await retainedReceipts(query, { owner: tx.owner, namespace: null }, [...memories.keys()],
+            visibility, { signer, hashSessionKey, fingerprintKeys: config.fingerprintKeys });
+          for (const [id, list] of receipts) receiptCounts.set(id, list.length);
+        }
         /** @type {Map<string, MemoryEvidence>} */
         const evidence = new Map();
         for (const [id, { scope, revision, text, historical, kind, origin, confidence }] of memories) {
