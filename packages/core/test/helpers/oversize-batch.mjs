@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { createMemoryService } from "../../src/service/index.mjs";
 
@@ -18,7 +19,7 @@ export function fixture(storage, captureMessageMaxUnits, createService = createM
   const countTokens = () => 100;
   const service = createService({
     storage, captureMessageMaxUnits, config: {},
-    clock: { nowMs: Date.now, monotonicMs: () => performance.now(), hmacHex: assert.fail,
+    clock: { nowMs: Date.now, monotonicMs: () => performance.now(), hmacHex: () => assert.fail("unexpected HMAC"),
       sha256Hex: text => createHash("sha256").update(text).digest("hex") },
     diagnostics: e => diagnostics.push(e),
     tokens: { countTokens }, gate: { async assertOpen() {} },
@@ -44,31 +45,43 @@ export function fixture(storage, captureMessageMaxUnits, createService = createM
   return { enqueue, load, diagnostics, requests, embedded, service };
 }
 
+// Keep fixture data out of assertion diagnostics, including on failure.
+export function checkEqual(actual, expected, label) {
+  assert.ok(isDeepStrictEqual(actual, expected), label);
+}
+
 export function checkAbsent(value) {
-  assert.doesNotMatch(JSON.stringify(value), /excluded-id|excluded-content/);
+  assert.ok(!/excluded-id|excluded-content/.test(JSON.stringify(value)), "omitted data escaped");
 }
 
 export async function captureBatch(storage, { control = false, createService, inspect = async () => {} } = {}) {
   const { enqueue, load, service, requests, embedded, diagnostics } = fixture(storage, undefined, createService);
   const input = control ? kept : mixed;
-  assert.deepEqual(await enqueue(input), { status: "accepted" });
+  checkEqual(await enqueue(input), { status: "accepted" }, "initial admission");
   const admission = await load();
-  assert.deepEqual(admission.messages, kept);
+  checkEqual(admission.messages, kept, "stored survivors");
   checkAbsent(admission);
   await inspect();
-  assert.deepEqual(await enqueue(input), { status: "duplicate" });
+  checkEqual(await enqueue(input), { status: "duplicate" }, "identical replay");
   if (!control) {
-    await assert.rejects(enqueue(mixed.map(m => m === omitted
-      ? { ...m, content: m.content.slice(0, -1) + "!" } : m)), { code: "event_payload_conflict" });
-    await assert.rejects(enqueue(kept), { code: "event_payload_conflict" });
-    assert.deepEqual(await load(), admission);
+    const replace = change => mixed.map(m => m === omitted ? { ...m, ...change } : m);
+    const changed = replace({ content: "!".repeat(21_000) });
+    checkEqual(await enqueue(changed), { status: "duplicate" }, "omitted content replay");
+    checkEqual((await load()).key.payloadDigest, admission.key.payloadDigest, "stored digest after replay");
+    for (const replay of [
+      replace({ id: "another" }), replace({ role: "assistant" }), replace({ occurredAtMs: 1001 }),
+      [omitted, ...kept], kept,
+    ]) {
+      await assert.rejects(enqueue(replay), { code: "event_payload_conflict" }, "event identity changed");
+    }
+    checkEqual(await load(), admission, "admission after conflicts");
   }
-  assert.deepEqual(diagnostics, control ? [] : [
+  checkEqual(diagnostics, control ? [] : [
     { version: 1, stage: "capture", layer: "core_validation", reason: "capture_message_oversize" },
-  ]);
-  assert.equal((await service.runCapture(scope, event)).status, "done");
-  assert.deepEqual(requests.flatMap(({ request }) => request.input.messages.map(m => m.content)),
-    kept.map(m => m.content));
+  ], "admission diagnostics");
+  checkEqual((await service.runCapture(scope, event)).status, "done", "capture completed");
+  checkEqual(requests.flatMap(({ request }) => request.input.messages.map(m => m.content)),
+    kept.map(m => m.content), "model inputs");
   checkAbsent([await load(), requests, embedded, diagnostics]);
   await inspect();
   return { requests, embedded };

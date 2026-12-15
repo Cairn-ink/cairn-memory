@@ -92,6 +92,7 @@ export interface MemoryServiceDeps {
   /** Installed local mixed Context Read can attach cards ranked by the question and picked by receipt session. */
   readonly contextReadLinkedCards?: "session";
   /** Capture emits extract/core_finish/candidate_withheld once per core-filtered candidate after commit.
+   * It emits capture/core_validation/capture_message_oversize once per omitted message on acceptance.
    * It emits extract/core_validation/ungrounded_extraction_quantity once per ungrounded ledger record. */
   readonly diagnostics?: (e: DiagnosticEvent) => void;
   /** Content-free timings arrive on a later task after find settles. Observer errors are ignored.

@@ -114,7 +114,8 @@ Each addendum is additive unless it says what it supersedes. Adapters written ag
    - Adapters must apply the window and client filters inside the lexical, vector, recent, and raw candidate queries before any depth or pool cut. State tokens bind the window as they bind clients.
 9. **Capture admission, status and Raw import.** The four new port methods are optional. Core raises `capability_unavailable` when a needed method is missing.
    - `CaptureClaim.admit(tx, key, messages)` stores the prepared messages as the admission row, which is the outbox. It runs under the pause lock without taking a lease. It returns `admitted`, `duplicate`, `processing`, or `rawReplay` with the stored `FinishResult`. The dedupe identity is `(owner, client, eventId)` across namespaces. The same `payloadDigest` replays the first admission. A different digest throws `event_payload_conflict`. Core never falls back to `claim` for admission.
-   - Admission validates 1–24 messages, with ids of 1–200 UTF-16 units and content of 1–20,000 UTF-16 units per message before preparation. Core normalizes content and applies union redaction before computing the payload digest. Inside the pause-locked write, core checks source eligibility with the message times and matches the suppression snapshot's text facts. Each withheld message keeps its original position as `{ id, role, content: "", occurredAtMs }` in both the outbox and the lineage call. An all-withheld batch still gets an admission row so `runCapture` can finish it with no items and clear the pending event.
+   - Admission validates 1–24 messages with unique ids of 1–200 UTF-16 units and nonempty, well-formed content. Before preparation and suppression, core leaves out messages over the configured limit (default 20,000 UTF-16 units). If none fit, admission fails with `invalid_input`. An accepted event can therefore cover fewer messages than submitted. Core normalizes and applies union redaction to the remaining messages before computing the payload digest. Each omitted slot contributes its original position and a hash of its id, role and time. Its content never enters the digest.
+   - Inside the pause-locked write, core checks source eligibility with the message times and matches the suppression snapshot's text facts. Each withheld message keeps its position among the remaining messages as `{ id, role, content: "", occurredAtMs }` in both the outbox and the lineage call. An all-withheld batch still gets an admission row so `runCapture` can finish it with no items and clear the pending event.
    - `CaptureClaim.load(tx, { scope, client, sessionId, eventId })` returns the stored `{ key, messages }` for the runner, or null if absent.
    - `CaptureClaim.status(tx, scope, eventId, client?)` reads a single event without writing. It returns `unknown` for an absent event. With no client, any pending row yields `pending`, otherwise any failed row yields `failed` with its code, otherwise the event is `done`. Failures expose only codes. `MemoryService.captureStatus(scope, eventId, options?)` accepts an optional `{ client?: string }`.
    - `RawCapture.importArchive(tx, scope, { client, sessionId }, messages)` returns `{ archived, existing, withheld }`. It checks session, window, lineage and text eligibility internally and fails closed. It counts refusals per message without storing them. Existing message ids are conflict-ignored.
@@ -1938,10 +1939,12 @@ Fusion still refuses `cardWeights` with the MOC preset.
 
 ## Addendum 54 — Capture admission digest keeps whitespace
 
-This addendum amends the capture admission contract in lines 112–113.
-Every new admission uses the v2 digest of the exact prepared content after normalization and redaction.
+This addendum amends the capture admission contract in item 9.
+The v2 digest covers the exact prepared content of the remaining messages after normalization and redaction.
+Changing only the content of an omitted message leaves the digest unchanged as long as it still exceeds the limit.
+Changing its position, id, role or time, or replaying only the remaining messages, changes the digest.
 Payloads that differ only in prepared whitespace conflict against v2 admissions for the same event.
-On `event_payload_conflict`, core retries once in a new transaction with the legacy digest if it differs from v2.
+Core skips the legacy retry for batches with omissions. Otherwise, on `event_payload_conflict`, core retries once in a new transaction with the legacy digest if it differs from v2.
 The legacy retry can only replay. If it would create an admission, core rolls back and returns the original conflict.
 Identical payloads still replay legacy admissions in any namespace.
 

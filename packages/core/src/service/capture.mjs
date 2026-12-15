@@ -531,11 +531,11 @@ export function captureMethods(deps) {
       if (!incoming.length) throw new CoreError("invalid_input");
       const prepared = incoming.map(({ message }) => message);
       // Bind omitted slots to the event without passing their text or IDs to any port.
-      // Hash one body at a time so the digest input stays bounded even for a large batch.
+      // Only metadata belongs in the digest. Omitted content has not been redacted.
       const omitted = [];
       for (const [position, { id, role, content, occurredAtMs }] of batch.entries()) {
         if (content.length > maxUnits) {
-          omitted.push([position, await sha256Hex(JSON.stringify([id, role, await sha256Hex(content), occurredAtMs]))]);
+          omitted.push([position, await sha256Hex(JSON.stringify([id, role, occurredAtMs]))]);
         }
       }
       const payloadDigest = await clock.sha256Hex(JSON.stringify(["cairn.capture.admission.v2", client, sessionId, eventId,

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
-import { captureBatch, checkAbsent, fixture, mixed, omitted } from "./helpers/oversize-batch.mjs";
+import { captureBatch, checkAbsent, checkEqual, fixture, mixed, omitted } from "./helpers/oversize-batch.mjs";
 
 // Core tests also run before the sibling adapter's dependencies are installed.
 const adapterImports = new Map([
@@ -25,21 +25,32 @@ async function snapshot(control) {
   const inspect = async () => checkAbsent(await storage.harness.dump());
   const calls = await captureBatch(storage, { control, inspect });
   const [{ rows, rawRows, documentCards }] = await storage.harness.dump();
-  assert.deepEqual(rawRows.map(r => r.messageId).sort(), ["first", "last", "middle"]);
-  assert.deepEqual(documentCards, []);
+  checkEqual(rawRows.map(r => r.messageId).sort(), ["first", "last", "middle"], "archived ids");
+  checkEqual(documentCards, [], "document cards");
   const memories = rows.map(({ row, receipts }) => ({
     text: row.text, receipts: receipts.map(({ id, ...receipt }) => receipt),
   })).sort((a, b) => a.text.localeCompare(b.text));
-  assert.deepEqual(memories.map(m => [m.text, m.receipts.map(r => r.messageId)]), [
+  checkEqual(memories.map(m => [m.text, m.receipts.map(r => r.messageId)]), [
     ["The bench is green.", ["last"]], ["The garden gate is red.", ["first"]], ["The shed is blue.", ["middle"]],
-  ]);
+  ], "memory receipts");
   return { memories, ...calls };
 }
 
 test("omitting one oversized source preserves the other memories and receipts", async () => {
   assert.equal(mixed[1].content.length, 20_000);
   assert.equal(omitted.content.length, 20_001);
-  assert.deepEqual(await snapshot(false), await snapshot(true));
+  checkEqual(await snapshot(false), await snapshot(true), "survivor control");
+});
+
+test("independent admissions ignore omitted content in the digest", async () => {
+  async function digest(content) {
+    const { enqueue, load } = fixture(createMemoryAdapter());
+    checkEqual(await enqueue([mixed[0], { ...omitted, content }]), { status: "accepted" }, "fresh admission");
+    const { key } = await load();
+    assert.ok(typeof key.payloadDigest === "string" && key.payloadDigest.length === 64, "stored digest");
+    return key.payloadDigest;
+  }
+  checkEqual(await digest(omitted.content), await digest("!".repeat(21_000)), "omitted content independence");
 });
 
 test("an oversized source cannot hide invalid input or duplicate ids", async () => {
@@ -49,13 +60,13 @@ test("an oversized source cannot hide invalid input or duplicate ids", async () 
     await assert.rejects(enqueue([mixed[0], { ...omitted, ...change }]), { code: "invalid_input" });
   }
   await assert.rejects(enqueue([omitted, { ...omitted, id: "second" }]), { code: "invalid_input" });
-  assert.deepEqual(diagnostics, []);
+  checkEqual(diagnostics, [], "invalid batch diagnostics");
 });
 
 test("the configured UTF-16 limit applies independently to each source", async () => {
   const { enqueue, load, diagnostics } = fixture(createMemoryAdapter(), 2);
   const short = { ...mixed[0], content: "🌱" };
-  assert.deepEqual(await enqueue([mixed[1], short, mixed[3]]), { status: "accepted" });
-  assert.deepEqual((await load()).messages, [short]);
-  assert.deepEqual(diagnostics.map(e => e.reason), Array(2).fill("capture_message_oversize"));
+  checkEqual(await enqueue([mixed[1], short, mixed[3]]), { status: "accepted" }, "custom limit admission");
+  checkEqual((await load()).messages, [short], "custom limit survivors");
+  checkEqual(diagnostics.map(e => e.reason), Array(2).fill("capture_message_oversize"), "custom limit diagnostics");
 });
