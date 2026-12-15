@@ -5,6 +5,9 @@ import { assemblyRefKey, COMPACT_CONTEXT_MAX_CARDS } from "../src/service/contex
 import { meter, packLinkedCards } from "../src/service/context-read-pack.mjs";
 import { prepareItem } from "../src/service/context-read-projection.mjs";
 
+import { compactBlockParts, formatBlock } from "../../../packaging/core-local/wire-tools.mjs";
+import { get_encoding } from "../../../packaging/core-local/vendor/tiktoken/tiktoken.cjs";
+
 // The compact walk reference delegates linked cards to production. Keep the uncached loop here.
 const LINKED_CARD_TOKENS = 3000;
 function reference(packed, picks, readSet, query, { fitsBytes, includeCompactItemRank, reserveOmissions }, metering, active, itemsOmitted) {
@@ -85,7 +88,7 @@ const ref = (type, id) => ({ type, scope, id, revision: 1 });
 const format = (value, refs) => JSON.stringify({ value, refs });
 
 function run(pack, bodies, { session = false, fetch = true, omitted = false, limit = Infinity,
-  document = false, missing = false } = {}) {
+  document = false, missing = false, host = {}, observe = false } = {}) {
   const memories = [ref("memory", "a"), ref("memory", "b")];
   const details = memories.map(ref => ({ ref }));
   const value = withOmissions({ items: memories.map(({ id }) => ({ date: null, body: id })) }, fetch);
@@ -108,10 +111,19 @@ function run(pack, bodies, { session = false, fetch = true, omitted = false, lim
       return text.length + 3 * (text.match(/星空/gu)?.length ?? 0) + (text.includes('"omissions"') ? 200 : 0);
     },
     fitsBytes: (_, text) => Buffer.byteLength(text) <= limit,
+    ...host,
   };
-  const result = pack(packed, picks, readSet, "星空", options, meter(options), () => {},
+  const metering = meter(options);
+  const snapshots = [], checks = [];
+  if (observe) {
+    const { trace } = metering;
+    metering.trace = () => { const snapshot = trace(); snapshots.push(snapshot); return snapshot; };
+    const { fitsBytes } = options;
+    options.fitsBytes = (...args) => { checks.push(structuredClone(args)); return fitsBytes(...args); };
+  }
+  const result = pack(packed, picks, readSet, "星空", options, metering, () => {},
     fetch ? accepted => omitted || accepted < picks.length : undefined);
-  return { result, calls, formats };
+  return { result, calls, formats, snapshots, checks, stops: metering.stops, final: metering.trace() };
 }
 
 test("same output for linked and session card picks across notice and budget changes", () => {
@@ -147,10 +159,104 @@ test("fewer host counts preserve logical counterCalls", () => {
   const n = 24;
   const bodies = ["first", ...Array(n - 1).fill("x".repeat(3100))];
   const before = run(reference, bodies);
-  const after = run(packLinkedCards, bodies);
+  const after = run(packLinkedCards, bodies, { host: { repeatable: true } });
   assert.equal(before.calls, 3 * n);
   assert.equal(after.result.diagnostics.trace.counterCalls, 7 + 3 * n);
   assert.equal(after.result.diagnostics.trace.counterCalls, before.result.diagnostics.trace.counterCalls);
   assert.ok(after.calls <= n + 3, `expected at most ${n + 3} host counts, got ${after.calls}`);
   assert.ok(after.formats <= 2 * n + 3);
+});
+
+test("without opt-in preserve host calls and every failure point", () => {
+  function record(pack, bodies, split, fetch, failCount, failSplit) {
+    const events = [];
+    let counts = 0, traversals = 0;
+    const host = {
+      format(...args) { events.push(["format", ...structuredClone(args)]); return format(...args); },
+      count(text) {
+        events.push(["count", text]);
+        if (++counts === failCount) throw Error("capacity");
+        return text.length;
+      },
+      ...(split && { *compactBlockParts(text) {
+        events.push(["split", text]);
+        if (++traversals === failSplit) throw Error("traversal");
+        yield* compactBlockParts(text);
+      } }),
+    };
+    try {
+      return { result: run(pack, bodies, { host, fetch }).result, events, counts, traversals };
+    } catch (error) {
+      return { error: [error.name, error.code, error.message], events, counts, traversals };
+    }
+  }
+  for (const bodies of [["one"], ["first", "large ".repeat(600), "last"]]) {
+    for (const split of [false, true]) for (const fetch of [true, false]) {
+      const trial = (pack, ...fail) => record(pack, bodies, split, fetch, ...fail);
+      const expected = trial(reference);
+      assert.ok(expected.result);
+      for (let k = 1; k <= expected.counts; k++) assert.deepEqual(trial(packLinkedCards, k), trial(reference, k));
+      for (let k = 1; k <= expected.traversals; k++) {
+        assert.deepEqual(trial(packLinkedCards, undefined, k), trial(reference, undefined, k));
+      }
+      assert.deepEqual(trial(packLinkedCards), expected);
+    }
+  }
+});
+
+test("oversized cards cut characters counted by at least 70 percent", t => {
+  const encoding = get_encoding("o200k_base");
+  t.after(() => encoding.free());
+  const bodies = Array.from({ length: 24 }, (_, i) =>
+    Array.from({ length: 1000 }, (_, j) => `觀測星空時記錄雲層與光線，Sky ${i} ${j} `).join("").slice(0, 18000));
+  function measure(pack) {
+    let chars = 0;
+    const host = { repeatable: true, format: formatBlock, compactBlockParts,
+      count(text) { chars += text.length; return encoding.encode(text, [], []).length; } };
+    const output = run(pack, bodies, { host, observe: true });
+    return { chars, output };
+  }
+  const before = measure(reference), after = measure(packLinkedCards);
+  assert.deepEqual(after.output, before.output);
+  assert.equal(after.output.result.details.length, 2);
+  t.diagnostic(`characters counted ${before.chars}/${after.chars}`);
+  assert.ok(after.chars <= before.chars * 0.3);
+});
+
+test("opted-in local counts preserve traces, byte checks and exact budget edges", t => {
+  const encoding = get_encoding("o200k_base");
+  t.after(() => encoding.free());
+  const count = text => encoding.encode(text, [], []).length;
+  function compare(bodies, options) {
+    function trial(pack) {
+      let ticks = 0;
+      const host = { repeatable: true, format: formatBlock, compactBlockParts, count,
+        now() { ticks++; return 0; } };
+      const output = run(pack, bodies, { ...options, host, observe: true });
+      return { ...output, ticks };
+    }
+    const expected = trial(reference);
+    assert.deepEqual(trial(packLinkedCards), expected);
+    return expected.result;
+  }
+  const long = "星空，clouds and rain。".repeat(700);
+  for (const session of [false, true]) for (const fetch of [true, false]) for (const omitted of [false, true]) {
+    const options = { session, fetch, omitted };
+    // Each additional " a" contributes one token, including in the formatted body.
+    const sample = compare([" a".repeat(2800)], options);
+    const edge = 2800 + LINKED_CARD_TOKENS - sample.details.find(detail => detail.linkedFrom).body.tokens;
+    const near = [-1, 0, 1].map(delta => " a".repeat(edge + delta));
+    for (const [i, body] of near.entries()) {
+      const result = compare([body], options);
+      assert.equal(result.details.length, i === 2 ? 2 : 3);
+      if (i < 2) assert.equal(result.details.find(detail => detail.linkedFrom).body.tokens, LINKED_CARD_TOKENS - 1 + i);
+    }
+    assert.equal(compare([long], options).details.length, 2);
+    assert.ok(compare([long], { ...options, document: true }).details.some(detail => detail.excerpted));
+    const samples = ["tiny", long, ...near, '星空"\n🙂'];
+    for (let n = 0; n <= 24; n++) {
+      const bodies = Array.from({ length: n }, (_, i) => samples[(i + n) % samples.length]);
+      compare(bodies, { ...options, document: n % 2 === 0, limit: n % 3 ? Infinity : 400 });
+    }
+  }
 });
