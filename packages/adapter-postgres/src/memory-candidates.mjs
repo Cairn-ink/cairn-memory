@@ -19,9 +19,9 @@ const MAX_COVERAGE_DENIAL_CHECKS = 1000;
 const SUPPRESSION_CUTOFF = SUPPRESSION_DISTANCE + SUPPRESSION_DISTANCE_TOLERANCE;
 const NEWEST = 'updated_at DESC, id COLLATE "C" DESC';
 
-/** @param {Pick<import("../../core/src/index.mjs").FactMatchPolicy, "hashSessionKey"> & {allowNonNullNamespace?: boolean}} [options]
+/** @param {Pick<import("../../core/src/index.mjs").FactMatchPolicy, "hashSessionKey"> & {textMarks?: boolean, allowNonNullNamespace?: boolean}} [options]
  * @returns {{ lexical: LexicalCandidates, vector: VectorCandidates }} */
-export function createPostgresMemoryCandidates({ hashSessionKey, allowNonNullNamespace = false } = {}) {
+export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = false, allowNonNullNamespace = false } = {}) {
   return {
     lexical: {
       async lexical(tx, scope, queryText, depth) {
@@ -33,7 +33,7 @@ export function createPostgresMemoryCandidates({ hashSessionKey, allowNonNullNam
         const namespaces = selection.keys.map(key => key === null ? null : JSON.parse(key));
         return runOperation(tx, async (query, run) => {
           const visibility = await readVisibility(query, selection.owner, hashSessionKey, run.visibilityFacts);
-          const columns = visibility.candidateColumns(namespaces);
+          const columns = visibility.candidateColumns(namespaces, { textMarks });
           const result = [];
           const batchSize = Math.min(BATCH_SIZE, depth);
           for (let offset = 0; result.length < depth; offset += batchSize) {
@@ -132,7 +132,7 @@ export function createPostgresMemoryCandidates({ hashSessionKey, allowNonNullNam
               embedding: vector.length === VECTOR_DIMENSION && norm > 0 && Number.isFinite(norm)
                 ? JSON.stringify(vector.map(x => x / norm)) : null }];
           });
-          const columns = visibility.candidateColumns(namespaces, { skipEmbedding: true });
+          const columns = visibility.candidateColumns(namespaces, { skipEmbedding: true, textMarks });
           const pageSize = Math.min(depth * 4, MAX_VECTOR_OVERFETCH);
           const preferIndex = embedded > pageSize * MAX_VECTOR_PAGES;
           const zeroQuery = values.every(value => value === 0);

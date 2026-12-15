@@ -4,6 +4,7 @@ import type { Links } from "./document-card-rows.mjs";
 import type { Query } from "./memory-rows.mjs";
 
 export type PostgresTopicOptions = {
+  textMarks?: boolean;
   now?: () => number;
   topicRetryAfterMs?: number;
   topicMaxAttempts?: number;
