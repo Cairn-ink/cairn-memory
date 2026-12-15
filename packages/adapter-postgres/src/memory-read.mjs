@@ -231,11 +231,12 @@ export function createPostgresMemoryReads(options = {}) {
         guardOwner(tx, scope);
         const selection = copyReadScope(tx.owner, scope, allowNonNullNamespace);
         const references = copyRefs(refs);
+        const deliverReceipts = options?.receipts !== false;
         if (intent !== "recall" && intent !== "read" && intent !== "export") invalid();
         return runOperation(tx, async (query, run) => {
           const { rows, visibility } = await visibleSelection(query, selection, references, intent !== "recall", hashSessionKey, run.visibilityFacts);
           const receipts = new Map();
-          if (visibility && options?.receipts !== false) for (const namespace of new Set(rows.map(({ memory }) => memory.scope.namespace))) {
+          if (visibility && deliverReceipts) for (const namespace of new Set(rows.map(({ memory }) => memory.scope.namespace))) {
             const ids = rows.filter(({ memory }) => memory.scope.namespace === namespace).map(({ memory }) => memory.id);
             const batch = await retainedReceipts(query, { owner: tx.owner, namespace }, ids, visibility,
               { signer: receiptProofs, hashSessionKey, fingerprintKeys });

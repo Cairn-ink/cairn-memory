@@ -1999,14 +1999,21 @@ that fills the horizon reports `complete`.
 ## Addendum 57 — Memory reads may skip receipt delivery (2026-12-15)
 
 `MemoryServiceConfig.readReceipts` defaults to `true`. Setting it to `false`
-changes only `read`, which returns `receipts: []` and `sourceDates: null`.
+changes only `read` results with `status: "found"`. They return
+`receipts: []` and `sourceDates: null`.
 `find`, `recall`, `recent`, `exportMemories` and `sessionStart` keep their
-existing results. The optional `{ receipts: false }` hint tells `hydrate` that
-the caller discards receipts, so the adapter may skip reading and checking
-them. Adapters may ignore the hint because core discards or strips the
-receipts either way. Core passes the hint from `hydrateMemoryRows` and the
-`read` existence check, and from the delivery hydrate in `read` only when
-`readReceipts` is `false`. Forget card sources, capture documents, the
-relation judge and Context Read never pass the hint and keep their receipts.
-A receipt check can no longer fail a public read that discards receipts.
-Memory visibility checks are unchanged.
+existing results.
+
+Core passes the optional `{ receipts: false }` hint to `hydrate` from
+`hydrateMemoryRows` and the `read` existence check. The delivery hydrate in
+`read` passes it only when `readReceipts` is `false`. Context Read semantic
+qualification passes the hint through `hydrateMemoryRows` and uses only
+memory state. Context Read evidence and coverage never pass the hint.
+Forget card sources, capture documents and the relation judge also keep
+their receipts and never pass the hint.
+
+Core discards receipts even if the adapter ignores the hint. An adapter
+that honors it avoids only the cost and errors of the receipt delivery
+work it skips. Every receipt-dependent memory visibility check still runs,
+including checks for forgotten addresses and session suppression. Errors
+in those checks still fail the read.

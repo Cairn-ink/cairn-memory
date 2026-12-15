@@ -84,6 +84,21 @@ test("Postgres hydrates receipt sources only for consumers", migrationDbTest, as
 
   const normal = service({});
   const ref = { type: "memory", id: seed[0].id };
+  await t.test("each hydrate captures the receipt option before queued work starts", async () => {
+    const { hydrate } = createPostgresMemoryReads(options);
+    const selection = { owner: scope.owner, namespaces: [scope.namespace] };
+    const refs = [{ ...ref, namespace: scope.namespace }];
+    const shared = { receipts: true };
+    await uow.run(scope.owner, { readOnly: true }, async tx => {
+      const first = hydrate.hydrate(tx, selection, refs, "read", shared);
+      shared.receipts = false;
+      const second = hydrate.hydrate(tx, selection, refs, "read", shared);
+      const [[withReceipts], [withoutReceipts]] = await Promise.all([first, second]);
+      assert.deepEqual(withReceipts.receipts, seed[0].receipts);
+      assert.deepEqual(withoutReceipts.receipts, []);
+    });
+  });
+
   await t.test("recall returns the seed in newest-first tie order without receipt delivery", async () => {
     units.length = 0;
     const { items } = await normal.recall(scope, "cabinet", { mode: "search" });
