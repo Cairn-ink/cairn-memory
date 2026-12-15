@@ -13,13 +13,18 @@ Install the plugin:
 
 ```sh
 hermes plugins install https://github.com/Cairn-ink/cairn-memory/tree/main/integrations/hermes/cairn
-hermes --profile <name> memory setup
+hermes memory setup
 ```
 
 **Before anyone else can message this agent, revoke the Cairn token.** Hermes treats every
 person on a platform allowlist as the operator. Someone you add can make the agent print your
 Cairn token from the profile's `.env`, and read the Cairn notes that came up in your earlier
 sessions. With the token they can read, save and forget your Cairn memory from anywhere.
+
+**If another Hermes runs on the same OS account (another `HERMES_HOME`, a service
+or a container) and has a messaging channel, people on that channel can make it
+read this profile's Cairn token. Don't use the plugin on such an account.**
+
 To revoke it, open **cairn.ink → Settings → Tokens**, open the actions menu on the token's row,
 choose **Revoke** and confirm. Once revoked, the token no longer authorizes new Cairn requests.
 Revoking does not remove Cairn notes that are already in the agent's session history.
@@ -91,7 +96,7 @@ Error codes from the memory tools, and what to do:
 
 `cairn_quota_reached` means the daily capture or recall allowance has been reached. Of the codes above, only `cairn_rate_limited` is worth retrying.
 
-## Keep every profile private
+## Use one private Hermes profile
 
 Even a platform restricted to you blocks Cairn. Setup checks before asking
 questions. Cairn checks again when a session starts and before and after
@@ -106,36 +111,79 @@ accounts on the same computer. Cairn refuses when it detects a running
 dashboard through the record Hermes writes for it. This includes
 `hermes serve` and the Hermes Desktop backend, even with sign-in enabled.
 
-Cairn checks the current and native Hermes homes, their profiles (even
-parked ones), homes named by gateway services, running gateways and the
-host gateway record. It looks for
+### What the check reads
 
-- A configuration backend other than local files, platform sections,
-  unknown gateway keys and legacy gateway configuration.
-- Platform credentials or switches in profile files, managed settings,
-  environment variables and the active secret scope, including Photon
-  credentials and enabled external secret sources.
-- Extra installed or enabled plugins, project plugins and Python plugins.
-- Pairing approvals, recorded platforms (even stale ones) and unexpected
-  platform registrations visible in the current process.
-- API servers, webhooks and subscriptions, relays, A2A, profile routes,
-  bot peers, room links, remote TUI connections, allow-all settings,
-  the web app and public dashboard URLs.
+At initialization and on each bound operation, Cairn checks the provider's
+platform, primary context and local session key, and Hermes's current
+`session_source()`. Only `cli` and `oneshot` (including `hermes chat -q`)
+qualify. Tools must match the caller key and automatic recall must match
+the session ID. Setup has no session. Cairn revalidates its own
+`cairn.json` outside setup.
+
+Setup reports the following reasons. An unavailable required check blocks use.
+
+- **M1** checks the file backend (`HERMES_CONFIG_BACKEND`) and whether
+  the home and service directories can be checked. Repair unreadable paths.
+- **M2** checks the current profile's effective Hermes configuration for
+  platform sections and unrecognized gateway keys. Remove those settings.
+- **M3** checks the connected platform names in Hermes’s YAML configuration and
+  `WHATSAPP_ENABLED`. Disconnect platforms, remove their settings and restart.
+- **M4** checks local plugin directory names, the Cairn manifest's name and
+  kind, `plugins.enabled`, Python `hermes_agent.plugins` entry point names
+  and the presence of `HERMES_ENABLE_PROJECT_PLUGINS`. Disable project discovery.
+- **M5** checks existence and file size for `*-approved.json` under
+  `pairing/` and `platforms/pairing/`. Remove nonempty approval files, even
+  those containing only `{}`.
+- **M6** checks effective allow-all settings, profile routes, bot peers,
+  relay and room links, web app enablement and bind host, and public web app
+  and dashboard URLs. It checks dashboard and Desktop serve records for
+  valid shape and a live PID. Stop these services and remove access settings.
+  Environment checks cover names ending in `_ALLOW_ALL_USERS` (presence),
+  `API_SERVER_ENABLED`, `WEBHOOK_ENABLED`, `MSGRAPH_WEBHOOK_ENABLED`,
+  `A2A_PORT`, `GATEWAY_RELAY_URL`, `HERMES_ROOM_LINK_URL`,
+  `HERMES_TUI_GATEWAY_URL` and `HERMES_DASHBOARD_PUBLIC_URL`.
+- **M7** checks the current registry's platform names and runtime status
+  for recorded platforms. Every `hermes chat` turn runs inside this home's
+  gateway. That gateway connects each platform it has credentials for and
+  records it in the runtime status before the first turn, so M7 refuses a
+  platform that is configured only by credentials. Remove unknown adapters
+  and clear stale entries after stopping the gateway.
+- **M8** compares the current home with the default root and the OS account's
+  native home, checks their existence and lists names under the root's
+  `profiles/`. Use the default profile and remove the others, including
+  parked profiles. Restore `HERMES_HOME` if it points elsewhere.
+- **M9** lists names matching Hermes's user and system gateway service
+  patterns, including the XDG and account home locations. Stop and uninstall
+  matching services, even if they serve another home.
+- **M10** checks Hermes's live gateway PID for this home on every check.
+  A gateway in another process refuses. The gateway that Cairn itself runs
+  in does not: `hermes chat` starts it for each session. Stop the other
+  gateway before using Cairn.
+
+Cairn's privacy code never opens a service definition, another profile's
+files, pairing contents, `.env`, `auth.json`, `gateway.json` or
+`webhook_subscriptions.json`. It never requests external secret values,
+reads another process's environment or looks up credential values in the
+process environment. Hermes resolves its own configuration internally.
+Credential handling for Cairn itself goes through Hermes separately.
 
 Hermes installs some platform plugins in every profile by default. In
 Hermes 1.0.0 these are `hermes-mobile-app-connector`, `qqbot` and `weixin`;
 the list follows Hermes's plugin catalog and can change. They count as
 platforms even if you never set them up or paired a phone, so setup refuses
-and prints up to five removal commands. For a profile with a valid name
-under the Hermes root where setup ran, setup prints
-`hermes --profile <profile> plugins remove <name>`. Run it in the same
-environment as setup. The command acts on the profile of that name under
-the Hermes root of the shell where you type it. Run a plain
-`hermes plugins remove <name>` in the indicated home or, if none is
-listed, the default home. Then run setup again. Hermes does not reinstall
+and prints up to five removal commands. Run these in the same environment
+as setup, then run setup again.
+
+```sh
+hermes plugins remove hermes-mobile-app-connector
+hermes plugins remove qqbot
+hermes plugins remove weixin
+```
+
+Hermes does not reinstall
 a default plugin you removed. If you use the Hermes mobile app, QQ or Weixin through Hermes,
 you cannot use this version of the Cairn plugin. Only Cairn is recognized
-among plugins installed in your profiles. Disabling another plugin leaves
+among plugins installed in this profile. Disabling another plugin leaves
 its directory on disk and still blocks setup.
 
 Right after you install Hermes or a plugin, Hermes may still be installing
@@ -146,7 +194,7 @@ If you see `cairn_agent_not_private`, stop using the agent with Cairn.
 If someone else could reach it, revoke your token at **cairn.ink → Settings
 → Tokens**. Run `hermes memory setup` to see which settings to fix.
 Disconnect platforms and remove their settings, credentials, extra plugins
-and pairing approvals across all profiles. Repair unreadable files. Stop
+and pairing approvals in this profile. Repair unreadable files. Stop
 the gateway before clearing stale platform entries in `gateway_state.json`.
 Run setup again and start a new local session.
 
@@ -159,16 +207,15 @@ Run setup again and start a new local session.
   revoking the token removes those copies.
 - Cairn cannot distinguish you from another program running a local session
   under your OS account. Keep the account and gateway tokens private.
-- Another custom `HERMES_HOME` with no running gateway or service definition
-  may go undetected. Settings confined to a service's environment or an
-  alternate gateway configuration file are invisible to these checks.
-- Cairn uses a running gateway's initial `HERMES_HOME` to find its home.
-  If the gateway runs inside a container or uses `-p` to serve another
-  profile, that value may not identify the home it serves. Cairn cannot
-  inspect that home through the process alone. A gateway started with
-  `HERMES_HOME` set to a named profile under a custom root can serve every
-  profile under that root. The initial value alone does not tell Cairn
-  to check the root or the profile's siblings.
+- A custom home outside the checked locations can go undetected, even
+  with a running gateway. Service environments and alternate gateway
+  configuration files can also be invisible.
+- Setup does not see a platform configured only by credentials in the
+  process environment, a secret source or `.env`. Hermes 1.0.0's full
+  gateway loader changes the process environment, so Cairn reads the
+  effective YAML configuration instead. In a chat, the session's own
+  gateway connects such a platform and records it before the first turn,
+  and M7 refuses every call.
 - Cairn cannot see a dashboard through its record if Hermes writes no
   record or writes it in a different state folder. If a second dashboard
   or `hermes serve` starts listening while another still holds the record
@@ -207,10 +254,10 @@ host/SDK versions and operating systems are unverified.
 First install the reviewed Cairn npm archive using the repository's
 `docs/install-artifact.md`. This plugin does not install/download dependencies.
 Copy this **cairn directory** into the selected profile's `plugins/cairn/`.
-Use the active profile, not a shared default profile:
+Use the default profile on a private OS account.
 
 ```sh
-hermes --profile your-profile memory setup
+hermes memory setup
 ```
 
 Choose `cairn` and select `local`. Supply absolute paths to Node >=22.16 and the installed

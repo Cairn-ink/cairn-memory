@@ -99,6 +99,11 @@ def test_local_sources(initialized, monkeypatch, where, values):
             target.mkdir(parents=True)
             monkeypatch.setattr(profiles, "profiles_to_serve", lambda *a, **kw: [("another", target)])
         (target / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+    if where in ("file", "scope") or (where == "process" and ("RAFT_PROFILE" in values or "TELEGRAM_BOT_TOKEN" in values)):
+        assert tool(provider, caller_gsk=KEY)["value"] == "private"
+        provider.initialize("one", hermes_home=home, **CONTEXT)
+        assert tool(provider, caller_gsk=KEY)["value"] == "private"
+        return
     denied(initialized)
     with pytest.raises(ValueError, match="cairn_agent_not_private"):
         provider.initialize("one", hermes_home=home, **CONTEXT)
@@ -115,10 +120,14 @@ def test_local_files(initialized, file, value):
     path = home / file
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(value)
-    denied(initialized)
-    path.unlink()
-    path.mkdir()
-    denied(initialized)
+    for directory in (False, True):
+        if directory:
+            path.unlink()
+            path.mkdir()
+        if file in (".env", "webhook_subscriptions.json"):
+            assert tool(initialized[1], caller_gsk=KEY)["value"] == "private"
+        else:
+            denied(initialized)
 
 
 def test_discovery_refuses(local, monkeypatch):
@@ -170,7 +179,7 @@ def test_local_after_response(initialized, monkeypatch):
 
     def change(*args, **kwargs):
         answer = original(*args, **kwargs)
-        (home / ".env").write_text("HASS_TOKEN=other")
+        monkeypatch.setenv("WEBHOOK_ENABLED", "1")
         return answer
 
     monkeypatch.setattr(bridge, "communicate", change)
@@ -186,6 +195,7 @@ def test_local_setup(local, monkeypatch, capsys):
     monkeypatch.setattr(version_info, "get_version_info", lambda: SimpleNamespace(base_version="1.0.0"))
     path = home / ".env"
     path.write_text("TELEGRAM_BOT_TOKEN=test\nTELEGRAM_ALLOWED_USERS=stranger\n")
+    monkeypatch.setenv("WEBHOOK_ENABLED", "1")
     original = {p: (home / p).read_bytes() for p in ("cairn.json", "config.yaml", ".env")}
     prompts = []
     monkeypatch.setattr("builtins.input", lambda prompt: prompts.append(prompt) or "me")
@@ -197,6 +207,7 @@ def test_local_setup(local, monkeypatch, capsys):
     assert "stranger" not in output and "Nothing saved." in output
     assert not calls
 
+    monkeypatch.delenv("WEBHOOK_ENABLED")
     path.write_text("")
     answers = iter(["local", "", "", "", "", ""])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
@@ -208,14 +219,14 @@ def test_local_setup(local, monkeypatch, capsys):
 
 def test_local_recovery(initialized, monkeypatch):
     home, provider, calls, _ = initialized
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test")
+    monkeypatch.setenv("WEBHOOK_ENABLED", "1")
     monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "me,other")
     with pytest.raises(ValueError, match="^cairn_agent_not_private$"):
         provider.initialize("one", hermes_home=home, **CONTEXT)
     denied(initialized)
     monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "me")
     denied(initialized)
-    monkeypatch.delenv("TELEGRAM_BOT_TOKEN")
+    monkeypatch.delenv("WEBHOOK_ENABLED")
     provider.initialize("one", hermes_home=home, **CONTEXT)
     assert tool(provider, caller_gsk=KEY)["value"] == "private"
     assert calls == ["started"]
@@ -224,11 +235,10 @@ def test_local_recovery(initialized, monkeypatch):
 def test_local_grants(initialized, monkeypatch):
     home, provider, calls, _ = initialized
     privacy = importlib.import_module(provider.__class__.__module__).privacy
-    for keys in privacy.PLATFORMS.values():
-        for key in keys:
-            with monkeypatch.context() as patch:
-                patch.setenv(key, "test")
-                denied(initialized)
+    for key in privacy.FLAGS | privacy.ACCESS:
+        with monkeypatch.context() as patch:
+            patch.setenv(key, "1")
+            denied(initialized)
     for document in ({"webapp": {"enabled": True}}, {"gateway": {"profile_routes": ["route"]}},
                      {"bot_peers": {"peer": {}}}, {"gateway": {"relay_url": "relay"}},
                      {"platforms": {"unknown": {}}}, {"platforms": {"telegram": {"extra": {"allow_from": "*"}}}},
@@ -300,7 +310,7 @@ def test_local_platform_before_send(initialized, monkeypatch, after_start):
 
     def change(*args, **kwargs):
         result = original(*args, **kwargs)
-        (home / ".env").write_text("HASS_TOKEN=test")
+        monkeypatch.setenv("WEBHOOK_ENABLED", "1")
         return result
 
     monkeypatch.setattr(target, name, change)

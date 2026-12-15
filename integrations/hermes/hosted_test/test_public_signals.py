@@ -1,0 +1,364 @@
+"""Profile-local public signals, exercised with synthetic Hermes state."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+KEY = "agent:test:local:dm:1"
+CONTEXT = dict(platform="cli", agent_context="primary", gateway_session_key=KEY)
+
+
+def tool(provider):
+    return json.loads(provider.handle_tool_call("cairn_recall_memory", {"query": "note"}, caller_gsk=KEY))
+
+
+@pytest.fixture
+def bound(install, monkeypatch):
+    monkeypatch.setattr("hermes_cli.plugin_session.session_source", lambda: "cli")
+    home, provider, _, hosted = install(initialize=False, cap="2500")
+    provider.initialize("conversation", hermes_home=home, **CONTEXT)
+    return home, provider, hosted.privacy
+
+
+@pytest.mark.parametrize("label", ["cli", "oneshot", "", "tui", "gui", "acp", "tool", "future", 7, None])
+def test_session_source(bound, monkeypatch, cloud, label):
+    home, provider, privacy = bound
+
+    def source():
+        if label is None:
+            raise RuntimeError
+        return label
+
+    monkeypatch.setattr("hermes_cli.plugin_session.session_source", source)
+    privacy.setup_operation(home)
+    if label in ("cli", "oneshot"):
+        provider.initialize("conversation", hermes_home=home, **CONTEXT)
+        assert tool(provider)["ok"]
+        assert "Synthetic note" in provider.prefetch("note", session_id="conversation")
+    else:
+        result = tool(provider)
+        recall = provider.prefetch("note", session_id="conversation")
+        assert result["error"]["code"] == "cairn_unsupported_context"
+        assert recall == "" and not cloud.requests
+        with pytest.raises(privacy.Refused, match="cairn_unsupported_context"):
+            provider.initialize("conversation", hermes_home=home, **CONTEXT)
+
+
+def fingerprints():
+    return {k: hashlib.sha256(os.fsencode(v)).digest() for k, v in os.environ.items()}
+
+
+@pytest.mark.parametrize("connected", [False, True])
+def test_process_platform_and_environment(bound, monkeypatch, connected):
+    home, _, privacy = bound
+    if connected:
+        monkeypatch.setenv("WHATSAPP_ENABLED", "1")
+    before = fingerprints()
+    result = privacy.check(home)
+    assert fingerprints() == before
+    if connected:
+        assert result.failed["M3"]["current"] == {"WHATSAPP_ENABLED"}
+    else:
+        assert not result.failed
+
+
+@pytest.mark.parametrize("answer", [(), None, "error", "platform"])
+def test_connected_only(bound, monkeypatch, answer):
+    from gateway.config import Platform
+    home, _, privacy = bound
+    reads = []
+
+    class Config:
+        def __getattribute__(self, key):
+            reads.append(key)
+            return object.__getattribute__(self, key)
+
+        def get_connected_platforms(self):
+            if answer == "error":
+                raise RuntimeError("private-marker")
+            return [Platform.TELEGRAM] if answer == "platform" else answer
+
+    monkeypatch.setattr("gateway.config.GatewayConfig.from_dict", lambda data: Config())
+    result = privacy.check(home)
+    assert reads == ["get_connected_platforms"]
+    assert "M3" in result.failed and "private-marker" not in repr(result.failed)
+    if answer == "platform":
+        assert result.failed["M3"]["current"] == {"telegram"}
+
+
+@pytest.mark.parametrize("config", [{"platforms": {"telegram": {}}}, {"gateway": {"future": 1}},
+                                     {"webapp": {"enabled": True}}])
+def test_config_first(bound, monkeypatch, config):
+    home, _, privacy = bound
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: config)
+    monkeypatch.setattr("gateway.config.GatewayConfig.from_dict", lambda data: pytest.fail("P1 before P2"))
+    assert privacy.check(home).failed
+
+
+def test_yaml_bridge_does_not_change_environment(bound):
+    home, _, privacy = bound
+    (home / "config.yaml").write_text("require_mention: true\n")
+    before = fingerprints()
+    privacy.check(home)
+    after = fingerprints()
+    assert {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)} == set()
+
+
+def test_registry_without_override(bound, monkeypatch):
+    home, _, privacy = bound
+    monkeypatch.setattr("hermes_constants.set_hermes_home_override", lambda *_: pytest.fail("override"))
+    monkeypatch.setattr("gateway.platform_registry.platform_registry.registered_names", lambda: {"future"})
+    assert "M7" in privacy.check(home).failed
+
+
+def test_runtime_platforms(bound, monkeypatch):
+    home, _, privacy = bound
+    monkeypatch.setattr("gateway.status.read_runtime_status", lambda: {"platforms": {"future": {}}})
+    monkeypatch.setattr("gateway.status.live_gateway_pid_for_home", lambda path: None)
+    assert "gateway_state.json platforms" in privacy.check(home).failed["M7"]["current"]
+
+
+def test_late_token_and_live_gateway(bound, monkeypatch, cloud):
+    home, provider, privacy = bound
+    operation = privacy.Operation(home, {}, provider._hosted, caller={"caller_gsk": KEY})
+    (home / ".env").write_text("TELEGRAM_BOT_TOKEN=synthetic-late-token\n")
+    assert "TELEGRAM_BOT_TOKEN" not in os.environ
+    operation.verify()
+    assert tool(provider)["ok"]
+    cloud.requests.clear()
+    seen = []
+    monkeypatch.setattr("gateway.status.live_gateway_pid_for_home", lambda path: seen.append(path) or 42)
+    with pytest.raises(privacy.Refused, match="cairn_agent_not_private"):
+        operation.verify()
+    assert tool(provider)["error"]["code"] == "cairn_agent_not_private"
+    assert not cloud.requests and seen == [home, home]
+
+
+def test_own_gateway_process(bound, monkeypatch, cloud):
+    home, provider, privacy = bound
+    operation = privacy.Operation(home, {}, provider._hosted, caller={"caller_gsk": KEY})
+    monkeypatch.setattr("gateway.status.live_gateway_pid_for_home", lambda path: os.getpid())
+    operation.verify()
+    assert tool(provider)["ok"]
+    assert "Synthetic note" in provider.prefetch("note", session_id="conversation")
+    cloud.requests.clear()
+    monkeypatch.setattr("gateway.status.read_runtime_status", lambda: {"platforms": {"telegram": {"state": "connecting"}}})
+    with pytest.raises(privacy.Refused, match="cairn_agent_not_private") as refused:
+        operation.verify()
+    assert set(refused.value.inspection.failed) == {"M7"}
+    assert tool(provider)["error"]["code"] == "cairn_agent_not_private"
+    assert provider.prefetch("note", session_id="conversation") == ""
+    assert not cloud.requests
+    monkeypatch.setattr("gateway.status.read_runtime_status", lambda: None)
+    monkeypatch.setattr("gateway.status.live_gateway_pid_for_home", lambda path: os.getpid() + 1)
+    with pytest.raises(privacy.Refused, match="cairn_agent_not_private") as refused:
+        operation.verify()
+    assert set(refused.value.inspection.failed) == {"M10"}
+
+
+@pytest.mark.parametrize("kind", ["folder", "enabled", "entry", "project"])
+def test_plugin_sources(bound, monkeypatch, kind):
+    from gateway.config import load_gateway_config
+    home, _, privacy = bound
+    if kind == "folder":
+        folder = home / "plugins" / "future"
+        folder.mkdir()
+        (folder / "plugin.yaml").write_text("name: future\nkind: platform\n")
+    elif kind == "enabled":
+        (home / "config.yaml").write_text("plugins: {enabled: [future]}")
+    elif kind == "entry":
+        monkeypatch.setattr(privacy.metadata, "entry_points", lambda *, group: [SimpleNamespace(name="future")])
+    else:
+        monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+    assert load_gateway_config().get_connected_platforms() == []
+    assert "M4" in privacy.check(home).failed
+
+
+def test_approval_size_only(bound):
+    home, _, privacy = bound
+    path = home / "pairing" / "future-approved.json"
+    path.parent.mkdir(exist_ok=True)
+    path.touch()
+    assert not privacy.check(home).failed
+    path.write_text("{}")
+    assert "M5" in privacy.check(home).failed
+
+
+def test_default_plugin_removals(bound, capsys):
+    home, provider, _ = bound
+    names = ["hermes-mobile-app-connector", "qqbot", "weixin"]
+    for name in names + ["aaa", "aab", "aac"]:
+        (home / "plugins" / name).mkdir()
+    provider.post_setup(home, {})
+    output = capsys.readouterr().out
+    for name in names:
+        assert f"hermes plugins remove {name}\n" in output
+
+
+def test_dashboard_shape(bound):
+    from gateway import host_rendezvous as hr
+    home, _, privacy = bound
+    hr.record_path(hr.ROLE_SERVE).write_text("{}")
+    assert "M6" in privacy.check(home).failed
+
+
+def test_idle_webhook(bound):
+    home, _, privacy = bound
+    (home / "webhook_subscriptions.json").write_text('{"hook":{}}')
+    assert not privacy.check(home).failed
+
+
+@pytest.mark.parametrize("kind", ["profile", "root", "native", "unit", "plist", "unreadable"])
+def test_one_home(bound, monkeypatch, tmp_path, kind):
+    home, _, privacy = bound
+    if kind == "profile":
+        (home / "profiles").mkdir(exist_ok=True)
+        (home / "profiles" / "extra").touch()
+    elif kind == "root":
+        monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: tmp_path)
+    elif kind == "native":
+        (tmp_path / ".hermes").mkdir(exist_ok=True)
+    else:
+        folder = tmp_path / "system"
+        folder.mkdir()
+        if kind == "unreadable":
+            folder.chmod(0)
+        elif kind == "plist":
+            monkeypatch.setattr("hermes_platform.resolver.known_dirs.gateway_service_definition_globs",
+                                lambda: (str(folder / "ai.hermes.gateway*.plist"),))
+            (folder / "ai.hermes.gateway.plist").touch()
+        else:
+            (folder / "hermes-gateway.service").symlink_to("absent")
+    try:
+        expected = "M9" if kind in ("unit", "plist") else "M8"
+        assert ("M1" if kind == "unreadable" else expected) in privacy.check(home).failed
+    finally:
+        if kind == "unreadable":
+            folder.chmod(0o700)
+
+
+def test_named_flags_only(bound, monkeypatch):
+    home, _, privacy = bound
+    monkeypatch.setenv("CUSTOM_ALLOW_ALL_USERS", "")
+    monkeypatch.setenv("MSGRAPH_WEBHOOK_SECRET", "synthetic")
+    original = type(os.environ).__getitem__
+
+    def guard(self, key):
+        if key == "MSGRAPH_WEBHOOK_SECRET":
+            pytest.fail("credential read")
+        return original(self, key)
+
+    monkeypatch.setattr(type(os.environ), "__getitem__", guard)
+    failed = privacy.check(home).failed
+    assert failed["M6"]["current"] == {"CUSTOM_ALLOW_ALL_USERS"}
+
+
+def audit(home):
+    import shutil
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from gateway import host_rendezvous
+    from hermes_cli import gateway, plugin_session, version_info
+    from importlib import metadata
+    from hermes_yaml import safe_load
+    from packaging.version import Version
+    from hermes_platform.resolver import known_dirs
+    from plugins.memory import load_memory_provider
+    import hermes_constants
+
+    shutil.copytree(Path(__file__).parents[1] / "cairn", home / "plugins" / "cairn")
+    (home / "config.yaml").write_text("memory: {provider: cairn}")
+    provider = load_memory_provider("cairn")
+    provider.save_config({"mode": "hosted", "api_endpoint": "https://example.invalid"}, str(home))
+    service = home.parent / "units"
+    service.mkdir()
+    unit = service / "hermes-gateway.service"
+    host_rendezvous.host_state_dir = lambda: home
+    hermes_constants.account_default_hermes_home = lambda: home
+    known_dirs.gateway_service_definition_globs = lambda: (str(service / "hermes-gateway*.service"),)
+    known_dirs.system_gateway_service_definition_globs = lambda: ()
+    gateway.find_gateway_pids = lambda **kw: [os.getpid()]
+    plugin_session.session_source = lambda: "cli"
+    Version(version_info.get_version_info().base_version)
+    provider.initialize("conversation", hermes_home=home, **CONTEXT)
+    names = {".env", "auth.json", "gateway.json", "webhook_subscriptions.json", unit.name}
+    for name in names - {unit.name}:
+        (home / name).write_text("X=fixture" if name == ".env" else "{}")
+    unit.write_text(f'Environment="HERMES_HOME={home}"')
+    events = []
+    violations = []
+
+    def hook(event, args):
+        if event in ("socket.connect", "socket.getaddrinfo"):
+            raise AssertionError("unexpected network")
+        if event in ("open", "os.listdir", "os.scandir"):
+            events.append((event, args[0]))
+
+    sys.addaudithook(hook)
+    # Measure Python package discovery separately for the additional full check.
+    metadata.entry_points(group="hermes_agent.plugins")
+    safe_load("name: cairn")
+    package_dirs = {raw for event, raw in events if event in ("os.listdir", "os.scandir")}
+    for phase in ("setup", "tool", "loader"):
+        events.clear()
+        if phase == "setup":
+            provider.post_setup(home, {})
+        elif phase == "tool":
+            result = tool(provider)
+        else:
+            unit.unlink()
+            (home / "gateway.json").unlink()
+            privacy = sys.modules[provider.__class__.__module__].privacy
+            inspection = privacy.check(home)
+        bad = set()
+        for event, raw in events:
+            if isinstance(raw, int) and event == "open":
+                continue
+            path = Path(os.fsdecode(raw or ".")).absolute()
+            if event == "open":
+                if path.name in names or path.match("/proc/*/environ"):
+                    bad.add(path.name)
+            elif not path.is_relative_to(home) and path != service:
+                if phase != "loader" or raw not in package_dirs:
+                    bad.add(str(path))
+        print(phase, len(events), sorted(bad), flush=True)
+        if bad:
+            violations.append(phase)
+    assert not violations
+    assert result["error"]["code"] == "cairn_agent_not_private"
+    assert not inspection.failed
+
+
+@pytest.mark.parametrize("mode", ["local", "hosted"])
+def test_setup_warning(install, cloud, monkeypatch, capsys, mode):
+    home, provider, _, hosted = install(configured=False)
+    answers = iter([mode, cloud.endpoint] if mode == "hosted" else
+                   [mode, sys.executable, __file__, "", "", "", ""])
+    monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+    monkeypatch.setattr(hosted.getpass, "getpass", lambda *_: "synthetic" if mode == "hosted" else "")
+    provider.post_setup(home, {})
+    output = capsys.readouterr().out
+    assert "Cairn activated." in output
+    assert "another HERMES_HOME, a service or a container" in output
+    assert "people on that channel can make it read this profile's Cairn token" in output
+    assert "Don't use the plugin on such an account." in output
+    assert "choose Revoke and confirm" in output
+
+
+def test_audit(tmp_path):
+    home = tmp_path / ".hermes"
+    process = subprocess.run([sys.executable, __file__, str(home)], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                             env={"HOME": str(tmp_path), "HERMES_HOME": str(home),
+                                  "CAIRN_MEMORY_TOKEN": "synthetic-memory-token", "PATH": os.environ["PATH"],
+                                  "TMPDIR": str(tmp_path), "LANG": "C.UTF-8"})
+    assert process.returncode == 0, process.stdout + process.stderr
+    assert "- M9:" in process.stdout and "Nothing saved." in process.stdout
+
+
+if __name__ == "__main__":
+    audit(Path(sys.argv[1]))

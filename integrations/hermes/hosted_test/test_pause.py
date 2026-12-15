@@ -102,13 +102,14 @@ def test_valid_schema_generation_boundaries(install, cloud, generation):
     assert len(cloud.requests_for(RECALL)) == 1
 
 
-def test_observation_history_is_per_provider(install, cloud):
-    _, first, _, _ = install("first")
+def test_observation_history_is_per_provider(install, cloud, monkeypatch):
+    home, first, _, _ = install("first")
     cloud.pause_value = state(generation=5)
     assert first.prefetch("Synthetic first profile", session_id="conversation")
     _, second, _, _ = install("second")
     cloud.pause_value = state(generation=0)
     assert second.prefetch("Synthetic second profile", session_id="conversation")
+    monkeypatch.setenv("HERMES_HOME", str(home))
     withheld(first, "pause_unavailable")
     assert first._hosted._pause_previous == state(generation=5)
     assert second._hosted._pause_previous == state(generation=0)
