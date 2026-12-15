@@ -6,7 +6,7 @@ import { detach, identifier, isWellFormedText, validateDenseArray, validateObjec
 import { CoreError, isErrorCode } from "../errors.mjs";
 import { plainExtractionSpec, validatePlainCandidates } from "../extraction/extraction.mjs";
 import { decideWrite } from "../memory-policy/index.mjs";
-import { fingerprintMemoryPassages } from "../privacy/fingerprint.mjs";
+import { fingerprintMemoryPassages, sha256Hex } from "../privacy/fingerprint.mjs";
 import { hasLegacyPassageDigest, legacyPassageMatcher, prepareMaskedShaRead } from "../privacy/legacy-passages.mjs";
 import { hasMaskEvidence } from "../privacy/mask-evidence.mjs";
 import { redactCore } from "../privacy/redact.mjs";
@@ -55,11 +55,11 @@ const RAW_FALLBACK_FAILURE_CODES = new Set([
   "qualification_failed", "reconciliation_failed", "classification_failed", "rationale_failed",
 ]);
 
-/** @param {unknown} raw @param {number} maxUnits @returns {CaptureMessage} */
-function validateMessage(raw, maxUnits) {
+/** @param {unknown} raw @returns {CaptureMessage} */
+function validateMessage(raw) {
   const { id, role, content, occurredAtMs } = validateObject(raw, ["id", "role", "content", "occurredAtMs"]);
   if (!isWellFormedText(id) || !id || id.length > 200 ||
-      (role !== "user" && role !== "assistant") || typeof content !== "string" || !content || content.length > maxUnits ||
+      (role !== "user" && role !== "assistant") || !isWellFormedText(content) || !content ||
       (occurredAtMs !== null && (typeof occurredAtMs !== "number" || !Number.isSafeInteger(occurredAtMs)))) {
     throw new CoreError("invalid_input");
   }
@@ -71,11 +71,9 @@ export function prepareMessageContent(cleanedContent) {
   return redactCore(cleanedContent.normalize("NFKC"));
 }
 
-/** @param {unknown} raw @param {number} maxUnits */
-function prepareMessage(raw, maxUnits) {
-  const message = validateMessage(raw, maxUnits);
+/** @param {CaptureMessage} message */
+function prepareMessage(message) {
   const originalContent = message.content;
-  if (!isWellFormedText(originalContent)) throw new CoreError("invalid_input");
   return { message: { ...message, content: prepareMessageContent(cleanContent(originalContent)) }, originalContent };
 }
 
@@ -525,13 +523,24 @@ export function captureMethods(deps) {
       const client = identifier(inputClient);
       const sessionId = identifier(inputSession);
       const eventId = identifier(inputEvent);
-      const incoming = validateDenseArray(messages, 1, 24).map(message => prepareMessage(message, maxUnits));
+      const batch = validateDenseArray(messages, 1, 24).map(validateMessage);
+      if (new Set(batch.map(message => message.id)).size !== batch.length) throw new CoreError("invalid_input");
+
+      // All downstream positions are relative to the stored admission, including eligibility and host hooks.
+      const incoming = batch.filter(message => message.content.length <= maxUnits).map(prepareMessage);
+      if (!incoming.length) throw new CoreError("invalid_input");
       const prepared = incoming.map(({ message }) => message);
-      if (new Set(prepared.map(message => message.id)).size !== prepared.length) {
-        throw new CoreError("invalid_input");
+      // Bind omitted slots to the event without passing their text or IDs to any port.
+      // Hash one body at a time so the digest input stays bounded even for a large batch.
+      const omitted = [];
+      for (const [position, { id, role, content, occurredAtMs }] of batch.entries()) {
+        if (content.length > maxUnits) {
+          omitted.push([position, await sha256Hex(JSON.stringify([id, role, await sha256Hex(content), occurredAtMs]))]);
+        }
       }
       const payloadDigest = await clock.sha256Hex(JSON.stringify(["cairn.capture.admission.v2", client, sessionId, eventId,
-        prepared.map(({ id, role, content, occurredAtMs }) => [id, role, content, occurredAtMs])]));
+        prepared.map(({ id, role, content, occurredAtMs }) => [id, role, content, occurredAtMs]),
+        ...(omitted.length ? [omitted] : [])]));
       const selection = { scope, client, sessionId, eventId };
       const preparedKey = capabilities.fingerprintKey && !keys.userKeyForWrite ? await keys.userKey(scope.owner) : null;
       const digesters = await keys?.retainedDigesters?.(scope.owner);
@@ -576,9 +585,14 @@ export function captureMethods(deps) {
         }
       });
       try {
-        return await runAdmission(payloadDigest);
+        const result = await runAdmission(payloadDigest);
+        if (result.status === "accepted") {
+          for (const _ of omitted) emitDiagnostic(diagnostics, "capture", "core_validation", "capture_message_oversize");
+        }
+        return result;
       } catch (error) {
-        if (!(error instanceof CoreError) || error.code !== "event_payload_conflict") throw error;
+        // Legacy admissions never omitted a message. Matching just the survivors would hide a conflict.
+        if (omitted.length || !(error instanceof CoreError) || error.code !== "event_payload_conflict") throw error;
         const legacyDigest = await clock.sha256Hex(JSON.stringify([client, sessionId, eventId,
           prepared.map(({ id, role, content, occurredAtMs }) => [id, role, content.replace(/\s+/gu, " ").trim(), occurredAtMs])]));
         if (legacyDigest === payloadDigest) throw error;
