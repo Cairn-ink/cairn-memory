@@ -274,7 +274,7 @@ export function createPostgresMemoryStore({ textMarks = false, nearDuplicate = t
     async exportPage(tx, scope, page) {
       guardOwner(tx, scope);
       return memoryPage(tx, { owner: tx.owner, keys: [namespaceKey(scope.namespace, true)], clients: null, since: null, until: null, hasWindow: false },
-        page, true, hashSessionKey);
+        page, true, hashSessionKey, textMarks);
     },
   };
 }

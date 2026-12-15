@@ -3,6 +3,9 @@ import { allDigests, PRIVACY_REDACTION_VERSIONS } from "../../core/src/index.mjs
 /** @import { TextDigest } from "../../core/src/index.mjs" */
 
 const { core, v1 } = PRIVACY_REDACTION_VERSIONS;
+// This package typechecks without Node ambient declarations.
+const { process } = /** @type {typeof globalThis & { process?: { versions?: { unicode?: string } } }} */ (globalThis);
+const unicode = process?.versions?.unicode;
 const pipelines = ["core", "hosted-v1", "engine-legacy"];
 
 // Keep candidate evidence private even when visibility.check spreads an entry into its result.
@@ -12,7 +15,7 @@ export const candidateMarks = new WeakMap();
 /** @param {string} text @param {number} revision @param {TextDigest[]} [unkeyed] */
 export async function encodeTextMarks(text, revision, unkeyed) {
   const sha = (unkeyed ?? await allDigests(text)).map(({ pipeline, value }) => ({ pipeline, value }));
-  return JSON.stringify({ v: 1, revision, versions: { core, v1 }, sha });
+  return JSON.stringify({ v: 1, revision, versions: { core, v1, unicode }, sha });
 }
 
 /** @param {unknown} value @param {string[]} keys @returns {value is Record<string, unknown>} */
@@ -25,7 +28,8 @@ function shape(value, keys) {
 export function decodeTextMarks(marks, revision) {
   if (!shape(marks, ["v", "revision", "versions", "sha"]) || marks.v !== 1 ||
       !Number.isInteger(marks.revision) || marks.revision !== revision ||
-      !shape(marks.versions, ["core", "v1"]) || marks.versions.core !== core || marks.versions.v1 !== v1 ||
+      !shape(marks.versions, ["core", "v1", "unicode"]) || marks.versions.core !== core || marks.versions.v1 !== v1 ||
+      !unicode || marks.versions.unicode !== unicode ||
       !Array.isArray(marks.sha) || !marks.sha.length || marks.sha.length > pipelines.length) return;
 
   // allDigests keeps the first pipeline for each distinct value, always starting with core.

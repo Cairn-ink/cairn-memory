@@ -382,16 +382,22 @@ export async function readPreparedVisibilityFacts(query, owner, options, readFac
   return rows.map(row => readFact(row, owner));
 }
 
+/** @param {readonly StoredFact[]} facts */
+export function needsTextMarks(facts) {
+  return facts.some(({ fact }) => fact.kind === "text" && fact.text.digests.some(d => d.alg === "sha256"));
+}
+
+export const textMarkFallback = { allDigests };
+
 /** @param {MemoryEntry | CandidateEntry} entry @param {readonly StoredFact[]} facts @returns {Promise<FactMatchRow>} */
 export async function rowFactCandidate({ memory, digests, sourceKind, createdAtUs }, facts) {
   const { scope, id, revision, text, textHash, embedding } = memory;
   /** @type {FactMatchRow} */
   const candidate = { type: "memory", scope, memoryId: id, revision, embedding: embedding?.vector, sourceKind, createdAtUs };
   if (facts.some(({ fact }) => fact.kind === "text")) {
-    const aliases = text !== undefined &&
-      facts.some(({ fact }) => fact.kind === "text" && fact.text.digests.some(d => d.alg === "sha256"));
+    const aliases = text !== undefined && needsTextMarks(facts);
     const evidence = digests ?? [];
-    const sha = aliases ? decodeTextMarks(candidateMarks.get(memory), revision) ?? await allDigests(text) : undefined;
+    const sha = aliases ? decodeTextMarks(candidateMarks.get(memory), revision) ?? await textMarkFallback.allDigests(text) : undefined;
     candidate.digests = digestAliases({ textHash, digests: sha ? [...evidence, ...sha] : evidence });
   }
   return candidate;
@@ -517,7 +523,7 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDenie
     for (const [key, { columns: required }] of evidence) {
       if (projections.has(key)) columns.push(...Object.entries(required).map(([name, sql]) => `${sql} AS ${name}`));
     }
-    if (textMarks && projections.has("needs_digests")) columns.push("core_text_marks AS core_text_marks");
+    if (textMarks && projections.has("needs_text")) columns.push("core_text_marks AS core_text_marks");
     return columns.join(", ");
   }
 

@@ -73,6 +73,7 @@ type SessionHashOptions = Pick<FactMatchPolicy, "hashSessionKey">;
 export function createPostgresSuppressionStore(
   options?: SessionHashOptions & Pick<FactMatchPolicy, "vectorSuppression"> &
     Pick<import("./raw-visibility.mjs").RawReadOptions, "fingerprintKeys"> & {
+      textMarks?: boolean;
       sessionRefs?: "plain" | "hashed";
       allowNonNullNamespace?: boolean;
       lineageSecret?: string;
@@ -88,7 +89,7 @@ export function createPostgresMemoryStore(
     & { textMarks?: boolean; nearDuplicate?: boolean; allowNonNullNamespace?: boolean },
 ): MemoryStore;
 /** Use one deployment ID and an independent HMAC-SHA256 key of at least 32 bytes across replicas. */
-export function createPostgresContextReadStore(config: { storeId: string; cursorKey: Uint8Array; monotonicMs?: () => number } & SessionHashOptions & Partial<Pick<RawReadOptions, "lineageSecret" | "fingerprintKeys">>): ContextReadStore;
+export function createPostgresContextReadStore(config: { textMarks?: boolean; storeId: string; cursorKey: Uint8Array; monotonicMs?: () => number } & SessionHashOptions & Partial<Pick<RawReadOptions, "lineageSecret" | "fingerprintKeys">>): ContextReadStore;
 export interface HostedContextReadInput {
   query: string;
   maxItems: number;

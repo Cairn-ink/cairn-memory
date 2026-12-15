@@ -79,7 +79,9 @@ export function readMemory(row, owner) {
 
 /** @param {any} row @param {string} owner */
 export function readEntry(row, owner) {
-  return { memory: readMemory(row, owner), digests: /** @type {TextDigest[] | null} */ (row.core_digests),
+  const memory = readMemory(row, owner);
+  if (row.core_text_marks != null) candidateMarks.set(memory, row.core_text_marks);
+  return { memory, digests: /** @type {TextDigest[] | null} */ (row.core_digests),
     ...physicalSource(row) };
 }
 
@@ -108,9 +110,19 @@ export function readCandidate(row, owner) {
   return { memory, digests: /** @type {TextDigest[] | null} */ (row.core_digests), ...physicalSource(row) };
 }
 
+/** @param {boolean} textMarks */
+export function visibilityColumns(textMarks) {
+  return textMarks ? MEMORY_COLUMNS + ", core_text_marks" : MEMORY_COLUMNS;
+}
+
 /** @param {Query} query @param {string} owner @param {string | null} namespace @param {string} id */
-export async function selectMemory(query, owner, namespace, id) {
-  const { rows: [row] } = await query(`SELECT ${MEMORY_COLUMNS} FROM memories
+export function selectMemory(query, owner, namespace, id) {
+  return selectVisibilityMemory(query, owner, namespace, id, false);
+}
+
+/** @param {Query} query @param {string} owner @param {string | null} namespace @param {string} id @param {boolean} textMarks */
+export async function selectVisibilityMemory(query, owner, namespace, id, textMarks) {
+  const { rows: [row] } = await query(`SELECT ${visibilityColumns(textMarks)} FROM memories
     WHERE user_id = $1 AND core_namespace IS NOT DISTINCT FROM $2 AND id = $3`, [owner, namespace, id]);
   return row ? readEntry(row, owner) : null;
 }
