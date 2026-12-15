@@ -83,6 +83,7 @@ test("Postgres applies all migrations to the empty hosted baseline", migrationDb
   assert.deepEqual(tables.tables, [
     "capture_events", "capture_raw_fences", "capture_raw_lineage", "card_placements", "card_topics", "core_document_card_amendments", "core_fact_digests", "core_forgotten_sources",
     "core_memory_receipts", "core_owner_state", "core_quantity_ledger", "core_raw_applied_text", "core_raw_corrections", "core_schema_migrations", "core_suppression_facts",
+    "core_text_mark_state",
     "document_cards", "jobs", "memories", "memory_conflicts", "memory_forget_log", "memory_pause", "memory_placements", "memory_supersessions", "memory_topics",
     "raw_messages", "suppressions", "topic_edges", "topic_index_state", "topic_title_card_provenance", "topic_title_sources", "topics", "users",
   ]);
@@ -120,7 +121,7 @@ test("Postgres bounds the metadata lock wait, then upgrades an existing row with
     code: "23514", constraint: "memories_source_kind_check",
   });
   await insertMemory(pool, "old");
-  const oldProjection = "SELECT to_jsonb(memories) - ARRAY['revision', 'confidence', 'origin', 'currentness', 'core_namespace', 'core_digests', 'core_created_at_ms'] AS value FROM memories";
+  const oldProjection = "SELECT to_jsonb(memories) - ARRAY['revision', 'confidence', 'origin', 'currentness', 'core_namespace', 'core_digests', 'core_text_marks', 'core_created_at_ms'] AS value FROM memories";
   const fileNode = "SELECT pg_relation_filenode('memories') AS node";
   const { rows: [oldRow] } = await pool.query(oldProjection);
   const { rows: [{ node: before }] } = await pool.query(fileNode);

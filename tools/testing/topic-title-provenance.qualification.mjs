@@ -58,9 +58,11 @@ test("measures the hosted list and the classification catalog", { skip: !counts.
     SELECT $1, $1, card, hash, content, content, 'router', client, session, message,
       jsonb_build_array(jsonb_build_object('id', memory, 'revision', 1)), '[]', '[]' FROM ${fixture}`, [owner, json]);
   if ((await pool.query("SELECT to_regclass('topic_title_card_provenance') AS proof")).rows[0].proof) {
+    // The trigger marks each new topic uncertified first.
     await pool.query(`INSERT INTO topic_title_card_provenance (user_id, topic_id, card_sources)
       SELECT $1, topic, jsonb_agg(jsonb_build_object('cardId', card, 'contentHash', hash) ORDER BY contributor)
-      FROM ${fixture} GROUP BY topic`, [owner, json]);
+      FROM ${fixture} GROUP BY topic
+      ON CONFLICT (user_id, topic_id) DO UPDATE SET card_sources = EXCLUDED.card_sources, retired = false`, [owner, json]);
   }
   await pool.query("ANALYZE");
 

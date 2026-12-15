@@ -704,8 +704,9 @@ export function findMethod(deps) {
 }
 
 /** @param {Pick<import("../ports/index.d.ts").StorageAdapter, "uow" | "hydrate" | "fence">} storage
+ * @param {{ readReceipts: boolean }} options
  * @returns {MemoryService["read"]} */
-export function readMethod({ uow, hydrate, fence }) {
+export function readMethod({ uow, hydrate, fence }, { readReceipts }) {
   return entry(async (input, target) => {
     const scope = scopeOf(input);
     const { type, id } = validateObject(target, ["type", "id"]);
@@ -723,14 +724,16 @@ export function readMethod({ uow, hydrate, fence }) {
       memory.scope.owner === scope.owner && memory.scope.namespace === scope.namespace;
 
     const initial = await uow.run(scope.owner, { readOnly: true }, tx =>
-      hydrate.hydrate(tx, readScope, [ref], "read"));
+      hydrate.hydrate(tx, readScope, [ref], "read", { receipts: false }));
     return uow.run(scope.owner, { readOnly: true }, async tx => {
-      const hydrated = await hydrate.hydrate(tx, readScope, [ref], "read");
+      const hydrated = await hydrate.hydrate(tx, readScope, [ref], "read", readReceipts ? undefined : { receipts: false });
       const visible = await fence.assertVisible(tx, readScope, [ref], "read");
       const result = hydrated.find(matches);
       if (!result?.memory || !visible.some(isRequested) || !initial.some(matches)) return { status: "not_found" };
       return {
-        status: "found", item: result.memory, receipts: result.receipts ?? [], sourceDates: result.sourceDates ?? null,
+        status: "found", item: result.memory,
+        receipts: readReceipts ? result.receipts ?? [] : [],
+        sourceDates: readReceipts ? result.sourceDates ?? null : null,
       };
     });
   });
