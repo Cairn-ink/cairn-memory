@@ -7,8 +7,8 @@
   "engineId": "core-local-v1-e133214323c9251ed671a74fe9a813b0d3e3edf8b451f0cfa20ca80864017dda",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3082298,
-    "sha256": "19c661df0688fd2fa9c8f6b9b0df4e0e784a45adb508601a1a5b4fa4f1c6b2d9"
+    "bytes": 3082305,
+    "sha256": "69008459d64b22e988d3b48058a8377cfb14512fd23c66d9dd31e8796802c59f"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
