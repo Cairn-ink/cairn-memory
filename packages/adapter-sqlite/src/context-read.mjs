@@ -310,6 +310,7 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
       if (phase !== progress.phase || after !== progress.after || partial !== progress.partial) continue;
       const interrupted = stopped();
       if (options.signal?.aborted) return;
+      if (interrupted && finishedRows === 0) return;
       if (interrupted) {
         progress.partial = {
           consumed: consumed + finishedRows,

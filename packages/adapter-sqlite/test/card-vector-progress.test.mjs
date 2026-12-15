@@ -223,7 +223,7 @@ test("a shared page is discarded when a peer clears its checkpoint without movin
     assert.deepEqual(b, stopped);
     const checkpoint = reader.observed;
     assert.equal(checkpoint.after, "17");
-    assert.equal(checkpoint.partial.consumed, 0);
+    assert.equal(checkpoint.partial?.consumed ?? 0, 0);
     assert.deepEqual(checkpoint.vectors.map(row => row.ref.id), cards.slice(0, 8));
 
     release.resolve();
@@ -238,5 +238,57 @@ test("a shared page is discarded when a peer clears its checkpoint without movin
     assert.equal(reader.observed.phase, 1);
     assert.deepEqual(retry.coverage, { eligible: 36, embedded: 36, complete: true });
     assert.deepEqual(retry.rows.map(row => row.ref.id).sort(), cards);
+  });
+});
+
+test("a peer stopping before its first verdict preserves a completed page", async t => {
+  const paused = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { read, search, visits } = await fixture(t, false, {
+    onVisit(id) {
+      if (id === "10" && visits.length === 1) {
+        paused.resolve();
+        return release.promise;
+      }
+    },
+  });
+
+  await read(async tx => {
+    const a = search(tx, { deadlineAtMs: 10 });
+    await paused.promise;
+    const b = await search(tx, { deadlineAtMs: 2 });
+    assert.deepEqual(visits, ["10", "10"]);
+    assert.deepEqual(b, { rows: [], coverage: { eligible: 0, embedded: 0, complete: false } });
+    assert.equal(reader.observed.after, "");
+    assert.equal(reader.observed.partial?.consumed ?? 0, 0);
+
+    release.resolve();
+    assert.deepEqual(await a, { rows: [], coverage: { eligible: 8, embedded: 8, complete: false } });
+    assert.deepEqual(visits, ["10", "10", ...ids.slice(1, 9)]);
+    assert.equal(reader.observed.after, "17");
+    const retry = await search(tx);
+    assert.deepEqual(retry.coverage, { eligible: 16, embedded: 16, complete: true });
+    assert.deepEqual(retry.rows.map(row => row.ref.id).sort(), ids);
+  });
+});
+
+test("repeated peers stopping before their first verdict allow a single scan", async t => {
+  const { read, search, visits } = await fixture(t);
+  await read(async tx => {
+    const before = reader.scans.length;
+    const cap = 64;
+    let done = false, peers = 0;
+    const a = search(tx, { signal: new AbortController().signal }).finally(() => { done = true; });
+    while (!done && peers < cap) {
+      const b = await search(tx, { deadlineAtMs: visits.length + 1 });
+      peers++;
+      if (!done) assert.deepEqual(b, { rows: [], coverage: { eligible: 0, embedded: 0, complete: false } });
+    }
+    const result = await a;
+    assert.ok(peers > 1 && peers < cap, `peer calls: ${peers}`);
+    assert.deepEqual(reader.scans.slice(before).filter(scan => scan.limit === 32),
+      [{ after: "", limit: 32, scanned: 16 }]);
+    assert.deepEqual(result.coverage, { eligible: 16, embedded: 16, complete: true });
+    assert.deepEqual(result.rows.map(row => row.ref.id).sort(), ids);
   });
 });
