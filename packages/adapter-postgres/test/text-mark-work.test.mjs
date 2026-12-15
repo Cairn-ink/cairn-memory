@@ -201,7 +201,7 @@ for (const kind of ["deadline", "signal"]) {
     const marked = async () => (await query("SELECT id,xmin::text FROM memories WHERE core_text_marks IS NOT NULL ORDER BY id")).rows;
     const partial = await marked();
     assert.ok(partial.length > 0 && partial.length < 140);
-    const [, cursor] = JSON.parse((await state()).cursor);
+    const cursor = (await state()).pending_cursor;
     assert.equal(cursor, partial.at(-1).id);
     const resumed = [];
     hook.after = (sql, result, values) => {
@@ -319,29 +319,84 @@ async function lateWriter(query, id) {
   }
 }
 
-test("late writer after completion is listed, repaired and excluded", migrationDbTest, async t => {
-  const { advance, uow, query, rows } = await fixture(t);
+test("daily verification repairs a late writer only after expiry", migrationDbTest, async t => {
+  const { advance, uow, query, rows, state } = await fixture(t);
   const list = async () => (await adapter.listTextMarkWorkOwners(uow, { limit: 1 })).owners;
   await advance();
+  const verified = (await state()).verified_at;
+  assert.ok(verified);
   await lateWriter(query, owner + 1);
+  assert.deepEqual(await list(), []);
+  assert.equal((await advance()).status, "done");
+  assert.deepEqual((await state()).verified_at, verified);
+  assert.match((await rows())[0].marks.versions.unicode, /^cp:1:/);
+  await query("UPDATE core_text_mark_state SET verified_at=now()-interval '25 hours'");
   assert.deepEqual(await list(), [owner]);
   assert.equal((await advance()).status, "done");
   await usable((await rows())[0]);
   assert.deepEqual(await list(), []);
+  await query("UPDATE core_text_mark_state SET verified_at=NULL");
+  assert.deepEqual(await list(), [owner]);
 });
 
-test("writer behind the sweep cursor forces a restart", migrationDbTest, async t => {
-  const { advance, hook, query, rows } = await fixture(t, 33);
+test("bounded discovery continues through 2000 verified owners", migrationDbTest, async t => {
+  const { query, uow, seed, hook } = await fixture(t, 0);
+  await query("DELETE FROM users WHERE id=$1", [owner]);
+  await seed("aa", 1);
+  await seed("zz", 1);
+  const key = JSON.stringify({ core, v1, unicode: await unicodeIdentity() });
+  await query(`WITH added AS (
+    INSERT INTO users(id) SELECT 'm'||lpad(i::text,4,'0') FROM generate_series(1,2000) i RETURNING id
+  ) INSERT INTO core_text_mark_state(user_id,swept_key,verified_at) SELECT id,$1,now() FROM added`, [key]);
+  await query(`INSERT INTO memories(id,user_id,text,kind,text_hash,embedding,embedding_model,source_kind,core_text_marks)
+    SELECT user_id,user_id,'kiln','fact',md5(user_id),array_fill(1::real,ARRAY[1536])::vector,'fixture','mcp',$1
+    FROM core_text_mark_state`, [await encodeTextMarks("kiln", 1)]);
+  const examined = [];
+  hook.after = (sql, result) => { if (sql.includes("FROM users")) examined.push(result.rowCount); };
+  let after = null;
+  const found = [];
+  for (let i = 0; i < 8; i++) {
+    const page = await adapter.listTextMarkWorkOwners(uow, { limit: 1, after });
+    assert.ok(page.owners.length <= 1);
+    found.push(...page.owners);
+    if (page.next === null) break;
+    assert.ok(!after || page.next > after);
+    after = page.next;
+  }
+  assert.deepEqual(found, ["aa", "zz"]);
+  assert.ok(examined.length >= 6 && examined.every(n => n <= 500));
+  assert.deepEqual(await adapter.listTextMarkWorkOwners(uow, { limit: 1, after: "aa", scanLimit: 7 }),
+    { owners: [], next: "m0007" });
+  assert.equal(examined.at(-1), 7);
+});
+
+test("large verified owner uses only indexed discovery and bounded clean sweep pages", migrationDbTest, async t => {
+  const { query, uow, advance, hook, state } = await fixture(t, 2001);
+  const key = JSON.stringify({ core, v1, unicode: await unicodeIdentity() });
+  await query("UPDATE memories SET core_text_marks=jsonb_build_object('revision',revision,'versions',$1::jsonb)", [key]);
+  await query("INSERT INTO core_text_mark_state(user_id,swept_key,verified_at) VALUES ($1,$2,now())", [owner,key]);
+  const captured = [];
+  hook.after = (sql, result, values) => { if (sql.includes("memories")) captured.push({ sql, values }); };
+  assert.deepEqual((await adapter.listTextMarkWorkOwners(uow, { limit: 1 })).owners, []);
+  assert.equal(captured.length, 1);
+  assert.doesNotMatch(captured[0].sql, /versions|sha256/);
+  assert.equal(captured[0].sql.match(/EXISTS \(SELECT 1 FROM memories WHERE user_id=u.id/g)?.length, 2);
+  await query("UPDATE core_text_mark_state SET verified_at=NULL");
+  const ids = (await query("SELECT id FROM memories ORDER BY id")).rows;
+  const control = new AbortController();
+  hook.after = sql => { if (sql.includes("WITH check_work")) control.abort(); };
+  assert.equal((await advance({ owner, signal: control.signal })).status, "more");
+  assert.deepEqual(JSON.parse((await state()).cursor), [key, ids[999].id]);
+  assert.equal((await state()).verified_at, null);
   const pages = [];
-  hook.after = async (sql, result, values) => {
-    if (!sql.includes("WITH candidates")) return;
-    pages.push(values[1]);
-    if (pages.length === 2) await lateWriter(query, owner + 1);
+  let writes = 0;
+  hook.after = (sql, result, values) => {
+    if (sql.includes("versions")) pages.push(values[1]);
+    if (sql.includes("UPDATE memories")) writes++;
   };
   assert.equal((await advance()).status, "done");
-  assert.ok(pages[1]);
-  assert.equal(pages[3], null);
-  await usable((await rows())[0]);
+  assert.deepEqual(pages, [ids[999].id, ids[1999].id]);
+  assert.equal(writes, 0);
 });
 
 test("blocked page stays inside the read budget", migrationDbTest, async t => {
@@ -395,8 +450,12 @@ test("effective timeouts follow remaining budget and page statement timeout pres
   const deadlineMs = now + 1900;
   t.mock.method(Date, "now", () => now);
   const settings = [];
+  const writes = [];
   let commits = 0;
   hook.after = async (sql, result, values, connection) => {
+    if (sql.includes("WITH leased") || sql.includes("FOR UPDATE")) {
+      writes.push((await connection.query("SHOW lock_timeout")).rows[0].lock_timeout);
+    }
     if (sql === "COMMIT") {
       now += 200;
       commits++;
@@ -407,6 +466,7 @@ test("effective timeouts follow remaining budget and page statement timeout pres
     }
   };
   assert.equal((await advance({ owner, deadlineMs })).status, "more");
+  assert.deepEqual(writes, ["1800ms", "1400ms", "1200ms"]);
   assert.deepEqual(settings, [{ l: "1600ms", s: "1700ms" }, { l: "1s", s: "1100ms" }]);
   assert.equal((await query("SELECT id FROM memories WHERE core_text_marks IS NOT NULL")).rowCount, 32);
 });
@@ -469,13 +529,13 @@ test("lease expiry without takeover prevents writes", migrationDbTest, async t =
   assert.equal((await rows())[0].marks, null);
 });
 
-test("decoded cursor rejects control characters and non-string positions before reads", migrationDbTest, async t => {
+test("decoded cursor rejects unbindable characters and non-string positions before reads", migrationDbTest, async t => {
   const { advance, hook, query } = await fixture(t);
   const key = JSON.stringify({ core, v1, unicode: await unicodeIdentity() });
   await query("INSERT INTO core_text_mark_state(user_id) VALUES ($1)", [owner]);
   let reads = 0;
   hook.after = sql => { if (sql.includes("READ ONLY")) reads++; };
-  for (const pair of [[key, "a\0"], [key, "\n"], [key, 1], [false, "x"], null]) {
+  for (const pair of [[key, "a\0"], [key, ["x"]], [key, "\ud800"], [key, 1], [false, "x"], null]) {
     await query("UPDATE core_text_mark_state SET cursor=$1", [JSON.stringify(pair)]);
     await assert.rejects(advance(), { code: "text_mark_invalid_data", retryable: false });
   }
@@ -548,4 +608,117 @@ test("0035 releases the users lock queue between attempts", migrationDbTest, asy
     first.release();
     await applying;
   }
+});
+
+for (const mode of ["pending", "sweep"]) {
+  test(`legacy tab id resumes in ${mode} position`, migrationDbTest, async t => {
+    const { advance, hook, query, rows, state } = await fixture(t, 2);
+    await query("UPDATE memories SET id=$1,text=repeat('a',262144) WHERE id=$2", ["a\tb", owner + 1]);
+    if (mode === "sweep") {
+      await lateWriter(query, "a\tb");
+      await lateWriter(query, owner + 2);
+    }
+    const control = new AbortController();
+    hook.after = sql => { if (sql.includes("UPDATE memories")) control.abort(); };
+    assert.equal((await advance({ owner, signal: control.signal })).status, "more");
+    const saved = await state();
+    assert.equal(mode === "pending" ? saved.pending_cursor : JSON.parse(saved.cursor)[1], "a\tb");
+    const positions = [];
+    hook.after = (sql, result, values) => {
+      if (sql.includes("WITH candidates") && sql.includes("versions") === (mode === "sweep")) positions.push(values[1]);
+    };
+    assert.equal((await advance()).status, "done");
+    assert.equal(positions[0], "a\tb");
+    await usable((await rows())[1]);
+  });
+}
+
+test("pending position is validated before any scan", migrationDbTest, async t => {
+  const { advance, hook } = await fixture(t);
+  let reads = 0;
+  hook.after = (sql, result) => {
+    if (sql.includes("WITH leased")) result.rows[0].pending_cursor = "bad\0id";
+    if (sql.includes("READ ONLY")) reads++;
+  };
+  await assert.rejects(advance(), { code: "text_mark_invalid_data", retryable: false });
+  assert.equal(reads, 0);
+});
+
+for (const api of ["list", "advance"]) {
+  test(`${api} distinguishes transient connect and query failures from data errors`, async () => {
+    for (const phase of ["connect", "query"]) {
+      for (const code of ["ECONNRESET", "57014", "55P03", "22P02"]) {
+        const fail = () => { throw Object.assign(new Error(), { code }); };
+        const uow = adapter.createPostgresUnitOfWork({ async connect() {
+          if (phase === "connect") fail();
+          return { release() {}, async query(sql) {
+            if (sql.includes("FROM users")) fail();
+            return { rows: [] };
+          } };
+        } });
+        const run = api === "list" ? adapter.listTextMarkWorkOwners(uow, { limit: 1 }) :
+          adapter.advanceTextMarkWork(uow, options());
+        if (api === "advance" && ["57014", "55P03"].includes(code)) {
+          assert.equal((await run).status, code === "57014" ? "more" : "busy");
+        } else {
+          const retryable = code !== "22P02";
+          await assert.rejects(run, { retryable, code: retryable ? "text_mark_connection" : "text_mark_invalid_data" });
+        }
+      }
+    }
+  });
+}
+
+test("exclusive lock during discovery is retryable", migrationDbTest, async t => {
+  const { pool, uow } = await fixture(t);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("LOCK TABLE memories IN ACCESS EXCLUSIVE MODE");
+    await assert.rejects(adapter.listTextMarkWorkOwners(uow, { limit: 1 }),
+      { code: "text_mark_connection", retryable: true });
+  } finally {
+    await client.query("ROLLBACK");
+    client.release();
+  }
+});
+
+for (const stop of ["abort", "deadline"]) {
+  test(`${stop} during SET LOCAL prevents scan dispatch`, migrationDbTest, async t => {
+    const { hook, advance } = await fixture(t);
+    const control = new AbortController();
+    const args = stop === "abort" ? { owner, signal: control.signal } : options();
+    let settings = 0;
+    let scans = 0;
+    hook.after = sql => {
+      if (sql.startsWith("SET LOCAL statement_timeout") && sql.includes("ms")) {
+        settings++;
+        if (stop === "abort") control.abort();
+        else t.mock.method(Date, "now", () => args.deadlineMs - 99);
+      }
+      if (sql.includes("FROM memories")) scans++;
+    };
+    assert.equal((await advance(args)).status, "more");
+    assert.equal(settings, 1);
+    assert.equal(scans, 0);
+  });
+}
+
+test("alternating identities reach the pending suffix in two turns", migrationDbTest, async t => {
+  const { advance, hook, rows } = await fixture(t, 33);
+  t.after(() => setUnicodeIdentityForTest());
+  const writes = [];
+  for (const identity of ["cp:1:0123456789abcdef", "cp:2:0123456789abcdef"]) {
+    setUnicodeIdentityForTest(async () => identity);
+    const control = new AbortController();
+    hook.after = (sql, result) => {
+      if (sql.includes("UPDATE memories")) {
+        writes.push(result.rowCount);
+        control.abort();
+      }
+    };
+    assert.equal((await advance({ owner, signal: control.signal })).status, "more");
+  }
+  assert.ok((await rows())[32].marks);
+  assert.deepEqual(writes, [32, 1]);
 });

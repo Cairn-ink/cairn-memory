@@ -239,5 +239,5 @@ export interface TextMarkWorkResult {
 /** Failures carry code text_mark_connection (retryable) or text_mark_invalid_data. */
 export function advanceTextMarkWork(uow: PostgresUnitOfWork, options: TextMarkWorkOptions): Promise<TextMarkWorkResult>;
 export function listTextMarkWorkOwners(uow: PostgresUnitOfWork, options: {
-  limit: number; after?: string | null;
+  limit: number; after?: string | null; scanLimit?: number;
 }): Promise<{ owners: string[]; next: string | null }>;

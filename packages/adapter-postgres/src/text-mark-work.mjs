@@ -1,15 +1,15 @@
 import { CoreError, PRIVACY_REDACTION_VERSIONS } from "../../core/src/index.mjs";
 import { encodeTextMarks, unicodeIdentity } from "./text-marks.mjs";
+import { isTransportFailure } from "./errors.mjs";
 import { query } from "./uow.mjs";
 
 /** @import { Tx } from "../../core/src/index.mjs" */
 /** @import { PostgresUnitOfWork, TextMarkWorkOptions, TextMarkWorkResult } from "./index.mjs" */
 
 const PENDING = "(core_text_marks IS NULL OR jsonb_typeof(core_text_marks->'revision') IS DISTINCT FROM 'number' OR (core_text_marks->>'revision') IS DISTINCT FROM revision::text)";
-// Keep the correlated probe per owner, including on the discovery path.
-/** @param {string} ownerSql */
-const drift = ownerSql => `(SELECT true FROM memories WHERE user_id=${ownerSql}
-  AND core_text_marks IS NOT NULL AND core_text_marks->'versions' IS DISTINCT FROM $2::jsonb LIMIT 1)`;
+const DUE = "(verified_at IS NULL OR verified_at < now() - interval '24 hours')";
+const USERS = 500;
+const SWEEP = 1000;
 const PAUSED = "EXISTS (SELECT 1 FROM memory_pause WHERE user_id=$1 AND paused)";
 const WRITE_RESERVE = 100;
 const PAGE = 32;
@@ -23,28 +23,39 @@ async function currentKey() {
 
 /** @param {unknown} error */
 function failure(error) {
-  const retryable = error instanceof CoreError && ["storage_error", "commit_outcome_unknown"].includes(error.code);
+  const retryable = error instanceof CoreError && (isTransportFailure(error) ||
+    ["storage_error", "commit_outcome_unknown", "lock_timeout", "statement_timeout", "storage_busy"].includes(error.code));
   const code = retryable ? "text_mark_connection" : "text_mark_invalid_data";
   return Object.assign(new Error(code), { code, retryable });
 }
 
-/** @param {PostgresUnitOfWork} uow @param {{limit:number, after?:string|null}} options */
-export async function listTextMarkWorkOwners(uow, { limit, after = null }) {
-  if (!Number.isSafeInteger(limit) || limit <= 0) throw failure(null);
+/** @param {PostgresUnitOfWork} uow @param {{limit:number, after?:string|null, scanLimit?:number}} options */
+export async function listTextMarkWorkOwners(uow, { limit, after = null, scanLimit = USERS }) {
+  if (!Number.isSafeInteger(limit) || limit <= 0 || !Number.isSafeInteger(scanLimit) || scanLimit <= 0) throw failure(null);
   const key = await currentKey();
   if (!key) return { owners: [], next: null };
   try {
     return await uow.run("", { readOnly: true }, async tx => {
-      const { rows } = await query(tx, `SELECT u.id AS user_id
-        FROM users u LEFT JOIN core_text_mark_state s ON s.user_id=u.id
-        WHERE ($1::text IS NULL OR u.id > $1) AND (
-          EXISTS (SELECT 1 FROM memories WHERE user_id=u.id AND ${PENDING})
-          OR (s.swept_key IS DISTINCT FROM $2 AND EXISTS (
-            SELECT 1 FROM memories WHERE user_id=u.id))
-          OR ${drift("u.id")})
-        ORDER BY u.id LIMIT $3`, [after, key, limit + 1]);
-      const owners = rows.slice(0, limit).map(row => String(row.user_id));
-      return { owners, next: rows.length > limit ? owners[limit - 1] : null };
+      const bound = Math.min(USERS, scanLimit);
+      // OFFSET 0 keeps the existence tests correlated even on a long clean prefix.
+      const { rows } = await query(tx, `WITH batch AS MATERIALIZED (
+          SELECT id FROM users WHERE ($1::text IS NULL OR id > $1) ORDER BY id LIMIT $3
+        ) SELECT u.id, (
+          EXISTS (SELECT 1 FROM memories WHERE user_id=u.id AND ${PENDING} OFFSET 0)
+          OR CASE WHEN s.user_id IS NULL THEN
+            EXISTS (SELECT 1 FROM memories WHERE user_id=u.id OFFSET 0)
+          ELSE s.swept_key IS DISTINCT FROM $2 OR ${DUE} END
+        ) AS runnable
+        FROM batch u LEFT JOIN LATERAL (
+          SELECT user_id, swept_key, verified_at FROM core_text_mark_state WHERE user_id=u.id
+          LIMIT 1
+        ) s ON true ORDER BY u.id`, [after, key, bound]);
+      const owners = [];
+      for (const row of rows) {
+        if (row.runnable) owners.push(String(row.id));
+        if (owners.length === limit) return { owners, next: String(row.id) };
+      }
+      return { owners, next: rows.length === bound ? String(rows.at(-1)?.id) : null };
     });
   } catch (error) {
     throw failure(error);
@@ -58,7 +69,7 @@ async function acquire(tx, owner, token) {
     SELECT id, $2, now() + interval '30 seconds' FROM users WHERE id=$1 AND NOT ${PAUSED}
     ON CONFLICT (user_id) DO UPDATE SET lease_token=$2, lease_until=excluded.lease_until
       WHERE s.lease_token IS NULL OR s.lease_token=$2 OR s.lease_until <= now()
-    RETURNING cursor, pending_cursor, swept_key, lease_token
+    RETURNING cursor, pending_cursor, swept_key, ${DUE} AS due, lease_token
   ) SELECT ${PAUSED} AS paused, EXISTS (SELECT 1 FROM users WHERE id=$1) AS present,
     leased.* FROM (VALUES (1)) AS singleton LEFT JOIN leased ON true`, [owner, token]);
   return row;
@@ -67,24 +78,34 @@ async function acquire(tx, owner, token) {
 /** @param {Tx} tx @param {string} owner @param {string|null} cursor
  * @param {string|null} sweep @param {number} cap */
 async function page(tx, owner, cursor, sweep, cap) {
-  // Allow a single oversized row to make progress. Only send the bounded prefix.
+  // Limit before filtering by version. A clean boundary row carries the resume id.
+  // One extra mismatch signals truncation without transferring its text.
+  const rewrite = sweep ? "core_text_marks->'versions' IS DISTINCT FROM $3::jsonb" : "true";
   const { rows } = await query(tx, `WITH candidates AS (
-    SELECT id, revision, text FROM memories
-    WHERE user_id=$1 AND ($2::text IS NULL OR id > $2)
-      AND (${PENDING}${sweep ? " OR core_text_marks->'versions' IS DISTINCT FROM $3::jsonb" : ""})
-    ORDER BY id LIMIT ${cap}
+    SELECT id, revision, text, ${rewrite} AS rewrite
+    FROM memories WHERE user_id=$1 AND ($2::text IS NULL OR id > $2)
+      ${sweep ? "" : "AND " + PENDING}
+    ORDER BY id LIMIT ${sweep ? SWEEP : cap}
+  ), numbered AS (
+    SELECT *, row_number() OVER (ORDER BY id) AS examined FROM candidates
   ), sized AS (
-    SELECT *, sum(octet_length(text)) OVER (ORDER BY id) AS bytes,
-      row_number() OVER (ORDER BY id) AS position FROM candidates
-  ) SELECT id, revision, text, encode(sha256(convert_to(text, 'UTF8')), 'hex') AS digest
-    FROM sized WHERE position=1 OR bytes <= ${BYTES} ORDER BY id`,
-  sweep ? [owner, cursor, sweep] : [owner, cursor]);
-  return rows;
+    SELECT *, sum(octet_length(text)) FILTER (WHERE rewrite) OVER (ORDER BY id) AS bytes,
+      row_number() OVER (ORDER BY id) AS position FROM numbered
+    WHERE rewrite OR examined=${SWEEP} ORDER BY id LIMIT ${cap + 1}
+  ), bounded AS (
+    SELECT *, rewrite AND position <= ${cap} AND (position=1 OR bytes <= ${BYTES}) AS send FROM sized
+  ) SELECT id, revision, rewrite, send, examined=${SWEEP} AS boundary,
+      CASE WHEN send THEN text END AS text,
+      CASE WHEN send THEN encode(sha256(convert_to(text, 'UTF8')), 'hex') END AS digest
+    FROM bounded ORDER BY id`, sweep ? [owner, cursor, sweep] : [owner, cursor]);
+  const tail = rows.at(-1);
+  return { rows: rows.filter(row => row.send), boundary: tail?.boundary ? tail.id : null,
+    truncated: rows.some(row => row.rewrite && !row.send) };
 }
 
 /** @param {unknown} value */
 function validPosition(value) {
-  return typeof value === "string" && value.length > 0 && !/[\p{Cc}\p{Cs}]/u.test(value);
+  return typeof value === "string" && !/[\0\p{Cs}]/u.test(value);
 }
 
 /** @param {PostgresUnitOfWork} uow @param {TextMarkWorkOptions} options @returns {Promise<TextMarkWorkResult>} */
@@ -118,12 +139,7 @@ export async function advanceTextMarkWork(uow, { owner, deadlineMs, signal }) {
     const ms = Math.min(30000, Math.floor(budget()));
     if (ms <= WRITE_RESERVE) throw new CoreError("statement_timeout");
     await query(tx, `SET LOCAL statement_timeout = '${ms}ms'`);
-  }
-  /** @param {Tx} tx */
-  async function hasDrift(tx) {
-    await budgetRead(tx);
-    const { rows: [row] } = await query(tx, `SELECT ${drift("$1")} AS stale`, [owner, key]);
-    return row.stale === true;
+    if (budget() <= WRITE_RESERVE) throw new CoreError("statement_timeout");
   }
   /** @returns {Promise<TextMarkWorkResult["status"]>} */
   async function work() {
@@ -143,21 +159,20 @@ export async function advanceTextMarkWork(uow, { owner, deadlineMs, signal }) {
       if (state.cursor !== null && (!Array.isArray(resume) || resume.length !== 2 ||
           !resume.every(validPosition))) throw failure(null);
       if (state.pending_cursor !== null && !validPosition(state.pending_cursor)) throw failure(null);
-      const { sweep, rows } = await uow.run(owner, { readOnly: true, lockTimeoutMs }, async tx => {
-        const incomplete = state.swept_key !== key;
-        const sweep = incomplete || await hasDrift(tx);
-        // Only an interrupted sweep for this identity can reuse its position.
-        const cursor = sweep ? (incomplete && resume?.[0] === key ? resume[1] : null) : state.pending_cursor;
+      const { sweep, rows, boundary, truncated } = await uow.run(owner, { readOnly: true, lockTimeoutMs }, async tx => {
         await budgetRead(tx);
-        return { sweep, rows: await page(tx, owner, cursor, sweep ? key ?? null : null, cap) };
+        let pending = await page(tx, owner, state.pending_cursor, null, cap);
+        if (!pending.rows.length && state.pending_cursor !== null) {
+          await budgetRead(tx);
+          pending = await page(tx, owner, null, null, cap);
+        }
+        if (pending.rows.length || (state.swept_key === key && !state.due)) {
+          return { sweep: false, ...pending };
+        }
+        const cursor = resume?.[0] === key ? resume[1] : null;
+        await budgetRead(tx);
+        return { sweep: true, ...await page(tx, owner, cursor, key ?? null, cap) };
       });
-      // A fresh snapshot catches writers behind the cursor. Never scan under the owner lock.
-      let restart = false;
-      if (sweep && !rows.length) {
-        const timeout = readTimeout();
-        if (timeout < 1) break;
-        restart = await uow.run(owner, { readOnly: true, lockTimeoutMs: timeout }, hasDrift);
-      }
       const changes = [];
       const until = performance.now() + 5000;
       // Start with a 5 ms floor, then reserve twice the slowest sample
@@ -175,7 +190,8 @@ export async function advanceTextMarkWork(uow, { owner, deadlineMs, signal }) {
       if ((rows.length && !changes.length) || budget() <= WRITE_RESERVE) break;
       const payload = JSON.stringify(changes);
       const last = changes.at(-1)?.id ?? null;
-      const next = sweep && last !== null ? JSON.stringify([key, last]) : null;
+      const position = truncated || changes.length < rows.length ? last : boundary;
+      const next = sweep && position !== null ? JSON.stringify([key, position]) : null;
       const writeOptions = lockOptions();
       if (writeOptions.lockTimeoutMs < 1) break;
       const status = await uow.run(owner, writeOptions, async tx => {
@@ -191,14 +207,16 @@ export async function advanceTextMarkWork(uow, { owner, deadlineMs, signal }) {
               AND encode(sha256(convert_to(m.text, 'UTF8')), 'hex')=c.digest`, [owner, payload]);
         }
         const { rows: [progress] } = await query(tx, `WITH check_work AS (
-          SELECT $3::text IS NULL AND $5::text IS NULL AND NOT $6::boolean AND NOT EXISTS (
+          SELECT $3::text IS NULL AND $5::text IS NULL AND NOT EXISTS (
             SELECT 1 FROM memories WHERE user_id=$1 AND ${PENDING}) AS done
-        ) UPDATE core_text_mark_state SET cursor=$3, pending_cursor=$5,
-          swept_key=CASE WHEN $3 IS NULL AND NOT $6 THEN $4 END,
+        ) UPDATE core_text_mark_state SET
+          cursor=CASE WHEN $6 THEN $3 ELSE cursor END, pending_cursor=$5,
+          swept_key=CASE WHEN NOT $6 THEN swept_key WHEN done THEN $4 END,
+          verified_at=CASE WHEN $6 AND done THEN now() ELSE verified_at END,
           lease_token=CASE WHEN NOT done THEN lease_token END,
           lease_until=CASE WHEN NOT done THEN lease_until END
           FROM check_work WHERE user_id=$1 AND lease_token=$2 RETURNING done`,
-        [owner, token, next, key, sweep ? null : last, restart]);
+        [owner, token, next, key, sweep ? null : last, sweep]);
         return progress.done ? "done" : "continue";
       });
       const hold = performance.now() - locked;
