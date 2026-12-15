@@ -57,12 +57,20 @@ else if (command === 'plugin list --json') {
 } else if (command === 'plugin configure cairn-memory@cairn-memory --json') {
   const configured = state.configured ? ['api_endpoint', 'api_token'] : (state.partial ?? []);
   if (state.pairingRecord) configured.push('pairing_record');
+  // The plugin's options: 0.3.13 added automatic_memory.
+  const options = state.pluginOptions ?? ['automatic_memory', 'api_endpoint', 'api_token', 'pairing_record'];
   console.log(JSON.stringify({ configured,
-    unconfigured: ['api_endpoint', 'api_token', 'pairing_record'].filter(key => !configured.includes(key)), inputs: { ...(!state.omitEndpoint ? { api_endpoint: state.endpoint } : {}), api_token: state.token } }));
+    unconfigured: options.filter(key => !configured.includes(key)), inputs: { ...(!state.omitEndpoint ? { api_endpoint: state.endpoint } : {}), api_token: state.token } }));
 } else if (command === 'plugin configure cairn-memory@cairn-memory --values-stdin') {
   if (state.interruptConfigure) {
     process.kill(process.ppid, 'SIGINT');
     await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  // Real Claude Code refuses an option the plugin does not have, and saves none of the values.
+  const unknown = state.pluginOptions && Object.keys(values).find(key => !state.pluginOptions.includes(key));
+  if (unknown) {
+    console.error(`Plugin has no option "${unknown}".`);
+    process.exit(1);
   }
   // Real Claude Code refuses any value that is not a string.
   if (Object.values(values).some(value => typeof value !== 'string')) {

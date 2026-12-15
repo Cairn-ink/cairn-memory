@@ -10,6 +10,7 @@
 ## 0.7.6 — 2026-12-16
 
 - Setup now turns on automatic memory in the Claude Code plugin, which starts with it off from plugin 0.3.13. Setup 0.7.5 left it off.
+- With plugin 0.3.12 or earlier, which has no automatic memory option, setup saves the sign-in as 0.7.5 did, so Claude Code does not refuse the save.
 
 ## 0.7.5 — 2026-12-13
 

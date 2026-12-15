@@ -207,13 +207,19 @@ export async function main(argv, {
   const signal = controller.signal;
   const run = (args, input, options) => runClaude(args, input, { signal, env: clientEnvironment, ...options });
   const now = authOptions.now ?? (() => performance.now());
+  // The plugin's option names, from the configuration read before a save.
+  let pluginOptions;
+  const optionNames = config => [...config.configured, ...config.unconfigured];
   const save = async (values, timeout) => {
     const args = ['plugin', 'configure', plugin, '--values-stdin'];
-    // Running setup is the user's explicit choice of automatic memory, which
-    // the plugin otherwise leaves off.
-    // Claude Code takes option values only as strings.
-    let input = Buffer.from(JSON.stringify({ ...values, automatic_memory: "true" }));
     const deadline = now() + (timeout ?? 120000);
+    pluginOptions ??= optionNames(await configuration(run, { timeout }));
+    // Running setup is the user's explicit choice of automatic memory, which
+    // the plugin otherwise leaves off. A plugin before 0.3.13 has no such
+    // option and refuses the whole save if it is sent, token included.
+    // Claude Code takes option values only as strings.
+    let input = Buffer.from(JSON.stringify(pluginOptions.includes('automatic_memory') ?
+      { ...values, automatic_memory: "true" } : values));
     values.api_token = undefined;
     try {
       checked(await run(args, input, { timeout, discard: true }), args);
@@ -391,6 +397,7 @@ export async function main(argv, {
       return 0;
     }
     const config = await configuration(run);
+    pluginOptions = optionNames(config);
     let ready = ['api_endpoint', 'api_token'].every(key => config.configured.includes(key));
     const configuredEndpoint = validEndpoint(config.inputs?.api_endpoint) ? config.inputs.api_endpoint : undefined;
     if (!flags.includes('--reauthorize') && configuredEndpoint && endpointOverride && endpointOverride !== configuredEndpoint) {
