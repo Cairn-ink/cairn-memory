@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-0d75b8d9c16277499e2d9e20f99d19df1144b6c1309bf5e7f9ee20fdd258c146",
+  "engineId": "core-local-v1-d0ba1761c25fab21daee0bec7c6ca1ba3a3cf1cfbe3f48996546644e564710f2",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3081681,
-    "sha256": "be0d80a7212714d5302c2661c66a255c021b258d608b4f358d5dc3346df9561f"
+    "bytes": 3082238,
+    "sha256": "9239ff262c7251002e5895d2aeef54fce3ed69f27bb124dfbcd94f636e465ee4"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -43,11 +43,11 @@
     "integrations/codex/session-source.mjs": "1341cc42eebf5a996be305f471393a717bfdd5eddd19fc3fd556fe8483fdfbc3",
     "integrations/codex/source.mjs": "6bf982b4227d6a7834c02faa74690340c72b269ccf1e9a1242358135de37b580",
     "licenses/tiktoken-LICENSE": "1432b164b5be63a7fe11b89a5b5ca87a26153d0db1d6855cd89ef27c728f433b",
-    "package.json": "43fb383e12953fb9d521b396f5edf8cbaaa82ac40a026e3da889bcaba45bd891",
+    "package.json": "41185ed0ab72f5205cf25a207650349f29de8ad913f80cf0053ce7cdb1dc7809",
     "packages/adapter-sqlite/src/adapter.mjs": "77cf216877c4389d643a958eeeba9b09f9ae32f29aeb54bad7b12cc5b28eb69c",
     "packages/adapter-sqlite/src/capture-finish.mjs": "77a94077e2cc6957c582787d57dae9b595affe62318edcd7c63a26f33b1d66df",
     "packages/adapter-sqlite/src/capture.mjs": "251d746975f34d04095c2bc7067bb485f812ef655c4f4babf00224d0fceb9469",
-    "packages/adapter-sqlite/src/context-lexical.mjs": "117d8399cae622527a47d51c0d113df22ac0911365ea9328006203f15d23fb53",
+    "packages/adapter-sqlite/src/context-lexical.mjs": "4c7876d2913c7af9c6c80fa006f9ec7d73844e2ac51dedcfbb78abbec112f070",
     "packages/adapter-sqlite/src/context-raw-read.mjs": "e928445dea66ee2465b7942593b2105519ac96013690b1c0e29e8ab17f1ad952",
     "packages/adapter-sqlite/src/context-read-state.mjs": "a3365a621f544791442bd6d8b02b8bff3289aaf3a3a65b93d387a23be0c2027e",
     "packages/adapter-sqlite/src/context-read.mjs": "65c387bd01603d6bcce8628c0f4309a2206f11c64c43ed33a3d9c2d7ace28a0b",
@@ -57,6 +57,7 @@
     "packages/adapter-sqlite/src/errors.mjs": "866315659aa59eeacf4d13cbfdacc4741d56a8fcdaca3d512e33638d11578dc9",
     "packages/adapter-sqlite/src/index-revisions.mjs": "9548268ca7747b17bf0270a525037b55e78d591a6b2083a28d3fd08d5fb24b94",
     "packages/adapter-sqlite/src/inspect.mjs": "06d95abb0138e1e075ad65dc5862e6b03a924a74a50cc8423f9cc98b2947db57",
+    "packages/adapter-sqlite/src/keep-best.mjs": "7f85d3ddb13822c0d5b2af7daeea4139f824dd5bd4c51d826765e54598c24ca2",
     "packages/adapter-sqlite/src/masked-read.mjs": "0d02f32d5671be049f5b670646d6731fd09a008c06b10fa2f6c6e16fef8a0ba3",
     "packages/adapter-sqlite/src/memories.mjs": "7a6c643e23661e846e205cabd074b0effe363dd365eb8f25e68a6f100410d56a",
     "packages/adapter-sqlite/src/memory-relations.mjs": "6a022047a4e7b73618b8ca086aa2800713f88fa39bacefdbb13c99257e9355c6",
@@ -80,7 +81,7 @@
     "packages/adapter-sqlite/src/receipt-identity.mjs": "555cfbdc77fc0c48e7b3793539fb8e37caf94a12e14ee4caa85c1c1c6596a137",
     "packages/adapter-sqlite/src/receipt-read-safety.mjs": "4e6a9b945c78aab341d00a012127490d40e59c9c730b637df373d5f95780ad4b",
     "packages/adapter-sqlite/src/retrieval-snapshot.mjs": "653d5fa78aa0cb8f334abf00f7525c8fbc172dacbb5b96d33e3e7410b339e5a9",
-    "packages/adapter-sqlite/src/retrieval.mjs": "602d8aa43070fd771d646bf1ab581140bdacf1016f55b6982123f4a37ea23db1",
+    "packages/adapter-sqlite/src/retrieval.mjs": "2d0352d3713575b3dd87e3135b2fa72f064bbbcde48a51824785befea38c97b2",
     "packages/adapter-sqlite/src/schema/context-read.mjs": "0ad5f7825103fd7954014753e78356f1d88bd66989ed5c8501f09fb76241b596",
     "packages/adapter-sqlite/src/schema/document-cards.mjs": "9605fc9201072ff60c5984f1a5cacbcb088e8dd9ab0cca7c7b8da5a926b16612",
     "packages/adapter-sqlite/src/schema/inspect.mjs": "3975535f5508031feda2ece04af534e3507b216542002590bfc9bd404e9d485d",
