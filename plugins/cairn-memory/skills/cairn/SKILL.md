@@ -22,7 +22,7 @@ When the user asks to remember or save something, call `save_to_cairn`:
 - Generate one `save_id` (a UUID) per intended save and reuse it if you retry.
 - Don't include passwords, API keys, tokens or other people's contact details.
 
-Tell the user what the receipt says the save became (a memory, a card or a draft) and where.
+Tell the user what the receipt says the save became (a memory or a card) and where.
 
 ## Find and read
 

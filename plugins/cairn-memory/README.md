@@ -13,10 +13,9 @@ In Claude Code you can also turn on **automatic memory**, which is off until you
   tools run only when you ask:
   - `save_to_cairn`: saves the text Claude sends as a private memory, or as a card when it has a
     title or is long. It saves only that text, never the chat history.
-  - `find_in_cairn`: searches your memories, your collections' cards and your drafts.
+  - `find_in_cairn`: searches your memories and your collections' cards.
   - `read_from_cairn`: opens one item in full, with its sources.
-  - `forget_in_cairn`: forgets a memory, discards a draft, or deletes a card in your own private
-    collection.
+  - `forget_in_cairn`: forgets a memory, or deletes a card in your own private collection.
 - **Cairn skill**: tells Claude which tool fits a request such as "remember this" or "what did I
   save about…".
 - **Automatic memory hooks** (Claude Code, off by default): see below.
