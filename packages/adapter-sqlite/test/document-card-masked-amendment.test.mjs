@@ -46,7 +46,7 @@ test("masked amendment text is withheld even with clear or missing Raw", async t
   for (const amendment of amendments) await write(tx => documentCards.amend(tx, scope, card.id, amendment));
   const get = () => read(tx => documentCards.get(tx, scope, card.id));
   const list = () => read(tx => documentCards.list(tx, scope));
-  const service = createMemoryService({ profile: "keyless-local", storage: adapter, clock: assemblyClock(),
+  const service = createMemoryService({ profile: "keyless-local", config: { documentCards: { enabled: true, amendments: true } }, storage: adapter, clock: assemblyClock(),
     contextReadFormat: formatAssembly, contextReadCounter: { count: fixtureCount } });
   const context = () => service.readContext(readSet, {
     query: "river map", types: ["card"], intent: "current", semantic: false,

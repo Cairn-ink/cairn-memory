@@ -191,8 +191,10 @@ public registry release.
 
 ## Inspect, correct and delete
 
-The five default tools are `remember_memory`, `recall_memory`, `inspect_memory`,
-`correct_memory`, and `forget_memory`. Remember accepts content (<=600 characters)
+Default startup exposes eight tools: `find_memory_candidates`,
+`fetch_memory_candidate_evidence`, `read_memory_context`, `remember_memory`,
+`recall_memory`, `inspect_memory`, `correct_memory` and `forget_memory`;
+`--no-context-read` removes the first three. Remember accepts content (<=600 characters)
 and optional kind. Inspect without a memoryId lists metadata; inspect by memoryId
 returns content, receipts and current revision. List pages use limit/cursor;
 receipt pages use receiptLimit/receiptCursor. Defaults are 20; the maximum is 50.

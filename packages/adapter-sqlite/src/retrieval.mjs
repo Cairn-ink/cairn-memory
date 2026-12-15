@@ -538,10 +538,10 @@ export function createMemoryVectorProbe(port, cache, monotonicMs) {
   };
 }
 
-/** @param {Connection} db @param {Entry} entry @param {ReadonlySet<string>} denials
+/** @param {Connection} db @param {Entry} entry @param {ReturnType<typeof scopedSuppression>} policy
  * @param {SessionHasher} [lineageHash] @returns {HydratedItem} */
-function hydrateRow(db, { row }, denials, lineageHash) {
-  const receipts = receiptSourceAddresses(db, row.scope, row.id, lineageHash, denials);
+function hydrateRow(db, { row }, policy, lineageHash) {
+  const receipts = receiptSourceAddresses(db, row.scope, row.id, lineageHash, policy.withholdsForgottenSource);
   let firstMs = null;
   let lastMs = null;
   for (const { occurredAtMs } of receipts) {
@@ -816,7 +816,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
           if (intent !== "recall" && intent !== "read" && intent !== "export") invalidInput();
           const lineageHash = visibleCardRefs && intent === "read" && !tx.readOnly ? hashSession : undefined;
           return Array.from(visibleRefs(db, selection, refs, intent !== "recall"),
-            ({ entry, policy }) => hydrateRow(db, entry, policy.legacy, lineageHash));
+            ({ entry, policy }) => hydrateRow(db, entry, policy, lineageHash));
         });
       },
     },

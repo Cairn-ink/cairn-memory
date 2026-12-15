@@ -32,7 +32,8 @@ export async function setupCardProofRootMarkers(t, open, {
   const monotonicMs = () => 0;
   const api = createMemoryService({
     storage, clock: { ...assemblyClock(monotonicMs), nowMs: () => now },
-    contextReadCounter: { count: fixtureCount }, contextReadFormat: formatAssembly, config: {},
+    contextReadCounter: { count: fixtureCount }, contextReadFormat: formatAssembly,
+    config: { documentCards: { enabled: false, amendments: true } },
     model: {
       model: "fixture", contextWindow: 16_384, countTokens: () => 1,
       async call(stage) {

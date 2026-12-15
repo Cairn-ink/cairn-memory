@@ -20,7 +20,7 @@ function fixture(ctx) {
   const input = { query: "albatross", types: ["card"], intent: "current" };
   const clock = assemblyClock();
   const service = createMemoryService({
-    storage, clock, config: {},
+    storage, clock, config: { documentCards: { enabled: false, amendments: true } },
     model: { model: "unused", contextWindow: 1, countTokens: () => 0,
       async call() { throw new Error("Context Read used the model"); } },
     embedder: { model: "unused", dimensions: 4, async embed() { throw new Error("Context Read used the embedder"); } },
