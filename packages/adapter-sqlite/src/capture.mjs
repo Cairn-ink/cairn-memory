@@ -5,7 +5,7 @@ import { decodeJson } from "./memory-rows.mjs";
 import { readPause } from "./pause.mjs";
 import { rawFactPolicy } from "./raw-facts.mjs";
 import { blocksRawSession, hasRawFence } from "./raw-lineage.mjs";
-import { forgottenSharerReceiptDenial, receiptIdentityKey } from "./receipt-identity.mjs";
+import { receiptIdentityKey } from "./receipt-identity.mjs";
 import { copyReceipts, invalidInput, ownerKey, scopeKey, validateId, writeTime } from "./storage-values.mjs";
 import { readFacts, scopedSuppression } from "./suppressions.mjs";
 
@@ -200,7 +200,7 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
             AND json_extract(r.body, '$.client') = ? AND json_extract(r.body, '$.sessionId') = ?
             AND json_extract(r.body, '$.messageId') = ?`);
         return copyReceipts(receipts).map(receipt => {
-          if (policy.legacy.has(forgottenSharerReceiptDenial(receipt))) return null;
+          if (policy.withholdsForgottenSource(receipt)) return null;
           const { client, sessionId, messageId, role, occurredAtMs, excerpt } = receipt;
           const matches = lookup.all(...keys, memoryId, client, sessionId, messageId).filter(row => {
             const stored = decodeJson(row.body);

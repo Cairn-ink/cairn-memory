@@ -10,3 +10,11 @@ export { rankDocumentCards } from "./rank.mjs";
 export { createDocumentCardFingerprintCache, prepareDocumentCardVisibility, documentCardVisible, visibleDocumentCardRows, documentCardStaleness, resolveStaleReplacement, documentCardSourceWithheld } from "./visibility.mjs";
 export * from "./amendments.mjs";
 export { documentCardMemoryLinks } from "./memory-links.mjs";
+
+// An explicit save may be cited through MCP or its originating client.
+// The relation is symmetric but does not join two independent clients.
+/** @param {{client: string, sessionId: string}} source */
+export function explicitSaveAlias({ client, sessionId }) {
+  if (!sessionId.startsWith("mcp-save:")) return undefined;
+  return client === "mcp" ? "non-mcp" : "mcp";
+}

@@ -3,7 +3,7 @@ import { contentReadSafety, createContentReadMemo, receiptReadSafety, withheldRe
 import { contentSafetyInventory } from "../../../../core/content-safety-migration.mjs";
 import { attestContentSafety } from "../../../../core/content-safety-schema.mjs";
 import { identifier } from "../../../../core/validation.mjs";
-import { forgottenSharerReceiptDenial, legacyReceiptAddressDenial } from "../receipt-identity.mjs";
+import { forgottenMemoryMarker, forgottenSharerReceiptDenial, legacyReceiptAddressDenial } from "../receipt-identity.mjs";
 import { verifyLegacyBackupAgainstSource } from "./backup.mjs";
 import { readInspectMigrationInput } from "./inspect-evidence.mjs";
 import { readIdentity, readLegacySnapshot } from "./inventory.mjs";
@@ -103,10 +103,12 @@ export function readMigrationInput(input, { projectWithdrawals = true } = {}) {
         // address, so match either role even when the receipt is already withheld.
         const roles = live ? ["user", "assistant"] : [role];
         if (roles.some(role => addressTokens.has(JSON.stringify([key, legacyReceiptAddressDenial({ ...address, role })])))) {
-          const marker = forgottenSharerReceiptDenial(address);
-          forgottenReceiptAddresses.set(JSON.stringify([key, marker]), {
-            owner_id: namespace.ownerId, scope: namespace.scope, project_id: namespace.projectId ?? "", fingerprint: marker,
-          });
+          for (const fingerprint of [forgottenSharerReceiptDenial(address), forgottenMemoryMarker(address)]) {
+            if (!fingerprint) continue;
+            forgottenReceiptAddresses.set(JSON.stringify([key, fingerprint]), {
+              owner_id: namespace.ownerId, scope: namespace.scope, project_id: namespace.projectId ?? "", fingerprint,
+            });
+          }
         }
       }
       if (decision && decision.reason === "source_withheld") withdrawnLineage.add(receipt.id);

@@ -5,7 +5,7 @@ import { decodeRawRow, rawScopeWhere, rawSessionKey, rawSessionWhere, readRawRow
 import { memoRead, memoReadRows } from "./read-memo.mjs";
 import { forgottenSharerReceiptDenial } from "./receipt-identity.mjs";
 import { scopeKey, sha256, validateId } from "./storage-values.mjs";
-import { readFacts, readLegacyDenials } from "./suppressions.mjs";
+import { readFacts, readLegacyDenials, scopedSuppression } from "./suppressions.mjs";
 
 /** @import { RawSpanFact } from "@cairn-ink/core" */
 /** @import { CaptureMessage, Scope, SpanLineageStore } from "@cairn-ink/core/ports" */
@@ -190,12 +190,14 @@ export function createSpanLineage(port, hashSession) {
     if (!receipts.length && entry.row.source.kind === "capture" && !migratedCapture) {
       throw new CoreError("raw_lineage_unavailable");
     }
-    const denials = readLegacyDenials(db, scope);
+    const policy = intent === "read" ? scopedSuppression(db, scope, hashSession) : undefined;
+    const denials = policy?.legacy ?? readLegacyDenials(db, scope);
 
     /** @type {RawSpanFact[]} */
     const spans = [];
     /** @param {import("./memory-rows.mjs").ArchivedSpan} source */
     function addArchivedSpan({ client, sessionId, messageId, role, start, end }) {
+      if (policy?.withholdsForgottenSource({ client, sessionId, messageId })) return;
       const archived = readRawRow(db, scope, { client, sessionId }, messageId);
       if (!archived) return;
       const text = archived.message.content;
@@ -212,7 +214,7 @@ export function createSpanLineage(port, hashSession) {
       for (const source of entry.withdrawnRawSpans ?? []) addArchivedSpan(source);
     }
     for (const receipt of receipts) {
-      const withdrawn = denials.has(forgottenSharerReceiptDenial(receipt));
+      const withdrawn = policy ? policy.withholdsForgottenSource(receipt) : denials.has(forgottenSharerReceiptDenial(receipt));
       const { client, sessionId, messageId, role } = receipt;
       if (receipt.legacyReceiptKey !== undefined && receipt.legacy?.spans) {
         if (!withdrawn || intent === "forget") {
