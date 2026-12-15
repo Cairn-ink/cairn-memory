@@ -84,7 +84,7 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
    * @returns {(row: RawRow) => false | true | MaskCheck} */
   function visibility(db, scope, { clients, window }) {
     if (controls && !controls.rawReadable(scope)) return () => false;
-    const { facts, withholdsForgottenSource } = scopedSuppression(db, scope, hashSession);
+    const { facts, withholdsRawSource } = scopedSuppression(db, scope, hashSession);
     const readMasked = maskedTextReader(scope, facts);
     /** @type {Map<string, ReturnType<typeof rawFactPolicy> | null>} */
     const sessions = new Map();
@@ -103,7 +103,7 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
           : hasRawFence(db, scope, candidate.sessionKeyHash)) ? null : candidate;
         sessions.set(key, policy);
       }
-      if (policy === null || withholdsForgottenSource({ ...row, messageId: row.message.id })) return false;
+      if (policy === null || withholdsRawSource({ ...row, messageId: row.message.id })) return false;
       const candidate = rawContentCandidate(policy, row.message, readMasked);
       return candidate && !migratedRaw?.blocksUuid(db, scope, row, row.message.id) ? candidate : false;
     };
@@ -128,13 +128,13 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
    * }} */
   const reads = {
     async conversations(tx, scope, id) {
-      const { summaries, checks } = await port(tx, scope?.owner, {}, db => {
-        const selection = { owner: tx.owner, namespace: scope.namespace };
+      const selection = { owner: scope?.owner, namespace: scope?.namespace };
+      const { summaries, pending } = await port(tx, selection.owner, {}, db => {
         const visible = visibility(db, selection, {});
         /** @type {Map<string, Conversation>} */
         const conversations = new Map();
-        /** @type {Map<Conversation, MaskCheck[]>} */
-        const checks = new Map();
+        /** @type {Map<Conversation, {checks: MaskCheck[], rows: RawRow[]}>} */
+        const pending = new Map();
         const encodeText = new TextEncoder();
         /** @type {Map<unknown, Map<unknown, string>>} */
         const addresses = new Map();
@@ -164,23 +164,60 @@ export function createRawReads(port, hashSession, storeKey, migratedRaw, control
           summary.messageCount++;
           summary.byteCount += encodeText.encode(message.content).length;
           if (!summary.hidden) continue;
+          const waiting = pending.get(summary);
+          // A writable transaction can change its own facts during masking.
+          if (waiting && tx.readOnly) {
+            waiting.rows.push(row);
+            continue;
+          }
           const candidate = visible(row);
           if (candidate === true) {
             summary.hidden = false;
-            checks.delete(summary);
+            pending.delete(summary);
           } else if (candidate) {
-            let pending = checks.get(summary);
-            if (!pending) checks.set(summary, pending = []);
-            pending.push(candidate);
+            if (waiting) waiting.checks.push(candidate);
+            else pending.set(summary, { checks: [candidate], rows: [] });
           }
         }
-        return { summaries: [...conversations.values()], checks };
+        return { summaries: [...conversations.values()], pending };
       });
-      for (const [summary, pending] of checks) {
-        for (const check of pending) {
+      let needsFallback = false;
+      for (const [summary, { checks, rows }] of pending) {
+        for (const check of checks) {
           if (await check() !== "clear") continue;
           summary.hidden = false;
           break;
+        }
+        if (summary.hidden && rows.length) needsFallback = true;
+      }
+      if (needsFallback) {
+        // The first eligible row usually proves visibility. Continue in the
+        // same snapshot only for conversations it could not prove.
+        const fallback = await port(tx, selection.owner, {}, db => {
+          const visible = visibility(db, selection, {});
+          /** @type {Map<Conversation, MaskCheck[]>} */
+          const checks = new Map();
+          for (const [summary, { rows }] of pending) {
+            if (!summary.hidden) continue;
+            const candidates = [];
+            for (const row of rows) {
+              const candidate = visible(row);
+              if (candidate === true) {
+                summary.hidden = false;
+                break;
+              }
+              if (candidate) candidates.push(candidate);
+            }
+            if (summary.hidden && candidates.length) checks.set(summary, candidates);
+          }
+          return checks;
+        });
+        for (const [summary, candidates] of fallback) {
+          for (const check of candidates) {
+            if (await check() !== "clear") continue;
+            summary.hidden = false;
+            break;
+          }
         }
       }
       return summaries.sort((left, right) => compareUtf8(left.id, right.id));

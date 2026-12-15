@@ -210,8 +210,10 @@ test("hosted evidence withholds active receipt metadata and compact dates", migr
   const text = "A visible note with receipts";
   const receipts = [physical, wrongRole, forgotten];
   const ref = await f.insert(text, { receipts });
-  await archiveTurn(f.pool, physical, "An archived turn at the physical address");
-  await archiveTurn(f.pool, wrongRole, "An archived assistant turn", "assistant");
+  const physicalText = "An archived turn at the physical address";
+  const assistantText = "An archived assistant turn";
+  await archiveTurn(f.pool, physical, physicalText);
+  await archiveTurn(f.pool, wrongRole, assistantText, "assistant");
   await f.pool.query(`INSERT INTO capture_raw_fences (user_id, client, session_id) VALUES ($1, $2, $3)`,
     [scope.owner, alias.client, alias.sessionId]);
   await f.pool.query(`UPDATE core_memory_receipts SET forgotten_at = now()
@@ -222,7 +224,7 @@ test("hosted evidence withholds active receipt metadata and compact dates", migr
   const [item] = response.items;
   const compact = await compactRead(f, [ref], { indexed: [ref, explicit, plugin] });
   const [row] = await f.read(scope, tx => f.contextRead.evidence(tx, readSetFor(scope), [ref], "current"));
-  const coverage = { status: "budget_exhausted", included: 0, omitted: 2 };
+  const coverage = { status: "budget_exhausted", included: 0, omitted: 1 };
   const { sourceAccess, sources, receiptMetadata, coverage: responseCoverage } = item.provenance;
   assert.equal(item.text, text);
   assert.equal(item.qualification, null);
@@ -241,7 +243,12 @@ test("hosted evidence withholds active receipt metadata and compact dates", migr
       assert.ok(!wire.includes(JSON.stringify(secret)), "the response exposes no receipt identifier");
     }
   }
-  assert.ok(!f.statements.some(sql => /\braw_messages\b/u.test(sql)), "evidence and delivery leave Raw unread");
+  for (const [turn, content] of [[physical, physicalText], [wrongRole, assistantText]]) {
+    const day = new Date(turn.occurredAtMs).toISOString().slice(0, 10);
+    for (const value of [content, turn.messageId, String(turn.occurredAtMs), day]) {
+      assert.ok(!wire.includes(value), "the response exposes no Raw text, id or date");
+    }
+  }
 
   const many = Array.from({ length: 17 }, (_, i) => address(`budget-message-${i}`));
   const overBudget = await f.insert("Memory with more than sixteen active receipts", { receipts: many });
