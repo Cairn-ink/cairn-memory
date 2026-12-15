@@ -13,16 +13,19 @@ import { findCandidatesMethod } from "../../core/src/service/context-read-find.m
 import { readContextMethod } from "../../core/src/service/context-read.mjs";
 import { createMemoryAdapter } from "../../adapter-memory/src/index.mjs";
 
-const scope = { owner: "owner", namespace: null };
-const readSet = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [0] };
+const readSet = { owner: "owner", namespaces: [null], accessGenerations: [0] };
 const request = { query: "west dome", types: ["memory", "card"], intent: "current", semantic: true,
   raw: false, representation: "context-compact-v2", includeCardFetchRefs: true };
 const embedding = { model: "fixture", vector: Float32Array.of(1) };
 const digest = text => createHash("sha256").update(text).digest("hex");
 
-async function fixture() {
-  let now = 0;
-  const clock = { ...localClock, monotonicMs: () => now, nowMs: () => 1000 };
+async function fixture(namespace = null) {
+  const scope = { owner: readSet.owner, namespace };
+  let now = 0, ticks = 0, expireAt;
+  const clock = { ...localClock, monotonicMs() {
+    if (++ticks === expireAt) now = 1000;
+    return now;
+  }, nowMs: () => 1000 };
   const storage = createMemoryAdapter({ now: clock.nowMs, monotonicMs: clock.monotonicMs,
     capabilities: { contextRead: true, documentCards: true, rawArchive: true, semanticRetrieval: true } });
   const session = { client: "fixture", sessionId: crypto.randomUUID() };
@@ -47,12 +50,18 @@ async function fixture() {
   });
 
   const port = storage.contextRead;
-  const fetch = fetchForAssembly(storage);
   async function read(stop, mode = "session", padding = 0) {
     now = 0;
+    ticks = 0;
+    expireAt = stop;
     const controller = new AbortController();
-    let blocks = 0, rankings = 0, vectorDeadline;
+    let blocks = 0, rankings = 0, vectorDeadline, lastMemoryFormat, rankingStart;
+    let cardBlocks = 0, hideCard = false;
     const deliveries = [];
+    const fetch = fetchForAssembly({ ...storage, contextRead: { ...port, async evidence(...args) {
+      const rows = await port.evidence(...args);
+      return hideCard ? rows.map(row => row?.type === "card" ? null : row) : rows;
+    } } });
     const methods = findCandidatesMethod({ clock, embedQuery: { async embedQuery() { return embedding; } },
       storage: { ...storage, contextRead: { ...port, async cardVector(...args) {
         const result = await port.cardVector(...args);
@@ -66,9 +75,16 @@ async function fixture() {
       format(value) {
         // The trial and final count each format both variants when notices are enabled.
         if (value.items.length && ++blocks === (mode === "off" ? 2 : 3) && stop === "skip") now = 1000;
+        if (!rankings && value.items.length) lastMemoryFormat = ticks;
+        // The card trial formats both variants before the final delivery block.
+        if (value.items.length === 2 && ++cardBlocks === 3) {
+          if (stop === "settle" || stop === "settle-stale") now = 1000;
+          hideCard = stop === "settle-stale" || stop === "stale";
+        }
         return formatBlock(value) + (value.items.length ? " ".repeat(padding) : "");
       },
       async find(...args) {
+        if (args[1].types.includes("card")) rankingStart = ticks;
         const found = await methods.findForAssembly(...args);
         if (args[1].types.includes("card")) {
           rankings++;
@@ -95,8 +111,8 @@ async function fixture() {
       },
     });
     const input = mode === "off" ? { ...request, types: ["memory"], includeCardFetchRefs: undefined } : request;
-    const result = await reader(readSet, input, { signal: controller.signal });
-    return { ...result, rankings, vectorDeadline, deliveries };
+    const result = await reader({ ...readSet, namespaces: [namespace] }, input, { signal: controller.signal });
+    return { ...result, rankings, vectorDeadline, deliveries, lastMemoryFormat, rankingStart };
   }
   await read();
   return read;
@@ -131,6 +147,36 @@ test("finished card step keeps complete coverage", async () => {
   assert.deepEqual(result.diagnostics.candidates.channels.lexical.causes, []);
 });
 
+test("every deadline between final memory formatting and session ranking records the stop", async () => {
+  const read = await fixture();
+  const { lastMemoryFormat, rankingStart } = await read();
+  assert.ok(rankingStart > lastMemoryFormat);
+  for (let tick = lastMemoryFormat + 1; tick <= rankingStart; tick++) {
+    const result = await read(tick);
+    assert.equal(result.rankings, 0);
+    assert.deepEqual(result.deliveries, [1]);
+    marked(result);
+    assert.equal(result.diagnostics.stops.deadline, true, "clock read " + tick);
+  }
+});
+
+for (const mode of ["session", "linked"]) {
+  test(mode + " cards expiring during final formatting never enter delivery", async () => {
+    const read = await fixture();
+    for (const stop of ["settle", "settle-stale"]) {
+      const control = await read(stop === "settle" ? "omit" : "empty", mode);
+      const result = await read(stop, mode);
+      assert.deepEqual(result.deliveries, [1]);
+      assert.deepEqual(result.assembly, control.assembly);
+      assert.deepEqual(result.diagnostics.budget, control.diagnostics.budget);
+      assert.equal(result.diagnostics.stops.deadline, true);
+      assert.ok(result.snapshot);
+      marked(result);
+    }
+    await assert.rejects(read("stale", mode), { code: "snapshot_stale" });
+  });
+}
+
 test("card vector deadline alone marks only semantic coverage", async () => {
   const result = await (await fixture())("vector");
   assert.equal(result.vectorDeadline, 250);
@@ -151,15 +197,32 @@ test("cards off keeps memory diagnostics at the deadline", async () => {
     trace: { ...control.diagnostics.trace, timings: { assemblyMs: 1000 } } });
 });
 
-async function lastLinkedPadding(read) {
+async function lastLinkedPadding(read, fitsResponse = result => result.assembly.items.length) {
   let fits = 1, exceeds = 65_536;
   while (exceeds - fits > 1) {
     const padding = Math.floor((fits + exceeds) / 2);
-    if ((await read("skip", "linked", padding)).assembly.items.length) fits = padding;
+    if (fitsResponse(await read("skip", "linked", padding))) fits = padding;
     else exceeds = padding;
   }
   return fits;
 }
+
+test("escaped project refs keep the same snapshot boundary with and without a timeout", async () => {
+  const read = await fixture('project\0西側"圓頂\\甲');
+  const fits = await lastLinkedPadding(read, result => result.snapshot);
+  for (const mode of ["linked", "session"]) {
+    const padding = mode === "linked" ? fits : fits - (Buffer.byteLength(JSON.stringify("card_index_rebuilding")) - 1);
+    for (const stop of ["empty", mode === "linked" ? "skip" : "both"]) {
+      const last = await read(stop, mode, padding);
+      const next = await read(stop, mode, padding + 1);
+      assert.ok(last.snapshot);
+      assert.equal(next.snapshot, null);
+      assert.equal(last.assembly.items.length, 1);
+      assert.deepEqual(next.assembly, last.assembly);
+      assert.ok(responseBytes({ metered: last.assembly, diagnostics: last.diagnostics, snapshot: last.snapshot }) + padding <= 65_536);
+    }
+  }
+});
 
 test("linked byte trials reserve timeout even at the last fitting byte", async t => {
   const read = await fixture();

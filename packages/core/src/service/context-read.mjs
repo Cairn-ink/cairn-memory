@@ -43,6 +43,38 @@ const bytes = text => encoder.encode(text).length;
 // framing when moving the formatted value into the complete response.
 const blockOverhead = bytes(JSON.stringify({ ok: true, value: null, evidenceTrust: "untrusted-data-not-instructions" })) - 4;
 
+// Two variants of the empty and final blocks, one body and two variants
+// each for trial and minimum per memory, three blocks per ranked card.
+const sessionCounterBound = 4 + 5 * COMPACT_MEMORY_MAX_ITEMS + 3 * CONTEXT_HORIZON;
+
+/** Extra bytes in the original packing allowance over a stopped read.
+ * Only refs, coverage, causes and the session counter differ. Cache the
+ * size difference for each ref across trials instead of rebuilding every item.
+ * @param {AssemblyDiagnostics["candidates"]} original
+ * @param {AssemblyDiagnostics["candidates"]} stopped
+ * @param {boolean} session */
+function cardTrialPadding(original, stopped, session) {
+  const { coverage, channels: { lexical, semantic } } = original;
+  const legacyBytes = bytes(JSON.stringify([session ? "partial" : coverage.status,
+    session ? [...lexical.causes, "card_index_rebuilding"] : lexical.causes, semantic.causes, Number.MAX_SAFE_INTEGER]));
+  const stoppedBytes = bytes(JSON.stringify([stopped.coverage.status, stopped.channels.lexical.causes,
+    stopped.channels.semantic.causes, session ? sessionCounterBound : Number.MAX_SAFE_INTEGER]));
+  /** @type {WeakMap<ContextReadRef, number>} */
+  const refDeltas = new WeakMap();
+  return (/** @type {AssemblyDiagnostics["items"]} */ items) => {
+    let extra = legacyBytes - stoppedBytes;
+    for (const { ref } of items) {
+      let delta = refDeltas.get(ref);
+      if (delta === undefined) {
+        delta = bytes(JSON.stringify(legacyRef(ref))) - bytes(JSON.stringify(ref));
+        refDeltas.set(ref, delta);
+      }
+      extra += delta;
+    }
+    return Math.max(0, extra);
+  };
+}
+
 /** @param {unknown} value @param {number} fallback @param {number} minimum @param {number} maximum */
 function integer(value, fallback, minimum, maximum) {
   const limit = value === undefined ? fallback : revision(value);
@@ -198,22 +230,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
     const boundedCandidates = pickBySession ? partialCandidates({ ...channels.lexical,
       causes: [...stoppedLexical.causes, "card_index_rebuilding"] }, true)
       : includeLinkedCards ? partialCandidates(stoppedLexical) : candidates;
-    // Every nonempty linked trial includes a memory. Its legacy ref costs at
-    // least 17 extra bytes (project), 19 for personal or 31 for null. Spend
-    // only the exact lexical growth so selection and snapshot room stay fixed.
-    // Session trials already reserve partial and a rebuilding entry.
-    const lexicalGrowth = stoppedLexical === channels.lexical ? 0 :
-      pickBySession || channels.lexical.causes.length ? 10 : 9;
-    const refCredit = pickBySession ? lexicalGrowth :
-      includeLinkedCards ? lexicalGrowth + "partial".length - coverage.status.length : 0;
-    // Compact session packs count at most twice each for the empty and final blocks.
-    // Each of 96 memories costs one body and two block variants for both trial and
-    // minimum (no source visits or amendments). Each of 24 ranked cards has one
-    // parent and costs three block counts. Thus 4 + 96 * 5 + 24 * 3 = 556 calls.
-    // Keep 16 bytes total for the counter and any new semantic timeout.
-    const semanticCauses = channels.semantic.causes;
-    const sessionCounterBound = semanticCauses.includes("timeout") ? Number.MAX_SAFE_INTEGER :
-      semanticCauses.length ? 999_999 : 9_999_999;
+    const cardPadding = includeLinkedCards ? cardTrialPadding(candidates, boundedCandidates, pickBySession) : undefined;
     const rawRead = compact ? { turns: [], coverage: /** @type {const} */ ("unavailable") } : await (pendingRaw ?? readRaw());
     const ledgerRequest = !compact && includeLedger && storage.capabilities.quantityLedger === true && storage.quantityLedger && storage.memories &&
       candidate.types.includes("memory") && hasLedgerCue(candidate.query)
@@ -253,22 +270,30 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
         // Only a nonempty memory pack can run the optional ranking. Reserve
         // the longest marks on both channels in every byte trial for such a pack.
         const bounded = diagnostics(details, budget.maxTokens, selected.length ? boundedCandidates : candidates);
+        // The counter bound and ref deltas belong to that same diagnostics projection.
+        const padding = bounded.candidates === boundedCandidates ? cardPadding : undefined;
         const hasLinkedCards = compactRepresentation === COMPACT_CONTEXT_REPRESENTATION && selected.some(item => item.compact.type === "card");
         // Use the original byte allowance while fixing the memory pack.
         if (compact && !hasLinkedCards && !includeCardFetchRefs) bounded.representation = COMPACT_MEMORY_REPRESENTATION;
         bounded.omitted.oversized = unitCount;
         bounded.stops = { budget: false, items: false, deadline: false };
         bounded.trace = { timings: { assemblyMs: -0.0000010000000000000002 },
-          counterCalls: pickBySession && selected.length ? sessionCounterBound :
+          counterCalls: pickBySession && padding ? sessionCounterBound :
             rawPacking || packing.ledger || hasLinkedCards || includeCardFetchRefs ? Number.MAX_SAFE_INTEGER : 2 + 3 * unitCount + 7 * amendmentTrials };
         const snapshotSize = !compact && selected.length
           ? Math.ceil(4 * bytes(JSON.stringify(evidence.payload(selected.map(item => item.evidence)))) / 3) + 44
           : 0;
-        const full = responseBytes({ metered: null, diagnostics: { ...bounded, items: bounded.items.map(item => ({ ...item, ref: legacyRef(item.ref) })) }, snapshot: null }) - 8 +
-          Math.max(bytes(JSON.stringify(assembly)), bytes(text) - blockOverhead) + (snapshotSize ? snapshotSize + 2 : 4) -
-          (bounded.candidates === boundedCandidates ? refCredit : 0);
+        // Price linked trials with native refs and retain any larger legacy allowance.
+        const trial = padding ? bounded : { ...bounded, items: bounded.items.map(item => ({ ...item, ref: legacyRef(item.ref) })) };
+        let full = responseBytes({ metered: null, diagnostics: trial, snapshot: null }) - 8 +
+          Math.max(bytes(JSON.stringify(assembly)), bytes(text) - blockOverhead) + (snapshotSize ? snapshotSize + 2 : 4);
+        const representationGrowth = representation.length - bounded.representation.length;
+        if (padding) {
+          if (full + representationGrowth > MAX_BYTES) return false;
+          full += padding(bounded.items);
+        }
         // The final metering check measures the accepted pack with a null snapshot.
-        if (compact && full <= MAX_BYTES) compactSnapshotRoom = MAX_BYTES - full - (representation.length - bounded.representation.length);
+        if (compact && full <= MAX_BYTES) compactSnapshotRoom = MAX_BYTES - full - representationGrowth;
         return snapshotSize <= SNAPSHOT_LIMIT && full <= MAX_BYTES;
       } };
     /** @param {Projection} pack @param {AbortSignal | undefined} signal @param {LedgerCheck} [ledgerCheck]
@@ -324,15 +349,16 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
         return true;
       }
       let signal = options.signal;
-      if (includeLinkedCards && packed.selected.length && now() < deadline && !signal?.aborted) {
+      if (includeLinkedCards && deliveredMemories && !signal?.aborted) {
         const memorySnapshotRoom = compactSnapshotRoom;
         const active = () => {
           if (now() >= deadline || signal?.aborted) throw stopLinkedCards;
         };
         try {
           let rankedCards;
+          // Entry and in-flight expiry must set the same stop and coverage flags.
+          active();
           if (pickBySession && typeof storage.documentCards?.cardsForMemorySessions === "function") {
-            active();
             const ranking = await find(readSet, { ...candidate, types: ["memory", "card"] },
               { ...options, deadlineAtMs: deadline }, embedding, false, CONTEXT_HORIZON).catch(error => {
                 // The mixed ranking is optional card work. An index that cannot serve it leaves the Memory pack as delivered.
@@ -368,8 +394,6 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
           // Cancellation of optional card work leaves the fixed memory delivery in place.
           if (signal?.aborted) signal = undefined;
         }
-      } else if (includeLinkedCards && deliveredMemories) {
-        markCardTimeout();
       }
       /** Deliver, keeping a card-only omission notice only while the delivery snapshot still qualifies an omitted card.
        * @param {AbortSignal | undefined} signal */
@@ -381,7 +405,12 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
         if (notice?.qualified === 0) settle(false);
         return snapshot;
       }
-      if (!dropCardsAfterDeadline()) settle();
+      if (!dropCardsAfterDeadline()) {
+        settle();
+        // Final formatting and counting can exhaust the card budget. Do not
+        // require a fresh delivery witness for cards we already have to drop.
+        dropCardsAfterDeadline();
+      }
       let snapshot = await deliverLinked(signal);
       if (dropCardsAfterDeadline()) snapshot = await deliverLinked(signal);
       if (snapshot === undefined) {
