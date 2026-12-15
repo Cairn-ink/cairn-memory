@@ -40,6 +40,18 @@ export function packLinkedCards(packed, picks, readSet, query, { fitsBytes, incl
   const seen = new Set();
   let remaining = LINKED_CARD_TOKENS, accepted = 0;
   let result = packed;
+  /** @type {Map<boolean, number>} */
+  const packedCounts = new Map();
+  let resultCounts = packedCounts;
+  /** @param {Projection} projection @param {boolean} notice @param {Map<boolean, number>} counts */
+  function baseline(projection, notice, counts) {
+    const cached = counts.get(notice);
+    if (cached !== undefined) return metering.reuseCount(cached);
+    const total = tokens(block(withOmissions(projection.value, notice), projection.details), countBlock);
+    counts.set(notice, total);
+    return total;
+  }
+
   const ranks = new Map(packed.selected.map(item => [assemblyRefKey(item.evidence.item.ref), item.rank]));
   for (const { memory: linkedFrom, evidence } of picks) {
     if (accepted === COMPACT_CONTEXT_MAX_CARDS) break;
@@ -81,9 +93,9 @@ export function packLinkedCards(packed, picks, readSet, query, { fitsBytes, incl
     if (itemsOmitted && plain !== null) {
       const notice = itemsOmitted(accepted + 1);
       const total = tokens(notice ? formatted : plain, countBlock);
-      cost = Math.max(0, total - tokens(block(withOmissions(result.value, notice), result.details), countBlock));
+      cost = Math.max(0, total - baseline(result, notice, resultCounts));
       detail.body.tokens = cost;
-      exceedsCardBudget = total - tokens(block(withOmissions(packed.value, notice), packed.details), countBlock) > LINKED_CARD_TOKENS;
+      exceedsCardBudget = total - baseline(packed, notice, packedCounts) > LINKED_CARD_TOKENS;
     }
     active();
     if (exceedsCardBudget || !fitsBytes(value, formatted, diagnostics, selected, packed.used) ||
@@ -92,6 +104,7 @@ export function packLinkedCards(packed, picks, readSet, query, { fitsBytes, incl
       continue;
     }
     result = { ...packed, value, details, selected, diagnostics };
+    resultCounts = new Map();
     remaining -= cost;
     accepted++;
   }
@@ -161,6 +174,13 @@ export function meter({ budget, now, deadline, format, count, compactBlockParts,
       expired();
     }
   }
+  // A cached block still consumes one logical count and its deadline check.
+  /** @param {number} total */
+  function reuseCount(total) {
+    counterCalls++;
+    expired();
+    return total;
+  }
   /** @param {string} text */
   function countBlock(text) {
     if (!compactBlockParts) return validatedCount(text);
@@ -217,7 +237,7 @@ export function meter({ budget, now, deadline, format, count, compactBlockParts,
     }
     return { used, fits: used <= budget.maxTokens && bytes };
   }
-  return { stops, expired, tokens, block, trace, check, countBlock };
+  return { stops, expired, tokens, block, trace, check, countBlock, reuseCount };
 }
 
 /**
