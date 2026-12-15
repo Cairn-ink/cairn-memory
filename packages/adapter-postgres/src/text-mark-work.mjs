@@ -5,7 +5,11 @@ import { query } from "./uow.mjs";
 /** @import { Tx } from "../../core/src/index.mjs" */
 /** @import { PostgresUnitOfWork, TextMarkWorkOptions, TextMarkWorkResult } from "./index.mjs" */
 
-const PENDING = "(core_text_marks IS NULL OR (core_text_marks->>'revision')::bigint IS DISTINCT FROM revision)";
+const PENDING = "(core_text_marks IS NULL OR jsonb_typeof(core_text_marks->'revision') IS DISTINCT FROM 'number' OR (core_text_marks->>'revision') IS DISTINCT FROM revision::text)";
+// Keep the correlated probe per owner, including on the discovery path.
+/** @param {string} ownerSql */
+const drift = ownerSql => `(SELECT true FROM memories WHERE user_id=${ownerSql}
+  AND core_text_marks IS NOT NULL AND core_text_marks->'versions' IS DISTINCT FROM $2::jsonb LIMIT 1)`;
 const PAUSED = "EXISTS (SELECT 1 FROM memory_pause WHERE user_id=$1 AND paused)";
 const WRITE_RESERVE = 100;
 const PAGE = 32;
@@ -19,7 +23,7 @@ async function currentKey() {
 
 /** @param {unknown} error */
 function failure(error) {
-  const retryable = error instanceof CoreError && error.code !== "invalid_input";
+  const retryable = error instanceof CoreError && ["storage_error", "commit_outcome_unknown"].includes(error.code);
   const code = retryable ? "text_mark_connection" : "text_mark_invalid_data";
   return Object.assign(new Error(code), { code, retryable });
 }
@@ -36,7 +40,8 @@ export async function listTextMarkWorkOwners(uow, { limit, after = null }) {
         WHERE ($1::text IS NULL OR u.id > $1) AND (
           EXISTS (SELECT 1 FROM memories WHERE user_id=u.id AND ${PENDING})
           OR (s.swept_key IS DISTINCT FROM $2 AND EXISTS (
-            SELECT 1 FROM memories WHERE user_id=u.id)))
+            SELECT 1 FROM memories WHERE user_id=u.id))
+          OR ${drift("u.id")})
         ORDER BY u.id LIMIT $3`, [after, key, limit + 1]);
       const owners = rows.slice(0, limit).map(row => String(row.user_id));
       return { owners, next: rows.length > limit ? owners[limit - 1] : null };
@@ -53,7 +58,7 @@ async function acquire(tx, owner, token) {
     SELECT id, $2, now() + interval '30 seconds' FROM users WHERE id=$1 AND NOT ${PAUSED}
     ON CONFLICT (user_id) DO UPDATE SET lease_token=$2, lease_until=excluded.lease_until
       WHERE s.lease_token IS NULL OR s.lease_token=$2 OR s.lease_until <= now()
-    RETURNING cursor, swept_key, lease_token
+    RETURNING cursor, pending_cursor, swept_key, lease_token
   ) SELECT ${PAUSED} AS paused, EXISTS (SELECT 1 FROM users WHERE id=$1) AS present,
     leased.* FROM (VALUES (1)) AS singleton LEFT JOIN leased ON true`, [owner, token]);
   return row;
@@ -77,6 +82,11 @@ async function page(tx, owner, cursor, sweep, cap) {
   return rows;
 }
 
+/** @param {unknown} value */
+function validPosition(value) {
+  return typeof value === "string" && value.length > 0 && !/[\p{Cc}\p{Cs}]/u.test(value);
+}
+
 /** @param {PostgresUnitOfWork} uow @param {TextMarkWorkOptions} options @returns {Promise<TextMarkWorkResult>} */
 export async function advanceTextMarkWork(uow, { owner, deadlineMs, signal }) {
   const start = performance.now();
@@ -84,11 +94,12 @@ export async function advanceTextMarkWork(uow, { owner, deadlineMs, signal }) {
   /** @type {number[]} */
   const rowCaps = [];
   let maxWriteLockMs = 0;
+  let maxFailedWriteLockMs = 0;
   const budget = () => signal?.aborted ? 0 : (deadlineMs ?? Infinity) - Date.now();
   /** @param {TextMarkWorkResult["status"]} status */
   function result(status) {
     return { status, remaining: Number(status !== "done" && status !== "noop"),
-      timing: { elapsedMs: performance.now() - start, steps: rowCaps.length, rowCaps, maxWriteLockMs } };
+      timing: { elapsedMs: performance.now() - start, steps: rowCaps.length, rowCaps, maxWriteLockMs, maxFailedWriteLockMs } };
   }
   if (!owner || (!signal && !Number.isFinite(deadlineMs))) throw failure(null);
   const key = await currentKey();
@@ -100,26 +111,53 @@ export async function advanceTextMarkWork(uow, { owner, deadlineMs, signal }) {
   });
   let held = false;
   let acquiring = false;
-  try {
+  let locked = 0;
+  const readTimeout = () => lockOptions().lockTimeoutMs;
+  /** @param {Tx} tx */
+  async function budgetRead(tx) {
+    const ms = Math.min(30000, Math.floor(budget()));
+    if (ms <= WRITE_RESERVE) throw new CoreError("statement_timeout");
+    await query(tx, `SET LOCAL statement_timeout = '${ms}ms'`);
+  }
+  /** @param {Tx} tx */
+  async function hasDrift(tx) {
+    await budgetRead(tx);
+    const { rows: [row] } = await query(tx, `SELECT ${drift("$1")} AS stale`, [owner, key]);
+    return row.stale === true;
+  }
+  /** @returns {Promise<TextMarkWorkResult["status"]>} */
+  async function work() {
     while (true) {
       const leaseOptions = lockOptions();
       if (leaseOptions.lockTimeoutMs < 1) break;
       acquiring = true;
       const state = await uow.run(owner, leaseOptions, tx => acquire(tx, owner, token));
       acquiring = false;
-      if (state.paused) return result("paused");
-      if (!state.present) return result("noop");
-      if (!state.lease_token) return result("busy");
+      if (state.paused) return "paused";
+      if (!state.present) return "noop";
+      if (!state.lease_token) return "busy";
       held = true;
-      const sweep = state.swept_key !== key;
-      // A different runtime may resume an interrupted sweep. Bind its cursor
-      // to the target key and invalidate the previous completion on first write.
-      const resume = state.cursor ? JSON.parse(state.cursor) : null;
-      if (resume !== null && (!Array.isArray(resume) || resume.length !== 2 ||
-          !resume.every(value => typeof value === "string"))) throw failure(null);
-      const cursor = sweep && resume?.[0] === key ? resume[1] : null;
-      const rows = await uow.run(owner, { readOnly: true }, tx =>
-        page(tx, owner, cursor, sweep ? key : null, cap));
+      const lockTimeoutMs = readTimeout();
+      if (lockTimeoutMs < 1) break;
+      const resume = state.cursor === null ? null : JSON.parse(state.cursor);
+      if (state.cursor !== null && (!Array.isArray(resume) || resume.length !== 2 ||
+          !resume.every(validPosition))) throw failure(null);
+      if (state.pending_cursor !== null && !validPosition(state.pending_cursor)) throw failure(null);
+      const { sweep, rows } = await uow.run(owner, { readOnly: true, lockTimeoutMs }, async tx => {
+        const incomplete = state.swept_key !== key;
+        const sweep = incomplete || await hasDrift(tx);
+        // Only an interrupted sweep for this identity can reuse its position.
+        const cursor = sweep ? (incomplete && resume?.[0] === key ? resume[1] : null) : state.pending_cursor;
+        await budgetRead(tx);
+        return { sweep, rows: await page(tx, owner, cursor, sweep ? key ?? null : null, cap) };
+      });
+      // A fresh snapshot catches writers behind the cursor. Never scan under the owner lock.
+      let restart = false;
+      if (sweep && !rows.length) {
+        const timeout = readTimeout();
+        if (timeout < 1) break;
+        restart = await uow.run(owner, { readOnly: true, lockTimeoutMs: timeout }, hasDrift);
+      }
       const changes = [];
       const until = performance.now() + 5000;
       // Start with a 5 ms floor, then reserve twice the slowest sample
@@ -130,16 +168,16 @@ export async function advanceTextMarkWork(uow, { owner, deadlineMs, signal }) {
         if (Math.min(budget() - WRITE_RESERVE, until - before) < allowance) break;
         if (!Number.isInteger(revision) || revision <= 0 || typeof text !== "string") throw failure(null);
         const marks = await encodeTextMarks(text, revision);
-        if (!marks) return result("noop");
+        if (!marks) return "noop";
         changes.push({ id, revision, digest, marks: JSON.parse(marks) });
         allowance = Math.max(allowance, 2 * (performance.now() - before));
       }
       if ((rows.length && !changes.length) || budget() <= WRITE_RESERVE) break;
       const payload = JSON.stringify(changes);
-      const next = sweep && changes.length ? JSON.stringify([key, changes.at(-1)?.id]) : null;
+      const last = changes.at(-1)?.id ?? null;
+      const next = sweep && last !== null ? JSON.stringify([key, last]) : null;
       const writeOptions = lockOptions();
       if (writeOptions.lockTimeoutMs < 1) break;
-      let locked = 0;
       const status = await uow.run(owner, writeOptions, async tx => {
         locked = performance.now();
         const { rows: [lease] } = await query(tx, `SELECT ${PAUSED} AS paused FROM core_text_mark_state
@@ -153,37 +191,48 @@ export async function advanceTextMarkWork(uow, { owner, deadlineMs, signal }) {
               AND encode(sha256(convert_to(m.text, 'UTF8')), 'hex')=c.digest`, [owner, payload]);
         }
         const { rows: [progress] } = await query(tx, `WITH check_work AS (
-          SELECT $3::text IS NULL AND NOT EXISTS (
+          SELECT $3::text IS NULL AND $5::text IS NULL AND NOT $6::boolean AND NOT EXISTS (
             SELECT 1 FROM memories WHERE user_id=$1 AND ${PENDING}) AS done
-        ) UPDATE core_text_mark_state SET cursor=$3, swept_key=CASE WHEN $3 IS NULL THEN $4 END,
+        ) UPDATE core_text_mark_state SET cursor=$3, pending_cursor=$5,
+          swept_key=CASE WHEN $3 IS NULL AND NOT $6 THEN $4 END,
           lease_token=CASE WHEN NOT done THEN lease_token END,
           lease_until=CASE WHEN NOT done THEN lease_until END
-          FROM check_work WHERE user_id=$1 AND lease_token=$2 RETURNING done`, [owner, token, next, key]);
+          FROM check_work WHERE user_id=$1 AND lease_token=$2 RETURNING done`,
+        [owner, token, next, key, sweep ? null : last, restart]);
         return progress.done ? "done" : "continue";
       });
       const hold = performance.now() - locked;
+      locked = 0;
       maxWriteLockMs = Math.max(maxWriteLockMs, hold);
       rowCaps.push(cap);
       if (hold > 250) cap = Math.max(1, Math.floor(cap / 2));
       if (status === "done") held = false;
-      if (status !== "continue") return result(status);
+      if (status !== "continue") return status;
     }
-    return result("more");
+    return "more";
+  }
+  /** @type {TextMarkWorkResult["status"]} */
+  let status;
+  try {
+    status = await work();
+    if (status === "paused") held = false;
   } catch (error) {
-    if (error instanceof CoreError && error.code === "lock_timeout") return result(acquiring ? "busy" : "more");
-    throw failure(error);
+    if (locked) maxFailedWriteLockMs = performance.now() - locked;
+    if (!(error instanceof CoreError)) throw failure(error);
+    if (error.code === "lock_timeout") status = acquiring ? "busy" : "more";
+    else if (error.code === "statement_timeout" || error.code === "storage_busy") status = "more";
+    else throw failure(error);
   } finally {
     if (held) {
       try {
-        // Release even on cancellation, without waiting beyond the reserve.
-        const { lockTimeoutMs } = lockOptions();
-        await uow.run(owner, { pauseLock: true, lockTimeoutMs: Math.max(1, lockTimeoutMs) }, async tx => {
-          await query(tx, "UPDATE core_text_mark_state SET lease_token=NULL, lease_until=NULL WHERE user_id=$1 AND lease_token=$2",
-            [owner, token]);
+        await uow.run(owner, { pauseLock: true, lockTimeoutMs: 50 }, async tx => {
+          await query(tx, `UPDATE core_text_mark_state SET lease_token=NULL, lease_until=NULL
+            WHERE user_id=$1 AND lease_token=$2 AND NOT ${PAUSED}`, [owner, token]);
         });
       } catch {
         // The next holder can reclaim the lease after its TTL.
       }
     }
   }
+  return result(status);
 }

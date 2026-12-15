@@ -6,7 +6,7 @@ import { coreDigest, engineLegacyDigest, hostedV1Digest } from "../../core/src/p
 import { prepareTrustedRowMatchFact } from "../../core/src/privacy/fact-match.mjs";
 import { scope } from "../../core/test/helpers/memory-redaction-scenarios.mjs";
 import * as adapter from "../src/index.mjs";
-import { setUnicodeIdentityForTest, unicodeIdentity } from "../src/text-marks.mjs";
+import { encodeTextMarks, setUnicodeIdentityForTest, unicodeIdentity } from "../src/text-marks.mjs";
 import { readCandidate } from "../src/memory-rows.mjs";
 import { createRowFactCheck, rowFactCandidate, rowVisibilityPolicy } from "../src/memory-visibility.mjs";
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
@@ -30,13 +30,13 @@ async function fixture(t, count = 1) {
     const connection = await source.connect();
     return { release: connection.release, async query(sql, values) {
       const result = await connection.query(sql, values);
-      await hook.after?.(sql, result);
+      await hook.after?.(sql, result, values, connection);
       return result;
     } };
   } });
   const advance = (args = options()) => adapter.advanceTextMarkWork(uow, args);
   const rows = async () => (await query("SELECT *, core_text_marks AS marks FROM memories ORDER BY id")).rows;
-  const state = async () => (await query("SELECT * FROM core_text_mark_state WHERE user_id=$1", [owner])).rows[0];
+  const state = async () => (await query("SELECT *, xmin::text AS version FROM core_text_mark_state WHERE user_id=$1", [owner])).rows[0];
   return { pool, query, uow, advance, rows, state, hook, seed };
 }
 
@@ -201,8 +201,14 @@ for (const kind of ["deadline", "signal"]) {
     const marked = async () => (await query("SELECT id,xmin::text FROM memories WHERE core_text_marks IS NOT NULL ORDER BY id")).rows;
     const partial = await marked();
     assert.ok(partial.length > 0 && partial.length < 140);
-    assert.ok((await state()).cursor);
+    const [, cursor] = JSON.parse((await state()).cursor);
+    assert.equal(cursor, partial.at(-1).id);
+    const resumed = [];
+    hook.after = (sql, result, values) => {
+      if (sql.includes("WITH candidates")) resumed.push(values[1]);
+    };
     assert.equal((await advance()).status, "done");
+    assert.equal(resumed[0], cursor);
     const done = await marked();
     assert.equal(done.length, 140);
     assert.deepEqual(done.slice(0, partial.length), partial);
@@ -243,11 +249,18 @@ test("unavailable identity does no work", migrationDbTest, async t => {
 });
 
 test("pending mode repairs later revision changes and direct edits", migrationDbTest, async t => {
-  const { advance, rows, query } = await fixture(t, 2);
+  const { advance, rows, query, hook } = await fixture(t, 2);
   await advance();
   await query("UPDATE memories SET revision=revision+1 WHERE id=$1", [owner + 1]);
   await query("UPDATE memories SET text='different' WHERE id=$1", [owner + 2]);
+  const pages = [];
+  hook.after = (sql, result, values) => {
+    if (sql.includes("WITH candidates")) pages.push({ sql, values });
+  };
   assert.equal((await advance()).status, "done");
+  assert.deepEqual(pages[0].values, [owner, null]);
+  assert.doesNotMatch(pages[0].sql, /versions/);
+  assert.match(pages[0].sql, /jsonb_typeof/);
   for (const row of await rows()) await usable(row);
 });
 
@@ -269,14 +282,19 @@ test("interrupted sweep under a new identity can revert to the original runtime"
 });
 
 test("pause after selection prevents a mark write", migrationDbTest, async t => {
-  const { hook, advance, rows, query } = await fixture(t);
+  const { hook, advance, rows, query, state } = await fixture(t);
+  let paused;
+  let releases = 0;
   hook.after = async sql => {
+    if (sql.includes("SET lease_token=NULL")) releases++;
     if (sql.includes("sha256")) {
-      hook.after = undefined;
       await query("INSERT INTO memory_pause(user_id,paused) VALUES ($1,true)", [owner]);
+      paused = await state();
     }
   };
   assert.equal((await advance()).status, "paused");
+  assert.deepEqual(await state(), paused);
+  assert.equal(releases, 0);
   assert.equal((await rows())[0].marks, null);
 });
 
@@ -288,4 +306,246 @@ test("invalid cursor and connection failures expose distinct retry policies", mi
     throw Object.assign(new Error(), { code: "08006" });
   } });
   await assert.rejects(adapter.advanceTextMarkWork(uow, options()), { code: "text_mark_connection", retryable: true });
+});
+
+// Encode as the old writer, then restore the worker's runtime before resuming.
+async function lateWriter(query, id) {
+  const { rows: [row] } = await query("SELECT text, revision FROM memories WHERE id=$1", [id]);
+  setUnicodeIdentityForTest(async () => "cp:1:0123456789abcdef");
+  try {
+    await query("UPDATE memories SET core_text_marks=$2 WHERE id=$1", [id, await encodeTextMarks(row.text, row.revision)]);
+  } finally {
+    setUnicodeIdentityForTest();
+  }
+}
+
+test("late writer after completion is listed, repaired and excluded", migrationDbTest, async t => {
+  const { advance, uow, query, rows } = await fixture(t);
+  const list = async () => (await adapter.listTextMarkWorkOwners(uow, { limit: 1 })).owners;
+  await advance();
+  await lateWriter(query, owner + 1);
+  assert.deepEqual(await list(), [owner]);
+  assert.equal((await advance()).status, "done");
+  await usable((await rows())[0]);
+  assert.deepEqual(await list(), []);
+});
+
+test("writer behind the sweep cursor forces a restart", migrationDbTest, async t => {
+  const { advance, hook, query, rows } = await fixture(t, 33);
+  const pages = [];
+  hook.after = async (sql, result, values) => {
+    if (!sql.includes("WITH candidates")) return;
+    pages.push(values[1]);
+    if (pages.length === 2) await lateWriter(query, owner + 1);
+  };
+  assert.equal((await advance()).status, "done");
+  assert.ok(pages[1]);
+  assert.equal(pages[3], null);
+  await usable((await rows())[0]);
+});
+
+test("blocked page stays inside the read budget", migrationDbTest, async t => {
+  const { pool, advance, hook } = await fixture(t);
+  const c = await pool.connect();
+  try {
+    await c.query("BEGIN");
+    let locked = false;
+    let timeout;
+    hook.after = async (sql, result, values, connection) => {
+      if (!locked && sql === "COMMIT") {
+        await c.query("LOCK TABLE memories IN ACCESS EXCLUSIVE MODE");
+        locked = true;
+      }
+      if (locked && sql.startsWith("SET LOCAL statement_timeout") && sql.includes("ms")) {
+        timeout = (await connection.query("SHOW lock_timeout")).rows[0].lock_timeout;
+      }
+    };
+    const start = Date.now();
+    const { status, timing } = await advance({ owner, deadlineMs: start + 900 });
+    assert.equal(status, "more");
+    assert.match(timeout, /^(?:[1-7]?[0-9]{1,2}|800)ms$/);
+    assert.ok(timing.elapsedMs < 1150, String(timing.elapsedMs));
+  } finally {
+    await c.query("ROLLBACK");
+    c.release();
+  }
+});
+
+test("abort at lease commit starts no read and cleanup respects a new pause", migrationDbTest, async t => {
+  const { advance, hook, state, query } = await fixture(t);
+  const control = new AbortController();
+  let paused;
+  let reads = 0;
+  hook.after = async sql => {
+    if (sql.includes("READ ONLY")) reads++;
+    if (sql === "COMMIT" && !paused) {
+      control.abort();
+      await query("INSERT INTO memory_pause(user_id,paused) VALUES ($1,true)", [owner]);
+      paused = await state();
+    }
+  };
+  assert.equal((await advance({ owner, signal: control.signal })).status, "more");
+  assert.equal(reads, 0);
+  assert.deepEqual(await state(), paused);
+});
+
+test("effective timeouts follow remaining budget and page statement timeout preserves progress", migrationDbTest, async t => {
+  const { advance, hook, query } = await fixture(t, 33);
+  let now = Date.now();
+  const deadlineMs = now + 1900;
+  t.mock.method(Date, "now", () => now);
+  const settings = [];
+  let commits = 0;
+  hook.after = async (sql, result, values, connection) => {
+    if (sql === "COMMIT") {
+      now += 200;
+      commits++;
+    }
+    if (sql.startsWith("SET LOCAL statement_timeout") && sql.includes("ms")) {
+      settings.push((await connection.query("SELECT current_setting('lock_timeout') AS l, current_setting('statement_timeout') AS s")).rows[0]);
+      if (commits >= 4) await connection.query("SELECT pg_sleep(2)");
+    }
+  };
+  assert.equal((await advance({ owner, deadlineMs })).status, "more");
+  assert.deepEqual(settings, [{ l: "1600ms", s: "1700ms" }, { l: "1s", s: "1100ms" }]);
+  assert.equal((await query("SELECT id FROM memories WHERE core_text_marks IS NOT NULL")).rowCount, 32);
+});
+
+for (const target of ["owner", "row"]) {
+  test(`long budget bounds cleanup after ${target} contention`, migrationDbTest, async t => {
+    const { advance, pool, hook } = await fixture(t);
+    const c = await pool.connect();
+    try {
+      await c.query("BEGIN");
+      hook.after = async sql => {
+        if (sql.includes("WITH candidates")) {
+          if (target === "row") await c.query("SELECT id FROM memories FOR UPDATE");
+          else await c.query("SELECT pg_advisory_xact_lock(hashtext('w3:' || $1))", [owner]);
+        }
+        if (sql.includes("SET lease_token=NULL")) await new Promise(resolve => setTimeout(resolve, 100));
+      };
+      const start = performance.now();
+      const { status, timing } = await advance();
+      const elapsed = performance.now() - start;
+      assert.equal(status, "more");
+      assert.ok(elapsed < 2900, String(elapsed));
+      assert.ok(elapsed - timing.elapsedMs < 35);
+      assert.equal(timing.maxWriteLockMs, 0);
+      if (target === "row") assert.ok(timing.maxFailedWriteLockMs >= 1800);
+      else assert.equal(timing.maxFailedWriteLockMs, 0);
+    } finally {
+      await c.query("ROLLBACK");
+      c.release();
+    }
+  });
+}
+
+test("pending position passes a conflicting first row and wraps across calls", migrationDbTest, async t => {
+  const { advance, hook, rows, query } = await fixture(t, 2);
+  await advance();
+  await query("UPDATE memories SET text=repeat('k',262144) WHERE id=$1", [owner + 1]);
+  await query("UPDATE memories SET revision=revision+1 WHERE id=$1", [owner + 2]);
+  for (let i = 0; i < 3; i++) {
+    const control = new AbortController();
+    hook.after = async sql => {
+      if (sql.includes("WITH candidates")) await query("UPDATE memories SET revision=revision+1 WHERE id=$1", [owner + 1]);
+      if (sql.includes("UPDATE memories")) control.abort();
+    };
+    assert.equal((await advance({ owner, signal: control.signal })).status, "more");
+    if (i === 1) await usable((await rows())[1]);
+  }
+  hook.after = undefined;
+  assert.equal((await rows())[0].marks, null);
+  assert.equal((await advance()).status, "done");
+  await usable((await rows())[0]);
+});
+
+test("lease expiry without takeover prevents writes", migrationDbTest, async t => {
+  const { advance, query, hook, rows } = await fixture(t);
+  hook.after = async sql => {
+    if (sql.includes("WITH candidates")) await query("UPDATE core_text_mark_state SET lease_until=now()");
+  };
+  assert.equal((await advance()).status, "more");
+  assert.equal((await rows())[0].marks, null);
+});
+
+test("decoded cursor rejects control characters and non-string positions before reads", migrationDbTest, async t => {
+  const { advance, hook, query } = await fixture(t);
+  const key = JSON.stringify({ core, v1, unicode: await unicodeIdentity() });
+  await query("INSERT INTO core_text_mark_state(user_id) VALUES ($1)", [owner]);
+  let reads = 0;
+  hook.after = sql => { if (sql.includes("READ ONLY")) reads++; };
+  for (const pair of [[key, "a\0"], [key, "\n"], [key, 1], [false, "x"], null]) {
+    await query("UPDATE core_text_mark_state SET cursor=$1", [JSON.stringify(pair)]);
+    await assert.rejects(advance(), { code: "text_mark_invalid_data", retryable: false });
+  }
+  assert.equal(reads, 0);
+});
+
+test("database invalid text is permanent and uncertain commit is retryable", migrationDbTest, async t => {
+  const { advance, hook } = await fixture(t);
+  let code;
+  hook.after = async (sql, result, values, connection) => {
+    if (sql.includes("WITH candidates")) {
+      try {
+        await connection.query("SELECT 'bad'::integer");
+      } catch (error) {
+        code = error.code;
+        throw error;
+      }
+    }
+  };
+  await assert.rejects(advance(), { code: "text_mark_invalid_data", retryable: false });
+  assert.equal(code, "22P02");
+  hook.after = sql => { if (sql === "COMMIT") throw new Error(); };
+  await assert.rejects(advance(), { code: "text_mark_connection", retryable: true });
+});
+
+async function beforeState(t) {
+  const db = await migrationDatabase(t, { migrate: false });
+  await adapter.applyMigrations(db.source, db.migrations.filter(m => m.id < "0035"));
+  return db;
+}
+
+test("malformed revisions on 0034 build the index and remain pending", migrationDbTest, async t => {
+  const { source, pool, migrations } = await beforeState(t);
+  const key = JSON.stringify({ core, v1, unicode: await unicodeIdentity() });
+  await pool.query("INSERT INTO users(id) VALUES ($1)", [owner]);
+  await pool.query(`INSERT INTO memories(id,user_id,text,kind,text_hash,embedding,embedding_model,source_kind,core_text_marks)
+    SELECT i::text,$1,'kiln '||i,'fact',md5(i::text),array_fill(1::real,ARRAY[1536])::vector,'fixture','mcp',
+      jsonb_build_object('revision',r,'versions',$2::jsonb)
+    FROM jsonb_array_elements('[1.5,"bad","1",999999999999999999999999]') WITH ORDINALITY AS a(r,i)`, [owner, key]);
+  await adapter.applyMigrations(source, migrations);
+  await pool.query("INSERT INTO core_text_mark_state(user_id,swept_key) VALUES ($1,$2)", [owner, key]);
+  const index = migrations.find(m => m.id.startsWith("0036"));
+  const predicate = index.sql.split("WHERE ")[1].trim().replace(/;$/, "");
+  assert.equal((await pool.query("SELECT id FROM memories WHERE " + predicate)).rowCount, 4);
+  const uow = adapter.createPostgresUnitOfWork(source);
+  assert.deepEqual((await adapter.listTextMarkWorkOwners(uow, { limit: 1 })).owners, [owner]);
+  assert.equal((await adapter.advanceTextMarkWork(uow, options())).status, "done");
+  assert.equal((await pool.query("SELECT id FROM memories WHERE " + predicate)).rowCount, 0);
+});
+
+test("0035 releases the users lock queue between attempts", migrationDbTest, async t => {
+  const { pool, source, migrations } = await beforeState(t);
+  const first = await pool.connect();
+  await first.query("BEGIN");
+  await first.query("INSERT INTO users(id) VALUES ('first')");
+  const applying = adapter.applyMigrations(source, migrations.filter(m => m.id < "0036"));
+  try {
+    const until = Date.now() + 3000;
+    while (!(await pool.query(`SELECT 1 FROM pg_locks WHERE relation='users'::regclass
+      AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+      AND mode='ShareRowExclusiveLock' AND NOT granted`)).rowCount) {
+      assert.ok(Date.now() < until, "expected a waiting FK");
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    const start = performance.now();
+    await pool.query("INSERT INTO users(id) VALUES ('second')");
+    assert.ok(performance.now() - start < 1000);
+  } finally {
+    await first.query("ROLLBACK");
+    first.release();
+    await applying;
+  }
 });

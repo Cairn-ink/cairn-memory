@@ -232,9 +232,9 @@ export type TextMarkWorkOptions = { owner: string } & (
 );
 export interface TextMarkWorkResult {
   status: "done" | "more" | "busy" | "paused" | "noop";
-  /** Lower bound in batches, zero when done or disabled. */
+  /** 0/1 scheduling hint. One means schedule another attempt. */
   remaining: number;
-  timing: { elapsedMs: number; steps: number; rowCaps: number[]; maxWriteLockMs: number };
+  timing: { elapsedMs: number; steps: number; rowCaps: number[]; maxWriteLockMs: number; maxFailedWriteLockMs: number };
 }
 /** Failures carry code text_mark_connection (retryable) or text_mark_invalid_data. */
 export function advanceTextMarkWork(uow: PostgresUnitOfWork, options: TextMarkWorkOptions): Promise<TextMarkWorkResult>;
