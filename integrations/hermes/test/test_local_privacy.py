@@ -133,10 +133,10 @@ def test_local_files(initialized, file, value):
 def test_discovery_refuses(local, monkeypatch):
     _, provider, calls, _ = local
 
-    def broken():
+    def broken(path):
         raise OSError
 
-    monkeypatch.setattr(config, "read_raw_config_readonly", broken)
+    monkeypatch.setattr(config, "read_user_config_raw", broken)
     with pytest.raises(ValueError, match="cairn_agent_not_private"):
         provider.get_tool_schemas()
     assert calls == []

@@ -154,7 +154,7 @@ def test_platform_matrix(ready, cloud, monkeypatch):
 def test_config_sources(ready, cloud, monkeypatch, where, data):
     home, provider, _ = ready
     if where == "reader":
-        monkeypatch.setattr(config, "read_raw_config_readonly", lambda: data)
+        monkeypatch.setattr(config, "read_user_config_raw", lambda path: data)
     else:
         target = second(home, monkeypatch) if where == "second" else home
         (target / "config.yaml").write_text(json.dumps(data))
@@ -207,7 +207,7 @@ def test_read_errors(ready, cloud, monkeypatch, module, reader):
         raise PermissionError
 
     monkeypatch.setattr(module, reader, broken)
-    if reader == "read_raw_config_readonly":
+    if reader == "read_user_config_raw":
         denied(provider, cloud)
         monkeypatch.delattr(module, reader)
         denied(provider, cloud)
@@ -219,7 +219,11 @@ def test_read_errors(ready, cloud, monkeypatch, module, reader):
 
 def test_failed_config(ready, cloud, monkeypatch):
     _, provider, _ = ready
-    monkeypatch.setattr(config, "read_raw_config_readonly", lambda: config.FailedConfigRead(error=ValueError()))
+
+    def invalid(path):
+        raise ValueError
+
+    monkeypatch.setattr(config, "read_user_config_raw", invalid)
     denied(provider, cloud)
 
 
@@ -603,12 +607,11 @@ def test_review(ready, cloud, monkeypatch, case):
         (target / ".env").write_text("TELEGRAM_BOT_TOKEN=test")
     elif case == "remote":
         monkeypatch.setenv("HERMES_CONFIG_BACKEND", "remote")
-        monkeypatch.setattr(config, "read_raw_config_readonly", lambda: {})
         monkeypatch.setattr(config, "read_user_config_raw", lambda path: {"memory": {}})
     else:
-        def unavailable():
+        def unavailable(path):
             raise ConfigBackendUnavailable("unavailable")
-        monkeypatch.setattr(config, "read_raw_config_readonly", unavailable)
+        monkeypatch.setattr(config, "read_user_config_raw", unavailable)
     denied(provider, cloud)
 
 
@@ -830,10 +833,10 @@ def test_backend_reader_error(ready, cloud, monkeypatch, capsys, caplog):
     home, provider, _ = ready
     secret = "synthetic-backend-canary"
 
-    def broken():
+    def broken(path):
         raise ConfigBackendUnavailable(secret)
 
-    monkeypatch.setattr(config, "read_raw_config_readonly", broken)
+    monkeypatch.setattr(config, "read_user_config_raw", broken)
     provider.post_setup(home, {})
     denied(provider, cloud)
     captured = capsys.readouterr()

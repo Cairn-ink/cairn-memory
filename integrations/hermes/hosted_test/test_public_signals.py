@@ -1,4 +1,5 @@
 """Profile-local public signals, exercised with synthetic Hermes state."""
+import ast
 import hashlib
 import json
 import os
@@ -95,7 +96,7 @@ def test_connected_only(bound, monkeypatch, answer):
                                      {"webapp": {"enabled": True}}])
 def test_config_first(bound, monkeypatch, config):
     home, _, privacy = bound
-    monkeypatch.setattr("hermes_cli.config.read_raw_config_readonly", lambda: config)
+    monkeypatch.setattr("hermes_cli.config.read_user_config_raw", lambda path: config)
     monkeypatch.setattr("gateway.config.GatewayConfig.from_dict", lambda data: pytest.fail("P1 before P2"))
     assert privacy.check(home).failed
 
@@ -263,10 +264,123 @@ def test_explicit_tuning_block(bound, section):
     from hermes_cli.config import DEFAULT_CONFIG
 
     home, _, privacy = bound
-    data = ({"gateway": {"api_server": DEFAULT_CONFIG["gateway"]["api_server"]}}
-            if section == "api_server" else {section: DEFAULT_CONFIG[section]})
-    (home / "config.yaml").write_text(json.dumps(data))
-    assert "M2" in privacy.check(home).failed
+    path = home / "config.yaml"
+    if section == "api_server":
+        default = DEFAULT_CONFIG["gateway"]["api_server"]
+        path.write_text(json.dumps({"gateway": {"api_server": default}}))
+        assert not privacy.check(home).failed
+        for block in ({}, {**default, "max_concurrent_runs": default["max_concurrent_runs"] + 1}):
+            path.write_text(json.dumps({"gateway": {"api_server": block}}))
+            assert "M2" in privacy.check(home).failed
+    else:
+        path.write_text(json.dumps({section: DEFAULT_CONFIG[section]}))
+        assert "M2" in privacy.check(home).failed
+
+
+def test_seeded_activation(install):
+    from hermes_cli.config import load_config, save_config, seed_config_file
+
+    home, _, _, hosted = install(configured=False)
+    assert seed_config_file(home / "config.yaml")
+    config = load_config()
+    config.setdefault("memory", {})["provider"] = "cairn"
+    save_config(config)
+    assert not hosted.privacy.check(home).failed
+
+
+def test_config_entry_point():
+    root = Path(__file__).parents[1] / "cairn"
+    modules = {"hermes_cli.config", "hermes_cli.config_effective", "agent.safe_worker_policy"}
+    allowed = {
+        ("privacy.py", "_Profile.config"): {"read_user_config_raw", "get_config_path", "DEFAULT_CONFIG"},
+        ("hosted.py", "post_setup"): {"get_env_value", "remove_env_value", "save_config", "save_env_value"},
+    }
+    violations = []
+
+    def scan(node, file, scope=""):
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            scope = f"{scope}.{node.name}".strip(".")
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            source = node.module if isinstance(node, ast.ImportFrom) else ""
+            for alias in node.names:
+                name = f"{source}.{alias.name}" if source else alias.name
+                if name in modules or source in modules:
+                    if source != "hermes_cli.config" or alias.name not in allowed.get((file, scope), ()):
+                        violations.append((file, node.lineno, name))
+            if source in {"hermes_cli", "agent"} and any(a.name == "*" for a in node.names):
+                violations.append((file, node.lineno, source))
+        if isinstance(node, ast.Attribute):
+            owner = ast.unparse(node.value)
+            if (f"{aliases.get(owner, owner)}.{node.attr}" in modules or node.attr in {
+                "read_user_config_raw", "get_config_path", "read_raw_config", "read_raw_config_readonly",
+                "load_config", "load_config_readonly", "worker_config_snapshot",
+            }):
+                violations.append((file, node.lineno, ast.unparse(node)))
+        for child in ast.iter_child_nodes(node):
+            scan(child, file, scope)
+
+    for path in root.rglob("*.py"):
+        file = path.relative_to(root).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=file)
+        aliases = {a.asname: a.name for node in ast.walk(tree) if isinstance(node, ast.Import)
+                   for a in node.names if a.asname and a.name in {"hermes_cli", "agent"}}
+        scan(tree, file)
+    assert not violations
+
+
+def worker_check(home):
+    import importlib.util
+
+    def offline(event, args):
+        if event in {"socket.connect", "socket.getaddrinfo"}:
+            raise RuntimeError
+
+    sys.addaudithook(offline)
+    from agent.safe_worker_policy import _bind_worker_config
+
+    assert "hermes_cli.config" not in sys.modules
+    secret = "synthetic-worker-value"
+    _bind_worker_config({"memory": {"provider": "cairn"}, "model": {"api_key": secret}})
+    import hermes_constants
+    from gateway import host_rendezvous
+    from hermes_platform.resolver import known_dirs
+
+    hermes_constants.account_default_hermes_home = lambda: home
+    host_rendezvous.host_state_dir = lambda: home
+    known_dirs.gateway_service_definition_globs = lambda: ()
+    known_dirs.system_gateway_service_definition_globs = lambda: ()
+    home.mkdir()
+    literal = "${CAIRN_WORKER_CANARY}"
+    (home / "config.yaml").write_text(json.dumps({"memory": {"provider": "cairn"}, "model": {"api_key": literal}}))
+    spec = importlib.util.spec_from_file_location("privacy", Path(__file__).parents[1] / "cairn" / "privacy.py")
+    privacy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(privacy)
+    held = []
+
+    def trace(frame, event, result):
+        if event == "return" and frame.f_code is privacy._Profile.config.__code__:
+            data = frame.f_locals.get("data", {})
+            held.append((data.get("model", {}).get("api_key") == literal, secret in repr(data)))
+
+    sys.setprofile(trace)
+    try:
+        privacy._Profile(privacy.Inspection(), "current").config(home)
+        privacy.check(home)
+    finally:
+        sys.setprofile(None)
+    print(held == [(True, False), (True, False)])
+
+
+def test_worker_config(tmp_path):
+    home = tmp_path / ".hermes"
+    script = "import runpy, sys, pathlib; runpy.run_path(sys.argv[1])['worker_check'](pathlib.Path(sys.argv[2]))"
+    process = subprocess.run([sys.executable, "-B", "-c", script, __file__, str(home)],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                             env={"HOME": str(tmp_path), "HERMES_HOME": str(home),
+                                  "HERMES_MANAGED_DIR": str(tmp_path / "managed"),
+                                  "PATH": os.environ["PATH"], "TMPDIR": str(tmp_path), "LANG": "C.UTF-8"})
+    assert process.returncode == 0
+    assert process.stdout.strip() == "True"
 
 
 @pytest.mark.parametrize("case", ["config", "missing", "permission", "env"])

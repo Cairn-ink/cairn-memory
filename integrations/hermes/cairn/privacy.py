@@ -298,11 +298,12 @@ class _Profile:
 
     def config(self, home):
         from gateway.config import platform_value
-        from hermes_cli.config import FailedConfigRead, read_raw_config_readonly
+        from hermes_cli.config import DEFAULT_CONFIG, read_user_config_raw
 
-        _file(home / "config.yaml")
-        data = read_raw_config_readonly()
-        if isinstance(data, FailedConfigRead) or not isinstance(data, dict):
+        path = home / "config.yaml"
+        _file(path)
+        data = read_user_config_raw(path)
+        if not isinstance(data, dict):
             raise ValueError
         self.inspect("M4", "plugins.enabled", self.enabled, data.get("plugins", {}))
         for key in data:
@@ -316,7 +317,9 @@ class _Profile:
         gateway = data.get("gateway")
         # The shipped template contains a bare gateway: followed entirely by comments.
         gateway = {} if gateway is None else _mapping(gateway)
-        for key in gateway:
+        for key, value in gateway.items():
+            if key == "api_server" and value == DEFAULT_CONFIG["gateway"]["api_server"]:
+                continue
             if key not in GATEWAY_KEYS:
                 self.fail("M2", "gateway." + key)
                 if platform_value(key) in ENTRANCES or platform_value(key) == "a2a":

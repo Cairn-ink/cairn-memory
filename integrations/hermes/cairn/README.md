@@ -124,9 +124,13 @@ Setup reports the following reasons. An unavailable required check blocks use.
 
 - **M1** checks the file backend (`HERMES_CONFIG_BACKEND`) and whether
   the home and service directories can be checked. Repair unreadable paths.
-- **M2** reads the current profile's `config.yaml` as written, without
-  merging defaults or the managed layer or expanding `${VAR}` references.
-  Remove platform sections and unrecognized gateway keys.
+- **M2** reads the current profile's `config.yaml` file directly, even
+  inside a Hermes managed worker. It skips the worker snapshot and reads
+  the file without merging defaults or the managed layer or expanding
+  `${VAR}` references. Remove platform sections and unrecognized gateway
+  keys. Hermes can write `gateway.api_server` during setup. Cairn accepts
+  that block only when it exactly matches the Hermes default. An empty
+  or modified block still blocks use.
 - **M3** checks the connected platform names in Hermes’s YAML configuration and
   `WHATSAPP_ENABLED`. Disconnect platforms, remove their settings and restart.
 - **M4** checks local plugin directory names, the Cairn manifest's name and
@@ -175,7 +179,10 @@ files, pairing contents, either `.env`, `auth.json`, `gateway.json` or
 `webhook_subscriptions.json`. It never requests external secret values or
 reads another process's environment. In its own process it checks variable
 names and reads paths, backend settings and named access switches, without
-looking up credential values.
+looking up credential values. Cairn reads `config.yaml` as written, so a
+key typed directly into that file is read too. Cairn does not use or
+record it. Keep credentials in `.env` or a secret source, as Hermes
+recommends.
 Credential handling for Cairn itself goes through Hermes separately.
 
 Hermes installs some platform plugins in every profile by default. In
@@ -225,7 +232,7 @@ Run setup again and start a new local session.
   process environment, a secret source or either `.env` file. A managed
   `.env` alone does not trigger M11. Hermes loads non-credential switches
   from both the profile and managed `.env` into the process environment,
-  where Cairn's environment check (P10) reads them by name. In a chat,
+  where Cairn's environment check reads them by name. In a chat,
   M7 catches token-only platforms once the gateway records them before
   the first turn.
 - If Hermes adds a new managed location, setup will miss it. In a chat,
