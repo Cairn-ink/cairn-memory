@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- A few long document cards no longer keep the card index from finishing. Before, cards could stay out of search results and every read took longer. 0.7.4 is affected.
+- A read whose card step was stopped by its time limit now says that some cards may be missing.
+- If the time limit expires while formatting the reply, a card that disappears can no longer prevent delivery of valid memories.
+- On slow computers, the first memory read after startup now tells you if meaning search could miss stored memories. Later reads can continue preparing them.
+
 ## 0.7.5 — 2026-12-13
 
 - **After you confirm the upgrade, you can now delete the card-embedding consent.** Run `npx @cairn-ink/memory setup --local --withdraw-card-embeddings` (it also works before you confirm). Cairn then no longer sends text from this store to OpenAI; a request it had already started sending may still finish. A save in progress at that moment may fail; send it again. If saves keep failing after you withdraw, restart your tools. While `OPENAI_API_KEY` is set, the next `setup --local` asks again, and even pressing Enter records consent for memory text. To stop completely, also remove `OPENAI_API_KEY` from your tools' environment and restart them.
