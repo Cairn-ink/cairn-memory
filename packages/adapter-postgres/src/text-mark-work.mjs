@@ -1,0 +1,189 @@
+import { CoreError, PRIVACY_REDACTION_VERSIONS } from "../../core/src/index.mjs";
+import { encodeTextMarks, unicodeIdentity } from "./text-marks.mjs";
+import { query } from "./uow.mjs";
+
+/** @import { Tx } from "../../core/src/index.mjs" */
+/** @import { PostgresUnitOfWork, TextMarkWorkOptions, TextMarkWorkResult } from "./index.mjs" */
+
+const PENDING = "(core_text_marks IS NULL OR (core_text_marks->>'revision')::bigint IS DISTINCT FROM revision)";
+const PAUSED = "EXISTS (SELECT 1 FROM memory_pause WHERE user_id=$1 AND paused)";
+const WRITE_RESERVE = 100;
+const PAGE = 32;
+const BYTES = 256 * 1024;
+
+async function currentKey() {
+  const unicode = await unicodeIdentity();
+  const { core, v1 } = PRIVACY_REDACTION_VERSIONS;
+  return unicode && JSON.stringify({ core, v1, unicode });
+}
+
+/** @param {unknown} error */
+function failure(error) {
+  const retryable = error instanceof CoreError && error.code !== "invalid_input";
+  const code = retryable ? "text_mark_connection" : "text_mark_invalid_data";
+  return Object.assign(new Error(code), { code, retryable });
+}
+
+/** @param {PostgresUnitOfWork} uow @param {{limit:number, after?:string|null}} options */
+export async function listTextMarkWorkOwners(uow, { limit, after = null }) {
+  if (!Number.isSafeInteger(limit) || limit <= 0) throw failure(null);
+  const key = await currentKey();
+  if (!key) return { owners: [], next: null };
+  try {
+    return await uow.run("", { readOnly: true }, async tx => {
+      const { rows } = await query(tx, `SELECT u.id AS user_id
+        FROM users u LEFT JOIN core_text_mark_state s ON s.user_id=u.id
+        WHERE ($1::text IS NULL OR u.id > $1) AND (
+          EXISTS (SELECT 1 FROM memories WHERE user_id=u.id AND ${PENDING})
+          OR (s.swept_key IS DISTINCT FROM $2 AND EXISTS (
+            SELECT 1 FROM memories WHERE user_id=u.id)))
+        ORDER BY u.id LIMIT $3`, [after, key, limit + 1]);
+      const owners = rows.slice(0, limit).map(row => String(row.user_id));
+      return { owners, next: rows.length > limit ? owners[limit - 1] : null };
+    });
+  } catch (error) {
+    throw failure(error);
+  }
+}
+
+/** @param {Tx} tx @param {string} owner @param {string} token */
+async function acquire(tx, owner, token) {
+  const { rows: [row] } = await query(tx, `WITH leased AS (
+    INSERT INTO core_text_mark_state AS s (user_id, lease_token, lease_until)
+    SELECT id, $2, now() + interval '30 seconds' FROM users WHERE id=$1 AND NOT ${PAUSED}
+    ON CONFLICT (user_id) DO UPDATE SET lease_token=$2, lease_until=excluded.lease_until
+      WHERE s.lease_token IS NULL OR s.lease_token=$2 OR s.lease_until <= now()
+    RETURNING cursor, swept_key, lease_token
+  ) SELECT ${PAUSED} AS paused, EXISTS (SELECT 1 FROM users WHERE id=$1) AS present,
+    leased.* FROM (VALUES (1)) AS singleton LEFT JOIN leased ON true`, [owner, token]);
+  return row;
+}
+
+/** @param {Tx} tx @param {string} owner @param {string|null} cursor
+ * @param {string|null} sweep @param {number} cap */
+async function page(tx, owner, cursor, sweep, cap) {
+  // Allow a single oversized row to make progress. Only send the bounded prefix.
+  const { rows } = await query(tx, `WITH candidates AS (
+    SELECT id, revision, text FROM memories
+    WHERE user_id=$1 AND ($2::text IS NULL OR id > $2)
+      AND (${PENDING}${sweep ? " OR core_text_marks->'versions' IS DISTINCT FROM $3::jsonb" : ""})
+    ORDER BY id LIMIT ${cap}
+  ), sized AS (
+    SELECT *, sum(octet_length(text)) OVER (ORDER BY id) AS bytes,
+      row_number() OVER (ORDER BY id) AS position FROM candidates
+  ) SELECT id, revision, text, encode(sha256(convert_to(text, 'UTF8')), 'hex') AS digest
+    FROM sized WHERE position=1 OR bytes <= ${BYTES} ORDER BY id`,
+  sweep ? [owner, cursor, sweep] : [owner, cursor]);
+  return rows;
+}
+
+/** @param {PostgresUnitOfWork} uow @param {TextMarkWorkOptions} options @returns {Promise<TextMarkWorkResult>} */
+export async function advanceTextMarkWork(uow, { owner, deadlineMs, signal }) {
+  const start = performance.now();
+  let cap = PAGE;
+  /** @type {number[]} */
+  const rowCaps = [];
+  let maxWriteLockMs = 0;
+  const budget = () => signal?.aborted ? 0 : (deadlineMs ?? Infinity) - Date.now();
+  /** @param {TextMarkWorkResult["status"]} status */
+  function result(status) {
+    return { status, remaining: Number(status !== "done" && status !== "noop"),
+      timing: { elapsedMs: performance.now() - start, steps: rowCaps.length, rowCaps, maxWriteLockMs } };
+  }
+  if (!owner || (!signal && !Number.isFinite(deadlineMs))) throw failure(null);
+  const key = await currentKey();
+  if (!key) return result("noop");
+  const token = crypto.randomUUID();
+  const lockOptions = () => ({
+    pauseLock: true,
+    lockTimeoutMs: Math.min(2000, Math.floor(budget() - WRITE_RESERVE)),
+  });
+  let held = false;
+  let acquiring = false;
+  try {
+    while (true) {
+      const leaseOptions = lockOptions();
+      if (leaseOptions.lockTimeoutMs < 1) break;
+      acquiring = true;
+      const state = await uow.run(owner, leaseOptions, tx => acquire(tx, owner, token));
+      acquiring = false;
+      if (state.paused) return result("paused");
+      if (!state.present) return result("noop");
+      if (!state.lease_token) return result("busy");
+      held = true;
+      const sweep = state.swept_key !== key;
+      // A different runtime may resume an interrupted sweep. Bind its cursor
+      // to the target key and invalidate the previous completion on first write.
+      const resume = state.cursor ? JSON.parse(state.cursor) : null;
+      if (resume !== null && (!Array.isArray(resume) || resume.length !== 2 ||
+          !resume.every(value => typeof value === "string"))) throw failure(null);
+      const cursor = sweep && resume?.[0] === key ? resume[1] : null;
+      const rows = await uow.run(owner, { readOnly: true }, tx =>
+        page(tx, owner, cursor, sweep ? key : null, cap));
+      const changes = [];
+      const until = performance.now() + 5000;
+      // Start with a 5 ms floor, then reserve twice the slowest sample
+      // (a conservative upper bound on the observed p95).
+      let allowance = 5;
+      for (const { id, revision, text, digest } of rows) {
+        const before = performance.now();
+        if (Math.min(budget() - WRITE_RESERVE, until - before) < allowance) break;
+        if (!Number.isInteger(revision) || revision <= 0 || typeof text !== "string") throw failure(null);
+        const marks = await encodeTextMarks(text, revision);
+        if (!marks) return result("noop");
+        changes.push({ id, revision, digest, marks: JSON.parse(marks) });
+        allowance = Math.max(allowance, 2 * (performance.now() - before));
+      }
+      if ((rows.length && !changes.length) || budget() <= WRITE_RESERVE) break;
+      const payload = JSON.stringify(changes);
+      const next = sweep && changes.length ? JSON.stringify([key, changes.at(-1)?.id]) : null;
+      const writeOptions = lockOptions();
+      if (writeOptions.lockTimeoutMs < 1) break;
+      let locked = 0;
+      const status = await uow.run(owner, writeOptions, async tx => {
+        locked = performance.now();
+        const { rows: [lease] } = await query(tx, `SELECT ${PAUSED} AS paused FROM core_text_mark_state
+          WHERE user_id=$1 AND lease_token=$2 AND lease_until > clock_timestamp() FOR UPDATE`, [owner, token]);
+        if (!lease || budget() <= 0) return "more";
+        if (lease.paused) return "paused";
+        if (changes.length) {
+          await query(tx, `UPDATE memories AS m SET core_text_marks=c.marks
+            FROM jsonb_to_recordset($2::jsonb) AS c(id text, revision integer, digest text, marks jsonb)
+            WHERE m.user_id=$1 AND m.id=c.id AND m.revision=c.revision
+              AND encode(sha256(convert_to(m.text, 'UTF8')), 'hex')=c.digest`, [owner, payload]);
+        }
+        const { rows: [progress] } = await query(tx, `WITH check_work AS (
+          SELECT $3::text IS NULL AND NOT EXISTS (
+            SELECT 1 FROM memories WHERE user_id=$1 AND ${PENDING}) AS done
+        ) UPDATE core_text_mark_state SET cursor=$3, swept_key=CASE WHEN $3 IS NULL THEN $4 END,
+          lease_token=CASE WHEN NOT done THEN lease_token END,
+          lease_until=CASE WHEN NOT done THEN lease_until END
+          FROM check_work WHERE user_id=$1 AND lease_token=$2 RETURNING done`, [owner, token, next, key]);
+        return progress.done ? "done" : "continue";
+      });
+      const hold = performance.now() - locked;
+      maxWriteLockMs = Math.max(maxWriteLockMs, hold);
+      rowCaps.push(cap);
+      if (hold > 250) cap = Math.max(1, Math.floor(cap / 2));
+      if (status === "done") held = false;
+      if (status !== "continue") return result(status);
+    }
+    return result("more");
+  } catch (error) {
+    if (error instanceof CoreError && error.code === "lock_timeout") return result(acquiring ? "busy" : "more");
+    throw failure(error);
+  } finally {
+    if (held) {
+      try {
+        // Release even on cancellation, without waiting beyond the reserve.
+        const { lockTimeoutMs } = lockOptions();
+        await uow.run(owner, { pauseLock: true, lockTimeoutMs: Math.max(1, lockTimeoutMs) }, async tx => {
+          await query(tx, "UPDATE core_text_mark_state SET lease_token=NULL, lease_until=NULL WHERE user_id=$1 AND lease_token=$2",
+            [owner, token]);
+        });
+      } catch {
+        // The next holder can reclaim the lease after its TTL.
+      }
+    }
+  }
+}

@@ -1,4 +1,4 @@
-import type { CoreError, FactMatchIncoming, FactMatchPolicy, FingerprintKey, FingerprintKeyProvider, StoredFact, Tx, UnitOfWork } from "../../core/src/index.mjs";
+import type { CoreError, FactMatchIncoming, FactMatchPolicy, FingerprintKey, FingerprintKeyProvider, StoredFact, Tx, UnitOfWork, UnitOfWorkOptions } from "../../core/src/index.mjs";
 import type { SourceRef } from "../../core/src/ports/common.d.ts";
 import type {
   ConflictEdgeStore, ContextAssemblyValue, ContextCompactAssemblyItem, ContextReadFormatRef, ContextReadStore, DuplicateQuery,
@@ -17,7 +17,14 @@ export function createPostgresFingerprintKeyProvider(secret?: string | null, opt
   stagedSecrets?: readonly string[];
 }): Required<FingerprintKeyProvider> & { publish(owner: string, keyId: string): Promise<void> };
 
-export function createPostgresUnitOfWork(source: ConnectionSource): UnitOfWork;
+export interface PostgresRunOptions extends UnitOfWorkOptions {
+  /** Transaction-local lock wait limit in whole milliseconds, from 1 through 5000. */
+  lockTimeoutMs?: number;
+}
+export interface PostgresUnitOfWork extends UnitOfWork {
+  run<T>(owner: Tx["owner"], options: PostgresRunOptions, fn: (tx: Tx) => Promise<T>): Promise<T>;
+}
+export function createPostgresUnitOfWork(source: ConnectionSource): PostgresUnitOfWork;
 export function query(tx: Tx, text: string, values?: unknown[]): Promise<QueryResult>;
 export function requireEmbedding(row: InsertRow): NonNullable<InsertRow["embedding"]>;
 type StoredSourceKind = Exclude<SourceRef["kind"], "capture">;
@@ -218,3 +225,19 @@ export { createPostgresDocumentCardCandidates } from "./document-card-candidates
 export type { DocumentCardOptions } from "./document-card-visibility.mjs";
 export { createPostgresImportStore } from "./undo-import.mjs";
 export { createPostgresRawCorrectionStore } from "./raw-corrections.mjs";
+
+export type TextMarkWorkOptions = { owner: string } & (
+  /** Absolute wall clock deadline in milliseconds since the Unix epoch. */
+  { deadlineMs: number; signal?: never } | { signal: AbortSignal; deadlineMs?: never }
+);
+export interface TextMarkWorkResult {
+  status: "done" | "more" | "busy" | "paused" | "noop";
+  /** Lower bound in batches, zero when done or disabled. */
+  remaining: number;
+  timing: { elapsedMs: number; steps: number; rowCaps: number[]; maxWriteLockMs: number };
+}
+/** Failures carry code text_mark_connection (retryable) or text_mark_invalid_data. */
+export function advanceTextMarkWork(uow: PostgresUnitOfWork, options: TextMarkWorkOptions): Promise<TextMarkWorkResult>;
+export function listTextMarkWorkOwners(uow: PostgresUnitOfWork, options: {
+  limit: number; after?: string | null;
+}): Promise<{ owners: string[]; next: string | null }>;
