@@ -1450,3 +1450,24 @@ def test_stale_advice_private_computer(dashboard, ready, capsys):
     output = capsys.readouterr().out
     assert "- M6:" in output
     assert "On a private computer, start hermes dashboard" in output
+
+
+@pytest.mark.parametrize("module, name", [
+    ("hermes_cli.profiles", "_RESERVED_NAMES"),
+    ("hermes_constants", "PROFILE_ID_RE"),
+])
+def test_missing_profile_validation_name(ready, cloud, monkeypatch, capsys, module, name):
+    home, provider, _ = ready
+    (home / "plugins" / CONNECTOR).mkdir(parents=True)
+    (second(home, monkeypatch) / "plugins" / "example").mkdir(parents=True)
+    monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", "https://dashboard.invalid")
+    _, _, original = plugin_refusal(home, provider, cloud, capsys)
+    command = "  Remove it with: hermes --profile parked plugins remove example\n"
+    assert command in original
+
+    monkeypatch.delattr(importlib.import_module(module), name)
+    _, following, output = plugin_refusal(home, provider, cloud, capsys)
+    assert output == original.replace(command, "")
+    assert following[:2] == [REMOVE + CONNECTOR, MOBILE_NOTICE]
+    assert "- M6:" in output and "Nothing saved." in output
+    assert "--profile" not in output and "Traceback" not in output
