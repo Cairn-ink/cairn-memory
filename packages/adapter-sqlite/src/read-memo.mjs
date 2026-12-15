@@ -1,3 +1,5 @@
+import { createHmac } from "node:crypto";
+
 /** @import { Connection } from "./storage-values.mjs" */
 /** @typedef {Map<object, Map<string, unknown>>} ReadMemo */
 
@@ -73,4 +75,51 @@ export function* memoReadRows(db, lookup, keys, read) {
     yield row;
   }
   if (rows && table.size < lookupLimit) table.set(key, Object.freeze(rows));
+}
+
+// The visibility port body is synchronous. Restore the caller's frame even on
+// re-entry or failure, before any await. Never attach a read memo to a writer.
+/** @type {{ json: Map<string, any>, hashes: Map<string, Map<string, string>> } | undefined} */
+let cardMemo;
+
+/** @template T @param {boolean} enabled @param {() => T} read */
+export function withCardMemo(enabled, read) {
+  const previous = cardMemo;
+  cardMemo = enabled ? { json: new Map(), hashes: new Map() } : undefined;
+  try { return read(); }
+  finally { cardMemo = previous; }
+}
+
+/** @param {Buffer} secret @param {string} input */
+export function cardHmac(secret, input) {
+  const hashes = cardMemo?.hashes;
+  const digest = () => createHmac("sha256", secret).update(input).digest("hex");
+  if (!hashes) return digest();
+  const key = secret.toString("hex");
+  let entries = hashes.get(key);
+  if (!entries) hashes.set(key, entries = new Map());
+  let result = entries.get(input);
+  if (result === undefined) entries.set(input, result = digest());
+  return result;
+}
+
+/** @param {string} input */
+export function decodeCardJson(input) {
+  const cache = cardMemo?.json;
+  if (!cache) return JSON.parse(input);
+  if (cache.has(input)) return cache.get(input);
+  const value = JSON.parse(input);
+  // JSON trees have no cycles. Avoid recursion even for deeply nested input.
+  if (value && typeof value === "object") {
+    const pending = [value];
+    while (pending.length) {
+      const node = pending.pop();
+      Object.freeze(node);
+      for (const child of Object.values(node)) {
+        if (child && typeof child === "object") pending.push(child);
+      }
+    }
+  }
+  cache.set(input, value);
+  return value;
 }

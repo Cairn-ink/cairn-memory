@@ -1,7 +1,8 @@
-import { insertMemoryRow, receiptWriter } from "./port-scope.mjs";
+import { insertMemoryRow, receiptWriter, visibilityStatement } from "./port-scope.mjs";
+export { LIVE_SCOPE, MEMORY_COLUMNS } from "./port-scope.mjs";
 import { randomUUID } from "node:crypto";
 import { CoreError, receiptExcerpt } from "@cairn-ink/core";
-import { memoRead } from "./read-memo.mjs";
+import { decodeCardJson, memoRead } from "./read-memo.mjs";
 import { forgottenMemoryMarker, forgottenSharerReceiptDenial, receiptAddressDenial, receiptExcerptDenial, receiptIdentityDenial,
   receiptIdentityKey } from "./receipt-identity.mjs";
 import { invalidInput, ownerKey, scopeKey, writeTime } from "./storage-values.mjs";
@@ -18,14 +19,9 @@ import { invalidInput, ownerKey, scopeKey, writeTime } from "./storage-values.mj
  * spans?: Array<{sessionId: string, start: number, end: number, precision: string}>
  * }}} StoredReceipt */
 
-export const MEMORY_COLUMNS =
-  "id, revision, historical, created_at_ms, CAST(updated_at_us AS TEXT) AS sort_key, text_hash, legacy_hash, body";
-
-export const LIVE_SCOPE = "owner_id = ? AND namespace_key = ? AND deleted = 0";
-
 /** @param {import("node:sqlite").SQLOutputValue} value */
 export function decodeJson(value) {
-  return JSON.parse(String(value));
+  return decodeCardJson(String(value));
 }
 
 /** @param {Connection} db @param {string} owner */
@@ -68,7 +64,7 @@ export function decodeEntry(scope, record) {
 export function readEntry(db, scope, id) {
   const keys = [...scopeKey(scope), id];
   return memoRead(db, readEntry, keys, () => {
-    const record = db.prepare(`SELECT ${MEMORY_COLUMNS} FROM cairn_memories WHERE ${LIVE_SCOPE} AND id = ?`).get(...keys);
+    const record = visibilityStatement(db, "memory").get(...keys);
     return record && decodeEntry(scope, record);
   });
 }
