@@ -164,13 +164,14 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
     };
   }
 
-  // Placement needs original-hidden records, even when the original verdict skips deferred checks.
-  /** @param {Tx} tx @param {State} state @param {Scope} scope @param {CardWrite} card
+  // Placement needs original-hidden records. Evaluate masks independently for the card and each amendment.
+  /** @param {State} state @param {Scope} scope
+   * @param {CardWrite | import("@cairn-ink/core/ports").DocumentCardAmendment} record
    * @returns {Promise<DocumentCardTransientDisposition | undefined>} */
-  async function storedMask(tx, state, scope, card) {
+  async function storedMask(state, scope, record) {
     try {
-      const sources = (card.sentences ?? []).map(({ source }) => source);
-      if (card.sourceMessage) sources.unshift(card.sourceMessage);
+      const sources = "body" in record ? (record.sentences ?? []).map(({ source }) => source) : [];
+      if (record.sourceMessage) sources.unshift(record.sourceMessage);
       for (const source of sources) {
         const check = await rawSourceVisible?.(state, scope, source, { masksOnly: true });
         if (typeof check === "function") {
@@ -178,10 +179,27 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
           if (disposition) return disposition;
         }
       }
-      const { textFacts } = matchFacts(state.facts, scope, state.forgottenSources);
-      return await documentCardVisible.maskedForRequest({
-        requestedScope: scope, textFacts, maskedTextKeys: maskedTextKeys(tx, state, scope),
-      })(card);
+      const read = maskedStoredTextReader?.(state, scope);
+      if (!read) return;
+      const texts = new Set();
+      if ("body" in record) {
+        const lines = record.body.split("\n");
+        texts.add(record.body);
+        if (record.title) {
+          texts.add(record.title);
+          texts.add(record.title + "\n" + lines[0]);
+        }
+        for (const line of lines) texts.add(line.trim());
+        for (const { start, end } of record.sentences ?? []) texts.add(record.body.slice(start, end));
+      } else {
+        texts.add(record.sentence);
+        texts.add(record.quote);
+      }
+      for (const text of texts) {
+        if (!text) continue;
+        const outcome = await read(text);
+        if (outcome !== "clear") return outcome === "masked" ? "masked-only" : "unavailable";
+      }
     } catch {
       return "unavailable";
     }
@@ -356,17 +374,8 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
   function amendmentMaskReader(state, scope) {
     if (![...state.facts.values()].some(({ fact }) =>
       fact.owner === scope.owner && fact.kind === "text" && hasMaskEvidence(fact))) return;
-    const read = maskedStoredTextReader?.(state, scope);
-    /** @param {Pick<import("@cairn-ink/core/ports").DocumentCardAmendment, "sourceMessage" | "sentence" | "quote">} amendment */
-    return async ({ sourceMessage, sentence, quote }) => {
-      try {
-        const source = await rawSourceVisible?.(state, scope, sourceMessage);
-        if (typeof source === "function" && await source()) return false;
-        return !read || (await read(sentence) === "clear" && await read(quote) === "clear");
-      } catch {
-        return false;
-      }
-    };
+    /** @param {import("@cairn-ink/core/ports").DocumentCardAmendment} amendment */
+    return async amendment => !await storedMask(state, scope, amendment);
   }
 
   return { cardVisibilityInput: Object.assign(cardVisibilityInput, { forScope, storedMask }), amendmentWithheld, amendmentMaskReader };

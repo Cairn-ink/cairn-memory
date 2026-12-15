@@ -173,15 +173,17 @@ export function createCardRawSourceChecks({ findVisibleSource, findOriginalSourc
     const checks = [];
     /** @type {QueueMaskCheck} */
     const queueMaskCheck = check => { checks.push(check); };
+    if (masksOnly) {
+      return async () => {
+        const outcome = await retainedCardMask(state, scope, source, MAX_RECEIPT_SCAN);
+        return outcome === "clear" ? undefined : outcome === "masked" ? /** @type {const} */ ("masked-only") : outcome;
+      };
+    }
     const row = await findVisibleSource(state, scope, source, { queueMaskCheck });
     const qualified = !!row && !markersWithhold(state, scope, row) &&
       await lineageVisible(state, scope, row, queueMaskCheck) &&
       (await appliedRows(state, scope.owner, [row], queueMaskCheck)).length === 1;
-    if (!qualified) {
-      if (!masksOnly) return false;
-      // Receipt qualification may stop before visiting the source or all of its roots.
-      queueMaskCheck(() => retainedCardMask(state, scope, source, MAX_RECEIPT_SCAN));
-    }
+    if (!qualified) return false;
     if (!checks.length) return qualified;
     return async () => {
       for (const check of checks) {
