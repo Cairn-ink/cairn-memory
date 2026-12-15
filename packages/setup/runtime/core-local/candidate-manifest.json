@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-0d75b8d9c16277499e2d9e20f99d19df1144b6c1309bf5e7f9ee20fdd258c146",
+  "engineId": "core-local-v1-b9b3740f9f8795095bbdc8b2125a4e6e81c911616094b3793ee20cd719da476f",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3081681,
-    "sha256": "be0d80a7212714d5302c2661c66a255c021b258d608b4f358d5dc3346df9561f"
+    "bytes": 3082801,
+    "sha256": "cb2bab5aff27a29505bc933c6faa0a0b23af918f217a80e6043da1d65c760ac1"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -60,7 +60,7 @@
     "packages/adapter-sqlite/src/masked-read.mjs": "0d02f32d5671be049f5b670646d6731fd09a008c06b10fa2f6c6e16fef8a0ba3",
     "packages/adapter-sqlite/src/memories.mjs": "7a6c643e23661e846e205cabd074b0effe363dd365eb8f25e68a6f100410d56a",
     "packages/adapter-sqlite/src/memory-relations.mjs": "6a022047a4e7b73618b8ca086aa2800713f88fa39bacefdbb13c99257e9355c6",
-    "packages/adapter-sqlite/src/memory-rows.mjs": "b66adcd141b783369f0e2b958c0a8ab762639b83d77013197cf6c62a1fffd25b",
+    "packages/adapter-sqlite/src/memory-rows.mjs": "17868d9e7d7f347da44672f482e09ab43fe6aabbf63d2c76372f9a5b1bf79e34",
     "packages/adapter-sqlite/src/migrate/capture-controls.mjs": "b25f42e3044ef9a94dbea9b833340cf095e46d90fd4fdd60d3e94ffce2856e98",
     "packages/adapter-sqlite/src/migrate/guard.mjs": "144bfa268d0ec7d12da332bfd2a75fc5369f0f6d852755c4e31f1ceaafc7e597",
     "packages/adapter-sqlite/src/migrate/layout.mjs": "c2c73c2be6ff49b18fcaa18478b75c8f6c36482c24f66ac1f7b2e02ef11b5000",
@@ -68,7 +68,7 @@
     "packages/adapter-sqlite/src/pause.mjs": "cada0885007440a8cb558990d66d345981104af1d74e5cc95d6ffd2b5c29a7dc",
     "packages/adapter-sqlite/src/placement-input.mjs": "b33a4280c85427332a103c260732f1fa761c6189f3b7d5510f9fef79b4e62a3a",
     "packages/adapter-sqlite/src/placement-visibility.mjs": "169654a70b5b1b2c5cf41e3db82190e44cdf70f32516dd278027fa3b462dd379",
-    "packages/adapter-sqlite/src/port-scope.mjs": "2d4a1e816d4f16c4f9433853830325ebdeaa7bb4cad29ab00333e5612d8dd59d",
+    "packages/adapter-sqlite/src/port-scope.mjs": "ef44ff6c5cbdd729e3ad1c2aeebffefa67176a31e580e2d7b69377da2abed784",
     "packages/adapter-sqlite/src/procedural-tags.mjs": "c6910e56d41fbe54c85071abc117f539b79f8e0cbf8401be63f58af077769941",
     "packages/adapter-sqlite/src/raw-facts.mjs": "15c56e29efcd22f8a56ad27e1f72d8c5989e4385e1d2ae93c1517deafbf18dcf",
     "packages/adapter-sqlite/src/raw-lineage.mjs": "0fe6b5a0c1690671f1c0be563d8dfd0096cc46a5ff6599f3b314dc19812dcdfd",
@@ -88,10 +88,10 @@
     "packages/adapter-sqlite/src/schema/open.mjs": "e9ac887102fc0b3d57dd5e41a01c9d5d840b8ed6bfafa136e2b513b0578c5c05",
     "packages/adapter-sqlite/src/schema/placement-relations.mjs": "148d4b97c682572313b0a617ff6d0a675af5d1ca44adfffb2cfff09cb56893b2",
     "packages/adapter-sqlite/src/storage-values.mjs": "2b715686f7d58ece6413237fd66cb410ab3c809f8b0a71c74f4c3ebf538eb215",
-    "packages/adapter-sqlite/src/suppressions.mjs": "53308817b16397ae172a6e0cc41682144d4f365f11aa04f8cc8bbbac4ea62448",
+    "packages/adapter-sqlite/src/suppressions.mjs": "209190d201ee0ada3b24b0ae066d984ca904146f5bc7c7a9f525038e64a1a5e3",
     "packages/adapter-sqlite/src/topic-card-placement.mjs": "d2afa283994974e927be0ab3ed4c203b220caff28b0a60dcf65444966ff9abdb",
     "packages/adapter-sqlite/src/topics.mjs": "c63181435e34becefc040f726b2522ccc0c7ad0163788c583042e7d50ee941e4",
-    "packages/adapter-sqlite/src/uow.mjs": "7cf86902f43578760bc384d2b6a35b9e87b7cedcbdfae571b5eda25c25745f86",
+    "packages/adapter-sqlite/src/uow.mjs": "073593d27273daa2b63afda050d5ec7e8848af8a439ab882fff268a616a9b9a0",
     "packages/core/package.json": "6c4003fb89631be2c61b2dfe26699ca9f653116ab59c1d062dd1979b914741b1",
     "packages/core/src/capabilities.mjs": "c66bbfff906d44b5d931c8b4fa9060d5c86624cddfb1b48fba7cc65f103d2c45",
     "packages/core/src/capture/capture-input.mjs": "91c8f5d11202c1f63f66c5cf21aa9b0aa30b7dae418671164163b5f1460bb9a8",
