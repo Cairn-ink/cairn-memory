@@ -3,6 +3,7 @@ import { compareCanonical, CoreError, scoreBM25, termFrequencies, tokenizeT1 } f
 import { documentCardSearchText, visibleDocumentCardRows } from "@cairn-ink/core/routing";
 import { contextDeadline, contextEpochs, namespaceCardGenerations } from "./context-read-state.mjs";
 import { hasOwnerMaskedFacts } from "./masked-read.mjs";
+import { keepBest } from "./keep-best.mjs";
 import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS } from "./memory-rows.mjs";
 import { exactScope } from "./placement-visibility.mjs";
 import { scopeKey, sha256 } from "./storage-values.mjs";
@@ -512,18 +513,22 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
       }
       df.set(term, count);
     }
+    /** @type {MatchResult[]} */
     const ranked = [];
+    /** @param {MatchResult} a @param {MatchResult} b */
+    const order = (a, b) => b.score - a.score || compareCanonical(a, b);
+    const bounded = Number.isFinite(depth);
     const stats = { N: current.eligible, totalLength: current.total_length, df };
     for (const doc of matches.values()) {
       if (stopped()) throw new CoreError("index_unavailable");
       const score = scoreBM25(terms, doc, stats);
       if (score === null) continue;
-      ranked.push({ ref: doc.ref, qualified: doc.qualified, score });
-      if (Number.isFinite(depth)) {
-        ranked.sort((a, b) => b.score - a.score || compareCanonical(a, b));
-        if (ranked.length > depth) ranked.pop();
-      }
+      const item = { ref: doc.ref, qualified: doc.qualified, score };
+      if (!bounded) ranked.push(item);
+      else if (depth >= 1) keepBest(ranked, item, Math.floor(depth), order);
     }
+    // The unbounded card visibility path performs its own ordering.
+    if (bounded) ranked.sort(order);
     return { ranked, matched: matches.size };
   }
 
