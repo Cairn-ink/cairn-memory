@@ -2161,7 +2161,7 @@
   },
   {
     "path": "plugins/cairn-memory/lib/automatic-memory.mjs",
-    "source": "import { existsSync, mkdirSync, rmSync } from \"node:fs\"",
-    "reason": "Creates, checks and removes the empty automatic-memory migration record directories under the plugin data directory; no call opens a file, returns a file descriptor or takes a database path."
+    "source": "import { existsSync, mkdirSync, realpathSync, rmSync } from \"node:fs\"",
+    "reason": "Creates, checks and removes the empty automatic-memory migration record directories under the plugin data directory, and resolves the plugin root to match it against the installed plugins; no call opens a file, returns a file descriptor or takes a database path."
   }
 ]

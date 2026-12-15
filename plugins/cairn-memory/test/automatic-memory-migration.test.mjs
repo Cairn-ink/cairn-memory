@@ -33,7 +33,10 @@ fs.appendFileSync(path.join(dir, "calls.log"), JSON.stringify({ args, input }) +
 if (process.env.FAKE_CLAUDE_FAIL) process.exit(1);
 const store = path.join(dir, "options.json");
 const options = fs.existsSync(store) ? JSON.parse(fs.readFileSync(store, "utf8")) : {};
-if (args.includes("--json")) {
+if (args[1] === "list") {
+  const listed = path.join(dir, "plugins.json");
+  console.log(fs.existsSync(listed) ? fs.readFileSync(listed, "utf8") : "[]");
+} else if (args.includes("--json")) {
   console.log(JSON.stringify({ configured: Object.keys(options) }));
 } else if (args.includes("--values-stdin")) {
   const values = JSON.parse(input);
@@ -71,8 +74,9 @@ async function fixture(t, savedOptions = { api_token: "synthetic-token" }) {
     return existsSync(log) ? (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line)) : [];
   };
   const options = async () => JSON.parse(await readFile(join(bin, "options.json"), "utf8"));
+  const listPlugins = (plugins) => writeFile(join(bin, "plugins.json"), JSON.stringify(plugins));
   const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
-  return { env, data, input, requests, calls, options, settle };
+  return { root, env, data, input, requests, calls, options, listPlugins, settle };
 }
 
 test("an install from before 0.3.13 with a token keeps automatic memory on", async (t) => {
@@ -149,4 +153,29 @@ test("a failed save is tried again at the next start", async (t) => {
   assert.deepEqual(f.requests, []);
   await run(["start"], f.env, f.input);
   assert.equal((await f.options()).automatic_memory, "true");
+});
+
+test("a plugin run from a local folder marketplace saves the option under its own id", async (t) => {
+  const f = await fixture(t);
+  const folder = join(f.root, "checkout", "plugins", "cairn-memory");
+  await mkdir(folder, { recursive: true });
+  await f.listPlugins([
+    { id: "other@somewhere", installPath: join(f.root, "elsewhere") },
+    { id: "cairn-memory@checkout", installPath: join(f.root, "cache", "checkout", "cairn-memory", "0.3.13"), readFromFolder: folder },
+  ]);
+  const env = { ...f.env, CLAUDE_PLUGIN_ROOT: folder };
+  assert.equal((await run(["start"], env, f.input)).code, 0);
+  const configureIds = (await f.calls()).filter((call) => call.args[1] === "configure").map((call) => call.args[2]);
+  assert.deepEqual(configureIds, ["cairn-memory@checkout", "cairn-memory@checkout"]);
+  assert.equal((await f.options()).automatic_memory, "true");
+  assert.ok(existsSync(join(f.data, "automatic-memory-migrated")));
+});
+
+test("the plugin id falls back to cairn-memory@cairn-memory when no installed plugin matches", async (t) => {
+  const f = await fixture(t);
+  await f.listPlugins([{ id: "plugins@checkout", readFromFolder: join(f.root, "not-this-one") }]);
+  const env = { ...f.env, CLAUDE_PLUGIN_ROOT: join(f.root, "cache", "cairn-memory", "cairn-memory", "0.3.13") };
+  assert.equal((await run(["start"], env, f.input)).code, 0);
+  const configureIds = (await f.calls()).filter((call) => call.args[1] === "configure").map((call) => call.args[2]);
+  assert.deepEqual(configureIds, ["cairn-memory@cairn-memory", "cairn-memory@cairn-memory"]);
 });

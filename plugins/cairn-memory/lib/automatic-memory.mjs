@@ -15,11 +15,12 @@
 // leaves while the option is off, and is never moved.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
 
 const ON = /^(?:1|true|yes|on)$/i;
-const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const PLUGIN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}@[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const DEFAULT_PLUGIN_ID = "cairn-memory@cairn-memory";
 
 const dataRoot = (env) => {
   const root = env.CLAUDE_PLUGIN_DATA;
@@ -34,17 +35,6 @@ export function automaticMemoryEnabled(env = process.env) {
   if (ON.test(env.CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY ?? "false")) return true;
   const root = dataRoot(env);
   try { return Boolean(root) && existsSync(migratingRecord(root)); } catch { return false; }
-}
-
-// The installed copy lives at <cache>/<marketplace>/<plugin>/<version>.
-export function pluginId(env = process.env) {
-  const root = env.CLAUDE_PLUGIN_ROOT;
-  if (root && isAbsolute(root)) {
-    const plugin = basename(dirname(root));
-    const marketplace = basename(dirname(dirname(root)));
-    if (NAME.test(plugin) && NAME.test(marketplace)) return `${plugin}@${marketplace}`;
-  }
-  return "cairn-memory@cairn-memory";
 }
 
 function runClaude(env, args, input, timeout) {
@@ -62,10 +52,30 @@ function runClaude(env, args, input, timeout) {
   });
 }
 
+const samePath = (a, b) => {
+  try { return realpathSync(a) === realpathSync(b); } catch { return resolve(a) === resolve(b); }
+};
+
+// Claude Code runs a plugin from its cache, or straight from the folder of a
+// local folder marketplace, so the id cannot be read from the path. The
+// installed plugin whose cache or source folder is this plugin root names it.
+function pluginId(env, timeout) {
+  const root = env.CLAUDE_PLUGIN_ROOT;
+  if (!root || !isAbsolute(root)) return DEFAULT_PLUGIN_ID;
+  const listed = runClaude(env, ["plugin", "list", "--json"], "", timeout);
+  if (listed.error || listed.status !== 0) return DEFAULT_PLUGIN_ID;
+  let plugins;
+  try { plugins = JSON.parse(listed.stdout); } catch { return DEFAULT_PLUGIN_ID; }
+  if (!Array.isArray(plugins)) return DEFAULT_PLUGIN_ID;
+  const match = plugins.find((plugin) => typeof plugin?.id === "string" && PLUGIN_ID.test(plugin.id)
+    && [plugin.installPath, plugin.readFromFolder].some((path) => typeof path === "string" && isAbsolute(path) && samePath(path, root)));
+  return match ? match.id : DEFAULT_PLUGIN_ID;
+}
+
 // Saves automatic_memory as on unless the user already saved a value for it.
 // Returns "saved", "chosen" (the user already chose) or "failed".
 function saveOptionOn(env, timeout) {
-  const id = pluginId(env);
+  const id = pluginId(env, timeout);
   const current = runClaude(env, ["plugin", "configure", id, "--json"], "", timeout);
   if (current.error || current.status !== 0) return "failed";
   let configured;
