@@ -119,7 +119,7 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
           : bounded ? deadline - remaining + Math.min(250, remaining / 5)
           : deadline - Math.min(250, remaining / 2);
         const cardStopped = contextDeadline({ ...options, deadlineAtMs }, monotonicMs);
-        const card = await index.reconcileCards(tx, readSet, selection, cardStopped, bounded);
+        const card = await index.reconcileCards(tx, readSet, selection, cardStopped, bounded, options.signal);
         const cardMetrics = card.metrics;
         return {
           canonicalRows: metrics.canonicalRows + cardMetrics.canonicalRows,
