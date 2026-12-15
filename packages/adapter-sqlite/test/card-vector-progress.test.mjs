@@ -28,7 +28,7 @@ const ids = Array.from({ length: 16 }, (_, i) => String(i + 10));
 const perCall = 3;
 const bound = Math.ceil(ids.length / perCall) + 1;
 
-async function fixture(t, mixed = false) {
+async function fixture(t, mixed = false, { cards = ids, split = cards.length, onVisit, clock } = {}) {
   const file = scratch();
   const backend = await openStorage(file.path);
   const store = createSqliteAdapter(backend, { now: () => 1, capabilities: { documentCards: true, contextRead: true } });
@@ -40,10 +40,11 @@ async function fixture(t, mixed = false) {
       text: "Wind", textHash: "sha256:" + sha256("wind"), kind: "fact", origin: "explicit", confidence: 1,
       source: { kind: "import", client: null, sessionId: null }, embedding: null,
     }, [], 1);
-    for (const [i, id] of ids.entries()) {
+    for (const [i, id] of cards.entries()) {
+      const cardScope = i < split ? scope : { ...scope, namespace: "birds" };
       const body = "Petrel " + id;
-      await store.documentCards.put(tx, scope, {
-        id, scope, origin: "manual", title: "Bird", body, contentHash: sha256(body), date: null,
+      await store.documentCards.put(tx, cardScope, {
+        id, scope: cardScope, origin: "manual", title: "Bird", body, contentHash: sha256(body), date: null,
         sourceMessage: null, sourceMemories: mixed && i === 2 ? [source] : [], sentences: [], stale: [],
       }, mixed && i === 5 ? undefined : { model: target.model, vector: Float32Array.of(i, 1) });
     }
@@ -60,14 +61,17 @@ async function fixture(t, mixed = false) {
       if (options.stopped()) break;
       visits.push(ref.id);
       time++;
+      onVisit?.(ref.id);
     }
     return inputs;
   }
-  const api = reader.createContextCardVector(backend.port, load, () => time);
+  const api = reader.createContextCardVector(backend.port, load, clock ?? (() => time));
   const read = work => store.uow.run(scope.owner, { readOnly: true }, work);
   const step = () => read(tx => api.cardVectorsStoredForTarget(tx, set, { target, deadlineAtMs: time + perCall + 1 }));
-  const search = (tx, options = {}) => api.cardVector(tx, set, [1, 2], target.model, ids.length, options);
-  return { read, step, search, visits, clear: api.clear };
+  const write = work => store.uow.run(scope.owner, {}, work);
+  const readSet = split < cards.length ? { ...set, namespaces: [null, "birds"], accessGenerations: [1, 1] } : set;
+  const search = (tx, options = {}) => api.cardVector(tx, readSet, [1, 2], target.model, ids.length, options);
+  return { read, write, step, search, visits, clear: api.clear };
 }
 
 test("short deadlines grow the snapshot on every call until ready", async t => {
@@ -121,3 +125,61 @@ test("interleaved readers publish a shared page only once", async t => {
   assert.deepEqual(reader.observed, baseline);
   assert.deepEqual(results, [expected, expected]);
 });
+
+for (const mode of ["snapshot", "streaming"]) {
+  test(`${mode} stopped coverage counts only completed SQL pages`, async t => {
+    const { read, write, search, visits } = await fixture(t, false, { split: 11 });
+    const snapshot = mode === "snapshot";
+    const run = snapshot ? read : write;
+    // The first namespace spans 8 + 3 rows. Stop after 3, 5, 9 and 12
+    // finished cards. A writer starts over, a reader keeps its prefix.
+    const counts = [];
+    for (const budget of snapshot ? [4, 3, 5, 4] : [4, 6, 10, 13]) {
+      const deadlineAtMs = visits.length + budget;
+      const { rows, coverage } = await run(tx => search(tx, { deadlineAtMs }));
+      assert.deepEqual(rows, []);
+      assert.equal(coverage.complete, false);
+      counts.push([coverage.eligible, coverage.embedded]);
+    }
+    assert.deepEqual(counts, [[0, 0], [0, 0], [8, 8], [11, 11]]);
+    assert.equal((await run(search)).rows.length, ids.length);
+  });
+}
+
+test("abort during visibility leaves the page unpublished and retries every card", async t => {
+  const controller = new AbortController();
+  const cards = ids.slice(0, 3);
+  const { read, search, visits } = await fixture(t, false, {
+    cards, onVisit(id) { if (id === "11") controller.abort(); },
+  });
+  const result = await read(tx => search(tx, { signal: controller.signal }));
+  const { phase, after, bytes, vectors, eligible, embedded } = reader.observed;
+  visits.length = 0;
+  const retry = await read(search);
+  assert.deepEqual({ phase, after, bytes, vectors, eligible, embedded, visits }, {
+    phase: 0, after: "", bytes: 0, vectors: [], eligible: 0, embedded: 0, visits: cards,
+  });
+  assert.deepEqual(result, { rows: [], coverage: { eligible: 0, embedded: 0, complete: false } });
+  assert.equal(retry.rows.length, cards.length);
+});
+
+for (const offset of [1, 2]) {
+  test(`a one-tick stop on clock read ${offset} after loading 11 cannot skip visible cards`, async t => {
+    const cards = ids.slice(0, 3);
+    let remaining = 0;
+    const { read, search, visits } = await fixture(t, false, {
+      cards, onVisit(id) { if (id === "11") remaining = offset; },
+      clock: () => --remaining === 0 ? 1 : 0,
+    });
+    const stopped = await read(tx => search(tx, { deadlineAtMs: 1 }));
+    const partial = reader.observed;
+    visits.length = 0;
+    const retry = await read(search);
+    assert.deepEqual(reader.observed.vectors.map(row => row.ref.id), cards);
+    assert.deepEqual(retry.rows.map(row => row.ref.id).sort(), cards);
+    assert.deepEqual(visits, ["11", "12"]);
+    assert.equal(partial.phase, 0);
+    assert.equal(partial.after, "10");
+    assert.deepEqual(stopped, { rows: [], coverage: { eligible: 0, embedded: 0, complete: false } });
+  });
+}
