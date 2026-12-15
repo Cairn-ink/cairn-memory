@@ -2036,8 +2036,8 @@ Within one read, core may then reuse the count of an identical block
 instead of formatting and counting it again, count the packed baseline
 before a card trial instead of after it, and stop counting parts once their
 sum exceeds the limit being checked (`src/service/context-read-pack.mjs:47,69,96,189`).
-The number of host calls can go down or up; an unreserved card body is
-split into parts instead of counted whole. For the same clock and signal
+The number of host calls can go down or up; with a splitter, an
+unreserved card body is split into parts instead of counted whole. For the same clock and signal
 observations, the selected items, the result, the logical `counterCalls`
 count and the per-candidate traces stay the same. Timing values may change
 (`test/context-read-counter-repeatable.test.mjs:86`).
@@ -2047,11 +2047,12 @@ same order as before. When such a failure propagates, a `count` failure
 fails the read with `token_count_unavailable` and a plain exception during
 splitter traversal fails it with `internal_error`, as before
 (`src/service/context-read-pack.mjs:169,198`, `src/service/entry.mjs:36`,
-`test/context-read-counter-repeatable.test.mjs:55`). The Addendum 55 stop
-rule for card work still applies with or without the flag: if the deadline
-has passed or the call is aborted when a failure happens during card work,
-the read returns the no-card response instead of failing
-(`src/service/context-read.mjs:349`).
+`test/context-read-counter-repeatable.test.mjs:55`). With or without the
+flag, if the deadline has passed or the call is aborted when a count or
+splitter fails during optional card work, core discards the card work and
+keeps the memory pack for delivery under Addendum 55
+(`src/service/context-read.mjs:349`). Hosted reads still follow Addendum
+56's timeout and caller-abort rules.
 
 The local host opts in for `o200k_base` (`packaging/core-local/adapter-slot.mjs:48`).
 Its `compactBlockParts` also cuts long spans at more boundaries. The comment
