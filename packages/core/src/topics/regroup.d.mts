@@ -1,6 +1,17 @@
 import type { ErrorCode } from '../errors.mjs';
+import type { Tx, UnitOfWorkOptions } from '../ports/unit-of-work.d.ts';
 import type { TopicRegroupCounts } from '../ports/topics.d.ts';
 import type { PlacePendingOptions } from './batch.mjs';
+
+/** A storage adapter's private preparation for the read-only and writer checks. */
+export interface RegroupMaskPreparation {
+  /** Adapter options for certifying the prepared read snapshot. */
+  readonly readOptions?: UnitOfWorkOptions & { readOnly: true };
+  run<T>(tx: Tx, work: () => Promise<T>): Promise<T>;
+  isMiss(error: unknown): boolean;
+  clear(): void;
+  close(): void;
+}
 
 export type RegroupOptions = Omit<PlacePendingOptions, 'catalogLimit' | 'memories'> & {
   memories: Pick<PlacePendingOptions['memories'], 'get'>;

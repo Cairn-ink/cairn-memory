@@ -1,12 +1,16 @@
+import { readMaskedProjection, resolveMaskedRows } from "./masked-read.mjs";
 import { compareSortKey, compareUtf8, CoreError, createBM25, rankScores, scoreBM25, termFrequencies, tokenizeT1 } from "@cairn-ink/core";
+import { addressReceipt } from "./context-raw-read.mjs";
 import { contextDeadline } from "./context-read-state.mjs";
+import { receiptProjector, visibleReceipts } from "./inspect.mjs";
 import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS, readEntry, receiptSourceAddresses } from "./memory-rows.mjs";
 import { compareNamespaces, compareStrings, createSnapshotToken, validateSnapshotToken, vectorCacheEpoch } from "./retrieval-snapshot.mjs";
 import { invalidInput, ownerKey, scopeKey } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
 import { scheduleVectorWarmup } from "./uow.mjs";
 
-/** @import { CallOptions, ContextReadStore, HydratedItem, ItemRef, MemoryRow, Namespace, RetrievalScope, StorageAdapter, UnitOfWork, VectorCandidates, VectorRow } from "@cairn-ink/core/ports" */
+/** @import { CallOptions, ContextReadStore, HydratedItem, ItemRef, MemoryRow, Namespace, RetrievalScope, Role, StorageAdapter, UnitOfWork, VectorCandidates, VectorRow } from "@cairn-ink/core/ports" */
+/** @import { ReceiptReadSafety } from "./inspect.mjs" */
 /** @import { Entry } from "./memory-rows.mjs" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @import { SessionHasher } from "./suppressions.mjs" */
@@ -558,10 +562,10 @@ export function keepBest(heap, item, depth, order) {
   }
 }
 
-/** @param {Connection} db @param {Entry} entry @param {ReadonlySet<string>} denials
+/** @param {Connection} db @param {Entry} entry @param {ReturnType<typeof scopedSuppression>} policy
  * @param {SessionHasher} [lineageHash] @returns {HydratedItem} */
-function hydrateRow(db, { row }, denials, lineageHash) {
-  const receipts = receiptSourceAddresses(db, row.scope, row.id, lineageHash, denials);
+function hydrateRow(db, { row }, policy, lineageHash) {
+  const receipts = receiptSourceAddresses(db, row.scope, row.id, lineageHash, policy.withholdsForgottenSource);
   let firstMs = null;
   let lastMs = null;
   for (const { occurredAtMs } of receipts) {
@@ -575,12 +579,54 @@ function hydrateRow(db, { row }, denials, lineageHash) {
 /** @param {Port} port @param {SessionHasher} hashSession @param {string} storeKey
  * @param {ReturnType<typeof import("./raw-read.mjs").createRawReads>["visibleRawRows"]} visibleRawRows
  * @param {ReturnType<typeof createVectorCache> | undefined} cache @param {() => number} now @param {() => number} monotonicMs
+ * @param {ReceiptReadSafety} receiptReadSafety
  * @param {(tx: import("@cairn-ink/core/ports").Tx, scope: RetrievalScope, refs: readonly ItemRef[]) => Promise<ItemRef[]>} [visibleCardRefs]
- * @returns {Pick<StorageAdapter, "lexical" | "vector" | "fence" | "snapshot" | "hydrate" | "recent">}
+ * @returns {Pick<StorageAdapter, "lexical" | "vector" | "fence" | "snapshot" | "hydrate" | "recent" | "receiptRoles">}
  */
-export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows, cache, now, monotonicMs, visibleCardRefs) {
+export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows, cache, now, monotonicMs, receiptReadSafety, visibleCardRefs) {
   const stateToken = createSnapshotToken(storeKey);
   const memoryStateToken = createSnapshotToken(storeKey, true);
+
+  /** @param {import("@cairn-ink/core/ports").Tx} tx @param {RetrievalScope} scope @param {readonly ItemRef[]} refs
+   * @param {boolean} includeTime */
+  function readStatements(tx, scope, refs, includeTime) {
+    return readMaskedProjection(maskedRead => port(tx, scope?.owner, {}, db => {
+      const selection = readSet(tx.owner, scope);
+      const seen = new Set();
+      /** @type {Map<number, { roles: Role[]; latestAtMs: number | null }>} */
+      const result = new Map();
+      for (const { entry: { row }, policy, position } of visibleRefs(db, selection, refs, false)) {
+        const { id, scope: target } = row;
+        const key = JSON.stringify([target.namespace, id]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const project = receiptProjector(db, target, policy, receiptReadSafety, maskedRead);
+        const roles = new Set();
+        /** @type {number | null} */
+        let latestAtMs = null;
+        /** @param {import("@cairn-ink/core/ports").Receipt} receipt */
+        function addReceipt({ role, occurredAtMs }) {
+          roles.add(role);
+          if (includeTime && occurredAtMs !== null && Number.isFinite(occurredAtMs)) {
+            latestAtMs = Math.max(latestAtMs ?? -Infinity, occurredAtMs);
+          }
+        }
+        for (const { receipt } of visibleReceipts(db, target, id, project)) {
+          addReceipt(receipt);
+        }
+        const addresses = db.prepare(`SELECT i.id, CAST(i.created_at_us AS TEXT) AS time, r.body, r.legacy_receipt_key
+              FROM cairn_inspect_receipts i JOIN cairn_receipts r USING (owner_id, namespace_key, memory_id, ordinal)
+              WHERE i.owner_id = ? AND i.namespace_key = ? AND i.memory_id = ? AND i.excerpt IS NULL`)
+              .iterate(...scopeKey(target), id);
+        for (const address of addresses) {
+          const receipt = addressReceipt(db, target, id, policy, receiptReadSafety, address, undefined, undefined, maskedRead);
+          if (receipt) addReceipt(receipt);
+        }
+        result.set(position, { roles: [...roles], latestAtMs });
+      }
+      return result;
+    }));
+  }
 
   /** @param {Connection} db @param {RetrievalScope} selection @param {RecentKey | null} after
    * @param {number} perNamespaceLimit
@@ -616,7 +662,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
     const namespaces = new Set(selection.namespaces);
     /** @type {Map<Namespace, ReturnType<typeof scopedSuppression>>} */
     const policies = new Map();
-    for (const ref of copyArray(refs)) {
+    for (const [position, ref] of copyArray(refs).entries()) {
       if (!ref || typeof ref !== "object") invalidInput();
       const { type, id, namespace } = ref;
       if ((type !== "memory" && type !== "raw" && type !== "card") ||
@@ -632,7 +678,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
         policy = scopedSuppression(db, scope, hashSession);
         policies.set(namespace, policy);
       }
-      if (!policy.hides(entry)) yield { entry, policy };
+      if (!policy.hides(entry)) yield { entry, policy, position };
     }
   }
 
@@ -745,34 +791,46 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
     fence: {
       async assertVisible(tx, scope, refs, intent) {
         // Core supplies a new read transaction for the final delivery check.
-        const { selection, references, visible, raw } = await port(tx, scope?.owner, {}, db => {
+        const { selection, references, visible, raw: candidates } = await port(tx, scope?.owner, {}, db => {
           const selection = readSet(tx.owner, scope);
           const references = copyArray(refs);
           const visible = Array.from(visibleRefs(db, selection, references, intent === "read"), ({ entry }) => memoryRef(entry.row));
-          const raw = visibleRawRows(db, selection, references).map(({ ref: { type, id, namespace } }) => ({ type, id, namespace }));
+          const raw = visibleRawRows(db, selection, references);
           return { selection, references, visible, raw };
         });
+        const raw = (await resolveMaskedRows(candidates)).map(({ ref: { type, id, namespace } }) => ({ type, id, namespace }));
         if (!visibleCardRefs || !references.some(ref => ref.type === "card")) return [...visible, ...raw];
         const cards = await visibleCardRefs(tx, selection, references);
         const qualified = new Set([...visible, ...cards].map(({ type, namespace, id }) => JSON.stringify([type, namespace, id])));
         return [...references.filter(({ type, namespace, id }) => qualified.has(JSON.stringify([type, namespace, id]))), ...raw];
       },
-      readVisibleRawApplied(tx, scope, refs) {
-        return port(tx, scope?.owner, {}, db => {
+      async readVisibleRawApplied(tx, scope, refs) {
+        const candidates = await port(tx, scope?.owner, {}, db => {
           const selection = readSet(tx.owner, scope);
           const references = selection.namespaces.flatMap(namespace => refs.map(ref => ({
             type: /** @type {const} */ ("raw"), namespace,
             id: typeof ref === "string" ? ref : JSON.stringify([tx.owner, namespace, ref.client, ref.sessionId, ref.messageId]),
           })));
-          return visibleRawRows(db, selection, references).map(original =>
-            ({ original, text: original.content, steps: [], appliedVersion: 0 }));
+          return visibleRawRows(db, selection, references);
         });
+        return (await resolveMaskedRows(candidates)).map(original =>
+          ({ original, text: original.content, steps: [], appliedVersion: 0 }));
       },
-      readVisibleRaw(tx, scope, refs, matchesVersion) {
-        return port(tx, scope?.owner, {}, db => {
+      async readVisibleRaw(tx, scope, refs, matchesVersion) {
+        const candidates = await port(tx, scope?.owner, {}, db => {
           const selection = readSet(tx.owner, scope);
-          return visibleRawRows(db, selection, copyArray(refs)).filter(row => matchesVersion(row));
+          return visibleRawRows(db, selection, copyArray(refs));
         });
+        return (await resolveMaskedRows(candidates)).filter(row => matchesVersion(row));
+      },
+    },
+    receiptRoles: {
+      async roles(tx, scope, refs) {
+        const statements = await readStatements(tx, scope, refs, false);
+        return new Map([...statements].map(([position, { roles }]) => [position, roles]));
+      },
+      statements(tx, scope, refs) {
+        return readStatements(tx, scope, refs, true);
       },
     },
     hydrate: {
@@ -782,7 +840,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
           if (intent !== "recall" && intent !== "read" && intent !== "export") invalidInput();
           const lineageHash = visibleCardRefs && intent === "read" && !tx.readOnly ? hashSession : undefined;
           return Array.from(visibleRefs(db, selection, refs, intent !== "recall"),
-            ({ entry, policy }) => hydrateRow(db, entry, policy.legacy, lineageHash));
+            ({ entry, policy }) => hydrateRow(db, entry, policy, lineageHash));
         });
       },
     },

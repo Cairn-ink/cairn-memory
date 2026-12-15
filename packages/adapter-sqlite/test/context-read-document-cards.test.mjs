@@ -25,7 +25,7 @@ const open = (path, capabilities, monotonic = monotonicMs) =>
   openSqliteAdapter(path, { capabilities, now, monotonicMs: monotonic });
 
 function service(storage, monotonic = monotonicMs) {
-  return createMemoryService({ profile: "keyless-local", storage,
+  return createMemoryService({ profile: "keyless-local", config: { documentCards: { enabled: true, amendments: true } }, storage,
     clock: { ...assemblyClock(monotonic), nowMs: now },
     contextReadCounter: { count: fixtureCount }, contextReadFormat: formatAssembly });
 }

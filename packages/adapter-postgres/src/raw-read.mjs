@@ -65,8 +65,8 @@ function rawWitness(xmin, version) {
   return JSON.stringify([xmin, version]);
 }
 
-/** @param {Query} query @param {string} owner @param {readonly RawSegment[]} originals
- * @param {Awaited<ReturnType<ReturnType<typeof createRawVisibility>>>} visibility */
+/** @param {Query} query @param {string} owner @param {readonly Omit<RawSegment, "score">[]} originals
+ * @param {Pick<Awaited<ReturnType<ReturnType<typeof createRawVisibility>>>, "visible">} visibility */
 export function visiblePostgresRawCorrections(query, owner, originals, visibility) {
   const scope = { owner, namespace: null };
   return visibleRawCorrectionBatch(originals, addresses => readPostgresCorrectionHistory(query, scope, addresses), visibility.visible);
@@ -244,7 +244,14 @@ export function createRawAppliedRefReader(options) {
     const visible = corrections ? await visiblePostgresRawCorrections(query, scope.owner, originals, visibility)
       : originals.map(originalRaw);
     const byId = new Map(rows.map(row => [row.id, row.xmin]));
-    return visible.map(row => ({ ...row, witness: rawWitness(byId.get(row.original.ref.id), row.appliedVersion) }));
+    const delivered = [];
+    for (const row of visible) {
+      // Applied reads and export can deliver both sides of any correction independently of the whole turn.
+      if (row.steps.length && !await visibility.maskedClear(row.steps.flatMap(({ start, end, after }) =>
+        [after, row.original.content.slice(start, end)]))) continue;
+      delivered.push({ ...row, witness: rawWitness(byId.get(row.original.ref.id), row.appliedVersion) });
+    }
+    return delivered;
   };
 }
 

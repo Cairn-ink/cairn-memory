@@ -11,3 +11,14 @@ export declare function redactCore(text: string): string;
 export declare function coreRedactionMasks(text: string): [start: number, end: number][];
 /** @internal Collects the secret values removed by either redaction policy. */
 export declare function collectRedactedSecretValues(text: string, values: Set<string>): void;
+
+export type Mask = [start: number, end: number];
+
+export function mergeMasks(ranges: Mask[]): Mask[];
+export function applyMasks(text: string, masks: Mask[]): string;
+/** Necessary syntax for any V1 memory secret rule, including URL credentials. */
+export function mayHaveMemorySecretV1(text: string): boolean;
+export const MEMORY_SECRET_TRIGGERS_V1: readonly RegExp[];
+export function memorySecretMasks(text: string): Mask[];
+export function urlCredentialMasks(text: string): Mask[];
+export function maskSecrets(text: string): string;

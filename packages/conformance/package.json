@@ -13,9 +13,13 @@
     },
     "./topics-regroup": "./src/topics-regroup-cases.mjs",
     "./topic-title-provenance": "./src/topic-title-provenance-cases.mjs",
+    "./topics-batch-blame": "./src/topics-batch-blame-cases.mjs",
     "./inspect": { "types": "./src/inspect-cases.d.mts", "default": "./src/inspect-cases.mjs" },
     "./context-read": { "default": "./src/context-read-cases.mjs" },
     "./context-read-card-vector": "./src/context-read-card-vector-cases.mjs",
+    "./context-read-card-fetch": "./src/context-read-card-fetch-cases.mjs",
+    "./context-read-session-cards": "./src/context-read-session-cards-cases.mjs",
+    "./context-read-card-ref-omission": "./src/context-read-card-ref-omission-cases.mjs",
     "./context-read-semantic": {
       "types": "./src/context-read-semantic-cases.d.mts",
       "default": "./src/context-read-semantic-cases.mjs"
@@ -25,6 +29,7 @@
       "types": "./src/context-read-document-card-cases.d.mts",
       "default": "./src/context-read-document-card-cases.mjs"
     },
+    "./document-card-alias": "./src/document-card-alias-cases.mjs",
     "./document-card-correct": {
       "types": "./src/document-card-correct.d.mts",
       "default": "./src/document-card-correct-cases.mjs"
@@ -34,6 +39,7 @@
       "default": "./src/document-card-visibility-input-cases.mjs"
     },
     "./document-card-embedding": "./src/document-card-embedding-cases.mjs",
+    "./card-proof-root-markers": "./src/card-proof-root-marker-cases.mjs",
     "./capture-documents-support": "./src/capture-documents-support.mjs",
     "./forgotten-source-memories": "./src/forgotten-source-memories-cases.mjs",
     "./host-forget-raw": "./src/host-forget-raw.mjs",
@@ -43,6 +49,7 @@
     "./raw-correction-read": "./src/raw-correction-read-cases.mjs",
     "./raw-correction-withdrawn": "./src/raw-correction-withdrawn-case.mjs",
     "./raw-import-controls": "./src/raw-import-controls-case.mjs",
+    "./receipt-role": "./src/receipt-role-cases.mjs",
     "./node-test": { "types": "./src/node-test.d.mts", "default": "./src/node-test.mjs" }
   },
   "files": ["src"],

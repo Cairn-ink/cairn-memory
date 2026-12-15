@@ -165,11 +165,13 @@ function selectForgottenReceipts(columns, address, clients) {
     WHERE forgotten.forgotten_at IS NOT NULL AND ${address} AND ${client}`).join("\n  UNION ALL\n  ");
 }
 
-/** @param {string} receipt SQL alias or table name of the receipt or Raw row. */
-export function forgottenReceiptAtAddress(receipt) {
+/** @param {string} receipt SQL alias or table name of the receipt or Raw row.
+ * @param {string} [resolved] SQL text array of additional proven conversation clients. */
+export function forgottenReceiptAtAddress(receipt, resolved) {
   return selectForgottenReceipts("1", `forgotten.user_id = ${receipt}.user_id
     AND forgotten.session_id = ${receipt}.session_id AND forgotten.message_id = ${receipt}.message_id`,
-  sourceAddressClientPredicates("forgotten.client", `${receipt}.client`, `${receipt}.session_id`));
+  [...sourceAddressClientPredicates("forgotten.client", `${receipt}.client`, `${receipt}.session_id`),
+    ...(resolved ? [`forgotten.client IN (SELECT unnest(${resolved}))`] : [])]);
 }
 
 // Callers collect message IDs in a set across the client branches.
@@ -213,11 +215,13 @@ export function deniedMemorySourcesSql(ids) {
 
 /** @param {string} ids SQL expression returning the selected memory IDs as text[].
  * @param {string} [limit] SQL expression limiting the returned receipts.
+ * @param {boolean} [seek] Continue after the previous receipt key.
  * @param {boolean} [delivery] Exclude addresses withdrawn by a forgotten sharer. */
-export function memoryReceiptsSql(ids, limit = "NULL", delivery = false) {
+export function memoryReceiptsSql(ids, limit = "NULL", delivery = false, seek = false) {
   return `SELECT memory_id, client, session_id, message_id, role,
       COALESCE(core_occurred_at_ms, EXTRACT(EPOCH FROM occurred_at) * 1000)::text AS occurred_ms
     ${activeReceiptsSql(ids)}
+    ${seek ? 'AND (memory_id COLLATE "C", client COLLATE "C", session_id COLLATE "C", message_id COLLATE "C") > ($4,$5,$6,$7)' : ""}
     ${delivery ? `AND NOT EXISTS (
       ${forgottenReceiptAtAddress("core_memory_receipts")}
     )` : ""}
@@ -238,6 +242,22 @@ export function decodeReceipts(rows) {
     });
   }
   return result;
+}
+
+/** @param {Query} query @param {string} owner @param {readonly string[]} ids */
+export async function* receiptPages(query, owner, ids) {
+  if (!ids.length) return;
+  const size = 512;
+  /** @type {string[]} */
+  let after = [];
+  while (true) {
+    const { rows } = await query(memoryReceiptsSql("$2::text[]", "$3", false, after.length > 0),
+      [owner, ids, size, ...after]);
+    if (rows.length) yield decodeReceipts(rows);
+    if (rows.length < size) return;
+    const last = rows.at(-1);
+    after = [last.memory_id, last.client, last.session_id, last.message_id];
+  }
 }
 
 /** @param {Query} query @param {string} owner @param {readonly string[]} ids @param {number} [limit] @param {boolean} [delivery]

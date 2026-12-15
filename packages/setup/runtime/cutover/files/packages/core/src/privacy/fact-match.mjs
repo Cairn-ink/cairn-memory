@@ -106,7 +106,9 @@ function matchReader() {
           "explicitSaveExemptAfterUs", "legacyTextHash",
         ], {
           // Keep the verdict projection independent of optional preimage lengths.
-          text: (value) => record(value, ["keyId"], { ...passageLists, embedding: (value) => list(value, scalar) }),
+          text: (value) => record(value, ["keyId", "maskedSpans", "bracketGrams", "exactAnchors"], {
+            ...passageLists, embedding: (value) => list(value, scalar),
+          }),
           sourceMemory: incarnation,
           session: source,
           window: (value) => record(value, ["startMs", "endMs"]),

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { CoreError, receiptExcerpt } from "../../core/src/index.mjs";
 import { memoRead } from "./read-memo.mjs";
-import { forgottenSharerReceiptDenial, receiptAddressDenial, receiptExcerptDenial, receiptIdentityDenial,
+import { forgottenMemoryMarker, forgottenSharerReceiptDenial, receiptAddressDenial, receiptExcerptDenial, receiptIdentityDenial,
   receiptIdentityKey } from "./receipt-identity.mjs";
 import { invalidInput, ownerKey, scopeKey, writeTime } from "./storage-values.mjs";
 
@@ -113,10 +113,10 @@ export function readReceipts(db, scope, id) {
 
 /** @param {Connection} db @param {Scope} scope @param {string} id
  * @param {import("./suppressions.mjs").SessionHasher} [lineageHash]
- * @param {ReadonlySet<string>} [denials] */
-export function receiptSourceAddresses(db, scope, id, lineageHash, denials) {
+ * @param {(receipt: Receipt) => boolean} [withheld] */
+export function receiptSourceAddresses(db, scope, id, lineageHash, withheld) {
   return readReceipts(db, scope, id).flatMap(receipt => {
-    if (denials?.size && denials.has(forgottenSharerReceiptDenial(receipt))) return [];
+    if (withheld?.(receipt)) return [];
     const { client, sessionId, messageId, role, occurredAtMs, legacyReceiptKey, legacy } = receipt;
     const address = { client, sessionId, messageId, role, occurredAtMs };
     if (!lineageHash) return [address];
@@ -199,6 +199,8 @@ export function suppressReceiptSources(db, scope, id, text) {
     const receipt = /** @type {import("./receipt-identity.mjs").StoredReceipt} */ (decodeJson(body));
     const key = receipt.receiptKey ?? legacy_receipt_key;
     insert.run(...scopeKey(scope), forgottenSharerReceiptDenial(receipt));
+    const marker = forgottenMemoryMarker(receipt);
+    if (marker) insert.run(...scopeKey(scope), marker);
     if (typeof key === "string") insert.run(...scopeKey(scope), receiptIdentityDenial(key));
     scrubAttestedReceipts(db, scope, receipt, receipt.messageId);
   }

@@ -64,8 +64,10 @@ function migrationRecord(db) {
     return refuse("legacy_foreign_store");
   }
   return db.prepare(`SELECT m.migration_id, m.source_version, m.source_digest, m.checkpoint, m.attestation,
-      CASE WHEN json_valid(m.source_evidence) THEN json_remove(m.source_evidence, '$.receiptAddressRepair', '$.forgottenReceiptRepair') END AS source_evidence,
-      CASE WHEN json_valid(m.source_evidence) THEN json_extract(m.source_evidence, '$.forgottenReceiptRepair') END AS receipt_address_repair,
+      CASE WHEN json_valid(m.source_evidence) THEN json_remove(m.source_evidence, '$.receiptAddressRepair', '$.forgottenReceiptRepair',
+        '$.forgottenAliasRepair') END AS source_evidence,
+      CASE WHEN json_valid(m.source_evidence) THEN json_extract(m.source_evidence, '$.forgottenReceiptRepair') = 1
+        AND json_extract(m.source_evidence, '$.forgottenAliasRepair') = 1 END AS receipt_address_repair,
       s.store_id, s.session_hash_key
     FROM cairn_migration m JOIN cairn_store s USING (singleton) WHERE singleton = 1`).get();
 }
@@ -276,6 +278,13 @@ export async function migrateLegacyStore(input) {
       plan = planMigration(source);
     }
     observed = checkRecord(record, source, plan);
+    // Serving open may already have repaired every remaining receipt. Only
+    // replay has coordinates for receipts dropped during the old cutover.
+    if (observed.checkpoint === 3 && observed.receiptAddressRepair && forgottenReceiptAddresses.length) {
+      const has = reader.prepare(`SELECT 1 FROM cairn_legacy_denials
+        WHERE owner_id = ? AND namespace_key = ? AND fingerprint = ?`);
+      observed.receiptAddressRepair = forgottenReceiptAddresses.every(marker => has.get(...marker));
+    }
   }
   finally { reader.close(); }
   const result = {
