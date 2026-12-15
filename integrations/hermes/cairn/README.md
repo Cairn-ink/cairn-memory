@@ -127,7 +127,12 @@ Setup reports the following reasons. An unavailable required check blocks use.
 - **M2** reads the current profile's `config.yaml` file directly, even
   inside a Hermes managed worker. It skips the worker snapshot and reads
   the file without merging defaults or the managed layer or expanding
-  `${VAR}` references. Remove platform sections and unrecognized gateway
+  `${VAR}` references. Use a YAML mapping or leave the file empty.
+  Cairn calls the non-public Hermes function
+  `hermes_cli.config_read_errors.get_active_config_parse_failure()` to
+  detect when Hermes is serving its last-known-good configuration instead
+  of the current file. Cairn blocks use if Hermes reports a fallback or
+  the check is unavailable. Remove platform sections and unrecognized gateway
   keys. Hermes can write `gateway.api_server` during setup. Cairn accepts
   that block only when it exactly matches the Hermes default. An empty
   or modified block still blocks use.
@@ -184,6 +189,8 @@ key typed directly into that file is read too. Cairn does not use or
 record it. Keep credentials in `.env` or a secret source, as Hermes
 recommends.
 Credential handling for Cairn itself goes through Hermes separately.
+Hermes passes its expanded configuration to Cairn's setup hook, which
+reads only Cairn's own keys and does not keep or log the rest.
 
 Hermes installs some platform plugins in every profile by default. In
 Hermes 1.0.0 these are `hermes-mobile-app-connector`, `qqbot` and `weixin`;

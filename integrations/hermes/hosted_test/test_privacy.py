@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from agent import secret_scope
-from hermes_cli import config, profiles, version_info
+from hermes_cli import config, config_backend, profiles, version_info
 
 KEY = "agent:test:local:dm:1"
 CONTEXT = dict(platform="cli", agent_context="primary", gateway_session_key=KEY)
@@ -154,7 +154,7 @@ def test_platform_matrix(ready, cloud, monkeypatch):
 def test_config_sources(ready, cloud, monkeypatch, where, data):
     home, provider, _ = ready
     if where == "reader":
-        monkeypatch.setattr(config, "read_user_config_raw", lambda path: data)
+        monkeypatch.setattr(config_backend, "read_config_doc", lambda path: data)
     else:
         target = second(home, monkeypatch) if where == "second" else home
         (target / "config.yaml").write_text(json.dumps(data))
@@ -198,7 +198,7 @@ def test_bad_files(ready, cloud, monkeypatch, name, bad):
     denied(provider, cloud)
 
 
-@pytest.mark.parametrize("module,reader", [(profiles, "profiles_to_serve"), (config, "read_user_config_raw"),
+@pytest.mark.parametrize("module,reader", [(profiles, "profiles_to_serve"), (config_backend, "read_config_doc"),
     (config, "read_raw_config_readonly"), (secret_scope, "load_env_file"), (secret_scope, "current_secret_scope")])
 def test_read_errors(ready, cloud, monkeypatch, module, reader):
     _, provider, _ = ready
@@ -207,7 +207,7 @@ def test_read_errors(ready, cloud, monkeypatch, module, reader):
         raise PermissionError
 
     monkeypatch.setattr(module, reader, broken)
-    if reader == "read_user_config_raw":
+    if reader == "read_config_doc":
         denied(provider, cloud)
         monkeypatch.delattr(module, reader)
         denied(provider, cloud)
@@ -223,7 +223,7 @@ def test_failed_config(ready, cloud, monkeypatch):
     def invalid(path):
         raise ValueError
 
-    monkeypatch.setattr(config, "read_user_config_raw", invalid)
+    monkeypatch.setattr(config_backend, "read_config_doc", invalid)
     denied(provider, cloud)
 
 
@@ -607,11 +607,11 @@ def test_review(ready, cloud, monkeypatch, case):
         (target / ".env").write_text("TELEGRAM_BOT_TOKEN=test")
     elif case == "remote":
         monkeypatch.setenv("HERMES_CONFIG_BACKEND", "remote")
-        monkeypatch.setattr(config, "read_user_config_raw", lambda path: {"memory": {}})
+        monkeypatch.setattr(config_backend, "read_config_doc", lambda path: {"memory": {}})
     else:
         def unavailable(path):
             raise ConfigBackendUnavailable("unavailable")
-        monkeypatch.setattr(config, "read_user_config_raw", unavailable)
+        monkeypatch.setattr(config_backend, "read_config_doc", unavailable)
     denied(provider, cloud)
 
 
@@ -836,7 +836,7 @@ def test_backend_reader_error(ready, cloud, monkeypatch, capsys, caplog):
     def broken(path):
         raise ConfigBackendUnavailable(secret)
 
-    monkeypatch.setattr(config, "read_user_config_raw", broken)
+    monkeypatch.setattr(config_backend, "read_config_doc", broken)
     provider.post_setup(home, {})
     denied(provider, cloud)
     captured = capsys.readouterr()

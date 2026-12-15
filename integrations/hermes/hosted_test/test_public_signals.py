@@ -96,7 +96,7 @@ def test_connected_only(bound, monkeypatch, answer):
                                      {"webapp": {"enabled": True}}])
 def test_config_first(bound, monkeypatch, config):
     home, _, privacy = bound
-    monkeypatch.setattr("hermes_cli.config.read_user_config_raw", lambda path: config)
+    monkeypatch.setattr("hermes_cli.config_backend.read_config_doc", lambda path: config)
     monkeypatch.setattr("gateway.config.GatewayConfig.from_dict", lambda data: pytest.fail("P1 before P2"))
     assert privacy.check(home).failed
 
@@ -277,6 +277,159 @@ def test_explicit_tuning_block(bound, section):
         assert "M2" in privacy.check(home).failed
 
 
+@pytest.mark.parametrize("root", ["[]", "false", "0", "hermes", "- memory"])
+def test_non_mapping_root(bound, root):
+    home, _, privacy = bound
+    path = home / "config.yaml"
+    path.write_text(root)
+    assert privacy.check(home).failed["M2"]["current"] == {"config.yaml"}
+    path.write_text("")
+    assert not privacy.check(home).failed
+
+
+def test_webapp_fallback(bound):
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.config_read_errors import FailedConfigRead
+
+    home, _, privacy = bound
+    path = home / "config.yaml"
+    path.write_text("webapp: {enabled: true}\n")
+    assert load_config_readonly()["webapp"]["enabled"] is True
+    path.write_text("- memory\n- webapp\n")
+    fallback = load_config_readonly()
+    assert isinstance(fallback, FailedConfigRead) and fallback["webapp"]["enabled"] is True
+    assert "M2" in privacy.check(home).failed
+
+
+def test_merge_fallback(bound):
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.config_read_errors import FailedConfigRead, get_active_config_parse_failure
+
+    home, _, privacy = bound
+    path = home / "config.yaml"
+    path.write_text("max_turns: 5\nagent: x\n")
+    assert isinstance(load_config_readonly(), FailedConfigRead)
+    assert get_active_config_parse_failure() is not None
+    assert privacy.check(home).failed["M2"]["current"] == {"config.yaml fallback"}
+    path.write_text("max_turns: 5\nagent: {}\n")
+    assert get_active_config_parse_failure() is None
+    assert not privacy.check(home).failed
+
+
+@pytest.mark.parametrize("case", ["import", "missing", "noncallable", "required", "raises", "empty"])
+def test_fallback_signal(bound, monkeypatch, case):
+    from hermes_cli import config_read_errors
+
+    home, provider, privacy = bound
+    operation = privacy.Operation(home, {}, provider._hosted, caller={"caller_gsk": KEY})
+    operation.verify()
+
+    def broken():
+        raise RuntimeError("private-marker")
+
+    name = "get_active_config_parse_failure"
+    if case == "import":
+        monkeypatch.setitem(sys.modules, config_read_errors.__name__, None)
+    elif case == "missing":
+        monkeypatch.delattr(config_read_errors, name)
+    else:
+        values = {"noncallable": None, "required": lambda arg: None, "raises": broken, "empty": lambda: ""}
+        monkeypatch.setattr(config_read_errors, name, values[case])
+    for verify in (lambda: privacy.setup_operation(home), operation.verify):
+        with pytest.raises(privacy.Refused) as refused:
+            verify()
+        assert refused.value.inspection.failed["M2"]["current"] == {"config.yaml fallback"}
+
+
+def assert_no_canary(provider, canary):
+    from collections.abc import Mapping
+    from types import ModuleType
+
+    package = provider.__class__.__module__
+    seen = {}
+
+    def walk(value):
+        if id(value) in seen:
+            return
+        seen[id(value)] = value
+        if isinstance(value, (str, bytes, bytearray)):
+            assert canary not in str(value)
+        elif isinstance(value, Mapping):
+            for key, item in value.items():
+                walk(key)
+                walk(item)
+        elif isinstance(value, (tuple, list, set, frozenset)):
+            for item in value:
+                walk(item)
+        elif not isinstance(value, ModuleType) and hasattr(value, "__dict__"):
+            if (getattr(value, "__module__", "") or "").startswith(package) or isinstance(value, SimpleNamespace):
+                walk(vars(value))
+
+    walk(vars(provider))
+    for name, module in list(sys.modules.items()):
+        if name == package or name.startswith(package + "."):
+            for key, value in vars(module).items():
+                if key != "__builtins__":
+                    walk(value)
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+def test_setup_argument(install, cloud, monkeypatch, caplog, capsys, rollback):
+    from copy import deepcopy
+    from hermes_cli import config
+    from hermes_yaml import safe_load
+
+    home, provider, _, hosted = install(configured=False)
+    path = home / "config.yaml"
+    literal = "${CAIRN_SETUP_CANARY}"
+    canary = "synthetic-setup-value"
+    path.write_text('model: {api_key: "${CAIRN_SETUP_CANARY}"}\nmemory: {provider: previous}\n')
+    monkeypatch.setenv("CAIRN_SETUP_CANARY", canary)
+    argument = config.load_config()
+    assert argument["model"]["api_key"] == canary
+    original = deepcopy(argument)
+    activated = deepcopy(original)
+    activated["memory"]["provider"] = "cairn"
+    answers = iter(["hosted", cloud.endpoint])
+    monkeypatch.setattr("builtins.input", lambda *_: next(answers))
+    monkeypatch.setattr(hosted.getpass, "getpass", lambda *_: "synthetic-memory-token")
+    saves = []
+    save = config.save_config
+
+    def observe(data):
+        assert data is argument
+        save(data)
+        saves.append((deepcopy(data), path.read_text(), (home / "cairn.json").read_text()))
+
+    def display(message):
+        if rollback and message.startswith("Cairn activated."):
+            raise OSError
+        print(message)
+
+    monkeypatch.setattr(config, "save_config", observe)
+    monkeypatch.setattr(hosted, "print", display, raising=False)
+    caplog.set_level("DEBUG")
+    provider.post_setup(home, argument)
+    output = capsys.readouterr()
+    assert ("Cairn setup failed." if rollback else "Cairn activated.") in output.out
+    assert [data for data, _, _ in saves] == ([activated, original] if rollback else [activated])
+    assert argument == (original if rollback else activated)
+    for data, yaml, settings in saves:
+        assert canary not in yaml and canary not in settings
+        document = safe_load(yaml)
+        assert document["model"]["api_key"] == literal
+        assert document["memory"]["provider"] == data["memory"]["provider"]
+    assert path.read_text() == saves[-1][1]
+    target = home / "cairn.json"
+    if rollback:
+        assert not target.exists()
+    else:
+        assert canary not in target.read_text()
+    assert cloud.requests and canary not in repr(cloud.requests)
+    assert canary not in caplog.text + output.out + output.err
+    assert_no_canary(provider, canary)
+
+
 def test_seeded_activation(install):
     from hermes_cli.config import load_config, save_config, seed_config_file
 
@@ -291,9 +444,25 @@ def test_seeded_activation(install):
 def test_config_entry_point():
     root = Path(__file__).parents[1] / "cairn"
     modules = {"hermes_cli.config", "hermes_cli.config_effective", "agent.safe_worker_policy"}
-    allowed = {
-        ("privacy.py", "_Profile.config"): {"read_user_config_raw", "get_config_path", "DEFAULT_CONFIG"},
-        ("hosted.py", "post_setup"): {"get_env_value", "remove_env_value", "save_config", "save_env_value"},
+    readers = {
+        "load_config", "load_config_readonly", "read_raw_config", "read_raw_config_readonly",
+        "read_user_config_raw", "read_config_doc", "read_config_doc_readonly", "read_yaml_layers",
+        "load_gateway_config", "worker_config_snapshot", "_worker_config_snapshot", "current_secret_scope",
+        "get_secret", "_expand_env_vars", "get_env_value", "get_config_path",
+    }
+    imports = {
+        ("privacy.py", "_Profile.config"): {"hermes_cli.config.DEFAULT_CONFIG",
+                                            "hermes_cli.config_backend.read_config_doc"},
+        ("hosted.py", "post_setup"): {f"hermes_cli.config.{name}" for name in
+                                      ("get_env_value", "remove_env_value", "save_config", "save_env_value")},
+        ("hosted.py", ""): {"agent.secret_scope.get_secret"},
+        ("__init__.py", ""): {"agent.secret_scope.get_secret"},
+    }
+    uses = {
+        ("privacy.py", "_Profile.config"): {"read_config_doc"},
+        ("hosted.py", "post_setup"): {"get_env_value"},
+        ("hosted.py", "profile_token"): {"get_secret"},
+        ("__init__.py", "CairnMemoryProvider._request"): {"get_secret"},
     }
     violations = []
 
@@ -304,18 +473,18 @@ def test_config_entry_point():
             source = node.module if isinstance(node, ast.ImportFrom) else ""
             for alias in node.names:
                 name = f"{source}.{alias.name}" if source else alias.name
-                if name in modules or source in modules:
-                    if source != "hermes_cli.config" or alias.name not in allowed.get((file, scope), ()):
+                if name in modules or source in modules or alias.name.split(".")[-1] in readers:
+                    if name not in imports.get((file, scope), ()) or alias.asname:
                         violations.append((file, node.lineno, name))
             if source in {"hermes_cli", "agent"} and any(a.name == "*" for a in node.names):
                 violations.append((file, node.lineno, source))
         if isinstance(node, ast.Attribute):
             owner = ast.unparse(node.value)
-            if (f"{aliases.get(owner, owner)}.{node.attr}" in modules or node.attr in {
-                "read_user_config_raw", "get_config_path", "read_raw_config", "read_raw_config_readonly",
-                "load_config", "load_config_readonly", "worker_config_snapshot",
-            }):
+            if f"{aliases.get(owner, owner)}.{node.attr}" in modules or node.attr in readers:
                 violations.append((file, node.lineno, ast.unparse(node)))
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in readers:
+            if node.id not in uses.get((file, scope), ()):
+                violations.append((file, node.lineno, node.id))
         for child in ast.iter_child_nodes(node):
             scan(child, file, scope)
 
@@ -544,16 +713,21 @@ def audit(home):
             bad.add("expanded mapping")
         if phase == "managed" and set(layered.failed) != {"M11"}:
             bad.add("missing M11")
+        configs = set()
         for event, raw in events:
             if isinstance(raw, int) and event == "open":
                 continue
             path = Path(os.fsdecode(raw or ".")).absolute()
             if event == "open":
+                if path.name == "config.yaml":
+                    configs.add(path)
                 if path == managed or path.name in names or path.match("/proc/*/environ"):
                     bad.add(path.name)
             elif not path.is_relative_to(home) and path != service:
                 if phase in ("setup", "tool") or raw not in package_dirs:
                     bad.add(str(path))
+        if configs != ({home / "config.yaml"} if mappings else set()):
+            bad.add("unexpected config.yaml access")
         print(phase, len(events), sorted(bad), flush=True)
         if bad:
             violations.append(phase)

@@ -9,7 +9,7 @@ import sys
 
 import pytest
 from agent import secret_scope
-from hermes_cli import config, profiles
+from hermes_cli import config_backend, profiles
 from plugins.memory import load_memory_provider
 
 KEY = "agent:test:local:dm:1"
@@ -136,7 +136,7 @@ def test_discovery_refuses(local, monkeypatch):
     def broken(path):
         raise OSError
 
-    monkeypatch.setattr(config, "read_user_config_raw", broken)
+    monkeypatch.setattr(config_backend, "read_config_doc", broken)
     with pytest.raises(ValueError, match="cairn_agent_not_private"):
         provider.get_tool_schemas()
     assert calls == []

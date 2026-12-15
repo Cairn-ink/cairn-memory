@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from importlib import metadata
 from ipaddress import ip_address
+import inspect
 import json
 import os
 from pathlib import Path
@@ -296,15 +297,25 @@ class _Profile:
             return
         self.fail("M11", "managed config.yaml")
 
+    def fallback(self):
+        try:
+            from hermes_cli.config_read_errors import get_active_config_parse_failure
+
+            inspect.signature(get_active_config_parse_failure).bind()
+            if get_active_config_parse_failure() is None:
+                return
+        except (Exception, SystemExit):
+            pass
+        self.fail("M2", "config.yaml fallback")
+
     def config(self, home):
         from gateway.config import platform_value
-        from hermes_cli.config import DEFAULT_CONFIG, read_user_config_raw
+        from hermes_cli.config import DEFAULT_CONFIG
+        from hermes_cli.config_backend import read_config_doc
 
         path = home / "config.yaml"
-        _file(path)
-        data = read_user_config_raw(path)
-        if not isinstance(data, dict):
-            raise ValueError
+        root = read_config_doc(path) if _file(path) else None
+        data = {} if root is None else _mapping(root)
         self.inspect("M4", "plugins.enabled", self.enabled, data.get("plugins", {}))
         for key in data:
             if not isinstance(key, str) or not key.strip():
@@ -446,6 +457,8 @@ def check(home):
         result.fail("M1", "installation", str(error))
     except (Exception, SystemExit):
         result.fail("M1", "installation", "installation reader")
+    finally:
+        current.fallback()
     return result
 
 
