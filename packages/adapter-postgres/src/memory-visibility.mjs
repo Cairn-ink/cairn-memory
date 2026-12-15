@@ -1,4 +1,4 @@
-import { candidateMarks, decodeTextMarks, unicodeIdentity } from "./text-marks.mjs";
+import { decodeTextMarks, projectedTextMarks, unicodeIdentity } from "./text-marks.mjs";
 import {
   allDigests, compareUtf8, CoreError, factBlocksIncoming, PRIVACY_REDACTION_VERSIONS,
   validateSuppressionFact,
@@ -396,7 +396,7 @@ export async function rowFactCandidate({ memory, digests, sourceKind, createdAtU
   const candidate = { type: "memory", scope, memoryId: id, revision, embedding: embedding?.vector, sourceKind, createdAtUs };
   if (facts.some(({ fact }) => fact.kind === "text")) {
     const aliases = text !== undefined && (needsSha ?? needsTextMarks(facts));
-    const marks = aliases ? candidateMarks.get(memory) : undefined;
+    const marks = aliases ? projectedTextMarks(memory) : undefined;
     if (marks != null) await unicodeIdentity();
     const sha = aliases ? decodeTextMarks(marks, revision) ?? await textMarkFallback.allDigests(text) : undefined;
     candidate.digests = digestAliases({ textHash, digests: digests ?? [] }, sha);

@@ -39,8 +39,25 @@ export function setUnicodeIdentityForTest(override = computeUnicodeIdentity) {
 const pipelines = ["core", "hosted-v1", "engine-legacy"];
 
 // Keep candidate evidence private even when visibility.check spreads an entry into its result.
-/** @type {WeakMap<object, unknown>} */
-export const candidateMarks = new WeakMap();
+/** @typedef {{ id: string, revision: number, text: string | undefined }} MarkCandidate */
+/** @type {WeakMap<object, MarkCandidate & { marks: unknown }>} */
+const candidateMarks = new WeakMap();
+
+/** @param {MarkCandidate} memory @param {unknown} marks */
+export function attachTextMarks(memory, marks) {
+  if (marks == null) return;
+  const { id, revision, text } = memory;
+  candidateMarks.set(memory, { id, revision, text, marks });
+}
+
+/** @param {MarkCandidate} memory */
+export function projectedTextMarks(memory) {
+  // Recent and export callers can mutate or reuse the returned object.
+  const saved = candidateMarks.get(memory);
+  if (saved && saved.id === memory.id && saved.revision === memory.revision && saved.text === memory.text) {
+    return saved.marks;
+  }
+}
 
 /** @param {string} text @param {number} revision @param {TextDigest[]} [unkeyed] */
 export async function encodeTextMarks(text, revision, unkeyed) {
