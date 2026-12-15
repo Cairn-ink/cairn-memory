@@ -8,6 +8,7 @@ def pytest_addoption(parser):
 
 @pytest.fixture(autouse=True)
 def isolated_host(tmp_path, monkeypatch):
+    monkeypatch.delenv("HERMES_MANAGED_DIR", raising=False)
     from gateway import host_rendezvous
     from hermes_platform.resolver import known_dirs
 
