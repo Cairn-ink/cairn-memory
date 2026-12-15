@@ -11,8 +11,10 @@ const hook = registerHooks({
     if (specifier !== url) return loaded;
     const source = Buffer.from(loaded.source).toString();
     assert.ok(source.includes("return progress;"));
-    return { ...loaded, source: source.replace("return progress;", "observed = structuredClone(progress); return progress;") +
-      "\nexport let observed;" };
+    return { ...loaded, source: source
+      .replace("return { candidates, visible,", "scans.push({ after, limit, scanned }); return { candidates, visible,")
+      .replace("return progress;", "observed = structuredClone(progress); return progress;") +
+      "\nexport let observed; export const scans = [];" };
   },
 });
 const reader = await import(url);
@@ -61,7 +63,7 @@ async function fixture(t, mixed = false, { cards = ids, split = cards.length, on
       if (options.stopped()) break;
       visits.push(ref.id);
       time++;
-      onVisit?.(ref.id);
+      await onVisit?.(ref.id);
     }
     return inputs;
   }
@@ -70,7 +72,7 @@ async function fixture(t, mixed = false, { cards = ids, split = cards.length, on
   const step = () => read(tx => api.cardVectorsStoredForTarget(tx, set, { target, deadlineAtMs: time + perCall + 1 }));
   const write = work => store.uow.run(scope.owner, {}, work);
   const readSet = split < cards.length ? { ...set, namespaces: [null, "birds"], accessGenerations: [1, 1] } : set;
-  const search = (tx, options = {}) => api.cardVector(tx, readSet, [1, 2], target.model, ids.length, options);
+  const search = (tx, options = {}) => api.cardVector(tx, readSet, [1, 2], target.model, cards.length, options);
   return { read, write, step, search, visits, clear: api.clear };
 }
 
@@ -183,3 +185,58 @@ for (const offset of [1, 2]) {
     assert.deepEqual(stopped, { rows: [], coverage: { eligible: 0, embedded: 0, complete: false } });
   });
 }
+
+test("a shared page is discarded when a peer clears its checkpoint without moving the cursor", async t => {
+  const cards = Array.from({ length: 36 }, (_, i) => String(i + 10));
+  const controller = new AbortController();
+  const paused = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let time = 0, polls = 0, visitsAt18 = 0;
+  const { read, search } = await fixture(t, false, {
+    cards,
+    clock() {
+      if (polls && --polls === 0) time = 1;
+      return time;
+    },
+    onVisit(id) {
+      if (id === "17") polls = 3; // Expire at publication, after the eighth verdict.
+      if (id === "18" && ++visitsAt18 === 1) {
+        paused.resolve();
+        return release.promise;
+      }
+      if (id === "18") time = 2;
+      if (id === "42") controller.abort();
+    },
+  });
+
+  await read(async tx => {
+    const first = await search(tx, { deadlineAtMs: 1 });
+    assert.deepEqual(first.coverage, { eligible: 0, embedded: 0, complete: false });
+    assert.equal(reader.observed.after, "17");
+    assert.equal(reader.observed.partial.consumed, 8);
+
+    const a = search(tx, { signal: controller.signal });
+    await paused.promise;
+    assert.deepEqual(reader.scans.at(-1), { after: "17", limit: 24, scanned: 24 });
+    const b = await search(tx, { deadlineAtMs: 2 });
+    const stopped = { rows: [], coverage: { eligible: 8, embedded: 8, complete: false } };
+    assert.deepEqual(b, stopped);
+    const checkpoint = reader.observed;
+    assert.equal(checkpoint.after, "17");
+    assert.equal(checkpoint.partial.consumed, 0);
+    assert.deepEqual(checkpoint.vectors.map(row => row.ref.id), cards.slice(0, 8));
+
+    release.resolve();
+    const aborted = await a;
+    assert.ok(controller.signal.aborted);
+    assert.deepEqual(aborted, stopped);
+    assert.deepEqual(reader.observed, checkpoint);
+
+    const before = reader.scans.length;
+    const retry = await search(tx);
+    assert.deepEqual(reader.scans.slice(before), [{ after: "17", limit: 32, scanned: 28 }]);
+    assert.equal(reader.observed.phase, 1);
+    assert.deepEqual(retry.coverage, { eligible: 36, embedded: 36, complete: true });
+    assert.deepEqual(retry.rows.map(row => row.ref.id).sort(), cards);
+  });
+});

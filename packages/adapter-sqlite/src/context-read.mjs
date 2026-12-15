@@ -307,7 +307,7 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
         if (usable) page.push({ ref: { type: "card", scope, id, revision, bodyRevision }, updatedAtUs, ...usable });
       }
       // Concurrent callers in the same read transaction may share progress.
-      if (phase !== progress.phase || after !== progress.after) continue;
+      if (phase !== progress.phase || after !== progress.after || partial !== progress.partial) continue;
       const interrupted = stopped();
       if (options.signal?.aborted) return;
       if (interrupted) {
