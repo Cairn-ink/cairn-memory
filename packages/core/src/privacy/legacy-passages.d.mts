@@ -1,3 +1,4 @@
+import type { MaskedSpellingMemo } from "./mask-spelling-memo.mjs";
 import type { Scope } from "../ports/common.d.ts";
 import type { TextFact } from "../suppression-fact.mjs";
 import type { FingerprintKey } from "./fingerprint.mjs";
@@ -24,7 +25,7 @@ export interface MaskedPassageOptions {
   /** Applied only when every requested string belongs to the plan's input set. */
   plan?: MaskedAnchorPlan;
 }
-type MaskedShaRead = (texts: string | readonly string[]) => import("./withholds.mjs").MaskedReadOutcome;
+type MaskedShaRead = (texts: string | readonly string[], memo?: MaskedSpellingMemo) => import("./withholds.mjs").MaskedReadOutcome;
 export declare function prepareMaskedShaRead(scope: Scope, facts: readonly MaskedReadFact[],
   options?: MaskedPassageOptions): MaskedShaRead;
 /** Read-time SHA comparison of additional masked spellings for marked forget facts by default. */

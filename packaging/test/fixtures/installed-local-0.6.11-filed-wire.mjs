@@ -104,7 +104,8 @@ export async function seedFreshFiled(path) {
 }
 
 export function recordFiledWire(bin, path, directory, ids, { legacy = false } = {}) {
-  return withStdio(bin, ['--db', path, ...scopeArgs], directory, async (request, notify) => {
+  const args = ['--db', path, ...scopeArgs, ...(legacy ? [] : ['--context-read-linked-cards', 'off'])];
+  return withStdio(bin, args, directory, async (request, notify) => {
     assert.deepEqual(await request('initialize', golden.exchanges.initialize.params), golden.exchanges.initialize.response);
     notify('notifications/initialized');
     const tools = legacy ? legacyResponse('tools/list') : { result: { tools: golden.toolsList } };

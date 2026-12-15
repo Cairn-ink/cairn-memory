@@ -21,7 +21,7 @@ function fixture(capabilities = {}) {
     capabilities: { contextRead: true, documentCards: true, rawArchive: true, inspect: true, ...capabilities },
   });
   const { capture, contextRead, documentCards, harness, memories, raw, uow } = storage;
-  const service = createMemoryService({ profile: "keyless-local", storage, clock: assemblyClock(),
+  const service = createMemoryService({ profile: "keyless-local", config: { documentCards: { enabled: true, amendments: true } }, storage, clock: assemblyClock(),
     contextReadCounter: { count: fixtureCount }, contextReadFormat: formatAssembly });
   const write = fn => uow.run(scope.owner, { pauseLock: true }, fn);
   const read = fn => uow.run(scope.owner, { readOnly: true }, fn);

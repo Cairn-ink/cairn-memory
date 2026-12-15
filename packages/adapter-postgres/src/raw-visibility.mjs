@@ -29,6 +29,7 @@ import { signFilteredShingles } from "./raw-text-fingerprints.mjs";
 /** @typedef {(check: () => Promise<MaskedTextVerdict>) => void} RawMaskQueue */
 /** @typedef {{ queueMaskCheck?: RawMaskQueue }} RawVisibilityCheck */
 /** @typedef {Pick<RawReadOptions, "fingerprintKeys" | "hashSessionKey"> & {
+ *   requireDigestKeys?: boolean,
  *   throwOnKeyFailure?: boolean | "forget",
  *   scanFingerprints?: RawScanFingerprints,
  *   verifyGrams?: (keys: readonly FingerprintKey[]) => Promise<ReadonlySet<string> | undefined>,
@@ -69,7 +70,8 @@ export function createRawFactVerdict(scope, facts, options) {
  * @param {Pick<RawFactVerdictOptions, "hashSessionKey" | "fingerprintKeys">} options */
 export function createRetainedReceiptVerdict(scope, facts, { hashSessionKey, fingerprintKeys }) {
   const maskedRead = createMaskedRawRead(scope, facts);
-  const verdict = rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, maskedRead });
+  // A SHA miss cannot clear a receipt if another digest domain was never compared.
+  const verdict = rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, maskedRead, requireDigestKeys: true });
   return {
     hasMaskedFacts: maskedRead !== undefined,
     /** @param {Parameters<typeof verdict>[0]} segment */
@@ -78,7 +80,7 @@ export function createRetainedReceiptVerdict(scope, facts, { hashSessionKey, fin
 }
 
 /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {RawFactVerdictOptions} options */
-function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOnKeyFailure,
+function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOnKeyFailure, requireDigestKeys,
   scanFingerprints, verifyGrams, maskedRead, regroupCache }) {
   const { owner } = scope;
   const policy = { hashSessionKey };
@@ -198,6 +200,8 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
           // Exact matches take precedence, and a store with no shingle evidence keeps its digest policy.
           const exact = matchExact(prepared);
           if (exact === true) return "withheld";
+          if (requireDigestKeys && fact.text.digests.some(d => d.alg === "hmac" &&
+            !activeKeys.some(key => key.id === d.keyId))) return "unavailable";
           const key = rowShingles ? activeKeys.find(({ id }) => id === fact.text.keyId) : undefined;
           // A fact with only keyed digests cannot even reach a comparable exact verdict without its signer.
           if (rowShingles && !key && throwOnKeyFailure === "forget" && !positiveOnly && !recover) {

@@ -124,24 +124,49 @@ async function runPendingCards({
     return skipped;
   }
 
-  /** @param {readonly TopicCardPlacementGuard[]} guards @param {ErrorCode} code */
-  async function markFailed(guards, code) {
+  /** @param {readonly TopicCardPlacementGuard[]} guards @param {ErrorCode} code
+   * @param {{ error: unknown }} [itemFailure] */
+  async function markFailed(guards, code, itemFailure) {
     await uow.run(owner, {}, async (tx) => {
-      const cards = await readCards(tx, guards);
-      const ids = new Set(cards.map(({ id }) => id));
-      const current = guards.filter(({ cardId }) => ids.has(cardId));
-      const skipped = await transientCards(tx, cardRefs(current));
-      const eligible = current.filter(({ cardId }) => !skipped.has(cardId));
-      if (eligible.length) await placement.markCardsFailed(tx, scope, eligible.map(({ cardId }) => cardId), code, eligible);
+      if (itemFailure) itemFailure.error = undefined;
+      let step = 'items';
+      try {
+        const cards = await readCards(tx, guards);
+        step = 'prepare';
+        const ids = new Set(cards.map(({ id }) => id));
+        const current = guards.filter(({ cardId }) => ids.has(cardId));
+        const skipped = await transientCards(tx, cardRefs(current));
+        const eligible = current.filter(({ cardId }) => !skipped.has(cardId));
+        if (eligible.length) {
+          step = 'items';
+          await placement.markCardsFailed(tx, scope, eligible.map(({ cardId }) => cardId), code, eligible);
+        }
+      } catch (error) {
+        if (itemFailure && step === 'items') itemFailure.error = error;
+        throw error;
+      }
     });
   }
 
-  const batch = await uow.run(owner, { readOnly: true }, async (tx) => {
+  /** @type {PendingCard[]} */
+  let picked = [];
+  /** @type {Set<string> | undefined} */
+  let visibleIds;
+  const snapshotRead = { step: /** @type {'transaction' | 'pending' | 'catalog' | 'items'} */ ('transaction') };
+  /** @param {Tx} tx */
+  async function readBatch(tx) {
+    snapshotRead.step = 'pending';
     const pending = await placement.pendingCards(tx, scope, { limit: 5, includeTitleSources: true, includeOfferState: true });
+    snapshotRead.step = 'transaction';
     if (!pending.length) return null;
+    picked = pending;
+    visibleIds = undefined;
+    snapshotRead.step = 'catalog';
     const { indexRevision, catalogView } = await readClassificationCatalog(placement, tx, scope, catalogLimit);
+    snapshotRead.step = 'items';
     const cards = await readCards(tx, pending);
     const { visible, skipped } = await visibleSources(tx, pending, cards);
+    visibleIds = new Set(visible.keys());
     const shownL1 = new Set(catalogView.map.filter(({ moc }) => moc.level === 'L1').map(({ moc }) => moc.id));
     /** @type {Map<string, string[]>} */
     const topicsByMemory = new Map();
@@ -187,14 +212,68 @@ async function runPendingCards({
         ...(topicHints.length && { topicHints }) });
       guards.push(guard);
     }
+    snapshotRead.step = 'transaction';
     return { snapshot, catalogView: { ...catalogView, mapExhausted: allowNewTopics && catalogView.mapExhausted },
       hidden, allowNewTopics, sources,
       basedOn: { indexRevision, cards: guards } };
-  });
+  }
+
+  /** @param {unknown} error @param {'snapshot' | 'pre_model'} phase @param {boolean} perItem
+   * @returns {Promise<PlacePendingCardsResult>} */
+  async function failBeforeModel(error, phase, perItem) {
+    if (!isCoreError(error)) throw error;
+    const { code, kind, retryable } = error;
+    const failure = { status: /** @type {const} */ ('failed'), phase, error: { code, retryable } };
+    if (kind === 'retryable' || kind === 'paused' || code === 'revision_conflict' || code === 'commit_outcome_unknown') {
+      return failure;
+    }
+    if (perItem && (kind === 'internal' || kind === 'invalid_input')) {
+      const cards = picked.map(({ cardId, contentHash, offerState }) =>
+        ({ cardId, contentHash, ...(offerState !== undefined && { offerState }) }));
+      if (cards.length > 1) {
+        const ids = visibleIds;
+        if (ids) {
+          const confirmed = cards.filter(({ cardId }) => ids.has(cardId));
+          if (confirmed.length) return { ...failure, blame: 'batch', cards: confirmed };
+        } else {
+          try {
+            const masked = await uow.run(owner, { readOnly: true },
+              async tx => documentCards.hasMaskedCardFacts?.(tx, scope, cardRefs(picked)) ?? false);
+            if (masked === false) return { ...failure, blame: 'batch', cards };
+          } catch {
+            // Without a reliable mask check, withhold the whole pick.
+          }
+        }
+      }
+      if (cards.length === 1) {
+        try {
+          await uow.run(owner, {}, tx => placement.markCardsFailed(tx, scope, [cards[0].cardId], code, cards, { guardsOnly: true }));
+          return { ...failure, receipt: true };
+        } catch {
+          // A failed receipt write cannot replace the original error.
+        }
+      }
+    }
+    return { ...failure, blame: 'none' };
+  }
+
+  let batch;
+  try {
+    batch = await uow.run(owner, { readOnly: true }, readBatch);
+  } catch (error) {
+    return failBeforeModel(error, 'snapshot', snapshotRead.step === 'items');
+  }
   if (!batch) return { status: 'idle' };
 
   const { snapshot, catalogView, hidden, basedOn, allowNewTopics, sources } = batch;
-  if (hidden.length) await markFailed(hidden, 'source_excluded');
+  if (hidden.length) {
+    const itemFailure = { error: /** @type {unknown} */ (undefined) };
+    try {
+      await markFailed(hidden, 'source_excluded', itemFailure);
+    } catch (error) {
+      return failBeforeModel(error, 'pre_model', error === itemFailure.error);
+    }
+  }
   if (!snapshot.cards.length) return { status: 'idle' };
 
   /** @param {Tx} tx */

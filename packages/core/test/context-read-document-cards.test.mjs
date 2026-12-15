@@ -71,7 +71,7 @@ function fixture({ loader = true, sourceProjection, forgetDuringEvidence = false
       } }),
     },
   };
-  const service = createMemoryService({ profile: "keyless-local", storage, clock: { nowMs: () => 1, monotonicMs: () => 0,
+  const service = createMemoryService({ profile: "keyless-local", config: { documentCards: { enabled: true, amendments: true } }, storage, clock: { nowMs: () => 1, monotonicMs: () => 0,
     hmacHex() { throw new Error("unexpected host HMAC"); } },
   contextReadCounter: { count: text => Math.ceil(text.length / 8) }, contextReadFormat: JSON.stringify });
   return { service, checks: () => checks, missing() { visibility = null; },

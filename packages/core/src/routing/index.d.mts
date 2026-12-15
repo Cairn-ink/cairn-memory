@@ -172,3 +172,6 @@ export declare function documentCardMemoryLinks(
   memories: ReadonlyArray<{ id: string; revision: Revision; receipts: readonly Receipt[] }>,
 ): { id: string; revision: Revision }[];
 export { collectCardEmbeddingBacklog, usableCardEmbedding, validateCardEmbeddingTarget } from "./card-embedding.mjs";
+
+export declare function explicitSaveAlias(source: Pick<DocumentCardSourceMessage, "client" | "sessionId">):
+  "mcp" | "non-mcp" | undefined;
