@@ -3,15 +3,15 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { localClock } from "../../../packaging/core-local/local-provider.mjs";
 import tokenizer from "../../../packaging/core-local/vendor/tiktoken/tiktoken.cjs";
-import { openSqliteAdapter } from "../../adapter-sqlite/src/adapter.mjs";
-import { scratch } from "../../adapter-sqlite/test/storage-fixtures.mjs";
+import { openSqliteAdapter } from "../src/adapter.mjs";
+import { scratch } from "./storage-fixtures.mjs";
 import { callTool, compactBlockParts, formatBlock } from "../../../packaging/core-local/wire-tools.mjs";
 import { buildDocumentCard } from "../../core/src/routing/card.mjs";
 import { fetchForAssembly } from "../../core/src/service/context-read-assembly-evidence.mjs";
 import { responseBytes } from "../../core/src/service/context-read-evidence.mjs";
 import { findCandidatesMethod } from "../../core/src/service/context-read-find.mjs";
 import { readContextMethod } from "../../core/src/service/context-read.mjs";
-import { createMemoryAdapter } from "../src/index.mjs";
+import { createMemoryAdapter } from "../../adapter-memory/src/index.mjs";
 
 const scope = { owner: "owner", namespace: null };
 const readSet = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [0] };
