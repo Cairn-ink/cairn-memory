@@ -1,4 +1,4 @@
-import { withCardMemo } from "./read-memo.mjs";
+import { outsideCardMemo, withCardMemo } from "./read-memo.mjs";
 import { collectCardEmbeddingBacklog, documentCardVisible, usableCardEmbedding,
   validateCardEmbeddingTarget } from "@cairn-ink/core/routing";
 import { advanceCardGeneration, cardColumns, cardWhere, copyCardSource, decodeCard, decodeCardAmendment,
@@ -258,7 +258,7 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
       const build = visibility.inputReader(db, scope, originalOnly);
       const withholds = forVectors ? visibility.vectorPayloadReader(db, scope, originalOnly) : undefined;
       return Array.from({ length: refs.length }, (_, i) => {
-        if (stopped?.()) return null;
+        if (stopped && outsideCardMemo(stopped)) return null;
         try {
           const ref = refs[i];
           if (ref?.type !== "card" || ref.namespace !== scope.namespace || typeof ref.id !== "string" ||

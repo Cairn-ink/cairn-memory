@@ -4,7 +4,7 @@ import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:
 import { rankScores, scoreBM25, termFrequencies, tokenizeT1 } from "@cairn-ink/core";
 import { contextDeadline, contextEpochs } from "./context-read-state.mjs";
 import { receiptProjector } from "./inspect.mjs";
-import { decodeEntry, decodeJson } from "./memory-rows.mjs";
+import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS } from "./memory-rows.mjs";
 import { importTextBlocked, rawFactPolicy } from "./raw-facts.mjs";
 import { rawFenceReader } from "./raw-lineage.mjs";
 import { decodeRawRow, rawRowsNewestFirst, rawSegment, rawSessionKey, readRawRow } from "./raw-rows.mjs";
@@ -305,7 +305,7 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
       FROM cairn_receipts r INDEXED BY cairn_context_receipts_by_source
       LEFT JOIN cairn_inspect_receipts i USING (owner_id, namespace_key, memory_id, ordinal)
       WHERE r.owner_id = ? AND r.namespace_key = ? AND r.source_key = ? LIMIT CAST(? AS INTEGER)`);
-    const findMemory = visibilityStatement(db, "memory");
+    const findMemory = db.prepare(`SELECT ${MEMORY_COLUMNS} FROM cairn_memories WHERE ${LIVE_SCOPE} AND id = ?`);
     /** @type {Map<string, string>} */
     const sessionHashes = new Map();
     /** @type {SessionHasher} */

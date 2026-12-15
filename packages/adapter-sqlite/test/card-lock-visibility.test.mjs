@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
+import crypto from "node:crypto";
 import { copyFileSync } from "node:fs";
-import { registerHooks } from "node:module";
+import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { coreDigest } from "@cairn-ink/core";
@@ -29,12 +31,22 @@ const hook = registerHooks({
         delete globalThis.__cardLockProbe.work;`);
     }
     if (url.endsWith("/read-memo.mjs")) {
-      source = source.replace("cardMemo = enabled ?", "cardMemo = enabled && !globalThis.__cardLockProbe.fresh ?")
-        .replace("const digest = () => createHmac", `const digest = () => {
+      const anchors = [/\b(cardMemo|cardHashes) = enabled \?/u, "const digest = () => createHmac",
+        '.update(input).digest("hex");', "export function withCardMemo(enabled, read) {"];
+      for (const anchor of anchors) assert.ok(anchor instanceof RegExp ? anchor.test(source) : source.includes(anchor));
+      // depth counts enabled frames on the stack, so a probe can tell it ran inside one.
+      source = source.replace(anchors[0], "$1 = enabled && !globalThis.__cardLockProbe.fresh ?")
+        .replace(anchors[1], `const digest = () => {
           globalThis.__cardLockProbe.work?.hash.push(secret.toString("hex") + ":" + input);
           return createHmac`)
-        .replace('.update(input).digest("hex");', '.update(input).digest("hex"); };')
-        .replaceAll("JSON.parse(input)", "(globalThis.__cardLockProbe.work?.json.push(input), JSON.parse(input))");
+        .replace(anchors[2], '.update(input).digest("hex"); };')
+        .replace(anchors[3], `export function withCardMemo(enabled, read) {
+          const probe = globalThis.__cardLockProbe;
+          if (enabled) probe.depth = (probe.depth ?? 0) + 1;
+          try { return probedCardMemo(enabled, read); }
+          finally { if (enabled) probe.depth--; }
+        }
+        function probedCardMemo(enabled, read) {`);
     }
     return { ...loaded, source };
   },
@@ -115,7 +127,7 @@ function count(t) {
     return prepare.call(this, sql);
   });
   return async (run, slot = "work") => {
-    const work = probe[slot] = { sql: [], hash: [], json: [] };
+    const work = probe[slot] = { sql: [], hash: [] };
     try { await run(); }
     finally { delete probe.work; delete probe.first; }
     return work;
@@ -130,7 +142,7 @@ async function verdicts(adapter, tx, target, originalOnly, ids = ["active"]) {
   }));
 }
 
-test("same A/B/A verdicts and lexical postings with fresh statements, hashes and decodes", async t => {
+test("same A/B/A verdicts and lexical postings with fresh statements and hashes", async t => {
   const files = [scratch(), scratch()];
   t.after(() => files.forEach(file => file.remove()));
   await seed(files[0].path);
@@ -167,7 +179,7 @@ test("same A/B/A verdicts and lexical postings with fresh statements, hashes and
   assert.equal(cached.checks[2][0]?.visible, true);
   assert.deepEqual(cached.checks.slice(0, 2), cached.checks.slice(4));
   assert.equal(new Set(cached.work.sql).size, 6);
-  for (const key of ["sql", "hash", "json"]) {
+  for (const key of ["sql", "hash"]) {
     const actual = cached.work[key], reference = fresh.work[key];
     assert.deepEqual(new Set(actual), new Set(reference), key);
     assert.ok(actual.length > 0 && actual.length < reference.length, key + " work drops");
@@ -192,7 +204,6 @@ test("a writer sees new fences immediately and the next run prepares again", asy
     const repeated = await measure(() => check(tx));
     assert.equal(repeated.sql.length, 0);
     assert.deepEqual(repeated.hash, initial.hash);
-    assert.deepEqual(repeated.json, initial.json);
     assert.equal(await fenced(tx), false);
     assert.equal(await set(tx, "INSERT INTO cairn_raw_fences VALUES (?, ?, ?)"), 1);
     assert.equal(await fenced(tx), true, "a fence inserted in this transaction must be visible");
@@ -211,21 +222,170 @@ test("a writer sees new fences immediately and the next run prepares again", asy
   });
 });
 
-test("equal session input under two keys and deeply immutable JSON", () => {
+test("equal session input under two keys, and every JSON decode is a fresh object", () => {
   const first = sessionHasher("01".repeat(32)), second = sessionHasher("02".repeat(32));
   const expected = second(a, client, sessionId);
   withCardMemo(true, () => {
     first(a, client, sessionId);
     assert.equal(second(a, client, sessionId), expected, "the session hash must include key material");
   });
+  // Core keys WeakMaps by decoded objects, and erasure edits decoded messages.
   const body = '{"source":{"ids":["turn"]}}';
   withCardMemo(true, () => {
     const one = decodeJson(body), two = decodeJson(body);
-    assert.throws(() => one.source.ids.push("other"), TypeError, "first caller cannot mutate nested JSON");
-    assert.throws(() => { two.source.ids[0] = "changed"; }, TypeError, "second caller cannot mutate nested JSON");
+    assert.notEqual(one, two, "each consumer gets its own decoded object");
+    assert.notEqual(one.source, two.source, "nested decoded objects are not shared");
+    assert.equal(Object.isFrozen(one.source), false, "decoded objects stay mutable");
+    one.source.ids.push("other");
     assert.deepEqual(two.source.ids, ["turn"]);
   });
-  assert.equal(Object.isFrozen(decodeJson(body)), false);
+});
+
+test("code that runs from the stop callback never sees the check's memo", async t => {
+  const file = scratch();
+  t.after(file.remove);
+  await seed(file.path);
+  let tick;
+  const backend = await openStorage(file.path);
+  const adapter = createSqliteAdapter(backend, { now: () => 100, monotonicMs: () => (tick?.(), 0),
+    capabilities: { documentCards: true, contextRead: true } });
+  t.after(() => adapter.close());
+  const other = { owner: "other", namespace: null };
+  await adapter.uow.run(other.owner, { pauseLock: true }, tx => adapter.memories.insert(tx, other, memory("A note."), [], 1));
+  // A reader of another owner, entered synchronously from the clock.
+  let release, enter, readerTx;
+  const held = new Promise(resolve => { release = resolve; });
+  const ready = new Promise(resolve => { enter = resolve; });
+  const reader = adapter.uow.run(other.owner, { readOnly: true }, async tx => {
+    readerTx = tx;
+    enter(AsyncLocalStorage.snapshot());
+    await held;
+  });
+  const runHere = await ready;
+  let digests = 0, counting = false;
+  const createHmac = crypto.createHmac;
+  t.mock.method(crypto, "createHmac", function (...args) {
+    if (counting) digests++;
+    return createHmac.apply(this, args);
+  });
+  syncBuiltinESMExports();
+  t.after(syncBuiltinESMExports);
+  const pairs = [], hashes = [];
+  let inside = 0;
+  tick = () => {
+    if (counting) return;
+    if (probe.depth > 0) inside++;
+    const page = () => runHere(() => adapter.memories.exportPage(readerTx, other, { cursor: null, limit: 1 }));
+    pairs.push([page(), page()]);
+    counting = true;
+    digests = 0;
+    try {
+      adapter.hashSessionKey(other, client, "probe");
+      adapter.hashSessionKey(other, client, "probe");
+    } finally { counting = false; }
+    hashes.push(digests);
+  };
+  try {
+    await adapter.contextRead.prepareLexical({ owner: a.owner, namespaces: [null], accessGenerations: [1] },
+      { types: ["card"], intent: "current" }, {});
+  } finally { tick = undefined; release(); }
+  await reader;
+  assert.ok(inside > 0, "the clock must run inside a card check at least once");
+  for (const [first, second] of pairs) {
+    const [one, two] = await Promise.all([first, second]);
+    assert.notEqual(one.items[0].source, two.items[0].source, "the other reader decodes afresh");
+    assert.equal(Object.isFrozen(one.items[0].source), false);
+  }
+  assert.deepEqual(new Set(hashes), new Set([2]), "code outside the check hashes afresh and adds nothing to its memo");
+});
+
+test("an erase reached from inside a card check still blanks the pending capture", async t => {
+  const file = scratch();
+  t.after(file.remove);
+  await seed(file.path);
+  const { adapter } = await open(file.path);
+  t.after(() => adapter.close());
+  const pending = { scope: a, client, sessionId: "pending", eventId: "pending", payloadDigest: "b".repeat(64) };
+  await write(adapter, tx => adapter.capture.admit(tx, pending, messages));
+  let load, erase;
+  const stopped = () => {
+    load ??= adapter.capture.load(tx0, pending);
+    erase ??= adapter.raw.eraseSessions(tx0, a, [{ client, sessionId: pending.sessionId }]);
+    return false;
+  };
+  let tx0;
+  await write(adapter, async tx => {
+    tx0 = tx;
+    const inputs = await adapter.documentCards.visibilityInputs(tx, a, [{ type: "card", namespace: null, id: "active" }],
+      { originalOnly: true, stopped });
+    assert.equal(inputs.length, 1);
+    assert.ok(erase, "the erase must start inside the check");
+    await load;
+    await erase;
+  });
+  const after = await adapter.uow.run(a.owner, { readOnly: true }, tx => adapter.capture.load(tx, pending));
+  assert.deepEqual(after.messages.map(message => message.content), ["", ""], "erased content is blank after commit");
+});
+
+test("a writer fails where the parent prepared the live-memory lookup, and a retry succeeds", async t => {
+  const { LIVE_SCOPE, MEMORY_COLUMNS } = await import("../src/memory-rows.mjs");
+  const target = `SELECT ${MEMORY_COLUMNS} FROM cairn_memories WHERE ${LIVE_SCOPE} AND id = ?`;
+  const owner = "raw-owner", scope = { owner, namespace: null };
+  const readSet = { owner, namespaces: [null], accessGenerations: [1] };
+  const options = { capabilities: { contextRead: true, contextRawRead: true } };
+  const session = { client, sessionId: "thread" };
+  const turn = { id: "one", role: "user", content: "archive cobalt", occurredAtMs: 1 };
+  const attempt = (adapter, readOnly, work) => adapter.uow.run(owner, { readOnly }, work).then(value => ({ value }),
+    error => ({ code: error.code }));
+  const search = tx => adapter => adapter.contextRead.raw.search(tx, readSet, "cobalt", { limit: 24, lexicalOnly: true })
+    .then(found => found.turns.map(item => item.messageId));
+  const calls = adapter => [
+    tx => search(tx)(adapter),
+    tx => adapter.contextRead.raw.revalidate(tx, readSet, []),
+  ];
+  // A store whose memory table no longer matches the lookup.
+  const broken = scratch();
+  t.after(broken.remove);
+  {
+    const backend = await openStorage(broken.path);
+    const adapter = createSqliteAdapter(backend, options);
+    try {
+      await adapter.uow.run(owner, { pauseLock: true }, tx => adapter.raw.importArchive(tx, scope, session, [turn]));
+      await adapter.uow.run(owner, {}, tx => backend.port(tx, owner, { write: true },
+        db => db.exec("ALTER TABLE cairn_memories RENAME COLUMN legacy_hash TO old_hash")));
+    } finally { await adapter.close(); }
+  }
+  {
+    const adapter = createSqliteAdapter(await openStorage(broken.path), options);
+    try {
+      for (const call of calls(adapter)) {
+        const reader = await attempt(adapter, true, call), writer = await attempt(adapter, false, call);
+        assert.equal(reader.code, "internal_error");
+        assert.deepEqual(writer, reader, "a writer fails the same way as a reader");
+      }
+    } finally { await adapter.close(); }
+  }
+  // A busy prepare on a healthy store maps to storage_busy, then the retry succeeds.
+  const healthy = scratch();
+  t.after(healthy.remove);
+  const adapter = createSqliteAdapter(await openStorage(healthy.path), options);
+  t.after(() => adapter.close());
+  await adapter.uow.run(owner, { pauseLock: true }, tx => adapter.raw.importArchive(tx, scope, session, [turn]));
+  const prepare = DatabaseSync.prototype.prepare;
+  for (const [i, call] of calls(adapter).entries()) {
+    let failures = 0;
+    const mock = t.mock.method(DatabaseSync.prototype, "prepare", function (sql) {
+      if (sql === target && failures++ === 0) {
+        throw Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5, errstr: "database is locked" });
+      }
+      return prepare.call(this, sql);
+    });
+    try {
+      assert.deepEqual(await attempt(adapter, false, call), { code: "storage_busy" }, "busy prepare " + i);
+      assert.equal(failures, 1);
+    } finally { mock.mock.restore(); }
+    assert.deepEqual(await attempt(adapter, false, call), { value: i === 0 ? ["one"] : true }, "retry " + i);
+  }
 });
 
 test("writer scans can overlap, close early and never escape their port", async t => {

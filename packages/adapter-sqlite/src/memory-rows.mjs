@@ -2,7 +2,7 @@ import { insertMemoryRow, receiptWriter, visibilityStatement } from "./port-scop
 export { LIVE_SCOPE, MEMORY_COLUMNS } from "./port-scope.mjs";
 import { randomUUID } from "node:crypto";
 import { CoreError, receiptExcerpt } from "@cairn-ink/core";
-import { decodeCardJson, memoRead } from "./read-memo.mjs";
+import { memoRead } from "./read-memo.mjs";
 import { forgottenMemoryMarker, forgottenSharerReceiptDenial, receiptAddressDenial, receiptExcerptDenial, receiptIdentityDenial,
   receiptIdentityKey } from "./receipt-identity.mjs";
 import { invalidInput, ownerKey, scopeKey, writeTime } from "./storage-values.mjs";
@@ -21,7 +21,7 @@ import { invalidInput, ownerKey, scopeKey, writeTime } from "./storage-values.mj
 
 /** @param {import("node:sqlite").SQLOutputValue} value */
 export function decodeJson(value) {
-  return decodeCardJson(String(value));
+  return JSON.parse(String(value));
 }
 
 /** @param {Connection} db @param {string} owner */
