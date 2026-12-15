@@ -1995,3 +1995,18 @@ delivers lexical memories with `mode: "lexical"` and
 `degraded: "semantic_unavailable"`.
 `internal.coverage` follows the filled-horizon convention, so a capped scan
 that fills the horizon reports `complete`.
+
+## Addendum 57 — Memory reads may skip receipt delivery (2026-12-15)
+
+`MemoryServiceConfig.readReceipts` defaults to `true`. Setting it to `false`
+changes only `read`, which returns `receipts: []` and `sourceDates: null`.
+`find`, `recall`, `recent`, `exportMemories` and `sessionStart` keep their
+existing results. The optional `{ receipts: false }` hint tells `hydrate` that
+the caller discards receipts, so the adapter may skip reading and checking
+them. Adapters may ignore the hint because core discards or strips the
+receipts either way. Core passes the hint from `hydrateMemoryRows` and the
+`read` existence check, and from the delivery hydrate in `read` only when
+`readReceipts` is `false`. Forget card sources, capture documents, the
+relation judge and Context Read never pass the hint and keep their receipts.
+A receipt check can no longer fail a public read that discards receipts.
+Memory visibility checks are unchanged.
