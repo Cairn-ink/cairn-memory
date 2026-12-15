@@ -13,7 +13,7 @@ import { purgeDeletedDocumentSources } from "./document-cards.mjs";
 import { addKeyedDigest, validateFact } from "./privacy.mjs";
 import { deleteRawCorrections, readMemoryCorrectionHistory } from "./raw-corrections.mjs";
 import { invalidateRationaleSources } from "./rationale.mjs";
-import { denyForgottenSource, hasForgottenSource, hasRawReceiptDenial, receiptAddressKey } from "./receipt-read-safety.mjs";
+import { denyForgottenSource, hasForgottenSource, receiptAddressKey, sourceDenied } from "./receipt-read-safety.mjs";
 import { withinWindow } from "./retrieval-window.mjs";
 import { rankLexical, stateToken, validateToken } from "./retrieval.mjs";
 import { advanceInspectEpoch, advanceRawInspectEpoch, recordCardWrite } from "./unit-of-work.mjs";
@@ -579,8 +579,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
       namespaces.has(row.ref.namespace) && (!clients || clients.has(row.client)) &&
       withinWindow(selection.window, row.occurredAtMs) &&
       !state.rawFences.has(sessionSlot(row.ref.namespace, row)) &&
-      !(rawCorrections && hasRawReceiptDenial(state.receiptDenials, row.ref.namespace, row)) &&
-      !hasForgottenSource(state.forgottenSources, row.ref.namespace, row) &&
+      !sourceDenied(state, row.ref.namespace, row, rawCorrections) &&
       (!after || pageOrder(row, after) > 0));
     if (selection.page) eligible.sort(pageOrder);
     const rows = [];
@@ -621,7 +620,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     /** @type {Map<Namespace, RawEntry[]>} */
     const groups = new Map();
     for (const row of rows) {
-      if (hasRawReceiptDenial(state.receiptDenials, row.ref.namespace, row)) continue;
+      if (sourceDenied(state, row.ref.namespace, row, true)) continue;
       let group = groups.get(row.ref.namespace);
       if (!group) groups.set(row.ref.namespace, group = []);
       group.push(row);
@@ -652,7 +651,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
   /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source */
   async function findOriginalSource(state, scope, source) {
     const row = archivedSource(state, scope, source);
-    if (!row || row.ref.namespace !== scope.namespace || hasForgottenSource(state.forgottenSources, scope.namespace, row)) return;
+    if (!row || row.ref.namespace !== scope.namespace || sourceDenied(state, scope.namespace, row)) return;
     if (await sourceWithholding(state, scope, source) === false) return row;
   }
 
@@ -701,7 +700,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     for (const { target, source } of roots) {
       const row = await findVisibleSource(state, target, source, { maskedRead, queueMaskCheck, request });
       if (!row?.content || row.role !== role ||
-          (state.receiptDenials.size && state.receiptDenials.has(await receiptAddressKey(target.namespace, source))) ||
+          sourceDenied(state, target.namespace, source, true) ||
           cardRootWithheld?.(state, target, row)) return false;
     }
     return true;
@@ -727,6 +726,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
   /** @param {State} state @param {Scope} scope @param {import("./receipt-read-safety.mjs").StoredReceipt} receipt
    * @param {string} [admittedContent] @param {RawReadOptions} [options] */
   async function receiptSourcesVisible(state, scope, receipt, admittedContent, { maskedRead = true, queueMaskCheck, request } = {}) {
+    if (sourceDenied(state, scope.namespace, receipt, true)) return false;
     const { client, sessionId, messageId, role } = receipt;
     const roots = state.rawAnchors.get(client);
     const id = rawId(scope, receipt, messageId);

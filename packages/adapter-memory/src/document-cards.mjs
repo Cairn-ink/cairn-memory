@@ -1,6 +1,7 @@
 import { allDigests, coreDigest, CoreError, compareUtf8 } from "@cairn-ink/core";
 import { collectCardEmbeddingBacklog, createTextWithholding, DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardEmbeddingPayload, documentCardVisible,
   usableCardEmbedding, validateCardEmbeddingTarget } from "@cairn-ink/core/routing";
+import { cardSourceDenied, sourceDenied } from "./receipt-read-safety.mjs";
 import { hasReplacedCitation, memoryCorrectionEvidence } from "./privacy.mjs";
 import { createCardVisibility, hasMaskedCardFacts } from "./retrieval.mjs";
 import { dropCardMemberships, dropCardPlacement, retireCardTitles } from "./topics.mjs";
@@ -272,7 +273,7 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
    * @param {ReturnType<typeof cardVisible.forScope>} [check] */
   async function readStoredCard(tx, state, scope, entry, readAmendment, check) {
     const card = entry?.card;
-    if (!card || hasFutureCitation(state, scope.namespace, card.sourceMemories)) return null;
+    if (!card || cardSourceDenied(state, scope.namespace, card) || hasFutureCitation(state, scope.namespace, card.sourceMemories)) return null;
     if (hasReplacedCitation(state, card)) {
       if (check ? !await check(card) : !await cardVisible(tx, state, scope, card)) return null;
     } else {
@@ -290,9 +291,12 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
       if (disposition === "masked-only" || disposition === "unavailable") return null;
     }
     const record = readCard(entry);
-    if (record && readAmendment) {
+    if (record) {
       const amendments = [];
-      for (const amendment of record.amendments) if (await readAmendment(amendment)) amendments.push(amendment);
+      for (const amendment of record.amendments) {
+        if (sourceDenied(state, scope.namespace, amendment.sourceMessage)) continue;
+        if (!readAmendment || await readAmendment(amendment)) amendments.push(amendment);
+      }
       record.amendments = amendments;
     }
     return record;

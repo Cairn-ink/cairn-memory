@@ -10,7 +10,7 @@ import { cosineDistance } from "./cosine.mjs";
 import { decodePayload, decodeSortKey, encodePayload, newestFirst } from "./cursor.mjs";
 import { createFactMatcher } from "./fact-match.mjs";
 import { memoryCorrectionEvidence } from "./privacy.mjs";
-import { receiptAddressWithdrawn } from "./receipt-read-safety.mjs";
+import { cardSourceDenied, sourceDenied } from "./receipt-read-safety.mjs";
 import { matchesMemoryFilters, withinWindow } from "./retrieval-window.mjs";
 import { copyPublicRow } from "./unit-of-work.mjs";
 import { copyReadScope, copyRefs, readEmbedding, validateLimit } from "./validation.mjs";
@@ -162,6 +162,7 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
    * @returns {Promise<DocumentCardVisibilityInput | null>} */
   async function cardVisibilityInput(tx, state, scope, card, requireRaw = false, purgeFacts, sharedPolicy, linkedCardProof) {
     const definiteOnly = purgeFacts !== undefined;
+    if (!definiteOnly && cardSourceDenied(state, scope.namespace, card)) return null;
     const policy = sharedPolicy ?? matchFacts(purgeFacts ?? state.facts, scope, state.forgottenSources);
     const rows = state.rows.get(scope.namespace);
     const checkReceipt = definiteOnly ? undefined : forgottenReceiptCheck?.(state, scope);
@@ -517,7 +518,7 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
         const roles = new Set();
         let latestAtMs = null;
         for (const receipt of entry.receipts) {
-          if (receiptAddressWithdrawn(state, target.namespace, receipt)) continue;
+          if (sourceDenied(state, target.namespace, receipt)) continue;
           const key = entry.receiptKeys?.get(receipt);
           const visible = capabilities.inspect || capabilities.contextRead
             ? await receiptSafety.receiptReadSafety(state, target, receipt, key, policy)
@@ -663,7 +664,7 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
           const references = copyRefs(refs);
           const state = getState();
           return Array.from(visibleRefs(state, selection, references, intent !== "recall"), ({ ref, entry }) => {
-            const receipts = entry.receipts.filter(receipt => !receiptAddressWithdrawn(state, ref.namespace, receipt))
+            const receipts = entry.receipts.filter(receipt => !sourceDenied(state, ref.namespace, receipt))
               .map(({ client, sessionId, messageId, role, occurredAtMs }) => ({ client, sessionId, messageId, role, occurredAtMs }));
             return { ref, memory: copyPublicRow(entry.row), receipts, sourceDates: sourceDates(receipts) };
           });

@@ -182,8 +182,136 @@ function fixture(input, scope = input.scope) {
     insert, forget, suppress, card, service };
 }
 
+// The Postgres forget driver supplies the card store but omits the native Find port.
+// Resolve the adapter from the running test, including when conformance is a file: copy.
+/** @param {Fixture} input */
+async function sentenceStorage(input) {
+  const { storage, sessionHash } = input;
+  if (storage.name !== "postgres" || storage.documentCardCandidates) return storage;
+  const node = /** @type {{process?: {argv: string[]}}} */ (globalThis).process;
+  check(node?.argv[1], "Postgres driver path required");
+  const urlModule = "node:url";
+  const { pathToFileURL } = await import(urlModule);
+  const pg = await import(new URL("../src/index.mjs", pathToFileURL(node.argv[1])).href);
+  /** @param {string} client @param {string} sessionId */
+  const hashSessionKey = (client, sessionId) => sessionHash({ client, sessionId, messageId: address.messageId });
+  // Raw and the search reader must share a lineage secret for source visibility.
+  const options = { hashSessionKey, sessionKey: hashSessionKey, lineageSecret: crypto.randomUUID() };
+  const documentCards = pg.createPostgresDocumentCardStore(options);
+  const writes = { ...options, purgeCards: documentCards.purgeCards };
+  const { raw, sessionLineage } = pg.createPostgresRawPorts(writes);
+  return { ...storage, documentCards, sessionLineage,
+    raw: { ...raw, ...pg.createPostgresRawReads(options) },
+    rawCorrections: pg.createPostgresRawCorrectionStore(options),
+    memories: pg.createPostgresMemoryStore(writes), suppressions: pg.createPostgresSuppressionStore(options),
+    capabilities: { ...storage.capabilities, documentCardSearch: true },
+    documentCardCandidates: pg.createPostgresDocumentCardCandidates(options),
+  };
+}
+
+/** @param {string} client @param {string} cited @param {string} action @param {string} body
+ * @param {string} rows @param {boolean} corrections */
+function sentenceCase(client, cited, action, body, rows, corrections) {
+  const word = body === original ? "alder" : "cobalt";
+  const title = `Alias sentence ${client} to ${cited}, ${action}, show ${word}, ${rows}, ${corrections ? "corrected" : "plain"}`;
+  return /** @type {ForgetCase & { corrections: boolean }} */ ({
+    title, corrections,
+    async run(input) {
+      const { scope } = input;
+      const storage = await sentenceStorage(input);
+      check(!corrections || storage.capabilities.rawCorrections, "Driver must skip cases requiring Raw corrections");
+      const f = fixture({ ...input, storage });
+      const at = { ...address, client };
+      const citation = { ...address, client: cited };
+      const archived = rows === "citation only" ? citation : at;
+      if (corrections) {
+        const member = await f.seed(archived, "jasper");
+        await f.correct(member, "cobalt", "alder", member.first);
+        await f.visible(archived);
+      } else equal(await f.archive(archived, original), 1, "Archived explicit save");
+      if (rows === "both") equal(await f.archive(citation, body), 1, "Archived citation");
+      const retained = corrections && rows === "citation only" && await f.row(citation);
+      const id = "specimen";
+      const contentHash = "sha256:" + (await coreDigest(body)).value;
+      const put = await f.write(tx => storage.documentCards.put(tx, scope, {
+        id, scope, title: "Field notes", body, contentHash, date: null, origin: "manual",
+        sourceMessage: null, sourceMemories: [], stale: [],
+        sentences: [{ start: 0, end: body.length, source: citation }],
+      }));
+      equal(put.status, "inserted", "Stored sentence-only card");
+      const set = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [1] };
+      const ref = { type: /** @type {const} */ ("card"), id, scope, revision: 1, bodyRevision: 1 };
+      const evidence = storage.capabilities.contextRead;
+      const search = storage.capabilities.documentCardSearch;
+      /** @param {boolean} visible */
+      async function verify(visible) {
+        /** @type {Record<string, unknown>} */
+        const reads = { readCard: await f.service.readCard(scope, id) };
+        if (evidence) {
+          try {
+            reads.fetchEvidence = await f.service.fetchEvidence(set, { refs: [ref], intent: "current" });
+          } catch (error) {
+            if (!(error instanceof Error && "code" in error && error.code === "evidence_unavailable")) throw error;
+            reads.fetchEvidence = error.code;
+          }
+        }
+        if (search) reads.excerpt = (await f.service.find(scope, word, { kinds: ["card"], limit: 10 })).cards;
+        const failures = [];
+        for (const [name, result] of Object.entries(reads)) {
+          const json = JSON.stringify(result);
+          const count = json.split(word).length - 1;
+          if (visible ? !json.includes(body) : count !== 0) failures.push(name + "=" + count);
+        }
+        check(!failures.length, `${word} expected ${visible ? "visible body" : "0 occurrences"}, got ${failures.join(", ")}`);
+      }
+      // SQL readers require a physical citation even before withdrawal.
+      await verify(rows !== "receipt only" || storage.name === "memory");
+      if (action.startsWith("text ")) {
+        const text = action === "text jasper" ? intermediate : action === "text cobalt" ? corrected : original;
+        const purge = await f.suppress({ ...scope, kind: "text", origin: "forget", actionId: crypto.randomUUID(),
+          mode: "exact", text: { digests: [await coreDigest(text)] } });
+        const { rawDeleted, deletedSources } = await purge();
+        check(rawDeleted > 0 && (!deletedSources || deletedSources.some(row => row.client === client && row.sessionId === at.sessionId &&
+          row.messageId === at.messageId)), "Purged the turn by whole text");
+      } else if (action !== "live") {
+        const memory = await f.insert("New batteries arrived today.", [at]);
+        if (action === "erase") check(await f.write(tx => storage.memories.erase(tx, scope, memory)), "Erased directly");
+        else await f.forget(memory);
+      }
+      if (retained) equal(await f.row(citation), retained, "Alias withdrawal keeps the cited correction");
+      const independent = client === "desktop" && cited === "mobile";
+      await verify(action === "live" || independent);
+      if (action === "forget" || action === "erase") {
+        const listed = await f.service.listRawMessages(scope, page);
+        equal(listed.items.map(row => row.client), independent ? [cited] : [],
+          "Raw listing withholds the same addresses as the sentence read");
+      }
+    },
+  });
+}
+
+export const ALIAS_SENTENCE_CASES = [
+  ...[["mcp", "desktop"], ["desktop", "mcp"], ["mcp", "mobile"]].flatMap(([client, cited]) =>
+    [
+      sentenceCase(client, cited, "live", original, "both", false),
+      sentenceCase(client, cited, "text alder", original, "both", false),
+      ...["forget", "erase"].flatMap(action => [
+        sentenceCase(client, cited, action, original, "both", false),
+        ...["receipt only", "both", "citation only"].flatMap(rows =>
+          [original, corrected].map(body => sentenceCase(client, cited, action, body, rows, true))),
+      ]),
+      ...["jasper", "alder", "cobalt"].map(version =>
+        sentenceCase(client, cited, "text " + version, version === "cobalt" ? original : corrected, "both", true)),
+    ]),
+  ...["forget", "erase"].flatMap(action => [false, true].flatMap(corrections => [
+    sentenceCase("mcp", "mcp", action, corrections ? corrected : original, "exact", corrections),
+    sentenceCase("desktop", "mobile", action, corrections ? corrected : original, "both", corrections),
+  ])),
+];
+
 /** @type {ForgetCase[]} */
 export const RAW_CORRECTION_FORGET_CASES = [
+  ...ALIAS_SENTENCE_CASES,
   ...[
     ["mcp", "desktop"], ["desktop", "mcp"], ["mcp", "mcp"], ["desktop", "mobile"],
   ].flatMap(([client, survivor]) => (client === survivor ? [false] : [false, true]).flatMap(both =>
