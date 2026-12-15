@@ -8,6 +8,7 @@ import { migrationDbTest } from "./migration-database.mjs";
 const calls = ["findCandidates", "representation-v2-dated", "representation-v2", "memory-compact-v1", "context-compact-v2"];
 const stages = ["settings", "observeIndex", "first pool", "second pool", "admission", "restore", "snapshotState", "evidence", "final fence"];
 const isPool = sql => sql.includes("pgroonga_query_escape(");
+const isEvidence = sql => sql.includes("kind = 'rawSpan'") && sql.includes("SELECT message_id FROM core_memory_receipts");
 const isVisibility = sql => sql.includes("FROM memories WHERE user_id = $1") &&
   sql.includes("AND id = ANY($7::text[])");
 const isOwnerRevision = sql => sql.startsWith("SELECT index_revision::text FROM core_owner_state");
@@ -29,7 +30,7 @@ test("hosted search rejects native timeouts in every read phase", migrationDbTes
     const stage = isPool(sql) ? (++pools === 1 ? "first pool" : "second pool") :
       phase === "snapshotState" && isOwnerRevision(sql) ? "snapshotState" :
       phase === "final fence" && isVisibility(sql) ? "final fence" :
-      sql.includes("count(*)::text AS count") ? "evidence" :
+      isEvidence(sql) ? "evidence" :
       pools > 0 && isVisibility(sql) && !phase ? "admission" :
       isOwnerRevision(sql) && !phase ? "observeIndex" :
       sql.includes("FROM pg_settings") ? "settings" :
@@ -159,10 +160,10 @@ test("the shadow connection enforces its own statement budget when adapter timeo
       if (/statement_timeout = '\d+ms'/u.test(sql)) acknowledgements++;
       return { command: "SET", rows: [] };
     }
-    if (isPool(sql) || armed && sql.includes("count(*)::text AS count")) {
+    if (isPool(sql) || armed && isEvidence(sql)) {
       const { rows: [settings] } = await execute("SELECT current_setting('statement_timeout') AS statement, current_setting('lock_timeout') AS lock", []);
       assert.deepEqual(settings, { statement: "1650ms", lock: "250ms" });
-      if (armed && sql.includes("count(*)::text AS count")) {
+      if (armed && isEvidence(sql)) {
         try {
           return await execute("SELECT pg_sleep(3)", []);
         } catch (error) {

@@ -1,12 +1,35 @@
 # Changelog
 
-## Unreleased — read_memory_context attaches session cards by default
+## Unreleased
 
 - A read whose card step was stopped by its time limit now says that some cards may be missing.
-- **The installed local host attaches up to two session cards by default.** This applies when a current read asks for both Memory and cards without specifying a representation. A card can attach when its primary Raw source shares a session with a delivered Memory receipt.
-- On a shared machine, a pack with cards grew from roughly 2,900 to 4,100 tokens, and the median warm read went from roughly 240 ms to 420 ms. With some reader models, answers to questions that do not depend on earlier assistant replies can be slightly less accurate.
-- Add `--context-read-linked-cards off` to the local host's startup arguments to turn off card attachment. Use `--context-read-linked-cards on` to attach cards through the link table.
-- When session-card ranking returns a partial result, the read now reports partial coverage and includes any semantic timeout in its diagnostics.
+
+## 0.7.5 — 2026-12-13
+
+- **After you confirm the upgrade, you can now delete the card-embedding consent.** Run `npx @cairn-ink/memory setup --local --withdraw-card-embeddings` (it also works before you confirm). Cairn then no longer sends text from this store to OpenAI; a request it had already started sending may still finish. A save in progress at that moment may fail; send it again. If saves keep failing after you withdraw, restart your tools. While `OPENAI_API_KEY` is set, the next `setup --local` asks again, and even pressing Enter records consent for memory text. To stop completely, also remove `OPENAI_API_KEY` from your tools' environment and restart them.
+- **The new local engine now adds up to two related cards to a memory read by default.** This happens when your AI tool asks for current memories and cards together without choosing a reply format. A card can be added when its main source comes from the same conversation as a memory in the reply.
+- With these cards, replies are longer and reads take longer. On a shared test machine, a reply grew from about 2,900 to 4,100 tokens, and the typical read after warm-up went from about 240 ms to 420 ms. With some AI models, answers to questions that do not depend on the assistant's earlier replies can be slightly less accurate.
+- To stop adding these cards, add `"--context-read-linked-cards", "off"` yourself at the end of the `args` list of `cairn-local` (in `~/.claude.json` for Claude Code, or `~/.codex/config.toml` for Codex), then restart the tool. This works only on the new local engine. Cards can still appear in ordinary search results. With `"on"` instead of `"off"`, only cards linked directly to a memory in the reply are added.
+- Setup does not keep these two entries. Remove them before you run `setup --local` again or upgrade, and add them back afterwards. If they are still there, setup stops before replacing the entry, and your memories are not affected. Claude Code setup says "The Claude Code local entry changed. Check it before replacing it." and prints commands to remove and add the entry; Codex setup says "Codex settings changed while you answered. Setup stopped before writing." In either case, remove the two entries and run setup again.
+- When the ranking of related cards is incomplete, Cairn now tells your AI tool so, including when the search by meaning ran out of time.
+- Fixed: on the new local engine, after you forget or erase a memory that had been saved through a different Cairn connection in the same conversation (for example, an AI tool and the desktop app), its text no longer shows in a card you made yourself that cites it or in that card's evidence, and its saved copy no longer appears when your saved conversations are searched or listed. 0.7.4 is affected.
+- Fixed: on the new local engine, if you used Cairn 0.7.0 with an OpenAI key, an automatic update Cairn had added to one of your cards could still show after you forgot a memory it was based on. Cards no longer show these automatic updates. 0.7.4 is affected.
+- Saving or correcting a memory now also replaces email addresses and phone numbers in it with [REDACTED], as it already did for API keys, passwords and other secrets. Memories saved before this version are not changed. A memory longer than 600 characters that contains such a detail is not saved: shorten it or remove that part. When you forget something, other saved text that matches it after these details are replaced is hidden too.
+- Fixed: if your local memory was upgraded to the new engine and you then disconnected only one tool (for example with `uninstall --local --client claude`), `setup --local` now reconnects it. In 0.7.4 it said setup was complete without reconnecting that tool.
+- Capturing large conversations is faster on Node 22.
+- Fixed: on a slow or busy computer, a memory search could occasionally match words only, even with meaning search on. Nothing wrong was returned and nothing extra was sent.
+- Searching your saved conversations is faster after the first search, so on large stores memory reads include matching conversation text more often.
+- When the new local engine searches your saved conversation text, it now checks the newest messages first. Each search checks up to 4,096 messages and can stop sooner at its text or time limit. Older messages may be skipped, but memories and cards saved from them can still be found.
+- On Linux, `npx @cairn-ink/memory daemon stop --local` now stops the new engine's shared memory service cleanly while your tools are connected but idle. Let reads and saves finish first. An open tool can start the service again.
+- If a memory search fails because Cairn is still replacing its search index after a change, the error now tells your AI tool that it can try again. If that search has already run out of time, the error still says not to retry.
+- Codex in cloud mode: if you reopened an earlier conversation while capture was paused on the website, turns you typed during the pause could be sent after you resumed. Fixed. After you resume, the first turn in each open Codex session may not be captured.
+- Fixed: saving some very long text (for example, many lines that begin like a private key) could take a long time. Secrets in such text are still replaced with [REDACTED].
+- Known limits:
+  - Known limitation: when you save, a run of 9 or more digits on its own (for example a CI run ID or a Unix timestamp) can be taken for a phone number and saved as [REDACTED]. Git SHAs, UUIDs and hexadecimal IDs are not affected.
+  - Known limitation: in rare cases (the Claude CLI cannot run, or an earlier uninstall did not finish), setup can say it is complete without connecting any AI tool.
+  - Known limitation: with an OpenAI key, saving a memory needs a connection to OpenAI. If OpenAI cannot be reached, that save fails and you can retry. To save without OpenAI, remove the key.
+  - Known limitation: before an upgrade, setup keeps a copy of your local store. If you restore that copy, or any older copy of the store (for example from a system backup), memories you forgot after that copy was made are visible again, and anything saved after it is lost. Delete setup's copy once you no longer need to go back.
+  - Known limitation: if you forgot or erased a memory before 0.7.5, and the same memory had also been saved by a tool you connected to Cairn under its own custom name whose conversations are no longer in your store, its text can still show in your saved conversations and in cards that cite it. To hide it, save exactly the same text again as a new memory, then forget that new memory.
 
 ## 0.3.12 — 2026-12-12: a website resume no longer sends paused turns
 

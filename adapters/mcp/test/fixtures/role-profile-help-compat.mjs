@@ -45,6 +45,12 @@ export function removeReviewedRoleHelpAdditions(help) {
       'required together; a key alone never constructs an embedder. Hosted uses rrf-k10.';
     assert.equal(help.split(currentContext).length, 2, 'exact default context help appears once');
     help = help.replace(currentContext, legacyContext);
+    const currentTools = 'Default tools: find_memory_candidates, fetch_memory_candidate_evidence,\n' +
+      'read_memory_context, remember_memory, recall_memory, inspect_memory,\n' +
+      'correct_memory and forget_memory. --no-context-read removes the first three.';
+    const legacyTools = 'Tools: remember_memory, recall_memory, inspect_memory, correct_memory, forget_memory.';
+    assert.ok(help.split(currentTools).length <= 2, 'exact default tools help appears at most once');
+    help = help.replace(currentTools, legacyTools);
   }
   const lines = help.split('\n');
   let previous = 0;

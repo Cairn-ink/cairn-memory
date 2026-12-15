@@ -153,9 +153,12 @@ export interface TopicStore {
   applyRegroup?(tx: Tx, scope: Scope, indexRevision: Revision, proposal: BoundTopicRegroupProposal): Promise<TopicRegroupCounts>;
   /** Records the original failure code at each memory's current revision, even if the index has moved.
    * The batch leaves items pending without a receipt when its freshness check or apply detects a moved index.
-   * Supplied guards identify the same memories and skip any changed revision or observed offer state. */
+   * Supplied guards identify the same memories and skip any changed revision or observed offer state.
+   * A guard mismatch is a silent skip and the method resolves without writing for that memory.
+   * With guardsOnly, the store must not re-read a card's source evidence (its linked memories and their proofs).
+   * Checks on the memory's own current row still apply, including revision, offer state, liveness, and visibility. */
   markFailed(tx: Tx, scope: Scope, memoryIds: readonly string[], code: ErrorCode,
-    guards?: readonly TopicMemoryGuard[]): Promise<void>;
+    guards?: readonly TopicMemoryGuard[], options?: { guardsOnly?: boolean }): Promise<void>;
   /** Oldest unhidden, untombstoned cards in this exact scope with no outcome at their content hash.
    * All linked source memories must be current at their recorded revisions.
    * A stale card is not placed until it is re-routed.
@@ -183,11 +186,14 @@ export interface TopicStore {
     }>;
   /** Records the original code at each card's current hash using the same index-move and retry rules as markFailed.
    * Supplied guards identify the same cards and skip any changed hash or observed offer state.
+   * A guard mismatch is a silent skip and the method resolves without writing for that card.
    * When the receipt check excludes a source, source_excluded takes precedence for the excluded card.
    * Stores with mask-aware placement leave transiently hidden cards pending without recording a failure.
-   */
+   * With guardsOnly, the store must not re-read a card's source evidence (its linked memories and their proofs)
+   * except to check for a transient hide. If that check cannot complete, nothing is recorded for the card.
+   * Checks on the card's own current row still apply, including content hash, offer state, and liveness. */
   markCardsFailed(tx: Tx, scope: Scope, cardIds: readonly string[], code: ErrorCode,
-    guards?: readonly TopicCardPlacementGuard[]): Promise<void>;
+    guards?: readonly TopicCardPlacementGuard[], options?: { guardsOnly?: boolean }): Promise<void>;
   /** Returns memberships only while the card and its sources are visible at their recorded versions. */
   forCard(tx: Tx, scope: Scope, cardId: string): Promise<string[]>;
   /**

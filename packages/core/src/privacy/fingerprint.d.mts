@@ -65,7 +65,7 @@ export declare function unkeyedForgetDigests(raw: string, text: string, allows: 
 /** @internal Builds the current and historical fingerprints used by memory withholding. */
 export declare function fingerprintMemoryPassages(
   raw: string, text: string, key: FingerprintKey | null, sha256Hex?: (text: string) => Promise<string>,
-  digesters?: readonly RetainedDigester[], options?: { requireRetainedEvidence?: boolean },
+  digesters?: readonly RetainedDigester[], options?: { requireRetainedEvidence?: boolean; exactOnly?: boolean },
 ): Promise<PassageFingerprint[]>;
 /** @internal Builds the same keyless fingerprints using a synchronous SHA-256 implementation. */
 export declare function fingerprintUnkeyedMemoryPassages(

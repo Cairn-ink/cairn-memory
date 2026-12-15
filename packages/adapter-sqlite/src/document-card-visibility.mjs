@@ -251,7 +251,7 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
         if (!withholds) return false;
         const payload = documentCardEmbeddingPayload(card);
         if (withholds(payload)) return true;
-        if (masked) for (const text of payload) checks.push(() => masked(text));
+        if (masked) for (const text of payload) checks.push(token => masked(text, token));
         return false;
       }
       return cardCheck(originalOnly, true, payloadWithheld);

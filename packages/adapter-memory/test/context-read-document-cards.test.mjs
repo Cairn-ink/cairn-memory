@@ -87,7 +87,7 @@ test("default card packing keeps candidate rank and the item cap with Raw enable
     sentence: quote, quote, sourceMessage: source }));
   await write(tx => storage.memories.insert(tx, scope, { text: "Trail map", textHash: "sha256:" + "a".repeat(64),
     origin: "explicit", kind: "fact", confidence: 1, source: { kind: "import", client: null, sessionId: null }, embedding: null }, [], 1));
-  const service = createMemoryService({ profile: "keyless-local", storage, clock: assemblyClock(),
+  const service = createMemoryService({ profile: "keyless-local", config: { documentCards: { enabled: true, amendments: true } }, storage, clock: assemblyClock(),
     contextReadFormat: formatAssembly, contextReadCounter: { count: fixtureCount } });
   const result = await service.readContext({ owner: scope.owner, namespaces: [null], accessGenerations: [1] },
     { query: "trail", types: ["memory", "card"], intent: "current", budget: { maxItems: 1 } });
