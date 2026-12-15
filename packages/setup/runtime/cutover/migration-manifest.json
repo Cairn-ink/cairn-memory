@@ -562,6 +562,7 @@
     "packages/adapter-sqlite/src/context-lexical.mjs": [
       "node:crypto",
       "packages/adapter-sqlite/src/context-read-state.mjs",
+      "packages/adapter-sqlite/src/keep-best.mjs",
       "packages/adapter-sqlite/src/masked-read.mjs",
       "packages/adapter-sqlite/src/memory-rows.mjs",
       "packages/adapter-sqlite/src/placement-visibility.mjs",
@@ -600,6 +601,7 @@
     "packages/adapter-sqlite/src/errors.mjs": [
       "packages/core/src/index.mjs"
     ],
+    "packages/adapter-sqlite/src/keep-best.mjs": [],
     "packages/adapter-sqlite/src/legacy/backup.mjs": [
       "core/sqlite-journal-probe.mjs",
       "node:child_process",
@@ -1368,11 +1370,12 @@
     "integrations/client/raw/protocol.mjs": "b8bc52c7af71a945fc470188a51cd63b2904bea6898eec84b30805aefc98fb94",
     "integrations/client/source-time.mjs": "002acf215bd6b79b3e4ace3e9d181a89dbf8efc48093a6e980c8417df64b9401",
     "integrations/client/state-lock.mjs": "a7dbbf6c805fce74039a224f19e720d5740506c1fcd41129bea8ecb6a60c7c84",
-    "packages/adapter-sqlite/src/context-lexical.mjs": "f64fef8a187cf291bc922dc2598570e305da8575f472620e4659b8a171dc4692",
+    "packages/adapter-sqlite/src/context-lexical.mjs": "d2aa86ca36f30f12c4643f8bd8795f0e4321766fcea19fd454b27e61d6c953ce",
     "packages/adapter-sqlite/src/context-read-state.mjs": "a3365a621f544791442bd6d8b02b8bff3289aaf3a3a65b93d387a23be0c2027e",
     "packages/adapter-sqlite/src/document-card-rows.mjs": "f723f990a4fdac8af850c84e067559ef6ffa1f66eafc8e899c05924d634864ba",
     "packages/adapter-sqlite/src/document-cards.mjs": "954a6a398437bfb786c2659dd72aac077d4c3af23a54d047ff04021fbd06ec9b",
     "packages/adapter-sqlite/src/errors.mjs": "866315659aa59eeacf4d13cbfdacc4741d56a8fcdaca3d512e33638d11578dc9",
+    "packages/adapter-sqlite/src/keep-best.mjs": "7f85d3ddb13822c0d5b2af7daeea4139f824dd5bd4c51d826765e54598c24ca2",
     "packages/adapter-sqlite/src/legacy/backup.mjs": "2ab2118641d5193bbabfe5bf18e2fd5eda541c125e6650cbfe05f7d458c947b6",
     "packages/adapter-sqlite/src/legacy/inspect-evidence.mjs": "66afc757245475a39e3b091eec21a7ff09284532a88e1cca896a7e9a3f1fba7e",
     "packages/adapter-sqlite/src/legacy/inventory.mjs": "d040ddd316f6d139c248380cec533dd0f57266d1514d609cc0a5592455d66c87",
