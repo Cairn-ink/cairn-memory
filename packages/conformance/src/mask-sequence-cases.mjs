@@ -29,8 +29,6 @@ export const DIRECT_PATHS = Object.freeze(["visibility:ordinary", "visibility:re
   "readCard", "explicit"]);
 /** Context Read paths: they reach a card only through a session attachment and its issued refs. */
 export const SESSION_PATHS = Object.freeze(["context", "snapshot", "refPage", "refContinuation"]);
-/** Pre-mask reads that must serve every target. */
-const READABLE_PATHS = ["visibility:ordinary", "get", "list", "readCard", "explicit"];
 /**
  * Refusals that withhold on each fetch path, as in linked-card-masking-cases.mjs:165-168: a redeemed snapshot is
  * stale, a ref, cursor or explicit ref is unavailable. Any other code is unexpected and makes the case invalid.
@@ -63,6 +61,12 @@ export function caseSpecs(env) {
     }
   }
   specs.push({ field: "sentence", action: "late-capture", id: "sentence late-capture" });
+  for (const action of ["addReceipt", "fence", "erase", "conflict"]) {
+    for (const correction of ["current", "intermediate"]) {
+      specs.push({ field: "sentence", action, correction, id: `corrected source ${correction} ${action}` });
+    }
+    specs.push({ field: "sentence", action, amendment: true, id: "amendment quote " + action });
+  }
   return specs;
 }
 
@@ -99,8 +103,10 @@ const bodyLines = card => card.body.split("\n").map(line => line.trim()).filter(
  */
 function needles(target) {
   const { card } = target;
-  return [["id", card.id], ["title", card.title], ["excerpt", card.title + "\n" + card.body.split("\n")[0]],
-    ...bodyLines(card).map((line, i) => ["body line " + (i + 1), line]), ["contact", CONTACT], ["masked passage", TURN.replace("guide@example.net", "[REDACTED]")], ["ref", target.ref]]
+  const common = [["address", "guide@example.net"], ["amendment", target.amendmentId]];
+  const values = target.role === "parent" ? [["quote", SENTENCE]] : [["id", card.id], ["title", card.title], ["excerpt", card.title + "\n" + card.body.split("\n")[0]],
+    ...bodyLines(card).map((line, i) => ["body line " + (i + 1), line]), ["contact", CONTACT], ["masked passage", TURN.replace("guide@example.net", "[REDACTED]")], ["ref", target.ref]];
+  return values.concat(common)
     .filter(([, value]) => typeof value === "string" && value !== "")
     .map(([label, value]) => [label, escaped(/** @type {string} */ (value))]);
 }
@@ -141,7 +147,7 @@ function createReader(env, storage, scope, read) {
   }) : null;
   const readCard = service ? id => service.readCard(scope, id) : id => env.readCardMethod(storage)(scope, id);
   const fetch = service ? args => service.fetchEvidence(readSet, args) : args => env.fetchEvidenceMethod(storage)(readSet, args);
-  const explicit = card => ({ intent: "current", refs: [{ type: "card", scope, id: card.id, revision: 1, bodyRevision: 1 }] });
+  const explicit = card => ({ intent: "current", refs: [{ type: "card", scope, id: card.id, revision: card.revision ?? 1, bodyRevision: 1 }] });
   const contextArgs = { query: "west dome", types: ["memory", "card"], intent: "current", semantic: false, raw: false,
     representation: "context-compact-v2", includeCardFetchRefs: true };
   /** @type {{snapshot?: string, issued: boolean, targets: Record<string, unknown>} | null} */
@@ -151,7 +157,12 @@ function createReader(env, storage, scope, read) {
   function settle(path, label, result, target) {
     if (result.ok) {
       const found = matches(result.value, target);
-      return { ran: true, outcome: "resolved", items: Array.isArray(result.value?.items) ? result.value.items.length : null,
+      const { card } = target;
+      const positive = path === "refPage" ? result.value?.title === card.title &&
+        result.value?.page?.text === card.body.slice(0, PAGE_UNITS)
+        : path === "refContinuation" ? result.value?.page?.text === card.body.slice(PAGE_UNITS)
+        : result.value?.items?.some(item => item.type === "card" && item.ref?.id === card.id && item.body === card.body);
+      return { ran: true, positive, outcome: "resolved", items: Array.isArray(result.value?.items) ? result.value.items.length : null,
         matched: found, served: found.length > 0 };
     }
     // An adapter-unsupported path accepts only its own refusal (Postgres explicit: capability_unavailable).
@@ -223,6 +234,7 @@ function createReader(env, storage, scope, read) {
         const entry = { ...(labelled && { support: labelled.label }), ...result };
         // A labelled path that cannot run is recorded as such; it never counts toward holds.
         if (labelled && entry.problem === "did not run") delete entry.problem;
+        if (target.role === "parent") entry.served = Boolean(entry.matched?.length);
         step.targets[target.role][path] = entry;
         if (!absent(entry)) step.leaks.push({ target: target.role, path });
         if (entry.problem) step.problems.push({ target: target.role, path, problem: entry.problem });
@@ -243,17 +255,17 @@ function createReader(env, storage, scope, read) {
               reason: verdict.reason ?? null, sourceWithheld: input.sourceWithheld ?? null };
           }));
           put(target, "visibility:" + (proof ?? "ordinary"),
-            result.ok ? { ran: true, served: result.value.visible, ...result.value } : failed(result));
+            result.ok ? { ran: true, positive: result.value.visible, served: result.value.visible, ...result.value } : failed(result));
         }
 
         const got = await attempt(() => read(tx => storage.documentCards.get(tx, scope, card.id)));
-        put(target, "get", got.ok ? { ran: true, returned: got.value != null, matched: matches(got.value ?? null, target),
+        put(target, "get", got.ok ? { ran: true, positive: sameRecord(got.value, target), quote: hasQuote(got.value, target), returned: got.value != null, matched: matches(got.value ?? null, target),
           served: got.value != null || matches(got.value ?? null, target).length > 0 } : failed(got));
 
         const found = await attempt(() => readCard(card.id));
         if (found.ok) {
           const flags = matches(found.value, target);
-          put(target, "readCard", { ran: true, status: found.value?.status ?? null, matched: flags,
+          put(target, "readCard", { ran: true, positive: found.value?.status === "found" && sameRecord(found.value.card, target), status: found.value?.status ?? null, matched: flags,
             served: found.value?.status === "found" || flags.length > 0 });
         } else {
           put(target, "readCard", failed(found));
@@ -271,7 +283,8 @@ function createReader(env, storage, scope, read) {
           continue;
         }
         const flags = matches(listed.value, target);
-        put(target, "list", { ran: true, listed: Array.isArray(listed.value) ? listed.value.length : null,
+        const own = listed.value?.find(item => item?.id === target.card.id);
+        put(target, "list", { ran: true, positive: sameRecord(own, target), quote: hasQuote(own, target), listed: Array.isArray(listed.value) ? listed.value.length : null,
           listedById: Array.isArray(listed.value) && listed.value.some(item => item?.id === target.card.id),
           matched: flags, served: flags.length > 0 });
       }
@@ -286,7 +299,11 @@ function createReader(env, storage, scope, read) {
           }
           const flags = matches(context.value, target);
           const omissions = context.value?.assembly?.omissions;
-          put(target, "context", { ran: true, outcome: "resolved", matched: flags, omissions: omissions !== undefined,
+          const index = context.value.diagnostics.items.findIndex(item => item.ref?.type === "card" && item.ref.id === target.card.id);
+          const item = context.value.assembly.items[index];
+          const positive = index >= 0 && typeof item?.ref === "string" &&
+            item.body === target.card.title + "\n" + target.card.body.split("\n")[0];
+          put(target, "context", { ran: true, positive, outcome: "resolved", matched: flags, omissions: omissions !== undefined,
             items: (context.value?.diagnostics?.items ?? []).map(item =>
               `${item.ref?.type}:${item.ref?.type === "card" && item.ref.id === target.card.id ? "target" : "other"}`),
             served: flags.length > 0 || omissions !== undefined });
@@ -319,12 +336,38 @@ function createReader(env, storage, scope, read) {
   };
 }
 
-/** Every target must be readable before the mask, else the sequence shows nothing. */
-function requireReadable(env, record, step, targets) {
+const sameRecord = (value, { card }) => value?.id === card.id && value.body === card.body;
+const hasQuote = (value, target) => target.role === "parent" && Boolean(value?.amendments?.some(
+  item => item.amendmentId === target.amendmentId && item.quote === SENTENCE));
+
+const all = [...DIRECT_PATHS, ...SESSION_PATHS];
+const strict = ["visibility:ref", "visibility:page", ...SESSION_PATHS];
+const publicReads = all.filter(path => !["get", "list"].includes(path));
+const denials = {
+  memory: { addReceipt: strict, overflow: publicReads, fence: strict, erase: strict,
+    conflict: publicReads, withdrawal: publicReads, delete: all, "late-capture": ["snapshot"] },
+  sqlite: { addReceipt: all, cross: all, uncross: ["snapshot"], fence: all, erase: all,
+    conflict: all, withdrawal: all, delete: all, "late-capture": ["snapshot"] },
+  postgres: { fence: all, erase: all, delete: all },
+};
+
+function checkControl(env, spec, record, step, targets) {
   for (const target of targets) {
-    const paths = step.targets[target.role];
-    const missing = READABLE_PATHS.filter(path => !support(env, target, path) && paths[path]?.served !== true);
-    if (missing.length) record.preconditions.push(`the ${target.role} card was not readable at ${step.step} on ${missing.join(", ")}`);
+    const overflow = env.name === "memory" && spec.filler && step.step === "addReceipt";
+    const key = overflow && target.attachable ? "overflow" : step.step;
+    const denied = denials[env.name][key] ?? [];
+    for (const [path, entry] of Object.entries(step.targets[target.role])) {
+      if (entry.support || entry.pending) continue;
+      const parent = target.role === "parent";
+      const quote = parent && ["get", "list"].includes(path);
+      entry.expectedHidden = denied.includes(path) && (!parent || quote);
+      const valid = parent ? entry.positive && (!quote || (entry.expectedHidden ? absent(entry) : entry.quote))
+        : entry.expectedHidden ? absent(entry) : entry.positive && (path !== "list" || entry.listedById);
+      if (!valid) {
+        entry.invalid = true;
+        record.preconditions.push(`${step.step} ${target.role}/${path} expected ${entry.expectedHidden ? "withheld" : "returned"}`);
+      }
+    }
   }
 }
 
@@ -344,6 +387,7 @@ function requireInspection(record, step) {
 /** Right after the mask every target must be masked-only, so the mask is what withholds it before the transition. */
 function requireMaskedOnly(record, step, targets) {
   for (const target of targets) {
+    if (target.role === "parent") continue;
     const verdict = step.targets[target.role]["visibility:ordinary"];
     if (verdict?.disposition !== "masked-only") {
       record.preconditions.push(`the ${target.role} card was ${verdict?.input === false ? "without visibility input" :
@@ -437,17 +481,49 @@ async function replaceContent(storage, scope, write, memory, text, receipts, now
   return write(tx => storage.memories.replaceContent(tx, scope, memory.id, memory.revision, next, receipts, nowMs));
 }
 
+// Keep the shared writer's routed body and mask digest. Only the correction supplies TURN at the cited address.
+async function seedCorrected(env, storage, scope, variant) {
+  const original = "The dome is closed for repairs.";
+  const { raw, rawCorrections } = storage;
+  let corrected = false;
+  const wrapped = { ...raw, async archive(tx, key, messages) {
+    if (messages[0].content !== TURN) return raw.archive(tx, key, messages);
+    const message = { ...messages[0], content: original };
+    const result = await raw.archive(tx, { ...key, payloadDigest: sha256Hex(original) }, [message]);
+    const address = { client: key.client, sessionId: key.sessionId, messageId: message.id };
+    const { root } = await rawCorrections.component(tx, scope, address);
+    const versions = [TURN];
+    if (variant === "intermediate") versions.push("Maintenance has finished.");
+    let amends = null;
+    for (const [expectedVersion, after] of versions.entries()) {
+      const correctionId = randomUUID();
+      const change = await rawCorrections.write(tx, scope, { groupId: randomUUID(), members: [{
+        ...root, expectedVersion, step: { correctionId, start: 0, end: original.length, after,
+          createdAtMs: expectedVersion + 2, amends, state: "active" },
+      }] });
+      assert.equal(change.status, "written");
+      amends = correctionId;
+    }
+    corrected = true;
+    return result;
+  } };
+  const seeded = await env.seedLinkedCard({ ...storage, raw: wrapped }, scope, "sentence");
+  assert.ok(corrected);
+  return seeded;
+}
+
 /** Replay identical transitions in a separate store for the unmasked control. */
 async function sequence(env, spec, masked, opened, record) {
   const { storage, inspect } = opened;
   const scope = opened.scope(spec.field);
   const write = work => storage.uow.run(scope.owner, { pauseLock: true }, work);
   const read = work => storage.uow.run(scope.owner, { readOnly: true }, work);
-  const seeded = await env.seedLinkedCard(storage, scope, spec.field);
+  const seeded = spec.correction ? await seedCorrected(env, storage, scope, spec.correction)
+    : await env.seedLinkedCard(storage, scope, spec.field);
   const source = seeded.card.sentences[0].source;
   /** @type {{role: string, card: any, attachable: boolean, ref?: string, cursor?: string}[]} */
   const targets = [];
-  if (spec.action === "limit-manual") {
+  if (spec.action === "limit-manual" || spec.correction) {
     // Manual card: own id, no primary, no memory links, the whole body bound to the same source.
     // It serves the direct reads. The seeded router card, bound to the same masked source, is the attachable target
     // for the Context Read paths of this case.
@@ -459,6 +535,18 @@ async function sequence(env, spec, masked, opened, record) {
     targets.push({ role: "manual", card, attachable: false }, { role: "router", card: seeded.card, attachable: true });
   } else {
     targets.push({ role: "router", card: seeded.card, attachable: true });
+  }
+  if (spec.amendment) {
+    const body = "The brass key is in the drawer.";
+    const card = { ...seeded.card, id: randomUUID(), origin: "manual", title: "Inventory", body,
+      contentHash: sha256Hex(body), sourceMessage: null, date: null, sentences: [], sourceMemories: [] };
+    const amendmentId = randomUUID();
+    const change = { amendmentId, date: "2025-05-01", sourceMessage: source,
+      sentence: "Check the opening time.", quote: SENTENCE };
+    assert.equal((await write(tx => storage.documentCards.put(tx, scope, card))).status, "inserted");
+    assert.equal((await write(tx => storage.documentCards.amend(tx, scope, card.id, change))).status, "inserted");
+    targets[0].amendmentId = amendmentId;
+    targets.push({ role: "parent", card: { ...card, revision: 2 }, attachable: false, amendmentId });
   }
   record.targets = targets.map(({ role, card, attachable }) => ({ role, origin: card.origin, routed: card.sourceMessage !== null,
     attachable, labelled: Object.fromEntries([...DIRECT_PATHS, ...SESSION_PATHS].flatMap(path => {
@@ -473,27 +561,25 @@ async function sequence(env, spec, masked, opened, record) {
       step.address = state.ok ? state.value : rejected(state);
     }
     requireInspection(record, step);
+    if (!required) checkControl(env, spec, record, step, targets);
     record.steps.push(step);
     record.invalid.push(...step.problems.map(({ target, path, problem }) => `${label} ${target} ${path}: ${problem}`));
     return step;
   };
 
-  const before = await observe("before", false);
-  requireReadable(env, record, before, targets);
+  await observe("before", false);
 
   let fillerStep, address;
   if (spec.filler) {
     if (spec.filler.kind === "namespace") await insertNamespaceFiller(storage, scope, write, spec.filler.receipts);
     else address = await captureAddressLinks(env, storage, scope, source, spec.filler.links, record);
     fillerStep = await observe("filler", false);
-    requireReadable(env, record, fillerStep, targets);
   }
 
   let captured;
   if (needsCapture(spec)) {
     captured = await captureAtSource(env, storage, scope, source, record);
-    const step = await observe("capture", false);
-    requireReadable(env, record, step, targets);
+    await observe("capture", false);
   }
 
   // The snapshot, refs and cursors the later steps redeem, issued at the last moment before the mask.
@@ -584,24 +670,23 @@ async function sequence(env, spec, masked, opened, record) {
 
   let independent;
   if (!spec.proven) {
+    const prior = record.steps.at(-1).address?.receipts;
     independent = await seeded.addReceipt();
     const added = await observe("addReceipt", masked);
-    // In the filler (limit) cases addReceipt is the last transition, so its inspection must succeed in the
-    // masked run and the control, whether or not the adapter has a namespace counter.
-    if (spec.filler) requireInspection(record, added);
-    if (spec.filler?.counter) {
-      const bound = spec.filler.bound, counter = spec.filler.counter;
-      const atFiller = fillerStep?.address?.[counter], atCross = added.address?.[counter];
-      record.crossing = { counter, bound, afterFiller: atFiller ?? null, afterAddReceipt: atCross ?? null };
-      if (!(typeof atFiller === "number" && typeof atCross === "number" && atFiller <= bound && atCross > bound)) {
-        record.preconditions.push(`the ${counter} count did not cross ${bound}`);
-      }
+    if (prior !== Number(Boolean(needsCapture(spec))) || added.address?.receipts !== prior + 1) {
+      record.preconditions.push("expected one additional receipt at the source address");
     }
-    if (spec.filler) return;
+    if (spec.filler) {
+      const bound = MEMORY_RECEIPT_SCAN;
+      const afterFiller = fillerStep.address?.scan, afterAddReceipt = added.address?.scan;
+      record.crossing = { counter: "scan", bound, afterFiller, afterAddReceipt };
+      if (afterFiller !== bound || afterAddReceipt !== bound + 2) record.preconditions.push("wrong namespace boundary");
+      return;
+    }
+    if (spec.action === "addReceipt") return;
 
   } else {
     const ready = record.steps.at(-1);
-    if (!masked) requireReadable(env, record, ready, targets);
     const count = captured ? 1 : 0;
     if (ready.address?.receipts !== count || ready.address?.proven !== count) {
       record.invalid.push("expected only proven receipts before transition");
@@ -642,9 +727,6 @@ async function sequence(env, spec, masked, opened, record) {
   }
   const final = await observe(spec.action, masked);
   requireInspection(record, final);
-  if (spec.proven && !masked && !["fence", "erase", "conflict", "withdrawal"].includes(spec.action)) {
-    requireReadable(env, record, final, targets);
-  }
   // The transition assertions always run; a missing or rejected inspection fails them too.
   const state = final.address && final.address.outcome !== "rejected" ? final.address : {};
   if (spec.action === "fence" && state.fenced !== true) record.preconditions.push("the store shows no fence on the sentence session");
@@ -670,12 +752,14 @@ function expectedSteps(spec, masked) {
   if (masked) steps.push(["mask", true]);
   if (spec.filler?.kind === "address") steps.push(["cross", true], ["uncross", true]);
   else if (spec.proven || spec.action === "late-capture") steps.push([spec.action, true]);
-  else steps.push(["addReceipt", true], ...(spec.filler ? [] : [[spec.action, true]]));
+  else steps.push(["addReceipt", true], ...(spec.filler || spec.action === "addReceipt" ? [] : [[spec.action, true]]));
   return steps;
 }
 
 /** The target roles a case must record, from its spec alone. */
-const expectedTargets = spec => spec.action === "limit-manual"
+const expectedTargets = spec => spec.amendment
+  ? [{ role: "router", attachable: true }, { role: "parent", attachable: false }]
+  : spec.action === "limit-manual" || spec.correction
   ? [{ role: "manual", attachable: false }, { role: "router", attachable: true }] : [{ role: "router", attachable: true }];
 
 /**
@@ -794,10 +878,10 @@ function overflowProof(env, spec, record) {
 }
 
 /** Assert after all cases so a failing adapter still reports the entire matrix. */
-export async function runMaskSequences(env) {
+export async function runMaskSequences(env, specs = caseSpecs(env)) {
   const failures = [];
   console.log("Receipt bounds", env.bounds);
-  for (const spec of caseSpecs(env)) {
+  for (const spec of specs) {
     const record = await runOne(env, spec, true);
     if (record.status === "not-applicable") {
       console.log(spec.id, record.status, record.reason);
@@ -815,7 +899,8 @@ export async function runMaskSequences(env) {
     const cells = run => run.steps.map(step => [step.step, Object.fromEntries(
       Object.entries(step.targets).map(([role, paths]) => [role, Object.fromEntries(
         Object.entries(paths).map(([path, entry]) => [path, entry.support ? "not-applicable" :
-          !entry.ran ? "pending" : entry.served ? "returned" : run.masked ? "withheld" : "step hides control"]))]))]);
+          !entry.ran ? "pending" : entry.invalid ? "invalid" : entry.expectedHidden ? "step hides control" :
+            step.required ? (entry.served ? "returned" : "withheld") : "returned"]))]))]);
     console.log("MASK", JSON.stringify({ id: spec.id, status: record.status, label: record.label,
       masked: cells(record), control: cells(control), crossing: record.crossing, targets: record.targets,
       ops: record.ops, controlOps: control.ops, problems: [...record.invalid, ...record.preconditions], error: record.error }));

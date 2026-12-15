@@ -23,6 +23,7 @@ const ADDRESS_BOUND = 1000;
 const env = {
   seedLinkedCard,
   name: "sqlite",
+  notApplicable: spec => spec.correction && "No rawCorrections port (src/adapter.mjs:56-61,118-145)",
   provenVariants: true,
   assembly,
   context: true,
@@ -95,6 +96,8 @@ const env = {
           }
           return {
             raw: content === undefined ? "absent" : content === expected ? "original" : content === "" ? "blank" : "other",
+            scan: db.prepare(`SELECT (SELECT count(*) FROM cairn_memories WHERE owner_id=? AND namespace_key=?) +
+              (SELECT count(*) FROM cairn_receipts WHERE owner_id=? AND namespace_key=?) AS n`).get(...keys, ...keys).n,
             fenced: fence !== undefined, markers, receipts: rows.length, proven, cardState: card ? String(card.state) : "absent",
           };
         }));

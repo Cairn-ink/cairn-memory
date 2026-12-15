@@ -31,6 +31,7 @@ test("masked cards stay withheld through later state changes (Postgres)",
       uow: pg.createPostgresUnitOfWork(source),
       documentCards,
       raw: { ...raw, ...pg.createPostgresRawReads(options) },
+      rawCorrections: pg.createPostgresRawCorrectionStore(options),
       sessionLineage,
       pause: pg.createPostgresPauseStore(),
       ...pg.createPostgresMemoryReads(options),
@@ -48,7 +49,7 @@ test("masked cards stay withheld through later state changes (Postgres)",
       },
       // Router card ids use the store's default canonical session key (src/document-card-visibility.mjs:185).
       hashSessionKey: (_scope, client, sessionId) => JSON.stringify([client, sessionId]),
-      capabilities: capabilities({ documentCards: true, rawArchive: true, sessionLineage: true, embeddingRequiredOnInsert: true }),
+      capabilities: capabilities({ documentCards: true, rawArchive: true, rawCorrections: true, sessionLineage: true, embeddingRequiredOnInsert: true }),
     };
     let owners = 0;
     const env = {
@@ -62,12 +63,12 @@ test("masked cards stay withheld through later state changes (Postgres)",
           "(src/document-card-visibility.mjs:372-380); active receipts are not enumerated, so the memory adapter's counts are used",
       },
       // No card Context Read: the store refuses the card type (src/context-read.mjs:26-31) and serves memory evidence
-      // only (171-176, 199); this composition supplies no Context Read store, so core refuses first
+      // only (173-178, 203); this composition supplies no Context Read store, so core refuses first
       // (packages/core/src/service/context-read-fetch.mjs:245).
       unsupported: Object.fromEntries([
         ["explicit", "explicit card fetch is refused with capability_unavailable: no Context Read store " +
           "(packages/core/src/service/context-read-fetch.mjs:245); the Postgres store serves memory evidence only " +
-          "(src/context-read.mjs:171-176, 199)"],
+          "(src/context-read.mjs:173-178, 203)"],
         ...["context", "snapshot", "refPage", "refContinuation"].map(path => [path, "no card Context Read on Postgres: " +
           "the store refuses the card type (src/context-read.mjs:26-31), so no session attachment, snapshot or ref is issued"]),
       ]),
@@ -83,7 +84,7 @@ test("masked cards stay withheld through later state changes (Postgres)",
         }
         if (spec.action === "withdrawal") {
           return "Postgres has no card receipt withdrawal marker: replaceContent deletes receipts without one " +
-            "(src/memory-store.mjs:155-158)";
+            "(src/memory-store.mjs:162-165, src/memory-rows.mjs:302-304)";
         }
         return null;
       },
@@ -108,7 +109,10 @@ test("masked cards stay withheld through later state changes (Postgres)",
             // A forget write records the Raw sources its text withholds (src/raw-purge.mjs:212-220, 277-285).
             const { rows: [forgotten] } = await pool.query(`SELECT 1 AS denied FROM core_forgotten_sources
               WHERE user_id = $1 AND core_namespace IS NULL AND client = $2 AND session_id = $3 AND message_id = $4`, address);
+            const { rows: [size] } = await pool.query(`SELECT ((SELECT count(*) FROM memories WHERE user_id=$1) +
+              (SELECT count(*) FROM core_memory_receipts WHERE user_id=$1 AND forgotten_at IS NULL))::int AS scan`, [owner]);
             return {
+              scan: size.scan,
               raw: !row ? "absent" : row.content === expected ? "original" : row.content === "" ? "blank" : "other",
               fenced: Boolean(fence), markers: forgotten ? ["forgotten-source"] : [],
               receipts: counts.active, forgottenReceipts: counts.forgotten,
