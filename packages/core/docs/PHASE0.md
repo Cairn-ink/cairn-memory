@@ -2026,20 +2026,32 @@ the exact value `true` enables it (`src/ports/host.d.ts:533`,
 
 The host promises that `count` always returns the same non-negative integer
 for the same text and never fails. If supplied, `compactBlockParts` always
-yields the same parts in the same order and never fails. Skipping or
-repeating either call has no observable effect.
+yields the same parts in the same order for the same text and never fails,
+and the counts of its parts add up to the count of the whole text for any
+text, not only formatted blocks: with the flag, core also splits card
+bodies before counting them. Skipping or repeating either call has no
+observable effect.
 
-Within one read, core may reuse the count of an identical block and stop
-counting parts once their sum exceeds the limit being checked
-(`src/service/context-read-pack.mjs:47,96,189`). Only the number of host
-calls drops. The result, including logical `counterCalls` and per-candidate
-traces, stays the same (`test/context-read-counter-repeatable.test.mjs:86`).
+Within one read, core may then reuse the count of an identical block
+instead of formatting and counting it again, count the packed baseline
+before a card trial instead of after it, and stop counting parts once their
+sum exceeds the limit being checked (`src/service/context-read-pack.mjs:47,69,96,189`).
+The number of host calls can go down or up; an unreserved card body is
+split into parts instead of counted whole. For the same clock and signal
+observations, the selected items, the result, the logical `counterCalls`
+count and the per-candidate traces stay the same. Timing values may change
+(`test/context-read-counter-repeatable.test.mjs:86`).
 
 Without the flag, core makes the same counter and splitter calls in the
-same order as before. A failure at any `count` call still fails the read
-with `token_count_unavailable`. A plain exception during splitter traversal
-still fails the read with `internal_error` (`src/service/context-read-pack.mjs:169,198`,
-`src/service/entry.mjs:36`, `test/context-read-counter-repeatable.test.mjs:55`).
+same order as before. When such a failure propagates, a `count` failure
+fails the read with `token_count_unavailable` and a plain exception during
+splitter traversal fails it with `internal_error`, as before
+(`src/service/context-read-pack.mjs:169,198`, `src/service/entry.mjs:36`,
+`test/context-read-counter-repeatable.test.mjs:55`). The Addendum 55 stop
+rule for card work still applies with or without the flag: if the deadline
+has passed or the call is aborted when a failure happens during card work,
+the read returns the no-card response instead of failing
+(`src/service/context-read.mjs:349`).
 
 The local host opts in for `o200k_base` (`packaging/core-local/adapter-slot.mjs:48`).
 Its `compactBlockParts` also cuts long spans at more boundaries. The comment

@@ -531,8 +531,9 @@ export interface ContextReadError extends Error {
 /** Host-injected, synchronous tokenizer for the exact formatted Context Read block. */
 export interface ContextReadTokenCounter {
   /** With true, count always returns the same non-negative integer for identical text, and both
-   * count and the optional compactBlockParts are pure and never fail. Skipping or repeating calls
-   * has no observable effect, so a read may reuse counts and stop counting early. */
+   * count and the optional compactBlockParts are pure and never fail. compactBlockParts must then be
+   * exact for any text, not only formatted blocks. Skipping or repeating calls has no observable
+   * effect, so a read may reuse counts and stop counting early. */
   repeatable?: true;
   count(text: string): number;
   /** Exact boundaries for the paired compact formatter. Counting the parts must sum to counting the block. */
