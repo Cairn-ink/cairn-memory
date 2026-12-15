@@ -286,7 +286,7 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
       }
     }
     if (hasMaskedCardFacts(state, scope, [{ card }])) {
-      const disposition = await cardVisible.dispositionForScope?.(tx, state, scope)?.(card);
+      const disposition = await buildVisibilityInput.storedMask(tx, state, scope, card);
       if (disposition === "masked-only" || disposition === "unavailable") return null;
     }
     const record = readCard(entry);

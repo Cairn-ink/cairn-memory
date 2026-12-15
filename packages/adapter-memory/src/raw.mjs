@@ -490,8 +490,8 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
   }
 
   /** @param {State} state @param {Scope} scope */
-  function maskedStoredTextReader(state, scope) {
-    return maskedRawWithholding(scope, scopedFacts(state, scope), maskedKeyLoader(scope.owner), true);
+  function maskedStoredTextReader(state, scope, allOrigins = true) {
+    return maskedRawWithholding(scope, scopedFacts(state, scope), maskedKeyLoader(scope.owner), allOrigins);
   }
 
   /** @param {State} state @param {Scope} scope */
@@ -653,6 +653,27 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
           source: { client, sessionId: root.sessionId, messageId } };
       }
     })();
+  }
+
+  /** A retained turn can still carry a mask after a fence or receipt denial.
+   * @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source
+   * @param {number} limit @returns {Promise<MaskedReadOutcome>} */
+  async function retainedCardMask(state, scope, source, limit) {
+    const row = state.rawRows.get(rawId(scope, source, source.messageId));
+    if (!row) return "clear";
+    const local = await maskedStoredTextReader(state, scope, false)?.(row.content);
+    if (local && local !== "clear") return local;
+    const roots = await matchedLineageRoots(state, scope, row);
+    if (!roots) return "unavailable";
+    let checked = 0;
+    for (const { target, source: root } of roots) {
+      if (++checked > limit) return "unavailable";
+      const ancestor = state.rawRows.get(rawId(target, root, root.messageId));
+      if (!ancestor?.content) return "unavailable";
+      const outcome = await maskedStoredTextReader(state, target, false)?.(ancestor.content);
+      if (outcome && outcome !== "clear") return outcome;
+    }
+    return "clear";
   }
 
   /** @param {State} state @param {Scope} scope @param {RawEvidence} archived */
@@ -1182,7 +1203,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
   }
 
   return { raw, createRawReadRequest, denyForgottenTextSources, cardSourceForgotten, findVisibleSource, visibleRawRows, appliedRows, readVisibleRawApplied,
-    maskedStoredTextReader, maskedTopicSourceReader,
+    maskedStoredTextReader, maskedTopicSourceReader, retainedCardMask,
     captureProofs, hasRawFence, lineageFenced, sourceWithholding, sourceLineageVisible, findOriginalSource, lineageRootAddresses,
     amendmentSource, receiptSourcesVisible, seedClientlessRaw,
     counters: () => ({ rawKeyConflict, rawArchiveRefused }) };

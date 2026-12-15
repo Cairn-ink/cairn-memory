@@ -143,7 +143,8 @@ function markersWithhold(state, scope, row) {
 /** @param {Archive} archive
  * @param {ReturnType<typeof import("./fact-match.mjs").createFactMatcher>} matchFacts
  * @param {Parameters<typeof currentMemoryReceipts>[3]} receiptReadSafety */
-export function createCardRawSourceChecks({ findVisibleSource, findOriginalSource, sourceLineageVisible, lineageRootAddresses, appliedRows },
+export function createCardRawSourceChecks({ findVisibleSource, findOriginalSource, sourceLineageVisible, lineageRootAddresses, appliedRows,
+  retainedCardMask },
   matchFacts, receiptReadSafety) {
   /** @param {State} state @param {Scope} scope @param {RawEntry} row @param {QueueMaskCheck} [queueMaskCheck] */
   async function lineageVisible(state, scope, row, queueMaskCheck) {
@@ -173,12 +174,14 @@ export function createCardRawSourceChecks({ findVisibleSource, findOriginalSourc
     /** @type {QueueMaskCheck} */
     const queueMaskCheck = check => { checks.push(check); };
     const row = await findVisibleSource(state, scope, source, { queueMaskCheck });
-    // Conflict and withdrawal markers invalidate whole-message evidence for cards.
-    if (!row || markersWithhold(state, scope, row)) return false;
-    const qualified = await lineageVisible(state, scope, row, queueMaskCheck) &&
+    const qualified = !!row && !markersWithhold(state, scope, row) &&
+      await lineageVisible(state, scope, row, queueMaskCheck) &&
       (await appliedRows(state, scope.owner, [row], queueMaskCheck)).length === 1;
-    // An unqualified sentence can still carry a Raw or ancestor mask.
-    if (!qualified && !masksOnly) return false;
+    if (!qualified) {
+      if (!masksOnly) return false;
+      // Receipt qualification may stop before visiting the source or all of its roots.
+      queueMaskCheck(() => retainedCardMask(state, scope, source, MAX_RECEIPT_SCAN));
+    }
     if (!checks.length) return qualified;
     return async () => {
       for (const check of checks) {

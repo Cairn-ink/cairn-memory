@@ -155,6 +155,38 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
     return key;
   }
 
+  /** @param {Tx} tx @param {State} state @param {Scope} scope */
+  function maskedTextKeys(tx, state, scope) {
+    return async () => {
+      const fingerprintKey = await fingerprintKeyFor(tx);
+      const digesters = await retainedDigestersForFacts?.(scope.owner, state.facts);
+      return { fingerprintKey, ...(digesters !== undefined && { digesters }) };
+    };
+  }
+
+  // Placement needs original-hidden records, even when the original verdict skips deferred checks.
+  /** @param {Tx} tx @param {State} state @param {Scope} scope @param {CardWrite} card
+   * @returns {Promise<DocumentCardTransientDisposition | undefined>} */
+  async function storedMask(tx, state, scope, card) {
+    try {
+      const sources = (card.sentences ?? []).map(({ source }) => source);
+      if (card.sourceMessage) sources.unshift(card.sourceMessage);
+      for (const source of sources) {
+        const check = await rawSourceVisible?.(state, scope, source, { masksOnly: true });
+        if (typeof check === "function") {
+          const disposition = await check();
+          if (disposition) return disposition;
+        }
+      }
+      const { textFacts } = matchFacts(state.facts, scope, state.forgottenSources);
+      return await documentCardVisible.maskedForRequest({
+        requestedScope: scope, textFacts, maskedTextKeys: maskedTextKeys(tx, state, scope),
+      })(card);
+    } catch {
+      return "unavailable";
+    }
+  }
+
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {CardWrite} card
    * @param {boolean} [requireRaw] @param {State["facts"]} [purgeFacts]
    * @param {ReturnType<ReturnType<typeof createFactMatcher>>} [sharedPolicy]
@@ -284,13 +316,7 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
       requestedScope: scope, memoryStates,
       sourceWithheld, textFacts, fingerprintKey,
       ...(sourceDisposition !== undefined && { sourceDisposition }),
-      ...(maskMarked && {
-        maskedTextKeys: async () => {
-          const fingerprintKey = await fingerprintKeyFor(tx);
-          const digesters = await retainedDigestersForFacts?.(scope.owner, state.facts);
-          return { fingerprintKey, ...(digesters !== undefined && { digesters }) };
-        },
-      }),
+      ...(maskMarked && { maskedTextKeys: maskedTextKeys(tx, state, scope) }),
     };
   }
 
@@ -343,7 +369,7 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
     };
   }
 
-  return { cardVisibilityInput: Object.assign(cardVisibilityInput, { forScope }), amendmentWithheld, amendmentMaskReader };
+  return { cardVisibilityInput: Object.assign(cardVisibilityInput, { forScope, storedMask }), amendmentWithheld, amendmentMaskReader };
 }
 
 /** @param {State} state @param {Scope} scope
