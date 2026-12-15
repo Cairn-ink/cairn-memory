@@ -338,8 +338,8 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
   }
 
   /** @param {Tx} tx @param {ContextReadSet} readSet @param {ContextReadSelection} selection
-   * @param {() => boolean} stopped @param {boolean} bounded */
-  async function reconcileCards(tx, readSet, selection, stopped, bounded) {
+   * @param {() => boolean} stopped @param {boolean} bounded @param {AbortSignal} [signal] */
+  async function reconcileCards(tx, readSet, selection, stopped, bounded, signal) {
     const metrics = maintenanceMetrics();
     if (!loadCards || stopped()) return { metrics, progressed: false };
     const key = cardProjectionKey(readSet, selection, unicodeVersion);
@@ -351,7 +351,10 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
     if (!state) return { metrics, progressed: false };
 
     const { phase, last_id: lastId } = state;
-    const budget = bounded ? { remaining: CARD_POSTING_BUDGET, stopped } : undefined;
+    // Only the first card chunk (including postings) or empty page may overrun the slice.
+    let first = true, chunkSize = 1;
+    const chunkStopped = () => first ? Boolean(signal?.aborted) : stopped();
+    const budget = bounded ? { remaining: CARD_POSTING_BUDGET, stopped: chunkStopped } : undefined;
     let textUnits = 0, checkpoint = false;
     /** @param {Connection} db */
     function beginCheckpoint(db) {
@@ -361,72 +364,80 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
       saveGeneration(db, key, state);
     }
 
-    // Checkpoint complete visibility pages and completed documents independently
-    // of the rest of the scan. A deadline cannot turn unchecked cards into misses.
-    while (state.phase < readSet.namespaces.length && !stopped() && textUnits < textLimit && budget?.remaining !== 0) {
+    scan: while (state.phase < readSet.namespaces.length && !chunkStopped() && textUnits < textLimit && budget?.remaining !== 0) {
       const limit = Math.min(bounded ? 8 : 32, MAX_ROWS - metrics.canonicalRows);
       if (!limit) break;
       const namespace = readSet.namespaces[state.phase], scope = { owner: readSet.owner, namespace };
       const [, ns] = scopeKey(scope);
-      const { candidates, lastId, ended } = await port(tx, readSet.owner, {}, db => {
+      const { candidates, ended } = await port(tx, readSet.owner, {}, db => {
         const rows = db.prepare(`SELECT id, revision, title, body FROM cairn_document_cards
           WHERE ${exactScope} AND state = 'active' AND id > ? ORDER BY id LIMIT ?`);
         /** @type {CardDocument[]} */
         const candidates = [];
-        let lastId = state.last_id, ended = true;
-        for (const row of rows.iterate(...scopeKey(scope), lastId, limit)) {
+        let ended = true;
+        for (const row of rows.iterate(...scopeKey(scope), state.last_id, limit)) {
           metrics.canonicalRows++;
-          if (stopped()) { ended = false; break; }
+          if (candidates.length ? stopped() : chunkStopped()) { ended = false; break; }
           const id = String(row.id);
           const text = documentCardSearchText({ title: String(row.title), body: String(row.body) });
           candidates.push({ ref: { type: "card", namespace, id }, revision: Number(row.revision), text });
-          lastId = id;
+          if (stopped()) { ended = false; break; }
         }
-        return { candidates, lastId, ended: ended && candidates.length < limit };
+        return { candidates, ended: ended && candidates.length < limit };
       });
-      if (stopped()) break;
-      const { rows } = candidates.length ? await visibleSqliteCardRows(loadCards, tx, scope, candidates, stopped, false, true) : { rows: [] };
-      if (stopped()) break;
-      const written = await port(tx, readSet.owner, { write: true }, db => {
-        beginCheckpoint(db);
-        const documents = documentWriter(db, key, state);
-        const carry = db.prepare(`UPDATE cairn_context_documents SET sequence = ?
-          WHERE projection = ? AND namespace_key = ? AND id = ? AND revision = ? RETURNING token_length`);
-        for (const { ref, revision, text } of rows) {
-          if (stopped()) return false;
-          const carried = carry.get(state.sequence, key, ns, ref.id, revision);
-          if (carried) {
-            metrics.sidecarRows++;
-            state.eligible++;
-            state.total_length += Number(carried.token_length);
-          } else {
-            if (budget?.remaining === 0) return false;
-            if (textUnits > 0 && textUnits + text.length > textLimit) return false;
-            textUnits += text.length;
-            if (budget) {
-              metrics.textRows++;
-              metrics.textUnits += text.length;
-              const { length, frequencies } = termFrequencies(text);
-              if (stopped() || !documents.putCard(ns, ref.id, revision, length, frequencies, termKey, budget, metrics)) return false;
-              metrics.transformed++;
+      // Never advance past unchecked cards. A completed chunk includes invisible rows.
+      for (let offset = 0; offset < candidates.length;) {
+        if (chunkStopped()) break scan;
+        const chunk = candidates.slice(offset, offset + chunkSize);
+        const { rows } = await visibleSqliteCardRows(loadCards, tx, scope, chunk, chunkStopped, false, true);
+        if (chunkStopped()) break scan;
+        const written = await port(tx, readSet.owner, { write: true }, db => {
+          beginCheckpoint(db);
+          const documents = documentWriter(db, key, state);
+          const carry = db.prepare(`UPDATE cairn_context_documents SET sequence = ?
+            WHERE projection = ? AND namespace_key = ? AND id = ? AND revision = ? RETURNING token_length`);
+          for (const { ref, revision, text } of rows) {
+            if (chunkStopped()) return false;
+            const carried = carry.get(state.sequence, key, ns, ref.id, revision);
+            if (carried) {
+              metrics.sidecarRows++;
               state.eligible++;
-              state.total_length += length;
-            } else indexText(documents, state, metrics, ns, ref.id, revision, text);
+              state.total_length += Number(carried.token_length);
+            } else {
+              if (budget?.remaining === 0) return false;
+              if (textUnits > 0 && textUnits + text.length > textLimit) return false;
+              textUnits += text.length;
+              if (budget) {
+                metrics.textRows++;
+                metrics.textUnits += text.length;
+                const { length, frequencies } = termFrequencies(text);
+                if (chunkStopped() || !documents.putCard(ns, ref.id, revision, length, frequencies, termKey, budget, metrics)) return false;
+                metrics.transformed++;
+                state.eligible++;
+                state.total_length += length;
+              } else indexText(documents, state, metrics, ns, ref.id, revision, text);
+            }
+            state.last_id = ref.id;
           }
-          state.last_id = ref.id;
-        }
-        return true;
-      });
-      if (!written) break;
-      state.last_id = lastId;
+          state.last_id = chunk[chunk.length - 1].ref.id;
+          return true;
+        });
+        if (!written) break scan;
+        first = false;
+        offset += chunk.length;
+        if (!bounded) chunkSize = Math.min(32, chunkSize * 2);
+      }
       if (ended) {
+        first = false;
         state.phase++;
         state.last_id = "";
       } else if (candidates.length < limit) break;
     }
 
+    first = false; // A sweep without candidates still respects the deadline.
     const scanned = state.phase === readSet.namespaces.length && !stopped();
-    if (checkpoint || scanned) {
+    const cursorMoved = state.phase !== phase || state.last_id !== lastId;
+    if (checkpoint || scanned || cursorMoved) {
       await port(tx, readSet.owner, { write: true }, db => {
         beginCheckpoint(db);
         if (scanned) sweep(documentWriter(db, key, state), state, metrics, MAX_ROWS, budget);
@@ -435,8 +446,7 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
     }
     // Posting batches can advance a staged document before its cursor moves.
     const postingsChanged = budget !== undefined && budget.remaining < CARD_POSTING_BUDGET;
-    const progressed = state.phase !== phase || state.last_id !== lastId || state.published === 1 ||
-      metrics.removed > 0 || postingsChanged;
+    const progressed = checkpoint && (cursorMoved || state.published === 1 || metrics.removed > 0 || postingsChanged);
     return { metrics, progressed };
   }
 

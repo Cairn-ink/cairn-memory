@@ -6,8 +6,8 @@ import { LIVE_CARD, PERSONAL_CARD, unionLinks } from "./document-card-rows.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { createCaptureProofs } from "./capture-source.mjs";
 import { createMaskedFactCheck, retainedDigester } from "./masked-judgment.mjs";
-import { CREATED_MS, readCandidate, selectMemory, readReceipts, sourceAddressClientPredicates } from "./memory-rows.mjs";
-import { createRowFactCheck, readVisibility, readVisibilityFacts, rowFactCandidate, rowVisibilityPolicy } from "./memory-visibility.mjs";
+import { CREATED_MS, readCandidate, selectVisibilityMemory, readReceipts, sourceAddressClientPredicates } from "./memory-rows.mjs";
+import { createRowFactCheck, needsTextMarks, readVisibility, readVisibilityFacts, rowFactCandidate, rowVisibilityPolicy } from "./memory-visibility.mjs";
 import { rawSpanFilter } from "./raw-import.mjs";
 import { rawCorrectionAddress, visibleRawCorrection } from "../../core/src/service/raw-correction-verdict.mjs";
 import { decodePostgresCorrectionHistory, selectPostgresCorrectionHistory } from "./raw-corrections.mjs";
@@ -30,6 +30,7 @@ import { createDeferredRawVisibility } from "./raw-visibility.mjs";
 /** @import { DocumentCardHiddenReason } from "../../core/src/routing/visibility.mjs" */
 /** @import { RawReadOptions } from "./raw-visibility.mjs" */
 /** @typedef {Partial<RawReadOptions> & {
+ *   textMarks?: boolean,
  *   sessionKey?: (client: string, sessionId: string) => string,
  *   fingerprintKey?: (owner: string) => FingerprintKey | null | Promise<FingerprintKey | null>,
  * }} DocumentCardOptions */
@@ -182,7 +183,7 @@ function createDefiniteMemoryMatch(row, receipts, memory, policy) {
 
 /** @param {DocumentCardOptions} options */
 export function createCardVisibility({
-  sessionKey = (client, sessionId) => JSON.stringify([client, sessionId]),
+  textMarks = false, sessionKey = (client, sessionId) => JSON.stringify([client, sessionId]),
   hashSessionKey, lineageSecret, fingerprintKey, fingerprintKeys, onLineageOverflow,
 }) {
   /** @param {string} owner */
@@ -314,7 +315,9 @@ export function createCardVisibility({
     /** @param {string} id */
     function memory(id) {
       let entry = memories.get(id);
-      if (!entry) memories.set(id, entry = selectMemory(query, owner, null, id));
+      if (!entry) memories.set(id, entry = textMarks
+        ? selected().then(policy => selectVisibilityMemory(query, owner, null, id, needsTextMarks(policy)))
+        : selectVisibilityMemory(query, owner, null, id, false));
       return entry;
     }
 
@@ -505,12 +508,14 @@ export function createCardVisibility({
       const ids = [...new Set(cards.flatMap(({ sourceMemories }) => sourceMemories.map(({ id }) => id)))];
       if (ids.length) {
         const visibility = await (memoryVisibility ??= readVisibility(query, owner, hashSession));
-        const columns = visibility.candidateColumns([null]);
+        const columns = visibility.candidateColumns([null], { textMarks });
         const { rows } = await query(`SELECT ${columns}, ${CREATED_MS}::text AS created_ms, currentness FROM memories
           WHERE user_id = $1 AND core_namespace IS NULL AND id = ANY($2::text[])`, [owner, ids]);
         const entries = rows.map(row => {
-          const { memory, ...entry } = readCandidate(row, owner);
-          return { ...entry, memory: { ...memory, historical: row.currentness === "historical" } };
+          const entry = readCandidate(row, owner);
+          // Keep the memory identity that owns the private SHA evidence.
+          const memory = Object.assign(entry.memory, { historical: row.currentness === "historical" });
+          return { ...entry, memory };
         });
         const byId = new Map(entries.map(entry => [entry.memory.id, entry]));
         for (const id of ids) memories.set(id, Promise.resolve(byId.get(id) ?? null));

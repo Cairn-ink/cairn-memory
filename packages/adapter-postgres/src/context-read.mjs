@@ -89,11 +89,11 @@ function readWithinDeadline(tx, { deadlineAtMs = Infinity, signal }, now, read) 
 
 /**
  * The host configures this port and the contextRead capability together.
- * @param {{ storeId: string, cursorKey: Uint8Array } & Pick<FactMatchPolicy, "hashSessionKey"> & { monotonicMs?: () => number } & Partial<import("./raw-visibility.mjs").RawReadOptions>} config
+ * @param {{ textMarks?: boolean, storeId: string, cursorKey: Uint8Array } & Pick<FactMatchPolicy, "hashSessionKey"> & { monotonicMs?: () => number } & Partial<import("./raw-visibility.mjs").RawReadOptions>} config
  * @returns {ContextReadStore}
  */
 export function createPostgresContextReadStore(config) {
-  const { storeId, cursorKey, hashSessionKey, monotonicMs = () => performance.now() } = config ?? {};
+  const { storeId, cursorKey, hashSessionKey, textMarks, monotonicMs = () => performance.now() } = config ?? {};
   if (!pgText(storeId) || !storeId || !(cursorKey instanceof Uint8Array) || cursorKey.byteLength < 32) {
     throw new CoreError("invalid_input");
   }
@@ -154,7 +154,7 @@ export function createPostgresContextReadStore(config) {
           for (let start = 0; start < rows.length; start += admissionBatch) {
             const refs = copyRefs(rows.slice(start, start + admissionBatch).map(({ id }) =>
               ({ type: "memory", id, namespace: null })));
-            const visible = await visibleRefs(query, scope, refs, historical, hashSessionKey, run.visibilityFacts, readFact);
+            const visible = await visibleRefs(query, scope, refs, historical, hashSessionKey, run.visibilityFacts, readFact, textMarks);
             for (const { memory: { id, scope, revision } } of visible) {
               const score = scores.get(id);
               if (score === undefined || !Number.isFinite(score)) throw new CoreError("index_unavailable");
@@ -178,7 +178,7 @@ export function createPostgresContextReadStore(config) {
       const references = copyRefs(requested.filter(ref => ref !== null));
       return runOperation(tx, async (query, run) => {
         const readFact = visibilityFactReader(tx, run);
-        const { rows: visible, visibility } = await visibleSelection(query, selection, references, intent === "history", hashSessionKey, undefined, readFact);
+        const { rows: visible, visibility } = await visibleSelection(query, selection, references, intent === "history", hashSessionKey, undefined, readFact, textMarks);
         const memories = new Map(visible.map(({ memory }) => [memory.id, memory]));
         const receiptCounts = new Map();
         if (memories.size && visibility) {

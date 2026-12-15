@@ -290,6 +290,7 @@ function unionMasks(text, secrets) {
  * @returns {Mask[]}
  */
 export function coreRedactionMasks(text) {
+  if (typeof text !== "string") throw new TypeError("text must be a string");
   return unionMasks(text);
 }
 
