@@ -72,3 +72,81 @@ test("late rare hit displaces one of the tied results at each lexical depth", as
     await store.close();
   }
 });
+
+for (const depth of [2, 24]) {
+  test(`exact lexical ties keep encounter order at depth ${depth}`, async t => {
+    const file = scratch();
+    t.after(file.remove);
+    const store = await openSqliteAdapter(file.path, {
+      capabilities: { contextRead: true, documentCards: true },
+      now: () => 100, monotonicMs: () => 0,
+    });
+    // Distinct namespaces whose lone surrogates encode to the same UTF-8 bytes.
+    const namespaces = ["project\0\ud800", "project\0\ud801"];
+    const readSet = { owner, namespaces, accessGenerations: [1, 1] };
+    const selection = { types: ["card"], intent: "current" };
+    try {
+      await store.uow.run(owner, { pauseLock: true }, async tx => {
+        const put = (namespace, id, body) => {
+          const scope = { owner, namespace };
+          return store.documentCards.put(tx, scope, { id, scope, origin: "manual", title: "Field",
+            body, contentHash: id, date: null, sourceMessage: null, sourceMemories: [],
+            sentences: [], stale: [] });
+        };
+        for (const namespace of namespaces) await put(namespace, "same", "petrel");
+        await put(namespaces[0], "rare", "willow");
+        for (let i = 0; i < depth - 2; i++) await put(namespaces[0], "a" + i, "petrel");
+      });
+      await store.contextRead.prepareLexical(readSet, selection, {});
+      await store.uow.run(owner, { readOnly: true }, async tx => {
+        const search = limit => store.contextRead.lexical(tx, readSet, selection, "petrel willow", limit, {});
+        const all = await search(Infinity);
+        assert.equal(all.matched, depth + 1);
+        assert.equal(all.rows[0].ref.id, "rare");
+        assert.equal(all.rows[depth - 1].score, all.rows[depth].score);
+        assert.deepEqual(await search(depth), { rows: all.rows.slice(0, depth), matched: all.matched });
+      });
+    } finally {
+      await store.close();
+    }
+  });
+}
+
+test("exact lexical ties keep encounter order when every hit fits", async t => {
+  const file = scratch();
+  t.after(file.remove);
+  const store = await openSqliteAdapter(file.path, {
+    capabilities: { contextRead: true, documentCards: true },
+    now: () => 100, monotonicMs: () => 0,
+  });
+  // Two equal hits followed by weaker ones reorder heap slots without truncation.
+  const namespaces = ["project\0\ud800", "project\0\ud801"];
+  const readSet = { owner, namespaces, accessGenerations: [1, 1] };
+  const selection = { types: ["card"], intent: "current" };
+  const weaker = ["petrel shore wind", "petrel shore wind tide", "petrel shore wind tide rock"];
+  try {
+    await store.uow.run(owner, { pauseLock: true }, async tx => {
+      const put = (namespace, id, body) => {
+        const scope = { owner, namespace };
+        return store.documentCards.put(tx, scope, { id, scope, origin: "manual", title: "Field",
+          body, contentHash: id, date: null, sourceMessage: null, sourceMemories: [],
+          sentences: [], stale: [] });
+      };
+      for (const namespace of namespaces) await put(namespace, "same", "petrel");
+      for (const [i, body] of weaker.entries()) await put(namespaces[1], "w" + i, body);
+    });
+    await store.contextRead.prepareLexical(readSet, selection, {});
+    await store.uow.run(owner, { readOnly: true }, async tx => {
+      const search = limit => store.contextRead.lexical(tx, readSet, selection, "petrel", limit, {});
+      const all = await search(Infinity);
+      assert.equal(all.matched, 5);
+      assert.deepEqual(all.rows.slice(0, 2).map(({ ref }) => ref.id), ["same", "same"]);
+      assert.equal(all.rows[0].score, all.rows[1].score);
+      for (const depth of [3, 4, 5, 6]) {
+        assert.deepEqual(await search(depth), { rows: all.rows.slice(0, depth), matched: all.matched }, `depth ${depth}`);
+      }
+    });
+  } finally {
+    await store.close();
+  }
+});

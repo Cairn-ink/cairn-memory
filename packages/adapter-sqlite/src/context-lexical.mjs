@@ -515,8 +515,14 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
     }
     /** @type {MatchResult[]} */
     const ranked = [];
-    /** @param {MatchResult} a @param {MatchResult} b */
-    const order = (a, b) => b.score - a.score || compareCanonical(a, b);
+    /** @typedef {{ item: MatchResult, ordinal: number }} Candidate */
+    /** @type {Candidate[]} */
+    const heap = [];
+    let ordinal = 0;
+    // Heap swaps can reorder distinct refs with identical canonical bytes.
+    /** @param {Candidate} a @param {Candidate} b */
+    const order = (a, b) => b.item.score - a.item.score || compareCanonical(a.item, b.item)
+      || a.ordinal - b.ordinal;
     const bounded = Number.isFinite(depth);
     const stats = { N: current.eligible, totalLength: current.total_length, df };
     for (const doc of matches.values()) {
@@ -525,10 +531,13 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
       if (score === null) continue;
       const item = { ref: doc.ref, qualified: doc.qualified, score };
       if (!bounded) ranked.push(item);
-      else if (depth >= 1) keepBest(ranked, item, Math.floor(depth), order);
+      else if (depth >= 1) keepBest(heap, { item, ordinal: ordinal++ }, Math.floor(depth), order);
     }
     // The unbounded card visibility path performs its own ordering.
-    if (bounded) ranked.sort(order);
+    if (bounded) {
+      heap.sort(order);
+      for (const { item } of heap) ranked.push(item);
+    }
     return { ranked, matched: matches.size };
   }
 
