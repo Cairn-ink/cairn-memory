@@ -1,0 +1,151 @@
+import assert from "node:assert/strict";
+import { copyFileSync } from "node:fs";
+import { test } from "node:test";
+import { assemblyClock, fixtureCount, formatAssembly } from "@cairn-ink/conformance/context-assembly";
+import { createMemoryService } from "@cairn-ink/core/service";
+import { createSqliteAdapter } from "../src/adapter.mjs";
+import { openStorage } from "../src/schema/open.mjs";
+import { scratch, seedFact, sha256 } from "./storage-fixtures.mjs";
+
+const scope = { owner: "owner", namespace: null };
+const readSet = { owner: scope.owner, namespaces: [null], accessGenerations: [1] };
+const mixed = { query: "petrel", types: ["memory", "card"], intent: "current" };
+const ids = Array.from({ length: 8 }, (_, i) => `card-${i}`);
+
+async function fixture(t, cost, { long = false, excluded = false, cards = ids } = {}) {
+  const file = scratch();
+  t.after(file.remove);
+  let time = 0;
+  const clock = {};
+  const monotonicMs = () => time;
+  async function open(path) {
+    const backend = await openStorage(path);
+    const storage = createSqliteAdapter({ ...backend, async port(tx, owner, options, work) {
+      const result = await backend.port(tx, owner, options, work);
+      // Charge each visibility input before the loader checks for cancellation again.
+      if (!tx.readOnly && Array.isArray(result)) {
+        for (const row of result) {
+          if (!row?.input?.card) continue;
+          time += cost;
+          clock.abort?.abort();
+        }
+      }
+      return result;
+    } }, { monotonicMs, now: () => 1, capabilities: { contextRead: true, documentCards: true } });
+    const snapshot = () => storage.uow.run(scope.owner, { readOnly: true }, tx =>
+      backend.port(tx, scope.owner, {}, db => ({
+        documents: db.prepare("SELECT id, revision, token_length FROM cairn_context_documents ORDER BY id").all(),
+        terms: db.prepare("SELECT id, term, frequency FROM cairn_context_terms ORDER BY id, term").all(),
+        cursors: db.prepare("SELECT phase, last_id, checkpoint, published FROM cairn_context_publications ORDER BY projection").all(),
+      })));
+    return { storage, snapshot };
+  }
+  const seed = await open(file.path);
+  try {
+    const { storage } = seed;
+    const linked = await storage.uow.run(scope.owner, { pauseLock: true }, async tx => {
+      const put = (id, body, sourceMemories = [], target = scope) => storage.documentCards.put(tx, target, {
+        id, scope: target, origin: "manual", title: "Bird notes", body, contentHash: sha256(body),
+        date: null, sourceMessage: null, sourceMemories, sentences: [], stale: [],
+      });
+      for (const id of cards) await put(id, id + " petrel".repeat(long ? 2800 : 2));
+      if (!excluded) return;
+      const memory = await storage.memories.insert(tx, scope, {
+        text: "Wind", textHash: "sha256:" + sha256("wind"), kind: "fact", origin: "explicit", confidence: 1,
+        source: { kind: "import", client: null, sessionId: null }, embedding: null,
+      }, [], 1);
+      await put("hidden", "A hidden nest", [memory]);
+      await storage.documentCards.hideWhere(tx, scope, { sourceMemoryId: memory.id }, "forget", { retainText: true });
+      await put("card-3-forgotten", "A forgotten nest", [memory]);
+      await put("outside", "Another nest", [], { ...scope, namespace: "other" });
+      return memory;
+    });
+    if (linked) await seedFact(storage, { ...scope, kind: "identity", origin: "forget", actionId: "forget", memoryId: linked.id });
+  } finally { await seed.storage.close(); }
+
+  if (excluded) {
+    const copy = scratch();
+    t.after(copy.remove);
+    copyFileSync(file.path, copy.path);
+    const reference = await open(copy.path);
+    try {
+      await reference.storage.contextRead.prepareLexical(readSet, mixed, {});
+      clock.reference = await reference.snapshot();
+    } finally { await reference.storage.close(); }
+  }
+  const { storage, snapshot } = await open(file.path);
+  t.after(() => storage.close());
+  const api = createMemoryService({ profile: "keyless-local", storage, clock: assemblyClock(monotonicMs),
+    contextReadCounter: { count: fixtureCount }, contextReadFormat: formatAssembly });
+  const prepare = signal => storage.contextRead.prepareLexical(readSet, mixed,
+    { background: true, deadlineAtMs: time + 75, signal });
+  return { cards, clock, snapshot, prepare, find: (selection = mixed) => api.findCandidates(readSet, selection) };
+}
+
+async function publish(f, selection = mixed, perRead) {
+  let checkpoint = 0;
+  for (let read = 1; read <= f.cards.length + 2; read++) {
+    const { coverage } = await f.find(selection);
+    const next = coverage.maintenance.progress?.checkpoint ?? 0;
+    assert.ok(next > checkpoint, `checkpoint stalled on read ${read}`);
+    checkpoint = next;
+    if (perRead) assert.equal((await f.snapshot()).documents.length, Math.min(read * perRead, f.cards.length));
+    if (coverage.status === "complete") {
+      assert.equal(coverage.byType.card.indexed, f.cards.length);
+      return;
+    }
+  }
+  assert.fail("card index did not publish");
+}
+
+test("mixed reads checkpoint cards when a page exceeds the slice", async t => {
+  await publish(await fixture(t, 80), mixed, 2);
+});
+
+test("mixed reads finish one card even when its check exceeds the slice", async t => {
+  await publish(await fixture(t, 300, { cards: ids.slice(0, 3) }), mixed, 1);
+});
+
+test("background slices shorter than one visibility check progress until publication", async t => {
+  const f = await fixture(t, 100);
+  for (let read = 1; read <= f.cards.length + 2; read++) {
+    assert.equal((await f.prepare()).progressed, 1);
+    const { documents, cursors } = await f.snapshot();
+    assert.equal(documents.length, Math.min(read, ids.length));
+    if (cursors.length === 2 && cursors.every(row => row.published)) {
+      assert.deepEqual(documents.map(row => row.id), ids);
+      return;
+    }
+  }
+  assert.fail("background did not publish");
+});
+
+test("abort before entry or during the first visibility check leaves cards untouched", async t => {
+  const f = await fixture(t, 10);
+  const before = await f.snapshot();
+  assert.deepEqual(await f.prepare(AbortSignal.abort()), { progressed: 0 });
+  assert.deepEqual(await f.snapshot(), before);
+  f.clock.abort = new AbortController();
+  const result = await f.prepare(f.clock.abort.signal);
+  assert.ok(f.clock.abort.signal.aborted);
+  assert.equal(result.transformed, 0);
+  assert.equal(result.progressed, 1); // Only the memory projection published.
+  const after = await f.snapshot();
+  assert.deepEqual(after.documents, []);
+  assert.deepEqual(after.terms, []);
+  assert.equal(after.cursors.length, 1);
+  assert.equal(after.cursors[0].published, 1);
+});
+
+test("deadline checkpoints preserve the unlimited visible projection", async t => {
+  const f = await fixture(t, 80, { excluded: true });
+  await publish(f);
+  const { documents, terms } = await f.snapshot();
+  assert.deepEqual(documents.map(row => row.id), ids);
+  assert.deepEqual(documents, f.clock.reference.documents);
+  assert.deepEqual(terms, f.clock.reference.terms);
+});
+
+test("finite card-only reads publish long cards across interrupted chunks", async t => {
+  await publish(await fixture(t, 110, { long: true }), { ...mixed, types: ["card"] });
+});
