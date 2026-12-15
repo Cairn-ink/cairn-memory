@@ -7,8 +7,8 @@ import { rawFactPolicy } from "./raw-facts.mjs";
 import { allowsRawSession } from "./raw-lineage.mjs";
 import { denyForgottenTextSources } from "./raw-purge.mjs";
 import { readRawRow } from "./raw-rows.mjs";
-import { FORGOTTEN_RECEIPT_PREFIX, forgottenReceiptAddressDenial, forgottenSharerReceiptDenial, forgottenSourceAliasDenial,
-  legacyReceiptAddressDenial, receiptAddressDenial, receiptIdentityDenial, receiptIdentityKey } from "./receipt-identity.mjs";
+import { FORGOTTEN_RECEIPT_PREFIX, forgottenMemoryAliasDenial, forgottenMemoryMarker, forgottenReceiptAddressDenial, forgottenSharerReceiptDenial, forgottenSourceAliasDenial,
+  isExplicitSave, legacyReceiptAddressDenial, receiptAddressDenial, receiptIdentityDenial, receiptIdentityKey } from "./receipt-identity.mjs";
 import { copyReceipts, digestAliases, invalidInput, scopeKey, sha256 } from "./storage-values.mjs";
 
 /** @import { FactMatchIncoming, FactMatchRow, RawSpanFact, StoredFact, SuppressionFact, TextDigest, TextFact } from "@cairn-ink/core" */
@@ -272,7 +272,8 @@ function repairSourceAddress(key) {
 // address denials from the scoped legacy hashes before scrubbing that evidence.
 /** @param {Connection} db */
 export function repairMigratedReceiptDenials(db) {
-  if (db.prepare(`SELECT json_extract(source_evidence, '$.forgottenReceiptRepair') AS repaired
+  if (db.prepare(`SELECT json_extract(source_evidence, '$.forgottenReceiptRepair') = 1
+    AND json_extract(source_evidence, '$.forgottenAliasRepair') = 1 AS repaired
     FROM cairn_migration WHERE singleton = 1`).get()?.repaired === 1) return [];
   const candidates = db.prepare(`SELECT r.owner_id, r.namespace_key, r.memory_id, r.ordinal, r.body, r.source_key,
         r.legacy_receipt_key, i.id
@@ -286,9 +287,15 @@ export function repairMigratedReceiptDenials(db) {
   const added = [];
   // Write all the address markers first so matching another role also withholds.
   for (const { row: { owner_id, namespace_key }, receipt } of candidates) {
-    if (!receipt || !denied.get(owner_id, namespace_key, legacyReceiptAddressDenial(receipt))) continue;
-    const marker = [owner_id, namespace_key, forgottenSharerReceiptDenial(receipt)];
-    if (insert.run(...marker).changes) added.push(marker);
+    if (!receipt) continue;
+    const exact = forgottenSharerReceiptDenial(receipt);
+    if (!denied.get(owner_id, namespace_key, exact) &&
+        !denied.get(owner_id, namespace_key, legacyReceiptAddressDenial(receipt))) continue;
+    for (const fingerprint of [exact, forgottenMemoryMarker(receipt)]) {
+      if (!fingerprint) continue;
+      const marker = [owner_id, namespace_key, fingerprint];
+      if (insert.run(...marker).changes) added.push(marker);
+    }
   }
   const scrub = attestedReceiptScrubber(db);
   const siblingAtAddress = db.prepare(`SELECT 1 FROM cairn_receipts
@@ -323,9 +330,56 @@ export function repairMigratedReceiptDenials(db) {
     // inspect row without generating a potentially unrelated address denial.
     scrub(keys, memory_id, ordinal, id, !receipt || !addressDenied);
   }
-  db.exec(`UPDATE cairn_migration SET source_evidence = json_set(source_evidence, '$.forgottenReceiptRepair', 1)
+  db.exec(`UPDATE cairn_migration SET source_evidence = json_set(source_evidence,
+    '$.forgottenReceiptRepair', 1, '$.forgottenAliasRepair', 1)
     WHERE singleton = 1`);
   return added;
+}
+
+// These are receipt/capture IDs, not setup profile names or MCP handshake names.
+// Keep this SQLite compatibility list in sync with local capture and wire-tools.
+const localClients = ["claude-code", "codex", "cairn-local-mcp"];
+
+// Older stores only have exact digests. Recover client names across the owner's
+// namespaces, but test those digests only against the original scope. Keep keys
+// JSON-encoded through DISTINCT so embedded NULs survive the SQLite boundary.
+// Capture children and migrated maps have a matching claim or Raw parent.
+// Native session fences contain only a hash. Migrated UUID fences retain a client.
+const clientQueries = [
+  "SELECT DISTINCT client_key FROM cairn_raw_messages WHERE owner_id = ?",
+  "SELECT DISTINCT client_key FROM cairn_capture_claims WHERE owner_id = ?",
+  "SELECT DISTINCT client_key FROM cairn_raw_anchors WHERE owner_id = ?",
+  "SELECT DISTINCT client_key FROM cairn_migrated_raw_privacy WHERE owner_id = ? AND client_key <> ''",
+  "SELECT DISTINCT client_key FROM cairn_document_card_sources WHERE owner_id = ?",
+  "SELECT DISTINCT client_key FROM cairn_document_card_amendments WHERE owner_id = ?",
+  "SELECT DISTINCT source_key -> 0 AS client_key FROM cairn_receipts WHERE owner_id = ?",
+  "SELECT DISTINCT body -> '$.source.client' AS client_key FROM cairn_memories WHERE owner_id = ? AND deleted = 0",
+  `SELECT DISTINCT span.value -> 'client' AS client_key
+    FROM cairn_memories, json_each(body, '$.withdrawnRawSpans') span WHERE owner_id = ? AND deleted = 0`,
+  "SELECT DISTINCT body -> '$.session.client' AS client_key FROM cairn_suppression_facts WHERE owner_id = ?",
+  "SELECT DISTINCT body -> '$.client' AS client_key FROM cairn_suppression_facts WHERE owner_id = ?",
+];
+
+/** @param {Connection} db @param {string} owner */
+function olderStoreClients(db, owner) {
+  const clients = new Set(localClients);
+  /** @param {string} sql */
+  function collect(sql) {
+    for (const { client_key } of db.prepare(sql).all(owner)) {
+      const client = decodeJson(client_key);
+      if (typeof client === "string") clients.add(client);
+    }
+  }
+  for (const sql of clientQueries) collect(sql);
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'cairn_migration'").get()) {
+    for (const field of ["consent", "rawControls"]) {
+      collect(`SELECT DISTINCT entry.value -> 'client' AS client_key
+        FROM cairn_migration, json_each(source_evidence, '$.${field}') entry
+        WHERE singleton = 1 AND entry.value ->> 'owner_id' = ?`);
+    }
+  }
+  clients.delete("mcp"); // Already checked against the exact denial.
+  return [...clients];
 }
 
 /** @param {Connection} db @param {Scope} scope @param {SessionHasher} hashSession
@@ -344,6 +398,7 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
       ? [fact.actionId] : []) : []);
   const legacy = forgetFactIds ? new Set() : readLegacyDenials(db, scope);
   const hasLegacyReceipts = [...legacy].some(key => key.startsWith("rs1:"));
+  const hasForgottenMemories = [...legacy].some(key => key.startsWith("forgotten-memory:"));
   const hasForgottenSources = [...legacy].some(key => key.startsWith(FORGOTTEN_RECEIPT_PREFIX));
   const needsReceipts = sessions.length > 0 || hasSpans || hasLegacyReceipts || hasForgottenSources;
 
@@ -364,7 +419,7 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
 
   /** @param {Receipt} receipt @param {string} [key] @param {string} [legacyKey] */
   function hasReceiptDenial(receipt, key, legacyKey) {
-    return legacy.has(forgottenSharerReceiptDenial(receipt)) || legacy.has(receiptAddressDenial(receipt)) ||
+    return withholdsForgottenSource(receipt) || legacy.has(receiptAddressDenial(receipt)) ||
       (key !== undefined && (legacy.has(receiptIdentityDenial(key)) || legacy.has("rs1:i:" + key))) ||
       blocksReceipts([{ ...receipt, legacyReceiptKey: legacyKey },
         { ...receipt, role: receipt.role === "user" ? "assistant" : "user" }]);
@@ -405,12 +460,28 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
       }
     });
     const retained = row.historical && legacyHash === "sha256:" + historyHash ? historyHash : undefined;
-    const sourceDenied = hasForgottenSources && receipts.some(withholdsForgottenSource);
+    const sourceDenied = hasForgottenSources && receipts.some(withholdsForgottenTextSource);
     return { applicable, legacyDenied: sourceDenied || legacyText(aliases, retained) || blocksReceipts(receipts, true) };
   }
 
   /** @param {Parameters<typeof forgottenReceiptAddressDenial>[0]} receipt */
   function withholdsForgottenSource(receipt) {
+    if (withholdsForgottenTextSource(receipt)) return true;
+    if (!hasForgottenMemories) return false;
+    if (legacy.has(forgottenSharerReceiptDenial(receipt))) return true;
+    const alias = forgottenMemoryAliasDenial(receipt);
+    if (!alias) return false;
+    if (legacy.has(alias)) return true;
+    if (receipt.client !== "mcp") return false;
+    archivedClients ??= olderStoreClients(db, scope.owner);
+    return archivedClients.some(client => legacy.has(forgottenSharerReceiptDenial({ ...receipt, client })));
+  }
+  /** @type {string[] | undefined} */
+  let archivedClients;
+
+  // Withdrawing a sharer's receipt does not withdraw the independent memory.
+  /** @param {Parameters<typeof forgottenReceiptAddressDenial>[0]} receipt */
+  function withholdsForgottenTextSource(receipt) {
     if (!hasForgottenSources) return false;
     const alias = forgottenSourceAliasDenial(receipt);
     return (alias !== undefined && legacy.has(alias)) ||
@@ -453,6 +524,11 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
     legacy,
     hasReceiptDenial,
     withholdsForgottenSource,
+    // Ordinary archives can survive a migrated sharer's receipt withdrawal.
+    /** @param {Parameters<typeof forgottenReceiptAddressDenial>[0]} source */
+    withholdsRawSource(source) {
+      return isExplicitSave(source) ? withholdsForgottenSource(source) : withholdsForgottenTextSource(source);
+    },
 
     /** @param {Receipt} receipt @param {string} [key] @param {string} [legacyKey] */
     withholdsReceipt(receipt, key, legacyKey) {

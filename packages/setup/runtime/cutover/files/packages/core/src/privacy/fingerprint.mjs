@@ -429,10 +429,10 @@ async function retainedFingerprints(spellings, digester, requireRetainedEvidence
  * @param {string} raw @param {string} text @param {FingerprintKey | null} key
  * @param {(text: string) => Promise<string>} [sha256Hex]
  * @param {readonly RetainedDigester[]} [digesters]
- * @param {{ requireRetainedEvidence?: boolean }} [options]
+ * @param {{ requireRetainedEvidence?: boolean, exactOnly?: boolean }} [options]
  * @returns {Promise<import("../ports/privacy.d.ts").PassageFingerprint[]>}
  */
-export async function fingerprintMemoryPassages(raw, text, key, sha256Hex = sha256, digesters, { requireRetainedEvidence = false } = {}) {
+export async function fingerprintMemoryPassages(raw, text, key, sha256Hex = sha256, digesters, { requireRetainedEvidence = false, exactOnly = false } = {}) {
   const spellings = passageSpellings(raw, text);
   const retained = digesters?.length ? (await Promise.all(digesters.map(digester =>
     retainedFingerprints(spellings, digester, requireRetainedEvidence)))).filter(evidence => evidence !== null) : [];
@@ -443,7 +443,10 @@ export async function fingerprintMemoryPassages(raw, text, key, sha256Hex = sha2
     const [variant, , redactionVersion] = spelling;
     const [digests, legacy] = await Promise.all([
       passageDigests(normalized, spelling, key, sha256Hex, () => true),
-      key && fingerprintLegacyCapture(variant, key, coreFingerprintLabels),
+      key && (exactOnly
+        ? legacyExactMac(variant, key, coreFingerprintLabels).then(text_hmac =>
+          ({ text_hmac, key_id: key.id, shingles: null }))
+        : fingerprintLegacyCapture(variant, key, coreFingerprintLabels)),
     ]);
     if (legacy) {
       addDigest(digests, {
