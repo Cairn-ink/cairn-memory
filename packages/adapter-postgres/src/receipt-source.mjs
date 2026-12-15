@@ -71,7 +71,9 @@ export async function assertReceiptSource(query, scope, receipt, signer, hashSes
         async function checkText() {
           const excerpt = { ...original, content: receiptExcerpt(cleanContent(row.content)) };
           if (excerptVerdict && !await excerptVerdict.visible(excerpt)) return false;
-          if (excerptVerdict?.hasMaskedFacts && !await excerptVerdict.visible(original)) return false;
+          // An exact digest can match the full turn even when the excerpt misses.
+          if (excerptVerdict && (excerptVerdict.hasMaskedFacts || excerpt.content !== original.content) &&
+              !await excerptVerdict.visible(original)) return false;
           /** @type {boolean | undefined} */
           let originalVisible;
           /** @param {Parameters<typeof visibleRawCorrection>[0]} candidate */

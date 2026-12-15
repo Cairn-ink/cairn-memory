@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-1756330f2c70893b8c495023ce45afe2d4373a6c8db7806cf4a22c7a0070b049",
+  "engineId": "core-local-v1-3cbc33a0e06ddd32128a5960c3fe994a9a70b210f44009441d8aaf38aa065afa",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3082686,
-    "sha256": "3a3d67aa6b478849e642137caddb93935306239c242fe4419bf5e302f2883ef1"
+    "bytes": 3082704,
+    "sha256": "7d0c0aad015c11867e6cfcab287da2733c3877255b96a73180712fc5b103152b"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -126,7 +126,7 @@
     "packages/core/src/privacy/mask-evidence.mjs": "f7db4ac842772a8be61340f0fbf2cdf8b86f0a63146105191e1f6a3914b854dc",
     "packages/core/src/privacy/mask-spelling-memo.mjs": "d96632a9ff213456aeaebaec55e2cd331e221c80dc2c8ce90f539a4cf01e6a97",
     "packages/core/src/privacy/pause.mjs": "02b0f7615a67fda1f80ef499c490726f61ef050d3854c390526a71dcb6b3c830",
-    "packages/core/src/privacy/redact.mjs": "1ebafe57deac72cd917a67f5d5ad6d93ee06bebf76058a991e71bd884674519f",
+    "packages/core/src/privacy/redact.mjs": "9c8cdfbaf60978e4272c196d6b53f477883d2a4a7d825b24b1cb5dc2b8542ce5",
     "packages/core/src/privacy/streaming-sha256.mjs": "3541963fb152b146e54d1f1da25fc6503e77ad2367e58fc69b76fc014f89bd75",
     "packages/core/src/privacy/text.mjs": "79818854cee6beaf7d46cd7cf3d8e7efdd5c5008856d0079d3b00b650f679faf",
     "packages/core/src/privacy/withholds.mjs": "9d69744e1178efa1b867e77fb7c946739c848e8ee9787b55e074137a3da0df41",

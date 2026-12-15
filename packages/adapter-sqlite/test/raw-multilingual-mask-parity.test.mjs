@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 import test from "node:test";
 
 const symbol = Symbol.for("cairn.test.sqlite-multilingual-mask-parity");
-const probe = globalThis[symbol] = { full: false, originalOnly: false, scans: 0, aliases: 0 };
+const probe = globalThis[symbol] = { full: false, originalOnly: false, scans: 0, aliases: 0, reuse: 0 };
 const privacy = new URL("../privacy/", import.meta.resolve("@cairn-ink/core/routing"));
 const edits = new Map([
   [new URL("text.mjs", privacy).href, [
@@ -30,9 +30,13 @@ const edits = new Map([
     ["const spell = prepareUnkeyedDigestSpans", "const spell = parityProbe.full ? undefined : prepareUnkeyedDigestSpans"],
     ["function plainSentenceDigest(content) {", "function plainSentenceDigest(content) { if (parityProbe.full) return;"],
   ]],
+  [new URL("mask-spelling-memo.mjs", privacy).href, [
+    ["if (prior) return prior.value;", "if (prior) { parityProbe.reuse++; return prior.value; }"],
+  ]],
   [new URL("../src/masked-read.mjs", import.meta.url).href, [
     ["export function maskedTextReader(scope, facts, allPassageOrigins = false) {",
       "export function maskedTextReader(scope, facts, allPassageOrigins = false) { if (parityProbe.originalOnly) return;"],
+    ["reuseMasks: true", "reuseMasks: !parityProbe.full"],
     ["shareSpellings: true", "shareSpellings: !parityProbe.full"],
   ]],
 ]);
@@ -169,10 +173,10 @@ test("multilingual Raw, receipts, cards, amendments and title sources preserve t
 
   for (const originalOnly of [true, false]) {
     probe.originalOnly = originalOnly;
-    probe.scans = probe.aliases = 0;
+    probe.scans = probe.aliases = probe.reuse = 0;
     const actual = await capture();
-    const { scans, aliases } = probe;
-    probe.scans = probe.aliases = 0;
+    const { scans, aliases, reuse } = probe;
+    probe.scans = probe.aliases = probe.reuse = 0;
     probe.full = true;
     let full;
     try {
@@ -181,6 +185,8 @@ test("multilingual Raw, receipts, cards, amendments and title sources preserve t
       probe.full = false;
       probe.originalOnly = false;
     }
+    assert.equal(probe.reuse, 0, "full comparison reused V1 masks");
+    if (!originalOnly) assert.ok(reuse > 0, "optimized comparison should reuse V1 masks");
     assert.deepEqual(wire(actual), wire(full));
     assert.ok(aliases < probe.aliases, "the optimized Raw lane should build fewer alias sets");
     if (!originalOnly) assert.ok(scans < probe.scans, "the second masked lane should reuse spelling work");
