@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-1756330f2c70893b8c495023ce45afe2d4373a6c8db7806cf4a22c7a0070b049",
+  "engineId": "core-local-v1-a17e5bb11d0bdc32b58e53dd7a35f12dec4e38f6ed778347fb1325c6cff35732",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3082686,
-    "sha256": "3a3d67aa6b478849e642137caddb93935306239c242fe4419bf5e302f2883ef1"
+    "bytes": 3082815,
+    "sha256": "f5416ac6bb8a743722e43951e75f795500388ae6cdc40356f2f17c61edc27b21"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -58,7 +58,7 @@
     "packages/adapter-sqlite/src/index-revisions.mjs": "9548268ca7747b17bf0270a525037b55e78d591a6b2083a28d3fd08d5fb24b94",
     "packages/adapter-sqlite/src/inspect.mjs": "06d95abb0138e1e075ad65dc5862e6b03a924a74a50cc8423f9cc98b2947db57",
     "packages/adapter-sqlite/src/masked-read.mjs": "0d02f32d5671be049f5b670646d6731fd09a008c06b10fa2f6c6e16fef8a0ba3",
-    "packages/adapter-sqlite/src/memories.mjs": "7a6c643e23661e846e205cabd074b0effe363dd365eb8f25e68a6f100410d56a",
+    "packages/adapter-sqlite/src/memories.mjs": "36344628221b610d8e713b7385bcf0a194b721dd0a352c560c9494f619ac08c7",
     "packages/adapter-sqlite/src/memory-relations.mjs": "6a022047a4e7b73618b8ca086aa2800713f88fa39bacefdbb13c99257e9355c6",
     "packages/adapter-sqlite/src/memory-rows.mjs": "b66adcd141b783369f0e2b958c0a8ab762639b83d77013197cf6c62a1fffd25b",
     "packages/adapter-sqlite/src/migrate/capture-controls.mjs": "b25f42e3044ef9a94dbea9b833340cf095e46d90fd4fdd60d3e94ffce2856e98",
