@@ -2,7 +2,8 @@ import { CoreError } from "@cairn-ink/core";
 import { visibleSqliteCardRows } from "./context-lexical.mjs";
 import { contextDeadline, contextEpochs, namespaceCardGenerations, namespaceEpochs } from "./context-read-state.mjs";
 import { addressReceipt, exactReceiptTurn, reconcileRawInventory, withRawEvidence } from "./context-raw-read.mjs";
-import { decodeCardVector, DOCUMENT_CARD_SEARCH_TEXT_VERSION, readCardLinks, readCardRow } from "./document-card-rows.mjs";
+import { decodeCard, decodeCardVector, DOCUMENT_CARD_SEARCH_TEXT_VERSION, readCardRow } from "./document-card-rows.mjs";
+import { readMaskedProjection } from "./masked-read.mjs";
 import { anchorsVisible, receiptProjector, storedEvidence } from "./inspect.mjs";
 import { decodeJson, readEntry } from "./memory-rows.mjs";
 import { readRawRow } from "./raw-rows.mjs";
@@ -27,12 +28,18 @@ import { scopedSuppression } from "./suppressions.mjs";
 const RECEIPT_LIMIT = 16;
 
 /** @param {Connection} db @param {Scope} scope @param {string} id @param {ContextReadIntent} intent
- * @param {ReturnType<typeof scopedSuppression>} policy @returns {ContextEvidenceRow | null}
+ * @param {Policy} policy @param {ReceiptReadSafety} receiptReadSafety
+ * @param {import("./masked-read.mjs").MaskRead} maskedRead @returns {ContextEvidenceRow | null}
  */
-function cardEvidence(db, scope, id, intent, policy) {
+function cardEvidence(db, scope, id, intent, policy, receiptReadSafety, maskedRead) {
   const row = readCardRow(db, scope, id);
   if (row?.state !== "active") return null;
-  const triggerMemoryRefs = readCardLinks(db, scope, id).flatMap(({ id, revision }) => {
+  const { sourceMessage, sentences, sourceMemories } = decodeCard(db, scope, row);
+  // Check source lineage here. Core evaluates linked memory identities at fetch time.
+  /** @param {import("@cairn-ink/core/ports").DocumentCardSourceMessage} source */
+  const visible = source => receiptReadSafety.cardEvidenceSourceVisible(db, scope, policy, source, maskedRead);
+  if ((sourceMessage && !visible(sourceMessage)) || sentences.some(({ source }) => !visible(source))) return null;
+  const triggerMemoryRefs = sourceMemories.flatMap(({ id, revision }) => {
     const entry = readEntry(db, scope, id);
     return entry && (intent === "history" || !entry.row.historical) && !policy.hides(entry)
       ? [{ type: /** @type {const} */ ("memory"), scope, id, revision }] : [];
@@ -47,9 +54,9 @@ function cardEvidence(db, scope, id, intent, policy) {
 
 /** @param {Connection} db @param {Scope} scope @param {string} id @param {ReceiptProjector} project
  * @param {Policy} policy @param {ReceiptReadSafety} receiptReadSafety @param {boolean} current
- * @param {boolean} includeRaw @returns {Pick<Evidence, "receipts" | "receiptCoverage">}
+ * @param {boolean} includeRaw @param {import("./masked-read.mjs").MaskRead} maskedRead @returns {Pick<Evidence, "receipts" | "receiptCoverage">}
  */
-function receiptEvidence(db, scope, id, project, policy, receiptReadSafety, current, includeRaw) {
+function receiptEvidence(db, scope, id, project, policy, receiptReadSafety, current, includeRaw, maskedRead) {
   const rows = db.prepare(`SELECT i.id, i.memory_id, i.excerpt, i.position, CAST(i.created_at_us AS TEXT) AS time,
       r.body, r.legacy_receipt_key
     FROM cairn_inspect_receipts i JOIN cairn_receipts r USING (owner_id, namespace_key, memory_id, ordinal)
@@ -61,7 +68,7 @@ function receiptEvidence(db, scope, id, project, policy, receiptReadSafety, curr
   for (const row of rows) {
     examined++;
     const safe = row.excerpt === null && current
-      ? addressReceipt(db, scope, id, policy, receiptReadSafety, row) : project(row)?.receipt;
+      ? addressReceipt(db, scope, id, policy, receiptReadSafety, row, undefined, undefined, maskedRead) : project(row)?.receipt;
     if (!safe) continue;
     if (receipts.length === RECEIPT_LIMIT) break;
     const archived = includeRaw && row.excerpt !== null ? readRawRow(db, scope, safe, safe.messageId) : undefined;
@@ -78,7 +85,8 @@ function receiptEvidence(db, scope, id, project, policy, receiptReadSafety, curr
  * @param {UnitOfWork} uow @param {Port} port @param {SessionHasher} hashSession @param {ReceiptReadSafety} receiptReadSafety
  * @param {ContextReadStore["identity"]} identity @param {ReturnType<typeof import("./context-lexical.mjs").createContextLexical>} index
  * @param {string} storeKey @param {() => number} monotonicMs @param {ContextReadStore["raw"]} [raw]
- * @param {ContextReadStore["documentCardAmendmentSource"]} [documentCardAmendmentSource] @returns {ContextReadStore}
+ * @param {ContextReadStore["documentCardAmendmentSource"]} [documentCardAmendmentSource]
+ * @returns {ContextReadStore}
  */
 export function createContextReadStore(uow, port, hashSession, receiptReadSafety, identity, index, storeKey, monotonicMs, raw,
   documentCardAmendmentSource) {
@@ -137,7 +145,7 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
       });
     },
     async evidence(tx, readSet, refs, intent) {
-      return port(tx, readSet.owner, {}, db => {
+      return readMaskedProjection(maskedRead => port(tx, readSet.owner, {}, db => {
         /** @param {Scope} scope */
         const inScope = scope => scope.owner === readSet.owner && readSet.namespaces.includes(scope.namespace);
         if (refs.some(({ type, scope }) => (!cards || type !== "card") && !inScope(scope))) {
@@ -156,12 +164,13 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
         }
         return refs.map(ref => {
           const { scope, id, type } = ref;
-          if (type === "card") return cards && inScope(scope) ? cardEvidence(db, scope, id, intent, policyFor(scope)) : null;
+          if (type === "card") return cards && inScope(scope)
+            ? cardEvidence(db, scope, id, intent, policyFor(scope), receiptReadSafety, maskedRead) : null;
           const entry = type === "memory" ? readEntry(db, scope, id) : undefined;
           if (!entry || (intent === "current" && entry.row.historical)) return null;
           const policy = policyFor(scope);
           if (policy.hides(entry)) return null;
-          const project = receiptProjector(db, scope, policy, receiptReadSafety);
+          const project = receiptProjector(db, scope, policy, receiptReadSafety, maskedRead);
           const stored = storedEvidence(db, scope, id);
           const qualification = stored?.qualification ? /** @type {ContextReadFields} */ (decodeJson(stored.qualification)) : null;
           const { revision, text, historical, kind, origin, confidence } = entry.row;
@@ -172,10 +181,10 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
             qualification: qualification && anchorsVisible(db, scope, id, project, qualification.anchors) ? qualification : null,
             attribution: { status: "unassessed", commitment: "unknown" },
             sourceAccess: historical ? "unavailable-for-noncurrent-memory" : "available",
-            ...receiptEvidence(db, scope, id, project, policy, receiptReadSafety, !historical, Boolean(raw) && !historical),
+            ...receiptEvidence(db, scope, id, project, policy, receiptReadSafety, !historical, Boolean(raw) && !historical, maskedRead),
           };
         });
-      });
+      }));
     },
   };
 }

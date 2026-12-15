@@ -1,10 +1,12 @@
 import { allDigests, coreDigest, CoreError, NEAR_DUPLICATE_DISTANCE, compareUtf8, receiptExcerpt } from "@cairn-ink/core";
+import { exactReceiptTurn } from "./context-raw-read.mjs";
 import { cosineDistance } from "./cosine.mjs";
 import { decodeCursor, encodeCursor, newestFirst } from "./cursor.mjs";
 import { createFactMatcher } from "./fact-match.mjs";
 import { eraseRelations } from "./memory-relations.mjs";
 import { invalidateRationale } from "./rationale.mjs";
 import { addKeyedDigest, recordTextReplacement } from "./privacy.mjs";
+import { rawId } from "./raw.mjs";
 import { receiptAddressKey, receiptExcerptDenial, receiptIdentityKey, withdrawnReceiptAddressKey } from "./receipt-read-safety.mjs";
 import { advanceInspectEpoch, advanceRawInspectEpoch, copyPublicRow, dropMemoryPlacement } from "./unit-of-work.mjs";
 import {
@@ -322,6 +324,15 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
           Object.assign(row, content, { digests, revision, ...writeTime(nowMs) });
           delete row.legacyHash;
           if (incoming !== null) {
+            if (capabilities.documentCards) {
+              const target = { owner: tx.owner, namespace };
+              for (const receipt of entry.receipts) {
+                const raw = state.rawRows.get(rawId(target, receipt, receipt.messageId));
+                if (raw && exactReceiptTurn(state, target, id, receipt, raw)) {
+                  state.cardReceiptWithdrawals.add(receiptAddressKey(namespace, receipt));
+                }
+              }
+            }
             entry.receipts = [];
             entry.inspectReceiptPositions?.clear();
             entry.receiptKeys?.clear();

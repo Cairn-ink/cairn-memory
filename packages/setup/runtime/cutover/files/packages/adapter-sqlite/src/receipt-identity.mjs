@@ -1,3 +1,4 @@
+import { explicitSaveAlias } from "../../core/src/routing/index.mjs";
 import { sha256 } from "./storage-values.mjs";
 
 /** @import { Receipt } from "@cairn-ink/core/ports" */
@@ -38,10 +39,36 @@ export function forgottenLogicalAddressDenial({ sessionId, messageId }) {
   return FORGOTTEN_RECEIPT_PREFIX + "logical-address-v1:" + sha256(JSON.stringify([sessionId, messageId]));
 }
 
+/** @param {{client: string, sessionId: string}} source */
+export function isExplicitSave(source) {
+  return explicitSaveAlias(source) !== undefined;
+}
+
+/** @param {Parameters<typeof receiptAddressDenial>[0]} source */
+export function forgottenMemoryAliasDenial(source) {
+  const alias = explicitSaveAlias(source);
+  if (!alias) return undefined;
+  return alias === "mcp"
+    ? forgottenSharerReceiptDenial({ ...source, client: alias })
+    : forgottenMemoryLogicalDenial(source);
+}
+
+/** @param {Parameters<typeof receiptAddressDenial>[0]} source */
+function forgottenMemoryLogicalDenial(source) {
+  return "forgotten-memory:" + forgottenLogicalAddressDenial(source);
+}
+
+/** @param {Parameters<typeof receiptAddressDenial>[0]} source */
+export function forgottenMemoryMarker(source) {
+  // Keep a one-way lookup for MCP after the original receipt and Raw are gone.
+  return explicitSaveAlias(source) === "mcp" ? forgottenMemoryLogicalDenial(source) : undefined;
+}
+
 /** @param {Parameters<typeof receiptAddressDenial>[0]} source */
 export function forgottenSourceAliasDenial(source) {
-  if (!source.sessionId.startsWith("mcp-save:")) return undefined;
-  return source.client === "mcp"
+  const alias = explicitSaveAlias(source);
+  if (!alias) return undefined;
+  return alias === "non-mcp"
     ? forgottenLogicalAddressDenial(source)
     : forgottenReceiptAddressDenial({ ...source, client: "mcp" });
 }

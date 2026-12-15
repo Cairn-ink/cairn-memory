@@ -1,4 +1,4 @@
-import { CoreError } from "../../core/src/index.mjs";
+import { CoreError, missingMaskComparisonEvidence } from "../../core/src/index.mjs";
 import { toPostgresError } from "./errors.mjs";
 import { buildFactStorage, canonicalDigests, matchesFactSlot } from "./facts.mjs";
 import { decodeCoreFact, readCreatedAtMs, readEpoch } from "./memory-visibility.mjs";
@@ -28,6 +28,16 @@ const INSERT_FACT = `INSERT INTO core_suppression_facts (
   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING ${CREATED_AT_US}`;
 const INSERT_DIGESTS = `INSERT INTO core_fact_digests (user_id, fact_id, alg, value, pipeline, redaction_version, key_id, label)
   SELECT $1, $2, * FROM unnest($3::text[], $4::text[], $5::text[], $6::integer[], $7::text[], $8::text[])`;
+
+/** @param {import("./driver.mjs").Connection["query"]} query
+ * @param {{indexStart?: bigint}} run @param {string} owner
+ */
+async function advanceFactEpoch(query, run, owner) {
+  const firstAdvance = run.indexStart === undefined;
+  const { rows: [state] } = await query(firstAdvance ? ADVANCE_OWNER : ADVANCE_FACT_EPOCH, [owner]);
+  if (firstAdvance) run.indexStart = readEpoch(state?.index_revision, 1n) - 1n;
+  return readEpoch(state?.fact_epoch, 1n);
+}
 
 /** @param {Parameters<SuppressionStore["writeFact"]>[0]} tx
  * @param {Parameters<SuppressionStore["writeFact"]>[1]} fact
@@ -66,14 +76,21 @@ async function writeFact(tx, fact, incarnation, options, forgetText) {
       if (existingSlot !== (existing.slot_hash === slotHash ? slot : historicalSlot) || typeof factId !== "string" || !factId ||
         typeof existingIncarnation !== "string" || !HEX64.test(existingIncarnation)) throw new CoreError("internal_error");
       if (existingIncarnation !== incarnation) throw new CoreError("fact_conflict");
+      if (stored.fact.kind === "text" && stored.fact.text.maskedSpans !== undefined) {
+        const prior = decodeCoreFact(existing, owner).fact;
+        const evidence = missingMaskComparisonEvidence(prior, stored.fact);
+        if (evidence) {
+          await query(`UPDATE core_suppression_facts
+            SET body = jsonb_set(body, '{text}', $3::jsonb || (body -> 'text'))
+            WHERE user_id = $1 AND fact_id = $2`, [owner, factId, JSON.stringify(evidence)]);
+          await advanceFactEpoch(query, run, owner);
+        }
+      }
       return { factId, epoch: readEpoch(epoch, 1n), createdAtMs: readCreatedAtMs(created_at_us), created: false };
     }
 
     // A new fact always gets its own epoch. Its index advance is shared with ordinary writes.
-    const firstAdvance = run.indexStart === undefined;
-    const { rows: [state] } = await query(firstAdvance ? ADVANCE_OWNER : ADVANCE_FACT_EPOCH, [owner]);
-    if (firstAdvance) run.indexStart = readEpoch(state?.index_revision, 1n) - 1n;
-    const epoch = readEpoch(state?.fact_epoch, 1n);
+    const epoch = await advanceFactEpoch(query, run, owner);
     const factId = crypto.randomUUID();
     const { rows: [inserted] } = await query(INSERT_FACT, [
       owner, factId, slot, slotHash, incarnation, stored.actionId, epoch.toString(), stored.origin,

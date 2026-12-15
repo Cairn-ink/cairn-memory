@@ -2,10 +2,11 @@ import { performance } from 'node:perf_hooks';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createContinuations } from './continuations.mjs';
-import { initialize, tools } from './profile.mjs';
+import { initialize, linkedCardTools, tools as defaultTools } from './profile.mjs';
 import { toolInputError } from './tool-input.mjs';
 import { callTool, missingAuthority, textResult } from './wire-tools.mjs';
 
+const linkedCardMode = options => options.contextReadLinkedCards ?? 'session';
 const hostScope = ({ owner, project }) => ({
   owner, namespace: project === undefined ? 'personal\0' : 'project\0' + project,
 });
@@ -23,6 +24,7 @@ export async function openLocalService(storageOptions, shared) {
       try {
         return await openStorage(storageOptions.database, undefined, {
           provider: storageOptions.provider,
+          contextReadLinkedCards: linkedCardMode(storageOptions),
           ...(storageOptions.owner !== undefined && { lexicalWarmup: {
             scope: hostScope(storageOptions), authorize: shared && (signal => shared.authorize(signal)),
             schedule: storageOptions.warmSchedule, cardWarmup: shared?.cardWarmup,
@@ -67,7 +69,11 @@ export async function serveStdio(input, output, options, { shared, closed = () =
   const lines = createInterface({ input, crlfDelay: Infinity, terminal: false, signal });
   const handles = createContinuations();
   const scope = options && hostScope(options);
+  const linkedCards = !!scope && ['on', 'session'].includes(linkedCardMode(options));
+  const tools = linkedCards ? linkedCardTools : defaultTools;
   let runtime;
+  let openedWithProvider = false;
+  let retiringRuntime;
   const send = reply => { if (!closed()) output.write(JSON.stringify(reply) + '\n'); };
   try {
     for await (const line of lines) {
@@ -110,21 +116,38 @@ export async function serveStdio(input, output, options, { shared, closed = () =
           const error = toolInputError(tool, args);
           if (scope && !error) {
             try {
-              const previous = runtime;
-              finishForeground = previous?.sweep?.enter();
+              finishForeground = runtime?.sweep?.enter();
               const release = await shared?.enter?.();
               let result;
               try {
                 await shared?.authorize();
                 if (closed()) break;
+                if (openedWithProvider && shared?.withdrawn) {
+                  // The direct stdio session owns this runtime. Release its
+                  // foreground marker before draining the old sweep and storage.
+                  finishForeground?.();
+                  finishForeground = undefined;
+                  const retiring = shared.runtime;
+                  shared.runtime = undefined;
+                  runtime = undefined;
+                  openedWithProvider = false;
+                  retiringRuntime = retiring?.then(old => old.close());
+                }
+                if (retiringRuntime) {
+                  await retiringRuntime;
+                  retiringRuntime = undefined;
+                }
+                const previous = runtime;
+                const withProvider = options.provider !== undefined;
                 runtime = shared ? await openLocalService(options, shared) : runtime ?? await openLocalService(options);
                 if (runtime !== previous) {
                   finishForeground?.();
                   finishForeground = runtime.sweep?.enter();
+                  openedWithProvider = withProvider;
                 }
                 if (runtime.sweep) await runtime.sweep.waitForWarmup();
                 if (closed()) break;
-                result = await callTool(runtime.service, scope, handles, tool.name, args, shared?.checkpointForget, runtime.recall);
+                result = await callTool(runtime.service, scope, handles, tool.name, args, shared?.checkpointForget, runtime.recall, linkedCards);
               } finally {
                 await release?.(result !== undefined && tool.name === 'forget_memory');
               }

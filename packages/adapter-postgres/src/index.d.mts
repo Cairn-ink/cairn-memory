@@ -3,7 +3,7 @@ import type { SourceRef } from "../../core/src/ports/common.d.ts";
 import type {
   ConflictEdgeStore, ContextAssemblyValue, ContextCompactAssemblyItem, ContextReadFormatRef, ContextReadStore, DuplicateQuery,
   HostedTopicReads, HydrateItems, InsertRow, LexicalCandidates, ListRawMessages,
-  ListRecent, MemoryRow, MemoryService, MemoryStore, PauseStore, RawCandidates, RawSegment, ReadSnapshot, Receipt, Scope, SupersessionStore,
+  ListRecent, MemoryRow, MemoryService, MemoryStore, PauseStore, RawCandidates, RawSegment, ReadSnapshot, Receipt, ReceiptRoleStore, Scope, SupersessionStore,
   SuppressionStore, VectorCandidates, VisibilityFence,
 } from "../../core/src/ports/index.d.ts";
 import type { SuppressionFact, TextDigest } from "../../core/src/suppression-fact.mjs";
@@ -88,7 +88,7 @@ export function createPostgresMemoryStore(
     & { nearDuplicate?: boolean; allowNonNullNamespace?: boolean },
 ): MemoryStore;
 /** Use one deployment ID and an independent HMAC-SHA256 key of at least 32 bytes across replicas. */
-export function createPostgresContextReadStore(config: { storeId: string; cursorKey: Uint8Array; monotonicMs?: () => number } & SessionHashOptions): ContextReadStore;
+export function createPostgresContextReadStore(config: { storeId: string; cursorKey: Uint8Array; monotonicMs?: () => number } & SessionHashOptions & Partial<Pick<RawReadOptions, "lineageSecret" | "fingerprintKeys">>): ContextReadStore;
 export interface HostedContextReadInput {
   query: string;
   maxItems: number;
@@ -134,9 +134,11 @@ export function backfillPostgresHostedDigests(uow: UnitOfWork, owner: string, op
 }): Promise<number>;
 export type RawReadOptions = Pick<CaptureOptions, "lineageSecret" | "hashSessionKey"> & {
   onLineageOverflow?: (sessions: number) => void;
+  /** The owner's readable keys, active key first. */
   fingerprintKeys?: (owner: string) => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>;
 };
-/** Create a Raw evidence reader to call with the live query of the current operation. */
+/** Create a Raw evidence reader to call with the live query of the current operation.
+ * Masked spellings of forgotten text are always hidden. */
 export function createRawVisibility(options: RawReadOptions): (query: Connection["query"], owner: string, clients: string[] | null) => Promise<{
   /** JSON-encoded array of withheld session addresses as { client, session_id } records. */
   sessions: string;
@@ -144,6 +146,10 @@ export function createRawVisibility(options: RawReadOptions): (query: Connection
   /** Exclude withheld clients and session addresses before checking segment content. */
   visibleBatch(segments: readonly RawSegment[]): Promise<RawSegment[]>;
 }>;
+export {
+  createMaskedTextJudgment, type MaskedTextJudgment, type MaskedTextJudgmentOptions,
+  type MaskedTextSurface, type MaskedTextVerdict,
+} from "./masked-judgment.mjs";
 
 interface MemoryEntry {
   memory: MemoryRow;
@@ -194,6 +200,7 @@ export function createPostgresMemoryReads(options?: MemoryReadOptions | (MemoryR
   snapshot: ReadSnapshot;
   hydrate: HydrateItems;
   fence: VisibilityFence;
+  receiptRoles: ReceiptRoleStore;
 };
 export function createPostgresPauseStore(): PauseStore;
 export function createPostgresSupersessionStore(options?: SessionHashOptions & { allowNonNullNamespace?: boolean }): SupersessionStore;
