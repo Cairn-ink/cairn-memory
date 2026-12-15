@@ -121,7 +121,9 @@ export interface HydratedItem {
 }
 
 export interface HydrateItems {
-  hydrate(tx: Tx, scope: RetrievalScope, refs: readonly ItemRef[], intent: "recall" | "read" | "export"): Promise<HydratedItem[]>;
+  /** With receipts: false the caller discards receipts, so adapters may skip reading and checking them and return empty receipts. */
+  hydrate(tx: Tx, scope: RetrievalScope, refs: readonly ItemRef[], intent: "recall" | "read" | "export",
+    options?: { readonly receipts?: boolean }): Promise<HydratedItem[]>;
 }
 
 export interface ListRecent {

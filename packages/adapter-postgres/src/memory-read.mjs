@@ -227,7 +227,7 @@ export function createPostgresMemoryReads(options = {}) {
       },
     },
     hydrate: {
-      async hydrate(tx, scope, refs, intent) {
+      async hydrate(tx, scope, refs, intent, options) {
         guardOwner(tx, scope);
         const selection = copyReadScope(tx.owner, scope, allowNonNullNamespace);
         const references = copyRefs(refs);
@@ -235,7 +235,7 @@ export function createPostgresMemoryReads(options = {}) {
         return runOperation(tx, async (query, run) => {
           const { rows, visibility } = await visibleSelection(query, selection, references, intent !== "recall", hashSessionKey, run.visibilityFacts);
           const receipts = new Map();
-          if (visibility) for (const namespace of new Set(rows.map(({ memory }) => memory.scope.namespace))) {
+          if (visibility && options?.receipts !== false) for (const namespace of new Set(rows.map(({ memory }) => memory.scope.namespace))) {
             const ids = rows.filter(({ memory }) => memory.scope.namespace === namespace).map(({ memory }) => memory.id);
             const batch = await retainedReceipts(query, { owner: tx.owner, namespace }, ids, visibility,
               { signer: receiptProofs, hashSessionKey, fingerprintKeys });
