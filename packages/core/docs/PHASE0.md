@@ -2017,3 +2017,30 @@ that honors it avoids only the cost and errors of the receipt delivery
 work it skips. Every receipt-dependent memory visibility check still runs,
 including checks for forgotten addresses and session suppression. Errors
 in those checks still fail the read.
+
+## Addendum 58 — Repeatable Context Read token counters (2026-12-16)
+
+`ContextReadTokenCounter.repeatable` is optional and off by default. Only
+the exact value `true` enables it (`src/ports/host.d.ts:533`,
+`src/service/context-read.mjs:138`, `test/context-read-counter-repeatable.test.mjs:99`).
+
+The host promises that `count` always returns the same non-negative integer
+for the same text and never fails. If supplied, `compactBlockParts` always
+yields the same parts in the same order and never fails. Skipping or
+repeating either call has no observable effect.
+
+Within one read, core may reuse the count of an identical block and stop
+counting parts once their sum exceeds the limit being checked
+(`src/service/context-read-pack.mjs:47,96,189`). Only the number of host
+calls drops. The result, including logical `counterCalls` and per-candidate
+traces, stays the same (`test/context-read-counter-repeatable.test.mjs:86`).
+
+Without the flag, core makes the same counter and splitter calls in the
+same order as before. A failure at any `count` call still fails the read
+with `token_count_unavailable`. A plain exception during splitter traversal
+still fails the read with `internal_error` (`src/service/context-read-pack.mjs:169,198`,
+`src/service/entry.mjs:36`, `test/context-read-counter-repeatable.test.mjs:55`).
+
+The local host opts in for `o200k_base` (`packaging/core-local/adapter-slot.mjs:48`).
+Its `compactBlockParts` also cuts long spans at more boundaries. The comment
+above it explains why counts still add exactly (`packaging/core-local/wire-tools.mjs:16`).
