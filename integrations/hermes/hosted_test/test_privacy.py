@@ -1379,3 +1379,95 @@ def test_escape_control_characters(ready, cloud, capsys):
     rule, _, output = plugin_refusal(home, provider, cloud, capsys)
     assert r"plugins/bad\x0d\x07\x9b\u202ename" in rule
     assert all(c not in output for c in "\r\a\x9b\u202e")
+
+
+@pytest.fixture
+def stock_services(ready, tmp_path, monkeypatch):
+    from hermes_platform.resolver import known_dirs
+
+    # Hermes 1.0.0 known_dirs.py Linux tuples, with the system root under tmp_path.
+    user = ("$XDG_CONFIG_HOME/systemd/user/hermes-gateway*.service",
+            "~/.config/systemd/user/hermes-gateway*.service")
+    system = (str(tmp_path / "etc/systemd/system/hermes-gateway*.service"),)
+    monkeypatch.setattr(known_dirs, "gateway_service_definition_globs", lambda: user)
+    monkeypatch.setattr(known_dirs, "system_gateway_service_definition_globs", lambda: system)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr("hermes_constants.account_default_hermes_home",
+                        lambda: tmp_path / "account" / ".hermes")
+
+    def unit(directory, key="TELEGRAM_BOT_TOKEN"):
+        target = tmp_path / key
+        target.mkdir()
+        (target / ".env").write_text(f"{key}=synthetic\n")
+        directory.mkdir(parents=True)
+        (directory / "hermes-gateway-work.service").write_text(f'Environment="HERMES_HOME={target}"')
+
+    return unit
+
+
+def test_stock_services_without_xdg(ready, stock_services):
+    home, _, privacy = ready
+    assert not privacy.check(home).failed
+
+
+def test_stock_services_xdg(ready, stock_services, tmp_path, monkeypatch):
+    home, _, privacy = ready
+    xdg = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    stock_services(xdg / "systemd/user")
+    assert privacy.check(home).failed["M3"]["service 1"] == {"TELEGRAM_BOT_TOKEN"}
+
+
+def test_stock_services_both_homes(ready, stock_services, tmp_path):
+    home, _, privacy = ready
+    stock_services(tmp_path / ".config/systemd/user")
+    stock_services(tmp_path / "account/.config/systemd/user", "DISCORD_BOT_TOKEN")
+    failures = privacy.check(home).failed["M3"]
+    assert set(failures) == {"service 1", "service 2"}
+    assert {"TELEGRAM_BOT_TOKEN"} in failures.values()
+    assert {"DISCORD_BOT_TOKEN"} in failures.values()
+
+
+def test_stock_services_system(ready, stock_services, tmp_path):
+    home, _, privacy = ready
+    stock_services(tmp_path / "etc/systemd/system")
+    assert privacy.check(home).failed["M3"]["service 1"] == {"TELEGRAM_BOT_TOKEN"}
+
+
+@pytest.mark.parametrize("name", ["test", "sudo"])
+def test_reserved_profile_command(ready, cloud, capsys, name):
+    home, provider, _ = ready
+    (home / "profiles" / name / "plugins" / CONNECTOR).mkdir(parents=True)
+    rule, _, output = plugin_refusal(home, provider, cloud, capsys)
+    assert CONNECTOR in rule and "Remove it with:" not in output
+
+
+def test_stale_advice_private_computer(dashboard, ready, capsys):
+    home, provider, _ = ready
+    dashboard()
+    provider.post_setup(home, {})
+    output = capsys.readouterr().out
+    assert "- M6:" in output
+    assert "On a private computer, start hermes dashboard" in output
+
+
+@pytest.mark.parametrize("module, name", [
+    ("hermes_cli.profiles", "_RESERVED_NAMES"),
+    ("hermes_constants", "PROFILE_ID_RE"),
+])
+def test_missing_profile_validation_name(ready, cloud, monkeypatch, capsys, module, name):
+    home, provider, _ = ready
+    (home / "plugins" / CONNECTOR).mkdir(parents=True)
+    (second(home, monkeypatch) / "plugins" / "example").mkdir(parents=True)
+    monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", "https://dashboard.invalid")
+    _, _, original = plugin_refusal(home, provider, cloud, capsys)
+    command = "  Remove it with: hermes --profile parked plugins remove example\n"
+    assert command in original
+
+    monkeypatch.delattr(importlib.import_module(module), name)
+    _, following, output = plugin_refusal(home, provider, cloud, capsys)
+    assert output == original.replace(command, "")
+    assert following[:2] == [REMOVE + CONNECTOR, MOBILE_NOTICE]
+    assert "- M6:" in output and "Nothing saved." in output
+    assert "--profile" not in output and "Traceback" not in output

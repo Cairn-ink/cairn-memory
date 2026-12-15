@@ -1,4 +1,22 @@
+import atexit
+import os
+from pathlib import Path
+import shutil
+import tempfile
+
 import pytest
+
+# Both suites share one home. Register first so Hermes runs its exit handlers before removal.
+if not hasattr(pytest, "_cairn_hermes_home"):
+    _root = Path(tempfile.mkdtemp(prefix="cairn-hermes-"))
+    atexit.register(shutil.rmtree, _root)
+    _home = _root / "home"
+    _home.mkdir()
+    os.environ["HOME"] = str(_home)
+    os.environ["HERMES_HOME"] = str(_home / ".hermes")
+    for _key in ("HERMES_MANAGED_DIR", "HERMES_GATEWAY_LOCK_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME"):
+        os.environ.pop(_key, None)
+    pytest._cairn_hermes_home = _home
 
 
 def pytest_addoption(parser):
@@ -8,6 +26,7 @@ def pytest_addoption(parser):
 
 @pytest.fixture(autouse=True)
 def isolated_host(tmp_path, monkeypatch):
+    monkeypatch.delenv("HERMES_MANAGED_DIR", raising=False)
     from gateway import host_rendezvous
     from hermes_platform.resolver import known_dirs
 

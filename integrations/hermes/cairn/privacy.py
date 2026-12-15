@@ -327,14 +327,21 @@ def _printable(value):
 
 
 def _plugin_removal_help(failures, profiles):
-    from hermes_constants import PROFILE_ID_RE
+    try:
+        from hermes_cli.profiles import _RESERVED_NAMES
+        from hermes_constants import PROFILE_ID_RE
+    except ImportError:
+        _RESERVED_NAMES = PROFILE_ID_RE = None
 
     safe = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
     folders = []
     connector = False
     for label, settings in failures.items():
         profile, under_default = profiles.get(label, (None, False))
-        valid = profile is None or (profile != "default" and PROFILE_ID_RE.fullmatch(profile))
+        valid = profile is None or (
+            _RESERVED_NAMES is not None and PROFILE_ID_RE is not None
+            and profile not in _RESERVED_NAMES and PROFILE_ID_RE.fullmatch(profile)
+        )
         for setting in settings:
             if not setting.startswith("plugins/"):
                 continue
