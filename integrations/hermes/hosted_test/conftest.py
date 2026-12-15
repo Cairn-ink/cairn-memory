@@ -1,18 +1,33 @@
 """Independent loopback harness; no local engine executable or model needed."""
 
+import atexit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import gzip
 import importlib
 import ipaddress
 import json
+import os
 from pathlib import Path
 import shutil
 import socket
+import tempfile
 import threading
 import time
 import uuid
 
 import pytest
+
+# Both suites share one home. Register first so Hermes runs its exit handlers before removal.
+if not hasattr(pytest, "_cairn_hermes_home"):
+    _root = Path(tempfile.mkdtemp(prefix="cairn-hermes-"))
+    atexit.register(shutil.rmtree, _root)
+    _home = _root / "home"
+    _home.mkdir()
+    os.environ["HOME"] = str(_home)
+    os.environ["HERMES_HOME"] = str(_home / ".hermes")
+    for _key in ("HERMES_MANAGED_DIR", "HERMES_GATEWAY_LOCK_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME"):
+        os.environ.pop(_key, None)
+    pytest._cairn_hermes_home = _home
 
 from agent.memory_manager import MemoryManager
 from hermes_cli.config import save_env_value
