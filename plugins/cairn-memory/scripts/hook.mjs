@@ -6,6 +6,7 @@ import { platform } from "node:os";
 import { dirname, isAbsolute, resolve, join } from "node:path";
 import { promisify } from "node:util";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { automaticMemoryEnabled, migrateAutomaticMemory } from "../lib/automatic-memory.mjs";
 
 const action = process.argv[2] ?? "status";
 // Automatic memory (capture, prompt recall and start telemetry) stays off until
@@ -13,9 +14,11 @@ const action = process.argv[2] ?? "status";
 // Bash-run status cannot see plugin options, so the session-start hook leaves an
 // empty marker directory while the option is off and removes it once it is on.
 // A directory keeps the marker content-free without opening any file.
-const automaticMemoryOn = /^(?:1|true|yes|on)$/i.test(
-  process.env.CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY ?? "false",
-);
+// Installs from before 0.3.13 that already used automatic memory keep it on:
+// the session start saves the option once for them (lib/automatic-memory.mjs).
+const automaticMemoryOn = action === "start"
+  ? migrateAutomaticMemory(process.env)
+  : automaticMemoryEnabled(process.env);
 const automaticOffMarker = (root) => root && isAbsolute(root) ? join(root, "automatic-memory-off") : undefined;
 if (action === "start") {
   const marker = automaticOffMarker(process.env.CLAUDE_PLUGIN_DATA);

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -32,8 +32,13 @@ test("automatic memory hooks send nothing until the option is turned on", async 
     const root = await mkdtemp(join(tmpdir(), "cairn-opt-in-"));
     const transcript = join(root, "transcript.jsonl");
     await writeFile(transcript, JSON.stringify({ type: "user", message: { content: "remember concise replies" } }) + "\n");
+    // Keep the 0.3.13 upgrade step away from any real claude CLI on this machine.
+    const bin = join(root, "bin");
+    await mkdir(bin);
+    await writeFile(join(bin, "claude"), "#!/bin/sh\nexit 1\n");
+    await chmod(join(bin, "claude"), 0o755);
     const env = {
-      PATH: process.env.PATH,
+      PATH: `${bin}${delimiter}${process.env.PATH}`,
       HOME: root,
       CLAUDE_PLUGIN_DATA: join(root, "data"),
       CLAUDE_PLUGIN_OPTION_API_ENDPOINT: `http://127.0.0.1:${server.address().port}`,

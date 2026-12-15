@@ -211,7 +211,8 @@ export async function main(argv, {
     const args = ['plugin', 'configure', plugin, '--values-stdin'];
     // Running setup is the user's explicit choice of automatic memory, which
     // the plugin otherwise leaves off.
-    let input = Buffer.from(JSON.stringify({ ...values, automatic_memory: true }));
+    // Claude Code takes option values only as strings.
+    let input = Buffer.from(JSON.stringify({ ...values, automatic_memory: "true" }));
     const deadline = now() + (timeout ?? 120000);
     values.api_token = undefined;
     try {

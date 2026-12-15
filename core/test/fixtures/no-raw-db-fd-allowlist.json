@@ -2158,5 +2158,10 @@
     "path": "plugins/cairn-memory/scripts/hook.mjs",
     "source": "import { existsSync, mkdirSync, rmSync } from \"node:fs\"",
     "reason": "Creates, checks and removes the empty automatic-memory-off marker directory under the plugin data directory; no call opens a file, returns a file descriptor or takes a database path."
+  },
+  {
+    "path": "plugins/cairn-memory/lib/automatic-memory.mjs",
+    "source": "import { existsSync, mkdirSync, rmSync } from \"node:fs\"",
+    "reason": "Creates, checks and removes the empty automatic-memory migration record directories under the plugin data directory; no call opens a file, returns a file descriptor or takes a database path."
   }
 ]

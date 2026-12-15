@@ -64,6 +64,11 @@ else if (command === 'plugin list --json') {
     process.kill(process.ppid, 'SIGINT');
     await new Promise(resolve => setTimeout(resolve, 1000));
   }
+  // Real Claude Code refuses any value that is not a string.
+  if (Object.values(values).some(value => typeof value !== 'string')) {
+    console.error("The input on stdin isn't a JSON object of strings.");
+    process.exit(1);
+  }
   if (values.api_token !== undefined) state.tokenReceived = true;
   if (values.api_endpoint !== undefined) state.endpoint = values.api_endpoint;
   if (values.pairing_record !== undefined) state.pairingRecord = values.pairing_record;

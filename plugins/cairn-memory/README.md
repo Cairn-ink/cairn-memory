@@ -5,7 +5,7 @@ Cairn account with a source receipt, so you can see where every memory came from
 Claude app or any other AI tool connected to the same account, ask what you saved and Claude finds
 it. A save stays private unless you name a team or collection.
 
-In Claude Code you can also turn on **automatic memory**, which is off until you turn it on.
+In Claude Code you can also turn on **automatic memory**, which a new install leaves off until you turn it on.
 
 ## What's included
 
@@ -14,8 +14,9 @@ In Claude Code you can also turn on **automatic memory**, which is off until you
   - `save_to_cairn`: saves the text Claude sends as a private memory, or as a card when it has a
     title or is long. It saves only that text, never the chat history.
   - `find_in_cairn`: searches your memories and your collections' cards.
-  - `read_from_cairn`: opens one item in full, with its sources.
-  - `forget_in_cairn`: forgets a memory, or deletes a card in your own private collection.
+  - `read_from_cairn`: opens one item in full.
+  - `forget_in_cairn`: forgets a memory, or deletes a card in your own private collection. A team
+    card can be removed only by its author or the team owner.
 - **Cairn skill**: tells Claude which tool fits a request such as "remember this" or "what did I
   save about…".
 - **Automatic memory hooks** (Claude Code, off by default): see below.
@@ -48,6 +49,10 @@ Automatic memory is off when you install the plugin, and the hooks send nothing 
 To turn it on, set **Automatic memory** to on in the plugin's settings and enter a Cairn
 personal access token from Cairn.ink settings. Running `npx @cairn-ink/memory setup` turns it on
 for you and saves the token.
+
+If you already used automatic memory with a Cairn token before plugin 0.3.13, it stays on after the
+update: the first session after the update saves the setting as on, once. Turning it off later keeps
+it off.
 
 While it is on:
 

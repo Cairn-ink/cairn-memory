@@ -1,11 +1,15 @@
 # Changelog
 
-## 0.3.13 — 2026-12-15: automatic memory is off until you turn it on
+## 0.3.13 — 2026-12-15: new installs start with automatic memory off
 
-- Automatic memory in the Claude Code plugin is now off until you turn it on. While it is off, the plugin's hooks send nothing to Cairn. Turn on **Automatic memory** in the plugin's settings and enter a Cairn token, or run `npx @cairn-ink/memory setup`, which turns it on for you. `/cairn-memory:status` says when it is off.
+- New installs of the Claude Code plugin start with automatic memory off. While it is off, the plugin's hooks send nothing to Cairn. Turn on **Automatic memory** in the plugin's settings and enter a Cairn token, or run `npx @cairn-ink/memory setup` (0.7.6 or later), which turns it on for you. `/cairn-memory:status` says when it is off. If you already used automatic memory with a Cairn token before 0.3.13, it stays on: the first session after the update saves the setting as on, once. If you later turn it off, it stays off.
 - The plugin's Cairn connector now uses the fixed address `https://cairn.ink/api/mcp` and signs in with your Cairn account in the browser, so it also works in claude.ai and Cowork. It no longer uses the token or a custom endpoint; those are now used only by automatic memory. Existing installs: run `/mcp` once to sign in.
 - New `cairn` skill tells Claude which Cairn tool fits a request such as "remember this".
 - The plugin README is now a short guide for users. The previous detailed notes moved to `docs/claude-plugin-details.md`.
+
+## 0.7.6 — 2026-12-16
+
+- Setup now turns on automatic memory in the Claude Code plugin, which starts with it off from plugin 0.3.13. Setup 0.7.5 left it off.
 
 ## 0.7.5 — 2026-12-13
 
