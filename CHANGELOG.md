@@ -3,6 +3,7 @@
 ## Unreleased
 
 - A read whose card step was stopped by its time limit now says that some cards may be missing.
+- If the time limit expires while formatting the reply, a card that disappears can no longer prevent delivery of valid memories.
 
 ## 0.7.5 — 2026-12-13
 
