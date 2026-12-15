@@ -48,6 +48,7 @@ function freezeConfig(input) {
     lexicalWeight: FUSION_PRESETS.hosted.lexicalWeight,
     vectorWeight: FUSION_PRESETS.hosted.vectorWeight,
     rowShingles: true,
+    readReceipts: true,
   };
   validateObject(input, [
     ...Object.keys(config), "leaseMs", "deadlines", "documentCards", "quantityLedger", "rawCapture", "explicitWindowFence",
@@ -57,6 +58,7 @@ function freezeConfig(input) {
     lexicalWeight = config.lexicalWeight,
     vectorWeight = config.vectorWeight,
     rowShingles = config.rowShingles,
+    readReceipts = config.readReceipts,
     leaseMs,
     deadlines,
     documentCards,
@@ -68,6 +70,7 @@ function freezeConfig(input) {
     if (!Number.isFinite(weight) || weight < 0) throw new CoreError("invalid_input");
   }
   if (nearDuplicateDistance > 2 || typeof rowShingles !== "boolean") throw new CoreError("invalid_input");
+  if (typeof readReceipts !== "boolean") throw new CoreError("invalid_input");
   if (leaseMs !== undefined) positiveInteger(leaseMs);
   if (deadlines !== undefined) {
     validateObject(deadlines, ["extract", "qualify", "reconcile", "classify", "rationale"]);
@@ -114,7 +117,7 @@ function freezeConfig(input) {
     windowFence = Object.freeze({ enabled });
   }
   return Object.freeze({
-    nearDuplicateDistance, lexicalWeight, vectorWeight, rowShingles, leaseMs,
+    nearDuplicateDistance, lexicalWeight, vectorWeight, rowShingles, readReceipts, leaseMs,
     deadlines: Object.freeze(stages),
     documentCards: cards, quantityLedger: freezeQuantityLedger(quantityLedger), rawCapture: raw,
     explicitWindowFence: windowFence,
@@ -252,7 +255,7 @@ export function createMemoryService(input) {
       forget: forgetMethod(deps),
       recall: recallMethod(deps),
       find: findMethod(deps),
-      read: readMethod(deps.storage),
+      read: readMethod(deps.storage, { readReceipts: deps.config.readReceipts }),
       readCard: readCardMethod(deps.storage),
       listRawMessages: listRawMessagesMethod(deps.storage),
       ...rawCorrectionReads(deps.storage),

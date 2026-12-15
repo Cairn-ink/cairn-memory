@@ -100,6 +100,8 @@ tools.push({
   name: ${JSON.stringify(importTool)},
   inputSchema: record({ items: array(1, 2, record({ text: content }, ['text'])) }, ['items'], true),
 });
+// The linked-card tool list is derived at load; offer the fixture tool there too.
+linkedCardTools.push(tools.at(-1));
 \` };
   }
   if (url.endsWith('/packaging/core-local/wire-tools.mjs')) {
@@ -231,11 +233,17 @@ function checkedCardProjections(database) {
   } finally { db.close(); }
 }
 
-const linux = { skip: process.platform !== 'linux', timeout: 120_000 };
+// Twice the previous work: both linked-card modes, each with consent v1 and v2.
+const linux = { skip: process.platform !== 'linux', timeout: 240_000 };
+// No flag runs the installed default (session-linked cards); 'off' keeps the previous tool set.
+// One installer set serves both modes because withUpgradeInstallers runs once per process.
+const cases = [['linked cards off', 'off'], ['installed default linked cards', undefined]]
+  .flatMap(([modeLabel, linkedCardMode]) => [1, 2].map(expectedVersion => [modeLabel, linkedCardMode, expectedVersion]));
 test('consented installed engine sends only the approved embedding inputs for each operation', linux, async t => {
   await withUpgradeInstallers(async installers => {
-    for (const expectedVersion of [1, 2]) await t.test('consent v' + expectedVersion, async t => {
-      const { f, source, legacy } = await legacyKeyedFixture(installers, 'embedding-sources-v' + expectedVersion, { seed: false });
+    for (const [modeLabel, linkedCardMode, expectedVersion] of cases) await t.test(`${modeLabel}, consent v${expectedVersion}`, async t => {
+      const { f, source, legacy } = await legacyKeyedFixture(installers,
+        `embedding-sources-${linkedCardMode ?? 'default'}-v${expectedVersion}`, { seed: false });
       if (expectedVersion === 1) await setupInstalledConsent(installers, f, key, 1);
       else await setupInstalledConsent(installers, f, key, 2);
       const { migration: { cutover } } = json(join(f.root, 'installation.json'));
@@ -315,7 +323,7 @@ test('consented installed engine sends only the approved embedding inputs for ea
               await call('find_memory_candidates ' + label, 'find_memory_candidates', search);
             }
           }
-        }, { key, preload: observer.preload, linkedCardMode: 'off' });
+        }, { key, preload: observer.preload, linkedCardMode });
       } finally {
         stopDaemon();
       }
