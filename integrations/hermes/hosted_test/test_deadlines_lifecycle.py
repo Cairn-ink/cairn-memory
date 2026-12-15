@@ -44,11 +44,11 @@ def test_trickle_has_total_deadline(install, cloud, monkeypatch, operation):
     cloud.trickle_response = "/api/cli-auth/v1/credential" if operation == "credential" else operation
     started = time.monotonic()
     if operation == "credential":
-        credential, message = hosted.check_credential(cloud.endpoint, "synthetic-memory-token")
+        credential, message = hosted.check_credential(cloud.endpoint, "synthetic-memory-token", hosted.privacy.Operation(provider._hosted._home, {}, setup=True))
         assert credential is None
         assert "transport failure" in message
     else:
-        result = json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic note"}))
+        result = json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic note"}, caller_gsk="agent:test:local:dm:1"))
         assert result == {"ok": False, "error": {"code": "cairn_transport_failed", "retryable": True}}
         assert provider._hosted._mcp_initialized is (operation == "tools/call")
     assert time.monotonic() - started < 0.75
@@ -65,11 +65,11 @@ def test_oversize_response_fails_closed(install, cloud, operation):
         assert not provider._hosted._late
         assert provider.recall_status() is None
     elif operation == "credential":
-        credential, message = hosted.check_credential(cloud.endpoint, "synthetic-memory-token")
+        credential, message = hosted.check_credential(cloud.endpoint, "synthetic-memory-token", hosted.privacy.Operation(provider._hosted._home, {}, setup=True))
         assert credential is None
         assert "transport failure" in message
     else:
-        result = json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic note"}))
+        result = json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic note"}, caller_gsk="agent:test:local:dm:1"))
         assert result == {"ok": False, "error": {"code": "cairn_transport_failed", "retryable": True}}
 
 
@@ -85,13 +85,13 @@ def test_shutdown_prevents_backend_reactivation(install, cloud, selected):
     provider.shutdown()
     available = provider.is_available()
     try:
-        provider.initialize("conversation", hermes_home=str(home), platform="cli", agent_context="primary")
+        provider.initialize("conversation", hermes_home=str(home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
     except ValueError as exc:
         initialization_error = str(exc)
     else:
         initialization_error = None
     result = provider.prefetch("Synthetic private query", session_id="conversation")
-    tool = json.loads(provider.handle_tool_call("cairn_recall_memory", {"query": "Synthetic private query"}))
+    tool = json.loads(provider.handle_tool_call("cairn_recall_memory", {"query": "Synthetic private query"}, caller_gsk="agent:test:local:dm:1"))
     assert not cloud.requests
     assert available is False
     assert initialization_error == "cairn_unsupported_context"
@@ -119,13 +119,13 @@ def test_closed_router_never_delegates(install, cloud, monkeypatch, entry):
         assert (home / "cairn.json").read_bytes() == before
     elif entry == "initialize":
         with pytest.raises(ValueError, match="cairn_unsupported_context"):
-            provider.initialize("conversation", hermes_home=str(home), platform="cli", agent_context="primary")
+            provider.initialize("conversation", hermes_home=str(home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
     elif entry == "handle_tool_call":
-        assert json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic note"}))["ok"] is False
+        assert json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic note"}, caller_gsk="agent:test:local:dm:1"))["ok"] is False
     elif entry == "on_session_switch":
         provider.on_session_switch("synthetic-next")
     elif entry == "prefetch":
-        assert provider.prefetch("Synthetic query") == ""
+        assert provider.prefetch("Synthetic query", session_id="conversation") == ""
     else:
         expected = {"is_available": False, "get_tool_schemas": [], "recall_status": None,
                     "system_prompt_block": "", "shutdown": None}
