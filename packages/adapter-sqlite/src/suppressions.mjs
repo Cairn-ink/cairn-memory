@@ -1,3 +1,4 @@
+import { receiptPolicyRows } from "./port-scope.mjs";
 import { createHmac } from "node:crypto";
 import { compareUtf8, CoreError, factBlocksIncoming, factBody, factHidesRow, hasLegacyPassageDigest, missingMaskComparisonEvidence, validateSuppressionFact } from "@cairn-ink/core";
 import { scrubMigratedReceiptCards } from "./document-cards.mjs";
@@ -143,10 +144,11 @@ export function* scopesWithForgetTextFacts(db) {
  * @param {{onlyForgetText?: boolean}} [options] @returns {StoredFact[]}
  */
 export function readFacts(db, scope, { onlyForgetText = false } = {}) {
-  const rows = db.prepare(`SELECT fact_id, incarnation, epoch, created_at_ms, action_id, body
-    FROM cairn_suppression_facts WHERE owner_id = ? AND namespace_key = ?
-      ${onlyForgetText ? `AND ${forgetTextFilter}` : ""} ORDER BY length(epoch), epoch`)
-    .all(...scopeKey(scope));
+  const rows = onlyForgetText
+    ? db.prepare(`SELECT fact_id, incarnation, epoch, created_at_ms, action_id, body
+      FROM cairn_suppression_facts WHERE owner_id = ? AND namespace_key = ?
+      AND ${forgetTextFilter} ORDER BY length(epoch), epoch`).all(...scopeKey(scope))
+    : receiptPolicyRows(db, "facts", ...scopeKey(scope));
   return rows.map(row => {
     const { textPredecessor, ...body } = decodeJson(row.body);
     const fact = validateSuppressionFact({ ...body, owner: scope.owner, actionId: decodeJson(row.action_id) },
@@ -239,8 +241,7 @@ export function memoryCorrectionEvidence(facts, entry, { id, revision }) {
 
 /** @param {Connection} db @param {Scope} scope */
 export function readLegacyDenials(db, scope) {
-  return new Set(db.prepare("SELECT fingerprint FROM cairn_legacy_denials WHERE owner_id = ? AND namespace_key = ?")
-    .all(...scopeKey(scope)).map(row => String(row.fingerprint)));
+  return new Set(receiptPolicyRows(db, "denials", ...scopeKey(scope)).map(row => String(row.fingerprint)));
 }
 
 /** @param {import("node:sqlite").SQLOutputValue} body
