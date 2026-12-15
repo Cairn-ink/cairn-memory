@@ -1,5 +1,5 @@
+import { createHmac } from "node:crypto";
 import { visibilityStatement } from "../port-scope.mjs";
-import { cardHmac } from "../read-memo.mjs";
 import { decodeJson } from "../memory-rows.mjs";
 import { rawSessionKey, rawSessionWhere } from "../raw-rows.mjs";
 import { scopeKey } from "../storage-values.mjs";
@@ -28,7 +28,8 @@ function legacyBoundary({ owner, namespace }) {
 export function legacyRawHash(key, scope, purpose, client, value) {
   const boundary = legacyBoundary(scope);
   if (!boundary) return null;
-  return cardHmac(Buffer.from(key, "hex"), JSON.stringify([purpose, ...boundary, client, value]));
+  return createHmac("sha256", Buffer.from(key, "hex"))
+    .update(JSON.stringify([purpose, ...boundary, client, value])).digest("hex");
 }
 
 /** @param {Connection} db @param {Scope} scope @param {string} hash */

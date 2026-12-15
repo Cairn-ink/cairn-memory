@@ -1,8 +1,9 @@
+import { createHmac } from "node:crypto";
 import { visibilityStatement } from "./port-scope.mjs";
 import { CoreError, factHidesRow } from "@cairn-ink/core";
 import { decodeJson, readEntry, readReceipts } from "./memory-rows.mjs";
 import { decodeRawRow, rawSessionKey, rawSessionWhere, readRawRow } from "./raw-rows.mjs";
-import { cardHmac, memoRead, memoReadRows } from "./read-memo.mjs";
+import { memoRead, memoReadRows } from "./read-memo.mjs";
 import { forgottenSharerReceiptDenial } from "./receipt-identity.mjs";
 import { scopeKey, sha256, validateId } from "./storage-values.mjs";
 import { readFacts, readLegacyDenials, scopedSuppression } from "./suppressions.mjs";
@@ -49,7 +50,7 @@ export function blocksRawSession(scope, client, sessionHash, facts) {
 /** @param {string} storeKey @param {SessionHasher} hashSession @param {MigratedRawPolicy} [migratedRaw] */
 export function createRawLineage(storeKey, hashSession, migratedRaw) {
   const secret = Buffer.from(storeKey, "hex");
-  const tag = (/** @type {string[]} */ parts) => cardHmac(secret, JSON.stringify(parts));
+  const tag = (/** @type {string[]} */ parts) => createHmac("sha256", secret).update(JSON.stringify(parts)).digest("hex");
 
   /** @param {string} owner @param {string} client @param {readonly CaptureMessage[]} messages @returns {Proof[]} */
   function proofs(owner, client, messages) {

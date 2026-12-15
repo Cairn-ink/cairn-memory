@@ -1,5 +1,5 @@
 import { receiptPolicyRows } from "./port-scope.mjs";
-import { cardHmac } from "./read-memo.mjs";
+import { createHmac } from "node:crypto";
 import { compareUtf8, CoreError, factBlocksIncoming, factBody, factHidesRow, hasLegacyPassageDigest, missingMaskComparisonEvidence, validateSuppressionFact } from "@cairn-ink/core";
 import { scrubMigratedReceiptCards } from "./document-cards.mjs";
 import { attestedReceiptScrubber, decodeJson, readEntry, readReceipts, readSuppressionEpoch } from "./memory-rows.mjs";
@@ -46,7 +46,7 @@ export function sessionHasher(key, legacy = false) {
   const secret = Buffer.from(key, "hex");
   return (scope, client, sessionId) =>
     (legacy ? opaqueSessionHash(sessionId) ?? legacyRawHash(key, scope, "episode-v1", client, sessionId) : null) ??
-    cardHmac(secret, JSON.stringify(["cairn-sqlite-session", ...scopeKey(scope), client, sessionId]));
+    createHmac("sha256", secret).update(JSON.stringify(["cairn-sqlite-session", ...scopeKey(scope), client, sessionId])).digest("hex");
 }
 
 /** @param {SuppressionFact} fact */

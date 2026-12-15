@@ -1,4 +1,3 @@
-import { outsideCardMemo, withCardMemo } from "./read-memo.mjs";
 import { collectCardEmbeddingBacklog, documentCardVisible, usableCardEmbedding,
   validateCardEmbeddingTarget } from "@cairn-ink/core/routing";
 import { advanceCardGeneration, cardColumns, cardWhere, copyCardSource, decodeCard, decodeCardAmendment,
@@ -252,13 +251,13 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
 
   /** @param {Tx} tx @param {Scope} callerScope @param {readonly ItemRef[]} refs @param {VisibilityOptions} [options] */
   async function visibilityInputs(tx, callerScope, refs, { newCard, stopped, forVectors, originalOnly = false, linkedCardProof } = {}) {
-    const candidates = await access(tx, callerScope, {}, (db, scope) => withCardMemo(originalOnly && !tx.readOnly, () => {
+    const candidates = await access(tx, callerScope, {}, (db, scope) => {
       // Raw is always available on SQLite. Provider refreshes with
       // requireRaw: false still use the same live evidence for existing cards.
       const build = visibility.inputReader(db, scope, originalOnly);
       const withholds = forVectors ? visibility.vectorPayloadReader(db, scope, originalOnly) : undefined;
       return Array.from({ length: refs.length }, (_, i) => {
-        if (stopped && outsideCardMemo(stopped)) return null;
+        if (stopped?.()) return null;
         try {
           const ref = refs[i];
           if (ref?.type !== "card" || ref.namespace !== scope.namespace || typeof ref.id !== "string" ||
@@ -294,7 +293,7 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
           return null;
         }
       });
-    }));
+    });
     return Promise.all(candidates.map(async candidate => {
       if (!candidate || stopped?.()) return null;
       const { input, checks } = candidate;

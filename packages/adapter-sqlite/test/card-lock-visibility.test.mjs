@@ -8,8 +8,8 @@ import test from "node:test";
 import { coreDigest } from "@cairn-ink/core";
 import { documentCardVisible } from "@cairn-ink/core/routing";
 
-// Defeat just the new caches in a copy of the same store. Instrument the
-// actual miss paths, leaving the SQL, policy and card writer unchanged.
+// Defeat just the statement reuse in a copy of the same store. Instrument the
+// actual prepare and HMAC calls, leaving the SQL, policy and card writer unchanged.
 const probe = globalThis.__cardLockProbe = { fresh: false };
 const hook = registerHooks({
   load(url, context, next) {
@@ -30,31 +30,28 @@ const hook = registerHooks({
         ${call}
         delete globalThis.__cardLockProbe.work;`);
     }
-    if (url.endsWith("/read-memo.mjs")) {
-      const anchors = [/\b(cardMemo|cardHashes) = enabled \?/u, "const digest = () => createHmac",
-        '.update(input).digest("hex");', "export function withCardMemo(enabled, read) {"];
-      for (const anchor of anchors) assert.ok(anchor instanceof RegExp ? anchor.test(source) : source.includes(anchor));
-      // depth counts enabled frames on the stack, so a probe can tell it ran inside one.
-      source = source.replace(anchors[0], "$1 = enabled && !globalThis.__cardLockProbe.fresh ?")
-        .replace(anchors[1], `const digest = () => {
-          globalThis.__cardLockProbe.work?.hash.push(secret.toString("hex") + ":" + input);
-          return createHmac`)
-        .replace(anchors[2], '.update(input).digest("hex"); };')
-        .replace(anchors[3], `export function withCardMemo(enabled, read) {
-          const probe = globalThis.__cardLockProbe;
-          if (enabled) probe.depth = (probe.depth ?? 0) + 1;
-          try { return probedCardMemo(enabled, read); }
-          finally { if (enabled) probe.depth--; }
-        }
-        function probedCardMemo(enabled, read) {`);
+    // body counts how deep the synchronous body of a card check is on the stack.
+    if (url.endsWith("/src/document-cards.mjs")) {
+      const start = "      const build = visibility.inputReader(db, scope, originalOnly);";
+      const end = /\n      \}\);\n    (\}\)\)|\}\));\n    return Promise\.all\(candidates\.map\(/u;
+      assert.equal(source.split(start).length, 2);
+      assert.ok(end.test(source));
+      source = source.replace(start, `      const cardLockProbe = globalThis.__cardLockProbe;
+      cardLockProbe.body = (cardLockProbe.body ?? 0) + 1;
+      try {
+${start}`).replace(end, (_, close) => `
+      });
+      } finally { cardLockProbe.body--; }
+    ${close};
+    return Promise.all(candidates.map(`);
     }
     return { ...loaded, source };
   },
 });
 const [{ createSqliteAdapter }, { openStorage }, { scratch, sha256, seedFact }, { decodeJson },
-  { sessionHasher }, { withCardMemo }, { hasRawFence }, { scopeKey }] = await Promise.all([
+  { sessionHasher }, { hasRawFence }, { scopeKey }] = await Promise.all([
   import("../src/adapter.mjs"), import("../src/schema/open.mjs"), import("./storage-fixtures.mjs"),
-  import("../src/memory-rows.mjs"), import("../src/suppressions.mjs"), import("../src/read-memo.mjs"),
+  import("../src/memory-rows.mjs"), import("../src/suppressions.mjs"),
   import("../src/raw-lineage.mjs"), import("../src/storage-values.mjs"),
 ]).finally(() => hook.deregister());
 
@@ -126,6 +123,21 @@ function count(t) {
     }
     return prepare.call(this, sql);
   });
+  // Record each HMAC input with its key.
+  const createHmac = crypto.createHmac;
+  const hmac = t.mock.method(crypto, "createHmac", function (algorithm, secret, ...rest) {
+    const digest = createHmac.call(this, algorithm, secret, ...rest);
+    const work = probe.work;
+    if (!work) return digest;
+    const update = digest.update;
+    digest.update = function (input, ...args) {
+      work.hash.push(Buffer.from(secret).toString("hex") + ":" + input);
+      return update.call(this, input, ...args);
+    };
+    return digest;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { hmac.mock.restore(); syncBuiltinESMExports(); });
   return async (run, slot = "work") => {
     const work = probe[slot] = { sql: [], hash: [] };
     try { await run(); }
@@ -142,7 +154,7 @@ async function verdicts(adapter, tx, target, originalOnly, ids = ["active"]) {
   }));
 }
 
-test("same A/B/A verdicts and lexical postings with fresh statements and hashes", async t => {
+test("same A/B/A verdicts, lexical postings and HMACs with fresh statements", async t => {
   const files = [scratch(), scratch()];
   t.after(() => files.forEach(file => file.remove()));
   await seed(files[0].path);
@@ -178,13 +190,15 @@ test("same A/B/A verdicts and lexical postings with fresh statements and hashes"
   assert.equal(cached.checks[1][2]?.visible, false);
   assert.equal(cached.checks[2][0]?.visible, true);
   assert.deepEqual(cached.checks.slice(0, 2), cached.checks.slice(4));
-  assert.equal(new Set(cached.work.sql).size, 6);
-  for (const key of ["sql", "hash"]) {
-    const actual = cached.work[key], reference = fresh.work[key];
-    assert.deepEqual(new Set(actual), new Set(reference), key);
-    assert.ok(actual.length > 0 && actual.length < reference.length, key + " work drops");
-    assert.equal(actual.length, new Set(actual).size, key + " once per distinct input");
-  }
+  const sql = cached.work.sql, freshSql = fresh.work.sql;
+  assert.equal(new Set(sql).size, 6);
+  assert.deepEqual(new Set(sql), new Set(freshSql));
+  assert.ok(sql.length > 0 && sql.length < freshSql.length, "statement work drops");
+  assert.equal(sql.length, new Set(sql).size, "each statement is prepared once");
+  // Every HMAC is computed, repeated inputs included, as without statement reuse.
+  const hashes = cached.work.hash;
+  assert.deepEqual(hashes, fresh.work.hash, "the same HMACs in the same order");
+  assert.ok(hashes.length > new Set(hashes).size, "repeated HMAC inputs are computed again");
 });
 
 test("a writer sees new fences immediately and the next run prepares again", async t => {
@@ -218,30 +232,24 @@ test("a writer sees new fences immediately and the next run prepares again", asy
   });
   await write(adapter, async tx => {
     const next = await measure(async () => assert.equal((await check(tx))[0]?.visible, true));
-    assert.deepEqual(next, initial, "committed deletion and fresh statements and memo entries");
+    assert.deepEqual(next, initial, "committed deletion and fresh statements");
   });
 });
 
-test("equal session input under two keys, and every JSON decode is a fresh object", () => {
+test("session hashes depend on the key, and every JSON decode is a fresh object", () => {
   const first = sessionHasher("01".repeat(32)), second = sessionHasher("02".repeat(32));
-  const expected = second(a, client, sessionId);
-  withCardMemo(true, () => {
-    first(a, client, sessionId);
-    assert.equal(second(a, client, sessionId), expected, "the session hash must include key material");
-  });
+  assert.notEqual(first(a, client, sessionId), second(a, client, sessionId), "the session hash must include key material");
   // Core keys WeakMaps by decoded objects, and erasure edits decoded messages.
   const body = '{"source":{"ids":["turn"]}}';
-  withCardMemo(true, () => {
-    const one = decodeJson(body), two = decodeJson(body);
-    assert.notEqual(one, two, "each consumer gets its own decoded object");
-    assert.notEqual(one.source, two.source, "nested decoded objects are not shared");
-    assert.equal(Object.isFrozen(one.source), false, "decoded objects stay mutable");
-    one.source.ids.push("other");
-    assert.deepEqual(two.source.ids, ["turn"]);
-  });
+  const one = decodeJson(body), two = decodeJson(body);
+  assert.notEqual(one, two, "each consumer gets its own decoded object");
+  assert.notEqual(one.source, two.source, "nested decoded objects are not shared");
+  assert.equal(Object.isFrozen(one.source), false, "decoded objects stay mutable");
+  one.source.ids.push("other");
+  assert.deepEqual(two.source.ids, ["turn"]);
 });
 
-test("code that runs from the stop callback never sees the check's memo", async t => {
+test("code run from the stop callback of a card check hashes and decodes afresh", async t => {
   const file = scratch();
   t.after(file.remove);
   await seed(file.path);
@@ -264,17 +272,17 @@ test("code that runs from the stop callback never sees the check's memo", async 
   const runHere = await ready;
   let digests = 0, counting = false;
   const createHmac = crypto.createHmac;
-  t.mock.method(crypto, "createHmac", function (...args) {
+  const mock = t.mock.method(crypto, "createHmac", function (...args) {
     if (counting) digests++;
     return createHmac.apply(this, args);
   });
   syncBuiltinESMExports();
-  t.after(syncBuiltinESMExports);
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
   const pairs = [], hashes = [];
   let inside = 0;
   tick = () => {
     if (counting) return;
-    if (probe.depth > 0) inside++;
+    if (probe.body > 0) inside++;
     const page = () => runHere(() => adapter.memories.exportPage(readerTx, other, { cursor: null, limit: 1 }));
     pairs.push([page(), page()]);
     counting = true;
@@ -296,7 +304,7 @@ test("code that runs from the stop callback never sees the check's memo", async 
     assert.notEqual(one.items[0].source, two.items[0].source, "the other reader decodes afresh");
     assert.equal(Object.isFrozen(one.items[0].source), false);
   }
-  assert.deepEqual(new Set(hashes), new Set([2]), "code outside the check hashes afresh and adds nothing to its memo");
+  assert.deepEqual(new Set(hashes), new Set([2]), "code run from the callback computes every HMAC");
 });
 
 test("an erase reached from inside a card check still blanks the pending capture", async t => {
@@ -386,6 +394,61 @@ test("a writer fails where the parent prepared the live-memory lookup, and a ret
     } finally { mock.mock.restore(); }
     assert.deepEqual(await attempt(adapter, false, call), { value: i === 0 ? ["one"] : true }, "retry " + i);
   }
+});
+
+test("code reached from a caller's refs and new card during a card check computes every HMAC", async t => {
+  const file = scratch();
+  t.after(file.remove);
+  await seed(file.path);
+  const { adapter } = await open(file.path);
+  t.after(() => adapter.close());
+  // A reader of another owner, entered synchronously from inside the check.
+  const other = { owner: "other", namespace: null };
+  let release, enter, readerTx;
+  const held = new Promise(resolve => { release = resolve; });
+  const ready = new Promise(resolve => { enter = resolve; });
+  const reader = adapter.uow.run(other.owner, { readOnly: true }, async tx => {
+    readerTx = tx;
+    enter(AsyncLocalStorage.snapshot());
+    await held;
+  });
+  const runHere = await ready;
+  let digests = 0;
+  const createHmac = crypto.createHmac;
+  const mock = t.mock.method(crypto, "createHmac", function (...args) {
+    digests++;
+    return createHmac.apply(this, args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  const key = { scope: other, client, sessionId: "probe", eventId: "probe", payloadDigest: "c".repeat(64) };
+  const calls = [];
+  const pair = where => {
+    const inside = probe.body > 0, counts = [], results = [];
+    for (let i = 0; i < 2; i++) {
+      const before = digests;
+      results.push(runHere(() => adapter.raw.archiveAllowed(readerTx, key)));
+      counts.push(digests - before);
+    }
+    calls.push({ where, inside, counts, results });
+  };
+  try {
+    pair("control");
+    const ref = { get type() { pair("ref"); return "card"; }, namespace: null, id: "missing" };
+    const newCard = { card: { id: "missing", scope: a, origin: "derived", get title() { pair("clone"); return "New"; } } };
+    const stopped = () => { pair("stop"); return false; };
+    const inputs = await write(adapter, tx => adapter.documentCards.visibilityInputs(tx, a, [ref, ref],
+      { originalOnly: true, stopped, newCard }));
+    assert.equal(inputs.length, 2);
+    assert.deepEqual(await Promise.all(calls.flatMap(call => call.results)), calls.flatMap(() => [true, true]));
+  } finally { release(); }
+  await reader;
+  const [control] = calls;
+  assert.ok(control.counts.every(n => n > 0) && !control.inside);
+  for (const where of ["ref", "clone", "stop"]) {
+    assert.ok(calls.some(call => call.where === where && call.inside), where + " must run inside the check");
+  }
+  for (const { where, counts } of calls) assert.deepEqual(counts, control.counts, where + " computes every HMAC");
 });
 
 test("writer scans can overlap, close early and never escape their port", async t => {
