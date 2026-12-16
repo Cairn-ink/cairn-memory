@@ -1080,6 +1080,12 @@ export async function budgetChecks(storage, owner, signer) {
     assert.equal(await match(over + " " + f1, [signer]), true, "check late single sentences before long runs");
     assert.equal(await match(over, [signer]), text === full ? false : "unavailable");
   }
+  // Matching must not even consult the stored sequence to choose runs.
+  const guarded = { ...exact, get sentenceMacs() { assert.fail("matcher read sentenceMacs"); } };
+  const exhaustive = keyedForgetPassages(scope, [{ ...fact, text: guarded }], "");
+  assert.equal(await exhaustive(passage, [signer]), true);
+  assert.equal(await exhaustive(safe, [signer]), false);
+
   // Concurrent rows share the fact index. A new read builds its own.
   let scans = 0;
   const counted = [...full.shingles];
