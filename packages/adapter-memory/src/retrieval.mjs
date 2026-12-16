@@ -138,9 +138,10 @@ async function passage(text, key) {
  * @param {RawSourceWithholding} [rawSourceWithholding]
  * @param {ReturnType<typeof import("./document-cards.mjs").createForgottenReceiptCheck>} [forgottenReceiptCheck]
  * @param {ReturnType<typeof import("./privacy.mjs").createFingerprintProvider>["retainedDigestersForFacts"]} [retainedDigestersForFacts]
- * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["maskedStoredTextReader"]} [maskedStoredTextReader] */
+ * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["maskedStoredTextReader"]} [maskedStoredTextReader]
+ * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["cardSourceForgotten"]} [cardSourceForgotten] */
 export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, rawSourceWithholding, forgottenReceiptCheck,
-  retainedDigestersForFacts, maskedStoredTextReader) {
+  retainedDigestersForFacts, maskedStoredTextReader, cardSourceForgotten) {
   const { sourceVisible: rawSourceVisible, sentenceSourceMarked } = typeof cardRawSources === "function"
     ? { sourceVisible: cardRawSources } : cardRawSources ?? {};
   /** @type {WeakMap<Tx, Promise<FingerprintKey | null>>} */
@@ -162,6 +163,11 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
    * @returns {Promise<DocumentCardVisibilityInput | null>} */
   async function cardVisibilityInput(tx, state, scope, card, requireRaw = false, purgeFacts, sharedPolicy, linkedCardProof) {
     const definiteOnly = purgeFacts !== undefined;
+    // Fence and candidate checks also authorize cards without hydrating the stored record.
+    if (!definiteOnly && state.forgottenSources.size && cardSourceForgotten) {
+      if (card.sourceMessage && await cardSourceForgotten(state, scope, card.sourceMessage)) return null;
+      for (const { source } of card.sentences) if (await cardSourceForgotten(state, scope, source)) return null;
+    }
     const policy = sharedPolicy ?? matchFacts(purgeFacts ?? state.facts, scope, state.forgottenSources);
     const rows = state.rows.get(scope.namespace);
     const checkReceipt = definiteOnly ? undefined : forgottenReceiptCheck?.(state, scope);
@@ -328,14 +334,17 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
 
   /** @param {State} state @param {Scope} scope */
   function amendmentMaskReader(state, scope) {
-    if (![...state.facts.values()].some(({ fact }) =>
-      fact.owner === scope.owner && fact.kind === "text" && hasMaskEvidence(fact))) return;
-    const read = maskedStoredTextReader?.(state, scope);
+    const marked = [...state.facts.values()].some(({ fact }) =>
+      fact.owner === scope.owner && fact.kind === "text" && hasMaskEvidence(fact));
+    if (!marked && !state.forgottenSources.size) return;
+    const read = marked ? maskedStoredTextReader?.(state, scope) : undefined;
     /** @param {Pick<import("@cairn-ink/core/ports").DocumentCardAmendment, "sourceMessage" | "sentence" | "quote">} amendment */
     return async ({ sourceMessage, sentence, quote }) => {
       try {
+        if (state.forgottenSources.size && await cardSourceForgotten?.(state, scope, sourceMessage)) return false;
+        if (!marked) return true;
         const source = await rawSourceVisible?.(state, scope, sourceMessage);
-        if (typeof source === "function" && await source()) return false;
+        if (source === false || (typeof source === "function" && await source())) return false;
         return !read || (await read(sentence) === "clear" && await read(quote) === "clear");
       } catch {
         return false;

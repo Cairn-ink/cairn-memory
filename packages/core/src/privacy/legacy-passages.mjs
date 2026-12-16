@@ -1,3 +1,4 @@
+import { signBoundary } from "./fingerprint.mjs";
 import { hasMaskEvidence, matchingAnchorSkips } from "./mask-evidence.mjs";
 import { lookupMaskSpellings } from "./mask-spelling-memo.mjs";
 import { redactCore, redactHostedCurrent, redactV1 } from "./redact.mjs";
@@ -119,6 +120,73 @@ export function legacyPassageMatcher(scope, facts, { failClosed = true } = {}) {
   return passageMatcher(digests, historicalSpellings, failClosed);
 }
 
+/** Compile the exact MAC domains once. A boundary match uses the same normalized
+ * contiguous runs as the SHA scanner, including runs across line breaks.
+ * @param {Scope} scope @param {readonly TextFact[]} facts @param {string} hostedPrefix */
+export function keyedForgetPassages(scope, facts, hostedPrefix) {
+  /** @type {Map<string, Map<string, Set<string>>>} */
+  const domains = new Map();
+  for (const fact of facts) {
+    if (fact.origin !== "forget" || fact.mode !== "exact" || fact.owner !== scope.owner ||
+        (fact.namespace ?? null) !== scope.namespace) continue;
+    for (const { alg, keyId, pipeline, label, value } of fact.text.digests) {
+      if (alg !== "hmac" || !keyId || (label !== undefined && label !== pipeline) ||
+          (pipeline !== "core" && pipeline !== "hosted-v1")) continue;
+      const byPrefix = domains.get(keyId) ?? new Map();
+      const prefix = pipeline === "core" ? "" : hostedPrefix;
+      const targets = byPrefix.get(prefix) ?? new Set();
+      targets.add(value);
+      byPrefix.set(prefix, targets);
+      domains.set(keyId, byPrefix);
+    }
+  }
+  if (!domains.size) return;
+  /** @param {string} raw @param {readonly import("./fingerprint.mjs").FingerprintKey[]} keys
+   * @param {boolean} [failClosed] */
+  return async (raw, keys, failClosed = true) => {
+    if (raw.length > MAX_LEGACY_PASSAGE_TEXT_UNITS) return failClosed;
+    const clean = cleanContent(raw);
+    const normalized = clean.normalize("NFKC");
+    const core = redactCore(normalized);
+    const hosted = new Set([redactV1(clean), redactV1(normalized)]);
+    /** @type {Map<string, ReturnType<typeof sentencesOf>>} */
+    const slices = new Map();
+    for (const key of keys) {
+      const byPrefix = domains.get(key.id);
+      if (!byPrefix) continue;
+      for (const [prefix, targets] of byPrefix) {
+        for (const spelling of prefix ? hosted : [core]) {
+          if (!slices.has(spelling)) slices.set(spelling, sentencesOf(spelling));
+          const parts = slices.get(spelling);
+          if (!parts) {
+            if (failClosed) return true;
+            continue;
+          }
+          /** @type {Promise<boolean>[]} */
+          const pending = [];
+          const seen = new Set();
+          let units = 0;
+          for (let i = 0; i < parts.length; i++) {
+            let text = "";
+            for (let j = i; j < parts.length; j++) {
+              text += (j > i && parts[j].spaceBefore ? " " : "") + parts[j].text;
+              if (seen.has(text)) continue;
+              if (units < 200_000) {
+                seen.add(text);
+                units += text.length;
+              }
+              pending.push(signBoundary(key.signingKey, prefix + text, targets));
+              if (pending.length === 64 && (await Promise.all(pending.splice(0))).some(hit => hit)) return true;
+            }
+          }
+          if ((await Promise.all(pending)).some(hit => hit)) return true;
+        }
+      }
+    }
+    return false;
+  };
+}
+
 /** @param {Scope} scope @param {readonly TextFact[]} facts @param {{failClosed?: boolean}} [options] */
 export function forgetPassageMatcher(scope, facts, { failClosed } = {}) {
   return scopedPassageMatcher(scope, facts, { failClosed });
@@ -217,7 +285,13 @@ function passageMatcher(digests, spellingsFor, failClosed = true) {
       if (sentences === null) return failClosed;
       const starts = sentences.map(({ text }) => encoder.encode(text));
       const tails = sentences.map(({ text, spaceBefore }, i) => spaceBefore ? encoder.encode(" " + text) : starts[i]);
-      for (let i = 0; i < starts.length; i++) {
+      // Every run in a uniform suffix already occurred from its first position.
+      let lastStart = sentences.length - 1;
+      while (lastStart > 0 && sentences[lastStart].text === sentences[lastStart - 1].text &&
+        (lastStart === sentences.length - 1 || sentences[lastStart].spaceBefore === sentences[lastStart + 1].spaceBefore)) {
+        lastStart--;
+      }
+      for (let i = 0; i <= lastStart; i++) {
         stream.reset();
         stream.update(starts[i]);
         for (let j = i; j < starts.length; j++) {

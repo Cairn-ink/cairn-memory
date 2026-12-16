@@ -3,8 +3,9 @@ import {
   PRIVACY_REDACTION_VERSIONS, redactV1,
 } from "../../core/src/index.mjs";
 import { prepareTrustedRowMatcher } from "../../core/src/privacy/fact-match.mjs";
+import { shingleGrams, signShingleGrams } from "../../core/src/privacy/fingerprint.mjs";
 import { normalizeForHash, prepareCoreText } from "../../core/src/privacy/text.mjs";
-import { forgetPassageMatcher, MAX_LEGACY_PASSAGE_SENTENCES } from "../../core/src/privacy/legacy-passages.mjs";
+import { forgetPassageMatcher, keyedForgetPassages, MAX_LEGACY_PASSAGE_SENTENCES } from "../../core/src/privacy/legacy-passages.mjs";
 import { createCaptureProofs, readLineageFence } from "./capture-source.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { createMaskedRawRead } from "./masked-judgment.mjs";
@@ -33,6 +34,19 @@ import { signFilteredShingles } from "./raw-text-fingerprints.mjs";
  *   maskedRead?: (content: string, keys: readonly FingerprintKey[], address?: unknown) => Promise<MaskedTextVerdict>,
  *   regroupCache?: import("./regroup-mask-cache.mjs").RegroupMaskCache,
  * }} RawFactVerdictOptions */
+
+/** A missing domain is a retryable configuration problem, never evidence about a source.
+ * @param {readonly import("../../core/src/index.mjs").TextFact[]} facts
+ * @param {readonly FingerprintKey[]} keys */
+export function requireForgetSigners(facts, keys) {
+  const ids = new Set(keys.filter(key => key?.signingKey).map(key => key.id));
+  for (const fact of facts) {
+    if (fact.text.digests.some(d => d.keyId !== null && !ids.has(d.keyId)) ||
+        (fact.mode === "full" && fact.text.shingles != null && !ids.has(fact.text.keyId ?? ""))) {
+      throw Object.assign(new CoreError("fingerprint_unavailable"), { detail: "missing_forget_signer" });
+    }
+  }
+}
 
 const MAX_MESSAGE_UNITS = 20_000;
 const TEXT_VERDICT_ENTRIES = 4_096;
@@ -92,6 +106,27 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
     fact.kind === "text" && fact.text.digests.some(digest => digest.alg === "hmac" && digest.pipeline === "hosted-v1"));
   const texts = textFacts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
   const passage = forgetPassageMatcher(scope, texts);
+  const keyedPassage = keyedForgetPassages(scope, texts, HOSTED_FINGERPRINT_LABELS.legacyExactPrefix);
+  const full = texts.some(fact => fact.mode === "full" && fact.text.shingles != null);
+  // Share MACs across spellings and copies only within this batch and signing domain.
+  /** @type {Map<CryptoKey, Map<string, string>>} */
+  const signed = new Map();
+  /** @param {string} normalized @param {FingerprintKey} key */
+  async function batchShingles(normalized, key) {
+    const cache = signed.get(key.signingKey) ?? new Map();
+    signed.set(key.signingKey, cache);
+    const grams = shingleGrams(normalized);
+    const missing = [...grams].filter(gram => !cache.has(gram));
+    const values = await signShingleGrams(missing, key, HOSTED_FINGERPRINT_LABELS);
+    let i = 0;
+    return [...grams].map(gram => {
+      const known = cache.get(gram);
+      if (known !== undefined) return known;
+      const value = values[i++];
+      if (cache.size < 32_768) cache.set(gram, value);
+      return value;
+    });
+  }
   const preparedPassage = maskedRead && regroupCache?.legacyPassage;
   const passageKey = passage && preparedPassage && maskDigest([owner, scope.namespace, texts]);
   /** @type {ReturnType<typeof forgetPassageMatcher>} */
@@ -165,7 +200,7 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
         const activeKeys = recover ? await keys?.catch(() => []) ?? [] :
           await (keys ??= Promise.resolve(fingerprintKeys?.(owner) ?? []));
         readingKeys = false;
-        const legacyPassages = new Map([redactV1(content), redactV1(content.normalize("NFKC"))]
+        const legacyPassages = new Map((full || hasHostedMac ? [redactV1(content), redactV1(content.normalize("NFKC"))] : [])
           .map(text => [normalizeForHash(text), text]));
         for (const key of activeKeys) {
           const core = shared ? shared.core(key) : coreDigest(content, key);
@@ -183,21 +218,24 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
           }
         }
         row.digests = digests;
-        const passages = new Map([content, ...legacyPassages.values(), prepareCoreText(content)]
-          .map(text => [normalizeForHash(text), text]));
+        const matchExact = prepareTrustedRowMatcher(row, { rowShingles: false });
+        const exacts = preparedText.map(prepared => matchExact(prepared));
+        if (exacts.includes(true)) return "withheld";
+        if (keyedPassage && await keyedPassage(content, activeKeys, !positiveOnly && !recover)) return "withheld";
+        const passages = new Map(full ? [content, prepareCoreText(content)]
+          .map(text => /** @type {const} */ ([normalizeForHash(text), text])) : []);
+        for (const [normalized, text] of legacyPassages) passages.set(normalized, text);
         /** @type {Map<string, string[][]>} */
         const shingles = new Map();
         /** @type {WeakMap<string[], ReturnType<typeof prepareTrustedRowMatcher>>} */
         const shingleMatchers = new WeakMap();
-        const matchExact = prepareTrustedRowMatcher(row, { rowShingles: false });
         for (const [index, stored] of textFacts.entries()) {
           const { fact } = stored;
           const prepared = preparedText[index];
           if (fact.kind !== "text") continue;
           const rowShingles = fact.mode === "full" && fact.text.shingles != null;
           // Exact matches take precedence, and a store with no shingle evidence keeps its digest policy.
-          const exact = matchExact(prepared);
-          if (exact === true) return "withheld";
+          const exact = exacts[index];
           if (requireDigestKeys && fact.text.digests.some(d => d.alg === "hmac" &&
             !activeKeys.some(key => key.id === d.keyId))) return "unavailable";
           const key = rowShingles ? activeKeys.find(({ id }) => id === fact.text.keyId) : undefined;
@@ -219,6 +257,7 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
             values = (await Promise.all([...passages].map(([normalized, text]) => {
               const sign = shared ? shared.shingles(normalized, key, HOSTED_FINGERPRINT_LABELS, grams) : grams ?
                 signFilteredShingles(normalized, key, HOSTED_FINGERPRINT_LABELS, grams) :
+                throwOnKeyFailure === true ? batchShingles(normalized, key) :
                 passageShingles(text, key, HOSTED_FINGERPRINT_LABELS);
               return recover ? sign.catch(() => null) : sign;
             }))).filter(value => value !== null);

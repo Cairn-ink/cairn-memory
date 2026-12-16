@@ -3,6 +3,7 @@ import { toPostgresError } from "./errors.mjs";
 import { buildFactStorage, canonicalDigests, matchesFactSlot } from "./facts.mjs";
 import { decodeCoreFact, readCreatedAtMs, readEpoch } from "./memory-visibility.mjs";
 import { denyWithheldRawText } from "./raw-purge.mjs";
+import { requireForgetSigners } from "./raw-visibility.mjs";
 import { createRawFingerprintMemo } from "./raw-text-fingerprints.mjs";
 import { createSuppressionReads } from "./suppression-read.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
@@ -108,9 +109,18 @@ async function writeFact(tx, fact, incarnation, options, forgetText) {
       // Purge reads current rows after fencing, so only content-derived evidence is reusable.
       const fingerprints = run.forgetFingerprints = createRawFingerprintMemo();
       // The live keyed forget can be retried by its caller when the owner's signer is unavailable.
+      const fact = stored.fact;
+      // Direct fact writes can arrive between admission and dispatch. Do not turn a
+      // missing signer into a permanent denial of every clean queued source.
+      const direct = !forgetTexts && (fact.text.digests.some(d => d.keyId !== null) || fact.text.shingles != null);
+      const fingerprintKeys = direct ? async () => {
+        const keys = await options.fingerprintKeys?.(owner) ?? [];
+        requireForgetSigners([fact], keys);
+        return keys;
+      } : options.fingerprintKeys;
       await denyWithheldRawText(query, { owner, namespace: stored.fact.namespace ?? null },
         [{ fact: stored.fact, factId, incarnation, epoch, createdAtMs }],
-        { ...options, throwOnKeyFailure: forgetTexts ? "forget" : undefined }, undefined, forgetTexts, fingerprints);
+        { ...options, fingerprintKeys, throwOnKeyFailure: forgetTexts ? "forget" : direct || undefined }, undefined, forgetTexts, fingerprints);
     }
     return { factId, epoch, createdAtMs, created: true };
   });

@@ -13,7 +13,7 @@ import { admissionScope, copyCaptureFailure, copyCaptureMessages, copyCaptureSel
 /** @typedef {import("@cairn-ink/core/ports").Tx} Tx */
 /** @typedef {import("./unit-of-work.mjs").State} State */
 /** @typedef {Pick<ReturnType<typeof import("./raw.mjs").createRawPorts>, "captureProofs" | "hasRawFence" | "lineageFenced" |
- * "denyAdmissionSources" | "deniedModelPositions">} RawLineage */
+ * "prepareSourceDenials" | "denyAdmissionSources" | "deniedModelPositions">} RawLineage */
 /** @typedef {{status: "leased", expiresAtMs: number, token: string, dispatched: boolean,
  * messageIds: readonly string[], occurredAtMs: ReadonlyArray<number | null>,
  * proofs?: readonly import("./raw.mjs").CaptureProof[] | null}} Lease */
@@ -353,13 +353,19 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
       });
     },
 
+    async prepareSourceDenials(tx, key, messages) {
+      const scope = admissionScope(tx, key);
+      return port.read(tx, scope, getState =>
+        privacy.prepareSourceDenials(getState(), scope.copyKey(), copyCaptureMessages(messages)));
+    },
+
     async deniedModelPositions(tx, key, messages) {
       const scope = admissionScope(tx, key);
       return port.read(tx, scope, getState =>
         privacy.deniedModelPositions(getState(), scope.copyKey(), copyCaptureMessages(messages)));
     },
 
-    async admit(tx, key, messages) {
+    async admit(tx, key, messages, /** @type {object | undefined} */ preparation = undefined) {
       const scope = admissionScope(tx, key);
       return port.capture(tx, scope, () => {
         const copy = scope.copyKey();
@@ -379,7 +385,7 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
           }
           if (previous) return { status: "duplicate" };
           state.claims.set(identity, { key: copy, messages: batch, messageIds: batch.map(({ id }) => id), status: "pending" });
-          await privacy.denyAdmissionSources(tx, run, copy, batch);
+          await privacy.denyAdmissionSources(tx, run, copy, batch, preparation);
           run.stateWritten = true;
           return { status: "admitted" };
         };

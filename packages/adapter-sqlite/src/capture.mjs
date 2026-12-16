@@ -191,6 +191,23 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
     if (arrival) preserveArrivalRefusal?.(tx, writer => migratedRaw.fenceArrival(writer, key.scope, key, positions));
     throw new CoreError("lineage_fenced");
   }
+  /** Only forget text facts participate, so the verdict depends on the normalized body alone.
+   * @param {CaptureKey} key @param {typeof key | import("./raw-rows.mjs").Session} session
+   * @param {ReturnType<typeof forgetTextFacts>} facts */
+  function captureFilter(key, session, facts) {
+    const policy = rawFactPolicy(key.scope, session, facts, hashSession);
+    /** @type {Map<string, boolean>} */
+    const cache = new Map();
+    return (/** @type {CaptureMessage} */ message) => {
+      const { content } = message;
+      const cached = cache.get(content);
+      if (cached !== undefined) return cached;
+      const hidden = facts.length > 0 && (content.length > 20_000 || policy.hides(message));
+      cache.set(content, hidden);
+      return hidden;
+    };
+  }
+
   /** @param {Connection} db @param {Tx} tx @param {CaptureKey} key @param {CaptureMessage[]} batch */
   function denyAdmissionSources(db, tx, key, batch) {
     if (!batch.some(({ content }) => content)) return;
@@ -198,13 +215,13 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
     const forget = readFacts(db, scope, { onlyForgetText: true });
     if (!forget.length) return;
     const session = migratedRaw?.storageSession(db, scope, key) ?? key;
-    const policy = rawFactPolicy(scope, session, forget, hashSession);
+    const hides = captureFilter(key, session, forget);
     const deny = receiptSourceDenier(db, scope, true);
     let changed = false;
     for (const message of batch) {
       if (!message.content) continue;
       const winner = readRawRow(db, scope, session, message.id);
-      if (policy.hides(winner?.message ?? message)) changed = deny(session, message.id) || changed;
+      if (hides(winner?.message ?? message)) changed = deny(session, message.id) || changed;
     }
     if (changed) {
       eraseWithheldSourceVectors?.(db, scope.owner);
@@ -245,9 +262,9 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
       return port(tx, input?.scope?.owner, {}, db => {
         const key = captureKey(input, { owner: tx.owner, namespace: input.scope.namespace });
         const policy = scopedSuppression(db, key.scope, hashSession);
-        const forget = rawFactPolicy(key.scope, key, forgetTextFacts(policy.facts), hashSession);
+        const hides = captureFilter(key, key, forgetTextFacts(policy.facts));
         return copyMessages(messages).flatMap((message, index) =>
-          policy.withholdsRawSource({ ...key, messageId: message.id }) || forget.hides(message) ? [index] : []);
+          policy.withholdsRawSource({ ...key, messageId: message.id }) || hides(message) ? [index] : []);
       });
     },
 

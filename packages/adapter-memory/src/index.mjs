@@ -77,7 +77,7 @@ export function createMemoryAdapter(options = {}) {
   const forgottenReceiptCheck = createForgottenReceiptCheck(matchFacts, ringKeys);
   const { cardVisibilityInput, amendmentWithheld, amendmentMaskReader } = createCardVisibilityInputs(matchFacts, keys,
     cardRawSources, archive?.sourceWithholding, forgottenReceiptCheck, retainedDigestersForFacts,
-    rawPorts.maskedStoredTextReader);
+    rawPorts.maskedStoredTextReader, rawPorts.cardSourceForgotten);
   const cardVisible = createCardVisibility(cardVisibilityInput);
   const documentCards = flags.documentCards ? handleWriteRejections(
     createDocumentCardStore(port, now, cardVisibilityInput, amendmentWithheld, flags.documentCardSearch,

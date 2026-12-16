@@ -1,7 +1,8 @@
+import { createCapturePreparation } from "../../core/src/privacy/capture-denials.mjs";
 import { allDigests, cleanContent, compareUtf8, CoreError, coreDigest, factHidesRow, tokenizeT1, RAW_FIND_DEPTH,
   legacyExactMac, PRIVACY_REDACTION_VERSIONS } from "@cairn-ink/core";
 import { fingerprintMemoryPassages, sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
-import { forgetPassageMatcher, readTimeMaskedPassageWithholding } from "../../core/src/privacy/legacy-passages.mjs";
+import { forgetPassageMatcher, keyedForgetPassages, readTimeMaskedPassageWithholding } from "../../core/src/privacy/legacy-passages.mjs";
 import { hasMaskEvidence } from "../../core/src/privacy/mask-evidence.mjs";
 import { passageWithholding, readTimeMaskedTextWithholding, requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
 import { redactDocumentText } from "../../core/src/routing/redaction.mjs";
@@ -355,7 +356,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
   }
 
   /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {string} [sessionKeyHash] */
-  function readEvidence(scope, facts, sessionKeyHash) {
+  function readEvidence(scope, facts, sessionKeyHash, loadKeys = ringKeys) {
     const useDigests = facts.some(({ fact }) => fact.kind === "text");
     const useSpans = facts.some(({ fact }) => fact.kind === "rawSpan");
     /** @type {ReturnType<typeof ringKeys> | undefined} */
@@ -364,7 +365,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
       const hash = sessionKeyHash ?? (useSpans ? await spanSessionHash(row) : "");
       if (!useDigests) return evidence(row, scope, hash);
       const [digests, ownerKeys] = await Promise.all([
-        allDigests(row.content, null), keys ??= ringKeys(scope.owner),
+        allDigests(row.content, null), keys ??= loadKeys(scope.owner),
       ]);
       for (const keyed of await Promise.all(ownerKeys.map((key) => coreDigest(row.content, key)))) {
         addKeyedDigest(digests, keyed);
@@ -414,18 +415,25 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
   }
 
   /** @param {Scope} scope @param {readonly StoredFact[]} facts */
-  function rawWithholdingEvidence(scope, facts) {
-    const project = readEvidence(scope, facts);
-    const passage = forgetPassageMatcher(scope, facts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []));
-    return { facts, project, passage };
+  function rawWithholdingEvidence(scope, facts, loadKeys = ringKeys) {
+    const texts = facts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
+    const passage = forgetPassageMatcher(scope, texts);
+    const keyed = keyedForgetPassages(scope, texts, labels.legacyExactPrefix);
+    /** @type {ReturnType<typeof ringKeys> | undefined} */
+    let loaded;
+    const load = () => loaded ??= loadKeys(scope.owner);
+    const project = readEvidence(scope, facts, undefined, load);
+    return { facts, project, async passage(/** @type {string} */ content) {
+      return passage?.(content) || (keyed && await keyed(content, await load()));
+    } };
   }
 
   /** @param {Scope} scope @param {readonly StoredFact[]} facts */
-  function rawWithholds(scope, facts) {
-    const { project, passage } = rawWithholdingEvidence(scope, facts);
+  function rawWithholds(scope, facts, loadKeys = ringKeys) {
+    const { project, passage } = rawWithholdingEvidence(scope, facts, loadKeys);
     return async (/** @type {RawEvidence} */ row) => {
       const candidate = await project(row);
-      return facts.some(stored => factHidesRow(stored, candidate, policy) !== false) || passage?.(row.content) === true;
+      return facts.some(stored => factHidesRow(stored, candidate, policy) !== false) || await passage(row.content) === true;
     };
   }
 
@@ -533,24 +541,52 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
       await originalHides(row) || await hideMaskedRaw(() => maskedHides(row.content), queueMaskCheck) : originalHides;
   }
 
+  const preparations = createCapturePreparation();
+
   /** @param {State} state @param {Scope} scope */
-  function captureForgetFilter(state, scope) {
+  async function captureForgetFilter(state, scope) {
     const forget = scopedFacts(state, scope).filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
-    return forget.length ? rawWithholds(scope, forget) : undefined;
+    if (!forget.length) return;
+    const active = await ringKeys(scope.owner);
+    const hides = rawWithholds(scope, forget, async () => active);
+    /** @type {Map<string, boolean>} */
+    const cache = new Map();
+    const denies = async (/** @type {RawEvidence} */ row) => {
+      const cached = cache.get(row.content);
+      if (cached !== undefined) return cached;
+      const hidden = row.content.length > 20_000 || await hides(row);
+      cache.set(row.content, hidden);
+      return hidden;
+    };
+    return { facts: forget.map(stored => stored.fact), keys: active, denies };
   }
 
-  /** @param {Tx} tx @param {IssuedRun} run @param {CaptureKey} key @param {CaptureMessage[]} batch */
-  async function denyAdmissionSources(tx, run, { scope, client, sessionId }, batch) {
+  /** @param {State} state @param {CaptureKey} key @param {CaptureMessage[]} batch */
+  async function prepareSourceDenials(state, key, batch) {
+    const { scope, client, sessionId } = key;
+    const snapshot = await captureForgetFilter(state, scope);
+    if (!snapshot) return;
+    return preparations.prepare(key, batch, snapshot, ({ id: messageId, content, occurredAtMs }) =>
+      snapshot.denies({ client, sessionId, messageId, content, occurredAtMs }));
+  }
+
+  /** @param {Tx} tx @param {IssuedRun} run @param {CaptureKey} key @param {CaptureMessage[]} batch
+   * @param {object} [preparation] */
+  async function denyAdmissionSources(tx, run, key, batch, preparation) {
+    const { scope, client, sessionId } = key;
     if (!batch.some(({ content }) => content)) return;
     const { state } = run;
-    const denies = captureForgetFilter(state, scope);
-    if (!denies) return;
+    const snapshot = await captureForgetFilter(state, scope);
+    if (!snapshot) return;
+    const prepared = await preparations.restore(preparation, key, batch, snapshot);
     let changed = false;
-    for (const { id: messageId, content, occurredAtMs } of batch) {
+    for (const [index, { id: messageId, content, occurredAtMs }] of batch.entries()) {
       if (!content) continue;
       const source = { client, sessionId, messageId };
       const archived = state.rawRows.get(rawId(scope, source, messageId));
-      if (await denies(archived ?? { ...source, content, occurredAtMs })) {
+      const hidden = !archived && prepared ? prepared.has(index) :
+        await snapshot.denies(archived ?? { ...source, content, occurredAtMs });
+      if (hidden) {
         changed = denyForgottenSource(state, scope.namespace, source) || changed;
       }
     }
@@ -563,7 +599,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
 
   /** @param {State} state @param {CaptureKey} key @param {CaptureMessage[]} batch */
   async function deniedModelPositions(state, { scope, client, sessionId }, batch) {
-    const denies = captureForgetFilter(state, scope);
+    const denies = (await captureForgetFilter(state, scope))?.denies;
     const veto = [];
     for (const [index, { id: messageId, content, occurredAtMs }] of batch.entries()) {
       const source = { client, sessionId, messageId };
@@ -614,7 +650,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
       if (match.facts.length) {
         const candidate = await match.project(row);
         if (match.facts.some((stored) => factHidesRow(stored, candidate, policy) !== false)) continue;
-        if (match.passage?.(row.content)) continue;
+        if (await match.passage(row.content)) continue;
       }
       const facts = match.facts;
       const maskedHides = selection.maskedRead !== false
@@ -1220,7 +1256,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     }));
   }
 
-  return { raw, denyAdmissionSources, deniedModelPositions, createRawReadRequest, denyForgottenTextSources, cardSourceForgotten, findVisibleSource, visibleRawRows, appliedRows, readVisibleRawApplied,
+  return { raw, prepareSourceDenials, denyAdmissionSources, deniedModelPositions, createRawReadRequest, denyForgottenTextSources, cardSourceForgotten, findVisibleSource, visibleRawRows, appliedRows, readVisibleRawApplied,
     maskedStoredTextReader, maskedTopicSourceReader,
     captureProofs, hasRawFence, lineageFenced, sourceWithholding, sourceLineageVisible, findOriginalSource, lineageRootAddresses,
     amendmentSource, receiptSourcesVisible, seedClientlessRaw,

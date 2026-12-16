@@ -45,6 +45,15 @@ function sign(key, text) {
   return globalThis.crypto.subtle.sign("HMAC", key, encoder.encode(text));
 }
 
+/** @param {CryptoKey} key @param {string} text @param {Set<string>} targets */
+export async function signBoundary(key, text, targets) {
+  try {
+    return targets.has(toHex(await sign(key, text)));
+  } catch {
+    throw new CoreError("fingerprint_unavailable");
+  }
+}
+
 /** @param {CryptoKey} key */
 export async function fingerprintSigningKeyProbe(key) {
   const mac = await sign(key, "");

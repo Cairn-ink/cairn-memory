@@ -537,6 +537,8 @@ export function captureMethods(deps) {
       const digesters = await keys?.retainedDigesters?.(scope.owner);
       const preparedEvidence = await retainedSourceEvidence(incoming, preparedKey, digesters);
       const run = captureLockRetry(uow, scope.owner, clock, signal);
+      const preparation = capture.prepareSourceDenials && await uow.run(scope.owner, { readOnly: true },
+        async tx => capture.prepareSourceDenials?.(tx, { ...selection, payloadDigest }, prepared));
       /** @type {(digest: string) => ReturnType<import("../ports/host.d.ts").MemoryService["enqueueCapture"]>} */
       const runAdmission = digest => run({ pauseLock: true }, async tx => {
         if (pauseResult(await pause.get(tx, scope.owner)).paused) return { status: "paused" };
@@ -560,7 +562,7 @@ export function captureMethods(deps) {
           preparedEvidence, await sourceWriteKey(tx, passages)));
         const admitted = prepared.map((message, index) => allowed.has(index) ? message : { ...message, content: "" });
         checkCaptureAbort(signal);
-        const { status } = await admit.call(capture, tx, key, admitted);
+        const { status } = await admit.call(capture, tx, key, admitted, preparation);
         switch (status) {
           case "duplicate": case "processing": case "rawReplay":
             return { status: "duplicate" };
@@ -634,7 +636,8 @@ export function captureMethods(deps) {
       const load = capture?.load;
       const readStatus = capture?.status;
       const archive = capabilities.rawArchive ? raw : undefined;
-      if (captureUnavailable || (document && !documents?.documentCardsAvailable) ||
+      if ((typeof capture?.deniedModelPositions !== "function" && capture?.sourceDenials !== "none") ||
+          captureUnavailable || (document && !documents?.documentCardsAvailable) ||
           typeof load !== "function" || typeof readStatus !== "function" ||
           [capture.claim, capture.beginDispatch, capture.finish, capture.abandon, capture.eligible, capture.assertEligible,
             suppressions?.snapshot, storage.keys?.userKey].some(method => typeof method !== "function") ||
@@ -673,6 +676,10 @@ export function captureMethods(deps) {
 
       let claimed;
       try {
+        const preparation = capture.prepareSourceDenials && await uow.run(owner, { readOnly: true }, async tx => {
+          const admission = await readAdmission(tx);
+          if (admission) return capture.prepareSourceDenials?.(tx, admission.key, admission.messages);
+        });
         claimed = await run(lock, async tx => {
           if ((await readPause(tx)).paused) return /** @type {const} */ ({ status: "paused" });
           const admission = await readAdmission(tx);
@@ -683,7 +690,7 @@ export function captureMethods(deps) {
             return /** @type {const} */ ({ status: "failed", code: "internal_error" });
           }
           checkCaptureAbort(signal);
-          const claim = await capture.claim(tx, key, messages, { leaseMs: config.leaseMs ?? DEFAULT_LEASE_MS });
+          const claim = await capture.claim(tx, key, messages, { leaseMs: config.leaseMs ?? DEFAULT_LEASE_MS, ...(preparation && { preparation }) });
           switch (claim.status) {
             case "rawReplay":
               if (document) return /** @type {const} */ ({ status: "duplicate" });
@@ -918,8 +925,7 @@ export function captureMethods(deps) {
             passages, writeKey, digesters);
           if (!forModel.length) return { allowed, forModel };
           if (capture.deniedModelPositions === undefined) {
-            // Capture-only ports can lack a source denial store. Never bypass a store that records denials.
-            if (raw?.recordForgottenImportSources !== undefined) throw new CoreError("capability_unavailable");
+            if (capture.sourceDenials !== "none") throw new CoreError("capability_unavailable");
             return { allowed, forModel };
           }
           // Check the current transaction even when there are no passage facts.
@@ -1244,6 +1250,7 @@ export function captureMethods(deps) {
         // A new run starts without the sources this run withheld because a candidate matched forgotten text,
         // and its Raw fallback could archive them. A capture that withheld such a source closes instead.
         const retryable = excludedSources.size === 0 && !fallbackTerminal && (failure.kind === "retryable" ||
+          failure.code === "fingerprint_unavailable" ||
           (failure.code === "extraction_failed" && retryableExtraction) ||
           (failure.code === "model_cancelled" && reachedTimeLimit(signal)) || fallbackRetryable);
         try {
