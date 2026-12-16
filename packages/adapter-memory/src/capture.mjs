@@ -1,3 +1,4 @@
+import { createWithheldMarker } from "../../core/src/privacy/capture-denials.mjs";
 import { hostCaptureEffects } from "./host-write-context.mjs";
 import { hostAttachments, hostReceipt } from "../../core/src/service/entry.mjs";
 import { cleanContent, CoreError, decideWrite, planDuplicateMerge, receiptExcerpt } from "@cairn-ink/core";
@@ -87,6 +88,7 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
   // against its private copies of the complete event, facts and ring.
   /** @type {WeakMap<readonly CaptureMessage[], object>} */
   const byBatch = new WeakMap();
+  const withheld = createWithheldMarker();
   return {
     async claim(tx, key, messages, options) {
       const scope = admissionScope(tx, key);
@@ -365,10 +367,12 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
       return token;
     },
 
-    async deniedModelPositions(tx, key, messages) {
+    bindSourceCopies: withheld.bind,
+
+    async deniedModelPositions(tx, key, messages, preparation) {
       const scope = admissionScope(tx, key);
       return port.read(tx, scope, getState =>
-        privacy.deniedModelPositions(getState(), scope.copyKey(), copyCaptureMessages(messages)));
+        privacy.deniedModelPositions(getState(), scope.copyKey(), copyCaptureMessages(messages), preparation));
     },
 
     async admit(tx, key, messages, /** @type {object | undefined} */ preparation = undefined) {
@@ -391,7 +395,7 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
           }
           if (previous) return { status: "duplicate" };
           state.claims.set(identity, { key: copy, messages: batch, messageIds: batch.map(({ id }) => id), status: "pending" });
-          await privacy.denyAdmissionSources(tx, run, copy, batch, preparation ?? byBatch.get(messages));
+          await privacy.denyAdmissionSources(tx, run, copy, batch, preparation ?? byBatch.get(messages), withheld.take(tx, copy, batch));
           run.stateWritten = true;
           return { status: "admitted" };
         };

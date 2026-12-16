@@ -27,3 +27,7 @@ export function terminateDirectClaims(
 export function blankForgottenMessages(
   query: Connection["query"], key: Pick<CaptureKey, "scope" | "client" | "sessionId">, batch: CaptureMessage[],
 ): Promise<void>;
+
+/** @internal Revalidate the dispatch batch against the archive writer's own snapshot. */
+export function preparedArchive(token: object, key: CaptureKey, batch: CaptureMessage[],
+  snapshot: { facts: readonly unknown[]; keys: readonly FingerprintKey[] }): Promise<Set<number> | undefined>;

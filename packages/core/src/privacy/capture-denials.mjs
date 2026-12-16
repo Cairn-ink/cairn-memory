@@ -46,3 +46,40 @@ export function createCapturePreparation() {
     },
   };
 }
+
+// Only the adapter that received Core's originals can recover them. Neither
+// the admission arguments nor the ledger expose a transferable allow verdict.
+export function createWithheldMarker() {
+  /** @type {WeakMap<object, {payload: string, copies: CaptureMessage[], eligible: Set<number>, marked?: Set<number>}>} */
+  const pending = new WeakMap();
+  return {
+    /** @param {object} tx @param {CaptureKey} key @param {readonly CaptureMessage[]} originals
+     * @param {readonly number[]} eligible */
+    bind(tx, key, originals, eligible) {
+      if (pending.has(tx)) throw new CoreError("invalid_input");
+      const entry = { payload: key.payloadDigest, copies: originals.map(m => ({ ...m })), eligible: new Set(eligible) };
+      pending.set(tx, entry);
+      return (/** @type {readonly number[]} */ withheld) => {
+        if (pending.get(tx) !== entry) throw new CoreError("invalid_input");
+        pending.set(tx, { ...entry, marked: new Set(withheld) });
+      };
+    },
+    /** @param {object} tx @param {CaptureKey} key @param {CaptureMessage[]} batch */
+    take(tx, key, batch) {
+      const entry = pending.get(tx);
+      if (!entry) return;
+      pending.delete(tx);
+      const { payload, copies, eligible, marked } = entry;
+      if (copies.length !== batch.length ||
+          copies.some((m, i) => m.id !== batch[i].id || m.role !== batch[i].role ||
+            m.occurredAtMs !== batch[i].occurredAtMs || (batch[i].content && m.content !== batch[i].content))) {
+        throw new CoreError("invalid_input");
+      }
+      // Never trust an absent or incomplete marker to clear an address.
+      // Re-evaluate the original eligible copies on any discrepancy.
+      const verified = payload === key.payloadDigest && marked && copies.every((m, i) => !eligible.has(i) ||
+        batch[i].content === (marked.has(i) ? "" : m.content));
+      return { copies, marked: verified ? marked : eligible, verified };
+    },
+  };
+}

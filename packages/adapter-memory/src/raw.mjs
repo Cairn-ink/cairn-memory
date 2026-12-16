@@ -424,7 +424,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     const load = () => loaded ??= loadKeys(scope.owner);
     const project = readEvidence(scope, facts, undefined, load);
     return { facts, project, async passage(/** @type {string} */ content) {
-      return passage?.(content) || (keyed && await keyed(content, await load()));
+      return passage?.(content) || (keyed && !!await keyed(content, await load()));
     } };
   }
 
@@ -571,21 +571,24 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
   }
 
   /** @param {Tx} tx @param {IssuedRun} run @param {CaptureKey} key @param {CaptureMessage[]} batch
-   * @param {object} [preparation] */
-  async function denyAdmissionSources(tx, run, key, batch, preparation) {
+   * @param {object} [preparation] @param {{copies: CaptureMessage[], marked: Set<number>, verified: boolean | undefined}} [marker] */
+  async function denyAdmissionSources(tx, run, key, batch, preparation, marker) {
     const { scope, client, sessionId } = key;
-    if (!batch.some(({ content }) => content)) return;
+    if (!marker && !batch.some(({ content }) => content)) return;
     const { state } = run;
     const snapshot = await captureForgetFilter(state, scope);
     if (!snapshot) return;
-    const prepared = await preparations.restore(preparation, key, batch, snapshot);
+    const prepared = marker && !marker.verified ? undefined :
+      await preparations.restore(preparation, key, marker?.copies ?? batch, snapshot);
     let changed = false;
     for (const [index, { id: messageId, content, occurredAtMs }] of batch.entries()) {
-      if (!content) continue;
+      const marked = marker?.marked.has(index);
+      if (!content && !marked) continue;
       const source = { client, sessionId, messageId };
       const archived = state.rawRows.get(rawId(scope, source, messageId));
+      const original = marked && marker ? marker.copies[index].content : content;
       const hidden = !archived && prepared ? prepared.has(index) :
-        await snapshot.denies(archived ?? { ...source, content, occurredAtMs });
+        await snapshot.denies(archived ?? { ...source, content: original, occurredAtMs });
       if (hidden) {
         changed = denyForgottenSource(state, scope.namespace, source) || changed;
       }
@@ -597,13 +600,16 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     advanceRevision(run);
   }
 
-  /** @param {State} state @param {CaptureKey} key @param {CaptureMessage[]} batch */
-  async function deniedModelPositions(state, { scope, client, sessionId }, batch) {
-    const denies = (await captureForgetFilter(state, scope))?.denies;
+  /** @param {State} state @param {CaptureKey} key @param {CaptureMessage[]} batch @param {object} [preparation] */
+  async function deniedModelPositions(state, key, batch, preparation) {
+    const { scope, client, sessionId } = key;
+    const snapshot = await captureForgetFilter(state, scope);
+    const prepared = snapshot && await preparations.restore(preparation, key, batch, snapshot);
     const veto = [];
     for (const [index, { id: messageId, content, occurredAtMs }] of batch.entries()) {
       const source = { client, sessionId, messageId };
-      if (await cardSourceForgotten(state, scope, source) || await denies?.({ ...source, content, occurredAtMs })) veto.push(index);
+      if (await cardSourceForgotten(state, scope, source) ||
+          (prepared?.has(index) ?? await snapshot?.denies({ ...source, content, occurredAtMs }))) veto.push(index);
     }
     return veto;
   }
@@ -956,17 +962,20 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
         return allowsArchive(state, admission.scope, admission, scopedFacts(state, admission.scope));
       });
     },
-    async archive(tx, key, messages) {
+    async archive(tx, key, messages, /** @type {object | undefined} */ preparation = undefined) {
       const guarded = admissionScope(tx, key);
       return port.write(tx, guarded, "conditional", () => {
         const admission = guarded.copyKey();
         const { scope } = admission;
-        const entries = copyRawMessages(messages).map((message) => rawEntry(scope, admission, message));
+        const batch = copyRawMessages(messages);
+        const entries = batch.map((message) => rawEntry(scope, admission, message));
         return async (getState, markDirty, run) => {
           if (!entries.length) return { archived: 0 };
           const state = getState();
           const facts = scopedFacts(state, scope);
           const forget = facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
+          const snapshot = preparation && forget.length ? await captureForgetFilter(state, scope) : undefined;
+          const prepared = snapshot && await preparations.restore(preparation, admission, batch, snapshot);
           const withholds = forget.length ? rawWithholds(scope, forget) : undefined;
           const allowed = allowsArchive(state, scope, admission, facts);
           const refusalFacts = facts.filter(({ fact }) => fact.kind === "window" || fact.kind === "rawSpan");
@@ -974,7 +983,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
           let archived = 0;
           let newConflict = false;
           let denied = false;
-          for (const entry of entries) {
+          for (const [position, entry] of entries.entries()) {
             const previous = state.rawRows.get(entry.ref.id);
             if (previous && previous.content !== entry.content) {
               rawKeyConflict++;
@@ -993,7 +1002,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
             }
             if (previous) continue;
             state.rawRows.set(entry.ref.id, entry);
-            if (withholds && await withholds(entry)) denied = denyForgottenSource(state, scope.namespace, entry) || denied;
+            if (withholds && (prepared?.has(position) ?? await withholds(entry))) denied = denyForgottenSource(state, scope.namespace, entry) || denied;
             archived++;
           }
           if (denied) await eraseDeniedVectors?.(tx, scope, run);

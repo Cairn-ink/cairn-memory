@@ -1,4 +1,4 @@
-import { createCapturePreparation } from "../../core/src/privacy/capture-denials.mjs";
+import { createCapturePreparation, createWithheldMarker } from "../../core/src/privacy/capture-denials.mjs";
 import { CoreError, isErrorCode } from "../../core/src/index.mjs";
 import { copyFinishItems, finishMemories, readIndexRevision, refreshFinishRevisions, trackFinish } from "./capture-finish.mjs";
 import {
@@ -156,6 +156,13 @@ function requireForgetSigners(facts, keys) {
 }
 
 const preparations = createCapturePreparation();
+const withheld = createWithheldMarker();
+
+/** @param {object} token @param {CaptureKey} key @param {CaptureMessage[]} batch
+ * @param {Parameters<typeof preparations.restore>[3]} snapshot */
+export function preparedArchive(token, key, batch, snapshot) {
+  return preparations.restore(token, key, batch, snapshot);
+}
 
 /** @param {Query} query @param {CaptureKey} key @param {CaptureOptions["fingerprintKeys"]} fingerprintKeys */
 async function captureForgetFilter(query, { scope }, fingerprintKeys) {
@@ -185,8 +192,10 @@ async function captureForgetFilter(query, { scope }, fingerprintKeys) {
  * @param {object} [preparation] */
 async function denyAdmissionSources(tx, query, run, key, batch, snapshot, preparation) {
   const { denies } = snapshot;
-  const prepared = await preparations.restore(preparation, key, batch, snapshot);
-  const copies = batch.filter(({ content }) => content !== "");
+  const marker = withheld.take(tx, key, batch);
+  const prepared = marker && !marker.verified ? undefined :
+    await preparations.restore(preparation, key, marker?.copies ?? batch, snapshot);
+  const copies = batch.filter(({ content }, index) => content !== "" || marker?.marked.has(index));
   if (!copies.length) return;
   // Use the private post-scrub snapshot, before wire IDs and times were substituted.
   const { scope, client, sessionId } = key;
@@ -194,8 +203,10 @@ async function denyAdmissionSources(tx, query, run, key, batch, snapshot, prepar
   const winners = await readArchivedSources(query, key, ids);
   const blocked = new Set();
   for (const [index, { id: messageId, content, occurredAtMs }] of batch.entries()) {
-    if (!content) continue;
-    const hidden = prepared ? prepared.has(index) : await denies({ client, sessionId, messageId, content, occurredAtMs });
+    const marked = marker?.marked.has(index);
+    if (!content && !marked) continue;
+    const original = marked && marker ? marker.copies[index].content : content;
+    const hidden = prepared ? prepared.has(index) : await denies({ client, sessionId, messageId, content: original, occurredAtMs });
     if (hidden && !winners.has(messageId)) blocked.add(identifier(messageId));
   }
   for (const [id, row] of winners) if (await denies(row)) blocked.add(id);
@@ -261,6 +272,9 @@ export function createPostgresCapturePorts(options) {
   const byBatch = new WeakMap();
 
   return {
+    prepareAtClaim: true,
+    bindSourceCopies: withheld.bind,
+
     async retainedReceiptIds(tx, scope, memoryId, receipts) {
       guardOwner(tx, scope);
       const namespace = namespaceKey(scope.namespace, allowNonNullNamespace);
@@ -471,7 +485,7 @@ export function createPostgresCapturePorts(options) {
       return token;
     },
 
-    async deniedModelPositions(tx, key, messages) {
+    async deniedModelPositions(tx, key, messages, preparation) {
       requireLiveRun(tx);
       const copy = copyKey(tx, key);
       const batch = copyMessages(messages);
@@ -485,9 +499,11 @@ export function createPostgresCapturePorts(options) {
         const blocked = new Set(rows.map(row => row.message_id));
         // A safe archive protects the address, never a conflicting copy's model input.
         const snapshot = await captureForgetFilter(query, copy, fingerprintKeys);
+        const prepared = snapshot && await preparations.restore(preparation, copy, batch, snapshot);
         const veto = [];
         for (const [index, { id: messageId, content, occurredAtMs }] of batch.entries()) {
-          if (blocked.has(messageId) || await snapshot?.denies({ client, sessionId, messageId, content, occurredAtMs })) veto.push(index);
+          if (blocked.has(messageId) ||
+              (prepared?.has(index) ?? await snapshot?.denies({ client, sessionId, messageId, content, occurredAtMs }))) veto.push(index);
         }
         return veto;
       });

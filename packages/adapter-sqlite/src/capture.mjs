@@ -169,6 +169,21 @@ function sourcePolicy(db, key, hashSession) {
   };
 }
 
+/** @type {WeakMap<object, {digest: string, blocked: Set<number>, unkeyed: () => boolean}>} */
+const preparations = new WeakMap();
+
+/** @param {CaptureKey} key @param {CaptureMessage[]} batch @param {ReturnType<typeof readFacts>} facts */
+function digest(key, batch, facts) {
+  return sha256(JSON.stringify([key, batch, facts], (_, value) => typeof value === "bigint" ? String(value) : value));
+}
+
+/** @param {object | undefined} token @param {CaptureKey} key @param {CaptureMessage[]} batch
+ * @param {ReturnType<typeof readFacts>} facts */
+export function restoreDenials(token, key, batch, facts) {
+  const entry = token && preparations.get(token);
+  return entry?.unkeyed() && entry.digest === digest(key, batch, facts) ? entry.blocked : undefined;
+}
+
 /** @param {Port} port @param {SessionHasher} hashSession @param {IndexRevisions} index @param {Lineage} lineage
  * @param {ReturnType<typeof import("./receipt-read-safety.mjs").createReceiptReadSafety>} receiptReadSafety
  * @param {FingerprintKeyProvider} keys
@@ -216,32 +231,34 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
   const nativeUserKey = keys.userKey;
   const unkeyed = () => keys.userKey === nativeUserKey && !keys.retainedDigesters && !keys.userKeyForWrite;
 
-  /** @type {WeakMap<object, {digest: string, blocked: Set<number>}>} */
-  const preparations = new WeakMap();
-
-  /** @param {CaptureKey} key @param {CaptureMessage[]} batch @param {ReturnType<typeof readFacts>} facts */
-  function digest(key, batch, facts) {
-    return sha256(JSON.stringify([key, batch, facts], (_, value) => typeof value === "bigint" ? String(value) : value));
-  }
+  /** @type {WeakMap<Tx, {payload: string, copies: CaptureMessage[], eligible: Set<number>, marked?: Set<number>}>} */
+  const withheld = new WeakMap();
 
   /** @param {Connection} db @param {Tx} tx @param {CaptureKey} key @param {CaptureMessage[]} batch
    * @param {object} [token] */
   function denyAdmissionSources(db, tx, key, batch, token) {
-    if (!batch.some(({ content }) => content)) return;
+    const marker = withheld.get(tx);
+    withheld.delete(tx);
+    if (marker && (marker.copies.length !== batch.length ||
+        marker.copies.some((m, i) => m.id !== batch[i].id || m.role !== batch[i].role ||
+          m.occurredAtMs !== batch[i].occurredAtMs || (batch[i].content && batch[i].content !== m.content)))) invalidInput();
+    const verified = marker?.payload === key.payloadDigest && marker.marked && marker.copies.every((m, i) => !marker.eligible.has(i) ||
+      batch[i].content === (marker.marked?.has(i) ? "" : m.content));
+    if (!marker && !batch.some(({ content }) => content)) return;
     const { scope } = key;
     const forget = readFacts(db, scope, { onlyForgetText: true });
     if (!forget.length) return;
     const session = migratedRaw?.storageSession(db, scope, key) ?? key;
-    const prepared = token && unkeyed() ? preparations.get(token) : undefined;
-    const blocked = prepared && prepared.digest === digest(key, batch, forget) ? prepared.blocked : undefined;
+    const blocked = (!marker || verified) && unkeyed() ? restoreDenials(token, key, marker?.copies ?? batch, forget) : undefined;
     const hides = captureFilter(key, session, forget);
     const deny = receiptSourceDenier(db, scope, true);
     let changed = false;
     for (const [position, message] of batch.entries()) {
-      if (!message.content) continue;
+      const marked = (verified ? marker?.marked : marker?.eligible)?.has(position);
+      if (!message.content && !marked) continue;
       const winner = readRawRow(db, scope, session, message.id);
       // Archive winners are selected and classified in the writer snapshot.
-      const hidden = winner ? hides(winner.message) : blocked?.has(position) ?? hides(message);
+      const hidden = winner ? hides(winner.message) : blocked?.has(position) ?? hides(marked && marker ? marker.copies[position] : message);
       if (hidden) changed = deny(session, message.id) || changed;
     }
     if (changed) {
@@ -279,13 +296,26 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
       });
     },
 
-    deniedModelPositions(tx, input, messages) {
+    bindSourceCopies(tx, key, originals, eligible) {
+      if (withheld.has(tx)) invalidInput();
+      const entry = { payload: key.payloadDigest, copies: copyMessages(originals), eligible: new Set(eligible) };
+      withheld.set(tx, entry);
+      return positions => {
+        if (withheld.get(tx) !== entry) invalidInput();
+        withheld.set(tx, { ...entry, marked: new Set(positions) });
+      };
+    },
+
+    deniedModelPositions(tx, input, messages, preparation) {
       return port(tx, input?.scope?.owner, {}, db => {
         const key = captureKey(input, { owner: tx.owner, namespace: input.scope.namespace });
         const policy = scopedSuppression(db, key.scope, hashSession);
-        const hides = captureFilter(key, key, forgetTextFacts(policy.facts));
-        return copyMessages(messages).flatMap((message, index) =>
-          policy.withholdsRawSource({ ...key, messageId: message.id }) || hides(message) ? [index] : []);
+        const facts = forgetTextFacts(policy.facts);
+        const hides = captureFilter(key, key, facts);
+        const batch = copyMessages(messages);
+        const prepared = unkeyed() ? restoreDenials(preparation, key, batch, facts) : undefined;
+        return batch.flatMap((message, index) =>
+          policy.withholdsRawSource({ ...key, messageId: message.id }) || (prepared?.has(index) ?? hides(message)) ? [index] : []);
       });
     },
 
@@ -301,7 +331,7 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
           if (message.content && hides(message)) blocked.add(position);
         }
         const token = Object.freeze({});
-        preparations.set(token, { digest: digest(key, batch, forget), blocked });
+        preparations.set(token, { digest: digest(key, batch, forget), blocked, unkeyed });
         return token;
       });
     },

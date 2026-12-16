@@ -9,7 +9,7 @@ import { sha256Hex } from "../privacy/fingerprint.mjs";
 import { prepareMaskedShaRead } from "../privacy/legacy-passages.mjs";
 import { hasMaskEvidence } from "../privacy/mask-evidence.mjs";
 import { receiptExcerpt, maskMemoryText } from "../privacy/text.mjs";
-import { createTextWithholding, prepareMaskedTextRead } from "../privacy/withholds.mjs";
+import { createTextWithholding, prepareCardEvidence, prepareMaskedTextRead } from "../privacy/withholds.mjs";
 import {
   buildDocumentCard, buildVerifyRequest, cardPassageTexts, checkChangeCandidates, detectCardAmendments, detectCardExcerpts,
   documentCardEmbeddingPayload, documentCardEmbeddingText, documentCardMemoryLinks, documentCardVisible, routeDocumentMessages,
@@ -32,6 +32,7 @@ import { validWriteEmbedding } from "./writes.mjs";
 /**
  * @typedef {{
  *   key: CaptureKey,
+ *   dispatchPreparation?: object,
  *   messages: CaptureMessage[],
  *   excludedSources: Set<string>,
  *   sourceKey: FingerprintKey | undefined,
@@ -135,10 +136,10 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
 
   /**
    * @param {Tx} tx @param {CaptureKey["scope"]} scope
-   * @param {{allOrigins?: boolean, card?: boolean}} [options]
+   * @param {{allOrigins?: boolean, card?: boolean, prepared?: object}} [options]
    * @returns {Promise<(texts: readonly string[], legacyTexts?: readonly string[]) => Promise<boolean>>}
    */
-  async function readTextWithholding(tx, scope, { allOrigins = false, card = false } = {}) {
+  async function readTextWithholding(tx, scope, { allOrigins = false, card = false, prepared } = {}) {
     const textFacts = (await suppressions.snapshot(tx, scope, {})).passages.map(({ fact }) => fact);
     const loadKeys = async () => ({
       fingerprintKey: capabilities.fingerprintKey
@@ -148,7 +149,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     /** @type {ReturnType<typeof loadKeys> | undefined} */
     let loadedKeys;
     const getKeys = () => loadedKeys ??= loadKeys();
-    const original = await createTextWithholding(scope, textFacts, getKeys, allOrigins);
+    const original = await createTextWithholding(scope, textFacts, getKeys, allOrigins, prepared);
     if (!textFacts.some(hasMaskEvidence)) return original;
     const masked = await prepareMaskedTextRead(scope, textFacts, getKeys,
       { allOrigins: card || allOrigins, legacyPassages: !card });
@@ -170,8 +171,9 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
    * @param {Set<string> | undefined} screenedForEmbedding
    * @param {Set<string> | undefined} withheldEmbeddings
    * @param {WrittenCards | undefined} writtenCards
+   * @param {object | undefined} prepared
    */
-  async function write(tx, key, messages, items, result, vectors, quantities, screenedForEmbedding, withheldEmbeddings, writtenCards) {
+  async function write(tx, key, messages, items, result, vectors, quantities, screenedForEmbedding, withheldEmbeddings, writtenCards, prepared) {
     const { scope, client, sessionId } = key;
     const allowed = await screenReceipts(tx, key, messages);
     if (!allowed.length) return allowed;
@@ -195,7 +197,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
         const { card } = await buildDocumentCard(message, { scope, client, canonicalSessionKey });
         if (!card) continue;
         // Whole-source and extracted-memory checks can miss an exact forget of the title or a sentence.
-        const withholds = await (textWithholding ??= readTextWithholding(tx, scope, { card: true }));
+        const withholds = await (textWithholding ??= readTextWithholding(tx, scope, { card: true, prepared }));
         if (await withholds(cardPassageTexts(card), card.title ? [card.body, card.title] : [card.body])) continue;
         const sourceMessage = { client, sessionId, messageId: message.id };
         const sourceMemories = documentCardMemoryLinks(sourceMessage, written);
@@ -547,6 +549,8 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     let vectors;
     /** @type {readonly CaptureMessage[] | undefined} */
     let finishedMessages;
+    /** @type {object | undefined} */
+    let preparedCards;
 
     /** @param {ExtractedCandidate[]} candidates @param {{item: Pick<FinishItem, "receipts">}[]} prepared */
     function trackQuantities(candidates, prepared) {
@@ -679,7 +683,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     async function finishDocuments(tx, allowed, items, result) {
       if (allowed.length) {
         finishedMessages = await write(tx, key, allowed, items, result, vectors, quantities,
-          screenedForEmbedding, withheldEmbeddings, writtenCards);
+          screenedForEmbedding, withheldEmbeddings, writtenCards, preparedCards);
       }
     }
 
@@ -694,8 +698,8 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       }, run);
     }
 
-    /** @param {number[]} positions @param {number[]} modelPositions @param {CaptureDeadline} deadline */
-    async function finishWithoutExtraction(positions, modelPositions, deadline) {
+    /** @param {number[]} positions @param {number[]} modelPositions @param {CaptureDeadline} deadline @param {boolean} checkCards */
+    async function finishWithoutExtraction(positions, modelPositions, deadline, checkCards) {
       const preEmbed = await runAtGeneration(async tx => {
         const eligible = new Set(await readEligible(tx, key, messages));
         return positions.filter(position => eligible.has(position));
@@ -703,6 +707,20 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       if (preEmbed === null) return /** @type {const} */ ({ status: "paused" });
       const embeddingStopped = await embed(deadline, preEmbed);
       if (embeddingStopped) return embeddingStopped;
+
+      if (checkCards && cards && !capabilities.fingerprintKey && !embedder) {
+        const { scope, client } = key;
+        const canonicalSessionKey = sessionKey(key);
+        if (canonicalSessionKey) {
+          const texts = [];
+          for (const message of allowedMessages(modelPositions)) {
+            checkAbort(signal, deadline);
+            const { card } = await buildDocumentCard(message, { scope, client, canonicalSessionKey });
+            if (card) texts.push(...cardPassageTexts(card));
+          }
+          preparedCards = await prepareCardEvidence(texts);
+        }
+      }
 
       const result = await runAtGeneration(async tx => {
         checkAbort(signal, deadline);
@@ -717,7 +735,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
         const rawMessages = allowedMessages(allowed.allowed);
         const documentMessages = allowedMessages(allowed.forModel);
         if (archive && rawMessages.length && await archive.archiveAllowed(tx, key) === true) {
-          await archive.archive(tx, key, rawMessages);
+          await archive.archive(tx, key, rawMessages, context.dispatchPreparation);
           await finishDocuments(tx, documentMessages, [], result);
         } else if (!archive) {
           await finishDocuments(tx, documentMessages, [], result);

@@ -5,7 +5,7 @@ import {
 import { refreshFinishRevisions } from "./capture-finish.mjs";
 import { checkSourceLineage, createCaptureProofs, filterSources } from "./capture-source.mjs";
 import { pauseLockedWrite } from "./capture-lock.mjs";
-import { blankForgottenMessages, terminateDirectClaims } from "./capture.mjs";
+import { blankForgottenMessages, preparedArchive, terminateDirectClaims } from "./capture.mjs";
 import { toPostgresError } from "./errors.mjs";
 import { namespaceKey } from "./memory-input.mjs";
 import { advanceIndex, FORGOTTEN_MESSAGE_IDS } from "./memory-rows.mjs";
@@ -302,7 +302,7 @@ export function createPostgresRawPorts(options) {
         await checkSourceLineage(query, capture, captureProofs, hashSessionKey) === "allowed");
     },
 
-    archive(tx, key, messages) {
+    archive(tx, key, messages, preparation) {
       return pauseLockedWrite(tx, () => {
         const capture = copyKey(tx, key);
         rawScope(capture.scope);
@@ -311,7 +311,18 @@ export function createPostgresRawPorts(options) {
           if (!batch.length) return { archived: 0 };
           const { candidates, withheld, facts } = await archiveCandidates(query, capture, batch, captureProofs, hashSessionKey);
           const records = candidates.map(({ message, occurredAt }) => archiveRecord(message, occurredAt));
-          const denies = forgottenSourceFilter(capture.scope, facts, denialKeys);
+          let denies = forgottenSourceFilter(capture.scope, facts, denialKeys);
+          if (preparation && denies && new Set(batch.map(m => m.id)).size === batch.length &&
+              batch.every(m => m.content && m.content.length <= 20_000)) {
+            const texts = facts.flatMap(({ fact }) => fact.kind === "text" && fact.origin === "forget" &&
+              (fact.namespace ?? null) === capture.scope.namespace ? [fact] : []);
+            const keys = await denialKeys.fingerprintKeys?.(capture.scope.owner) ?? [];
+            const prepared = await preparedArchive(preparation, capture, batch, { facts: texts, keys });
+            if (prepared) {
+              const denied = new Set(Array.from(prepared, i => batch[i].id));
+              denies = async source => denied.has(source.messageId);
+            }
+          }
           return { archived: await archiveRecords(tx, query, run, capture, records, denies), ...(withheld > 0 && { withheld }) };
         };
       });
