@@ -83,6 +83,10 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
   const lineage = rawArchive ? privacy : undefined;
   /** @type {WeakMap<Tx, Map<string, Set<number>>>} */
   const selections = new WeakMap();
+  // Only the opaque handle travels by identity. The writer validates it
+  // against its private copies of the complete event, facts and ring.
+  /** @type {WeakMap<readonly CaptureMessage[], object>} */
+  const byBatch = new WeakMap();
   return {
     async claim(tx, key, messages, options) {
       const scope = admissionScope(tx, key);
@@ -355,8 +359,10 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
 
     async prepareSourceDenials(tx, key, messages) {
       const scope = admissionScope(tx, key);
-      return port.read(tx, scope, getState =>
+      const token = await port.read(tx, scope, getState =>
         privacy.prepareSourceDenials(getState(), scope.copyKey(), copyCaptureMessages(messages)));
+      if (token) byBatch.set(messages, token);
+      return token;
     },
 
     async deniedModelPositions(tx, key, messages) {
@@ -385,7 +391,7 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
           }
           if (previous) return { status: "duplicate" };
           state.claims.set(identity, { key: copy, messages: batch, messageIds: batch.map(({ id }) => id), status: "pending" });
-          await privacy.denyAdmissionSources(tx, run, copy, batch, preparation);
+          await privacy.denyAdmissionSources(tx, run, copy, batch, preparation ?? byBatch.get(messages));
           run.stateWritten = true;
           return { status: "admitted" };
         };

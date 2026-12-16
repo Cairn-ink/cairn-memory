@@ -560,7 +560,9 @@ export function captureMethods(deps) {
         }
         const allowed = new Set(await filterScopedCaptureSources(scope, incoming, [...new Set(positions)], passages, preparedKey,
           preparedEvidence, await sourceWriteKey(tx, passages)));
-        const admitted = prepared.map((message, index) => allowed.has(index) ? message : { ...message, content: "" });
+        // A three-argument capture wrapper can recover preparation by batch
+        // identity. A scrubbed copy must still be classified on its own.
+        const admitted = allowed.size === prepared.length ? prepared : prepared.map((message, index) => allowed.has(index) ? message : { ...message, content: "" });
         checkCaptureAbort(signal);
         const { status } = await admit.call(capture, tx, key, admitted, preparation);
         switch (status) {
