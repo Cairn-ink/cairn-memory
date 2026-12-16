@@ -572,11 +572,18 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
 
   /** @param {Tx} tx @param {Scope} callerScope @param {TopicPage} query */
   async function catalog(tx, callerScope, query) {
-    const { indexRevision, catalog, scope } = await readPlacement(tx, callerScope, (db, scope, maskedRead) => ({
-      indexRevision: index.start(db, tx),
-      catalog: prepareTopicCatalog(db, scope, visibility(db, scope, undefined, { maskedRead }), cardVisibility),
-      scope,
-    }));
+    const { indexRevision, catalog, scope } = await readPlacement(tx, callerScope, (db, scope, maskedRead) => {
+      const deniedSources = new Set();
+      const visible = visibility(db, scope, undefined, { maskedRead, deniedSources });
+      const catalog = prepareTopicCatalog(db, scope, visible, cardVisibility);
+      if (deniedSources.size) {
+        const denied = new Set(db.prepare(`SELECT topic_id, memory_id FROM cairn_topic_sources WHERE ${exactScope}`)
+          .all(...scopeKey(scope)).filter(row => deniedSources.has(row.memory_id)).map(row => row.topic_id));
+        catalog.topics = catalog.topics.filter(topic => !denied.has(topic.id));
+        for (const topic of catalog.topics) topic.parentIds = topic.parentIds.filter(id => !denied.has(id));
+      }
+      return { indexRevision: index.start(db, tx), catalog, scope };
+    });
     await catalog.verify();
     const result = topicPage(catalog.topics.sort(compareCatalogTopics), query, scope, "catalog", null, indexRevision);
     return { ...result, exhausted: result.nextCursor === null, indexRevision };

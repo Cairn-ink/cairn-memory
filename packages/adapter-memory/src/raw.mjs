@@ -533,6 +533,45 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
       await originalHides(row) || await hideMaskedRaw(() => maskedHides(row.content), queueMaskCheck) : originalHides;
   }
 
+  /** @param {State} state @param {Scope} scope */
+  function captureForgetFilter(state, scope) {
+    const forget = scopedFacts(state, scope).filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
+    return forget.length ? rawWithholds(scope, forget) : undefined;
+  }
+
+  /** @param {Tx} tx @param {IssuedRun} run @param {CaptureKey} key @param {CaptureMessage[]} batch */
+  async function denyAdmissionSources(tx, run, { scope, client, sessionId }, batch) {
+    if (!batch.some(({ content }) => content)) return;
+    const { state } = run;
+    const denies = captureForgetFilter(state, scope);
+    if (!denies) return;
+    let changed = false;
+    for (const { id: messageId, content, occurredAtMs } of batch) {
+      if (!content) continue;
+      const source = { client, sessionId, messageId };
+      const archived = state.rawRows.get(rawId(scope, source, messageId));
+      if (await denies(archived ?? { ...source, content, occurredAtMs })) {
+        changed = denyForgottenSource(state, scope.namespace, source) || changed;
+      }
+    }
+    if (!changed) return;
+    await eraseDeniedVectors?.(tx, scope, run);
+    advanceInspectEpoch(state, scope.namespace);
+    advanceRawInspectEpoch(state);
+    advanceRevision(run);
+  }
+
+  /** @param {State} state @param {CaptureKey} key @param {CaptureMessage[]} batch */
+  async function deniedModelPositions(state, { scope, client, sessionId }, batch) {
+    const denies = captureForgetFilter(state, scope);
+    const veto = [];
+    for (const [index, { id: messageId, content, occurredAtMs }] of batch.entries()) {
+      const source = { client, sessionId, messageId };
+      if (await cardSourceForgotten(state, scope, source) || await denies?.({ ...source, content, occurredAtMs })) veto.push(index);
+    }
+    return veto;
+  }
+
   /** @param {State} state @param {StoredFact<TextFact>} stored */
   async function denyForgottenTextSources(state, stored) {
     const { owner, namespace = null } = stored.fact;
@@ -1181,7 +1220,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     }));
   }
 
-  return { raw, createRawReadRequest, denyForgottenTextSources, cardSourceForgotten, findVisibleSource, visibleRawRows, appliedRows, readVisibleRawApplied,
+  return { raw, denyAdmissionSources, deniedModelPositions, createRawReadRequest, denyForgottenTextSources, cardSourceForgotten, findVisibleSource, visibleRawRows, appliedRows, readVisibleRawApplied,
     maskedStoredTextReader, maskedTopicSourceReader,
     captureProofs, hasRawFence, lineageFenced, sourceWithholding, sourceLineageVisible, findOriginalSource, lineageRootAddresses,
     amendmentSource, receiptSourcesVisible, seedClientlessRaw,

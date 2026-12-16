@@ -102,7 +102,7 @@ export function createMemoryAdapter(options = {}) {
     ...(hooks && { hostWriteHookPort: hooks.port }),
     uow,
     memories: handleWriteRejections(store.memories, ["insert", "touchDuplicate", "replaceContent", "erase"]),
-    capture: handleWriteRejections(createCapturePorts(port, store, now, matchFacts, flags.embeddingRequiredOnInsert, archive, flags),
+    capture: handleWriteRejections(createCapturePorts(port, store, now, matchFacts, flags.embeddingRequiredOnInsert, rawPorts, flags),
       ["admit", "claim", "beginDispatch", "abandon", "finish", "assertEligible"]),
     suppressions: handleWriteRejections({ ...suppressions,
       async receiptWithheld(tx, scope, receipt, admitted) {

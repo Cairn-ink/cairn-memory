@@ -462,7 +462,7 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
     });
     const retained = row.historical && legacyHash === "sha256:" + historyHash ? historyHash : undefined;
     const sourceDenied = hasForgottenSources && receipts.some(withholdsForgottenTextSource);
-    return { applicable, legacyDenied: sourceDenied || legacyText(aliases, retained) || blocksReceipts(receipts, true) };
+    return { applicable, sourceDenied, legacyDenied: sourceDenied || legacyText(aliases, retained) || blocksReceipts(receipts, true) };
   }
 
   /** @param {Parameters<typeof forgottenReceiptAddressDenial>[0]} receipt */
@@ -498,10 +498,11 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
   }
 
   return {
-    /** @param {Entry} entry */
-    hides(entry) {
+    /** @param {Entry} entry @param {Set<string>} [deniedSources] */
+    hides(entry, deniedSources) {
       if (!facts.length && !legacy.size) return false;
-      const { applicable, legacyDenied } = classify(entry);
+      const { applicable, legacyDenied, sourceDenied } = classify(entry);
+      if (sourceDenied) deniedSources?.add(entry.row.id);
       return legacyDenied || applicable.length > 0;
     },
 

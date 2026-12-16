@@ -273,6 +273,8 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
   async function readStoredCard(tx, state, scope, entry, readAmendment, check) {
     const card = entry?.card;
     if (!card || hasFutureCitation(state, scope.namespace, card.sourceMemories)) return null;
+    // Unchanged citations and direct router cards also inherit durable source denials.
+    if (state.forgottenSources.size && await (await readWithholding(tx, state, scope, false))(card)) return null;
     if (hasReplacedCitation(state, card)) {
       if (check ? !await check(card) : !await cardVisible(tx, state, scope, card)) return null;
     } else {

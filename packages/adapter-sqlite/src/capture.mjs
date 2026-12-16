@@ -3,13 +3,15 @@ import { finishCapture, validateFinishItems } from "./capture-finish.mjs";
 import { addressReceipt } from "./context-raw-read.mjs";
 import { decodeJson } from "./memory-rows.mjs";
 import { readPause } from "./pause.mjs";
-import { rawFactPolicy } from "./raw-facts.mjs";
+import { receiptSourceDenier } from "./raw-purge.mjs";
+import { readRawRow } from "./raw-rows.mjs";
+import { forgetTextFacts, rawFactPolicy } from "./raw-facts.mjs";
 import { blocksRawSession, hasRawFence } from "./raw-lineage.mjs";
 import { receiptIdentityKey } from "./receipt-identity.mjs";
 import { copyReceipts, invalidInput, ownerKey, scopeKey, validateId, writeTime } from "./storage-values.mjs";
 import { readFacts, scopedSuppression } from "./suppressions.mjs";
 
-/** @import { CaptureClaim, CaptureFinish, CaptureKey, CaptureMessage, FinishResult, Scope, SourceFilter, Tx } from "@cairn-ink/core/ports" */
+/** @import { CaptureClaim, CaptureFinish, CaptureKey, CaptureMessage, FinishResult, Scope, Tx } from "@cairn-ink/core/ports" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @import { SessionHasher } from "./suppressions.mjs" */
 /** @typedef {Pick<CaptureKey, "scope" | "client" | "eventId">} Identity */
@@ -172,10 +174,11 @@ function sourcePolicy(db, key, hashSession) {
  * @param {MigratedRawPolicy} [migratedRaw]
  * @param {MigratedCaptureControls} [controls]
  * @param {ReturnType<typeof import("./uow.mjs").openAdapterUnitOfWork>["preserveArrivalRefusal"]} [preserveArrivalRefusal]
- * @returns {Required<CaptureClaim> & Required<CaptureFinish> & SourceFilter}
+ * @param {((db: Connection, owner: string) => void)} [eraseWithheldSourceVectors]
+ * @returns {Required<CaptureClaim> & Required<CaptureFinish> & import("../../core/src/ports/capture.d.ts").SourceFilter}
  */
 export function createCapturePorts(port, hashSession, index, lineage, receiptReadSafety, now = Date.now,
-  migratedRaw, controls, preserveArrivalRefusal) {
+  migratedRaw, controls, preserveArrivalRefusal, eraseWithheldSourceVectors) {
   const time = () => writeTime(now()).updatedAtMs;
   /** @type {WeakMap<Tx, Map<string, Set<number>>>} */
   const selections = new WeakMap();
@@ -188,6 +191,27 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
     if (arrival) preserveArrivalRefusal?.(tx, writer => migratedRaw.fenceArrival(writer, key.scope, key, positions));
     throw new CoreError("lineage_fenced");
   }
+  /** @param {Connection} db @param {Tx} tx @param {CaptureKey} key @param {CaptureMessage[]} batch */
+  function denyAdmissionSources(db, tx, key, batch) {
+    if (!batch.some(({ content }) => content)) return;
+    const { scope } = key;
+    const forget = readFacts(db, scope, { onlyForgetText: true });
+    if (!forget.length) return;
+    const session = migratedRaw?.storageSession(db, scope, key) ?? key;
+    const policy = rawFactPolicy(scope, session, forget, hashSession);
+    const deny = receiptSourceDenier(db, scope, true);
+    let changed = false;
+    for (const message of batch) {
+      if (!message.content) continue;
+      const winner = readRawRow(db, scope, session, message.id);
+      if (policy.hides(winner?.message ?? message)) changed = deny(session, message.id) || changed;
+    }
+    if (changed) {
+      eraseWithheldSourceVectors?.(db, scope.owner);
+      index.advanceDerived(db, tx);
+    }
+  }
+
   return {
     async retainedReceiptIds(tx, scope, memoryId, receipts) {
       return port(tx, scope?.owner, {}, db => {
@@ -217,6 +241,16 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
       });
     },
 
+    deniedModelPositions(tx, input, messages) {
+      return port(tx, input?.scope?.owner, {}, db => {
+        const key = captureKey(input, { owner: tx.owner, namespace: input.scope.namespace });
+        const policy = scopedSuppression(db, key.scope, hashSession);
+        const forget = rawFactPolicy(key.scope, key, forgetTextFacts(policy.facts), hashSession);
+        return copyMessages(messages).flatMap((message, index) =>
+          policy.withholdsRawSource({ ...key, messageId: message.id }) || forget.hides(message) ? [index] : []);
+      });
+    },
+
     admit(tx, input, messages) {
       const scope = input?.scope;
       return port(tx, scope?.owner, claimWrite, db => {
@@ -234,6 +268,7 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
         insertClaim(db, key, "pending", null, null, null);
         db.prepare(`INSERT INTO cairn_capture_outbox (${identityColumns}, messages) VALUES (?, ?, ?, ?)`)
           .run(...claimIdentity(key), JSON.stringify(batch));
+        denyAdmissionSources(db, tx, key, batch);
         return { status: "admitted" };
       });
     },
