@@ -2,6 +2,7 @@ import {
   allDigests, compareUtf8, coreDigest, coreFingerprintLabels, CoreError, cutRationaleText,
   factBlocksIncoming, passageShingles, RATIONALE_LIMITS,
 } from "@cairn-ink/core";
+import { sourceDenied } from "./receipt-read-safety.mjs";
 import { addKeyedDigest } from "./privacy.mjs";
 import { snapshotArray, validateLimit, validateMemoryId, writeNamespace } from "./validation.mjs";
 
@@ -154,6 +155,9 @@ export function createRationaleStore(port, matchFacts, ringKeys, findVisibleSour
         }
         if (entry.receipts.length > RATIONALE_LIMITS.receipts) throw new CoreError("context_item_too_large");
         const receipts = await Promise.all(entry.receipts.map(async receipt => {
+          if (sourceDenied(state, namespace, receipt, true, { receipt: true })) {
+            throw new CoreError("revision_conflict");
+          }
           const key = sourceMessageKey(receipt);
           if (findVisibleSource) {
             const raw = await findVisibleSource(state, target, receipt);

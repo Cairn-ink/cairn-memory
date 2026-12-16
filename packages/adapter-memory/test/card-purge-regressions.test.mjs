@@ -307,7 +307,7 @@ test("forget reuses its previously stored text fact when no spans resolve", asyn
   assert.deepEqual(payloads, [undefined, undefined]);
 });
 
-test("forget preserves a sentence-bound card when a different ledger body at the same address is erased", async () => {
+test("forget withholds a sentence-bound card but keeps its stored body when a different ledger body at the same address is erased", async () => {
   const { capture, cards, fence, service, read, write, snapshot } = fixture();
   const survivor = message("ledger-address", "The blue gauge measures the outlet.");
   const erased = message(survivor.id, "The spare lens is in the equipment cabinet.");
@@ -332,12 +332,14 @@ test("forget preserves a sentence-bound card when a different ledger body at the
   assert.equal((await service.forget(scope, saved.item.id, source)).status, "forgotten");
   assert.equal((await read(tx => capture.load(tx, survivingKey))).messages[0].content, survivor.content);
   assert.equal((await read(tx => capture.load(tx, erasedKey))).messages[0].content, "");
-  assert.equal((await read(tx => cards.get(tx, scope, card.id)))?.body, survivor.content);
-  assert.deepEqual(await read(tx => fence.assertVisible(tx, selection, refs)), refs);
+  const stored = (await snapshot()).documentCards.find(group => group.namespace === scope.namespace);
+  assert.equal(new Map(stored.cards).get(card.id).card.body, survivor.content);
+  assert.equal(await read(tx => cards.get(tx, scope, card.id)), null);
+  assert.deepEqual(await read(tx => fence.assertVisible(tx, selection, refs)), []);
   assertTombstoned(await snapshot(), erasedCard, erased.content);
 });
 
-test("forget preserves a sentence-bound card when a different ledger body at the same address is erased with a non-breaking space", async () => {
+test("forget withholds a sentence-bound card but keeps its stored body when a different ledger body at the same address is erased with a non-breaking space", async () => {
   const { capture, cards, fence, service, read, write, snapshot } = fixture();
   const survivor = message("ledger-address", "The blue gauge measures the outlet.");
   const erased = message(survivor.id, "The spare lens is in the equipment\u00a0cabinet.");
@@ -362,8 +364,10 @@ test("forget preserves a sentence-bound card when a different ledger body at the
   assert.equal((await service.forget(scope, saved.item.id, source)).status, "forgotten");
   assert.equal((await read(tx => capture.load(tx, survivingKey))).messages[0].content, survivor.content);
   assert.equal((await read(tx => capture.load(tx, erasedKey))).messages[0].content, "");
-  assert.equal((await read(tx => cards.get(tx, scope, card.id)))?.body, survivor.content);
-  assert.deepEqual(await read(tx => fence.assertVisible(tx, selection, refs)), refs);
+  const stored = (await snapshot()).documentCards.find(group => group.namespace === scope.namespace);
+  assert.equal(new Map(stored.cards).get(card.id).card.body, survivor.content);
+  assert.equal(await read(tx => cards.get(tx, scope, card.id)), null);
+  assert.deepEqual(await read(tx => fence.assertVisible(tx, selection, refs)), []);
   assertTombstoned(await snapshot(), erasedCard, erased.content);
 });
 

@@ -46,6 +46,7 @@
     "./host-forget-raw": "./src/host-forget-raw.mjs",
     "./host-write-hooks": "./src/host-write-hooks-cases.mjs",
     "./raw-correction-store": "./src/raw-correction-store-cases.mjs",
+    "./raw-correction-forget": "./src/raw-correction-forget-cases.mjs",
     "./raw-correction-versions": "./src/raw-correction-version-cases.mjs",
     "./raw-correction-read": "./src/raw-correction-read-cases.mjs",
     "./raw-correction-withdrawn": "./src/raw-correction-withdrawn-case.mjs",
