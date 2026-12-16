@@ -50,9 +50,12 @@ async function fixture({ pool, source }, owner, name) {
   const denied = async messageId => (await pool.query(`SELECT 1 FROM core_forgotten_sources
     WHERE user_id = $1 AND client = 'capture' AND session_id = 'session-a'
       AND core_namespace IS NULL AND message_id = $2`, [owner, messageId])).rowCount === 1;
-  if (!secret) return { storage, denied, active, capture };
+  const storedContent = async ({ client, sessionId, messageId }) => (await pool.query(
+    "SELECT content FROM raw_messages WHERE user_id = $1 AND client = $2 AND session_id = $3 AND message_id = $4",
+    [owner, client, sessionId, messageId])).rows[0]?.content;
+  if (!secret) return { storage, denied, active, capture, storedContent };
   return {
-    storage, denied, active, capture,
+    storage, denied, active, capture, storedContent,
     async publish() {
       const key = await userFingerprintKey(secret, owner, pg.HOSTED_FINGERPRINT_LABELS);
       // Only the twin still has a live F1. Stage coverage for every live row
@@ -210,14 +213,8 @@ for (const shape of ["bare", "wrapped", "combined", "keyless"]) {
   });
 }
 
-test("postgres unwired capture refuses admission and claim before writes and retries the same event", migrationDbTest, async t => {
-  const db = await migrationDatabase(t);
-  const owner = "unwired";
-  const { storage, capture, write, key, messages, scope, event, denied } = await ringFixture(db, owner, "exact");
-  const unwired = capture();
-  const direct = { ...key, eventId: "direct" };
-  const calls = [];
-  const service = ports => createMemoryService({
+function captureService(storage, ports, calls) {
+  return createMemoryService({
     storage: { ...storage, capture: ports }, clock: { ...assemblyClock(), nowMs: () => now },
     config: {}, gate: { assertOpen() {} }, tokens: { countTokens: () => 1 },
     embedder: { model: "fixture", dimensions: 1536, async embed() { assert.fail("unexpected embedding"); } },
@@ -227,6 +224,16 @@ test("postgres unwired capture refuses admission and claim before writes and ret
         return { items: [] };
       } },
   });
+}
+
+test("postgres unwired capture refuses admission and claim before writes and retries the same event", migrationDbTest, async t => {
+  const db = await migrationDatabase(t);
+  const owner = "unwired";
+  const { storage, capture, write, key, messages, scope, event, denied } = await ringFixture(db, owner, "exact");
+  const unwired = capture();
+  const direct = { ...key, eventId: "direct" };
+  const calls = [];
+  const service = ports => captureService(storage, ports, calls);
   const snapshot = async () => (await db.pool.query(`SELECT index_revision, fact_epoch,
     (SELECT count(*)::int FROM capture_events WHERE user_id = $1) AS events,
     (SELECT count(*)::int FROM core_forgotten_sources WHERE user_id = $1) AS denials,
@@ -260,4 +267,37 @@ test("postgres unwired capture refuses admission and claim before writes and ret
   assert.deepEqual(calls, []);
   assert.equal((await wired.runCapture(scope, event)).status, "done");
   assert.deepEqual(calls, [{ stage: "extract", contents: [messages[1].content] }]);
+});
+
+test("postgres unwired service dispatches only after a classified retry or for a keyless owner", migrationDbTest, async t => {
+  const db = await migrationDatabase(t);
+  for (const mode of ["full", "keyless"]) {
+    const owner = "retry-" + mode;
+    const { storage, capture, write, key, messages, scope, event, denied } = await ringFixture(db, owner, mode);
+    const calls = [];
+    const unwired = capture();
+    // Admit the original batch at the port so Core cannot blank the hit before classification.
+    const admit = ports => write(async tx => {
+      const result = await ports.admit(tx, key, messages);
+      await storage.raw.recordLineage(tx, key, messages);
+      return result;
+    });
+    if (mode === "full") {
+      await assert.rejects(admit(unwired), { code: "fingerprint_unavailable" });
+      assert.equal((await db.pool.query("SELECT 1 FROM capture_events WHERE user_id = $1", [owner])).rowCount, 0);
+      assert.equal((await db.pool.query("SELECT 1 FROM core_forgotten_sources WHERE user_id = $1", [owner])).rowCount, 0);
+      const service = captureService(storage, unwired, calls);
+      assert.deepEqual(await service.runCapture(scope, event), { status: "failed", code: "not_found" });
+      assert.deepEqual(calls, []);
+    }
+    const ports = mode === "full" ? storage.capture : unwired;
+    assert.equal((await admit(ports)).status, "admitted");
+    assert.deepEqual((await write(tx => ports.load(tx, key))).messages, messages);
+    assert.equal(await denied("mixed"), true);
+    assert.equal(await denied("control"), false);
+    assert.deepEqual(await write(tx => ports.deniedModelPositions(tx, key, messages)), [0]);
+    const service = captureService(storage, ports, calls);
+    assert.equal((await service.runCapture(scope, event)).status, "done");
+    assert.deepEqual(calls, [{ stage: "extract", contents: [messages[1].content] }]);
+  }
 });

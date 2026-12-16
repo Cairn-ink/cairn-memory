@@ -1,6 +1,8 @@
 import test from "node:test";
 import { cases, checkCase, now } from "../../adapter-memory/test/late-dependent-denial.test.mjs?shared";
-import { openSqliteAdapter } from "../src/adapter.mjs";
+import { createSqliteAdapter } from "../src/adapter.mjs";
+import { readRawRow } from "../src/raw-rows.mjs";
+import { openStorage } from "../src/schema/open.mjs";
 import { scratch } from "./storage-fixtures.mjs";
 
 for (const name of [...cases, "conflict"]) {
@@ -12,10 +14,15 @@ for (const name of [...cases, "conflict"]) {
       try { await storage?.close(); }
       finally { file.remove(); }
     });
-    storage = await openSqliteAdapter(file.path, {
+    const db = await openStorage(file.path);
+    storage = createSqliteAdapter(db, {
       now: () => now,
       capabilities: { placement: true, documentCards: true, semanticRetrieval: true },
     });
-    await checkCase(t, name, () => ({ storage }));
+    await checkCase(t, name, owner => ({
+      storage,
+      storedContent: turn => storage.uow.run(owner, { readOnly: true }, tx => db.port(tx, owner, {}, connection =>
+        readRawRow(connection, { owner, namespace: null }, turn, turn.messageId)?.message.content)),
+    }));
   });
 }

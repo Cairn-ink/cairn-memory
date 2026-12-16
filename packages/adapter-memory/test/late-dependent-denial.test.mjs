@@ -127,8 +127,9 @@ async function attach({ scope, storage, read, write }, w, visible) {
 }
 
 async function observe(context, phase, witnesses, visible, failures) {
-  const { scope, service, semantic, storage, read, sibling, forgottenId } = context;
+  const { scope, service, semantic, storage, read, sibling, forgottenId, rawTurns } = context;
   const forbidden = context.forget ? [forgottenId, "automobile"] : [];
+  for (const turn of rawTurns) if (turn.hidden) forbidden.push(turn.messageId, turn.content);
   if (!visible) forbidden.push(...witnesses.flatMap(w => [
     w.memory?.id, w.topicId, w.linked, w.direct, w.marker, w.title, w.linkedBody, w.directBody,
   ]).filter(Boolean));
@@ -147,6 +148,42 @@ async function observe(context, phase, witnesses, visible, failures) {
       if (problems.length) failures.push(phase + " / " + surface + " / " + problems.join(" | "));
     } catch (error) {
       failures.push(phase + " / " + surface + " / " + error.message.split("\n")[0]);
+    }
+  }
+
+  if (rawTurns.length) {
+    // Use the physical store as the witness even when every public view is empty.
+    for (const turn of rawTurns) {
+      assert.equal(await context.storedContent(turn), turn.content, phase + " missing Raw row " + turn.messageId);
+    }
+    const refs = rawTurns.map(({ client, sessionId, messageId }) => ({ client, sessionId, messageId }));
+    await check("raw.read", () => service.readRawApplied(scope, { refs }), rows => {
+      assert.equal(rows.length, refs.length);
+      for (const [i, turn] of rawTurns.entries()) {
+        if (turn.hidden) assert.deepEqual(rows[i], { status: "not_found" });
+        else {
+          assert.equal(rows[i].status, "visible");
+          assert.equal(rows[i].messageId, turn.messageId);
+          assert.equal(rows[i].text, turn.content);
+        }
+      }
+    });
+    function checkRows(rows, turns) {
+      for (const turn of turns) {
+        if (!turn.hidden) assert.ok(rows.some(row => row.messageId === turn.messageId &&
+          row.client === turn.client && row.sessionId === turn.sessionId && row.content === turn.content),
+        "missing visible Raw turn " + turn.messageId);
+      }
+    }
+    await check("raw.list", () => pages(cursor => service.listRawMessages(scope, { cursor, limit: 1 })),
+      results => checkRows(results.flatMap(page => page.items), rawTurns));
+    for (const query of new Set(rawTurns.map(turn => turn.query))) {
+      await check("raw.search." + query, () => pages(cursor => service.find(scope, query, {
+        kinds: ["raw"], limit: 1, cursors: cursor === null ? {} : { raw: cursor },
+      }), page => page.layers.raw.nextCursor), results => {
+        for (const page of results) assert.equal(page.layers.raw.status, "ok");
+        checkRows(results.flatMap(page => page.raw), rawTurns.filter(turn => turn.query === query));
+      });
     }
   }
 
@@ -227,7 +264,7 @@ async function portCapture({ scope, storage, write }, input, text) {
 async function scenario(open, name, forget, safeSource = false) {
   const owner = name + (safeSource ? "-safe" : forget ? "-forgotten" : "-twin");
   const scope = { owner, namespace: null };
-  const { storage, publish, denied } = await open(owner, name);
+  const { storage, publish, denied, storedContent } = await open(owner, name);
   const write = body => storage.uow.run(owner, { pauseLock: true }, body);
   const read = body => storage.uow.run(owner, { readOnly: true }, body);
   const text = name === "mixedParaphrase" ? paraphrase : note;
@@ -260,7 +297,12 @@ async function scenario(open, name, forget, safeSource = false) {
     ({ service, semantic } = services(storage, extract, spy));
   }
   const sibling = await save("Dahlia seedlings grow beside the sundial.");
-  const context = { scope, storage, read, write, service, semantic, sibling, forgottenId, forget };
+  const rawTurns = [];
+  const context = { scope, storage, read, write, service, semantic, sibling, forgottenId, forget, rawTurns, storedContent };
+  function expectRaw({ id, content }, { client, sessionId } = session) {
+    const query = content === paraphrase ? "underpasses" : content === safe ? "greenhouse" : "automobile";
+    rawTurns.push({ client, sessionId, messageId: id, content, query, hidden: forget && !safeSource });
+  }
   const failures = [];
   const visible = !forget || safeSource || name === "conflict";
   const witnesses = [];
@@ -305,6 +347,7 @@ async function scenario(open, name, forget, safeSource = false) {
   // Run independent worker and explicit-document probes without changing their checkpoints.
   const target = message(safeSource ? paraphrase : name === "port" ? f1 : passage,
     name === "time" ? Number.MAX_SAFE_INTEGER : now);
+  const archivable = name !== "port" && !(name === "time" && storage.name === "postgres");
   const probes = [];
   if (modelCase) {
     for (const document of name === "port" || name === "ledgerCopy" ? [false, true] : [true]) {
@@ -325,6 +368,7 @@ async function scenario(open, name, forget, safeSource = false) {
         recording = true;
         const done = await api.runCapture(scope, selector, { document });
         assert.equal(done.status, "done");
+        if (archivable) expectRaw(input, selector);
         checkModel(id, input, document);
         recording = false;
       });
@@ -357,6 +401,7 @@ async function scenario(open, name, forget, safeSource = false) {
       const r = await service.importRawMessages(scope, [{ ...session, messages: inputs }]);
       assert.equal(r.imported + r.suppressed, inputs.length);
     }
+    if (name !== "exact") expectRaw(inputs[1]);
     for (const draft of drafts) await add(...draft);
     if (name === "exact") {
       await enqueue(message(f1));
@@ -424,11 +469,13 @@ async function scenario(open, name, forget, safeSource = false) {
       if (draft) await observe(context, "beforeClaim", [draft], visible, failures);
       recording = modelCase;
       result = await run();
+      if (archivable) expectRaw(target);
+      if (draft) witnesses.push(draft);
       replay = run;
     }
     await add(text, "turn-a", extracted(result));
   }
-  if (name === "ordinary" && storage.name === "memory") {
+  if ((name === "ordinary" && storage.name === "memory") || (rawTurns.length && !witnesses.some(w => w.memory))) {
     // The model veto can leave the hidden path without an extracted memory.
     // Keep an independent, populated card pair at the same archived address.
     const value = "Tamarind pods fill a basket.";
@@ -464,6 +511,7 @@ async function scenario(open, name, forget, safeSource = false) {
     await enqueue({ ...input, content: passage }, { ...queued, eventId: "later" });
     recording = true;
     assert.equal((await api.runCapture(scope, queued, { document: true })).status, "done");
+    expectRaw(input, queued);
     checkModel("queuedRetry", input, true);
     recording = false;
     const retained = await read(tx => storage.capture.load(tx, { scope, ...queued }));
@@ -496,7 +544,14 @@ if (!new URL(import.meta.url).searchParams.has("shared")) {
         now: clock.nowMs,
         capabilities: { rawArchive: true, inspect: true, semanticRetrieval: true, placement: true, documentCards: true },
       });
-      await checkCase(t, name, () => ({ storage }));
+      await checkCase(t, name, owner => ({
+        storage,
+        async storedContent({ client, sessionId, messageId }) {
+          const state = (await storage.harness.dump()).find(row => row.owner === owner);
+          return state.rawRows.find(row => row.client === client && row.sessionId === sessionId &&
+            row.messageId === messageId)?.content;
+        },
+      }));
     });
   }
 }
