@@ -1,3 +1,4 @@
+import { visibilityStatement } from "./port-scope.mjs";
 import { collectMaskedReads, createMaskReaders, maskedOutcome, withMaskRead } from "./masked-read.mjs";
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import { rankScores, scoreBM25, termFrequencies, tokenizeT1 } from "@cairn-ink/core";
@@ -195,10 +196,7 @@ function captureTurnReader(db, stopped) {
 /** @param {Connection} db @param {Scope} scope @param {string} memoryId @param {Receipt} receipt @param {RawRow} row */
 export function exactReceiptTurn(db, scope, memoryId, receipt, row) {
   if (row.message.role !== receipt.role || !row.message.content) return false;
-  const find = db.prepare(`SELECT messages, result
-    FROM cairn_capture_claims JOIN cairn_capture_outbox USING (owner_id, client_key, event_key)
-    WHERE owner_id = ? AND namespace_key = ? AND client_key = ? AND session_key = ? AND status = 'done'
-    LIMIT CAST(? AS INTEGER)`);
+  const find = visibilityStatement(db, "turns");
   for (const capture of find.iterate(...rawSessionKey(scope, receipt), MAX_LINKS)) {
     if (typeof capture.messages !== "string" || typeof capture.result !== "string") continue;
     const result = /** @type {FinishResult} */ (decodeJson(capture.result));
