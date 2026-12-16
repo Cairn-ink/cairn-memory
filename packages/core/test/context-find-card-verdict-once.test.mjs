@@ -5,9 +5,10 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { assemblyClock, fixtureCount, formatAssembly } from "@cairn-ink/conformance/context-assembly";
-import { coreDigest, factIncarnationBody } from "../src/index.mjs";
+import { coreDigest, coreFingerprintLabels, factIncarnationBody, legacyExactMac, userFingerprintKey } from "../src/index.mjs";
 import { buildDocumentCard } from "../src/routing/card.mjs";
 import { fetchForAssembly } from "../src/service/context-read-assembly-evidence.mjs";
+import { contextCardVerdict } from "../src/service/context-read-evidence.mjs";
 import { findCandidatesMethod } from "../src/service/context-read-find.mjs";
 import { readContextMethod } from "../src/service/context-read.mjs";
 import { createMemoryAdapter } from "../../adapter-memory/src/index.mjs";
@@ -199,6 +200,43 @@ for (const memory of [false, true]) {
     const result = await r.find();
     assert.equal(result.items.filter(({ ref }) => ref.type === "card").length, 2);
     assert.deepEqual(counts(r.ranks[0], f.ids), [2, 2]);
+  });
+}
+
+for (const field of ["fingerprintKey", "legacyFingerprint"]) {
+  test("declared input with " + field + " is checked in both channels and reported unsafe to reuse", async t => {
+    const f = await fixture(t, false, 0);
+    const card = { id: "bird", scope, origin: "manual", title: "Petrel", body: "The petrel nests on cliffs.",
+      contentHash: "bird", date: null, sourceMessage: null, sourceMemories: [], sentences: [], stale: [] };
+    await write(f.db, tx => f.db.documentCards.put(tx, scope, card, embedding));
+    const legacy = field === "legacyFingerprint";
+    const labels = legacy ? Object.freeze({
+      keyIdDomain: "fixture-key", legacyExactPrefix: "fixture-exact:", shingleKeyPrefix: "fixture-shingles:",
+    }) : coreFingerprintLabels;
+    const key = await userFingerprintKey("synthetic fixture", scope.owner, labels);
+    const digest = legacy ? { alg: "hmac", pipeline: "hosted-v1", redactionVersion: 1, keyId: key.id,
+      value: await legacyExactMac("unrelated text", key, labels) } : await coreDigest("unrelated text", key);
+    const fact = { ...scope, kind: "text", origin: "edit", mode: "exact", actionId: "edit", text: { digests: [digest] } };
+    let keyless, keyed, lexicalChecks;
+    const r = reader(f, findCandidatesMethod, {
+      between(rank) { lexicalChecks = rank.checks.length; },
+      inputs([input]) {
+        keyless = { ...input, snapshotOnly: true, textFacts: [fact] };
+        keyed = { ...keyless, [field]: legacy ? { key, labels } : key };
+        return [keyed];
+      },
+    });
+    const result = await r.find();
+    const ref = { type: "card", scope, id: card.id };
+    assert.ok(result.items.some(item => item.ref.id === ref.id));
+    const [checks] = counts(r.ranks[0], [card.id]);
+    let snapshotOnly;
+    const verdict = input => contextCardVerdict({ visibilityInputs: async () => [input] }, null, ref,
+      undefined, undefined, undefined, undefined, safe => { snapshotOnly = safe; });
+    assert.equal(await verdict(keyless), null);
+    assert.ok((await verdict(keyed))?.visible);
+    assert.deepEqual({ lexicalChecks, semanticChecks: checks - lexicalChecks, snapshotOnly },
+      { lexicalChecks: 1, semanticChecks: 1, snapshotOnly: false });
   });
 }
 

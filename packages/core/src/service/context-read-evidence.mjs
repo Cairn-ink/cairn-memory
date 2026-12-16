@@ -43,7 +43,8 @@ export async function contextCardVerdict(store, tx, ref, item, linked, active, p
         (body !== undefined && body !== item.body))) return null;
     const card = item ? { ...input.card, title: item.title, body: item.body } : input.card;
     const evidence = { ...input, requestedScope: ref.scope, card };
-    let snapshotOnly = report && input.snapshotOnly === true;
+    let snapshotOnly = report && input.snapshotOnly === true &&
+      evidence.fingerprintKey == null && evidence.legacyFingerprint === undefined;
     const load = evidence.maskedTextKeys;
     if (snapshotOnly && load) {
       evidence.maskedTextKeys = async () => {

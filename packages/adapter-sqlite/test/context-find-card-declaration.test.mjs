@@ -21,6 +21,8 @@ test("SQLite declares snapshot-only card evidence and loads no masked-text keys 
     await store.uow.run(owner, { readOnly: true }, async tx => {
       const [input] = await store.documentCards.visibilityInputs(tx, scope, [{ type: "card", id: card.id, namespace: null }]);
       assert.equal(input.snapshotOnly, true);
+      assert.equal(input.fingerprintKey, null);
+      assert.equal(input.legacyFingerprint, undefined);
       assert.deepEqual(await input.maskedTextKeys(), { fingerprintKey: null });
     });
   }
