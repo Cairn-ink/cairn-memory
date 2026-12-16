@@ -35,19 +35,6 @@ import { signFilteredShingles } from "./raw-text-fingerprints.mjs";
  *   regroupCache?: import("./regroup-mask-cache.mjs").RegroupMaskCache,
  * }} RawFactVerdictOptions */
 
-/** A missing domain is a retryable configuration problem, never evidence about a source.
- * @param {readonly import("../../core/src/index.mjs").TextFact[]} facts
- * @param {readonly FingerprintKey[]} keys */
-export function requireForgetSigners(facts, keys) {
-  const ids = new Set(keys.filter(key => key?.signingKey).map(key => key.id));
-  for (const fact of facts) {
-    if (fact.text.digests.some(d => d.keyId !== null && !ids.has(d.keyId)) ||
-        (fact.mode === "full" && fact.text.shingles != null && !ids.has(fact.text.keyId ?? ""))) {
-      throw Object.assign(new CoreError("fingerprint_unavailable"), { detail: "missing_forget_signer" });
-    }
-  }
-}
-
 const MAX_MESSAGE_UNITS = 20_000;
 const TEXT_VERDICT_ENTRIES = 4_096;
 const TEXT_VERDICT_UTF16 = 1_048_576;

@@ -399,31 +399,33 @@ test("postgres provider outage at claim or dispatch releases the lease and retri
   }
 });
 
-test("postgres a keyed fact arriving after a clean turn requires its signer", migrationDbTest, async t => {
-  const db = await migrationDatabase(t);
-  const owner = "clean-source";
-  const { storage, denied, active } = await fixture(db, owner);
-  const scope = { owner, namespace: null };
-  const signer = await userFingerprintKey(randomUUID(), owner, pg.HOSTED_FINGERPRINT_LABELS);
-  active.push(signer);
-  const text = "The spare brass lantern sits behind the painted cabinet.";
-  const fact = { ...scope, kind: "text", origin: "forget", actionId: "late", mode: "full",
-    text: { digests: [await coreDigest(text, signer)], keyId: signer.id,
-      shingles: await passageShingles(text, signer, pg.HOSTED_FINGERPRINT_LABELS) } };
-  const write = fn => storage.uow.run(owner, { pauseLock: true }, fn);
-  const key = { scope, client: "capture", sessionId: "session-a", eventId: "clean", payloadDigest: sha("clean") };
-  await write(tx => storage.capture.admit(tx, key, [
-    { id: "clean", role: "user", content: "Capture one message.", occurredAtMs: now },
-    { id: "mixed", role: "user", content: "Keep this maintenance detail in mind. " + text, occurredAtMs: now },
-  ]));
-  const install = store => write(tx => store.writeFact(tx, fact, sha(factIncarnationBody(fact))));
-  await assert.rejects(install(pg.createPostgresSuppressionStore()), { code: "fingerprint_unavailable" });
-  assert.equal(await denied("clean"), false);
-  assert.equal(await denied("mixed"), false);
-  assert.ok((await install(storage.suppressions)).created);
-  assert.equal(await denied("clean"), false);
-  assert.equal(await denied("mixed"), true);
-});
+for (const wired of [false, true]) {
+  test("postgres keyed fact arriving after admission commits " + (wired ? "with signer" : "without signer"),
+    migrationDbTest, async t => {
+      const db = await migrationDatabase(t);
+      const owner = "clean-source";
+      const { storage, denied, active } = await fixture(db, owner);
+      const scope = { owner, namespace: null };
+      const signer = await userFingerprintKey(randomUUID(), owner, pg.HOSTED_FINGERPRINT_LABELS);
+      active.push(signer);
+      const text = "The spare brass lantern sits behind the painted cabinet.";
+      const fact = { ...scope, kind: "text", origin: "forget", actionId: "late", mode: "full",
+        text: { digests: [await coreDigest(text, signer)], keyId: signer.id,
+          shingles: await passageShingles(text, signer, pg.HOSTED_FINGERPRINT_LABELS) } };
+      const write = fn => storage.uow.run(owner, { pauseLock: true }, fn);
+      const key = { scope, client: "capture", sessionId: "session-a", eventId: "clean", payloadDigest: sha("clean") };
+      await write(tx => storage.capture.admit(tx, key, [
+        { id: "clean", role: "user", content: "Capture one message.", occurredAtMs: now },
+        { id: "mixed", role: "user", content: "Keep this maintenance detail in mind. " + text, occurredAtMs: now },
+      ]));
+      const install = store => write(tx => store.writeFact(tx, fact, sha(factIncarnationBody(fact))));
+      assert.ok((await install(wired ? storage.suppressions : pg.createPostgresSuppressionStore())).created);
+      // Unavailable evidence still denies both addresses. With the signer we
+      // can distinguish the clean source from the contained forgotten text.
+      assert.equal(await denied("clean"), !wired);
+      assert.equal(await denied("mixed"), true);
+    });
+}
 
 test("postgres preparation rechecks facts, signer domains and private copies at admission and claim", migrationDbTest, async t => {
   const db = await migrationDatabase(t);

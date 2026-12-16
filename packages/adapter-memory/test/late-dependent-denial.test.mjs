@@ -781,6 +781,23 @@ if (!new URL(import.meta.url).searchParams.has("shared")) {
       assert.notEqual((await storage.keys.userKey(scope.owner)).id, key.id);
     });
   });
+  test("finish after embedding does not require another dispatch signer", async () => {
+    const storage = local();
+    const scope = { owner: "post-embedding", namespace: null };
+    let embedded = false;
+    const capture = { ...storage.capture, async deniedModelPositions(...args) {
+      assert.equal(embedded, false);
+      return storage.capture.deniedModelPositions(...args);
+    } };
+    const { service } = services({ ...storage, capture }, () => [note], stage => {
+      if (stage === "embed") embedded = true;
+    });
+    assert.equal((await service.enqueueCapture(scope, { ...event, messages: [message(safe)] })).status, "accepted");
+    const done = await service.runCapture(scope, event);
+    assert.ok(embedded);
+    assert.equal(done.status, "done");
+    assert.equal(done.result.memories.length, 1);
+  });
   test("undeclared storage keeps capture dispatch without a veto", async () => {
     const { durableSourceDenials, capture: { deniedModelPositions, ...capture }, ...storage } = local({ rawArchive: false });
     assert.equal(durableSourceDenials, true);

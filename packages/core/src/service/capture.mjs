@@ -916,21 +916,23 @@ export function captureMethods(deps) {
             return { status: "done", result };
           }, deadline, checkDeadline);
         };
-        /** @param {Tx} tx @param {number[]} positions @param {SuppressionSnapshot["passages"]} passages
+        /** @param {Tx | undefined} dispatchTx @param {number[]} positions @param {SuppressionSnapshot["passages"]} passages
          * @param {FingerprintKey | null} writeKey @param {readonly number[]} [requestedModelPositions] */
-        async function screenSourceText(tx, positions, passages, writeKey, requestedModelPositions = positions) {
+        async function screenSourceText(dispatchTx, positions, passages, writeKey, requestedModelPositions = positions) {
           const allowed = await filterCaptureSources(sources, positions, passages, null, sourceEvidence, writeKey);
           const modelSet = new Set(requestedModelPositions);
           const forModel = await modelSourcePositions(scope, admittedMessages, allowed.filter(position => modelSet.has(position)),
             passages, writeKey, digesters);
-          if (!forModel.length) return { allowed, forModel };
+          // Finish rechecks passage eligibility on the previously screened subset.
+          // It does not dispatch another copy or require a capture signing ring.
+          if (!dispatchTx || !forModel.length) return { allowed, forModel };
           if (typeof capture.deniedModelPositions !== "function") {
             if (storage.durableSourceDenials === true) throw new CoreError("capability_unavailable");
             return { allowed, forModel };
           }
           // Check the current transaction even when there are no passage facts.
           // A different event may have denied an otherwise safe queued copy.
-          const denied = await capture.deniedModelPositions(tx, key, forModel.map(i => admittedMessages[i]));
+          const denied = await capture.deniedModelPositions(dispatchTx, key, forModel.map(i => admittedMessages[i]));
           const veto = new Set(validateDenseArray(denied, 0, forModel.length));
           for (const index of veto) {
             if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0 || index >= forModel.length) {
@@ -988,7 +990,7 @@ export function captureMethods(deps) {
           // Size only screened text, outside the lock. The next check can only shrink the batch.
           modelPositions = dispatch.forModel;
           if (supplemental && documents?.skipExtraction) {
-            const completed = await supplemental.finishWithoutExtraction(archivePositions,
+            const completed = await supplemental.finishWithoutExtraction(archivePositions, modelPositions,
               createCaptureDeadline(config.deadlines?.extract ?? DEFAULT_EXTRACT_MS, clock));
             return completed.status === "done" ? { status: "done", result: completedResult(completed.result, writtenCards) }
               : completed;
@@ -1186,7 +1188,7 @@ export function captureMethods(deps) {
             currentSourceKey = writeKey === undefined ? await selectWriteKey(tx) : writeKey;
             if (sourceKey !== undefined && currentSourceKey?.id !== sourceKey?.id) return abandonKeyMismatch(tx);
           }
-          const { allowed: allowedPositions, forModel } = await screenSourceText(tx, stillCurrent, sourcePassages,
+          const { allowed: allowedPositions, forModel } = await screenSourceText(undefined, stillCurrent, sourcePassages,
             currentSourceKey, preEmbed.forModel);
           // Every allowed position passed sourceUnchanged, so its admitted copy equals the stored content.
           const allowedMessages = allowedPositions.map(position => admittedMessages[position]);

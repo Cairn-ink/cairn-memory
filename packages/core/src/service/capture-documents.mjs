@@ -38,8 +38,8 @@ import { validWriteEmbedding } from "./writes.mjs";
  *   readSourcePassages: (tx: Tx, positions: number[]) => Promise<import("../ports/privacy.d.ts").SuppressionSnapshot["passages"]>,
  *   unchangedPositions: (tx: Tx, positions: number[]) => Promise<number[]>,
  *   selectWriteKey: (tx: Tx) => Promise<FingerprintKey>,
- *   filterSources: (tx: Tx, positions: number[], passages: import("../ports/privacy.d.ts").SuppressionSnapshot["passages"],
- *     writeKey: FingerprintKey) => Promise<{allowed: number[], forModel: number[]}>,
+ *   filterSources: (tx: Tx | undefined, positions: number[], passages: import("../ports/privacy.d.ts").SuppressionSnapshot["passages"],
+ *     writeKey: FingerprintKey, requested?: readonly number[]) => Promise<{allowed: number[], forModel: number[]}>,
  *   abandonKeyMismatch: (tx: Tx) => Promise<KeyMismatch>,
  *   readEligible: (tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[]) => Promise<number[]>,
  *   runAtGeneration: <T>(work: (tx: Tx) => Promise<T>, deadline?: CaptureDeadline) => Promise<T | null>,
@@ -556,13 +556,14 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       }
     }
 
-    /** @param {Tx} tx @param {number[]} positions */
-    async function currentSources(tx, positions) {
+    /** @param {Tx} tx @param {number[]} positions @param {number[]} [finishPositions] */
+    async function currentSources(tx, positions, finishPositions) {
       const passages = await readSourcePassages(tx, positions);
       const writeKey = capabilities.fingerprintKey && passages.length ? await selectWriteKey(tx) : null;
       if (capabilities.fingerprintKey && passages.length && sourceKey !== undefined && writeKey?.id !== sourceKey?.id) {
         return null;
       }
+      if (finishPositions) return filterSources(undefined, positions, passages, writeKey, finishPositions);
       return filterSources(tx, positions, passages, writeKey);
     }
 
@@ -693,8 +694,8 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       }, run);
     }
 
-    /** @param {number[]} positions @param {CaptureDeadline} deadline */
-    async function finishWithoutExtraction(positions, deadline) {
+    /** @param {number[]} positions @param {number[]} modelPositions @param {CaptureDeadline} deadline */
+    async function finishWithoutExtraction(positions, modelPositions, deadline) {
       const preEmbed = await runAtGeneration(async tx => {
         const eligible = new Set(await readEligible(tx, key, messages));
         return positions.filter(position => eligible.has(position));
@@ -709,7 +710,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
         // blanked or changed slot first. A post-commit amendment check reads Raw instead.
         const unchanged = await unchangedPositions(tx, preEmbed);
         await capture.assertEligible(tx, key, unchanged);
-        const allowed = await currentSources(tx, unchanged);
+        const allowed = await currentSources(tx, unchanged, modelPositions);
         if (allowed === null) return abandonKeyMismatch(tx);
         checkAbort(signal, deadline);
         const result = await finish(tx, []);

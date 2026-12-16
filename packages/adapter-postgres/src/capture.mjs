@@ -14,7 +14,6 @@ import { advanceIndex, canonicalReceiptId, decodeReceipts, FORGOTTEN_MESSAGE_IDS
 import { createPostgresMemoryStore } from "./memory-store.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
 import { denyForgottenSources, forgottenSourceFilter, readArchivedSources } from "./raw-purge.mjs";
-import { requireForgetSigners } from "./raw-visibility.mjs";
 import { conversationSessions } from "./raw-session.mjs";
 import { assertReceiptSource } from "./receipt-source.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
@@ -140,6 +139,19 @@ export async function blankForgottenMessages(query, { scope, client, sessionId }
   const forgotten = new Set(rows.map(({ message_id }) => message_id));
   for (const message of batch) {
     if (forgotten.has(message.id)) message.content = "";
+  }
+}
+
+/** A missing domain is a retryable configuration problem, never evidence about a source.
+ * @param {readonly import("../../core/src/index.mjs").TextFact[]} facts
+ * @param {readonly import("../../core/src/privacy/fingerprint.mjs").FingerprintKey[]} keys */
+function requireForgetSigners(facts, keys) {
+  const ids = new Set(keys.filter(key => key?.signingKey).map(key => key.id));
+  for (const fact of facts) {
+    if (fact.text.digests.some(d => d.keyId !== null && !ids.has(d.keyId)) ||
+        (fact.mode === "full" && fact.text.shingles != null && !ids.has(fact.text.keyId ?? ""))) {
+      throw Object.assign(new CoreError("fingerprint_unavailable"), { detail: "missing_forget_signer" });
+    }
   }
 }
 
