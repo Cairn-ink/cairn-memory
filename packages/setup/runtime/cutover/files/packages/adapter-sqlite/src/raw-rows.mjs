@@ -1,4 +1,3 @@
-import { visibilityStatement } from "./port-scope.mjs";
 import { decodeJson } from "./memory-rows.mjs";
 import { memoRead } from "./read-memo.mjs";
 import { invalidInput, scopeKey } from "./storage-values.mjs";
@@ -48,7 +47,7 @@ export function decodeRawRow(row) {
 export function readRawRow(db, scope, session, id) {
   const keys = [...rawSessionKey(scope, session), JSON.stringify(id)];
   return memoRead(db, readRawRow, keys, () => {
-    const row = visibilityStatement(db, "raw").get(...keys);
+    const row = db.prepare(`SELECT * FROM cairn_raw_messages WHERE ${rawSessionWhere} AND message_key = ?`).get(...keys);
     return row && decodeRawRow(row);
   });
 }
