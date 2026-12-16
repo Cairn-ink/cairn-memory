@@ -7,12 +7,15 @@ import { readHookInput } from "../lib/hook-input.mjs";
 import { normalizeEndpoint } from "../lib/config.mjs";
 import { resolveClient, parsePairingRecord } from "../lib/pairing.mjs";
 import { readControlState } from "../lib/control-state.mjs";
+import { automaticMemoryEnabled } from "../lib/automatic-memory.mjs";
 
 let dataDir;
 let workerEnv;
 const token = process.env.CLAUDE_PLUGIN_OPTION_API_TOKEN ?? "";
 
-if (!token || process.env.CAIRN_MEMORY_CAPTURE === "off") process.exit(0);
+// Automatic memory stays off until the user turns on the automatic_memory option.
+const automaticMemoryOn = automaticMemoryEnabled(process.env);
+if (!automaticMemoryOn || !token || process.env.CAIRN_MEMORY_CAPTURE === "off") process.exit(0);
 try {
   normalizeEndpoint(
     process.env.CLAUDE_PLUGIN_OPTION_API_ENDPOINT ?? "https://cairn.ink",

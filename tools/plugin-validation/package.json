@@ -11,6 +11,6 @@
     "validate": "claude plugin validate ../.. && claude plugin validate ../../plugins/cairn-memory --strict"
   },
   "devDependencies": {
-    "@anthropic-ai/claude-code": "2.1.260"
+    "@anthropic-ai/claude-code": "2.1.346"
   }
 }

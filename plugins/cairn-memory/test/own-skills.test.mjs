@@ -87,7 +87,7 @@ async function captureFixture(t, sessionId = "own-skills-session") {
   const env = { PATH: process.env.PATH, HOME: home, TMPDIR: process.env.TMPDIR,
     NODE_DISABLE_COMPILE_CACHE: "1", CLAUDE_PLUGIN_DATA: data,
     CLAUDE_PLUGIN_OPTION_API_ENDPOINT: "https://own-skills.synthetic.invalid",
-    CLAUDE_PLUGIN_OPTION_API_TOKEN: "pat_" + "own-skills-" + "synthetic-only",
+    CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: "pat_" + "own-skills-" + "synthetic-only",
     CLAUDE_PLUGIN_OPTION_TELEMETRY: "false", CAIRN_STATUS_FIXTURE_REQUESTS: requests,
     CAIRN_STATUS_FIXTURE_REPLY: JSON.stringify({ status: 200, body: { duplicate: false, memoryCount: 1 } }),
   };

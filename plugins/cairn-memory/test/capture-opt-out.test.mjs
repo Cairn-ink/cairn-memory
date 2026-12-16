@@ -106,7 +106,7 @@ async function fixture(t, { stableDiagnostics = false, keepStdinOpen = false } =
     NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
     CLAUDE_PLUGIN_DATA: root,
     CLAUDE_PLUGIN_OPTION_API_ENDPOINT: endpoint,
-    CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token',
+    CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token',
     CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false',
     CLAUDE_PLUGIN_OPTION_CONTEXT_READ: 'false',
   };
