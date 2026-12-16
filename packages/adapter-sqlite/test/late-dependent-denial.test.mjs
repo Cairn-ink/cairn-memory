@@ -1,5 +1,5 @@
 import test from "node:test";
-import { deniedCatalog, cardChecks, refreshChecks, limits, cases, checkCase, now } from "../../adapter-memory/test/late-dependent-denial.test.mjs?shared";
+import { tokenChecks, sentenceChecks, deniedCatalog, cardChecks, refreshChecks, limits, cases, checkCase, now } from "../../adapter-memory/test/late-dependent-denial.test.mjs?shared";
 import { createSqliteAdapter } from "../src/adapter.mjs";
 import { readRawRow } from "../src/raw-rows.mjs";
 import { openStorage } from "../src/schema/open.mjs";
@@ -129,3 +129,6 @@ for (const change of ["none", "forget", "copy", "ring"]) {
     assert.deepEqual((await read(tx => storage.capture.load(tx, key))).messages, [message]);
   });
 }
+
+test("sqlite SHA sentences", async t => sentenceChecks(await local(t), "sha"));
+test("sqlite tokenChecks", async t => tokenChecks(t, await local(t), "tokens"));
