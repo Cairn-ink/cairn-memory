@@ -94,7 +94,7 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
   const texts = textFacts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
   const passage = forgetPassageMatcher(scope, texts);
   const keyedPassage = keyedForgetPassages(scope, texts, HOSTED_FINGERPRINT_LABELS.legacyExactPrefix);
-  const full = texts.some(fact => fact.mode === "full" && fact.text.shingles != null);
+  const full = texts.some(fact => fact.mode === "full" && !!fact.text.shingles?.length);
   // Share MACs across spellings and copies only within this batch and signing domain.
   /** @type {Map<CryptoKey, Map<string, string>>} */
   const signed = new Map();
@@ -105,14 +105,14 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
     const grams = shingleGrams(normalized);
     const missing = [...grams].filter(gram => !cache.has(gram));
     const values = await signShingleGrams(missing, key, HOSTED_FINGERPRINT_LABELS);
-    let i = 0;
-    return [...grams].map(gram => {
-      const known = cache.get(gram);
-      if (known !== undefined) return known;
-      const value = values[i++];
-      if (cache.size < 32_768) cache.set(gram, value);
-      return value;
-    });
+    // Other spellings can fill the shared cache while signing. Keep each
+    // result paired with its original miss, including beyond the cache cap.
+    const fresh = new Map(missing.map((gram, i) => [gram, values[i]]));
+    for (const [gram, value] of fresh) {
+      if (cache.size >= 32_768) break;
+      cache.set(gram, value);
+    }
+    return [...grams].map(gram => /** @type {string} */ (cache.get(gram) ?? fresh.get(gram)));
   }
   const preparedPassage = maskedRead && regroupCache?.legacyPassage;
   const passageKey = passage && preparedPassage && maskDigest([owner, scope.namespace, texts]);
@@ -217,7 +217,7 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
           const { fact } = stored;
           const prepared = preparedText[index];
           if (fact.kind !== "text") continue;
-          const rowShingles = fact.mode === "full" && fact.text.shingles != null;
+          const rowShingles = fact.mode === "full" && !!fact.text.shingles?.length;
           // Exact matches take precedence, and a store with no shingle evidence keeps its digest policy.
           // Preserve fact order. An earlier missing signer must still abort a refused
           // import even when a later digest would prove a match.

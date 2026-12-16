@@ -131,14 +131,14 @@ function lastDistinctStart(sentences) {
   return last;
 }
 
-/** Compile the exact MAC domains once. A boundary match uses the same normalized
+/** Compile the forget MAC domains once. A boundary match uses the same normalized
  * contiguous runs as the SHA scanner, including runs across line breaks.
  * @param {Scope} scope @param {readonly TextFact[]} facts @param {string} hostedPrefix */
 export function keyedForgetPassages(scope, facts, hostedPrefix) {
   /** @type {Map<string, Map<string, Set<string>>>} */
   const domains = new Map();
   for (const fact of facts) {
-    if (fact.origin !== "forget" || fact.mode !== "exact" || fact.owner !== scope.owner ||
+    if (fact.origin !== "forget" || fact.owner !== scope.owner ||
         (fact.namespace ?? null) !== scope.namespace) continue;
     for (const { alg, keyId, pipeline, label, value } of fact.text.digests) {
       if (alg !== "hmac" || !keyId || (label !== undefined && label !== pipeline) ||
