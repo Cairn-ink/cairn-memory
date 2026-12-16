@@ -19,7 +19,7 @@ import { canReplaceCitedMemory, cardHits, citesMemory, compareDates, FRAMING, pr
 /** @typedef {{ budget: Budget, policy: ContextAssemblyPolicy, representation: Exclude<ContextAssemblyDiagnostics["representation"], "context-compact-v2">,
  * now: () => number, deadline: number, ledger?: ContextLedgerDigest, includeCompactItemRank?: boolean,
  * format: ContextReadBlockFormatter, count: (text: string) => number,
- * compactBlockParts?: (text: string) => Iterable<string>, reserveOmissions?: boolean,
+ * compactBlockParts?: (text: string) => Iterable<string>, reserveOmissions?: boolean, repeatable?: boolean,
  * fitsBytes: (value: AssemblyValue, text: string, details: PackDiagnostics, selected: PreparedItem[], used: number) => boolean }} PackOptions */
 /** @typedef {{ tokens: number, sources: { source: Source, tokens: number }[],
  * body?: string, amendmentSources?: Source[] }} Choice */
@@ -33,13 +33,25 @@ const LINKED_CARD_TOKENS = 3000;
  * @param {readonly LinkedCardPick[]} picks @param {ContextReadSet} readSet @param {string} query
  * @param {PackOptions} options @param {ReturnType<typeof meter>} metering @param {() => void} active
  * @param {(accepted: number) => boolean} [itemsOmitted] */
-export function packLinkedCards(packed, picks, readSet, query, { fitsBytes, includeCompactItemRank, reserveOmissions }, metering, active, itemsOmitted) {
+export function packLinkedCards(packed, picks, readSet, query, { fitsBytes, includeCompactItemRank, reserveOmissions, repeatable }, metering, active, itemsOmitted) {
   const { block, tokens, trace, countBlock } = metering;
   /** @type {Map<string, { card: PreparedItem, detail: PackDiagnostics["items"][number], item: ContextCompactAssemblyItem }[]>} */
   const attached = new Map();
   const seen = new Set();
   let remaining = LINKED_CARD_TOKENS, accepted = 0;
   let result = packed;
+  /** @type {Map<boolean, number>} */
+  const packedCounts = new Map();
+  let resultCounts = packedCounts;
+  /** @param {Projection} projection @param {boolean} notice @param {Map<boolean, number>} counts */
+  function baseline(projection, notice, counts) {
+    const cached = repeatable ? counts.get(notice) : undefined;
+    if (cached !== undefined) return metering.reuseCount(cached);
+    const total = tokens(block(withOmissions(projection.value, notice), projection.details), countBlock);
+    if (repeatable) counts.set(notice, total);
+    return total;
+  }
+
   const ranks = new Map(packed.selected.map(item => [assemblyRefKey(item.evidence.item.ref), item.rank]));
   for (const { memory: linkedFrom, evidence } of picks) {
     if (accepted === COMPACT_CONTEXT_MAX_CARDS) break;
@@ -54,7 +66,7 @@ export function packLinkedCards(packed, picks, readSet, query, { fitsBytes, incl
     seen.add(cardKey);
     const card = prepareItem(evidence, readSet, rank, "current", query);
     active();
-    let cost = reserveOmissions ? 0 : tokens(card.body);
+    let cost = reserveOmissions ? 0 : repeatable ? metering.limitedTokens(card.body, remaining) : tokens(card.body);
     active();
     if (cost > remaining) continue;
     /** @type {PackDiagnostics["items"][number]} */
@@ -80,10 +92,14 @@ export function packLinkedCards(packed, picks, readSet, query, { fitsBytes, incl
     let exceedsCardBudget = cost > remaining;
     if (itemsOmitted && plain !== null) {
       const notice = itemsOmitted(accepted + 1);
-      const total = tokens(notice ? formatted : plain, countBlock);
-      cost = Math.max(0, total - tokens(block(withOmissions(result.value, notice), result.details), countBlock));
+      // Only a repeatable host permits moving the packed count ahead of the trial.
+      const base = repeatable ? baseline(packed, notice, packedCounts) : undefined;
+      const text = notice ? formatted : plain;
+      const total = base === undefined ? tokens(text, countBlock)
+        : metering.limitedTokens(text, base + LINKED_CARD_TOKENS);
+      cost = Math.max(0, total - baseline(result, notice, resultCounts));
       detail.body.tokens = cost;
-      exceedsCardBudget = total - tokens(block(withOmissions(packed.value, notice), packed.details), countBlock) > LINKED_CARD_TOKENS;
+      exceedsCardBudget = total - (base ?? baseline(packed, notice, packedCounts)) > LINKED_CARD_TOKENS;
     }
     active();
     if (exceedsCardBudget || !fitsBytes(value, formatted, diagnostics, selected, packed.used) ||
@@ -92,6 +108,7 @@ export function packLinkedCards(packed, picks, readSet, query, { fitsBytes, incl
       continue;
     }
     result = { ...packed, value, details, selected, diagnostics };
+    resultCounts = new Map();
     remaining -= cost;
     accepted++;
   }
@@ -133,7 +150,7 @@ function freezeTree(value) {
 }
 
 /** @param {PackOptions} options */
-export function meter({ budget, now, deadline, format, count, compactBlockParts, fitsBytes, representation, reserveOmissions }) {
+export function meter({ budget, now, deadline, format, count, compactBlockParts, repeatable, fitsBytes, representation, reserveOmissions }) {
   const started = now(), stops = { budget: false, items: false, deadline: false };
   let counterCalls = 0;
   /** @type {Map<string, number> | undefined} */
@@ -161,8 +178,20 @@ export function meter({ budget, now, deadline, format, count, compactBlockParts,
       expired();
     }
   }
-  /** @param {string} text */
-  function countBlock(text) {
+  // A cached block still consumes one logical count and its deadline check.
+  /** @param {number} total */
+  function reuseCount(total) {
+    counterCalls++;
+    expired();
+    return total;
+  }
+  /** @param {string} text @param {number} limit */
+  function limitedTokens(text, limit) {
+    if (!repeatable || !compactBlockParts) return tokens(text);
+    return tokens(text, value => countBlock(value, limit));
+  }
+  /** @param {string} text @param {number} [limit] */
+  function countBlock(text, limit = Infinity) {
     if (!compactBlockParts) return validatedCount(text);
     const cached = partCounts ??= new Map();
     let used = 0;
@@ -173,6 +202,8 @@ export function meter({ budget, now, deadline, format, count, compactBlockParts,
         cached.set(part, cost);
       }
       used += cost;
+      // A partial sum proves rejection only. Never expose it as an exact count.
+      if (used > limit) return Infinity;
     }
     return used;
   }
@@ -217,7 +248,7 @@ export function meter({ budget, now, deadline, format, count, compactBlockParts,
     }
     return { used, fits: used <= budget.maxTokens && bytes };
   }
-  return { stops, expired, tokens, block, trace, check, countBlock };
+  return { stops, expired, tokens, block, trace, check, countBlock, reuseCount, limitedTokens };
 }
 
 /**
