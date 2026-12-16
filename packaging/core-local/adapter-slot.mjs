@@ -45,7 +45,7 @@ export async function openStorage(database, localAuthority,
   try {
     encoding = tokenizer.get_encoding('o200k_base');
     const countTokens = text => encoding.encode(text, [], []).length;
-    const contextReadCounter = { count: countTokens, compactBlockParts };
+    const contextReadCounter = { count: countTokens, compactBlockParts, repeatable: true };
     const ports = provider ? createRegroupLocalProvider({ ...provider, countTokens }) : {
       model, embedder: model ? embedder : null, clock: localClock, tokens: { countTokens },
       gate: { assertOpen() {} },

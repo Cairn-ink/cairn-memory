@@ -7,6 +7,8 @@
 - A read whose card step was stopped by its time limit now says that some cards may be missing.
 - If the time limit expires while formatting the reply, a card that disappears can no longer prevent delivery of valid memories.
 - On slow computers, the first memory read after startup now tells you if meaning search could miss stored memories. Later reads can continue preparing them.
+- Reads that bring along long linked document cards spend much less time counting tokens before they reply.
+- On slow computers, preparing cards for meaning search no longer starts over when a read runs out of time. The cards already checked are kept.
 - Adding a card to the card index now spends less time checking its sources while it holds the store's write lock.
 
 ## 0.7.5 — 2026-12-13

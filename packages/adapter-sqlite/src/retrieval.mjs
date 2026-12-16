@@ -1,6 +1,7 @@
 import { readMaskedProjection, resolveMaskedRows } from "./masked-read.mjs";
 import { compareSortKey, compareUtf8, CoreError, createBM25, rankScores, scoreBM25, termFrequencies, tokenizeT1 } from "@cairn-ink/core";
 import { addressReceipt } from "./context-raw-read.mjs";
+import { keepBest } from "./keep-best.mjs";
 import { contextDeadline } from "./context-read-state.mjs";
 import { receiptProjector, visibleReceipts } from "./inspect.mjs";
 import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS, readEntry, receiptSourceAddresses } from "./memory-rows.mjs";
@@ -8,6 +9,8 @@ import { compareNamespaces, compareStrings, createSnapshotToken, validateSnapsho
 import { invalidInput, ownerKey, scopeKey } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
 import { scheduleVectorWarmup } from "./uow.mjs";
+
+export { keepBest };
 
 /** @import { CallOptions, ContextReadStore, HydratedItem, ItemRef, MemoryRow, Namespace, RetrievalScope, Role, StorageAdapter, UnitOfWork, VectorCandidates, VectorRow } from "@cairn-ink/core/ports" */
 /** @import { ReceiptReadSafety } from "./inspect.mjs" */
@@ -548,33 +551,6 @@ export function createMemoryVectorProbe(port, cache, monotonicMs) {
       return covered && eligible > 0 && vectorCoverage(eligible, eligible, depth).complete && !stopped();
     });
   };
-}
-
-/** @template T @param {T[]} heap @param {T} item @param {number} depth @param {(a: T, b: T) => number} order */
-export function keepBest(heap, item, depth, order) {
-  // The worst retained candidate is at the root.
-  if (heap.length < depth) {
-    let index = heap.length;
-    heap.push(item);
-    while (index > 0) {
-      const parent = Math.floor((index - 1) / 2);
-      if (order(item, heap[parent]) <= 0) break;
-      heap[index] = heap[parent];
-      index = parent;
-    }
-    heap[index] = item;
-  } else if (order(item, heap[0]) < 0) {
-    let index = 0;
-    while (2 * index + 1 < heap.length) {
-      const left = 2 * index + 1;
-      const right = left + 1;
-      const child = right < heap.length && order(heap[right], heap[left]) > 0 ? right : left;
-      if (order(heap[child], item) <= 0) break;
-      heap[index] = heap[child];
-      index = child;
-    }
-    heap[index] = item;
-  }
 }
 
 /** @param {Connection} db @param {Entry} entry @param {ReturnType<typeof scopedSuppression>} policy

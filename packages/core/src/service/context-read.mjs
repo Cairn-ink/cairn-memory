@@ -167,6 +167,7 @@ async function beforeLedgerDeadline(now, deadline, signal, waitForStore, attempt
  * @returns {NonNullable<MemoryService["readContext"]>} */
 export function readContextMethod({ storage, clock, find, startEmbedding, fetch, counter, format, calendarReading = false,
   includeCompactItemRank = false, sessionLinkedCards = false }) {
+  const repeatable = counter?.repeatable === true;
   const compactBlockParts = counter?.compactBlockParts?.bind(counter);
   const compactMaxItems = compactBlockParts ? COMPACT_MEMORY_MAX_ITEMS : COMPACT_MEMORY_LEGACY_MAX_ITEMS;
   const now = () => clock.monotonicMs();
@@ -262,7 +263,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
     const packing = { budget, policy,
       representation: representation === COMPACT_CONTEXT_REPRESENTATION ? COMPACT_MEMORY_REPRESENTATION : representation,
       includeCompactItemRank, now, deadline, reserveOmissions: includeCardFetchRefs,
-      format, count: text => counter.count(text),
+      format, count: text => counter.count(text), repeatable,
       compactBlockParts: compact ? compactBlockParts : undefined,
       fitsBytes(assembly, text, details, selected) {
         // Bound the mutable diagnostic scalars, including the final clock
