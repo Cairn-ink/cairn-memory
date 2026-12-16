@@ -63,3 +63,54 @@ async function local(t) {
 test("sqlite limits", async t => limits(await local(t)));
 test("sqlite bound cards and amendments", async t => cardChecks(await local(t)));
 test("sqlite extraction and document refresh", t => refreshChecks(() => local(t)));
+
+for (const change of ["none", "forget", "copy", "ring"]) {
+  test("sqlite preparation rechecks " + change, async t => {
+    const { default: assert } = await import("node:assert/strict");
+    const { createHash } = await import("node:crypto");
+    const { DatabaseSync } = await import("node:sqlite");
+    const { coreDigest, factIncarnationBody, userFingerprintKey, coreFingerprintLabels } =
+      await import("../../core/src/index.mjs");
+    const { fixture, sha256 } = await import("./storage-fixtures.mjs");
+    const store = await fixture();
+    t.after(() => store.close());
+    const { adapter: storage } = store;
+    assert.equal(storage.durableSourceDenials, true);
+    const scope = { owner: "preparation", namespace: null };
+    const key = { scope, client: "capture", sessionId: "session", eventId: "event", payloadDigest: sha256("event") };
+    const read = fn => storage.uow.run(scope.owner, { readOnly: true }, fn);
+    const write = fn => storage.uow.run(scope.owner, { pauseLock: true }, fn);
+    const install = async (content, actionId) => {
+      const fact = { ...scope, kind: "text", origin: "forget", actionId, mode: "exact",
+        text: { digests: [await coreDigest(content)] } };
+      await write(tx => storage.suppressions.writeFact(tx, fact, sha256(factIncarnationBody(fact))));
+    };
+    const original = "A greenhouse notebook records the temperature.";
+    const forgotten = "The cedar tree has a yellow marker.";
+    await install(forgotten, "first");
+    const message = { id: "one", role: "user", occurredAtMs: now, content: original };
+    // Native SQLite is keyless. Simulate a provider publishing its first
+    // signer in a separate committed transaction, without changing the facts.
+    const db = new DatabaseSync(store.path);
+    t.after(() => db.close());
+    db.exec("CREATE TABLE synthetic_ring (id TEXT PRIMARY KEY)");
+    const signer = await userFingerprintKey("synthetic", scope.owner, coreFingerprintLabels);
+    t.mock.method(storage.keys, "userKey", async () =>
+      db.prepare("SELECT id FROM synthetic_ring").get() ? signer : null);
+    const update = t.mock.method(Object.getPrototypeOf(createHash("sha256")), "update");
+    const classified = () => update.mock.calls.some(call => call.arguments[0] === original.toLowerCase());
+    const token = await read(tx => storage.capture.prepareSourceDenials(tx, key, [message]));
+    assert.ok(token);
+    assert.ok(classified());
+    if (change === "forget") await install(original, "second");
+    if (change === "copy") message.content = forgotten;
+    if (change === "ring") db.prepare("INSERT INTO synthetic_ring VALUES (?)").run(signer.id);
+    update.mock.resetCalls();
+    assert.equal((await write(tx => storage.capture.admit(tx, key, [message], token))).status, "admitted");
+    if (change !== "copy") assert.equal(classified(), change !== "none");
+    const clean = { ...message, content: "An unrelated control." };
+    assert.deepEqual(await read(tx => storage.capture.deniedModelPositions(tx, key, [clean])),
+      change === "forget" || change === "copy" ? [0] : []);
+    assert.deepEqual((await read(tx => storage.capture.load(tx, key))).messages, [message]);
+  });
+}
