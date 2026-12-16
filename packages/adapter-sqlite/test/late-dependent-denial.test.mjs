@@ -1,5 +1,5 @@
 import test from "node:test";
-import { tokenChecks, sentenceChecks, deniedCatalog, cardChecks, refreshChecks, limits, cases, checkCase, now } from "../../adapter-memory/test/late-dependent-denial.test.mjs?shared";
+import { blankedOutputs, budgetChecks, dispatchChecks, tokenChecks, sentenceChecks, deniedCatalog, cardChecks, refreshChecks, limits, cases, checkCase, now } from "../../adapter-memory/test/late-dependent-denial.test.mjs?shared";
 import { createSqliteAdapter } from "../src/adapter.mjs";
 import { readRawRow } from "../src/raw-rows.mjs";
 import { openStorage } from "../src/schema/open.mjs";
@@ -121,6 +121,10 @@ for (const change of ["none", "forget", "copy", "ring"]) {
     }
     if (change === "ring") db.prepare("INSERT INTO synthetic_ring VALUES (?)").run(signer.id);
     update.mock.resetCalls();
+    assert.deepEqual(await write(tx => storage.capture.deniedModelPositions(tx, key, [message], token)),
+      change === "forget" || change === "copy" ? [0] : []);
+    if (change !== "copy") assert.equal(classified(), change !== "none");
+    update.mock.resetCalls();
     assert.equal((await write(tx => storage.capture.admit(tx, key, [message], token))).status, "admitted");
     if (change !== "copy") assert.equal(classified(), change !== "none");
     const clean = { ...message, content: "An unrelated control." };
@@ -132,3 +136,50 @@ for (const change of ["none", "forget", "copy", "ring"]) {
 
 test("sqlite SHA sentences", async t => sentenceChecks(await local(t), "sha"));
 test("sqlite tokenChecks", async t => tokenChecks(t, await local(t), "tokens"));
+
+for (const check of [blankedOutputs, budgetChecks, dispatchChecks]) {
+  test("sqlite " + check.name, async t => {
+    const { userFingerprintKey, coreFingerprintLabels } = await import("../../core/src/index.mjs");
+    const signer = await userFingerprintKey("synthetic", check.name, coreFingerprintLabels);
+    await check(await local(t), check.name, signer);
+  });
+}
+
+test("sqlite hook computes sentence evidence outside the writer and checks live facts", async t => {
+  const { default: assert } = await import("node:assert/strict");
+  const { createMemoryService } = await import("../../core/src/service/index.mjs");
+  const { coreDigest, factIncarnationBody } = await import("../../core/src/index.mjs");
+  const { sha256 } = await import("./storage-fixtures.mjs");
+  const storage = await local(t);
+  const scope = { owner: "hook", namespace: null };
+  const event = { client: "capture", sessionId: "hook", eventId: "first" };
+  const sentence = "The orchard has green fruit on tree seven.";
+  const content = Array.from({ length: 120 }, (_, i) => i ? "A tree grows in row " + i + "." : sentence).join(" ");
+  const fact = { ...scope, kind: "text", origin: "forget", mode: "exact", actionId: "hook",
+    text: { digests: [await coreDigest("Greenhouse seedlings.")] } };
+  await storage.uow.run(scope.owner, { pauseLock: true },
+    tx => storage.suppressions.writeFact(tx, fact, sha256(factIncarnationBody(fact))));
+  let writer = false;
+  const observed = [];
+  const { subtle } = globalThis.crypto;
+  const digest = subtle.digest.bind(subtle);
+  t.mock.method(subtle, "digest", (alg, input) => {
+    if (new TextDecoder().decode(input) === sentence.toLowerCase()) observed.push(writer);
+    return digest(alg, input);
+  });
+  const uow = { ...storage.uow, run: (owner, options, fn) => storage.uow.run(owner, options, async tx => {
+    writer = !options.readOnly;
+    try { return await fn(tx); } finally { writer = false; }
+  }) };
+  const service = createMemoryService({
+    storage: { ...storage, uow }, clock: { nowMs: () => now, monotonicMs: () => performance.now(), sha256Hex: sha256, hmacHex() { throw new Error("keyless"); } },
+    gate: { assertOpen() {} }, tokens: { countTokens: () => 1 }, model: null, embedder: null,
+    config: { rawCapture: { enabled: true }, documentCards: { enabled: true, amendments: false } },
+    documentCardSessionKey: ({ client, sessionId }) => storage.hashSessionKey(scope, client, sessionId),
+  });
+  const messages = [{ id: "one", role: "user", occurredAtMs: now, content }];
+  assert.equal((await service.enqueueCapture(scope, { ...event, messages })).status, "accepted");
+  assert.equal((await service.runCapture(scope, event)).status, "done");
+  assert.ok(observed.length > 0);
+  assert.ok(observed.every(locked => !locked));
+});

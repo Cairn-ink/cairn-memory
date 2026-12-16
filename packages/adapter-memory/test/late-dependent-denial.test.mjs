@@ -935,10 +935,182 @@ export async function wrapperChecks(t, storage, owner, signer) {
   assert.equal(reclassified, false, "wrapper reclassified under lock");
   const key = { scope, ...second, payloadDigest: sha(safe) };
   const probes = messages.map(m => ({ ...m, content: safe }));
+  const token = await read(tx => ports.prepareSourceDenials(tx, key, structuredClone(probes)));
+  sign.mock.resetCalls();
+  assert.deepEqual(await write(tx => ports.deniedModelPositions(tx, key, probes, token)), [1]);
+  assert.equal(classified(), false, "veto reclassified under lock");
   assert.deepEqual(await read(tx => ports.deniedModelPositions(tx, key, probes)), [1]);
   sign.mock.resetCalls();
   assert.equal((await write(tx => ports.admit(tx, key, probes))).status, "admitted");
   assert.ok(classified(), "unprepared port must classify under lock");
+}
+
+export async function blankedOutputs(storage, owner, signer) {
+  const { coreFingerprintLabels, passageShingles, capabilities } = await import("../../core/src/index.mjs");
+  const context = access(storage, owner);
+  const { scope, read, write } = context;
+  const calls = [];
+  const { service, semantic } = services(storage, () => []);
+  const sibling = (await service.save(scope, "Dahlia seedlings grow beside the sundial.", author, "fact")).item;
+  const { result } = await portCapture(context, message(safe), paraphrase);
+  const draft = witness(owner, paraphrase, "turn-a", result.memories[0]);
+  await attach(context, draft, true);
+  const full = { ...context, sibling, service, semantic, rawTurns: [], forget: false };
+  const failures = [];
+  await observe(full, "safe ledger", [draft], true, failures);
+  const text = { digests: [await coreDigest(f1, signer)], keyId: signer.id,
+    shingles: await passageShingles(f1, signer, coreFingerprintLabels) };
+  // Native SQLite has no signer. Keep a comparable whole-text alias for
+  // the independent local reader, and use hosted-style Core for enqueue.
+  if (storage.name === "sqlite") text.digests.push(await coreDigest(f1));
+  const fact = { ...scope, kind: "text", origin: "forget", actionId: "marker", mode: "full", text };
+  await write(tx => storage.suppressions.writeFact(tx, fact, sha(factIncarnationBody(fact))));
+  const { capture } = storage;
+  const hosted = { ...storage, capabilities: capabilities({ ...storage.capabilities,
+    fingerprintKey: true, shingleSuppression: true }), keys: { async userKey() { return signer; } },
+    capture: { ...capture, admit(tx, key, batch) {
+      assert.equal(batch[0].content, "");
+      // A three-argument wrapper cannot accidentally discard the binding.
+      return capture.admit(tx, key, structuredClone(batch));
+    } } };
+  const runner = services(hosted, () => [], (stage, payload) => calls.push([stage, payload])).service;
+  assert.equal((await runner.enqueueCapture(scope, { ...second, messages: [message(passage)] })).status, "accepted");
+  const stored = await read(tx => capture.load(tx, { ...second, scope }));
+  assert.equal(stored.messages[0].content, "");
+  await observe(full, "before claim", [draft], false, failures);
+  assert.equal((await runner.runCapture(scope, second)).status, "done");
+  assert.deepEqual(calls, []);
+  await observe(full, "after claim", [draft], false, failures);
+  assert.deepEqual(failures, []);
+  const key = { scope, ...event, payloadDigest: sha("blank") };
+  const blank = message("", now, "legitimate");
+  await write(tx => capture.admit(tx, key, [blank], { marked: [0] }));
+  assert.deepEqual(await read(tx => capture.deniedModelPositions(tx, key, [message(safe), { ...blank, content: safe }])), [0]);
+
+  // Interrupt the private binding before marking. Only the bound originals
+  // are evidence. A forged preparation must not clear either position.
+  const originals = [message(passage, now, "missing")];
+  const missing = { ...key, eventId: "missing", payloadDigest: sha(serialize(originals)) };
+  await write(tx => {
+    capture.bindSourceCopies(tx, missing, originals, [0]);
+    return capture.admit(tx, missing, [{ ...originals[0], content: "" }], { blocked: new Set() });
+  });
+  assert.deepEqual(await read(tx => capture.deniedModelPositions(tx, missing, [{ ...originals[0], content: safe }])), [0]);
+  const mismatch = { ...missing, eventId: "bad" };
+  const changed = { ...mismatch, payloadDigest: sha("changed") };
+  const source = message(passage, now, "bad");
+  const admitted = await write(tx => {
+    capture.bindSourceCopies(tx, mismatch, [source], [0])([0]);
+    return capture.admit(tx, changed, [{ ...source, content: "" }], { blocked: new Set() });
+  });
+  assert.equal(admitted.status, "admitted");
+  assert.deepEqual(await read(tx => capture.deniedModelPositions(tx, changed, [{ ...source, content: safe }])), [0]);
+}
+
+export async function budgetChecks(storage, owner, signer) {
+  const { keyedForgetPassages, MAX_BOUNDARY_SIGNATURES } = await import("../../core/src/privacy/legacy-passages.mjs");
+  const { keyedExactText, coreFingerprintLabels, passageShingles } = await import("../../core/src/index.mjs");
+  const context = access(storage, owner);
+  const { scope, read, write } = context;
+  const { capture } = storage;
+  const legacy = { digests: [await coreDigest(f1, signer)] };
+  const exact = await keyedExactText(f1, signer);
+  const full = { ...legacy, keyId: signer.id, shingles: await passageShingles(f1, signer, coreFingerprintLabels) };
+  const future = { ...exact, sentenceMacs: { ...exact.sentenceMacs, version: 999 } };
+  assert.equal(exact.sentenceMacs.keyId, signer.id);
+  assert.deepEqual(exact.sentenceMacs.values, [legacy.digests[0].value]);
+  const turn = n => Array.from({ length: n }, (_, i) => "Notebook row " + i + ".").join(" ");
+  const limit = Math.floor((Math.sqrt(1 + 8 * MAX_BOUNDARY_SIGNATURES) - 1) / 2);
+  const fact = { ...scope, kind: "text", origin: "forget", actionId: "budget", mode: "exact", text: legacy };
+  const under = turn(limit), over = turn(limit + 1);
+  for (const text of [full, exact, legacy, future]) {
+    const match = keyedForgetPassages(scope, [{ ...fact, mode: text === full ? "full" : "exact", text }], "");
+    for (const hit of [passage, f1 + " " + safe, f1, safe + "\n" + f1 + "\n" + safe]) {
+      assert.equal(await match(hit, [signer]), true);
+    }
+    assert.equal(await match(under, [signer]), false);
+    assert.equal(await match(over, [signer]), text === full || text === exact ? false : "unavailable");
+  }
+  const ordered = await keyedExactText("Sing! Sing! Dance.", signer);
+  assert.equal(ordered.sentenceMacs.values.length, 3);
+  assert.equal(ordered.sentenceMacs.values[0], ordered.sentenceMacs.values[1]);
+  const sequence = keyedForgetPassages(scope, [{ ...fact, text: ordered }], "");
+  assert.equal(await sequence("Sing! Sing! Sing! Dance.", [signer]), true);
+  assert.equal(await sequence("Sing!Sing! Dance.", [signer]), false, "same sentences, different whole MAC");
+  assert.equal(await sequence("Dance. Sing! Sing!", [signer]), false);
+  const damaged = structuredClone(ordered);
+  damaged.sentenceMacs.values.reverse();
+  const fallback = keyedForgetPassages(scope, [{ ...fact, text: damaged }], "");
+  assert.equal(await fallback("Sing! Sing! Dance.", [signer]), true);
+  const go = { digests: [await coreDigest("Go.", signer)], keyId: signer.id, shingles: [] };
+  const tiny = keyedForgetPassages(scope, [{ ...fact, mode: "full", text: go }], "");
+  assert.equal(await tiny(over, [signer]), false);
+  assert.equal(await tiny(over + " Go.", [signer]), true);
+  const many = keyedForgetPassages(scope, [{ ...fact, mode: "full", text: full }], "");
+  assert.equal(await many(Array(390).fill("Every automobile must stop before entering bridges.").join(" "), [signer]), false);
+  // Install the authenticated body and a legacy fact separately, never
+  // converting the latter to a whole-turn comparison.
+  const view = services(storage, () => []);
+  const sibling = (await view.service.save(scope, "Dahlia seedlings grow beside the sundial.", author, "fact")).item;
+  const { result } = await portCapture(context, message(safe), paraphrase);
+  const draft = witness(owner, paraphrase, "turn-a", result.memories[0]);
+  await attach(context, draft, true);
+  const surface = { ...context, ...view, sibling, rawTurns: [], forget: false };
+  const failures = [];
+  await observe(surface, "before budget", [draft], true, failures);
+  const other = { ...fact, actionId: "new", text: await keyedExactText(f2, signer) };
+  await write(tx => storage.suppressions.writeFact(tx, other, sha(factIncarnationBody(other))));
+  await write(tx => storage.suppressions.writeFact(tx, fact, sha(factIncarnationBody(fact))));
+  const snapshot = await read(tx => storage.suppressions.snapshot(tx, scope, {}));
+  assert.deepEqual(snapshot.passages.find(({ fact }) => fact.actionId === "new").fact.text.sentenceMacs,
+    other.text.sentenceMacs);
+  const key = { scope, ...second, payloadDigest: sha(over) };
+  const batch = [message(over)];
+  const token = await read(tx => capture.prepareSourceDenials(tx, key, batch));
+  await write(tx => capture.admit(tx, key, batch, token));
+  assert.deepEqual(await read(tx => capture.deniedModelPositions(tx, key, [message(safe)])), [0]);
+  const calls = [];
+  const { service } = services(storage, () => [], stage => calls.push(stage));
+  await observe(surface, "budget", [draft], false, failures);
+  // The native keyless store cannot clear even the unrelated sibling
+  // against a MAC-only fact. Require that separate fail-closed outcome.
+  assert.deepEqual(failures, storage.name === "sqlite" ? ["budget / recent / missing unaffected sibling"] : []);
+  assert.equal((await service.runCapture(scope, second)).status, "done");
+  assert.deepEqual(calls, []);
+}
+
+export async function dispatchChecks(storage, owner) {
+  const context = access(storage, owner);
+  const { scope, read, write } = context;
+  await installFact(context, f1, "exact", null);
+  const ports = storage.capture;
+  const order = [];
+  const capture = { ...ports,
+    async prepareSourceDenials(...args) {
+      order.push("prepare");
+      return ports.prepareSourceDenials(...args);
+    },
+    async claim(...args) {
+      order.push("claim");
+      return ports.claim(...args);
+    },
+    async deniedModelPositions(...args) {
+      assert.ok(args[3], "dispatch must present a preparation");
+      return ports.deniedModelPositions(...args);
+    } };
+  const { service } = services({ ...storage, capture }, () => []);
+  assert.equal((await service.enqueueCapture(scope, { ...event, messages: [message(safe)] })).status, "accepted");
+  order.length = 0;
+  assert.equal((await service.runCapture(scope, event)).status, "done");
+  assert.deepEqual(order, storage.name === "postgres" ? ["prepare", "claim", "prepare"] : ["claim", "prepare"]);
+  const key = { scope, ...second, payloadDigest: sha(safe) };
+  const batch = [message(safe, now, "outside")];
+  const token = await read(tx => ports.prepareSourceDenials(tx, key, batch));
+  const check = messages => write(tx => ports.deniedModelPositions(tx, key, messages, token));
+  assert.deepEqual(await check(batch), []);
+  assert.deepEqual(await check([{ ...batch[0], content: passage }]), [0]);
+  await installFact(context, safe, "exact", null, undefined, "second");
+  assert.deepEqual(await check(batch), [0]);
 }
 
 // The other packages import just the shared cases. Their CI jobs need no
@@ -968,11 +1140,12 @@ if (!new URL(import.meta.url).searchParams.has("shared")) {
   const local = (extra = {}) => createMemoryAdapter({ now: clock.nowMs, capabilities: {
     rawArchive: true, documentCards: true, semanticRetrieval: true, inspect: true, placement: true, ...extra,
   } });
-  for (const check of [tokenChecks, wrapperChecks, sentenceChecks]) {
+  for (const check of [tokenChecks, wrapperChecks, sentenceChecks, blankedOutputs, budgetChecks, dispatchChecks]) {
     test("memory " + check.name, async t => {
       const storage = local({ fingerprintKey: true, shingleSuppression: true });
       const key = await storage.keys.userKey(check.name);
-      if (check !== sentenceChecks) return check(t, storage, check.name, key);
+    if ([blankedOutputs, budgetChecks, dispatchChecks].includes(check)) return check(storage, check.name, key);
+    if (check !== sentenceChecks) return check(t, storage, check.name, key);
       const { coreFingerprintLabels } = await import("../../core/src/index.mjs");
       await check(storage, check.name, key, coreFingerprintLabels,
         () => storage.harness.setFingerprintSecret("synthetic-rotation"));

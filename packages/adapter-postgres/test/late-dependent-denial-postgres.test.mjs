@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { assemblyClock } from "@cairn-ink/conformance/context-assembly";
 import { createMemoryService } from "../../core/src/service/index.mjs";
-import { batchOutputs, cases, checkCase, installFact, limits, now, refreshChecks, retainedOutputs, sentenceChecks,
+import { blankedOutputs, budgetChecks, dispatchChecks, batchOutputs, cases, checkCase, installFact, limits, now, refreshChecks, retainedOutputs, sentenceChecks,
   sha, tokenChecks, wrapperChecks } from "../../adapter-memory/test/late-dependent-denial.test.mjs?shared";
 import { capabilities, coreDigest, factIncarnationBody, hostedV1Digest, passageShingles, userFingerprintKey } from "../../core/src/index.mjs";
 import * as pg from "../src/index.mjs";
@@ -509,11 +509,12 @@ test("postgres repeated bodies share verdicts and exact hits skip shingles", mig
   assert.equal(sign.mock.calls.filter(({ arguments: args }) => args[2].byteLength > 0).length, 0);
 });
 
-for (const check of [tokenChecks, wrapperChecks, sentenceChecks]) {
+for (const check of [tokenChecks, wrapperChecks, sentenceChecks, blankedOutputs, budgetChecks, dispatchChecks]) {
   test("postgres " + check.name, migrationDbTest, async t => {
     const db = await migrationDatabase(t);
     const { storage, active, publish } = await fixture(db, check.name, "keyTransition");
     await publish();
+    if ([blankedOutputs, budgetChecks, dispatchChecks].includes(check)) return check(storage, check.name, active[0]);
     if (check !== sentenceChecks) return check(t, storage, check.name, active[0]);
     await check(storage, check.name, active[0], pg.HOSTED_FINGERPRINT_LABELS, async () => {
       active.unshift(await userFingerprintKey(randomUUID(), check.name, pg.HOSTED_FINGERPRINT_LABELS));
