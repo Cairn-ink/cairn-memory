@@ -167,7 +167,7 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
 
   // Placement needs original-hidden records. Evaluate masks independently for the card and each amendment.
   /** @param {State} state @param {Scope} scope
-   * @param {CardWrite | import("@cairn-ink/core/ports").DocumentCardAmendment} record
+   * @param {CardWrite | Pick<import("@cairn-ink/core/ports").DocumentCardAmendment, "sourceMessage" | "sentence" | "quote">} record
    * @returns {Promise<DocumentCardTransientDisposition | undefined>} */
   async function storedMask(state, scope, record) {
     try {
@@ -389,7 +389,8 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
         if (!marked) return true;
         const source = await rawSourceVisible?.(state, scope, sourceMessage);
         if (source === false || (typeof source === "function" && await source())) return false;
-        return !await storedMask(state, scope, amendment);
+        // Extra stored fields such as body must not select the card mask path.
+        return !await storedMask(state, scope, { sourceMessage, sentence: amendment.sentence, quote: amendment.quote });
       } catch {
         return false;
       }
