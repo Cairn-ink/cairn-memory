@@ -12,6 +12,65 @@ import { CoreError } from "@cairn-ink/core";
  *   [Symbol.dispose]?(): void,
  * }} PortStatement */
 
+// Private fixed operations per write transaction. The live connection
+// receives no reusable statement object, SQL text, or previous bindings.
+const insertRowSQL = `INSERT INTO cairn_memories
+    (owner_id, namespace_key, id, revision, created_at_ms, updated_at_us, text_hash, legacy_hash, body)
+    VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?) RETURNING id`;
+/** @typedef {{ memoryInsert?: StatementSync, receipts?: Map<string, StatementSync> }} WriterStatements */
+/** @typedef {import("node:sqlite").SQLInputValue} Param */
+/** @type {WeakMap<object, (...values: Param[]) => Record<string, SQLOutputValue> | undefined>} */
+const scopedInsertions = new WeakMap();
+
+/** @param {Pick<DatabaseSync, "prepare">} db @param {...Param} values */
+export function insertMemoryRow(db, ...values) {
+  const insert = scopedInsertions.get(db);
+  return insert ? insert(...values) : db.prepare(insertRowSQL).get(...values);
+}
+
+// Fixed SQL only. No statement, unbound SQL string or old parameter set
+// escapes the corresponding storage port operation.
+const receiptSQL = {
+  facts: `SELECT fact_id, incarnation, epoch, created_at_ms, action_id, body
+    FROM cairn_suppression_facts WHERE owner_id = ? AND namespace_key = ?
+    ORDER BY length(epoch), epoch`,
+  denials: "SELECT fingerprint FROM cairn_legacy_denials WHERE owner_id = ? AND namespace_key = ?",
+  select: `SELECT COALESCE(MAX(ordinal), 0) AS last FROM cairn_receipts
+    WHERE owner_id = ? AND namespace_key = ? AND memory_id = ?`,
+  insert: `INSERT INTO cairn_receipts (owner_id, namespace_key, memory_id, ordinal, source_key, body)
+    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (owner_id, namespace_key, memory_id, source_key) DO NOTHING`,
+  insertInspect: `INSERT INTO cairn_inspect_receipts
+    (owner_id, namespace_key, memory_id, ordinal, id, excerpt, created_at_us) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  findReceipt: `SELECT i.id, i.excerpt
+    FROM cairn_receipts r JOIN cairn_inspect_receipts i USING (owner_id, namespace_key, memory_id, ordinal)
+    WHERE r.owner_id = ? AND r.namespace_key = ? AND r.memory_id = ? AND r.source_key = ?`,
+};
+/** @typedef {keyof typeof receiptSQL} ReceiptOperation */
+/** @typedef {<T>(key: ReceiptOperation, run: (statement: StatementSync) => T) => T} ReceiptRun */
+/** @type {WeakMap<object, ReceiptRun>} */
+const scopedReceipts = new WeakMap();
+
+// The same transaction can change either policy. Rebind both scope keys
+// and step SQLite every time. Only the prepared statement can survive.
+/** @param {Pick<DatabaseSync, "prepare">} db @param {"facts" | "denials"} key
+ * @param {...Param} args */
+export function receiptPolicyRows(db, key, ...args) {
+  const call = scopedReceipts.get(db);
+  return call ? call(key, statement => statement.all(...args)) : db.prepare(receiptSQL[key]).all(...args);
+}
+
+/** @param {Pick<DatabaseSync, "prepare">} db */
+export function receiptWriter(db) {
+  /** @type {ReceiptRun} */
+  const call = scopedReceipts.get(db) ?? ((key, run) => run(db.prepare(receiptSQL[key])));
+  return {
+    select: (/** @type {Param[]} */ ...args) => call("select", statement => statement.get(...args)),
+    insert: (/** @type {Param[]} */ ...args) => call("insert", statement => statement.run(...args)),
+    insertInspect: (/** @type {Param[]} */ ...args) => call("insertInspect", statement => statement.run(...args)),
+    findReceipt: (/** @type {Param[]} */ ...args) => call("findReceipt", statement => statement.get(...args)),
+  };
+}
+
 const sqlTrivia = String.raw`(?:[\t\n\v\f\r \uFEFF]|--[^\n]*(?:\n|$)|\/\*(?:[^*]|\*(?!\/))*(?:\*\/|$))`;
 const leadingTrivia = new RegExp(`^(?:;|${sqlTrivia})*`);
 const outerTransactionControl = /^(?:BEGIN|COMMIT|END|ROLLBACK)\b/i;
@@ -63,8 +122,9 @@ function guardPrepare(sql) {
  * @param {DatabaseSync} db
  * @param {<T>(operation: () => T) => T} execute
  * @param {ReaderStatementCache} [readerCache]
+ * @param {WriterStatements} [writerStatements]
  */
-export function sqlitePortScope(db, execute, readerCache) {
+export function sqlitePortScope(db, execute, readerCache, writerStatements) {
   let active = true;
   /** @type {Map<RowIterator, { statement: StatementSync, release: () => void }>} */
   const iterators = new Map();
@@ -293,10 +353,34 @@ export function sqlitePortScope(db, execute, readerCache) {
     get isTransaction() { return use(() => db.isTransaction); },
   });
 
+  if (writerStatements) {
+    scopedReceipts.set(connection, (key, run) => use(() => {
+      const fixed = writerStatements.receipts ??= new Map();
+      let statement = fixed.get(key);
+      if (!statement) {
+        guardPrepare(receiptSQL[key]);
+        statement = db.prepare(receiptSQL[key]);
+        fixed.set(key, statement);
+      }
+      return run(statement);
+    }));
+    scopedInsertions.set(connection, (...values) => use(() => {
+      if (!writerStatements.memoryInsert) {
+        guardPrepare(insertRowSQL);
+        writerStatements.memoryInsert = db.prepare(insertRowSQL);
+      }
+      return writerStatements.memoryInsert.get(...values);
+    }));
+  }
+
   return {
     connection,
     revoke() {
       active = false;
+      if (writerStatements) {
+        scopedInsertions.delete(connection);
+        scopedReceipts.delete(connection);
+      }
       for (const [iterator, { release }] of iterators) {
         try { iterator.return?.(); }
         finally { release(); }

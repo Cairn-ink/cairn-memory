@@ -7,6 +7,7 @@ export interface CaptureOptions {
   lineageSecret: string;
   /** Host-supplied synchronous hash of a plain session reference. Null means unavailable. */
   hashSessionKey?: (client: string, sessionId: string) => string | null;
+  textMarks?: boolean;
   nearDuplicate?: boolean;
   allowNonNullNamespace?: boolean;
 }

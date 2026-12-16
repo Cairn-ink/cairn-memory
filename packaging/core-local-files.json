@@ -13,6 +13,7 @@
   "packages/adapter-sqlite/src/errors.mjs",
   "packages/adapter-sqlite/src/index-revisions.mjs",
   "packages/adapter-sqlite/src/inspect.mjs",
+  "packages/adapter-sqlite/src/keep-best.mjs",
   "packages/adapter-sqlite/src/masked-read.mjs",
   "packages/adapter-sqlite/src/memories.mjs",
   "packages/adapter-sqlite/src/memory-relations.mjs",
