@@ -13,23 +13,45 @@ const iso = value => new Date(value).toISOString();
 
 export const formatBlock = value => JSON.stringify({ ok: true, value, evidenceTrust: trust });
 
-// In this JSON format, compact items start with {"date":. Split after "date,
-// before the closing quote. For o200k_base with specials disabled, the regex
-// match consuming the ASCII letters ends at the quote (only letters, marks
-// and apostrophe contractions can continue it). The other regex alternatives
-// cannot cross the letters. BPE runs independently on each regex match, so
-// these slices sum to the exact whole-block count, even for escaped bodies.
-// Each item then has a reusable slice ending at the next date key or the
-// fixed envelope suffix.
+// Keep the cut after date in each {"date": key, and split long spans before
+// selected spaces and punctuation. With specials disabled, the o200k_base
+// match consuming the preceding letter ends there. Neither word alternative
+// can take a letter as its optional non-letter, non-number prefix, and neither
+// can extend its letters and marks across the separator or start an apostrophe
+// contraction there (a contraction ending on the letter also stops there).
+// Numbers, punctuation with optional space and trailing newlines or slashes,
+// and all whitespace alternatives exclude letters. Truncation after the letter
+// thus preserves the left matches, including any earlier whitespace lookahead
+// whose next non-space is still present. The right side starts at a fresh match
+// with no lookbehind or start anchor, so its matches too are unchanged. ASCII
+// letters and U+4E00–U+9FA5 have always been letters, and the selected ASCII
+// space and punctuation and 、。， have always been space or punctuation across
+// Unicode versions, so the tokenizer and either host table agree on these
+// classes. BPE runs independently per match, hence the counts add exactly.
 export function* compactBlockParts(text) {
   const itemStart = '{"date":';
+  const step = 512;
   let start = 0;
-  for (let item = text.indexOf(itemStart); item !== -1; item = text.indexOf(itemStart, start)) {
-    const end = item + itemStart.length - 2;
+  for (;;) {
+    const item = text.indexOf(itemStart, start);
+    const end = item === -1 ? text.length : item + itemStart.length - 2;
+    for (let i = start + step; i < end; i++) {
+      const left = text.charCodeAt(i - 1);
+      if (!((left >= 65 && left <= 90) || (left >= 97 && left <= 122) ||
+          (left >= 0x4e00 && left <= 0x9fa5))) continue;
+      const right = text.charCodeAt(i);
+      // Space, ! " , . ? backslash and 、。，
+      if (right === 32 || right === 33 || right === 34 || right === 44 || right === 46 ||
+          right === 63 || right === 92 || right === 0x3001 || right === 0x3002 || right === 0xff0c) {
+        yield text.slice(start, i);
+        start = i;
+        i += step - 1;
+      }
+    }
     yield text.slice(start, end);
+    if (item === -1) return;
     start = end;
   }
-  yield text.slice(start);
 }
 export const textResult = (text, isError = true) => ({ content: [{ type: 'text', text }], isError });
 const ok = value => ({ ok: true, value });
