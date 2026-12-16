@@ -5,7 +5,7 @@ import { allDigests } from "../../core/src/index.mjs";
 import { createMemoryService } from "../../core/src/service/index.mjs";
 
 export const cases = [
-  "mixed", "mixedParaphrase", "time", "port", "ledgerCopy", "ordinary", "importService", "importAdapter",
+  "mixed", "mixedParaphrase", "time", "port", "ledgerCopy", "during", "ordinary", "importService", "importAdapter",
 ];
 
 export const now = Date.UTC(2026, 0, 1);
@@ -50,17 +50,22 @@ async function checkParaphrase() {
   assert.equal(vector(paraphrase).reduce((dot, x, i) => dot + x * original[i], 0), 0);
 }
 
-function services(storage, extract) {
+function services(storage, extract, spy = () => {}, document = false) {
   const deps = {
-    storage, clock, config: {}, gate: { assertOpen() {} }, tokens: { countTokens: () => 1 },
+    storage, clock, config: document ? { documentCards: { enabled: true } } : {},
+    documentCardSessionKey: ({ client, sessionId }) => sha(JSON.stringify([client, sessionId])), gate: { assertOpen() {} }, tokens: { countTokens: () => 1 },
     model: {
       model, contextWindow: 32768, countTokens: () => 1,
       async call(stage, request) {
+        spy(stage, request);
         assert.equal(stage, "extract");
         return { items: extract(request).map(content => ({ content, kind: "fact", confidence: 0.9, sourceIndices: [0] })) };
       },
     },
-    embedder: { model, dimensions: 1536, async embed(texts) { return texts.map(vector); } },
+    embedder: { model, dimensions: 1536, async embed(texts) {
+      spy("embed", texts);
+      return texts.map(vector);
+    } },
   };
   return {
     service: createMemoryService(deps),
@@ -222,7 +227,7 @@ async function portCapture({ scope, storage, write }, input, text) {
 async function scenario(open, name, forget, safeSource = false) {
   const owner = name + (safeSource ? "-safe" : forget ? "-forgotten" : "-twin");
   const scope = { owner, namespace: null };
-  const { storage, publish } = await open(owner, name);
+  const { storage, publish, denied } = await open(owner, name);
   const write = body => storage.uow.run(owner, { pauseLock: true }, body);
   const read = body => storage.uow.run(owner, { readOnly: true }, body);
   const text = name === "mixedParaphrase" ? paraphrase : note;
@@ -232,7 +237,12 @@ async function scenario(open, name, forget, safeSource = false) {
     if (mixed) assert.ok(serialize(request.input).includes(safeSource ? paraphrase : passage));
     return candidates;
   };
-  let { service, semantic } = services(storage, extract);
+  const calls = [];
+  let recording = false;
+  function spy(stage, request) {
+    if (recording) calls.push({ stage, payload: serialize(request) });
+  }
+  let { service, semantic } = services(storage, extract, spy);
   async function save(value) {
     const saved = await service.save(scope, value, author, "fact");
     assert.equal(saved.status, "saved");
@@ -243,10 +253,11 @@ async function scenario(open, name, forget, safeSource = false) {
     if (forget) assert.equal((await service.forget(scope, item.id, author)).status, "forgotten");
     return item.id;
   }
-  const forgottenId = await fact(f1);
+  const during = name === "during";
+  const forgottenId = during ? (await save(f1)).id : await fact(f1);
   if (publish) {
     await publish();
-    ({ service, semantic } = services(storage, extract));
+    ({ service, semantic } = services(storage, extract, spy));
   }
   const sibling = await save("Dahlia seedlings grow beside the sundial.");
   const context = { scope, storage, read, write, service, semantic, sibling, forgottenId, forget };
@@ -272,6 +283,52 @@ async function scenario(open, name, forget, safeSource = false) {
     const rows = result.memories.filter(row => row.id !== forgottenId);
     assert.ok(rows.length <= 1);
     return rows[0];
+  }
+
+  const modelCase = mixed || during || ["time", "port", "ledgerCopy", "conflict"].includes(name);
+  const checkModel = (phase, input, document = false) => {
+    const markers = [input.id, input.content, f1];
+    if (forget && !safeSource) {
+      for (const { stage, payload } of calls) {
+        for (const marker of markers) {
+          if (payload.includes(marker)) failures.push(phase + " / model." + stage + " / received " + marker);
+        }
+      }
+    } else {
+      assert.ok(calls.some(({ stage, payload }) => stage === "extract" && JSON.parse(payload).input.messages
+        .some(m => m.content === input.content && !!m.document === document)), phase + " missing positive extraction");
+    }
+    calls.length = 0;
+  };
+
+  // Port-only finish and the pending ledger copy deliberately have no worker.
+  // Run independent worker and explicit-document probes without changing their checkpoints.
+  const target = message(safeSource ? paraphrase : name === "port" ? f1 : passage,
+    name === "time" ? Number.MAX_SAFE_INTEGER : now);
+  const probes = [];
+  if (modelCase) {
+    for (const document of name === "port" || name === "ledgerCopy" ? [false, true] : [true]) {
+      const id = document ? "document-probe" : "worker-probe";
+      const selector = { ...event, sessionId: id, eventId: id };
+      const input = { ...target, id };
+      const api = services(storage, () => [], spy, document).service;
+      if (name === "port") {
+        const key = { ...selector, scope, payloadDigest: sha(serialize(input)) };
+        await write(async tx => {
+          assert.equal((await storage.capture.admit(tx, key, [input])).status, "admitted");
+          await storage.raw.recordLineage(tx, key, [input]);
+        });
+      } else {
+        assert.equal((await api.enqueueCapture(scope, { ...selector, messages: [input] })).status, "accepted");
+      }
+      probes.push(async () => {
+        recording = true;
+        const done = await api.runCapture(scope, selector, { document });
+        assert.equal(done.status, "done");
+        checkModel(id, input, document);
+        recording = false;
+      });
+    }
   }
 
   let replay;
@@ -331,7 +388,11 @@ async function scenario(open, name, forget, safeSource = false) {
     } else {
       await enqueue(message(passage), second);
     }
-    if (!ledger) {
+    if (denied && await denied("turn-a") !== (forget && ledger)) failures.push("beforeClaim / denial / wrong winner");
+    // SQLite records a separate direct-card conflict on archive. Test its
+    // winner at admission, before the losing event tries to archive.
+    if (!ledger && storage.name !== "sqlite") {
+      recording = true;
       candidates = [f1];
       const losing = await run(second);
       if (forget) assert.deepEqual(losing.memories, []);
@@ -343,16 +404,70 @@ async function scenario(open, name, forget, safeSource = false) {
     if (name === "port") {
       ({ result, replay } = await portCapture(context, message(f1), text));
     } else {
-      await enqueue(message(safeSource ? paraphrase : passage, name === "time" ? Number.MAX_SAFE_INTEGER : now));
+      // A real receipt before admission keeps the oracle diagnostic even when no extraction runs.
+      let draft;
+      if (denied && mixed && !safeSource) {
+        const value = "Marzipan figures line the windowsill.";
+        const memory = await write(tx => storage.memories.insert(tx, scope, {
+          kind: "fact", origin: "inferred", text: value, textHash: "sha256:" + sha(value),
+          confidence: 0.9, source: { kind: "capture", ...session }, embedding: { model, vector: vector(value) },
+        }, [receipt(target)], now));
+        draft = witness(owner + "-draft", value, target.id, memory);
+        await attach(context, draft, true);
+        await observe(context, "beforeAdmission", [draft], true, failures);
+      }
+      await enqueue(target);
+      if (during && forget) assert.equal((await service.forget(scope, forgottenId, author)).status, "forgotten");
+      if (modelCase && denied && await denied(target.id) === visible) {
+        failures.push("beforeClaim / denial / unexpected address state");
+      }
+      if (draft) await observe(context, "beforeClaim", [draft], visible, failures);
+      recording = modelCase;
       result = await run();
       replay = run;
     }
     await add(text, "turn-a", extracted(result));
   }
+  if (name === "ordinary" && storage.name === "memory") {
+    // The model veto can leave the hidden path without an extracted memory.
+    // Keep an independent, populated card pair at the same archived address.
+    const value = "Tamarind pods fill a basket.";
+    const memory = await write(tx => storage.memories.insert(tx, scope, {
+      kind: "fact", origin: "inferred", text: value, textHash: "sha256:" + sha(value),
+      confidence: 0.9, source: { kind: "capture", ...session }, embedding: { model, vector: vector(value) },
+    }, [receipt(target)], now));
+    const cards = witness(owner + "-cards", value, target.id, memory);
+    await attach(context, cards, visible);
+    witnesses.push(cards);
+  }
   await observeAll("afterRun");
   if (replay) {
     await replay();
     await observeAll("afterReplay");
+  }
+  if (recording) checkModel("worker", target);
+  recording = false;
+  for (const probe of probes) await probe();
+  if (name === "mixed") {
+    // A retry of an older safe copy must obey a later address denial, even
+    // though its own text would still pass every content filter.
+    const queued = { ...event, sessionId: "retry", eventId: "queued" };
+    const input = message(safe, now, "queued-position");
+    const api = services(storage, () => [], spy, true).service;
+    assert.equal((await api.enqueueCapture(scope, { ...queued, messages: [input] })).status, "accepted");
+    await write(async tx => {
+      const { key, messages } = await storage.capture.load(tx, { scope, ...queued });
+      const lease = await storage.capture.claim(tx, key, messages, { leaseMs: 60_000 });
+      assert.equal(lease.status, "claimed");
+      await storage.capture.abandon(tx, lease.token, { code: "model_timeout", retryable: true });
+    });
+    await enqueue({ ...input, content: passage }, { ...queued, eventId: "later" });
+    recording = true;
+    assert.equal((await api.runCapture(scope, queued, { document: true })).status, "done");
+    checkModel("queuedRetry", input, true);
+    recording = false;
+    const retained = await read(tx => storage.capture.load(tx, { scope, ...queued }));
+    assert.equal(retained.messages[0].content, safe);
   }
   await fact(f2);
   await observeAll("afterF2");
@@ -375,7 +490,7 @@ export async function checkCase(t, name, open) {
 // memory-adapter installation and must not register this suite a second time.
 if (!new URL(import.meta.url).searchParams.has("shared")) {
   const { createMemoryAdapter } = await import("../src/index.mjs");
-  for (const name of cases) {
+  for (const name of [...cases, "conflict"]) {
     test("memory " + name, async t => {
       const storage = createMemoryAdapter({
         now: clock.nowMs,

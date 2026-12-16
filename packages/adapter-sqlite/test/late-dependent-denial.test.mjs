@@ -3,7 +3,7 @@ import { cases, checkCase, now } from "../../adapter-memory/test/late-dependent-
 import { openSqliteAdapter } from "../src/adapter.mjs";
 import { scratch } from "./storage-fixtures.mjs";
 
-for (const name of cases) {
+for (const name of [...cases, "conflict"]) {
   test("sqlite " + name, async t => {
     // Same scratch store as captureFixture, with the optional readers enabled.
     const file = scratch();
