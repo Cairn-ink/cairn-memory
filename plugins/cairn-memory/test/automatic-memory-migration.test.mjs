@@ -79,23 +79,21 @@ async function fixture(t, savedOptions = { api_token: "synthetic-token" }) {
   return { root, env, data, input, requests, calls, options, listPlugins, settle };
 }
 
-test("an install from before 0.3.13 with a token keeps automatic memory on", async (t) => {
+test("an install from before 0.3.13 with a token keeps automatic memory on from the next session", async (t) => {
   const f = await fixture(t);
   assert.equal((await run(["start"], f.env, f.input)).code, 0);
   assert.equal((await f.options()).automatic_memory, "true");
   assert.equal((await f.calls()).filter((call) => call.args.includes("--values-stdin")).length, 1);
   assert.equal((await f.calls()).some((call) => call.input.includes("synthetic-token")), false);
 
-  // The saved option applies after a restart; this session already recalls.
+  // The saved option applies from the next start; this session sends nothing.
   await run(["recall"], f.env, f.input);
   await f.settle();
-  assert.ok(f.requests.length > 0);
+  assert.deepEqual(f.requests, []);
 
-  // After the restart the option itself keeps it on, and it still recalls.
-  f.requests.length = 0;
+  // After the restart the option itself turns it on, and it recalls.
   const restarted = { ...f.env, CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true" };
   await run(["start"], restarted, f.input);
-  assert.equal(existsSync(join(f.data, "automatic-memory-migrating")), false);
   await run(["recall"], restarted, f.input);
   await f.settle();
   assert.ok(f.requests.length > 0);

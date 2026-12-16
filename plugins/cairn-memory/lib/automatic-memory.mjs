@@ -2,17 +2,19 @@
 // plugin option. Installs from before 0.3.13 had no such option: a user who
 // had saved a Cairn token was already using automatic memory. The first
 // session start after the upgrade saves the option as on for them, once, so
-// the upgrade does not switch automatic memory off. After that the saved
-// option is the only switch, and turning it off keeps it off.
+// the upgrade does not switch automatic memory off. Claude Code applies a
+// saved option from the next session start, and the session that saves it
+// keeps automatic memory off: its capture start point was never recorded, so
+// turning capture on partway through could send the whole earlier transcript.
+// After that the saved option is the only switch, and turning it off keeps it
+// off.
 //
 // The records are empty directories under the plugin data directory, so no
 // file is opened. "automatic-memory-migrated" says the one-time step is done.
 // "automatic-memory-pending" says a save failed and the next start retries it.
-// "automatic-memory-migrating" keeps automatic memory on for the rest of the
-// session that saved it, because Claude Code applies a saved option only after
-// a restart; the next session start removes it. An install that first started
-// at 0.3.13 already has the "automatic-memory-off" marker that the start hook
-// leaves while the option is off, and is never moved.
+// An install that first started at 0.3.13 already has the
+// "automatic-memory-off" marker that the start hook leaves while the option is
+// off, and is never moved.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
@@ -27,14 +29,11 @@ const dataRoot = (env) => {
   return root && isAbsolute(root) ? root : undefined;
 };
 const migratedRecord = (root) => join(root, "automatic-memory-migrated");
-const migratingRecord = (root) => join(root, "automatic-memory-migrating");
 const pendingRecord = (root) => join(root, "automatic-memory-pending");
 const offMarker = (root) => join(root, "automatic-memory-off");
 
 export function automaticMemoryEnabled(env = process.env) {
-  if (ON.test(env.CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY ?? "false")) return true;
-  const root = dataRoot(env);
-  try { return Boolean(root) && existsSync(migratingRecord(root)); } catch { return false; }
+  return ON.test(env.CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY ?? "false");
 }
 
 function runClaude(env, args, input, timeout) {
@@ -87,13 +86,14 @@ function saveOptionOn(env, timeout) {
   return !saved.error && saved.status === 0 ? "saved" : "failed";
 }
 
-// Runs at session start. Returns whether automatic memory is on for this session.
+// Runs at session start. Returns whether automatic memory is on for this
+// session, which is the option Claude Code passed in: a value saved here
+// applies from the next start.
 export function migrateAutomaticMemory(env = process.env, { save = saveOptionOn, timeout = 30_000 } = {}) {
-  const optionOn = ON.test(env.CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY ?? "false");
+  const optionOn = automaticMemoryEnabled(env);
   const root = dataRoot(env);
   if (!root) return optionOn;
   try {
-    rmSync(migratingRecord(root), { recursive: true, force: true });
     if (optionOn || existsSync(migratedRecord(root))) return optionOn;
     if (!env.CLAUDE_PLUGIN_OPTION_API_TOKEN) return false;
     if (existsSync(offMarker(root)) && !existsSync(pendingRecord(root))) return false;
@@ -104,9 +104,7 @@ export function migrateAutomaticMemory(env = process.env, { save = saveOptionOn,
     }
     mkdirSync(migratedRecord(root), { recursive: true, mode: 0o700 });
     rmSync(pendingRecord(root), { recursive: true, force: true });
-    if (outcome !== "saved") return false;
-    mkdirSync(migratingRecord(root), { recursive: true, mode: 0o700 });
-    return true;
+    return false;
   } catch {
     return false;
   }

@@ -15,7 +15,8 @@ const action = process.argv[2] ?? "status";
 // empty marker directory while the option is off and removes it once it is on.
 // A directory keeps the marker content-free without opening any file.
 // Installs from before 0.3.13 that already used automatic memory keep it on:
-// the session start saves the option once for them (lib/automatic-memory.mjs).
+// the session start saves the option once for them, and it applies from the
+// next session start (lib/automatic-memory.mjs).
 const automaticMemoryOn = action === "start"
   ? migrateAutomaticMemory(process.env)
   : automaticMemoryEnabled(process.env);

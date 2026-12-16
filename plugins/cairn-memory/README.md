@@ -51,8 +51,9 @@ personal access token from Cairn.ink settings. Running `npx @cairn-ink/memory se
 for you and saves the token.
 
 If you already used automatic memory with a Cairn token before plugin 0.3.13, it stays on after the
-update: the first session after the update saves the setting as on, once. Turning it off later keeps
-it off.
+update: the first session after the update saves the setting as on, once, and it works again from the
+session after that. That first session runs without automatic memory. Turning it off later keeps it
+off.
 
 While it is on:
 
