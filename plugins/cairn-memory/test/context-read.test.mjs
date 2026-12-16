@@ -265,7 +265,7 @@ async function fixture(t, { hostname = false } = {}) {
       env: { PATH: process.env.PATH, HOME: home, NODE_OPTIONS: process.env.NODE_OPTIONS,
         TMPDIR: process.env.TMPDIR, CAIRN_TEST_REAL_HOME: process.env.CAIRN_TEST_REAL_HOME,
         CLAUDE_PLUGIN_DATA: root, CLAUDE_PLUGIN_OPTION_API_ENDPOINT: apiEndpoint,
-        CLAUDE_PLUGIN_OPTION_API_TOKEN: token, CLAUDE_PLUGIN_OPTION_TELEMETRY: "false",
+        CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: token, CLAUDE_PLUGIN_OPTION_TELEMETRY: "false",
         CLAUDE_PLUGIN_OPTION_CONTEXT_READ: contextReadOption,
         UV_THREADPOOL_SIZE: threadPoolSize,
         TEST_REAL_CACHE_ROUTE_TICK: realRouteTick ? "1" : undefined,

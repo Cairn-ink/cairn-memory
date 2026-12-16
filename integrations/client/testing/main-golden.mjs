@@ -291,7 +291,7 @@ export async function observeStandalone(plugin, { modes, telemetry } = {}) {
           CAIRN_TEST_COMPLETIONS: completions,
           CAIRN_TEST_REQUESTS: requestsFile,
           CLAUDE_PLUGIN_OPTION_API_ENDPOINT: "https://synthetic.invalid",
-          CLAUDE_PLUGIN_OPTION_API_TOKEN: "synthetic-token",
+          CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: "synthetic-token",
           ...(concurrent || telemetry === false ? { CLAUDE_PLUGIN_OPTION_TELEMETRY: "false" } : {}),
         };
         async function run(action, index = 0, scriptEntry = entry) {
@@ -557,7 +557,7 @@ export async function observeProfiles(plugin, form = "absolute") {
               ? "22222222-2222-4222-8222-222222222222"
               : "11111111-1111-4111-8111-111111111111",
         CAIRN_TEST_REQUESTS: requests,
-        CLAUDE_PLUGIN_OPTION_API_TOKEN: "synthetic",
+        CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: "synthetic",
         CLAUDE_PLUGIN_OPTION_API_ENDPOINT: "https://synthetic.invalid",
         CLAUDE_PLUGIN_OPTION_TELEMETRY: "false",
         NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --import=${JSON.stringify(preload)}`,

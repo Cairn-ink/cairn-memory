@@ -145,7 +145,7 @@ test("capture hook redacts locally before constructing the HTTP body", async (t)
       env: {
         ...process.env,
         CLAUDE_PLUGIN_OPTION_API_ENDPOINT: `http://127.0.0.1:${address.port}`,
-        CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
+        CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
         CLAUDE_PLUGIN_OPTION_TELEMETRY: "false",
         CLAUDE_PLUGIN_DATA: join(dir, "data"),
         HOME: join(dir, "home"),
@@ -208,7 +208,7 @@ test("detached capture survives after its short-lived launcher exits", async (t)
       env: {
         ...process.env,
         CLAUDE_PLUGIN_OPTION_API_ENDPOINT: `http://127.0.0.1:${address.port}`,
-        CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
+        CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
         CLAUDE_PLUGIN_OPTION_TELEMETRY: "false",
         CLAUDE_PLUGIN_DATA: join(dir, "data"),
         HOME: join(dir, "home"),
@@ -248,7 +248,7 @@ test("a recall outage fails open with a successful, silent hook exit", async (t)
         HOME: workspace.path,
         CLAUDE_PLUGIN_DATA: undefined,
         CLAUDE_PLUGIN_OPTION_API_ENDPOINT: "http://127.0.0.1:9",
-        CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
+        CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
         CLAUDE_PLUGIN_OPTION_TELEMETRY: "false",
       },
       stdio: ["pipe", "pipe", "pipe"],

@@ -1,3 +1,4 @@
+import { observeIngress, factoryFailures, runtimeFailures, withToolPermit } from "./privacy.mjs";
 import { definePluginEntry, buildJsonPluginConfigSchema } from "openclaw/plugin-sdk/plugin-entry";
 import { join } from "node:path";
 import { configSchema, DEFAULT_ENDPOINT, PLUGIN_ID, removeAutomaticRecall } from "./config.mjs";
@@ -9,27 +10,31 @@ export default definePluginEntry({
   id: PLUGIN_ID, name: "Cairn memory", description: "Owner-private hosted Cairn memory tools",
   configSchema: buildJsonPluginConfigSchema(configSchema),
   register(api) {
+    observeIngress(api);
     for (const schema of toolSchemas) api.registerTool({ contextVersion: 2,
       create(context) {
-        if (context.memoryAudience?.kind !== "owner-private") return null;
+        if (factoryFailures(api, context).length) return null;
         return { ...schema, workspaceAccess: false,
           async execute(_toolCallId, params, signal) {
             let details;
             try {
-              // Read the current runtime view, where OpenClaw has materialized the declared file SecretRef.
-              const current = context.getRuntimeConfig();
-              const config = current.plugins?.entries?.[PLUGIN_ID]?.config;
-              const client = createHostedClient({ endpoint: config?.endpoint ?? DEFAULT_ENDPOINT, token: config?.token });
-              const call = (boundedSignal = signal) => client.call(schema.name, params, context, boundedSignal);
-              details = schema.name === "cairn_recall_memory" ? await withRecallPause({
-                endpoint: config?.endpoint ?? DEFAULT_ENDPOINT,
-                root: join(api.runtime.state.resolveStateDir(), "plugins", PLUGIN_ID),
-              }, config?.token, context, signal, call) : await call();
-              if (details.ok) {
-                context.assertInvocationCurrent();
-                context.assertMemoryAudienceCurrent?.();
-                signal?.throwIfAborted();
-              }
+              const refuse = () => failure("cairn_agent_not_private");
+              details = await withToolPermit(api, context, async (permit, current) => {
+                const config = current.plugins?.entries?.[PLUGIN_ID]?.config;
+                const client = createHostedClient({ permit, endpoint: config?.endpoint ?? DEFAULT_ENDPOINT, token: config?.token });
+                const call = (boundedSignal = signal) => client.call(schema.name, params, context, boundedSignal);
+                const result = schema.name === "cairn_recall_memory" ? await withRecallPause({
+                  permit, endpoint: config?.endpoint ?? DEFAULT_ENDPOINT,
+                  root: join(api.runtime.state.resolveStateDir(), "plugins", PLUGIN_ID),
+                }, config?.token, context, signal, call) : await call();
+                if ((await runtimeFailures(api, context)).length) return refuse();
+                if (result.ok) {
+                  context.assertInvocationCurrent();
+                  context.assertMemoryAudienceCurrent?.();
+                  signal?.throwIfAborted();
+                }
+                return result;
+              }, refuse);
             } catch { details = failure("cairn_transport_failed", true); }
             return { content: [{ type: "text", text: details.ok && schema.name === "cairn_recall_memory" ?
               details.value.text : JSON.stringify(details) }], details };

@@ -19,7 +19,7 @@ for (const sink of ['slow-pipe', 'blocked-pipe', 'file']) test(`admitted recall 
   const child = spawn(process.execPath, ['--import', preload, hook, 'recall'], {
     cwd: home, env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: workspace.path,
       CLAUDE_PLUGIN_DATA: root, CLAUDE_PLUGIN_OPTION_API_ENDPOINT: 'http://127.0.0.1:1',
-      CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token', CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false',
+      CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token', CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false',
       CAIRN_TEST_EXIT_RECORD: exitPath }, stdio: ['pipe', file?.fd ?? 'pipe', 'pipe', 'ipc'],
   });
   await file?.close();

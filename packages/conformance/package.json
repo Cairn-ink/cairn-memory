@@ -7,6 +7,7 @@
   "exports": {
     ".": { "types": "./src/index.d.mts", "default": "./src/index.mjs" },
     "./factory": { "types": "./src/factory.d.ts" },
+    "./scope-switch-forget": "./src/scope-switch-forget-cases.mjs",
     "./topics-hosted": {
       "types": "./src/topics-hosted-cases.d.mts",
       "default": "./src/topics-hosted-cases.mjs"

@@ -41,7 +41,7 @@ test('round 3: documentation states approval direction and prohibits importing C
   const root = new URL('../../', packageRoot);
   for (const [url, pattern] of [
     [new URL('README.md', root), /[Aa]dding Codex after Claude[\s\S]*browser[\s\S]*same account/],
-    [new URL('plugins/cairn-memory/README.md', root), /Claude first[^\n]*one new browser approval/],
+    [new URL('docs/claude-plugin-details.md', root), /Claude first[^\n]*one new browser approval/],
     [new URL('docs/codex-setup.md', root), /Claude 先裝[^\n]*一次新的瀏覽器核准/],
     [new URL('README.md', packageRoot), /[Aa]dding Codex after Claude[\s\S]*browser[\s\S]*same account/],
     [new URL('CHANGELOG.md', root), /Never read Claude Code's credential store/],

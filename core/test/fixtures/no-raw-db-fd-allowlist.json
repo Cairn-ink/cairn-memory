@@ -2153,5 +2153,15 @@
     "path": "packaging/core-local/provider-status.mjs",
     "source": "import { chmod, readdir } from 'node:fs/promises'",
     "reason": "Sets the mode of the status socket it just created and lists the private daemon runtime directory; neither call takes a database or lock path or returns a file descriptor."
+  },
+  {
+    "path": "plugins/cairn-memory/scripts/hook.mjs",
+    "source": "import { existsSync, mkdirSync, rmSync } from \"node:fs\"",
+    "reason": "Creates, checks and removes the empty automatic-memory-off marker directory under the plugin data directory; no call opens a file, returns a file descriptor or takes a database path."
+  },
+  {
+    "path": "plugins/cairn-memory/lib/automatic-memory.mjs",
+    "source": "import { existsSync, mkdirSync, realpathSync, rmSync } from \"node:fs\"",
+    "reason": "Creates, checks and removes the empty automatic-memory migration record directories under the plugin data directory, and resolves the plugin root to match it against the installed plugins; no call opens a file, returns a file descriptor or takes a database path."
   }
 ]

@@ -16,6 +16,8 @@ from plugins.memory import load_memory_provider, list_memory_provider_names
 @pytest.fixture
 def install(tmp_path, monkeypatch, request):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("hermes_constants.account_default_hermes_home", lambda: tmp_path / ".hermes")
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda *, all_profiles: [])
     config = {"node_path": request.config.getoption("--cairn-node"),
               "executable_path": request.config.getoption("--cairn-executable")}
 
@@ -32,17 +34,17 @@ def install(tmp_path, monkeypatch, request):
         manager = MemoryManager()
         manager.add_provider(provider)
         assert not (home / "cairn").exists()
-        assert not json.loads(manager.handle_tool_call("cairn_inspect_memory", {}))["ok"]
+        assert not json.loads(manager.handle_tool_call("cairn_inspect_memory", {}, caller_gsk="agent:test:local:dm:1"))["ok"]
         assert not (home / "cairn").exists()
         manager.initialize_all(session_id="synthetic-first", hermes_home=str(home),
-                               platform="cli", agent_context="primary")
+                               platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
         return home, provider, manager
 
     return make
 
 
 def call(manager, name, **args):
-    return json.loads(manager.handle_tool_call("cairn_" + name + "_memory", args))
+    return json.loads(manager.handle_tool_call("cairn_" + name + "_memory", args, caller_gsk="agent:test:local:dm:1"))
 
 
 def value(result):
@@ -69,7 +71,7 @@ def test_real_discovery_dispatch_lifecycle_and_isolation(install, monkeypatch):
     reloaded = load_memory_provider("cairn")
     second = MemoryManager()
     second.add_provider(reloaded)
-    second.initialize_all(session_id="synthetic-restarted", hermes_home=str(home), platform="cli", agent_context="primary")
+    second.initialize_all(session_id="synthetic-restarted", hermes_home=str(home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
     assert value(call(second, "inspect", memoryId=memory["id"]))["memory"]["id"] == memory["id"]
     corrected = value(call(second, "correct", memoryId=memory["id"], expectedRevision=memory["revision"],
                            content="Synthetic preference: use detailed examples."))["memory"]
@@ -77,6 +79,8 @@ def test_real_discovery_dispatch_lifecycle_and_isolation(install, monkeypatch):
     other_home, other, isolated = install("second")
     assert not call(isolated, "inspect", memoryId=memory["id"])["ok"]
     assert (other_home / "cairn" / "owner-id").read_text() != (home / "cairn" / "owner-id").read_text()
+    # Hermes refuses a memory call made under another profile's home; return to the first profile.
+    monkeypatch.setenv("HERMES_HOME", str(home))
     value(call(second, "forget", memoryId=memory["id"], expectedRevision=corrected["revision"]))
     assert not call(second, "inspect", memoryId=memory["id"])["ok"]
     second.shutdown_all()
@@ -91,18 +95,18 @@ def test_context_hooks_availability_and_transport_fail_closed(install, monkeypat
     manager.on_session_end([{"role": "user", "content": "unrequested"}])
     assert call(manager, "inspect") == before
     for context in ["subagent", "cron", "flush", None]:
-        provider.initialize("invalid", hermes_home=str(home), platform="cli", agent_context="primary")
+        provider.initialize("invalid", hermes_home=str(home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
         with pytest.raises(ValueError, match="cairn_unsupported_context"):
-            provider.initialize("invalid", hermes_home=str(home), platform="cli", agent_context=context)
+            provider.initialize("invalid", hermes_home=str(home), platform="cli", agent_context=context, gateway_session_key="agent:test:local:dm:1")
         assert not call(manager, "remember", content="must not save")["ok"]
     with pytest.raises(ValueError, match="cairn_unsupported_context"):
-        provider.initialize("invalid", hermes_home=str(home), platform="telegram", agent_context="primary")
+        provider.initialize("invalid", hermes_home=str(home), platform="telegram", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
     with monkeypatch.context() as patch:
         patch.setattr(subprocess, "Popen", lambda *args, **kwargs: pytest.fail("availability spawned a process"))
         assert provider.is_available()
     with pytest.raises(ValueError, match="cairn_invalid_configuration"):
         provider.save_config({"command": "shell arbitrary"}, str(home))
-    provider.initialize("valid", hermes_home=str(home), platform="cli", agent_context="primary")
+    provider.initialize("valid", hermes_home=str(home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
     module = __import__(provider.__class__.__module__, fromlist=["TIMEOUT_SECONDS"])
     with monkeypatch.context() as patch:
         patch.setattr(module, "TIMEOUT_SECONDS", 0.001)

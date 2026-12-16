@@ -2017,3 +2017,43 @@ that honors it avoids only the cost and errors of the receipt delivery
 work it skips. Every receipt-dependent memory visibility check still runs,
 including checks for forgotten addresses and session suppression. Errors
 in those checks still fail the read.
+
+## Addendum 58 — Repeatable Context Read token counters (2026-12-16)
+
+`ContextReadTokenCounter.repeatable` is optional and off by default. Only
+the exact value `true` enables it (`src/ports/host.d.ts:533`,
+`src/service/context-read.mjs:138`, `test/context-read-counter-repeatable.test.mjs:99`).
+
+The host promises that `count` always returns the same non-negative integer
+for the same text and never fails. If supplied, `compactBlockParts` always
+yields the same parts in the same order for the same text and never fails,
+and the counts of its parts add up to the count of the whole text for any
+text, not only formatted blocks: with the flag, core also splits card
+bodies before counting them. Skipping or repeating either call has no
+observable effect.
+
+Within one read, core may then reuse the count of an identical block
+instead of formatting and counting it again, count the packed baseline
+before a card trial instead of after it, and stop counting parts once their
+sum exceeds the limit being checked (`src/service/context-read-pack.mjs:47,69,96,189`).
+The number of host calls can go down or up; with a splitter, an
+unreserved card body is split into parts instead of counted whole. For the same clock and signal
+observations, the selected items, the result, the logical `counterCalls`
+count and the per-candidate traces stay the same. Timing values may change
+(`test/context-read-counter-repeatable.test.mjs:86`).
+
+Without the flag, core makes the same counter and splitter calls in the
+same order as before. When such a failure propagates, a `count` failure
+fails the read with `token_count_unavailable` and a plain exception during
+splitter traversal fails it with `internal_error`, as before
+(`src/service/context-read-pack.mjs:169,198`, `src/service/entry.mjs:36`,
+`test/context-read-counter-repeatable.test.mjs:55`). With or without the
+flag, if the deadline has passed or the call is aborted when a count or
+splitter fails during optional card work, core discards the card work and
+keeps the memory pack for delivery under Addendum 55
+(`src/service/context-read.mjs:349`). Hosted reads still follow Addendum
+56's timeout and caller-abort rules.
+
+The local host opts in for `o200k_base` (`packaging/core-local/adapter-slot.mjs:48`).
+Its `compactBlockParts` also cuts long spans at more boundaries. The comment
+above it explains why counts still add exactly (`packaging/core-local/wire-tools.mjs:16`).

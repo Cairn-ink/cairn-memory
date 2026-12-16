@@ -43,7 +43,7 @@ async function capture({ port, dataDir, transcript, sessionId }) {
     env: {
       PATH: process.env.PATH,
       CLAUDE_PLUGIN_OPTION_API_ENDPOINT: `http://127.0.0.1:${port}`,
-      CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
+      CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
       CLAUDE_PLUGIN_OPTION_TELEMETRY: "false",
       CLAUDE_PLUGIN_DATA: dataDir,
       HOME: dataDir + "-home",

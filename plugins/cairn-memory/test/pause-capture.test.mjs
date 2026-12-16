@@ -73,7 +73,7 @@ test("paused transcript text is never backfilled after resume", async (t) => {
   assert.equal(typeof address, "object");
   const env = {
     CLAUDE_PLUGIN_OPTION_API_ENDPOINT: `http://127.0.0.1:${address.port}`,
-    CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
+    CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
     CLAUDE_PLUGIN_OPTION_TELEMETRY: "false",
     CLAUDE_PLUGIN_DATA: dataDir,
   };
@@ -135,7 +135,7 @@ test("a line spanning the pause boundary is discarded through its newline", asyn
   const { port } = server.address();
   const env = {
     CLAUDE_PLUGIN_OPTION_API_ENDPOINT: `http://127.0.0.1:${port}`,
-    CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
+    CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
     CLAUDE_PLUGIN_OPTION_TELEMETRY: "false",
     CLAUDE_PLUGIN_DATA: join(dir, "data"),
   };
@@ -182,7 +182,7 @@ test("a delayed pre-pause worker is rejected after resume", async (t) => {
   const { port } = server.address();
   const env = {
     CLAUDE_PLUGIN_OPTION_API_ENDPOINT: `http://127.0.0.1:${port}`,
-    CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
+    CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
     CLAUDE_PLUGIN_OPTION_TELEMETRY: "false",
     CLAUDE_PLUGIN_DATA: join(dir, "data"),
   };
@@ -253,7 +253,7 @@ test("pause returns while an initiated request is in flight and stops later batc
   const { port } = server.address();
   const env = {
     CLAUDE_PLUGIN_OPTION_API_ENDPOINT: `http://127.0.0.1:${port}`,
-    CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
+    CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
     CLAUDE_PLUGIN_OPTION_TELEMETRY: "false",
     CLAUDE_PLUGIN_DATA: join(dir, "data"),
   };
@@ -309,7 +309,7 @@ test("a failed partial batch retries an immutable window before newer text", asy
   const { port } = server.address();
   const env = {
     CLAUDE_PLUGIN_OPTION_API_ENDPOINT: `http://127.0.0.1:${port}`,
-    CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
+    CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
     CLAUDE_PLUGIN_OPTION_TELEMETRY: "false",
     CLAUDE_PLUGIN_DATA: join(dir, "data"),
   };
@@ -356,7 +356,7 @@ test("concurrent workers serialize one session and advance its cursor once", asy
   const { port } = server.address();
   const env = {
     CLAUDE_PLUGIN_OPTION_API_ENDPOINT: `http://127.0.0.1:${port}`,
-    CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
+    CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
     CLAUDE_PLUGIN_OPTION_TELEMETRY: "false",
     CLAUDE_PLUGIN_DATA: join(dir, "data"),
   };

@@ -45,7 +45,7 @@ globalThis.fetch = async (url, wire) => {
     NODE_OPTIONS: process.env.NODE_OPTIONS, CAIRN_TEST_REAL_HOME: process.env.CAIRN_TEST_REAL_HOME,
     CLAUDE_PLUGIN_DATA: root, CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false',
     CLAUDE_PLUGIN_OPTION_API_ENDPOINT: 'https://synthetic.invalid',
-    CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token', CAIRN_TEST_REQUEST_LOG: log };
+    CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token', CAIRN_TEST_REQUEST_LOG: log };
   let sequence = 0;
   async function run(input, overrides = {}, action = 'recall') {
     const stem = join(ws.path, `hook-${++sequence}`);
@@ -101,7 +101,7 @@ for (const legacy of [false, true]) {
     assert.equal(await f.run(input), '');
     assert.equal((await f.requests()).length, count);
     await setPaused(f.root, false);
-    assert.equal(await f.run(input, {CLAUDE_PLUGIN_OPTION_API_TOKEN:''}), '');
+    assert.equal(await f.run(input, {CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN:''}), '');
     assert.equal((await f.requests()).length, count);
   });
 }
