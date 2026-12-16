@@ -30,7 +30,25 @@ export function insertMemoryRow(db, ...values) {
 
 // Fixed SQL only. No statement, unbound SQL string or old parameter set
 // escapes the corresponding storage port operation.
+export const MEMORY_COLUMNS =
+  "id, revision, historical, created_at_ms, CAST(updated_at_us AS TEXT) AS sort_key, text_hash, legacy_hash, body";
+
+export const LIVE_SCOPE = "owner_id = ? AND namespace_key = ? AND deleted = 0";
+
 const receiptSQL = {
+  fence: `SELECT 1 FROM cairn_raw_fences WHERE owner_id = ? AND namespace_key = ? AND session_hash = ?`,
+  anchors: `SELECT DISTINCT namespace_key, session_hash FROM cairn_raw_anchors
+      WHERE owner_id = ? AND client_key = ? AND message_tag = ?
+        AND (? = '' OR proof = '' OR proof = ?) AND (namespace_key <> ? OR session_hash <> ?)`,
+  roots: `SELECT * FROM cairn_raw_messages WHERE owner_id = ? AND namespace_key = ?
+      AND client_key = ? AND message_key = ?`,
+
+  raw: `SELECT * FROM cairn_raw_messages WHERE owner_id = ? AND namespace_key = ? AND client_key = ? AND session_key = ? AND message_key = ?`,
+  memory: `SELECT ${MEMORY_COLUMNS} FROM cairn_memories WHERE ${LIVE_SCOPE} AND id = ?`,
+  turns: `SELECT messages, result
+    FROM cairn_capture_claims JOIN cairn_capture_outbox USING (owner_id, client_key, event_key)
+    WHERE owner_id = ? AND namespace_key = ? AND client_key = ? AND session_key = ? AND status = 'done'
+    LIMIT CAST(? AS INTEGER)`,
   facts: `SELECT fact_id, incarnation, epoch, created_at_ms, action_id, body
     FROM cairn_suppression_facts WHERE owner_id = ? AND namespace_key = ?
     ORDER BY length(epoch), epoch`,
@@ -46,7 +64,7 @@ const receiptSQL = {
     WHERE r.owner_id = ? AND r.namespace_key = ? AND r.memory_id = ? AND r.source_key = ?`,
 };
 /** @typedef {keyof typeof receiptSQL} ReceiptOperation */
-/** @typedef {<T>(key: ReceiptOperation, run: (statement: StatementSync) => T) => T} ReceiptRun */
+/** @typedef {<T>(key: ReceiptOperation, run: (statement: StatementSync, iterate: (args: Param[]) => Iterable<Record<string, SQLOutputValue>>) => T) => T} ReceiptRun */
 /** @type {WeakMap<object, ReceiptRun>} */
 const scopedReceipts = new WeakMap();
 
@@ -62,12 +80,28 @@ export function receiptPolicyRows(db, key, ...args) {
 /** @param {Pick<DatabaseSync, "prepare">} db */
 export function receiptWriter(db) {
   /** @type {ReceiptRun} */
-  const call = scopedReceipts.get(db) ?? ((key, run) => run(db.prepare(receiptSQL[key])));
+  const call = scopedReceipts.get(db) ?? ((key, run) => {
+    const statement = db.prepare(receiptSQL[key]);
+    return run(statement, args => statement.iterate(...args));
+  });
   return {
     select: (/** @type {Param[]} */ ...args) => call("select", statement => statement.get(...args)),
     insert: (/** @type {Param[]} */ ...args) => call("insert", statement => statement.run(...args)),
     insertInspect: (/** @type {Param[]} */ ...args) => call("insertInspect", statement => statement.run(...args)),
     findReceipt: (/** @type {Param[]} */ ...args) => call("findReceipt", statement => statement.get(...args)),
+  };
+}
+
+// Readers retain their existing local statement lifetime. Writers expose only
+// bound operations, including scoped iterators for the two short-circuit scans.
+/** @param {Pick<DatabaseSync, "prepare">} db @param {"memory" | "fence" | "raw" | "roots" | "anchors" | "turns"} key */
+export function visibilityStatement(db, key) {
+  const call = scopedReceipts.get(db);
+  if (!call) return db.prepare(receiptSQL[key]);
+  return {
+    get: (/** @type {Param[]} */ ...args) => call(key, statement => statement.get(...args)),
+    all: (/** @type {Param[]} */ ...args) => call(key, statement => statement.all(...args)),
+    iterate: (/** @type {Param[]} */ ...args) => call(key, (_, iterate) => iterate(args)),
   };
 }
 
@@ -82,7 +116,7 @@ const readerStatementLimit = 128;
 /** @type {WeakMap<object, Map<PropertyKey, PropertyDescriptor>>} */
 const prototypeMembers = new WeakMap();
 /** @type {WeakSet<StatementSync>} */
-const busyReaderStatements = new WeakSet();
+const busyStatements = new WeakSet();
 
 /** @param {object | null} prototype */
 function inheritedStatementMembers(prototype) {
@@ -129,7 +163,7 @@ export function sqlitePortScope(db, execute, readerCache, writerStatements) {
   /** @type {Map<RowIterator, { statement: StatementSync, release: () => void }>} */
   const iterators = new Map();
   const cachedStatements = readerCache?.statements;
-  const busy = cachedStatements && busyReaderStatements;
+  const busy = cachedStatements && busyStatements;
 
   /** @template T @param {() => T} operation */
   function use(operation) {
@@ -186,19 +220,20 @@ export function sqlitePortScope(db, execute, readerCache, writerStatements) {
    * @param {RowIterator} iterator
    * @param {StatementSync} statement
    * @param {Set<RowIterator> | undefined} owned
+   * @param {WeakSet<StatementSync>} [leases]
    * @param {() => void} assertNotFinalized
    */
-  function scopedIterator(iterator, statement, owned, assertNotFinalized) {
+  function scopedIterator(iterator, statement, owned, assertNotFinalized, leases = busy) {
     let done = false;
     /** @type {unknown} */
     let finalValue = null;
     const release = () => {
-      busy?.delete(statement);
+      leases?.delete(statement);
       owned?.delete(iterator);
       iterators.delete(iterator);
     };
     iterators.set(iterator, { statement, release });
-    busy?.add(statement);
+    leases?.add(statement);
     owned?.add(iterator);
     return Object.freeze({
       next() {
@@ -207,7 +242,7 @@ export function sqlitePortScope(db, execute, readerCache, writerStatements) {
           if (done) return { done: true, value: finalValue };
           const result = iterator.next();
           if (result.done) {
-            done = busy !== undefined;
+            done = leases !== undefined;
             finalValue = result.value;
             release();
           }
@@ -219,7 +254,7 @@ export function sqlitePortScope(db, execute, readerCache, writerStatements) {
           assertNotFinalized();
           if (done) return { done: true, value: finalValue };
           const result = iterator.return?.() ?? { done: true, value: undefined };
-          done = busy !== undefined;
+          done = leases !== undefined;
           finalValue = result.value;
           release();
           return result;
@@ -362,7 +397,9 @@ export function sqlitePortScope(db, execute, readerCache, writerStatements) {
         statement = db.prepare(receiptSQL[key]);
         fixed.set(key, statement);
       }
-      return run(statement);
+      const target = busyStatements.has(statement) ? db.prepare(receiptSQL[key]) : statement;
+      return run(target, args => /** @type {Iterable<Record<string, SQLOutputValue>>} */ (
+        scopedIterator(target.iterate(...args), target, undefined, () => {}, busyStatements)));
     }));
     scopedInsertions.set(connection, (...values) => use(() => {
       if (!writerStatements.memoryInsert) {
