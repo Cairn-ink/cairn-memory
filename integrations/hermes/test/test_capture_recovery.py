@@ -39,7 +39,8 @@ def test_native_deadline_cold_inspection_and_scripted_recovery(isolated_profile,
         switch(method){
           case 'cairn_extract':
             if(input.messages.some(m=>m.content.includes('STALL_EXTRACT'))){
-              await new Promise(resolve=>setTimeout(resolve,5000));
+              // Later than the 3 s deadline, and inside the 2 s the host then waits before it stops this program.
+              await new Promise(resolve=>setTimeout(resolve,3500));
               writeFileSync(lateExtract+'.tmp','completed');renameSync(lateExtract+'.tmp',lateExtract);
             }
             result={items:[{content:'Synthetic memory: '+input.messages[0].content,
@@ -54,7 +55,7 @@ def test_native_deadline_cold_inspection_and_scripted_recovery(isolated_profile,
             result=qualificationPoolWire(input,result);break;
           case 'cairn_classify':
             if(input.memories.some(m=>m.content.includes('STALL_CLASSIFY'))){
-              await new Promise(resolve=>setTimeout(resolve,5000));
+              await new Promise(resolve=>setTimeout(resolve,3500));
               writeFileSync(lateClassify+'.tmp','completed');renameSync(lateClassify+'.tmp',lateClassify);
             }
             result={items:input.memories.map(m=>({memoryId:m.id,parentIds:[],
@@ -99,12 +100,12 @@ def test_native_deadline_cold_inspection_and_scripted_recovery(isolated_profile,
         result = MemoryManager()
         result.add_provider(provider)
         assert {tool["name"] for tool in result.get_all_tool_schemas()} == expected
-        result.initialize_all(session_id=session, hermes_home=str(home), platform="cli", agent_context="primary")
+        result.initialize_all(session_id=session, hermes_home=str(home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
         managers.append(result)
         return result
 
     def invoke(target, name, **arguments):
-        return json.loads(target.handle_tool_call("cairn_" + name, arguments))
+        return json.loads(target.handle_tool_call("cairn_" + name, arguments, caller_gsk="agent:test:local:dm:1"))
 
     def value(raw):
         result = json.loads(raw) if isinstance(raw, str) else raw
@@ -173,6 +174,7 @@ def test_native_deadline_cold_inspection_and_scripted_recovery(isolated_profile,
         with patch("agent.process_bootstrap.OpenAI"):
             agent = AIAgent(api_key="synthetic-no-network", base_url="http://127.0.0.1:1/v1",
                 model="synthetic-model", platform="cli", session_id="synthetic-recovery-agent",
+                gateway_session_key="agent:test:local:dm:synthetic-recovery-agent",
                 enabled_toolsets=["memory"], skip_context_files=True, skip_memory=False,
                 skip_background_review=True, quiet_mode=True, max_iterations=4)
             assert {tool["function"]["name"] for tool in agent.tools} == expected

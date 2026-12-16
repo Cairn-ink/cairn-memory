@@ -72,7 +72,7 @@ test('invalid endpoint cannot authorize hosted-paused pending birth', { timeout:
   ], {
     env: { HOME: f.workspace.path, CLAUDE_PLUGIN_DATA: f.dataDir,
       CLAUDE_PLUGIN_OPTION_API_ENDPOINT: 'http://invalid.example',
-      CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token', CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false' },
+      CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token', CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false' },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let stdout = '', stderr = '';

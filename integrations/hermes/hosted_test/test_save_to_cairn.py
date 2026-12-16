@@ -17,7 +17,7 @@ HINTS = {
 
 
 def call(manager, name=REMEMBER, **arguments):
-    return json.loads(manager.handle_tool_call(name, arguments))
+    return json.loads(manager.handle_tool_call(name, arguments, caller_gsk="agent:test:local:dm:1"))
 
 
 def tool_calls(cloud):
@@ -126,7 +126,7 @@ def test_save_refusal_omits_server_diagnostics(install, cloud):
         "content": [{"type": "text", "text": marker}],
     }
 
-    raw = manager.handle_tool_call(REMEMBER, {"content": NOTE})
+    raw = manager.handle_tool_call(REMEMBER, {"content": NOTE}, caller_gsk="agent:test:local:dm:1")
     assert marker not in raw
     assert_failure(json.loads(raw), "cairn_tool_failed", True)
 
@@ -136,7 +136,7 @@ def test_save_rejects_long_text_only_response(install, cloud):
     text = "x" * 9000
     cloud.tool_result = {"isError": False, "content": [{"type": "text", "text": text}]}
 
-    raw = manager.handle_tool_call(REMEMBER, {"content": NOTE})
+    raw = manager.handle_tool_call(REMEMBER, {"content": NOTE}, caller_gsk="agent:test:local:dm:1")
     assert_failure(json.loads(raw), "cairn_tool_failed")
     assert text[:32] not in raw
 
@@ -146,7 +146,7 @@ def test_save_returns_only_the_receipt_when_text_is_long(install, cloud):
     text = "~" * 9000
     cloud.tool_result = {"structuredContent": SAVED, "content": [{"type": "text", "text": text}]}
 
-    raw = manager.handle_tool_call(REMEMBER, {"content": NOTE})
+    raw = manager.handle_tool_call(REMEMBER, {"content": NOTE}, caller_gsk="agent:test:local:dm:1")
 
     assert raw.count(text[0]) == 0
     assert json.loads(raw) == {
