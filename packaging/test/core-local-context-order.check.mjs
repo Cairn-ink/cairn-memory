@@ -72,7 +72,8 @@ test('installed context order changes only the rendered items and their diagnost
     const managed = await activeStore(workspace, built, output, seed);
     await exercise(managed.bin, managed.database, workspace.path);
     const descriptors = await managed.descriptors();
-    assert.deepEqual(descriptors.map(d => d.identity.configuration.contextReadOrder).sort(), ['date', 'rank']);
+    assert.deepEqual(descriptors.map(d => d.identity.configuration.contextReadOrder ?? 'date').sort(), ['date', 'rank']);
+    assert.equal(descriptors.filter(d => 'contextReadOrder' in d.identity.configuration).length, 1);
     assert.equal(new Set(descriptors.map(d => d.prefix)).size, 2);
   });
 });
@@ -83,6 +84,8 @@ test('daemon identity binds the effective context order only for the installed r
   assert.equal(daemonVector(args(database, 'rank')).eligible, false);
   assert.equal(vector('unknown').eligible, false);
   assert.deepEqual(vector(), vector('date'));
-  assert.equal(vector('date').configuration.contextReadOrder, 'date');
+  // The default order keeps the identity a reader had before this option existed.
+  assert.deepEqual(vector('date'), daemonVector(args(database), { allowLinkedCards: true }));
+  assert.equal('contextReadOrder' in vector('date').configuration, false);
   assert.equal(vector('rank').configuration.contextReadOrder, 'rank');
 });
