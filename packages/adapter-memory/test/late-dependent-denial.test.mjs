@@ -1017,6 +1017,14 @@ export async function blankedOutputs(storage, owner, signer) {
   assert.deepEqual(await read(tx => capture.deniedModelPositions(tx, changed, [{ ...source, content: safe }])), [0]);
 }
 
+function assertStoredExact(storage, stored, expected) {
+  // PostgreSQL labels keyed aliases with their pipeline. The sequence,
+  // proof and every other field must round-trip unchanged.
+  assert.deepEqual(stored, storage.name === "postgres"
+    ? { ...expected, digests: expected.digests.map(digest => ({ ...digest, label: "core" })) }
+    : expected);
+}
+
 export const quoteCases = [
   ["zh", '"雪松的枝條橫跨果園小徑。"', '我記下了。"雪松的枝條橫跨果園小徑。"'],
   ["en", '"Cedar branches stretch across the orchard path."', 'Noted."Cedar branches stretch across the orchard path." Then we left.'],
@@ -1038,7 +1046,7 @@ export async function quoteChecks(storage, owner, signer, forgotten, content) {
   });
   const snapshot = await read(tx => storage.suppressions.snapshot(tx, scope, {}));
   const stored = snapshot.passages.find(row => row.fact.actionId === "quote").fact;
-  assert.deepEqual(stored.text, text);
+  assertStoredExact(storage, stored.text, text);
   // Exercise the keyed decision even on SQLite, whose native reader has no signer.
   const match = keyedForgetPassages(scope, [stored], "");
   assert.equal(await match(content, [signer]), true);
@@ -1131,7 +1139,7 @@ export async function budgetChecks(storage, owner, signer) {
   await write(tx => storage.suppressions.writeFact(tx, other, sha(factIncarnationBody(other))));
   const snapshot = await read(tx => storage.suppressions.snapshot(tx, scope, {}));
   const stored = snapshot.passages.find(({ fact }) => fact.actionId === "new").fact;
-  assert.deepEqual(stored.text, other.text);
+  assertStoredExact(storage, stored.text, other.text);
   const persisted = keyedForgetPassages(scope, [stored], "");
   assert.equal(await persisted(under, [signer]), false);
   assert.equal(await persisted(over, [signer]), "unavailable");
