@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { assemblyClock } from "@cairn-ink/conformance/context-assembly";
 import { createMemoryService } from "../../core/src/service/index.mjs";
-import { blankedOutputs, budgetChecks, dispatchChecks, batchOutputs, cases, checkCase, installFact, limits, now, refreshChecks, retainedOutputs, sentenceChecks,
+import { blankedOutputs, budgetChecks, dispatchChecks, batchOutputs, cases, checkCase, scenarioCases, installFact, limits, now, refreshChecks, retainedOutputs, sentenceChecks,
   sha, tokenChecks, wrapperChecks } from "../../adapter-memory/test/late-dependent-denial.test.mjs?shared";
 import { capabilities, coreDigest, factIncarnationBody, hostedV1Digest, passageShingles, userFingerprintKey } from "../../core/src/index.mjs";
 import * as pg from "../src/index.mjs";
@@ -77,10 +77,17 @@ async function fixture({ pool, source }, owner, name) {
 }
 
 for (const name of [...cases, "keyTransition", "exact", "conflict"]) {
-  test("postgres " + name, migrationDbTest, async t => {
-    const db = await migrationDatabase(t);
-    await checkCase(t, name, owner => fixture(db, owner, name));
-  });
+  // These independent owners each exercise every delivery surface. Keep the
+  // normal migration timeout per scenario, including the safe-source control.
+  const runs = ["mixed", "mixedParaphrase"].includes(name)
+    ? scenarioCases(name)
+    : [["", (t, open) => checkCase(t, name, open)]];
+  for (const [suffix, run] of runs) {
+    test(["postgres", name, suffix].filter(Boolean).join(" "), migrationDbTest, async t => {
+      const db = await migrationDatabase(t);
+      await run(t, owner => fixture(db, owner, name));
+    });
+  }
 }
 
 test("postgres missingRing", migrationDbTest, async t => {

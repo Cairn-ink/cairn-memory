@@ -652,17 +652,27 @@ async function checkEcho(t, name, open) {
   }
 }
 
+export function scenarioCases(name) {
+  return [
+    ["no-forget twin", async (t, open) => {
+      if (name === "mixedParaphrase") await checkParaphrase();
+      assert.deepEqual(await scenario(open, name, false), [], "no-forget twin");
+      t.diagnostic("no-forget twin passed");
+    }],
+    ...(name === "mixedParaphrase" ? [["safe source", async (t, open) => {
+      assert.deepEqual(await scenario(open, name, true, true), [], "same paraphrase with safe source");
+      t.diagnostic("safe-source paraphrase passed");
+    }]] : []),
+    ["", async (t, open) => {
+      const failures = await scenario(open, name, true);
+      if (failures.length) assert.fail(failures.join("\n"));
+    }],
+  ];
+}
+
 export async function checkCase(t, name, open) {
   if (echoCases.includes(name)) return checkEcho(t, name, open);
-  if (name === "mixedParaphrase") await checkParaphrase();
-  assert.deepEqual(await scenario(open, name, false), [], "no-forget twin");
-  t.diagnostic("no-forget twin passed");
-  if (name === "mixedParaphrase") {
-    assert.deepEqual(await scenario(open, name, true, true), [], "same paraphrase with safe source");
-    t.diagnostic("safe-source paraphrase passed");
-  }
-  const failures = await scenario(open, name, true);
-  if (failures.length) assert.fail(failures.join("\n"));
+  for (const [, run] of scenarioCases(name)) await run(t, open);
 }
 
 function access(storage, owner) {
