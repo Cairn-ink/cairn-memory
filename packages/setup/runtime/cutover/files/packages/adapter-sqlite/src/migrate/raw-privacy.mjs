@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { visibilityStatement } from "../port-scope.mjs";
 import { decodeJson } from "../memory-rows.mjs";
 import { rawSessionKey, rawSessionWhere } from "../raw-rows.mjs";
 import { scopeKey } from "../storage-values.mjs";
@@ -33,7 +34,7 @@ export function legacyRawHash(key, scope, purpose, client, value) {
 
 /** @param {Connection} db @param {Scope} scope @param {string} hash */
 function fenced(db, scope, hash) {
-  return Boolean(db.prepare("SELECT 1 FROM cairn_raw_fences WHERE owner_id = ? AND namespace_key = ? AND session_hash = ?")
+  return Boolean(visibilityStatement(db, "fence")
     .get(...scopeKey(scope), hash));
 }
 
