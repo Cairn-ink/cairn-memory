@@ -262,12 +262,12 @@ def test_tools_round_trip_via_memory_manager_and_protocol_pin(install, cloud):
     requests = cloud.requests_for("/api/mcp")
     assert len(requests) == 3
     assert requests[0][1]["params"] == {"protocolVersion": "2025-06-18", "capabilities": {},
-                                        "clientInfo": {"name": "cairn-hermes", "version": "0.4.0"}}
+                                        "clientInfo": {"name": "cairn-hermes", "version": "0.5.0"}}
     assert requests[0][1]["method"] == "initialize"
     for _, body, headers in requests:
         assert headers["Content-Type"] == "application/json"
         assert headers["Accept"] == "application/json, text/event-stream"
-        assert headers["User-Agent"] == "cairn-hermes/0.4.0"
+        assert headers["User-Agent"] == "cairn-hermes/0.5.0"
         assert headers["Authorization"].split()[0] == "Bearer"
         assert "session_id" not in json.dumps(body)
         if body["method"] == "tools/call":
@@ -459,12 +459,12 @@ def test_profile_instances_bind_only_at_initialize(install, cloud, monkeypatch):
     assert call(first_manager, "remember", content="Synthetic profile note")["ok"]
 
 
-def test_initialize_uses_explicit_home_not_ambient_profile(install, cloud):
+def test_initialize_refuses_explicit_home_that_differs_from_ambient(install, cloud):
     first_home, first, _, _ = install("first", initialize=False)
     second_home, _, _, _ = install("second")
-    first.initialize("conversation", hermes_home=str(first_home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
-    assert first._hosted._home == first_home
-    assert first._hosted._home != second_home
+    with pytest.raises(ValueError, match="cairn_agent_not_private"):
+        first.initialize("conversation", hermes_home=str(first_home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
+    assert first._hosted._home is None
     assert not cloud.requests
 
 

@@ -126,6 +126,7 @@ def test_profiles_bind_scoped_tokens_at_initialize(install, cloud, monkeypatch):
     scope = set_secret_scope({"CAIRN_MEMORY_TOKEN": "synthetic-unrelated"})
     try:
         for home, provider, token in profiles:
+            monkeypatch.setenv("HERMES_HOME", str(home))
             assert json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic note"}, caller_gsk="agent:test:local:dm:1"))["ok"]
             assert cloud.requests_for("/api/mcp")[-1][2]["Authorization"] == "Bearer " + token
     finally:
@@ -220,6 +221,7 @@ def test_failed_hosted_switch_restores_local_profile(install, cloud, monkeypatch
     answers(monkeypatch, hosted, ["hosted", cloud.endpoint])
     restored = []
     save_env = core.save_env_value
+    get_previous = core.get_env_value
 
     def secret_write(key, value):
         restored.append((key, value))
@@ -234,19 +236,26 @@ def test_failed_hosted_switch_restores_local_profile(install, cloud, monkeypatch
         monkeypatch.setattr(core, "save_config", fail_activation)
     elif failure == "unreadable-secret":
         (home / ".env").chmod(0)
+
+        def unreadable(key):
+            raise PermissionError
+
+        monkeypatch.setattr(core, "get_env_value", unreadable)
     try:
         provider.post_setup(str(home), config)
     finally:
         (home / ".env").chmod(0o600)
+        if failure == "unreadable-secret":
+            monkeypatch.setattr(core, "get_env_value", get_previous)
     assert {name: (home / name).read_bytes() for name in names} == before
     assert config == {"memory": {"provider": "cairn"}}
     assert core.get_env_value("CAIRN_MEMORY_TOKEN") == previous_token
     if failure == "unreadable-secret":
-        assert not restored and not cloud.requests
+        assert not restored and len(cloud.requests_for("/api/cli-auth/v1/credential")) == 1
     elif failure != "activation":
         assert restored == [("CAIRN_MEMORY_TOKEN", TOKEN)]
     captured = capsys.readouterr()
-    assert ("- M3:" if failure == "unreadable-secret" else "setup failed") in captured.out
+    assert "setup failed" in captured.out
     assert "could not be restored" not in captured.out
     assert TOKEN not in captured.out + captured.err
     try:

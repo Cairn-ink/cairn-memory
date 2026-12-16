@@ -22,7 +22,7 @@ from hermes_constants import reset_hermes_home_override, set_hermes_home_overrid
 
 from . import privacy
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 MCP_PROTOCOL_VERSION = "2025-06-18"
 DEFAULT_ENDPOINT = "https://cairn.ink"
 SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,200}")
@@ -395,15 +395,16 @@ def post_setup(provider, hermes_home, config):
         save_config(config)
         completed.append(("activation", None))
         print("Cairn activated. Start a new session.")
-        if mode == "hosted":
-            print("Before anyone else can message this agent, revoke the Cairn token. Hermes treats every "
-                  "person on a platform allowlist as the operator. Someone you add can make the agent print "
-                  "your Cairn token from the profile's .env, and read the Cairn notes that came up in your "
-                  "earlier sessions. With the token they can read, save and forget your Cairn memory from "
-                  "anywhere. To revoke it, open cairn.ink → Settings → Tokens, open the actions menu on the "
-                  "token's row, choose Revoke and confirm. Once revoked, the token no longer authorizes new "
-                  "Cairn requests. Revoking does not remove Cairn notes that are already in the agent's session history.")
-            print("Cairn turns itself off when it sees a messaging platform or another way in.")
+        print("Before anyone else can message this agent, revoke the Cairn token. Hermes treats every "
+              "person on a platform allowlist as the operator. Someone you add can make the agent print "
+              "your Cairn token from the profile's .env, and read the Cairn notes from earlier sessions. "
+              "If another Hermes runs on the same OS account (another HERMES_HOME, a service or a container) "
+              "and has a messaging channel, people on that channel can make it read this profile's Cairn token. "
+              "Don't use the plugin on such an account. To revoke it, open cairn.ink → Settings → Tokens, "
+              "open the actions menu on the token's row, choose Revoke and confirm. Once revoked, the token "
+              "no longer authorizes new Cairn requests. Revoking does not remove Cairn notes that are "
+              "already in the agent's session history.")
+        print("Cairn turns itself off when it sees a messaging platform or another way in.")
     except privacy.Refused as exc:
         exc.inspection.refuse()
     except (Exception, KeyboardInterrupt):
