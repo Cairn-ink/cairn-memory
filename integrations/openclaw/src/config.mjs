@@ -43,7 +43,7 @@ export function validToken(token) {
   return typeof token === "string" && /^[\x21-\x7e]+$/.test(token) && token.length <= 16384;
 }
 // memory-tools.md and the host's active-memory config.ts: selected capability,
-// then the documented LanceDB/built-in fallback. Unknown providers need live SDK evidence.
+// then the documented Knowledge, LanceDB or built-in fallback. Unknown providers need live SDK evidence.
 export function defaultRecallTools(draft, registration) {
   const selected = draft.plugins?.slots?.memory?.trim() || "memory-core";
   if (registration?.pluginId === selected) {
@@ -51,8 +51,9 @@ export function defaultRecallTools(draft, registration) {
     if (Array.isArray(names) && names.some((x) => typeof x === "string" && x.trim())) {
       return [...new Set(names.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim().toLowerCase()))];
     }
-    return selected === "memory-lancedb" ? ["memory_recall"] : ["memory_search", "memory_get"];
+    if (selected !== "knowledge" && selected !== "memory-lancedb") return ["memory_search", "memory_get"];
   }
+  if (selected === "knowledge") return ["knowledge_grep", "knowledge_lookup", "knowledge_record"];
   if (selected === "memory-lancedb") return ["memory_recall"];
   if (["memory-core", "none"].includes(selected.toLowerCase())) return ["memory_search", "memory_get"];
   throw new Error("cairn_memory_provider_unresolved");

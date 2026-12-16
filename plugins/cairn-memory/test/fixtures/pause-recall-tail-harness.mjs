@@ -45,7 +45,7 @@ export async function tailInvocation(t, responseMs, contended = false) {
   const child = spawn(process.execPath, ['--import', fileURLToPath(new URL('./pause-recall-tail-preload.mjs', import.meta.url)),
     fileURLToPath(new URL('../../scripts/hook.mjs', import.meta.url)), 'recall'], {
     env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: ws.path, CLAUDE_PLUGIN_DATA: root,
-      CLAUDE_PLUGIN_OPTION_API_ENDPOINT: endpoint, CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token',
+      CLAUDE_PLUGIN_OPTION_API_ENDPOINT: endpoint, CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token',
       CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false', CAIRN_TEST_OUTPUT_CONTENDED: String(contended),
       CAIRN_TEST_TAIL_MEMORY: JSON.stringify(memory), CAIRN_TEST_TAIL_RESPONSE_MS: String(responseMs) },
     stdio: ['pipe', 'pipe', 'pipe', 'ipc'],

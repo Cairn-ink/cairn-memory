@@ -96,7 +96,7 @@ def test_native_qualified_capture_and_scripted_agent_dispatch(isolated_profile, 
         result = MemoryManager()
         result.add_provider(provider)
         assert {tool["name"] for tool in result.get_all_tool_schemas()} == expected
-        result.initialize_all(session_id=session, hermes_home=str(home), platform="cli", agent_context="primary")
+        result.initialize_all(session_id=session, hermes_home=str(home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
         managers.append(result)
         return result
 
@@ -107,7 +107,7 @@ def test_native_qualified_capture_and_scripted_agent_dispatch(isolated_profile, 
         return result["value"]
 
     def call(manager, action, **args):
-        return value(manager.handle_tool_call("cairn_" + action + "_memory", args))
+        return value(manager.handle_tool_call("cairn_" + action + "_memory", args, caller_gsk="agent:test:local:dm:1"))
 
     def requests():
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
@@ -151,6 +151,7 @@ def test_native_qualified_capture_and_scripted_agent_dispatch(isolated_profile, 
             def agent_turn(session, action, arguments):
                 agent = AIAgent(api_key="synthetic-no-network", base_url="http://127.0.0.1:1/v1",
                     model="synthetic-model", platform="cli", session_id=session,
+                    gateway_session_key=f"agent:test:local:dm:{session}",
                     enabled_toolsets=["memory"], skip_context_files=True, skip_memory=False,
                     skip_background_review=True, quiet_mode=True, max_iterations=4)
                 agents.append(agent)

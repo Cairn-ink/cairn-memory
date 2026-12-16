@@ -119,7 +119,7 @@ test('Claude recall and capture respect a hosted pause already observed and publ
     const before = pauseRequests;
     const pluginEnv = {
       CLAUDE_PLUGIN_DATA: f.root, CLAUDE_PLUGIN_OPTION_API_ENDPOINT: f.endpoint,
-      CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token', CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false',
+      CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: 'true', CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token', CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false',
     };
     const b = await start(t, plugin, ['recall'], { prompt: 'SYNTHETIC_CLAUDE_PAUSED_QUERY',
       session_id: 'synthetic-claude-session', cwd: f.dir }, pluginEnv).completed;

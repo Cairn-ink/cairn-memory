@@ -60,7 +60,7 @@ async function fixture(t) {
     const child = spawn(process.execPath, ["--import", fileURLToPath(new URL("./fixtures/hosted-fetch-preload.mjs", import.meta.url)), hook, action], {
       env: { PATH: process.env.PATH, HOME: home, CAIRN_TEST_REAL_HOME: process.env.CAIRN_TEST_REAL_HOME,
         CAIRN_TEST_HOSTED_PEER: peer, CLAUDE_PLUGIN_DATA: root, CLAUDE_PLUGIN_OPTION_API_ENDPOINT: endpoint,
-        CLAUDE_PLUGIN_OPTION_API_TOKEN: token, CLAUDE_PLUGIN_OPTION_TELEMETRY: "false" },
+        CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: token, CLAUDE_PLUGIN_OPTION_TELEMETRY: "false" },
       stdio: descriptors,
     });
     for (const fd of descriptors) closeSync(fd);

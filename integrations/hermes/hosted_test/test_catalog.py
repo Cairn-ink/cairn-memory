@@ -66,8 +66,8 @@ def test_secret_setup_uses_hermes_profile_env(install, cloud, monkeypatch, capsy
     assert stat.S_IMODE((home / ".env").stat().st_mode) == 0o600
     assert not (home / "cairn" / "hosted-credential.json").exists()
     assert provider.is_available()
-    provider.initialize("catalog", hermes_home=str(home), platform="cli", agent_context="primary")
-    results = [provider.handle_tool_call(name, args) for name, args in [
+    provider.initialize("catalog", hermes_home=str(home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
+    results = [provider.handle_tool_call(name, args, caller_gsk="agent:test:local:dm:1") for name, args in [
         ("cairn_remember_memory", {"content": "Synthetic catalog note"}),
         ("cairn_recall_memory", {"query": "Synthetic catalog note"}),
         ("cairn_forget_memory", {"memory_id": "00000000-0000-4000-8000-000000000000"}),
@@ -117,7 +117,7 @@ def test_profiles_bind_scoped_tokens_at_initialize(install, cloud, monkeypatch):
         secret_scope = set_secret_scope({"CAIRN_MEMORY_TOKEN": TOKEN + name}, profile_home=str(home))
         try:
             assert provider.is_available()
-            provider.initialize(name, hermes_home=str(home), platform="cli", agent_context="primary")
+            provider.initialize(name, hermes_home=str(home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
         finally:
             reset_secret_scope(secret_scope)
             reset_hermes_home_override(home_scope)
@@ -126,7 +126,8 @@ def test_profiles_bind_scoped_tokens_at_initialize(install, cloud, monkeypatch):
     scope = set_secret_scope({"CAIRN_MEMORY_TOKEN": "synthetic-unrelated"})
     try:
         for home, provider, token in profiles:
-            assert json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic note"}))["ok"]
+            monkeypatch.setenv("HERMES_HOME", str(home))
+            assert json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic note"}, caller_gsk="agent:test:local:dm:1"))["ok"]
             assert cloud.requests_for("/api/mcp")[-1][2]["Authorization"] == "Bearer " + token
     finally:
         reset_secret_scope(scope)
@@ -153,7 +154,7 @@ def test_legacy_file_is_never_opened_or_changed(install, cloud, monkeypatch):
             assert not provider.is_available()
             assert "hermes memory setup" in provider.unavailable_reason()
             with pytest.raises(ValueError):
-                provider.initialize("legacy", hermes_home=str(home), platform="cli", agent_context="primary")
+                provider.initialize("legacy", hermes_home=str(home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
         finally:
             reset_secret_scope(scope)
     assert target.read_bytes() == original
@@ -220,6 +221,7 @@ def test_failed_hosted_switch_restores_local_profile(install, cloud, monkeypatch
     answers(monkeypatch, hosted, ["hosted", cloud.endpoint])
     restored = []
     save_env = core.save_env_value
+    get_previous = core.get_env_value
 
     def secret_write(key, value):
         restored.append((key, value))
@@ -234,21 +236,30 @@ def test_failed_hosted_switch_restores_local_profile(install, cloud, monkeypatch
         monkeypatch.setattr(core, "save_config", fail_activation)
     elif failure == "unreadable-secret":
         (home / ".env").chmod(0)
+
+        def unreadable(key):
+            raise PermissionError
+
+        monkeypatch.setattr(core, "get_env_value", unreadable)
     try:
         provider.post_setup(str(home), config)
     finally:
         (home / ".env").chmod(0o600)
+        if failure == "unreadable-secret":
+            monkeypatch.setattr(core, "get_env_value", get_previous)
     assert {name: (home / name).read_bytes() for name in names} == before
     assert config == {"memory": {"provider": "cairn"}}
     assert core.get_env_value("CAIRN_MEMORY_TOKEN") == previous_token
-    if failure != "activation":
+    if failure == "unreadable-secret":
+        assert not restored and len(cloud.requests_for("/api/cli-auth/v1/credential")) == 1
+    elif failure != "activation":
         assert restored == [("CAIRN_MEMORY_TOKEN", TOKEN)]
     captured = capsys.readouterr()
     assert "setup failed" in captured.out
     assert "could not be restored" not in captured.out
     assert TOKEN not in captured.out + captured.err
     try:
-        provider.initialize("synthetic", hermes_home=str(home), platform="cli", agent_context="primary")
+        provider.initialize("synthetic", hermes_home=str(home), platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
     except ValueError:
         pass
     if provider._hosted is not None and provider._hosted._ready:
