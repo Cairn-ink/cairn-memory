@@ -16,6 +16,7 @@ import { vectorCacheEpoch } from "./retrieval-snapshot.mjs";
 /** @import { OwnerId, Tx, UnitOfWork } from "@cairn-ink/core/ports" */
 /** @typedef {{ db: DatabaseSync, pauseLock: boolean, failure?: CoreError, transactionEnded?: boolean, executing?: boolean,
  * memo?: import("./read-memo.mjs").ReadMemo,
+ * statements?: import("./port-scope.mjs").WriterStatements,
  * arrivalRefusal?: (db: PortConnection) => void }} LiveRun */
 /** @typedef {ReturnType<typeof sqlitePortScope>["connection"]} PortConnection */
 
@@ -393,7 +394,7 @@ function openUnitOfWork(filename, migration) {
           // SQLite can end the transaction before surfacing a statement error.
           if (!run.db.isTransaction) run.transactionEnded = true;
         }
-      }, tx.readOnly ? readerCache : undefined);
+      }, tx.readOnly ? readerCache : undefined, tx.readOnly ? undefined : (run.statements ??= {}));
       const detachMemo = run.memo && attachReadMemo(scope.connection, run.memo);
       let result;
       try {
