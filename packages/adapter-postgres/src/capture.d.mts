@@ -1,10 +1,13 @@
 import type { CaptureClaim, CaptureFinish, CaptureKey, CaptureMessage, SourceFilter } from "../../core/src/ports/capture.d.ts";
-import type { RawOptions } from "./raw-options.d.mts";
+import type { OwnerId } from "../../core/src/ports/common.d.ts";
+import type { FingerprintKey } from "../../core/src/privacy/fingerprint.mjs";
 import type { Connection } from "./driver.mjs";
+
+type CaptureKeys = readonly (FingerprintKey | { key: FingerprintKey; pipeline: "core" | "hosted-v1" })[];
 
 export interface CaptureOptions {
   /** Same active and retained owner ring as Raw archive. */
-  fingerprintKeys?: RawOptions["fingerprintKeys"];
+  fingerprintKeys?(owner: OwnerId): CaptureKeys | Promise<CaptureKeys>;
   now?: () => number;
   /** Non-empty, stable signing secret for the hosted service's capture lineage MACs. */
   lineageSecret: string;

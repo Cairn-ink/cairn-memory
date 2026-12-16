@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
+import { assemblyClock } from "@cairn-ink/conformance/context-assembly";
+import { createMemoryService } from "../../core/src/service/index.mjs";
 import { cases, checkCase, now, sha } from "../../adapter-memory/test/late-dependent-denial.test.mjs?shared";
-import { capabilities, coreDigest, factIncarnationBody, hostedV1Digest, userFingerprintKey } from "../../core/src/index.mjs";
+import { capabilities, coreDigest, factIncarnationBody, hostedV1Digest, passageShingles, userFingerprintKey } from "../../core/src/index.mjs";
 import * as pg from "../src/index.mjs";
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 
@@ -23,6 +25,7 @@ async function fixture({ pool, source }, owner, name) {
   const { raw, sessionLineage } = pg.createPostgresRawPorts(archiveOptions);
   const documentCards = pg.createPostgresDocumentCardStore({ ...options, sessionKey: options.hashSessionKey });
   const identity = { storeId: randomUUID(), cursorKey: randomBytes(32) };
+  const capture = fingerprintKeys => pg.createPostgresCapturePorts({ ...options, fingerprintKeys, now: () => now });
   const storage = {
     name: "postgres", uow, keys, sessionLineage, documentCards,
     capabilities: capabilities({
@@ -36,7 +39,7 @@ async function fixture({ pool, source }, owner, name) {
       async item() { throw new Error("unexpected inspect item"); },
     },
     raw: { ...raw, ...pg.createPostgresRawReads(options) },
-    capture: pg.createPostgresCapturePorts({ ...archiveOptions, now: () => now }),
+    capture: capture(archiveOptions.fingerprintKeys),
     suppressions: pg.createPostgresSuppressionStore(options),
     placement: pg.createPostgresTopicStore({ ...options, documentCards }),
     memories: pg.createPostgresMemoryStore(options),
@@ -47,9 +50,9 @@ async function fixture({ pool, source }, owner, name) {
   const denied = async messageId => (await pool.query(`SELECT 1 FROM core_forgotten_sources
     WHERE user_id = $1 AND client = 'capture' AND session_id = 'session-a'
       AND core_namespace IS NULL AND message_id = $2`, [owner, messageId])).rowCount === 1;
-  if (!secret) return { storage, denied, active };
+  if (!secret) return { storage, denied, active, capture };
   return {
-    storage, denied,
+    storage, denied, active, capture,
     async publish() {
       const key = await userFingerprintKey(secret, owner, pg.HOSTED_FINGERPRINT_LABELS);
       // Only the twin still has a live F1. Stage coverage for every live row
@@ -156,4 +159,105 @@ test("postgres rollbackOnAdvance and sameTxFinishRevision", migrationDbTest, asy
   assert.equal(await revision(), before + 1);
   assert.equal(result.indexRevision, before + 1);
   assert.equal((await write(claim)).result.indexRevision, before + 1);
+});
+
+async function ringFixture(db, owner, mode) {
+  const { storage, active, publish, denied, capture } = await fixture(db, owner, mode === "keyless" ? undefined : "keyTransition");
+  await publish?.();
+  const [signer] = active;
+  const scope = { owner, namespace: null };
+  const event = { client: "capture", sessionId: "session-a", eventId: "ring" };
+  const write = fn => storage.uow.run(owner, { pauseLock: true }, fn);
+  const forgotten = "Cedar branches stretch across the orchard path.";
+  const safe = "A notebook records the greenhouse temperature.";
+  const messages = [
+    { role: "user", occurredAtMs: now, id: "mixed", content: mode === "full" ? safe + " " + forgotten : forgotten },
+    { role: "user", occurredAtMs: now, id: "control", content: safe },
+  ];
+  const fact = { ...scope, kind: "text", origin: "forget", actionId: "ring-forget",
+    mode: mode === "full" ? "full" : "exact",
+    text: { digests: [signer ? await coreDigest(forgotten, signer) : await hostedV1Digest(forgotten)] } };
+  if (mode === "full") {
+    fact.text.keyId = signer.id;
+    fact.text.shingles = await passageShingles(forgotten, signer, pg.HOSTED_FINGERPRINT_LABELS);
+  }
+  await write(tx => storage.suppressions.writeFact(tx, fact, sha(factIncarnationBody(fact))));
+  const key = { scope, ...event, payloadDigest: sha(JSON.stringify(messages)) };
+  return { storage, active, capture, write, key, messages, scope, event, denied };
+}
+
+for (const shape of ["bare", "wrapped", "combined", "keyless"]) {
+  test("postgres capture ring " + shape + " denies a hit and preserves a no-hit control", migrationDbTest, async t => {
+    const db = await migrationDatabase(t);
+    const { active, capture, write, key, messages, denied } =
+      await ringFixture(db, shape, shape === "keyless" ? "keyless" : "full");
+    const current = await userFingerprintKey(randomUUID(), shape, pg.HOSTED_FINGERPRINT_LABELS);
+    const wrap = key => ({ key, pipeline: "core" });
+    let loads = 0;
+    const ports = capture(shape === "keyless" ? undefined : async owner => {
+      assert.equal(owner, shape);
+      loads++;
+      if (shape === "wrapped") return active.map(wrap);
+      if (shape === "combined") return [wrap(current), ...active];
+      return active;
+    });
+    assert.equal((await write(tx => ports.admit(tx, key, messages))).status, "admitted");
+    assert.equal(loads, shape === "keyless" ? 0 : 1);
+    assert.equal(await denied("mixed"), true);
+    assert.equal(await denied("control"), false);
+    assert.deepEqual(await write(tx => ports.deniedModelPositions(tx, key, messages)), [0]);
+    assert.equal((await write(tx => ports.claim(tx, key, messages, { leaseMs: 60_000 }))).status, "claimed");
+  });
+}
+
+test("postgres unwired capture refuses admission and claim before writes and retries the same event", migrationDbTest, async t => {
+  const db = await migrationDatabase(t);
+  const owner = "unwired";
+  const { storage, capture, write, key, messages, scope, event, denied } = await ringFixture(db, owner, "exact");
+  const unwired = capture();
+  const direct = { ...key, eventId: "direct" };
+  const calls = [];
+  const service = ports => createMemoryService({
+    storage: { ...storage, capture: ports }, clock: { ...assemblyClock(), nowMs: () => now },
+    config: {}, gate: { assertOpen() {} }, tokens: { countTokens: () => 1 },
+    embedder: { model: "fixture", dimensions: 1536, async embed() { assert.fail("unexpected embedding"); } },
+    model: { model: "fixture", contextWindow: 32768, countTokens: () => 1,
+      async call(stage, { input }) {
+        calls.push({ stage, contents: input.messages.map(message => message.content) });
+        return { items: [] };
+      } },
+  });
+  const snapshot = async () => (await db.pool.query(`SELECT index_revision, fact_epoch,
+    (SELECT count(*)::int FROM capture_events WHERE user_id = $1) AS events,
+    (SELECT count(*)::int FROM core_forgotten_sources WHERE user_id = $1) AS denials,
+    (SELECT count(*)::int FROM raw_messages WHERE user_id = $1) AS archived
+    FROM core_owner_state WHERE user_id = $1`, [owner])).rows[0];
+  const before = await snapshot();
+  assert.deepEqual([before.events, before.denials, before.archived], [0, 0, 0]);
+  const error = { code: "fingerprint_unavailable" };
+  await assert.rejects(write(tx => unwired.admit(tx, direct, messages)), error);
+  assert.deepEqual(await snapshot(), before);
+  // Reject even a transient insert that would be rolled back later.
+  await db.pool.query("ALTER TABLE capture_events ADD CONSTRAINT no_capture CHECK (false)");
+  await assert.rejects(service(unwired).enqueueCapture(scope, { ...event, messages }), error);
+  await assert.rejects(write(tx => unwired.claim(tx, direct, messages, { leaseMs: 60_000 })), error);
+  assert.deepEqual(await snapshot(), before);
+  assert.deepEqual(calls, []);
+  await db.pool.query("ALTER TABLE capture_events DROP CONSTRAINT no_capture");
+  // Core blanks exact hits before admission. Retry the original batch directly to check both verdicts.
+  assert.equal((await write(tx => storage.capture.admit(tx, direct, messages))).status, "admitted");
+  assert.equal(await denied("mixed"), true);
+  assert.equal(await denied("control"), false);
+  const wired = service(storage.capture);
+  assert.equal((await wired.enqueueCapture(scope, { ...event, messages })).status, "accepted");
+  assert.deepEqual((await write(tx => storage.capture.load(tx, key))).messages, [{ ...messages[0], content: "" }, messages[1]]);
+  const queued = await snapshot();
+  await assert.rejects(service(unwired).runCapture(scope, event), error);
+  assert.deepEqual(await snapshot(), queued);
+  assert.deepEqual((await db.pool.query("SELECT core_lease_token, core_dispatched FROM capture_events WHERE event_id = $1",
+    [event.eventId])).rows,
+    [{ core_lease_token: null, core_dispatched: null }]);
+  assert.deepEqual(calls, []);
+  assert.equal((await wired.runCapture(scope, event)).status, "done");
+  assert.deepEqual(calls, [{ stage: "extract", contents: [messages[1].content] }]);
 });

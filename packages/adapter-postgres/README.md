@@ -106,6 +106,13 @@ For a tuple with an archived Raw row, that row supplies the verdict. A retained
 outbox copy can supply it when the archived row is absent. A purge backed by
 forget text records the denial before deleting Raw or blanking an outbox copy.
 
+Pass `createPostgresCapturePorts` the same `fingerprintKeys(owner)` ring as
+Raw, including retained keys. Each entry can be a bare `FingerprintKey` or
+`{ key, pipeline }`. If a forget fact in the capture scope needs a key and
+the provider is absent, admission and claim throw `fingerprint_unavailable`
+before writing. Supply the ring and retry the same event. Keyless forget
+facts still apply without a provider.
+
 When the scope has a forget-origin text fact, Postgres keeps turns over the
 2,000-sentence cap hidden, along with any memories that cite them. SHA-backed
 passage scans apply the cap to their normalized spellings. Without an eligible

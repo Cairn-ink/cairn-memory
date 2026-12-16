@@ -12,7 +12,7 @@ import { advanceIndex, canonicalReceiptId, decodeReceipts, FORGOTTEN_MESSAGE_IDS
   sourceAddressClientPredicates } from "./memory-rows.mjs";
 import { createPostgresMemoryStore } from "./memory-store.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
-import { archiveDenialKeys, denyForgottenSources, forgottenSourceFilter, readArchivedSources } from "./raw-purge.mjs";
+import { denyForgottenSources, forgottenSourceFilter, readArchivedSources } from "./raw-purge.mjs";
 import { conversationSessions } from "./raw-session.mjs";
 import { assertReceiptSource } from "./receipt-source.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
@@ -144,16 +144,23 @@ export async function blankForgottenMessages(query, { scope, client, sessionId }
 /** @param {Query} query @param {CaptureKey} key @param {CaptureOptions["fingerprintKeys"]} fingerprintKeys */
 async function captureForgetFilter(query, { scope }, fingerprintKeys) {
   const facts = await readVisibilityFacts(query, scope.owner, { textOnly: true });
-  return forgottenSourceFilter(scope, facts, archiveDenialKeys(fingerprintKeys));
+  if (!fingerprintKeys && facts.some(({ fact }) =>
+    fact.kind === "text" && fact.origin === "forget" && (fact.namespace ?? null) === scope.namespace &&
+    (fact.text.digests.some(digest => digest.keyId !== null) || (fact.mode === "full" && fact.text.shingles != null)))) {
+    throw new CoreError("fingerprint_unavailable");
+  }
+  // The Raw verdict loads the owner ring once and shares it across the batch.
+  return forgottenSourceFilter(scope, facts, {
+    throwOnKeyFailure: true,
+    fingerprintKeys: async owner => (await fingerprintKeys?.(owner) ?? []).map(entry => "key" in entry ? entry.key : entry),
+  });
 }
 
 /** @param {Tx} tx @param {Query} query @param {Run} run @param {CaptureKey} key
- * @param {CaptureMessage[]} batch @param {CaptureOptions["fingerprintKeys"]} fingerprintKeys */
-async function denyAdmissionSources(tx, query, run, key, batch, fingerprintKeys) {
+ * @param {CaptureMessage[]} batch @param {NonNullable<ReturnType<typeof forgottenSourceFilter>>} denies */
+async function denyAdmissionSources(tx, query, run, key, batch, denies) {
   const copies = batch.filter(({ content }) => content !== "");
   if (!copies.length) return;
-  const denies = await captureForgetFilter(query, key, fingerprintKeys);
-  if (!denies) return;
   // Use the private post-scrub snapshot, before wire IDs and times were substituted.
   const { scope, client, sessionId } = key;
   const ids = [...new Set(copies.map(({ id }) => id).filter(id => id && pgText(id)))];
@@ -187,11 +194,13 @@ async function reserveEvent(tx, run, fingerprintKeys, query, key, fenced, batch)
   // Keep the caller's digest for redelivery and scrub the copied outbox before persisting it.
   if (batch?.length) await blankForgottenMessages(query, key, batch);
   const { raw, metadata } = encodeRequest(key, batch ?? []);
+  // A direct claim also reserves an event. Refuse an unwired ring before either insert.
+  const denies = batch || !fingerprintKeys ? await captureForgetFilter(query, key, fingerprintKeys) : undefined;
   const { rows } = await query(INSERT_EVENT, [
     ...params, key.sessionId, key.scope.namespace, key.payloadDigest, raw, batch !== undefined, metadata,
   ]);
   if (rows.length) {
-    if (batch) await denyAdmissionSources(tx, query, run, key, batch, fingerprintKeys);
+    if (batch && denies) await denyAdmissionSources(tx, query, run, key, batch, denies);
     return undefined;
   }
   // The existing ledger can also be written by the hosted producer.
@@ -258,6 +267,8 @@ export function createPostgresCapturePorts(options) {
           const source = row?.core_admitted ? await loadAdmission(query, copy, row.core_namespace) : null;
           if (row?.core_admitted && !source) throw new CoreError("internal_error");
           if (fenced && !isBlankOutbox(source?.messages)) return { status: "duplicate" };
+          // A forget may have arrived after the event was queued.
+          if (row && !fingerprintKeys) await captureForgetFilter(query, copy, fingerprintKeys);
           const stored = source?.messages ?? batch;
           const times = stored.map(({ occurredAtMs }) => occurredAtMs);
           const proofs = await captureProofs(copy, stored);
