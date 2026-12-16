@@ -95,8 +95,11 @@ for (const change of ["none", "forget", "copy", "ring"]) {
     t.after(() => db.close());
     db.exec("CREATE TABLE synthetic_ring (id TEXT PRIMARY KEY)");
     const signer = await userFingerprintKey("synthetic", scope.owner, coreFingerprintLabels);
-    t.mock.method(storage.keys, "userKey", async () =>
-      db.prepare("SELECT id FROM synthetic_ring").get() ? signer : null);
+    const native = storage.keys.userKey;
+    const published = async () => signer;
+    Object.defineProperty(storage.keys, "userKey", {
+      get: () => db.prepare("SELECT id FROM synthetic_ring").get() ? published : native,
+    });
     const update = t.mock.method(Object.getPrototypeOf(createHash("sha256")), "update");
     const classified = () => update.mock.calls.some(call => call.arguments[0] === original.toLowerCase());
     const token = await read(tx => storage.capture.prepareSourceDenials(tx, key, [message]));

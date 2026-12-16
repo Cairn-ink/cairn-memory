@@ -210,12 +210,11 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
     };
   }
 
-  // SQLite's matcher is SHA-only. Never reuse that result across a switch
-  // to a keyed provider, even if the event and all facts are unchanged.
-  /** @param {Tx} tx */
-  async function unkeyed(tx) {
-    return !keys.retainedDigesters && !keys.userKeyForWrite && await keys.userKey(tx.owner) === null;
-  }
+  // The native SQLite provider always returns null and has no retained
+  // signers. Only that immutable empty ring is eligible for reuse. Any
+  // replacement provider (even one reusing an ID) requires a fresh scan.
+  const nativeUserKey = keys.userKey;
+  const unkeyed = () => keys.userKey === nativeUserKey && !keys.retainedDigesters && !keys.userKeyForWrite;
 
   /** @type {WeakMap<object, {digest: string, blocked: Set<number>}>} */
   const preparations = new WeakMap();
@@ -233,7 +232,7 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
     const forget = readFacts(db, scope, { onlyForgetText: true });
     if (!forget.length) return;
     const session = migratedRaw?.storageSession(db, scope, key) ?? key;
-    const prepared = token && preparations.get(token);
+    const prepared = token && unkeyed() ? preparations.get(token) : undefined;
     const blocked = prepared && prepared.digest === digest(key, batch, forget) ? prepared.blocked : undefined;
     const hides = captureFilter(key, session, forget);
     const deny = receiptSourceDenier(db, scope, true);
@@ -290,13 +289,12 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
       });
     },
 
-    async prepareSourceDenials(tx, input, messages) {
-      if (!await unkeyed(tx)) return;
+    prepareSourceDenials(tx, input, messages) {
       return port(tx, input?.scope?.owner, {}, db => {
         const key = captureKey(input, { owner: tx.owner, namespace: input.scope.namespace });
         const batch = copyMessages(messages);
         const forget = readFacts(db, key.scope, { onlyForgetText: true });
-        if (!forget.length) return;
+        if (!forget.length || !unkeyed()) return;
         const hides = captureFilter(key, key, forget);
         const blocked = new Set();
         for (const [position, message] of batch.entries()) {
@@ -308,8 +306,7 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
       });
     },
 
-    async admit(tx, input, messages, preparation) {
-      const token = preparation && await unkeyed(tx) ? preparation : undefined;
+    admit(tx, input, messages, preparation) {
       const scope = input?.scope;
       return port(tx, scope?.owner, claimWrite, db => {
         const key = captureKey(input, { owner: tx.owner, namespace: scope.namespace });
@@ -326,7 +323,7 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
         insertClaim(db, key, "pending", null, null, null);
         db.prepare(`INSERT INTO cairn_capture_outbox (${identityColumns}, messages) VALUES (?, ?, ?, ?)`)
           .run(...claimIdentity(key), JSON.stringify(batch));
-        denyAdmissionSources(db, tx, key, batch, token);
+        denyAdmissionSources(db, tx, key, batch, preparation);
         return { status: "admitted" };
       });
     },
