@@ -3,7 +3,7 @@ import { visibilityStatement } from "./port-scope.mjs";
 import { CoreError, factHidesRow } from "@cairn-ink/core";
 import { decodeJson, readEntry, readReceipts } from "./memory-rows.mjs";
 import { decodeRawRow, rawSessionKey, rawSessionWhere, readRawRow } from "./raw-rows.mjs";
-import { memoRead, memoReadProofTag, memoReadRows, readMemoConnection } from "./read-memo.mjs";
+import { memoRead, memoReadContentTag, memoReadProofTag, memoReadRows, readMemoConnection } from "./read-memo.mjs";
 import { forgottenSharerReceiptDenial } from "./receipt-identity.mjs";
 import { scopeKey, sha256, validateId } from "./storage-values.mjs";
 import { readFacts, readLegacyDenials, scopedSuppression } from "./suppressions.mjs";
@@ -61,7 +61,9 @@ export function createRawLineage(storeKey, hashSession, migratedRaw) {
   function proofs(owner, client, messages, db) {
     return messages.map(({ id, content }) => {
       const messageTag = tag(["raw-lineage-id", owner, client, id], db);
-      return [messageTag, content === "" ? "" : tag(["raw-lineage-content", messageTag, content], db)];
+      if (content === "") return [messageTag, ""];
+      const compute = () => tag(["raw-lineage-content", messageTag, content]);
+      return [messageTag, db ? memoReadContentTag(db, storeKey, messageTag, content, compute) : compute()];
     });
   }
 

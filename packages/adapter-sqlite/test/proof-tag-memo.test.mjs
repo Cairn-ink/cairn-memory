@@ -13,14 +13,26 @@ import { assemblyClock, fixtureCount, formatAssembly } from "@cairn-ink/conforma
 // Observe the connection attachment directly, including after a thrown port body.
 const hook = registerHooks({ load(url, context, next) {
   const loaded = next(url, context);
+  if (url === new URL("../src/raw-lineage.mjs", import.meta.url).href) {
+    const source = Buffer.from(loaded.source).toString();
+    return { ...loaded, source: 'import { probe } from "./read-memo.mjs";\n' + source
+      .replace("const input = JSON.stringify(parts);", `
+        if (parts[0] === "raw-lineage-content") probe.serializations++;
+        const input = JSON.stringify(parts);`)
+      .replace('createHmac("sha256", secret)', `(
+        parts[0] === "raw-lineage-content" && probe.hashes++, createHmac("sha256", secret))`)
+      .replace("db ? memoReadContentTag(", `probe.previous
+        ? tag(["raw-lineage-content", messageTag, content], db)
+        : db ? memoReadContentTag(`) };
+  }
   if (url !== new URL("../src/read-memo.mjs", import.meta.url).href) return loaded;
-  const start = "function memoReadProofTag(db, storeKey, input, compute) {";
+  const start = /function memoRead(?:Content|Proof)Tag\([^)]*\) \{/g;
   const source = Buffer.from(loaded.source).toString();
-  assert.ok(source.includes(start));
-  return { ...loaded, source: source.replace(start, start + "\n  probe.entries++;\n  if (probe.off) return compute();") +
-    "\nexport const probe = { activeMemos, entries: 0, off: false };" };
+  assert.match(source, start);
+  return { ...loaded, source: source.replace(start, "$&" + "\n  probe.entries++;\n  if (probe.off) return compute();") +
+    "\nexport const probe = { activeMemos, entries: 0, hashes: 0, serializations: 0, previous: false, off: false };" };
 } });
-const [{ probe, memoReadProofTag }, { createRawLineage }, { createSqliteAdapter }, { openStorage },
+const [{ probe, attachReadMemo, memoReadProofTag }, { createRawLineage }, { createSqliteAdapter }, { openStorage },
   { scratch, sha256, seedFact }] = await Promise.all([
   import("../src/read-memo.mjs"), import("../src/raw-lineage.mjs"), import("../src/adapter.mjs"),
   import("../src/schema/open.mjs"), import("./storage-fixtures.mjs"),
@@ -141,6 +153,11 @@ test("compact memory and session picks, fetch refs, omissions and diagnostics ma
     try { before = await compact(bySession); } finally { probe.off = false; }
     const after = await compact(bySession);
     assert.deepEqual(after, before);
+    // Restore the original serialized lookup in the loaded module on the same store.
+    if (!bySession) {
+      probe.previous = true;
+      try { assert.deepEqual(await compact(bySession), after); } finally { probe.previous = false; }
+    }
     const cards = after.diagnostics.items.filter(item => item.ref.type === "card");
     assert.equal(cards.length, 2);
     assert.equal(after.assembly.items.filter(item => typeof item.ref === "string").length, 2);
@@ -331,4 +348,69 @@ for (const clone of [false, true]) test("nested reader from " + (clone ? "new ca
     assert.equal(calls.length, 6, "the outer check still reuses its own pair");
     assert.ok(result.every(Boolean));
   } finally { done.resolve(); await held; }
+});
+
+test("content proofs match direct tags on first use and repeat", () => {
+  const lineage = createRawLineage("ab".repeat(32), sha256);
+  const db = {};
+  const detach = attachReadMemo(db, new Map());
+  try {
+    for (const content of ["", "plain", "繁體中文", "🌒𝄞𐐷", '"quoted"\\path\n', "x".repeat(20 * 1024)]) {
+      const rows = [message("same", content)];
+      const direct = lineage.proofs(scope.owner, session.client, rows);
+      assert.deepEqual(lineage.proofs(scope.owner, session.client, rows, db), direct);
+      assert.deepEqual(lineage.proofs(scope.owner, session.client, rows, db), direct);
+    }
+  } finally { detach(); }
+});
+
+test("content proof keys separate message, content, store and purpose", () => {
+  const db = {};
+  const detach = attachReadMemo(db, new Map());
+  const key = "ab".repeat(32), otherKey = "cd".repeat(32);
+  const lineage = createRawLineage(key, sha256);
+  const other = createRawLineage(otherKey, sha256);
+  const proof = (id, content, source = lineage) =>
+    source.proofs(scope.owner, session.client, [message(id, content)], db)[0];
+  try {
+    const idInput = JSON.stringify(["raw-lineage-id", scope.owner, session.client, "a"]);
+    const [tag, first] = proof("a", idInput);
+    assert.notEqual(first, tag, "serialized id input as content has its own purpose");
+    assert.notEqual(proof("b", idInput)[1], first, "same content under another message tag");
+    assert.notEqual(proof("a", "changed")[1], first, "different content under one message tag");
+    assert.equal(proof("a", idInput)[1], first, "a hit returns the requested content's proof");
+
+    // Hold the message tag fixed so it cannot mask a missing store key.
+    memoReadProofTag(db, otherKey, idInput, () => tag);
+    const [sameTag, second] = proof("a", idInput, other);
+    assert.equal(sameTag, tag);
+    assert.notEqual(second, first, "different stores with identical message tag and content");
+  } finally { detach(); }
+});
+
+test("content proof lifetime counts HMACs and serializations per read on one connection", () => {
+  const lineage = createRawLineage("ab".repeat(32), sha256);
+  const db = {};
+  const pair = () => lineage.proofs(scope.owner, session.client, [turn, turn], db);
+  const counts = [];
+  for (const memo of [new Map(), new Map(), undefined]) {
+    const detach = memo && attachReadMemo(db, memo);
+    probe.hashes = probe.serializations = 0;
+    try { pair(); } finally { detach?.(); }
+    counts.push([probe.hashes, probe.serializations]);
+  }
+  assert.deepEqual(counts, [[1, 1], [1, 1], [2, 2]]);
+});
+
+test("content proof hits add zero serializations", () => {
+  const lineage = createRawLineage("ab".repeat(32), sha256);
+  const db = {};
+  const detach = attachReadMemo(db, new Map());
+  probe.serializations = 0;
+  try {
+    lineage.proofs(scope.owner, session.client, [turn], db);
+    assert.equal(probe.serializations, 1);
+    lineage.proofs(scope.owner, session.client, [turn, turn], db);
+    assert.equal(probe.serializations, 1, "hits must skip JSON.stringify");
+  } finally { detach(); }
 });

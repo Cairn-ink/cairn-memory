@@ -41,6 +41,23 @@ export function memoReadProofTag(db, storeKey, input, compute) {
   return tag;
 }
 
+/** Keep the complete content as a string key so only misses serialize it.
+ * @param {Connection} db @param {string} storeKey @param {string} messageTag
+ * @param {string} content @param {() => string} compute
+ */
+export function memoReadContentTag(db, storeKey, messageTag, content, compute) {
+  const table = tableFor(db, memoReadContentTag);
+  if (!table) return compute();
+  const key = storeKey + ":" + messageTag;
+  let tags = /** @type {Map<string, string> | undefined} */ (table.get(key));
+  if (!tags) table.set(key, tags = new Map());
+  const hit = tags.get(content);
+  if (hit !== undefined) return hit;
+  const tag = compute();
+  tags.set(content, tag);
+  return tag;
+}
+
 /** @template T @param {T} value @returns {T} */
 function freezeReadValue(value) {
   if (value && typeof value === "object") {
