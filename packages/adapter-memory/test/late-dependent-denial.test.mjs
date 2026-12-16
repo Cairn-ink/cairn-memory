@@ -1020,9 +1020,10 @@ export async function budgetChecks(storage, owner, signer) {
   assert.equal(exact.sentenceMacs.keyId, signer.id);
   assert.deepEqual(exact.sentenceMacs.values, [legacy.digests[0].value]);
   const turn = n => Array.from({ length: n }, (_, i) => "Notebook row " + i + ".").join(" ");
-  const limit = Math.floor((Math.sqrt(1 + 8 * MAX_BOUNDARY_SIGNATURES) - 1) / 2);
+  assert.equal(MAX_BOUNDARY_SIGNATURES, 2_048);
   const fact = { ...scope, kind: "text", origin: "forget", actionId: "budget", mode: "exact", text: legacy };
-  const under = turn(limit), over = turn(limit + 1);
+  // 63 distinct sentences need 2,016 confirmations. 64 need 2,080.
+  const under = turn(63), over = turn(64);
   for (const text of [full, exact, legacy, future]) {
     const match = keyedForgetPassages(scope, [{ ...fact, mode: text === full ? "full" : "exact", text }], "");
     for (const hit of [passage, f1 + " " + safe, f1, safe + "\n" + f1 + "\n" + safe]) {

@@ -132,7 +132,7 @@ function lastDistinctStart(sentences) {
 }
 
 // Shared across spellings, signers and candidate confirmations for one message.
-export const MAX_BOUNDARY_SIGNATURES = 352;
+export const MAX_BOUNDARY_SIGNATURES = 2_048;
 const SPLITTER_VERSION = 1;
 
 /** @typedef {NonNullable<ReturnType<typeof sentencesOf>>} Parts */
