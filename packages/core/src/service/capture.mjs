@@ -909,14 +909,29 @@ export function captureMethods(deps) {
             return { status: "done", result };
           }, deadline, checkDeadline);
         };
-        /** @param {number[]} positions @param {SuppressionSnapshot["passages"]} passages
+        /** @param {Tx} tx @param {number[]} positions @param {SuppressionSnapshot["passages"]} passages
          * @param {FingerprintKey | null} writeKey @param {readonly number[]} [requestedModelPositions] */
-        async function screenSourceText(positions, passages, writeKey, requestedModelPositions = positions) {
+        async function screenSourceText(tx, positions, passages, writeKey, requestedModelPositions = positions) {
           const allowed = await filterCaptureSources(sources, positions, passages, null, sourceEvidence, writeKey);
           const modelSet = new Set(requestedModelPositions);
           const forModel = await modelSourcePositions(scope, admittedMessages, allowed.filter(position => modelSet.has(position)),
             passages, writeKey, digesters);
-          return { allowed, forModel };
+          if (!forModel.length) return { allowed, forModel };
+          if (capture.deniedModelPositions === undefined) {
+            // Capture-only ports can lack a source denial store. Never bypass a store that records denials.
+            if (raw?.recordForgottenImportSources !== undefined) throw new CoreError("capability_unavailable");
+            return { allowed, forModel };
+          }
+          // Check the current transaction even when there are no passage facts.
+          // A different event may have denied an otherwise safe queued copy.
+          const denied = await capture.deniedModelPositions(tx, key, forModel.map(i => admittedMessages[i]));
+          const veto = new Set(validateDenseArray(denied, 0, forModel.length));
+          for (const index of veto) {
+            if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0 || index >= forModel.length) {
+              throw new CoreError("internal_error");
+            }
+          }
+          return { allowed, forModel: forModel.filter((_, index) => !veto.has(index)) };
         }
         /** @param {Tx} tx @param {number[]} requestedPositions @param {readonly number[]} [requestedModelPositions] */
         async function screenSourcePositions(tx, requestedPositions, requestedModelPositions) {
@@ -925,7 +940,7 @@ export function captureMethods(deps) {
           const passages = await readSourcePassages(tx, positions);
           const writeKey = capabilities.fingerprintKey && passages.length ? await selectWriteKey(tx) : null;
           if (passages.length && sourceKey !== undefined && writeKey?.id !== sourceKey?.id) return null;
-          const screened = await screenSourceText(positions, passages, writeKey, requestedModelPositions);
+          const screened = await screenSourceText(tx, positions, passages, writeKey, requestedModelPositions);
           await capture.assertEligible(tx, key, screened.allowed);
           return { ...screened, passages };
         }
@@ -1165,7 +1180,7 @@ export function captureMethods(deps) {
             currentSourceKey = writeKey === undefined ? await selectWriteKey(tx) : writeKey;
             if (sourceKey !== undefined && currentSourceKey?.id !== sourceKey?.id) return abandonKeyMismatch(tx);
           }
-          const { allowed: allowedPositions, forModel } = await screenSourceText(stillCurrent, sourcePassages,
+          const { allowed: allowedPositions, forModel } = await screenSourceText(tx, stillCurrent, sourcePassages,
             currentSourceKey, preEmbed.forModel);
           // Every allowed position passed sourceUnchanged, so its admitted copy equals the stored content.
           const allowedMessages = allowedPositions.map(position => admittedMessages[position]);

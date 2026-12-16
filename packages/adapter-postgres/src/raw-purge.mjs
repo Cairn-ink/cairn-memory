@@ -219,6 +219,24 @@ export async function denyForgottenSources(query, scope, sources) {
   return rows.length;
 }
 
+/** @param {Query} query @param {{scope: Scope} & Session} source @param {string[]} ids */
+export async function readArchivedSources(query, { scope, client, sessionId }, ids) {
+  // The hosted Raw table only archives personal turns.
+  if (scope.namespace !== null) return new Map();
+  const { rows } = await query(`SELECT r.content, ${RAW_SOURCE_COLUMNS} FROM raw_messages r
+    WHERE r.user_id = $1 AND r.client = $2 AND r.session_id = $3 AND r.message_id = ANY($4::text[])`,
+  [scope.owner, client, sessionId, ids]);
+  return new Map(rows.map(row => [row.messageId, row]));
+}
+
+/** @param {RawOptions["fingerprintKeys"]} fingerprintKeys @returns {ReadKeys} */
+export function archiveDenialKeys(fingerprintKeys) {
+  return {
+    throwOnKeyFailure: true,
+    fingerprintKeys: async owner => (await fingerprintKeys?.(owner) ?? []).map(({ key }) => key),
+  };
+}
+
 /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {RawFactVerdictOptions} keys */
 export function forgottenSourceFilter(scope, facts, keys) {
   const forget = facts.filter(({ fact }) =>

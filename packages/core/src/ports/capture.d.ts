@@ -96,6 +96,9 @@ export interface CaptureFinish {
 
 /** Which captured messages may reach the model and the archive. Fails closed on any doubt. */
 export interface SourceFilter {
+  /** Batch-relative positions denied by address or by the submitted copy. Required for stores
+   * with durable source denials. Never changes archive eligibility. */
+  deniedModelPositions?(tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[]): Promise<number[]>;
   /** Returns the positions of messages that are eligible (not suppressed, not fenced, not windowed). */
   eligible(tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[]): Promise<number[]>;
   /** Re-checks the same positions inside the write transaction; throws suppressed / lineage_fenced. */

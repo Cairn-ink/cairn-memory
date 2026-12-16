@@ -38,7 +38,7 @@ import { validWriteEmbedding } from "./writes.mjs";
  *   readSourcePassages: (tx: Tx, positions: number[]) => Promise<import("../ports/privacy.d.ts").SuppressionSnapshot["passages"]>,
  *   unchangedPositions: (tx: Tx, positions: number[]) => Promise<number[]>,
  *   selectWriteKey: (tx: Tx) => Promise<FingerprintKey>,
- *   filterSources: (positions: number[], passages: import("../ports/privacy.d.ts").SuppressionSnapshot["passages"],
+ *   filterSources: (tx: Tx, positions: number[], passages: import("../ports/privacy.d.ts").SuppressionSnapshot["passages"],
  *     writeKey: FingerprintKey) => Promise<{allowed: number[], forModel: number[]}>,
  *   abandonKeyMismatch: (tx: Tx) => Promise<KeyMismatch>,
  *   readEligible: (tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[]) => Promise<number[]>,
@@ -563,7 +563,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       if (capabilities.fingerprintKey && passages.length && sourceKey !== undefined && writeKey?.id !== sourceKey?.id) {
         return null;
       }
-      return filterSources(positions, passages, writeKey);
+      return filterSources(tx, positions, passages, writeKey);
     }
 
     /** @param {number[]} positions */
