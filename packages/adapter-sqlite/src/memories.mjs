@@ -64,16 +64,26 @@ function matchOrder(a, b) {
   return compareSortKey(b.writeTimeUs, a.writeTimeUs) || compareUtf8(b.id, a.id);
 }
 
+/** @param {boolean} includeStoredLegacy */
+export function exactCandidatesSql(includeStoredLegacy) {
+  const exact = `SELECT ${MEMORY_COLUMNS} FROM cairn_memories INDEXED BY cairn_memory_exact
+    WHERE ${LIVE_SCOPE} AND text_hash IN (?, ?)`;
+  if (!includeStoredLegacy) return exact;
+  return `${exact}
+    UNION
+    SELECT ${MEMORY_COLUMNS} FROM cairn_memories INDEXED BY cairn_memory_legacy
+    WHERE ${LIVE_SCOPE} AND legacy_hash IN (?, ?)`;
+}
+
 /** @param {Connection} db @param {Scope} scope @param {boolean} [includeStoredLegacy] */
 function exactCandidates(db, scope, includeStoredLegacy = false) {
-  const select = db.prepare(`SELECT ${MEMORY_COLUMNS} FROM cairn_memories WHERE ${LIVE_SCOPE}
-    AND (text_hash IN (?, ?) ${includeStoredLegacy ? "OR legacy_hash IN (?, ?)" : ""})`);
+  const select = db.prepare(exactCandidatesSql(includeStoredLegacy));
   const keys = scopeKey(scope);
   /** @param {string} canonical @param {string | undefined | null} legacy */
   return (canonical, legacy) => {
-    const hashes = [canonical, legacy ?? null];
-    const bindings = includeStoredLegacy ? [...hashes, ...hashes] : hashes;
-    return select.all(...keys, ...bindings).map(row => decodeEntry(scope, row));
+    const bindings = [...keys, canonical, legacy ?? null];
+    const rows = includeStoredLegacy ? select.all(...bindings, ...bindings) : select.all(...bindings);
+    return rows.map(row => decodeEntry(scope, row));
   };
 }
 

@@ -11,7 +11,7 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
 /** @import { FactMatchPolicy } from "../../core/src/index.mjs" */
 /** @typedef {Pick<FactMatchPolicy, "hashSessionKey" | "vectorSuppression"> &
  * Pick<import("./raw-visibility.mjs").RawReadOptions, "fingerprintKeys"> & {
- *   sessionRefs?: "plain" | "hashed", allowNonNullNamespace?: boolean, lineageSecret?: string
+ *   textMarks?: boolean, sessionRefs?: "plain" | "hashed", allowNonNullNamespace?: boolean, lineageSecret?: string
  * }} SuppressionOptions */
 
 const HEX64 = /^[0-9a-f]{64}$/u;

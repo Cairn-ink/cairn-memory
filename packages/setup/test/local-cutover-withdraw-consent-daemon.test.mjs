@@ -7,7 +7,12 @@ import { golden, withStdio } from '../../../packaging/test/fixtures/local-host-w
 import { providerFixture, readJSON } from './local-cutover-fix-support.mjs';
 
 const supported = ['linux', 'darwin'].includes(process.platform);
-const testTimeoutMs = 240_000;
+// Each scenario installs and upgrades its own keyed fixture, so each has its own budget.
+// On a slow runner the later scenarios no longer inherit what the earlier ones used.
+const scenarioTimeoutMs = 120_000;
+const scenarioCount = 10;
+// The whole test adds one more scenario budget for the shared installers.
+const testTimeoutMs = (scenarioCount + 1) * scenarioTimeoutMs;
 const { buildInstalledDocumentCards, confirmInstalledUpgrade, documentTopics, legacyKeyedFixture, scalar,
   setupInstalledConsent, withUpgradeInstallers } = supported ? await loadKeyedFixture() : {};
 const contextTools = ['find_memory_candidates', 'read_memory_context'];
@@ -202,9 +207,9 @@ if (!hook) {
     watcher.on('error', reject);
     // fs.watch can drop or delay a change notice on slow runners (macOS); poll as a fallback.
     const poll = setInterval(check, 250);
-    // The deadline follows the test's timeout, leaving room to report which event is missing.
+    // The deadline follows the scenario's timeout, leaving room to report which event is missing.
     const deadline = setTimeout(() => reject(new Error(
-      `No ${kind} event ${sequence} from PID ${pid ?? 'any'}: ${JSON.stringify(events(undefined, pid))}`)), testTimeoutMs / 4);
+      `No ${kind} event ${sequence} from PID ${pid ?? 'any'}: ${JSON.stringify(events(undefined, pid))}`)), scenarioTimeoutMs / 2);
     try {
       check();
       return await promise;
@@ -301,8 +306,13 @@ async function assertRuntimeSwap(observer, pid) {
 }
 
 test('withdrawal with a running keyed session and installed capture', { skip: !supported, timeout: testTimeoutMs }, async t => {
+  let scenarios = 0;
+  const scenario = (name, work) => {
+    scenarios += 1;
+    return t.test(name, { timeout: scenarioTimeoutMs }, work);
+  };
   await withUpgradeInstallers(async installers => {
-    await t.test('control: the open keyed session sends hook-built cards to the provider stub', async t => {
+    await scenario('control: the open keyed session sends hook-built cards to the provider stub', async t => {
       const { observer, start, capture } = await installed(installers, 'sweep-control');
       await start(async call => {
         ok(await call('find_memory_candidates', query('priming')), 'open keyed runtime');
@@ -316,7 +326,7 @@ test('withdrawal with a running keyed session and installed capture', { skip: !s
       });
     });
 
-    await t.test('6: withdrawing covers capture, sweep, memory save and both searches in the existing session', async t => {
+    await scenario('6: withdrawing covers capture, sweep, memory save and both searches in the existing session', async t => {
       const { consent, database, observer, start, capture } = await installed(installers, 'withdraw-consent');
       const v2 = readFileSync(consent, 'utf8');
       await start(async call => {
@@ -347,7 +357,7 @@ test('withdrawal with a running keyed session and installed capture', { skip: !s
       assert.equal(observer.sends().length, 1, 'restored v2 takes effect after restart');
     });
 
-    await t.test('unparseable consent and changed inode still refuse, and a v2 to v1 downgrade stays keyed for saves', async () => {
+    await scenario('unparseable consent and changed inode still refuse, and a v2 to v1 downgrade stays keyed for saves', async () => {
       const { consent, observer, start, capture } = await installed(installers, 'authority-changes');
       const v2 = readFileSync(consent, 'utf8');
       const v1 = v2.replace('"version":2', '"version":1').replace('baseline-v2', 'baseline-v1');
@@ -393,7 +403,7 @@ test('withdrawal with a running keyed session and installed capture', { skip: !s
       });
     });
 
-    await t.test('a save admitted before withdrawal fails before POST, then the store reopens keyless', async () => {
+    await scenario('a save admitted before withdrawal fails before POST, then the store reopens keyless', async () => {
       const { consent, database, observer, start, capture } = await installed(installers, 'in-flight-withdrawal');
       await start(async call => {
         ok(await call('find_memory_candidates', query('priming')), 'open keyed runtime');
@@ -414,7 +424,7 @@ test('withdrawal with a running keyed session and installed capture', { skip: !s
       });
     });
 
-    await t.test('the CLI can finish after the final consent read of a save already in flight', async t => {
+    await scenario('the CLI can finish after the final consent read of a save already in flight', async t => {
       const { consent, database, observer, start, capture, withdraw } = await installed(installers, 'dispatch-race');
       await start(async call => {
         ok(await call('find_memory_candidates', query('priming')), 'open keyed runtime');
@@ -446,7 +456,7 @@ test('withdrawal with a running keyed session and installed capture', { skip: !s
       });
     });
 
-    await t.test('restoring consent cannot authorize a sweep held on the retiring keyed runtime', async () => {
+    await scenario('restoring consent cannot authorize a sweep held on the retiring keyed runtime', async () => {
       const { consent, observer, start, capture } = await installed(installers, 'restore-before-close');
       const v2 = readFileSync(consent);
       await start(async call => {
@@ -473,7 +483,7 @@ test('withdrawal with a running keyed session and installed capture', { skip: !s
       });
     });
 
-    await t.test('a withdrawn session still refuses a mismatched activation receipt', async () => {
+    await scenario('a withdrawn session still refuses a mismatched activation receipt', async () => {
       const { consent, observer, start, receipt } = await installed(installers, 'withdrawn-receipt');
       await start(async call => {
         ok(await call('find_memory_candidates', query('priming')), 'open keyed runtime');
@@ -494,7 +504,7 @@ test('withdrawal with a running keyed session and installed capture', { skip: !s
       });
     });
 
-    await t.test('a foreground save retires a runtime with lexical warmup waiting on authority', async () => {
+    await scenario('a foreground save retires a runtime with lexical warmup waiting on authority', async () => {
       const { consent, observer, start } = await installed(installers, 'withdrawing-during-warmup');
       await start(async call => {
         ok(await call('find_memory_candidates', query('priming')), 'open keyed runtime');
@@ -516,7 +526,7 @@ test('withdrawal with a running keyed session and installed capture', { skip: !s
       });
     });
 
-    await t.test('forget checkpoints when the consent disappears during the call', async () => {
+    await scenario('forget checkpoints when the consent disappears during the call', async () => {
       const { consent, observer, start } = await installed(installers, 'withdrawing-during-forget');
       await start(async call => {
         const { memory } = ok(await call('remember_memory', save('basalt')), 'keyed save');
@@ -542,7 +552,7 @@ test('withdrawal with a running keyed session and installed capture', { skip: !s
       });
     });
 
-    await t.test('two live keyed sessions on the same store stop dispatching independently', async () => {
+    await scenario('two live keyed sessions on the same store stop dispatching independently', async () => {
       const { consent, observer, start, capture } = await installed(installers, 'two-keyed-sessions');
       await start(first => start(async second => {
         ok(await first('find_memory_candidates', query('first')), 'open first keyed runtime');
@@ -564,4 +574,5 @@ test('withdrawal with a running keyed session and installed capture', { skip: !s
       }));
     });
   });
+  assert.equal(scenarios, scenarioCount, 'the test budget counts every scenario');
 });

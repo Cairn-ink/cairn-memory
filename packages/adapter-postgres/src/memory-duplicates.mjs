@@ -69,14 +69,14 @@ async function setupNearIndexScan(query) {
 
 /** @param {Query} query @param {Scope} scope @param {string | null} ns @param {Visibility} visibility
  * @param {DuplicateQuery[]} batch @param {boolean} near @param {number} threshold @param {string | undefined} excluded
- * @param {boolean} [approximateNear] */
-export async function duplicateMatches(query, scope, ns, visibility, batch, near, threshold, excluded, approximateNear = false) {
+ * @param {boolean} [approximateNear] @param {boolean} [textMarks] */
+export async function duplicateMatches(query, scope, ns, visibility, batch, near, threshold, excluded, approximateNear = false, textMarks = false) {
   const hashes = batch.map(exactHashes);
   const exactRows = await exactCandidates(query, scope.owner,
-    visibility.candidateColumns([scope.namespace], { exact: true, distance: batch.some(item => item.embedding?.length === 1536) }),
+    visibility.candidateColumns([scope.namespace], { textMarks, exact: true, distance: batch.some(item => item.embedding?.length === 1536) }),
     [...new Set(hashes.flat())], excluded);
   const exact = new Map(exactRows.map(row => [storageHash(row.logical_hash), readCandidate(row, scope.owner)]));
-  const nearColumns = near ? visibility.candidateColumns([scope.namespace]) : null;
+  const nearColumns = near ? visibility.candidateColumns([scope.namespace], { textMarks }) : null;
 
   /** @type {Map<string, CandidateEntry>} */
   const entries = new Map();

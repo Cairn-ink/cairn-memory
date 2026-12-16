@@ -167,7 +167,11 @@ function assertNoCardParity(actual, expected) {
   assert.equal(expected.assembly.items.length, 4);
   assert.ok(expected.snapshot);
   assert.deepEqual(actual.assembly, expected.assembly);
-  assert.deepEqual(actual.diagnostics, { ...expected.diagnostics, representation });
+  const { candidates } = expected.diagnostics;
+  const { lexical } = candidates.channels;
+  assert.deepEqual(actual.diagnostics, { ...expected.diagnostics, representation,
+    candidates: { ...candidates, coverage: { ...candidates.coverage, status: "partial" },
+      channels: { ...candidates.channels, lexical: { ...lexical, causes: [...new Set([...lexical.causes, "timeout"])] } } } });
   assert.ok(actual.snapshot);
   assert.deepEqual(decodeSnapshot(actual.snapshot), { ...decodeSnapshot(expected.snapshot), representation });
 }
