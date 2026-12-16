@@ -66,7 +66,7 @@ test("the keyed Raw verdict and fact writer agree on which sources to deny", asy
       if (sql.startsWith("SELECT id, octet_length(content)")) {
         return values[1] === null ? rows.map(({ id, content }) => ({ id, payload_bytes: Buffer.byteLength(content) })) : [];
       }
-      if (sql.startsWith("SELECT r.id, r.content")) return rows;
+      if (sql.includes("FROM (SELECT r.user_id, r.id, r.content,")) return rows.map(row => ({ ...row, steps: [], applied: null }));
       return [];
     });
     const writer = createPostgresSuppressionStore(options);

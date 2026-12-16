@@ -1,7 +1,7 @@
 import { compareUtf8, rankScores, scoreBM25, termFrequencies, tokenizeT1 } from "@cairn-ink/core";
 import { currentMemoryReceipts } from "./context-read.mjs";
 import { rawId } from "./raw.mjs";
-import { receiptAddressKey } from "./receipt-read-safety.mjs";
+import { receiptAddressKey, sourceDenied } from "./receipt-read-safety.mjs";
 
 /** @import { ContextEvidenceRow, ContextMemoryRef, ContextRawReadStore, ContextRawTurn, ContextReadSet, ContextReadStore,
  * DocumentCardSourceMessage, Receipt, Scope } from "@cairn-ink/core/ports" */
@@ -98,7 +98,7 @@ function checkLineage(state, links, sourceLineageVisible, readQualified, retains
   /** @param {Scope} scope @param {RawEntry} row @param {QueueMaskCheck} [queueMaskCheck] */
   return async (scope, row, queueMaskCheck) => {
     if (!row.content ||
-        (state.receiptDenials.size && state.receiptDenials.has(await receiptAddressKey(scope.namespace, row))) ||
+        sourceDenied(state, scope.namespace, row, true) ||
         !await sourceLineageVisible(state, scope, row, { ...options, queueMaskCheck })) return false;
     // A possible receipt link must still point to a qualified current Memory.
     // Missing ancestry is a denial.
@@ -201,7 +201,7 @@ export function createCardRawSourceChecks({ findVisibleSource, findOriginalSourc
     const row = await findOriginalSource(state, scope, source);
     if (!row) return addressMarkersWithhold(state, scope, source, false);
     for await (const { target, source: root, hasRow } of lineageRootAddresses(state, scope, row)) {
-      if (addressMarkersWithhold(state, target, root, hasRow)) return true;
+      if (sourceDenied(state, target.namespace, root) || addressMarkersWithhold(state, target, root, hasRow)) return true;
     }
     return false;
   }

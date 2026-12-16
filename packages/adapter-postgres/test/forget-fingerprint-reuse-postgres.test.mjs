@@ -115,7 +115,7 @@ test("forget reuses fingerprints while purging the current Raw and ledger eviden
     async connect() {
       const connection = await source.connect();
       return { ...connection, query(sql, values) {
-        if (/^SELECT (?:id, octet_length\(content\)|r\.id, r\.content)/u.test(sql)) counts.rawPages++;
+        if (/\bSELECT (?:id, octet_length\(content\)|(?:r\.user_id, )?r\.id, r\.content)/u.test(sql)) counts.rawPages++;
         if (/^SELECT (?:client, session_id, event_id,\s+octet_length|e\.client, e\.session_id, e\.event_id, e\.raw_request)/u.test(sql)) {
           counts.ledgerPages++;
         }
