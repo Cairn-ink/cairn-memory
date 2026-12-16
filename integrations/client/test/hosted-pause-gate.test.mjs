@@ -92,7 +92,7 @@ test('a failed pause publication retains the intent even if rename made the new 
   assert.equal(starts, 1, 'repair_completes_publication_before_dispatch');
 });
 
-test('resume keeps the hosted generation and only unblocks after publication', { timeout: 10000 }, async t => {
+test('resume keeps the hosted generation, rotates the local generation, and only unblocks after publication', { timeout: 10000 }, async t => {
   const f = await fixture(t);
   f.remote(paused); await f.observe();
   const local = await readControlState(f.config.root);
@@ -109,7 +109,7 @@ test('resume keeps the hosted generation and only unblocks after publication', {
   await assert.rejects(gate(f.config, 1, () => { starts++; }), /state_busy/,
     'visible_resume_without_completion_is_not_authority');
   release.resolve(); await resuming;
-  assert.equal((await readControlState(f.config.root)).generation, local.generation);
+  assert.notEqual((await readControlState(f.config.root)).generation, local.generation, 'resume_rotates_local_generation');
   await gate(f.config, 1, () => { starts++; });
   assert.equal(starts, 1);
   await assert.rejects(gate(f.config, 0, () => { starts++; }), /pause_unavailable/);

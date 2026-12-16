@@ -569,9 +569,9 @@ export const CONTEXT_READ_SESSION_CARDS_CASES = [
       equal(f.mixedFinds(), 1, "The stop happened inside the secondary find");
       equal(result.assembly, control.assembly, "The Memory pack survives untouched");
       equal(result.diagnostics.stops.deadline, true, "Diagnostics show the stop");
-      equal(result.diagnostics.candidates.coverage.status, control.diagnostics.candidates.coverage.status, "Coverage keeps its original status");
-      equal(result.diagnostics.candidates.channels.lexical.causes, control.diagnostics.candidates.channels.lexical.causes,
-        "The deadline adds no lexical cause");
+      equal(result.diagnostics.candidates.coverage.status, "partial", "The deadline marks partial coverage");
+      equal(result.diagnostics.candidates.channels.lexical.causes,
+        [...new Set([...control.diagnostics.candidates.channels.lexical.causes, "timeout"])], "The deadline adds timeout once");
     },
   },
   {

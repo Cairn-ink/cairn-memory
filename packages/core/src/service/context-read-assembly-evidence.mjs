@@ -277,8 +277,9 @@ async function hydrateLinkedCards(cards, store, fence, tx, signer, readSet, refs
 }
 
 /** @param {Pick<ReadContractStorage<StoredDocumentCardRecord>, "contextRead" | "uow" | "fence" | "documentCards" |
- * "quantityLedger"> & { memories?: Pick<MemoryStore, "readRevision"> }} storage */
-export function fetchForAssembly({ contextRead: store, uow, fence, documentCards, memories, quantityLedger }) {
+ * "quantityLedger"> & { memories?: Pick<MemoryStore, "readRevision"> }} storage
+ * @param {boolean} [includeAmendments] */
+export function fetchForAssembly({ contextRead: store, uow, fence, documentCards, memories, quantityLedger }, includeAmendments) {
   const cardsEnabled = hasContextCardLoader(documentCards);
   /** @param {ContextReadSet} readSet @param {ContextReadSelection} selection @param {Generations} observed
    * @param {readonly ContextReadRef[]} refs @param {LedgerRequest} [ledgerRequest]
@@ -323,7 +324,7 @@ export function fetchForAssembly({ contextRead: store, uow, fence, documentCards
         if (documentCard) {
           const cardVisibility = await contextCardVerdict(documentCards, tx, ref, row.item);
           if (!cardVisibility) return null;
-          const card = readStore.documentCardAmendmentSource && documentCards
+          const card = includeAmendments === true && readStore.documentCardAmendmentSource && documentCards
             ? await Promise.resolve().then(() => documentCards.get(tx, ref.scope, ref.id)).catch(() => null) : null;
           const stored = card?.id === ref.id && card.scope.owner === ref.scope.owner && card.scope.namespace === ref.scope.namespace
             ? card.amendments : [];

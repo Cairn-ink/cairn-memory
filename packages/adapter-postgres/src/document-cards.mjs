@@ -4,6 +4,7 @@ import { DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardStaleness } from "../../
 import { CARD_COLUMNS, LIVE_CARD, PERSONAL_CARD, cardRow, copyCard, copyMessage, copySelector, copyStale,
   decodeCard, nonempty, personalOwner, readCard, sourceMessage, unionLinks } from "./document-card-rows.mjs";
 import { createCardVisibility } from "./document-card-visibility.mjs";
+import { hasMarkedCardFacts } from "./masked-judgment.mjs";
 import { copyArray, inputText, invalid, pgText } from "./memory-input.mjs";
 import { advanceIndex } from "./memory-rows.mjs";
 import { resolvePurgeAddresses } from "./raw-purge.mjs";
@@ -276,19 +277,21 @@ export function createPostgresDocumentCardStore(options = {}) {
       const records = [];
       for (const row of rows) {
         const card = readCard(row, owner);
-        if (card && await reader.stored(card, id === undefined ? reader.check : undefined)) records.push({ ...card, amendments: [] });
+        if (card && await reader.stored(card, id === undefined ? reader.checkOriginal : undefined, true)) records.push({ ...card, amendments: [] });
       }
       /** @type {Map<string, DocumentCardAmendment[]>} */
       const amendments = new Map(records.map(({ id }) => [id, []]));
       for (const row of await readAmendments(query, owner, [...amendments.keys()], false)) {
         const amendment = decodeAmendment(row);
-        if (await reader.withheld(amendment.sourceMessage) !== true) amendments.get(row.card_id)?.push(amendment);
+        if (!await reader.amendmentWithheld(amendment)) amendments.get(row.card_id)?.push(amendment);
       }
       return records.map(card => ({ ...card, amendments: amendments.get(card.id) ?? [] }));
     });
   }
 
-  return /** @satisfies {Store & {purgeCards: CardPurge, readFileableCards: typeof readFileableCards}} */ ({
+  /** @satisfies {Store & Required<Pick<import("../../core/src/ports/document-card.d.ts").CardPlacementVisibility, "hasMaskedCardFacts">> &
+   * {purgeCards: CardPurge, readFileableCards: typeof readFileableCards}} */
+  const store = {
     readFileableCards,
     async purgeCards(query, run, scope, sources, memoryId) {
       if (!sources.length && memoryId === undefined) return;
@@ -491,6 +494,13 @@ export function createPostgresDocumentCardStore(options = {}) {
       });
     },
 
+    /** @type {NonNullable<import("../../core/src/ports/document-card.d.ts").CardPlacementVisibility["hasMaskedCardFacts"]>} */
+    async hasMaskedCardFacts(tx, scope, refs) {
+      const owner = personalOwner(tx, scope);
+      if (!refs.length) return false;
+      return runOperation(tx, query => hasMarkedCardFacts(query, owner));
+    },
+
     async visibilityInputs(tx, scope, refs, { requireRaw = true, newCard } = {}) {
       const owner = personalOwner(tx, scope);
       const requestedScope = { owner, namespace: null };
@@ -509,8 +519,12 @@ export function createPostgresDocumentCardStore(options = {}) {
           if (id === null) return null;
           try {
             const row = byId.get(id);
-            if (!row) return newCard?.card.id === id && newCard.card.scope.owner === owner && newCard.card.scope.namespace === null
-              ? structuredClone(newCard) : null;
+            if (!row) {
+              if (newCard?.card.id !== id || newCard.card.scope.owner !== owner || newCard.card.scope.namespace !== null) return null;
+              const { sourceDisposition, maskedTextKeys, ...evidence } = newCard;
+              return { ...structuredClone(evidence), ...(sourceDisposition !== undefined && { sourceDisposition }),
+                ...(maskedTextKeys !== undefined && { maskedTextKeys }) };
+            }
             if (hidden(row)) return null;
             const card = readCard(row, owner);
             if (!card) return null;
@@ -524,16 +538,19 @@ export function createPostgresDocumentCardStore(options = {}) {
         }));
       });
     },
-  });
+  };
+  return store;
 
   // Called on the topic operation's connection so candidate reads, visibility,
   // and any subsequent placement write stay in the same serialized operation.
   /** @param {Query} query @param {string} owner @param {readonly string[]} ids
-   * @param {Map<string, Links>} [sources] */
-  async function readFileableCards(query, owner, ids, sources) {
+   * @param {Map<string, Links>} [sources]
+   * @param {{ skipped?: Set<string>, throwOnError?: boolean, originalHashes?: Map<string, string>, regroupCache?: import("./regroup-mask-cache.mjs").RegroupMaskCache, originalCards?: Set<string> }} [options] */
+  async function readFileableCards(query, owner, ids, sources, options) {
     if (!ids.length) return new Map();
-    const reader = visibility(query, { owner, namespace: null });
+    const reader = visibility(query, { owner, namespace: null }, undefined, options?.regroupCache);
     const { hashes, remaining } = await reader.simpleProofs(ids, sources);
+    if (options?.originalHashes) for (const [id, hash] of hashes) options.originalHashes.set(id, hash);
     if (!remaining.length) return hashes;
     const rows = await visibilityRows(query, owner, remaining);
     const cards = [...rows.values()].flatMap(row => {
@@ -545,14 +562,26 @@ export function createPostgresDocumentCardStore(options = {}) {
     for (let offset = 0; offset < cards.length; offset += 128) {
       const batch = cards.slice(offset, offset + 128);
       const reviewed = await Promise.all(batch.map(async card => {
-        const input = await visibilityInput(reader, card, false);
-        return input && !documentCardStaleness({ card, memoryStates: input.memoryStates }) &&
-          await reader.checkFileable(input) ? input : null;
+        // An uncertain original still needs a transient masked verdict.
+        const evidence = reader.input(card, false);
+        const input = await (options?.throwOnError ? evidence : evidence.catch(() => null));
+        if (!input || documentCardStaleness({ card, memoryStates: input.memoryStates })) return null;
+        const verdict = await reader.checkFileable(input);
+        if ("disposition" in verdict && (verdict.disposition === "masked-only" || verdict.disposition === "unavailable")) {
+          options?.skipped?.add(card.id);
+          // Only transient hides whose original verdict is visible count on the original side.
+          if ((options?.originalHashes || options?.originalCards) && (await reader.checkOriginal(input)).visible) {
+            options.originalHashes?.set(card.id, card.contentHash);
+            options.originalCards?.add(card.id);
+          }
+        }
+        return verdict.visible ? input : null;
       }));
       for (const [i, input] of reviewed.entries()) {
         if (!input) continue;
         const { id, contentHash, sourceMemories } = batch[i];
         hashes.set(id, contentHash);
+        options?.originalHashes?.set(id, contentHash);
         if (sources) sources.set(id, sourceMemories.filter(({ id, revision }) => {
           const memory = input.memoryStates?.get(id);
           return memory?.status === "visible" && memory.revision === revision;

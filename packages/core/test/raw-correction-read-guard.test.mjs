@@ -18,6 +18,8 @@ const allowed = [
   "adapter-postgres/src/raw-corrections.mjs:forAddresses:readPostgresCorrectionHistory",
   "adapter-postgres/src/raw-corrections.mjs:readPostgresCorrectionHistory:decodePostgresCorrectionHistory",
   "adapter-postgres/src/raw-read.mjs:visiblePostgresRawCorrections:readPostgresCorrectionHistory",
+  "adapter-postgres/src/receipt-source.mjs:flush:selectPostgresCorrectionHistory",
+  "adapter-postgres/src/receipt-source.mjs:visible:decodePostgresCorrectionHistory",
   "core/src/service/raw-correction-reads.mjs:countRawCorrections:countBySessions",
   "core/src/service/raw-correction-reads.mjs:countRawCorrections:exportPage",
   "core/src/service/raw-correction-reads.mjs:exportRawCorrections:exportPage",

@@ -1,3 +1,4 @@
+import { decodeTextMarks, projectedTextMarks, unicodeIdentity } from "./text-marks.mjs";
 import {
   allDigests, compareUtf8, CoreError, factBlocksIncoming, PRIVACY_REDACTION_VERSIONS,
   validateSuppressionFact,
@@ -15,7 +16,7 @@ import { CREATED_AT_US, CREATED_MS, deniedMemorySourcesSql, MATCH_COLUMNS, readR
 /** @import { CandidateEntry, MemoryEntry, Query } from "./memory-rows.mjs" */
 /** @import { LegacySuppressionRow } from "./index.mjs" */
 
-/** @typedef {{ facts: StoredFact[], prepared: PreparedRowMatchFact[], evidence: Set<string> }} NamespaceFacts */
+/** @typedef {{ facts: StoredFact[], prepared: PreparedRowMatchFact[], evidence: Set<string>, needsSha: boolean }} NamespaceFacts */
 /** @typedef {Map<string, Promise<Map<Scope["namespace"], NamespaceFacts>>>} VisibilityFactsCache */
 /** @typedef {{ stored: StoredFact, prepared: PreparedRowMatchFact }} PreparedVisibilityFact */
 /** @typedef {Map<string, { row: any, value: PreparedVisibilityFact }[]>} PreparedVisibilityFacts */
@@ -31,9 +32,9 @@ function digestValue(value) {
   return SHA256.test(value) ? value.replace(/^sha256:/u, "") : null;
 }
 
-/** @param {Pick<DuplicateQuery, "textHash" | "legacyHash" | "digests">} candidate */
-function digestAliases({ textHash, legacyHash, digests = [] }) {
-  const result = [...digests];
+/** @param {Pick<DuplicateQuery, "textHash" | "legacyHash" | "digests">} candidate @param {TextDigest[]} [sha] */
+function digestAliases({ textHash, legacyHash, digests = [] }, sha) {
+  const result = sha ? [...digests, ...sha] : [...digests];
   for (const hash of [textHash, legacyHash]) {
     const value = hash === undefined ? null : digestValue(hash);
     if (value && !result.some(digest => digest.alg === "sha256" && digest.label === undefined && digest.value === value)) {
@@ -218,6 +219,23 @@ export async function readRawSpanFacts(query, scope, messageId) {
   return rows.map(row => decodeCoreFact(row, scope.owner));
 }
 
+/** Non-span facts already came from readVisibility. Keep one personal span
+ * even if its message is absent. Correction checks require a usable session
+ * hash whenever any personal span exists, before comparing message keys.
+ * @param {Query} query @param {string} owner @param {string[]} ids */
+export async function readReceiptSpanFacts(query, owner, ids) {
+  const personal = `FROM core_suppression_facts WHERE user_id = $1 AND kind = 'rawSpan'
+    AND body ->> 'namespace' IS NULL`;
+  const { rows } = await query(`SELECT ${CORE_VISIBILITY_COLUMNS} ${personal}
+    AND body ->> 'messageKey' IN (
+      SELECT message_id FROM core_memory_receipts
+      WHERE user_id = $1 AND memory_id = ANY($2::text[]) AND forgotten_at IS NULL
+    )
+    UNION
+    (SELECT ${CORE_VISIBILITY_COLUMNS} ${personal} LIMIT 1)`, [owner, ids]);
+  return rows.map(row => decodeCoreFact(row, owner));
+}
+
 export function visibilityFactsSql({
   textOnly = "false", legacyOnly = "false", limit = "NULL", allowPendingLegacy = "false", rawSpans = "false",
   hasSource = "false", namespace = "NULL", client = "NULL", sessionId = "NULL", rowEvidence = false, forgetOnly = false,
@@ -364,16 +382,24 @@ export async function readPreparedVisibilityFacts(query, owner, options, readFac
   return rows.map(row => readFact(row, owner));
 }
 
-/** @param {MemoryEntry | CandidateEntry} entry @param {readonly StoredFact[]} facts @returns {Promise<FactMatchRow>} */
-export async function rowFactCandidate({ memory, digests, sourceKind, createdAtUs }, facts) {
+/** @param {readonly StoredFact[]} facts */
+export function needsTextMarks(facts) {
+  return facts.some(({ fact }) => fact.kind === "text" && fact.text.digests.some(d => d.alg === "sha256"));
+}
+
+export const textMarkFallback = { allDigests };
+
+/** @param {MemoryEntry | CandidateEntry} entry @param {readonly StoredFact[]} facts @param {boolean} [needsSha] @returns {Promise<FactMatchRow>} */
+export async function rowFactCandidate({ memory, digests, sourceKind, createdAtUs }, facts, needsSha) {
   const { scope, id, revision, text, textHash, embedding } = memory;
   /** @type {FactMatchRow} */
   const candidate = { type: "memory", scope, memoryId: id, revision, embedding: embedding?.vector, sourceKind, createdAtUs };
   if (facts.some(({ fact }) => fact.kind === "text")) {
-    const aliases = text !== undefined &&
-      facts.some(({ fact }) => fact.kind === "text" && fact.text.digests.some(d => d.alg === "sha256"));
-    const evidence = digests ?? [];
-    candidate.digests = digestAliases({ textHash, digests: aliases ? [...evidence, ...await allDigests(text)] : evidence });
+    const aliases = text !== undefined && (needsSha ?? needsTextMarks(facts));
+    const marks = aliases ? projectedTextMarks(memory) : undefined;
+    if (marks != null) await unicodeIdentity();
+    const sha = aliases ? decodeTextMarks(marks, revision) ?? await textMarkFallback.allDigests(text) : undefined;
+    candidate.digests = digestAliases({ textHash, digests: digests ?? [] }, sha);
   }
   return candidate;
 }
@@ -455,13 +481,14 @@ function prepareVisibilityFacts(rows, owner, readFact = prepareVisibilityFact) {
     const { stored, prepared } = readFact(row, owner);
     const ns = stored.fact.namespace ?? null;
     let selected = byNamespace.get(ns);
-    if (!selected) byNamespace.set(ns, selected = { facts: [], prepared: [], evidence: new Set() });
+    if (!selected) byNamespace.set(ns, selected = { facts: [], prepared: [], evidence: new Set(), needsSha: false });
     selected.facts.push(stored);
     selected.prepared.push(prepared);
     for (const [key] of evidence) {
       if (row[key]) selected.evidence.add(key);
     }
   }
+  for (const selected of byNamespace.values()) selected.needsSha = needsTextMarks(selected.facts);
   return byNamespace;
 }
 
@@ -488,8 +515,8 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDenie
     return namespaces.flatMap(namespace => byNamespace.get(namespace)?.facts ?? []);
   }
 
-  /** @param {readonly Scope["namespace"][]} namespaces @param {{exact?: boolean, distance?: boolean, skipEmbedding?: boolean}} [options] */
-  function candidateColumns(namespaces, { exact, distance, skipEmbedding } = {}) {
+  /** @param {readonly Scope["namespace"][]} namespaces @param {{exact?: boolean, distance?: boolean, skipEmbedding?: boolean, textMarks?: boolean}} [options] */
+  function candidateColumns(namespaces, { exact, distance, skipEmbedding, textMarks = false } = {}) {
     const projections = new Set(namespaces.flatMap(namespace => [...(byNamespace.get(namespace)?.evidence ?? [])]));
     if (!skipEmbedding && distance) projections.add("needs_vector");
     if (skipEmbedding) projections.delete("needs_vector");
@@ -498,6 +525,7 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDenie
     for (const [key, { columns: required }] of evidence) {
       if (projections.has(key)) columns.push(...Object.entries(required).map(([name, sql]) => `${sql} AS ${name}`));
     }
+    if (textMarks && projections.has("needs_text")) columns.push("core_text_marks AS core_text_marks");
     return columns.join(", ");
   }
 
@@ -506,7 +534,7 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDenie
     const selected = byNamespace.get(entry.memory.scope.namespace);
     if (!selected) return false;
     const { facts, prepared } = selected;
-    const candidate = await rowFactCandidate(entry, facts);
+    const candidate = await rowFactCandidate(entry, facts, selected.needsSha);
     const matches = createRowFactCheck(candidate, evidence, policy, entry.memory);
     return facts.some((stored, index) => matches(stored, prepared[index]));
   }

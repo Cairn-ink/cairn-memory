@@ -2,7 +2,8 @@ import { CoreError } from "@cairn-ink/core";
 import { visibleSqliteCardRows } from "./context-lexical.mjs";
 import { contextDeadline, contextEpochs, namespaceCardGenerations, namespaceEpochs } from "./context-read-state.mjs";
 import { addressReceipt, exactReceiptTurn, reconcileRawInventory, withRawEvidence } from "./context-raw-read.mjs";
-import { decodeCardVector, DOCUMENT_CARD_SEARCH_TEXT_VERSION, readCardLinks, readCardRow } from "./document-card-rows.mjs";
+import { decodeCard, decodeCardVector, DOCUMENT_CARD_SEARCH_TEXT_VERSION, readCardRow } from "./document-card-rows.mjs";
+import { readMaskedProjection } from "./masked-read.mjs";
 import { anchorsVisible, receiptProjector, storedEvidence } from "./inspect.mjs";
 import { decodeJson, readEntry } from "./memory-rows.mjs";
 import { readRawRow } from "./raw-rows.mjs";
@@ -27,12 +28,18 @@ import { scopedSuppression } from "./suppressions.mjs";
 const RECEIPT_LIMIT = 16;
 
 /** @param {Connection} db @param {Scope} scope @param {string} id @param {ContextReadIntent} intent
- * @param {ReturnType<typeof scopedSuppression>} policy @returns {ContextEvidenceRow | null}
+ * @param {Policy} policy @param {ReceiptReadSafety} receiptReadSafety
+ * @param {import("./masked-read.mjs").MaskRead} maskedRead @returns {ContextEvidenceRow | null}
  */
-function cardEvidence(db, scope, id, intent, policy) {
+function cardEvidence(db, scope, id, intent, policy, receiptReadSafety, maskedRead) {
   const row = readCardRow(db, scope, id);
   if (row?.state !== "active") return null;
-  const triggerMemoryRefs = readCardLinks(db, scope, id).flatMap(({ id, revision }) => {
+  const { sourceMessage, sentences, sourceMemories } = decodeCard(db, scope, row);
+  // Check source lineage here. Core evaluates linked memory identities at fetch time.
+  /** @param {import("@cairn-ink/core/ports").DocumentCardSourceMessage} source */
+  const visible = source => receiptReadSafety.cardEvidenceSourceVisible(db, scope, policy, source, maskedRead);
+  if ((sourceMessage && !visible(sourceMessage)) || sentences.some(({ source }) => !visible(source))) return null;
+  const triggerMemoryRefs = sourceMemories.flatMap(({ id, revision }) => {
     const entry = readEntry(db, scope, id);
     return entry && (intent === "history" || !entry.row.historical) && !policy.hides(entry)
       ? [{ type: /** @type {const} */ ("memory"), scope, id, revision }] : [];
@@ -47,9 +54,9 @@ function cardEvidence(db, scope, id, intent, policy) {
 
 /** @param {Connection} db @param {Scope} scope @param {string} id @param {ReceiptProjector} project
  * @param {Policy} policy @param {ReceiptReadSafety} receiptReadSafety @param {boolean} current
- * @param {boolean} includeRaw @returns {Pick<Evidence, "receipts" | "receiptCoverage">}
+ * @param {boolean} includeRaw @param {import("./masked-read.mjs").MaskRead} maskedRead @returns {Pick<Evidence, "receipts" | "receiptCoverage">}
  */
-function receiptEvidence(db, scope, id, project, policy, receiptReadSafety, current, includeRaw) {
+function receiptEvidence(db, scope, id, project, policy, receiptReadSafety, current, includeRaw, maskedRead) {
   const rows = db.prepare(`SELECT i.id, i.memory_id, i.excerpt, i.position, CAST(i.created_at_us AS TEXT) AS time,
       r.body, r.legacy_receipt_key
     FROM cairn_inspect_receipts i JOIN cairn_receipts r USING (owner_id, namespace_key, memory_id, ordinal)
@@ -61,7 +68,7 @@ function receiptEvidence(db, scope, id, project, policy, receiptReadSafety, curr
   for (const row of rows) {
     examined++;
     const safe = row.excerpt === null && current
-      ? addressReceipt(db, scope, id, policy, receiptReadSafety, row) : project(row)?.receipt;
+      ? addressReceipt(db, scope, id, policy, receiptReadSafety, row, undefined, undefined, maskedRead) : project(row)?.receipt;
     if (!safe) continue;
     if (receipts.length === RECEIPT_LIMIT) break;
     const archived = includeRaw && row.excerpt !== null ? readRawRow(db, scope, safe, safe.messageId) : undefined;
@@ -78,7 +85,8 @@ function receiptEvidence(db, scope, id, project, policy, receiptReadSafety, curr
  * @param {UnitOfWork} uow @param {Port} port @param {SessionHasher} hashSession @param {ReceiptReadSafety} receiptReadSafety
  * @param {ContextReadStore["identity"]} identity @param {ReturnType<typeof import("./context-lexical.mjs").createContextLexical>} index
  * @param {string} storeKey @param {() => number} monotonicMs @param {ContextReadStore["raw"]} [raw]
- * @param {ContextReadStore["documentCardAmendmentSource"]} [documentCardAmendmentSource] @returns {ContextReadStore}
+ * @param {ContextReadStore["documentCardAmendmentSource"]} [documentCardAmendmentSource]
+ * @returns {ContextReadStore}
  */
 export function createContextReadStore(uow, port, hashSession, receiptReadSafety, identity, index, storeKey, monotonicMs, raw,
   documentCardAmendmentSource) {
@@ -111,7 +119,7 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
           : bounded ? deadline - remaining + Math.min(250, remaining / 5)
           : deadline - Math.min(250, remaining / 2);
         const cardStopped = contextDeadline({ ...options, deadlineAtMs }, monotonicMs);
-        const card = await index.reconcileCards(tx, readSet, selection, cardStopped, bounded);
+        const card = await index.reconcileCards(tx, readSet, selection, cardStopped, bounded, options.signal);
         const cardMetrics = card.metrics;
         return {
           canonicalRows: metrics.canonicalRows + cardMetrics.canonicalRows,
@@ -137,7 +145,7 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
       });
     },
     async evidence(tx, readSet, refs, intent) {
-      return port(tx, readSet.owner, {}, db => {
+      return readMaskedProjection(maskedRead => port(tx, readSet.owner, {}, db => {
         /** @param {Scope} scope */
         const inScope = scope => scope.owner === readSet.owner && readSet.namespaces.includes(scope.namespace);
         if (refs.some(({ type, scope }) => (!cards || type !== "card") && !inScope(scope))) {
@@ -156,12 +164,13 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
         }
         return refs.map(ref => {
           const { scope, id, type } = ref;
-          if (type === "card") return cards && inScope(scope) ? cardEvidence(db, scope, id, intent, policyFor(scope)) : null;
+          if (type === "card") return cards && inScope(scope)
+            ? cardEvidence(db, scope, id, intent, policyFor(scope), receiptReadSafety, maskedRead) : null;
           const entry = type === "memory" ? readEntry(db, scope, id) : undefined;
           if (!entry || (intent === "current" && entry.row.historical)) return null;
           const policy = policyFor(scope);
           if (policy.hides(entry)) return null;
-          const project = receiptProjector(db, scope, policy, receiptReadSafety);
+          const project = receiptProjector(db, scope, policy, receiptReadSafety, maskedRead);
           const stored = storedEvidence(db, scope, id);
           const qualification = stored?.qualification ? /** @type {ContextReadFields} */ (decodeJson(stored.qualification)) : null;
           const { revision, text, historical, kind, origin, confidence } = entry.row;
@@ -172,10 +181,10 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
             qualification: qualification && anchorsVisible(db, scope, id, project, qualification.anchors) ? qualification : null,
             attribution: { status: "unassessed", commitment: "unknown" },
             sourceAccess: historical ? "unavailable-for-noncurrent-memory" : "available",
-            ...receiptEvidence(db, scope, id, project, policy, receiptReadSafety, !historical, Boolean(raw) && !historical),
+            ...receiptEvidence(db, scope, id, project, policy, receiptReadSafety, !historical, Boolean(raw) && !historical, maskedRead),
           };
         });
-      });
+      }));
     },
   };
 }
@@ -208,11 +217,19 @@ function cardVectorOrder(a, b) {
 /** @param {Port} port @param {LoadCards} loadCards @param {() => number} monotonicMs */
 export function createContextCardVector(port, loadCards, monotonicMs) {
   /** @typedef {{ phase: number, after: string, eligible: number, embedded: number,
+   *   partial: { consumed: number, eligible: number, embedded: number } | undefined,
    *   bytes: number, vectors: Vector[] | undefined }} Progress */
   // Resume only against the same read snapshot key. Writer transactions can
   // read their own changes without publishing them.
   /** @type {{ key: string, progress: Progress } | undefined} */
   let cache;
+
+  /** @param {CallOptions} options */
+  function vectorStop(options) {
+    const expired = contextDeadline(options, monotonicMs);
+    let stopped = false;
+    return () => stopped ||= expired();
+  }
 
   /** @param {Tx} tx @param {Scope} scope @param {string} after @param {string} model
    * @param {number} dimensions @param {number} limit @param {() => boolean} stopped */
@@ -234,20 +251,23 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
         lastId = id;
         scanned++;
         if (row.state !== "active") continue;
-        candidates.push({ ref: { type: /** @type {const} */ ("card"), namespace: scope.namespace, id },
+        candidates.push({ scanned, ref: { type: /** @type {const} */ ("card"), namespace: scope.namespace, id },
           revision: Number(row.revision), bodyRevision: Number(row.body_revision),
           updatedAtUs: BigInt(String(row.sort_key)), bytes: row.vector });
       }
       return { candidates, lastId, scanned };
     });
-    const rows = candidates.length && !stopped()
-      ? (await visibleSqliteCardRows(loadCards, tx, scope, candidates, stopped, true)).rows : [];
-    return { rows, lastId, scanned };
+    /** @param {typeof candidates} batch */
+    async function visible(batch) {
+      return batch.length && !stopped()
+        ? (await visibleSqliteCardRows(loadCards, tx, scope, batch, stopped, true)).rows : [];
+    }
+    return { candidates, visible, lastId, scanned };
   }
 
   /** @param {Vector[] | undefined} vectors @returns {Progress} */
   function start(vectors) {
-    return { phase: 0, after: "", eligible: 0, embedded: 0, bytes: 0, vectors };
+    return { phase: 0, after: "", eligible: 0, embedded: 0, bytes: 0, vectors, partial: undefined };
   }
 
   /** @param {Tx} tx @param {ContextReadSet} readSet @param {string} model @param {number} dimensions
@@ -256,20 +276,48 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
   async function advance(tx, { owner, namespaces }, model, dimensions, options, stopped, progress, score) {
     const limit = options.deadlineAtMs === undefined ? cardVectorPageSize : boundedCardVectorPageSize;
     while (progress.phase < namespaces.length && !stopped()) {
-      const { phase, after } = progress;
+      const { phase, after, partial } = progress;
+      // The cursor can be inside a page. Count SQL rows, including inactive
+      // gaps, so a resumed scan ends at the original coverage boundary.
+      const consumed = partial?.consumed ?? 0;
+      const remaining = limit - consumed;
+      if (remaining === 0) {
+        // The deadline landed after the last verdict on a full page.
+        progress.partial = undefined;
+        continue;
+      }
       const scope = { owner, namespace: namespaces[phase] };
-      const { rows, lastId, scanned } = await visibleVectorPage(tx, scope, after, model, dimensions, limit, stopped);
-      if (stopped()) return;
-      // Concurrent callers in the same read transaction may share progress.
-      if (phase !== progress.phase || after !== progress.after) continue;
+      const { candidates, visible, lastId, scanned } = await visibleVectorPage(tx, scope, after, model, dimensions, remaining, stopped);
+      // Batch uninterrupted reads. With cancellation, finish visibility and
+      // decoding together so a stopped lookup cannot look like a hidden card.
+      const interruptible = options.deadlineAtMs !== undefined || options.signal !== undefined;
+      const rows = interruptible ? candidates : await visible(candidates);
+      let finished = after, finishedRows = 0, eligible = 0;
       /** @type {Vector[]} */
       const page = [];
-      for (const { ref: { id }, revision, bodyRevision, updatedAtUs, bytes } of rows) {
-        if (stopped()) return;
-        const usable = usableCardVector(bytes, dimensions);
+      for (const row of rows) {
+        if (stopped()) break;
+        const { ref: { id }, revision, bodyRevision, updatedAtUs, bytes } = row;
+        const included = !interruptible || (await visible([row])).length > 0;
+        const usable = included && usableCardVector(bytes, dimensions);
+        if (stopped()) break;
+        finished = id;
+        finishedRows = row.scanned;
+        if (included) eligible++;
         if (usable) page.push({ ref: { type: "card", scope, id, revision, bodyRevision }, updatedAtUs, ...usable });
       }
-      if (stopped()) return;
+      // Concurrent callers in the same read transaction may share progress.
+      if (phase !== progress.phase || after !== progress.after || partial !== progress.partial) continue;
+      const interrupted = stopped();
+      if (options.signal?.aborted) return;
+      if (interrupted && finishedRows === 0) return;
+      if (interrupted) {
+        progress.partial = {
+          consumed: consumed + finishedRows,
+          eligible: partial?.eligible ?? progress.eligible,
+          embedded: partial?.embedded ?? progress.embedded,
+        };
+      } else progress.partial = undefined;
       for (const row of page) {
         score?.(row);
         if (!progress.vectors) continue;
@@ -277,9 +325,13 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
         if (progress.bytes > maxCardVectorCacheBytes) progress.vectors = undefined;
         else progress.vectors.push(row);
       }
-      progress.eligible += rows.length;
+      progress.eligible += eligible;
       progress.embedded += page.length;
-      if (scanned < limit) {
+      if (interrupted) {
+        progress.after = finished;
+        return;
+      }
+      if (scanned < remaining) {
         progress.phase++;
         progress.after = "";
       } else progress.after = lastId;
@@ -303,7 +355,7 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
 
   /** @type {NonNullable<ContextReadStore["cardVector"]>} */
   async function cardVector(tx, readSet, query, model, depth, options) {
-    const stopped = contextDeadline(options, monotonicMs);
+    const stopped = vectorStop(options);
     if (stopped()) return { rows: [], coverage: { eligible: 0, embedded: 0, complete: false } };
     if (!Number.isSafeInteger(depth) || depth < 0) invalidInput();
     const coordinates = new Float32Array(query);
@@ -332,8 +384,11 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
         if (i % 256 === 255 && options.signal) await Promise.resolve();
       }
     }
-    const { eligible, embedded, phase } = progress;
-    if (phase < readSet.namespaces.length || stopped()) return { rows: [], coverage: { eligible, embedded, complete: false } };
+    if (progress.phase < readSet.namespaces.length || stopped()) {
+      const { eligible, embedded } = progress.partial ?? progress;
+      return { rows: [], coverage: { eligible, embedded, complete: false } };
+    }
+    const { eligible, embedded } = progress;
     matches.sort(cardVectorOrder);
     const rows = matches.map(({ ref, distance }) => ({ ref: { ...ref, scope: { ...ref.scope } }, distance }));
     return { rows, coverage: { eligible, embedded, complete: embedded === eligible } };
@@ -343,14 +398,15 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
    * @param {Parameters<NonNullable<ContextReadStore["cardVectorsStoredForTarget"]>>[2]} options */
   async function probeTarget(tx, { owner, namespaces }, options) {
     if (!options?.target) throw new CoreError("invalid_input");
-    const stopped = contextDeadline(options, monotonicMs);
+    const stopped = vectorStop(options);
     const { model, dimensions } = options.target;
     if (!tx.readOnly || !model || !dimensions || stopped()) return false;
     for (const namespace of namespaces) {
       const scope = { owner, namespace };
       let after = "";
       while (!stopped()) {
-        const { rows, lastId, scanned } = await visibleVectorPage(tx, scope, after, model, dimensions, cardVectorPageSize, stopped);
+        const { candidates, visible, lastId, scanned } = await visibleVectorPage(tx, scope, after, model, dimensions, cardVectorPageSize, stopped);
+        const rows = await visible(candidates);
         if (stopped()) return false;
         for (const { bytes } of rows) {
           if (stopped()) return false;
@@ -370,7 +426,7 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
     async cardVectorsStoredForTarget(tx, readSet, options) {
       if (!options?.target) throw new CoreError("invalid_input");
       const { model, dimensions } = options.target;
-      const stopped = contextDeadline(options, monotonicMs);
+      const stopped = vectorStop(options);
       if (!tx.readOnly || !model || !dimensions || stopped()) return false;
       const { phase, eligible, embedded } = await snapshot(tx, readSet, model, dimensions, options, stopped);
       return phase === readSet.namespaces.length && eligible > 0 && embedded === eligible && !stopped();

@@ -121,7 +121,14 @@ export interface HydratedItem {
 }
 
 export interface HydrateItems {
-  hydrate(tx: Tx, scope: RetrievalScope, refs: readonly ItemRef[], intent: "recall" | "read" | "export"): Promise<HydratedItem[]>;
+  /**
+   * With receipts: false the caller discards receipts. Adapters may return
+   * empty receipts and avoid only the cost and errors of skipped delivery work.
+   * All receipt-dependent memory visibility checks must still run, including
+   * forgotten address and session suppression checks. Their errors fail the read.
+   */
+  hydrate(tx: Tx, scope: RetrievalScope, refs: readonly ItemRef[], intent: "recall" | "read" | "export",
+    options?: { readonly receipts?: boolean }): Promise<HydratedItem[]>;
 }
 
 export interface ListRecent {

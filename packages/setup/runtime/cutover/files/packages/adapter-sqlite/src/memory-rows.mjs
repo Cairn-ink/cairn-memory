@@ -1,7 +1,8 @@
+import { insertMemoryRow, receiptWriter } from "./port-scope.mjs";
 import { randomUUID } from "node:crypto";
 import { CoreError, receiptExcerpt } from "../../core/src/index.mjs";
 import { memoRead } from "./read-memo.mjs";
-import { forgottenSharerReceiptDenial, receiptAddressDenial, receiptExcerptDenial, receiptIdentityDenial,
+import { forgottenMemoryMarker, forgottenSharerReceiptDenial, receiptAddressDenial, receiptExcerptDenial, receiptIdentityDenial,
   receiptIdentityKey } from "./receipt-identity.mjs";
 import { invalidInput, ownerKey, scopeKey, writeTime } from "./storage-values.mjs";
 
@@ -87,10 +88,8 @@ export function insertMemory(db, scope, { body, textHash, legacyHash, sourceTime
   if (!Number.isSafeInteger(createdAtMs) || createdAtMs > nowMs) invalidInput();
   const textVersions = [{ revision: 1, factEpoch: String(readSuppressionEpoch(db, scope.owner) ?? 0n) }];
   const id = randomUUID();
-  const inserted = db.prepare(`INSERT INTO cairn_memories
-    (owner_id, namespace_key, id, revision, created_at_ms, updated_at_us, text_hash, legacy_hash, body)
-    VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?) RETURNING id`)
-    .get(...scopeKey(scope), id, createdAtMs, time.updatedAtUs, textHash, legacyHash, JSON.stringify({ ...body, textVersions }));
+  const inserted = insertMemoryRow(db,
+    ...scopeKey(scope), id, createdAtMs, time.updatedAtUs, textHash, legacyHash, JSON.stringify({ ...body, textVersions }));
   if (typeof inserted?.id !== "string") throw new CoreError("internal_error");
   const { receiptIds } = attachReceipts(db, scope, inserted.id, receipts, nowMs);
   return { id: inserted.id, revision: 1, createdAtMs, ...time, receiptIds };
@@ -113,10 +112,10 @@ export function readReceipts(db, scope, id) {
 
 /** @param {Connection} db @param {Scope} scope @param {string} id
  * @param {import("./suppressions.mjs").SessionHasher} [lineageHash]
- * @param {ReadonlySet<string>} [denials] */
-export function receiptSourceAddresses(db, scope, id, lineageHash, denials) {
+ * @param {(receipt: Receipt) => boolean} [withheld] */
+export function receiptSourceAddresses(db, scope, id, lineageHash, withheld) {
   return readReceipts(db, scope, id).flatMap(receipt => {
-    if (denials?.size && denials.has(forgottenSharerReceiptDenial(receipt))) return [];
+    if (withheld?.(receipt)) return [];
     const { client, sessionId, messageId, role, occurredAtMs, legacyReceiptKey, legacy } = receipt;
     const address = { client, sessionId, messageId, role, occurredAtMs };
     if (!lineageHash) return [address];
@@ -199,6 +198,8 @@ export function suppressReceiptSources(db, scope, id, text) {
     const receipt = /** @type {import("./receipt-identity.mjs").StoredReceipt} */ (decodeJson(body));
     const key = receipt.receiptKey ?? legacy_receipt_key;
     insert.run(...scopeKey(scope), forgottenSharerReceiptDenial(receipt));
+    const marker = forgottenMemoryMarker(receipt);
+    if (marker) insert.run(...scopeKey(scope), marker);
     if (typeof key === "string") insert.run(...scopeKey(scope), receiptIdentityDenial(key));
     scrubAttestedReceipts(db, scope, receipt, receipt.messageId);
   }
@@ -217,29 +218,21 @@ export function attachReceipts(db, scope, id, receipts, nowMs, checkReplay = fal
   const receiptIds = [];
   let added = 0;
   if (!receipts.length) return { receiptIds, added };
-  const select = db.prepare(`SELECT COALESCE(MAX(ordinal), 0) AS last FROM cairn_receipts
-    WHERE owner_id = ? AND namespace_key = ? AND memory_id = ?`);
-  const insert = db.prepare(`INSERT INTO cairn_receipts (owner_id, namespace_key, memory_id, ordinal, source_key, body)
-    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (owner_id, namespace_key, memory_id, source_key) DO NOTHING`);
-  const insertInspect = db.prepare(`INSERT INTO cairn_inspect_receipts
-    (owner_id, namespace_key, memory_id, ordinal, id, excerpt, created_at_us) VALUES (?, ?, ?, ?, ?, ?, ?)`);
-  const findReceipt = db.prepare(`SELECT i.id, i.excerpt
-    FROM cairn_receipts r JOIN cairn_inspect_receipts i USING (owner_id, namespace_key, memory_id, ordinal)
-    WHERE r.owner_id = ? AND r.namespace_key = ? AND r.memory_id = ? AND r.source_key = ?`);
+  const { select, insert, insertInspect, findReceipt } = receiptWriter(db);
   const keys = [...scopeKey(scope), id];
-  let ordinal = Number(select.get(...keys)?.last);
+  let ordinal = Number(select(...keys)?.last);
   const createdAtUs = BigInt(nowMs) * 1000n;
   for (const { excerpt, ...receipt } of receipts) {
     const storedReceipt = { ...receipt, ...(excerpt !== undefined && { receiptKey: receiptIdentityKey({ ...receipt, excerpt }) }) };
     const sourceKey = JSON.stringify([receipt.client, receipt.sessionId, receipt.messageId]);
-    const stored = insert.run(...keys, ordinal + 1, sourceKey, JSON.stringify(storedReceipt));
+    const stored = insert(...keys, ordinal + 1, sourceKey, JSON.stringify(storedReceipt));
     if (stored.changes) {
       const receiptId = randomUUID();
-      insertInspect.run(...keys, ++ordinal, receiptId, excerpt ?? null, createdAtUs);
+      insertInspect(...keys, ++ordinal, receiptId, excerpt ?? null, createdAtUs);
       receiptIds.push(receiptId);
       added++;
     } else {
-      const existing = findReceipt.get(...keys, sourceKey);
+      const existing = findReceipt(...keys, sourceKey);
       if (typeof existing?.id !== "string") throw new CoreError("storage_error");
       if (checkReplay && excerpt !== undefined && typeof existing.excerpt === "string" && excerpt !== existing.excerpt) {
         throw new CoreError("invalid_input");

@@ -1,3 +1,4 @@
+import { attachTextMarks } from "./text-marks.mjs";
 import { allDigests, CoreError } from "../../core/src/index.mjs";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { readSourceKind } from "./memory-metadata.mjs";
@@ -78,7 +79,9 @@ export function readMemory(row, owner) {
 
 /** @param {any} row @param {string} owner */
 export function readEntry(row, owner) {
-  return { memory: readMemory(row, owner), digests: /** @type {TextDigest[] | null} */ (row.core_digests),
+  const memory = readMemory(row, owner);
+  attachTextMarks(memory, row.core_text_marks);
+  return { memory, digests: /** @type {TextDigest[] | null} */ (row.core_digests),
     ...physicalSource(row) };
 }
 
@@ -103,12 +106,23 @@ export function readCandidate(row, owner) {
     text: /** @type {string | undefined} */ (row.text ?? undefined),
     embedding: row.embedding == null ? undefined : { vector: /** @type {number[]} */ (JSON.parse(row.embedding)) },
   };
+  attachTextMarks(memory, row.core_text_marks);
   return { memory, digests: /** @type {TextDigest[] | null} */ (row.core_digests), ...physicalSource(row) };
 }
 
+/** @param {boolean} textMarks */
+export function visibilityColumns(textMarks) {
+  return textMarks ? MEMORY_COLUMNS + ", core_text_marks" : MEMORY_COLUMNS;
+}
+
 /** @param {Query} query @param {string} owner @param {string | null} namespace @param {string} id */
-export async function selectMemory(query, owner, namespace, id) {
-  const { rows: [row] } = await query(`SELECT ${MEMORY_COLUMNS} FROM memories
+export function selectMemory(query, owner, namespace, id) {
+  return selectVisibilityMemory(query, owner, namespace, id, false);
+}
+
+/** @param {Query} query @param {string} owner @param {string | null} namespace @param {string} id @param {boolean} textMarks */
+export async function selectVisibilityMemory(query, owner, namespace, id, textMarks) {
+  const { rows: [row] } = await query(`SELECT ${visibilityColumns(textMarks)} FROM memories
     WHERE user_id = $1 AND core_namespace IS NOT DISTINCT FROM $2 AND id = $3`, [owner, namespace, id]);
   return row ? readEntry(row, owner) : null;
 }
@@ -165,11 +179,13 @@ function selectForgottenReceipts(columns, address, clients) {
     WHERE forgotten.forgotten_at IS NOT NULL AND ${address} AND ${client}`).join("\n  UNION ALL\n  ");
 }
 
-/** @param {string} receipt SQL alias or table name of the receipt or Raw row. */
-export function forgottenReceiptAtAddress(receipt) {
+/** @param {string} receipt SQL alias or table name of the receipt or Raw row.
+ * @param {string} [resolved] SQL text array of additional proven conversation clients. */
+export function forgottenReceiptAtAddress(receipt, resolved) {
   return selectForgottenReceipts("1", `forgotten.user_id = ${receipt}.user_id
     AND forgotten.session_id = ${receipt}.session_id AND forgotten.message_id = ${receipt}.message_id`,
-  sourceAddressClientPredicates("forgotten.client", `${receipt}.client`, `${receipt}.session_id`));
+  [...sourceAddressClientPredicates("forgotten.client", `${receipt}.client`, `${receipt}.session_id`),
+    ...(resolved ? [`forgotten.client IN (SELECT unnest(${resolved}))`] : [])]);
 }
 
 // Callers collect message IDs in a set across the client branches.
@@ -213,11 +229,13 @@ export function deniedMemorySourcesSql(ids) {
 
 /** @param {string} ids SQL expression returning the selected memory IDs as text[].
  * @param {string} [limit] SQL expression limiting the returned receipts.
+ * @param {boolean} [seek] Continue after the previous receipt key.
  * @param {boolean} [delivery] Exclude addresses withdrawn by a forgotten sharer. */
-export function memoryReceiptsSql(ids, limit = "NULL", delivery = false) {
+export function memoryReceiptsSql(ids, limit = "NULL", delivery = false, seek = false) {
   return `SELECT memory_id, client, session_id, message_id, role,
       COALESCE(core_occurred_at_ms, EXTRACT(EPOCH FROM occurred_at) * 1000)::text AS occurred_ms
     ${activeReceiptsSql(ids)}
+    ${seek ? 'AND (memory_id COLLATE "C", client COLLATE "C", session_id COLLATE "C", message_id COLLATE "C") > ($4,$5,$6,$7)' : ""}
     ${delivery ? `AND NOT EXISTS (
       ${forgottenReceiptAtAddress("core_memory_receipts")}
     )` : ""}
@@ -238,6 +256,22 @@ export function decodeReceipts(rows) {
     });
   }
   return result;
+}
+
+/** @param {Query} query @param {string} owner @param {readonly string[]} ids */
+export async function* receiptPages(query, owner, ids) {
+  if (!ids.length) return;
+  const size = 512;
+  /** @type {string[]} */
+  let after = [];
+  while (true) {
+    const { rows } = await query(memoryReceiptsSql("$2::text[]", "$3", false, after.length > 0),
+      [owner, ids, size, ...after]);
+    if (rows.length) yield decodeReceipts(rows);
+    if (rows.length < size) return;
+    const last = rows.at(-1);
+    after = [last.memory_id, last.client, last.session_id, last.message_id];
+  }
 }
 
 /** @param {Query} query @param {string} owner @param {readonly string[]} ids @param {number} [limit] @param {boolean} [delivery]

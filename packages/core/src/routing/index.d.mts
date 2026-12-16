@@ -89,7 +89,10 @@ export declare function documentCardEmbeddingText(card: { title: string | null; 
 type CardText = { title: string | null; body: string; sentences: readonly { start: number; end: number }[] };
 export declare function cardPassageTexts(card: CardText): string[];
 export declare function documentCardEmbeddingPayload(card: CardText): [string, string, ...string[]];
-export { createTextWithholding, createUnkeyedTextWithholding } from "../privacy/withholds.mjs";
+export { readTimeMaskedPassageWithholding } from "../privacy/legacy-passages.mjs";
+export { hasMaskEvidence } from "../privacy/mask-evidence.mjs";
+export { createTextWithholding, createUnkeyedTextWithholding, readTimeMaskedTextWithholding } from "../privacy/withholds.mjs";
+export type { MaskedReadOutcome } from "../privacy/withholds.mjs";
 
 export interface DocumentCardFindItem {
   type: "card";
@@ -169,3 +172,6 @@ export declare function documentCardMemoryLinks(
   memories: ReadonlyArray<{ id: string; revision: Revision; receipts: readonly Receipt[] }>,
 ): { id: string; revision: Revision }[];
 export { collectCardEmbeddingBacklog, usableCardEmbedding, validateCardEmbeddingTarget } from "./card-embedding.mjs";
+
+export declare function explicitSaveAlias(source: Pick<DocumentCardSourceMessage, "client" | "sessionId">):
+  "mcp" | "non-mcp" | undefined;

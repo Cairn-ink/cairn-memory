@@ -45,7 +45,7 @@ export async function hydrateMemoryRows(hydrate, tx, scope, refs, intent) {
   /** @type {Map<string, MemoryRow>} */
   const rows = new Map();
   if (refs.length) {
-    for (const { ref, memory } of await hydrate.hydrate(tx, scope, refs, intent)) {
+    for (const { ref, memory } of await hydrate.hydrate(tx, scope, refs, intent, { receipts: false })) {
       if (ref.type === "memory" && scope.namespaces.includes(ref.namespace) && memory?.id === ref.id &&
           memory.scope.owner === scope.owner && memory.scope.namespace === ref.namespace) {
         rows.set(canonicalKey(ref), memory);

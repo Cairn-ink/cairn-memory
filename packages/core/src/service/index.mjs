@@ -48,6 +48,7 @@ function freezeConfig(input) {
     lexicalWeight: FUSION_PRESETS.hosted.lexicalWeight,
     vectorWeight: FUSION_PRESETS.hosted.vectorWeight,
     rowShingles: true,
+    readReceipts: true,
   };
   validateObject(input, [
     ...Object.keys(config), "leaseMs", "deadlines", "documentCards", "quantityLedger", "rawCapture", "explicitWindowFence",
@@ -57,6 +58,7 @@ function freezeConfig(input) {
     lexicalWeight = config.lexicalWeight,
     vectorWeight = config.vectorWeight,
     rowShingles = config.rowShingles,
+    readReceipts = config.readReceipts,
     leaseMs,
     deadlines,
     documentCards,
@@ -68,6 +70,7 @@ function freezeConfig(input) {
     if (!Number.isFinite(weight) || weight < 0) throw new CoreError("invalid_input");
   }
   if (nearDuplicateDistance > 2 || typeof rowShingles !== "boolean") throw new CoreError("invalid_input");
+  if (typeof readReceipts !== "boolean") throw new CoreError("invalid_input");
   if (leaseMs !== undefined) positiveInteger(leaseMs);
   if (deadlines !== undefined) {
     validateObject(deadlines, ["extract", "qualify", "reconcile", "classify", "rationale"]);
@@ -114,7 +117,7 @@ function freezeConfig(input) {
     windowFence = Object.freeze({ enabled });
   }
   return Object.freeze({
-    nearDuplicateDistance, lexicalWeight, vectorWeight, rowShingles, leaseMs,
+    nearDuplicateDistance, lexicalWeight, vectorWeight, rowShingles, readReceipts, leaseMs,
     deadlines: Object.freeze(stages),
     documentCards: cards, quantityLedger: freezeQuantityLedger(quantityLedger), rawCapture: raw,
     explicitWindowFence: windowFence,
@@ -198,9 +201,10 @@ function freezeDeps(input) {
  * @param {Pick<import("./index.d.mts").MemoryServiceDeps, "contextReadCounter" | "contextReadFormat" | "contextReadLinkedCards" | "contextReadOrder" | "embedQuery"> &
  *   Partial<Pick<import("./index.d.mts").MemoryServiceDeps, "gate">>} host
  * @param {import("./index.d.mts").MemoryServiceConfig["quantityLedger"]} [quantityLedger]
+ * @param {boolean} [amendments]
  * @returns {Required<Pick<import("../ports/index.d.ts").MemoryService, "findCandidates" | "fetchEvidence" | "readContext" | "inspect">>}
  */
-function readContractMethods(storage, clock, host, quantityLedger) {
+function readContractMethods(storage, clock, host, quantityLedger, amendments) {
   const sessionLinkedCards = host.contextReadLinkedCards === "session" && typeof storage.uow.runContextRead !== "function";
   const { findCandidates, findForAssembly, startAssemblyEmbedding } =
     findCandidatesMethod({ storage, clock, embedQuery: host.embedQuery, gate: host.gate });
@@ -208,7 +212,7 @@ function readContractMethods(storage, clock, host, quantityLedger) {
     findCandidates,
     fetchEvidence: fetchEvidenceMethod(storage, clock, sessionLinkedCards),
     readContext: readContextMethod({ storage, clock, find: findForAssembly, startEmbedding: startAssemblyEmbedding,
-      fetch: fetchForAssembly(storage), sessionLinkedCards, compactOrder: host.contextReadOrder,
+      fetch: fetchForAssembly(storage, amendments), sessionLinkedCards, compactOrder: host.contextReadOrder,
       counter: host.contextReadCounter, format: host.contextReadFormat,
       calendarReading: quantityLedger?.enabled === true && quantityLedger.calendarReading === true }),
     inspect: inspectMethod(storage, clock),
@@ -233,7 +237,8 @@ export function createMemoryService(input) {
         requireMethods(storage.fence, "assertVisible");
         requireMethods(clock, "nowMs", "monotonicMs");
         return readContractMethods(storage, clock, { contextReadCounter: input.contextReadCounter, contextReadFormat: input.contextReadFormat },
-          freezeQuantityLedger("config" in input ? input.config?.quantityLedger : undefined));
+          freezeQuantityLedger("config" in input ? input.config?.quantityLedger : undefined),
+          "config" in input ? input.config?.documentCards?.amendments : undefined);
       }
       return { inspect: inspectMethod(storage, clock) };
     }
@@ -246,11 +251,11 @@ export function createMemoryService(input) {
       ...writeMethods(deps),
       ...relationJudgeMethods(deps),
       ...captureMethods(deps),
-      ...readContractMethods(deps.storage, deps.clock, deps, deps.config.quantityLedger),
+      ...readContractMethods(deps.storage, deps.clock, deps, deps.config.quantityLedger, deps.config.documentCards?.amendments),
       forget: forgetMethod(deps),
       recall: recallMethod(deps),
       find: findMethod(deps),
-      read: readMethod(deps.storage),
+      read: readMethod(deps.storage, { readReceipts: deps.config.readReceipts }),
       readCard: readCardMethod(deps.storage),
       listRawMessages: listRawMessagesMethod(deps.storage),
       ...rawCorrectionReads(deps.storage),

@@ -26,6 +26,8 @@ export interface MemoryServiceConfig {
   /** Relative stage deadlines in milliseconds. */
   readonly deadlines?: Readonly<Partial<Record<ModelStage, number>>>;
   readonly rowShingles?: boolean;
+  /** Hosts that never show receipts can set this to false to omit receipts and source dates from read. Defaults to true. */
+  readonly readReceipts?: boolean;
   /** Opt in to capture-time cards and, separately, post-commit amendments. Requires documentCards storage. */
   readonly documentCards?: { readonly enabled: boolean; readonly amendments?: boolean };
   /** Opt in to quantity extraction and persistence. Requires quantityLedger storage and a model. */

@@ -522,6 +522,7 @@ export interface ReadContextResult<Item extends ContextAssemblyItem | ContextCom
 export type ContextReadErrorCode = ErrorCode;
 export interface ContextReadError extends Error {
   code: ContextReadErrorCode;
+  /** Can be true for `index_unavailable` while a published memory index is being replaced, overriding the code's false default. */
   retryable: boolean;
   /** Candidate diagnostics for a refused find or context read. */
   diagnostics?: ContextCandidateDiagnostics;
@@ -529,6 +530,11 @@ export interface ContextReadError extends Error {
 
 /** Host-injected, synchronous tokenizer for the exact formatted Context Read block. */
 export interface ContextReadTokenCounter {
+  /** With true, count always returns the same non-negative integer for identical text, and both
+   * count and the optional compactBlockParts are pure and never fail. compactBlockParts must then be
+   * exact for any text, not only formatted blocks. Skipping or repeating calls has no observable
+   * effect, so a read may reuse counts and stop counting early. */
+  repeatable?: true;
   count(text: string): number;
   /** Exact boundaries for the paired compact formatter. Counting the parts must sum to counting the block. */
   compactBlockParts?(text: string): Iterable<string>;
@@ -564,6 +570,8 @@ export interface ContextIndexObservation {
   /** Binding for the observed publications and their canonical and suppression fences. */
   indexState: string;
   ready: boolean;
+  /** @internal The current fence has an unpublished replacement for a previously published memory index. */
+  memoryReplacementInProgress?: boolean;
   /** Lexical can run, with counts and hits omitted for the rebuilding document card projection. */
   cardPending?: true;
   /** Null means unknown, not zero. */
@@ -716,6 +724,9 @@ export interface ReceiptRoleStore {
   /** Distinct visible receipt roles for each current memory, keyed by its first input position.
    * A visible memory without visible receipts has an empty array. All other refs are omitted. */
   roles(tx: Tx, selection: RetrievalScope, refs: readonly ItemRef[]): Promise<ReadonlyMap<number, readonly Role[]>>;
+  /** The same visible roles and positions as roles(), plus the latest finite source time, if any. */
+  statements(tx: Tx, selection: RetrievalScope, refs: readonly ItemRef[]):
+    Promise<ReadonlyMap<number, { roles: readonly Role[]; latestAtMs: number | null }>>;
 }
 
 export interface ReadContractStorage<Card extends StoredDocumentCardRecord = StoredDocumentCardRecord> extends StorageAdapter<Card> {

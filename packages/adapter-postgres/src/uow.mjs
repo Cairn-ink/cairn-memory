@@ -5,7 +5,8 @@ import { toPostgresError } from "./errors.mjs";
 import { isReadStatement } from "./read-only.mjs";
 import { LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT, LOCK_TIMEOUT, READ_BEGIN, READ_START_BATCH, WRITE_START_BATCH } from "./statement-batches.mjs";
 
-/** @import { OwnerId, Tx, UnitOfWork, UnitOfWorkOptions } from "../../core/src/index.mjs" */
+/** @import { OwnerId, Tx } from "../../core/src/index.mjs" */
+/** @import { PostgresRunOptions, PostgresUnitOfWork } from "./index.mjs" */
 /** @import { Connection, ConnectionSource } from "./driver.mjs" */
 /** @import { PreparedVisibilityFacts, VisibilityFactsCache } from "./memory-visibility.mjs" */
 /** @import { RawFingerprintMemo } from "./raw-text-fingerprints.mjs" */
@@ -198,7 +199,7 @@ async function releaseConnection(connection, reusable) {
  * DISCARD ALL leaves the pseudorandom state set by setseed intact. Owner data
  * and transaction correctness are independent of that state.
  * @param {ConnectionSource} source
- * @returns {UnitOfWork}
+ * @returns {PostgresUnitOfWork}
  */
 export function createPostgresUnitOfWork(source) {
   return {
@@ -224,12 +225,16 @@ export function createPostgresUnitOfWork(source) {
    * The core contract forbids nested runs for the same owner.
    * @template T
    * @param {OwnerId} owner
-   * @param {UnitOfWorkOptions} options
+   * @param {PostgresRunOptions} options
    * @param {(tx: Tx) => Promise<T>} fn
    * @param {typeof toPostgresError} [mapError]
    */
-  async function run(owner, { pauseLock, readOnly = false }, fn, mapError) {
+  async function run(owner, { pauseLock, readOnly = false, lockTimeoutMs }, fn, mapError) {
     assertOutsideHostWriteHook();
+    if (lockTimeoutMs !== undefined &&
+        (!Number.isInteger(lockTimeoutMs) || lockTimeoutMs < 1 || lockTimeoutMs > 5000)) {
+      throw new CoreError("invalid_input");
+    }
     const callbackFailure = { caught: false, error: /** @type {unknown} */ (undefined) };
     try {
       const connection = await source.connect();
@@ -259,6 +264,9 @@ export function createPostgresUnitOfWork(source) {
             await connection.query(readOnly ? READ_BEGIN : "BEGIN");
             await connection.query(LOCAL_LOCK_TIMEOUT);
             await connection.query(LOCAL_STATEMENT_TIMEOUT);
+          }
+          if (lockTimeoutMs !== undefined) {
+            await connection.query(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`);
           }
           if (!readOnly) {
             if (pauseLock) await connection.query(PAUSE_LOCK, [owner]);

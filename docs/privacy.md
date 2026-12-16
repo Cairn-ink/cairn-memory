@@ -1,7 +1,8 @@
 # Privacy and threat model
 
-This page describes the hosted plugin path and explicitly marked proposed local
-changes below. Current local storage and deletion boundaries are documented in
+This page describes the hosted plugin path, Local mode after confirming the
+installer 0.7.3 upgrade, and explicitly marked proposed local changes. Current
+local storage and deletion boundaries are documented in
 [Local store](local-store.md); local model/MCP data exposure is documented in
 [Protocol](protocol.md). Core has no network client or telemetry, but a configured
 injected model adapter can send source text to its provider. Local storage alone
@@ -98,6 +99,60 @@ only at HTTP dispatch. No control lock wraps another control lock or network
 wait. Tests cover new/old replies reaching Claude context, ASCII omission,
 fixed-UUID lock contention, fallback/error/pause/deadline behavior, and unchanged
 startup behavior using synthetic data only.
+
+### Local mode after confirming the 0.7.3 upgrade
+
+Memory embeddings require a key and consent recorded by running `setup --local`
+with `OPENAI_API_KEY`. With that consent and the key, Cairn sends memory text to
+OpenAI for embeddings when you save a memory or change its text. `recall_memory`
+sends only the query for embeddings. Without a key, Cairn sends no data to OpenAI.
+
+Card embeddings are off until you agree separately. Cairn builds cards on your
+computer, each from the text of one selected saved message. Cairn sends its
+title, if it has one, and up to the first 4,000 UTF-16 units of its body to
+OpenAI for embeddings. The total is capped at 8,176 bytes of UTF-8 text. Cairn
+masks likely secrets in card text and search queries. Masking is best-effort.
+Background work can also send text from eligible cards made from messages saved
+before you agreed.
+
+After you agree, `find_memory_candidates` and `read_memory_context` send the
+query to OpenAI for embeddings only if the search can use stored memory or card
+vectors. They send it at most once per search, with at most one more request per
+further page of `find_memory_candidates` results.
+
+With a key, interactive `setup --local` asks you to agree and asks again on
+later runs until you do. Press Enter to leave card embeddings off. In scripts,
+use `--agree-card-embeddings` to opt in. Non-interactive setup leaves them off
+until you explicitly agree. `setup --local` does not accept `--yes`. To stop
+future requests after agreeing, remove `OPENAI_API_KEY` from your tools'
+environment and restart them. Removing the key leaves the recorded consent in
+place, and if you add the key back later, requests start again without asking.
+
+Use `npx @cairn-ink/memory setup --local --withdraw-card-embeddings` before or
+after you confirm the upgrade to delete the recorded consent. When you delete
+consent for a confirmed upgrade, Cairn reports “Card-embedding consent deleted.
+Cairn no longer sends text from this store to OpenAI. A request Cairn had
+already started sending when you ran this command may still finish.” While
+`OPENAI_API_KEY` is set, the next `setup --local` asks again, and even pressing
+Enter records consent for memory text. To stop completely, also remove
+`OPENAI_API_KEY` from your tools' environment and restart them.
+
+Before you confirm, `npx @cairn-ink/memory local-cutover --abort` returns to the
+previous engine and removes the upgrade, including the recorded consent. The
+previous engine does not use that consent: if it can see `OPENAI_API_KEY`, it
+sends memories and search text to OpenAI, so remove the key as well to stop
+these requests.
+
+When you delete consent while confirmation is pending, Cairn reports
+
+> Card-embedding consent deleted. After you confirm the upgrade, Cairn will not
+> send text from this store to OpenAI.
+>
+> Until then, your tools still use the previous engine, which ignores this
+> setting: while your tools can see OPENAI_API_KEY, it sends memories and search
+> text to OpenAI. The same applies if you run local-cutover --abort. To stop
+> these requests, remove OPENAI_API_KEY from your tools' environment and restart
+> them.
 
 ## Local state
 
