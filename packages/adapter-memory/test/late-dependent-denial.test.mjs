@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import test from "node:test";
-import { allDigests } from "../../core/src/index.mjs";
+import { allDigests, coreDigest, factIncarnationBody } from "../../core/src/index.mjs";
 import { createMemoryService } from "../../core/src/service/index.mjs";
 
 export const cases = [
@@ -19,7 +19,7 @@ const author = { kind: "mcp", client: null, sessionId: null };
 const session = { client: "capture", sessionId: "session-a" };
 const event = { ...session, eventId: "first" };
 const second = { ...session, eventId: "second" };
-const address = id => ({ ...session, messageId: id });
+const address = (id, source = session) => ({ ...source, messageId: id });
 const message = (content, occurredAtMs = now, id = "turn-a") => ({ id, content, role: "user", occurredAtMs });
 const receipt = ({ id, role, occurredAtMs }) => ({ ...address(id), role, occurredAtMs });
 
@@ -50,10 +50,10 @@ async function checkParaphrase() {
   assert.equal(vector(paraphrase).reduce((dot, x, i) => dot + x * original[i], 0), 0);
 }
 
-function services(storage, extract, spy = () => {}, document = false) {
+function services(storage, extract, spy = () => {}, document = false, gate = { assertOpen() {} }) {
   const deps = {
     storage, clock, config: document ? { documentCards: { enabled: true } } : {},
-    documentCardSessionKey: ({ client, sessionId }) => sha(JSON.stringify([client, sessionId])), gate: { assertOpen() {} }, tokens: { countTokens: () => 1 },
+    documentCardSessionKey: ({ client, sessionId }) => sha(JSON.stringify([client, sessionId])), gate, tokens: { countTokens: () => 1 },
     model: {
       model, contextWindow: 32768, countTokens: () => 1,
       async call(stage, request) {
@@ -120,7 +120,7 @@ async function attach({ scope, storage, read, write }, w, visible) {
     const put = await write(tx => documentCards.put(tx, scope, {
       id: direct ? w.direct : w.linked, scope, origin: direct ? "router" : "manual",
       title: w.title, body, contentHash: sha(body), date: null, sentences: [], stale: [],
-      sourceMessage: direct ? address(w.messageId) : null, sourceMemories: direct ? [] : [{ id, revision }],
+      sourceMessage: direct ? address(w.messageId, w.session) : null, sourceMemories: direct ? [] : [{ id, revision }],
     }));
     assert.equal(put.status, "inserted");
   }
@@ -131,7 +131,7 @@ async function observe(context, phase, witnesses, visible, failures) {
   const forbidden = context.forget ? [forgottenId, "automobile"] : [];
   for (const turn of rawTurns) if (turn.hidden) forbidden.push(turn.messageId, turn.content);
   if (!visible) forbidden.push(...witnesses.flatMap(w => [
-    w.memory?.id, w.topicId, w.linked, w.direct, w.marker, w.title, w.linkedBody, w.directBody,
+    w.memory?.id, w.messageId, w.topicId, w.linked, w.direct, w.marker, w.title, w.linkedBody, w.directBody,
   ]).filter(Boolean));
   const matches = (item, w) => item.id === w.memory?.id && item.text === w.text;
 
@@ -222,7 +222,7 @@ async function observe(context, phase, witnesses, visible, failures) {
             assert.ok(matches(result.item, w), "wrong memory");
             if (api === semantic) assert.deepEqual(result.receipts, []);
             else assert.ok(result.receipts.some(r => r.client === session.client &&
-              r.sessionId === session.sessionId && r.messageId === w.messageId), "missing source receipt");
+              r.sessionId === (w.session ?? session).sessionId && r.messageId === w.messageId), "missing source receipt");
           }
         });
     }
@@ -234,15 +234,15 @@ async function observe(context, phase, witnesses, visible, failures) {
         assert.equal(card.body, w[kind + "Body"]);
         assert.equal(card.title, w.title);
         if (kind === "linked") assert.ok(card.sourceMemories.some(ref => ref.id === w.memory.id));
-        else assert.deepEqual(card.sourceMessage, address(w.messageId));
+        else assert.deepEqual(card.sourceMessage, address(w.messageId, w.session));
       });
     }
   }
 }
 
-async function portCapture({ scope, storage, write }, input, text) {
+async function portCapture({ scope, storage, write }, input, text, source = session) {
   const { capture, raw } = storage;
-  const key = { ...event, eventId: input.id, scope, payloadDigest: sha(serialize(input)) };
+  const key = { ...event, ...source, eventId: input.id, scope, payloadDigest: sha(serialize(input)) };
   const messages = [input];
   await write(async tx => {
     assert.equal((await capture.admit(tx, key, messages)).status, "admitted");
@@ -251,11 +251,16 @@ async function portCapture({ scope, storage, write }, input, text) {
   const claim = () => write(tx => capture.claim(tx, key, messages, { leaseMs: 60_000 }));
   const lease = await claim();
   assert.equal(lease.status, "claimed");
+  const signer = await storage.keys.userKey(scope.owner);
+  const digests = await allDigests(text, signer);
+  for (const { keyId, label, alg, mac } of await storage.keys.retainedDigesters?.(scope.owner) ?? []) {
+    digests.push({ ...digests[0], keyId, label, alg, value: await mac(text.toLowerCase()) });
+  }
   const result = await write(async tx => {
     await capture.assertEligible(tx, key, [0]);
     return capture.finish(tx, lease.token, [{
       content: text, kind: "fact", confidence: 0.9, textHash: "sha256:" + sha(text),
-      embedding: { model, vector: vector(text) }, receipts: [receipt(input)],
+      ...(signer && { digests }), embedding: { model, vector: vector(text) }, receipts: [{ ...receipt(input), ...source }],
     }]);
   });
   return { result, async replay() { assert.equal((await claim()).status, "rawReplay"); } };
@@ -352,7 +357,7 @@ async function scenario(open, name, forget, safeSource = false) {
   if (modelCase) {
     for (const document of name === "port" || name === "ledgerCopy" ? [false, true] : [true]) {
       const id = document ? "document-probe" : "worker-probe";
-      const selector = { ...event, sessionId: id, eventId: id };
+      const selector = { ...event, eventId: id };
       const input = { ...target, id };
       const api = services(storage, () => [], spy, document).service;
       if (name === "port") {
@@ -375,6 +380,8 @@ async function scenario(open, name, forget, safeSource = false) {
     }
   }
 
+  let prior;
+  if (name === "port") prior = await populated(context, visible, failures);
   let replay;
   if (name.startsWith("import") || name === "exact") {
     // An early blank cannot itself supply a receipt. Exercise the same policy on
@@ -487,6 +494,8 @@ async function scenario(open, name, forget, safeSource = false) {
     await attach(context, cards, visible);
     witnesses.push(cards);
   }
+  if (!["port", "conflict", "ledgerCopy"].includes(name) && !safeSource) prior = await populated(context, visible, failures);
+  if (prior) witnesses.push(prior);
   await observeAll("afterRun");
   if (replay) {
     await replay();
@@ -494,7 +503,9 @@ async function scenario(open, name, forget, safeSource = false) {
   }
   if (recording) checkModel("worker", target);
   recording = false;
-  for (const probe of probes) await probe();
+  // A SQLite archive in this session invalidates independent ledger-only card proofs.
+  const ledgerProbes = storage.name === "sqlite" && ["port", "ledgerCopy"].includes(name);
+  if (!ledgerProbes) for (const probe of probes) await probe();
   if (name === "mixed") {
     // A retry of an older safe copy must obey a later address denial, even
     // though its own text would still pass every content filter.
@@ -519,6 +530,19 @@ async function scenario(open, name, forget, safeSource = false) {
   }
   await fact(f2);
   await observeAll("afterF2");
+  if (ledgerProbes) for (const probe of probes) await probe();
+  if (name === "conflict" && storage.name === "sqlite") {
+    recording = true;
+    candidates = [f1];
+    const losing = await run(second);
+    if (forget) assert.deepEqual(losing.memories, []);
+    else assert.ok(losing.memories.some(row => row.id === forgottenId));
+    checkModel("losingCopy", target);
+    assert.equal(await storedContent(address(target.id)), safe);
+    // SQLite separately withholds the direct router card after a physical conflict.
+    assert.equal(await read(tx => storage.documentCards.get(tx, scope, witnesses[0].direct)), null);
+    assert.equal((await service.read(scope, { type: "memory", id: witnesses[0].memory.id })).status, "found");
+  }
   return failures;
 }
 
@@ -532,6 +556,165 @@ export async function checkCase(t, name, open) {
   }
   const failures = await scenario(open, name, true);
   if (failures.length) assert.fail(failures.join("\n"));
+}
+
+function access(storage, owner) {
+  const scope = { owner, namespace: null };
+  const write = fn => storage.uow.run(owner, { pauseLock: true }, fn);
+  const read = fn => storage.uow.run(owner, { readOnly: true }, fn);
+  return { storage, scope, write, read };
+}
+
+async function forgetOne(storage, scope) {
+  const { service } = services(storage, () => []);
+  const saved = await service.save(scope, f1, author, "fact");
+  assert.equal(saved.status, "saved");
+  assert.equal((await service.forget(scope, saved.item.id, author)).status, "forgotten");
+}
+
+// Give every denial scenario a populated, independently observable receipt, even
+// when the primary event is blanked or the model has no eligible input.
+export async function populated(context, visible, failures, content = passage, id = "bound-source", beforeAdmission = async () => {}) {
+  const { storage, scope, write, read } = context;
+  const input = message(id === "turn-a" ? safe : "The sundial stands beside the wall.", now, id);
+  const source = id === "turn-a" ? session : { ...session, sessionId: "populated" };
+  const { result } = await portCapture(context, input, paraphrase, source);
+  const draft = witness(scope.owner + "-prior", paraphrase, id, result.memories[0]);
+  draft.session = source;
+  await attach(context, draft, true);
+  await observe(context, "populated", [draft], true, failures);
+  const key = { scope, ...event, ...source, eventId: "late-" + id, payloadDigest: sha(content) };
+  const copy = { ...input, content };
+  await beforeAdmission();
+  await write(async tx => {
+    assert.equal((await storage.capture.admit(tx, key, [copy])).status, "admitted");
+  });
+  const veto = await read(tx => storage.capture.deniedModelPositions(tx, key, [input, copy]));
+  assert.deepEqual(veto, visible ? [] : [0, 1]);
+  await observe(context, "lateBeforeClaim", [draft], visible, failures);
+  return draft;
+}
+
+export async function retainedOutputs(storage, owner, install) {
+  const context = access(storage, owner);
+  const { scope, read, write } = context;
+  const calls = [];
+  const { service, semantic } = services(storage, () => [], (stage, payload) => calls.push([stage, serialize(payload)]), true);
+  if (storage.name === "memory") await install(context, f1);
+  const sibling = (await service.save(scope, "Dahlia seedlings grow beside the sundial.", author, "fact")).item;
+  const failures = [];
+  const full = { ...context, sibling, service, semantic, rawTurns: [], forget: false };
+  const draft = await populated(full, false, failures, passage, "turn-a", async () => {
+    if (storage.name !== "memory") await install(context, f1);
+    // Fresh addresses distinguish a copy veto from an earlier address denial.
+    const hit = message(safe + " " + f1, now, "fresh");
+    const control = message(safe, now, "fresh-control");
+    const key = { scope, ...event, payloadDigest: sha(hit.content) };
+    assert.deepEqual(await read(tx => storage.capture.deniedModelPositions(tx, key, [hit, control])), [0]);
+  });
+  const line = message(safe.slice(0, -1) + "\n" + f1 + "\nOther notes", now, "line");
+  const clean = message(safe, now, "control");
+  const key = { scope, ...second, payloadDigest: sha(line.content) };
+  await write(tx => storage.capture.admit(tx, key, [line, clean]));
+  assert.deepEqual(await read(tx => storage.capture.deniedModelPositions(tx, key, [line, clean])), [0]);
+  calls.length = 0;
+  assert.equal((await service.runCapture(scope, { ...session, eventId: "late-turn-a" }, { document: true })).status, "done");
+  assert.deepEqual(calls, []);
+  await observe(full, "retainedAfterRun", [draft], false, failures);
+  assert.deepEqual(failures, []);
+}
+
+export async function cardChecks(storage) {
+  const { scope, write, read } = access(storage, "amendments");
+  await forgetOne(storage, scope);
+  const { capture, documentCards: cards, fence, documentCardCandidates } = storage;
+  if (storage.name === "memory") assert.ok(documentCardCandidates);
+  const key = { scope, ...event, payloadDigest: sha(safe) };
+  const source = address("turn-a");
+  const card = { id: "parent", scope, origin: "manual", title: "Notes", body: "Garden notes.",
+    contentHash: sha("Garden notes."), date: null, sourceMessage: null, sourceMemories: [], sentences: [], stale: [] };
+  const bound = { ...card, id: "bound", body: safe, contentHash: sha(safe),
+    sentences: [{ start: 0, end: safe.length, source }] };
+  const amendment = { amendmentId: "amend", date: "2025-01-02", sourceMessage: source, sentence: paraphrase, quote: safe };
+  await write(async tx => {
+    assert.equal((await capture.admit(tx, key, [message(safe)])).status, "admitted");
+    for (const c of [card, bound]) assert.equal((await cards.put(tx, scope, c)).status, "inserted");
+    assert.equal((await cards.amend(tx, scope, card.id, amendment)).status, "inserted");
+  });
+  const selection = { owner: scope.owner, namespaces: [null] };
+  const refs = [{ type: "card", namespace: null, id: bound.id }];
+  for (const denied of [false, true]) {
+    if (denied) await write(tx => capture.admit(tx, { ...key, ...second, payloadDigest: sha(passage) }, [message(passage)]));
+    assert.deepEqual(await read(tx => capture.deniedModelPositions(tx, key, [message(safe)])), denied ? [0] : []);
+    const list = await read(tx => cards.list(tx, scope));
+    for (const item of [await read(tx => cards.get(tx, scope, card.id)), list.find(row => row.id === card.id)]) {
+      assert.equal(item.amendments.length, denied ? 0 : 1);
+      for (const marker of [paraphrase, safe, source.messageId, source.sessionId]) {
+        assert.equal(serialize(item).includes(marker), !denied);
+      }
+    }
+    assert.equal(!!await read(tx => cards.get(tx, scope, bound.id)), !denied);
+    assert.equal(list.some(row => row.id === bound.id), !denied);
+    // SQLite requires archived source evidence at its fence even before denial.
+    const expected = denied || storage.name === "sqlite" ? [] : refs;
+    assert.deepEqual(await read(tx => fence.assertVisible(tx, selection, refs)), expected);
+    if (documentCardCandidates) {
+      const found = await read(tx => documentCardCandidates.lexical(tx, selection, "notebook", 10));
+      assert.deepEqual(found.rows.map(row => row.ref.id), denied ? [] : [bound.id]);
+    }
+  }
+}
+
+export async function limits(storage, owner = "limits") {
+  const { scope, write, read } = access(storage, owner);
+  await forgetOne(storage, scope);
+  const key = { scope, ...event, payloadDigest: sha("limits") };
+  const batch = [19_999, 20_000, 20_001].map(n => "x".repeat(n))
+    .concat([4999, 5000, 5001].map(n => "㍿".repeat(n).normalize("NFKC")),
+      [1999, 2000, 2001].map(n => "Go. ".repeat(n)), safe)
+    .map((text, i) => message(text, Number.MAX_SAFE_INTEGER, "limit-" + i));
+  const { capture } = storage;
+  assert.equal((await write(tx => capture.admit(tx, key, batch))).status, "admitted");
+  for (const copies of [batch.map(m => ({ ...m, content: safe })), batch]) {
+    assert.deepEqual(await read(tx => capture.deniedModelPositions(tx, key, copies)), [2, 5, 8]);
+  }
+}
+
+export async function refreshChecks(open) {
+  for (const phase of ["pre-send", "dispatch", "document"]) {
+    const storage = await open();
+    const { scope, write } = access(storage, "race-" + phase);
+    await forgetOne(storage, scope);
+    const calls = [];
+    let committed = false;
+    let refreshed = false;
+    let sent = false;
+    const capture = { ...storage.capture, async deniedModelPositions(...args) {
+      const veto = await storage.capture.deniedModelPositions(...args);
+      if (committed && veto.length) refreshed = true;
+      return veto;
+    } };
+    const sibling = message("Dahlia seedlings grow beside the sundial.", now, "turn-b");
+    const gate = { async assertOpen(_owner, point) {
+      if (point === "dispatch" && committed && phase === "document") assert.ok(refreshed, "document refresh before dispatch");
+      if (point === "dispatch" && phase === "pre-send") assert.ok(refreshed, "refresh before dispatch gate");
+      if (committed || point !== (phase === "document" ? "pre-send" : phase) || (phase === "document" && !sent)) return;
+      const key = { ...second, scope, payloadDigest: sha(passage) };
+      await write(tx => storage.capture.admit(tx, key, [message(passage)]));
+      committed = true;
+    } };
+    const { service } = services({ ...storage, capture }, () => [], (stage, request) => {
+      if (stage === "extract") sent = true;
+      if (committed) calls.push([stage, serialize(request).toLowerCase()]);
+    }, true, gate);
+    assert.equal((await service.enqueueCapture(scope, { ...event, messages: [message(safe), sibling] })).status, "accepted");
+    const done = await service.runCapture(scope, event, { document: true });
+    assert.equal(done.status, "done", phase + " " + done.code);
+    assert.ok(committed && refreshed, phase);
+    assert.ok(calls.some(([stage, text]) => stage === (phase === "document" ? "embed" : "extract") &&
+      text.includes("dahlia")), phase + " missing sibling " + serialize(calls));
+    for (const [, text] of calls) assert.doesNotMatch(text, /greenhouse|automobile|turn-a/);
+  }
 }
 
 // The other packages import just the shared cases. Their CI jobs need no
@@ -554,4 +737,79 @@ if (!new URL(import.meta.url).searchParams.has("shared")) {
       }));
     });
   }
+  const local = (extra = {}) => createMemoryAdapter({ now: clock.nowMs, capabilities: {
+    rawArchive: true, documentCards: true, semanticRetrieval: true, inspect: true, placement: true, ...extra,
+  } });
+  test("memory preparation checks changed facts, copies and rotation", async t => {
+    const sign = t.mock.method(globalThis.crypto.subtle, "sign");
+    for (const change of ["fact", "copy", "ring"]) {
+      const storage = local({ fingerprintKey: true, shingleSuppression: true });
+      const { read, write, scope } = access(storage, change);
+      const signer = await storage.keys.userKey(scope.owner);
+      const install = async (text, actionId) => {
+        const fact = { ...scope, kind: "text", origin: "forget", actionId, mode: "exact",
+          text: { digests: [await coreDigest(text, signer)] } };
+        await write(tx => storage.suppressions.writeFact(tx, fact, sha(factIncarnationBody(fact))));
+      };
+      await install(f1, "first");
+      const key = { scope, ...event, payloadDigest: sha(safe) };
+      const { capture } = storage;
+      const prepared = await read(tx => capture.prepareSourceDenials(tx, key, [message(safe)]));
+      assert.ok(prepared);
+      if (change === "fact") await install(safe, "second");
+      if (change === "ring") await storage.harness.setFingerprintSecret("synthetic-rotation");
+      sign.mock.resetCalls();
+      const input = message(change === "copy" ? passage : safe);
+      assert.equal((await write(tx => capture.admit(tx, key, [input], prepared))).status, "admitted");
+      if (change === "ring") assert.ok(sign.mock.calls.some(({ arguments: args }) =>
+        new TextDecoder().decode(args[2]) === safe.toLowerCase()));
+      assert.deepEqual(await read(tx => capture.deniedModelPositions(tx, key, [message("A clean control.")])),
+        change === "ring" ? [] : [0]);
+    }
+  });
+  test("memory limits", () => limits(local()));
+  test("memory bound cards and amendments", () => cardChecks(local({ documentCardSearch: true })));
+  test("memory extraction and document refresh", () => refreshChecks(local));
+  test("memory rotated exact MAC on sentence and line boundaries", async () => {
+    const storage = local({ fingerprintKey: true, shingleSuppression: true });
+    await retainedOutputs(storage, "rotation", async ({ scope, write }, text) => {
+      const key = await storage.keys.userKey(scope.owner);
+      const fact = { ...scope, kind: "text", origin: "forget", actionId: "old", mode: "exact",
+        text: { digests: [await coreDigest(text, key)] } };
+      await write(tx => storage.suppressions.writeFact(tx, fact, sha(factIncarnationBody(fact))));
+      await storage.harness.setFingerprintSecret("synthetic-rotation");
+      assert.notEqual((await storage.keys.userKey(scope.owner)).id, key.id);
+    });
+  });
+  test("rawless forwarding wrapper cannot dispatch without a veto", async () => {
+    const storage = local({ rawArchive: false });
+    const { scope, read } = access(storage, "wrapper");
+    await forgetOne(storage, scope);
+    const calls = [];
+    const { deniedModelPositions, ...capture } = storage.capture;
+    const api = store => services(store, () => [], (...args) => calls.push(args), true).service;
+    const wrapped = api({ ...storage, capture });
+    assert.equal((await wrapped.enqueueCapture(scope, { ...event, messages: [message(passage)] })).status, "accepted");
+    const key = (await read(tx => capture.load(tx, { ...event, scope }))).key;
+    assert.deepEqual(await read(tx => deniedModelPositions(tx, key, [message(safe), message(passage)])), [0, 1]);
+    await assert.rejects(wrapped.runCapture(scope, event, { document: true }), { code: "capability_unavailable" });
+    assert.deepEqual(calls, []);
+    assert.equal((await read(tx => capture.status(tx, scope, event.eventId, event.client))).status, "pending");
+    assert.equal((await api(storage).runCapture(scope, event, { document: true })).status, "done");
+    assert.deepEqual(calls, []);
+  });
+}
+
+export async function deniedCatalog(storage) {
+  const context = access(storage, "catalog");
+  const { scope, read, write } = context;
+  await forgetOne(storage, scope);
+  const { result } = await portCapture(context, message(safe), note);
+  const draft = witness(scope.owner, note, "turn-a", result.memories[0]);
+  await attach(context, draft, true);
+  const load = () => read(tx => storage.placement.catalog(tx, scope, { cursor: null, limit: 10 }));
+  assert.equal((await load()).items[0].id, draft.topicId);
+  const key = { ...second, scope, payloadDigest: sha(passage) };
+  assert.equal((await write(tx => storage.capture.admit(tx, key, [message(passage)]))).status, "admitted");
+  return load;
 }
