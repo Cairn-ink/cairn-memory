@@ -678,7 +678,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
       const visible = async version => {
         if (facts.length) {
           const candidate = await project(version);
-          if (facts.some((stored) => factHidesRow(stored, candidate, policy) !== false) || await passage(version.content)) return false;
+          if (match.facts.some((stored) => factHidesRow(stored, candidate, policy) !== false) || await passage(version.content)) return false;
         }
         return !maskedHides || !await hideMaskedRaw(() => maskedHides(version.content), selection.queueMaskCheck);
       };
