@@ -1,3 +1,4 @@
+import { refreshPermit, requirePermit } from "./privacy.mjs";
 import { endpointOrigin, validToken } from "./config.mjs";
 import { formatMemories, toolArguments } from "./tools.mjs";
 export const MCP_PROTOCOL = "2025-06-18";
@@ -14,13 +15,15 @@ const saveToolErrors = new Map([
   ["memory_forgotten", ["cairn_previously_forgotten", false]],
 ]);
 // One deadline covers headers, decoded body and (for MCP) both RPCs. Never follow redirects.
-export async function requestJson({ endpoint, token, path, body, signal, assertCurrent = () => {} }) {
+export async function requestJson({ permit, endpoint, token, path, body, signal, assertCurrent = () => {} }) {
   signal?.throwIfAborted();
   const options = { method: body === undefined ? "GET" : "POST", redirect: "error", signal,
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: path === "/api/mcp" ? "application/json, text/event-stream" : "application/json",
       "User-Agent": "cairn-openclaw/0.1.0", ...(path === "/api/mcp" ? { "MCP-Protocol-Version": MCP_PROTOCOL } : {}) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }) };
+  await refreshPermit(permit);
   assertCurrent();
+  requirePermit(permit);
   const response = await fetch(endpoint + path, options);
   const reader = response.body?.getReader();
   const chunks = []; let bytes = 0;
@@ -53,7 +56,7 @@ function scrub(value, token) {
   if (object(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [scrub(key, token), scrub(item, token)]));
   return value;
 }
-export function createHostedClient({ endpoint, token, recallTimeoutMs = 10000, mutationTimeoutMs = 20000 }) {
+export function createHostedClient({ permit, endpoint, token, recallTimeoutMs = 10000, mutationTimeoutMs = 20000 }) {
   endpoint = endpointOrigin(endpoint);
   if (!validToken(token)) throw new Error("cairn_invalid_configuration");
   return {
@@ -65,7 +68,7 @@ export function createHostedClient({ endpoint, token, recallTimeoutMs = 10000, m
       const signal = AbortSignal.any([AbortSignal.timeout(recall ? recallTimeoutMs : mutationTimeoutMs),
         ...(callerSignal ? [callerSignal] : [])]);
       const assertCurrent = () => { context.assertInvocationCurrent(); context.assertMemoryAudienceCurrent?.(); };
-      const request = (path, body) => requestJson({ endpoint, token, path, body, signal, assertCurrent });
+      const request = (path, body) => requestJson({ permit, endpoint, token, path, body, signal, assertCurrent });
       try {
         let result;
         if (recall) {
@@ -126,11 +129,11 @@ export function createHostedClient({ endpoint, token, recallTimeoutMs = 10000, m
     },
   };
 }
-export async function checkCredential(endpoint, token) {
+export async function checkCredential(endpoint, token, permit) {
   if (!validToken(token)) return { ok: false, message: "Invalid or revoked token. Nothing saved." };
   try {
     endpoint = endpointOrigin(endpoint);
-    const response = await requestJson({ endpoint, token, path: "/api/cli-auth/v1/credential", signal: AbortSignal.timeout(20000) });
+    const response = await requestJson({ permit, endpoint, token, path: "/api/cli-auth/v1/credential", signal: AbortSignal.timeout(20000) });
     if ([401, 403].includes(response.status)) return { ok: false, message: "Invalid or revoked token. Nothing saved." };
     if ([404, 501].includes(response.status)) return { ok: false, message: "This server does not support memory tokens. Nothing saved." };
     if (response.status !== 200) throw 0;

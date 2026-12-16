@@ -40,7 +40,7 @@ async function fixture(t) {
     const child = spawn(process.execPath, ['--import', preload, hook, action], {
       env: { HOME: workspace.path, CLAUDE_PLUGIN_DATA: dataDir,
         CLAUDE_PLUGIN_OPTION_API_ENDPOINT: `http://127.0.0.1:${server.address().port}`,
-        CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token', CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false',
+        CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token', CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false',
         ...(delayMs === undefined ? {} : { CAIRN_TEST_SLOW_START_MS: String(delayMs) }) },
       stdio: ['pipe', 'pipe', 'pipe'],
     });

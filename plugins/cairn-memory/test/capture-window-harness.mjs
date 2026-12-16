@@ -71,7 +71,7 @@ export async function harness(t, { fail = () => false, holdRecall, holdCapture, 
     const child = spawn(process.execPath, [...(portable ? ['--import', fileURLToPath(new URL('./fixtures/pause-native-preload.mjs', import.meta.url))] : []), hook, action], {
       env: { PATH: process.env.PATH, HOME: workspace.path, CLAUDE_PLUGIN_DATA: dataDir,
         CLAUDE_PLUGIN_OPTION_API_ENDPOINT: `http://127.0.0.1:${server.address().port}`,
-        CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token', CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false' },
+        CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token', CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false' },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     t.after(() => { if (child.exitCode === null) child.kill(); });

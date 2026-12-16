@@ -39,7 +39,7 @@ async function fixture(t) {
   const env={HOME:home,PATH:process.env.PATH,TMPDIR:process.env.TMPDIR,
     ...(process.env.CAIRN_TEST_REAL_HOME ? {NODE_OPTIONS:'--import='+new URL('../../../integrations/client/testing/home-guard.mjs',import.meta.url).href,CAIRN_TEST_REAL_HOME:process.env.CAIRN_TEST_REAL_HOME} : {}),
     CLAUDE_PLUGIN_DATA:root,CLAUDE_PLUGIN_OPTION_API_ENDPOINT:endpoint,
-    CLAUDE_PLUGIN_OPTION_API_TOKEN:'synthetic-Claude-token',CLAUDE_PLUGIN_OPTION_TELEMETRY:'false'};
+    CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN:'synthetic-Claude-token',CLAUDE_PLUGIN_OPTION_TELEMETRY:'false'};
   async function run(action,input={},extraEnv={}) {
     const child=spawn(process.execPath,['--import',pathToFileURL(preload).href,hook,action],{
       cwd:ws.path,env:{...env,...extraEnv},stdio:['pipe','pipe','pipe']});

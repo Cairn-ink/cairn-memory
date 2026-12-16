@@ -1,18 +1,34 @@
 """Independent loopback harness; no local engine executable or model needed."""
 
+import atexit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import gzip
 import importlib
 import ipaddress
 import json
+import os
 from pathlib import Path
 import shutil
 import socket
+import tempfile
 import threading
 import time
 import uuid
 
 import pytest
+
+# Both suites share one home. Register first so Hermes runs its exit handlers before removal.
+if not hasattr(pytest, "_cairn_hermes_home"):
+    _root = Path(tempfile.mkdtemp(prefix="cairn-hermes-"))
+    atexit.register(shutil.rmtree, _root)
+    _home = _root / "home"
+    _home.mkdir()
+    os.environ["HOME"] = str(_home)
+    os.environ["HERMES_HOME"] = str(_home / ".hermes")
+    os.environ["HERMES_MANAGED_DIR"] = str(_root / "managed")
+    for _key in ("HERMES_GATEWAY_LOCK_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME"):
+        os.environ.pop(_key, None)
+    pytest._cairn_hermes_home = _home
 
 from agent.memory_manager import MemoryManager
 from hermes_cli.config import save_env_value
@@ -233,12 +249,14 @@ def cloud():
 @pytest.fixture
 def install(tmp_path, monkeypatch, cloud):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("hermes_constants.account_default_hermes_home", lambda: tmp_path / ".hermes")
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda *, all_profiles: [])
     managers = []
     providers = []
     monkeypatch.setenv("CAIRN_MEMORY_TOKEN", "")
     monkeypatch.setenv("CAIRN_MEMORY_OPENAI_API_KEY", "")
 
-    def make(name="profile", *, configured=True, initialize=True, cap="250"):
+    def make(name="profile", *, configured=True, initialize=True, cap="250", session_id="conversation"):
         home = tmp_path / name
         shutil.copytree(Path(__file__).parents[1] / "cairn", home / "plugins" / "cairn",
                         ignore=shutil.ignore_patterns("__pycache__"))
@@ -259,8 +277,8 @@ def install(tmp_path, monkeypatch, cloud):
         managers.append(manager)
         manager.add_provider(provider)
         if initialize:
-            manager.initialize_all(session_id="conversation", hermes_home=str(home),
-                                   platform="cli", agent_context="primary")
+            manager.initialize_all(session_id=session_id, hermes_home=str(home),
+                                   platform="cli", agent_context="primary", gateway_session_key="agent:test:local:dm:1")
         return home, provider, manager, hosted
 
     yield make
@@ -268,3 +286,17 @@ def install(tmp_path, monkeypatch, cloud):
         manager.shutdown_all()
     for provider in providers:
         provider.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def isolated_host(tmp_path, monkeypatch):
+    monkeypatch.setattr("hermes_cli.plugin_session.session_source", lambda: "cli")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(tmp_path / "managed-scope"))
+    from gateway import host_rendezvous
+    from hermes_platform.resolver import known_dirs
+
+    monkeypatch.setattr(host_rendezvous, "host_state_dir", lambda: tmp_path)
+    monkeypatch.setattr(known_dirs, "gateway_service_definition_globs",
+                        lambda: (str(tmp_path / "user" / "*.service"),))
+    monkeypatch.setattr(known_dirs, "system_gateway_service_definition_globs",
+                        lambda: (str(tmp_path / "system" / "*.service"),))

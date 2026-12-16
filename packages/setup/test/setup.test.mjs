@@ -211,7 +211,7 @@ test('browser happy path uses S256, safe stdin, credential check then ACK and re
   assert.equal(r.consents.length, 1); // This old browser case remains unscoped.
   assert.equal(r.state.configured, true);
   assert.equal(saved(r).tokenDigest, scryptSync(secret, 'cairn-fake-claude', 16).toString('hex'));
-  assert.deepEqual(saved(r).keys, ['api_endpoint', 'api_token']);
+  assert.deepEqual(saved(r).keys, ['api_endpoint', 'api_token', 'automatic_memory']);
   assert.equal(saved(r).endpoint, r.server.endpoint);
   assert.deepEqual(r.prompts.length, 1);
   assert.deepEqual(r.sleeps, [5000, 5000]);
@@ -280,7 +280,7 @@ for (const createStatus of [404, 501]) {
   test(`${createStatus} create falls back to hidden manual input; old credential route saves unverified`, async t => {
     const r = await fixture(t, {}, { server: { createStatus, createHTML: true, credentialStatus: createStatus } });
     assert.equal(r.code, 0, r.stdout); assert.match(r.stdout, /Use an access token instead/);
-    assert.equal(r.prompts[0].options.secret, true); assert.deepEqual(saved(r).keys, ['api_endpoint', 'api_token']);
+    assert.equal(r.prompts[0].options.secret, true); assert.deepEqual(saved(r).keys, ['api_endpoint', 'api_token', 'automatic_memory']);
     assert.match(r.stdout, /cannot verify the access token/); assert.doesNotMatch(r.stdout, /Cairn Memory is connected/);
   });
 }
@@ -344,7 +344,7 @@ for (const state of [{ configured: true, endpoint: 'https://old.example' }, { pa
   test(`new authorization confirms endpoint and saves both values ${JSON.stringify(state)}`, async t => {
     const r = await fixture(t, state, { args: ['setup', '--no-browser', '--reauthorize'], forceEndpoint:true });
     assert.equal(r.code, 0, r.stdout); assert.equal(r.prompts.length, 0);
-    assert.equal(saved(r).endpoint, r.server.endpoint); assert.deepEqual(saved(r).keys, ['api_endpoint', 'api_token']);
+    assert.equal(saved(r).endpoint, r.server.endpoint); assert.deepEqual(saved(r).keys, ['api_endpoint', 'api_token', 'automatic_memory']);
   });
 }
 

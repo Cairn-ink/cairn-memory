@@ -63,7 +63,7 @@ async function fixture(t) {
     async hook(action = "recall", options = {}, input = {}) {
       const result = await processResult(process.execPath, ["--import", fetchFixture, hook, action], { env: { ...env,
         CLAUDE_PLUGIN_DATA: root, CLAUDE_PLUGIN_OPTION_API_ENDPOINT: endpoint,
-        CLAUDE_PLUGIN_OPTION_API_TOKEN: syntheticToken,
+        CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: syntheticToken,
         CAIRN_STATUS_FIXTURE_REQUESTS: requestFile,
         CAIRN_STATUS_FIXTURE_REPLY: JSON.stringify(reply),
         CLAUDE_PLUGIN_OPTION_TELEMETRY: "false", ...options } }, JSON.stringify({
@@ -159,7 +159,7 @@ test("status says not seen before any hook, and only a hook can report missing",
   assert.equal(unseen.exitCode, 0);
   assert.match(unseen.stdout, /credential: not seen yet — restart Claude Code and send one message/);
   assert.equal(await readCredentialState(f.root), undefined); // status did not record false
-  const started = await f.hook("start", { CLAUDE_PLUGIN_OPTION_API_TOKEN: "" });
+  const started = await f.hook("start", { CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: "" });
   assert.equal(started.exitCode, 0);
   assert.equal((await readCredentialState(f.root)).configured, false);
   const missing = await f.status();
@@ -211,7 +211,7 @@ for (const initial of [200, 401]) {
     await f.hook();
     assert.equal((await readCredentialState(f.root)).auth.outcome, initial === 200 ? "ok" : "rejected");
     await f.hook("pause");
-    await f.hook("start", { CLAUDE_PLUGIN_OPTION_API_TOKEN: rotatedToken });
+    await f.hook("start", { CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: rotatedToken });
     assert.equal((await readCredentialState(f.root)).auth, null);
     const status = await f.status();
     assert.match(status.stdout, /credential: configured \(not verified yet\)/);
@@ -220,7 +220,7 @@ for (const initial of [200, 401]) {
     assert.equal(f.requests.length, 1);
     await f.hook("resume");
     f.respond(200, { memories: [] });
-    await f.hook("recall", { CLAUDE_PLUGIN_OPTION_API_TOKEN: rotatedToken });
+    await f.hook("recall", { CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: rotatedToken });
     assert.equal((await readCredentialState(f.root)).auth.outcome, "ok");
     assert.equal(f.requests.length, 2);
     await assertNoTokenFiles(f);
@@ -253,7 +253,7 @@ test("capture records auth through its existing request; token removal clears pr
   assert.equal(f.requests[0].path, "/api/memory/capture");
   assert.equal((await readCredentialState(f.root)).auth.outcome, "ok");
   assert.match((await f.status()).stdout, /credential: configured \(verified /);
-  await f.hook("recall", { CLAUDE_PLUGIN_OPTION_API_TOKEN: undefined });
+  await f.hook("recall", { CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: undefined });
   const state = await readCredentialState(f.root);
   assert.equal(state.configured, false);
   assert.equal(state.auth, null);
@@ -341,7 +341,7 @@ test("SessionStart with an invalid replacement endpoint clears auth and reports 
   assert.equal((await readCredentialState(f.root)).auth.outcome, "ok");
   const invalid = "http://invalid.synthetic.invalid/private-config";
   await f.hook("start", { CLAUDE_PLUGIN_OPTION_API_ENDPOINT: invalid,
-    CLAUDE_PLUGIN_OPTION_API_TOKEN: rotatedToken });
+    CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: rotatedToken });
   const state = await readCredentialState(f.root);
   assert.equal(state.auth, null);
   assert.equal(state.endpoint, "invalid (HTTPS required; HTTP is loopback-only)");
