@@ -292,7 +292,7 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
         const namespace = writeNamespace(scope);
         const stored = state.rows.get(namespace)?.get(memoryId)?.receipts ?? [];
         return copyReceipts(receipts).map(source => {
-          if (sourceDenied(state, namespace, source)) return null;
+          if (sourceDenied(state, namespace, source, false, { receipt: true })) return null;
           const { client, sessionId, messageId, role, occurredAtMs, excerpt } = source;
           return stored.find(receipt => receipt.client === client && receipt.sessionId === sessionId &&
             receipt.messageId === messageId && receipt.role === role && receipt.occurredAtMs === occurredAtMs &&

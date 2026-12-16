@@ -260,6 +260,7 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
           if (seen.has(key)) continue;
           if (!rawSourceVisible) return null;
           if (linkedCardProof) {
+            if (sourceDenied(state, scope.namespace, source, true, { receipt: true })) return null;
             const verdict = await rawSourceVisible(state, scope, source);
             if (!verdict) return null;
             if (typeof verdict === "function") sourceChecks.push(verdict);
@@ -699,7 +700,7 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
           const references = copyRefs(refs);
           const state = getState();
           return Array.from(visibleRefs(state, selection, references, intent !== "recall"), ({ ref, entry }) => {
-            const receipts = entry.receipts.filter(receipt => !sourceDenied(state, ref.namespace, receipt))
+            const receipts = entry.receipts.filter(receipt => !sourceDenied(state, ref.namespace, receipt, false, { receipt: true }))
               .map(({ client, sessionId, messageId, role, occurredAtMs }) => ({ client, sessionId, messageId, role, occurredAtMs }));
             return { ref, memory: copyPublicRow(entry.row), receipts, sourceDates: sourceDates(receipts) };
           });

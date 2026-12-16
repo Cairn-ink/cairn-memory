@@ -1,5 +1,6 @@
 import { allDigests, coreDigest, CoreError, NEAR_DUPLICATE_DISTANCE, compareUtf8, receiptExcerpt } from "@cairn-ink/core";
-import { purgeDeletedDocumentSources } from "./document-cards.mjs";
+import { explicitSaveAlias } from "@cairn-ink/core/routing";
+import { purgeDeletedDocumentSources, purgeMemoryCards } from "./document-cards.mjs";
 import { exactReceiptTurn } from "./context-raw-read.mjs";
 import { cosineDistance } from "./cosine.mjs";
 import { decodeCursor, encodeCursor, newestFirst } from "./cursor.mjs";
@@ -374,24 +375,36 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
           const entries = state.rows.get(namespace);
           const entry = entries?.get(id);
           if (!entries || !entry) return false;
-          // A receipt withdrawn by a forgotten Memory differs from a deleted Raw row.
-          for (const receipt of entry.receipts) {
-            withdrawReceiptAddress(state, namespace, receipt);
-          }
           const target = { owner: tx.owner, namespace };
-          const ids = new Set(entry.receipts.map(receipt => rawId(target, receipt, receipt.messageId)));
-          deleteRawCorrections(state.rawCorrections, [...ids]);
-          if (ids.size) {
-            const { hidden } = purgeDeletedDocumentSources(state, namespace, source =>
-              ids.has(rawId(target, source, source.messageId)));
-            if (hidden) recordCardWrite(run, namespace);
-          }
-          if (capabilities.inspect || capabilities.contextRead) {
-            // Retain only opaque suppression coordinates before erasing the source links.
-            for (const receipt of entry.receipts) {
-              const key = entry.receiptKeys?.get(receipt);
-              if (key) state.receiptDenials.add(JSON.stringify([namespace, key]));
+          // Service forget writes a suppression for this memory before erase.
+          // A bare erase does not withdraw conversation turns cited as evidence.
+          const forgetting = [...state.facts.values()].some(({ fact }) =>
+            fact.origin === "forget" && fact.owner === target.owner && (fact.namespace ?? null) === namespace &&
+            ((fact.kind === "identity" && fact.memoryId === id) ||
+             (fact.kind === "text" && fact.sourceMemory?.id === id && fact.sourceMemory.createdAtMs === entry.row.createdAtMs)));
+          const ids = new Set();
+          const captured = new Set();
+          for (const receipt of entry.receipts) {
+            const key = rawId(target, receipt, receipt.messageId);
+            // Keep shared receipt evidence withheld even when its Raw turn survives.
+            const identity = entry.receiptKeys?.get(receipt) ?? receiptIdentityKey(receipt);
+            state.receiptDenials.add(JSON.stringify([namespace, identity]));
+            if (forgetting || explicitSaveAlias(receipt)) {
+              withdrawReceiptAddress(state, namespace, receipt);
+              ids.add(key);
+            } else {
+              withdrawReceiptAddress(state, namespace, receipt, true);
+              const row = state.rawRows.get(key);
+              if (row && exactReceiptTurn(state, target, id, receipt, row)) captured.add(key);
             }
+          }
+          deleteRawCorrections(state.rawCorrections, [...ids]);
+          const linked = purgeMemoryCards(state, namespace, id, source =>
+            captured.has(rawId(target, source, source.messageId)));
+          const deleted = ids.size && purgeDeletedDocumentSources(state, namespace, source =>
+            ids.has(rawId(target, source, source.messageId))).hidden;
+          if (linked.hidden || deleted) recordCardWrite(run, namespace);
+          if (capabilities.inspect || capabilities.contextRead) {
             if (entry.receipts.length && state.rawAnchors.size) advanceRawInspectEpoch(state);
             // An explicit save may have retained the full source text without a
             // receipt. Carry a digest of its normalized cutoff through erase.

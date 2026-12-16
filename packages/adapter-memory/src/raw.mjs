@@ -617,11 +617,11 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
    * @param {QueueMaskCheck} [queueMaskCheck] @param {RawReadRequest} [request]
    * @param {(text: string) => Promise<boolean>} [retainedVisible] */
   async function appliedRows(state, owner, rows, queueMaskCheck, request, retainedVisible) {
-    if (!rawCorrections) return rows.map(originalRaw);
+    if (!rawCorrections) return rows.filter(row => !sourceDenied(state, row.ref.namespace, row)).map(originalRaw);
     /** @type {Map<Namespace, RawEntry[]>} */
     const groups = new Map();
     for (const row of rows) {
-      if (!retainedVisible && sourceDenied(state, row.ref.namespace, row, true)) continue;
+      if (sourceDenied(state, row.ref.namespace, row, true)) continue;
       let group = groups.get(row.ref.namespace);
       if (!group) groups.set(row.ref.namespace, group = []);
       group.push(row);
@@ -695,7 +695,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     /** @param {Scope} target @param {RawEntry} original @returns {Promise<MaskedReadOutcome>} */
     async function checkVersions(target, original) {
       const read = maskedStoredTextReader(state, target, false);
-      if (!original.content) return "unavailable";
+      if (!original.content || sourceDenied(state, target.namespace, original, rawCorrections)) return "unavailable";
       let outcome = await read?.(original.content) ?? "clear";
       if (outcome !== "clear" || !rawCorrections) return outcome;
       if ((state.rawCorrections.byRaw.get(original.ref.id)?.length ?? 0) > limit) return "unavailable";

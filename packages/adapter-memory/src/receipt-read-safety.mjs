@@ -46,12 +46,17 @@ function hasExplicitSaveAlias(denials, namespace, source, prefix = "") {
   return denials.has(prefix + alias);
 }
 
+const RECEIPT_ONLY = "erased-receipt:";
 const WITHDRAWN = "forgotten-memory:";
 
 /** @param {State} state @param {Scope["namespace"]} namespace
- * @param {Parameters<typeof receiptAddressKey>[1]} receipt */
-export function withdrawReceiptAddress(state, namespace, receipt) {
+ * @param {Parameters<typeof receiptAddressKey>[1]} receipt @param {boolean} [receiptOnly] */
+export function withdrawReceiptAddress(state, namespace, receipt, receiptOnly = false) {
   const key = receiptAddressKey(namespace, receipt);
+  if (receiptOnly) {
+    state.receiptDenials.add(RECEIPT_ONLY + key);
+    return;
+  }
   state.receiptDenials.add(key);
   state.receiptDenials.add(WITHDRAWN + key);
   if (explicitSaveAlias(receipt) === "mcp") {
@@ -62,13 +67,16 @@ export function withdrawReceiptAddress(state, namespace, receipt) {
 // A Raw deletion alone invalidates old excerpts, but does not withdraw a new
 // archive at the same address. Memory withdrawals and forgets veto every read.
 /** @param {State} state @param {Scope["namespace"]} namespace
- * @param {Parameters<typeof receiptAddressKey>[1]} source @param {boolean} [requireOriginal] */
-export function sourceDenied(state, namespace, source, requireOriginal = false) {
+ * @param {Parameters<typeof receiptAddressKey>[1]} source @param {boolean} [requireOriginal]
+ * @param {{ receipt?: boolean }} [options] */
+export function sourceDenied(state, namespace, source, requireOriginal = false, { receipt = false } = {}) {
   if (hasForgottenSource(state.forgottenSources, namespace, source)) return true;
   const denials = state.receiptDenials;
   if (!denials.size) return false;
   const key = receiptAddressKey(namespace, source);
-  return denials.has((requireOriginal ? "" : WITHDRAWN) + key) ||
+  // Erasure invalidates receipt evidence and linked proofs even when the turn survives.
+  return (receipt && denials.has(RECEIPT_ONLY + key)) ||
+    denials.has((requireOriginal ? "" : WITHDRAWN) + key) ||
     hasExplicitSaveAlias(denials, namespace, source, WITHDRAWN);
 }
 
@@ -107,7 +115,7 @@ export function createReceiptReadSafety(ringKeys, rawSourcesVisible, retainedDig
    */
   async function receiptWithheld(state, scope, receipt, policy, key, admittedContent,
     { maskedRead = true, queueMaskCheck, request } = {}) {
-    if (sourceDenied(state, scope.namespace, receipt, true)) return true;
+    if (sourceDenied(state, scope.namespace, receipt, true, { receipt: true })) return true;
     const { excerpt } = receipt;
     if (state.receiptDenials.size) {
       const { namespace } = scope;

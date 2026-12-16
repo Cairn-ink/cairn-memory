@@ -1,73 +1,125 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
+import { parse } from "../../../tools/testing/vendor/acorn/acorn.mjs";
+import { coreFingerprintLabels } from "@cairn-ink/core";
+import { createRawPorts } from "../src/raw.mjs";
+import { denyForgottenSource } from "../src/receipt-read-safety.mjs";
+import { createUnitOfWork } from "../src/unit-of-work.mjs";
 
 const root = new URL("../src/", import.meta.url);
 const modules = new Map(readdirSync(root).filter(name => name.endsWith(".mjs")).map(name =>
   [name.slice(0, -4), readFileSync(new URL(name, root), "utf8")]));
 
-// Pin each delivery edge within its own function. A call elsewhere in the
-// module cannot stand in for a missing check on a fast path.
+// Each edge belongs to the named function, including its callbacks. Check
+// the actual subject of each denial, not a line of source or a comment.
 const paths = {
   "receipt-read-safety": {
-    sourceDenied: ["hasForgottenSource(", "hasExplicitSaveAlias("],
-    cardSourceDenied: ["sourceDenied(state, namespace, card.sourceMessage)", "some(({ source }) => sourceDenied(state, namespace, source))"],
-    receiptWithheld: ["if (sourceDenied(state, scope.namespace, receipt, true)) return true", "rawSourcesVisible(state,"],
-    receiptReadSafety: ["await receiptWithheld("],
+    sourceDenied: ["hasForgottenSource", "hasExplicitSaveAlias"],
+    cardSourceDenied: ["sourceDenied:sourceMessage", "sourceDenied:source"],
+    receiptWithheld: ["sourceDenied:receipt", "rawSourcesVisible"],
+    receiptReadSafety: ["receiptWithheld"],
   },
   "document-cards": {
-    readStoredCard: ["cardSourceDenied(state, scope.namespace, card)", "sourceDenied(state, scope.namespace, amendment.sourceMessage)"],
-    get: ["readStoredCard("],
-    list: ["readStoredCard("],
-    visibilityInputs: ["await buildVisibilityInput("],
+    readStoredCard: ["cardSourceDenied:card", "sourceDenied:sourceMessage"],
+    get: ["readStoredCard"],
+    list: ["readStoredCard"],
+    visibilityInputs: ["buildVisibilityInput"],
   },
   retrieval: {
-    cardVisibilityInput: ["if (!definiteOnly && cardSourceDenied(state, scope.namespace, card)) return null", "await sentenceSourceMarked("],
-    visibleCards: ["cardVisible.forScope(", "!await visible(card, true)"],
-    readStatements: ["if (sourceDenied(state, target.namespace, receipt)) continue", "receiptSafety.receiptWithheld("],
-    hydrate: ["filter(receipt => !sourceDenied(state, ref.namespace, receipt))"],
+    cardVisibilityInput: ["cardSourceDenied:card", "sourceDenied:source", "sentenceSourceMarked"],
+    visibleCards: ["cardVisible.forScope", "visible"],
+    readStatements: ["sourceDenied:receipt", "receiptWithheld"],
+    hydrate: ["sourceDenied:receipt"],
   },
   "context-raw-read": {
-    checkLineage: ["sourceDenied(state, scope.namespace, row, true)"],
-    sentenceSourceMarked: ["sourceDenied(state, target.namespace, root)"],
-    sourceVisible: ["await findVisibleSource(", "await lineageVisible("],
+    checkLineage: ["sourceDenied:row"],
+    sentenceSourceMarked: ["sourceDenied:root"],
+    sourceVisible: ["retainedCardMask", "findVisibleSource", "lineageVisible"],
   },
   raw: {
-    visibleRows: ["!sourceDenied(state, row.ref.namespace, row, rawCorrections)"],
-    appliedRows: ["if (sourceDenied(state, row.ref.namespace, row, true)) continue"],
-    findOriginalSource: ["sourceDenied(state, scope.namespace, row)"],
-    findVisibleSource: ["await visibleRows("],
-    sourceLineageVisible: ["sourceDenied(state, target.namespace, source, true)"],
-    receiptSourcesVisible: ["if (sourceDenied(state, scope.namespace, receipt, true)) return false", "if (!state.rawRows.has(id))"],
-    amendmentSource: ["await findVisibleSource("],
+    visibleRows: ["sourceDenied:row"],
+    appliedRows: ["sourceDenied:row", "sourceDenied:row", "visibleRawCorrectionBatch"],
+    retainedCardMask: ["checkVersions"],
+    checkVersions: ["sourceDenied:original", "appliedRows"],
+    findOriginalSource: ["sourceDenied:row"],
+    findVisibleSource: ["visibleRows"],
+    sourceLineageVisible: ["sourceDenied:source"],
+    receiptSourcesVisible: ["sourceDenied:receipt", "rawRows.has"],
+    amendmentSource: ["findVisibleSource"],
   },
   "context-read": {
-    evidence: ["await documentCards?.get(", "cardEvidence(", "await receiptEvidence("],
-    visibleCards: ["await loadCardInputs(", "await visibleDocumentCardRows("],
-    receiptEvidence: ["await receiptReadSafety("],
+    evidence: ["documentCards.get", "cardEvidence", "receiptEvidence"],
+    visibleCards: ["loadCardInputs", "visibleDocumentCardRows"],
+    receiptEvidence: ["receiptReadSafety"],
   },
-  capture: { retainedReceiptIds: ["if (sourceDenied(state, namespace, source)) return null"] },
-  "host-write-hooks": { captureSources: ["if (sourceDenied(state, scope.namespace, source, true)) continue"] },
-  inspect: { visibleReceipts: ["await receiptReadSafety("] },
+  capture: { retainedReceiptIds: ["sourceDenied:source"] },
+  "host-write-hooks": { captureSources: ["sourceDenied:source"] },
+  inspect: { visibleReceipts: ["receiptReadSafety"] },
 };
+
+function callsByFunction(source) {
+  const calls = new Map();
+  const nameOf = node => node?.name ?? node?.property?.name;
+  function visit(node, caller, parent) {
+    if (node.type === "FunctionDeclaration" || node.type === "FunctionExpression") {
+      caller = node.id?.name ?? (parent.method ? parent.key.name : caller);
+    }
+    if (caller && node.type === "CallExpression") {
+      const method = nameOf(node.callee);
+      const name = ["has", "get", "forScope"].includes(method) ? nameOf(node.callee.object) + "." + method : method;
+      const denied = name === "sourceDenied" || name === "cardSourceDenied";
+      if (!calls.has(caller)) calls.set(caller, []);
+      calls.get(caller).push(denied ? name + ":" + nameOf(node.arguments[2]) : name);
+    }
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) {
+        for (const child of value) if (child?.type) visit(child, caller, node);
+      } else if (value?.type) visit(value, caller, node);
+    }
+  }
+  visit(parse(source, { ecmaVersion: "latest", sourceType: "module" }));
+  return calls;
+}
 
 test("card and receipt reads pass through sourceDenied", () => {
   for (const [file, functions] of Object.entries(paths)) {
-    const source = modules.get(file);
-    for (const [name, calls] of Object.entries(functions)) {
-      const start = new RegExp(`^( *)(?:export )?(?:async )?(?:function )?${name}\\(`, "mu").exec(source);
-      assert.ok(start, file + "." + name);
-      const rest = source.slice(start.index);
-      const body = rest.slice(0, rest.indexOf("\n" + start[1] + "}"));
+    const calls = callsByFunction(modules.get(file));
+    for (const [name, edges] of Object.entries(functions)) {
       let offset = 0;
-      for (const call of calls) {
-        const index = body.indexOf(call, offset);
-        assert.ok(index >= 0, file + "." + name + " requires " + call);
-        offset = index + call.length;
+      for (const edge of edges) {
+        const index = (calls.get(name) ?? []).indexOf(edge, offset);
+        assert.ok(index >= 0, file + "." + name + " requires " + edge);
+        offset = index + 1;
       }
     }
   }
 });
+
+for (const corrections of [false, true]) {
+  test(`denied Raw rows are unavailable to retained masks (corrections=${corrections})`, async () => {
+    const work = createUnitOfWork({});
+    const { raw, appliedRows, retainedCardMask } = createRawPorts(work, { userKey: async () => null },
+      async () => [], coreFingerprintLabels, undefined, false, true, undefined, corrections);
+    const scope = { owner: "owner", namespace: null };
+    const source = { client: "desktop", sessionId: "session", messageId: "turn" };
+    const message = { id: source.messageId, role: "user", content: "Inventory", occurredAtMs: 1 };
+    await work.uow.run(scope.owner, { pauseLock: true }, async tx => {
+      await raw.archive(tx, { ...source, scope, eventId: "event", payloadDigest: "a".repeat(64) }, [message]);
+      await work.port(tx, scope, true, async state => {
+        const rows = [...state.rawRows.values()];
+        assert.equal(rows.length, 1);
+        assert.equal(await retainedCardMask(state, scope, source, 10), "clear");
+        assert.equal((await appliedRows(state, scope.owner, rows)).length, 1);
+        denyForgottenSource(state, scope.namespace, source);
+        assert.equal(await retainedCardMask(state, scope, source, 10), "unavailable");
+        assert.deepEqual(await appliedRows(state, scope.owner, rows), []);
+        const unexpected = () => assert.fail("retained callback received denied text");
+        assert.deepEqual(await appliedRows(state, scope.owner, rows, undefined, undefined, unexpected), []);
+      });
+    });
+  });
+}
 
 test("address denials cannot be read directly on another delivery path", () => {
   for (const [file, source] of modules) {

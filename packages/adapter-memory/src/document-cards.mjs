@@ -152,6 +152,17 @@ function hideMatching(state, namespace, match, reason, { purge = false, retainTe
   return { hidden, changed };
 }
 
+// A finished capture links its primary card to the extracted memory. A
+// sentence citing the same turn does not inherit that link.
+/** @param {State} state @param {Scope["namespace"]} namespace @param {string} sourceMemoryId
+ * @param {(source: DocumentCardSourceMessage) => boolean} captured */
+export function purgeMemoryCards(state, namespace, sourceMemoryId, captured) {
+  const linked = selectorMatcher({ sourceMemoryId });
+  return hideMatching(state, namespace, {
+    card: card => linked.card(card) || (card.sourceMessage != null && captured(card.sourceMessage)),
+  }, "forget", { purge: true });
+}
+
 /** @param {State} state @param {Scope["namespace"]} namespace
  * @param {(source: DocumentCardSourceMessage, text: string, wholeMessage: boolean) => boolean} isDeleted */
 export function purgeDeletedDocumentSources(state, namespace, isDeleted) {
