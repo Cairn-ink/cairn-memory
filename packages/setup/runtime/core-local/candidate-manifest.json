@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-94fd7978ad635b1b50fd7e972bbc59521c1c0f03cb4e2113ec2a4b1fc7e5eb1d",
+  "engineId": "core-local-v1-86349738f509be6248de13f3fa19435a4c3ddf73e0cecd8d965fa2d6422a99d9",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3085336,
-    "sha256": "68e4280ded85a4d29bef864a2d7b7d611b7d7deb4c33ac19cb0434469f30faa1"
+    "bytes": 3086392,
+    "sha256": "ca2d8f2146e481e63012ccadec14565147fd3f0684b8be271070995d3397d225"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -167,11 +167,11 @@
     "packages/core/src/service/context-read-fetch.mjs": "54b8264c98fe57bf605da3fa8b0501c432f4b62dfcd7c084679d05e76ce70683",
     "packages/core/src/service/context-read-find.mjs": "fa230d6003bf3e8969ae25298cf3d69bee88fa9fe722084bee6fe82a38cfce96",
     "packages/core/src/service/context-read-input.mjs": "c9dc0c76369447cad55fd8355082ecde660de750fd4ac5db358441436fc5f17c",
-    "packages/core/src/service/context-read-pack.mjs": "a7c189c9e3cb737debe8c6d238da607e78b86720691f93f0e09cb39dc78a87cd",
+    "packages/core/src/service/context-read-pack.mjs": "65f4160405b320254e446dc71c373a40bb47095b324037fdb99bf14e5f18ca42",
     "packages/core/src/service/context-read-projection.mjs": "6d0386c5daee91d51bde296027a50b410209fd38b1aaf8f806f6c23bbd06f781",
     "packages/core/src/service/context-read-raw.mjs": "4d8415ef1cb3b949c95780109373217ea6e690b4b0a0f2cf94ca071d95d70f0d",
     "packages/core/src/service/context-read-tokens.mjs": "18a7c7278b0ba190432c82defe111ca94fde593ca4c4f951fa510d512af26915",
-    "packages/core/src/service/context-read.mjs": "d30fbdef847fdb6947d0da2b4e774eff545e184264bff8c2280ae763edafff84",
+    "packages/core/src/service/context-read.mjs": "a4cdc6c91b0f8cc4579bb863662f8f14c6ce7001915b502729862483395964ae",
     "packages/core/src/service/entry.mjs": "0c642bf0d43279b2ce7cdc73b8fed06071e7d203c52633f21bc04cfe1ac58e4e",
     "packages/core/src/service/find.mjs": "e2ebbdfd9ba97e57fc0856d0043c74e4ecda0d8038d88839afc00a51879aefa0",
     "packages/core/src/service/forget.mjs": "9a98ba2d9be226058206b03d135b83db65cdb7337bce8f02f14ef2b36d830632",
@@ -206,7 +206,7 @@
     "packages/core/src/topics/regroup.mjs": "c1b4b30b7fb6247b46a7988c2262f6c9f899ee269fda6565b39b5647bb52540f",
     "packages/core/src/topics/wire.mjs": "8683d13857df9716ea83bdee3ba7bd305c2c6f0e64b9402a5f144176916a258c",
     "packages/core/src/utf8.mjs": "fa464162e80801ea62e83dda9ebd60132cedec86004c8e7d2ee28d51c9e6e4e4",
-    "packaging/core-local/adapter-slot.mjs": "5180e299688bf0604292c70150a2f6c3d6969ec17a242371282453b0eafff785",
+    "packaging/core-local/adapter-slot.mjs": "c4f2fd0b65a7dec11f2d98036053da02a8f75bb6e9640a51ad9aa053ab03b1cd",
     "packaging/core-local/capture-binding.mjs": "7de8e73119e91ed4eb135bf7f549270e40ad71040215f91e625d9f16f98bd5e8",
     "packaging/core-local/capture-cli.mjs": "fe069f99a4ba2d75d6e762ae0f332ba461a04b93ed8134eaef2156c24bba4b0a",
     "packaging/core-local/capture-codex-qualification.mjs": "4b1c6f4400a5be51f21ec5bad10a52346b5e4118eb2f698a3aacfe5ad8215799",
@@ -239,7 +239,7 @@
     "packaging/core-local/vendor/tiktoken/tiktoken_bg.cjs": "85b2bfcc1cab757b81b3ebfd200a188175c20ce9c9f7ccd340dfa479813d1205",
     "packaging/core-local/vendor/tiktoken/tiktoken_bg.wasm": "dedd9a7b5d8d98b44448bedb371ade1c5327f7bb5dd9effe159da816473a415f",
     "packaging/core-local/wal-checkpoint.mjs": "a1eb0edccded85c4a383b17c897e0d653711c0210ba4a9b8b3746c88efb403db",
-    "packaging/core-local/wire-tools.mjs": "debffdbe5003c23a2ea0e380a7a47c7b05138b976414412d3ad7a3c7a076d0b1",
+    "packaging/core-local/wire-tools.mjs": "be0b8bdd6f1e586adc4820cf67b3d5ad14cf54e6c53217558ee4b0141082c65b",
     "plugins/cairn-memory/lib/redact.mjs": "55ea9bfb8fe49c328cd4782f06332b5647fb0756ee992539da6dc0874c22c3c5",
     "plugins/cairn-memory/lib/source-time.mjs": "b1c0b9ccf03ff76103ed759840b60effdfdc4b31e93f3dfd107ae876aa5dcb27",
     "plugins/cairn-memory/lib/transcript.mjs": "a1817bf9b9f484da4fc3eef82fd95ed0a6a320669491dae56e5e29d57523fc75"
