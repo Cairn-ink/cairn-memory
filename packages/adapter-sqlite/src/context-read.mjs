@@ -217,11 +217,19 @@ function cardVectorOrder(a, b) {
 /** @param {Port} port @param {LoadCards} loadCards @param {() => number} monotonicMs */
 export function createContextCardVector(port, loadCards, monotonicMs) {
   /** @typedef {{ phase: number, after: string, eligible: number, embedded: number,
+   *   partial: { consumed: number, eligible: number, embedded: number } | undefined,
    *   bytes: number, vectors: Vector[] | undefined }} Progress */
   // Resume only against the same read snapshot key. Writer transactions can
   // read their own changes without publishing them.
   /** @type {{ key: string, progress: Progress } | undefined} */
   let cache;
+
+  /** @param {CallOptions} options */
+  function vectorStop(options) {
+    const expired = contextDeadline(options, monotonicMs);
+    let stopped = false;
+    return () => stopped ||= expired();
+  }
 
   /** @param {Tx} tx @param {Scope} scope @param {string} after @param {string} model
    * @param {number} dimensions @param {number} limit @param {() => boolean} stopped */
@@ -243,20 +251,23 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
         lastId = id;
         scanned++;
         if (row.state !== "active") continue;
-        candidates.push({ ref: { type: /** @type {const} */ ("card"), namespace: scope.namespace, id },
+        candidates.push({ scanned, ref: { type: /** @type {const} */ ("card"), namespace: scope.namespace, id },
           revision: Number(row.revision), bodyRevision: Number(row.body_revision),
           updatedAtUs: BigInt(String(row.sort_key)), bytes: row.vector });
       }
       return { candidates, lastId, scanned };
     });
-    const rows = candidates.length && !stopped()
-      ? (await visibleSqliteCardRows(loadCards, tx, scope, candidates, stopped, true)).rows : [];
-    return { rows, lastId, scanned };
+    /** @param {typeof candidates} batch */
+    async function visible(batch) {
+      return batch.length && !stopped()
+        ? (await visibleSqliteCardRows(loadCards, tx, scope, batch, stopped, true)).rows : [];
+    }
+    return { candidates, visible, lastId, scanned };
   }
 
   /** @param {Vector[] | undefined} vectors @returns {Progress} */
   function start(vectors) {
-    return { phase: 0, after: "", eligible: 0, embedded: 0, bytes: 0, vectors };
+    return { phase: 0, after: "", eligible: 0, embedded: 0, bytes: 0, vectors, partial: undefined };
   }
 
   /** @param {Tx} tx @param {ContextReadSet} readSet @param {string} model @param {number} dimensions
@@ -265,20 +276,48 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
   async function advance(tx, { owner, namespaces }, model, dimensions, options, stopped, progress, score) {
     const limit = options.deadlineAtMs === undefined ? cardVectorPageSize : boundedCardVectorPageSize;
     while (progress.phase < namespaces.length && !stopped()) {
-      const { phase, after } = progress;
+      const { phase, after, partial } = progress;
+      // The cursor can be inside a page. Count SQL rows, including inactive
+      // gaps, so a resumed scan ends at the original coverage boundary.
+      const consumed = partial?.consumed ?? 0;
+      const remaining = limit - consumed;
+      if (remaining === 0) {
+        // The deadline landed after the last verdict on a full page.
+        progress.partial = undefined;
+        continue;
+      }
       const scope = { owner, namespace: namespaces[phase] };
-      const { rows, lastId, scanned } = await visibleVectorPage(tx, scope, after, model, dimensions, limit, stopped);
-      if (stopped()) return;
-      // Concurrent callers in the same read transaction may share progress.
-      if (phase !== progress.phase || after !== progress.after) continue;
+      const { candidates, visible, lastId, scanned } = await visibleVectorPage(tx, scope, after, model, dimensions, remaining, stopped);
+      // Batch uninterrupted reads. With cancellation, finish visibility and
+      // decoding together so a stopped lookup cannot look like a hidden card.
+      const interruptible = options.deadlineAtMs !== undefined || options.signal !== undefined;
+      const rows = interruptible ? candidates : await visible(candidates);
+      let finished = after, finishedRows = 0, eligible = 0;
       /** @type {Vector[]} */
       const page = [];
-      for (const { ref: { id }, revision, bodyRevision, updatedAtUs, bytes } of rows) {
-        if (stopped()) return;
-        const usable = usableCardVector(bytes, dimensions);
+      for (const row of rows) {
+        if (stopped()) break;
+        const { ref: { id }, revision, bodyRevision, updatedAtUs, bytes } = row;
+        const included = !interruptible || (await visible([row])).length > 0;
+        const usable = included && usableCardVector(bytes, dimensions);
+        if (stopped()) break;
+        finished = id;
+        finishedRows = row.scanned;
+        if (included) eligible++;
         if (usable) page.push({ ref: { type: "card", scope, id, revision, bodyRevision }, updatedAtUs, ...usable });
       }
-      if (stopped()) return;
+      // Concurrent callers in the same read transaction may share progress.
+      if (phase !== progress.phase || after !== progress.after || partial !== progress.partial) continue;
+      const interrupted = stopped();
+      if (options.signal?.aborted) return;
+      if (interrupted && finishedRows === 0) return;
+      if (interrupted) {
+        progress.partial = {
+          consumed: consumed + finishedRows,
+          eligible: partial?.eligible ?? progress.eligible,
+          embedded: partial?.embedded ?? progress.embedded,
+        };
+      } else progress.partial = undefined;
       for (const row of page) {
         score?.(row);
         if (!progress.vectors) continue;
@@ -286,9 +325,13 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
         if (progress.bytes > maxCardVectorCacheBytes) progress.vectors = undefined;
         else progress.vectors.push(row);
       }
-      progress.eligible += rows.length;
+      progress.eligible += eligible;
       progress.embedded += page.length;
-      if (scanned < limit) {
+      if (interrupted) {
+        progress.after = finished;
+        return;
+      }
+      if (scanned < remaining) {
         progress.phase++;
         progress.after = "";
       } else progress.after = lastId;
@@ -312,7 +355,7 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
 
   /** @type {NonNullable<ContextReadStore["cardVector"]>} */
   async function cardVector(tx, readSet, query, model, depth, options) {
-    const stopped = contextDeadline(options, monotonicMs);
+    const stopped = vectorStop(options);
     if (stopped()) return { rows: [], coverage: { eligible: 0, embedded: 0, complete: false } };
     if (!Number.isSafeInteger(depth) || depth < 0) invalidInput();
     const coordinates = new Float32Array(query);
@@ -341,8 +384,11 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
         if (i % 256 === 255 && options.signal) await Promise.resolve();
       }
     }
-    const { eligible, embedded, phase } = progress;
-    if (phase < readSet.namespaces.length || stopped()) return { rows: [], coverage: { eligible, embedded, complete: false } };
+    if (progress.phase < readSet.namespaces.length || stopped()) {
+      const { eligible, embedded } = progress.partial ?? progress;
+      return { rows: [], coverage: { eligible, embedded, complete: false } };
+    }
+    const { eligible, embedded } = progress;
     matches.sort(cardVectorOrder);
     const rows = matches.map(({ ref, distance }) => ({ ref: { ...ref, scope: { ...ref.scope } }, distance }));
     return { rows, coverage: { eligible, embedded, complete: embedded === eligible } };
@@ -352,14 +398,15 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
    * @param {Parameters<NonNullable<ContextReadStore["cardVectorsStoredForTarget"]>>[2]} options */
   async function probeTarget(tx, { owner, namespaces }, options) {
     if (!options?.target) throw new CoreError("invalid_input");
-    const stopped = contextDeadline(options, monotonicMs);
+    const stopped = vectorStop(options);
     const { model, dimensions } = options.target;
     if (!tx.readOnly || !model || !dimensions || stopped()) return false;
     for (const namespace of namespaces) {
       const scope = { owner, namespace };
       let after = "";
       while (!stopped()) {
-        const { rows, lastId, scanned } = await visibleVectorPage(tx, scope, after, model, dimensions, cardVectorPageSize, stopped);
+        const { candidates, visible, lastId, scanned } = await visibleVectorPage(tx, scope, after, model, dimensions, cardVectorPageSize, stopped);
+        const rows = await visible(candidates);
         if (stopped()) return false;
         for (const { bytes } of rows) {
           if (stopped()) return false;
@@ -379,7 +426,7 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
     async cardVectorsStoredForTarget(tx, readSet, options) {
       if (!options?.target) throw new CoreError("invalid_input");
       const { model, dimensions } = options.target;
-      const stopped = contextDeadline(options, monotonicMs);
+      const stopped = vectorStop(options);
       if (!tx.readOnly || !model || !dimensions || stopped()) return false;
       const { phase, eligible, embedded } = await snapshot(tx, readSet, model, dimensions, options, stopped);
       return phase === readSet.namespaces.length && eligible > 0 && embedded === eligible && !stopped();
