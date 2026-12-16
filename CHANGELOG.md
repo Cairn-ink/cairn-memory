@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Local searches can return linked document cards faster when both keyword and meaning search find the same cards.
+- Reads that bring linked document cards no longer recompute the same source checks for every card that cites the same message.
 - A few long document cards no longer keep the card index from finishing. Before, cards could stay out of search results and every read took longer. 0.7.4 is affected.
 - A read whose card step was stopped by its time limit now says that some cards may be missing.
 - If the time limit expires while formatting the reply, a card that disappears can no longer prevent delivery of valid memories.

@@ -3,7 +3,7 @@ import { visibilityStatement } from "./port-scope.mjs";
 import { CoreError, factHidesRow } from "../../core/src/index.mjs";
 import { decodeJson, readEntry, readReceipts } from "./memory-rows.mjs";
 import { decodeRawRow, rawSessionKey, rawSessionWhere, readRawRow } from "./raw-rows.mjs";
-import { memoRead, memoReadRows } from "./read-memo.mjs";
+import { memoRead, memoReadContentTag, memoReadProofTag, memoReadRows, readMemoConnection } from "./read-memo.mjs";
 import { forgottenSharerReceiptDenial } from "./receipt-identity.mjs";
 import { scopeKey, sha256, validateId } from "./storage-values.mjs";
 import { readFacts, readLegacyDenials, scopedSuppression } from "./suppressions.mjs";
@@ -50,13 +50,20 @@ export function blocksRawSession(scope, client, sessionHash, facts) {
 /** @param {string} storeKey @param {SessionHasher} hashSession @param {MigratedRawPolicy} [migratedRaw] */
 export function createRawLineage(storeKey, hashSession, migratedRaw) {
   const secret = Buffer.from(storeKey, "hex");
-  const tag = (/** @type {string[]} */ parts) => createHmac("sha256", secret).update(JSON.stringify(parts)).digest("hex");
+  /** @param {string[]} parts @param {Connection} [db] */
+  function tag(parts, db) {
+    const input = JSON.stringify(parts);
+    const compute = () => createHmac("sha256", secret).update(input).digest("hex");
+    return db ? memoReadProofTag(db, storeKey, input, compute) : compute();
+  }
 
-  /** @param {string} owner @param {string} client @param {readonly CaptureMessage[]} messages @returns {Proof[]} */
-  function proofs(owner, client, messages) {
+  /** @param {string} owner @param {string} client @param {readonly CaptureMessage[]} messages @param {Connection} [db] @returns {Proof[]} */
+  function proofs(owner, client, messages, db) {
     return messages.map(({ id, content }) => {
-      const messageTag = tag(["raw-lineage-id", owner, client, id]);
-      return [messageTag, content === "" ? "" : tag(["raw-lineage-content", messageTag, content])];
+      const messageTag = tag(["raw-lineage-id", owner, client, id], db);
+      if (content === "") return [messageTag, ""];
+      const compute = () => tag(["raw-lineage-content", messageTag, content]);
+      return [messageTag, db ? memoReadContentTag(db, storeKey, messageTag, content, compute) : compute()];
     });
   }
 
@@ -97,7 +104,7 @@ export function createRawLineage(storeKey, hashSession, migratedRaw) {
     const fenced = rawFenceReader(db);
     return (/** @type {Scope} */ scope, /** @type {RawRow} */ { client, sessionId, message },
       /** @type {(scope: Scope, row: RawRow) => boolean} */ visible) => {
-      const [[messageTag, proof]] = proofs(scope.owner, client, [message]);
+      const [[messageTag, proof]] = proofs(scope.owner, client, [message], readMemoConnection(db));
       const direct = hash(scope, client, sessionId);
       const clientKey = JSON.stringify(client), namespace = scopeKey(scope)[1];
       const keys = [scope.owner, clientKey, messageTag, proof, proof, namespace, direct];
@@ -132,7 +139,7 @@ export function createRawLineage(storeKey, hashSession, migratedRaw) {
     fenced(db, scope, { client, sessionId }, candidates, messages) {
       if (hasRawFence(db, scope, hashSession(scope, client, sessionId))) return true;
       const { owner } = scope;
-      const sessionTag = tag(["raw-lineage-session", owner, client, sessionId]);
+      const sessionTag = tag(["raw-lineage-session", owner, client, sessionId], readMemoConnection(db));
       for (const root of matchingAnchors(db, owner, client, candidates, sessionTag)) {
         if (!allowsRawSession(db, root.scope, client, root.sessionHash)) return true;
       }
@@ -146,8 +153,8 @@ export function createRawLineage(storeKey, hashSession, migratedRaw) {
       const { client, sessionId, messageId } = receipt;
       if (db.prepare(`SELECT 1 FROM cairn_raw_messages WHERE ${rawSessionWhere} LIMIT 1`)
         .get(...rawSessionKey(scope, receipt))) return true;
-      const messageTag = tag(["raw-lineage-id", scope.owner, client, messageId]);
-      const sessionTag = tag(["raw-lineage-session", scope.owner, client, sessionId]);
+      const messageTag = tag(["raw-lineage-id", scope.owner, client, messageId], readMemoConnection(db));
+      const sessionTag = tag(["raw-lineage-session", scope.owner, client, sessionId], readMemoConnection(db));
       const clientKey = JSON.stringify(client);
       const [owner, namespace] = scopeKey(scope);
       // Without the full turn, even a root with a different content proof is possible.
