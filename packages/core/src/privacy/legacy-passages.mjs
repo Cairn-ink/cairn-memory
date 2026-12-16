@@ -176,9 +176,9 @@ function* occurrences(haystack, needle) {
   }
 }
 
-/** @param {Parts} parts @param {Signer} key @param {string} prefix
+/** @param {Signer} key @param {string} prefix
  * @param {TextFact[]} facts @param {Set<string>} targets */
-async function candidateRuns(parts, key, prefix, facts, targets) {
+async function prepareBoundaryFacts(key, prefix, facts, targets) {
   const grams = new Set();
   const sequences = [];
   let short = false;
@@ -201,6 +201,14 @@ async function candidateRuns(parts, key, prefix, facts, targets) {
     }
     sequences.push(macs.values);
   }
+  return { grams, sequences, short, exhaustive };
+}
+
+/** @typedef {Awaited<ReturnType<typeof prepareBoundaryFacts>>} BoundaryFacts */
+/** @typedef {{ targets: Set<string>, facts: TextFact[], prepared: WeakMap<CryptoKey, Promise<BoundaryFacts>> }} Domain */
+
+/** @param {Parts} parts @param {Signer} key @param {BoundaryFacts} evidence */
+async function candidateRuns(parts, key, { grams, sequences, short, exhaustive }) {
   const offsets = [];
   let joined = "";
   for (const { text, spaceBefore } of parts) {
@@ -275,7 +283,7 @@ async function candidateRuns(parts, key, prefix, facts, targets) {
  * contiguous runs as the SHA scanner, including runs across line breaks.
  * @param {Scope} scope @param {readonly TextFact[]} facts @param {string} hostedPrefix */
 export function keyedForgetPassages(scope, facts, hostedPrefix) {
-  /** @type {Map<string, Map<string, {targets: Set<string>, facts: TextFact[]}>>} */
+  /** @type {Map<string, Map<string, Domain>>} */
   const domains = new Map();
   for (const fact of facts) {
     if (fact.origin !== "forget" || fact.owner !== scope.owner ||
@@ -285,7 +293,7 @@ export function keyedForgetPassages(scope, facts, hostedPrefix) {
           (pipeline !== "core" && pipeline !== "hosted-v1")) continue;
       const byPrefix = domains.get(keyId) ?? new Map();
       const prefix = pipeline === "core" ? "" : hostedPrefix;
-      const group = byPrefix.get(prefix) ?? { targets: new Set(), facts: [] };
+      const group = byPrefix.get(prefix) ?? { targets: new Set(), facts: [], prepared: new WeakMap() };
       group.targets.add(value);
       group.facts.push(fact);
       byPrefix.set(prefix, group);
@@ -304,7 +312,7 @@ export function keyedForgetPassages(scope, facts, hostedPrefix) {
     for (const key of keys) {
       const byPrefix = domains.get(key.id);
       if (!byPrefix) continue;
-      for (const [prefix, { targets, facts }] of byPrefix) {
+      for (const [prefix, { targets, facts, prepared }] of byPrefix) {
         for (const spelling of prefix ? hosted : [core]) {
           const parts = sentencesOf(spelling);
           if (!parts) {
@@ -315,7 +323,15 @@ export function keyedForgetPassages(scope, facts, hostedPrefix) {
           const pending = [];
           const seen = new Set();
           let units = 0;
-          for (const text of await candidateRuns(parts, key, prefix, facts, targets)) {
+          // Share only fact evidence within this matcher and signing domain.
+          // An ID alone cannot authenticate a proof. Retry failed preparations.
+          let evidence = prepared.get(key.signingKey);
+          if (!evidence) {
+            evidence = prepareBoundaryFacts(key, prefix, facts, targets);
+            prepared.set(key.signingKey, evidence);
+            evidence.catch(() => prepared.delete(key.signingKey));
+          }
+          for (const text of await candidateRuns(parts, key, await evidence)) {
             if (seen.has(text)) continue;
             if (units < 200_000) {
               seen.add(text);

@@ -1043,6 +1043,20 @@ export async function budgetChecks(storage, owner, signer) {
     assert.equal(await match(over + " " + f1, [signer]), true, "check late single sentences before long runs");
     assert.equal(await match(over, [signer]), text === full || text === exact ? false : "unavailable");
   }
+  // Concurrent rows share the fact index. A new read builds its own.
+  let scans = 0;
+  const counted = [...full.shingles];
+  counted[Symbol.iterator] = function () {
+    scans++;
+    return Array.prototype[Symbol.iterator].call(this);
+  };
+  const compile = () => keyedForgetPassages(scope, [{ ...fact, mode: "full", text: { ...full, shingles: counted } }], "");
+  const sameRead = compile();
+  assert.deepEqual(await Promise.all([sameRead(safe, [signer]), sameRead(passage, [signer])]), [false, true]);
+  assert.equal(scans, 1);
+  assert.equal(await compile()(safe, [signer]), false);
+  assert.equal(scans, 2);
+
   const ordered = await keyedExactText("Sing! Sing! Dance.", signer);
   assert.equal(ordered.sentenceMacs.values.length, 3);
   assert.equal(ordered.sentenceMacs.values[0], ordered.sentenceMacs.values[1]);
