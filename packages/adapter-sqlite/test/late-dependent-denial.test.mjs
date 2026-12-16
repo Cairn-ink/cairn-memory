@@ -88,12 +88,15 @@ for (const change of ["none", "forget", "copy", "ring"]) {
     const original = "A greenhouse notebook records the temperature.";
     const forgotten = "The cedar tree has a yellow marker.";
     await install(forgotten, "first");
-    const message = { id: "one", role: "user", occurredAtMs: now, content: original };
     // Native SQLite is keyless. Simulate a provider publishing its first
     // signer in a separate committed transaction, without changing the facts.
     const db = new DatabaseSync(store.path);
     t.after(() => db.close());
     db.exec("CREATE TABLE synthetic_ring (id TEXT PRIMARY KEY)");
+    db.exec("CREATE TABLE synthetic_inbox (content TEXT NOT NULL)");
+    db.prepare("INSERT INTO synthetic_inbox VALUES (?)").run(original);
+    const loadCopy = () => db.prepare("SELECT content FROM synthetic_inbox").get().content;
+    const message = { id: "one", role: "user", occurredAtMs: now, content: loadCopy() };
     const signer = await userFingerprintKey("synthetic", scope.owner, coreFingerprintLabels);
     const native = storage.keys.userKey;
     const published = async () => signer;
@@ -106,7 +109,13 @@ for (const change of ["none", "forget", "copy", "ring"]) {
     assert.ok(token);
     assert.ok(classified());
     if (change === "forget") await install(original, "second");
-    if (change === "copy") message.content = forgotten;
+    if (change === "copy") {
+      db.exec("BEGIN IMMEDIATE");
+      db.prepare("UPDATE synthetic_inbox SET content = ?").run(forgotten);
+      db.exec("COMMIT");
+      message.content = loadCopy();
+      assert.equal(message.content, forgotten);
+    }
     if (change === "ring") db.prepare("INSERT INTO synthetic_ring VALUES (?)").run(signer.id);
     update.mock.resetCalls();
     assert.equal((await write(tx => storage.capture.admit(tx, key, [message], token))).status, "admitted");
