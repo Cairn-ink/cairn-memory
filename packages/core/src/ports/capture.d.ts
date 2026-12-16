@@ -99,8 +99,6 @@ export interface SourceFilter {
   /** Optional read-side optimization. The opaque token is only a hint. Writers revalidate
    * copies, effective facts and signer domains, or classify in the transaction. */
   prepareSourceDenials?(tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[]): Promise<object | undefined>;
-  /** Only capture-only stores that cannot persist source denials may declare this. */
-  readonly sourceDenials?: "none";
   /** Batch-relative positions denied by address or by the submitted copy. Required for stores
    * with durable source denials. Never changes archive eligibility. */
   deniedModelPositions?(tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[]): Promise<number[]>;

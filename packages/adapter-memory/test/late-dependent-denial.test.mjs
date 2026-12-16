@@ -781,6 +781,16 @@ if (!new URL(import.meta.url).searchParams.has("shared")) {
       assert.notEqual((await storage.keys.userKey(scope.owner)).id, key.id);
     });
   });
+  test("undeclared storage keeps capture dispatch without a veto", async () => {
+    const { durableSourceDenials, capture: { deniedModelPositions, ...capture }, ...storage } = local({ rawArchive: false });
+    assert.equal(durableSourceDenials, true);
+    const calls = [];
+    const scope = { owner: "undeclared", namespace: null };
+    const { service } = services({ ...storage, capture }, () => [], stage => calls.push(stage));
+    assert.equal((await service.enqueueCapture(scope, { ...event, messages: [message(safe)] })).status, "accepted");
+    assert.equal((await service.runCapture(scope, event)).status, "done");
+    assert.deepEqual(calls, ["extract"]);
+  });
   test("rawless forwarding wrapper cannot dispatch without a veto", async () => {
     const storage = local({ rawArchive: false });
     const { scope, read } = access(storage, "wrapper");

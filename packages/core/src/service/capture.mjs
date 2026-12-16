@@ -636,7 +636,7 @@ export function captureMethods(deps) {
       const load = capture?.load;
       const readStatus = capture?.status;
       const archive = capabilities.rawArchive ? raw : undefined;
-      if ((typeof capture?.deniedModelPositions !== "function" && capture?.sourceDenials !== "none") ||
+      if ((storage.durableSourceDenials === true && typeof capture?.deniedModelPositions !== "function") ||
           captureUnavailable || (document && !documents?.documentCardsAvailable) ||
           typeof load !== "function" || typeof readStatus !== "function" ||
           [capture.claim, capture.beginDispatch, capture.finish, capture.abandon, capture.eligible, capture.assertEligible,
@@ -924,8 +924,8 @@ export function captureMethods(deps) {
           const forModel = await modelSourcePositions(scope, admittedMessages, allowed.filter(position => modelSet.has(position)),
             passages, writeKey, digesters);
           if (!forModel.length) return { allowed, forModel };
-          if (capture.deniedModelPositions === undefined) {
-            if (capture.sourceDenials !== "none") throw new CoreError("capability_unavailable");
+          if (typeof capture.deniedModelPositions !== "function") {
+            if (storage.durableSourceDenials === true) throw new CoreError("capability_unavailable");
             return { allowed, forModel };
           }
           // Check the current transaction even when there are no passage facts.

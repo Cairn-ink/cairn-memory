@@ -117,8 +117,9 @@ Keyless forget facts still apply without a provider. Wire the suppression
 store too, since a fact can arrive after an event has been queued.
 
 Capture wrappers must forward `deniedModelPositions` even with Raw disabled.
-Only a store incapable of recording source denials may declare
-`sourceDenials: "none"`. An existing safe archive wins over a later conflicting
+Spread `createPostgresMemoryReads` into storage or set `durableSourceDenials: true`
+on storage when assembling ports individually. This lets Core refuse dispatch
+if a wrapper omits the veto. An existing safe archive wins over a later conflicting
 copy, which still gets its own model check. A safe archive written after a
 denial stays hidden at that address. Publish new content at a fresh address.
 

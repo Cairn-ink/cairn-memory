@@ -116,6 +116,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
   const adapter = {
     name: "sqlite",
     capabilities: flags,
+    durableSourceDenials: true,
     uow: { run: index.run },
     capture: createCapturePorts(port, hashSessionKey, index, lineage, receiptReadSafety, now, migratedRaw, captureControls,
       preserveArrivalRefusal, eraseWithheldSourceVectors),

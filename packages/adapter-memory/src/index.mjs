@@ -99,6 +99,7 @@ export function createMemoryAdapter(options = {}) {
   const adapter = {
     name: "memory",
     capabilities: flags,
+    durableSourceDenials: true,
     ...(hooks && { hostWriteHookPort: hooks.port }),
     uow,
     memories: handleWriteRejections(store.memories, ["insert", "touchDuplicate", "replaceContent", "erase"]),
