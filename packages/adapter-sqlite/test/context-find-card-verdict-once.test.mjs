@@ -5,15 +5,15 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { assemblyClock, fixtureCount, formatAssembly } from "@cairn-ink/conformance/context-assembly";
-import { coreDigest, coreFingerprintLabels, factIncarnationBody, legacyExactMac, userFingerprintKey } from "../src/index.mjs";
-import { buildDocumentCard } from "../src/routing/card.mjs";
-import { fetchForAssembly } from "../src/service/context-read-assembly-evidence.mjs";
-import { contextCardVerdict } from "../src/service/context-read-evidence.mjs";
-import { findCandidatesMethod } from "../src/service/context-read-find.mjs";
-import { readContextMethod } from "../src/service/context-read.mjs";
+import { coreDigest, coreFingerprintLabels, factIncarnationBody, legacyExactMac, userFingerprintKey } from "../../core/src/index.mjs";
+import { buildDocumentCard } from "../../core/src/routing/card.mjs";
+import { fetchForAssembly } from "../../core/src/service/context-read-assembly-evidence.mjs";
+import { contextCardVerdict } from "../../core/src/service/context-read-evidence.mjs";
+import { findCandidatesMethod } from "../../core/src/service/context-read-find.mjs";
+import { readContextMethod } from "../../core/src/service/context-read.mjs";
 import { createMemoryAdapter } from "../../adapter-memory/src/index.mjs";
-import { openSqliteAdapter } from "../../adapter-sqlite/src/adapter.mjs";
-import { scratch, seedFact, sha256 } from "../../adapter-sqlite/test/storage-fixtures.mjs";
+import { openSqliteAdapter } from "../src/adapter.mjs";
+import { scratch, seedFact, sha256 } from "./storage-fixtures.mjs";
 
 const scope = { owner: "reader", namespace: null };
 const set = { owner: scope.owner, namespaces: [null], accessGenerations: [1] };
@@ -30,7 +30,7 @@ const content = text => ({ text, textHash: "sha256:" + sha256(text), embedding, 
 const write = (store, fn) => store.uow.run(scope.owner, { pauseLock: true }, fn);
 
 async function variant(name, rewrite) {
-  const url = new URL("../src/service/context-read-find.mjs?" + name, import.meta.url);
+  const url = new URL("../../core/src/service/context-read-find.mjs?" + name, import.meta.url);
   const hooks = registerHooks({ load(id, context, next) {
     const result = next(id, context);
     return id === url.href ? { ...result, source: rewrite(Buffer.from(result.source).toString()) } : result;
