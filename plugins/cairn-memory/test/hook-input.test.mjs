@@ -142,7 +142,7 @@ function invocation(workspace, endpoint, launcher = false, action = "recall", te
       HOME: join(root, "home"),
       CLAUDE_PLUGIN_DATA: join(root, "data"),
       CLAUDE_PLUGIN_OPTION_API_ENDPOINT: endpoint,
-      CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
+      CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: "test-token",
       CLAUDE_PLUGIN_OPTION_TELEMETRY: String(telemetry),
     },
     stdio: ["pipe", "pipe", "pipe", ...(launcher ? ['ipc'] : [])],

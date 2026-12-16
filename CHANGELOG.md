@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reads that bring linked document cards no longer recompute the same source checks for every card that cites the same message.
 - A few long document cards no longer keep the card index from finishing. Before, cards could stay out of search results and every read took longer. 0.7.4 is affected.
 - A read whose card step was stopped by its time limit now says that some cards may be missing.
 - If the time limit expires while formatting the reply, a card that disappears can no longer prevent delivery of valid memories.
@@ -9,6 +10,18 @@
 - Reads that bring along long linked document cards spend much less time counting tokens before they reply.
 - On slow computers, preparing cards for meaning search no longer starts over when a read runs out of time. The cards already checked are kept.
 - Adding a card to the card index now spends less time checking its sources while it holds the store's write lock.
+
+## 0.3.13 — 2026-12-15: new installs start with automatic memory off
+
+- New installs of the Claude Code plugin start with automatic memory off. While it is off, the plugin's hooks send nothing to Cairn. Turn on **Automatic memory** in the plugin's settings and enter a Cairn token, or run `npx @cairn-ink/memory setup` (0.7.6 or later), which turns it on for you. `/cairn-memory:status` says when it is off. If you already used automatic memory with a Cairn token before 0.3.13, it stays on: the first session after the update saves the setting as on, once, and automatic memory works again from the session after that. That first session runs without it. If you later turn it off, it stays off.
+- The plugin's Cairn connector now uses the fixed address `https://cairn.ink/api/mcp` and signs in with your Cairn account in the browser, so it also works in claude.ai and Cowork. It no longer uses the token or a custom endpoint; those are now used only by automatic memory. Existing installs: run `/mcp` once to sign in.
+- New `cairn` skill tells Claude which Cairn tool fits a request such as "remember this".
+- The plugin README is now a short guide for users. The previous detailed notes moved to `docs/claude-plugin-details.md`.
+
+## 0.7.6 — 2026-12-16
+
+- Setup now turns on automatic memory in the Claude Code plugin, which starts with it off from plugin 0.3.13. Setup 0.7.5 left it off.
+- With plugin 0.3.12 or earlier, which has no automatic memory option, setup saves the sign-in as 0.7.5 did, so Claude Code does not refuse the save.
 
 ## 0.7.5 — 2026-12-13
 
