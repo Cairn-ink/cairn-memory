@@ -254,6 +254,10 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
       const sourceChecks = [];
       if (linkedCardProof || (!definiteOnly && rawSourceVisible && card.sentences?.length &&
           hasMaskedCardFacts(state, scope, [{ card }]))) {
+        // The primary is skipped by sentence deduplication, even for a one-turn card.
+        if (linkedCardProof && sourceMessage && sourceDenied(state, scope.namespace, sourceMessage, true, { receipt: true })) {
+          return null;
+        }
         const seen = new Set(sourceMessage ? [JSON.stringify([sourceMessage.client, sourceMessage.sessionId, sourceMessage.messageId])] : []);
         for (const { source } of card.sentences) {
           const key = JSON.stringify([source.client, source.sessionId, source.messageId]);
