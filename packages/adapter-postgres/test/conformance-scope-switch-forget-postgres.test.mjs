@@ -46,7 +46,16 @@ for (const textMarks of [false, true]) {
       }, project() {
         return { ...storage, raw: undefined, sessionLineage: undefined, documentCards: undefined,
           capabilities: capabilities({ ...storage.capabilities, rawArchive: false, sessionLineage: false, documentCards: false }) };
-      }, async reopen() { await pool.end(); return open(); }, close: () => pool.end() };
+      }, async reopen() {
+        const previous = pool;
+        const backend = async () => (await pool.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+        const pid = await backend();
+        await previous.end();
+        const reopened = open();
+        assert.notEqual(pool, previous);
+        assert.notEqual(await backend(), pid);
+        return reopened;
+      }, close: () => pool.end() };
     } });
   });
 }

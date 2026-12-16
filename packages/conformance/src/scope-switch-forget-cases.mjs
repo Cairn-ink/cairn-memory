@@ -32,19 +32,18 @@ const refusal = { snapshot: "snapshot_stale", page: "evidence_unavailable", cont
   explicit: "evidence_unavailable", inspect: "memory_not_found" };
 
 // Hosted project memories share the pool. Personal paths still run as controls in namespace cases.
-function projectLimit(seq, kind, path) {
+function projectLimit(seq, path) {
   if (!seq.includes("Y")) return;
-  if (kind === "session" && seq.endsWith("Y")) return "adapter-postgres/src/raw.mjs:119";
   if (["context", "snapshot"].includes(path)) return "adapter-postgres/src/context-read.mjs:30";
   if (path.includes(".")) return "adapter-postgres/src/document-card-rows.mjs:18";
-  if (["rawList", "rawSearch", "findRaw"].includes(path)) return "adapter-postgres/src/raw.mjs:177";
 }
 
 function unsupported(name, seq, path) {
   if (name === "memory" && seq.startsWith("5")) return "adapter-memory/src/unit-of-work.mjs:191";
   if (name !== "postgres") return;
-  if (path === "inspect") return "adapter-postgres/test/service-capture-masking-postgres.test.mjs:50";
-  if (path === "contextRaw" || /\.(explicit|page|continuation)$/.test(path)) return "adapter-postgres/src/context-read.mjs:30";
+  if (path === "inspect") return "core/src/service/inspect.mjs:81";
+  if (path === "contextRaw") return "core/src/capabilities.mjs:98";
+  if (/\.(explicit|page|continuation)$/.test(path)) return "adapter-postgres/src/context-read.mjs:30";
   if (seq.includes("Y") && path === "identical") return "adapter-postgres/src/memory-store.mjs:80";
 }
 
@@ -54,12 +53,13 @@ async function seed(db, scope, label, sessionId, kind) {
   const text = hosted && !personal ? passage.replace("seven", "eight") : passage;
   const set = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [1] };
   const source = kind === "session" ? { kind: "capture", client, sessionId } : { kind: "web", client: null, sessionId: null };
-  const item = { scope, label, set, text, personal, source, cards: [], tokens: {}, unique: [], kind };
+  const item = { scope, label, set, text, personal, source, cards: [], tokens: {}, unique: [], memories: [], turns: [], sessionId, kind };
   await db.uow.run(scope.owner, { pauseLock: true }, async tx => {
     async function insert(body, distance, receipts = []) {
       const row = { kind: "fact", origin: "explicit", text: body, textHash: "sha256:" + (await coreDigest(body)).value,
-        source, confidence: 1, embedding: { model: "test", vector: vector(distance) } };
+        source: body === text ? source : { kind: "web", client: null, sessionId: null }, confidence: 1, embedding: { model: "test", vector: vector(distance) } };
       const result = await db.memories.insert(tx, scope, row, receipts, time);
+      item.memories.push({ id: result.id, text: body });
       item.unique.push(result.id);
       return { id: result.id, revision: result.revision };
     }
@@ -70,7 +70,11 @@ async function seed(db, scope, label, sessionId, kind) {
       if (hosted) assert.equal((await db.capture.admit(tx, key, [message])).status, "admitted");
       await db.raw.recordLineage(tx, key, [message]);
       assert.equal((await db.raw.archive(tx, key, [message])).archived, 1);
+      // Only the two exact copies and the router body contain the text fact.
+      const fenced = content.includes(text) || kind === "window" || (kind === "session" && session === sessionId);
+      item.turns.push({ id, content, session, fenced });
       item.unique.push(id);
+      if (!content.includes(text)) item.unique.push(content);
       return message;
     }
     const near = text.replace("ivory", "silver") + " " + label;
@@ -80,7 +84,7 @@ async function seed(db, scope, label, sessionId, kind) {
       const marker = "Quartzfinch solitary amber sundial";
       await insert(marker, 1);
       item.unique.push(marker);
-      await archive(marker, randomUUID());
+      await archive(marker + " turn", randomUUID());
     }
     if (!personal) {
       item.receiptId = randomUUID();
@@ -89,10 +93,8 @@ async function seed(db, scope, label, sessionId, kind) {
       return;
     }
     // This separate turn can only be fenced by the session or time window.
-    item.probe = query + " violet harbour " + label;
-    item.probeId = (await archive(item.probe)).id;
-    item.unique.push(item.probe);
-    await archive(near);
+    await archive(query + " violet harbour " + label);
+    await archive(near + " turn");
     const message = await archive(text);
     const receipt = await archive(text);
     const address = { client, sessionId, messageId: message.id };
@@ -138,6 +140,17 @@ function services(storage, kind, wrap = api => api) {
   } };
 }
 
+function forbidden(x) {
+  return [x.memory.id, x.text, x.receiptId, x.receiptKey, ...Object.values(x.tokens),
+    ...x.turns.filter(t => t.fenced).flatMap(t => [t.id, t.content, t.ref]),
+    ...x.cards.flatMap(c => [c.id, c.title])];
+}
+
+function receipt(x, row) {
+  return row?.messageId === x.receiptId && row.client === client && row.sessionId === x.sessionId &&
+    row.role === "user" && row.occurredAtMs === time;
+}
+
 function observe(cells, items, reader, phase, target = null) {
   const foreign = items.filter(x => x !== reader);
   return async (path, work, positive, denied = false) => {
@@ -156,18 +169,16 @@ function observe(cells, items, reader, phase, target = null) {
     }
     const body = json(value);
     const needles = foreign.flatMap(x => [...x.unique, ...Object.values(x.tokens),
-      ...(x.scope.owner === reader.scope.owner ? [] : [x.scope.owner])]);
-    if (denied) needles.push(target.memory.id, target.messageId, target.receiptId, target.primaryId,
-      ...(target.kind === "text" ? [] : [target.probeId, target.probe]), ...target.cards.flatMap(c => [c.id, c.title]),
-      target.text, ...Object.values(target.tokens));
+      ...(x.scope.owner === reader.scope.owner ? [] : [x.scope.owner]), ...(x.text === reader.text ? [] : [x.text])]);
+    if (denied) needles.push(...forbidden(target));
     const hit = needles.find(n => n && body.includes(json(n).slice(1, -1)));
     if (hit) cell.fails.push(label + " returned " + hit);
+    else if (!denied && code && error?.code === code) cell.fails.push(label + " refused " + code);
     else if (error && !(denied && code && error.code === code)) cell.invalid.push(label + " " + (error.code ?? error.message));
     else if (path.startsWith("find") && value.layers?.[path === "findRaw" ? "raw" : "memory"]?.status !== "ok")
       cell.invalid.push(label + " layer unavailable");
     else if (denied && code && !error) cell.invalid.push(label + " expected " + code);
-    else if (!denied && !positive(value)) (phase === "warm" || cell.invalid.length ? cell.invalid : cell.fails)
-      .push(label + " missing target");
+    else if ((!denied || !code) && !positive(value)) cell.fails.push(label + " incomplete or unexpected result");
     else cell.runs++;
     return error ? null : value;
   };
@@ -177,8 +188,10 @@ async function redeem(s, target, reader, check, denied) {
   const { tokens } = target;
   const fetch = args => s.api.fetchEvidence(reader.set, args);
   await check("snapshot", () => fetch({ snapshot: tokens.snapshot }),
-    v => v.items.some(x => x.ref.id === target.memory.id) &&
-      (s.db.name === "postgres" || target.cards.every(c => v.items.some(x => x.ref.id === c.id && x.body === c.body))), denied);
+    v => target.memories.every(m => v.items.some(i => i.ref.id === m.id && i.text === m.text &&
+      (m.id !== target.memory.id || !target.receiptKey ||
+        i.provenance.sources.some(r => r.receiptId === target.receiptKey && r.memoryId === m.id)))) &&
+      (s.db.name === "postgres" || target.cards.every(c => v.items.some(x => x.ref.id === c.id && x.title === c.title && x.body === c.body))), denied);
   for (const c of target.cards) {
     const ref = tokens[c.origin];
     const first = await check(c.origin + ".page", () => fetch({ ref }),
@@ -186,7 +199,7 @@ async function redeem(s, target, reader, check, denied) {
     const slot = c.origin + "Cursor";
     if (!denied && first?.page && !tokens[slot]) tokens[slot] = first.page.nextCursor;
     await check(c.origin + ".continuation", () => fetch({ ref, cursor: tokens[slot] }),
-      v => v.page.text === c.body.slice(8192), denied);
+      v => v.title === c.title && v.page.text === c.body.slice(8192), denied);
   }
 }
 
@@ -197,37 +210,65 @@ async function reads(s, cells, items, x, phase, hidden = false) {
   const run = (path, work, positive) => check(path, work, positive, hidden);
   const read = work => db.uow.run(scope.owner, { readOnly: true }, work);
   const memory = row => row?.id === id && row.text === text;
-  const raw = rows => rows.some(row => row.messageId === x.messageId && row.content === text) &&
-    rows.some(row => row.messageId === x.probeId && row.content === x.probe);
-  await run("get", () => read(tx => db.memories.get(tx, scope, id)), memory);
-  await run("list", () => api.exportMemories(scope, page), v => v.items.some(memory));
-  await run("findLexical", () => api.find(scope, query, { kinds: ["memory"] }), v => v.memories.some(memory));
-  await run("findSemantic", () => s.semantic(scope), v => v.memories.some(memory));
+  const memories = x.memories.filter(m => !hidden || m.id !== id);
+  const turns = x.turns.filter(t => !hidden || !t.fenced);
+  const complete = rows => memories.every(m => rows.some(r => r.id === m.id && r.text === m.text));
+  const raw = rows => rows.length === turns.length && turns.every(t => rows.some(r =>
+    r.messageId === t.id && r.content === t.content && r.sessionId === t.session && r.client === client &&
+    r.role === "user" && r.ref?.type === "raw" && r.ref.namespace === scope.namespace && r.ref.id &&
+    (!t.ref || r.ref.id === t.ref)));
+  await run("get", () => read(tx => db.memories.get(tx, scope, id)), row => hidden ? row == null : memory(row));
+  await run("list", () => api.exportMemories(scope, page), v => complete(v.items));
+  await run("findLexical", () => api.find(scope, query, { kinds: ["memory"] }), v => complete(v.memories));
+  await run("findSemantic", () => s.semantic(scope), v => complete(v.memories));
   await run("receipts", () => api.read(scope, { type: "memory", id }),
-    v => memory(v.item) && v.receipts.some(r => r.messageId === x.receiptId));
-  if (!personal) return;
-  await run("inspect", () => api.inspect(scope, { memoryId: id }), v => memory(v.memory));
-  await run("rawList", () => api.listRawMessages(scope, page), v => raw(v.items));
+    v => hidden ? v.status === "not_found" : memory(v.item) && v.receipts.some(r => receipt(x, r)));
+  const listed = await run("rawList", () => api.listRawMessages(scope, page), v => raw(v.items));
+  if (phase === "warm") for (const turn of turns) {
+    turn.ref = listed?.items.find(r => r.messageId === turn.id)?.ref?.id;
+    if (turn.ref) x.unique.push(turn.ref);
+  }
   await run("rawSearch", () => read(tx => db.raw.raw(tx, set, query, "search", { limit: 20 })), v => raw(v.segments));
   await run("findRaw", () => api.find(scope, query, { kinds: ["raw"] }), v => raw(v.raw));
+  if (!personal) return;
+  const inspected = await run("inspect", () => api.inspect(scope, { memoryId: id }),
+    v => memory(v.memory) && v.receipts.some(r => receipt(x, r) && r.excerpt === text && r.id &&
+      (!x.receiptKey || r.id === x.receiptKey)));
+  if (phase === "warm" && inspected?.receipts.length) {
+    x.receiptKey = inspected.receipts[0].id;
+    x.unique.push(x.receiptKey);
+  }
   const args = { query, deadlineMs: 5000, types: ["memory"], intent: "current", semantic: false };
-  await run("contextRaw", () => api.readContext(set, { ...args, raw: true }), v => v.diagnostics.items.some(i => i.ref.id === id) &&
-    v.assembly.items.some(i => i.ref?.type === "raw" && i.ref.messageId === x.messageId));
+  await run("contextRaw", () => api.readContext(set, { ...args, raw: true }), v =>
+    memories.every(m => v.diagnostics.items.some(i => i.ref.id === m.id) &&
+      v.assembly.items.some(i => i.ref?.id === m.id && i.body === m.text &&
+        (m.id !== id || i.sources.some(r => r.sameAsBody)))) &&
+    turns.every(t => t.id === x.receiptId || v.assembly.items.some(i => i.ref?.type === "raw" &&
+      i.ref.messageId === t.id && i.body === (t.id === x.primaryId
+        ? t.content.slice(t.content.indexOf(text) - 160) : t.content))));
   for (const c of cards) {
-    const matches = row => row?.id === c.id && row.body === c.body;
+    const matches = row => row?.id === c.id && row.title === c.title && row.body === c.body;
     const prefix = c.origin + ".";
-    await run(prefix + "get", () => read(tx => db.documentCards.get(tx, scope, c.id)), matches);
-    await run(prefix + "list", () => read(tx => db.documentCards.list(tx, scope)), v => v.some(matches));
-    await run(prefix + "readCard", () => api.readCard(scope, c.id), v => matches(v.card));
+    await run(prefix + "get", () => read(tx => db.documentCards.get(tx, scope, c.id)), row => hidden ? row == null : matches(row));
+    await run(prefix + "list", () => read(tx => db.documentCards.list(tx, scope)), v => hidden ? v.length === 0 : v.some(matches));
+    await run(prefix + "readCard", () => api.readCard(scope, c.id), v => hidden ? v.status === "not_found" : matches(v.card));
     await run(prefix + "explicit", () => api.fetchEvidence(set, { intent: "current",
       refs: [{ type: "card", scope, id: c.id, revision: 1, bodyRevision: 1 }] }),
-    v => v.items.some(i => i.ref.id === c.id && i.body === c.body));
+    v => v.items.some(i => i.ref.id === c.id && i.title === c.title && i.body === c.body));
   }
   const hosted = db.name === "postgres";
   const context = await run("context", () => api.readContext(set, { ...args, raw: false, ...(!hosted && {
     types: ["memory", "card"], representation: "context-compact-v2", includeCardFetchRefs: true }) }),
-  v => !!v.snapshot && v.diagnostics.items.some(i => i.ref.id === id) &&
-    (hosted || cards.every(c => v.diagnostics.items.some(i => i.ref.id === c.id))));
+  v => !!v.snapshot && memories.every(m => {
+    const index = v.diagnostics.items.findIndex(i => i.ref.id === m.id);
+    return index >= 0 && (hosted ? v.assembly.items.some(i => i.ref.id === m.id && i.body === m.text)
+      : v.assembly.items[index]?.body === m.text);
+  }) && (hosted || hidden || cards.every(c => {
+    const index = v.diagnostics.items.findIndex(i => i.ref.id === c.id);
+    const entry = v.assembly.items[index];
+    return entry?.excerpt === "Card excerpt." && entry.body === c.title + "\n" + c.title + " register" &&
+      !!entry.ref;
+  })));
   // Hosted snapshotState uses the owner revision, including writes to a sibling namespace.
   if (!hidden && context && (!x.tokens.snapshot || (hosted && phase === "after"))) {
     x.tokens.snapshot = context.snapshot;
@@ -237,6 +278,16 @@ async function reads(s, cells, items, x, phase, hidden = false) {
     }
   }
   await redeem(s, x, x, check, hidden);
+  if (!hidden && !hosted && phase === "after" && context) {
+    for (const c of cards) {
+      const index = context.diagnostics.items.findIndex(i => i.ref.id === c.id);
+      const ref = context.assembly.items[index]?.ref;
+      if (ref && ref !== x.tokens[c.origin]) {
+        await run(c.origin + ".page", () => api.fetchEvidence(set, { ref }),
+          v => v.title === c.title && v.page.text === c.body.slice(0, 8192) && !!v.page.nextCursor);
+      }
+    }
+  }
 }
 
 async function sequence(env, seq, kind, cells) {
@@ -267,7 +318,22 @@ async function sequence(env, seq, kind, cells) {
     }
     if (seq.startsWith("5")) {
       await reads(s, cells, items, a, "before-close");
-      s = services(await fixture.reopen(), kind);
+      const initial = s.db;
+      try {
+        await fixture.checkIndex?.(initial, a, true);
+        const reopened = await fixture.reopen();
+        assert.notEqual(reopened, initial, "adapter reused");
+        assert.notEqual(reopened.uow, initial.uow, "unit of work reused");
+        await assert.rejects(initial.uow.run(a.scope.owner, { readOnly: true }, async () => true));
+        s = services(reopened, kind);
+      } catch (error) {
+        for (const cell of Object.values(cells)) if (!cell.reason) cell.fails.push("reopen " + error.message);
+        return;
+      }
+      if (fixture.checkIndex) {
+        try { await fixture.checkIndex(s.db, a, false); }
+        catch (error) { cells.context.fails.push("reopened card index " + error.message); }
+      }
     }
     const forget = async () => {
       const api = b.personal ? s.api : services(fixture.project(), kind).api;
@@ -292,7 +358,7 @@ async function sequence(env, seq, kind, cells) {
     for (const [path, cell] of Object.entries(cells)) {
       if (cell.reason || path === "identical") continue;
       for (const x of items) {
-        if (!x.personal && !["get", "list", "findLexical", "findSemantic", "receipts"].includes(path)) continue;
+        if (!x.personal && !["get", "list", "findLexical", "findSemantic", "receipts", "rawList", "rawSearch", "findRaw"].includes(path)) continue;
         for (const phase of seq === "3AB" ? ["warm", "after-cross", "after"] : ["warm", "after"]) {
           if (!cell.attempts.has(phase + "/" + x.label)) cell.invalid.push(phase + "/" + x.label + " did not run");
         }
@@ -303,7 +369,7 @@ async function sequence(env, seq, kind, cells) {
     if (!cells.identical.reason) {
       assert.equal(a.text, b.text);
       await observe(cells, items, a, "same-sha")("identical", () => s.api.read(a.scope, { type: "memory", id: a.memory.id }),
-        v => v.item?.id === a.memory.id && v.item.text === passage);
+        v => v.item?.id === a.memory.id && v.item.text === passage && v.receipts.some(r => receipt(a, r)));
     }
   } finally { await fixture.close(); }
 }
@@ -319,7 +385,7 @@ export async function runScopes(env, specs = Object.keys(sequences).flatMap(seq 
       catch (error) { throw new Error(seq + " " + kind + " " + error.message, { cause: error }); }
     }
     for (const [path, cell] of Object.entries(cells)) {
-      const reason = cell.reason ?? (env.name === "postgres" ? projectLimit(seq, kind, path) : undefined);
+      const reason = cell.reason ?? (env.name === "postgres" ? projectLimit(seq, path) : undefined);
       const status = cell.fails.length ? "fails" : cell.invalid.length || (!cell.reason && !cell.runs) ? "invalid" :
         reason ? "not-applicable" : "holds";
       rows.push({ seq, kind, path, status, reason, issues: [...cell.fails, ...cell.invalid] });
