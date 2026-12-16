@@ -438,7 +438,7 @@ async function captureAtSource(env, storage, scope, source, record) {
 }
 
 /**
- * Seed `count` qualifying links at the card's source address, each from its own completed capture of the exact
+ * Seed `count` qualifying links at the card's source address, from completed captures of the exact
  * source turn, so every receipt carries proven lineage (SQLite src/document-card-visibility.mjs:161-176 and
  * src/context-raw-read.mjs:184-198). One more capture admits the same turn but cites only a second turn: its memory
  * is proven against the source turn without holding a receipt there yet. That spare link crosses the bound after
@@ -446,30 +446,41 @@ async function captureAtSource(env, storage, scope, source, record) {
  * (packages/core/src/service/capture.mjs:559-561), so it cannot add a qualifying link.
  */
 async function captureAddressLinks(env, storage, scope, source, count, record) {
-  let serial = 0, cite = 0;
-  const api = captureService(env, storage,
-    () => ({ content: `Shutter maintenance note ${serial} is filed.`, kind: "fact", confidence: 0.9, sourceIndices: [cite] }));
-  const turn = { id: source.messageId, role: "user", content: TURN, occurredAtMs: 1 };
-  async function capture(messages) {
-    serial++;
-    const event = { client: source.client, sessionId: source.sessionId, eventId: `mask-seq-link-${serial}` };
-    const accepted = await api.enqueueCapture(scope, { ...event, messages });
-    const finish = await api.runCapture(scope, event);
-    const memories = finish?.result?.memories ?? [];
-    return accepted?.status === "accepted" && finish?.status === "done" && memories.length === 1 ? memories[0] : null;
-  }
+  const { client, sessionId, messageId } = source;
+  const turn = { id: messageId, role: "user", content: TURN, occurredAtMs: 1 };
+  const contentFor = serial => `Shutter maintenance note ${serial} is filed.`;
   const links = [];
-  let failures = 0;
-  for (let i = 0; i < count; i++) {
-    const memory = await capture([turn]);
-    if (memory) links.push(memory);
-    else failures++;
+  // Each proof scans completed captures in this session. Batch distinct memories citing the same turn.
+  const batchSize = 100;
+  const { capture } = storage;
+  for (let start = 0; start < count; start += batchSize) {
+    const key = { scope, client, sessionId, eventId: `mask-seq-link-${start + 1}`, payloadDigest: sha256Hex(JSON.stringify([turn])) };
+    const items = Array.from({ length: Math.min(batchSize, count - start) }, (_, i) => {
+      const content = contentFor(start + i + 1);
+      return { content, kind: "fact", confidence: 0.9, embedding: null, textHash: "sha256:" + sha256Hex(content.toLowerCase()),
+        receipts: [{ client, sessionId, messageId, role: turn.role, occurredAtMs: turn.occurredAtMs }] };
+    });
+    const result = await storage.uow.run(scope.owner, { pauseLock: true }, async tx => {
+      assert.equal((await capture.admit(tx, key, [turn])).status, "admitted");
+      const claim = await capture.claim(tx, key, [turn], { leaseMs: 10_000 });
+      assert.equal(claim.status, "claimed");
+      await capture.beginDispatch(tx, claim.token);
+      await capture.assertEligible(tx, key, [0]);
+      return capture.finish(tx, claim.token, items);
+    });
+    links.push(...result.memories);
   }
+  const failures = count - new Set(links.map(link => link.id)).size;
   op(record, `capture ${count} links at the source address`, failures === 0 && links.length === count,
     { captured: links.length, failures });
-  cite = 1;
-  const spare = await capture([turn, { id: "mask-seq-spare", role: "user", content: "The hinge was oiled on day two.",
-    occurredAtMs: 1 }]);
+  const api = captureService(env, storage,
+    () => ({ content: contentFor(count + 1), kind: "fact", confidence: 0.9, sourceIndices: [1] }));
+  const event = { client, sessionId, eventId: `mask-seq-link-${count + 1}` };
+  const accepted = await api.enqueueCapture(scope, { ...event, messages: [turn,
+    { id: "mask-seq-spare", role: "user", content: "The hinge was oiled on day two.", occurredAtMs: 1 }] });
+  const finish = await api.runCapture(scope, event);
+  const memories = finish?.result?.memories ?? [];
+  const spare = accepted?.status === "accepted" && finish?.status === "done" && memories.length === 1 ? memories[0] : null;
   op(record, "capture the spare link (admits the source turn, cites a second turn)", spare !== null,
     { captured: spare ? 1 : 0 });
   return { links, spare };
