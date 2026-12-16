@@ -562,6 +562,7 @@
     "packages/adapter-sqlite/src/context-lexical.mjs": [
       "node:crypto",
       "packages/adapter-sqlite/src/context-read-state.mjs",
+      "packages/adapter-sqlite/src/keep-best.mjs",
       "packages/adapter-sqlite/src/masked-read.mjs",
       "packages/adapter-sqlite/src/memory-rows.mjs",
       "packages/adapter-sqlite/src/placement-visibility.mjs",
@@ -600,6 +601,7 @@
     "packages/adapter-sqlite/src/errors.mjs": [
       "packages/core/src/index.mjs"
     ],
+    "packages/adapter-sqlite/src/keep-best.mjs": [],
     "packages/adapter-sqlite/src/legacy/backup.mjs": [
       "core/sqlite-journal-probe.mjs",
       "node:child_process",
@@ -766,6 +768,7 @@
     "packages/adapter-sqlite/src/migrate/raw-privacy.mjs": [
       "node:crypto",
       "packages/adapter-sqlite/src/memory-rows.mjs",
+      "packages/adapter-sqlite/src/port-scope.mjs",
       "packages/adapter-sqlite/src/raw-rows.mjs",
       "packages/adapter-sqlite/src/storage-values.mjs",
       "packages/adapter-sqlite/src/suppressions.mjs"
@@ -797,6 +800,7 @@
     "packages/adapter-sqlite/src/raw-lineage.mjs": [
       "node:crypto",
       "packages/adapter-sqlite/src/memory-rows.mjs",
+      "packages/adapter-sqlite/src/port-scope.mjs",
       "packages/adapter-sqlite/src/raw-rows.mjs",
       "packages/adapter-sqlite/src/read-memo.mjs",
       "packages/adapter-sqlite/src/receipt-identity.mjs",
@@ -813,6 +817,7 @@
     ],
     "packages/adapter-sqlite/src/raw-rows.mjs": [
       "packages/adapter-sqlite/src/memory-rows.mjs",
+      "packages/adapter-sqlite/src/port-scope.mjs",
       "packages/adapter-sqlite/src/read-memo.mjs",
       "packages/adapter-sqlite/src/storage-values.mjs"
     ],
@@ -1279,7 +1284,7 @@
   },
   "files": {
     "adapters/local/configuration.mjs": "d4ba512a295bf0ddc267a6ee3eb5bf0f407d6835372e68cfb94a7f94e526a93a",
-    "adapters/mcp/local-daemon-identity.mjs": "d0bec15b4c7351670d99c84b3d9f51e1f8c273582e417d7260e377c4d31851f3",
+    "adapters/mcp/local-daemon-identity.mjs": "1a20fe5fd820c05f3a048dda14ff1cf01c04771a16b20d50c083e3faedb88945",
     "adapters/mcp/local-daemon-liveness.mjs": "fe8b6f7886cf329b0e8587e06c72a01acf07fd85ac7e947a2b10099e4994441d",
     "adapters/mcp/local-daemon-state.mjs": "68d5eee43973abe3754e7409fc3646fb1f220f0ad39afcb35d5bea6a0ad8925e",
     "adapters/mcp/local-daemon-wire.mjs": "c11f78b561651d2eaf9546d172f5ff53ba08bdda6a620723e4847260e537e7ec",
@@ -1368,11 +1373,12 @@
     "integrations/client/raw/protocol.mjs": "b8bc52c7af71a945fc470188a51cd63b2904bea6898eec84b30805aefc98fb94",
     "integrations/client/source-time.mjs": "002acf215bd6b79b3e4ace3e9d181a89dbf8efc48093a6e980c8417df64b9401",
     "integrations/client/state-lock.mjs": "a7dbbf6c805fce74039a224f19e720d5740506c1fcd41129bea8ecb6a60c7c84",
-    "packages/adapter-sqlite/src/context-lexical.mjs": "f64fef8a187cf291bc922dc2598570e305da8575f472620e4659b8a171dc4692",
+    "packages/adapter-sqlite/src/context-lexical.mjs": "d2aa86ca36f30f12c4643f8bd8795f0e4321766fcea19fd454b27e61d6c953ce",
     "packages/adapter-sqlite/src/context-read-state.mjs": "a3365a621f544791442bd6d8b02b8bff3289aaf3a3a65b93d387a23be0c2027e",
     "packages/adapter-sqlite/src/document-card-rows.mjs": "f723f990a4fdac8af850c84e067559ef6ffa1f66eafc8e899c05924d634864ba",
     "packages/adapter-sqlite/src/document-cards.mjs": "954a6a398437bfb786c2659dd72aac077d4c3af23a54d047ff04021fbd06ec9b",
     "packages/adapter-sqlite/src/errors.mjs": "866315659aa59eeacf4d13cbfdacc4741d56a8fcdaca3d512e33638d11578dc9",
+    "packages/adapter-sqlite/src/keep-best.mjs": "7f85d3ddb13822c0d5b2af7daeea4139f824dd5bd4c51d826765e54598c24ca2",
     "packages/adapter-sqlite/src/legacy/backup.mjs": "2ab2118641d5193bbabfe5bf18e2fd5eda541c125e6650cbfe05f7d458c947b6",
     "packages/adapter-sqlite/src/legacy/inspect-evidence.mjs": "66afc757245475a39e3b091eec21a7ff09284532a88e1cca896a7e9a3f1fba7e",
     "packages/adapter-sqlite/src/legacy/inventory.mjs": "d040ddd316f6d139c248380cec533dd0f57266d1514d609cc0a5592455d66c87",
@@ -1385,23 +1391,23 @@
     "packages/adapter-sqlite/src/legacy/schema.mjs": "38476e7ae5a41992f46c31d21fe3fe28742d1697842415ed29ba64f09c7023b9",
     "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs": "36f481fe10d1522d1fa1067c059d3f19909d398f516779e17ca7a7d797162c9e",
     "packages/adapter-sqlite/src/masked-read.mjs": "0d02f32d5671be049f5b670646d6731fd09a008c06b10fa2f6c6e16fef8a0ba3",
-    "packages/adapter-sqlite/src/memory-rows.mjs": "17868d9e7d7f347da44672f482e09ab43fe6aabbf63d2c76372f9a5b1bf79e34",
+    "packages/adapter-sqlite/src/memory-rows.mjs": "6860b9e2bcc253b4e9acfed55477714b52a4c864e5d1e46ec92262dd643cf3f3",
     "packages/adapter-sqlite/src/migrate/capture-controls.mjs": "b25f42e3044ef9a94dbea9b833340cf095e46d90fd4fdd60d3e94ffce2856e98",
     "packages/adapter-sqlite/src/migrate/guard.mjs": "144bfa268d0ec7d12da332bfd2a75fc5369f0f6d852755c4e31f1ceaafc7e597",
     "packages/adapter-sqlite/src/migrate/index.mjs": "c0ac52fdc9aaed5101d5a57a17160809490100b93cced74df8bfaf7bc7627992",
     "packages/adapter-sqlite/src/migrate/layout.mjs": "c2c73c2be6ff49b18fcaa18478b75c8f6c36482c24f66ac1f7b2e02ef11b5000",
     "packages/adapter-sqlite/src/migrate/placement.mjs": "7308c42b2c8b36bbe1e9416bcfee719ce641f1b7158b5cfd176a1a014275edaa",
     "packages/adapter-sqlite/src/migrate/plan.mjs": "9afdad2ee802ee651a3c1c5881e83d7233974dd218ccda30aeda941b2b95e8dc",
-    "packages/adapter-sqlite/src/migrate/raw-privacy.mjs": "d9bbfb1928aa9c0a3a2272e0f3573bf1af1c4fbdef87f6d8bdc446cbbf6d354f",
+    "packages/adapter-sqlite/src/migrate/raw-privacy.mjs": "d31a9c05ac54c6058b24c3fd4eabd89dd8a8ecb8a820367e79d70fefd03e4390",
     "packages/adapter-sqlite/src/migrate/safety.mjs": "34332e366b1534837b4349b17907aa17756817bc75fb50a2c0233e37a984202f",
     "packages/adapter-sqlite/src/placement-input.mjs": "b33a4280c85427332a103c260732f1fa761c6189f3b7d5510f9fef79b4e62a3a",
     "packages/adapter-sqlite/src/placement-visibility.mjs": "169654a70b5b1b2c5cf41e3db82190e44cdf70f32516dd278027fa3b462dd379",
-    "packages/adapter-sqlite/src/port-scope.mjs": "ef44ff6c5cbdd729e3ad1c2aeebffefa67176a31e580e2d7b69377da2abed784",
+    "packages/adapter-sqlite/src/port-scope.mjs": "723b2fe74f2ab5d10c6916469446ffadbab253762aa58829321e92bfd5454498",
     "packages/adapter-sqlite/src/raw-facts.mjs": "15c56e29efcd22f8a56ad27e1f72d8c5989e4385e1d2ae93c1517deafbf18dcf",
-    "packages/adapter-sqlite/src/raw-lineage.mjs": "0fe6b5a0c1690671f1c0be563d8dfd0096cc46a5ff6599f3b314dc19812dcdfd",
+    "packages/adapter-sqlite/src/raw-lineage.mjs": "f132ba085fe1b5c96c5b51c3d4d9e28f4c89200ab0ad9d607cbe5aa3cc555c71",
     "packages/adapter-sqlite/src/raw-purge.mjs": "bca8f3721cfc01ae99c8ad328e14fce5bc144f2bbdeb25f11013bcdb6ab4f1fc",
-    "packages/adapter-sqlite/src/raw-rows.mjs": "bbe17789c84742d6e93bd836701be95ebeb033ce13b75fb57ec6f2b6f4977c62",
-    "packages/adapter-sqlite/src/read-memo.mjs": "aa1e5078e7d7e7e97dbbe9d33c05b44b34003277043e55018a6c2a28316f226f",
+    "packages/adapter-sqlite/src/raw-rows.mjs": "68e0bd9df36ba1334212c30646ae1df8b62ca7ce493dbc140c0a21e37ed756d3",
+    "packages/adapter-sqlite/src/read-memo.mjs": "17e163898ec25a1c20aec4d2e99b384cc8b1afedcf60008c9a3532d6bb93f097",
     "packages/adapter-sqlite/src/receipt-identity.mjs": "555cfbdc77fc0c48e7b3793539fb8e37caf94a12e14ee4caa85c1c1c6596a137",
     "packages/adapter-sqlite/src/receipt-read-safety.mjs": "4e6a9b945c78aab341d00a012127490d40e59c9c730b637df373d5f95780ad4b",
     "packages/adapter-sqlite/src/retrieval-snapshot.mjs": "653d5fa78aa0cb8f334abf00f7525c8fbc172dacbb5b96d33e3e7410b339e5a9",

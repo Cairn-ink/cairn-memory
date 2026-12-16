@@ -81,7 +81,7 @@ export async function installedPrompt(t, { host = 'codex', warm = true, syncDela
       // fresh/warm here refers to hook-owned observation and boundary state.
       if (seedIdentity) await writeFile(join(root, 'project-key'), '12345678-1234-4234-8234-123456789abc\n', { mode: 0o600 });
       Object.assign(env, { CLAUDE_PLUGIN_DATA: root, CLAUDE_PLUGIN_OPTION_API_ENDPOINT: endpoint,
-        CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token', CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false' });
+        CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token', CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false' });
       entry = join(plugin, 'scripts/hook.mjs'); args = ['recall'];
       input = { hook_event_name: 'UserPromptSubmit', session_id: 'synthetic-session', cwd: ws.path, prompt: 'Synthetic preferences?' };
     }

@@ -7,6 +7,7 @@ import { receiptSourceDenier } from "./raw-purge.mjs";
 import { readRawRow } from "./raw-rows.mjs";
 import { forgetTextFacts, rawFactPolicy } from "./raw-facts.mjs";
 import { blocksRawSession, hasRawFence } from "./raw-lineage.mjs";
+import { readMemoConnection } from "./read-memo.mjs";
 import { receiptIdentityKey } from "./receipt-identity.mjs";
 import { copyReceipts, invalidInput, ownerKey, scopeKey, sha256, validateId, writeTime } from "./storage-values.mjs";
 import { readFacts, scopedSuppression } from "./suppressions.mjs";
@@ -79,12 +80,12 @@ function readClaim(db, key) {
 
 /** @typedef {NonNullable<ReturnType<typeof readClaim>>} ClaimRow */
 
-/** @param {ClaimRow | undefined} row @param {CaptureKey} key @param {Lineage} lineage */
-function outboxSources(row, key, lineage) {
+/** @param {ClaimRow | undefined} row @param {CaptureKey} key @param {Lineage} lineage @param {Connection} [db] */
+function outboxSources(row, key, lineage, db) {
   if (typeof row?.messages !== "string") return null;
   /** @type {CaptureMessage[]} */
   const messages = decodeJson(row.messages);
-  const proofs = lineage.proofs(key.scope.owner, key.client, messages);
+  const proofs = lineage.proofs(key.scope.owner, key.client, messages, db);
   const leased = row.status === "leased";
   /** @type {SourcePosition[] | null} */
   const admitted = leased ? decodeJson(row.source_positions) : null;
@@ -492,10 +493,10 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
         const row = db.prepare(`${selectClaim} WHERE ${identityWhere} AND namespace_key = ?`)
           .get(...claimIdentity(key), JSON.stringify(key.scope.namespace));
         if (row && (row.session_key !== JSON.stringify(key.sessionId) || row.payload_digest !== key.payloadDigest)) return [];
-        const current = outboxSources(row, key, lineage);
+        const current = outboxSources(row, key, lineage, readMemoConnection(db));
         const { blockedSession, blocks } = sourcePolicy(db, key, hashSession);
         if (blockedSession || migratedRaw?.blocksEvent(db, key) || migratedRaw?.blocks(db, key.scope, key, batch) ||
-            lineage.fenced(db, key.scope, key, lineage.proofs(tx.owner, key.client, batch), batch)) return [];
+            lineage.fenced(db, key.scope, key, lineage.proofs(tx.owner, key.client, batch, readMemoConnection(db)), batch)) return [];
         return Array.from(batch.keys()).filter(position => {
           const message = batch[position];
           const slot = current?.messages[position];

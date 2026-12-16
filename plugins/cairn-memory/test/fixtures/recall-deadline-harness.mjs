@@ -66,7 +66,7 @@ export async function invocation(t, { lockMs = 0, holdQuotaLock = false, recallM
     const child = spawn(process.execPath, ['--import', preload, hook, 'recall'], {
       cwd: home, env: { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: workspace.path,
         CLAUDE_PLUGIN_DATA: root, CLAUDE_PLUGIN_OPTION_API_ENDPOINT: endpoint,
-        CLAUDE_PLUGIN_OPTION_API_TOKEN: missingToken ? '' : 'synthetic-token', CLAUDE_PLUGIN_OPTION_TELEMETRY: String(telemetry),
+        CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: missingToken ? '' : 'synthetic-token', CLAUDE_PLUGIN_OPTION_TELEMETRY: String(telemetry),
         CAIRN_TEST_FORCE_HARD_CAP: String(forceHardCap), CAIRN_TEST_RECALL_DELAY: String(recallMs), CAIRN_TEST_RECALL_REPLY: reply,
         CAIRN_TEST_RECALL_ACK: String(Boolean(onFetch)), CAIRN_TEST_STARTUP_DELAY: String(startupMs),
         ...(neverAnswer ? { CAIRN_TEST_LOOPBACK_ENDPOINT: endpoint } : {}) }, stdio: ['pipe', 'pipe', 'pipe', 'ipc'],

@@ -38,7 +38,7 @@ async function fixture(t, observation = () => active, memories = []) {
   t.after(() => { server.closeAllConnections(); server.close(); });
   const endpoint = `http://127.0.0.1:${server.address().port}`;
   const env = { PATH: '/usr/bin:/bin', HOME: home, TMPDIR: ws.path, CLAUDE_PLUGIN_DATA: root,
-    CLAUDE_PLUGIN_OPTION_API_ENDPOINT: endpoint, CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token',
+    CLAUDE_PLUGIN_OPTION_API_ENDPOINT: endpoint, CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token',
     CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false' };
   const input = { session_id: 'synthetic-session', prompt: 'Synthetic recall query.',
     transcript_path: transcript, cwd: ws.path, capture_generation: 'initial' };

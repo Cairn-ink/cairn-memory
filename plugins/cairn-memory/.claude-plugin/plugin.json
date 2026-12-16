@@ -1,35 +1,47 @@
 {
   "name": "cairn-memory",
   "displayName": "Cairn.ink Memory",
-  "version": "0.3.12",
-  "description": "Lightweight cross-session memory with a source receipt for every inference.",
+  "version": "0.3.13",
+  "description": "Save, find and forget your own memories in Cairn from Claude, with optional automatic memory for Claude Code. Every memory keeps a source receipt.",
   "author": {
     "name": "Cairn.ink",
     "url": "https://cairn.ink"
   },
-  "homepage": "https://github.com/Cairn-ink/cairn-memory",
+  "homepage": "https://cairn.ink",
   "repository": "https://github.com/Cairn-ink/cairn-memory",
   "license": "Apache-2.0",
-  "keywords": ["memory", "mcp", "provenance", "claude-code"],
+  "privacyPolicyUrl": "https://cairn.ink/privacy",
+  "keywords": [
+    "memory",
+    "mcp",
+    "provenance",
+    "claude-code"
+  ],
   "userConfig": {
+    "automatic_memory": {
+      "type": "boolean",
+      "title": "Automatic memory",
+      "description": "Off by default. When on, Claude Code sends masked conversation text to Cairn after each turn and the current prompt before each turn, so memories are saved and recalled automatically. Needs a Cairn token.",
+      "default": false
+    },
     "api_endpoint": {
       "type": "string",
       "title": "Cairn endpoint",
-      "description": "HTTPS Cairn.ink or compatible endpoint. Plain HTTP is allowed only on localhost.",
-      "required": true,
+      "description": "Used only by automatic memory. HTTPS Cairn.ink or compatible endpoint; plain HTTP is allowed only on localhost.",
+      "required": false,
       "default": "https://cairn.ink"
     },
     "api_token": {
       "type": "string",
       "title": "Cairn token",
-      "description": "Personal access token created at Cairn.ink settings.",
+      "description": "Used only by automatic memory. Personal access token created in Cairn.ink settings.",
       "sensitive": true,
-      "required": true
+      "required": false
     },
     "telemetry": {
       "type": "boolean",
       "title": "Anonymous product telemetry",
-      "description": "Send content-free lifecycle events. Never sends text, paths, or repository names.",
+      "description": "Only while automatic memory is on: send content-free lifecycle events. Never sends text, paths, or repository names.",
       "default": true
     },
     "context_read": {
@@ -44,5 +56,10 @@
       "description": "Absolute path to the explicitly adopted Cairn pairing.json record. Leave unset for standalone Claude.",
       "required": false
     }
+  },
+  "network": {
+    "hosts": [
+      "cairn.ink"
+    ]
   }
 }

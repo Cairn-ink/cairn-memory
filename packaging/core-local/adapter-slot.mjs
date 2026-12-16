@@ -30,10 +30,10 @@ export function createRegroupLocalProvider(options) {
 }
 
 export async function openStorage(database, localAuthority,
-  { model = null, embedder = null, provider, captureMessageMaxUnits, lexicalWarmup, contextReadLinkedCards } = {}) {
+  { model = null, embedder = null, provider, captureMessageMaxUnits, lexicalWarmup, contextReadLinkedCards, contextReadOrder } = {}) {
   if (provider && !documentCardsReady) throw new Error('cutover_model_configured');
   const storageClock = provider?.clock ?? (lexicalWarmup && localClock);
-  // Every reader this host builds carries the same linked-card pick.
+  // Every reader this host builds carries the same linked-card pick and compact order.
   const sessionLinkedCards = contextReadLinkedCards === 'session';
   const storage = await openSqliteAdapter(database, {
     capabilities: { contextRead: true, contextRawRead: true, documentCards: documentCardsReady,
@@ -45,7 +45,7 @@ export async function openStorage(database, localAuthority,
   try {
     encoding = tokenizer.get_encoding('o200k_base');
     const countTokens = text => encoding.encode(text, [], []).length;
-    const contextReadCounter = { count: countTokens, compactBlockParts };
+    const contextReadCounter = { count: countTokens, compactBlockParts, repeatable: true };
     const ports = provider ? createRegroupLocalProvider({ ...provider, countTokens }) : {
       model, embedder: model ? embedder : null, clock: localClock, tokens: { countTokens },
       gate: { assertOpen() {} },
@@ -65,7 +65,7 @@ export async function openStorage(database, localAuthority,
       ...ports, config, captureMessageMaxUnits,
       ...(config.documentCards && { documentCardSessionKey: ({ client, sessionId }) =>
         storage.hashSessionKey(localAuthority.scope, client, sessionId) }),
-      contextReadCounter, contextReadFormat: formatBlock,
+      contextReadCounter, contextReadFormat: formatBlock, contextReadOrder,
       ...(sessionLinkedCards && { contextReadLinkedCards }),
     });
     const withSource = provider?.withEmbeddingSource ?? ((_source, work) => work());
@@ -85,6 +85,7 @@ export async function openStorage(database, localAuthority,
           let embedding, deadlineAtMs;
           const read = readContextMethod({ storage, clock, find: findForAssembly, fetch,
             counter: contextReadCounter, format: formatBlock, includeCompactItemRank: true, sessionLinkedCards,
+            compactOrder: contextReadOrder,
             startEmbedding(set, candidate, options) {
               if (deadlineAtMs === undefined) {
                 deadlineAtMs = options.deadlineAtMs;
@@ -136,7 +137,7 @@ export async function openStorage(database, localAuthority,
           ...(supportsCardVectors && { cardQueryTarget: target }) });
       const readContext = readContextMethod({ storage, clock, find: findForAssembly,
         startEmbedding: startAssemblyEmbedding, fetch: fetchForAssembly(storage), counter: contextReadCounter, format: formatBlock,
-        sessionLinkedCards });
+        sessionLinkedCards, compactOrder: contextReadOrder });
       service.findCandidates = (...args) => withSource('find_memory_candidates', () => findCandidates(...args));
       service.readContext = (...args) => withSource('read_memory_context', () => readContext(...args));
       if (supportsCardVectors) {

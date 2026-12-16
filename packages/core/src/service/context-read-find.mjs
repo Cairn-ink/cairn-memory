@@ -32,6 +32,14 @@ import { embedRecallQuery } from "./recall.mjs";
 /** @typedef {Pick<ReadContractStorage<StoredDocumentCardRecord>, "contextRead" | "fence" | "uow" | "capabilities" | "documentCards"> &
  * Partial<Pick<ReadContractStorage, "vector" | "hydrate">>} Storage */
 
+// Preserve the entire qualified JSON ref, including revisions and future fields.
+/** @param {ContextReadRef} ref @param {FindCandidatesInput["intent"]} intent */
+function cardVerdictKey(ref, intent) {
+  return JSON.stringify([ref, intent], (_, value) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+}
+
 const RANKING_LIMIT = 128;
 const RANKING_TTL_MS = 300_000;
 const config = /** @type {const} */ ({
@@ -281,9 +289,19 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
   }
 
   /** @param {Tx} tx @param {ContextReadSet} readSet @param {ContextReadRef} ref
-   * @param {FindCandidatesInput["intent"]} intent @param {Generations | undefined} generations */
-  async function visibleCard(tx, readSet, ref, intent, generations) {
-    if (cardsEnabled) return !!await contextCardVerdict(documentCards, tx, ref);
+   * @param {FindCandidatesInput["intent"]} intent @param {Generations | undefined} generations
+   * @param {Set<string>} [visible] @param {CallOptions} [options] */
+  async function visibleCard(tx, readSet, ref, intent, generations, visible, options) {
+    if (cardsEnabled) {
+      if (!visible || !options) return !!await contextCardVerdict(documentCards, tx, ref);
+      const key = cardVerdictKey(ref, intent);
+      if (visible.has(key)) return true;
+      let snapshotOnly = false;
+      const verdict = await contextCardVerdict(documentCards, tx, ref, undefined, undefined, undefined, undefined,
+        safe => { snapshotOnly = safe; });
+      if (verdict && snapshotOnly && !expired(options)) visible.add(key);
+      return !!verdict;
+    }
     if (!store) return false;
     const [row] = await store.evidence(tx, readSet, [ref], intent ?? "current");
     const lineageEnabled = generations?.[namespaceSlot(readSet, ref.scope)]?.lineage !== undefined;
@@ -291,8 +309,8 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
   }
 
   /** @param {Tx} tx @param {ContextReadSet} readSet @param {Embedding} embedding @param {number} horizon
-   * @param {CallOptions} options */
-  async function semanticCardCandidates(tx, readSet, { vector, model }, horizon, options) {
+   * @param {CallOptions} options @param {Set<string>} [visible] */
+  async function semanticCardCandidates(tx, readSet, { vector, model }, horizon, options, visible) {
     const result = await store?.cardVector?.(tx, readSet, vector, model, horizon, options);
     if (!result?.coverage.embedded) return;
     const candidates = result.coverage.complete ? result.rows.filter(({ ref, distance }) =>
@@ -305,7 +323,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
       if (expired(options)) return;
       const ref = itemRef(qualified);
       const key = canonicalKey(ref);
-      if (seen.has(key) || !await visibleCard(tx, readSet, qualified, "current", generations)) continue;
+      if (seen.has(key) || !await visibleCard(tx, readSet, qualified, "current", generations, visible, options)) continue;
       seen.add(key);
       rows.push({ ref, score: 1 - distance, qualified });
     }
@@ -378,8 +396,8 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
     }
 
     let cardSemanticTimedOut = false;
-    /** @param {Tx} tx @param {boolean} [allowCards] */
-    async function readSemantic(tx, allowCards = true) {
+    /** @param {Tx} tx @param {boolean} [allowCards] @param {Set<string>} [visible] */
+    async function readSemantic(tx, allowCards = true, visible) {
       const attempt = memo.attempt;
       if (!attempt || "cause" in attempt) return;
       let memory;
@@ -398,7 +416,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
         const cardOptions = mixed ? cardWorkOptions(portOptions) : portOptions;
         if (!cardQueryTarget ||
             await store?.cardVectorsStoredForTarget?.(tx, readSet, { ...cardOptions, target: cardQueryTarget }).catch(() => false) === true) {
-          card = await semanticCardCandidates(tx, readSet, attempt.embedding, channelHorizon, cardOptions).catch(() => undefined);
+          card = await semanticCardCandidates(tx, readSet, attempt.embedding, channelHorizon, cardOptions, visible).catch(() => undefined);
           if (card && !cardQueryTarget) {
             hybridRequested = true;
             diagnostics.trace.requested = "hybrid";
@@ -579,6 +597,9 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
       const lexicalRows = lexical.rows.map(qualify);
       const hasCardHits = lexicalRows.some(({ ref }) => ref.type === "card");
       const generations = forAssembly || (!cardsEnabled && hasCardHits) ? await store.snapshotState(tx, readSet, types) : undefined;
+      // One attempt, one snapshot. Cursor validation and hydration check independently.
+      /** @type {Set<string> | undefined} */
+      const visible = cardsEnabled ? new Set() : undefined;
       let accepted = lexicalRows;
       let cardLexicalTimedOut = lexical.cardTimedOut === true;
       if (hasCardHits) {
@@ -586,13 +607,13 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
         accepted = [];
         for (const row of lexicalRows) {
           if (mixed && expired(cardOptions)) break;
-          if (row.ref.type !== "card" || await visibleCard(tx, readSet, row.qualified, intent, generations)) accepted.push(row);
+          if (row.ref.type !== "card" || await visibleCard(tx, readSet, row.qualified, intent, generations, visible, cardOptions)) accepted.push(row);
         }
         if (mixed && expired(cardOptions)) cardLexicalTimedOut = true;
       }
       // A changed snapshot can still rank memories using the query vector and fresh rows.
       const semanticResult = !memoryVector && (!reuseEmbedding || pendingLexical && !sameSnapshot)
-        ? undefined : await readSemantic(tx, !cardLexicalTimedOut);
+        ? undefined : await readSemantic(tx, !cardLexicalTimedOut, visible);
       const cardTimedOut = cardLexicalTimedOut || cardSemanticTimedOut;
       if (cardTimedOut) {
         accepted = (lexical.memoryRows ?? lexical.rows.filter(({ ref }) => ref.type === "memory")).map(qualify);

@@ -7,6 +7,7 @@
   "exports": {
     ".": { "types": "./src/index.d.mts", "default": "./src/index.mjs" },
     "./factory": { "types": "./src/factory.d.ts" },
+    "./scope-switch-forget": "./src/scope-switch-forget-cases.mjs",
     "./topics-hosted": {
       "types": "./src/topics-hosted-cases.d.mts",
       "default": "./src/topics-hosted-cases.mjs"
@@ -49,6 +50,7 @@
     "./raw-correction-read": "./src/raw-correction-read-cases.mjs",
     "./raw-correction-withdrawn": "./src/raw-correction-withdrawn-case.mjs",
     "./raw-import-controls": "./src/raw-import-controls-case.mjs",
+    "./mask-sequence": "./src/mask-sequence-cases.mjs",
     "./receipt-role": "./src/receipt-role-cases.mjs",
     "./node-test": { "types": "./src/node-test.d.mts", "default": "./src/node-test.mjs" }
   },
