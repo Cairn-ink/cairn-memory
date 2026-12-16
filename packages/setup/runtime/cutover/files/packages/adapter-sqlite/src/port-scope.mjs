@@ -398,7 +398,8 @@ export function sqlitePortScope(db, execute, readerCache, writerStatements) {
         fixed.set(key, statement);
       }
       const target = busyStatements.has(statement) ? db.prepare(receiptSQL[key]) : statement;
-      return run(target, args => scopedIterator(target.iterate(...args), target, undefined, () => {}, busyStatements));
+      return run(target, args => /** @type {Iterable<Record<string, SQLOutputValue>>} */ (
+        scopedIterator(target.iterate(...args), target, undefined, () => {}, busyStatements)));
     }));
     scopedInsertions.set(connection, (...values) => use(() => {
       if (!writerStatements.memoryInsert) {

@@ -1402,7 +1402,7 @@
     "packages/adapter-sqlite/src/migrate/safety.mjs": "34332e366b1534837b4349b17907aa17756817bc75fb50a2c0233e37a984202f",
     "packages/adapter-sqlite/src/placement-input.mjs": "b33a4280c85427332a103c260732f1fa761c6189f3b7d5510f9fef79b4e62a3a",
     "packages/adapter-sqlite/src/placement-visibility.mjs": "169654a70b5b1b2c5cf41e3db82190e44cdf70f32516dd278027fa3b462dd379",
-    "packages/adapter-sqlite/src/port-scope.mjs": "1d7f1b68982a5e90d434f994bb278c6bba9953e8802ec2a9f0c1f343041c341d",
+    "packages/adapter-sqlite/src/port-scope.mjs": "723b2fe74f2ab5d10c6916469446ffadbab253762aa58829321e92bfd5454498",
     "packages/adapter-sqlite/src/raw-facts.mjs": "15c56e29efcd22f8a56ad27e1f72d8c5989e4385e1d2ae93c1517deafbf18dcf",
     "packages/adapter-sqlite/src/raw-lineage.mjs": "ea100d2219725c901fb6fc015234561e2a39b9e3b87d1d320ac3bcc174f4df91",
     "packages/adapter-sqlite/src/raw-purge.mjs": "bca8f3721cfc01ae99c8ad328e14fce5bc144f2bbdeb25f11013bcdb6ab4f1fc",
