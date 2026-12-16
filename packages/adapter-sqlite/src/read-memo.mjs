@@ -12,6 +12,11 @@ export function attachReadMemo(db, memo) {
   return () => activeMemos.delete(db);
 }
 
+/** @param {Connection} db */
+export function readMemoConnection(db) {
+  return activeMemos.has(db) ? db : undefined;
+}
+
 /** @param {Connection} db @param {object} lookup */
 function tableFor(db, lookup) {
   const memo = activeMemos.get(db);

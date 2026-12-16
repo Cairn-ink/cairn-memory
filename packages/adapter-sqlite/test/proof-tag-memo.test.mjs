@@ -17,8 +17,8 @@ const hook = registerHooks({ load(url, context, next) {
   const start = "function memoReadProofTag(db, storeKey, input, compute) {";
   const source = Buffer.from(loaded.source).toString();
   assert.ok(source.includes(start));
-  return { ...loaded, source: source.replace(start, start + "\n  if (probe.off) return compute();") +
-    "\nexport const probe = { activeMemos, off: false };" };
+  return { ...loaded, source: source.replace(start, start + "\n  probe.entries++;\n  if (probe.off) return compute();") +
+    "\nexport const probe = { activeMemos, entries: 0, off: false };" };
 } });
 const [{ probe, memoReadProofTag }, { createRawLineage }, { createSqliteAdapter }, { openStorage },
   { scratch, sha256, seedFact }] = await Promise.all([
@@ -52,8 +52,7 @@ function countTags(t) {
   return calls;
 }
 
-async function fixture(t, target = scope) {
-  const file = scratch();
+async function fixture(t, target = scope, file = scratch()) {
   const backend = await openStorage(file.path);
   const storage = createSqliteAdapter(backend, { now, monotonicMs,
     capabilities: { documentCards: true, contextRead: true, rawArchive: true } });
@@ -69,13 +68,13 @@ async function fixture(t, target = scope) {
     assert.equal((await storage.raw.archive(tx, key, messages)).archived, messages.length);
     await storage.raw.recordLineage(tx, key, messages);
   }
-  async function put(tx, id, sourceId, links = [], routed = null) {
+  async function put(tx, id, sourceId, links = [], routed = null, embedding) {
     const body = routed?.body ?? "West dome notebook " + id;
     const source = { ...session, messageId: sourceId };
     const result = await storage.documentCards.put(tx, target, { id, scope: target, title: "West dome", body,
       contentHash: sha256(body), date: 100, origin: routed ? "router" : "manual",
       sourceMessage: routed ? { ...session, messageId: routed.messageId } : null, sourceMemories: links,
-      sentences: [{ start: 0, end: 4, source }], stale: [] });
+      sentences: [{ start: 0, end: 4, source }], stale: [] }, embedding);
     assert.equal(result.status, "inserted");
   }
   const check = (tx, refs, options) => storage.documentCards.visibilityInputs(tx, target, refs, options);
@@ -180,12 +179,50 @@ test("repeated card checks hash each input once per read, writers hash again and
   assert.deepEqual(await read(checkBoth), first);
   assert.deepEqual(calls.splice(0), distinct, "a new read recomputes both proof tags");
   await write(async tx => {
+    probe.entries = 0;
     await checkBoth(tx);
     await checkBoth(tx);
     assert.deepEqual(calls, [...distinct, ...distinct], "writer rehashes on each check");
+    assert.equal(probe.entries, 0, "writer visibility bypasses the proof memo");
     await storage.raw.fenceSession(tx, root, { ...session, sessionId: "origin" });
   });
   assert.deepEqual(await read(checkBoth), [null, null]);
+});
+
+test("an unfenced import hashes the session without entering the proof memo", async t => {
+  const { write, storage } = await fixture(t);
+  const calls = countTags(t);
+  probe.entries = 0;
+  const result = await write(tx => storage.raw.importArchive(tx, scope, session, [turn]));
+  assert.deepEqual(result, { archived: 1, existing: 0, withheld: 0 });
+  assert.ok(calls.includes(JSON.stringify(["raw-lineage-session", scope.owner, session.client, session.sessionId])));
+  assert.equal(probe.entries, 0, "unfenced import bypasses the proof memo");
+});
+
+test("deferred arrival refusal checks vector sources without entering the proof memo", async t => {
+  const legacy = await import("./legacy/fixtures.mjs");
+  const { prepareInput, createLegacyBackup, coreScope, personal } = await import("./migration-fixtures.mjs");
+  const { migrateLegacyStore } = await import("../src/migrate/index.mjs");
+  const directory = legacy.scratch(t);
+  const input = prepareInput(directory, await legacy.fixture(directory, 29, { localPrivacy: true }));
+  await createLegacyBackup(input);
+  await migrateLegacyStore(input);
+  const target = coreScope(personal);
+  const { write, archive, put, storage } = await fixture(t, target, { path: input.destination, remove() {} });
+  const blocked = { ...session, sessionId: "blocked" };
+  await write(async tx => {
+    await storage.raw.fenceSession(tx, target, blocked);
+    await archive(tx, target, [turn]);
+    await put(tx, "visible", turn.id, [], null, { model: "fixture", vector: new Float32Array([1, 0]) });
+  });
+  const batch = [message("fresh", "Fresh arrival")];
+  const key = { ...blocked, scope: target, eventId: "fresh", payloadDigest: sha256(JSON.stringify(batch)) };
+  const calls = countTags(t);
+  probe.entries = 0;
+  await assert.rejects(write(tx => storage.capture.admit(tx, key, batch)), { code: "lineage_fenced" });
+  // Only the refusal cleanup after the port unwinds checks the unrelated vector source.
+  assert.ok(calls.includes(JSON.stringify(["raw-lineage-id", target.owner, session.client, turn.id])));
+  assert.equal(probe.entries, 0, "deferred refusal bypasses the proof memo");
 });
 
 test("same store and message, different owners have separate transactions and distinct memo keys", async t => {

@@ -5,6 +5,7 @@ import { decodeJson } from "./memory-rows.mjs";
 import { readPause } from "./pause.mjs";
 import { rawFactPolicy } from "./raw-facts.mjs";
 import { blocksRawSession, hasRawFence } from "./raw-lineage.mjs";
+import { readMemoConnection } from "./read-memo.mjs";
 import { receiptIdentityKey } from "./receipt-identity.mjs";
 import { copyReceipts, invalidInput, ownerKey, scopeKey, validateId, writeTime } from "./storage-values.mjs";
 import { readFacts, scopedSuppression } from "./suppressions.mjs";
@@ -372,10 +373,10 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
         const row = db.prepare(`${selectClaim} WHERE ${identityWhere} AND namespace_key = ?`)
           .get(...claimIdentity(key), JSON.stringify(key.scope.namespace));
         if (row && (row.session_key !== JSON.stringify(key.sessionId) || row.payload_digest !== key.payloadDigest)) return [];
-        const current = outboxSources(row, key, lineage, db);
+        const current = outboxSources(row, key, lineage, readMemoConnection(db));
         const { blockedSession, blocks } = sourcePolicy(db, key, hashSession);
         if (blockedSession || migratedRaw?.blocksEvent(db, key) || migratedRaw?.blocks(db, key.scope, key, batch) ||
-            lineage.fenced(db, key.scope, key, lineage.proofs(tx.owner, key.client, batch, db), batch)) return [];
+            lineage.fenced(db, key.scope, key, lineage.proofs(tx.owner, key.client, batch, readMemoConnection(db)), batch)) return [];
         return Array.from(batch.keys()).filter(position => {
           const message = batch[position];
           const slot = current?.messages[position];
