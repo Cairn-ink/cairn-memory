@@ -158,29 +158,9 @@ export async function keyedExactText(raw, key) {
   return { digests, sentenceMacs };
 }
 
-/** Linear sequence search including overlaps. @param {string[]} haystack @param {readonly string[]} needle */
-function* occurrences(haystack, needle) {
-  const failure = [0];
-  for (let i = 1, j = 0; i < needle.length; i++) {
-    while (j && needle[j] !== needle[i]) j = failure[j - 1];
-    if (needle[j] === needle[i]) j++;
-    failure.push(j);
-  }
-  for (let i = 0, j = 0; i < haystack.length; i++) {
-    while (j && needle[j] !== haystack[i]) j = failure[j - 1];
-    if (needle[j] === haystack[i]) j++;
-    if (j === needle.length) {
-      yield i + 1 - j;
-      j = failure[j - 1];
-    }
-  }
-}
-
-/** @param {Signer} key @param {string} prefix
- * @param {TextFact[]} facts @param {Set<string>} targets */
-async function prepareBoundaryFacts(key, prefix, facts, targets) {
+/** @param {Signer} key @param {TextFact[]} facts */
+function prepareBoundaryFacts(key, facts) {
   const grams = new Set();
-  const sequences = [];
   let short = false;
   let exhaustive = false;
   for (const { mode, text } of facts) {
@@ -189,50 +169,25 @@ async function prepareBoundaryFacts(key, prefix, facts, targets) {
       for (const gram of text.shingles) grams.add(gram);
       continue;
     }
-    const macs = text.sentenceMacs;
-    // A proof covers one whole MAC, never another alias in the same fact.
-    const uncovered = text.digests.some(d => d.alg === "hmac" && d.keyId === key.id &&
-      targets.has(d.value) && d.value !== macs?.whole);
-    if (uncovered || mode !== "exact" || prefix || macs?.version !== SPLITTER_VERSION || macs.keyId !== key.id ||
-        !targets.has(macs.whole) || !macs.values.length ||
-        !await signBoundary(key.signingKey, binding(macs), new Set([macs.proof]))) {
-      exhaustive = true;
-      break;
-    }
-    sequences.push(macs.values);
+    // A quote after a terminator can split differently at the start of
+    // a run. Exact facts always need the bounded whole-digest scan.
+    exhaustive = true;
+    break;
   }
-  return { grams, sequences, short, exhaustive };
+  return { grams, short, exhaustive };
 }
 
-/** @typedef {Awaited<ReturnType<typeof prepareBoundaryFacts>>} BoundaryFacts */
-/** @typedef {{ targets: Set<string>, facts: TextFact[], prepared: WeakMap<CryptoKey, Promise<BoundaryFacts>> }} Domain */
+/** @typedef {ReturnType<typeof prepareBoundaryFacts>} BoundaryFacts */
+/** @typedef {{ targets: Set<string>, facts: TextFact[], prepared: WeakMap<CryptoKey, BoundaryFacts> }} Domain */
 
 /** @param {Parts} parts @param {Signer} key @param {BoundaryFacts} evidence */
-async function candidateRuns(parts, key, { grams, sequences, short, exhaustive }) {
+async function candidateRuns(parts, key, { grams, short, exhaustive }) {
   const offsets = [];
   let joined = "";
   for (const { text, spaceBefore } of parts) {
     if (joined && spaceBefore) joined += " ";
     offsets.push(joined.length);
     joined += text;
-  }
-  // A newline or fullwidth stop can introduce extra boundaries in the Raw
-  // spelling. Do not use the sequence to rule out a different segmentation.
-  if (!exhaustive && sequences.length) {
-    const canonical = sentencesOf(joined);
-    if (canonical?.length !== parts.length || canonical.some((part, i) => part.text !== parts[i].text)) exhaustive = true;
-  }
-  /** @type {Map<number, Set<number>>} */
-  const ends = new Map();
-  if (!exhaustive && sequences.length) {
-    const signed = await signShingleGrams(parts.map(part => part.text), key, coreFingerprintLabels);
-    for (const sequence of sequences) {
-      for (const start of occurrences(signed, sequence)) {
-        const hits = ends.get(start) ?? new Set();
-        hits.add(start + sequence.length - 1);
-        ends.set(start, hits);
-      }
-    }
   }
   // A Core fact can also carry prefixed MAC aliases or shingles of the
   // unredacted spelling. They are not proof about a transformed preimage.
@@ -264,8 +219,6 @@ async function candidateRuns(parts, key, { grams, sequences, short, exhaustive }
       return;
     }
     for (let i = 0; i <= lastStart; i++) {
-      for (const end of ends.get(i) ?? []) yield joined.slice(offsets[i], offsets[end] + parts[end].text.length);
-      if (!short && !grams.size) continue;
       let full = possible.has(starts[i]);
       for (let j = i; j < parts.length; j++) {
         const end = offsets[j] + parts[j].text.length;
@@ -324,14 +277,12 @@ export function keyedForgetPassages(scope, facts, hostedPrefix) {
           const seen = new Set();
           let units = 0;
           // Share only fact evidence within this matcher and signing domain.
-          // An ID alone cannot authenticate a proof. Retry failed preparations.
           let evidence = prepared.get(key.signingKey);
           if (!evidence) {
-            evidence = prepareBoundaryFacts(key, prefix, facts, targets);
+            evidence = prepareBoundaryFacts(key, facts);
             prepared.set(key.signingKey, evidence);
-            evidence.catch(() => prepared.delete(key.signingKey));
           }
-          for (const text of await candidateRuns(parts, key, await evidence)) {
+          for (const text of await candidateRuns(parts, key, evidence)) {
             if (seen.has(text)) continue;
             if (units < 200_000) {
               seen.add(text);

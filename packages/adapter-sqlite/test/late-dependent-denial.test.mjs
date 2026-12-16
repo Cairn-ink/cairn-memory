@@ -1,5 +1,5 @@
 import test from "node:test";
-import { blankedOutputs, budgetChecks, dispatchChecks, tokenChecks, sentenceChecks, deniedCatalog, cardChecks, refreshChecks, limits, cases, checkCase, now } from "../../adapter-memory/test/late-dependent-denial.test.mjs?shared";
+import { quoteCases, quoteChecks, blankedOutputs, budgetChecks, dispatchChecks, tokenChecks, sentenceChecks, deniedCatalog, cardChecks, refreshChecks, limits, cases, checkCase, now } from "../../adapter-memory/test/late-dependent-denial.test.mjs?shared";
 import { createSqliteAdapter } from "../src/adapter.mjs";
 import { readRawRow } from "../src/raw-rows.mjs";
 import { openStorage } from "../src/schema/open.mjs";
@@ -136,6 +136,15 @@ for (const change of ["none", "forget", "copy", "ring"]) {
 
 test("sqlite SHA sentences", async t => sentenceChecks(await local(t), "sha"));
 test("sqlite tokenChecks", async t => tokenChecks(t, await local(t), "tokens"));
+
+for (const [lang, forgotten, content] of quoteCases) {
+  test("sqlite quote-led exact " + lang, async t => {
+    const { userFingerprintKey, coreFingerprintLabels } = await import("../../core/src/index.mjs");
+    const owner = "quote-" + lang;
+    const signer = await userFingerprintKey("synthetic", owner, coreFingerprintLabels);
+    await quoteChecks(await local(t), owner, signer, forgotten, content);
+  });
+}
 
 for (const check of [blankedOutputs, budgetChecks, dispatchChecks]) {
   test("sqlite " + check.name, async t => {

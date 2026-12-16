@@ -1017,6 +1017,43 @@ export async function blankedOutputs(storage, owner, signer) {
   assert.deepEqual(await read(tx => capture.deniedModelPositions(tx, changed, [{ ...source, content: safe }])), [0]);
 }
 
+export const quoteCases = [
+  ["zh", '"雪松的枝條橫跨果園小徑。"', '我記下了。"雪松的枝條橫跨果園小徑。"'],
+  ["en", '"Cedar branches stretch across the orchard path."', 'Noted."Cedar branches stretch across the orchard path." Then we left.'],
+];
+
+export async function quoteChecks(storage, owner, signer, forgotten, content) {
+  const { keyedExactText } = await import("../../core/src/index.mjs");
+  const { keyedForgetPassages } = await import("../../core/src/privacy/legacy-passages.mjs");
+  const context = access(storage, owner);
+  const { scope, read, write } = context;
+  const { service, semantic } = services(storage, () => []);
+  const sibling = (await service.save(scope, "Dahlia seedlings grow beside the sundial.", author, "fact")).item;
+  const surface = { ...context, sibling, service, semantic, rawTurns: [], forget: false };
+  const failures = [];
+  const text = await keyedExactText(forgotten, signer);
+  const fact = { ...scope, kind: "text", origin: "forget", actionId: "quote", mode: "exact", text };
+  const draft = await populated(surface, false, failures, content, "turn-a", async () => {
+    await write(tx => storage.suppressions.writeFact(tx, fact, sha(factIncarnationBody(fact))));
+  });
+  const snapshot = await read(tx => storage.suppressions.snapshot(tx, scope, {}));
+  const stored = snapshot.passages.find(row => row.fact.actionId === "quote").fact;
+  assert.deepEqual(stored.text, text);
+  // Exercise the keyed decision even on SQLite, whose native reader has no signer.
+  const match = keyedForgetPassages(scope, [stored], "");
+  assert.equal(await match(content, [signer]), true);
+  assert.equal(await match(safe, [signer]), false);
+  const calls = [];
+  const runner = services(storage, () => [], stage => calls.push(stage)).service;
+  assert.equal((await runner.runCapture(scope, { ...session, eventId: "late-turn-a" })).status, "done");
+  assert.deepEqual(calls, []);
+  await observe(surface, "after claim", [draft], false, failures);
+  assert.deepEqual((await pages(cursor => service.listRawMessages(scope, { cursor, limit: 1 }))).flatMap(page => page.items), []);
+  // SQLite withholds even unrelated rows when only an HMAC is available.
+  assert.deepEqual(failures, storage.name === "sqlite" ?
+    ["lateBeforeClaim / recent / missing unaffected sibling", "after claim / recent / missing unaffected sibling"] : []);
+}
+
 export async function budgetChecks(storage, owner, signer) {
   const { keyedForgetPassages, MAX_BOUNDARY_SIGNATURES } = await import("../../core/src/privacy/legacy-passages.mjs");
   const { keyedExactText, coreFingerprintLabels, passageShingles } = await import("../../core/src/index.mjs");
@@ -1041,7 +1078,7 @@ export async function budgetChecks(storage, owner, signer) {
     }
     assert.equal(await match(under, [signer]), false);
     assert.equal(await match(over + " " + f1, [signer]), true, "check late single sentences before long runs");
-    assert.equal(await match(over, [signer]), text === full || text === exact ? false : "unavailable");
+    assert.equal(await match(over, [signer]), text === full ? false : "unavailable");
   }
   // Concurrent rows share the fact index. A new read builds its own.
   let scans = 0;
@@ -1086,10 +1123,18 @@ export async function budgetChecks(storage, owner, signer) {
   await observe(surface, "before budget", [draft], true, failures);
   const other = { ...fact, actionId: "new", text: await keyedExactText(f2, signer) };
   await write(tx => storage.suppressions.writeFact(tx, other, sha(factIncarnationBody(other))));
-  await write(tx => storage.suppressions.writeFact(tx, fact, sha(factIncarnationBody(fact))));
   const snapshot = await read(tx => storage.suppressions.snapshot(tx, scope, {}));
-  assert.deepEqual(snapshot.passages.find(({ fact }) => fact.actionId === "new").fact.text.sentenceMacs,
-    other.text.sentenceMacs);
+  const stored = snapshot.passages.find(({ fact }) => fact.actionId === "new").fact;
+  assert.deepEqual(stored.text, other.text);
+  const persisted = keyedForgetPassages(scope, [stored], "");
+  assert.equal(await persisted(under, [signer]), false);
+  assert.equal(await persisted(over, [signer]), "unavailable");
+  if (storage.name !== "sqlite") {
+    const probe = { scope, ...event, payloadDigest: sha(under + over) };
+    const copies = [message(under, now, "under"), message(over, now, "over")];
+    assert.deepEqual(await read(tx => capture.deniedModelPositions(tx, probe, copies)), [1]);
+  }
+  await write(tx => storage.suppressions.writeFact(tx, fact, sha(factIncarnationBody(fact))));
   const key = { scope, ...second, payloadDigest: sha(over) };
   const batch = [message(over)];
   const token = await read(tx => capture.prepareSourceDenials(tx, key, batch));
@@ -1175,6 +1220,13 @@ if (!new URL(import.meta.url).searchParams.has("shared")) {
       const { coreFingerprintLabels } = await import("../../core/src/index.mjs");
       await check(storage, check.name, key, coreFingerprintLabels,
         () => storage.harness.setFingerprintSecret("synthetic-rotation"));
+    });
+  }
+  for (const [lang, forgotten, content] of quoteCases) {
+    test("memory quote-led exact " + lang, async () => {
+      const storage = local({ fingerprintKey: true, shingleSuppression: true });
+      const owner = "quote-" + lang;
+      await quoteChecks(storage, owner, await storage.keys.userKey(owner), forgotten, content);
     });
   }
   test("memory SHA sentences", () => sentenceChecks(local(), "sha"));

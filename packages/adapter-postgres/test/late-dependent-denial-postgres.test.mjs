@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { assemblyClock } from "@cairn-ink/conformance/context-assembly";
 import { createMemoryService } from "../../core/src/service/index.mjs";
-import { blankedOutputs, budgetChecks, dispatchChecks, batchOutputs, cases, checkCase, scenarioCases, installFact, limits, now, refreshChecks, retainedOutputs, sentenceChecks,
+import { quoteCases, quoteChecks, blankedOutputs, budgetChecks, dispatchChecks, batchOutputs, cases, checkCase, scenarioCases, installFact, limits, now, refreshChecks, retainedOutputs, sentenceChecks,
   sha, tokenChecks, wrapperChecks } from "../../adapter-memory/test/late-dependent-denial.test.mjs?shared";
 import { capabilities, coreDigest, factIncarnationBody, hostedV1Digest, passageShingles, userFingerprintKey } from "../../core/src/index.mjs";
 import * as pg from "../src/index.mjs";
@@ -521,6 +521,15 @@ test("postgres repeated bodies share verdicts and exact hits skip shingles", mig
   assert.equal(await denied(messages[1].id), false);
   assert.equal(sign.mock.calls.filter(({ arguments: args }) => args[2].byteLength > 0).length, 0);
 });
+
+for (const [lang, forgotten, content] of quoteCases) {
+  test("postgres quote-led exact " + lang, migrationDbTest, async t => {
+    const owner = "quote-" + lang;
+    const { storage, active, publish } = await fixture(await migrationDatabase(t), owner, "keyTransition");
+    await publish();
+    await quoteChecks(storage, owner, active[0], forgotten, content);
+  });
+}
 
 for (const check of [tokenChecks, wrapperChecks, sentenceChecks, blankedOutputs, budgetChecks, dispatchChecks]) {
   test("postgres " + check.name, migrationDbTest, async t => {
