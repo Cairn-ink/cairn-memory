@@ -54,7 +54,9 @@ async function fixture({ pool, source }, owner, name) {
   const storedContent = async ({ client, sessionId, messageId }) => (await pool.query(
     "SELECT content FROM raw_messages WHERE user_id = $1 AND client = $2 AND session_id = $3 AND message_id = $4",
     [owner, client, sessionId, messageId])).rows[0]?.content;
-  if (!secret) return { storage, denied, active, capture, storedContent };
+  const storedMemories = async () => (await pool.query(
+    "SELECT id, revision, text FROM memories WHERE user_id = $1", [owner])).rows;
+  if (!secret) return { storage, denied, active, capture, storedContent, storedMemories };
   return {
     storage, denied, active, capture, storedContent,
     async publish() {

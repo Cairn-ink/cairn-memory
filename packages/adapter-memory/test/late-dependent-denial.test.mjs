@@ -4,7 +4,9 @@ import test from "node:test";
 import { allDigests, coreDigest, factIncarnationBody } from "../../core/src/index.mjs";
 import { createMemoryService } from "../../core/src/service/index.mjs";
 
+const echoCases = ["echo-single", "4a-mixed-echo"];
 export const cases = [
+  ...echoCases,
   "mixed", "mixedParaphrase", "time", "port", "ledgerCopy", "during", "ordinary", "importService", "importAdapter",
 ];
 
@@ -546,7 +548,100 @@ async function scenario(open, name, forget, safeSource = false) {
   return failures;
 }
 
+async function checkEcho(t, name, open) {
+  const target = "Glaciers shaped the valley.";
+  const whole = "The automobile stopped beside the lake. " + target;
+  const mixed = name === "4a-mixed-echo";
+  const expected = mixed ? [target, whole] : [whole];
+  const twin = [];
+  for (const forget of [false, true]) {
+    const owner = name + (forget ? "-forgotten" : "-twin");
+    const { storage, storedMemories } = await open(owner, name);
+    const context = access(storage, owner);
+    const { scope, read } = context;
+    assert.equal(await storage.keys.userKey(owner), null);
+    const inputs = [];
+    const { service } = services(storage, request => {
+      inputs.push(serialize(request));
+      // One input position. Derive both candidates from the actual model payload.
+      assert.equal(request.input.messages.length, 1);
+      const [{ content }] = request.input.messages;
+      return mixed ? [content.split(/(?<=\.)\s+/).at(-1), content] : [content];
+    });
+    let forgottenId;
+    if (forget) {
+      const saved = await service.save(scope, target, author, "fact");
+      assert.equal(saved.status, "saved");
+      forgottenId = saved.item.id;
+      assert.equal((await service.forget(scope, forgottenId, author)).status, "forgotten");
+    }
+    const turn = message(whole);
+    assert.equal((await service.enqueueCapture(scope, { ...event, messages: [turn] })).status, "accepted");
+    const done = await service.runCapture(scope, event);
+    assert.equal(done.status, "done");
+    const rows = await storedMemories();
+    const ids = done.result.memories.map(row => row.id);
+    const witnesses = [];
+    for (const row of rows) {
+      const w = witness(name + "-" + witnesses.length, row.text, turn.id, row);
+      // Make the dependency visible even on surfaces that omit memory references.
+      w.title = target + " " + row.id;
+      w.linkedBody = w.directBody = w.title;
+      await attach(context, w, !forget);
+      witnesses.push(w);
+    }
+    // With a working veto there is no new ID. Still query every surface using
+    // the twin's real addresses, plus the forgotten ID for the memory read.
+    const probes = witnesses.length ? witnesses : twin;
+    const readIds = new Set([...ids, ...probes.map(w => w.memory.id)]);
+    if (forget) readIds.add(forgottenId);
+    const page = { cursor: null, limit: 10 };
+    const list = await service.recent(scope, page);
+    const find = await service.find(scope, "Glaciers", { kinds: ["memory"] });
+    assert.equal(find.layers.memory.status, "ok");
+    const reads = [];
+    for (const id of readIds) reads.push(await service.read(scope, { type: "memory", id }));
+    const topics = await read(tx => storage.placement.catalog(tx, scope, page));
+    const cards = async kind => {
+      const results = [];
+      for (const w of probes) results.push(await read(tx => storage.documentCards.get(tx, scope, w[kind])));
+      return results;
+    };
+    const outputs = { list, find, read: reads, title: topics, linked: await cards("linked"), direct: await cards("direct") };
+    if (!forget) {
+      assert.ok(inputs.some(input => input.includes(whole)));
+      assert.deepEqual(rows.map(row => row.text).sort(), [...expected].sort());
+      assert.deepEqual(ids.sort(), rows.map(row => row.id).sort());
+      for (const [surface, output] of Object.entries(outputs)) {
+        const json = serialize(output);
+        for (const id of ids) assert.ok(json.includes(id), surface + " missing candidate " + id);
+        assert.ok(json.includes(target), surface + " missing F1");
+      }
+      for (const items of [list.items, find.memories, reads.map(result => result.item)]) {
+        for (const row of rows) assert.ok(items.some(item => item.id === row.id && item.text === row.text));
+      }
+      for (const [i, w] of witnesses.entries()) {
+        assert.ok(topics.items.some(item => item.id === w.topicId && item.title === w.title));
+        for (const kind of ["linked", "direct"]) assert.equal(outputs[kind][i].id, w[kind]);
+      }
+      twin.push(...witnesses);
+      t.diagnostic("no-forget twin passed on all six surfaces");
+      continue;
+    }
+    const failures = [];
+    if (inputs.some(input => input.includes(target))) failures.push("extract received F1");
+    if (rows.some(row => row.text?.includes(target))) failures.push("stored F1");
+    const forbidden = [target, ...readIds, ...probes.flatMap(w => [w.topicId, w.linked, w.direct]).filter(Boolean)];
+    for (const [surface, output] of Object.entries(outputs)) {
+      const json = serialize(output);
+      for (const marker of forbidden) if (json.includes(marker)) failures.push(surface + " returned " + marker);
+    }
+    if (failures.length) assert.fail(failures.join("\n"));
+  }
+}
+
 export async function checkCase(t, name, open) {
+  if (echoCases.includes(name)) return checkEcho(t, name, open);
   if (name === "mixedParaphrase") await checkParaphrase();
   assert.deepEqual(await scenario(open, name, false), [], "no-forget twin");
   t.diagnostic("no-forget twin passed");
@@ -729,6 +824,10 @@ if (!new URL(import.meta.url).searchParams.has("shared")) {
       });
       await checkCase(t, name, owner => ({
         storage,
+        async storedMemories() {
+          const state = (await storage.harness.dump()).find(row => row.owner === owner);
+          return state.rows.map(entry => entry.row);
+        },
         async storedContent({ client, sessionId, messageId }) {
           const state = (await storage.harness.dump()).find(row => row.owner === owner);
           return state.rawRows.find(row => row.client === client && row.sessionId === sessionId &&

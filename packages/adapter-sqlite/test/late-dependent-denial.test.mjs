@@ -41,6 +41,9 @@ for (const name of [...cases, "conflict"]) {
     });
     await checkCase(t, name, owner => ({
       storage,
+      storedMemories: () => storage.uow.run(owner, { readOnly: true }, tx => db.port(tx, owner, {}, connection =>
+        connection.prepare("SELECT id, revision, body FROM cairn_memories WHERE owner_id = ? AND body IS NOT NULL")
+          .all(owner).map(({ id, revision, body }) => ({ id, revision, text: JSON.parse(body).text })))),
       storedContent: turn => storage.uow.run(owner, { readOnly: true }, tx => db.port(tx, owner, {}, connection =>
         readRawRow(connection, { owner, namespace: null }, turn, turn.messageId)?.message.content)),
     }));
