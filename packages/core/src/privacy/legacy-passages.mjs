@@ -120,6 +120,17 @@ export function legacyPassageMatcher(scope, facts, { failClosed = true } = {}) {
   return passageMatcher(digests, historicalSpellings, failClosed);
 }
 
+/** In a uniform suffix, every later run already occurred from its first start.
+ * @param {NonNullable<ReturnType<typeof sentencesOf>>} sentences */
+function lastDistinctStart(sentences) {
+  let last = sentences.length - 1;
+  while (last > 0 && sentences[last].text === sentences[last - 1].text &&
+    (last === sentences.length - 1 || sentences[last].spaceBefore === sentences[last + 1].spaceBefore)) {
+    last--;
+  }
+  return last;
+}
+
 /** Compile the exact MAC domains once. A boundary match uses the same normalized
  * contiguous runs as the SHA scanner, including runs across line breaks.
  * @param {Scope} scope @param {readonly TextFact[]} facts @param {string} hostedPrefix */
@@ -166,7 +177,8 @@ export function keyedForgetPassages(scope, facts, hostedPrefix) {
           const pending = [];
           const seen = new Set();
           let units = 0;
-          for (let i = 0; i < parts.length; i++) {
+          const lastStart = lastDistinctStart(parts);
+          for (let i = 0; i <= lastStart; i++) {
             let text = "";
             for (let j = i; j < parts.length; j++) {
               text += (j > i && parts[j].spaceBefore ? " " : "") + parts[j].text;
@@ -285,12 +297,7 @@ function passageMatcher(digests, spellingsFor, failClosed = true) {
       if (sentences === null) return failClosed;
       const starts = sentences.map(({ text }) => encoder.encode(text));
       const tails = sentences.map(({ text, spaceBefore }, i) => spaceBefore ? encoder.encode(" " + text) : starts[i]);
-      // Every run in a uniform suffix already occurred from its first position.
-      let lastStart = sentences.length - 1;
-      while (lastStart > 0 && sentences[lastStart].text === sentences[lastStart - 1].text &&
-        (lastStart === sentences.length - 1 || sentences[lastStart].spaceBefore === sentences[lastStart + 1].spaceBefore)) {
-        lastStart--;
-      }
+      const lastStart = lastDistinctStart(sentences);
       for (let i = 0; i <= lastStart; i++) {
         stream.reset();
         stream.update(starts[i]);

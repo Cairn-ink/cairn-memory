@@ -6,6 +6,7 @@ import { createMemoryService } from "../../core/src/service/index.mjs";
 import { cases, checkCase, limits, retainedOutputs, now, sha } from "../../adapter-memory/test/late-dependent-denial.test.mjs?shared";
 import { capabilities, coreDigest, factIncarnationBody, hostedV1Digest, passageShingles, userFingerprintKey } from "../../core/src/index.mjs";
 import * as pg from "../src/index.mjs";
+import { createRawFactVerdict } from "../src/raw-visibility.mjs";
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 
 async function fixture({ pool, source }, owner, name) {
@@ -324,6 +325,24 @@ test("postgres retained exact MAC on sentence and line boundaries", migrationDbT
 test("postgres limits", migrationDbTest, async t => {
   const db = await migrationDatabase(t);
   await limits((await fixture(db, "limits")).storage);
+  const scope = { owner: "cap-verdict", namespace: null };
+  const key = await userFingerprintKey(randomUUID(), scope.owner, pg.HOSTED_FINGERPRINT_LABELS);
+  const fact = { ...scope, actionId: "cap", origin: "forget", kind: "text", mode: "exact",
+    text: { digests: [await coreDigest("An unrelated turn.", key)] } };
+  const verdict = createRawFactVerdict(scope, [{ fact }], { fingerprintKeys: () => [key] });
+  const turn = { client: "capture", sessionId: "session-a", messageId: "repeat", occurredAtMs: now };
+  const retired = { ...fact, mode: "full", text: { digests: [await hostedV1Digest("Other notes.")],
+    keyId: "retired", shingles: ["0".repeat(64)] } };
+  const exact = { ...fact, text: { digests: [await hostedV1Digest("A separate turn.")] } };
+  const ordered = createRawFactVerdict(scope, [{ fact: retired }, { fact: exact }],
+    { fingerprintKeys: () => [], throwOnKeyFailure: true });
+  await assert.rejects(ordered({ ...turn, content: "A separate turn." }), { code: "fingerprint_unavailable" });
+  const repeated = "Go. ".repeat(2_001);
+  assert.equal(await verdict({ ...turn, content: repeated }), "unavailable");
+  const sign = t.mock.method(globalThis.crypto.subtle, "sign");
+  assert.equal(await verdict({ ...turn, content: repeated.slice(0, 4 * 350) }), "visible");
+  // At most one MAC per distinct contiguous run plus the whole-body check.
+  assert.ok(sign.mock.callCount() <= 351);
 });
 
 test("postgres missing signing IDs roll back hits and controls until the ring recovers", migrationDbTest, async t => {

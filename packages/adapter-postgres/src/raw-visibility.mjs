@@ -219,9 +219,6 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
         }
         row.digests = digests;
         const matchExact = prepareTrustedRowMatcher(row, { rowShingles: false });
-        const exacts = preparedText.map(prepared => matchExact(prepared));
-        if (exacts.includes(true)) return "withheld";
-        if (keyedPassage && await keyedPassage(content, activeKeys, !positiveOnly && !recover)) return "withheld";
         const passages = new Map(full ? [content, prepareCoreText(content)]
           .map(text => /** @type {const} */ ([normalizeForHash(text), text])) : []);
         for (const [normalized, text] of legacyPassages) passages.set(normalized, text);
@@ -235,7 +232,10 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
           if (fact.kind !== "text") continue;
           const rowShingles = fact.mode === "full" && fact.text.shingles != null;
           // Exact matches take precedence, and a store with no shingle evidence keeps its digest policy.
-          const exact = exacts[index];
+          // Preserve fact order. An earlier missing signer must still abort a refused
+          // import even when a later digest would prove a match.
+          const exact = matchExact(prepared);
+          if (exact === true) return "withheld";
           if (requireDigestKeys && fact.text.digests.some(d => d.alg === "hmac" &&
             !activeKeys.some(key => key.id === d.keyId))) return "unavailable";
           const key = rowShingles ? activeKeys.find(({ id }) => id === fact.text.keyId) : undefined;
@@ -274,6 +274,9 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
             if (!recover && match === "ineligible") return "unavailable";
           }
         }
+        // Only a proven boundary hit is withheld. The existing resource checks below
+        // own unavailable, which admission denies but a positive-only scan must ignore.
+        if (keyedPassage && await keyedPassage(content, activeKeys, false)) return "withheld";
         const matchPassage = positiveOnly && passage
           ? (positivePassage ??= forgetPassageMatcher(scope, texts, { failClosed: false })) : passage;
         if (matchPassage) {
