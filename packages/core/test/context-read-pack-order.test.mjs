@@ -37,7 +37,7 @@ function read(compactOrder, { representation = compact[1], maxTokens = 1000, ran
       return block(value);
     },
     async find() {
-      return { result: { items, channels: { lexical: { causes: [] }, semantic: { state: "disabled" } },
+      return { result: { items, channels: { lexical: { causes: [] }, semantic: { state: "disabled", causes: ["disabled", "absent"] } },
         coverage: { status: "complete", depths: { lexical: items.length }, omitted: {} }, trace: {} } };
     },
     async fetch() {
