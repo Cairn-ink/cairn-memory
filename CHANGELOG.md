@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.13 — 2026-12-15: new installs start with automatic memory off
+
+- New installs of the Claude Code plugin start with automatic memory off. While it is off, the plugin's hooks send nothing to Cairn. Turn on **Automatic memory** in the plugin's settings and enter a Cairn token, or run `npx @cairn-ink/memory setup` (0.7.6 or later), which turns it on for you. `/cairn-memory:status` says when it is off. If you already used automatic memory with a Cairn token before 0.3.13, it stays on: the first session after the update saves the setting as on, once, and automatic memory works again from the session after that. That first session runs without it. If you later turn it off, it stays off.
+- The plugin's Cairn connector now uses the fixed address `https://cairn.ink/api/mcp` and signs in with your Cairn account in the browser, so it also works in claude.ai and Cowork. It no longer uses the token or a custom endpoint; those are now used only by automatic memory. Existing installs: run `/mcp` once to sign in.
+- New `cairn` skill tells Claude which Cairn tool fits a request such as "remember this".
+- The plugin README is now a short guide for users. The previous detailed notes moved to `docs/claude-plugin-details.md`.
+
+## 0.7.6 — 2026-12-16
+
+- Setup now turns on automatic memory in the Claude Code plugin, which starts with it off from plugin 0.3.13. Setup 0.7.5 left it off.
+- With plugin 0.3.12 or earlier, which has no automatic memory option, setup saves the sign-in as 0.7.5 did, so Claude Code does not refuse the save.
+
 ## 0.7.5 — 2026-12-13
 
 - **After you confirm the upgrade, you can now delete the card-embedding consent.** Run `npx @cairn-ink/memory setup --local --withdraw-card-embeddings` (it also works before you confirm). Cairn then no longer sends text from this store to OpenAI; a request it had already started sending may still finish. A save in progress at that moment may fail; send it again. If saves keep failing after you withdraw, restart your tools. While `OPENAI_API_KEY` is set, the next `setup --local` asks again, and even pressing Enter records consent for memory text. To stop completely, also remove `OPENAI_API_KEY` from your tools' environment and restart them.
