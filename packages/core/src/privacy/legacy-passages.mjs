@@ -244,22 +244,28 @@ async function candidateRuns(parts, key, prefix, facts, targets) {
   const possible = new Set(distinct.filter((_, index) => grams.has(signed[index])));
   const lastStart = lastDistinctStart(parts);
   return (function* () {
-    for (let i = 0; i <= lastStart; i++) {
-      if (!exhaustive) {
-        for (const end of ends.get(i) ?? []) yield joined.slice(offsets[i], offsets[end] + parts[end].text.length);
-        if (!short && !grams.size) continue;
+    // Try shorter runs first. For legacy facts this prioritizes single
+    // sentences anywhere in the turn and keeps the signing inputs small.
+    if (exhaustive) {
+      for (let width = 1; width <= parts.length; width++) {
+        for (let i = 0; i <= lastStart && i + width <= parts.length; i++) {
+          const end = i + width - 1;
+          yield joined.slice(offsets[i], offsets[end] + parts[end].text.length);
+        }
       }
+      return;
+    }
+    for (let i = 0; i <= lastStart; i++) {
+      for (const end of ends.get(i) ?? []) yield joined.slice(offsets[i], offsets[end] + parts[end].text.length);
+      if (!short && !grams.size) continue;
       let full = possible.has(starts[i]);
       for (let j = i; j < parts.length; j++) {
         const end = offsets[j] + parts[j].text.length;
-        if (!exhaustive) {
-          if (full && tails[j] && (!possible.has(starts[j]) || !possible.has(tails[j]))) full = false;
-          // At most three Unicode code points can occupy up to six UTF-16 units.
-          const tiny = end - offsets[i] <= 6 && Array.from(joined.slice(offsets[i], end)).length < 4;
-          if (!full && !tiny) break;
-          if (tiny ? !short : !full) continue;
-        }
-        yield joined.slice(offsets[i], end);
+        if (full && tails[j] && (!possible.has(starts[j]) || !possible.has(tails[j]))) full = false;
+        // At most three Unicode code points can occupy up to six UTF-16 units.
+        const tiny = end - offsets[i] <= 6 && Array.from(joined.slice(offsets[i], end)).length < 4;
+        if (!full && !tiny) break;
+        if (tiny ? short : full) yield joined.slice(offsets[i], end);
       }
     }
   })();

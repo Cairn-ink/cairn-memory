@@ -1029,6 +1029,7 @@ export async function budgetChecks(storage, owner, signer) {
       assert.equal(await match(hit, [signer]), true);
     }
     assert.equal(await match(under, [signer]), false);
+    assert.equal(await match(over + " " + f1, [signer]), true, "check late single sentences before long runs");
     assert.equal(await match(over, [signer]), text === full || text === exact ? false : "unavailable");
   }
   const ordered = await keyedExactText("Sing! Sing! Dance.", signer);
