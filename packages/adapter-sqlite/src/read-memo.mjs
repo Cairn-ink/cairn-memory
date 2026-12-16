@@ -21,6 +21,21 @@ function tableFor(db, lookup) {
   return table;
 }
 
+/** The input is already serialized. Keep exactly one digest per key and
+ * input for this read, without serializing the full message a second time.
+ * @param {Connection} db @param {string} storeKey @param {string} input @param {() => string} compute
+ */
+export function memoReadProofTag(db, storeKey, input, compute) {
+  const table = tableFor(db, memoReadProofTag);
+  if (!table) return compute();
+  const key = storeKey + ":" + input;
+  const hit = /** @type {string | undefined} */ (table.get(key));
+  if (hit !== undefined) return hit;
+  const tag = compute();
+  table.set(key, tag);
+  return tag;
+}
+
 /** @template T @param {T} value @returns {T} */
 function freezeReadValue(value) {
   if (value && typeof value === "object") {
