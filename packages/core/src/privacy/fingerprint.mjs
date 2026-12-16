@@ -15,9 +15,12 @@ export const coreFingerprintLabels = Object.freeze({
   keyIdDomain: "core-key-id", shingleKeyPrefix: "core-shingles:", legacyExactPrefix: "core-exact:",
 });
 
+const hexBytes = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, "0"));
 /** @param {ArrayBuffer} bytes */
 function toHex(bytes) {
-  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  let hex = "";
+  for (const byte of new Uint8Array(bytes)) hex += hexBytes[byte];
+  return hex;
 }
 
 /** @param {string} text */

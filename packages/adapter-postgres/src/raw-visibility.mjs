@@ -263,7 +263,9 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
         }
         // Only a proven boundary hit is withheld. The existing resource checks below
         // own unavailable, which admission denies but a positive-only scan must ignore.
-        if (keyedPassage && await keyedPassage(content, activeKeys, false)) return "withheld";
+        const boundary = await keyedPassage?.(content, activeKeys, false);
+        if (boundary === true) return "withheld";
+        if (boundary === "unavailable") return "unavailable";
         const matchPassage = positiveOnly && passage
           ? (positivePassage ??= forgetPassageMatcher(scope, texts, { failClosed: false })) : passage;
         if (matchPassage) {

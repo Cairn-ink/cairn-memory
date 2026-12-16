@@ -64,6 +64,8 @@ export interface TextFact extends FactBase {
   text: MaskComparisonEvidence & {
     /** Non-empty, deduped by (alg, value) for old digests and by signing domain, pipeline, version and value for labelled MACs. */
     digests: readonly TextDigest[];
+    /** Ordered HMACs for the canonical Core preimage. The proof binds the sequence to the whole MAC. */
+    sentenceMacs?: { version: number; keyId: string; whole: string; values: string[]; proof: string };
     preimageByteLengths?: PreimageByteLengths;
     /** Keyed 4-char shingle MACs (hex), when the store has a fingerprint key. */
     shingles?: string[] | null;

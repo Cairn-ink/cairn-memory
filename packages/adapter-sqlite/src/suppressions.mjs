@@ -79,6 +79,7 @@ function copyFact(input) {
     case "identity":
       return { ...base, kind, memoryId: fact.memoryId, throughRevision: fact.throughRevision };
     case "text": {
+      const { sentenceMacs } = /** @type {import("../../core/src/suppression-fact.mjs").TextFact["text"]} */ (fact.text);
       const { digests, embedding, shingles, keyId, preimageByteLengths,
         maskedSpans, bracketGrams, exactAnchors } = fact.text;
       const source = fact.sourceMemory;
@@ -91,6 +92,7 @@ function copyFact(input) {
           embedding: embedding == null ? embedding : [...embedding],
           shingles: shingles == null ? shingles : [...shingles],
           keyId,
+          ...(sentenceMacs && { sentenceMacs: structuredClone(sentenceMacs) }),
           ...(preimageByteLengths && { preimageByteLengths }),
           ...(maskedSpans !== undefined && { maskedSpans }),
           ...(bracketGrams !== undefined && { bracketGrams }),

@@ -17,8 +17,10 @@ export declare function legacyPassageMatcher(scope: Scope, facts: readonly TextF
 /** Returns the bounded sentence and line matcher for Raw forget facts. */
 export declare function forgetPassageMatcher(scope: Scope, facts: readonly TextFact[],
   options?: { failClosed?: boolean }): ((raw: string) => boolean) | undefined;
+export declare const MAX_BOUNDARY_SIGNATURES: number;
+export declare function keyedExactText(raw: string, key: FingerprintKey): Promise<TextFact["text"]>;
 export declare function keyedForgetPassages(scope: Scope, facts: readonly TextFact[], hostedPrefix: string):
-  ((raw: string, keys: readonly FingerprintKey[], failClosed?: boolean) => Promise<boolean>) | undefined;
+  ((raw: string, keys: readonly FingerprintKey[], failClosed?: boolean) => Promise<boolean | "unavailable">) | undefined;
 export interface MaskedPassageOptions {
   /** Include marked edit facts as well as forget facts. Defaults to forget only. */
   allOrigins?: boolean;

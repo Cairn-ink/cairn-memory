@@ -1,9 +1,9 @@
-import { signBoundary } from "./fingerprint.mjs";
+import { coreDigest, coreFingerprintLabels, signBoundary, signShingleGrams } from "./fingerprint.mjs";
 import { hasMaskEvidence, matchingAnchorSkips } from "./mask-evidence.mjs";
 import { lookupMaskSpellings } from "./mask-spelling-memo.mjs";
 import { redactCore, redactHostedCurrent, redactV1 } from "./redact.mjs";
 import { StreamingSha256 } from "./streaming-sha256.mjs";
-import { cleanContent, KEYLESS_MASK_WORK_UNITS, maskedComparisonTexts, normalizeForHash } from "./text.mjs";
+import { cleanContent, KEYLESS_MASK_WORK_UNITS, maskedComparisonTexts, normalizeForHash, prepareCoreText } from "./text.mjs";
 
 /** @import { Scope } from "../ports/common.d.ts" */
 /** @import { TextDigest, TextFact } from "../suppression-fact.mjs" */
@@ -131,11 +131,145 @@ function lastDistinctStart(sentences) {
   return last;
 }
 
+// Shared across spellings, signers and candidate confirmations for one message.
+export const MAX_BOUNDARY_SIGNATURES = 352;
+const SPLITTER_VERSION = 1;
+
+/** @typedef {NonNullable<ReturnType<typeof sentencesOf>>} Parts */
+/** @typedef {import("./fingerprint.mjs").FingerprintKey} Signer */
+/** @typedef {NonNullable<TextFact["text"]["sentenceMacs"]>} SentenceMacs */
+
+/** @param {SentenceMacs} evidence */
+function binding({ version, keyId, whole, values }) {
+  return JSON.stringify(["cairn.boundary", version, keyId, whole, values]);
+}
+
+/** Exact writers know the preimage here. A store receiving only a MAC cannot derive it.
+ * Split the canonical preimage so whitespace changes cannot change the sequence.
+ * @param {string} raw @param {Signer} key @returns {Promise<TextFact["text"]>} */
+export async function keyedExactText(raw, key) {
+  const digest = await coreDigest(raw, key);
+  const digests = [digest];
+  const parts = sentencesOf(normalizeForHash(prepareCoreText(raw)));
+  if (!parts?.length) return { digests };
+  const values = await signShingleGrams(parts.map(part => part.text), key, coreFingerprintLabels);
+  const sentenceMacs = { version: SPLITTER_VERSION, keyId: key.id, whole: digest.value, values, proof: "" };
+  [sentenceMacs.proof] = await signShingleGrams([binding(sentenceMacs)], key, coreFingerprintLabels);
+  return { digests, sentenceMacs };
+}
+
+/** Linear sequence search including overlaps. @param {string[]} haystack @param {readonly string[]} needle */
+function* occurrences(haystack, needle) {
+  const failure = [0];
+  for (let i = 1, j = 0; i < needle.length; i++) {
+    while (j && needle[j] !== needle[i]) j = failure[j - 1];
+    if (needle[j] === needle[i]) j++;
+    failure.push(j);
+  }
+  for (let i = 0, j = 0; i < haystack.length; i++) {
+    while (j && needle[j] !== haystack[i]) j = failure[j - 1];
+    if (needle[j] === haystack[i]) j++;
+    if (j === needle.length) {
+      yield i + 1 - j;
+      j = failure[j - 1];
+    }
+  }
+}
+
+/** @param {Parts} parts @param {Signer} key @param {string} prefix
+ * @param {TextFact[]} facts @param {Set<string>} targets */
+async function candidateRuns(parts, key, prefix, facts, targets) {
+  const grams = new Set();
+  const sequences = [];
+  let short = false;
+  let exhaustive = false;
+  for (const { mode, text } of facts) {
+    if (mode === "full" && text.shingles && text.keyId === key.id) {
+      if (!text.shingles.length) short = true;
+      for (const gram of text.shingles) grams.add(gram);
+      continue;
+    }
+    const macs = text.sentenceMacs;
+    // A proof covers one whole MAC, never another alias in the same fact.
+    const uncovered = text.digests.some(d => d.alg === "hmac" && d.keyId === key.id &&
+      targets.has(d.value) && d.value !== macs?.whole);
+    if (uncovered || mode !== "exact" || prefix || macs?.version !== SPLITTER_VERSION || macs.keyId !== key.id ||
+        !targets.has(macs.whole) || !macs.values.length ||
+        !await signBoundary(key.signingKey, binding(macs), new Set([macs.proof]))) {
+      exhaustive = true;
+      break;
+    }
+    sequences.push(macs.values);
+  }
+  const offsets = [];
+  let joined = "";
+  for (const { text, spaceBefore } of parts) {
+    if (joined && spaceBefore) joined += " ";
+    offsets.push(joined.length);
+    joined += text;
+  }
+  // A newline or fullwidth stop can introduce extra boundaries in the Raw
+  // spelling. Do not use the sequence to rule out a different segmentation.
+  if (!exhaustive && sequences.length) {
+    const canonical = sentencesOf(joined);
+    if (canonical?.length !== parts.length || canonical.some((part, i) => part.text !== parts[i].text)) exhaustive = true;
+  }
+  /** @type {Map<number, Set<number>>} */
+  const ends = new Map();
+  if (!exhaustive && sequences.length) {
+    const signed = await signShingleGrams(parts.map(part => part.text), key, coreFingerprintLabels);
+    for (const sequence of sequences) {
+      for (const start of occurrences(signed, sequence)) {
+        const hits = ends.get(start) ?? new Set();
+        hits.add(start + sequence.length - 1);
+        ends.set(start, hits);
+      }
+    }
+  }
+  // A Core fact can also carry prefixed MAC aliases or shingles of the
+  // unredacted spelling. They are not proof about a transformed preimage.
+  if (grams.size && (joined.includes("[redacted]") || joined.includes(coreFingerprintLabels.legacyExactPrefix))) {
+    exhaustive = true;
+  }
+  // Every complete sentence of at least four code points contributes its
+  // first and last grams to the writer's set. A miss cuts off all longer runs
+  // from that start. Short fragments need the gram crossing their boundary.
+  const starts = !exhaustive && grams.size ? offsets.map(offset => Array.from(joined.slice(offset, offset + 8)).slice(0, 4).join("")) : [];
+  const tails = starts.length ? parts.map(({ text }) => {
+    const last = Array.from(text.slice(-8)).slice(-4);
+    return last.length === 4 ? last.join("") : "";
+  }) : [];
+  const distinct = [...new Set([...starts, ...tails.filter(gram => gram.length > 0)])];
+  const signed = distinct.length ? await signShingleGrams(distinct, key, coreFingerprintLabels) : [];
+  const possible = new Set(distinct.filter((_, index) => grams.has(signed[index])));
+  const lastStart = lastDistinctStart(parts);
+  return (function* () {
+    for (let i = 0; i <= lastStart; i++) {
+      if (!exhaustive) {
+        for (const end of ends.get(i) ?? []) yield joined.slice(offsets[i], offsets[end] + parts[end].text.length);
+        if (!short && !grams.size) continue;
+      }
+      let full = possible.has(starts[i]);
+      for (let j = i; j < parts.length; j++) {
+        const end = offsets[j] + parts[j].text.length;
+        if (!exhaustive) {
+          if (full && tails[j] && (!possible.has(starts[j]) || !possible.has(tails[j]))) full = false;
+          // At most three Unicode code points can occupy up to six UTF-16 units.
+          const tiny = end - offsets[i] <= 6 && Array.from(joined.slice(offsets[i], end)).length < 4;
+          if (!full && !tiny) break;
+          if (tiny ? !short : !full) continue;
+        }
+        yield joined.slice(offsets[i], end);
+      }
+    }
+  })();
+}
+
 /** Compile the forget MAC domains once. A boundary match uses the same normalized
  * contiguous runs as the SHA scanner, including runs across line breaks.
  * @param {Scope} scope @param {readonly TextFact[]} facts @param {string} hostedPrefix */
 export function keyedForgetPassages(scope, facts, hostedPrefix) {
-  /** @type {Map<string, Map<string, Set<string>>>} */
+  /** @type {Map<string, Map<string, {targets: Set<string>, facts: TextFact[]}>>} */
   const domains = new Map();
   for (const fact of facts) {
     if (fact.origin !== "forget" || fact.owner !== scope.owner ||
@@ -145,30 +279,28 @@ export function keyedForgetPassages(scope, facts, hostedPrefix) {
           (pipeline !== "core" && pipeline !== "hosted-v1")) continue;
       const byPrefix = domains.get(keyId) ?? new Map();
       const prefix = pipeline === "core" ? "" : hostedPrefix;
-      const targets = byPrefix.get(prefix) ?? new Set();
-      targets.add(value);
-      byPrefix.set(prefix, targets);
+      const group = byPrefix.get(prefix) ?? { targets: new Set(), facts: [] };
+      group.targets.add(value);
+      group.facts.push(fact);
+      byPrefix.set(prefix, group);
       domains.set(keyId, byPrefix);
     }
   }
   if (!domains.size) return;
-  /** @param {string} raw @param {readonly import("./fingerprint.mjs").FingerprintKey[]} keys
-   * @param {boolean} [failClosed] */
+  /** @param {string} raw @param {readonly Signer[]} keys @param {boolean} [failClosed] */
   return async (raw, keys, failClosed = true) => {
     if (raw.length > MAX_LEGACY_PASSAGE_TEXT_UNITS) return failClosed;
     const clean = cleanContent(raw);
     const normalized = clean.normalize("NFKC");
     const core = redactCore(normalized);
     const hosted = new Set([redactV1(clean), redactV1(normalized)]);
-    /** @type {Map<string, ReturnType<typeof sentencesOf>>} */
-    const slices = new Map();
+    let remaining = MAX_BOUNDARY_SIGNATURES;
     for (const key of keys) {
       const byPrefix = domains.get(key.id);
       if (!byPrefix) continue;
-      for (const [prefix, targets] of byPrefix) {
+      for (const [prefix, { targets, facts }] of byPrefix) {
         for (const spelling of prefix ? hosted : [core]) {
-          if (!slices.has(spelling)) slices.set(spelling, sentencesOf(spelling));
-          const parts = slices.get(spelling);
+          const parts = sentencesOf(spelling);
           if (!parts) {
             if (failClosed) return true;
             continue;
@@ -177,19 +309,19 @@ export function keyedForgetPassages(scope, facts, hostedPrefix) {
           const pending = [];
           const seen = new Set();
           let units = 0;
-          const lastStart = lastDistinctStart(parts);
-          for (let i = 0; i <= lastStart; i++) {
-            let text = "";
-            for (let j = i; j < parts.length; j++) {
-              text += (j > i && parts[j].spaceBefore ? " " : "") + parts[j].text;
-              if (seen.has(text)) continue;
-              if (units < 200_000) {
-                seen.add(text);
-                units += text.length;
-              }
-              pending.push(signBoundary(key.signingKey, prefix + text, targets));
-              if (pending.length === 64 && (await Promise.all(pending.splice(0))).some(hit => hit)) return true;
+          for (const text of await candidateRuns(parts, key, prefix, facts, targets)) {
+            if (seen.has(text)) continue;
+            if (units < 200_000) {
+              seen.add(text);
+              units += text.length;
             }
+            if (remaining === 0) {
+              if ((await Promise.all(pending)).some(hit => hit)) return true;
+              return /** @type {const} */ ("unavailable");
+            }
+            remaining--;
+            pending.push(signBoundary(key.signingKey, prefix + text, targets));
+            if (pending.length === 64 && (await Promise.all(pending.splice(0))).some(hit => hit)) return true;
           }
           if ((await Promise.all(pending)).some(hit => hit)) return true;
         }
