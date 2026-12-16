@@ -199,7 +199,7 @@ test("Postgres hides masked-only Raw and card sources, preserving their write pa
 
       await t.test("search, list and the Raw evidence fence", async () => {
         assert.deepEqual((await f.search()).segments, []);
-        assert.deepEqual((await f.list()).items.map(row => row.messageId), ["masked-history"]);
+        assert.deepEqual((await f.list()).items.map(row => row.messageId), []);
         assert.deepEqual(await f.visible([target, control]), []);
         assert.deepEqual(await f.read(tx => f.fence.readVisibleRaw(tx, { ...f.scope, namespaces: [null] }, [target])), []);
       });

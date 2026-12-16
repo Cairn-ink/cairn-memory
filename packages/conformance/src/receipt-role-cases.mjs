@@ -131,17 +131,17 @@ export async function judgeWithheldReceipt(ctx, kind) {
   });
   check(service.judgeRelations, "Expected the relation judge");
   const verdict = await service.judgeRelations(scope, { id: ref.id, revision: evidence.revision }).then(
-    () => "judged", error => {
+    result => result.status, error => {
       if (error?.code !== "invalid_model_output") throw error;
       return error.code;
     });
-  check(called, "Expected the stub judge to run");
+  check(called === !corrected, "Only address-only evidence reaches the stub judge");
   await uow.run(scope.owner, { readOnly: true }, async tx => {
     const current = await memories.get(tx, scope, previous.id);
     const edge = await supersession.incomingCount(tx, scope, ref.id);
     check(current?.historical === false && edge === 0, "A withheld source cannot retire the predecessor or add an edge");
   });
-  check(verdict === "invalid_model_output", "Expected rejection of the stub supersession");
+  check(verdict === (corrected ? "skipped" : "invalid_model_output"), "Withheld evidence cannot authorize supersession");
 }
 
 /** @param {CaseContext["adapter"]} adapter @param {Scope} scope @param {number} dimensions
@@ -351,7 +351,7 @@ export const RECEIPT_ROLE_READ_PATH_CASES = [
       await f.forget("corrected");
       check(!await f.appliedVisible(), "The Raw reader withholds the forgotten applied version");
       const hidden = await roles();
-      check(Array.isArray(hidden) && !hidden.includes("user"), "The forgotten applied Raw source must not contribute a user role");
+      check(hidden === undefined, "The forgotten applied Raw source must not contribute a user role");
 
       const other = { ...scope, owner: ctx.otherOwner };
       const original = await correctedReceipt(ctx, other);
