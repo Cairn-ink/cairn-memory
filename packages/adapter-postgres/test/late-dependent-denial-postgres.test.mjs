@@ -378,7 +378,7 @@ test("postgres missing signing IDs roll back hits and controls until the ring re
 test("postgres provider outage at claim or dispatch releases the lease and retries", migrationDbTest, async t => {
   const db = await migrationDatabase(t);
   for (const point of ["claim", "dispatch", "sign"]) {
-    const { storage, active, capture, scope, event, messages } = await ringFixture(db, "outage-" + point, "full");
+    const { storage, active, capture, scope, event, messages, write, key } = await ringFixture(db, "outage-" + point, "full");
     const calls = [];
     const good = captureService(storage, storage.capture, calls);
     assert.equal((await good.enqueueCapture(scope, { ...event, messages: [messages[1]] })).status, "accepted");
@@ -386,6 +386,12 @@ test("postgres provider outage at claim or dispatch releases the lease and retri
       if (point === "sign") return [{ id: active[0].id, signingKey: {} }];
       throw new Error("synthetic provider outage");
     });
+    if (point === "sign") {
+      // No prepared token here. A broken signer must also abort classification
+      // itself when there is no earlier ring-probe failure to catch it.
+      await assert.rejects(write(tx => broken.deniedModelPositions(tx, key, [messages[1]])),
+        { code: "fingerprint_unavailable" });
+    }
     const service = captureService(storage, { ...storage.capture,
       ...(point === "claim" ? { claim: broken.claim } : { deniedModelPositions: broken.deniedModelPositions }),
     }, calls);
