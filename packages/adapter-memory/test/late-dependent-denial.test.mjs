@@ -460,7 +460,7 @@ async function scenario(open, name, forget, safeSource = false) {
     } else {
       // A real receipt before admission keeps the oracle diagnostic even when no extraction runs.
       let draft;
-      if (denied && mixed && !safeSource) {
+      if (denied && (mixed || name === "time") && !safeSource) {
         const value = "Marzipan figures line the windowsill.";
         const memory = await write(tx => storage.memories.insert(tx, scope, {
           kind: "fact", origin: "inferred", text: value, textHash: "sha256:" + sha(value),
@@ -470,7 +470,19 @@ async function scenario(open, name, forget, safeSource = false) {
         await attach(context, draft, true);
         await observe(context, "beforeAdmission", [draft], true, failures);
       }
+      if (during) {
+        // SQLite withholds card proofs for a pending message ID. Use a
+        // completed ledger-only copy there, before the forget in both twins.
+        const value = "Marzipan figures line the windowsill.";
+        const source = storage.name === "sqlite" ? { ...session, sessionId: "during-proof" } : session;
+        const proof = storage.name === "sqlite" ? { ...target, id: "during-proof" } : target;
+        const { result } = await portCapture(context, proof, value, source);
+        draft = witness(owner + "-during", value, proof.id, result.memories[0]);
+        draft.session = source;
+        await attach(context, draft, true);
+      }
       await enqueue(target);
+      if (during) await observe({ ...context, forget: false }, "beforeForget", [draft], true, failures);
       if (during && forget) assert.equal((await service.forget(scope, forgottenId, author)).status, "forgotten");
       if (modelCase && denied && await denied(target.id) === visible) {
         failures.push("beforeClaim / denial / unexpected address state");
@@ -777,7 +789,7 @@ export async function limits(storage, owner = "limits") {
 
 export async function refreshChecks(open) {
   for (const phase of ["pre-send", "dispatch", "document"]) {
-    const storage = await open();
+    const storage = await open("race-" + phase);
     const { scope, write } = access(storage, "race-" + phase);
     await forgetOne(storage, scope);
     const calls = [];
@@ -812,6 +824,123 @@ export async function refreshChecks(open) {
   }
 }
 
+export async function installFact({ scope, write, storage }, content, mode, key, shingles, actionId = "first") {
+  const text = { digests: [await coreDigest(content, key)] };
+  if (shingles) Object.assign(text, { keyId: key?.id ?? null, shingles });
+  const fact = { ...scope, kind: "text", origin: "forget", actionId, mode, text };
+  await write(tx => storage.suppressions.writeFact(tx, fact, sha(factIncarnationBody(fact))));
+}
+
+export async function sentenceChecks(storage, owner, signer, labels, rotate) {
+  const context = access(storage, owner);
+  const { scope, read, write } = context;
+  const { capture } = storage;
+  const { passageShingles } = await import("../../core/src/index.mjs");
+  const short = "Go.";
+  const grams = signer ? await passageShingles(short, signer, labels) : [];
+  assert.deepEqual(grams, []);
+  await installFact(context, short, "full", signer, grams);
+  const key = { scope, ...event, payloadDigest: sha(short) };
+  const hit = message(safe + " " + short);
+  const control = message(safe, now, "other");
+  const calls = [];
+  const { service } = services(storage, () => [], stage => calls.push(stage));
+  const veto = batch => read(tx => capture.deniedModelPositions(tx, key, batch));
+  assert.deepEqual(await veto([hit, control]), [0]);
+  assert.equal((await write(tx => capture.admit(tx, key, [hit]))).status, "admitted");
+  assert.deepEqual(await veto([message(safe), control]), [0]);
+  assert.equal((await service.runCapture(scope, event)).status, "done");
+  assert.deepEqual(calls, []);
+  if (rotate) await rotate();
+  // Different addresses and digests keep each shape independent.
+  for (const [i, mode] of ["exact", "full", "full", "exact"].entries()) {
+    const content = ["Yellow flowers.", "Stone path.", f1, "The valley is quiet."][i];
+    const shingles = i >= 2 && signer ? await passageShingles(content, signer, labels) : undefined;
+    if (shingles) assert.ok(shingles.length);
+    const id = "case-" + i;
+    await installFact(context, content, mode, signer, shingles, id);
+    const copy = message(safe + " " + content, now, id);
+    const next = { ...key, eventId: id, payloadDigest: sha(copy.content) };
+    assert.deepEqual(await veto([copy, control]), [0]);
+    assert.equal((await write(tx => capture.admit(tx, next, [copy]))).status, "admitted");
+    assert.deepEqual(await veto([{ ...copy, content: safe }, control]), [0]);
+  }
+}
+
+export async function batchOutputs(storage, owner, install, bodies) {
+  const context = access(storage, owner);
+  const { read, write, scope } = context;
+  const { service, semantic } = services(storage, () => []);
+  const sibling = (await service.save(scope, "Dahlia seedlings grow beside the sundial.", author, "fact")).item;
+  const full = { ...context, sibling, service, semantic, rawTurns: [], forget: false };
+  const failures = [];
+  const { result } = await portCapture(context, message(safe), paraphrase);
+  const draft = witness(owner, paraphrase, "turn-a", result.memories[0]);
+  await attach(context, draft, true);
+  await install(context);
+  await observe(full, "before", [draft], true, failures);
+  const key = { scope, ...second, payloadDigest: sha(serialize(bodies)) };
+  const batch = bodies.map(body => message(body, now, body.includes("\0") ? "other" : "turn-a"));
+  const veto = copies => read(tx => storage.capture.deniedModelPositions(tx, key, copies));
+  const expected = batch.map((_, i) => i);
+  const fresh = await veto(batch);
+  assert.equal((await write(tx => storage.capture.admit(tx, key, batch))).status, "admitted");
+  await observe(full, "beforeClaim", [draft], false, failures);
+  assert.deepEqual({ failures, fresh, persisted: await veto(batch.map(m => ({ ...m, content: safe }))) },
+    { failures: [], fresh: expected, persisted: expected });
+}
+
+export async function tokenChecks(t, storage, owner, signer) {
+  const context = access(storage, owner);
+  const { scope, write, read } = context;
+  const ports = storage.capture;
+  const sign = t.mock.method(globalThis.crypto.subtle, "sign");
+  await installFact(context, f1, "exact", signer);
+  const classified = () => sign.mock.calls.some(({ arguments: args }) =>
+    new TextDecoder().decode(args[2]) === safe.toLowerCase());
+  for (const change of ["forged", "batch", "event", "fact"]) {
+    const key = { scope, ...event, eventId: change, payloadDigest: sha(change) };
+    const clear = message(safe, now, change);
+    const input = ["event", "fact"].includes(change) ? clear : { ...clear, content: passage };
+    const token = change === "forged" ? { blocked: new Set() } :
+      await read(tx => ports.prepareSourceDenials(tx, change === "event" ? { ...key, eventId: "other" } : key, [clear]));
+    assert.ok(token);
+    if (change === "fact") await installFact(context, safe, "exact", signer, undefined, "new");
+    sign.mock.resetCalls();
+    assert.equal((await write(tx => ports.admit(tx, key, [input], token))).status, "admitted");
+    if (change === "event" && signer) assert.ok(classified(), "other event must recompute");
+    const probe = { ...clear, content: "An unrelated control." };
+    assert.deepEqual(await read(tx => ports.deniedModelPositions(tx, key, [probe])), change === "event" ? [] : [0], change);
+  }
+}
+
+export async function wrapperChecks(t, storage, owner, signer) {
+  const context = access(storage, owner);
+  const { scope, write, read } = context;
+  const ports = storage.capture;
+  await installFact(context, f1, "exact", signer);
+  const sign = t.mock.method(globalThis.crypto.subtle, "sign");
+  const classified = () => sign.mock.calls.some(({ arguments: args }) =>
+    new TextDecoder().decode(args[2]) === safe.toLowerCase());
+  let reclassified;
+  const capture = { ...ports, async admit(tx, key, messages) {
+    sign.mock.resetCalls();
+    const result = await ports.admit(tx, key, messages);
+    reclassified = classified();
+    return result;
+  } };
+  const { service } = services({ ...storage, capture }, () => []);
+  const messages = [message(safe), message(passage, now, "hit")];
+  assert.equal((await service.enqueueCapture(scope, { ...event, messages })).status, "accepted");
+  assert.equal(reclassified, false, "wrapper reclassified under lock");
+  const key = { scope, ...second, payloadDigest: sha(safe) };
+  const probes = messages.map(m => ({ ...m, content: safe }));
+  assert.deepEqual(await read(tx => ports.deniedModelPositions(tx, key, probes)), [1]);
+  sign.mock.resetCalls();
+  assert.equal((await write(tx => ports.admit(tx, key, probes))).status, "admitted");
+  assert.ok(classified(), "unprepared port must classify under lock");
+}
+
 // The other packages import just the shared cases. Their CI jobs need no
 // memory-adapter installation and must not register this suite a second time.
 if (!new URL(import.meta.url).searchParams.has("shared")) {
@@ -839,6 +968,26 @@ if (!new URL(import.meta.url).searchParams.has("shared")) {
   const local = (extra = {}) => createMemoryAdapter({ now: clock.nowMs, capabilities: {
     rawArchive: true, documentCards: true, semanticRetrieval: true, inspect: true, placement: true, ...extra,
   } });
+  for (const check of [tokenChecks, wrapperChecks, sentenceChecks]) {
+    test("memory " + check.name, async t => {
+      const storage = local({ fingerprintKey: true, shingleSuppression: true });
+      const key = await storage.keys.userKey(check.name);
+      if (check !== sentenceChecks) return check(t, storage, check.name, key);
+      const { coreFingerprintLabels } = await import("../../core/src/index.mjs");
+      await check(storage, check.name, key, coreFingerprintLabels,
+        () => storage.harness.setFingerprintSecret("synthetic-rotation"));
+    });
+  }
+  test("memory SHA sentences", () => sentenceChecks(local(), "sha"));
+  test("memory retained full outputs", async () => {
+    const storage = local({ fingerprintKey: true, shingleSuppression: true });
+    const { coreFingerprintLabels, passageShingles } = await import("../../core/src/index.mjs");
+    await retainedOutputs(storage, "full", async (context, text) => {
+      const key = await storage.keys.userKey(context.scope.owner);
+      await installFact(context, text, "full", key, await passageShingles(text, key, coreFingerprintLabels));
+      await storage.harness.setFingerprintSecret("synthetic-rotation");
+    });
+  });
   test("memory preparation checks changed facts, copies and rotation", async t => {
     const sign = t.mock.method(globalThis.crypto.subtle, "sign");
     for (const change of ["fact", "copy", "ring"]) {
@@ -868,7 +1017,7 @@ if (!new URL(import.meta.url).searchParams.has("shared")) {
   });
   test("memory limits", () => limits(local()));
   test("memory bound cards and amendments", () => cardChecks(local({ documentCardSearch: true })));
-  test("memory extraction and document refresh", () => refreshChecks(local));
+  test("memory extraction and document refresh", () => refreshChecks(() => local()));
   test("memory rotated exact MAC on sentence and line boundaries", async () => {
     const storage = local({ fingerprintKey: true, shingleSuppression: true });
     await retainedOutputs(storage, "rotation", async ({ scope, write }, text) => {

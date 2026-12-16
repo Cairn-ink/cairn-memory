@@ -3,7 +3,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { assemblyClock } from "@cairn-ink/conformance/context-assembly";
 import { createMemoryService } from "../../core/src/service/index.mjs";
-import { cases, checkCase, limits, retainedOutputs, now, sha } from "../../adapter-memory/test/late-dependent-denial.test.mjs?shared";
+import { batchOutputs, cases, checkCase, installFact, limits, now, refreshChecks, retainedOutputs, sentenceChecks,
+  sha, tokenChecks, wrapperChecks } from "../../adapter-memory/test/late-dependent-denial.test.mjs?shared";
 import { capabilities, coreDigest, factIncarnationBody, hostedV1Digest, passageShingles, userFingerprintKey } from "../../core/src/index.mjs";
 import * as pg from "../src/index.mjs";
 import { createRawFactVerdict } from "../src/raw-visibility.mjs";
@@ -506,4 +507,71 @@ test("postgres repeated bodies share verdicts and exact hits skip shingles", mig
   assert.equal((await write(tx => storage.capture.admit(tx, key, [messages[1]], preparation))).status, "admitted");
   assert.equal(await denied(messages[1].id), false);
   assert.equal(sign.mock.calls.filter(({ arguments: args }) => args[2].byteLength > 0).length, 0);
+});
+
+for (const check of [tokenChecks, wrapperChecks, sentenceChecks]) {
+  test("postgres " + check.name, migrationDbTest, async t => {
+    const db = await migrationDatabase(t);
+    const { storage, active, publish } = await fixture(db, check.name, "keyTransition");
+    await publish();
+    if (check !== sentenceChecks) return check(t, storage, check.name, active[0]);
+    await check(storage, check.name, active[0], pg.HOSTED_FINGERPRINT_LABELS, async () => {
+      active.unshift(await userFingerprintKey(randomUUID(), check.name, pg.HOSTED_FINGERPRINT_LABELS));
+    });
+  });
+}
+
+test("postgres extraction and document refresh", migrationDbTest, async t => {
+  const db = await migrationDatabase(t);
+  await refreshChecks(async owner => (await fixture(db, owner)).storage);
+});
+
+test("postgres unkeyed empty shingles match omitted shingles", migrationDbTest, async t => {
+  const db = await migrationDatabase(t);
+  for (const owner of ["empty", "omitted"]) {
+    const { storage } = await fixture(db, owner);
+    const scope = { owner, namespace: null };
+    const text = { digests: [await coreDigest("Go.")] };
+    if (owner === "empty") Object.assign(text, { keyId: null, shingles: [] });
+    const fact = { ...scope, actionId: "empty", mode: "full", kind: "text", origin: "forget", text };
+    const write = fn => storage.uow.run(owner, { pauseLock: true }, fn);
+    await write(tx => storage.suppressions.writeFact(tx, fact, sha(factIncarnationBody(fact))));
+    const event = { client: "capture", sessionId: "session-a", eventId: "direct" };
+    const messages = [{ id: "turn", role: "user", content: "A notebook.", occurredAtMs: now }];
+    const key = { scope, ...event, payloadDigest: sha("test") };
+    const service = captureService(storage, storage.capture, []);
+    assert.equal((await service.enqueueCapture(scope, { ...event, eventId: "enqueue", messages })).status, "accepted");
+    assert.equal((await write(tx => storage.capture.admit(tx, key, messages))).status, "admitted");
+    assert.deepEqual(await write(tx => storage.capture.deniedModelPositions(tx, key, messages)), []);
+    await sentenceChecks((await fixture(db, owner + "-sha")).storage, owner + "-sha");
+  }
+});
+
+test("postgres concurrent shingle spellings in both orders", migrationDbTest, async t => {
+  const db = await migrationDatabase(t);
+  for (const prefix of ["Notebook. ", "Notebook, "]) {
+    for (const reverse of [false, true]) {
+      const owner = "spell-" + prefix.charCodeAt(8) + "-" + reverse;
+      const { storage, active, publish } = await fixture(db, owner, "keyTransition");
+      await publish();
+      const [key] = active;
+      // With the comma, only shingle containment can prove the match.
+      const batch = [prefix + "Ced\0ar.", prefix + "Cedar."];
+      const grams = await passageShingles("Cedar.", key, pg.HOSTED_FINGERPRINT_LABELS);
+      await batchOutputs(storage, owner, context => installFact(context, "Cedar.", "full", key, grams),
+        reverse ? batch.reverse() : batch);
+    }
+  }
+});
+
+test("postgres retained full outputs", migrationDbTest, async t => {
+  const db = await migrationDatabase(t);
+  const owner = "retained-full";
+  const { storage, active, publish } = await fixture(db, owner, "keyTransition");
+  await publish();
+  await retainedOutputs(storage, owner, async (context, text) => {
+    const [old] = active;
+    active.unshift(await userFingerprintKey(randomUUID(), owner, pg.HOSTED_FINGERPRINT_LABELS));
+    await installFact(context, text, "full", old, await passageShingles(text, old, pg.HOSTED_FINGERPRINT_LABELS));
+  });
 });
