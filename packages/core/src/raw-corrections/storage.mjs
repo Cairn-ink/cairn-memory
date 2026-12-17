@@ -1,7 +1,7 @@
 import { CoreError } from "../errors.mjs";
 import { sha256Hex } from "../privacy/fingerprint.mjs";
 import { compareUtf8 } from "../utf8.mjs";
-import { appliedTextAtVersion, applyCorrectionStep } from "./applied.mjs";
+import { applyCorrectionStep, rebuildAppliedText } from "./applied.mjs";
 
 /** @import { RawCorrectionAddress, RawCorrectionWriteMember, VersionedRawCorrectionStep } from "../ports/raw-corrections.d.ts" */
 
@@ -148,6 +148,27 @@ export function requireCorrectionKeys(facts, keys, current = null) {
 /** @typedef {{original: string, occurredAtMs: number | null, history: VersionedRawCorrectionStep[],
  * projection: {text: string, hash: string, version: number} | null}} CorrectionBase */
 /**
+ * Both stores supply version-ordered rows. Mirror appliedTextAtVersion's chain
+ * checks while retaining the active replacements between successive prefixes.
+ * @param {string} original @param {readonly VersionedRawCorrectionStep[]} steps @param {number} first
+ */
+function* replayCorrections(original, steps, first) {
+  /** @type {Map<string, VersionedRawCorrectionStep>} */
+  const active = new Map();
+  let version = 0;
+  for (const step of steps) {
+    if (step.version !== ++version) correctionUnavailable();
+    const { amends, state } = step;
+    if (state === "withdrawn" && (amends === null || step.after !== original.slice(step.start, step.end))) {
+      correctionUnavailable();
+    }
+    if (amends !== null && !active.delete(amends)) correctionUnavailable();
+    if (state !== "withdrawn") active.set(step.correctionId, step);
+    if (version >= first) yield { version, text: rebuildAppliedText(original, [...active.values()]) };
+  }
+}
+
+/**
  * The stored projection is a consistency check, never a substitute for replay.
  * Compare every prefix, even after a hit, before publishing any member of the group.
  * @param {readonly CorrectionPlan[]} plans
@@ -171,8 +192,8 @@ export async function correctionDenials(plans, bases, verdict) {
       if (result === "withheld") hit = true;
     };
     if (verdict) await check(applied?.text ?? original);
-    for (let version = verdict ? 1 : Math.max(1, history.length); version <= steps.length; version++) {
-      const text = appliedTextAtVersion(original, steps, version);
+    const first = verdict ? 1 : Math.max(1, history.length);
+    for (const { version, text } of replayCorrections(original, steps, first)) {
       const expected = version === steps.length ? applied : projection;
       if (version >= history.length && text !== (expected?.text ?? original)) correctionUnavailable();
       if (verdict) await check(text);
