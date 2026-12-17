@@ -10,7 +10,6 @@ import { documentCardStaleness } from "@cairn-ink/core/routing";
 import { decodePayload, encodePayload, newestFirst } from "./cursor.mjs";
 import { writeTime } from "./memory-store.mjs";
 import { hasReplacedCitation, memoryCorrectionEvidence } from "./privacy.mjs";
-import { hasForgottenSource } from "./receipt-read-safety.mjs";
 import { hasMaskedCardFacts } from "./retrieval.mjs";
 import { dropMemoryPlacement } from "./unit-of-work.mjs";
 import { snapshotArray, validateCardId, validateLimit, validateMemoryId, validateTime, writeNamespace } from "./validation.mjs";
@@ -701,14 +700,23 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         const { indexRevision } = state;
         const stored = [...(state.topics.get(namespace)?.topics.values() ?? [])];
         const rows = state.rows.get(namespace);
-        const denied = new Set(stored.filter(topic => state.forgottenSources.size && topic.sources.some(({ memoryId }) =>
-          rows?.get(memoryId)?.receipts.some(receipt => hasForgottenSource(state.forgottenSources, namespace, receipt))))
-          .map(topic => topic.id));
-        const { projected } = await visibleTitles(tx, state, { owner: tx.owner, namespace },
+        const selection = { owner: tx.owner, namespace };
+        // Only forgotten receipts remove a topic. Other facts affect title visibility.
+        const receiptPolicy = matchFacts(new Map(), selection, state.forgottenSources);
+        const denied = new Set(stored.filter(topic => state.forgottenSources.size && topic.sources.some(({ memoryId }) => {
+          const entry = rows?.get(memoryId);
+          if (!entry) return false;
+          try {
+            return receiptPolicy.hides(entry);
+          } catch {
+            return true;
+          }
+        })).map(topic => topic.id));
+        const { projected } = await visibleTitles(tx, state, selection,
           stored.filter(topic => !denied.has(topic.id)));
         for (const topic of projected) topic.parentIds = topic.parentIds.filter(id => !denied.has(id));
         const topics = projected.sort(compareCatalogTopics);
-        const result = page(topics, query, { owner: tx.owner, namespace }, "catalog", null, indexRevision);
+        const result = page(topics, query, selection, "catalog", null, indexRevision);
         return { ...result, exhausted: result.nextCursor === null, indexRevision };
       });
     },
