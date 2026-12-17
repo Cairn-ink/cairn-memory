@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { factIncarnationBody, keyedExactText } from "../src/index.mjs";
 import { CoreError } from "../src/errors.mjs";
 import { createMemoryService } from "../src/service/index.mjs";
 import { CONTAINMENT_THRESHOLD } from "../src/decisions.mjs";
 import { fingerprintMemoryPassages, shingleGrams } from "../src/privacy/fingerprint.mjs";
-import { forgetPassageMatcher } from "../src/privacy/legacy-passages.mjs";
+import { forgetPassageMatcher, keyedForgetPassages } from "../src/privacy/legacy-passages.mjs";
 import { normalizeForHash, prepareCoreText } from "../src/privacy/text.mjs";
 import { passageWithholding, shingleContainmentMatch } from "../src/privacy/withholds.mjs";
 import { clock, event, item, openCapture, other, scope, source, turn, vector } from "./helpers/generated-capture.mjs";
@@ -31,9 +32,14 @@ function contains(value, ...markers) {
 const quantity = (item, measure) => ({ item, measure, kind: "goal", category: "garden", value: 8, unit: "hours",
   group: "work", period: "week", comparator: "at_least" });
 
-async function fixture(t, kind) {
-  const { storage, committed, documentCardSessionKey } = await openCapture(t, kind);
-  const trace = { dispatches: [], calls: [], embeds: [], tokens: [], hooks: [], finish: [], diagnostics: [], cards: [], quantities: [], retries: [] };
+async function fixture(t, kind, ledger = false) {
+  const { storage, committed, documentCardSessionKey } = await openCapture(t, kind, undefined, ledger);
+  if (ledger) {
+    storage.capabilities = { ...storage.capabilities, quantityLedger: true };
+    storage.quantityLedger = { async listForMemory() { return []; }, async put(_tx, _scope, rows) { return { inserted: rows.length }; },
+      async dropWhere() { return { dropped: 0 }; } };
+  }
+  const trace = { amendments: [], dispatches: [], calls: [], embeds: [], tokens: [], hooks: [], finish: [], diagnostics: [], cards: [], quantities: [], retries: [] };
   const control = {};
   const record = (port, method, list) => {
     if (!port) return;
@@ -46,6 +52,7 @@ async function fixture(t, kind) {
   record(storage.capture, "finish", trace.finish);
   record(storage.capture, "abandon", trace.retries);
   record(storage.documentCards, "put", trace.cards);
+  record(storage.documentCards, "amend", trace.amendments);
   record(storage.quantityLedger, "put", trace.quantities);
   const hostWriteHooks = storage.capabilities.hostWriteHooks ? {
     async beforeSave() { return { status: "proceed" }; }, async beforeCorrect() { return { status: "proceed" }; },
@@ -74,6 +81,7 @@ async function fixture(t, kind) {
       },
       async verifyChange(request) {
         trace.calls.push({ stage: "verify", request });
+        await control.verify?.();
         return { applies: true, line: "confirmed" };
       },
     },
@@ -327,3 +335,158 @@ for (const unavailable of [false, true]) {
     contains(delivered.committed, related, delivered.result.result.memories[0].id);
   });
 }
+
+async function writeExact(f) {
+  const signer = await f.storage.keys.userKey(scope.owner);
+  const text = await keyedExactText(f1, signer);
+  const fact = { ...scope, kind: "text", origin: "forget", actionId: "exact-capture", mode: "exact", text };
+  await f.storage.uow.run(scope.owner, { pauseLock: true }, tx =>
+    f.storage.suppressions.writeFact(tx, fact, clock.sha256Hex(factIncarnationBody(fact))));
+  const [{ fact: stored }] = await f.read(async tx => (await f.storage.suppressions.snapshot(tx, scope, {})).passages);
+  assert.equal(stored.mode, "exact");
+  assert.deepEqual(stored.text.digests.map(d => [d.alg, d.pipeline]), [["hmac", "core"]]);
+  const match = keyedForgetPassages(scope, [stored], "");
+  assert.equal(await match(answer, [signer]), true);
+  assert.equal(await match(clean, [signer]), false);
+}
+
+const marked = "A bronze sundial [REDACTED]";
+const plain = "A bronze sundial spins.";
+async function followUp(f, values) {
+  const document = turn("Remember this equipment plan. " + "The hatch opens in the afternoon. ".repeat(8), "document");
+  const first = await f.capture([document], () => ({ items: [item("Equipment plan.")] }), event, { document: true });
+  const [{ id: card_id }] = first.result.result.cards;
+  const quotes = [clean, "The west window is open."];
+  f.control.detect = () => ({ changes: values.map((new_value, i) => ({ card_id, quote: quotes[i], new_value })) });
+  return f.capture([turn(quotes[0]), turn(quotes[1], "quote-2")], () => ({ items: [] }),
+    { ...event, sessionId: "subsequent", eventId: "update" });
+}
+
+for (const kind of stores.filter(kind => kind === "keyed memory" || kind === "postgres")) {
+  for (const point of ["preflight", "dispatch", "finish", "work limit"]) {
+    test(kind + " generated exact HMAC " + point, async t => {
+      const f = await fixture(t, kind);
+      let written = false;
+      const commit = async () => { await writeExact(f); written = true; };
+      if (point === "dispatch") f.control.gate = async phase => {
+        if (phase === "dispatch" && f.trace.dispatches.length === 2) await commit();
+      };
+      else if (point === "finish") f.control.embed = commit;
+      else await commit();
+      const output = point === "work limit" ? Array.from({ length: 65 }, (_, i) => "S" + i + ".").join(" ") : answer;
+      const delivered = await f.capture([turn(clean)], () => ({ items: [item(output), item(sibling)] }));
+      assert.ok(written);
+      const { embeds, ...rest } = f.trace;
+      assert.deepEqual(embeds, [[...(point === "finish" ? [normalizeForHash(output)] : []), normalizeForHash(sibling)]]);
+      excludes({ ...delivered, trace: rest }, f1, output);
+      assert.equal(delivered.result.result.memories.length, 1);
+      contains(delivered.committed, sibling, delivered.result.result.memories[0].id);
+    });
+  }
+  test(kind + " generated exact HMAC amendment", async t => {
+    const f = await fixture(t, kind);
+    await writeExact(f);
+    const delivered = await followUp(f, [answer, sibling]);
+    excludes(delivered, f1);
+    contains(f.trace.amendments, sibling);
+    contains(delivered.committed.amendments ?? delivered.committed.cards, sibling);
+  });
+}
+
+for (const failure of [false, true]) {
+  test("generated retained exact HMAC " + (failure ? "signing error" : "match"), async t => {
+    const f = await fixture(t, "keyed memory");
+    await writeExact(f);
+    await f.storage.harness.setFingerprintSecret("rotated synthetic fixture");
+    const [signer] = await f.storage.keys.retainedDigesters(scope.owner);
+    let attempted = false;
+    t.mock.method(f.storage.keys, "retainedDigesters", async () => [{ ...signer, async mac(text) {
+      if (text === normalizeForHash(f1)) {
+        attempted = true;
+        if (failure) throw new Error("synthetic signing error");
+      }
+      return signer.mac(text);
+    } }]);
+    const delivered = await f.capture([turn(clean)], () => ({ items: [item(answer), item(sibling)] }));
+    excludes(delivered, f1, "synthetic signing error");
+    assert.ok(attempted);
+    assert.deepEqual(f.trace.embeds, [[normalizeForHash(sibling)]]);
+  });
+}
+
+for (const kind of ["memory", "keyed memory"]) {
+  test(kind + " generated refresh before sizing second verify", async t => {
+    const f = await fixture(t, kind);
+    const { forget } = await f.seed(f1, scope, true);
+    let committed = false;
+    const counts = [];
+    f.control.verify = async () => { await forget(); committed = true; };
+    f.control.count = text => { if (committed) counts.push(text); return 1; };
+    const delivered = await followUp(f, [sibling, answer]);
+    assert.ok(committed);
+    excludes(counts, f1);
+    assert.deepEqual(f.trace.calls.map(c => c.stage), ["extract", "detect", "verify"]);
+    contains(f.trace.calls.at(-1), sibling);
+    contains(delivered.committed.cards, sibling);
+    excludes([f.trace.calls, f.trace.amendments, delivered.committed.cards], f1);
+  });
+}
+
+for (const forget of [true, false]) {
+  test("generated plain amendment " + (forget ? "masked forget" : "visible"), async t => {
+    const f = await fixture(t, "keyed memory");
+    if (forget) await f.seed(marked);
+    const delivered = await followUp(f, [plain, sibling]);
+    contains(f.trace.amendments, sibling);
+    contains(delivered.committed.cards, sibling);
+    if (forget) excludes(delivered, plain);
+    else for (const payload of [f.trace.tokens, f.trace.calls, f.trace.amendments, delivered.committed.cards]) contains(payload, plain);
+  });
+
+  test("generated plain quantity " + (forget ? "masked forget" : "visible"), async t => {
+    const f = await fixture(t, "keyed memory", true);
+    if (forget) await f.seed(marked);
+    const delivered = await f.capture([turn(clean)], () => ({
+      items: [item(sibling)], quantities: [quantity(0, plain), quantity(0, "binder goal")],
+    }));
+    contains(f.trace.quantities, "binder goal", delivered.result.result.memories[0].id);
+    if (forget) excludes(delivered, plain);
+    else contains(f.trace.quantities, plain);
+  });
+}
+
+test("generated retained signer fails only on a mask interior", async t => {
+  const f = await fixture(t, "keyed memory");
+  await f.seed(marked);
+  await f.storage.harness.setFingerprintSecret("rotated synthetic fixture");
+  const [signer] = await f.storage.keys.retainedDigesters(scope.owner);
+  let failures = 0;
+  t.mock.method(f.storage.keys, "retainedDigesters", async () => [{ ...signer, async mac(text) {
+    if (text === "[red") { failures++; throw new Error("interior unavailable"); }
+    return signer.mac(text);
+  } }]);
+  const delivered = await f.capture([turn(clean)], () => ({ items: [item(plain)] }));
+  assert.ok(failures > 0);
+  assert.deepEqual(f.trace.calls.map(c => c.stage), ["extract"]);
+  excludes(delivered, plain, "interior unavailable");
+  assert.deepEqual(f.trace.embeds, []);
+  assert.deepEqual(f.trace.finish[0][0], []);
+  assert.deepEqual(delivered.committed.rows, []);
+});
+
+test("generated detector reads one full snapshot per transaction", async t => {
+  const f = await fixture(t, "keyed memory");
+  await f.seed();
+  const reads = new Map();
+  const snapshot = f.storage.suppressions.snapshot.bind(f.storage.suppressions);
+  t.mock.method(f.storage.suppressions, "snapshot", (tx, scope, query) => {
+    if (f.trace.calls.some(c => c.stage === "detect") && !Object.keys(query).length) {
+      reads.set(tx, (reads.get(tx) ?? 0) + 1);
+    }
+    return snapshot(tx, scope, query);
+  });
+  const delivered = await followUp(f, [answer, f1]);
+  assert.deepEqual(f.trace.calls.map(c => c.stage), ["extract", "detect"]);
+  excludes(delivered, f1);
+  assert.equal(Math.max(...reads.values()), 1);
+});

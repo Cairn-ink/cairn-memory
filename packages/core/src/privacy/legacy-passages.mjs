@@ -5,6 +5,7 @@ import { redactCore, redactHostedCurrent, redactV1 } from "./redact.mjs";
 import { StreamingSha256 } from "./streaming-sha256.mjs";
 import { cleanContent, KEYLESS_MASK_WORK_UNITS, maskedComparisonTexts, normalizeForHash, prepareCoreText } from "./text.mjs";
 
+/** @import { RetainedDigester } from "../ports/privacy.d.ts" */
 /** @import { Scope } from "../ports/common.d.ts" */
 /** @import { TextDigest, TextFact } from "../suppression-fact.mjs" */
 /** @import { MaskedPassageOptions } from "./legacy-passages.mjs" */
@@ -180,7 +181,7 @@ function prepareBoundaryFacts(key, facts) {
 /** @typedef {ReturnType<typeof prepareBoundaryFacts>} BoundaryFacts */
 /** @typedef {{ targets: Set<string>, facts: TextFact[], prepared: WeakMap<CryptoKey, BoundaryFacts> }} Domain */
 
-/** @param {Parts} parts @param {Signer} key @param {BoundaryFacts} evidence */
+/** @param {Parts} parts @param {Signer | undefined} key @param {BoundaryFacts} evidence */
 async function candidateRuns(parts, key, { grams, short, exhaustive }) {
   const offsets = [];
   let joined = "";
@@ -203,7 +204,7 @@ async function candidateRuns(parts, key, { grams, short, exhaustive }) {
     return last.length === 4 ? last.join("") : "";
   }) : [];
   const distinct = [...new Set([...starts, ...tails.filter(gram => gram.length > 0)])];
-  const signed = distinct.length ? await signShingleGrams(distinct, key, coreFingerprintLabels) : [];
+  const signed = key && distinct.length ? await signShingleGrams(distinct, key, coreFingerprintLabels) : [];
   const possible = new Set(distinct.filter((_, index) => grams.has(signed[index])));
   const lastStart = lastDistinctStart(parts);
   return (function* () {
@@ -232,16 +233,26 @@ async function candidateRuns(parts, key, { grams, short, exhaustive }) {
   })();
 }
 
+/** @param {RetainedDigester} signer @param {string} text @param {ReadonlySet<string>} targets */
+async function retainedBoundary(signer, text, targets) {
+  const mac = await signer.mac(text);
+  // An invalid signature cannot establish a miss.
+  return typeof mac !== "string" || !/^[0-9a-f]{64}$/u.test(mac) || targets.has(mac);
+}
+
 /** Compile the forget MAC domains once. A boundary match uses the same normalized
  * contiguous runs as the SHA scanner, including runs across line breaks.
- * @param {Scope} scope @param {readonly TextFact[]} facts @param {string} hostedPrefix */
-export function keyedForgetPassages(scope, facts, hostedPrefix) {
+ * @param {Scope} scope @param {readonly TextFact[]} facts @param {string} hostedPrefix
+ * @param {readonly RetainedDigester[]} [retained] Capture supplies retained Core signers for exact facts. */
+export function keyedForgetPassages(scope, facts, hostedPrefix, retained) {
   /** @type {Map<string, Map<string, Domain>>} */
   const domains = new Map();
   for (const fact of facts) {
     if (fact.origin !== "forget" || fact.owner !== scope.owner ||
         (fact.namespace ?? null) !== scope.namespace) continue;
+    if (retained && fact.mode !== "exact") continue;
     for (const { alg, keyId, pipeline, label, value } of fact.text.digests) {
+      if (retained && pipeline !== "core") continue;
       if (alg !== "hmac" || !keyId || (label !== undefined && label !== pipeline) ||
           (pipeline !== "core" && pipeline !== "hosted-v1")) continue;
       const byPrefix = domains.get(keyId) ?? new Map();
@@ -262,8 +273,14 @@ export function keyedForgetPassages(scope, facts, hostedPrefix) {
     const core = redactCore(normalized);
     const hosted = new Set([redactV1(clean), redactV1(normalized)]);
     let remaining = MAX_BOUNDARY_SIGNATURES;
-    for (const key of keys) {
-      const byPrefix = domains.get(key.id);
+    // Raw readers supply their own ring. Capture must cover every exact Core
+    // domain, including those for which only an adapter signer is available.
+    const signers = retained ? [...domains.keys()].map(id => keys.find(key => key.id === id) ??
+      retained.find(d => d.keyId === id && d.label === "core" && d.alg === "hmac")) : keys;
+    for (const signer of signers) {
+      if (!signer) return "unavailable";
+      const key = "signingKey" in signer ? signer : undefined;
+      const byPrefix = domains.get("signingKey" in signer ? signer.id : signer.keyId);
       if (!byPrefix) continue;
       for (const [prefix, { targets, facts, prepared }] of byPrefix) {
         for (const spelling of prefix ? hosted : [core]) {
@@ -277,11 +294,13 @@ export function keyedForgetPassages(scope, facts, hostedPrefix) {
           const seen = new Set();
           let units = 0;
           // Share only fact evidence within this matcher and signing domain.
-          let evidence = prepared.get(key.signingKey);
-          if (!evidence) {
+          let evidence = key && prepared.get(key.signingKey);
+          if (key && !evidence) {
             evidence = prepareBoundaryFacts(key, facts);
             prepared.set(key.signingKey, evidence);
           }
+          // Retained signers have no shingle prefilter. Use the same bounded exhaustive scan.
+          evidence ??= { grams: new Set(), short: false, exhaustive: true };
           for (const text of await candidateRuns(parts, key, evidence)) {
             if (seen.has(text)) continue;
             if (units < 200_000) {
@@ -293,7 +312,8 @@ export function keyedForgetPassages(scope, facts, hostedPrefix) {
               return /** @type {const} */ ("unavailable");
             }
             remaining--;
-            pending.push(signBoundary(key.signingKey, prefix + text, targets));
+            pending.push("signingKey" in signer ? signBoundary(signer.signingKey, prefix + text, targets)
+              : retainedBoundary(signer, text, targets));
             if (pending.length === 64 && (await Promise.all(pending.splice(0))).some(hit => hit)) return true;
           }
           if ((await Promise.all(pending)).some(hit => hit)) return true;

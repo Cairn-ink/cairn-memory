@@ -17,7 +17,7 @@ import {
 } from "../privacy/withholds.mjs";
 import { RAW_MESSAGE_MAX_UNITS } from "../routing/card.mjs";
 import { classifyDocumentMessage, isExplicitSaveRequest } from "../routing/decision.mjs";
-import { captureDocumentSteps } from "./capture-documents.mjs";
+import { captureDocumentSteps, generatedExactMatcher } from "./capture-documents.mjs";
 import { entry, entryError, scopeOf, isHostWriteHookFailure, writeHookResult } from "./entry.mjs";
 import { pauseResult } from "./pause.mjs";
 import { captureLockRetry } from "./write-lock-retry.mjs";
@@ -1181,6 +1181,7 @@ export function captureMethods(deps) {
           }
           const forgotten = forgetPassageMatcher(scope, facts);
           const live = facts.filter(fact => fact.origin === "forget");
+          const exact = generatedExactMatcher(scope, live, fingerprintKey, digesters);
           const compare = preparePassageWithholding(live.filter(fact => !hasMaskEvidence(fact)));
           // Compare the stored spelling too, discounting shared mask interiors in marked facts.
           const compareMasked = await prepareMaskedPassageWithholding(live, fingerprintKey, digesters);
@@ -1190,7 +1191,10 @@ export function captureMethods(deps) {
           const survivors = [];
           for (const candidate of batch) {
             const { raw, historical, item: { content } } = candidate;
-            if (forgotten && [...new Set([raw, historical, content, normalizeForHash(content)])].some(forgotten)) continue;
+            if (forgotten || exact) {
+              const spellings = [...new Set([raw, historical, content, normalizeForHash(content)])];
+              if ((forgotten && spellings.some(forgotten)) || (exact && await exact(spellings))) continue;
+            }
             if (compare(candidate.passages) !== false || compareMasked(candidate.passages) !== false) continue;
             if (candidate.before && readMasked && (await readMasked([raw], undefined, false)).outcome !== "clear") continue;
             survivors.push(candidate);

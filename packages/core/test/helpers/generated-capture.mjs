@@ -21,7 +21,7 @@ export const vector = text => {
 };
 
 // Core is installed alone in CI. Resolve the sibling adapters against this checkout.
-export async function openCapture(t, kind, owners = [scope.owner, other.owner]) {
+export async function openCapture(t, kind, owners = [scope.owner, other.owner], contextRead = false) {
   const imports = new Map(["", "/routing", "/ledger"].map(suffix =>
     ["@cairn-ink/core" + suffix, new URL("../../src" + suffix + "/index.mjs", import.meta.url).href]));
   const resolver = registerHooks({ resolve(id, context, next) { return next(imports.get(id) ?? id, context); } });
@@ -45,7 +45,7 @@ export async function openCapture(t, kind, owners = [scope.owner, other.owner]) 
     }
     const { createMemoryAdapter } = await import("../../../adapter-memory/src/index.mjs");
     const storage = createMemoryAdapter({ now: clock.nowMs, hostWriteHooks: true,
-      capabilities: { rawArchive: true, documentCards: true, fingerprintKey: kind === "keyed memory" } });
+      capabilities: { contextRead, rawArchive: true, documentCards: true, fingerprintKey: kind === "keyed memory" } });
     return { storage, async committed() {
       const state = (await storage.harness.dump()).find(entry => entry.owner === scope.owner);
       return { rows: state?.rows.filter(({ row }) => !row.deleted) ?? [], cards: state?.documentCards };
@@ -92,6 +92,7 @@ async function postgres(t, owners) {
       const read = async sql => (await pool.query(sql, [scope.owner])).rows;
       return { rows: await read("SELECT * FROM memories WHERE user_id = $1"),
         cards: await read("SELECT * FROM document_cards WHERE user_id = $1"),
+        amendments: await read("SELECT * FROM core_document_card_amendments WHERE user_id = $1"),
         quantities: await read("SELECT * FROM core_quantity_ledger WHERE user_id = $1") };
     } };
 }
