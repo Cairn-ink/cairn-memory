@@ -71,7 +71,7 @@ async function fixture(t, keyed) {
     storage: {
       name: "postgres", uow, keys, memories, quantityLedger, raw, sessionLineage,
       ...reads,
-      capture: createPostgresCapturePorts({ ...readOptions, lineageSecret: rawOptions.lineageSecret,
+      capture: createPostgresCapturePorts({ ...readOptions, fingerprintKeys: rawOptions.fingerprintKeys, lineageSecret: rawOptions.lineageSecret,
         nearDuplicate: false, now: () => now }),
       pause: createPostgresPauseStore(),
       suppressions: createPostgresSuppressionStore({ ...readOptions, lineageSecret: rawOptions.lineageSecret,

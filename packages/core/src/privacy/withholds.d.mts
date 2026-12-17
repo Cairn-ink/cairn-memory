@@ -66,9 +66,10 @@ export declare function saveVisibilityContext(tx: Tx): { keyId: string | null, t
 export declare function withSaveVisibility<T>(
   key: { id: string } | null, body: (tx: Tx) => Promise<T>,
 ): (tx: Tx) => Promise<T>;
+export declare function prepareCardEvidence(texts: readonly string[]): Promise<object>;
 export declare function createTextWithholding(scope: Scope, facts: readonly TextFact[],
   loadKeys: () => Promise<{ fingerprintKey: FingerprintKey | null, digesters?: readonly RetainedDigester[] }>,
-  allOrigins: boolean): Promise<(texts: readonly string[], legacyTexts?: readonly string[]) => Promise<boolean>>;
+  allOrigins: boolean, prepared?: object): Promise<(texts: readonly string[], legacyTexts?: readonly string[]) => Promise<boolean>>;
 export declare function prepareMaskedPassageWithholding(
   facts: readonly TextFact[], key: FingerprintKey | null, digesters?: readonly RetainedDigester[],
 ): Promise<(passages: readonly PassageFingerprint[]) => boolean | "ineligible">;

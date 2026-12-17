@@ -1,6 +1,6 @@
 import { hostCaptureEffects, nodeHostWriteContext } from "./host-write-context.mjs";
 import { CoreError } from "@cairn-ink/core";
-import { receiptAddressKey } from "./receipt-read-safety.mjs";
+import { sourceDenied } from "./receipt-read-safety.mjs";
 import { createHookAuthorizer, hostOperation, hostReceipt, registerHostWriteContext } from "../../core/src/service/entry.mjs";
 
 /** @import { HostWriteHookPort, Scope, Tx } from "@cairn-ink/core/ports" */
@@ -60,7 +60,7 @@ export function createMemoryHostWriteHooks({ uow, port, hostRead, hostWrite }, r
         const state = getState();
         const verified = [];
         for (const source of sources) {
-          if (state.receiptDenials.size && state.receiptDenials.has(await receiptAddressKey(scope.namespace, source))) continue;
+          if (sourceDenied(state, scope.namespace, source, true)) continue;
           const row = await raw.findVisibleSource(state, scope, source, { maskedRead: false });
           if (row?.content && row.content === messages[source.position].content &&
               row.role === source.role && row.occurredAtMs === source.occurredAtMs &&

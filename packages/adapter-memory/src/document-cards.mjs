@@ -1,6 +1,7 @@
 import { allDigests, coreDigest, CoreError, compareUtf8 } from "@cairn-ink/core";
 import { collectCardEmbeddingBacklog, createTextWithholding, DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardEmbeddingPayload, documentCardVisible,
   usableCardEmbedding, validateCardEmbeddingTarget } from "@cairn-ink/core/routing";
+import { cardSourceDenied, sourceDenied } from "./receipt-read-safety.mjs";
 import { hasReplacedCitation, memoryCorrectionEvidence } from "./privacy.mjs";
 import { createCardVisibility, hasMaskedCardFacts } from "./retrieval.mjs";
 import { dropCardMemberships, dropCardPlacement, retireCardTitles } from "./topics.mjs";
@@ -151,6 +152,17 @@ function hideMatching(state, namespace, match, reason, { purge = false, retainTe
   return { hidden, changed };
 }
 
+// A finished capture links its primary card to the extracted memory. A
+// sentence citing the same turn does not inherit that link.
+/** @param {State} state @param {Scope["namespace"]} namespace @param {string} sourceMemoryId
+ * @param {(source: DocumentCardSourceMessage) => boolean} captured */
+export function purgeMemoryCards(state, namespace, sourceMemoryId, captured) {
+  const linked = selectorMatcher({ sourceMemoryId });
+  return hideMatching(state, namespace, {
+    card: card => linked.card(card) || (card.sourceMessage != null && captured(card.sourceMessage)),
+  }, "forget", { purge: true });
+}
+
 /** @param {State} state @param {Scope["namespace"]} namespace
  * @param {(source: DocumentCardSourceMessage, text: string, wholeMessage: boolean) => boolean} isDeleted */
 export function purgeDeletedDocumentSources(state, namespace, isDeleted) {
@@ -272,7 +284,9 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
    * @param {ReturnType<typeof cardVisible.forScope>} [check] */
   async function readStoredCard(tx, state, scope, entry, readAmendment, check) {
     const card = entry?.card;
-    if (!card || hasFutureCitation(state, scope.namespace, card.sourceMemories)) return null;
+    if (!card || cardSourceDenied(state, scope.namespace, card) || hasFutureCitation(state, scope.namespace, card.sourceMemories)) return null;
+    // Unchanged citations and direct router cards also inherit durable source denials.
+    if (state.forgottenSources.size && await (await readWithholding(tx, state, scope, false))(card)) return null;
     if (hasReplacedCitation(state, card)) {
       if (check ? !await check(card) : !await cardVisible(tx, state, scope, card)) return null;
     } else {
@@ -290,9 +304,12 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
       if (disposition === "masked-only" || disposition === "unavailable") return null;
     }
     const record = readCard(entry);
-    if (record && readAmendment) {
+    if (record) {
       const amendments = [];
-      for (const amendment of record.amendments) if (await readAmendment(amendment)) amendments.push(amendment);
+      for (const amendment of record.amendments) {
+        if (sourceDenied(state, scope.namespace, amendment.sourceMessage)) continue;
+        if (!readAmendment || await readAmendment(amendment)) amendments.push(amendment);
+      }
       record.amendments = amendments;
     }
     return record;

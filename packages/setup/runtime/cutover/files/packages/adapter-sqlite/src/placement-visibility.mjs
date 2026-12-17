@@ -24,9 +24,9 @@ export const exactScope = "owner_id = ? AND namespace_key = ?";
 export function createPlacementVisibility(hashSession, receiptReadSafety, migratedRaw) {
   /** @param {Connection} db @param {Scope} scope @param {ReturnType<typeof scopedSuppression>} [policy]
    * @template {ReceiptMaskRead | undefined} [M=undefined]
-   * @param {{ allowCorrectedReceipts?: boolean, maskedRead?: M, reuseOriginal?: boolean, regroupText?: RegroupReceiptTextChecks }} [options]
+   * @param {{ deniedSources?: Set<string>, allowCorrectedReceipts?: boolean, maskedRead?: M, reuseOriginal?: boolean, regroupText?: RegroupReceiptTextChecks }} [options]
    * @returns {M extends undefined ? DefaultVisibility : ScopedVisibility} */
-  return (db, scope, policy = scopedSuppression(db, scope, hashSession), { allowCorrectedReceipts = false, maskedRead, reuseOriginal = false, regroupText } = {}) => {
+  return (db, scope, policy = scopedSuppression(db, scope, hashSession), { deniedSources, allowCorrectedReceipts = false, maskedRead, reuseOriginal = false, regroupText } = {}) => {
     /** @type {Map<string, MemoryRow | undefined>} */
     const seen = new Map();
     /** @type {Map<string, MemoryRow | undefined> | undefined} */
@@ -41,7 +41,7 @@ export function createPlacementVisibility(hashSession, receiptReadSafety, migrat
       if (cached && seen.has(id)) return seen.get(id);
       if (readMask === false && original?.has(id)) return original.get(id);
       const entry = readEntry(db, scope, id);
-      let row = entry && !policy.hides(entry) ? entry.row : undefined;
+      let row = entry && !policy.hides(entry, deniedSources) ? entry.row : undefined;
       if (row) {
         /** @type {Parameters<import("./masked-read.mjs").MaskRead>[]} */
         const pending = [];

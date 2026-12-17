@@ -1,3 +1,4 @@
+import { RAW_MESSAGE_MAX_UNITS } from "../../core/src/routing/card.mjs";
 import { CoreError } from "../../core/src/errors.mjs";
 import { compareUtf8 } from "../../core/src/utf8.mjs";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
@@ -99,6 +100,23 @@ async function lockRaw(query, owner, rawIds) {
   }
 }
 
+/** @param {Query} query @param {string} owner @param {readonly string[]} ids */
+export async function deleteRawCorrections(query, owner, ids) {
+  const counts = { corrections: 0, applied: 0 };
+  for (let offset = 0; offset < ids.length; offset += 500) {
+    const { rows: [removed] } = await query(`WITH corrections AS (
+        DELETE FROM core_raw_corrections WHERE user_id = $1 AND raw_id = ANY($2::text[]) RETURNING 1
+      ), applied AS (
+        DELETE FROM core_raw_applied_text WHERE user_id = $1 AND raw_id = ANY($2::text[]) RETURNING 1
+      )
+      SELECT (SELECT count(*)::int FROM corrections) AS corrections,
+             (SELECT count(*)::int FROM applied) AS applied`, [owner, ids.slice(offset, offset + 500)]);
+    counts.corrections += removed.corrections;
+    counts.applied += removed.applied;
+  }
+  return counts;
+}
+
 /** @param {{lineageSecret?: string}} [options] @returns {RawCorrectionStore} */
 export function createPostgresRawCorrectionStore({ lineageSecret } = {}) {
   const captureProofs = lineageSecret === undefined ? null : createCaptureProofs(lineageSecret);
@@ -180,6 +198,9 @@ export function createPostgresRawCorrectionStore({ lineageSecret } = {}) {
         if (new Set(members.map(({ rawId }) => rawId)).size !== members.length) throw new CoreError("invalid_input");
         const plans = await Promise.all(members.map((member, index) =>
           planCorrection(member, current[index].content, current[index].steps)));
+        if (plans.some(({ applied }) => applied && applied.text.length > RAW_MESSAGE_MAX_UNITS)) {
+          throw new CoreError("invalid_input");
+        }
         if (new Set(plans.map(({ step }) => step.correctionId)).size !== plans.length) throw new CoreError("invalid_input");
 
         for (const { rawId, address: { client, sessionId, messageId }, rawDigest, messageMac, contentMac, step,
@@ -238,15 +259,7 @@ export function createPostgresRawCorrectionStore({ lineageSecret } = {}) {
       guardOwner(tx, scope, true);
       const ids = correctionBatch(rawIds, 500, correctionText);
       if (scope.namespace !== null) return { corrections: 0, applied: 0 };
-      return runOperation(tx, async (query) => {
-        const filters = "WHERE user_id = $1 AND raw_id = ANY($2::text[])";
-        const params = [tx.owner, ids];
-        const { rows: [corrections] } = await query(`WITH removed AS (
-          DELETE FROM core_raw_corrections ${filters} RETURNING 1) SELECT count(*)::int AS count FROM removed`, params);
-        const { rows: [applied] } = await query(`WITH removed AS (
-          DELETE FROM core_raw_applied_text ${filters} RETURNING 1) SELECT count(*)::int AS count FROM removed`, params);
-        return { corrections: corrections.count, applied: applied.count };
-      });
+      return runOperation(tx, query => deleteRawCorrections(query, tx.owner, ids));
     },
 
     async countBySessions(tx, scope, sessions) {

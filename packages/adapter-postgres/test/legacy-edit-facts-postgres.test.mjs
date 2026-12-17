@@ -315,7 +315,7 @@ async function writeFixture(t, { keyed = true } = {}) {
     clock: { nowMs: () => now, monotonicMs: unused, sha256Hex: input => createHash("sha256").update(input).digest("hex"), hmacHex: unused },
   });
   const shingles = key && await passageShingles(forgottenSentence, key, coreFingerprintLabels);
-  return { ...f, service, setClock: ms => { now = ms; },
+  return { ...f, service, fingerprintKeys: () => key ? [key] : [], setClock: ms => { now = ms; },
     forget: (origin = "forget", created) => f.legacyText(origin, forgottenSentence, { key: key?.id ?? null, shingles, created }),
     fence: id => f.uow.run(owner, { readOnly: true }, tx => reads.fence.assertVisible(tx, readSet, [ref(id)])),
   };
@@ -448,7 +448,7 @@ test("a null-origin SHA-only fact blocks a later explicit vector match before an
 test("a capture finishing after the forget still withholds vector-close text", migrationDbTest, async t => {
   const f = await writeFixture(t);
   await f.forget();
-  const capture = createPostgresCapturePorts({ lineageSecret: "fixture", now: () => cutoffMs + 1 });
+  const capture = createPostgresCapturePorts({ fingerprintKeys: f.fingerprintKeys, lineageSecret: "fixture", now: () => cutoffMs + 1 });
   const key = { scope, client: "fixture", sessionId: "source", eventId: "capture", payloadDigest: "a".repeat(64) };
   const message = { id: "message", role: "user", content: nearSentence, occurredAtMs: cutoffMs + 1 };
   const run = body => f.uow.run(owner, { pauseLock: true }, body);

@@ -31,6 +31,7 @@ const originalRaw = new Set(["raw.mjs", "raw-purge.mjs"]);
 const originalOnly = [
   "adapter.mjs:createSqliteAdapter → eraseWithheldSourceVectors",
   "capture.mjs:blocks → refusesSource",
+  "capture.mjs:denyAdmissionSources → eraseWithheldSourceVectors",
   "capture.mjs:retainedReceiptIds → addressReceipt",
   "context-lexical.mjs:reconcileCards → visibleSqliteCardRows",
   "document-card-visibility.mjs:erasedMemoryText → purges",

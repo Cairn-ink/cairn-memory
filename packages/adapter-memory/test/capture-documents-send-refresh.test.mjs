@@ -100,7 +100,7 @@ test("an exact forget in the card pre-send gate preserves the routing limit", as
   assert.ok(f.embeddings[0].every(text => !text.includes(schedule)));
   const cards = await f.read(tx => f.storage.documentCards.list(tx, scope));
   assert.deepEqual(cards.map(({ sourceMessage }) => sourceMessage.messageId).sort(),
-    plans.slice(1, 4).map(({ id }) => id).sort());
+    plans.slice(1, 5).map(({ id }) => id).sort());
 });
 
 test("an exact forget of a truncated title in the card pre-send gate prevents embedding and storage", async () => {

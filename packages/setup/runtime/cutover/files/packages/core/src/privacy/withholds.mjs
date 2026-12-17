@@ -542,19 +542,37 @@ function legacyMatcher(scope, facts) {
   return legacyPassageMatcher(scope, facts);
 }
 
+// Only cache keyless evidence, never a withholding decision. The private handle
+// cannot supply a digest for any other sentence or for a keyed transaction.
+/** @type {WeakMap<object, Map<string, PassageFingerprint[]>>} */
+const cardEvidence = new WeakMap();
+
+/** @param {readonly string[]} texts */
+export async function prepareCardEvidence(texts) {
+  const token = {};
+  const evidence = new Map();
+  for (const text of new Set(texts)) {
+    evidence.set(text, await fingerprintMemoryPassages(text, prepareCoreText(text), null));
+  }
+  cardEvidence.set(token, evidence);
+  return token;
+}
+
 /** @param {Scope} scope @param {readonly TextFact[]} textFacts
  * @param {() => Promise<{ fingerprintKey: FingerprintKey | null, digesters?: readonly RetainedDigester[] }>} loadKeys
  * @param {boolean} allOrigins
+ * @param {object} [prepared]
  */
-export async function createTextWithholding(scope, textFacts, loadKeys, allOrigins) {
+export async function createTextWithholding(scope, textFacts, loadKeys, allOrigins, prepared) {
   const legacyWithholds = legacyMatcher(scope, textFacts);
   const facts = allOrigins ? textFacts : textFacts.filter(({ origin }) => origin === "forget");
   const { fingerprintKey, digesters } = facts.length ? await loadKeys() : { fingerprintKey: null };
   return async (/** @type {readonly string[]} */ texts, legacyTexts = texts) => {
     if (legacyWithholds && legacyTexts.some(legacyWithholds)) return true;
     if (!facts.length) return false;
+    const cache = prepared && !fingerprintKey && !digesters?.length ? cardEvidence.get(prepared) : undefined;
     const passages = await Promise.all([...new Set(texts)].map(text =>
-      fingerprintMemoryPassages(text, prepareCoreText(text), fingerprintKey, undefined, digesters)));
+      cache?.get(text) ?? fingerprintMemoryPassages(text, prepareCoreText(text), fingerprintKey, undefined, digesters)));
     return withholdsAnyPassage(passages.flat(), facts);
   };
 }
