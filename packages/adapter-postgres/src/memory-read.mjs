@@ -114,7 +114,7 @@ function sourceDates(receipts) {
 
 /** @param {Pick<FactMatchPolicy, "hashSessionKey"> & {textMarks?: boolean, allowNonNullNamespace?: boolean} |
  *   (import("./raw-visibility.mjs").RawReadOptions & {textMarks?: boolean, allowNonNullNamespace?: boolean})} [options]
- * @returns {{ recent: ListRecent, snapshot: ReadSnapshot, hydrate: HydrateItems, fence: VisibilityFence, receiptRoles: ReceiptRoleStore }} */
+ * @returns {{ durableSourceDenials: true, recent: ListRecent, snapshot: ReadSnapshot, hydrate: HydrateItems, fence: VisibilityFence, receiptRoles: ReceiptRoleStore }} */
 export function createPostgresMemoryReads(options = {}) {
   const visibleRawRows = "lineageSecret" in options ? createRawRefReader(options) : undefined;
   const receiptProofs = "lineageSecret" in options ? createCaptureProofs(options.lineageSecret) : undefined;
@@ -199,6 +199,7 @@ export function createPostgresMemoryReads(options = {}) {
   }
 
   return {
+    durableSourceDenials: true,
     recent: {
       async recent(tx, scope, page) {
         guardOwner(tx, scope);

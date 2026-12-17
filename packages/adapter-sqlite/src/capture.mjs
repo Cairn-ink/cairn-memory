@@ -3,14 +3,17 @@ import { finishCapture, validateFinishItems } from "./capture-finish.mjs";
 import { addressReceipt } from "./context-raw-read.mjs";
 import { decodeJson } from "./memory-rows.mjs";
 import { readPause } from "./pause.mjs";
-import { rawFactPolicy } from "./raw-facts.mjs";
+import { receiptSourceDenier } from "./raw-purge.mjs";
+import { readRawRow } from "./raw-rows.mjs";
+import { forgetTextFacts, rawFactPolicy } from "./raw-facts.mjs";
 import { blocksRawSession, hasRawFence } from "./raw-lineage.mjs";
 import { readMemoConnection } from "./read-memo.mjs";
 import { receiptIdentityKey } from "./receipt-identity.mjs";
-import { copyReceipts, invalidInput, ownerKey, scopeKey, validateId, writeTime } from "./storage-values.mjs";
+import { copyReceipts, invalidInput, ownerKey, scopeKey, sha256, validateId, writeTime } from "./storage-values.mjs";
 import { readFacts, scopedSuppression } from "./suppressions.mjs";
 
-/** @import { CaptureClaim, CaptureFinish, CaptureKey, CaptureMessage, FinishResult, Scope, SourceFilter, Tx } from "@cairn-ink/core/ports" */
+/** @import { CaptureClaim } from "../../core/src/ports/capture.d.ts" */
+/** @import { FingerprintKeyProvider, CaptureFinish, CaptureKey, CaptureMessage, FinishResult, Scope, Tx } from "@cairn-ink/core/ports" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @import { SessionHasher } from "./suppressions.mjs" */
 /** @typedef {Pick<CaptureKey, "scope" | "client" | "eventId">} Identity */
@@ -167,16 +170,33 @@ function sourcePolicy(db, key, hashSession) {
   };
 }
 
+/** @type {WeakMap<object, {digest: string, blocked: Set<number>, unkeyed: () => boolean}>} */
+const preparations = new WeakMap();
+
+/** @param {CaptureKey} key @param {CaptureMessage[]} batch @param {ReturnType<typeof readFacts>} facts */
+function digest(key, batch, facts) {
+  return sha256(JSON.stringify([key, batch, facts], (_, value) => typeof value === "bigint" ? String(value) : value));
+}
+
+/** @param {object | undefined} token @param {CaptureKey} key @param {CaptureMessage[]} batch
+ * @param {ReturnType<typeof readFacts>} facts */
+export function restoreDenials(token, key, batch, facts) {
+  const entry = token && preparations.get(token);
+  return entry?.unkeyed() && entry.digest === digest(key, batch, facts) ? entry.blocked : undefined;
+}
+
 /** @param {Port} port @param {SessionHasher} hashSession @param {IndexRevisions} index @param {Lineage} lineage
  * @param {ReturnType<typeof import("./receipt-read-safety.mjs").createReceiptReadSafety>} receiptReadSafety
+ * @param {FingerprintKeyProvider} keys
  * @param {() => number} [now]
  * @param {MigratedRawPolicy} [migratedRaw]
  * @param {MigratedCaptureControls} [controls]
  * @param {ReturnType<typeof import("./uow.mjs").openAdapterUnitOfWork>["preserveArrivalRefusal"]} [preserveArrivalRefusal]
- * @returns {Required<CaptureClaim> & Required<CaptureFinish> & SourceFilter}
+ * @param {((db: Connection, owner: string) => void)} [eraseWithheldSourceVectors]
+ * @returns {Required<CaptureClaim> & Required<CaptureFinish> & import("../../core/src/ports/capture.d.ts").SourceFilter}
  */
-export function createCapturePorts(port, hashSession, index, lineage, receiptReadSafety, now = Date.now,
-  migratedRaw, controls, preserveArrivalRefusal) {
+export function createCapturePorts(port, hashSession, index, lineage, receiptReadSafety, keys, now = Date.now,
+  migratedRaw, controls, preserveArrivalRefusal, eraseWithheldSourceVectors) {
   const time = () => writeTime(now()).updatedAtMs;
   /** @type {WeakMap<Tx, Map<string, Set<number>>>} */
   const selections = new WeakMap();
@@ -189,6 +209,65 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
     if (arrival) preserveArrivalRefusal?.(tx, writer => migratedRaw.fenceArrival(writer, key.scope, key, positions));
     throw new CoreError("lineage_fenced");
   }
+  /** Only forget text facts participate, so the verdict depends on the normalized body alone.
+   * @param {CaptureKey} key @param {typeof key | import("./raw-rows.mjs").Session} session
+   * @param {ReturnType<typeof forgetTextFacts>} facts */
+  function captureFilter(key, session, facts) {
+    const policy = rawFactPolicy(key.scope, session, facts, hashSession);
+    /** @type {Map<string, boolean>} */
+    const cache = new Map();
+    return (/** @type {CaptureMessage} */ message) => {
+      const { content } = message;
+      const cached = cache.get(content);
+      if (cached !== undefined) return cached;
+      const hidden = facts.length > 0 && (content.length > 20_000 || policy.hides(message));
+      cache.set(content, hidden);
+      return hidden;
+    };
+  }
+
+  // The native SQLite provider always returns null and has no retained
+  // signers. Only that immutable empty ring is eligible for reuse. Any
+  // replacement provider (even one reusing an ID) requires a fresh scan.
+  const nativeUserKey = keys.userKey;
+  const unkeyed = () => keys.userKey === nativeUserKey && !keys.retainedDigesters && !keys.userKeyForWrite;
+
+  /** @type {WeakMap<Tx, {payload: string, copies: CaptureMessage[], eligible: Set<number>, marked?: Set<number>}>} */
+  const withheld = new WeakMap();
+
+  /** @param {Connection} db @param {Tx} tx @param {CaptureKey} key @param {CaptureMessage[]} batch
+   * @param {object} [token] */
+  function denyAdmissionSources(db, tx, key, batch, token) {
+    const marker = withheld.get(tx);
+    withheld.delete(tx);
+    if (marker && (marker.copies.length !== batch.length ||
+        marker.copies.some((m, i) => m.id !== batch[i].id || m.role !== batch[i].role ||
+          m.occurredAtMs !== batch[i].occurredAtMs || (batch[i].content && batch[i].content !== m.content)))) invalidInput();
+    const verified = marker?.payload === key.payloadDigest && marker.marked && marker.copies.every((m, i) => !marker.eligible.has(i) ||
+      batch[i].content === (marker.marked?.has(i) ? "" : m.content));
+    if (!marker && !batch.some(({ content }) => content)) return;
+    const { scope } = key;
+    const forget = readFacts(db, scope, { onlyForgetText: true });
+    if (!forget.length) return;
+    const session = migratedRaw?.storageSession(db, scope, key) ?? key;
+    const blocked = (!marker || verified) && unkeyed() ? restoreDenials(token, key, marker?.copies ?? batch, forget) : undefined;
+    const hides = captureFilter(key, session, forget);
+    const deny = receiptSourceDenier(db, scope, true);
+    let changed = false;
+    for (const [position, message] of batch.entries()) {
+      const marked = (verified ? marker?.marked : marker?.eligible)?.has(position);
+      if (!message.content && !marked) continue;
+      const winner = readRawRow(db, scope, session, message.id);
+      // Archive winners are selected and classified in the writer snapshot.
+      const hidden = winner ? hides(winner.message) : blocked?.has(position) ?? hides(marked && marker ? marker.copies[position] : message);
+      if (hidden) changed = deny(session, message.id) || changed;
+    }
+    if (changed) {
+      eraseWithheldSourceVectors?.(db, scope.owner);
+      index.advanceDerived(db, tx);
+    }
+  }
+
   return {
     async retainedReceiptIds(tx, scope, memoryId, receipts) {
       return port(tx, scope?.owner, {}, db => {
@@ -218,7 +297,47 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
       });
     },
 
-    admit(tx, input, messages) {
+    bindSourceCopies(tx, key, originals, eligible) {
+      if (withheld.has(tx)) invalidInput();
+      const entry = { payload: key.payloadDigest, copies: copyMessages(originals), eligible: new Set(eligible) };
+      withheld.set(tx, entry);
+      return positions => {
+        if (withheld.get(tx) !== entry) invalidInput();
+        withheld.set(tx, { ...entry, marked: new Set(positions) });
+      };
+    },
+
+    deniedModelPositions(tx, input, messages, preparation) {
+      return port(tx, input?.scope?.owner, {}, db => {
+        const key = captureKey(input, { owner: tx.owner, namespace: input.scope.namespace });
+        const policy = scopedSuppression(db, key.scope, hashSession);
+        const facts = forgetTextFacts(policy.facts);
+        const hides = captureFilter(key, key, facts);
+        const batch = copyMessages(messages);
+        const prepared = unkeyed() ? restoreDenials(preparation, key, batch, facts) : undefined;
+        return batch.flatMap((message, index) =>
+          policy.withholdsRawSource({ ...key, messageId: message.id }) || (prepared?.has(index) ?? hides(message)) ? [index] : []);
+      });
+    },
+
+    prepareSourceDenials(tx, input, messages) {
+      return port(tx, input?.scope?.owner, {}, db => {
+        const key = captureKey(input, { owner: tx.owner, namespace: input.scope.namespace });
+        const batch = copyMessages(messages);
+        const forget = readFacts(db, key.scope, { onlyForgetText: true });
+        if (!forget.length || !unkeyed()) return;
+        const hides = captureFilter(key, key, forget);
+        const blocked = new Set();
+        for (const [position, message] of batch.entries()) {
+          if (message.content && hides(message)) blocked.add(position);
+        }
+        const token = Object.freeze({});
+        preparations.set(token, { digest: digest(key, batch, forget), blocked, unkeyed });
+        return token;
+      });
+    },
+
+    admit(tx, input, messages, preparation) {
       const scope = input?.scope;
       return port(tx, scope?.owner, claimWrite, db => {
         const key = captureKey(input, { owner: tx.owner, namespace: scope.namespace });
@@ -235,6 +354,7 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
         insertClaim(db, key, "pending", null, null, null);
         db.prepare(`INSERT INTO cairn_capture_outbox (${identityColumns}, messages) VALUES (?, ?, ?, ?)`)
           .run(...claimIdentity(key), JSON.stringify(batch));
+        denyAdmissionSources(db, tx, key, batch, preparation);
         return { status: "admitted" };
       });
     },

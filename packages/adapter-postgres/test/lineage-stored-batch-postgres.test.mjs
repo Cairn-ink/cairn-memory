@@ -64,7 +64,7 @@ async function fixture(t, keyed) {
   const raw = { ...archive, ...createPostgresRawReads(rawOptions) };
   const reads = createPostgresMemoryReads({ ...readOptions, ...rawOptions });
   const memories = createPostgresMemoryStore({ ...readOptions, nearDuplicate: false });
-  const capture = createPostgresCapturePorts({ ...readOptions, lineageSecret, nearDuplicate: false, now: () => now });
+  const capture = createPostgresCapturePorts({ ...readOptions, fingerprintKeys: rawOptions.fingerprintKeys, lineageSecret, nearDuplicate: false, now: () => now });
   const service = createMemoryService({
     storage: {
       name: "postgres", uow, keys, memories, raw, sessionLineage, capture, ...reads,

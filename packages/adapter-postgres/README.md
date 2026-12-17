@@ -106,6 +106,23 @@ For a tuple with an archived Raw row, that row supplies the verdict. A retained
 outbox copy can supply it when the archived row is absent. A purge backed by
 forget text records the denial before deleting Raw or blanking an outbox copy.
 
+Pass `createPostgresCapturePorts` the same `fingerprintKeys(owner)` ring as
+Raw, including retained keys. Each entry can be a bare `FingerprintKey` or
+`{ key, pipeline }`. If a forget fact in the capture scope needs a key and
+the provider is absent, empty or missing any required signing ID, capture
+throws `fingerprint_unavailable` with `detail` set to `missing_forget_signer`.
+No event or denial is committed. Restore the ring and retry the same event.
+A provider or signing failure during a queued attempt leaves it retryable.
+Keyless forget facts still apply without a provider. Wire the suppression
+store too, since a fact can arrive after an event has been queued.
+
+Capture wrappers must forward `deniedModelPositions` even with Raw disabled.
+Spread `createPostgresMemoryReads` into storage or set `durableSourceDenials: true`
+on storage when assembling ports individually. This lets Core refuse dispatch
+if a wrapper omits the veto. An existing safe archive wins over a later conflicting
+copy, which still gets its own model check. A safe archive written after a
+denial stays hidden at that address. Publish new content at a fresh address.
+
 When the scope has a forget-origin text fact, Postgres keeps turns over the
 2,000-sentence cap hidden, along with any memories that cite them. SHA-backed
 passage scans apply the cap to their normalized spellings. Without an eligible

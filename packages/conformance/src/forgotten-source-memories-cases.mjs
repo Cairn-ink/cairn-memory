@@ -61,9 +61,18 @@ export async function forgottenSourceFixture(open, t, {
       model: "fixture", contextWindow: 32_768, ...tokens,
       async call(method, { input }) {
         assert.equal(method, "extract");
-        assert.deepEqual(input.messages.map(({ content }) => content), turns.map(({ content }) => content));
+        if (forgottenBefore !== undefined) {
+          const json = JSON.stringify(input);
+          assert.ok(!json.includes(turns[0].id), "forgotten message ID reached extraction");
+          assert.ok(!json.includes(forgottenBefore) && !json.includes(sentence) && !json.includes(JSON.stringify(turns[0].content).slice(1, -1)),
+            "forgotten text reached extraction");
+          assert.ok(input.messages.some(message => message.content === turns[1].content), "missing safe turn");
+        }
+        const visible = forgottenBefore === undefined ? turns : turns.slice(1);
+        assert.deepEqual(input.messages.map(({ content }) => content), visible.map(({ content }) => content));
         extractions++;
-        return { items: items.map(item => ({ ...item, kind: "fact", confidence: 0.9 })) };
+        const outputs = forgottenBefore === undefined ? items : [{ ...items[2], sourceIndices: [0] }];
+        return { items: outputs.map(item => ({ ...item, kind: "fact", confidence: 0.9 })) };
       },
     },
     embedder: {
@@ -108,7 +117,7 @@ export async function forgottenSourceFixture(open, t, {
   assert.equal(extractions, 1);
   let ids;
   if (forgottenBefore !== undefined) {
-    assert.equal(captured.result.memories.length, items.length);
+    assert.equal(captured.result.memories.length, 1);
     ids = captured.result.memories.map(({ id }) => id);
   } else {
     assert.deepEqual((await rawIds()).sort(), turns.map(({ id }) => id).filter(id => !omittedArchiveIds.includes(id)).sort());
@@ -172,7 +181,7 @@ export async function forgottenSourceFixture(open, t, {
   }
 
   if (forgottenBefore === undefined) await visibility(ids);
-  return { ids, control: [ids[2]], scope, service, visibility, rawRows, rawIds, pendingIds, removeRaw, record, recordText,
+  return { ids, control: forgottenBefore === undefined ? [ids[2]] : ids, scope, service, visibility, rawRows, rawIds, pendingIds, removeRaw, record, recordText,
     enqueueCopy, finishCopy, importTurns,
     forget: async id => assert.equal((await service.forget(scope, id, explicitSource)).status, "forgotten") };
 }

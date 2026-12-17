@@ -17,7 +17,7 @@ export {
 } from "./privacy/fingerprint.mjs";
 export { factBlocksIncoming, factHidesRow, placeholderReceipt, prepareRowMatcher, prepareRowMatchFact,
   SUPPRESSION_DISTANCE_TOLERANCE } from "./privacy/fact-match.mjs";
-export { forgetPassageMatcher, hasLegacyPassageDigest } from "./privacy/legacy-passages.mjs";
+export { forgetPassageMatcher, hasLegacyPassageDigest, keyedExactText } from "./privacy/legacy-passages.mjs";
 export { exactDigestMatch, passageWithholding, withholdsPassage, withholdsAnyPassage, blocksMemoryPassage } from "./privacy/withholds.mjs";
 export * from "./privacy/forget-steps.mjs";
 export * from "./privacy/pause.mjs";

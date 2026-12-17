@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { parse } from "../../../tools/testing/vendor/acorn/acorn.mjs";
 
 const callsByCallee = {
-  rawWithholds: ["raw:recordImportDenials", "raw:denyForgottenTextSources", "raw:archive", "raw:readTimeRawWithholds"],
+  rawWithholds: ["raw:recordImportDenials", "raw:denyForgottenTextSources", "raw:archive", "raw:captureForgetFilter", "raw:readTimeRawWithholds"],
   maskedRawWithholding: [
     "raw:visibleRows", "raw:readTimeRawWithholds", "raw:maskedStoredTextReader", "raw:readVisibleRawApplied",
     "raw:maskedTopicSourceReader",

@@ -113,11 +113,14 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     loadCards && contextSources?.documentCardAmendmentSource) : undefined;
   const vectorClock = () => performance.now();
   const vectorCache = flags.semanticRetrieval ? createVectorCache(uow, port, hashSessionKey, vectorClock) : undefined;
+  const keys = { async userKey(/** @type {string} */ _owner) { return null; } };
   const adapter = {
     name: "sqlite",
     capabilities: flags,
+    durableSourceDenials: true,
     uow: { run: index.run },
-    capture: createCapturePorts(port, hashSessionKey, index, lineage, receiptReadSafety, now, migratedRaw, captureControls, preserveArrivalRefusal),
+    capture: createCapturePorts(port, hashSessionKey, index, lineage, receiptReadSafety, keys, now, migratedRaw, captureControls,
+      preserveArrivalRefusal, eraseWithheldSourceVectors),
     memories: createMemoryStore(port, hashSessionKey, index, scrubTitles, cards.purgeErasedMemory,
       cardVisibility.recordReceiptWithdrawals, eraseWithheldSourceVectors),
     ...(placement && { placement }),
@@ -148,7 +151,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     suppressions: createSuppressionStore(port, hashSessionKey, index.markDirty, migratedRaw, captureControls, scrubTitles,
       cards.purgeForgottenSpan, eraseWithheldSourceVectors),
     pause: createPauseStore(port),
-    keys: { async userKey(/** @type {string} */ _owner) { return null; } },
+    keys,
     hashSessionKey,
     async close() {
       // Searches keep no tokens once closing starts; the map is dropped again after the close, belt and braces.

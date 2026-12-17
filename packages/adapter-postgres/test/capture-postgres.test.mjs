@@ -80,14 +80,15 @@ async function waitForBlock(pool, backends, offset, waiter) {
 
 test("Postgres finish preserves retained digest domains with near-duplicate detection enabled", migrationDbTest, async (t) => {
   let nearReads = 0;
-  const { pool, uow, capture } = await database(t, { nearDuplicate: true }, (sql) => {
+  const { pool, uow, capture } = await database(t, { nearDuplicate: true, fingerprintKeys: () => [key, oldKey] }, (sql) => {
     if (sql.includes("<=>")) nearReads++;
   });
   const { scope } = event;
   const key = await userFingerprintKey("capture-fingerprint-fixture", owner, HOSTED_FINGERPRINT_LABELS);
   const content = "A separate capture detail.";
   const current = await coreDigest(content, key);
-  const retained = { ...current, keyId: "retained", label: "archive" };
+  const oldKey = await userFingerprintKey("synthetic-retained", owner, HOSTED_FINGERPRINT_LABELS);
+  const retained = { ...await coreDigest(content, oldKey), label: "archive" };
   const digests = [current, retained];
   const embedding = index => ({ model: "fixture", vector: Float32Array.from({ length: 1536 }, (_, i) => Number(i === index)) });
   const hash = text => createHash("sha256").update(text).digest("hex");
@@ -98,7 +99,7 @@ test("Postgres finish preserves retained digest domains with near-duplicate dete
     await memories.insert(tx, scope, { kind: "fact", origin: "explicit", confidence: 1, text: existing,
       textHash: `sha256:${hash(existing)}`, source: { kind: "mcp", client: null, sessionId: null }, embedding: embedding(0) }, [], 1);
     const fact = { ...scope, kind: "text", mode: "exact", origin: "forget", actionId: "retained", text: {
-      digests: [{ ...retained, value: hash("Forgotten detail") }],
+      digests: [{ ...await coreDigest("Forgotten detail", oldKey), label: "archive" }],
     } };
     await store.writeFact(tx, fact, hash(factIncarnationBody(fact)));
   });

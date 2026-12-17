@@ -1,5 +1,5 @@
 import { CoreError, forgetPassageMatcher } from "@cairn-ink/core";
-import { captureKey, copyBatch, copyMessages } from "./capture.mjs";
+import { captureKey, copyBatch, copyMessages, restoreDenials } from "./capture.mjs";
 import { cardSourceConflictKey } from "./document-card-visibility.mjs";
 import { forgetTextFacts, importTextBlocked, purgeFacts, rawFactPolicy } from "./raw-facts.mjs";
 import { allowsRawSession } from "./raw-lineage.mjs";
@@ -107,7 +107,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
       });
     },
 
-    archive(tx, input, messages) {
+    archive(tx, input, messages, /** @type {object | undefined} */ preparation = undefined) {
       return port(tx, input?.scope?.owner, write, db => {
         const key = captureKey(input, { owner: tx.owner, namespace: input.scope.namespace });
         const batch = rawMessages(messages);
@@ -127,17 +127,19 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         const insert = rawWriter(db, scope, session);
         const forget = forgetTextFacts(facts);
         const forgetPolicy = forget.length ? rawFactPolicy(scope, session, forget, hashSession) : undefined;
+        const prepared = batch.every(m => m.content && m.content.length <= 20_000)
+          ? restoreDenials(preparation, key, batch, forget) : undefined;
         const denyForgotten = forgetPolicy && receiptSourceDenier(db, scope, true);
         let archived = 0;
         let conflict = false;
         let denied = false;
-        for (const item of batch) {
+        for (const [position, item] of batch.entries()) {
           if (hasSourceTombstone(legacy, key, item.id, policy.sessionKeyHash) ||
               policy.refusesSource(item, false) || importTextBlocked([], item.content, legacy) ||
               migratedRaw?.blocksSpan(db, scope, key, item.id) ||
               migratedRaw?.reservesMessage(db, scope, key, item.id)) continue;
           if (insert(item)) {
-            if (denyForgotten && forgetPolicy.hides(item)) denied = denyForgotten(session, item.id) || denied;
+            if (denyForgotten && (prepared?.has(position) ?? forgetPolicy.hides(item))) denied = denyForgotten(session, item.id) || denied;
             archived++;
           } else {
             const previous = readRawRow(db, scope, session, item.id)?.message;
