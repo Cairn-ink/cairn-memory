@@ -44,6 +44,10 @@ export async function open({ pool, source }, { owner }, mode) {
     denied: async (tx, at) => (await pg.query(tx, `SELECT 1 FROM core_forgotten_sources
       WHERE user_id = $1 AND core_namespace IS NULL AND client = $2 AND session_id = $3 AND message_id = $4`,
     [owner, at.client, at.sessionId, at.messageId])).rowCount,
+    async clearDenial(at) {
+      assert.equal((await pool.query(`DELETE FROM core_forgotten_sources WHERE user_id = $1 AND core_namespace IS NULL
+        AND client = $2 AND session_id = $3 AND message_id = $4`, [owner, at.client, at.sessionId, at.messageId])).rowCount, 1);
+    },
     corrupt: root => pool.query("UPDATE core_raw_applied_text SET applied_hash = $3 WHERE user_id = $1 AND raw_id = $2",
       [owner, root.rawId, "0".repeat(64)]),
     outage() {
@@ -57,6 +61,6 @@ export async function open({ pool, source }, { owner }, mode) {
 if (!import.meta.url.includes("?shared")) {
   test("postgres correction denial", { ...migrationDbTest, timeout: 120_000 }, async t => {
     const db = await migrationDatabase(t);
-    await matrix(t, (scope, mode) => open(db, scope, mode), ["exact", "full"]);
+    await matrix(t, (scope, mode) => open(db, scope, mode), ["exact", "full"], true);
   });
 }

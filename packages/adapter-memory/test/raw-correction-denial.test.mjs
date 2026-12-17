@@ -4,6 +4,8 @@ import { registerHooks } from "node:module";
 import test from "node:test";
 import { createMemoryService } from "../../core/src/service/index.mjs";
 
+import { correctionCases, replayVisits, vectorVisits } from "./raw-correction-prefix.mjs";
+
 export const now = Date.UTC(2026, 0, 1);
 export const sha = value => createHash("sha256").update(value).digest("hex");
 export const f1 = "Harbor pilots register the incoming vessels at sunrise.";
@@ -53,7 +55,7 @@ export function member(root, before, after, expectedVersion = 0, amends = null, 
 
 async function fixture(open, mode, withDependents = true, forgetFirst = false) {
   const scope = { owner: randomUUID(), namespace: null };
-  const { storage, denied, outage, corrupt } = await open(scope, mode);
+  const { storage, denied, outage, corrupt, clearDenial } = await open(scope, mode);
   const read = fn => storage.uow.run(scope.owner, { readOnly: true }, fn);
   const write = fn => storage.uow.run(scope.owner, { pauseLock: true }, fn);
   const inFact = [], inWrite = [], requests = [];
@@ -78,13 +80,13 @@ async function fixture(open, mode, withDependents = true, forgetFirst = false) {
     return component(at);
   }
   const history = at => read(async tx => (await rawCorrections.forAddresses(tx, scope, [at]))[0]);
-  async function correct(tx, members) {
-    const result = await rawCorrections.write(tx, scope, { groupId: randomUUID(), members });
+  async function correct(tx, members, target = scope) {
+    const result = await rawCorrections.write(tx, target, { groupId: randomUUID(), members });
     assert.equal(result.status, "written");
     inWrite.push(await Promise.all(members.map(m => denied(tx, m.address))));
     return result;
   }
-  const api = { scope, storage, denied, outage, corrupt, write, read, service, forget, forgetOther,
+  const api = { scope, storage, denied, outage, corrupt, clearDenial, write, read, service, forget, forgetOther,
     seed, correct, inFact, inWrite, history, requests };
   if (!withDependents) return api;
   if (forgetFirst) await forget();
@@ -140,8 +142,9 @@ async function fixture(open, mode, withDependents = true, forgetFirst = false) {
   return { ...api, root, inspect, linkedCard: tx => documentCards.get(tx, scope, linked) };
 }
 
-export async function matrix(t, open, modes) {
+export async function matrix(t, open, modes, postgres = false) {
   for (const mode of modes) {
+    await correctionCases(t, mode, () => fixture(open, mode), member, original, f1, unrelated, postgres);
     for (const order of ["before", "after"]) {
       for (const shape of ["one", "partial", "intermediate", "unrelated", "twin", "race"]) {
         await t.test([order, mode, shape].join(" "), async () => {
@@ -277,12 +280,18 @@ if (!import.meta.url.includes("?shared")) {
   const { working } = await import(file);
   const { receiptAddressKey } = await import("../src/receipt-read-safety.mjs");
   hooks.deregister();
-  test("memory correction denial", t => matrix(t, async (scope, mode) => {
+  test("one pass over correction history", t => replayVisits(t, sha));
+  async function open(scope, mode, search = false) {
     const keyed = mode !== "exact";
     const storage = createMemoryAdapter({ now: () => now, capabilities: { rawArchive: true, rawCorrections: true,
-      placement: true, documentCards: true, inspect: true, fingerprintKey: keyed, shingleSuppression: keyed } });
+      placement: true, documentCards: true, documentCardSearch: search, inspect: true, fingerprintKey: keyed, shingleSuppression: keyed } });
     return { storage,
       denied: (tx, at) => Number(working.get(tx).state.forgottenSources.has(receiptAddressKey(null, at))),
+      clearDenial: at => storage.uow.run(scope.owner, {}, tx => {
+        const run = working.get(tx);
+        assert.ok(run.state.forgottenSources.delete(receiptAddressKey(null, at)));
+        run.stateWritten = true;
+      }),
       corrupt: root => storage.uow.run(scope.owner, {}, tx => {
         const run = working.get(tx);
         run.state.rawCorrections.applied.get(root.rawId).hash = "0".repeat(64);
@@ -294,5 +303,9 @@ if (!import.meta.url.includes("?shared")) {
         return () => { crypto.subtle.sign = sign; };
       },
     };
-  }, ["exact", "full", "forward"]));
+  }
+  test("correction erases fork vectors without scanning unrelated sessions", t => vectorVisits(t,
+    () => fixture((scope, mode) => open(scope, mode, true), "exact", false),
+    tx => working.get(tx).state, member, original, f1, now));
+  test("memory correction denial", t => matrix(t, open, ["exact", "full", "forward"]));
 }

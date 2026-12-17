@@ -20,6 +20,7 @@ const changes = {
   removed: pg
     ? [write, "if (await denyForgottenSources(", "if (false && await denyForgottenSources("]
     : [write, "await denyCorrectionSources(", "if (false) await denyCorrectionSources("],
+  prefix: [guard, "if (verdict) await check(text);", "if (verdict && version === steps.length) await check(text);"],
   substring: [guard, "verdict?.({ ...address, occurredAtMs, content })",
     "verdict?.({ ...address, occurredAtMs, content: step.after })"],
   second: [guard, "if (hit) denied.push(address)", "if (hit && index !== 1) denied.push(address)"],
