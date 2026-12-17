@@ -267,7 +267,7 @@ export function keyedForgetPassages(scope, facts, hostedPrefix, retained) {
   if (!domains.size) return;
   /** @param {string} raw @param {readonly Signer[]} keys @param {boolean} [failClosed] */
   return async (raw, keys, failClosed = true) => {
-    if (raw.length > MAX_LEGACY_PASSAGE_TEXT_UNITS) return failClosed;
+    if (raw.length > MAX_LEGACY_PASSAGE_TEXT_UNITS) return retained ? "unavailable" : failClosed;
     const clean = cleanContent(raw);
     const normalized = clean.normalize("NFKC");
     const core = redactCore(normalized);
@@ -275,17 +275,25 @@ export function keyedForgetPassages(scope, facts, hostedPrefix, retained) {
     let remaining = MAX_BOUNDARY_SIGNATURES;
     // Raw readers supply their own ring. Capture must cover every exact Core
     // domain, including those for which only an adapter signer is available.
-    const signers = retained ? [...domains.keys()].map(id => keys.find(key => key.id === id) ??
-      retained.find(d => d.keyId === id && d.label === "core" && d.alg === "hmac")) : keys;
-    for (const signer of signers) {
-      if (!signer) return "unavailable";
-      const key = "signingKey" in signer ? signer : undefined;
-      const byPrefix = domains.get("signingKey" in signer ? signer.id : signer.keyId);
-      if (!byPrefix) continue;
+    const selections = retained ? Array.from(domains, ([id, byPrefix]) => {
+      const key = keys.find(key => key.id === id);
+      if (key) return { byPrefix, key, digester: undefined };
+      const digester = retained.find(d => d.keyId === id && d.label === "core" && d.alg === "hmac");
+      return { byPrefix, key: undefined, digester };
+    }) : keys.flatMap(key => {
+      const byPrefix = domains.get(key.id);
+      return byPrefix ? [{ byPrefix, key, digester: undefined }] : [];
+    });
+    for (const { byPrefix, key, digester } of selections) {
+      if (!key && !digester) return "unavailable";
+      /** @param {string} text @param {ReadonlySet<string>} targets */
+      const check = (text, targets) => digester ? retainedBoundary(digester, text, targets)
+        : signBoundary(key.signingKey, text, targets);
       for (const [prefix, { targets, facts, prepared }] of byPrefix) {
         for (const spelling of prefix ? hosted : [core]) {
           const parts = sentencesOf(spelling);
           if (!parts) {
+            if (retained) return "unavailable";
             if (failClosed) return true;
             continue;
           }
@@ -312,8 +320,7 @@ export function keyedForgetPassages(scope, facts, hostedPrefix, retained) {
               return /** @type {const} */ ("unavailable");
             }
             remaining--;
-            pending.push("signingKey" in signer ? signBoundary(signer.signingKey, prefix + text, targets)
-              : retainedBoundary(signer, text, targets));
+            pending.push(check(prefix + text, targets));
             if (pending.length === 64 && (await Promise.all(pending.splice(0))).some(hit => hit)) return true;
           }
           if ((await Promise.all(pending)).some(hit => hit)) return true;

@@ -62,7 +62,8 @@ async function postgres(t, owners) {
   const { pool, source } = await migrationDatabase(t);
   const uow = pg.createPostgresUnitOfWork(source);
   const synthetic = randomUUID();
-  const keys = pg.createPostgresFingerprintKeyProvider(synthetic, { uow });
+  const staged = randomUUID();
+  const keys = pg.createPostgresFingerprintKeyProvider(synthetic, { uow, stagedSecrets: [staged] });
   const ring = new Map();
   for (const owner of owners) {
     await pool.query("INSERT INTO users (id) VALUES ($1)", [owner]);
@@ -105,7 +106,12 @@ async function postgres(t, owners) {
     quantityLedger: pg.createPostgresQuantityLedgerStore(options),
     hostWriteHookPort: pg.createPostgresHostWriteHookPort({ context: new AsyncLocalStorage(), rawVisibility: options }),
   };
-  return { storage, pool, documentCardSessionKey: ({ client, sessionId }) => hashSessionKey(client, sessionId),
+  async function rotate() {
+    const next = await userFingerprintKey(staged, scope.owner, pg.HOSTED_FINGERPRINT_LABELS);
+    await keys.publish(scope.owner, next.id);
+    ring.get(scope.owner).unshift(next);
+  }
+  return { storage, pool, rotate, documentCardSessionKey: ({ client, sessionId }) => hashSessionKey(client, sessionId),
     async committed() {
       const read = async sql => (await pool.query(sql, [scope.owner])).rows;
       return { rows: await read("SELECT * FROM memories WHERE user_id = $1"),

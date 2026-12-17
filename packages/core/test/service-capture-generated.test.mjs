@@ -33,7 +33,7 @@ const quantity = (item, measure) => ({ item, measure, kind: "goal", category: "g
   group: "work", period: "week", comparator: "at_least" });
 
 async function fixture(t, kind, ledger = false) {
-  const { storage, committed, documentCardSessionKey } = await openCapture(t, kind, undefined, ledger);
+  const { storage, committed, documentCardSessionKey, rotate } = await openCapture(t, kind, undefined, ledger);
   if (ledger) {
     storage.capabilities = { ...storage.capabilities, quantityLedger: true };
     storage.quantityLedger = { async listForMemory() { return []; }, async put(_tx, _scope, rows) { return { inserted: rows.length }; },
@@ -129,7 +129,7 @@ async function fixture(t, kind, ledger = false) {
     if (hostWriteHooks) assert.equal(trace.hooks.length, 1);
     return { result, replay, committed: await committed(), trace };
   }
-  return { service, storage, control, seed, capture, trace, read };
+  return { service, storage, control, seed, capture, trace, read, rotate };
 }
 
 async function checkOverlap(f, reference, output, shared, total, expected) {
@@ -348,6 +348,7 @@ async function writeExact(f) {
   const match = keyedForgetPassages(scope, [stored], "");
   assert.equal(await match(answer, [signer]), true);
   assert.equal(await match(clean, [signer]), false);
+  return { signer, stored };
 }
 
 const marked = "A bronze sundial [REDACTED]";
@@ -391,6 +392,56 @@ for (const kind of stores.filter(kind => kind === "keyed memory" || kind === "po
     contains(f.trace.amendments, sibling);
     contains(delivered.committed.amendments ?? delivered.committed.cards, sibling);
   });
+}
+
+class LocalRetainedDigester {
+  alg = "hmac";
+  label = "core";
+  attempts = 0;
+
+  constructor(key) {
+    this.keyId = key.id;
+    Object.defineProperty(this, "signingKey", { value: key.signingKey });
+  }
+
+  async mac(text) {
+    if (text === normalizeForHash(f1)) {
+      this.attempts++;
+      if (this.fail) throw new Error("synthetic signing error");
+    }
+    const bytes = await crypto.subtle.sign("HMAC", this.signingKey, new TextEncoder().encode(text));
+    return Buffer.from(bytes).toString("hex");
+  }
+}
+
+for (const kind of stores.filter(kind => kind === "keyed memory" || kind === "postgres")) {
+  for (const fail of [false, true]) {
+    test(kind + " generated local retained class " + (fail ? "throws" : "matches"), async t => {
+      const f = await fixture(t, kind);
+      const { signer, stored } = await writeExact(f);
+      if (f.rotate) await f.rotate();
+      else await f.storage.harness.setFingerprintSecret("rotated synthetic fixture");
+      assert.notEqual((await f.storage.keys.userKey(scope.owner)).id, signer.id);
+      const retained = new LocalRetainedDigester(signer);
+      assert.equal(await retained.mac(normalizeForHash(f1)), stored.text.digests[0].value);
+      retained.attempts = 0;
+      retained.fail = fail;
+      f.storage.keys.retainedDigesters = async () => [retained];
+      const delivered = await f.capture([turn(clean)], () => ({ items: [item(answer), item(sibling)] }));
+      const boundaries = [f.trace.embeds, f.trace.finish, delivered.committed.rows];
+      assert.deepEqual(boundaries.map(value => json(value).includes(normalizeForHash(f1))), [false, false, false]);
+      assert.ok(retained.attempts > 0);
+      assert.deepEqual(f.trace.embeds, [[normalizeForHash(sibling)]]);
+      assert.deepEqual(f.trace.finish[0][0].map(entry => entry.content), [sibling]);
+      assert.equal(delivered.committed.rows.length, 1);
+      contains(delivered.committed.rows, sibling);
+      excludes(delivered, "synthetic signing error");
+      // The shared matcher also serves generated document text.
+      const match = keyedForgetPassages(scope, [stored], "", [retained]);
+      if (!fail) assert.equal(await match(answer, []), true);
+      assert.equal(await keyedForgetPassages(scope, [stored], "", [])(answer, []), "unavailable");
+    });
+  }
 }
 
 for (const failure of [false, true]) {
