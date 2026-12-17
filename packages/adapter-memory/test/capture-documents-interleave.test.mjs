@@ -438,7 +438,7 @@ test("9: an exact forget inside extraction withholds quantity rows carrying the 
       items: extractPair(tea).items, quantities,
     }, { race: saved ? { point: "extract", commit: () => f.forget(saved.item.id) } : undefined });
     await f.assertSurvivor(result);
-    assert.equal(result.memories.length, 2);
+    assert.equal(result.memories.length, forgotten === category ? 1 : 2);
     assert.deepEqual(f.trace.slice(0, 3), saved
       ? ["dispatch-1", "extract", "committed"] : ["dispatch-1", "extract", "dispatch-2"]);
     const fields = ({ category, measure, unit, value }) => ({ category, measure, unit, value });

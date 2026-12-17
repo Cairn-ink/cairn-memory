@@ -14,8 +14,9 @@ const messages = [
   { id: "copper", role: "user", content: "Copper conducts electricity.", occurredAtMs: 20 },
 ];
 
-async function assertKeyedLateForget(createService) {
+async function assertKeyedLateForget(createService, bypassVeto = false) {
   const storage = createMemoryAdapter({ capabilities: { rawArchive: false, fingerprintKey: true, shingleSuppression: true } });
+  if (bypassVeto) storage.capture.deniedModelPositions = async () => [];
   const requests = [];
   const service = createService({
     storage,
@@ -112,8 +113,11 @@ test("the keyed pre-dispatch filter withholds a late-forgotten source from an in
 
 test("the intact-outbox test detects a bypass of the keyed pre-dispatch filter", async () => {
   const createService = await createKeyedDispatchMutant();
-  // Both sources reach extraction when the keyed screen is bypassed because the stored slots still match.
-  await assert.rejects(assertKeyedLateForget(createService), {
+  // The adapter model-position veto still protects dispatch when the Core keyed filter is bypassed.
+  await assertKeyedLateForget(createService);
+  // Isolate the Core keyed filter by disabling the adapter veto, then require its mutant to leak both sources.
+  await assertKeyedLateForget(createMemoryService, true);
+  await assert.rejects(assertKeyedLateForget(createService, true), {
     message: /^The extraction request must contain only the surviving source\b/,
     actual: [messages.map(({ content }) => content)],
   });

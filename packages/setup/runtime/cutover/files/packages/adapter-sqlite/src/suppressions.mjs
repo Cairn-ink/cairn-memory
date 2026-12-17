@@ -79,6 +79,7 @@ function copyFact(input) {
     case "identity":
       return { ...base, kind, memoryId: fact.memoryId, throughRevision: fact.throughRevision };
     case "text": {
+      const { sentenceMacs } = /** @type {import("../../core/src/suppression-fact.mjs").TextFact["text"]} */ (fact.text);
       const { digests, embedding, shingles, keyId, preimageByteLengths,
         maskedSpans, bracketGrams, exactAnchors } = fact.text;
       const source = fact.sourceMemory;
@@ -91,6 +92,7 @@ function copyFact(input) {
           embedding: embedding == null ? embedding : [...embedding],
           shingles: shingles == null ? shingles : [...shingles],
           keyId,
+          ...(sentenceMacs && { sentenceMacs: structuredClone(sentenceMacs) }),
           ...(preimageByteLengths && { preimageByteLengths }),
           ...(maskedSpans !== undefined && { maskedSpans }),
           ...(bracketGrams !== undefined && { bracketGrams }),
@@ -462,7 +464,7 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
     });
     const retained = row.historical && legacyHash === "sha256:" + historyHash ? historyHash : undefined;
     const sourceDenied = hasForgottenSources && receipts.some(withholdsForgottenTextSource);
-    return { applicable, legacyDenied: sourceDenied || legacyText(aliases, retained) || blocksReceipts(receipts, true) };
+    return { applicable, sourceDenied, legacyDenied: sourceDenied || legacyText(aliases, retained) || blocksReceipts(receipts, true) };
   }
 
   /** @param {Parameters<typeof forgottenReceiptAddressDenial>[0]} receipt */
@@ -498,10 +500,11 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
   }
 
   return {
-    /** @param {Entry} entry */
-    hides(entry) {
+    /** @param {Entry} entry @param {Set<string>} [deniedSources] */
+    hides(entry, deniedSources) {
       if (!facts.length && !legacy.size) return false;
-      const { applicable, legacyDenied } = classify(entry);
+      const { applicable, legacyDenied, sourceDenied } = classify(entry);
+      if (sourceDenied) deniedSources?.add(entry.row.id);
       return legacyDenied || applicable.length > 0;
     },
 

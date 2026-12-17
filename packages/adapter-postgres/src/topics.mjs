@@ -1100,7 +1100,17 @@ export function createPostgresTopicStore({
         }
         const { sources, cardTopics } = await proof;
         const { rows } = await query(`
-          SELECT * FROM (SELECT ${topicColumns("$2", "$5", false, tx.readOnly)} FROM topics t WHERE t.user_id = $1) catalog
+          WITH denied_topics AS (
+            SELECT DISTINCT s.topic_id FROM topic_title_sources s
+            JOIN memories m ON m.user_id = s.user_id AND m.id = s.memory_id
+            WHERE s.user_id = $1 AND EXISTS (SELECT 1 FROM core_forgotten_sources WHERE user_id = $1)
+              AND ${memorySourceDenied("m")}
+          ), catalog AS (
+            SELECT ${topicColumns("$2", "$5", false, tx.readOnly)} FROM topics t
+            WHERE t.user_id = $1 AND NOT EXISTS (SELECT 1 FROM denied_topics WHERE topic_id = t.id)
+          )
+          SELECT id, level, title, ARRAY(SELECT parent FROM unnest(parent_ids) parent
+            WHERE NOT EXISTS (SELECT 1 FROM denied_topics WHERE topic_id = parent)) AS parent_ids FROM catalog
           ORDER BY ${topicOrder} LIMIT $3 OFFSET $4`, [owner, sources, limit + 1, page.offset, cardTopics]);
         const { items, nextCursor } = page.slice(rows);
         return { items: items.map(toTopic), nextCursor, exhausted: nextCursor === null, indexRevision: page.indexRevision };

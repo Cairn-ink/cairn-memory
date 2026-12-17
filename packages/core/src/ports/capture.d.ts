@@ -38,14 +38,14 @@ export type ClaimResult =
 /** Admission and lease of one capture. Runs inside UnitOfWork with pauseLock. */
 export interface CaptureClaim {
   /** Stores the redacted messages as the admission row and outbox, under the pause lock and without taking a lease. A different digest for the same event throws event_payload_conflict. */
-  admit?(tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[]): Promise<
+  admit?(tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[], preparation?: object): Promise<
     { status: "admitted" | "duplicate" | "processing" } | { status: "rawReplay"; result: FinishResult }
   >;
   /** Loads the stored admission for the runner. */
   load?(tx: Tx, selection: Pick<CaptureKey, "scope" | "client" | "sessionId" | "eventId">): Promise<{ key: CaptureKey; messages: CaptureMessage[] } | null>;
   /** Read-only, per event. Without client, pending takes precedence over failed (with its code), then done. No row means unknown. */
   status?(tx: Tx, scope: Scope, eventId: string, client?: string): Promise<{ status: "pending" | "done" | "failed" | "unknown"; code?: string }>;
-  claim(tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[], options: { leaseMs: number }): Promise<ClaimResult>;
+  claim(tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[], options: { leaseMs: number; preparation?: object }): Promise<ClaimResult>;
   /** Releases a claim. retryable=false records a terminal code-only failure. */
   abandon(tx: Tx, token: string, failure: { code: string; retryable: boolean }): Promise<void>;
   /**
@@ -96,6 +96,17 @@ export interface CaptureFinish {
 
 /** Which captured messages may reach the model and the archive. Fails closed on any doubt. */
 export interface SourceFilter {
+  /** Only stores that reclassify an existing outbox at claim need a preparation there. */
+  readonly prepareAtClaim?: boolean;
+  /** Bind originals in this transaction. Only the returned closure can mark Core's scrubbed positions. */
+  bindSourceCopies?(tx: Tx, key: CaptureKey, originals: readonly CaptureMessage[],
+    eligible: readonly number[]): (withheld: readonly number[]) => void;
+  /** Optional read-side optimization. The opaque token is only a hint. Writers revalidate
+   * copies, effective facts and signer domains, or classify in the transaction. */
+  prepareSourceDenials?(tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[]): Promise<object | undefined>;
+  /** Batch-relative positions denied by address or by the submitted copy. Required for stores
+   * with durable source denials. Never changes archive eligibility. */
+  deniedModelPositions?(tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[], preparation?: object): Promise<number[]>;
   /** Returns the positions of messages that are eligible (not suppressed, not fenced, not windowed). */
   eligible(tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[]): Promise<number[]>;
   /** Re-checks the same positions inside the write transaction; throws suppressed / lineage_fenced. */
@@ -107,7 +118,7 @@ export interface RawCapture {
   recordLineage(tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[]): Promise<void>;
   /** False when the session is fenced (or lineage cannot be checked). */
   archiveAllowed(tx: Tx, key: CaptureKey): Promise<boolean>;
-  archive(tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[]): Promise<{ archived: number }>;
+  archive(tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[], preparation?: object): Promise<{ archived: number }>;
   /** Checks session, window, lineage and text eligibility, failing closed. Counts refused messages without storing them and ignores existing message ids. */
   importArchive?(tx: Tx, scope: Scope, session: Pick<CaptureKey, "client" | "sessionId">, messages: readonly CaptureMessage[], options?: {
     withheld?: readonly number[];

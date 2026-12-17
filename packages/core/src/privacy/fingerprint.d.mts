@@ -71,3 +71,6 @@ export declare function fingerprintMemoryPassages(
 export declare function fingerprintUnkeyedMemoryPassages(
   raw: string, text: string, hash: (text: string) => string,
 ): PassageFingerprint[];
+
+/** @internal Compare a normalized sentence run in a single signing domain. */
+export declare function signBoundary(key: CryptoKey, text: string, targets: Set<string>): Promise<boolean>;

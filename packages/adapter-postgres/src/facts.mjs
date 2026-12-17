@@ -116,6 +116,9 @@ const digestFields = {
 };
 const textFields = {
   digests: arrayOf((value, trusted) => copyObject(value, digestFields, trusted)),
+  sentenceMacs: (/** @type {unknown} */ value, /** @type {boolean | undefined} */ trusted) => copyObject(value, {
+    version: copyNumber, keyId: copyString, whole: copyString, values: arrayOf(copyString), proof: copyString,
+  }, trusted),
   preimageByteLengths: copyPreimageByteLengths,
   maskedSpans: optional(copyNumber),
   bracketGrams: optional(copyNumber),

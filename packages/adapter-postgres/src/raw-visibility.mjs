@@ -4,8 +4,9 @@ import {
   PRIVACY_REDACTION_VERSIONS, redactV1,
 } from "../../core/src/index.mjs";
 import { prepareTrustedRowMatcher } from "../../core/src/privacy/fact-match.mjs";
+import { shingleGrams, signShingleGrams } from "../../core/src/privacy/fingerprint.mjs";
 import { normalizeForHash, prepareCoreText } from "../../core/src/privacy/text.mjs";
-import { forgetPassageMatcher, MAX_LEGACY_PASSAGE_SENTENCES } from "../../core/src/privacy/legacy-passages.mjs";
+import { forgetPassageMatcher, keyedForgetPassages, MAX_LEGACY_PASSAGE_SENTENCES } from "../../core/src/privacy/legacy-passages.mjs";
 import { createCaptureProofs, readLineageFence } from "./capture-source.mjs";
 import { rawCorrectionAddress, visibleRawCorrection } from "../../core/src/service/raw-correction-verdict.mjs";
 import { readPostgresCorrectionHistory } from "./raw-corrections.mjs";
@@ -94,6 +95,27 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
     fact.kind === "text" && fact.text.digests.some(digest => digest.alg === "hmac" && digest.pipeline === "hosted-v1"));
   const texts = textFacts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
   const passage = forgetPassageMatcher(scope, texts);
+  const keyedPassage = keyedForgetPassages(scope, texts, HOSTED_FINGERPRINT_LABELS.legacyExactPrefix);
+  const full = texts.some(fact => fact.mode === "full" && !!fact.text.shingles?.length);
+  // Share MACs across spellings and copies only within this batch and signing domain.
+  /** @type {Map<CryptoKey, Map<string, string>>} */
+  const signed = new Map();
+  /** @param {string} normalized @param {FingerprintKey} key */
+  async function batchShingles(normalized, key) {
+    const cache = signed.get(key.signingKey) ?? new Map();
+    signed.set(key.signingKey, cache);
+    const grams = shingleGrams(normalized);
+    const missing = [...grams].filter(gram => !cache.has(gram));
+    const values = await signShingleGrams(missing, key, HOSTED_FINGERPRINT_LABELS);
+    // Other spellings can fill the shared cache while signing. Keep each
+    // result paired with its original miss, including beyond the cache cap.
+    const fresh = new Map(missing.map((gram, i) => [gram, values[i]]));
+    for (const [gram, value] of fresh) {
+      if (cache.size >= 32_768) break;
+      cache.set(gram, value);
+    }
+    return [...grams].map(gram => /** @type {string} */ (cache.get(gram) ?? fresh.get(gram)));
+  }
   const preparedPassage = maskedRead && regroupCache?.legacyPassage;
   const passageKey = passage && preparedPassage && maskDigest([owner, scope.namespace, texts]);
   /** @type {ReturnType<typeof forgetPassageMatcher>} */
@@ -167,7 +189,7 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
         const activeKeys = recover ? await keys?.catch(() => []) ?? [] :
           await (keys ??= Promise.resolve(fingerprintKeys?.(owner) ?? []));
         readingKeys = false;
-        const legacyPassages = new Map([redactV1(content), redactV1(content.normalize("NFKC"))]
+        const legacyPassages = new Map((full || hasHostedMac ? [redactV1(content), redactV1(content.normalize("NFKC"))] : [])
           .map(text => [normalizeForHash(text), text]));
         for (const key of activeKeys) {
           const core = shared ? shared.core(key) : coreDigest(content, key);
@@ -185,19 +207,22 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
           }
         }
         row.digests = digests;
-        const passages = new Map([content, ...legacyPassages.values(), prepareCoreText(content)]
-          .map(text => [normalizeForHash(text), text]));
+        const matchExact = prepareTrustedRowMatcher(row, { rowShingles: false });
+        const passages = new Map(full ? [content, prepareCoreText(content)]
+          .map(text => /** @type {const} */ ([normalizeForHash(text), text])) : []);
+        for (const [normalized, text] of legacyPassages) passages.set(normalized, text);
         /** @type {Map<string, string[][]>} */
         const shingles = new Map();
         /** @type {WeakMap<string[], ReturnType<typeof prepareTrustedRowMatcher>>} */
         const shingleMatchers = new WeakMap();
-        const matchExact = prepareTrustedRowMatcher(row, { rowShingles: false });
         for (const [index, stored] of textFacts.entries()) {
           const { fact } = stored;
           const prepared = preparedText[index];
           if (fact.kind !== "text") continue;
-          const rowShingles = fact.mode === "full" && fact.text.shingles != null;
+          const rowShingles = fact.mode === "full" && !!fact.text.shingles?.length;
           // Exact matches take precedence, and a store with no shingle evidence keeps its digest policy.
+          // Preserve fact order. An earlier missing signer must still abort a refused
+          // import even when a later digest would prove a match.
           const exact = matchExact(prepared);
           if (exact === true) return "withheld";
           if (requireDigestKeys && fact.text.digests.some(d => d.alg === "hmac" &&
@@ -221,6 +246,7 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
             values = (await Promise.all([...passages].map(([normalized, text]) => {
               const sign = shared ? shared.shingles(normalized, key, HOSTED_FINGERPRINT_LABELS, grams) : grams ?
                 signFilteredShingles(normalized, key, HOSTED_FINGERPRINT_LABELS, grams) :
+                throwOnKeyFailure === true ? batchShingles(normalized, key) :
                 passageShingles(text, key, HOSTED_FINGERPRINT_LABELS);
               return recover ? sign.catch(() => null) : sign;
             }))).filter(value => value !== null);
@@ -237,6 +263,11 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
             if (!recover && match === "ineligible") return "unavailable";
           }
         }
+        // Only a proven boundary hit is withheld. The existing resource checks below
+        // own unavailable, which admission denies but a positive-only scan must ignore.
+        const boundary = await keyedPassage?.(content, activeKeys, false);
+        if (boundary === true) return "withheld";
+        if (boundary === "unavailable") return "unavailable";
         const matchPassage = positiveOnly && passage
           ? (positivePassage ??= forgetPassageMatcher(scope, texts, { failClosed: false })) : passage;
         if (matchPassage) {
