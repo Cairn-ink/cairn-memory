@@ -10,10 +10,10 @@ import { decodeRequest, hostedTime, jsonbSource, pgText } from "./capture-input.
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { namespaceKey } from "./memory-input.mjs";
 import { deleteRawCorrections, selectPostgresCorrectionHistory } from "./raw-corrections.mjs";
-import { denyForgottenSources, dropSourceQuantities, forgottenSourceFilter } from "./raw-denials.mjs";
-export { archiveDenialKeys, denyForgottenSources, dropSourceQuantities, forgottenSourceFilter, resolvePurgeAddresses } from "./raw-denials.mjs";
+import { denyForgottenSources, dropSourceQuantities, forgetTextFacts } from "./raw-denials.mjs";
+export { denyForgottenSources, dropSourceQuantities, resolvePurgeAddresses } from "./raw-denials.mjs";
 import { createRawScanFingerprints, verifyForgetGrams } from "./raw-text-fingerprints.mjs";
-import { createRawFactVerdict } from "./raw-fact-verdict.mjs";
+import { createRawFactVerdict } from "./raw-visibility.mjs";
 
 /** @import { Scope } from "../../core/src/ports/common.d.ts" */
 /** @import { ForgetFactTexts, PassageFingerprint, RawSourceTuple } from "../../core/src/ports/privacy.d.ts" */
@@ -27,7 +27,6 @@ import { createRawFactVerdict } from "./raw-fact-verdict.mjs";
 /** @typedef {Connection["query"]} Query */
 /** @typedef {Awaited<ReturnType<NonNullable<RawOptions["fingerprintKeys"]>>>} FingerprintKeys */
 /** @typedef {{client: string, sessionId: string}} Session */
-/** @typedef {Session & {messageId?: string}} SourceAddress */
 /** @typedef {Session & {messageId: string}} MessageAddress */
 /** @typedef {Pick<RawOptions, "fingerprintKeys"> & {forgetTexts?: ForgetFactTexts,
  *   scanFingerprints?: RawScanFingerprints}} FactOptions */
@@ -174,6 +173,27 @@ export async function readArchivedSources(query, { scope, client, sessionId }, i
     WHERE r.user_id = $1 AND r.client = $2 AND r.session_id = $3 AND r.message_id = ANY($4::text[])`,
   [scope.owner, client, sessionId, ids]);
   return new Map(rows.map(row => [row.messageId, row]));
+}
+
+/** @param {RawOptions["fingerprintKeys"]} fingerprintKeys @returns {ReadKeys} */
+export function archiveDenialKeys(fingerprintKeys) {
+  return {
+    throwOnKeyFailure: true,
+    fingerprintKeys: async owner => (await fingerprintKeys?.(owner) ?? []).map(({ key }) => key),
+  };
+}
+
+/** @param {Scope} scope @param {readonly StoredFact[]} facts @param {RawFactVerdictOptions} keys */
+export function forgottenSourceFilter(scope, facts, keys) {
+  const forget = forgetTextFacts(scope, facts);
+  if (!forget.length) return undefined;
+  const verdict = createRawFactVerdict(scope, forget, keys);
+  /** @param {Parameters<typeof verdict>[0]} source @param {boolean} [positiveOnly] */
+  const denies = async (source, positiveOnly = false) => {
+    const result = await verdict(source, positiveOnly);
+    return positiveOnly ? result === "withheld" : result !== "visible";
+  };
+  return denies;
 }
 
 /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {RawOptions["fingerprintKeys"]} fingerprintKeys */

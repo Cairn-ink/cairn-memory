@@ -11,7 +11,7 @@ import { refreshFinishRevisions } from "./capture-revisions.mjs";
 import { advanceIndex } from "./memory-rows.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
 import { denyForgottenSources, dropSourceQuantities, forgetTextFacts } from "./raw-denials.mjs";
-import { createRawFactVerdict } from "./raw-fact-verdict.mjs";
+import { rawFactVerdict } from "./raw-fact-verdict.mjs";
 import { createCaptureProofs } from "./capture-source.mjs";
 import { guardOwner, namespaceKey } from "./memory-input.mjs";
 import { runOperation } from "./uow.mjs";
@@ -215,7 +215,7 @@ export function createPostgresRawCorrectionStore({ lineageSecret, fingerprintKey
           const ring = currentKey || facts.length ? await fingerprintKeys?.(owner) ?? [] : [];
           const keys = ring.map(entry => "key" in entry ? entry.key : entry);
           requireCorrectionKeys(facts, keys, currentKey);
-          const verdict = facts.length ? createRawFactVerdict(target, facts, {
+          const verdict = facts.length ? rawFactVerdict(target, facts, {
             fingerprintKeys: () => keys, requireDigestKeys: true, onLimit: correctionUnavailable,
           }) : undefined;
           sources = await correctionDenials(plans, current.map((raw, i) => {

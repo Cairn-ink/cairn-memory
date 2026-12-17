@@ -3,11 +3,9 @@ import { rawCorrectionAddress, visibleRawCorrection } from "../../core/src/servi
 import { readPostgresCorrectionHistory } from "./raw-corrections.mjs";
 import { createMaskedRawRead } from "./masked-judgment.mjs";
 import { isRegroupMaskMiss } from "./regroup-mask-cache.mjs";
-import { createRawFactVerdict } from "./raw-fact-verdict.mjs";
+import { rawFactVerdict } from "./raw-fact-verdict.mjs";
 import { inputText, invalid } from "./memory-input.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
-
-export { createRawFactVerdict };
 
 /** @import { FingerprintKey, StoredFact } from "../../core/src/index.mjs" */
 /** @import { RawSegment, Scope } from "../../core/src/ports/index.d.ts" */
@@ -16,12 +14,17 @@ export { createRawFactVerdict };
 /** @typedef {import("./raw-fact-verdict.mjs").RawReadOptions} RawReadOptions */
 /** @typedef {{ queueMaskCheck?: RawMaskQueue }} RawVisibilityCheck */
 
+/** @param {Scope} scope @param {readonly StoredFact[]} facts @param {RawFactVerdictOptions} options */
+export function createRawFactVerdict(scope, facts, options) {
+  return rawFactVerdict(scope, facts, options);
+}
+
 /** @param {Scope} scope @param {readonly StoredFact[]} facts
  * @param {Pick<RawFactVerdictOptions, "hashSessionKey" | "fingerprintKeys">} options */
 export function createRetainedReceiptVerdict(scope, facts, { hashSessionKey, fingerprintKeys }) {
   const maskedRead = createMaskedRawRead(scope, facts);
   // A SHA miss cannot clear a receipt if another digest domain was never compared.
-  const verdict = createRawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, maskedRead, requireDigestKeys: true });
+  const verdict = rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, maskedRead, requireDigestKeys: true });
   return {
     hasMaskedFacts: maskedRead !== undefined,
     /** @param {Parameters<typeof verdict>[0]} segment */

@@ -1,14 +1,10 @@
 import { CoreError } from "../../core/src/index.mjs";
 import { namespaceKey } from "./memory-input.mjs";
-import { createRawFactVerdict } from "./raw-fact-verdict.mjs";
 import { conversationSessions } from "./raw-session.mjs";
 
 /** @import { StoredFact } from "../../core/src/index.mjs" */
 /** @import { Scope, RawCorrectionAddress as MessageAddress } from "../../core/src/ports/index.d.ts" */
 /** @import { Query } from "./memory-rows.mjs" */
-/** @import { RawOptions } from "./raw-options.d.mts" */
-/** @import { RawFactVerdictOptions } from "./raw-fact-verdict.mjs" */
-/** @typedef {Pick<RawFactVerdictOptions, "fingerprintKeys" | "throwOnKeyFailure">} ReadKeys */
 /** @typedef {Omit<MessageAddress, "messageId"> & {messageId?: string}} SourceAddress */
 
 /** @param {Query} query @param {Scope} scope @param {readonly SourceAddress[]} addresses
@@ -65,27 +61,6 @@ export async function denyForgottenSources(query, scope, sources) {
     FROM jsonb_to_recordset($2::jsonb) AS p(client text, "sessionId" text, "messageId" text)
     ON CONFLICT DO NOTHING RETURNING 1`, [scope.owner, JSON.stringify(sources), namespaceKey(scope.namespace, true)]);
   return rows.length;
-}
-
-/** @param {RawOptions["fingerprintKeys"]} fingerprintKeys @returns {ReadKeys} */
-export function archiveDenialKeys(fingerprintKeys) {
-  return {
-    throwOnKeyFailure: true,
-    fingerprintKeys: async owner => (await fingerprintKeys?.(owner) ?? []).map(({ key }) => key),
-  };
-}
-
-/** @param {Scope} scope @param {readonly StoredFact[]} facts @param {RawFactVerdictOptions} keys */
-export function forgottenSourceFilter(scope, facts, keys) {
-  const forget = forgetTextFacts(scope, facts);
-  if (!forget.length) return undefined;
-  const verdict = createRawFactVerdict(scope, forget, keys);
-  /** @param {Parameters<typeof verdict>[0]} source @param {boolean} [positiveOnly] */
-  const denies = async (source, positiveOnly = false) => {
-    const result = await verdict(source, positiveOnly);
-    return positiveOnly ? result === "withheld" : result !== "visible";
-  };
-  return denies;
 }
 
 /** @param {Scope} scope @param {readonly StoredFact[]} facts */

@@ -56,7 +56,7 @@ function exceedsSentenceCap(content) {
 }
 
 /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {RawFactVerdictOptions} options */
-export function createRawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOnKeyFailure, requireDigestKeys,
+export function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOnKeyFailure, requireDigestKeys,
   scanFingerprints, verifyGrams, maskedRead, regroupCache, onLimit }) {
   const { owner } = scope;
   const policy = { hashSessionKey };
