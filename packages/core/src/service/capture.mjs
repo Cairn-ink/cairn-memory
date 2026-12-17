@@ -6,18 +6,21 @@ import { detach, identifier, isWellFormedText, validateDenseArray, validateObjec
 import { CoreError, isErrorCode } from "../errors.mjs";
 import { plainExtractionSpec, validatePlainCandidates } from "../extraction/extraction.mjs";
 import { decideWrite } from "../memory-policy/index.mjs";
-import { fingerprintMemoryPassages, fingerprintSigningKeyProbe } from "../privacy/fingerprint.mjs";
-import { forgetPassageMatcher, hasLegacyPassageDigest, legacyPassageMatcher, prepareMaskedShaRead } from "../privacy/legacy-passages.mjs";
-import { hasMaskEvidence } from "../privacy/mask-evidence.mjs";
+import { coreFingerprintLabels, fingerprintMemoryPassages, fingerprintSigningKeyProbe,
+  shingleGrams, signShingleGrams, textVariants } from "../privacy/fingerprint.mjs";
+import { forgetPassageMatcher, hasLegacyPassageDigest, legacyPassageMatcher,
+  MAX_BOUNDARY_SIGNATURES, prepareMaskedShaRead, sentencesOf } from "../privacy/legacy-passages.mjs";
+import { hasMaskEvidence, interiorMaskGrams } from "../privacy/mask-evidence.mjs";
 import { redactCore } from "../privacy/redact.mjs";
-import { cleanContent, exceedsMaskedMemoryLimit, normalizeForHash, prepareCoreText, prepareMemoryText } from "../privacy/text.mjs";
+import { cleanContent, exceedsMaskedMemoryLimit, maskedComparisonTexts,
+  normalizeForHash, prepareCoreText, prepareMemoryText } from "../privacy/text.mjs";
 import {
   passageWithholding, prepareMaskedPassageWithholding, prepareMaskedTextRead, preparePassageWithholding,
   requiresLegacyMacDomain, withholdsAnyPassage,
 } from "../privacy/withholds.mjs";
 import { RAW_MESSAGE_MAX_UNITS } from "../routing/card.mjs";
 import { classifyDocumentMessage, isExplicitSaveRequest } from "../routing/decision.mjs";
-import { captureDocumentSteps, generatedExactMatcher } from "./capture-documents.mjs";
+import { captureDocumentSteps } from "./capture-documents.mjs";
 import { entry, entryError, scopeOf, isHostWriteHookFailure, writeHookResult } from "./entry.mjs";
 import { pauseResult } from "./pause.mjs";
 import { captureLockRetry } from "./write-lock-retry.mjs";
@@ -401,6 +404,108 @@ function mergeExtraction(outputs, requests, diagnostics, validate, documentMessa
   return [...merged.values()];
 }
 
+/** The masked readers accept the digester interface. Give them lookup-only
+ * evidence, with no fallback to the adapter while a transaction is open.
+ * @param {readonly RetainedDigester[] | undefined} digesters
+ */
+function retainedMaskEvidence(digesters) {
+  /** @type {{ signer: RetainedDigester, values: Map<string, string | undefined> }[]} */
+  const domains = digesters?.map(signer => ({ signer, values: new Map() })) ?? [];
+  /** @type {RetainedDigester[]} */
+  const lookups = domains.map(({ signer: { alg, keyId, label }, values }) => ({
+    alg, keyId, label,
+    async mac(text) {
+      const value = values.get(text);
+      if (value === undefined) throw new CoreError("fingerprint_unavailable");
+      return value;
+    },
+  }));
+  /** @param {string[]} texts */
+  async function prepare(texts) {
+    if (!domains.length) return;
+    const inputs = new Set(interiorMaskGrams);
+    for (const raw of texts) {
+      for (const masked of maskedComparisonTexts(raw)) {
+        for (const [variant] of textVariants(masked, prepareCoreText(masked))) {
+          const normalized = normalizeForHash(variant);
+          inputs.add(normalized);
+          for (const gram of shingleGrams(normalized)) inputs.add(gram);
+        }
+      }
+    }
+    for (const { signer, values } of domains) {
+      const missing = [...inputs].filter(text => !values.has(text));
+      for (let i = 0; i < missing.length; i += 64) {
+        await Promise.all(missing.slice(i, i + 64).map(async text => {
+          try {
+            values.set(text, await signer.mac(text));
+          } catch {
+            values.set(text, undefined);
+          }
+        }));
+      }
+    }
+  }
+  return { lookups, prepare };
+}
+
+/** Prepare all contiguous Core runs before taking the capture locks. Only
+ * complete domains can prove a miss. Never reuse a verdict about earlier facts.
+ * @param {string[]} spellings @param {FingerprintKey} key
+ * @param {readonly RetainedDigester[]} [digesters]
+ */
+async function prepareSentenceEvidence(spellings, key, digesters = []) {
+  /** @type {Map<string, Set<string>>} */
+  const evidence = new Map();
+  const retained = digesters.filter(d => d.alg === "hmac" && d.label === "core" && d.keyId !== key?.id);
+  if (!key && !retained.length) return evidence;
+  /** @type {Set<string>} */
+  const runs = new Set();
+  for (const spelling of spellings) {
+    const parts = sentencesOf(redactCore(cleanContent(spelling).normalize("NFKC")));
+    if (!parts) return evidence;
+    for (let start = 0; start < parts.length; start++) {
+      let text = "";
+      for (let end = start; end < parts.length; end++) {
+        const part = parts[end];
+        if (text && part.spaceBefore) text += " ";
+        text += part.text;
+        runs.add(text);
+        if (runs.size > MAX_BOUNDARY_SIGNATURES) return evidence;
+      }
+    }
+  }
+  const texts = [...runs];
+  let remaining = MAX_BOUNDARY_SIGNATURES;
+  if (key) {
+    remaining -= texts.length;
+    try {
+      evidence.set(key.id, new Set(await signShingleGrams(texts, key, coreFingerprintLabels)));
+    } catch {
+      // A live exact fact for this key will withhold the candidate.
+    }
+  }
+  for (const signer of retained) {
+    if (remaining < texts.length) break;
+    remaining -= texts.length;
+    /** @type {Set<string>} */
+    const values = new Set();
+    try {
+      for (let i = 0; i < texts.length; i += 64) {
+        const batch = await Promise.all(texts.slice(i, i + 64).map(async text => signer.mac(text)));
+        for (const value of batch) {
+          if (typeof value !== "string" || !/^[0-9a-f]{64}$/u.test(value)) throw new CoreError("fingerprint_unavailable");
+          values.add(value);
+        }
+      }
+      evidence.set(signer.keyId, values);
+    } catch {
+      // Discard partial evidence, including failures on just one sentence.
+    }
+  }
+  return evidence;
+}
+
 /**
  * @param {ReturnType<typeof hostedCandidates>} candidates
  * @param {readonly CaptureMessage[]} messages
@@ -418,6 +523,8 @@ function prepareCaptureCandidates(candidates, messages, { client, sessionId }, f
     if (exceedsMaskedMemoryLimit(raw)) return null;
     const { query, passages, before, originalPassages } =
       await prepareMaskedWrite(raw, content, fingerprintKey, text => clock.sha256Hex(text), digesters);
+    const spellings = [...new Set([raw, historical, content, normalizeForHash(content)])];
+    const sentenceEvidence = await prepareSentenceEvidence(spellings, fingerprintKey, digesters);
     const { textHash, digests } = query;
     const receipts = candidate.sourceIndices.map(index => {
       const { id: messageId, role, occurredAtMs } = messages[index];
@@ -426,7 +533,7 @@ function prepareCaptureCandidates(candidates, messages, { client, sessionId }, f
     const times = receipts.map(receipt => receipt.occurredAtMs).filter(time => time !== null);
     const sourceTime = times.length ? { createdAtMs: Math.min(Math.max(0, ...times), clock.nowMs()) } : {};
     return { item: { content, kind, confidence, textHash, ...(digests && { digests }), receipts, ...sourceTime },
-      raw, historical, passages, before, originalPassages };
+      raw, spellings, sentenceEvidence, passages, before, originalPassages };
   }));
 }
 
@@ -916,6 +1023,8 @@ export function captureMethods(deps) {
         const sourceKey = capabilities.fingerprintKey ? await keys.userKey(owner) : undefined;
         const digesters = await keys.retainedDigesters?.(owner);
         const sourceEvidence = await retainedSourceEvidence(sources, null, digesters);
+        const masks = retainedMaskEvidence(digesters);
+        if (digesters?.length) await masks.prepare(admittedMessages.map(message => message.content));
         // Separate from admission. The same snapshot may serve repeated sends,
         // but each send checks the live facts, signing ring and address denials.
         const dispatchPreparation = capture.prepareSourceDenials && await uow.run(owner, { readOnly: true },
@@ -971,7 +1080,7 @@ export function captureMethods(deps) {
           const allowed = await filterCaptureSources(sources, positions, passages, null, sourceEvidence, writeKey);
           const modelSet = new Set(requestedModelPositions);
           const forModel = await modelSourcePositions(scope, admittedMessages, allowed.filter(position => modelSet.has(position)),
-            passages, writeKey, digesters);
+            passages, writeKey, masks.lookups);
           // Finish rechecks passage eligibility on the previously screened subset.
           // It does not dispatch another copy or require a capture signing ring.
           if (!dispatchTx || !forModel.length) return { allowed, forModel };
@@ -1147,6 +1256,7 @@ export function captureMethods(deps) {
         const fingerprintKey = candidates.length ? await keys.userKey(owner) : null;
         const preparedByPosition = await prepareCaptureCandidates(candidates, messages, key, fingerprintKey, clock, digesters);
         const prepared = preparedByPosition.filter(candidate => candidate !== null);
+        if (digesters?.length) await masks.prepare(prepared.filter(candidate => candidate.before).map(candidate => candidate.raw));
         const droppedForLength = candidates.length - prepared.length;
         // This projection is only for the existing whole-passage and source exclusion policy.
         /** @param {Tx} tx @param {PreparedCandidate[]} batch */
@@ -1181,20 +1291,19 @@ export function captureMethods(deps) {
           }
           const forgotten = forgetPassageMatcher(scope, facts);
           const live = facts.filter(fact => fact.origin === "forget");
-          const exact = generatedExactMatcher(scope, live, fingerprintKey, digesters);
+          const exact = live.flatMap(fact => fact.mode === "exact" ? fact.text.digests.filter(d =>
+            d.alg === "hmac" && d.pipeline === "core" && (d.label === undefined || d.label === "core")) : []);
           const compare = preparePassageWithholding(live.filter(fact => !hasMaskEvidence(fact)));
           // Compare the stored spelling too, discounting shared mask interiors in marked facts.
-          const compareMasked = await prepareMaskedPassageWithholding(live, fingerprintKey, digesters);
+          const compareMasked = await prepareMaskedPassageWithholding(live, fingerprintKey, masks.lookups);
           const readMasked = batch.some(({ before }) => before) && facts.some(hasMaskEvidence)
-            ? await prepareMaskedTextRead(scope, facts, async () => ({ fingerprintKey, digesters }), { allOrigins: true })
+            ? await prepareMaskedTextRead(scope, facts, async () => ({ fingerprintKey, digesters: masks.lookups }), { allOrigins: true })
             : undefined;
           const survivors = [];
           for (const candidate of batch) {
-            const { raw, historical, item: { content } } = candidate;
-            if (forgotten || exact) {
-              const spellings = [...new Set([raw, historical, content, normalizeForHash(content)])];
-              if ((forgotten && spellings.some(forgotten)) || (exact && await exact(spellings))) continue;
-            }
+            const { raw, spellings, sentenceEvidence } = candidate;
+            if (forgotten && spellings.some(forgotten)) continue;
+            if (exact.some(({ keyId, value }) => !keyId || sentenceEvidence.get(keyId)?.has(value) !== false)) continue;
             if (compare(candidate.passages) !== false || compareMasked(candidate.passages) !== false) continue;
             if (candidate.before && readMasked && (await readMasked([raw], undefined, false)).outcome !== "clear") continue;
             survivors.push(candidate);

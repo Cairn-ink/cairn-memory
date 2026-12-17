@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { test } from "node:test";
 import { factIncarnationBody, keyedExactText } from "../src/index.mjs";
 import { CoreError } from "../src/errors.mjs";
@@ -438,10 +439,66 @@ for (const kind of stores.filter(kind => kind === "keyed memory" || kind === "po
       excludes(delivered, "synthetic signing error");
       // The shared matcher also serves generated document text.
       const match = keyedForgetPassages(scope, [stored], "", [retained]);
-      if (!fail) assert.equal(await match(answer, []), true);
+      assert.equal(await match(answer, []), fail ? "unavailable" : true);
       assert.equal(await keyedForgetPassages(scope, [stored], "", [])(answer, []), "unavailable");
     });
   }
+}
+
+test("generated retained sentence evidence unavailable when a forget arrives during embedding", async t => {
+  const f = await fixture(t, "keyed memory");
+  const key = await f.storage.keys.userKey(scope.owner);
+  // The late fact is unrelated. Re-signing after recovery would incorrectly
+  // allow the candidate whose evidence was incomplete at preparation.
+  const text = await keyedExactText(related, key);
+  const fact = { ...scope, kind: "text", origin: "forget", actionId: "late-exact", mode: "exact", text };
+  await f.storage.harness.setFingerprintSecret("rotated synthetic fixture");
+  const retained = new LocalRetainedDigester(key);
+  retained.fail = true;
+  t.mock.method(f.storage.keys, "retainedDigesters", async () => [retained]);
+  f.control.embed = async () => {
+    assert.ok(retained.attempts > 0);
+    retained.fail = false;
+    await f.storage.uow.run(scope.owner, { pauseLock: true }, tx =>
+      f.storage.suppressions.writeFact(tx, fact, clock.sha256Hex(factIncarnationBody(fact))));
+  };
+  const delivered = await f.capture([turn(clean)], () => ({ items: [item(answer), item(sibling)] }));
+  assert.deepEqual(f.trace.embeds, [[normalizeForHash(answer), normalizeForHash(sibling)]]);
+  excludes([f.trace.finish, delivered.committed.rows], f1);
+  contains(delivered.committed.rows, sibling);
+});
+
+for (const withMask of [false, true]) {
+  test("generated retained sentence signing stays outside capture transactions" +
+    (withMask ? " with a masked fact" : ""), async t => {
+    const f = await fixture(t, "keyed memory");
+    await writeExact(f);
+    if (withMask) await f.seed(marked);
+    await f.storage.harness.setFingerprintSecret("rotated synthetic fixture");
+    const { keys, uow, capture } = f.storage;
+    const [signer] = await keys.retainedDigesters(scope.owner);
+    const current = new AsyncLocalStorage();
+    const writes = new Set();
+    const run = uow.run.bind(uow);
+    t.mock.method(uow, "run", (owner, options, work, ...args) => run(owner, options, tx => {
+      if (options.pauseLock) writes.add(tx);
+      return current.run(tx, () => work(tx));
+    }, ...args));
+    const calls = [];
+    t.mock.method(keys, "retainedDigesters", async () => [{ ...signer, async mac(text) {
+      calls.push({ tx: current.getStore(), text });
+      return signer.mac(text);
+    } }]);
+    const output = sibling + " The labels are sorted by color.";
+    const delivered = await f.capture([turn(clean)], () => ({ items: [item(output)] }));
+    contains(delivered.committed.rows, output);
+    const finish = capture.finish.mock.calls[0].arguments[0];
+    assert.ok(writes.has(finish));
+    const sentence = calls.filter(call => call.text === normalizeForHash(sibling));
+    assert.ok(sentence.length > 0);
+    assert.deepEqual([sentence.filter(c => c.tx === finish).length, calls.filter(c => writes.has(c.tx)).length,
+      calls.filter(c => c.tx !== undefined).length], [0, 0, 0]);
+  });
 }
 
 for (const failure of [false, true]) {

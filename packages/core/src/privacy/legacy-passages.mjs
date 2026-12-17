@@ -235,9 +235,13 @@ async function candidateRuns(parts, key, { grams, short, exhaustive }) {
 
 /** @param {RetainedDigester} signer @param {string} text @param {ReadonlySet<string>} targets */
 async function retainedBoundary(signer, text, targets) {
-  const mac = await signer.mac(text);
-  // An invalid signature cannot establish a miss.
-  return typeof mac !== "string" || !/^[0-9a-f]{64}$/u.test(mac) || targets.has(mac);
+  try {
+    const mac = await signer.mac(text);
+    if (typeof mac === "string" && /^[0-9a-f]{64}$/u.test(mac)) return targets.has(mac);
+  } catch {
+    // An unavailable domain cannot establish a miss.
+  }
+  return /** @type {const} */ ("unavailable");
 }
 
 /** Compile the forget MAC domains once. A boundary match uses the same normalized
@@ -297,8 +301,9 @@ export function keyedForgetPassages(scope, facts, hostedPrefix, retained) {
             if (failClosed) return true;
             continue;
           }
-          /** @type {Promise<boolean>[]} */
+          /** @type {Promise<boolean | "unavailable">[]} */
           const pending = [];
+          const flush = async () => (await Promise.all(pending.splice(0))).find(result => result !== false);
           const seen = new Set();
           let units = 0;
           // Share only fact evidence within this matcher and signing domain.
@@ -316,14 +321,17 @@ export function keyedForgetPassages(scope, facts, hostedPrefix, retained) {
               units += text.length;
             }
             if (remaining === 0) {
-              if ((await Promise.all(pending)).some(hit => hit)) return true;
-              return /** @type {const} */ ("unavailable");
+              return (await flush()) ?? "unavailable";
             }
             remaining--;
             pending.push(check(prefix + text, targets));
-            if (pending.length === 64 && (await Promise.all(pending.splice(0))).some(hit => hit)) return true;
+            if (pending.length === 64) {
+              const result = await flush();
+              if (result) return result;
+            }
           }
-          if ((await Promise.all(pending)).some(hit => hit)) return true;
+          const result = await flush();
+          if (result) return result;
         }
       }
     }
