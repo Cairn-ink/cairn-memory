@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-9ea0da5237f8ea1592c43f9f13eb2f0c086986ba45e8e07aeb910c82a2837669",
+  "engineId": "core-local-v1-5605d12c6255ca6bdac75036cd5da310a4333d6867c357c2a101871c28336fd2",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3094594,
-    "sha256": "486c750641439e611a89da5cfc0a4553c7c8042fa35ff6af21b83c97e53b8604"
+    "bytes": 3095716,
+    "sha256": "80dad3e299270cb495d205985c8da8448a2d84f472ba18b8ad9bc719e4c170a2"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -123,7 +123,7 @@
     "packages/core/src/privacy/fact-match.mjs": "ec9dcb0ec6dda9b031433696f8e660b685122836e83ad863a4bdc27fd4e381f3",
     "packages/core/src/privacy/fingerprint.mjs": "2c18d4cccae2f6fcaf40ec5e52493cff22d73e6fd5f5ff822f4a0c858ed12a77",
     "packages/core/src/privacy/forget-steps.mjs": "404cb33d80def660424d7ae312f548eca76ebefd6cb73eeb14ab75a40776db3f",
-    "packages/core/src/privacy/legacy-passages.mjs": "2bc76f890dc70b1950f4bff2084bbdc5c0bd36f7f077013c2fea586dfac80760",
+    "packages/core/src/privacy/legacy-passages.mjs": "c4c589cd5545b11dfdab2d616ae5ef055712df314cb2de29a8dfbca1179668f4",
     "packages/core/src/privacy/mask-evidence.mjs": "f7db4ac842772a8be61340f0fbf2cdf8b86f0a63146105191e1f6a3914b854dc",
     "packages/core/src/privacy/mask-spelling-memo.mjs": "d96632a9ff213456aeaebaec55e2cd331e221c80dc2c8ce90f539a4cf01e6a97",
     "packages/core/src/privacy/pause.mjs": "02b0f7615a67fda1f80ef499c490726f61ef050d3854c390526a71dcb6b3c830",
@@ -139,7 +139,7 @@
     "packages/core/src/rationale/relate.mjs": "e00c36b2f89947326940bc39998db12bc709177810ec5d31c6e4a1eff1d561f6",
     "packages/core/src/rationale/store-plan.mjs": "164b7e14b2694244d72ae1cd14f5dcf83bf62b5b5a6588e34d838a057bb8ebd3",
     "packages/core/src/raw-corrections/applied.mjs": "819095c1ed86269ccb37131df7eee1bf3bc0700e63a8519dc9ac2f94297d54cf",
-    "packages/core/src/raw-corrections/storage.mjs": "e5e9b8c523c663e38d8ad6c50cc57b45761025daad7f1c037c7e7b0beabb3f50",
+    "packages/core/src/raw-corrections/storage.mjs": "70a4bdc781d7652677092eeef5a0be572f8b18eca4963f7eb56afc32d1c5a32f",
     "packages/core/src/relations/generated/prompt.mjs": "e2810afca1f6952a98ae6d750c21547be9da0a6ba57268e3a286f19e3e2cd11f",
     "packages/core/src/relations/judge.mjs": "b35a25685a8e6d34d471cba65775cbcc79c1014583e9e7067c6285865449e60c",
     "packages/core/src/retrieval/bm25.mjs": "5f59680dafd3b7e6bdf4abd53239915fed7a9a5213b647680a49c8030d520e40",
