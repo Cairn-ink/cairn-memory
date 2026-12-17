@@ -30,6 +30,7 @@ export const ERROR_CODES = Object.freeze({
   cursor_stale: "conflict",
   snapshot_stale: "conflict",
   fact_conflict: "conflict",
+  capture_explicit_only: "paused",
   capture_paused: "paused",
   capture_evidence_closed: "paused",
   suppressed: "denied",

@@ -49,7 +49,7 @@ const LEGACY_FAILED = `core_payload_digest IS NULL AND status <> 'completed' AND
 const SELECT_EVENT = `SELECT session_id, status, raw_archive_from, core_namespace, core_payload_digest, core_admitted,
     core_failure_code, core_result, core_lease_expires_at_ms::text, core_lease_sources, ${LEGACY_FAILED} AS legacy_failed
   FROM capture_events WHERE ${IDENTITY}`;
-const LOAD = `SELECT raw_request, core_payload_digest, core_outbox_metadata FROM capture_events
+const LOAD = `SELECT core_failure_code, raw_request, core_payload_digest, core_outbox_metadata FROM capture_events
   WHERE ${IDENTITY} AND session_id = $4 AND core_namespace IS NOT DISTINCT FROM $5 AND core_admitted`;
 const LOCK_LEASE_SOURCE = `SELECT session_id, core_namespace, core_payload_digest, core_admitted,
     core_lease_token, core_lease_expires_at_ms::text, core_lease_sources, raw_request, core_outbox_metadata
@@ -659,5 +659,6 @@ async function loadAdmission(query, selection, namespace) {
   if (!row) return null;
   const { raw_request: raw, core_payload_digest: payloadDigest, core_outbox_metadata: extra } = row;
   return { key: { ...selection, scope: { owner: selection.scope.owner, namespace }, payloadDigest },
-    messages: decodeOutboxMessages(raw, extra) };
+    messages: decodeOutboxMessages(raw, extra),
+    ...(row.core_failure_code === "capture_explicit_only" && { terminalCode: row.core_failure_code }) };
 }

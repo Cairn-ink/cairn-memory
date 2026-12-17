@@ -128,8 +128,8 @@ export interface PauseState {
 
 export interface PauseStore {
   /** Must be called inside a pauseLock run. */
-  get(tx: Tx, owner: OwnerId): Promise<PauseState>;
-  set(tx: Tx, owner: OwnerId, paused: boolean): Promise<PauseState>;
+  get(tx: Tx, owner: OwnerId): Promise<PauseState & { explicitOnly: boolean }>;
+  set(tx: Tx, owner: OwnerId, paused: boolean): Promise<PauseState & { explicitOnly: boolean }>;
 }
 
 export interface FingerprintKeyProvider {

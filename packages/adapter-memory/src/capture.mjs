@@ -408,7 +408,9 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
         const { scope: { namespace }, client, eventId, sessionId } = copyCaptureSelection(selection, tx.owner, scope.namespace);
         const row = getState().claims.get(captureIdentity(client, eventId));
         if (!row?.messages || row.key.scope.namespace !== namespace || row.key.sessionId !== sessionId) return null;
-        return structuredClone({ key: row.key, messages: row.messages });
+        return structuredClone({ key: row.key, messages: row.messages,
+          ...(row.status === "abandoned" && !row.failure.retryable && row.failure.code === "capture_explicit_only" &&
+            { terminalCode: row.failure.code }) });
       });
     },
 

@@ -28,7 +28,7 @@ const identityWhere = "owner_id = ? AND client_key = ? AND event_key = ?";
 const clearLease = "token = NULL, expires_at_ms = NULL, dispatched = 0, source_positions = NULL, source_proofs = NULL";
 const claimWrite = { write: true, pauseLock: true };
 const selectClaim = `SELECT namespace_key, client_key, event_key, session_key, payload_digest,
-    status, token, CAST(expires_at_ms AS TEXT) AS expires, source_positions, source_proofs, messages, result
+    status, failure_code, token, CAST(expires_at_ms AS TEXT) AS expires, source_positions, source_proofs, messages, result
   FROM cairn_capture_claims LEFT JOIN cairn_capture_outbox USING (${identityColumns})`;
 
 /** @param {Identity} key */
@@ -367,7 +367,9 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
         const [, namespace] = scopeKey(selection);
         const row = readClaim(db, { scope: selection, client: input.client, eventId: input.eventId });
         if (typeof row?.messages !== "string" || row.namespace_key !== namespace || row.session_key !== session) return null;
-        return { key: storedKey(row, tx.owner), messages: decodeJson(row.messages) };
+        return { key: storedKey(row, tx.owner), messages: decodeJson(row.messages),
+          ...(row.status === "failed" && row.failure_code === "capture_explicit_only" &&
+            { terminalCode: row.failure_code }) };
       });
     },
 
