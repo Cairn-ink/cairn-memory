@@ -11,7 +11,7 @@ import { appliedTextAtVersion } from "../../core/src/raw-corrections/applied.mjs
 import { prepareMessageContent } from "../../core/src/service/capture.mjs";
 import { originalRaw, visibleRawCorrection, visibleRawCorrectionBatch } from "../../core/src/service/raw-correction-verdict.mjs";
 import { decodePayload, encodePayload } from "./cursor.mjs";
-import { purgeDeletedDocumentSources } from "./document-cards.mjs";
+import { cardSourcesForgotten, createCardEmbeddingEraser, purgeDeletedDocumentSources } from "./document-cards.mjs";
 import { addKeyedDigest, validateFact } from "./privacy.mjs";
 import { deleteRawCorrections, readMemoryCorrectionHistory } from "./raw-corrections.mjs";
 import { invalidateRationaleSources } from "./rationale.mjs";
@@ -470,12 +470,32 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     } catch {
       correctionUnavailable();
     }
+    const hadDenials = state.forgottenSources.size > 0;
     let changed = false;
     for (const source of sources) {
       if (denyForgottenSource(state, scope.namespace, source)) changed = true;
     }
     if (changed) {
-      await eraseDeniedVectors?.(tx, scope, run);
+      if (eraseDeniedVectors && !hadDenials && state.rawAnchors.size) {
+        // The group accounts for every denied address. Resolve just its sessions once.
+        // Older denials are opaque hashes, so retain the exhaustive check in that case.
+        /** @type {Map<string, AnchorSession[]>} */
+        const candidates = new Map();
+        for (const source of sources) {
+          const anchor = state.rawAnchors.get(source.client)?.get(sessionSlot(scope.namespace, source));
+          if (!anchor) continue;
+          const key = JSON.stringify([source.client, source.messageId]);
+          const entries = candidates.get(key) ?? [];
+          entries.push(anchor);
+          candidates.set(key, entries);
+        }
+        const erase = createCardEmbeddingEraser(async (_tx, state, target) => card =>
+          cardSourcesForgotten(state, target, card, (state, scope, source) =>
+            cardSourceForgotten(state, scope, source, candidates.get(JSON.stringify([source.client, source.messageId])) ?? [])));
+        await erase(tx, scope, run, false);
+      } else {
+        await eraseDeniedVectors?.(tx, scope, run);
+      }
       advanceInspectEpoch(state, scope.namespace);
       advanceRawInspectEpoch(state);
       advanceRevision(run);
@@ -870,8 +890,9 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     return true;
   }
 
-  /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source */
-  async function cardSourceForgotten(state, scope, source) {
+  /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source
+   * @param {readonly AnchorSession[]} [candidates] */
+  async function cardSourceForgotten(state, scope, source, candidates) {
     const { client, messageId } = source;
     if (hasForgottenSource(state.forgottenSources, scope.namespace, source)) return true;
     const roots = state.rawAnchors.get(client);
@@ -880,7 +901,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     if (!row) return false;
     const proofs = await captureProofs(scope, client, [{ id: messageId, content: row.content }]);
     if (!proofs) return true;
-    for (const root of roots.values()) {
+    for (const root of candidates ?? roots.values()) {
       if (state.forgottenSources.has(receiptAddressKey(root.namespace, { client, sessionId: root.sessionId, messageId })) &&
           matchesAnchor(root, proofs)) return true;
     }
