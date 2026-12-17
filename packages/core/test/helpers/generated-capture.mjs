@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { registerHooks } from "node:module";
+import { documentCardVisible } from "../../src/routing/index.mjs";
 import { capabilities, userFingerprintKey } from "../../src/index.mjs";
 
 export const clock = {
@@ -73,7 +74,24 @@ async function postgres(t, owners) {
   const hashSessionKey = (client, sessionId) => clock.sha256Hex(JSON.stringify([client, sessionId]));
   const options = { allowNonNullNamespace: true, nearDuplicate: false, lineageSecret: randomUUID(),
     fingerprintKeys: owner => ring.get(owner), now: clock.nowMs, hashSessionKey };
-  const documentCards = pg.createPostgresDocumentCardStore(options);
+  const documentCards = pg.createPostgresDocumentCardStore({ ...options, sessionKey: hashSessionKey });
+  const reads = pg.createPostgresMemoryReads(options);
+  // The memory fence handles memory and Raw refs. Compose the native card
+  // fence as in the adapter's document-card conformance fixture.
+  const fence = {
+    ...reads.fence,
+    async assertVisible(tx, selection, refs, intent) {
+      const visible = await reads.fence.assertVisible(tx, selection, refs.filter(ref => ref.type !== "card"), intent);
+      const cards = refs.filter(ref => ref.type === "card" && ref.namespace === null);
+      if (!cards.length || !selection.namespaces.includes(null)) return visible;
+      const scope = { owner: selection.owner, namespace: null };
+      const inputs = await documentCards.visibilityInputs(tx, scope, cards, { requireRaw: true });
+      for (const [i, input] of inputs.entries()) {
+        if (input && (await documentCardVisible(input)).visible) visible.push(cards[i]);
+      }
+      return visible;
+    },
+  };
   const { raw, sessionLineage } = pg.createPostgresRawPorts({ ...options, purgeCards: documentCards.purgeCards,
     fingerprintKeys: owner => ring.get(owner).map(key => ({ key, pipeline: "core" })) });
   const storage = {
@@ -81,7 +99,7 @@ async function postgres(t, owners) {
     capabilities: capabilities({ fingerprintKey: true, rawArchive: true, sessionLineage: true, documentCards: true,
       quantityLedger: true, hostWriteHooks: true, embeddingRequiredOnInsert: true }),
     raw: { ...raw, ...pg.createPostgresRawReads(options) },
-    ...pg.createPostgresMemoryReads(options), ...pg.createPostgresMemoryCandidates(options),
+    ...reads, fence, ...pg.createPostgresMemoryCandidates(options),
     memories: pg.createPostgresMemoryStore(options), pause: pg.createPostgresPauseStore(),
     capture: pg.createPostgresCapturePorts(options), suppressions: pg.createPostgresSuppressionStore(options),
     quantityLedger: pg.createPostgresQuantityLedgerStore(options),

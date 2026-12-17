@@ -618,23 +618,25 @@ function withoutMaskInteriors(interior, keyId, shingles) {
 
 /** @param {readonly TextFact[]} facts @param {Map<string, Set<string>>} interior */
 function maskedPassageComparison(facts, interior) {
-  // A missing interior set would silently count marker grams in the denominator.
-  if (facts.some(({ mode, text }) => mode === "full" && text.shingles?.length &&
-      (!text.keyId || !interior.has(text.keyId)))) {
-    return { masked: () => /** @type {const} */ ("ineligible"), exactOnly: false };
-  }
+  // Preserve definite hits (including keyless digests). Without a required
+  // marker set, counting all reference grams cannot prove a miss.
+  const incomplete = facts.some(({ mode, text }) => mode === "full" && text.shingles?.length &&
+    (!text.keyId || !interior.has(text.keyId)));
   const comparable = facts.map(fact => {
     const { exactAnchors: _exactAnchors, ...text } = fact.text;
     return { ...fact, text: { ...text, shingles: withoutMaskInteriors(interior, text.keyId, text.shingles) } };
   });
   const compare = preparePassageWithholding(comparable);
-  const masked = (/** @type {readonly PassageFingerprint[]} */ passages) => compare(passages.map(passage => ({
-    ...passage,
-    shingles: withoutMaskInteriors(interior, passage.keyId, passage.shingles) ?? null,
-    retainedShingles: passage.retainedShingles?.map(({ keyId, shingles }) => ({
-      keyId, shingles: withoutMaskInteriors(interior, keyId, [...shingles]) ?? [],
-    })),
-  })));
+  const masked = (/** @type {readonly PassageFingerprint[]} */ passages) => {
+    const match = compare(passages.map(passage => ({
+      ...passage,
+      shingles: withoutMaskInteriors(interior, passage.keyId, passage.shingles) ?? null,
+      retainedShingles: passage.retainedShingles?.map(({ keyId, shingles }) => ({
+        keyId, shingles: withoutMaskInteriors(interior, keyId, [...shingles]) ?? [],
+      })),
+    })));
+    return incomplete && match === false ? /** @type {const} */ ("ineligible") : match;
+  };
   return { masked, exactOnly: comparable.every(fact => fact.mode === "exact") };
 }
 
