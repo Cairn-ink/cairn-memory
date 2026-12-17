@@ -80,7 +80,7 @@ def test_pause_decoded_body_cap(install, cloud, size, allowed):
     encoded = json.dumps(state()).encode()
     cloud.pause_value = encoded + b" " * (size - len(encoded))
     if allowed:
-        assert "Synthetic note" in provider.prefetch("Synthetic query")
+        assert "Synthetic note" in provider.prefetch("Synthetic query", session_id="conversation")
     else:
         withheld(provider, "pause_unavailable")
         assert not cloud.requests_for(RECALL)
@@ -97,18 +97,19 @@ def test_compressed_pause_body_cap(install, cloud):
 def test_valid_schema_generation_boundaries(install, cloud, generation):
     _, provider, _, _ = install()
     cloud.pause_value = state(generation=generation)
-    assert "Synthetic note" in provider.prefetch("Synthetic query")
+    assert "Synthetic note" in provider.prefetch("Synthetic query", session_id="conversation")
     assert len(cloud.requests_for(PAUSE)) == 2
     assert len(cloud.requests_for(RECALL)) == 1
 
 
-def test_observation_history_is_per_provider(install, cloud):
-    _, first, _, _ = install("first")
+def test_observation_history_is_per_provider(install, cloud, monkeypatch):
+    home, first, _, _ = install("first")
     cloud.pause_value = state(generation=5)
-    assert first.prefetch("Synthetic first profile")
+    assert first.prefetch("Synthetic first profile", session_id="conversation")
     _, second, _, _ = install("second")
     cloud.pause_value = state(generation=0)
-    assert second.prefetch("Synthetic second profile")
+    assert second.prefetch("Synthetic second profile", session_id="conversation")
+    monkeypatch.setenv("HERMES_HOME", str(home))
     withheld(first, "pause_unavailable")
     assert first._hosted._pause_previous == state(generation=5)
     assert second._hosted._pause_previous == state(generation=0)
@@ -238,11 +239,11 @@ def test_explicit_tools_bypass_automatic_pause(install, cloud, available):
     _, provider, _, _ = install()
     cloud.pause_value = state(True, 1) if available else state(enforced=False)
     withheld(provider, "paused" if available else "pause_unavailable")
-    saved = json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic explicit note"}))
+    saved = json.loads(provider.handle_tool_call("cairn_remember_memory", {"content": "Synthetic explicit note"}, caller_gsk="agent:test:local:dm:1"))
     assert saved["ok"]
-    recalled = json.loads(provider.handle_tool_call("cairn_recall_memory", {"query": "Synthetic explicit query"}))
+    recalled = json.loads(provider.handle_tool_call("cairn_recall_memory", {"query": "Synthetic explicit query"}, caller_gsk="agent:test:local:dm:1"))
     assert recalled["ok"]
-    forgotten = json.loads(provider.handle_tool_call("cairn_forget_memory", {"memory_id": saved["value"]["id"]}))
+    forgotten = json.loads(provider.handle_tool_call("cairn_forget_memory", {"memory_id": saved["value"]["id"]}, caller_gsk="agent:test:local:dm:1"))
     assert forgotten["ok"] and forgotten["value"]["forgotten"]
     assert len(cloud.requests_for(PAUSE)) == 1
     assert len(cloud.requests_for(RECALL)) == 1

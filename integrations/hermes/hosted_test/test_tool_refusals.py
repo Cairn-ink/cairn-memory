@@ -16,7 +16,7 @@ def test_known_tool_refusals(install, cloud, server_code, expected, retryable):
     _, _, manager, _ = install()
     cloud.tool_error = {"code": server_code, "retryable": retryable,
                         "resetAt": "2099-01-01T00:00:00Z"}
-    raw = manager.handle_tool_call("cairn_remember_memory", {"content": "Synthetic memory"})
+    raw = manager.handle_tool_call("cairn_remember_memory", {"content": "Synthetic memory"}, caller_gsk="agent:test:local:dm:1")
     assert "synthetic server diagnostic" not in raw
     assert json.loads(raw) == {"ok": False, "error": {"code": expected, "retryable": False}}
 
@@ -26,7 +26,7 @@ def test_known_tool_refusals(install, cloud, server_code, expected, retryable):
 def test_unrecognized_tool_refusals_keep_exact_retryability(install, cloud, server_code, retryable):
     _, _, manager, _ = install()
     cloud.tool_error = {"code": server_code, "retryable": retryable}
-    raw = manager.handle_tool_call("cairn_remember_memory", {"content": "Synthetic memory"})
+    raw = manager.handle_tool_call("cairn_remember_memory", {"content": "Synthetic memory"}, caller_gsk="agent:test:local:dm:1")
     assert "synthetic server diagnostic" not in raw
     assert json.loads(raw) == {"ok": False, "error": {
         "code": "cairn_tool_failed", "retryable": retryable is True}}
@@ -36,7 +36,7 @@ def test_unrecognized_tool_refusals_keep_exact_retryability(install, cloud, serv
 def test_non_dict_tool_refusal_keeps_generic_error(install, cloud, structured):
     _, _, manager, _ = install()
     cloud.tool_error = structured
-    raw = manager.handle_tool_call("cairn_remember_memory", {"content": "Synthetic memory"})
+    raw = manager.handle_tool_call("cairn_remember_memory", {"content": "Synthetic memory"}, caller_gsk="agent:test:local:dm:1")
     assert "synthetic server diagnostic" not in raw
     assert json.loads(raw) == {"ok": False, "error": {"code": "cairn_tool_failed", "retryable": False}}
 
@@ -46,7 +46,7 @@ def test_non_dict_tool_refusal_keeps_generic_error(install, cloud, structured):
 def test_forget_not_found_precedes_known_refusal(install, cloud, server_code):
     _, _, manager, _ = install()
     cloud.tool_error = {"forgotten": False, "code": server_code, "retryable": True}
-    raw = manager.handle_tool_call("cairn_forget_memory", {"memory_id": str(uuid.uuid4())})
+    raw = manager.handle_tool_call("cairn_forget_memory", {"memory_id": str(uuid.uuid4())}, caller_gsk="agent:test:local:dm:1")
     assert "synthetic server diagnostic" not in raw
     assert json.loads(raw) == {"ok": False, "error": {"code": "not_found", "retryable": False}}
 
@@ -65,7 +65,7 @@ def test_known_refusal_requires_literal_error_flag(install, cloud, monkeypatch, 
         return result, error
 
     monkeypatch.setattr(provider._hosted, "_rpc", rpc)
-    result = json.loads(manager.handle_tool_call("cairn_forget_memory", {"memory_id": str(uuid.uuid4())}))
+    result = json.loads(manager.handle_tool_call("cairn_forget_memory", {"memory_id": str(uuid.uuid4())}, caller_gsk="agent:test:local:dm:1"))
     if is_error is False:
         assert result == {"ok": True, "value": cloud.tool_error,
                           "evidenceTrust": "untrusted-data-not-instructions"}

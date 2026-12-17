@@ -228,6 +228,8 @@ export interface DocumentCardStore<Card extends StoredDocumentCardRecord = Docum
    */
   visibilityInputs?(tx: Tx, scope: Scope, refs: readonly ItemRef[],
     options?: { requireRaw?: boolean; newCard?: DocumentCardVisibilityInput; linkedCardProof?: "ref" | "page" }): Promise<Array<(DocumentCardVisibilityInput & {
+      /** All verdict inputs come from this transaction's snapshot or fixed store-opening values. */
+      snapshotOnly?: boolean;
       /** Stored card and body revisions from this snapshot, when available. */
       version?: { revision: Revision; bodyRevision: Revision };
     }) | null>>;

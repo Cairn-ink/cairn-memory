@@ -160,13 +160,13 @@ async function beforeLedgerDeadline(now, deadline, signal, waitForStore, attempt
 /** @param {{ storage: KeylessStorage | ReadContractStorage, clock: ClockAndHash,
  * find: CandidateMethods["findForAssembly"], startEmbedding?: CandidateMethods["startAssemblyEmbedding"],
  * fetch: ReturnType<typeof import("./context-read-assembly-evidence.mjs").fetchForAssembly>,
- * includeCompactItemRank?: boolean,
+ * includeCompactItemRank?: boolean, compactOrder?: PackOptions["compactOrder"],
  * sessionLinkedCards?: boolean,
  * calendarReading?: boolean,
  * counter?: KeylessMemoryServiceDeps["contextReadCounter"], format?: KeylessMemoryServiceDeps["contextReadFormat"] }} deps
  * @returns {NonNullable<MemoryService["readContext"]>} */
 export function readContextMethod({ storage, clock, find, startEmbedding, fetch, counter, format, calendarReading = false,
-  includeCompactItemRank = false, sessionLinkedCards = false }) {
+  includeCompactItemRank = false, compactOrder = "date", sessionLinkedCards = false }) {
   const repeatable = counter?.repeatable === true;
   const compactBlockParts = counter?.compactBlockParts?.bind(counter);
   const compactMaxItems = compactBlockParts ? COMPACT_MEMORY_MAX_ITEMS : COMPACT_MEMORY_LEGACY_MAX_ITEMS;
@@ -262,7 +262,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
     /** @type {PackOptions} */
     const packing = { budget, policy,
       representation: representation === COMPACT_CONTEXT_REPRESENTATION ? COMPACT_MEMORY_REPRESENTATION : representation,
-      includeCompactItemRank, now, deadline, reserveOmissions: includeCardFetchRefs,
+      includeCompactItemRank, compactOrder, includeLinkedCards, now, deadline, reserveOmissions: includeCardFetchRefs,
       format, count: text => counter.count(text), repeatable,
       compactBlockParts: compact ? compactBlockParts : undefined,
       fitsBytes(assembly, text, details, selected) {
@@ -420,6 +420,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
         packed = packEvidence();
         snapshot = await deliver(packed, signal);
       }
+      if (includeLinkedCards && compactOrder === "rank") packed = (linkedMeter ?? meter(packing)).rankCompact(packed);
       // A quoted snapshot replaces the four bytes of the null placeholder.
       return { packed, snapshot: typeof snapshot === "string" &&
         (!compact || snapshot.length - 2 <= compactSnapshotRoom) ? snapshot : null };

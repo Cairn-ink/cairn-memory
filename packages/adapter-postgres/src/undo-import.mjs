@@ -5,6 +5,7 @@ import { personalOwner } from "./document-card-rows.mjs";
 import { deleteImportCards } from "./document-cards.mjs";
 import { advanceIndex } from "./memory-rows.mjs";
 import { FENCES, LINEAGE_SESSION_FACTS } from "./raw-lineage-query.mjs";
+import { deleteRawCorrections } from "./raw-corrections.mjs";
 import { scrubLedger } from "./raw-purge.mjs";
 
 /** @import { ImportStore, Scope } from "../../core/src/ports/index.d.ts" */
@@ -148,7 +149,8 @@ export function createPostgresImportStore() {
               next: null, deletedMemoryIds: [],
             };
           }
-          const { rows: raw } = await query(`DELETE FROM raw_messages WHERE ${sessionsMatch} RETURNING 1`, [owner, client, ids]);
+          const { rows: raw } = await query(`DELETE FROM raw_messages WHERE ${sessionsMatch} RETURNING id`, [owner, client, ids]);
+          await deleteRawCorrections(query, owner, raw.map(row => row.id));
           await query(`DELETE FROM core_quantity_ledger WHERE user_id = $1 AND core_namespace IS NULL
             AND source_client = $2 AND source_session_id = ANY($3::text[])`, [owner, client, ids]);
           const keptSessions = await keptImportSessions(query, owner, client, ids);

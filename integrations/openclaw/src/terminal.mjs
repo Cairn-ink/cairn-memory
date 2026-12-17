@@ -1,3 +1,5 @@
+import { StringDecoder } from "node:string_decoder";
+
 // Read directly in raw mode so the terminal never echoes the credential.
 export function createTerminal(input = process.stdin, output = process.stdout) {
   if (!input.isTTY || !output.isTTY || typeof input.setRawMode !== "function") {
@@ -5,7 +7,9 @@ export function createTerminal(input = process.stdin, output = process.stdout) {
   }
   const print = (text) => output.write(text + "\n");
   const ask = (prompt, hidden = false) => new Promise((resolve, reject) => {
-    let text = "";
+    const decoder = new StringDecoder("utf8");
+    const characters = [];
+    const shouldEcho = (character) => !hidden && !/\p{Cc}/u.test(character);
     const wasRaw = Boolean(input.isRaw);
     const cleanup = () => {
       input.removeListener("data", data); input.removeListener("end", ended); input.removeListener("error", ended);
@@ -13,14 +17,16 @@ export function createTerminal(input = process.stdin, output = process.stdout) {
     };
     const ended = () => { cleanup(); reject(new Error("cairn_input_unavailable")); };
     const data = (chunk) => {
-      for (const c of chunk.toString("utf8")) {
+      for (const c of decoder.write(chunk)) {
         if (c === "\x03" || c === "\x04" || c === "\x1b") { ended(); return; }
-        if (c === "\r" || c === "\n") { cleanup(); resolve(text); return; }
+        if (c === "\r" || c === "\n") { cleanup(); resolve(characters.join("")); return; }
         if (c === "\x7f" || c === "\b") {
-          if (text) { text = text.slice(0, -1); if (!hidden) output.write("\b \b"); }
-        } else if (c >= " " && c <= "~") {
-          if (text.length >= 16384) { ended(); return; }
-          text += c; if (!hidden) output.write(c);
+          const removed = characters.pop();
+          if (removed !== undefined && shouldEcho(removed)) output.write("\b \b");
+        } else {
+          if (characters.length >= 16384) { ended(); return; }
+          characters.push(c);
+          if (shouldEcho(c)) output.write(c);
         }
       }
     };

@@ -16,7 +16,7 @@ import { addKeyedDigest, createFactStore, digestDomain, liveKeyedDomains } from 
 /** @typedef {import("@cairn-ink/core/ports").Receipt} Receipt */
 /** @import { StoredReceipt } from "./receipt-read-safety.mjs" */
 /** @typedef {{row: Row, receipts: StoredReceipt[], inspectReceiptPositions?: Map<Receipt, number>,
- * receiptKeys?: Map<Receipt, string>,
+ * receiptKeys?: Map<Receipt, string>, saveSources?: Set<string>,
  * textVersions: {revision: number, factEpoch: bigint}[],
  * proceduralTag?: import("@cairn-ink/core/ports").ProceduralTag,
  * inspectEvidence?: import("./inspect.mjs").StoredInspectEvidence}} Entry */

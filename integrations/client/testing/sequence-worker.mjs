@@ -173,6 +173,7 @@ for (let index = 0; index < sequences.length; index++) {
     }
     delete process.env.CAIRN_MEMORY_STATE_DIR;
     process.env.CLAUDE_PLUGIN_OPTION_API_TOKEN = "synthetic";
+    process.env.CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY = "true";
     process.env.CLAUDE_PLUGIN_OPTION_API_ENDPOINT = "http://127.0.0.1:1";
     process.env.CLAUDE_PLUGIN_OPTION_TELEMETRY = "false";
     const transcript = join(home, "transcript.jsonl");

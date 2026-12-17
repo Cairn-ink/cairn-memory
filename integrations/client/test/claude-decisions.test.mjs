@@ -427,7 +427,7 @@ for (const row of table.rows) {
       NODE_OPTIONS: process.env.NODE_OPTIONS,
       CAIRN_TEST_REAL_HOME: process.env.CAIRN_TEST_REAL_HOME,
       CLAUDE_PLUGIN_DATA: switchedAlias ?? (f.profile === "default" ? undefined : pluginData),
-      CLAUDE_PLUGIN_OPTION_API_TOKEN: "synthetic",
+      CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: "true", CLAUDE_PLUGIN_OPTION_API_TOKEN: "synthetic",
       CLAUDE_PLUGIN_OPTION_TELEMETRY: "false",
       CLAUDE_PLUGIN_OPTION_API_ENDPOINT: `http://127.0.0.1:${server.address().port}`,
     };

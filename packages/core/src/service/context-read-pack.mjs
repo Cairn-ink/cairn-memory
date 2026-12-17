@@ -16,8 +16,10 @@ import { canReplaceCitedMemory, cardHits, citesMemory, compareDates, FRAMING, pr
 /** @typedef {{ maxTokens: number, maxItems: number }} Budget */
 /** @typedef {ContextAssemblyValue<ContextAssemblyItem | ContextCompactAssemblyItem>} AssemblyValue */
 /** @typedef {{ value: AssemblyValue, details: PackDiagnostics["items"], selected: PreparedItem[], amendmentSourceCount?: number }} Projection */
+/** @typedef {Projection & { used: number, diagnostics: PackDiagnostics }} Packed */
 /** @typedef {{ budget: Budget, policy: ContextAssemblyPolicy, representation: Exclude<ContextAssemblyDiagnostics["representation"], "context-compact-v2">,
  * now: () => number, deadline: number, ledger?: ContextLedgerDigest, includeCompactItemRank?: boolean,
+ * compactOrder?: "date" | "rank", includeLinkedCards?: boolean,
  * format: ContextReadBlockFormatter, count: (text: string) => number,
  * compactBlockParts?: (text: string) => Iterable<string>, reserveOmissions?: boolean, repeatable?: boolean,
  * fitsBytes: (value: AssemblyValue, text: string, details: PackDiagnostics, selected: PreparedItem[], used: number) => boolean }} PackOptions */
@@ -28,8 +30,9 @@ const LEDGER_OTHER_SHARE = 0.30;
 const LEDGER_ANSWER_CEILING = 0.60;
 const ledgerDropOrder = { subtotal: 0, category: 1, group: 2, measure: 2, goal: 3 };
 const LINKED_CARD_TOKENS = 3000;
+const encoder = new TextEncoder();
 
-/** @param {Projection & { used: number, diagnostics: PackDiagnostics }} packed
+/** @param {Packed} packed
  * @param {readonly LinkedCardPick[]} picks @param {ContextReadSet} readSet @param {string} query
  * @param {PackOptions} options @param {ReturnType<typeof meter>} metering @param {() => void} active
  * @param {(accepted: number) => boolean} [itemsOmitted] */
@@ -248,7 +251,31 @@ export function meter({ budget, now, deadline, format, count, compactBlockParts,
     }
     return { used, fits: used <= budget.maxTokens && bytes };
   }
-  return { stops, expired, tokens, block, trace, check, countBlock, reuseCount, limitedTokens };
+  /** @param {Packed} packed */
+  function rankCompact(packed) {
+    // Linked cards inherit their memory's rank. Stable sorting the date-ordered
+    // slots keeps ties and attachments intact, even without public item ranks.
+    const ranks = new Map(packed.selected.map(item => [item.evidence.item.ref, item.rank]));
+    const order = packed.details.map(({ ref }, i) => ({ i, rank: ranks.get(ref) ?? Infinity }))
+      .sort((a, b) => a.rank - b.rank);
+    if (order.every((slot, i) => slot.i === i)) return packed;
+    const details = order.map(({ i }) => packed.details[i]);
+    const value = { ...packed.value, items: order.map(({ i }) => packed.value.items[i]) };
+    // Moving the last item can change token boundaries at the JSON suffix.
+    // Keep the fitted order if the measured totals would change. Cards have
+    // a separate allowance, so also check the memory block on its own.
+    const fitted = block(packed.value, packed.details);
+    const text = block(value, details);
+    if (encoder.encode(text).length !== encoder.encode(fitted).length) return packed;
+    const memories = details.filter(detail => !("linkedFrom" in detail));
+    if (memories.length < details.length) {
+      const items = value.items.filter((_, i) => !("linkedFrom" in details[i]));
+      if (countBlock(block({ ...value, items }, memories)) !== packed.used ||
+          countBlock(text) !== countBlock(fitted)) return packed;
+    } else if (countBlock(text) !== packed.used) return packed;
+    return { ...packed, value, details, diagnostics: { ...packed.diagnostics, items: details } };
+  }
+  return { stops, expired, tokens, block, trace, check, countBlock, reuseCount, limitedTokens, rankCompact };
 }
 
 /**
@@ -475,5 +502,8 @@ export function packContext(items, options, metering) {
   }
   const final = check(accepted, diagnostics, { required: true });
   if (!final?.fits) throw new CoreError("context_item_too_large");
-  return { ...accepted, used: final.used, diagnostics: diagnostics(accepted) };
+  const packed = { ...accepted, used: final.used, diagnostics: diagnostics(accepted) };
+  // Linked reads still need the date projection for parent lookup and card fitting.
+  return representation === COMPACT_MEMORY_REPRESENTATION && options.compactOrder === "rank" && !options.includeLinkedCards
+    ? metering.rankCompact(packed) : packed;
 }

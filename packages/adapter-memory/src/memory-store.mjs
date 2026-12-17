@@ -1,4 +1,6 @@
-import { allDigests, coreDigest, CoreError, NEAR_DUPLICATE_DISTANCE, compareUtf8, receiptExcerpt } from "@cairn-ink/core";
+import { allDigests, coreDigest, CoreError, NEAR_DUPLICATE_DISTANCE, compareUtf8, placeholderReceipt, receiptExcerpt } from "@cairn-ink/core";
+import { explicitSaveAlias } from "@cairn-ink/core/routing";
+import { purgeDeletedDocumentSources, purgeMemoryCards } from "./document-cards.mjs";
 import { exactReceiptTurn } from "./context-raw-read.mjs";
 import { cosineDistance } from "./cosine.mjs";
 import { decodeCursor, encodeCursor, newestFirst } from "./cursor.mjs";
@@ -7,8 +9,9 @@ import { eraseRelations } from "./memory-relations.mjs";
 import { invalidateRationale } from "./rationale.mjs";
 import { addKeyedDigest, recordTextReplacement } from "./privacy.mjs";
 import { rawId } from "./raw.mjs";
-import { receiptAddressKey, receiptExcerptDenial, receiptIdentityKey, withdrawnReceiptAddressKey } from "./receipt-read-safety.mjs";
-import { advanceInspectEpoch, advanceRawInspectEpoch, copyPublicRow, dropMemoryPlacement } from "./unit-of-work.mjs";
+import { deleteRawCorrections } from "./raw-corrections.mjs";
+import { receiptAddressKey, receiptExcerptDenial, receiptIdentityKey, withdrawReceiptAddress } from "./receipt-read-safety.mjs";
+import { advanceInspectEpoch, advanceRawInspectEpoch, copyPublicRow, dropMemoryPlacement, recordCardWrite } from "./unit-of-work.mjs";
 import {
   attachReceipts, copyContent, copyDuplicateBatch, copyMerge, copyReceipts, validateLimit, validateMemoryId,
   validateSource, validateTime, writeNamespace, writeTime,
@@ -132,6 +135,20 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
     return retained?.map(receipt => receipt.id ??= crypto.randomUUID());
   }
 
+  // Core derives a host receipt's excerpt from the submitted text. A duplicate
+  // can keep different row text, and a later edit can retain the old receipts.
+  // Track addresses on attachment, including replays of an existing citation.
+  /** @param {Entry} entry @param {StoredReceipt[]} incoming @param {boolean} [duplicate] */
+  function rememberSaveSources(entry, incoming, duplicate = false) {
+    const excerpt = incoming.length && !duplicate ? receiptExcerpt(entry.row.text) : undefined;
+    for (const receipt of incoming) {
+      if (placeholderReceipt(receipt) || (receipt.role === "user" && receipt.excerpt !== undefined &&
+          (duplicate || receipt.excerpt === excerpt))) {
+        (entry.saveSources ??= new Set()).add(rawId(entry.row.scope, receipt, receipt.messageId));
+      }
+    }
+  }
+
   /**
    * @template {InsertRow} T
    * @param {typeof port.writeFromFinish} write
@@ -173,6 +190,7 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
               textVersions: [{ revision: created.revision, factEpoch: state.epoch ?? 0n }],
             };
             const receiptIds = await appendReceipts(state, entry, incoming, nowMs, proceduralTags && !fromFinish);
+            if (!fromFinish) rememberSaveSources(entry, incoming);
             entries.set(id, entry);
             advanceInspectEpoch(state, namespace);
             markDirty();
@@ -197,6 +215,7 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
             if (!entry) throw new CoreError("memory_not_found");
             const previousCount = entry.receipts.length;
             const receiptIds = await appendReceipts(state, entry, incoming, nowMs, proceduralTags && !fromFinish, !fromFinish);
+            if (!fromFinish) rememberSaveSources(entry, incoming, true);
             const { row } = entry;
             let changed = capabilities.receiptAttachAdvancesRevision === true && entry.receipts.length > previousCount;
             const proceduralKindChange = !fromFinish && proceduralTags && copy.kind !== row.kind &&
@@ -336,7 +355,9 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
             entry.receipts = [];
             entry.inspectReceiptPositions?.clear();
             entry.receiptKeys?.clear();
+            entry.saveSources?.clear();
             await appendReceipts(state, entry, incoming, nowMs);
+            rememberSaveSources(entry, incoming);
           }
           delete entry.inspectEvidence;
           invalidateRationale(state, namespace, id);
@@ -366,23 +387,42 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
       return port.write(tx, scope, true, () => {
         validateMemoryId(id);
         const namespace = writeNamespace(scope);
-        return async (getState) => {
+        return async (getState, _markDirty, run) => {
           const state = getState();
           eraseRelations(state, namespace, id);
           const entries = state.rows.get(namespace);
           const entry = entries?.get(id);
           if (!entries || !entry) return false;
-          // A receipt withdrawn by a forgotten Memory differs from a deleted Raw row.
+          const target = { owner: tx.owner, namespace };
+          // Service forget writes a suppression for this memory before erase.
+          // A bare erase does not withdraw conversation turns cited as evidence.
+          const forgetting = [...state.facts.values()].some(({ fact }) =>
+            fact.origin === "forget" && fact.owner === target.owner && (fact.namespace ?? null) === namespace &&
+            ((fact.kind === "identity" && fact.memoryId === id) ||
+             (fact.kind === "text" && fact.sourceMemory?.id === id && fact.sourceMemory.createdAtMs === entry.row.createdAtMs)));
+          const ids = new Set();
+          const captured = new Set();
           for (const receipt of entry.receipts) {
-            state.receiptDenials.add(receiptAddressKey(namespace, receipt));
-            state.receiptDenials.add(withdrawnReceiptAddressKey(namespace, receipt));
-          }
-          if (capabilities.inspect || capabilities.contextRead) {
-            // Retain only opaque suppression coordinates before erasing the source links.
-            for (const receipt of entry.receipts) {
-              const key = entry.receiptKeys?.get(receipt);
-              if (key) state.receiptDenials.add(JSON.stringify([namespace, key]));
+            const key = rawId(target, receipt, receipt.messageId);
+            // Keep shared receipt evidence withheld even when its Raw turn survives.
+            const identity = entry.receiptKeys?.get(receipt) ?? receiptIdentityKey(receipt);
+            state.receiptDenials.add(JSON.stringify([namespace, identity]));
+            if (forgetting || explicitSaveAlias(receipt) || entry.saveSources?.has(key)) {
+              withdrawReceiptAddress(state, namespace, receipt);
+              ids.add(key);
+            } else {
+              withdrawReceiptAddress(state, namespace, receipt, true);
+              const row = state.rawRows.get(key);
+              if (row && exactReceiptTurn(state, target, id, receipt, row)) captured.add(key);
             }
+          }
+          deleteRawCorrections(state.rawCorrections, [...ids]);
+          const linked = purgeMemoryCards(state, namespace, id, source =>
+            captured.has(rawId(target, source, source.messageId)));
+          const deleted = ids.size && purgeDeletedDocumentSources(state, namespace, source =>
+            ids.has(rawId(target, source, source.messageId))).hidden;
+          if (linked.hidden || deleted) recordCardWrite(run, namespace);
+          if (capabilities.inspect || capabilities.contextRead) {
             if (entry.receipts.length && state.rawAnchors.size) advanceRawInspectEpoch(state);
             // An explicit save may have retained the full source text without a
             // receipt. Carry a digest of its normalized cutoff through erase.

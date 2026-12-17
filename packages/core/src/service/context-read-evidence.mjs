@@ -24,8 +24,9 @@ export function withOmissions(value, omitted) {
 export const hasContextCardLoader = store => typeof store?.visibilityInputs === "function";
 
 /** @param {CardStore | undefined} store @param {Tx} tx @param {ContextReadRef} ref
- * @param {ContextCardEvidence} [item] @param {StoredDocumentCardRecord} [linked] @param {() => void} [active] @param {"ref" | "page"} [proof] */
-export async function contextCardVerdict(store, tx, ref, item, linked, active, proof) {
+ * @param {ContextCardEvidence} [item] @param {StoredDocumentCardRecord} [linked] @param {() => void} [active] @param {"ref" | "page"} [proof]
+ * @param {(snapshotOnly: boolean) => void} [report] */
+export async function contextCardVerdict(store, tx, ref, item, linked, active, proof, report) {
   if (ref.type !== "card" || typeof store?.visibilityInputs !== "function") return null;
   const refs = [itemRef(ref)];
   const strict = proof && await store.visibilityInputs(tx, ref.scope, refs, { linkedCardProof: proof });
@@ -41,10 +42,22 @@ export async function contextCardVerdict(store, tx, ref, item, linked, active, p
         (title !== undefined && (title ?? "") !== item.title) ||
         (body !== undefined && body !== item.body))) return null;
     const card = item ? { ...input.card, title: item.title, body: item.body } : input.card;
-    const verdict = await documentCardVisible({ ...input, requestedScope: ref.scope, card });
+    const evidence = { ...input, requestedScope: ref.scope, card };
+    let snapshotOnly = report && input.snapshotOnly === true &&
+      evidence.fingerprintKey == null && evidence.legacyFingerprint === undefined;
+    const load = evidence.maskedTextKeys;
+    if (snapshotOnly && load) {
+      evidence.maskedTextKeys = async () => {
+        const keys = await load();
+        if (keys.fingerprintKey !== null || keys.digesters !== undefined) snapshotOnly = false;
+        return keys;
+      };
+    }
+    const verdict = await documentCardVisible(evidence);
     active?.();
     if (!verdict.visible || (linked && (documentCardStaleness({ card: linked, memoryStates: input.memoryStates }) ||
         (input.version && (input.version.revision !== ref.revision || input.version.bodyRevision !== ref.bodyRevision))))) return null;
+    report?.(snapshotOnly === true);
     return verdict;
   } catch {
     return null;
