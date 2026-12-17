@@ -1,5 +1,6 @@
 // @ts-ignore Node supplies this module at runtime.
 import { createHash } from "node:crypto";
+import { explicitSaveAlias } from "@cairn-ink/core/routing";
 import { allDigests, coreDigest } from "@cairn-ink/core";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { hasMaskEvidence } from "../../core/src/privacy/mask-evidence.mjs";
@@ -32,20 +33,58 @@ function forgottenLogicalAddressKey(namespace, { sessionId, messageId }) {
 export function hasForgottenSource(denials, namespace, source) {
   if (!denials.size) return false;
   if (denials.has(receiptAddressKey(namespace, source))) return true;
-  if (!source.sessionId.startsWith("mcp-save:")) return false;
-  return denials.has(source.client === "mcp" ? forgottenLogicalAddressKey(namespace, source) :
-    receiptAddressKey(namespace, { ...source, client: "mcp" }));
+  return hasExplicitSaveAlias(denials, namespace, source);
 }
 
-/** @param {Scope["namespace"]} namespace @param {Parameters<typeof receiptAddressKey>[1]} receipt */
-export function withdrawnReceiptAddressKey(namespace, receipt) {
-  return "forgotten-memory:" + receiptAddressKey(namespace, receipt);
+/** @param {ReadonlySet<string>} denials @param {Scope["namespace"]} namespace
+ * @param {Parameters<typeof receiptAddressKey>[1]} source @param {string} [prefix] */
+function hasExplicitSaveAlias(denials, namespace, source, prefix = "") {
+  const client = explicitSaveAlias(source);
+  if (!client) return false;
+  const alias = client === "non-mcp" ? forgottenLogicalAddressKey(namespace, source) :
+    receiptAddressKey(namespace, { ...source, client });
+  return denials.has(prefix + alias);
+}
+
+const RECEIPT_ONLY = "erased-receipt:";
+const WITHDRAWN = "forgotten-memory:";
+
+/** @param {State} state @param {Scope["namespace"]} namespace
+ * @param {Parameters<typeof receiptAddressKey>[1]} receipt @param {boolean} [receiptOnly] */
+export function withdrawReceiptAddress(state, namespace, receipt, receiptOnly = false) {
+  const key = receiptAddressKey(namespace, receipt);
+  if (receiptOnly) {
+    state.receiptDenials.add(RECEIPT_ONLY + key);
+    return;
+  }
+  state.receiptDenials.add(key);
+  state.receiptDenials.add(WITHDRAWN + key);
+  if (explicitSaveAlias(receipt) === "mcp") {
+    state.receiptDenials.add(WITHDRAWN + forgottenLogicalAddressKey(namespace, receipt));
+  }
+}
+
+// A Raw deletion alone invalidates old excerpts, but does not withdraw a new
+// archive at the same address. Memory withdrawals and forgets veto every read.
+/** @param {State} state @param {Scope["namespace"]} namespace
+ * @param {Parameters<typeof receiptAddressKey>[1]} source @param {boolean} [requireOriginal]
+ * @param {{ receipt?: boolean }} [options] */
+export function sourceDenied(state, namespace, source, requireOriginal = false, { receipt = false } = {}) {
+  if (hasForgottenSource(state.forgottenSources, namespace, source)) return true;
+  const denials = state.receiptDenials;
+  if (!denials.size) return false;
+  const key = receiptAddressKey(namespace, source);
+  // Erasure invalidates receipt evidence and linked proofs even when the turn survives.
+  return (receipt && denials.has(RECEIPT_ONLY + key)) ||
+    denials.has((requireOriginal ? "" : WITHDRAWN) + key) ||
+    hasExplicitSaveAlias(denials, namespace, source, WITHDRAWN);
 }
 
 /** @param {State} state @param {Scope["namespace"]} namespace
- * @param {Parameters<typeof receiptAddressKey>[1]} receipt */
-export function receiptAddressWithdrawn(state, namespace, receipt) {
-  return state.receiptDenials.size > 0 && state.receiptDenials.has(withdrawnReceiptAddressKey(namespace, receipt));
+ * @param {import("@cairn-ink/core/ports").StoredDocumentCardRecord | import("./document-cards.mjs").CardWrite} card */
+export function cardSourceDenied(state, namespace, card) {
+  return (card.sourceMessage && sourceDenied(state, namespace, card.sourceMessage)) ||
+    card.sentences?.some(({ source }) => sourceDenied(state, namespace, source));
 }
 
 /** @param {State} state @param {Scope["namespace"]} namespace
@@ -54,7 +93,7 @@ export function denyForgottenSource(state, namespace, source) {
   const key = receiptAddressKey(namespace, source);
   if (state.forgottenSources.has(key)) return false;
   state.forgottenSources.add(key);
-  if (source.client !== "mcp" && source.sessionId.startsWith("mcp-save:")) {
+  if (explicitSaveAlias(source) === "mcp") {
     state.forgottenSources.add(forgottenLogicalAddressKey(namespace, source));
   }
   state.contextEpochs.set(namespace, (state.contextEpochs.get(namespace) ?? 1) + 1);
@@ -76,11 +115,11 @@ export function createReceiptReadSafety(ringKeys, rawSourcesVisible, retainedDig
    */
   async function receiptWithheld(state, scope, receipt, policy, key, admittedContent,
     { maskedRead = true, queueMaskCheck, request } = {}) {
+    if (sourceDenied(state, scope.namespace, receipt, true, { receipt: true })) return true;
     const { excerpt } = receipt;
     if (state.receiptDenials.size) {
       const { namespace } = scope;
       if (state.receiptDenials.has(JSON.stringify([namespace, key ?? await receiptIdentityKey(receipt)])) ||
-          state.receiptDenials.has(await receiptAddressKey(namespace, receipt)) ||
           (excerpt !== undefined && excerpt.length >= 799 &&
             state.receiptDenials.has(await receiptExcerptDenial(namespace, excerpt)))) return true;
     }

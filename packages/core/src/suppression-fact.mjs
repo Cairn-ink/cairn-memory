@@ -142,6 +142,13 @@ export function validateSuppressionFact(fact, { preimageByteLengths: boundary } 
       const t = f.text;
       if (!t || typeof t !== "object") fail();
       validateDigests(t.digests);
+      if (t.sentenceMacs !== undefined) {
+        const { version, keyId, whole, values, proof } = metadataFields(t.sentenceMacs);
+        if (f.mode !== "exact" || !nat(version) || !str(keyId, 64) || !isHex64(proof) ||
+            !t.digests.some((/** @type {import("./suppression-fact.mjs").TextDigest} */ d) =>
+              d.alg === "hmac" && d.pipeline === "core" && d.keyId === keyId && d.value === whole)) fail();
+        validateArrayItems(values, isHex64);
+      }
       const { shingles, embedding, maskedSpans, bracketGrams, exactAnchors } = t;
       if (maskedSpans !== undefined && (!nat(maskedSpans) || maskedSpans === 0)) fail();
       if (bracketGrams !== undefined && !nat(bracketGrams)) fail();
@@ -251,6 +258,7 @@ export function factIncarnationBody(fact) {
   const parsed = JSON.parse(body);
   if (parsed.kind !== "text" || !parsed.text || typeof parsed.text !== "object") return body;
   delete parsed.text.embedding;
+  delete parsed.text.sentenceMacs;
   delete parsed.text.preimageByteLengths;
   delete parsed.text.maskedSpans;
   delete parsed.text.bracketGrams;

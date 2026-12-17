@@ -110,12 +110,13 @@ test("forget reuses fingerprints while purging the current Raw and ledger eviden
     VALUES ($1, $2, $3, 'fixture', now(), $4::jsonb)`,
   [scope.owner, session.client, session.sessionId, JSON.stringify({ messages: messages.map(row => ({ ...row, role: "user" })) })]);
 
+  let boundaryMacs = 0;
   const counts = { rawPages: 0, ledgerPages: 0, aliasSha: 0, hmac: 0 };
   const uow = createPostgresUnitOfWork({
     async connect() {
       const connection = await source.connect();
       return { ...connection, query(sql, values) {
-        if (/^SELECT (?:id, octet_length\(content\)|r\.id, r\.content)/u.test(sql)) counts.rawPages++;
+        if (/\bSELECT (?:id, octet_length\(content\)|(?:r\.user_id, )?r\.id, r\.content)/u.test(sql)) counts.rawPages++;
         if (/^SELECT (?:client, session_id, event_id,\s+octet_length|e\.client, e\.session_id, e\.event_id, e\.raw_request)/u.test(sql)) {
           counts.ledgerPages++;
         }
@@ -134,7 +135,8 @@ test("forget reuses fingerprints while purging the current Raw and ledger eviden
     return digest(algorithm, bytes);
   });
   const signer = t.mock.method(crypto.subtle, "sign", (algorithm, key, bytes) => {
-    counts.hmac++;
+    if (new Error().stack.includes("at candidateRuns")) boundaryMacs++;
+    else counts.hmac++;
     return sign(algorithm, key, bytes);
   });
   try {
@@ -155,6 +157,8 @@ test("forget reuses fingerprints while purging the current Raw and ledger eviden
     digester.mock.restore();
     signer.mock.restore();
   }
+  // Each hosted spelling probes its first and last four code points.
+  assert.equal(boundaryMacs, 4);
   assert.deepEqual(counts, { rawPages: 6, ledgerPages: 6, aliasSha: 9, hmac: 32 });
   const { rows: archived } = await pool.query("SELECT id, content FROM raw_messages WHERE user_id = $1 ORDER BY id",
     [scope.owner]);

@@ -205,6 +205,7 @@ type MemoryReadOptions = SessionHashOptions & { textMarks?: boolean; allowNonNul
 export function createPostgresMemoryCandidates(options?: MemoryReadOptions): { lexical: LexicalCandidates; vector: VectorCandidates };
 export function createPostgresRawReads(options: RawReadOptions): RawCandidates & ListRawMessages;
 export function createPostgresMemoryReads(options?: MemoryReadOptions | (MemoryReadOptions & RawReadOptions)): {
+  durableSourceDenials: true;
   recent: ListRecent;
   snapshot: ReadSnapshot;
   hydrate: HydrateItems;

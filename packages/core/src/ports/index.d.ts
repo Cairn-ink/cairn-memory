@@ -42,6 +42,8 @@ export interface StorageAdapter<Card extends StoredDocumentCardRecord = Document
   }>;
   readonly uow: UnitOfWork;
   readonly hostWriteHookPort?: import("./host-write-hooks.d.ts").HostWriteHookPort;
+  /** Storage has durable source denials. Capture wrappers must forward the model veto. */
+  readonly durableSourceDenials?: boolean;
   readonly capture: CaptureClaim & CaptureFinish & SourceFilter;
   readonly imports?: import("./imports.d.ts").ImportStore;
   readonly memories: MemoryStore;

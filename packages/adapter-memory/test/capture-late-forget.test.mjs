@@ -221,8 +221,14 @@ function reuseAdmissionPassages(adapter) {
 test("the pre-dispatch test detects stale source passages", async () => {
   // The no-key route commits the fact directly. A keyed forget also blanks the stored source text, which would
   // keep it from the model even with stale passages and so hide this check.
+  // The adapter model-position veto protects dispatch even when stale Core passages break Raw storage.
   await assert.rejects(captureRace({ timing: "before dispatch", mutate: reuseAdmissionPassages }),
-    /Unexpected source text reached the model/);
+    /Only surviving raw rows may be stored/);
+  // Disable the adapter model-position veto to expose the stale Core passage filter at dispatch.
+  await assert.rejects(captureRace({ timing: "before dispatch", mutate(adapter) {
+    adapter.capture.deniedModelPositions = async () => [];
+    return reuseAdmissionPassages(adapter);
+  } }), /Unexpected source text reached the model/);
 });
 
 test("the keyed pre-dispatch check withholds a source forgotten after the outbox batch is loaded", () =>

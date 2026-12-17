@@ -267,8 +267,6 @@ function postgresFactory(wrapSuppressions = (store) => store, {
       const nearDuplicate = requested.nearDuplicate !== false;
       let elapsed = 0;
       const now = () => (hostedTopicFixtures ? 1 : Date.now()) + elapsed;
-      const capture = createPostgresCapturePorts({ lineageSecret, hashSessionKey, nearDuplicate,
-        allowNonNullNamespace: true, now });
       const semanticRetrieval = requested.semanticRetrieval !== false;
       const rawArchive = requested.rawArchive === true;
       const fingerprintKey = requested.fingerprintKey === true;
@@ -307,6 +305,10 @@ function postgresFactory(wrapSuppressions = (store) => store, {
           return key ? [key] : [];
         },
       };
+      const capture = createPostgresCapturePorts({ ...rawOptions, nearDuplicate, allowNonNullNamespace: true, now,
+        fingerprintKeys: async owner => Promise.all(stagedSecrets.map(secret =>
+          userFingerprintKey(secret, owner, HOSTED_FINGERPRINT_LABELS))),
+      });
       const suppressions = wrapSuppressions(createPostgresSuppressionStore({
         ...rawOptions, sessionRefs: "hashed", vectorSuppression: true, allowNonNullNamespace: true,
       }));

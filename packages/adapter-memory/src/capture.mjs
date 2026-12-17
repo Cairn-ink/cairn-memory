@@ -1,7 +1,8 @@
+import { createWithheldMarker } from "../../core/src/privacy/capture-denials.mjs";
 import { hostCaptureEffects } from "./host-write-context.mjs";
 import { hostAttachments, hostReceipt } from "../../core/src/service/entry.mjs";
 import { cleanContent, CoreError, decideWrite, planDuplicateMerge, receiptExcerpt } from "@cairn-ink/core";
-import { receiptAddressKey, receiptAddressWithdrawn } from "./receipt-read-safety.mjs";
+import { receiptAddressKey, sourceDenied } from "./receipt-read-safety.mjs";
 import { indexRevisionAfterRun } from "./unit-of-work.mjs";
 import { admissionScope, copyCaptureFailure, copyCaptureMessages, copyCaptureSelection,
   copyFinishItems, copyReceipts, snapshotArray, validateTime, writeNamespace, writeTime } from "./validation.mjs";
@@ -12,7 +13,8 @@ import { admissionScope, copyCaptureFailure, copyCaptureMessages, copyCaptureSel
 /** @typedef {import("@cairn-ink/core/ports").SourceRef} SourceRef */
 /** @typedef {import("@cairn-ink/core/ports").Tx} Tx */
 /** @typedef {import("./unit-of-work.mjs").State} State */
-/** @typedef {Pick<ReturnType<typeof import("./raw.mjs").createRawPorts>, "captureProofs" | "hasRawFence" | "lineageFenced">} RawLineage */
+/** @typedef {Pick<ReturnType<typeof import("./raw.mjs").createRawPorts>, "captureProofs" | "hasRawFence" | "lineageFenced" |
+ * "prepareSourceDenials" | "denyAdmissionSources" | "deniedModelPositions">} RawLineage */
 /** @typedef {{status: "leased", expiresAtMs: number, token: string, dispatched: boolean,
  * messageIds: readonly string[], occurredAtMs: ReadonlyArray<number | null>,
  * proofs?: readonly import("./raw.mjs").CaptureProof[] | null}} Lease */
@@ -73,14 +75,20 @@ function copyResult(stored, pending) {
  * @param {() => number} now
  * @param {ReturnType<typeof import("./fact-match.mjs").createFactMatcher>} matchFacts
  * @param {boolean} embeddingRequiredOnInsert
- * @param {RawLineage | undefined} lineage
- * @param {{contextRead: boolean, documentCards: boolean, inspect: boolean}} flags
- * @returns {import("./index.d.mts").MemoryAdapter["capture"]}
+ * @param {RawLineage} privacy
+ * @param {{rawArchive: boolean, contextRead: boolean, documentCards: boolean, inspect: boolean}} flags
+ * @returns {import("./index.d.mts").MemoryAdapter["capture"] & import("../../core/src/ports/capture.d.ts").SourceFilter}
  */
 export function createCapturePorts(port, { memories, finishWrites, readWritePolicy }, now, matchFacts, embeddingRequiredOnInsert,
-  lineage, { contextRead: retainReceipts, documentCards, inspect }) {
+  privacy, { rawArchive, contextRead: retainReceipts, documentCards, inspect }) {
+  const lineage = rawArchive ? privacy : undefined;
   /** @type {WeakMap<Tx, Map<string, Set<number>>>} */
   const selections = new WeakMap();
+  // Only the opaque handle travels by identity. The writer validates it
+  // against its private copies of the complete event, facts and ring.
+  /** @type {WeakMap<readonly CaptureMessage[], object>} */
+  const byBatch = new WeakMap();
+  const withheld = createWithheldMarker();
   return {
     async claim(tx, key, messages, options) {
       const scope = admissionScope(tx, key);
@@ -292,7 +300,7 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
         const namespace = writeNamespace(scope);
         const stored = state.rows.get(namespace)?.get(memoryId)?.receipts ?? [];
         return copyReceipts(receipts).map(source => {
-          if (receiptAddressWithdrawn(state, namespace, source)) return null;
+          if (sourceDenied(state, namespace, source, false, { receipt: true })) return null;
           const { client, sessionId, messageId, role, occurredAtMs, excerpt } = source;
           return stored.find(receipt => receipt.client === client && receipt.sessionId === sessionId &&
             receipt.messageId === messageId && receipt.role === role && receipt.occurredAtMs === occurredAtMs &&
@@ -351,12 +359,28 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
       });
     },
 
-    async admit(tx, key, messages) {
+    async prepareSourceDenials(tx, key, messages) {
+      const scope = admissionScope(tx, key);
+      const token = await port.read(tx, scope, getState =>
+        privacy.prepareSourceDenials(getState(), scope.copyKey(), copyCaptureMessages(messages)));
+      if (token) byBatch.set(messages, token);
+      return token;
+    },
+
+    bindSourceCopies: withheld.bind,
+
+    async deniedModelPositions(tx, key, messages, preparation) {
+      const scope = admissionScope(tx, key);
+      return port.read(tx, scope, getState =>
+        privacy.deniedModelPositions(getState(), scope.copyKey(), copyCaptureMessages(messages), preparation));
+    },
+
+    async admit(tx, key, messages, /** @type {object | undefined} */ preparation = undefined) {
       const scope = admissionScope(tx, key);
       return port.capture(tx, scope, () => {
         const copy = scope.copyKey();
         const batch = copyCaptureMessages(messages);
-        return (getState, run) => {
+        return async (getState, run) => {
           const state = getState();
           const identity = captureIdentity(copy.client, copy.eventId);
           const previous = state.claims.get(identity);
@@ -371,6 +395,7 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
           }
           if (previous) return { status: "duplicate" };
           state.claims.set(identity, { key: copy, messages: batch, messageIds: batch.map(({ id }) => id), status: "pending" });
+          await privacy.denyAdmissionSources(tx, run, copy, batch, preparation ?? byBatch.get(messages), withheld.take(tx, copy, batch));
           run.stateWritten = true;
           return { status: "admitted" };
         };
