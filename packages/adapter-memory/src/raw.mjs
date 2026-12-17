@@ -6,6 +6,7 @@ import { forgetPassageMatcher, keyedForgetPassages, readTimeMaskedPassageWithhol
 import { hasMaskEvidence } from "../../core/src/privacy/mask-evidence.mjs";
 import { passageWithholding, readTimeMaskedTextWithholding, requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
 import { redactDocumentText } from "../../core/src/routing/redaction.mjs";
+import { correctionDenials, correctionUnavailable, requireCorrectionKeys } from "../../core/src/raw-corrections/storage.mjs";
 import { appliedTextAtVersion } from "../../core/src/raw-corrections/applied.mjs";
 import { prepareMessageContent } from "../../core/src/service/capture.mjs";
 import { originalRaw, visibleRawCorrection, visibleRawCorrectionBatch } from "../../core/src/service/raw-correction-verdict.mjs";
@@ -416,26 +417,69 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
   }
 
   /** @param {Scope} scope @param {readonly StoredFact[]} facts */
-  function rawWithholdingEvidence(scope, facts, loadKeys = ringKeys) {
+  function rawWithholdingEvidence(scope, facts, loadKeys = ringKeys, strict = false) {
     const texts = facts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
-    const passage = forgetPassageMatcher(scope, texts);
-    const keyed = keyedForgetPassages(scope, texts, labels.legacyExactPrefix);
+    const onLimit = strict ? correctionUnavailable : undefined;
+    const passage = forgetPassageMatcher(scope, texts, { onLimit });
+    const keyed = keyedForgetPassages(scope, texts, labels.legacyExactPrefix, onLimit);
     /** @type {ReturnType<typeof ringKeys> | undefined} */
     let loaded;
     const load = () => loaded ??= loadKeys(scope.owner);
     const project = readEvidence(scope, facts, undefined, load);
     return { facts, project, async passage(/** @type {string} */ content) {
-      return passage?.(content) || (keyed && !!await keyed(content, await load()));
+      if (passage?.(content)) return true;
+      const result = keyed && await keyed(content, await load());
+      if (strict && result === "unavailable") correctionUnavailable();
+      return !!result;
     } };
   }
 
   /** @param {Scope} scope @param {readonly StoredFact[]} facts */
-  function rawWithholds(scope, facts, loadKeys = ringKeys) {
-    const { project, passage } = rawWithholdingEvidence(scope, facts, loadKeys);
-    return async (/** @type {RawEvidence} */ row) => {
+  function rawFactVerdict(scope, facts, loadKeys = ringKeys, strict = false) {
+    const { project, passage } = rawWithholdingEvidence(scope, facts, loadKeys, strict);
+    /** @param {RawEvidence} row @returns {Promise<"visible" | "withheld" | "unavailable">} */
+    return async row => {
       const candidate = await project(row);
-      return facts.some(stored => factHidesRow(stored, candidate, policy) !== false) || await passage(row.content) === true;
+      for (const stored of facts) {
+        const match = factHidesRow(stored, candidate, policy);
+        if (match === "ineligible") return "unavailable";
+        if (match) return "withheld";
+      }
+      return await passage(row.content) ? "withheld" : "visible";
     };
+  }
+
+  /** @param {Scope} scope @param {readonly StoredFact[]} facts */
+  function rawWithholds(scope, facts, loadKeys = ringKeys) {
+    const verdict = rawFactVerdict(scope, facts, loadKeys);
+    return async (/** @type {RawEvidence} */ row) => await verdict(row) !== "visible";
+  }
+
+  /** @param {Tx} tx @param {IssuedRun} run @param {Scope} scope
+   * @param {Parameters<typeof correctionDenials>[0]} plans
+   * @param {Parameters<typeof correctionDenials>[1]} bases */
+  async function denyCorrectionSources(tx, run, scope, plans, bases) {
+    const { state } = run;
+    const facts = scopedFacts(state, scope).filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
+    let sources;
+    try {
+      const active = facts.length ? await ringKeys(scope.owner) : [];
+      requireCorrectionKeys(facts, active);
+      const verdict = facts.length ? rawFactVerdict(scope, facts, async () => active, true) : undefined;
+      sources = await correctionDenials(plans, bases, verdict);
+    } catch {
+      correctionUnavailable();
+    }
+    let changed = false;
+    for (const source of sources) {
+      if (denyForgottenSource(state, scope.namespace, source)) changed = true;
+    }
+    if (changed) {
+      await eraseDeniedVectors?.(tx, scope, run);
+      advanceInspectEpoch(state, scope.namespace);
+      advanceRawInspectEpoch(state);
+      advanceRevision(run);
+    }
   }
 
   /** @param {Scope["owner"]} owner */
@@ -1344,7 +1388,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     }));
   }
 
-  return { raw, prepareSourceDenials, denyAdmissionSources, deniedModelPositions, createRawReadRequest, denyForgottenTextSources, cardSourceForgotten, findVisibleSource, visibleRawRows, appliedRows, readVisibleRawApplied,
+  return { raw, denyCorrectionSources, prepareSourceDenials, denyAdmissionSources, deniedModelPositions, createRawReadRequest, denyForgottenTextSources, cardSourceForgotten, findVisibleSource, visibleRawRows, appliedRows, readVisibleRawApplied,
     maskedStoredTextReader, maskedTopicSourceReader, retainedCardMask,
     captureProofs, hasRawFence, lineageFenced, sourceWithholding, sourceLineageVisible, findOriginalSource, lineageRootAddresses,
     amendmentSource, receiptSourcesVisible, seedClientlessRaw,

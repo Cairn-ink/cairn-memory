@@ -1,7 +1,7 @@
 import { CoreError } from "../errors.mjs";
 import { sha256Hex } from "../privacy/fingerprint.mjs";
 import { compareUtf8 } from "../utf8.mjs";
-import { applyCorrectionStep } from "./applied.mjs";
+import { appliedTextAtVersion, applyCorrectionStep } from "./applied.mjs";
 
 /** @import { RawCorrectionAddress, RawCorrectionWriteMember, VersionedRawCorrectionStep } from "../ports/raw-corrections.d.ts" */
 
@@ -121,4 +121,63 @@ export function decodeCorrectionCursor(cursor) {
   } catch {
     throw new CoreError("invalid_cursor");
   }
+}
+
+/** No comparison failure may expose provider diagnostics, content or a member index.
+ * @returns {never} */
+export function correctionUnavailable() {
+  throw new CoreError("ineligible");
+}
+
+/** @param {readonly import("../suppression-fact.mjs").StoredFact[]} facts
+ * @param {readonly import("../privacy/fingerprint.mjs").FingerprintKey[]} keys
+ * @param {string | null} [current] */
+export function requireCorrectionKeys(facts, keys, current = null) {
+  const ids = new Set(keys.filter(key => key?.signingKey).map(key => key.id));
+  if (current !== null && !ids.has(current)) correctionUnavailable();
+  for (const { fact } of facts) {
+    if (fact.kind !== "text") continue;
+    if (fact.text.digests.some(d => d.keyId !== null && !ids.has(d.keyId)) ||
+        (fact.mode === "full" && fact.text.shingles?.length && !ids.has(fact.text.keyId ?? ""))) {
+      correctionUnavailable();
+    }
+  }
+}
+
+/** @typedef {Awaited<ReturnType<typeof planCorrection>>} CorrectionPlan */
+/** @typedef {{original: string, occurredAtMs: number | null, history: VersionedRawCorrectionStep[],
+ * projection: {text: string, hash: string, version: number} | null}} CorrectionBase */
+/**
+ * The stored projection is a consistency check, never a substitute for replay.
+ * Compare every prefix, even after a hit, before publishing any member of the group.
+ * @param {readonly CorrectionPlan[]} plans
+ * @param {readonly CorrectionBase[]} bases
+ * @param {(row: RawCorrectionAddress & {content: string, occurredAtMs: number | null}) =>
+ *   Promise<"visible" | "withheld" | "unavailable">} [verdict]
+ */
+export async function correctionDenials(plans, bases, verdict) {
+  const denied = [];
+  for (const [index, { address, step, applied }] of plans.entries()) {
+    const { original, occurredAtMs, history, projection } = bases[index];
+    if (!!projection !== history.some(s => s.state === "active") ||
+        (projection && (projection.version !== history.length || projection.hash !== await sha256Hex(projection.text)))) {
+      correctionUnavailable();
+    }
+    const steps = [...history, step];
+    let hit = false;
+    const check = async (/** @type {string} */ content) => {
+      const result = await verdict?.({ ...address, occurredAtMs, content });
+      if (result === "unavailable") correctionUnavailable();
+      if (result === "withheld") hit = true;
+    };
+    if (verdict) await check(applied?.text ?? original);
+    for (let version = verdict ? 1 : Math.max(1, history.length); version <= steps.length; version++) {
+      const text = appliedTextAtVersion(original, steps, version);
+      const expected = version === steps.length ? applied : projection;
+      if (version >= history.length && text !== (expected?.text ?? original)) correctionUnavailable();
+      if (verdict) await check(text);
+    }
+    if (hit) denied.push(address);
+  }
+  return denied;
 }

@@ -130,7 +130,7 @@ export function createMemoryAdapter(options = {}) {
       })
       : contextRead }),
     ...(flags.rawCorrections && {
-      rawCorrections: handleWriteRejections(createMemoryRawCorrectionStore(port, rawPorts.captureProofs),
+      rawCorrections: handleWriteRejections(createMemoryRawCorrectionStore(port, rawPorts.captureProofs, rawPorts.denyCorrectionSources),
         ["write", "recordReceipt", "deleteFor"]),
     }),
     ...(archive && { raw: handleWriteRejections(archive.raw,

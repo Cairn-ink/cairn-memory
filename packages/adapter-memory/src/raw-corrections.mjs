@@ -2,7 +2,7 @@ import { RAW_MESSAGE_MAX_UNITS } from "../../core/src/routing/card.mjs";
 import { compareUtf8, CoreError } from "@cairn-ink/core";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import {
-  compareCorrectionExportKeys, copyCorrectionMembers, correctionAddress, correctionBatch, correctionLimit, correctionSession,
+  compareCorrectionExportKeys, copyCorrectionMembers, correctionAddress, correctionDenials, correctionUnavailable, correctionBatch, correctionLimit, correctionSession,
   correctionText, correctionUuid, decodeCorrectionCursor, encodeCorrectionCursor, planCorrection, serializeCorrectionReceipt,
 } from "../../core/src/raw-corrections/storage.mjs";
 
@@ -76,8 +76,9 @@ function deleteBatch({ rows, byRaw, bySave, applied }, ids) {
 
 /** @param {import("./unit-of-work.mjs").Work["port"]} port
  * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["captureProofs"]} captureProofs
+ * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["denyCorrectionSources"]} [denyCorrectionSources]
  * @returns {RawCorrectionStore} */
-export function createMemoryRawCorrectionStore(port, captureProofs) {
+export function createMemoryRawCorrectionStore(port, captureProofs, denyCorrectionSources) {
   return {
     async component(tx, scope, input) {
       const address = correctionAddress(input);
@@ -138,7 +139,11 @@ export function createMemoryRawCorrectionStore(port, captureProofs) {
             const history = byRaw.get(member.rawId) ?? [];
             if (!raw || raw.ref.id !== member.rawId || history.length !== member.expectedVersion ||
                 await sha256Hex(raw.content) !== member.rawDigest) return { status: "stale", index };
-            current.push({ member, original: raw.content, history });
+            if (history.some(row => row.rawDigest !== member.rawDigest || row.namespace !== namespace ||
+                row.rawId !== member.rawId || row.address.client !== raw.client ||
+                row.address.sessionId !== raw.sessionId || row.address.messageId !== raw.messageId)) correctionUnavailable();
+            current.push({ member, original: raw.content, occurredAtMs: raw.occurredAtMs, history,
+              projection: applied.get(member.rawId) ?? null });
           }
 
           const groupId = correctionUuid(givenGroupId);
@@ -154,6 +159,17 @@ export function createMemoryRawCorrectionStore(port, captureProofs) {
             }
             rawIds.add(rawId);
             correctionIds.add(step.correctionId);
+          }
+          if (denyCorrectionSources) {
+            await denyCorrectionSources(tx, run, { owner, namespace }, plans, current);
+          } else {
+            // Standalone stores without an owner ring cannot certify a live text fact.
+            for (const { fact } of state.facts.values()) {
+              if (fact.kind === "text" && fact.origin === "forget" && (fact.namespace ?? null) === namespace) {
+                correctionUnavailable();
+              }
+            }
+            await correctionDenials(plans, current);
           }
           for (const plan of plans) {
             const { rawId, address, rawDigest, messageMac, contentMac, step, version, applied: projection } = plan;
