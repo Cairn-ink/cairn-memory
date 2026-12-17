@@ -7,11 +7,14 @@ import { CoreError, isErrorCode } from "../errors.mjs";
 import { plainExtractionSpec, validatePlainCandidates } from "../extraction/extraction.mjs";
 import { decideWrite } from "../memory-policy/index.mjs";
 import { fingerprintMemoryPassages, fingerprintSigningKeyProbe } from "../privacy/fingerprint.mjs";
-import { hasLegacyPassageDigest, legacyPassageMatcher, prepareMaskedShaRead } from "../privacy/legacy-passages.mjs";
+import { forgetPassageMatcher, hasLegacyPassageDigest, legacyPassageMatcher, prepareMaskedShaRead } from "../privacy/legacy-passages.mjs";
 import { hasMaskEvidence } from "../privacy/mask-evidence.mjs";
 import { redactCore } from "../privacy/redact.mjs";
 import { cleanContent, exceedsMaskedMemoryLimit, normalizeForHash, prepareCoreText, prepareMemoryText } from "../privacy/text.mjs";
-import { passageWithholding, prepareMaskedTextRead, requiresLegacyMacDomain, withholdsAnyPassage } from "../privacy/withholds.mjs";
+import {
+  passageWithholding, prepareMaskedPassageWithholding, prepareMaskedTextRead, preparePassageWithholding,
+  requiresLegacyMacDomain, withholdsAnyPassage,
+} from "../privacy/withholds.mjs";
 import { RAW_MESSAGE_MAX_UNITS } from "../routing/card.mjs";
 import { classifyDocumentMessage, isExplicitSaveRequest } from "../routing/decision.mjs";
 import { captureDocumentSteps } from "./capture-documents.mjs";
@@ -423,7 +426,7 @@ function prepareCaptureCandidates(candidates, messages, { client, sessionId }, f
     const times = receipts.map(receipt => receipt.occurredAtMs).filter(time => time !== null);
     const sourceTime = times.length ? { createdAtMs: Math.min(Math.max(0, ...times), clock.nowMs()) } : {};
     return { item: { content, kind, confidence, textHash, ...(digests && { digests }), receipts, ...sourceTime },
-      raw, passages, before, originalPassages };
+      raw, historical, passages, before, originalPassages };
   }));
 }
 
@@ -461,23 +464,17 @@ function filterCaptureCandidates(candidates, snapshot, scope, excludedSources) {
  * @param {Deps} deps
  * @param {CaptureDeadline} deadline
  * @param {AbortSignal | undefined} caller
- * @param {(batch: PreparedCandidate[]) => Promise<{survivors: PreparedCandidate[], texts: string[]} |
+ * @param {(batch: PreparedCandidate[]) => Promise<{survivors: PreparedCandidate[]} |
  *   CaptureKeyMismatch | null>} refresh
  * @returns {Promise<(PreparedCandidate & {item: FinishItem})[] | CaptureKeyMismatch | {status: "paused"}>}
  */
 async function embedCaptureCandidates(prepared, owner, { storage, gate, embedder }, deadline, caller, refresh) {
   if (prepared.length === 0) return [];
   if (embedder === null) throw new CoreError("capability_unavailable");
-  const texts = prepared.map(({ item }) => normalizeForHash(item.content));
   const { model, dimensions } = embedder;
   const { signal, check } = captureTransport(caller, deadline);
-  if (texts.some(text => encoder.encode(text).byteLength + EMBED_INPUT_OVERHEAD_BYTES > EMBED_INPUT_BYTES)) {
-    await gate.assertOpen(owner, "dispatch");
-    check();
-    throw new CoreError("context_item_too_large");
-  }
   const embedded = [];
-  for (let start = 0; start < texts.length; start += EMBED_BATCH_SIZE) {
+  for (let start = 0; start < prepared.length; start += EMBED_BATCH_SIZE) {
     const batch = prepared.slice(start, start + EMBED_BATCH_SIZE);
     // Every batch is its own send, so each one passes the dispatch gate.
     await gate.assertOpen(owner, "dispatch");
@@ -492,10 +489,14 @@ async function embedCaptureCandidates(prepared, owner, { storage, gate, embedder
     check();
     if (current === null) return /** @type {const} */ ({ status: "paused" });
     if ("status" in current) return current;
-    if (!current.texts.length) continue;
+    if (!current.survivors.length) continue;
+    const texts = current.survivors.map(({ item }) => normalizeForHash(item.content));
+    if (texts.some(text => encoder.encode(text).byteLength + EMBED_INPUT_OVERHEAD_BYTES > EMBED_INPUT_BYTES)) {
+      throw new CoreError("context_item_too_large");
+    }
     let vectors;
     try {
-      vectors = await untilAborted(signal, embedder.embed(current.texts, { signal }));
+      vectors = await untilAborted(signal, embedder.embed(texts, { signal }));
     } finally {
       check();
     }
@@ -1147,13 +1148,13 @@ export function captureMethods(deps) {
         const preparedByPosition = await prepareCaptureCandidates(candidates, messages, key, fingerprintKey, clock, digesters);
         const prepared = preparedByPosition.filter(candidate => candidate !== null);
         const droppedForLength = candidates.length - prepared.length;
-        supplemental?.trackQuantities(candidates.filter((_, index) => preparedByPosition[index] !== null), prepared);
+        // This projection is only for the existing whole-passage and source exclusion policy.
         /** @param {Tx} tx @param {PreparedCandidate[]} batch */
         const readFacts = (tx, batch) => suppressions.snapshot(tx, scope, {
           client, sessionId, passages: batch.flatMap(candidate => candidate.passages),
         });
         /** @template {PreparedCandidate} T @param {Tx} tx @param {T[]} batch @param {SuppressionSnapshot} snapshot */
-        async function screenCandidates(tx, batch, snapshot) {
+        async function screenWritePolicy(tx, batch, snapshot) {
           const original = filterCaptureCandidates(batch, snapshot, scope, excludedSources);
           const source = /** @type {const} */ ({ kind: "capture", client, sessionId });
           const preimages = original.flatMap(candidate => candidate.before ? [{ candidate, query: candidate.before }] : []);
@@ -1170,34 +1171,48 @@ export function captureMethods(deps) {
           return original.filter(candidate => !denied.has(candidate));
         }
         /** @template {PreparedCandidate} T @param {T[]} batch @param {SuppressionSnapshot["passages"]} passages */
-        async function screenMaskedCandidates(batch, passages) {
-          if (!batch.some(({ before }) => before) || !passages.some(({ fact }) => hasMaskEvidence(fact))) return batch;
-          // Source screening already read the unprojected facts in this transaction.
-          const readMasked = await prepareMaskedTextRead(scope, passages.map(({ fact }) => fact),
-            async () => ({ fingerprintKey, digesters }), { allOrigins: true });
+        async function screenCandidates(batch, passages) {
+          if (!batch.length || !passages.length) return batch;
+          // Only the unprojected source snapshot can rule out a sentence within a longer answer.
+          // A generated-only hit supplies no evidence against the admitted Raw address.
+          const facts = passages.map(({ fact }) => fact);
+          if (facts.some(fact => fact?.owner !== scope.owner || (fact.namespace ?? null) !== scope.namespace)) {
+            throw new CoreError("internal_error");
+          }
+          const forgotten = forgetPassageMatcher(scope, facts);
+          const live = facts.filter(fact => fact.origin === "forget");
+          const compare = preparePassageWithholding(live.filter(fact => !hasMaskEvidence(fact)));
+          // Compare the stored spelling too, discounting shared mask interiors in marked facts.
+          const compareMasked = await prepareMaskedPassageWithholding(live, fingerprintKey, digesters);
+          const readMasked = batch.some(({ before }) => before) && facts.some(hasMaskEvidence)
+            ? await prepareMaskedTextRead(scope, facts, async () => ({ fingerprintKey, digesters }), { allOrigins: true })
+            : undefined;
           const survivors = [];
           for (const candidate of batch) {
-            if (!candidate.before || (await readMasked([candidate.raw], undefined, false)).outcome === "clear") {
-              survivors.push(candidate);
-            }
+            const { raw, historical, item: { content } } = candidate;
+            if (forgotten && [...new Set([raw, historical, content, normalizeForHash(content)])].some(forgotten)) continue;
+            if (compare(candidate.passages) !== false || compareMasked(candidate.passages) !== false) continue;
+            if (candidate.before && readMasked && (await readMasked([raw], undefined, false)).outcome !== "clear") continue;
+            survivors.push(candidate);
           }
           return survivors;
         }
         /** @param {Tx} tx @param {PreparedCandidate[]} batch @param {number[]} sourcePositions */
         async function screenEmbedding(tx, batch, sourcePositions) {
           const eligible = new Set(await readEligible(tx, key, admittedMessages));
-          if (prepared.length && keys.userKeyForWrite && (await keys.userKeyForWrite(tx))?.id !== fingerprintKey?.id) {
+          if (prepared.length && (keys.userKeyForWrite || capabilities.fingerprintKey) &&
+              (await selectWriteKey(tx))?.id !== fingerprintKey?.id) {
             return abandonKeyMismatch(tx);
           }
           const allowedByPassage = batch.length
-            ? await screenCandidates(tx, batch, await readFacts(tx, batch)) : batch;
+            ? await screenWritePolicy(tx, batch, await readFacts(tx, batch)) : batch;
           const screened = await screenSourcePositions(tx, sourcePositions.filter(position => eligible.has(position)), modelPositions);
           if (screened === null) return abandonKeyMismatch(tx);
           const eligibleIds = new Set(screened.forModel.map(position => admittedMessages[position].id));
           const fromEligibleSources = allowedByPassage.filter(({ item }) =>
             item.receipts.every(({ messageId }) => eligibleIds.has(messageId)));
-          const survivors = await screenMaskedCandidates(fromEligibleSources, screened.passages);
-          return { ...screened, survivors, texts: survivors.map(({ item }) => normalizeForHash(item.content)) };
+          const survivors = await screenCandidates(fromEligibleSources, screened.passages);
+          return { ...screened, survivors };
         }
         const preEmbed = await runAtGeneration(tx => screenEmbedding(tx, prepared, archivePositions), deadline);
         if (preEmbed === null) return { status: "paused" };
@@ -1227,7 +1242,7 @@ export function captureMethods(deps) {
             writeKey = await keys.userKey(owner);
             if (writeKey?.id !== fingerprintKey?.id) return abandonKeyMismatch(tx);
           }
-          const allowedCandidates = await screenCandidates(tx, embedded, snapshot);
+          const allowedCandidates = await screenWritePolicy(tx, embedded, snapshot);
 
           // Source checks need the same unprojected text facts as admission.
           const sourcePassages = await readSourcePassages(tx, stillCurrent);
@@ -1243,8 +1258,9 @@ export function captureMethods(deps) {
           const allowedIds = new Set(forModel.map(position => admittedMessages[position].id));
           const fromEligibleSources = allowedCandidates.filter(({ item }) =>
             item.receipts.every(({ messageId }) => allowedIds.has(messageId)));
-          const survivors = await screenMaskedCandidates(fromEligibleSources, sourcePassages);
+          const survivors = await screenCandidates(fromEligibleSources, sourcePassages);
           const items = survivors.map(({ item }) => item);
+          supplemental?.trackQuantities(candidates, preparedByPosition, items);
           checkCaptureAbort(signal, deadline);
           const result = await finish(tx, items);
           const rawMessages = allowedMessages.filter(({ id }) => !excludedSources.has(id));

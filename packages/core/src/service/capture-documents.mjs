@@ -6,7 +6,7 @@ import { reconcileLedgerQuantities } from "../ledger/index.mjs";
 import { QUANTITY_TEXT_FIELDS } from "../ledger/quantities.mjs";
 import { readReceiptNumbers, roundReceiptNumber } from "../ledger/receipt-numbers.mjs";
 import { sha256Hex } from "../privacy/fingerprint.mjs";
-import { prepareMaskedShaRead } from "../privacy/legacy-passages.mjs";
+import { forgetPassageMatcher, prepareMaskedShaRead } from "../privacy/legacy-passages.mjs";
 import { hasMaskEvidence } from "../privacy/mask-evidence.mjs";
 import { receiptExcerpt, maskMemoryText } from "../privacy/text.mjs";
 import { createTextWithholding, prepareCardEvidence, prepareMaskedTextRead } from "../privacy/withholds.mjs";
@@ -150,11 +150,16 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     let loadedKeys;
     const getKeys = () => loadedKeys ??= loadKeys();
     const original = await createTextWithholding(scope, textFacts, getKeys, allOrigins, prepared);
-    if (!textFacts.some(hasMaskEvidence)) return original;
+    const forgotten = forgetPassageMatcher(scope, textFacts);
+    const withholds = forgotten
+      ? async (/** @type {readonly string[]} */ texts, legacyTexts = texts) =>
+        texts.some(forgotten) || await original(texts, legacyTexts)
+      : original;
+    if (!textFacts.some(hasMaskEvidence)) return withholds;
     const masked = await prepareMaskedTextRead(scope, textFacts, getKeys,
       { allOrigins: card || allOrigins, legacyPassages: !card });
     return async (texts, legacyTexts = texts) => {
-      if (await original(texts, legacyTexts)) return true;
+      if (await withholds(texts, legacyTexts)) return true;
       const { outcome, plan } = await masked(texts, legacyTexts, card);
       return outcome !== "clear" || (card && prepareMaskedShaRead(scope, textFacts,
         { allOrigins: true, fingerprintKey: (await loadedKeys)?.fingerprintKey, plan })(legacyTexts) !== "clear");
@@ -466,8 +471,24 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
                 return { changes: [] };
               },
             });
-            if (Array.isArray(result?.changes)) changes = result.changes;
-            return result;
+            if (!Array.isArray(result?.changes) || !result.changes.length) return result;
+            // Keep generated values out of verify request construction and token counting.
+            // The dispatch guard below repeats the check on the actual wire spellings.
+            const detected = structuredClone(result);
+            const allowed = await run({ pauseLock: true }, async tx => {
+              if (!await refreshDetection(tx)) return [];
+              const withholds = await readTextWithholding(tx, scope, { allOrigins: true, card: true });
+              const kept = [];
+              for (const change of detected.changes) {
+                const [candidate] = checkChangeCandidates({
+                  changes: [change], listedCards, captureMessages: messages, captureSession: capture,
+                }).candidates;
+                if (!candidate || !await withholds([change.new_value, candidate.newValue, candidate.quote])) kept.push(change);
+              }
+              return kept;
+            });
+            changes = allowed;
+            return { ...detected, changes: allowed };
           },
           verifyChange(request, options) {
             const selected = target;
@@ -552,11 +573,14 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     /** @type {object | undefined} */
     let preparedCards;
 
-    /** @param {ExtractedCandidate[]} candidates @param {{item: Pick<FinishItem, "receipts">}[]} prepared */
-    function trackQuantities(candidates, prepared) {
+    /** @param {ExtractedCandidate[]} candidates @param {({item: Pick<FinishItem, "receipts">} | null)[]} prepared
+     * @param {FinishItem[]} survivors */
+    function trackQuantities(candidates, prepared, survivors) {
       if (!quantities) return;
+      const kept = new Set(survivors.map(item => item.receipts));
       for (const [index, candidate] of candidates.entries()) {
-        if (candidate.quantities?.length) quantities.set(prepared[index].item.receipts, candidate.quantities);
+        const receipts = prepared[index]?.item.receipts;
+        if (receipts && kept.has(receipts) && candidate.quantities?.length) quantities.set(receipts, candidate.quantities);
       }
     }
 
