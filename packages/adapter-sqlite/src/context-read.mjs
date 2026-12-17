@@ -300,23 +300,22 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
       /** @type {Vector[]} */
       const page = [];
       /** @type {number | undefined} */ let nextSize;
-      let nextBatch = 0;
+      let nextBatch = 0, size = 0, batchLength = 0;
       /** @type {Set<typeof candidates[number]> | undefined} */
       let includedRows;
       for (const [i, row] of rows.entries()) {
         if (stopped()) break;
         if (interruptible && i === nextBatch) {
-          const size = nextSize ?? Math.min(progress.batchSize, limit);
+          size = nextSize ?? Math.min(progress.batchSize, limit);
           const batch = candidates.slice(i, i + size);
           const verdicts = await visible(batch);
           // An interrupted lookup can omit visible rows. Trust none of this batch.
-          if (stopped()) {
-            if (batch.length > 1) nextSize = Math.floor(batch.length / 2);
-            break;
-          }
+          batchLength = batch.length;
+          // Retry smaller until the first row passes its post-decode check.
+          nextSize = Math.max(1, Math.floor(batchLength / 2));
+          if (stopped()) break;
           includedRows = new Set(verdicts);
-          nextBatch += batch.length;
-          nextSize = Math.min(limit, size * 2);
+          nextBatch += batchLength;
         }
         const { ref: { id }, revision, bodyRevision, updatedAtUs, bytes } = row;
         const included = !interruptible || includedRows?.has(row);
@@ -326,6 +325,7 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
         finishedRows = row.scanned;
         if (included) eligible++;
         if (usable) page.push({ ref: { type: "card", scope, id, revision, bodyRevision }, updatedAtUs, ...usable });
+        if (interruptible) nextSize = i + 1 === nextBatch ? Math.min(limit, size * 2) : batchLength;
       }
       // Concurrent callers in the same read transaction may share progress.
       if (phase !== progress.phase || after !== progress.after || partial !== progress.partial) continue;

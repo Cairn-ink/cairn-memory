@@ -27,7 +27,7 @@ const set = { owner: scope.owner, namespaces: [null], accessGenerations: [1] };
 const target = { model: "fixture", dimensions: 2 };
 const ids = Array.from({ length: 40 }, (_, i) => String(i + 10));
 
-async function fixture(t, count, { forgotten, onVisit } = {}) {
+async function fixture(t, count, { forgotten, onVisit, tickPerPoll } = {}) {
   const cards = ids.slice(0, count);
   const file = scratch();
   const backend = await openStorage(file.path);
@@ -57,6 +57,7 @@ async function fixture(t, count, { forgotten, onVisit } = {}) {
   async function load(tx, scope, refs, options) {
     batches.push(refs.map(ref => ref.id));
     const inputs = await store.documentCards.visibilityInputs(tx, scope, refs, options);
+    if (tickPerPoll) return inputs;
     for (const ref of refs) {
       if (options.stopped()) break;
       visits.push(ref.id);
@@ -65,7 +66,7 @@ async function fixture(t, count, { forgotten, onVisit } = {}) {
     }
     return inputs;
   }
-  const api = reader.createContextCardVector(backend.port, load, () => time);
+  const api = reader.createContextCardVector(backend.port, load, () => tickPerPoll ? ++time : time);
   const read = work => store.uow.run(scope.owner, { readOnly: true }, work);
   const search = (budget, signal) => read(tx => api.cardVector(tx, set, [1, 2], target.model, count, {
     deadlineAtMs: budget === undefined ? undefined : time + budget, signal,
@@ -180,4 +181,24 @@ test("shrinking with no finished card preserves an existing checkpoint by identi
   await search(2);
   assert.equal(reader.checkpoint, checkpoint);
   checkPrefix(4);
+});
+
+test("fixed poll budgets reach readiness even when the first decode times out", async t => {
+  const { step, clear } = await fixture(t, 8, { tickPerPoll: true });
+  // The first singleton passes its decode at poll 17. A full walk takes 56 polls.
+  // Allow three halvings per card, one call to finish it and a final readiness check.
+  const maxCalls = 8 * 4 + 1;
+  for (let budget = 18; budget <= 57; budget++) {
+    clear();
+    let ready = false, embedded = 0, calls = 0;
+    while (!ready && calls < maxCalls) {
+      ready = await step(budget);
+      calls++;
+      assert.ok(reader.observed.embedded >= embedded, `budget ${budget}, call ${calls}`);
+      embedded = reader.observed.embedded;
+    }
+    assert.ok(ready, `budget ${budget}: ${embedded} embedded after ${calls} calls`);
+    assert.equal(embedded, 8);
+    if (budget === 57) assert.equal(calls, 1);
+  }
 });
