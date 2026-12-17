@@ -143,14 +143,14 @@ function forgetSession(f, event, sessionRefs) {
 
 const memoryRead = (f, id) => f.service.read(scope, { type: "memory", id });
 
-async function assertSentenceAbsentFromStorage(f, sentence) {
+async function assertSentenceAbsentFromStorage(f, sentence, expectedRaw = 0) {
   const { rows: [counts] } = await f.pool.query(`SELECT
     (SELECT count(*)::int FROM raw_messages WHERE strpos(content, $1) > 0) AS raw,
     (SELECT count(*)::int FROM memories WHERE strpos(text, $1) > 0) AS memories,
     (SELECT count(*)::int FROM document_cards WHERE strpos(body, $1) > 0 OR strpos(title, $1) > 0) AS cards,
     (SELECT count(*)::int FROM core_document_card_amendments
       WHERE strpos(sentence, $1) > 0 OR strpos(quote, $1) > 0) AS amendments`, [sentence]);
-  assert.deepEqual(counts, { raw: 0, memories: 0, cards: 0, amendments: 0 });
+  assert.deepEqual(counts, { raw: expectedRaw, memories: 0, cards: 0, amendments: 0 });
 }
 
 const pluginEvent = id => ({ client: "plugin", sessionId: id, eventId: id });
@@ -460,7 +460,10 @@ test("forget across clients remains effective when a receipted import is undone 
       .some(text => text.includes(secret)))),
     titles: titles.items.some(item => item.title?.includes(secret)) || memberPage.topic?.title?.includes(secret) === true,
   }, { raw: false, memories: false, cards: false, amendments: false, titles: false });
-  await assertSentenceAbsentFromStorage(f, secret);
+  await assertSentenceAbsentFromStorage(f, secret, 1);
+  assert.deepEqual((await f.pool.query(
+    "SELECT session_id, message_id FROM raw_messages WHERE strpos(content, $1) > 0", [secret])).rows,
+    [{ session_id: "third:workshop", message_id: message.id }]);
 });
 
 for (const rotate of [false, true]) {
@@ -609,7 +612,7 @@ test("undo preserves the forgotten-source denial of a surviving memory and its t
   await f.forget(forgotten.id);
   const hidden = await memoryRead(f, memory.id);
   assert.deepEqual(hidden, { status: "not_found" });
-  const title = { members: null, list: null, catalog: null };
+  const title = { members: null, list: null, catalog: undefined };
   assert.deepEqual(await topicTitles(f, topic), title);
   assert.deepEqual((await f.pool.query("SELECT tombstoned FROM document_cards WHERE id = $1", [card.id])).rows,
     [{ tombstoned: true }]);
@@ -676,7 +679,16 @@ test("undo keeps a text forget made before the import", undoDbTest, async t => {
   assert.deepEqual((await f.service.listRawMessages(scope, page)).items.map(({ content }) => content), [control.content]);
   assert.deepEqual((await f.pool.query("SELECT text FROM memories")).rows, [{ text: control.content }]);
   await assertSentenceAbsentFromStorage(f, text);
-  assert.deepEqual(await state(forgetTables), beforeImport);
+  // The newly blanked import now denies its own address. Every older row must survive.
+  const afterImport = await state(forgetTables);
+  const added = afterImport.core_forgotten_sources.filter(({ state }) => state.message_id === message.id);
+  assert.equal(added.length, 1);
+  const { created_at, ...denied } = added[0].state;
+  assert.ok(created_at);
+  assert.deepEqual(denied, { user_id: scope.owner, core_namespace: scope.namespace, client: imported.client,
+    session_id: imported.sessionId, message_id: message.id });
+  assert.deepEqual({ ...afterImport, core_forgotten_sources:
+    afterImport.core_forgotten_sources.filter(row => row !== added[0]) }, beforeImport);
   const undoState = () => state([...forgetTables, "capture_raw_lineage"]);
   const beforeUndo = await undoState();
   const tombstones = async () => (await f.pool.query("SELECT * FROM core_memory_receipts WHERE forgotten_at IS NOT NULL")).rows;
