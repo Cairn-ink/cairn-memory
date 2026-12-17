@@ -1,3 +1,4 @@
+import { writeNamespace } from "./validation.mjs";
 import { RAW_MESSAGE_MAX_UNITS } from "../../core/src/routing/card.mjs";
 import { compareUtf8, CoreError } from "@cairn-ink/core";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
@@ -127,7 +128,8 @@ export function createMemoryRawCorrectionStore(port, captureProofs, denyCorrecti
 
     write(tx, scope, input) {
       return port.write(tx, scope, "conditional", () => {
-        const { owner, namespace } = scope;
+        const owner = tx.owner;
+        const requested = writeNamespace(scope);
         const givenGroupId = input?.groupId;
         const members = copyCorrectionMembers(input?.members);
         return async (getState, _markDirty, run) => {
@@ -135,17 +137,21 @@ export function createMemoryRawCorrectionStore(port, captureProofs, denyCorrecti
           const { rows, byRaw, applied } = state.rawCorrections;
           const current = [];
           for (const [index, member] of members.entries()) {
-            const raw = findRaw(state, { owner, namespace }, member.address);
+            const raw = findRaw(state, { owner, namespace: requested }, member.address);
             const history = byRaw.get(member.rawId) ?? [];
             if (!raw || raw.ref.id !== member.rawId || history.length !== member.expectedVersion ||
                 await sha256Hex(raw.content) !== member.rawDigest) return { status: "stale", index };
+            const namespace = raw.ref.namespace;
+            if (namespace !== requested) correctionUnavailable();
             if (history.some(row => row.rawDigest !== member.rawDigest || row.namespace !== namespace ||
                 row.rawId !== member.rawId || row.address.client !== raw.client ||
                 row.address.sessionId !== raw.sessionId || row.address.messageId !== raw.messageId)) correctionUnavailable();
-            current.push({ member, original: raw.content, occurredAtMs: raw.occurredAtMs, history,
+            current.push({ member, namespace, original: raw.content, occurredAtMs: raw.occurredAtMs, history,
               projection: applied.get(member.rawId) ?? null });
           }
 
+          // copyCorrectionMembers requires a nonempty group. All rows matched the same namespace.
+          const { namespace } = current[0];
           const groupId = correctionUuid(givenGroupId);
           const plans = await Promise.all(current.map(({ member, original, history }) => planCorrection(member, original, history)));
           if (plans.some(({ applied }) => applied && applied.text.length > RAW_MESSAGE_MAX_UNITS)) {

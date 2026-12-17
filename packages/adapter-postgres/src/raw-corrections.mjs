@@ -185,8 +185,7 @@ export function createPostgresRawCorrectionStore({ lineageSecret, fingerprintKey
 
     async write(tx, scope, input) {
       guardOwner(tx, scope, true);
-      namespaceKey(scope.namespace);
-      const target = { ...scope };
+      const target = { owner: tx.owner, namespace: namespaceKey(scope.namespace) };
       const givenGroupId = input?.groupId;
       const members = copyCorrectionMembers(input?.members);
       return runOperation(tx, async (query, run) => {
