@@ -1,5 +1,6 @@
-import { coreDigest, coreFingerprintLabels, signBoundary, signShingleGrams } from "./fingerprint.mjs";
-import { hasMaskEvidence, matchingAnchorSkips } from "./mask-evidence.mjs";
+import { CoreError } from "../errors.mjs";
+import { coreDigest, coreFingerprintLabels, signBoundary, shingleGrams, signShingleGrams, textVariants } from "./fingerprint.mjs";
+import { hasMaskEvidence, interiorMaskGrams, matchingAnchorSkips } from "./mask-evidence.mjs";
 import { lookupMaskSpellings } from "./mask-spelling-memo.mjs";
 import { redactCore, redactHostedCurrent, redactV1 } from "./redact.mjs";
 import { StreamingSha256 } from "./streaming-sha256.mjs";
@@ -363,6 +364,53 @@ function scopedPassageMatcher(scope, facts, { failClosed = true, allOrigins = fa
   if (!coreMatch) return hostedMatch;
   if (!hostedMatch) return coreMatch;
   return raw => coreMatch(raw) || hostedMatch(raw);
+}
+
+/** The masked readers accept the digester interface. Give them lookup-only
+ * evidence, with no fallback to the adapter while a transaction is open.
+ * @type {import("../service/capture.mjs").RetainedMaskEvidence}
+ */
+export function retainedMaskEvidence(digesters) {
+  /** @type {{ signer: RetainedDigester, values: Map<string, string | undefined> }[]} */
+  const domains = digesters?.map(signer => ({ signer, values: new Map() })) ?? [];
+  /** @type {RetainedDigester[]} */
+  const lookups = domains.map(({ signer: { alg, keyId, label }, values }) => ({
+    alg, keyId, label,
+    async mac(text) {
+      const value = values.get(text);
+      if (value === undefined) throw new CoreError("fingerprint_unavailable");
+      return value;
+    },
+  }));
+  /** @param {string[]} texts */
+  async function prepare(texts) {
+    if (!domains.length) return;
+    const inputs = new Set();
+    const grams = new Set(interiorMaskGrams);
+    for (const raw of texts) {
+      for (const masked of maskedComparisonTexts(raw)) {
+        for (const [variant] of textVariants(masked, prepareCoreText(masked))) {
+          const normalized = normalizeForHash(variant);
+          inputs.add(normalized);
+          for (const gram of shingleGrams(normalized)) grams.add(gram);
+        }
+      }
+    }
+    for (const { signer, values } of domains) {
+      const needed = signer.alg === "hmac" && signer.label === "core" ? new Set([...inputs, ...grams]) : inputs;
+      const missing = [...needed].filter(text => !values.has(text));
+      for (let i = 0; i < missing.length; i += 64) {
+        await Promise.all(missing.slice(i, i + 64).map(async text => {
+          try {
+            values.set(text, await signer.mac(text));
+          } catch {
+            values.set(text, undefined);
+          }
+        }));
+      }
+    }
+  }
+  return { lookups, prepare };
 }
 
 /** @type {typeof import("./legacy-passages.mjs").prepareMaskedShaRead} */

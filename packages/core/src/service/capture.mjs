@@ -7,12 +7,13 @@ import { CoreError, isErrorCode } from "../errors.mjs";
 import { plainExtractionSpec, validatePlainCandidates } from "../extraction/extraction.mjs";
 import { decideWrite } from "../memory-policy/index.mjs";
 import { coreFingerprintLabels, fingerprintMemoryPassages, fingerprintSigningKeyProbe,
-  shingleGrams, signShingleGrams, textVariants } from "../privacy/fingerprint.mjs";
+  signShingleGrams } from "../privacy/fingerprint.mjs";
+import * as legacyPassages from "../privacy/legacy-passages.mjs";
 import { forgetPassageMatcher, hasLegacyPassageDigest, legacyPassageMatcher,
   MAX_BOUNDARY_SIGNATURES, prepareMaskedShaRead, sentencesOf } from "../privacy/legacy-passages.mjs";
-import { hasMaskEvidence, interiorMaskGrams } from "../privacy/mask-evidence.mjs";
+import { hasMaskEvidence } from "../privacy/mask-evidence.mjs";
 import { redactCore } from "../privacy/redact.mjs";
-import { cleanContent, exceedsMaskedMemoryLimit, maskedComparisonTexts,
+import { cleanContent, exceedsMaskedMemoryLimit,
   normalizeForHash, prepareCoreText, prepareMemoryText } from "../privacy/text.mjs";
 import {
   passageWithholding, prepareMaskedPassageWithholding, prepareMaskedTextRead, preparePassageWithholding,
@@ -35,6 +36,12 @@ import { prepareMaskedWrite, validWriteEmbedding } from "./writes.mjs";
 /** @typedef {import("./index.d.mts").MemoryServiceDeps} Deps */
 /** @typedef {ReturnType<typeof prepareMessage>} CaptureSource */
 /** @typedef {CaptureMessage & {document?: true}} ExtractionMessage */
+
+/** @typedef {(digesters?: readonly RetainedDigester[]) => {
+ *   lookups: RetainedDigester[], prepare: (texts: string[]) => Promise<void>
+ * }} RetainedMaskEvidence */
+// Capture-only helper, outside the public Raw reader declarations.
+const { retainedMaskEvidence } = /** @type {typeof legacyPassages & {retainedMaskEvidence: RetainedMaskEvidence}} */ (legacyPassages);
 
 // Engine core/capture.mjs:144 gives a plain capture a 125-second admission lease.
 const DEFAULT_LEASE_MS = 125_000;
@@ -402,51 +409,6 @@ function mergeExtraction(outputs, requests, diagnostics, validate, documentMessa
     }
   }
   return [...merged.values()];
-}
-
-/** The masked readers accept the digester interface. Give them lookup-only
- * evidence, with no fallback to the adapter while a transaction is open.
- * @param {readonly RetainedDigester[] | undefined} digesters
- */
-function retainedMaskEvidence(digesters) {
-  /** @type {{ signer: RetainedDigester, values: Map<string, string | undefined> }[]} */
-  const domains = digesters?.map(signer => ({ signer, values: new Map() })) ?? [];
-  /** @type {RetainedDigester[]} */
-  const lookups = domains.map(({ signer: { alg, keyId, label }, values }) => ({
-    alg, keyId, label,
-    async mac(text) {
-      const value = values.get(text);
-      if (value === undefined) throw new CoreError("fingerprint_unavailable");
-      return value;
-    },
-  }));
-  /** @param {string[]} texts */
-  async function prepare(texts) {
-    if (!domains.length) return;
-    const inputs = new Set(interiorMaskGrams);
-    for (const raw of texts) {
-      for (const masked of maskedComparisonTexts(raw)) {
-        for (const [variant] of textVariants(masked, prepareCoreText(masked))) {
-          const normalized = normalizeForHash(variant);
-          inputs.add(normalized);
-          for (const gram of shingleGrams(normalized)) inputs.add(gram);
-        }
-      }
-    }
-    for (const { signer, values } of domains) {
-      const missing = [...inputs].filter(text => !values.has(text));
-      for (let i = 0; i < missing.length; i += 64) {
-        await Promise.all(missing.slice(i, i + 64).map(async text => {
-          try {
-            values.set(text, await signer.mac(text));
-          } catch {
-            values.set(text, undefined);
-          }
-        }));
-      }
-    }
-  }
-  return { lookups, prepare };
 }
 
 /** Prepare all contiguous Core runs before taking the capture locks. Only
