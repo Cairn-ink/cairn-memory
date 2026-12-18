@@ -44,6 +44,22 @@ export const messages = {
     zh: "臨時交辦會另行請你授權，並在選取的工具中加入獨立的 MCP 和收件提醒。",
     en: "Temporary tasks ask for separate approval and add a dedicated MCP server and reply hooks to the selected tools.",
   },
+  handoff_desktop: {
+    zh: "找到 {client} 的桌面設定，找不到命令列工具。這次只設定臨時交辦，不會安裝自動記憶。請先關閉應用程式。",
+    en: "Found the {client} desktop profile without its CLI. Setup can add temporary tasks only. Automatic memory will stay unchanged. Close the app first.",
+  },
+  handoff_desktop_confirm: {
+    zh: "? 要在上面的桌面設定加入交辦和收件提醒嗎？ (y/N) ",
+    en: "? Add temporary tasks and reply hooks to the listed desktop profile(s)? (y/N) ",
+  },
+  handoff_desktop_login: {
+    zh: "請登入已連上收件助理的 Cairn 帳號。任務保留 7 天。",
+    en: "Sign in to the Cairn account with your receiving assistants. Tasks are kept for 7 days.",
+  },
+  handoff_no_profile: {
+    zh: "找不到可安全更新的桌面設定。請先開啟 Claude Code 或 Codex 完成初始設定，關閉後再試。也可以安裝對應的命令列工具。",
+    en: "No supported desktop profile could be updated safely. Finish first-time setup in Claude Code or Codex, close the app and retry, or install its CLI.",
+  },
   handoff_login: {
     zh: "請用記憶服務的同一個 Cairn 帳號確認臨時交辦。只將你指定的任務交給助理，訊息保留 7 天。",
     en: "Confirm temporary tasks with the same Cairn account as memory. Send only the work you choose. Messages stay for 7 days.",

@@ -147,9 +147,56 @@ async function fixture(t, { fallback = false } = {}) {
     await run(['--input-type=module', '-e',
       'import { updateGrant } from ' + JSON.stringify(state.href) + '; await updateGrant(g => ({...g,until:0}))'], []);
   }
-  return { calls, dir, setup, frame, tool, hook, finish, expire, run, loginAs: value => { login = value; },
+  return { calls, dir, origin, setup, frame, tool, hook, finish, expire, run, loginAs: value => { login = value; },
     registered: () => registered, refreshes: () => refreshes };
 }
+
+test('desktop profiles without CLIs require opt-in, do not report memory and keep existing settings', async t => {
+  const f = await fixture(t);
+  const entry = new URL('../setup.mjs', pathToFileURL(main)).href;
+  const program = `
+    import { main } from ${JSON.stringify(entry)};
+    import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+    import assert from 'node:assert/strict';
+    import { join } from 'node:path';
+    const home=process.cwd();
+    Object.assign(process.env,{ PATH:home, CODEX_HOME:join(home,'.codex'), CLAUDE_CONFIG_DIR:join(home,'.claude') });
+    const args=['setup','--cloud','--handoff','--lang','en','--endpoint',${JSON.stringify(f.origin)}];
+    let calls=0;
+    const output=[];
+    const run=(flags,answer)=>main([...args,...flags],{
+      interactive:true,write:line=>output.push(line),prompt:async()=>answer,
+      browse:async (_,url)=>{
+        calls++;
+        const target=new URL(url);
+        await fetch(target.origin+'/verify'+target.search);
+        const callback=new URL(target.searchParams.get('redirect_uri'));
+        callback.searchParams.set('iss',target.origin);
+        callback.searchParams.set('state',target.searchParams.get('state'));
+        callback.searchParams.set('code','demo-code');
+        assert.equal((await fetch(callback)).status,200);
+      }
+    });
+    assert.equal(await run(['--client','codex','--dry-run'],'n'),2);
+    mkdirSync('.codex',{mode:0o700});
+    mkdirSync('.claude',{mode:0o700});
+    const original='model = "example"';
+    writeFileSync('.codex/config.toml',original);
+    writeFileSync('.claude/settings.json','{}');
+    assert.equal(await run(['--dry-run'],'n'),0);
+    assert.equal(await run(['--client','codex'],'n'),0);
+    assert.equal(calls,0);
+    assert.equal(readFileSync('.codex/config.toml','utf8'),original);
+    assert.equal(await run([],'y'),0,output.join(' '));
+    assert.equal(calls,1);
+    assert.match(output.join(' '),/desktop profile/);
+    assert.match(readFileSync('.codex/config.toml','utf8'),/cairn_handoff/);
+    assert.ok(JSON.parse(readFileSync('.claude/.claude.json')).mcpServers.cairn_handoff);
+    assert.equal(existsSync('.codex/cairn/installation.json'),false);
+    console.log(JSON.stringify({calls}));
+  `;
+  assert.deepEqual(await f.run(['--input-type=module','-e',program],[]),[{calls:1}]);
+});
 
 test('one dedicated PKCE approval for both clients, optional fallback and account verification', async t => {
   const f = await fixture(t, { fallback: true });

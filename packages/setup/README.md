@@ -520,6 +520,12 @@ cloud memory. With a compatible server, a completed device login also reports
 which host saved the configuration, so Cairn can show the connection before your
 first save. A connection indicator does not confirm that a task was delivered.
 
+If the CLI is missing, the installer can offer task setup alone for an
+existing Claude Code or Codex user profile. Open the desktop app once, finish
+setup and close it first. Use `--client claude` or `--client codex` to choose
+one profile. This requires a host that loads user MCP settings and hooks.
+It does not install automatic memory or confirm that the app loaded the hooks.
+
 Approve temporary tasks separately in the same Cairn account. Use the browser
 on this computer for the local OAuth callback and compare the code if prompted.
 Setup registers `cairn_handoff` and reply hooks in the selected user profiles.
@@ -544,6 +550,10 @@ connections belong to the same account. To switch accounts, repeat setup with
 或 `--client codex` 可只設定一個工具。先連接記憶，再用這台電腦的瀏覽器登入
 同一個 Cairn 帳號，依畫面核對代碼並同意臨時交辦。若選擇不同意，已完成的
 記憶設定仍會保留。
+
+只有桌面 App 時，先開啟 Claude Code 或 Codex 完成初始設定，再關閉 App。
+安裝器可以在既有設定檔中單獨加入交辦。請用上方的 `--client` 指定工具。
+這個方式需要 App 支援使用者的 MCP 設定與 hooks，自動記憶要另外安裝。
 
 重新開啟工具，依提示允許收件提醒，再問「Cairn 可以交辦給誰？」。
 若沒有跳出提醒，可以回到原本交辦的對話問「剛才交辦的事有回覆嗎？」。

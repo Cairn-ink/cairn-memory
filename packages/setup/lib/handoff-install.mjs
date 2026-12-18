@@ -54,6 +54,20 @@ function paths(home, env, client) {
   return [join(dir || home, '.claude.json'), join(dir || join(home, '.claude'), 'settings.json')];
 }
 
+// Desktop apps can use the same user profile even if the terminal cannot
+// find their CLI. Do not create or infer a profile from an empty directory.
+export async function desktopProfiles({ clients, env, home = homedir() }) {
+  const found = [];
+  for (const client of clients) {
+    const [mcp, settings] = paths(home, env, client);
+    const text = await read(mcp);
+    if (text === undefined && (client !== 'claude' || await read(settings) === undefined)) continue;
+    if (text?.includes('cairn-local') || text?.includes('cairn_local')) throw new Error();
+    found.push(client);
+  }
+  return found;
+}
+
 function hook(client, event, entry, node = process.execPath) {
   const quote = process.platform === 'win32' ? win : posix;
   const command = [node, ...args(entry, 'hook', client, event)].map(quote).join(' ');

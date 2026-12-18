@@ -366,8 +366,13 @@
   },
   {
     "path": "packages/setup/lib/handoff/state.mjs",
-    "source": "import { constants, closeSync, lstatSync, mkdirSync, openSync } from 'node:fs'",
-    "reason": "Filesystem primitives for exclusive creation of empty per-user helper state files."
+    "source": "import { lstatSync, mkdirSync } from 'node:fs'",
+    "reason": "The parent creates the private directory and checks ownership, type, permissions and link count using metadata only."
+  },
+  {
+    "path": "packages/setup/lib/handoff/state.mjs",
+    "source": "import { openSync, closeSync } from 'node:fs'",
+    "reason": "Only a short-lived child that holds no SQLite connections imports raw file creation primitives."
   },
   {
     "path": "packages/setup/lib/handoff/state.mjs",
@@ -376,8 +381,8 @@
   },
   {
     "path": "packages/setup/lib/handoff/state.mjs",
-    "source": "try { closeSync(openSync(path, constants.O_EXCL | constants.O_CREAT | constants.O_WRONLY, 0o600)); }",
-    "reason": "Create an empty 0600 helper file with O_EXCL, immediately close it and use SQLite for all database I/O."
+    "source": "try { closeSync(openSync(process.argv[1], 'wx', 0o600)); }",
+    "reason": "The isolated child exclusively creates the empty private helper file. The parent verifies it before SQLite opens it."
   },
   {
     "path": "packages/setup/lib/local-codex.mjs",

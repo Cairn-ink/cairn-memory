@@ -1,4 +1,5 @@
-import { constants, closeSync, lstatSync, mkdirSync, openSync } from 'node:fs';
+import { lstatSync, mkdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createHmac, randomUUID } from 'node:crypto';
@@ -17,17 +18,28 @@ export function privatePath(path, folder = false) {
   if (process.platform !== 'win32') check(stat.uid === process.getuid() && !(stat.mode & 0o077));
 }
 
+// Keep raw opens and closes outside the process that holds SQLite locks.
+// Only first use needs a child. A concurrent creator may win the race.
+const createEmptyFile = `
+  import { openSync, closeSync } from 'node:fs';
+  try { closeSync(openSync(process.argv[1], 'wx', 0o600)); }
+  catch (error) { if (error.code !== 'EEXIST') process.exitCode = 1; }
+`;
+
 // Two databases keep the slow OAuth refresh lock out of the prompt hook.
 // There is no message body, transcript, or filesystem path in the receipt log.
 function open(name, create = true) {
   const path = join(home(), name);
   if (create) mkdirSync(home(), { mode: 0o700, recursive: true });
   privatePath(home(), true);
-  if (create) {
-    try { closeSync(openSync(path, constants.O_EXCL | constants.O_CREAT | constants.O_WRONLY, 0o600)); }
-    catch (e) { if (e.code !== 'EEXIST') throw e; }
+  try { privatePath(path); }
+  catch (e) {
+    if (!create || e.code !== 'ENOENT') throw e;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', createEmptyFile, '--', path],
+      { windowsHide: true, stdio: 'ignore', timeout: 5000, env: {} });
+    check(!child.error && child.status === 0);
+    privatePath(path);
   }
-  privatePath(path);
   const { DatabaseSync } = require('node:sqlite');
   const db = new DatabaseSync(path);
   db.exec('PRAGMA busy_timeout=1250; PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF');

@@ -257,6 +257,7 @@ export async function main(argv, {
       if (!coordinated && ['setup', 'status'].includes(selection.argv[0]))
         write(t(selection.argv[0] === 'status' ? 'status_header' : 'installer_version', { version: installerVersion }));
     };
+    let desktopOnly = false;
     if (!coordinated && !disableLocalMode) {
       const runLocalClaude = localClaudeRunner(run, env);
       const routed = await routeLocalMode(options, selection, { write, prompt, interactive, env, t, verbose,
@@ -264,6 +265,7 @@ export async function main(argv, {
         runClaude: runLocalClaude, nodeVersion, supportedNode, installerVersion: localInstallerVersion, platform, progress, beforeRouting, inspection });
       localDetection = routed.detection; localStatusCode = routed.statusCode ?? 0;
       if (routed.handled) return routed.code;
+      desktopOnly = routed.handoffDesktop === true;
     } else beforeRouting();
     const finishCloud = async code => {
       if (coordinated) return code;
@@ -274,7 +276,7 @@ export async function main(argv, {
       } else if (options.handoff && code === 0) {
         if (options.argv.includes('--dry-run')) { write(t('handoff_dry')); return 0; }
         if (!interactive) throw new SetupError('tty_required', 2);
-        const clients = selected ?? [...(progress.handoffClients ?? [])];
+        const clients = desktopOnly ? progress.handoffClients : selected ?? [...(progress.handoffClients ?? [])];
         // Codex automatic memory has no native Windows runtime. The separate
         // handoff registration does not need the automatic memory daemon.
         if (progress.handoffWindows) clients.push('codex');
@@ -282,7 +284,7 @@ export async function main(argv, {
         try {
           if (progress.differentOwners) throw Object.assign(new Error(), { code: 'handoff_account' });
           const { installHandoff } = await import('./handoff-install.mjs');
-          write(t('handoff_login'));
+          write(t(desktopOnly ? 'handoff_desktop_login' : 'handoff_login'));
           await installHandoff({ clients, env, origin: progress.endpoint ?? endpointOverride ?? DEFAULT_ENDPOINT,
             owner: progress.memoryOwner, locale: t.locale === 'zh-TW' ? 'zh-Hant' : 'en', signal, note: write,
             reauthorize: options.argv.includes('--reauthorize'),
@@ -297,6 +299,26 @@ export async function main(argv, {
       }
       return code;
     };
+    if (desktopOnly) {
+      if (options.argv.includes('--manual-token') || options.captureExec !== undefined || options.dailyCap !== undefined)
+        throw new SetupError('handoff_option', 2);
+      const { desktopProfiles } = await import('./handoff-install.mjs');
+      const clients = await desktopProfiles({ clients: selection.client ? [selection.client] : ['claude', 'codex'], env })
+        .catch(() => []);
+      if (!clients.length) throw new SetupError('handoff_no_profile', 2);
+      progress.endpoint = await selectEndpoint({ endpointOverride, write, t });
+      progress.handoffClients = clients;
+      const client = clients.map(c => c === 'claude' ? 'Claude Code' : 'Codex').join(' + ');
+      write(t('handoff_desktop', { client }));
+      if (!options.argv.includes('--dry-run')) {
+        if (!interactive) throw new SetupError('tty_required', 2);
+        if (!/^(?:y|yes)$/iu.test((await prompt(t('handoff_desktop_confirm'), { signal })).trim())) {
+          write(t('clients_declined'));
+          return 0;
+        }
+      }
+      return await finishCloud(0);
+    }
     if (!coordinated && !selection.client && ['setup', 'status'].includes(selection.argv[0])) {
       return await finishCloud(Math.max(localStatusCode, await setupDetected(selection.argv, { write, prompt, interactive, browse, nodeVersion,
         authOptions, env, locale, t, endpointOverride, dailyCap:options.dailyCap, captureExec:options.captureExec, verbose, progress,
