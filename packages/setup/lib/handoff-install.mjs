@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { connect, status } from './handoff/index.mjs';
 import { privatePath } from './handoff/state.mjs';
 import { tomlString } from './output.mjs';
@@ -54,9 +54,9 @@ function paths(home, env, client) {
   return [join(dir || home, '.claude.json'), join(dir || join(home, '.claude'), 'settings.json')];
 }
 
-function hook(client, event, entry) {
+function hook(client, event, entry, node = process.execPath) {
   const quote = process.platform === 'win32' ? win : posix;
-  const command = [process.execPath, ...args(entry, 'hook', client, event)].map(quote).join(' ');
+  const command = [node, ...args(entry, 'hook', client, event)].map(quote).join(' ');
   const post = event === 'PostToolUse';
   return {
     ...(event === 'UserPromptSubmit' ? {} : {
@@ -77,7 +77,8 @@ function hooks(text, client, entry, previous) {
     const groups = value.hooks[event] ?? [];
     if (!Array.isArray(groups) || groups.some(group => !Array.isArray(group?.hooks))) throw new Error();
     const current = hook(client, event, entry);
-    const commands = [entry, previous].filter(Boolean).map(file => hook(client, event, file).hooks[0].command);
+    const commands = [current.hooks[0].command];
+    if (previous) commands.push(hook(client, event, previous.entry, previous.node).hooks[0].command);
     value.hooks[event] = groups.map(group => ({
       ...group, hooks: group.hooks.filter(item => !commands.includes(item?.command)),
     })).filter(group => group.hooks.length);
@@ -86,22 +87,26 @@ function hooks(text, client, entry, previous) {
   return JSON.stringify(value, null, 2) + '\n';
 }
 
-function ours(entry, root) {
-  return typeof entry === 'string' && /^[a-f0-9]{64}$/u.test(basename(dirname(entry))) &&
-    entry === join(root, 'runtime', basename(dirname(entry)), 'index.mjs');
+// Node version managers change the absolute executable path. Use the prior
+// path only to recognize the exact old registration and hooks, never to run it.
+function previousInstall(entry, node, root) {
+  if (typeof node !== 'string' || !isAbsolute(node) || typeof entry !== 'string' ||
+      !/^[a-f0-9]{64}$/u.test(basename(dirname(entry))) ||
+      entry !== join(root, 'runtime', basename(dirname(entry)), 'index.mjs')) throw new Error();
+  return { entry, node };
 }
 
-function codexBlock(entry) {
-  return [owned, '[mcp_servers.cairn_handoff]', 'command = ' + tomlString(process.execPath),
+function codexBlock(entry, node = process.execPath) {
+  return [owned, '[mcp_servers.cairn_handoff]', 'command = ' + tomlString(node),
     'args = [' + args(entry, 'serve', 'codex').map(tomlString).join(', ') + ']', '# End Cairn temporary handoff', ''].join('\n');
 }
 
 function registration(text, client, entry, root) {
   if (client === 'codex') {
-    const pattern = /^# Cairn temporary handoff\n\[mcp_servers\.cairn_handoff\]\ncommand = .*\nargs = (.*)\n# End Cairn temporary handoff\n/mu;
+    const pattern = /^# Cairn temporary handoff\n\[mcp_servers\.cairn_handoff\]\ncommand = (.*)\nargs = (.*)\n# End Cairn temporary handoff\n/mu;
     const match = text.match(pattern);
-    const previous = match && JSON.parse(match[1])[1];
-    if (match && (!ours(previous, root) || match[0] !== codexBlock(previous))) throw new Error();
+    const previous = match && previousInstall(JSON.parse(match[2])[1], JSON.parse(match[1]), root);
+    if (match && match[0] !== codexBlock(previous.entry, previous.node)) throw new Error();
     const rest = text.replace(pattern, '');
     if (rest.includes(name) || rest.includes(owned)) throw new Error();
     const block = codexBlock(entry);
@@ -111,10 +116,10 @@ function registration(text, client, entry, root) {
   if (!object(data)) throw new Error();
   if (data.mcpServers === undefined) data.mcpServers = {};
   if (!object(data.mcpServers)) throw new Error();
-  const server = file => ({ type: 'stdio', command: process.execPath, args: args(file, 'serve', client) });
+  const server = (file, command = process.execPath) => ({ type: 'stdio', command, args: args(file, 'serve', client) });
   const current = data.mcpServers[name];
-  const previous = current?.args?.[1];
-  if (current !== undefined && (!ours(previous, root) || !isDeepStrictEqual(current, server(previous)))) throw new Error();
+  const previous = current === undefined ? null : previousInstall(current?.args?.[1], current?.command, root);
+  if (previous && !isDeepStrictEqual(current, server(previous.entry, previous.node))) throw new Error();
   data.mcpServers[name] = server(entry);
   return { previous, next: JSON.stringify(data, null, 2) + '\n' };
 }

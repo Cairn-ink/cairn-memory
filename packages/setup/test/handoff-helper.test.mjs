@@ -22,8 +22,8 @@ const modern = {
 async function fixture(t, { fallback = false } = {}) {
   const work = createTestWorkspace(t, { prefix: 'cairn-handoff-' });
   const dir = join(work.path, '.cairn-handoff');
-  const calls = [], items = new Map();
-  let registered = 0, challenge, refreshes = 0, redirect;
+  const calls = [], items = new Map(), accounts = new Map();
+  let registered = 0, challenge, refreshes = 0, redirect, login = owner;
   const server = createServer(async (req, res) => {
     const send = result => res.end(JSON.stringify(result));
     let raw = '';
@@ -56,11 +56,13 @@ async function fixture(t, { fallback = false } = {}) {
         assert.equal(query.get('refresh_token'), 'demo-refresh-' + refreshes);
         refreshes++;
       }
-      return send({ access_token: 'demo-access', refresh_token: 'demo-refresh-' + refreshes, expires_in: 3600 });
+      const access = 'demo-access-' + registered;
+      accounts.set('Bearer ' + access, login);
+      return send({ access_token: access, refresh_token: 'demo-refresh-' + refreshes, expires_in: 3600 });
     }
     if (req.url.startsWith('/connect?')) { fallback = false; return send({}); }
     assert.equal(req.url, '/api/mcp');
-    assert.equal(headers.authorization, 'Bearer demo-access');
+    assert.ok(accounts.has(headers.authorization));
     const frame = JSON.parse(raw);
     const rpc = result => send({ jsonrpc: '2.0', id: frame.id, result });
     if (frame.method === 'tools/list') return rpc({ tools: [{ name: fallback ? 'handoff_connect' : 'handoff_send' }] });
@@ -72,7 +74,7 @@ async function fixture(t, { fallback = false } = {}) {
     const thread = headers['x-cairn-handoff'];
     assert.match(thread, /^[a-f0-9]{64}$/);
     calls.push({ name, args, thread });
-    if (name === 'handoff_agents') return rpc({ structuredContent: { agents: ['dot'], owner } });
+    if (name === 'handoff_agents') return rpc({ structuredContent: { agents: ['dot'], owner: accounts.get(headers.authorization) } });
     let row = items.get(args.id);
     if (name === 'handoff_send') {
       row = [...items.values()].find(x => x.thread === thread && x.request === args.request_id);
@@ -103,7 +105,7 @@ async function fixture(t, { fallback = false } = {}) {
     assert.doesNotMatch(text, /demo-access|demo-refresh|synthetic private task/);
     return text.trim() ? text.trim().split('\n').map(x => JSON.parse(x)) : [];
   }
-  async function setup({ account = owner, deny = false, wrongOrigin = false } = {}) {
+  async function setup({ account = owner, deny = false, wrongOrigin = false, reauthorize = false, reuse = false } = {}) {
     const text = [
       'import { connect, status } from ' + JSON.stringify(pathToFileURL(main).href),
       'import assert from "node:assert/strict"',
@@ -120,7 +122,8 @@ async function fixture(t, { fallback = false } = {}) {
       '  await fetch(reply)',
       '}',
       'let error',
-      'try { await connect({clients:["codex","claude"], locale:"en", note:()=>{}, open, origin:' +
+      'try { await connect({clients:["codex","claude"], locale:"en", note:()=>{}, open, reauthorize:' +
+        reauthorize + ',confirmReuse:async()=>' + reuse + ',origin:' +
         JSON.stringify(wrongOrigin ? 'http://127.0.0.1:1' : origin) + ',owner:' + JSON.stringify(account) + '}) }',
       'catch (e) {error=e.code || e.name}',
       'console.log(JSON.stringify({error,ready:status("codex") && status("claude")}))',
@@ -144,7 +147,7 @@ async function fixture(t, { fallback = false } = {}) {
     await run(['--input-type=module', '-e',
       'import { updateGrant } from ' + JSON.stringify(state.href) + '; await updateGrant(g => ({...g,until:0}))'], []);
   }
-  return { calls, dir, setup, frame, tool, hook, finish, expire,
+  return { calls, dir, setup, frame, tool, hook, finish, expire, run, loginAs: value => { login = value; },
     registered: () => registered, refreshes: () => refreshes };
 }
 
@@ -157,6 +160,42 @@ test('one dedicated PKCE approval for both clients, optional fallback and accoun
   assert.equal(f.registered(), 3);
   assert.deepEqual(await f.setup({ wrongOrigin: true }), { error: 'handoff_origin', ready: true });
   if (process.platform !== 'win32') assert.equal(statSync(join(f.dir, 'auth.sqlite')).mode & 0o077, 0);
+});
+
+test('only explicit reauthorization replaces a different account and preserves verified same-account routes', async t => {
+  const f = await fixture(t);
+  const account = 'b'.repeat(64);
+  const send = async () => (await f.tool('codex', { threadId:'A' }, 'handoff_send', request)).structuredContent.id;
+  assert.deepEqual(await f.setup(), { ready: true });
+  const first = await send();
+  assert.deepEqual(await f.setup({ reauthorize: true }), { ready: true });
+  assert.deepEqual(await f.setup({ account: null }), { error: 'handoff_account', ready: true });
+  assert.deepEqual(await f.setup({ account: null, reuse: true }), { ready: true });
+  f.loginAs(account);
+  assert.deepEqual(await f.setup({ account }), { error: 'handoff_account', ready: true });
+  assert.equal(f.registered(), 1);
+  assert.deepEqual(await f.setup({ account, reauthorize: true, deny: true }), { error: 'handoff_denied', ready: true });
+  assert.equal(await send(), first);
+  assert.deepEqual(await f.setup({ account, reauthorize: true }), { ready: true });
+  assert.equal(f.registered(), 3);
+  assert.notEqual(await send(), first);
+  assert.ok((await f.tool('codex', { threadId:'A' }, 'handoff_get', {id:first})).isError);
+});
+
+test('only send allows time for the gateway cold start', async t => {
+  const f = await fixture(t);
+  const script = [
+    'import { invoke } from ' + JSON.stringify(new URL('./cloud.mjs',pathToFileURL(main)).href),
+    'const deadlines = [], timeout = AbortSignal.timeout',
+    'AbortSignal.timeout = ms => { deadlines.push(ms); return timeout(ms) }',
+    'globalThis.fetch = async () => Response.json({id:1,result:{structuredContent:{}}})',
+    'const grant = {origin:"https://synthetic.invalid",until:Date.now()+60000}',
+    'for (const name of ["handoff_send","handoff_get","handoff_agents","handoff_cancel"])',
+    '  await invoke(grant,"a".repeat(64),name,{})',
+    'console.log(JSON.stringify(deadlines))',
+  ].join('\n');
+  const [deadlines] = await f.run(['--input-type=module','-e',script], []);
+  assert.deepEqual(deadlines,[24000,9000,9000,9000]);
 });
 
 test('Codex routes reverse-order replies to original threads across restarts, without caching contents', async t => {

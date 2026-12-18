@@ -65,8 +65,12 @@ export const messages = {
     en: "Temporary task setup stopped. Check access in Cairn, close apps editing settings, and retry. Completed memory setup is preserved.",
   },
   handoff_account: {
-    zh: "記憶和臨時交辦使用不同的帳號或網址。請確認登入同一個 Cairn 帳號，再重新設定。",
-    en: "The accounts or endpoints differ. Check that memory and temporary tasks use the same Cairn account and retry.",
+    zh: "無法確認記憶和臨時交辦使用相同帳號及網址。請加上 --reauthorize 重試，並登入同一個 Cairn 帳號。",
+    en: "Could not confirm the same account and endpoint for memory and tasks. Retry with --reauthorize and use the same Cairn account.",
+  },
+  handoff_reuse: {
+    zh: "? 無法自動核對先前的記憶帳號。你確定臨時交辦使用同一個 Cairn 帳號，並要沿用嗎？ (y/N) ",
+    en: "? We could not verify the existing memory account. Are you sure the saved task connection uses that account and you want to reuse it? (y/N) ",
   },
   handoff_denied: {
     zh: "臨時交辦尚未授權。已完成的記憶設定會保留。",

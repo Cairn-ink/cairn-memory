@@ -535,6 +535,11 @@ using tasks, revoke the handoff connection in Cairn, then remove the
 host. Keep any separate memory settings. A declined task approval leaves
 completed memory setup intact.
 
+When upgrading, setup keeps verified same-account task connections. If your
+host hides the existing memory account, confirm reuse only if you know both
+connections belong to the same account. To switch accounts, repeat setup with
+`--reauthorize`. Tasks from the previous account stay with that account.
+
 上方指令可在這份原始碼中試用，適用已開放的帳號。加上 `--client claude`
 或 `--client codex` 可只設定一個工具。先連接記憶，再用這台電腦的瀏覽器登入
 同一個 Cairn 帳號，依畫面核對代碼並同意臨時交辦。若選擇不同意，已完成的
@@ -545,6 +550,10 @@ completed memory setup intact.
 訊息保留 7 天。綠燈表示工具已連線，實際送達要看任務回覆。
 臨時交辦的授權和收件紀錄放在 `~/.cairn-handoff`。要停止使用，可在 Cairn
 撤銷交辦連線，再從工具移除 `cairn_handoff` 和指向該目錄的 hooks。
+
+升級時會保留已核對為同一帳號的交辦連線。若工具隱藏了原本的記憶帳號，
+請在確認兩邊帳號相同後才選擇沿用。若要切換帳號，請加上 `--reauthorize`
+重新設定。先前交辦的任務會留在原本的帳號。
 
 ## Cloud privacy / 雲端隱私
 

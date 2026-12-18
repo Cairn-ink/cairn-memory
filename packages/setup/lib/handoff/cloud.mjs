@@ -16,10 +16,10 @@ function checkOrigin(origin) {
   }
 }
 
-async function post(origin, path, payload, { grant, signal, thread } = {}) {
+async function post(origin, path, payload, { grant, signal, thread, timeoutMs = 9000 } = {}) {
   checkOrigin(origin);
   const form = payload instanceof URLSearchParams;
-  const timeout = AbortSignal.timeout(9000);
+  const timeout = AbortSignal.timeout(timeoutMs);
   const response = await fetch(origin + path, {
     method: 'POST', signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     redirect: 'error', cache: 'no-store',
@@ -118,8 +118,11 @@ async function fresh(grant, signal) {
 }
 
 async function rpc(grant, method, params, thread, signal) {
+  // Cold recipient startup can consume the gateway's full 20-second deadline.
+  // A lost send response would also lose the task ID needed to get the reply.
+  const send = method === 'tools/call' && params.name === 'handoff_send';
   const value = await post(grant.origin, '/api/mcp', { jsonrpc: '2.0', id: 1, method, params },
-    { grant, thread, signal });
+    { grant, thread, signal, timeoutMs: send ? 24_000 : undefined });
   check(value.id === 1 && value.result && !value.error);
   return value.result;
 }
@@ -136,10 +139,12 @@ export async function invoke(grant, thread, name, args, signal) {
   return data;
 }
 
-async function approve(grant, { locale = 'zh-Hant', open, note = console.log, owner }, signal) {
+async function approve(grant, { locale = 'zh-Hant', open, note = console.log, owner }, signal, verifyOnly = false) {
   const list = async () => (await rpc(grant, 'tools/list', {}, undefined, signal)).tools.map(t => t.name);
   const tools = await list();
   if (!tools.includes('handoff_send')) {
+    // Never offer to re-enable an old account during a login change.
+    if (verifyOnly) fail('handoff_login');
     if (!tools.includes('handoff_connect')) fail();
     const offer = await rpc(grant, 'tools/call', {
       name: 'handoff_connect', arguments: { locale },
@@ -158,22 +163,25 @@ async function approve(grant, { locale = 'zh-Hant', open, note = console.log, ow
 }
 
 export async function connect(options) {
-  const { clients, open, origin = 'https://cairn.ink' } = options;
+  const { clients, open, origin = 'https://cairn.ink', reauthorize = false } = options;
   check(Array.isArray(clients) && clients.length > 0 && clients.every(clientOK) && typeof open === 'function');
   checkOrigin(origin);
   const previous = readGrant();
-  if (previous && previous.origin !== origin) fail('handoff_origin');
+  if (previous && previous.origin !== origin && !reauthorize) fail('handoff_origin');
   const timeout = AbortSignal.timeout(300_000);
   const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
   try {
     let grant;
-    if (previous) {
+    // Keep a verified same-account grant and its pending task routes. A saved
+    // memory credential may be opaque to setup, especially on older hosts.
+    if (previous?.origin === origin && (!reauthorize || options.owner)) {
+      if (!options.owner && await options.confirmReuse?.() !== true) fail('handoff_account');
       try {
         const prior = await fresh(previous, signal);
-        await approve(prior, options, signal);
+        await approve(prior, options, signal, reauthorize);
         grant = prior;
       } catch (error) {
-        if (error.code !== 'handoff_login') throw error;
+        if (error.code !== 'handoff_login' && !(reauthorize && error.code === 'handoff_account')) throw error;
       }
     }
     if (!grant) {

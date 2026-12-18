@@ -285,6 +285,8 @@ export async function main(argv, {
           write(t('handoff_login'));
           await installHandoff({ clients, env, origin: progress.endpoint ?? endpointOverride ?? DEFAULT_ENDPOINT,
             owner: progress.memoryOwner, locale: t.locale === 'zh-TW' ? 'zh-Hant' : 'en', signal, note: write,
+            reauthorize: options.argv.includes('--reauthorize'),
+            confirmReuse: async () => /^(?:y|yes)$/iu.test((await prompt(t('handoff_reuse'), { signal })).trim()),
             open: url => options.argv.includes('--no-browser') ? write.literal(url) : launchBrowser(write.literal, url, signal) });
           write(t('handoff_ready', { client: clients.map(c => c === 'claude' ? 'Claude Code' : 'Codex').join(' + ') }));
         } catch (error) {

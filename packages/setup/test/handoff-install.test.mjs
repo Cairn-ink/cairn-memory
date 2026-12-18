@@ -71,6 +71,27 @@ test('one approval registers both clients once, preserves other tools and separa
   assert.match(report[1],/Check.*Codex/);
 });
 
+test('upgrading Node replaces only the exact managed registrations and old hooks', async t => {
+  const ctx = fixture(t);
+  const files = [join(ctx.home,'.claude.json'), join(ctx.home,'.claude/settings.json'),
+    join(ctx.env.CODEX_HOME,'config.toml'), join(ctx.env.CODEX_HOME,'hooks.json')];
+  const install = () => installHandoff({...ctx,authorize:async()=>{}});
+  const other = 'unrelated-handler';
+  await mkdir(ctx.env.CODEX_HOME);
+  await writeFile(files[3],JSON.stringify({hooks:{UserPromptSubmit:[{hooks:[{type:'command',command:other}]}]}}));
+  await install();
+  const expected = await Promise.all(files.map(f => readFile(f,'utf8')));
+  const escaped = path => JSON.stringify(path).slice(1,-1);
+  const oldNode = join(ctx.home,'old node','node');
+  for (const [i,path] of files.entries()) {
+    const previous = expected[i].replaceAll(escaped(process.execPath),escaped(oldNode));
+    assert.notEqual(previous,expected[i]);
+    await writeFile(path,previous);
+  }
+  await install();
+  assert.deepEqual(await Promise.all(files.map(f => readFile(f,'utf8'))),expected);
+});
+
 test('decline, unrelated registrations, concurrent edits and symlinks do not overwrite host configuration', async t => {
   const ctx = fixture(t);
   const path = join(ctx.home,'.claude.json');
