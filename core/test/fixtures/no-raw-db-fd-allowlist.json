@@ -330,6 +330,56 @@
     "reason": "Codex configuration and installer-owned staging/lock files, not the SQLite store."
   },
   {
+    "path": "packages/setup/lib/handoff-install.mjs",
+    "source": "import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'",
+    "reason": "Imports for checking and staging the four bundled helper modules and host configuration."
+  },
+  {
+    "path": "packages/setup/lib/handoff-install.mjs",
+    "source": "const data = await readFile(new URL('./handoff/' + file + '.mjs', import.meta.url));",
+    "reason": "Read one of four fixed package resources to compute the versioned helper path."
+  },
+  {
+    "path": "packages/setup/lib/handoff-install.mjs",
+    "source": "try { await writeFile(path, bytes, { flag: 'wx', mode: 0o600 }); }",
+    "reason": "Create a helper module exclusively in a private digest directory with mode 0600."
+  },
+  {
+    "path": "packages/setup/lib/handoff-install.mjs",
+    "source": "if (!(await readFile(path)).equals(bytes)) throw new Error();",
+    "reason": "Verify the installed helper file against its packaged bytes before updating the host."
+  },
+  {
+    "path": "packages/setup/lib/handoff-install.mjs",
+    "source": "return await readFile(path, 'utf8');",
+    "reason": "Read bounded Claude or Codex settings after checking the directory, file type and hard link count."
+  },
+  {
+    "path": "packages/setup/lib/handoff-install.mjs",
+    "source": "await writeFile(temp, next, { flag: 'wx', mode: 0o600 });",
+    "reason": "Stage a private configuration update with exclusive creation before replacing a host setting."
+  },
+  {
+    "path": "packages/setup/lib/handoff-install.mjs",
+    "source": "if (!(await readFile(path)).equals(bytes)) throw new Error();",
+    "reason": "Compare each private helper file with its packaged bytes for local installation status."
+  },
+  {
+    "path": "packages/setup/lib/handoff/state.mjs",
+    "source": "import { constants, closeSync, lstatSync, mkdirSync, openSync } from 'node:fs'",
+    "reason": "Filesystem primitives for exclusive creation of empty per-user helper state files."
+  },
+  {
+    "path": "packages/setup/lib/handoff/state.mjs",
+    "source": "const require = createRequire(import.meta.url);",
+    "reason": "Load the built-in node:sqlite driver on demand so independent memory setup can run without it."
+  },
+  {
+    "path": "packages/setup/lib/handoff/state.mjs",
+    "source": "try { closeSync(openSync(path, constants.O_EXCL | constants.O_CREAT | constants.O_WRONLY, 0o600)); }",
+    "reason": "Create an empty 0600 helper file with O_EXCL, immediately close it and use SQLite for all database I/O."
+  },
+  {
     "path": "packages/setup/lib/local-codex.mjs",
     "source": "try { lock = await open(path, 'wx', 0o600); }",
     "reason": "Exclusive installer coordination lock file, distinct from the SQLite database."
