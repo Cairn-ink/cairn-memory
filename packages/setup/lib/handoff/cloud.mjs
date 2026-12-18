@@ -163,6 +163,13 @@ async function approve(grant, { locale = 'zh-Hant', open, note = console.log, ow
 }
 
 export async function connect(options) {
+  const commit = await prepareConnection(options);
+  await commit();
+}
+
+// Setup needs approval before editing profiles, but must not replace the
+// active account or extend its client list until every profile is ready.
+export async function prepareConnection(options) {
   const { clients, open, origin = 'https://cairn.ink', reauthorize = false } = options;
   check(Array.isArray(clients) && clients.length > 0 && clients.every(clientOK) && typeof open === 'function');
   checkOrigin(origin);
@@ -188,8 +195,10 @@ export async function connect(options) {
       grant = await authorize(origin, clients, open, signal);
       await approve(grant, options, signal);
     }
-    await updateGrant(current => {
-      // A concurrent successful setup wins. Do not silently switch accounts.
+    return () => updateGrant(current => {
+      signal.throwIfAborted();
+      // A concurrent account change wins. Keep the latest rotated credentials
+      // for the same account, including any refresh performed by fresh() above.
       check(current?.key === previous?.key);
       if (current?.key !== grant.key) return grant;
       return { ...current, clients: [...new Set([...current.clients, ...clients])] };

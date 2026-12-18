@@ -3,7 +3,7 @@ import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promi
 import { homedir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { connect, status } from './handoff/index.mjs';
+import { prepareConnection, status } from './handoff/cloud.mjs';
 import { privatePath } from './handoff/state.mjs';
 import { tomlString } from './output.mjs';
 
@@ -121,8 +121,12 @@ function registration(text, client, entry, root) {
     const match = text.match(pattern);
     const previous = match && previousInstall(JSON.parse(match[2])[1], JSON.parse(match[1]), root);
     if (match && match[0] !== codexBlock(previous.entry, previous.node)) throw new Error();
-    const rest = text.replace(pattern, '');
-    if (rest.includes(name) || rest.includes(owned)) throw new Error();
+    // Inline TOML tables are sealed. Appending a child table would prevent
+    // Codex from loading the entire profile. Check quoted ASCII escapes too.
+    const rest = text.replace(pattern, '').replace(/\\(?:u00|U000000|x)([0-9a-fA-F]{2})/gu,
+      (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    if (rest.includes(name) || rest.includes(owned) ||
+        /^[ \t\uFEFF]*(?:mcp_servers|'mcp_servers'|"mcp_servers")[ \t]*=/mu.test(rest)) throw new Error();
     const block = codexBlock(entry);
     return { previous, next: match ? text.replace(pattern, () => block) : text + (text && !text.endsWith('\n') ? '\n' : '') + block };
   }
@@ -177,12 +181,12 @@ async function change({ path, before, next }) {
   } finally { await unlink(temp).catch(() => {}); }
 }
 
-export async function installHandoff({ clients, env, home = homedir(), authorize = connect, ...options }) {
+export async function installHandoff({ clients, env, home = homedir(), authorize = prepareConnection, ...options }) {
   const root = join(home, '.cairn-handoff');
   const runtime = await bundle(root);
   const changes = [];
   for (const client of clients) changes.push(...await plan(home, env, client, root, runtime.entry));
-  await authorize({ ...options, clients });
+  const commit = await authorize({ ...options, clients });
   options.signal?.throwIfAborted();
   await copy(root, runtime);
   const applied = [];
@@ -196,6 +200,8 @@ export async function installHandoff({ clients, env, home = homedir(), authorize
       await change(step);
       applied.unshift({ path: step.path, before: step.next, next: step.before });
     }
+    options.signal?.throwIfAborted();
+    await commit?.();
   } catch (error) {
     // Never overwrite an edit made by a running host during the browser step.
     for (const step of applied) await change(step).catch(() => {});

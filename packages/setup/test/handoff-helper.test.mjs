@@ -315,3 +315,34 @@ test('Claude binds one tool use to a session and only emits a neutral MCP Task a
   await f.hook('claude', 'A', 'PreToolUse', 'correct', 'handoff_get');
   assert.equal((await call('correct', 'handoff_get', { id })).structuredContent.reply, 'private answer');
 });
+
+test('first Claude background send returns a usable task handle only in the originating conversation', async t => {
+  const f = await fixture(t);
+  assert.ok((await f.setup()).ready);
+  async function call(session, name, args) {
+    const use = randomUUID();
+    await f.hook('claude', session, 'PreToolUse', use, name);
+    return f.tool('claude', { ...modern, 'claudecode/toolUseId': use }, name, args);
+  }
+  const sent = await call('A', 'handoff_send', request);
+  assert.equal(sent.resultType, 'task');
+  assert.equal(sent.status, 'working');
+  const handle = { id: sent.taskId };
+  const count = f.calls.length;
+  for (const name of ['handoff_get', 'handoff_cancel']) {
+    assert.equal((await call('B', name, handle)).structuredContent.error, 'not_found');
+  }
+  assert.equal(f.calls.length, count);
+
+  const pending = (await call('A', 'handoff_get', handle)).structuredContent;
+  assert.equal(pending.status, 'queued');
+  assert.notEqual(pending.id, sent.taskId);
+  assert.deepEqual(f.calls.at(-1).args, { id: pending.id });
+  const watch = { taskId: sent.taskId, _meta: modern };
+  await f.frame('claude', 'tasks/cancel', watch);
+  assert.equal((await f.frame('claude', 'tasks/get', watch)).result.status, 'cancelled');
+  assert.equal((await call('A', 'handoff_get', handle)).structuredContent.status, 'queued');
+  assert.equal((await call('A', 'handoff_cancel', handle)).structuredContent.status, 'cancelled');
+  assert.deepEqual(f.calls.at(-1).args, { id: pending.id });
+  assert.equal((await call('A', 'handoff_get', { id: pending.id })).structuredContent.status, 'cancelled');
+});

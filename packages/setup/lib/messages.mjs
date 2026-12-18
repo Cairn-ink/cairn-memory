@@ -157,8 +157,8 @@ export const messages = {
       "  Install a tool first: https://code.claude.com/docs/en/setup"
   },
   "client_missing": {
-    "zh": "{client}：沒有安裝（找不到指令）",
-    "en": "{client}: not installed (command not found)"
+    "zh": "找不到 {client} 的命令列工具。",
+    "en": "CLI for {client}: not installed or not on PATH."
   },
   "clients_declined": {
     "zh": "好，這次沒有連接任何工具，也沒有改動任何設定。",

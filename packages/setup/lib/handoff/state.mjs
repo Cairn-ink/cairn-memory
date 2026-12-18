@@ -128,6 +128,13 @@ export function receipts(fn) {
       find(thread, id) {
         return db.prepare('SELECT * FROM receipts WHERE thread=? AND id=?').get(thread, id);
       },
+      // A background send initially exposes only the monitor. It still names
+      // the assignment in its original thread after monitoring is stopped.
+      resolve(thread, id) {
+        const matches = db.prepare(`SELECT id FROM receipts
+          WHERE thread=? AND (id=? OR monitor=?) LIMIT 2`).all(thread, id, id);
+        return matches.length === 1 ? matches[0].id : undefined;
+      },
       stop(monitor) {
         db.prepare('UPDATE receipts SET stopped=1 WHERE monitor=?').run(monitor);
       },
