@@ -28,6 +28,50 @@ const localCaptureSetupNotice = {
 };
 
 export const messages = {
+  installation_unverified: {
+    zh: "記憶已設定。Cairn 尚未確認這個工具的連線狀態，請在工具中試用記憶後再檢查。",
+    en: "Memory is configured. Cairn could not verify this tool's connection indicator. Try a memory tool and check again.",
+  },
+  handoff_option: {
+    zh: "臨時交辦請使用 setup --cloud --handoff。",
+    en: "Use setup --cloud --handoff for temporary tasks.",
+  },
+  handoff_windows: {
+    zh: "? Windows 的 Codex 尚未支援自動記憶。要為 Codex 加入臨時交辦嗎？ (y/N) ",
+    en: "? Codex on Windows has no automatic memory yet. Add temporary tasks to Codex? (y/N) ",
+  },
+  handoff_dry: {
+    zh: "臨時交辦會另行請你授權，並在選取的工具中加入獨立的 MCP 和收件提醒。",
+    en: "Temporary tasks ask for separate approval and add a dedicated MCP server and reply hooks to the selected tools.",
+  },
+  handoff_login: {
+    zh: "請用記憶服務的同一個 Cairn 帳號確認臨時交辦。只將你指定的任務交給助理，訊息保留 7 天。",
+    en: "Confirm temporary tasks with the same Cairn account as memory. Send only the work you choose. Messages stay for 7 days.",
+  },
+  handoff_ready: {
+    zh: "已設定 {client} 的臨時交辦。重新開啟工具，若畫面要求請確認收件提醒。可以先問「Cairn 可以交辦給誰？」",
+    en: "Temporary tasks configured for {client}. Reopen the app and approve reply hooks if prompted. Try asking “Who can I send a task to in Cairn?”",
+  },
+  handoff_saved: {
+    zh: "{client} 臨時交辦已設定。這次僅檢查本機設定，尚未測試送達。",
+    en: "{client} temporary tasks configured locally. Delivery was not tested.",
+  },
+  handoff_check: {
+    zh: "請檢查 {client} 的臨時交辦設定。記憶和交辦的授權各自獨立。",
+    en: "Check temporary task setup in {client}. Memory and task approvals are separate.",
+  },
+  handoff_failed: {
+    zh: "未完成臨時交辦。請確認 Cairn 已開放此功能，關閉正在編輯設定的工具後重試。已完成的記憶設定會保留。",
+    en: "Temporary task setup stopped. Check access in Cairn, close apps editing settings, and retry. Completed memory setup is preserved.",
+  },
+  handoff_account: {
+    zh: "記憶和臨時交辦使用不同的帳號或網址。請確認登入同一個 Cairn 帳號，再重新設定。",
+    en: "The accounts or endpoints differ. Check that memory and temporary tasks use the same Cairn account and retry.",
+  },
+  handoff_denied: {
+    zh: "臨時交辦尚未授權。已完成的記憶設定會保留。",
+    en: "Temporary tasks were not approved. Completed memory setup is preserved.",
+  },
   "codex_last_capture": {
     "zh": "  上次成功保存：{date}（本機時間）",
     "en": "  Last successful capture: {date} (local time)"
@@ -312,6 +356,7 @@ export const messages = {
       "\n" +
       "常用指令：setup、status、pause、resume、uninstall、config\n" +
       "  daemon status|stop --local  查看或停止共用伺服器（Linux）\n" +
+      "  setup --cloud --handoff  連接記憶並設定臨時交辦\n" +
       "  --client claude|codex  只操作其中一個工具\n" +
       "  --endpoint URL        指定 Cairn 網址（預設 {defaultEndpoint}）\n" +
       "  --codex-daily-cap N    Codex 每日自動記憶上限（1–100000）\n" +
@@ -335,6 +380,7 @@ export const messages = {
       "\n" +
       "Commands: setup, status, pause, resume, uninstall, config\n" +
       "  daemon status|stop --local  Inspect or stop shared servers (Linux)\n" +
+      "  setup --cloud --handoff  Connect memory and temporary tasks\n" +
       "  --client claude|codex  Act on one tool only\n" +
       "  --endpoint URL        Cairn URL (default {defaultEndpoint})\n" +
       "  --codex-daily-cap N    Codex daily automatic memory limit (1-100000)\n" +

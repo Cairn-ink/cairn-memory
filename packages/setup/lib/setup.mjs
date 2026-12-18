@@ -14,7 +14,7 @@ import { Writable } from 'node:stream';
 import { release } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { SetupError, AuthError } from './errors.mjs';
-import { browserAuthorize, credentialCheck, collectToken } from './auth.mjs';
+import { browserAuthorize, credentialCheck, collectToken, recordInstallation } from './auth.mjs';
 
 const plugin = 'cairn-memory@cairn-memory';
 const repository = 'Cairn-ink/cairn-memory';
@@ -238,6 +238,7 @@ export async function main(argv, {
     const translate = t;
     if (forceReauthorize && !options.argv.includes('--reauthorize')) options.argv.push('--reauthorize');
     const selection = parseClient(options.argv, SetupError);
+    if (!coordinated && options.handoff) progress.wantsHandoff = true;
     if (['setup', 'status'].includes(selection.argv[0])) {
       clientEnvironment = localClientEnvironment(clientEnvironment ?? env);
     }
@@ -264,19 +265,49 @@ export async function main(argv, {
       localDetection = routed.detection; localStatusCode = routed.statusCode ?? 0;
       if (routed.handled) return routed.code;
     } else beforeRouting();
+    const finishCloud = async code => {
+      if (coordinated) return code;
+      const selected = selection.client ? [selection.client] : undefined;
+      if (selection.argv[0] === 'status') {
+        const { showHandoffStatus } = await import('./handoff-install.mjs');
+        await showHandoffStatus({ clients: selected ?? ['claude', 'codex'], env, write, t });
+      } else if (options.handoff && code === 0) {
+        if (options.argv.includes('--dry-run')) { write(t('handoff_dry')); return 0; }
+        if (!interactive) throw new SetupError('tty_required', 2);
+        const clients = selected ?? [...(progress.handoffClients ?? [])];
+        // Codex automatic memory has no native Windows runtime. The separate
+        // handoff registration does not need the automatic memory daemon.
+        if (progress.handoffWindows) clients.push('codex');
+        if (!clients.length) return 0;
+        try {
+          if (progress.differentOwners) throw Object.assign(new Error(), { code: 'handoff_account' });
+          const { installHandoff } = await import('./handoff-install.mjs');
+          write(t('handoff_login'));
+          await installHandoff({ clients, env, origin: progress.endpoint ?? endpointOverride ?? DEFAULT_ENDPOINT,
+            owner: progress.memoryOwner, locale: t.locale === 'zh-TW' ? 'zh-Hant' : 'en', signal, note: write,
+            open: url => options.argv.includes('--no-browser') ? write.literal(url) : launchBrowser(write.literal, url, signal) });
+          write(t('handoff_ready', { client: clients.map(c => c === 'claude' ? 'Claude Code' : 'Codex').join(' + ') }));
+        } catch (error) {
+          write(t(['handoff_account', 'handoff_origin'].includes(error.code) ? 'handoff_account'
+            : error.code === 'handoff_denied' ? 'handoff_denied' : 'handoff_failed'));
+          return signal.aborted ? 130 : 1;
+        }
+      }
+      return code;
+    };
     if (!coordinated && !selection.client && ['setup', 'status'].includes(selection.argv[0])) {
-      return Math.max(localStatusCode, await setupDetected(selection.argv, { write, prompt, interactive, browse, nodeVersion,
+      return await finishCloud(Math.max(localStatusCode, await setupDetected(selection.argv, { write, prompt, interactive, browse, nodeVersion,
         authOptions, env, locale, t, endpointOverride, dailyCap:options.dailyCap, captureExec:options.captureExec, verbose, progress,
         signal, supportedNode, SetupError, validEndpoint, inspectCodex, inspection, clientEnvironment,
         inspectClaude: async () => (await installed(run)).length ? configuration(run) : undefined,
         runClient: (args, overrides) => main(args, { write, prompt, interactive, browse, nodeVersion,
-          authOptions, env, locale, progress, inspection, coordinated: true, clientEnvironment, ...overrides }) }));
+          authOptions, env, locale, progress, inspection, coordinated: true, clientEnvironment, ...overrides }) })));
     }
     const dispatch = await dispatchClient(options.argv, { write, prompt, interactive, browse: launchBrowser,
       nodeVersion, supportedNode, SetupError, validEndpoint, t, endpointOverride, dailyCap:options.dailyCap,
       captureExec:options.captureExec, verbose, authOptions, signal, pairingConsent,
       identityPlan, endpointChoice, expectedCodex, hostsStopped, coordinated, claudeDeclined, progress, inspection, clientEnvironment });
-    if (dispatch.handled) return Math.max(localStatusCode, dispatch.code);
+    if (dispatch.handled) return await finishCloud(Math.max(localStatusCode, dispatch.code));
     argv = dispatch.argv;
     const [action, ...flags] = argv;
     if (action === '--help' || action === '-h' || action === undefined) {
@@ -325,7 +356,7 @@ export async function main(argv, {
       if (await oldMCP(run)) write(t('legacy_present'));
       write(t('claude_status_tip'));
       if (!coordinated) {write('');write(t('status_unverified'));}
-      return localStatusCode;
+      return await finishCloud(localStatusCode);
     }
 
     if (flags.includes('--dry-run')) {
@@ -345,7 +376,7 @@ export async function main(argv, {
         write(t('plugin_presence', { state: (await installed(run)).length ? t('installed') : t('absent') }));
       }
       write(t('dry_legacy'));
-      return 0;
+      return await finishCloud(0);
     }
     if (!interactive) throw new SetupError('tty_required', 2);
     if (!canInstall) {
@@ -405,6 +436,7 @@ export async function main(argv, {
     }
     if (ready && !flags.includes('--reauthorize')) {
       if (endpointOverride) throw new SetupError('endpoint_reauthorize', 2);
+      if (configuredEndpoint) progress.endpoint = new URL(configuredEndpoint).origin;
       write(t('credential_kept'));
     } else if (!ready && config.configured.includes('api_token') && !flags.includes('--reauthorize')) {
       throw new SetupError('credential_endpoint_unset');
@@ -415,6 +447,7 @@ export async function main(argv, {
       let manualToken = flags.includes('--manual-token');
       if (!manualToken) {
         const authorization = await browserAuthorize(endpoint, { ...authOptions, write, browse: launchBrowser, t,
+          afterAck: token => recordInstallation(endpoint, token, 'claude-code', { ...authOptions, signal, progress, t, write }),
           noBrowser: flags.includes('--no-browser'), noClipboard: flags.includes('--no-clipboard'), prompt, save, signal });
         if (authorization.unsupported) {
           write(t('browser_unsupported'));
@@ -456,7 +489,7 @@ export async function main(argv, {
       write(t('legacy_remove_command'));
     }
     if (!coordinated) write(t('claude_restart'));
-    return 0;
+    return await finishCloud(0);
   } catch (error) {
     // Unexpected exceptions may embed secret-bearing child data: do not log them.
     if (error.language) t = translator(error.language);

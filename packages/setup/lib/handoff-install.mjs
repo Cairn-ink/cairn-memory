@@ -1,0 +1,207 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
+import { basename, dirname, join, resolve } from 'node:path';
+import { connect, status } from './handoff/index.mjs';
+import { privatePath } from './handoff/state.mjs';
+import { tomlString } from './output.mjs';
+
+const name = 'cairn_handoff';
+const display = client => client === 'claude' ? 'Claude Code' : 'Codex';
+const object = value => !!value && typeof value === 'object' && !Array.isArray(value);
+const owned = '# Cairn temporary handoff';
+const args = (entry, ...action) => ['--disable-warning=ExperimentalWarning', entry, ...action];
+const posix = value => "'" + value.replaceAll("'", "'\\''") + "'";
+const win = value => {
+  if (/[%!$&|^<>"\x00-\x1f]/u.test(value)) throw new Error();
+  return '"' + value + '"';
+};
+
+// A digest keeps npx cache cleanup from breaking later sessions. A fresh
+// directory is populated first, then the host settings point to it.
+async function bundle(root) {
+  const hash = createHash('sha256'), files = [];
+  for (const file of ['index', 'cloud', 'state', 'server']) {
+    const data = await readFile(new URL('./handoff/' + file + '.mjs', import.meta.url));
+    hash.update(file).update('\0').update(data).update('\0');
+    files.push([file + '.mjs', data]);
+  }
+  const folder = join(root, 'runtime', hash.digest('hex'));
+  return { files, folder, entry: join(folder, 'index.mjs') };
+}
+
+async function copy(root, runtime) {
+  for (const directory of [root, dirname(runtime.folder), runtime.folder]) {
+    await mkdir(directory, { mode: 0o700, recursive: true });
+    privatePath(directory, true);
+  }
+  for (const [name, bytes] of runtime.files) {
+    const path = join(runtime.folder, name);
+    try { await writeFile(path, bytes, { flag: 'wx', mode: 0o600 }); }
+    catch (e) { if (e.code !== 'EEXIST') throw e; }
+    privatePath(path);
+    if (!(await readFile(path)).equals(bytes)) throw new Error();
+  }
+}
+
+function paths(home, env, client) {
+  if (client === 'codex') {
+    const dir = resolve(env.CODEX_HOME || join(home, '.codex'));
+    return [join(dir, 'config.toml'), join(dir, 'hooks.json')];
+  }
+  const dir = env.CLAUDE_CONFIG_DIR && resolve(env.CLAUDE_CONFIG_DIR);
+  return [join(dir || home, '.claude.json'), join(dir || join(home, '.claude'), 'settings.json')];
+}
+
+function hook(client, event, entry) {
+  const quote = process.platform === 'win32' ? win : posix;
+  const command = [process.execPath, ...args(entry, 'hook', client, event)].map(quote).join(' ');
+  const post = event === 'PostToolUse';
+  return {
+    ...(event === 'UserPromptSubmit' ? {} : {
+      matcher: '^mcp__cairn_handoff__handoff_' + (post ? 'send$' : ''),
+    }),
+    hooks: [{ type: 'command', command, timeout: post ? 120 : 4, ...(post && { async: true }) }],
+  };
+}
+
+function hooks(text, client, entry, previous) {
+  const value = JSON.parse(text || '{}');
+  if (!object(value)) throw new Error();
+  if (value.hooks === undefined) value.hooks = {};
+  if (!object(value.hooks) || value.disableAllHooks === true) throw new Error();
+  const events = ['UserPromptSubmit', 'PostToolUse'];
+  if (client === 'claude') events.push('PreToolUse');
+  for (const event of events) {
+    const groups = value.hooks[event] ?? [];
+    if (!Array.isArray(groups) || groups.some(group => !Array.isArray(group?.hooks))) throw new Error();
+    const current = hook(client, event, entry);
+    const commands = [entry, previous].filter(Boolean).map(file => hook(client, event, file).hooks[0].command);
+    value.hooks[event] = groups.map(group => ({
+      ...group, hooks: group.hooks.filter(item => !commands.includes(item?.command)),
+    })).filter(group => group.hooks.length);
+    value.hooks[event].push(current);
+  }
+  return JSON.stringify(value, null, 2) + '\n';
+}
+
+function ours(entry, root) {
+  return typeof entry === 'string' && /^[a-f0-9]{64}$/u.test(basename(dirname(entry))) &&
+    entry === join(root, 'runtime', basename(dirname(entry)), 'index.mjs');
+}
+
+function codexBlock(entry) {
+  return [owned, '[mcp_servers.cairn_handoff]', 'command = ' + tomlString(process.execPath),
+    'args = [' + args(entry, 'serve', 'codex').map(tomlString).join(', ') + ']', '# End Cairn temporary handoff', ''].join('\n');
+}
+
+function registration(text, client, entry, root) {
+  if (client === 'codex') {
+    const pattern = /^# Cairn temporary handoff\n\[mcp_servers\.cairn_handoff\]\ncommand = .*\nargs = (.*)\n# End Cairn temporary handoff\n/mu;
+    const match = text.match(pattern);
+    const previous = match && JSON.parse(match[1])[1];
+    if (match && (!ours(previous, root) || match[0] !== codexBlock(previous))) throw new Error();
+    const rest = text.replace(pattern, '');
+    if (rest.includes(name) || rest.includes(owned)) throw new Error();
+    const block = codexBlock(entry);
+    return { previous, next: match ? text.replace(pattern, () => block) : text + (text && !text.endsWith('\n') ? '\n' : '') + block };
+  }
+  const data = JSON.parse(text || '{}');
+  if (!object(data)) throw new Error();
+  if (data.mcpServers === undefined) data.mcpServers = {};
+  if (!object(data.mcpServers)) throw new Error();
+  const server = file => ({ type: 'stdio', command: process.execPath, args: args(file, 'serve', client) });
+  const current = data.mcpServers[name];
+  const previous = current?.args?.[1];
+  if (current !== undefined && (!ours(previous, root) || !isDeepStrictEqual(current, server(previous)))) throw new Error();
+  data.mcpServers[name] = server(entry);
+  return { previous, next: JSON.stringify(data, null, 2) + '\n' };
+}
+
+async function read(path) {
+  try {
+    const dir = await lstat(dirname(path));
+    if (!dir.isDirectory() || (process.getuid && (dir.uid !== process.getuid() || (dir.mode & 0o022)))) throw new Error();
+    const stat = await lstat(path);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4194304 ||
+        (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o022)))) throw new Error();
+    return await readFile(path, 'utf8');
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+
+async function plan(home, env, client, root, entry) {
+  const [mcp, settings] = paths(home, env, client);
+  const original = await read(mcp);
+  const before = await read(settings);
+  const { next, previous } = registration(original ?? '', client, entry, root);
+  return [{ path: mcp, before: original, next },
+    { path: settings, before, next: hooks(before ?? '', client, entry, previous) }];
+}
+
+// Claude may reformat its own profile between runs.
+function unchanged({ path, before, next }) {
+  return before === next || (path.endsWith('.json') && !!before &&
+    isDeepStrictEqual(JSON.parse(before), JSON.parse(next)));
+}
+
+async function change({ path, before, next }) {
+  if (next === before) return;
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  if (await read(path) !== before) throw new Error();
+  if (next === undefined) return unlink(path);
+  const temp = path + '.' + randomUUID();
+  try {
+    await writeFile(temp, next, { flag: 'wx', mode: 0o600 });
+    if (await read(path) !== before) throw new Error();
+    await rename(temp, path);
+  } finally { await unlink(temp).catch(() => {}); }
+}
+
+export async function installHandoff({ clients, env, home = homedir(), authorize = connect, ...options }) {
+  const root = join(home, '.cairn-handoff');
+  const runtime = await bundle(root);
+  const changes = [];
+  for (const client of clients) changes.push(...await plan(home, env, client, root, runtime.entry));
+  await authorize({ ...options, clients });
+  options.signal?.throwIfAborted();
+  await copy(root, runtime);
+  const applied = [];
+  try {
+    for (const step of changes) {
+      options.signal?.throwIfAborted();
+      if (unchanged(step)) {
+        if (await read(step.path) !== step.before) throw new Error();
+        continue;
+      }
+      await change(step);
+      applied.unshift({ path: step.path, before: step.next, next: step.before });
+    }
+  } catch (error) {
+    // Never overwrite an edit made by a running host during the browser step.
+    for (const step of applied) await change(step).catch(() => {});
+    throw error;
+  }
+}
+
+export async function showHandoffStatus({ env, clients, write, t, home = homedir(), saved = status }) {
+  const root = join(home, '.cairn-handoff');
+  for (const client of clients) {
+    try {
+      const [mcp] = paths(home, env, client);
+      const text = await read(mcp);
+      if (!text?.includes(name)) continue;
+      const runtime = await bundle(root);
+      const steps = await plan(home, env, client, root, runtime.entry);
+      const exact = steps.every(unchanged);
+      if (exact) {
+        for (const [name, bytes] of runtime.files) {
+          const path = join(runtime.folder, name);
+          privatePath(path);
+          if (!(await readFile(path)).equals(bytes)) throw new Error();
+        }
+      }
+      write(t(exact && saved(client) ? 'handoff_saved' : 'handoff_check', { client: display(client) }));
+    } catch { write(t('handoff_check', { client: display(client) })); }
+  }
+}

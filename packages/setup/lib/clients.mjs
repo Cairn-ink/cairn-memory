@@ -1,7 +1,7 @@
 import { availableClient, setupCodex } from './codex.mjs';
 import { sharedAuthorization, readCodexCredential } from './authorization.mjs';
 import { chooseIdentity, assertIdentityUnchanged } from './identity-choice.mjs';
-import { PRIVACY_URL } from './constants.mjs';
+import { DEFAULT_ENDPOINT, PRIVACY_URL } from './constants.mjs';
 import { confirmStopped } from './hosts.mjs';
 
 const setupFlags = ['--dry-run', '--no-browser', '--manual-token', '--reauthorize', '--no-clipboard'];
@@ -88,10 +88,13 @@ export async function setupDetected(argv, context) {
     else claudeDeclined = true;
   }
   let fallback = false;
-  if (codexVerdict?.reason === 'codex_windows') write(t('codex_windows_skipped'));
-  else if (codexVerdict) {
+  if (codexVerdict?.reason === 'codex_windows') {
+    if (context.progress.wantsHandoff) {
+      context.progress.handoffWindows = affirmative(await prompt(t('handoff_windows')));
+    } else write(t('codex_windows_skipped'));
+  } else if (codexVerdict) {
     if (!codexVerdict.qualified) {
-      if (agreed.includes('claude')) write(t('codex_setup_skipped'));
+      if (agreed.includes('claude') && !context.progress.wantsHandoff) write(t('codex_setup_skipped'));
       else {
         write(t('codex_fallback_disclosure'));
         if (affirmative(await prompt(t('connect_codex_mcp')))) {
@@ -104,7 +107,7 @@ export async function setupDetected(argv, context) {
     }
   }
   if (!agreed.length) {
-    write(t('clients_declined'));
+    if (!context.progress.handoffWindows) write(t('clients_declined'));
     return 0;
   }
   let shared = agreed.includes('claude') && agreed.includes('codex') && !fallback;
@@ -113,6 +116,11 @@ export async function setupDetected(argv, context) {
   let endpointChoice, forceClaude = false, forceCodex = false;
   const claudeEndpoint = context.validEndpoint(metadata?.inputs?.api_endpoint) ? metadata.inputs.api_endpoint : undefined;
   const codexEndpoint = codexCredential?.endpoint ?? codexVerdict?.endpoint;
+  if (context.progress.wantsHandoff && fallback && agreed.includes('claude') &&
+      new URL(claudeEndpoint ?? endpointOverride ?? DEFAULT_ENDPOINT).origin !==
+      new URL(codexEndpoint ?? endpointOverride ?? DEFAULT_ENDPOINT).origin) {
+    throw new SetupError('authorization_endpoint_conflict', 2);
+  }
   if (!reauthorize && ((agreed.includes('codex') && codexCredential?.token && endpointOverride) || (claudeReady && endpointOverride))) {
     throw new SetupError('endpoint_reauthorize', 2);
   }
@@ -160,9 +168,17 @@ export async function setupDetected(argv, context) {
       signal: context.signal, replacesExisting: Boolean(reauthorize && codexCredential?.token) }) };
     if (claudeReady && !stored && !reauthorize && !forceClaude) write(t('codex_own_login'));
   }
+  // On hosts without automatic Codex capture, a fresh installation can
+  // reuse the newly issued memory login without sharing capture identity.
+  if (context.progress.wantsHandoff && fallback && agreed.includes('claude') && !claudeReady &&
+      !codexEndpoint && !flags.includes('--manual-token') && (!claudeEndpoint || endpointOverride === claudeEndpoint)) {
+    authOptions = { ...authOptions, authorization: await sharedAuthorization({ endpoint: endpointOverride,
+      authOptions, signal: context.signal }) };
+  }
   // Validate again after collecting answers, before the first host write.
   if (identityPlan) await assertIdentityUnchanged(identityPlan);
   if (codexVerdict?.verify) await codexVerdict.verify();
+  context.progress.handoffClients = agreed;
   context.progress.codexSelected = agreed.includes('codex');
   let code = 0;
   for (const client of agreed) {
