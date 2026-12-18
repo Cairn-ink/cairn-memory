@@ -217,7 +217,7 @@ function cardVectorOrder(a, b) {
 /** @param {Port} port @param {LoadCards} loadCards @param {() => number} monotonicMs */
 export function createContextCardVector(port, loadCards, monotonicMs) {
   /** @typedef {{ phase: number, after: string, eligible: number, embedded: number,
-   *   partial: { consumed: number, eligible: number, embedded: number } | undefined,
+   *   batchSize: number, partial: { consumed: number, eligible: number, embedded: number } | undefined,
    *   bytes: number, vectors: Vector[] | undefined }} Progress */
   // Resume only against the same read snapshot key. Writer transactions can
   // read their own changes without publishing them.
@@ -265,16 +265,22 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
     return { candidates, visible, lastId, scanned };
   }
 
-  /** @param {Vector[] | undefined} vectors @returns {Progress} */
-  function start(vectors) {
-    return { phase: 0, after: "", eligible: 0, embedded: 0, bytes: 0, vectors, partial: undefined };
+  /** @param {CallOptions} options */
+  function pageLimit(options) {
+    return options.deadlineAtMs === undefined ? cardVectorPageSize : boundedCardVectorPageSize;
+  }
+
+  /** @param {Vector[] | undefined} vectors @param {CallOptions} options @returns {Progress} */
+  function start(vectors, options) {
+    return { phase: 0, after: "", eligible: 0, embedded: 0, bytes: 0, vectors,
+      partial: undefined, batchSize: pageLimit(options) };
   }
 
   /** @param {Tx} tx @param {ContextReadSet} readSet @param {string} model @param {number} dimensions
    * @param {CallOptions} options @param {() => boolean} stopped @param {Progress} progress
    * @param {(vector: Vector) => void} [score] */
   async function advance(tx, { owner, namespaces }, model, dimensions, options, stopped, progress, score) {
-    const limit = options.deadlineAtMs === undefined ? cardVectorPageSize : boundedCardVectorPageSize;
+    const limit = pageLimit(options);
     while (progress.phase < namespaces.length && !stopped()) {
       const { phase, after, partial } = progress;
       // The cursor can be inside a page. Count SQL rows, including inactive
@@ -288,28 +294,45 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
       }
       const scope = { owner, namespace: namespaces[phase] };
       const { candidates, visible, lastId, scanned } = await visibleVectorPage(tx, scope, after, model, dimensions, remaining, stopped);
-      // Batch uninterrupted reads. With cancellation, finish visibility and
-      // decoding together so a stopped lookup cannot look like a hidden card.
       const interruptible = options.deadlineAtMs !== undefined || options.signal !== undefined;
       const rows = interruptible ? candidates : await visible(candidates);
       let finished = after, finishedRows = 0, eligible = 0;
       /** @type {Vector[]} */
       const page = [];
-      for (const row of rows) {
+      /** @type {number | undefined} */ let nextSize;
+      let nextBatch = 0, size = 0, batchLength = 0;
+      /** @type {Set<typeof candidates[number]> | undefined} */
+      let includedRows;
+      for (const [i, row] of rows.entries()) {
         if (stopped()) break;
+        if (interruptible && i === nextBatch) {
+          size = nextSize ?? Math.min(progress.batchSize, limit);
+          const batch = candidates.slice(i, i + size);
+          const verdicts = await visible(batch);
+          // An interrupted lookup can omit visible rows. Trust none of this batch.
+          batchLength = batch.length;
+          // Retry smaller until the first row passes its post-decode check.
+          nextSize = Math.max(1, Math.floor(batchLength / 2));
+          if (stopped()) break;
+          includedRows = new Set(verdicts);
+          nextBatch += batchLength;
+        }
         const { ref: { id }, revision, bodyRevision, updatedAtUs, bytes } = row;
-        const included = !interruptible || (await visible([row])).length > 0;
+        const included = !interruptible || includedRows?.has(row);
         const usable = included && usableCardVector(bytes, dimensions);
         if (stopped()) break;
         finished = id;
         finishedRows = row.scanned;
         if (included) eligible++;
         if (usable) page.push({ ref: { type: "card", scope, id, revision, bodyRevision }, updatedAtUs, ...usable });
+        if (interruptible) nextSize = i + 1 === nextBatch ? Math.min(limit, size * 2) : batchLength;
       }
       // Concurrent callers in the same read transaction may share progress.
       if (phase !== progress.phase || after !== progress.after || partial !== progress.partial) continue;
       const interrupted = stopped();
       if (options.signal?.aborted) return;
+      // A sizing hint can survive a zero-work deadline without replacing a peer's checkpoint.
+      if (nextSize !== undefined) progress.batchSize = nextSize;
       if (interrupted && finishedRows === 0) return;
       if (interrupted) {
         progress.partial = {
@@ -348,7 +371,7 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
       readSet.owner, readSet.namespaces, readSet.accessGenerations, model, dimensions,
       namespaceCardGenerations(db, readSet), contextEpochs(db, readSet), db.prepare("PRAGMA data_version").get()?.data_version,
     ]));
-    const progress = cache?.key === key ? cache.progress : (cache = { key, progress: start([]) }).progress;
+    const progress = cache?.key === key ? cache.progress : (cache = { key, progress: start([], options) }).progress;
     await advance(tx, readSet, model, dimensions, options, stopped, progress);
     return progress;
   }
@@ -372,10 +395,10 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
       keepBest(matches, { ref, updatedAtUs, distance }, depth, cardVectorOrder);
     }
 
-    let progress = tx.readOnly ? await snapshot(tx, readSet, model, dimensions, options, stopped) : start(undefined);
+    let progress = tx.readOnly ? await snapshot(tx, readSet, model, dimensions, options, stopped) : start(undefined, options);
     if (!tx.readOnly || (depth > 0 && progress.phase === readSet.namespaces.length && !progress.vectors)) {
       // Preserve streaming rank for writes and stores above the cache byte cap.
-      progress = start(undefined);
+      progress = start(undefined, options);
       await advance(tx, readSet, model, dimensions, options, stopped, progress, score);
     } else if (depth && progress.phase === readSet.namespaces.length && progress.vectors) {
       for (const [i, vector] of progress.vectors.entries()) {
