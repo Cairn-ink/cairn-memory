@@ -28,7 +28,12 @@ export async function setupDetected(argv, context) {
     for (const client of ['claude', 'codex']) {
       write('');
       if (!clients.includes(client)) {
-        write(t('client_missing', { client: client === 'claude' ? 'Claude Code' : 'Codex' }));
+        let key = 'client_missing';
+        if (action === 'status') {
+          const { hasHandoffRegistration } = await import('./handoff-install.mjs');
+          if (await hasHandoffRegistration(client, context.env)) key = 'handoff_cli_missing';
+        }
+        write(t(key, { client: client === 'claude' ? 'Claude Code' : 'Codex' }));
         continue;
       }
       code = Math.max(code, await call(client));

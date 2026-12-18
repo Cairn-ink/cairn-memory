@@ -183,6 +183,14 @@ test('desktop profiles without CLIs require opt-in, do not report memory and kee
     const original='model = "example"';
     writeFileSync('.codex/config.toml',original);
     writeFileSync('.claude/settings.json','{}');
+    const report=async lang=>{
+      const lines=[];
+      assert.equal(await main(['status','--lang',lang],{write:line=>lines.push(line)}),0);
+      return lines.join(' ');
+    };
+    const before=await report('en');
+    assert.ok(before.includes('Codex: not installed (command not found)'));
+    assert.ok(before.includes('Claude Code: not installed (command not found)'));
     assert.equal(await run(['--dry-run'],'n'),0);
     assert.equal(await run(['--client','codex'],'n'),0);
     assert.equal(calls,0);
@@ -193,6 +201,15 @@ test('desktop profiles without CLIs require opt-in, do not report memory and kee
     assert.match(readFileSync('.codex/config.toml','utf8'),/cairn_handoff/);
     assert.ok(JSON.parse(readFileSync('.claude/.claude.json')).mcpServers.cairn_handoff);
     assert.equal(existsSync('.codex/cairn/installation.json'),false);
+    const after=await report('en');
+    for (const client of ['Claude Code','Codex']) {
+      assert.ok(after.includes('CLI for '+client+': not installed or not on PATH.'));
+      assert.ok(after.includes(client+' temporary tasks configured locally.'));
+    }
+    writeFileSync('.codex/config.toml',original);
+    const mixed=await report('zh');
+    assert.ok(mixed.includes('找不到 Claude Code 的命令列工具。'));
+    assert.ok(mixed.includes('Codex：沒有安裝（找不到指令）'));
     console.log(JSON.stringify({calls}));
   `;
   assert.deepEqual(await f.run(['--input-type=module','-e',program],[]),[{calls:1}]);

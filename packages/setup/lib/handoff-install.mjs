@@ -209,6 +209,18 @@ export async function installHandoff({ clients, env, home = homedir(), authorize
   }
 }
 
+// A desktop profile alone is not evidence that this client uses handoff.
+export async function hasHandoffRegistration(client, env = process.env, home = homedir()) {
+  try {
+    const [mcp] = paths(home, env, client);
+    const text = await read(mcp);
+    if (!text?.includes(name)) return false;
+    const root = join(home, '.cairn-handoff');
+    const { entry } = await bundle(root);
+    return !!registration(text, client, entry, root).previous;
+  } catch { return false; }
+}
+
 export async function showHandoffStatus({ env, clients, write, t, home = homedir(), saved = status }) {
   const root = join(home, '.cairn-handoff');
   for (const client of clients) {
