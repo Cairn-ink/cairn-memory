@@ -8,7 +8,7 @@ import { ownerKey, scopeKey } from "./storage-values.mjs";
 /** @param {Connection} db @param {string} owner */
 export function readPause(db, owner) {
   const row = db.prepare("SELECT paused, generation FROM cairn_pause WHERE owner_id = ?").get(ownerKey(owner));
-  return { explicitOnly: false, paused: row?.paused === 1, generation: Number(row?.generation ?? 0) };
+  return { paused: row?.paused === 1, generation: Number(row?.generation ?? 0) };
 }
 
 /** @typedef {Awaited<ReturnType<PauseStore["get"]>> & { cardGeneration?: number }} SweepPause */
@@ -27,7 +27,7 @@ export function createPauseStore(port) {
           LEFT JOIN cairn_pause p ON p.owner_id = scope.owner_id
           LEFT JOIN cairn_document_card_generations c ON (c.owner_id, c.namespace_key) =
             (scope.owner_id, scope.namespace_key)`).get(...scopeKey({ owner, namespace }));
-        return { explicitOnly: false, paused: row?.paused === 1, generation: Number(row?.generation ?? 0),
+        return { paused: row?.paused === 1, generation: Number(row?.generation ?? 0),
           cardGeneration: Number(row?.card_generation ?? 0) };
       });
     },
@@ -41,7 +41,7 @@ export function createPauseStore(port) {
         db.prepare(`INSERT INTO cairn_pause (owner_id, paused, generation) VALUES (?, ?, ?)
           ON CONFLICT (owner_id) DO UPDATE SET paused = excluded.paused, generation = excluded.generation`)
           .run(owner, Number(paused), generation);
-        return { paused, generation, explicitOnly: false };
+        return { paused, generation };
       });
     },
   };

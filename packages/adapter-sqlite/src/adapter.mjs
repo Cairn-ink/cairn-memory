@@ -1,5 +1,5 @@
 import { assertAdapterCapabilities, capabilities, CoreError } from "@cairn-ink/core";
-import { createCapturePorts } from "./capture.mjs";
+import { amendmentSourceCheck, assertCaptureCardSources, createCapturePorts } from "./capture.mjs";
 import { createContextLexical } from "./context-lexical.mjs";
 import { createContextRawRead, reconcileRawInventory } from "./context-raw-read.mjs";
 import { createContextCardVector, createContextReadStore } from "./context-read.mjs";
@@ -78,7 +78,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
   const cardVisibility = createCardVisibility(hashSessionKey, receiptReadSafety, visibility, migratedRaw, captureControls);
   // Privacy operations continue to cover disk-resident cards when the port is disabled.
   const cards = createDocumentCards(port, index, cardVisibility, now ?? Date.now, clearCardPlacement, supportsCardVectors,
-    migratedRaw && hashSessionKey, () => cardVector?.clear());
+    migratedRaw && hashSessionKey, () => cardVector?.clear(), amendmentSourceCheck(hashSessionKey), assertCaptureCardSources);
   const documentCards = flags.documentCards ? handleWriteRejections(
     /** @type {Required<typeof cards.store>} */ (cards.store),
     ["put", "linkMemories", "amend", "hideAmendment", "hide", "hideWhere", "purgeById", "markStale",

@@ -17,7 +17,7 @@ import { invalidateRationaleSources } from "./rationale.mjs";
 import { denyForgottenSource, hasForgottenSource, receiptAddressKey, sourceDenied } from "./receipt-read-safety.mjs";
 import { withinWindow } from "./retrieval-window.mjs";
 import { rankLexical, stateToken, validateToken } from "./retrieval.mjs";
-import { advanceInspectEpoch, advanceRawInspectEpoch, recordCardWrite } from "./unit-of-work.mjs";
+import { advanceInspectEpoch, advanceRawInspectEpoch, assertCaptureRaw, captureEventKey, recordCardWrite } from "./unit-of-work.mjs";
 import { admissionScope, copyCaptureMessages, copyReadScope, guardCaptureScope, isPlaceholderReceipt, snapshotArray, validateLimit,
   writeNamespace } from "./validation.mjs";
 
@@ -1039,6 +1039,16 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
         return async (getState, markDirty, run) => {
           if (!entries.length) return { archived: 0 };
           const state = getState();
+          // A capture finished in this transaction archives only its lease's unchanged, non-empty messages. While the
+          // event is leased, a message whose slot is now cleared or holds other text fails the batch.
+          assertCaptureRaw(run, captureEventKey(scope.namespace, admission.client, admission.eventId), batch);
+          const outbox = state.claims.get(JSON.stringify([admission.client, admission.eventId]));
+          const slots = outbox?.status === "leased" && outbox.key.scope.namespace === scope.namespace &&
+            outbox.key.sessionId === admission.sessionId ? outbox.messages : undefined;
+          if (slots && batch.some(({ id, role, content }) => slots.some(slot => slot.id === id) &&
+              !slots.some(slot => slot.id === id && slot.role === role && slot.content !== "" && slot.content === content))) {
+            throw new CoreError("suppressed");
+          }
           const facts = scopedFacts(state, scope);
           const forget = facts.filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
           const snapshot = preparation && forget.length ? await captureForgetFilter(state, scope) : undefined;

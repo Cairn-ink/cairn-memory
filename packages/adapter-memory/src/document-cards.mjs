@@ -5,7 +5,7 @@ import { cardSourceDenied, sourceDenied } from "./receipt-read-safety.mjs";
 import { hasReplacedCitation, memoryCorrectionEvidence } from "./privacy.mjs";
 import { createCardVisibility, hasMaskedCardFacts } from "./retrieval.mjs";
 import { dropCardMemberships, dropCardPlacement, retireCardTitles } from "./topics.mjs";
-import { recordCardWrite } from "./unit-of-work.mjs";
+import { assertCaptureCardSources, recordCardWrite } from "./unit-of-work.mjs";
 import { copyScope, readEmbedding, snapshotArray, validateCardId, validateTime, writeNamespace, writeTime } from "./validation.mjs";
 
 /** @import { CardPlacementVisibility, DocumentCardAmendment, DocumentCardHideOptions, DocumentCardHideSelector, DocumentCardSourceMessage,
@@ -268,6 +268,21 @@ export function createForgottenReceiptCheck(matchFacts, ringKeys) {
   };
 }
 
+/** An amendment from a capture must cite a non-empty slot of that capture's stored outbox in the same session,
+ * with no durable denial on the address and no Raw deletion fence on the session.
+ * @param {State} state @param {Scope} scope @param {import("@cairn-ink/core/ports").CaptureKey} capture
+ * @param {import("@cairn-ink/core/ports").DocumentCardSourceMessage | null | undefined} source */
+function amendmentSourceDenied(state, scope, capture, source) {
+  const { namespace } = scope;
+  if (!source || source.client !== capture.client || source.sessionId !== capture.sessionId ||
+      capture.scope?.owner !== scope.owner || capture.scope.namespace !== namespace) return true;
+  const claim = state.claims.get(JSON.stringify([capture.client, capture.eventId]));
+  if (!claim || claim.key.scope.namespace !== namespace || claim.key.sessionId !== capture.sessionId ||
+      !claim.messages?.some(message => message?.id === source.messageId && typeof message.content === "string" &&
+        message.content !== "")) return true;
+  return sourceDenied(state, namespace, source) || state.rawFences.has(JSON.stringify([namespace, source.client, source.sessionId]));
+}
+
 /** @param {Port} port @param {() => number} now
  * @param {CardVisibilityInputs["cardVisibilityInput"]} buildVisibilityInput
  * @param {CardVisibilityInputs["amendmentWithheld"]} amendmentWithheld
@@ -511,6 +526,8 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
             textVersion: DOCUMENT_CARD_SEARCH_TEXT_VERSION, contentHash: copy.contentHash };
         }
         return async (getState, _markDirty, run) => {
+          // A capture finished in this transaction may cite only its lease's unchanged, non-empty messages.
+          assertCaptureCardSources(run, [copy.sourceMessage, ...(copy.sentences ?? []).map(sentence => sentence.source)]);
           const state = getState();
           const cards = state.documentCards.get(namespace) ?? new Map();
           const previous = cards.get(copy.id);
@@ -582,15 +599,18 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
       });
     },
 
-    async amend(tx, callerScope, cardId, amendment) {
+    async amend(tx, callerScope, cardId, amendment, options) {
       const scope = copyScope(callerScope);
       return port.write(tx, scope, "conditional", () => {
         validateCardId(cardId);
         const copy = structuredClone(amendment);
         requireString(copy?.amendmentId);
+        const capture = options?.capture && structuredClone(options.capture);
         return (getState, _markDirty, run) => {
-          const entry = getState().documentCards.get(scope.namespace)?.get(cardId);
+          const state = getState();
+          const entry = state.documentCards.get(scope.namespace)?.get(cardId);
           if (!entry?.card) return { status: "hidden_card" };
+          if (capture && amendmentSourceDenied(state, scope, capture, copy.sourceMessage)) return { status: "hidden_card" };
           const amendments = entry.amendments ??= new Map();
           if (amendments.has(copy.amendmentId)) return { status: "unchanged" };
           amendments.set(copy.amendmentId, copy);

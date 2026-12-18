@@ -5,7 +5,7 @@ export type ErrorKind =
 export declare const ERROR_KINDS: readonly ErrorKind[];
 
 export type ErrorCode =
-  | "invalid_input" | "invalid_cursor" | "invalid_window" | "invalid_model_output"
+  | "invalid_input" | "invalid_state" | "invalid_cursor" | "invalid_window" | "invalid_model_output"
   | "not_found"
   | "revision_conflict" | "memory_conflict" | "memory_historical" | "cursor_stale" | "snapshot_stale" | "fact_conflict"
   | "capture_paused" | "capture_explicit_only" | "capture_evidence_closed"

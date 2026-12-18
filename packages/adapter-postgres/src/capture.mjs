@@ -33,6 +33,7 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
  *   legacy_failed: boolean, raw_archive_from: number | null,
  *   core_lease_expires_at_ms: string | null, core_lease_sources: {
  *     times: (number | null)[], proofs: Awaited<ReturnType<ReturnType<typeof createCaptureProofs>>>,
+ *     roles?: CaptureMessage["role"][],
  *     unmatchableIdPositions?: number[]
  *   } | null
  * }} CaptureRow */
@@ -217,6 +218,64 @@ async function denyAdmissionSources(tx, query, run, key, batch, snapshot, prepar
   }
 }
 
+/** An amendment from a capture must cite a non-empty slot of that capture's stored outbox in the same session,
+ * with no durable denial on the address and no Raw deletion fence on the session.
+ * @param {Query} query @param {CaptureKey} capture @param {{client: string, sessionId: string, messageId: string} | null} source */
+export async function amendmentSourceDenied(query, capture, source) {
+  if (!source || source.client !== capture.client || source.sessionId !== capture.sessionId) return true;
+  const { rows: [row] } = await query(`SELECT session_id, core_namespace, core_admitted, raw_request, core_outbox_metadata
+    FROM capture_events WHERE ${IDENTITY}`, [capture.scope.owner, capture.client, capture.eventId]);
+  if (!row || row.session_id !== capture.sessionId || (row.core_namespace ?? null) !== (capture.scope.namespace ?? null)) return true;
+  // A missing or unreadable outbox slot is no evidence: refuse.
+  let slots = null;
+  try { slots = row.core_admitted ? decodeOutboxMessages(row.raw_request, row.core_outbox_metadata) : null; } catch { return true; }
+  if (!slots?.some(message => message?.id === source.messageId && typeof message.content === "string" &&
+      message.content !== "")) return true;
+  const session = { scope: capture.scope, client: capture.client, sessionId: capture.sessionId };
+  return (await deniedAddresses(query, session, [source.messageId])).size > 0 || await hasRawFence(query, session);
+}
+
+/** What a capture finished in a transaction may still write: its lease's message IDs and its unchanged,
+ * non-empty messages.
+ * @typedef {{session: string, leaseIds: ReadonlySet<string>, messages: ReadonlyArray<Pick<CaptureMessage, "id" | "role" | "content">>}} CaptureSources */
+/** @type {WeakMap<Tx, Map<string, CaptureSources>>} */
+const boundSources = new WeakMap();
+
+/** @param {{scope: Scope, client: string, eventId: string}} key */
+function captureEventKey({ scope, client, eventId }) {
+  return JSON.stringify([scope.owner, scope.namespace, client, eventId]);
+}
+
+/** A Raw message for a capture finished in this transaction must be one of its lease's unchanged, non-empty messages.
+ * @param {Tx} tx @param {{scope: Scope, client: string, eventId: string}} key
+ * @param {ReadonlyArray<Pick<CaptureMessage, "id" | "role" | "content">>} messages */
+export function assertCaptureRaw(tx, key, messages) {
+  const bound = boundSources.get(tx)?.get(captureEventKey(key));
+  if (bound && messages.some(message => !bound.messages.some(({ id, role, content }) =>
+    id === message.id && role === message.role && content === message.content))) throw new CoreError("suppressed");
+}
+
+/** A card or sentence source that names a message of a capture finished in this transaction must be one of
+ * its lease's unchanged, non-empty messages.
+ * @param {Tx} tx @param {ReadonlyArray<{client: string, sessionId: string, messageId: string} | null | undefined>} sources */
+export function assertCaptureCardSources(tx, sources) {
+  for (const bound of boundSources.get(tx)?.values() ?? []) {
+    for (const source of sources) {
+      if (source && JSON.stringify([source.client, source.sessionId]) === bound.session && bound.leaseIds.has(source.messageId) &&
+          !bound.messages.some(({ id }) => id === source.messageId)) throw new CoreError("suppressed");
+    }
+  }
+}
+
+/** @param {Query} query @param {Pick<CaptureKey, "scope" | "client" | "sessionId">} source @param {string[]} ids */
+async function deniedAddresses(query, { scope, client, sessionId }, ids) {
+  const { rows } = await query(`SELECT message_id FROM public.core_forgotten_sources d
+    WHERE d.user_id = $1 AND d.session_id = $3 AND d.message_id = ANY($4::text[])
+      AND d.core_namespace IS NOT DISTINCT FROM $5 AND (${deniedClients})`,
+  [scope.owner, client, sessionId, ids, namespaceKey(scope.namespace, true)]);
+  return new Set(rows.map(row => row.message_id));
+}
+
 const deniedClients = sourceAddressClientPredicates("d.client", "$2::text", "$3::text").join(" OR ");
 
 /** @param {Tx} tx @param {Run} run @param {CaptureOptions["fingerprintKeys"]} fingerprintKeys
@@ -328,7 +387,7 @@ export function createPostgresCapturePorts(options) {
           const token = crypto.randomUUID();
           await query(SET_LEASE, [
             ...identity(copy), token, (current + BigInt(leaseMs)).toString(),
-            JSON.stringify({ times, proofs, unmatchableIdPositions }),
+            JSON.stringify({ times, proofs, roles: source?.messages.map(message => message.role), unmatchableIdPositions }),
           ]);
           return { status: "claimed", token };
         };
@@ -377,21 +436,46 @@ export function createPostgresCapturePorts(options) {
           if (row.status !== "pending" || !row.core_lease_sources) throw new CoreError("stale_admission");
           const scope = { owner: tx.owner, namespace: row.core_namespace };
           const source = { kind: /** @type {const} */ ("capture"), client: row.client, sessionId: row.session_id };
-          const { proofs, times, unmatchableIdPositions } =
+          const { proofs, times, roles, unmatchableIdPositions } =
             /** @type {NonNullable<CaptureRow["core_lease_sources"]>} */ (row.core_lease_sources);
           const current = row.core_admitted ? decodeOutboxMessages(row.raw_request, row.core_outbox_metadata) : null;
+          const leaseSource = { scope, ...source };
           if (current) {
             const currentProofs = await captureProofs({ scope, client: row.client }, current);
             const blankIds = new Set(current.filter(({ content }) => !content).map(({ id }) => id));
             if ((batch.length > 0 && isBlankOutbox(current)) ||
                 !proofs || !currentProofs || proofs.length !== currentProofs.length ||
-                currentProofs.some((proof, i) => proof.message_mac !== proofs[i].message_mac || proof.content_mac !== proofs[i].content_mac) ||
+                currentProofs.some((proof, i) => proof.message_mac !== proofs[i].message_mac ||
+                  current[i].role !== roles?.[i] || current[i].occurredAtMs !== times[i]) ||
                 batch.some(({ receipts }) => receipts.some((receipt) => receipt.client === source.client &&
                   receipt.sessionId === source.sessionId && blankIds.has(receipt.messageId)))) {
               throw new CoreError("suppressed");
             }
+            const changed = current.flatMap((message, i) =>
+              currentProofs[i].content_mac === proofs[i].content_mac ? [] : [{ message, i }]);
+            // Raw and card writes later in this transaction may cite only the lease's valid messages: the checks
+            // above fixed ID, role and time, so these are the slots whose content is unchanged and not cleared.
+            const bound = boundSources.get(tx) ?? new Map();
+            bound.set(captureEventKey({ scope, client: row.client, eventId: row.event_id }), {
+              session: JSON.stringify([row.client, row.session_id]), leaseIds: new Set(current.map(({ id }) => id)),
+              messages: current.flatMap((message, i) => message.content && currentProofs[i].content_mac === proofs[i].content_mac
+                ? [{ id: message.id, role: message.role, content: message.content }] : []),
+            });
+            boundSources.set(tx, bound);
+            if (changed.length) {
+              const key = selectionIdentity({ ...leaseSource, eventId: row.event_id, payloadDigest: row.core_payload_digest });
+              const selected = selections.get(tx)?.get(key)?.positions;
+              // Only a cleared slot can pass, never when every slot was cleared, and never when no position survives.
+              if (!selected?.size || isBlankOutbox(current) ||
+                  changed.some(({ message, i }) => message.content !== "" || selected?.has(i) || !pgText(message.id))) {
+                throw new CoreError("suppressed");
+              }
+              const denied = await deniedAddresses(query, leaseSource, changed.map(({ message }) => message.id));
+              if (changed.some(({ message }) => !denied.has(message.id)) && !await hasRawFence(query, leaseSource)) {
+                throw new CoreError("suppressed");
+              }
+            }
           }
-          const leaseSource = { scope, ...source };
           if (batch.length || await hasRawFence(query, leaseSource)) {
             await filterSources(query, leaseSource, [], proofs, "assert", captureProofs, hashSessionKey,
               !batch.length && isBlankOutbox(current), current ?? undefined);
@@ -492,11 +576,7 @@ export function createPostgresCapturePorts(options) {
       return runOperation(tx, async query => {
         const { scope, client, sessionId } = copy;
         const ids = batch.map(({ id }) => identifier(id));
-        const { rows } = await query(`SELECT message_id FROM public.core_forgotten_sources d
-          WHERE d.user_id = $1 AND d.session_id = $3 AND d.message_id = ANY($4::text[])
-            AND d.core_namespace IS NOT DISTINCT FROM $5 AND (${deniedClients})`,
-        [scope.owner, client, sessionId, ids, namespaceKey(scope.namespace, true)]);
-        const blocked = new Set(rows.map(row => row.message_id));
+        const blocked = await deniedAddresses(query, copy, ids);
         // A safe archive protects the address, never a conflicting copy's model input.
         const snapshot = await captureForgetFilter(query, copy, fingerprintKeys);
         const prepared = snapshot && await preparations.restore(preparation, copy, batch, snapshot);

@@ -312,18 +312,18 @@ export function createFactStore(port, runSeed, options, matchFacts = createFactM
 export function createPauseStore(port) {
   return {
     async get(tx, owner) {
-      return port(tx, { owner }, false, (state) => ({ ...state.pause, explicitOnly: false }), true);
+      return port(tx, { owner }, false, (state) => ({ ...state.pause }), true);
     },
     async set(tx, owner, paused) {
       return port.write(tx, { owner }, "conditional", () => {
         if (typeof paused !== "boolean") throw new CoreError("invalid_input");
         return (getState, markDirty) => {
           const state = getState();
-          if (!paused && !state.pause.paused) return { ...state.pause, explicitOnly: false };
+          if (!paused && !state.pause.paused) return { ...state.pause };
           const generation = pauseGenerationAfter(state.pause.generation, paused ? "pause" : "resume");
           state.pause = { paused, generation };
           markDirty();
-          return { ...state.pause, explicitOnly: false };
+          return { ...state.pause };
         };
       }, true);
     },

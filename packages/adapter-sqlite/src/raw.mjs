@@ -1,5 +1,5 @@
 import { CoreError, forgetPassageMatcher } from "@cairn-ink/core";
-import { captureKey, copyBatch, copyMessages, restoreDenials } from "./capture.mjs";
+import { assertCaptureRaw, captureKey, copyBatch, copyMessages, leasedOutbox, restoreDenials } from "./capture.mjs";
 import { cardSourceConflictKey } from "./document-card-visibility.mjs";
 import { forgetTextFacts, importTextBlocked, purgeFacts, rawFactPolicy } from "./raw-facts.mjs";
 import { allowsRawSession } from "./raw-lineage.mjs";
@@ -111,6 +111,14 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
       return port(tx, input?.scope?.owner, write, db => {
         const key = captureKey(input, { owner: tx.owner, namespace: input.scope.namespace });
         const batch = rawMessages(messages);
+        // A capture finished in this transaction archives only its lease's unchanged, non-empty messages. While the
+        // event is leased, a message whose slot is now cleared or holds other text fails the batch.
+        assertCaptureRaw(tx, key, batch);
+        const outbox = batch.length ? leasedOutbox(db, key) : null;
+        if (outbox && batch.some(({ id, role, content }) => outbox.some(slot => slot.id === id) &&
+            !outbox.some(slot => slot.id === id && slot.role === role && slot.content !== "" && slot.content === content))) {
+          throw new CoreError("suppressed");
+        }
         const reason = controls?.rawDisposition(key);
         if (reason) return { archived: 0, reason };
         const { scope, client } = key;

@@ -1,9 +1,10 @@
 import { CoreError } from "../../core/src/index.mjs";
+import { pgText } from "./capture-input.mjs";
 import { namespaceKey } from "./memory-input.mjs";
 import { advanceIndex } from "./memory-rows.mjs";
 import { decodeVisibilityFacts, visibilityFactsSql } from "./memory-visibility.mjs";
 import { chunksByBytes, denyWithheldRawText, RAW_PURGE_PAGE_BYTES } from "./raw-purge.mjs";
-import { createPostgresUnitOfWork, runOperation } from "./uow.mjs";
+import { createPostgresUnitOfWork, requireOwnerLocks, runOperation } from "./uow.mjs";
 
 /** @import { Scope } from "../../core/src/ports/index.d.ts" */
 /** @import { StoredFact } from "../../core/src/index.mjs" */
@@ -15,6 +16,47 @@ import { createPostgresUnitOfWork, runOperation } from "./uow.mjs";
 const OWNER_PAGE = 128;
 const FACT_PAGE = 128;
 const FORGET_FACTS = visibilityFactsSql({ allowPendingLegacy: "true", forgetOnly: true });
+
+/** @param {Connection["query"]} query @param {string} owner
+ * @param {readonly Pick<FactKey, "legacy" | "fact_id">[]} chunk @param {boolean} [invalidInput] */
+async function readForgetFacts(query, owner, chunk, invalidInput = false) {
+  const { rows } = await query(`SELECT f.* FROM (${FORGET_FACTS}) f
+    JOIN unnest($2::boolean[], $3::text[]) AS wanted(legacy, fact_id) USING (legacy, fact_id)`,
+  [owner, chunk.map(row => row.legacy), chunk.map(row => row.fact_id)]);
+  try {
+    return decodeVisibilityFacts(rows, owner, true);
+  } catch (error) {
+    if (invalidInput) throw new CoreError("invalid_input");
+    throw error;
+  }
+}
+
+/** In the caller's transaction take the pause lock then the owner lock with lockOwnerForWrite.
+ * Write the suppression, always call this helper, then blank the content. Never use the count
+ * to decide whether to blank. Verification texts are transient.
+ * @param {Connection["query"]} query @param {Scope} scope
+ * @param {{factIds: readonly string[], legacy: boolean}} input
+ * @param {Pick<ReconcileOptions, "fingerprintKeys"> & {forgetTexts?: import("../../core/src/ports/privacy.d.ts").ForgetFactTexts}} [options] */
+export async function denyForgetFactSources(query, scope, input, options = {}) {
+  const owner = scope?.owner;
+  if (!pgText(owner) || !owner) throw new CoreError("invalid_input");
+  await requireOwnerLocks(query, owner);
+  const { factIds, legacy } = input ?? {};
+  const { fingerprintKeys, forgetTexts } = options ?? {};
+  if (scope.namespace !== null || typeof legacy !== "boolean" || !Array.isArray(factIds) ||
+      !factIds.length || factIds.length > FACT_PAGE || (fingerprintKeys !== undefined && typeof fingerprintKeys !== "function")) {
+    throw new CoreError("invalid_input");
+  }
+  const ids = Array.from(factIds);
+  if (ids.some(id => !pgText(id)) || new Set(ids).size !== ids.length) throw new CoreError("invalid_input");
+  const personal = { owner, namespace: null };
+  const facts = await readForgetFacts(query, owner, ids.map(fact_id => ({ fact_id, legacy })), true);
+  if (facts.length !== ids.length || facts.some(({ fact }) => fact.namespace != null ||
+      fact.kind !== "text" || fact.origin !== "forget" || fact.owner !== owner)) throw new CoreError("invalid_input");
+  const denialsAdded = await denyWithheldRawText(query, personal, facts, { fingerprintKeys }, undefined, forgetTexts);
+  if (denialsAdded) await advanceIndex(query, owner);
+  return { denialsAdded };
+}
 
 /** @param {ConnectionSource} source @param {string | null} after @returns {Promise<string[]>} */
 async function ownersWithForgetFacts(source, after) {
@@ -66,10 +108,7 @@ async function reconcileOwner(query, owner, options) {
       ORDER BY legacy, fact_id LIMIT ${FACT_PAGE}`, [owner, after?.legacy ?? null, after?.fact_id ?? null]));
     if (!rows.length) return { factsScanned, denialsAdded };
     for (const chunk of chunksByBytes(rows, RAW_PURGE_PAGE_BYTES)) {
-      const { rows: payloads } = await query(`SELECT f.* FROM (${FORGET_FACTS}) f
-        JOIN unnest($2::boolean[], $3::text[]) AS wanted(legacy, fact_id) USING (legacy, fact_id)`,
-      [owner, chunk.map(row => row.legacy), chunk.map(row => row.fact_id)]);
-      const facts = decodeVisibilityFacts(payloads, owner, true);
+      const facts = await readForgetFacts(query, owner, chunk);
       factsScanned += facts.length;
       /** @type {Map<Scope["namespace"], StoredFact[]>} */
       const byNamespace = new Map();

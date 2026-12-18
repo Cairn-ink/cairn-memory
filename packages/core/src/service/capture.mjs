@@ -800,7 +800,9 @@ export function captureMethods(deps) {
       function sourceUnchanged(current, position) {
         const content = current[position]?.content;
         // Erasure preserves the slot and blanks its content. Compare the stored text verbatim.
-        return !!content && content === admittedMessages[position].content;
+        const original = admittedMessages[position];
+        return !!content && content === original.content && current[position].id === original.id &&
+          current[position].role === original.role;
       }
 
       /** @param {Tx} tx @param {number[]} positions */
@@ -1326,6 +1328,7 @@ export function captureMethods(deps) {
         // A new run starts without the sources this run withheld because a candidate matched forgotten text,
         // and its Raw fallback could archive them. A capture that withheld such a source closes instead.
         const retryable = excludedSources.size === 0 && !fallbackTerminal && (failure.kind === "retryable" ||
+          (failure.code === "model_timeout" && options?.retryableTimeout === true) ||
           failure.code === "fingerprint_unavailable" ||
           (failure.code === "extraction_failed" && retryableExtraction) ||
           (failure.code === "model_cancelled" && reachedTimeLimit(signal)) || fallbackRetryable);
@@ -1352,15 +1355,17 @@ export function captureMethods(deps) {
       // derive a signal that follows it without relying on properties on the caller's object.
       const input = detach(/** @type {const} */ ([scope, selection]), "invalid_input");
       if (options === undefined) return [...input, undefined];
-      const fields = validateObject(options, ["signal", "document", "archiveMessageIds"]);
+      const fields = validateObject(options, ["signal", "document", "archiveMessageIds", "retryableTimeout"]);
       const signal = Object.hasOwn(fields, "signal") ? fields.signal : undefined;
       const document = Object.hasOwn(fields, "document") ? fields.document : undefined;
       if (document !== undefined && typeof document !== "boolean") throw new CoreError("invalid_input");
+      const retryableTimeout = Object.hasOwn(fields, "retryableTimeout") ? fields.retryableTimeout : false;
+      if (typeof retryableTimeout !== "boolean") throw new CoreError("invalid_input");
       const archiveMessageIds = Object.hasOwn(fields, "archiveMessageIds")
         ? validateDenseArray(detach(fields.archiveMessageIds, "invalid_input"), 0, 24) : undefined;
       if (archiveMessageIds && (archiveMessageIds.some(id => typeof id !== "string") ||
           new Set(archiveMessageIds).size !== archiveMessageIds.length)) throw new CoreError("invalid_input");
-      return [...input, { signal: deriveCaptureSignal(signal), document,
+      return [...input, { signal: deriveCaptureSignal(signal), document, retryableTimeout,
         archiveMessageIds: /** @type {string[] | undefined} */ (archiveMessageIds) }];
     }),
   };

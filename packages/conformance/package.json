@@ -43,6 +43,7 @@
     "./card-proof-root-markers": "./src/card-proof-root-marker-cases.mjs",
     "./capture-documents-support": "./src/capture-documents-support.mjs",
     "./capture-window": "./src/capture-window-cases.mjs",
+    "./capture-races": "./src/capture-races.mjs",
     "./forgotten-source-memories": "./src/forgotten-source-memories-cases.mjs",
     "./host-forget-raw": "./src/host-forget-raw.mjs",
     "./host-write-hooks": "./src/host-write-hooks-cases.mjs",

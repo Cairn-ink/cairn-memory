@@ -126,17 +126,17 @@ export async function checkWindow(name, { storage: base, owner, toggle, install,
     equal(await service.setPause(owner, true), { paused: true, generation: 1 }, "public pause");
     const existing = await state();
     await install?.();
-    equal(initial.explicitOnly, false, "native default");
-    equal(existing.explicitOnly, false, "existing row before column");
+    equal(initial.explicitOnly, undefined, "native default");
+    equal(existing.explicitOnly, undefined, "existing row before column");
     if (install && toggle) {
-      equal((await state()).explicitOnly, false, "column default");
+      equal((await state()).explicitOnly, undefined, "column default");
       await toggle(true);
       equal((await state()).explicitOnly, true, "column enabled");
     }
     equal(await service.setPause(owner, false), { paused: false, generation: 1 }, "public resume");
     equal(await service.pauseState(owner), { paused: false, generation: 1 }, "public read");
     const change = await uow.run(owner, { pauseLock: true }, tx => pause.set(tx, owner, true));
-    equal(change.explicitOnly, !!toggle, "pause write preserves setting");
+    equal(change.explicitOnly, toggle ? true : undefined, "pause write preserves setting");
     return;
   }
   await install?.();

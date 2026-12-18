@@ -203,9 +203,12 @@ export function scrubMigratedReceiptCards(db, scope, memoryId, address, addressD
  * @param {boolean} supportsCardVectors
  * @param {import("./suppressions.mjs").SessionHasher} [legacyHashSession]
  * @param {() => void} [invalidateCardVectors]
+ * @param {ReturnType<typeof import("./capture.mjs").amendmentSourceCheck>} [amendmentSourceDenied]
+ * @param {typeof import("./capture.mjs").assertCaptureCardSources} [assertCardSources] Passed in rather than
+ * imported: an import of capture.mjs here closes a module cycle that changes the adapter's load order.
  */
 export function createDocumentCards(port, index, visibility, now, dropPlacement, supportsCardVectors,
-  legacyHashSession, invalidateCardVectors) {
+  legacyHashSession, invalidateCardVectors, amendmentSourceDenied, assertCardSources) {
   const access = placementPort(port);
 
   /** @param {Connection} db @param {Tx} tx @param {Scope} scope */
@@ -394,6 +397,8 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
             typeof title !== "string" || typeof body !== "string" || (date !== null && !Number.isSafeInteger(date)) ||
             (origin !== undefined && origin !== "router" && origin !== "manual" && origin !== "import") ||
             !Array.isArray(sentences) || !Array.isArray(stale)) invalidInput();
+        // A capture finished in this transaction may cite only its lease's unchanged, non-empty messages.
+        assertCardSources?.(tx, [sourceMessage, ...sentences.map(sentence => sentence?.source)]);
         const existing = readCardRow(db, scope, id);
         const vector = supportsCardVectors && embedding !== undefined ? encodeCardVector(embedding) : undefined;
         if (existing && existing.state !== "active") return { status: /** @type {const} */ ("tombstoned") };
@@ -476,11 +481,15 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
       });
     },
 
-    amend(tx, callerScope, id, { amendmentId, date, sourceMessage, sentence, quote }) {
+    amend(tx, callerScope, id, { amendmentId, date, sourceMessage, sentence, quote }, options) {
+      const capture = options?.capture;
       return access(tx, callerScope, write, (db, scope) => {
         validateId(id);
         requireText(amendmentId);
         if (readCardRow(db, scope, id)?.state !== "active") return { status: "hidden_card" };
+        // The capture must belong to this write's scope before its outbox or denials can count.
+        if (capture && (capture.scope?.owner !== scope.owner || (capture.scope.namespace ?? null) !== (scope.namespace ?? null) ||
+            !amendmentSourceDenied || amendmentSourceDenied(db, capture, sourceMessage))) return { status: "hidden_card" };
         const keys = [...scopeKey(scope), id];
         if (db.prepare(`SELECT 1 FROM cairn_document_card_amendments WHERE ${cardWhere} AND amendment_id = ?`)
           .get(...keys, amendmentId)) return { status: "unchanged" };

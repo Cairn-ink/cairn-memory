@@ -525,7 +525,9 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
               }
               if (!publishing) checkAbort(caller);
               publishing = true;
-              await cards.amend(tx, scope, cardId, amendment);
+              // The adapter refuses only this amendment when its source no longer qualifies. The capture stays done.
+              const outcome = await cards.amend(tx, scope, cardId, amendment, { capture: key });
+              if (outcome?.status === "hidden_card") emitDiagnostic(diagnostics, "amendment", "core_finish", "amendment_refused");
             }
           });
         } catch {

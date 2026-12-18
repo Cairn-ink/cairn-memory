@@ -4,7 +4,11 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
 
 /** @import { OwnerId, PauseStore, Tx } from "../../core/src/ports/index.d.ts" */
 
-const DEFAULT = { paused: false, generation: 0, explicitOnly: false };
+/** @param {{paused: boolean, generation: number, explicitOnly?: boolean}} [row] */
+function pauseState(row) {
+  const { paused = false, generation = 0, explicitOnly } = row ?? {};
+  return { paused, generation, ...(explicitOnly && { explicitOnly: true }) };
+}
 const fields = `paused, generation, COALESCE((to_jsonb(memory_pause)->>'explicit_only')::boolean, false) AS "explicitOnly"`;
 const select = `SELECT ${fields} FROM memory_pause WHERE user_id = $1`;
 
@@ -21,7 +25,7 @@ export function createPostgresPauseStore() {
       guardPause(tx, owner);
       return runOperation(tx, async (query) => {
         const { rows: [row] } = await query(select, [owner]);
-        return row ?? { ...DEFAULT };
+        return pauseState(row);
       });
     },
     async set(tx, owner, paused) {
@@ -33,16 +37,16 @@ export function createPostgresPauseStore() {
             VALUES ($1, true, 1) ON CONFLICT (user_id) DO UPDATE
             SET paused = true, generation = memory_pause.generation + 1 RETURNING ${fields}`, [owner]);
           await advanceIndex(query, owner, run);
-          return row;
+          return pauseState(row);
         }
         const { rows: [changed] } = await query(`UPDATE memory_pause SET paused = false
           WHERE user_id = $1 AND paused RETURNING ${fields}`, [owner]);
         if (changed) {
           await advanceIndex(query, owner, run);
-          return changed;
+          return pauseState(changed);
         }
         const { rows: [row] } = await query(select, [owner]);
-        return row ?? { ...DEFAULT };
+        return pauseState(row);
       });
     },
   };

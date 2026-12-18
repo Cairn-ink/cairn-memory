@@ -23,6 +23,25 @@ const PAUSE_LOCK = `SELECT pg_advisory_xact_lock(${PAUSE_LOCK_KEY})`;
 const SHARED_PAUSE_LOCK = `SELECT pg_advisory_lock_shared(${PAUSE_LOCK_KEY})`;
 const SHARED_PAUSE_UNLOCK = `SELECT pg_advisory_unlock_shared(${PAUSE_LOCK_KEY}) AS value`;
 const OWNER_LOCK = "SELECT pg_advisory_xact_lock(hashtext('w3:' || $1))";
+// The same key as OWNER_LOCK. OWNER_LOCK stays a plain literal because a lock-order test reads it from this file.
+const OWNER_LOCK_KEY = "hashtext('w3:' || $1)";
+
+/** In the caller's transaction, take the pause lock first, then the owner lock.
+ * @param {Connection["query"]} query @param {string} owner */
+export async function lockOwnerForWrite(query, owner) {
+  await query(PAUSE_LOCK, [owner]);
+  await query(OWNER_LOCK, [owner]);
+}
+
+/** @param {Connection["query"]} query @param {string} owner */
+export async function requireOwnerLocks(query, owner) {
+  // Single-bigint advisory keys occupy classid and objid, with objsubid 1.
+  const { rows } = await query(`SELECT 1 FROM pg_catalog.pg_locks
+    WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted AND mode = 'ExclusiveLock'
+      AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint)
+        IN (${PAUSE_LOCK_KEY}, ${OWNER_LOCK_KEY}::bigint)`, [owner]);
+  if (rows.length !== 2) throw new CoreError("invalid_state");
+}
 
 /** @type {WeakMap<Tx, Run>} */
 const liveRuns = new WeakMap();

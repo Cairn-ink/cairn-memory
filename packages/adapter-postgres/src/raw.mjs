@@ -6,7 +6,7 @@ import { refreshFinishRevisions } from "./capture-finish.mjs";
 import { checkSourceLineage, createCaptureProofs, filterSources } from "./capture-source.mjs";
 import { pauseLockedWrite } from "./capture-lock.mjs";
 import { deleteRawCorrections } from "./raw-corrections.mjs";
-import { blankForgottenMessages, preparedArchive, terminateDirectClaims } from "./capture.mjs";
+import { assertCaptureRaw, blankForgottenMessages, preparedArchive, terminateDirectClaims } from "./capture.mjs";
 import { toPostgresError } from "./errors.mjs";
 import { namespaceKey } from "./memory-input.mjs";
 import { advanceIndex, FORGOTTEN_MESSAGE_IDS } from "./memory-rows.mjs";
@@ -311,6 +311,8 @@ export function createPostgresRawPorts(options) {
         const batch = copyArchiveMessages(messages);
         return async (query, run) => {
           if (!batch.length) return { archived: 0 };
+          // A capture finished in this transaction archives only its lease's unchanged, non-empty messages.
+          assertCaptureRaw(tx, capture, batch);
           const { candidates, withheld, facts } = await archiveCandidates(query, capture, batch, captureProofs, hashSessionKey);
           const records = candidates.map(({ message, occurredAt }) => archiveRecord(message, occurredAt));
           let denies = forgottenSourceFilter(capture.scope, facts, denialKeys);
