@@ -58,7 +58,7 @@ export function daemonVector(args, { allowLinkedCards = false, allowContextReadO
     // Bind effective reader defaults so their explicit spellings share a daemon.
     ...(allowLinkedCards && { contextReadLinkedCards: values.get('--context-read-linked-cards') ?? 'session' }),
     // Bind only the non-default order, so the default reader keeps its earlier identity.
-    ...(allowContextReadOrder && values.get('--context-read-order') === 'rank' && { contextReadOrder: 'rank' }),
+    ...(allowContextReadOrder && values.get('--context-read-order') === 'date' && { contextReadOrder: 'date' }),
   } };
 }
 // Scope this probe to one connection attempt, never to a daemon's lifetime.
