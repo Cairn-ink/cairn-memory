@@ -3,7 +3,11 @@ if (setupTestGroup && !['local', 'cloud-baseline', 'hosted', 'source'].includes(
 if (setupTestGroup === 'local') { await import('./local-mode.test.mjs'); await import('./local-capture.test.mjs'); }
 else if (setupTestGroup === 'cloud-baseline') await import('./local-cloud-unchanged.test.mjs');
 else if (setupTestGroup === 'hosted') { await import('./approved-flows.test.mjs'); await import('./codex.test.mjs'); }
-else if (setupTestGroup === 'source') await import('./authorization.test.mjs');
+else if (setupTestGroup === 'source') {
+  await import('./authorization.test.mjs');
+  await import('./handoff-install.test.mjs');
+  await import('./handoff-helper.test.mjs');
+}
 else {
   await import('./local-mode.test.mjs');
   await import('./local-capture.test.mjs');
@@ -14,6 +18,8 @@ else {
   await import('./device-ui.test.mjs');
   await import('./clients.test.mjs');
   await import('./authorization.test.mjs');
+  await import('./handoff-install.test.mjs');
+  await import('./handoff-helper.test.mjs');
   await import('./codex.test.mjs');
   await import('./codex-hooks.test.mjs');
 }
