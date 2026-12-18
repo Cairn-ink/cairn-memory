@@ -27,8 +27,9 @@ const scope = { owner: "owner", namespace: null };
 const set = { owner: scope.owner, namespaces: [null], accessGenerations: [1] };
 const target = { model: "fixture", dimensions: 2 };
 const ids = Array.from({ length: 16 }, (_, i) => String(i + 10));
-const perCall = 3;
-const bound = Math.ceil(ids.length / perCall) + 1;
+const perCall = 2;
+const warmup = 2; // The first two deadlines shrink the batch from eight to four to two.
+const bound = warmup + Math.ceil(ids.length / perCall);
 
 async function fixture(t, mixed = false, { cards = ids, split = cards.length, onVisit, clock } = {}) {
   const file = scratch();
@@ -76,7 +77,7 @@ async function fixture(t, mixed = false, { cards = ids, split = cards.length, on
   return { read, write, step, search, visits, clear: api.clear };
 }
 
-test("short deadlines grow the snapshot on every call until ready", async t => {
+test("short deadlines grow the snapshot on every call after sizing until ready", async t => {
   const { step } = await fixture(t);
   const counts = [];
   let ready = false;
@@ -86,12 +87,14 @@ test("short deadlines grow the snapshot on every call until ready", async t => {
   }
   t.diagnostic(`ready=${ready} counts=${counts}`);
   assert.ok(ready, "snapshot must be ready within the call bound");
-  assert.deepEqual(counts, Array.from({ length: Math.ceil(ids.length / perCall) },
+  assert.deepEqual(counts.slice(0, warmup), [0, 0]);
+  assert.deepEqual(counts.slice(warmup), Array.from({ length: Math.ceil(ids.length / perCall) },
     (_, i) => Math.min(ids.length, (i + 1) * perCall)));
 });
 
 test("an interrupted visibility check resumes on the same card", async t => {
   const { step, visits } = await fixture(t);
+  for (let i = 0; i < warmup; i++) await step();
   await step();
   assert.equal(visits.at(-1), ids[perCall]);
   assert.equal(reader.observed.after, ids[perCall - 1], "cursor must exclude the interrupted card");
@@ -111,7 +114,7 @@ test("resumed vectors and search match an uninterrupted walk with a forgotten so
     assert.equal(await step(), false);
     if (reader.observed.phase === 1) break;
   }
-  assert.deepEqual(reader.observed, baseline);
+  assert.deepEqual(reader.observed, { ...baseline, batchSize: 4 });
   assert.deepEqual(await read(search), expected);
 });
 
@@ -133,10 +136,10 @@ for (const mode of ["snapshot", "streaming"]) {
     const { read, write, search, visits } = await fixture(t, false, { split: 11 });
     const snapshot = mode === "snapshot";
     const run = snapshot ? read : write;
-    // The first namespace spans 8 + 3 rows. Stop after 3, 5, 9 and 12
-    // finished cards. A writer starts over, a reader keeps its prefix.
+    // The first namespace spans 8 + 3 rows. The reader finishes 0, 4, 8
+    // and 11 cards cumulatively. A writer starts over on each call.
     const counts = [];
-    for (const budget of snapshot ? [4, 3, 5, 4] : [4, 6, 10, 13]) {
+    for (const budget of snapshot ? [4, 6, 6, 4] : [4, 6, 10, 13]) {
       const deadlineAtMs = visits.length + budget;
       const { rows, coverage } = await run(tx => search(tx, { deadlineAtMs }));
       assert.deepEqual(rows, []);
@@ -179,9 +182,9 @@ for (const offset of [1, 2]) {
     const retry = await read(search);
     assert.deepEqual(reader.observed.vectors.map(row => row.ref.id), cards);
     assert.deepEqual(retry.rows.map(row => row.ref.id).sort(), cards);
-    assert.deepEqual(visits, ["11", "12"]);
+    assert.deepEqual(visits, cards);
     assert.equal(partial.phase, 0);
-    assert.equal(partial.after, "10");
+    assert.equal(partial.after, "");
     assert.deepEqual(stopped, { rows: [], coverage: { eligible: 0, embedded: 0, complete: false } });
   });
 }
@@ -199,7 +202,9 @@ test("a shared page is discarded when a peer clears its checkpoint without movin
       return time;
     },
     onVisit(id) {
-      if (id === "17") polls = 3; // Expire at publication, after the eighth verdict.
+      // Eight lookups, one batch check, eight decode checks and seven
+      // between-card checks before the publication poll.
+      if (id === "17") polls = 25;
       if (id === "18" && ++visitsAt18 === 1) {
         paused.resolve();
         return release.promise;
@@ -282,7 +287,9 @@ test("repeated peers stopping before their first verdict allow a single scan", a
     while (!done && peers < cap) {
       const b = await search(tx, { deadlineAtMs: visits.length + 1 });
       peers++;
-      if (!done) assert.deepEqual(b, { rows: [], coverage: { eligible: 0, embedded: 0, complete: false } });
+      // A can publish the whole batch before its search promise settles.
+      if (b.coverage.complete) assert.deepEqual(b, await a);
+      else if (!done) assert.deepEqual(b, { rows: [], coverage: { eligible: 0, embedded: 0, complete: false } });
     }
     const result = await a;
     assert.ok(peers > 1 && peers < cap, `peer calls: ${peers}`);
