@@ -63,7 +63,7 @@ for (const forgottenDuringEmbedding of [false, true]) {
   });
 }
 
-test("the forbidden rowShingles:false capture prefilter leaks the forgotten passage", async () => {
+test("capture withholds the forgotten passage despite the forbidden rowShingles:false prefilter", async () => {
   // Non-compliant adapter shape: `forgetting` applies row policy to the capture snapshot.
   const { service, hooks, mutations, seedForgotten } = await setup({ compliantCapturePrefilter: false });
   assert.deepEqual(await service.enqueueCapture(scope, { ...selection, messages: [messages[1]] }),
@@ -72,5 +72,5 @@ test("the forbidden rowShingles:false capture prefilter leaks the forgotten pass
   hooks.model = modelOutput;
   assert.equal((await service.runCapture(scope, selection)).status, "done");
   const items = mutations.find(({ method }) => method === "capture.finish").args[1];
-  assert.deepEqual(items.map(({ content }) => content), [containing, unrelated]);
+  assert.deepEqual(items.map(({ content }) => content), [unrelated]);
 });
