@@ -44,10 +44,10 @@ async function read(request) {
 async function exercise(bin, database, directory) {
   const run = order => withStdio(bin, args(database, order), directory, read);
   const defaults = await run();
-  assert.deepEqual(defaults.envelope.value.items.map(item => item.body), texts);
+  assert.deepEqual(defaults.envelope.value.items.map(item => item.body), texts.slice().reverse());
   const date = await run('date');
-  assert.deepEqual(date, defaults);
   const rank = await run('rank');
+  assert.deepEqual(rank, defaults);
   assert.deepEqual(rank, { ...date, items: date.items.slice().reverse(), envelope: { ...date.envelope,
     value: { ...date.envelope.value, items: date.envelope.value.items.slice().reverse() } } });
 }
@@ -72,7 +72,7 @@ test('installed context order changes only the rendered items and their diagnost
     const managed = await activeStore(workspace, built, output, seed);
     await exercise(managed.bin, managed.database, workspace.path);
     const descriptors = await managed.descriptors();
-    assert.deepEqual(descriptors.map(d => d.identity.configuration.contextReadOrder ?? 'date').sort(), ['date', 'rank']);
+    assert.deepEqual(descriptors.map(d => d.identity.configuration.contextReadOrder ?? 'rank').sort(), ['date', 'rank']);
     assert.equal(descriptors.filter(d => 'contextReadOrder' in d.identity.configuration).length, 1);
     assert.equal(new Set(descriptors.map(d => d.prefix)).size, 2);
   });
@@ -83,9 +83,9 @@ test('daemon identity binds the effective context order only for the installed r
   const vector = order => daemonVector(args(database, order), { allowLinkedCards: true, allowContextReadOrder: true });
   assert.equal(daemonVector(args(database, 'rank')).eligible, false);
   assert.equal(vector('unknown').eligible, false);
-  assert.deepEqual(vector(), vector('date'));
+  assert.deepEqual(vector(), vector('rank'));
   // The default order keeps the identity a reader had before this option existed.
-  assert.deepEqual(vector('date'), daemonVector(args(database), { allowLinkedCards: true }));
-  assert.equal('contextReadOrder' in vector('date').configuration, false);
-  assert.equal(vector('rank').configuration.contextReadOrder, 'rank');
+  assert.deepEqual(vector('rank'), daemonVector(args(database), { allowLinkedCards: true }));
+  assert.equal('contextReadOrder' in vector('rank').configuration, false);
+  assert.equal(vector('date').configuration.contextReadOrder, 'date');
 });
