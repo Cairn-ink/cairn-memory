@@ -263,6 +263,7 @@ function parseHostConfiguration(args) {
   for (const flag of ['--client', '--read-client']) {
     if (values.has(flag) && !/^[A-Za-z0-9._-]{1,64}$/.test(values.get(flag))) throw new Error('invalid_mcp_configuration');
   }
+  if (values.get('--session')?.startsWith('mcp-save:')) throw new Error('invalid_mcp_configuration');
   if (values.has('--session')) identifier(values.get('--session'));
   if (values.has('--session-episodes-access') && values.get('--session-episodes-access') !== 'episode-v1') throw new Error('invalid_mcp_configuration');
   if (values.has('--session-episodes') && (values.get('--session-episodes') !== 'episode-v1' ||
