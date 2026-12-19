@@ -20,8 +20,12 @@ export interface CaptureKey {
   /** Idempotency key for the capture (hosted capture_id / engine event id). */
   eventId: string;
   /**
-   * New admissions use the v2 digest of the exact prepared content, including whitespace.
-   * An `event_payload_conflict` allows one retry in a new transaction with the legacy digest.
+   * If at least one message fits, core omits over-limit messages before suppression.
+   * Acceptance can cover fewer slots than submitted. The v2 digest binds each omitted
+   * slot by position, id, role and time only. It excludes the omitted content.
+   * For remaining messages it binds exact prepared content, including whitespace.
+   * Batches with omissions skip the legacy retry. Otherwise, an
+   * `event_payload_conflict` allows one retry in a new transaction with the legacy digest.
    * That retry can only replay. Identical payloads still replay legacy admissions in any namespace.
    * Differences in prepared whitespace conflict against v2 admissions for the same event.
    */
