@@ -167,6 +167,9 @@ async function run(db, root, n, density) {
       await save(batch);
       await save([member(batch[1], original, miss, 1, batch[1].step.correctionId)]);
     }
+    // Every pair shares one scratch database, so a table that just received rows would
+    // otherwise be planned from stale statistics. Refresh them outside the measured window.
+    if (db) await db.pool.query("ANALYZE");
     const result = [await measure("forget", forget)];
     assert.equal(result[0].denials, edited ? 3 : 1);
     if (adapter === "sqlite") {
