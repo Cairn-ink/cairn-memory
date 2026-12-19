@@ -88,8 +88,9 @@ The product engine refuses compact requests and does not advertise this selector
 
 Each Memory-only compact item is exactly `{date,body}`, in that key order: `date` is the
 existing authorized event date or `null`, and `body` is the whole canonical Memory
-content. Selection retains relevance order; emission retains dated ordering with
-unknown dates last. `diagnostics.items[i]` describes the i-th emitted item with its
+content. Selection uses relevance order. Core defaults to date order for
+delivery, with unknown dates last. The new local engine delivers memories in
+relevance order by default. `diagnostics.items[i]` describes the i-th emitted item with its
 full canonical ref, metadata, fence and fetch fence prefix `f`. Use that full ref
 with the existing evidence fetch; no handle or identity appears in the text.
 Sources still participate in eligibility, dates and omission accounting, but are
@@ -113,6 +114,14 @@ A signed compact snapshot can carry up to 96 memory refs when it fits the
 snapshot and response size limits. The read returns `snapshot:null` when the
 snapshot does not fit. Candidate diagnostics report a channel depth of 64 at
 every item budget.
+
+To go back to date order for memories in local context reads, add
+`"--context-read-order", "date"` yourself at the end of the `args` list of
+`cairn-local` (in `~/.claude.json` for Claude Code, or `~/.codex/config.toml`
+for Codex), then restart the tool. Remove these two entries before you run
+`setup --local` again or upgrade, and add them back afterwards. If you leave
+them in place, setup stops before replacing the entry. Your memories are
+unaffected.
 
 The installed local host uses session mode by default. A current read that
 requests both `memory` and `card` and omits `representation` returns compact

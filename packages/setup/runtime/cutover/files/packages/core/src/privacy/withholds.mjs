@@ -559,21 +559,24 @@ export async function prepareCardEvidence(texts) {
 }
 
 /** @param {Scope} scope @param {readonly TextFact[]} textFacts
- * @param {() => Promise<{ fingerprintKey: FingerprintKey | null, digesters?: readonly RetainedDigester[] }>} loadKeys
+ * @param {() => Promise<{ fingerprintKey: FingerprintKey | null, digesters?: readonly RetainedDigester[], generated?: boolean }>} loadKeys
  * @param {boolean} allOrigins
  * @param {object} [prepared]
  */
 export async function createTextWithholding(scope, textFacts, loadKeys, allOrigins, prepared) {
   const legacyWithholds = legacyMatcher(scope, textFacts);
   const facts = allOrigins ? textFacts : textFacts.filter(({ origin }) => origin === "forget");
-  const { fingerprintKey, digesters } = facts.length ? await loadKeys() : { fingerprintKey: null };
+  const { fingerprintKey, digesters, generated } = facts.length ? await loadKeys() : { fingerprintKey: null };
+  // Mask variants alone omit a plain generated spelling. Reuse its fingerprints.
+  const masked = generated ? await prepareMaskedPassageWithholding(facts, fingerprintKey, digesters) : undefined;
   return async (/** @type {readonly string[]} */ texts, legacyTexts = texts) => {
     if (legacyWithholds && legacyTexts.some(legacyWithholds)) return true;
     if (!facts.length) return false;
     const cache = prepared && !fingerprintKey && !digesters?.length ? cardEvidence.get(prepared) : undefined;
     const passages = await Promise.all([...new Set(texts)].map(text =>
       cache?.get(text) ?? fingerprintMemoryPassages(text, prepareCoreText(text), fingerprintKey, undefined, digesters)));
-    return withholdsAnyPassage(passages.flat(), facts);
+    const fingerprints = passages.flat();
+    return withholdsAnyPassage(fingerprints, facts) || (masked !== undefined && masked(fingerprints) !== false);
   };
 }
 
@@ -595,9 +598,9 @@ async function maskedInteriorMacs(facts, key, digesters) {
     if (retained) {
       try {
         const macs = await Promise.all([...interiorMaskGrams].map(gram => retained.mac(gram)));
-        if (macs.every(mac => /^[0-9a-f]{64}$/u.test(mac))) result.set(keyId, new Set(macs));
+        if (macs.every(mac => typeof mac === "string" && /^[0-9a-f]{64}$/u.test(mac))) result.set(keyId, new Set(macs));
       } catch {
-        // Failed retained evidence has no usable shingle domain.
+        // Leave the domain absent so maskedPassageComparison reports ineligible.
       }
     } else if (key?.id === keyId) {
       result.set(keyId, new Set(await signShingleGrams(interiorMaskGrams, key, coreFingerprintLabels)));
@@ -615,18 +618,25 @@ function withoutMaskInteriors(interior, keyId, shingles) {
 
 /** @param {readonly TextFact[]} facts @param {Map<string, Set<string>>} interior */
 function maskedPassageComparison(facts, interior) {
+  // Preserve definite hits (including keyless digests). Without a required
+  // marker set, counting all reference grams cannot prove a miss.
+  const incomplete = facts.some(({ mode, text }) => mode === "full" && text.shingles?.length &&
+    (!text.keyId || !interior.has(text.keyId)));
   const comparable = facts.map(fact => {
     const { exactAnchors: _exactAnchors, ...text } = fact.text;
     return { ...fact, text: { ...text, shingles: withoutMaskInteriors(interior, text.keyId, text.shingles) } };
   });
   const compare = preparePassageWithholding(comparable);
-  const masked = (/** @type {readonly PassageFingerprint[]} */ passages) => compare(passages.map(passage => ({
-    ...passage,
-    shingles: withoutMaskInteriors(interior, passage.keyId, passage.shingles) ?? null,
-    retainedShingles: passage.retainedShingles?.map(({ keyId, shingles }) => ({
-      keyId, shingles: withoutMaskInteriors(interior, keyId, [...shingles]) ?? [],
-    })),
-  })));
+  const masked = (/** @type {readonly PassageFingerprint[]} */ passages) => {
+    const match = compare(passages.map(passage => ({
+      ...passage,
+      shingles: withoutMaskInteriors(interior, passage.keyId, passage.shingles) ?? null,
+      retainedShingles: passage.retainedShingles?.map(({ keyId, shingles }) => ({
+        keyId, shingles: withoutMaskInteriors(interior, keyId, [...shingles]) ?? [],
+      })),
+    })));
+    return incomplete && match === false ? /** @type {const} */ ("ineligible") : match;
+  };
   return { masked, exactOnly: comparable.every(fact => fact.mode === "exact") };
 }
 
