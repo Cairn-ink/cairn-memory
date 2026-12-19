@@ -227,3 +227,79 @@ test('credential capability reports an installed client after delivery, never du
     assert.equal(progress.memoryOwner,enabled?owner:undefined);
   }
 });
+
+test('a failed installation report preserves cloud login and adds only the safe warning', async t => {
+  const { wrapLine } = await import(new URL('./output.mjs', installer));
+  const { assertFixtureClients, fixtureBinaryGuard } = await import('./fixture-clients.mjs');
+  const fake = await readFile(new URL('./fake-claude.mjs', import.meta.url), 'utf8');
+  const endpoint = 'https://synthetic.invalid';
+  const expires = new Date(Date.now() + 180000).toISOString();
+  const warning = wrapLine(translator('en')('installation_unverified'));
+
+  async function setup(outcome) {
+    const { home } = fixture(t);
+    const env = { HOME: home, USERPROFILE: home, PATH: home, CLAUDE_CONFIG_DIR: join(home, '.claude'),
+      FAKE_STATE: join(home, 'state.json'), FAKE_CALLS: join(home, 'calls.jsonl') };
+    await writeFile(join(home, 'claude'), `#!${process.execPath}\n${fixtureBinaryGuard(home)}${fake}`, { mode: 0o755 });
+    await writeFile(env.FAKE_STATE, '{}');
+    assertFixtureClients(env, home);
+    // Isolate both CLI discovery and the installer's home, including module-level defaults.
+    const script = `
+      import { main } from ${JSON.stringify(new URL('./setup.mjs', installer).href)};
+      import { AuthError } from ${JSON.stringify(new URL('./errors.mjs', installer).href)};
+      import assert from 'node:assert/strict';
+      const endpoint = ${JSON.stringify(endpoint)}, expires = ${JSON.stringify(expires)};
+      const outcome = ${JSON.stringify(outcome)};
+      const token = 'synthetic-device-pat', raw = 'synthetic-transport-detail', opaque = 'b'.repeat(43);
+      const output = [], calls = [];
+      let reportTimeout;
+      async function request(url, options) {
+        const route = url.pathname.split('/').pop();
+        calls.push(route);
+        switch (route) {
+          case 'device-authorizations': return { status: 200, value: { request_id: 'test', device_code: opaque,
+            user_code: 'ABCD-EFGH', verification_uri: endpoint + '/device', expires_in: 60, interval: 5 } };
+          case 'token': return { status: 200, value: { access_token: token, token_type: 'Bearer',
+            scope: 'memory:capture memory:recall', expires_at: expires, token_id: 'synthetic',
+            delivery_receipt: opaque, ack_deadline: expires } };
+          case 'credential': return { status: 200, installation: true, value: { valid: true, token_id: 'synthetic',
+            scopes: ['memory:capture', 'memory:recall'], expires_at: expires } };
+          case 'ack': return { status: 200, value: { delivered: true } };
+          case 'installed':
+            reportTimeout = options.timeout;
+            if (outcome === 'throw') throw new Error(raw + ' ' + token);
+            // requestJSON maps its deadline to a transient AuthError.
+            if (outcome === 'timeout') throw new AuthError('transient');
+            return { status: outcome, value: outcome === 200
+              ? { installed: true, owner: 'a'.repeat(64) } : { error: raw, detail: token } };
+          default: throw new Error('unexpected route');
+        }
+      }
+      const code = await main(['setup', '--cloud', '--client', 'claude', '--lang', 'en', '--endpoint', endpoint,
+        '--no-browser', '--no-clipboard'], { interactive: true, write: line => output.push(line),
+        prompt: async () => '', authOptions: { request, tty: false, now: () => 0, sleep: async () => {} } });
+      assert.equal(code, 0, String(outcome));
+      assert.deepEqual(calls, ['device-authorizations', 'token', 'credential', 'ack', 'installed']);
+      assert.equal(reportTimeout, 3000);
+      assert.ok(!output.some(line => line.includes(token) || line.includes(raw)));
+      process.stdout.write(JSON.stringify(output));
+    `;
+    const output = execFileSync(process.execPath, ['--input-type=module', '-e', script],
+      { cwd: home, env, encoding: 'utf8', timeout: 15000 });
+    const saved = JSON.parse(await readFile(env.FAKE_STATE, 'utf8'));
+    assert.equal(saved.configured, true);
+    assert.equal(saved.tokenReceived, true);
+    assert.equal(saved.endpoint, endpoint);
+    return JSON.parse(output);
+  }
+
+  const success = await setup(200);
+  assert.ok(!success.includes(warning[0]));
+  for (const outcome of [403, 503, 'throw', 'timeout']) {
+    const output = await setup(outcome);
+    const index = output.indexOf(warning[0]);
+    assert.notEqual(index, -1, String(outcome));
+    assert.deepEqual(output.splice(index, warning.length), warning);
+    assert.deepEqual(output, success, String(outcome));
+  }
+});

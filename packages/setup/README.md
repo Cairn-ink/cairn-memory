@@ -506,65 +506,6 @@ Use `prompt-recall-on --client codex` to enable it again. This does not change M
 `npx @cairn-ink/memory prompt-recall-off --client codex`。
 用 `prompt-recall-on --client codex` 重新開啟；MCP 不受影響。
 
-### Temporary tasks / 臨時交辦（試用）
-
-This checkout includes an opt-in pilot for eligible Cairn accounts. The command
-below runs the checkout directly. It does not require publishing a package.
-
-```sh
-node packages/setup/bin/memory.mjs setup --cloud --handoff
-```
-
-Add `--client claude` or `--client codex` to select one host. Setup first connects
-cloud memory. With a compatible server, a completed device login also reports
-which host saved the configuration, so Cairn can show the connection before your
-first save. A connection indicator does not confirm that a task was delivered.
-
-If the CLI is missing, the installer can offer task setup alone for an
-existing Claude Code or Codex user profile. Open the desktop app once, finish
-setup and close it first. Use `--client claude` or `--client codex` to choose
-one profile. This requires a host that loads user MCP settings and hooks.
-It does not install automatic memory or confirm that the app loaded the hooks.
-
-Approve temporary tasks separately in the same Cairn account. Use the browser
-on this computer for the local OAuth callback and compare the code if prompted.
-Setup registers `cairn_handoff` and reply hooks in the selected user profiles.
-Restart the host and approve hooks if requested. Ask “Who can I send a task to
-in Cairn?” and choose an available assistant. Replies belong to the conversation
-that sent the task. If the host does not display a notification, resume that
-conversation and ask it to check the result. Cairn keeps task messages for 7 days.
-
-The helper stores its own OAuth credentials and local task receipts under
-`~/.cairn-handoff`. The `status` command checks local registration only. To stop
-using tasks, revoke the handoff connection in Cairn, then remove the
-`cairn_handoff` server and hooks pointing into that directory in each selected
-host. Keep any separate memory settings. A declined task approval leaves
-completed memory setup intact.
-
-When upgrading, setup keeps verified same-account task connections. If your
-host hides the existing memory account, confirm reuse only if you know both
-connections belong to the same account. To switch accounts, repeat setup with
-`--reauthorize`. Tasks from the previous account stay with that account.
-
-上方指令可在這份原始碼中試用，適用已開放的帳號。加上 `--client claude`
-或 `--client codex` 可只設定一個工具。先連接記憶，再用這台電腦的瀏覽器登入
-同一個 Cairn 帳號，依畫面核對代碼並同意臨時交辦。若選擇不同意，已完成的
-記憶設定仍會保留。
-
-只有桌面 App 時，先開啟 Claude Code 或 Codex 完成初始設定，再關閉 App。
-安裝器可以在既有設定檔中單獨加入交辦。請用上方的 `--client` 指定工具。
-這個方式需要 App 支援使用者的 MCP 設定與 hooks，自動記憶要另外安裝。
-
-重新開啟工具，依提示允許收件提醒，再問「Cairn 可以交辦給誰？」。
-若沒有跳出提醒，可以回到原本交辦的對話問「剛才交辦的事有回覆嗎？」。
-訊息保留 7 天。綠燈表示工具已連線，實際送達要看任務回覆。
-臨時交辦的授權和收件紀錄放在 `~/.cairn-handoff`。要停止使用，可在 Cairn
-撤銷交辦連線，再從工具移除 `cairn_handoff` 和指向該目錄的 hooks。
-
-升級時會保留已核對為同一帳號的交辦連線。若工具隱藏了原本的記憶帳號，
-請在確認兩邊帳號相同後才選擇沿用。若要切換帳號，請加上 `--reauthorize`
-重新設定。先前交辦的任務會留在原本的帳號。
-
 ## Cloud privacy / 雲端隱私
 
 Conversations are saved after best-effort local masking. Each prompt sends a
