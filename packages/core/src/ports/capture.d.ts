@@ -46,7 +46,7 @@ export interface CaptureClaim {
     { status: "admitted" | "duplicate" | "processing" } | { status: "rawReplay"; result: FinishResult }
   >;
   /** Loads the stored admission for the runner. */
-  load?(tx: Tx, selection: Pick<CaptureKey, "scope" | "client" | "sessionId" | "eventId">): Promise<{ key: CaptureKey; messages: CaptureMessage[] } | null>;
+  load?(tx: Tx, selection: Pick<CaptureKey, "scope" | "client" | "sessionId" | "eventId">): Promise<{ key: CaptureKey; messages: CaptureMessage[]; terminalCode?: string } | null>;
   /** Read-only, per event. Without client, pending takes precedence over failed (with its code), then done. No row means unknown. */
   status?(tx: Tx, scope: Scope, eventId: string, client?: string): Promise<{ status: "pending" | "done" | "failed" | "unknown"; code?: string }>;
   claim(tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[], options: { leaseMs: number; preparation?: object }): Promise<ClaimResult>;

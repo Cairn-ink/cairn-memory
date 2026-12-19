@@ -21,14 +21,14 @@ import { readFacts, scopedSuppression } from "./suppressions.mjs";
 /** @typedef {ReturnType<typeof import("./raw-lineage.mjs").createRawLineage>} Lineage */
 /** @import { MigratedRawPolicy } from "./migrate/raw-privacy.mjs" */
 /** @import { MigratedCaptureControls } from "./migrate/capture-controls.mjs" */
-/** @typedef {Pick<CaptureMessage, "id" | "occurredAtMs">} SourcePosition */
+/** @typedef {Pick<CaptureMessage, "id" | "role" | "occurredAtMs">} SourcePosition */
 
 const identityColumns = "owner_id, client_key, event_key";
 const identityWhere = "owner_id = ? AND client_key = ? AND event_key = ?";
 const clearLease = "token = NULL, expires_at_ms = NULL, dispatched = 0, source_positions = NULL, source_proofs = NULL";
 const claimWrite = { write: true, pauseLock: true };
 const selectClaim = `SELECT namespace_key, client_key, event_key, session_key, payload_digest,
-    status, token, CAST(expires_at_ms AS TEXT) AS expires, source_positions, source_proofs, messages, result
+    status, failure_code, token, CAST(expires_at_ms AS TEXT) AS expires, source_positions, source_proofs, messages, result
   FROM cairn_capture_claims LEFT JOIN cairn_capture_outbox USING (${identityColumns})`;
 
 /** @param {Identity} key */
@@ -80,6 +80,66 @@ function readClaim(db, key) {
 
 /** @typedef {NonNullable<ReturnType<typeof readClaim>>} ClaimRow */
 
+/** What a capture finished in a transaction may still write: its lease's message IDs and its unchanged,
+ * non-empty messages.
+ * @typedef {{session: string, leaseIds: ReadonlySet<string>, messages: ReadonlyArray<Pick<CaptureMessage, "id" | "role" | "content">>}} CaptureSources */
+/** @type {WeakMap<Tx, Map<string, CaptureSources>>} */
+const boundSources = new WeakMap();
+
+/** @param {CaptureKey} key */
+function captureEventKey(key) {
+  return JSON.stringify([...claimIdentity(key), scopeKey(key.scope)[1]]);
+}
+
+/** A Raw message for a capture finished in this transaction must be one of its lease's unchanged, non-empty messages.
+ * @param {Tx} tx @param {CaptureKey} key @param {ReadonlyArray<Pick<CaptureMessage, "id" | "role" | "content">>} messages */
+export function assertCaptureRaw(tx, key, messages) {
+  const bound = boundSources.get(tx)?.get(captureEventKey(key));
+  if (bound && messages.some(message => !bound.messages.some(({ id, role, content }) =>
+    id === message.id && role === message.role && content === message.content))) throw new CoreError("suppressed");
+}
+
+/** A card or sentence source that names a message of a capture finished in this transaction must be one of
+ * its lease's unchanged, non-empty messages.
+ * @param {Tx} tx @param {ReadonlyArray<{client: string, sessionId: string, messageId: string} | null | undefined>} sources */
+export function assertCaptureCardSources(tx, sources) {
+  for (const bound of boundSources.get(tx)?.values() ?? []) {
+    for (const source of sources) {
+      if (source && JSON.stringify([source.client, source.sessionId]) === bound.session && bound.leaseIds.has(source.messageId) &&
+          !bound.messages.some(({ id }) => id === source.messageId)) throw new CoreError("suppressed");
+    }
+  }
+}
+
+/** An amendment from a capture must cite a non-empty slot of that capture's stored outbox in the same session,
+ * with no durable denial on the address and no Raw deletion fence on the session.
+ * @param {SessionHasher} hashSession */
+export function amendmentSourceCheck(hashSession) {
+  /** @param {Connection} db @param {CaptureKey} capture @param {{client: string, sessionId: string, messageId: string} | undefined} source */
+  return (db, capture, source) => {
+    if (!source || source.client !== capture.client || source.sessionId !== capture.sessionId) return true;
+    const row = readClaim(db, capture);
+    if (!row || row.namespace_key !== scopeKey(capture.scope)[1] || row.session_key !== JSON.stringify(capture.sessionId)) return true;
+    // A missing or unreadable outbox slot is no evidence: refuse.
+    try {
+      const slots = typeof row.messages === "string" ? decodeJson(row.messages) : null;
+      if (!Array.isArray(slots) || !slots.some((/** @type {unknown} */ slot) => slot !== null && typeof slot === "object" &&
+          "id" in slot && slot.id === source.messageId && "content" in slot && typeof slot.content === "string" &&
+          slot.content !== "")) return true;
+    } catch { return true; }
+    return scopedSuppression(db, capture.scope, hashSession).withholdsRawSource({ ...capture, messageId: source.messageId }) ||
+      hasRawFence(db, capture.scope, hashSession(capture.scope, capture.client, capture.sessionId));
+  };
+}
+
+/** The stored outbox of this capture event while it is leased, or null.
+ * @param {Connection} db @param {CaptureKey} key @returns {CaptureMessage[] | null} */
+export function leasedOutbox(db, key) {
+  const row = readClaim(db, key);
+  return row?.status === "leased" && typeof row.messages === "string" && row.namespace_key === scopeKey(key.scope)[1] &&
+    row.session_key === JSON.stringify(key.sessionId) ? decodeJson(row.messages) : null;
+}
+
 /** @param {ClaimRow | undefined} row @param {CaptureKey} key @param {Lineage} lineage @param {Connection} [db] */
 function outboxSources(row, key, lineage, db) {
   if (typeof row?.messages !== "string") return null;
@@ -102,6 +162,7 @@ function outboxSources(row, key, lineage, db) {
       const savedProof = admittedProofs?.[position];
       return message !== undefined && saved !== undefined && savedProof !== undefined &&
         message.id === saved.id && message.occurredAtMs === saved.occurredAtMs &&
+        (saved.role === undefined || message.role === saved.role) &&
         proof[0] === savedProof[0] && proof[1] === savedProof[1];
     },
   };
@@ -367,7 +428,9 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
         const [, namespace] = scopeKey(selection);
         const row = readClaim(db, { scope: selection, client: input.client, eventId: input.eventId });
         if (typeof row?.messages !== "string" || row.namespace_key !== namespace || row.session_key !== session) return null;
-        return { key: storedKey(row, tx.owner), messages: decodeJson(row.messages) };
+        return { key: storedKey(row, tx.owner), messages: decodeJson(row.messages),
+          ...(row.status === "failed" && row.failure_code === "capture_explicit_only" &&
+            { terminalCode: row.failure_code }) };
       });
     },
 
@@ -405,7 +468,7 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
         const batch = typeof row?.messages === "string" ? decodeJson(row.messages) : copied;
         requireMigratedSources(db, tx, key, batch, true);
         controls?.assertOpenAdmission(db, key);
-        const positions = JSON.stringify(batch.map(({ id, occurredAtMs }) => ({ id, occurredAtMs })));
+        const positions = JSON.stringify(batch.map(({ id, role, occurredAtMs }) => ({ id, role, occurredAtMs })));
         const proofs = JSON.stringify(lineage.proofs(tx.owner, key.client, batch));
         const expires = BigInt(nowMs) + BigInt(leaseMs);
         const leased = row ? db.prepare(`UPDATE cairn_capture_claims SET status = 'leased',
@@ -456,8 +519,11 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
         controls?.assertCapture(key);
         if (migratedRaw) requireMigratedSources(db, tx, key, decodeJson(row.source_positions));
         const identity = claimIdentity(key);
+        // The stored outbox with its proofs, comparable with the lease. A direct claim without an outbox has none.
+        const current = outboxSources(row, key, lineage);
         if (batch.some(({ receipts }) => receipts.length > 0)) {
           const selected = selections.get(tx)?.get(JSON.stringify(identity));
+          // Core withdraws a changed or cleared slot before finish. A receipt that still cites one fails the batch.
           if (!selected?.size) throw new CoreError("suppressed");
           /** @type {SourcePosition[]} */
           const sources = decodeJson(row.source_positions);
@@ -470,9 +536,24 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
             for (const { client, sessionId, messageId } of receipts) {
               const position = positions.get(messageId);
               if (client !== key.client || sessionId !== key.sessionId ||
-                  position == null || !selected.has(position)) throw new CoreError("suppressed");
+                  position == null || !selected.has(position) ||
+                  (current && (!current.messages[position]?.content || !current.matchesClaim(position)))) throw new CoreError("suppressed");
             }
           }
+        }
+        // Raw and card writes later in this transaction may cite only the lease's valid messages: same ID, role, time
+        // and content proof as at the lease, and not cleared. A direct claim without an outbox binds nothing.
+        if (current) {
+          /** @type {SourcePosition[]} */
+          const leased = typeof row.source_positions === "string" ? decodeJson(row.source_positions) : [];
+          const bound = boundSources.get(tx) ?? new Map();
+          bound.set(captureEventKey(key), {
+            session: JSON.stringify([key.client, key.sessionId]),
+            leaseIds: new Set([...leased.map(({ id }) => id), ...current.messages.map(({ id }) => id)]),
+            messages: current.messages.flatMap((message, position) => message?.content && current.matchesClaim(position)
+              ? [{ id: message.id, role: message.role, content: message.content }] : []),
+          });
+          boundSources.set(tx, bound);
         }
         const finished = finishCapture(db, key, batch, nowMs, hashSession);
         const result = { indexRevision: index.finish(db, tx, identity, finished.memories.length > 0), ...finished };

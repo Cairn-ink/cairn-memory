@@ -1,5 +1,7 @@
 import type { CaptureClaim, CaptureFinish, CaptureKey, CaptureMessage, SourceFilter } from "../../core/src/ports/capture.d.ts";
 import type { OwnerId } from "../../core/src/ports/common.d.ts";
+import type { DocumentCardSourceMessage } from "../../core/src/ports/document-card.d.ts";
+import type { Tx } from "../../core/src/ports/unit-of-work.d.ts";
 import type { FingerprintKey } from "../../core/src/privacy/fingerprint.mjs";
 import type { Connection } from "./driver.mjs";
 
@@ -31,3 +33,15 @@ export function blankForgottenMessages(
 /** @internal Revalidate the dispatch batch against the archive writer's own snapshot. */
 export function preparedArchive(token: object, key: CaptureKey, batch: CaptureMessage[],
   snapshot: { facts: readonly unknown[]; keys: readonly FingerprintKey[] }): Promise<Set<number> | undefined>;
+
+/** @internal True when an amendment from this capture must not be written: its source is not a non-empty
+ * slot of the capture's stored outbox in the same session, or the address is denied, or the session is fenced. */
+export function amendmentSourceDenied(
+  query: Connection["query"], capture: CaptureKey, source: DocumentCardSourceMessage | null,
+): Promise<boolean>;
+
+/** @internal Raw from a capture finished in this transaction may only carry its lease's unchanged, non-empty messages. */
+export function assertCaptureRaw(tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[]): void;
+
+/** @internal Card sources in a captured session may only cite unchanged, non-empty messages of a capture finished in this transaction. */
+export function assertCaptureCardSources(tx: Tx, sources: readonly (DocumentCardSourceMessage | null | undefined)[]): void;

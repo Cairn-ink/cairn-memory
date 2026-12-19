@@ -12,7 +12,7 @@ import { receiptExcerpt, maskMemoryText } from "../privacy/text.mjs";
 import { createTextWithholding, prepareCardEvidence, prepareMaskedTextRead } from "../privacy/withholds.mjs";
 import {
   buildDocumentCard, cardPassageTexts, checkChangeCandidates, detectCardAmendments, detectCardExcerpts,
-  documentCardEmbeddingPayload, documentCardEmbeddingText, documentCardMemoryLinks, documentCardVisible, routeDocumentMessages,
+  documentCardEmbeddingPayload, documentCardEmbeddingText, documentCardMemoryLinks, documentCardVisible, explicitSaveAlias, routeDocumentMessages,
 } from "../routing/index.mjs";
 import { redactDocumentText } from "../routing/redaction.mjs";
 import { pauseResult } from "./pause.mjs";
@@ -35,6 +35,7 @@ import { validWriteEmbedding } from "./writes.mjs";
  *   dispatchPreparation?: object,
  *   messages: CaptureMessage[],
  *   excludedSources: Set<string>,
+ *   inWindow: (message: CaptureMessage) => boolean,
  *   sourceKey: FingerprintKey | undefined,
  *   readSourcePassages: (tx: Tx, positions: number[]) => Promise<import("../ports/privacy.d.ts").SuppressionSnapshot["passages"]>,
  *   unchangedPositions: (tx: Tx, positions: number[]) => Promise<number[]>,
@@ -201,8 +202,9 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
    * @param {Set<string> | undefined} withheldEmbeddings
    * @param {WrittenCards | undefined} writtenCards
    * @param {object | undefined} prepared
+   * @param {CaptureContext["inWindow"]} inWindow
    */
-  async function write(tx, key, messages, items, result, vectors, quantities, screenedForEmbedding, withheldEmbeddings, writtenCards, prepared) {
+  async function write(tx, key, messages, items, result, vectors, quantities, screenedForEmbedding, withheldEmbeddings, writtenCards, prepared, inWindow) {
     const { scope, client, sessionId } = key;
     const allowed = await screenReceipts(tx, key, messages);
     if (!allowed.length) return allowed;
@@ -217,7 +219,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     }));
     const canonicalSessionKey = cards && sessionKey({ client, sessionId });
     if (cards && canonicalSessionKey) {
-      const cardSources = allowed.filter(({ id }) => !ambiguous.has(id) && (!embedder || screenedForEmbedding?.has(id)));
+      const cardSources = allowed.filter(inWindow).filter(({ id }) => !ambiguous.has(id) && (!embedder || screenedForEmbedding?.has(id)));
       const chosen = writtenCards ? cardSources
         : routeDocumentMessages(cardSources).chosen.map(({ position }) => cardSources[position]);
       /** @type {ReturnType<typeof readTextWithholding> | undefined} */
@@ -420,7 +422,9 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
 
       /** @param {Tx} tx */
       async function refreshDetection(tx) {
-        const state = pauseResult(await pause.get(tx, owner));
+        const stored = await pause.get(tx, owner);
+        if (stored.explicitOnly && explicitSaveAlias(key) === undefined) throw new CoreError("capture_explicit_only");
+        const state = pauseResult(stored);
         if (state.paused || state.generation !== generation) throw new CoreError("capture_paused");
         return detectionEligible(tx);
       }
@@ -517,7 +521,9 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       if (amendments.length) {
         try {
           await run({ pauseLock: true }, async tx => {
-            const state = pauseResult(await pause.get(tx, owner));
+            const stored = await pause.get(tx, owner);
+            if (stored.explicitOnly && explicitSaveAlias(key) === undefined) return;
+            const state = pauseResult(stored);
             if (state.paused || state.generation !== generation || caller?.aborted) return;
             const withholds = await detectionEligible(tx);
             if (!withholds) {
@@ -533,7 +539,9 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
               }
               if (!publishing) checkAbort(caller);
               publishing = true;
-              await cards.amend(tx, scope, cardId, amendment);
+              // The adapter refuses only this amendment when its source no longer qualifies. The capture stays done.
+              const outcome = await cards.amend(tx, scope, cardId, amendment, { capture: key });
+              if (outcome?.status === "hidden_card") emitDiagnostic(diagnostics, "amendment", "core_finish", "amendment_refused");
             }
           });
         } catch {
@@ -547,7 +555,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
 
   /** @param {CaptureContext} context */
   function forCapture(context) {
-    const { key, messages, excludedSources, sourceKey, readSourcePassages, unchangedPositions, selectWriteKey,
+    const { key, messages, inWindow, excludedSources, sourceKey, readSourcePassages, unchangedPositions, selectWriteKey,
       filterSources, abandonKeyMismatch, readEligible, runAtGeneration, finish, finishHook, assertSendGeneration, generation,
       signal, writtenCards, run } = context;
     const { capture } = storage;
@@ -601,7 +609,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       if (allowed === null) return abandonKeyMismatch(tx);
       if (allowed.allowed.length) await capture.assertEligible(tx, key, allowed.allowed);
       if (archive && await archive.archiveAllowed(tx, key) !== true) return [];
-      return screenReceipts(tx, key, allowedMessages(routing ? allowed.forDocuments : allowed.forModel), !!archive);
+      return screenReceipts(tx, key, allowedMessages(routing ? allowed.forDocuments : allowed.forModel).filter(inWindow), !!archive);
     }
 
     /** @param {CaptureDeadline} deadline @param {number[]} positions */
@@ -700,13 +708,13 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     async function finishDocuments(tx, allowed, items, result) {
       if (allowed.length) {
         finishedMessages = await write(tx, key, allowed, items, result, vectors, quantities,
-          screenedForEmbedding, withheldEmbeddings, writtenCards, preparedCards);
+          screenedForEmbedding, withheldEmbeddings, writtenCards, preparedCards, inWindow);
       }
     }
 
     async function afterCommit() {
       if (!finishedMessages?.length) return;
-      await amend(key, finishedMessages, generation, assertSendGeneration, signal, async (tx, sources) => {
+      await amend(key, finishedMessages.filter(inWindow), generation, assertSendGeneration, signal, async (tx, sources) => {
         const positions = sources.map(message => messages.indexOf(message));
         const eligible = new Set(await readEligible(tx, key, messages));
         return positions.every(position => eligible.has(position)) &&
@@ -730,7 +738,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
         const canonicalSessionKey = sessionKey(key);
         if (canonicalSessionKey) {
           const texts = [];
-          for (const message of allowedMessages(modelPositions)) {
+          for (const message of allowedMessages(modelPositions).filter(inWindow)) {
             checkAbort(signal, deadline);
             const { card } = await buildDocumentCard(message, { scope, client, canonicalSessionKey });
             if (card) texts.push(...cardPassageTexts(card));
@@ -749,7 +757,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
         if (allowed === null) return abandonKeyMismatch(tx);
         checkAbort(signal, deadline);
         const result = await finish(tx, []);
-        const rawMessages = allowedMessages(allowed.allowed);
+        const rawMessages = allowedMessages(allowed.allowed).filter(inWindow);
         const documentMessages = allowedMessages(allowed.forModel);
         if (archive && rawMessages.length && await archive.archiveAllowed(tx, key) === true) {
           await archive.archive(tx, key, rawMessages, context.dispatchPreparation);

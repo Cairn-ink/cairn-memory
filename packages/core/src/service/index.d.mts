@@ -107,7 +107,7 @@ export interface CaptureRunner {
   runCapture(
     scope: Scope,
     capture: { client: string; sessionId: string; eventId: string },
-    options?: { signal?: AbortSignal; document?: boolean },
+    options?: { signal?: AbortSignal; document?: boolean; retryableTimeout?: boolean; archiveMessageIds?: readonly string[] },
   ): Promise<{ status: "done" | "duplicate" | "processing" | "paused" | "failed"; code?: string; result?: FinishResult }>;
 }
 

@@ -1,4 +1,5 @@
 import { CoreError } from "../../core/src/index.mjs";
+import { amendmentSourceDenied, assertCaptureCardSources } from "./capture.mjs";
 import { pauseLockedWrite } from "./capture-lock.mjs";
 import { DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardStaleness } from "../../core/src/routing/index.mjs";
 import { CARD_COLUMNS, LIVE_CARD, PERSONAL_CARD, cardRow, copyCard, copyMessage, copySelector, copyStale,
@@ -315,6 +316,8 @@ export function createPostgresDocumentCardStore(options = {}) {
     async put(tx, scope, input, embedding) {
       const owner = personalOwner(tx, scope, true);
       const card = copyCard(owner, input);
+      // A capture finished in this transaction may cite only its lease's unchanged, non-empty messages.
+      assertCaptureCardSources(tx, [card.sourceMessage, ...card.sentences.map(sentence => sentence.source)]);
       const model = embedding === undefined ? null : nonempty(embedding.model);
       const vector = embedding === undefined ? null : cardVector(embedding.vector);
       return runOperation(tx, async (query, run) => {
@@ -372,7 +375,7 @@ export function createPostgresDocumentCardStore(options = {}) {
       });
     },
 
-    async amend(tx, scope, cardId, amendment) {
+    async amend(tx, scope, cardId, amendment, options) {
       const owner = personalOwner(tx, scope, true);
       const id = nonempty(cardId), amendmentId = nonempty(amendment?.amendmentId);
       const date = nonempty(amendment.date);
@@ -380,6 +383,7 @@ export function createPostgresDocumentCardStore(options = {}) {
       if (!/^\d{4}-\d{2}-\d{2}$/u.test(date) || date.startsWith("0000") ||
           !Number.isFinite(parsed.valueOf()) || parsed.toISOString().slice(0, 10) !== date) invalid();
       const source = copyMessage(amendment.sourceMessage);
+      const capture = options?.capture && structuredClone(options.capture);
       const values = [owner, id, amendmentId, date, inputText(amendment.sentence), inputText(amendment.quote), ...messageValues(source)];
       /** @param {Query} query @param {Run} run @returns {ReturnType<Store["amend"]>} */
       async function insert(query, run) {
@@ -392,6 +396,10 @@ export function createPostgresDocumentCardStore(options = {}) {
           JOIN document_cards c ON ${AMENDMENT_PARENT}
           WHERE ${PERSONAL_CARD} AND c.id = $2 AND a.amendment_id = $3`, [owner, id, amendmentId]);
         if (recorded.length) return { status: "unchanged" };
+        if (capture && (capture.scope?.owner !== owner || (capture.scope.namespace ?? null) !== (scope.namespace ?? null) ||
+            await amendmentSourceDenied(query, capture, source))) {
+          return { status: "hidden_card" };
+        }
         const { rows: [pause] } = await query("SELECT paused FROM memory_pause WHERE user_id = $1", [owner]);
         if (pause?.paused || await reader.withheld(source) === true) return { status: "hidden_card" };
         const { rows } = await query(`INSERT INTO ${AMENDMENTS}

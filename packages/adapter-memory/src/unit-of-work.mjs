@@ -49,7 +49,10 @@ import { addKeyedDigest, createFactStore, digestDomain, liveKeyedDomains } from 
  * claims: Map<string, ClaimRecord>, activeTokens: Map<string, string>, abandonedTokens: Set<string>, relations: Map<Namespace, RelationState>}} State */
 /** @typedef {{state: State, run: {readonly ended: boolean}, startIndexRevision: number, startFactEpoch: bigint, indexDirty: boolean, stateWritten: boolean, pauseLock: boolean,
  * poisoned: boolean, writeErrorCode: ErrorCode, finishes: Set<FinishResult>, writingFinishes: number, cardWrites: number,
- * writeTail?: Promise<void>}} IssuedRun */
+ * captureSources: Map<string, CaptureSources>, writeTail?: Promise<void>}} IssuedRun */
+/** What a capture finished in this run may still write: its lease's message IDs and its lease's unchanged, non-empty messages.
+ * @typedef {{session: string, leaseIds: ReadonlySet<string>,
+ *   messages: ReadonlyArray<{id: string, role: string, content: string}>}} CaptureSources */
 
 /** @param {IssuedRun} run */
 export function indexRevisionAfterRun(run) {
@@ -57,6 +60,31 @@ export function indexRevisionAfterRun(run) {
   const revision = run.state.indexRevision + Number(run.indexDirty) + run.writingFinishes + run.cardWrites;
   if (!Number.isSafeInteger(revision)) throw new CoreError("internal_error");
   return revision;
+}
+
+/** @param {Namespace} namespace @param {string} client @param {string} eventId */
+export function captureEventKey(namespace, client, eventId) {
+  return JSON.stringify([namespace, client, eventId]);
+}
+
+/** A Raw message for a capture finished in this run must be one of its lease's unchanged, non-empty messages.
+ * @param {IssuedRun} run @param {string} event @param {ReadonlyArray<{id: string, role: string, content: string}>} messages */
+export function assertCaptureRaw(run, event, messages) {
+  const bound = run.captureSources.get(event);
+  if (bound && messages.some(message => !bound.messages.some(({ id, role, content }) =>
+    id === message.id && role === message.role && content === message.content))) throw new CoreError("suppressed");
+}
+
+/** A card or sentence source that names a message of a capture finished in this run must be one of its
+ * lease's unchanged, non-empty messages.
+ * @param {IssuedRun} run @param {ReadonlyArray<{client: string, sessionId: string, messageId: string} | null | undefined>} sources */
+export function assertCaptureCardSources(run, sources) {
+  for (const bound of run.captureSources.values()) {
+    for (const source of sources) {
+      if (source && JSON.stringify([source.client, source.sessionId]) === bound.session && bound.leaseIds.has(source.messageId) &&
+          !bound.messages.some(({ id }) => id === source.messageId)) throw new CoreError("suppressed");
+    }
+  }
 }
 
 /** @param {IssuedRun} run @param {Namespace} namespace */
@@ -238,7 +266,7 @@ export function createUnitOfWork(nativeErrorMap, now = Date.now, includeTopics =
         const issuedRun = {
           run, state, startIndexRevision: state.indexRevision, startFactEpoch: state.epoch ?? 0n,
           pauseLock, indexDirty: false, stateWritten: false, poisoned: false,
-          writeErrorCode: "internal_error", finishes: new Set(), writingFinishes: 0, cardWrites: 0,
+          writeErrorCode: "internal_error", finishes: new Set(), writingFinishes: 0, cardWrites: 0, captureSources: new Map(),
         };
         issued.set(tx, issuedRun);
         const result = await fn(tx);
