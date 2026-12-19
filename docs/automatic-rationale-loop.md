@@ -99,7 +99,7 @@ bind the selected mode. The final atomic read verifies all candidate graphs
 after the last callback, including unselected roots and linked sources.
 
 The extra MCP inspection tool appears only with explicit rationale configuration;
-existing five/six-tool modes are unchanged. No installer receipt flag or Hermes
+the tool listings of configurations without it are unchanged. No installer receipt flag or Hermes
 profile option is added in this slice: configure the local MCP command explicitly.
 Do not silently enable it in a Hermes configuration with the older timeout.
 There is no historical rationale reconstruction, adjudication UI, claim-slot
