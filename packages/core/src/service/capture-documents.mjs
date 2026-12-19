@@ -6,12 +6,12 @@ import { reconcileLedgerQuantities } from "../ledger/index.mjs";
 import { QUANTITY_TEXT_FIELDS } from "../ledger/quantities.mjs";
 import { readReceiptNumbers, roundReceiptNumber } from "../ledger/receipt-numbers.mjs";
 import { sha256Hex } from "../privacy/fingerprint.mjs";
-import { prepareMaskedShaRead } from "../privacy/legacy-passages.mjs";
+import { forgetPassageMatcher, keyedForgetPassages, prepareMaskedShaRead } from "../privacy/legacy-passages.mjs";
 import { hasMaskEvidence } from "../privacy/mask-evidence.mjs";
 import { receiptExcerpt, maskMemoryText } from "../privacy/text.mjs";
 import { createTextWithholding, prepareCardEvidence, prepareMaskedTextRead } from "../privacy/withholds.mjs";
 import {
-  buildDocumentCard, buildVerifyRequest, cardPassageTexts, checkChangeCandidates, detectCardAmendments, detectCardExcerpts,
+  buildDocumentCard, cardPassageTexts, checkChangeCandidates, detectCardAmendments, detectCardExcerpts,
   documentCardEmbeddingPayload, documentCardEmbeddingText, documentCardMemoryLinks, documentCardVisible, routeDocumentMessages,
 } from "../routing/index.mjs";
 import { redactDocumentText } from "../routing/redaction.mjs";
@@ -60,6 +60,26 @@ function utcDate(time) {
   if (time === null || Math.abs(time) > 8.64e15) return null;
   const date = new Date(time).toISOString().split("T")[0];
   return date.length === 10 ? date : null;
+}
+
+/** @import { RetainedDigester } from "../ports/privacy.d.ts" */
+/** @import { TextFact } from "../suppression-fact.mjs" */
+
+/** @param {CaptureKey["scope"]} scope @param {readonly TextFact[]} facts
+ * @param {FingerprintKey} key @param {readonly RetainedDigester[]} [digesters] */
+export function generatedExactMatcher(scope, facts, key, digesters = []) {
+  if (!facts.some(fact => fact.origin === "forget" && fact.mode === "exact")) return;
+  const match = keyedForgetPassages(scope, facts, "", digesters);
+  if (!match) return;
+  const keys = key ? [key] : [];
+  return async (/** @type {Iterable<string>} */ texts) => {
+    try {
+      for (const text of texts) if (await match(text, keys) !== false) return true;
+      return false;
+    } catch {
+      return true;
+    }
+  };
 }
 
 /** @param {CaptureKey} key @param {CaptureMessage} message */
@@ -142,6 +162,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
   async function readTextWithholding(tx, scope, { allOrigins = false, card = false, prepared } = {}) {
     const textFacts = (await suppressions.snapshot(tx, scope, {})).passages.map(({ fact }) => fact);
     const loadKeys = async () => ({
+      generated: true,
       fingerprintKey: capabilities.fingerprintKey
         ? await (keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(scope.owner)) : null,
       digesters: await keys.retainedDigesters?.(scope.owner),
@@ -150,11 +171,19 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     let loadedKeys;
     const getKeys = () => loadedKeys ??= loadKeys();
     const original = await createTextWithholding(scope, textFacts, getKeys, allOrigins, prepared);
-    if (!textFacts.some(hasMaskEvidence)) return original;
+    const forgotten = forgetPassageMatcher(scope, textFacts);
+    const loaded = await loadedKeys;
+    const exact = loaded && generatedExactMatcher(scope, textFacts, loaded.fingerprintKey, loaded.digesters);
+    const withholds = async (/** @type {readonly string[]} */ texts, legacyTexts = texts) => {
+      if (forgotten && texts.some(forgotten)) return true;
+      if (exact && await exact(new Set(texts))) return true;
+      return original(texts, legacyTexts);
+    };
+    if (!textFacts.some(hasMaskEvidence)) return withholds;
     const masked = await prepareMaskedTextRead(scope, textFacts, getKeys,
       { allOrigins: card || allOrigins, legacyPassages: !card });
     return async (texts, legacyTexts = texts) => {
-      if (await original(texts, legacyTexts)) return true;
+      if (await withholds(texts, legacyTexts)) return true;
       const { outcome, plan } = await masked(texts, legacyTexts, card);
       return outcome !== "clear" || (card && prepareMaskedShaRead(scope, textFacts,
         { allOrigins: true, fingerprintKey: (await loadedKeys)?.fingerprintKey, plan })(legacyTexts) !== "clear");
@@ -359,7 +388,6 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       checkAbort(caller);
       const earlier = readOnly ? await uow.run(owner, { readOnly }, readEarlier) : await run({ readOnly }, readEarlier);
       const byCard = new Map(earlier.map(card => [card.id, card]));
-      const byMessage = new Map(messages.map(message => [message.id, message]));
       /** @type {CaptureMessage[]} */
       let sentMessages = [];
       /** @type {Parameters<typeof checkChangeCandidates>[0]["listedCards"]} */
@@ -387,7 +415,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
             return false;
           }
         }
-        return true;
+        return withholds;
       }
 
       /** @param {Tx} tx */
@@ -436,57 +464,43 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       }
 
       const capture = { scope, client, sessionId, date: dates[0], messages };
-      /** @type {readonly unknown[]} */
-      let changes = [];
-      /** @type {ReturnType<typeof checkChangeCandidates>["candidates"] | undefined} */
-      let candidates;
-      /** @type {{cardId: string, message: CaptureMessage} | undefined} */
-      let target;
+      /** @type {readonly string[]} */
+      let selected = [];
+      /** @param {readonly string[]} texts @param {CaptureDeadline} [deadline] */
+      const eligibleChange = (texts, deadline) => run({ pauseLock: true }, async tx => {
+        const withholds = await refreshDetection(tx);
+        return !!withholds && texts.length > 0 && !await withholds(texts);
+      }, { deadline });
+      const screening = {
+        async beforeVerify(/** @type {readonly string[]} */ texts) {
+          selected = texts;
+          return eligibleChange(texts);
+        },
+      };
       const { amendments, counters } = await detectCardAmendments({
-        capture, cards: earlier,
+        capture, cards: earlier, ...screening,
         limits: { timeoutMs },
         onDetectInputs(turns, listed) {
           const included = new Set(turns.map(({ id }) => id));
           sentMessages = messages.filter(({ id }) => included.has(id));
           listedCards = listed;
         },
-        async canVerify(id, source) {
-          const message = byMessage.get(source.messageId);
-          if (!message) return false;
-          target = { cardId: id, message };
-          return true;
-        },
         model: {
           countTokens: model.countTokens.bind(model),
           detectChanges: async (request, options) => {
             const result = await guarded(options?.signal, signal => detectChanges.call(model, request, { signal }), {
-              eligible: deadline => run({ pauseLock: true }, refreshDetection, { deadline }),
+              eligible: deadline => run({ pauseLock: true }, async tx => !!await refreshDetection(tx), { deadline }),
               skip: () => {
                 emitDiagnostic(diagnostics, "amendment", "core_call", "verify_skipped_ineligible");
                 return { changes: [] };
               },
             });
-            if (Array.isArray(result?.changes)) changes = result.changes;
-            return result;
+            return Array.isArray(result?.changes) && result.changes.length ? structuredClone(result) : result;
           },
           verifyChange(request, options) {
-            const selected = target;
-            target = undefined;
-            const card = selected && byCard.get(selected.cardId);
-            // Match the validated fields to the wire request so multiline text needs no parsing.
-            candidates ??= checkChangeCandidates({
-              changes, listedCards, captureMessages: messages, captureSession: capture,
-            }).candidates;
-            const texts = candidates.filter(candidate => candidate.card.id === selected?.cardId &&
-              candidate.sourceMessage.messageId === selected.message.id &&
-              buildVerifyRequest({ ...candidate, sessionDate: capture.date }).input === request.input)
-              .flatMap(({ quote, newValue }) => [quote, newValue]);
+            const texts = selected;
             return guarded(options?.signal, signal => verifyChange.call(model, request, { signal }), {
-              eligible: deadline => run({ pauseLock: true }, async tx => {
-                if (!card || !texts.length || !await refreshDetection(tx)) return false;
-                const withholds = await readTextWithholding(tx, scope, { allOrigins: true, card: true });
-                return !await withholds([card.body, ...sentenceTexts(card), ...texts]);
-              }, { deadline }),
+              eligible: deadline => eligibleChange(texts, deadline),
               skip: () => {
                 emitDiagnostic(diagnostics, "amendment", "core_call", "verify_skipped_ineligible");
                 return { applies: false, line: "" };
@@ -505,11 +519,11 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
           await run({ pauseLock: true }, async tx => {
             const state = pauseResult(await pause.get(tx, owner));
             if (state.paused || state.generation !== generation || caller?.aborted) return;
-            if (!await detectionEligible(tx)) {
+            const withholds = await detectionEligible(tx);
+            if (!withholds) {
               emitDiagnostic(diagnostics, "amendment", "core_finish", "verify_skipped_ineligible");
               return;
             }
-            const withholds = await readTextWithholding(tx, scope, { allOrigins: true, card: true });
             let publishing = false;
             for (const { cardId, amendment } of amendments) {
               const card = byCard.get(cardId);
@@ -552,11 +566,14 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     /** @type {object | undefined} */
     let preparedCards;
 
-    /** @param {ExtractedCandidate[]} candidates @param {{item: Pick<FinishItem, "receipts">}[]} prepared */
-    function trackQuantities(candidates, prepared) {
+    /** @param {ExtractedCandidate[]} candidates @param {({item: Pick<FinishItem, "receipts">} | null)[]} prepared
+     * @param {FinishItem[]} survivors */
+    function trackQuantities(candidates, prepared, survivors) {
       if (!quantities) return;
+      const kept = new Set(survivors.map(item => item.receipts));
       for (const [index, candidate] of candidates.entries()) {
-        if (candidate.quantities?.length) quantities.set(prepared[index].item.receipts, candidate.quantities);
+        const receipts = prepared[index]?.item.receipts;
+        if (receipts && kept.has(receipts) && candidate.quantities?.length) quantities.set(receipts, candidate.quantities);
       }
     }
 

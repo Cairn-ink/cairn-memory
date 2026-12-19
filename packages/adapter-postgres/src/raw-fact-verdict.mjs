@@ -70,7 +70,7 @@ export function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, 
     fact.kind === "text" && fact.text.digests.some(digest => digest.alg === "hmac" && digest.pipeline === "hosted-v1"));
   const texts = textFacts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
   const passage = forgetPassageMatcher(scope, texts, { onLimit });
-  const keyedPassage = keyedForgetPassages(scope, texts, HOSTED_FINGERPRINT_LABELS.legacyExactPrefix, onLimit);
+  const keyedPassage = keyedForgetPassages(scope, texts, HOSTED_FINGERPRINT_LABELS.legacyExactPrefix, undefined, onLimit);
   const full = texts.some(fact => fact.mode === "full" && !!fact.text.shingles?.length);
   // Share MACs across spellings and copies only within this batch and signing domain.
   /** @type {Map<CryptoKey, Map<string, string>>} */

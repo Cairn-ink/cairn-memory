@@ -421,7 +421,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     const texts = facts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
     const onLimit = strict ? correctionUnavailable : undefined;
     const passage = forgetPassageMatcher(scope, texts, { onLimit });
-    const keyed = keyedForgetPassages(scope, texts, labels.legacyExactPrefix, onLimit);
+    const keyed = keyedForgetPassages(scope, texts, labels.legacyExactPrefix, undefined, onLimit);
     /** @type {ReturnType<typeof ringKeys> | undefined} */
     let loaded;
     const load = () => loaded ??= loadKeys(scope.owner);
