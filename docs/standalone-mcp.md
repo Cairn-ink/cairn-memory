@@ -43,7 +43,9 @@ for exact commands, tool arguments, authority and support limitations. An option
 terminal `--applicability current|historical|conflict|unknown` choice is displayed
 and included in its typed confirmation phrase; current Card evidence requires
 both eligible source support and an explicit current review. Default
-startup retains its existing five tools.
+startup is unchanged by this opt-in: it lists eight tools, the five memory
+tools plus `find_memory_candidates`, `fetch_memory_candidate_evidence` and
+`read_memory_context`. `--no-context-read` leaves the five memory tools.
 
 When a Card changes, its old topic title may become null and its old membership
 may disappear. Use `refresh_card_topic` with the existing exact topic/index refs,
@@ -171,6 +173,10 @@ someone who can edit your process configuration or read your database file.
 | classify_unfiled_memories (opt-in only) | refs: 1–5 unique memoryId/revision pairs | Explicit, guarded model classification and placement of current unfiled memories |
 | correct_memory | memoryId, expectedRevision, content, optional kind | Compare-and-set correction with a new explicit receipt |
 | forget_memory | memoryId, expectedRevision | Compare-and-set logical deletion and suppression |
+
+Default startup also lists three context-read tools, `find_memory_candidates`,
+`fetch_memory_candidate_evidence` and `read_memory_context`; see
+[local context candidates](context-read-local.md). `--no-context-read` removes them.
 
 Remember/correct text is limited by the MCP schema to 600 raw UTF-16 code units;
 kind defaults to fact. Core then applies its 4,000-unit content bound after
@@ -307,8 +313,9 @@ and review provider retention policy before handling real conversations.
 
 ## Opt-in submitted source-qualified capture
 
-Add `--capture-qualification source-bound-v2` (or the compatible v1 mode) to expose
-`capture_memory` as a sixth tool. Absence retains the existing five tools; invalid
+Add `--capture-qualification source-bound-v2` (or the compatible v1 mode) to add
+`capture_memory` to the tool listing: nine tools by default, six with
+`--no-context-read`. Absence leaves the listing as it was; invalid
 settings reject before opening storage. Library hosts can supply the same
 `captureQualification` constructor setting to `createCairnServer`. The namespace
 and mode are snapshotted at construction, never selected by tool arguments.
@@ -423,8 +430,9 @@ the equivalent `captureEvidence: 'staged-v1'` setting.
 To inspect or discard after restarting without enabling new retention, use
 `--capture-evidence-access staged-v1` alone (programmatic `captureEvidenceAccess`).
 No qualification option or API key is needed. This access-only configuration
-exposes seven tools, not `capture_memory`; staging implies access and exposes
-eight tools without the separate rationale option. Existing default/v1/v2
+lists ten tools by default (seven with `--no-context-read`), not
+`capture_memory`; staging implies access and lists eleven (eight with
+`--no-context-read`) without the separate rationale option. Existing default/v1/v2
 discovery stays unchanged when neither new option is set. `--check-config`
 reports access and retention separately and remains syntax-only.
 

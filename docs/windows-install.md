@@ -52,7 +52,7 @@ Use the receipt's `executable`, a `.mjs` file, rather than the Unix `.bin` path.
 The walkthrough starts the installed server with Node and uses a fresh synthetic
 database. Expect `status: "passed"` and six passed stages:
 
-1. Discover the five memory tools.
+1. Discover the eight default tools: the five memory tools and three context-read tools.
 2. Save a memory and inspect its source text.
 3. Restart the server and inspect the same memory and receipt.
 4. Correct the memory and reject a stale revision.

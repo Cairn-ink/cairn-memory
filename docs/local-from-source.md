@@ -74,7 +74,8 @@ node adapters/mcp/walkthrough.mjs --executable /absolute/new/cairn-local/app/nod
 ```
 
 Expect `status: "passed"`. The check uses a fresh synthetic database and verifies
-the five tools, receipts, process-restart persistence, correction and forgetting.
+the default tool listing (eight tools), receipts, process-restart persistence,
+correction and forgetting.
 It strips the model key from the child process; `model_not_configured` is the
 expected recall result. [Steps and expected results](local-memory-demo.md)
 
