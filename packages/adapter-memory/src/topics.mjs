@@ -4,6 +4,7 @@ import {
   memoryGuards, placementOfferState, placementProposal, placementTopic, planTopicRegroup, readUnfiledCursor, titleKey, topicRegroupSnapshot, unfiledDigestInput, unfiledPage, uniqueIds,
   parseTitleCardSources, uniqueTitleCardSources, validHostedTopicId,
 } from "@cairn-ink/core";
+import { deliveryMaskFacts } from "../../core/src/privacy/mask-evidence.mjs";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { MAX_ISLANDS } from "../../core/src/topics/regroup-plan.mjs";
 import { documentCardStaleness } from "@cairn-ink/core/routing";
@@ -295,6 +296,22 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
   /** @param {State} state @param {string} owner @param {Scope["namespace"]} namespace */
   const view = (state, owner, namespace) => visibility(state, { owner, namespace }, matchFacts);
 
+  // Resolve membership before any synchronous count, ordering or cursor.
+  // Regroup keeps the original view as its separate protection baseline.
+  /** @param {State} state @param {Scope} scope @param {Iterable<string>} [ids] */
+  async function deliveryCurrent(state, scope, ids) {
+    const { current } = visibility(state, scope, matchFacts);
+    const delivery = matchFacts.delivery?.(state, scope.owner);
+    const rows = state.rows.get(scope.namespace);
+    if (!delivery || !rows) return current;
+    const hidden = new Set();
+    for (const id of ids ?? rows.keys()) {
+      const entry = rows.get(id);
+      if (entry && current(id) && await delivery.hides(entry)) hidden.add(id);
+    }
+    return (/** @type {string} */ id) => hidden.has(id) ? undefined : current(id);
+  }
+
   /** @param {State} state @param {Scope} scope */
   function titleReader(state, scope) {
     const { current, topic: originalTopic } = view(state, scope.owner, scope.namespace);
@@ -531,7 +548,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
       const scoped = state.topics.get(namespace);
       const topic = scoped?.topics.get(topicId);
       const selection = { owner: tx.owner, namespace };
-      const { current } = view(state, tx.owner, namespace);
+      const current = await deliveryCurrent(state, selection, scoped?.outcomes.keys() ?? []);
       const { projected: [visibleTopic] } = await visibleTitles(tx, state, selection, topic ? [topic] : []);
       const children = scoped && topic ? memberTopics(scoped, topic) : [];
       /** @param {string} id @param {Outcome} outcome */
@@ -567,11 +584,11 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
 
   return {
     async memoryCounts(tx, scope) {
-      return port.read(tx, scope, (getState) => {
+      return port.read(tx, scope, async (getState) => {
         if (writeNamespace(scope) !== null) throw new CoreError("capability_unavailable");
         const state = getState();
         const scoped = state.topics.get(null);
-        const { current } = view(state, tx.owner, null);
+        const current = await deliveryCurrent(state, { owner: tx.owner, namespace: null });
         let memoryCount = 0;
         let pending = 0;
         for (const id of state.rows.get(null)?.keys() ?? []) {
@@ -595,7 +612,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         const revision = state.indexRevision;
         if (position && position.revision !== revision) throw new CoreError("cursor_stale");
         const scoped = state.topics.get(null);
-        const { current } = view(state, tx.owner, null);
+        const current = await deliveryCurrent(state, { owner: tx.owner, namespace: null });
         const rows = [];
         for (const [id, outcome] of scoped?.outcomes ?? []) {
           if ([...outcome.memberships.keys()].some(topicId => scoped?.topics.get(topicId)?.level === "L1")) continue;
@@ -611,28 +628,38 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
     },
 
     async pending(tx, scope, { limit, includeOfferState }) {
-      return port.read(tx, scope, (getState) => {
+      return port.read(tx, scope, async (getState) => {
         const namespace = writeNamespace(scope);
         validateLimit(limit);
         if (limit > placementBatchLimit) throw new CoreError("invalid_input");
         const state = getState();
         const scoped = state.topics.get(namespace);
         const { current } = view(state, tx.owner, namespace);
+        const delivery = matchFacts.delivery?.(state, tx.owner);
+        // Only rows that can fill this page need a source verdict. A denied
+        // row consumes no slot, even at the front of the ordered prefix.
+        const entries = [...(state.rows.get(namespace)?.values() ?? [])]
+          .filter(({ row: { id, revision } }) => {
+            const outcome = scoped?.outcomes.get(id);
+            return outcome?.revision !== revision || outcome.reoffers;
+          })
+          .sort(({ row: a }, { row: b }) =>
+            compareSortKey(writeTime(a.createdAtMs).updatedAtUs, writeTime(b.createdAtMs).updatedAtUs) ||
+            compareUtf8(a.id, b.id));
         /** @type {number | undefined} */
         let nowMs;
-        return [...(state.rows.get(namespace)?.values() ?? [])]
-          .map(({ row }) => row)
-          .filter(({ id, revision }) => {
-            const outcome = scoped?.outcomes.get(id);
-            if (!current(id) || (outcome?.revision === revision && !outcome.reoffers)) return false;
-            const failure = scoped?.failures.get(id);
-            return failure?.revision !== revision || mayRetry(failure, () => nowMs ??= now());
-          })
-          .sort((a, b) => compareSortKey(writeTime(a.createdAtMs).updatedAtUs, writeTime(b.createdAtMs).updatedAtUs) ||
-            compareUtf8(a.id, b.id))
-          .slice(0, limit).map(({ id, revision }) => ({ memoryId: id, revision,
+        const results = [];
+        for (const entry of entries) {
+          const { id, revision } = entry.row;
+          if (!current(id) || (delivery && await delivery.hides(entry))) continue;
+          const failure = scoped?.failures.get(id);
+          if (failure?.revision === revision && !mayRetry(failure, () => nowMs ??= now())) continue;
+          results.push({ memoryId: id, revision,
             ...(includeOfferState && { offerState: memoryOfferState(scoped?.outcomes.get(id), revision) }),
-          }));
+          });
+          if (results.length === limit) break;
+        }
+        return results;
       });
     },
 
@@ -717,7 +744,9 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         for (const topic of projected) topic.parentIds = topic.parentIds.filter(id => !denied.has(id));
         const topics = projected.sort(compareCatalogTopics);
         const result = page(topics, query, selection, "catalog", null, indexRevision);
-        return { ...result, exhausted: result.nextCursor === null, indexRevision };
+        const snapshot = { ...result, exhausted: result.nextCursor === null, indexRevision };
+        if (deliveryMaskFacts(state.facts.values(), tx.owner)) Object.defineProperty(snapshot, "ownerMarked", { value: true });
+        return snapshot;
       });
     },
 
@@ -1022,7 +1051,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         const state = getState();
         const scoped = state.topics.get(namespace);
         const selection = { owner: tx.owner, namespace };
-        const { current } = titleReader(state, selection);
+        const current = await deliveryCurrent(state, selection, scoped?.outcomes.keys() ?? []);
         const seek = hosted ? hostedTopicListPage(query, selection, level ?? null, state.indexRevision) : null;
         const cards = !hosted && flags.documentCards && scoped ? await visibleFiledCards(tx, state, selection, scoped) : null;
         /** @param {string} id @param {Outcome} outcome */
@@ -1125,11 +1154,12 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
     },
 
     async forMemory(tx, scope, memoryId) {
-      return port.read(tx, scope, (getState) => {
+      return port.read(tx, scope, async (getState) => {
         const namespace = writeNamespace(scope);
         const state = getState();
         const outcome = state.topics.get(namespace)?.outcomes.get(memoryId);
-        return outcome && outcome.revision === view(state, tx.owner, namespace).current(memoryId)?.revision
+        const current = await deliveryCurrent(state, { owner: tx.owner, namespace }, [memoryId]);
+        return outcome && outcome.revision === current(memoryId)?.revision
           ? [...outcome.memberships.keys()].sort(compareUtf8) : [];
       });
     },
@@ -1144,7 +1174,7 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
         const state = getState();
         const scoped = state.topics.get(namespace);
         if (!scoped) return [];
-        const { current } = view(state, tx.owner, namespace);
+        const current = await deliveryCurrent(state, { owner: tx.owner, namespace }, ids);
         const linked = new Set(ids.flatMap(id => [...(scoped.outcomes.get(id)?.memberships.keys() ?? [])]));
         const candidates = [...linked].flatMap(id => {
           const row = scoped.topics.get(id);

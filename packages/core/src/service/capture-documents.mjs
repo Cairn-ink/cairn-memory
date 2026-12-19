@@ -40,7 +40,7 @@ import { validWriteEmbedding } from "./writes.mjs";
  *   unchangedPositions: (tx: Tx, positions: number[]) => Promise<number[]>,
  *   selectWriteKey: (tx: Tx) => Promise<FingerprintKey>,
  *   filterSources: (tx: Tx | undefined, positions: number[], passages: import("../ports/privacy.d.ts").SuppressionSnapshot["passages"],
- *     writeKey: FingerprintKey, requested?: readonly number[]) => Promise<{allowed: number[], forModel: number[]}>,
+ *     writeKey: FingerprintKey, requested?: readonly number[]) => Promise<{allowed: number[], forModel: number[], forDocuments: number[]}>,
  *   abandonKeyMismatch: (tx: Tx) => Promise<KeyMismatch>,
  *   readEligible: (tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[]) => Promise<number[]>,
  *   runAtGeneration: <T>(work: (tx: Tx) => Promise<T>, deadline?: CaptureDeadline) => Promise<T | null>,
@@ -592,7 +592,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     const allowedMessages = positions => positions.map(position => messages[position]).filter(({ id }) => !excludedSources.has(id));
 
     /** @param {Tx} tx @param {number[]} positions */
-    async function screenEmbeddingSources(tx, positions) {
+    async function screenEmbeddingSources(tx, positions, routing = false) {
       const eligible = new Set(await readEligible(tx, key, messages));
       // Erasure can blank a stored slot while the runner still holds the admitted copy.
       const unchanged = await unchangedPositions(tx, positions.filter(position => eligible.has(position)));
@@ -601,14 +601,14 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       if (allowed === null) return abandonKeyMismatch(tx);
       if (allowed.allowed.length) await capture.assertEligible(tx, key, allowed.allowed);
       if (archive && await archive.archiveAllowed(tx, key) !== true) return [];
-      return screenReceipts(tx, key, allowedMessages(allowed.forModel), !!archive);
+      return screenReceipts(tx, key, allowedMessages(routing ? allowed.forDocuments : allowed.forModel), !!archive);
     }
 
     /** @param {CaptureDeadline} deadline @param {number[]} positions */
     async function embed(deadline, positions) {
       if (!cards || !embedder) return;
       const transport = transportFor(signal, deadline);
-      const screened = await awaitRefresh(transport, () => runAtGeneration(tx => screenEmbeddingSources(tx, positions), deadline));
+      const screened = await awaitRefresh(transport, () => runAtGeneration(tx => screenEmbeddingSources(tx, positions, true), deadline));
       if (screened === null) return /** @type {const} */ ({ status: "paused" });
       if ("status" in screened) return screened;
       // Keep the router's input independent of the send-time payload checks.
@@ -769,6 +769,6 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     return { trackQuantities, embed, finishDocuments, afterCommit, finishWithoutExtraction };
   }
 
-  return { captureUnavailable, documentCardsAvailable: !!cards, skipExtraction, forCapture,
+  return { captureUnavailable, documentCardsAvailable: !!cards, skipExtraction, forCapture, visibleWithEvidence,
     extractionSpec: ledger ? extractionSpec : undefined, validateExtraction: ledger ? validateExtraction : undefined };
 }

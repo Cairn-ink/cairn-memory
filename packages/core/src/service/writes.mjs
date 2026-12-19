@@ -36,6 +36,16 @@ function reportedIndex(indexRevision) {
   return indexRevision === undefined ? {} : { indexRevision };
 }
 
+/** @param {VisibilityFence} fence @param {Tx} tx @param {Scope} scope @param {string} id
+ * @param {boolean} historical */
+export async function restoreAllowed(fence, tx, scope, id, historical) {
+  if (fence.allowsMemoryWrite) return fence.allowsMemoryWrite(tx, scope, id, historical);
+  const { owner, namespace } = scope;
+  const refs = await fence.assertVisible(tx, { owner, namespaces: [namespace] },
+    [{ type: "memory", id, namespace }], historical ? "read" : undefined);
+  return refs.some(ref => ref.type === "memory" && ref.id === id && ref.namespace === namespace);
+}
+
 /**
  * @param {NonNullable<SupersessionStore["restore"]>} restore
  * @param {VisibilityFence} fence @param {Tx} tx @param {Scope} scope
@@ -44,9 +54,7 @@ function reportedIndex(indexRevision) {
 export async function restoreVisible(restore, fence, tx, scope, id, revision, nowMs) {
   const result = await restore(tx, scope, id, revision, nowMs);
   if (result.outcome !== "restored") return result;
-  const { owner, namespace } = scope;
-  const refs = await fence.assertVisible(tx, { owner, namespaces: [namespace] }, [{ type: "memory", id, namespace }]);
-  return refs.some(ref => ref.type === "memory" && ref.id === id && ref.namespace === namespace) ? result : null;
+  return await restoreAllowed(fence, tx, scope, id, false) ? result : null;
 }
 
 /** @param {import("../ports/host.d.ts").ExplicitWriteReceipt | undefined} receipt
@@ -419,11 +427,29 @@ export function writeMethods(deps) {
     return refs.some(ref => ref.type === "memory" && ref.id === id && ref.namespace === scope.namespace);
   }
 
-  /** @param {Scope} scope @param {string} id @param {number} revision @param {FingerprintKey | null} key */
-  function deliver(scope, id, revision, key) {
+  /** @param {Scope} scope @param {string} id @param {Tx} tx */
+  function admissible(scope, id, tx) {
+    return fence.allowsMemoryWrite?.(tx, scope, id) ?? visible(scope, id, tx);
+  }
+
+  /** @param {Scope} scope @param {string} id @param {number} revision @param {FingerprintKey | null} key
+   * @param {{ replaced: string | null, contradicts: string[] }} [relations] */
+  function deliver(scope, id, revision, key, relations) {
     return uow.run(scope.owner, { readOnly: true }, withSaveVisibility(key, async tx => {
       const row = await scopedRow(memories, scope, id, tx);
-      if (row === null || row.revision !== revision || !await visible(scope, id, tx)) return null;
+      if (row === null || row.revision !== revision) return null;
+      if (relations) {
+        // Fence both ends in one snapshot. Only the predecessor may be historical.
+        const { namespace, owner } = scope;
+        const ids = [id, ...relations.contradicts];
+        if (relations.replaced !== null) ids.push(relations.replaced);
+        const refs = await fence.assertVisible(tx, { owner, namespaces: [namespace] },
+          ids.map(id => ({ type: "memory", id, namespace })), "read");
+        const allowed = new Set(refs.filter(ref => ref.type === "memory" && ref.namespace === namespace).map(ref => ref.id));
+        if (row.historical || !allowed.has(id)) return undefined;
+        if (relations.replaced !== null && !allowed.has(relations.replaced)) relations.replaced = null;
+        relations.contradicts = relations.contradicts.filter(target => allowed.has(target));
+      } else if (!await visible(scope, id, tx)) return undefined;
       return { ...row, text: prepareMemoryText(row.text) };
     }));
   }
@@ -511,7 +537,7 @@ export function writeMethods(deps) {
       /** @param {{status: "saved" | "duplicate", id: string, revision: number, indexRevision?: number,
        * relations?: { replaced: string | null, contradicts: string[] }}} result @param {FingerprintKey | null} [key] */
       async function deliverSave(result, key = null) {
-        const item = await deliver(scope, result.id, result.revision, key);
+        const item = await deliver(scope, result.id, result.revision, key, result.relations);
         const index = reportedIndex(result.indexRevision);
         return item ? { status: result.status, item, ...index, ...(result.relations && { relations: result.relations }) }
           : /** @type {const} */ ({ status: "suppressed", ...index });
@@ -604,7 +630,7 @@ export function writeMethods(deps) {
           if (current === null || !matched) return suppressed(tx);
           if (targets.length && (current.text !== text || current.historical ||
             targets.some(target => target.id === duplicateId))) throw new InvalidRelation();
-          if (!await visible(scope, duplicateId, tx)) return suppressed(tx);
+          if (!await admissible(scope, duplicateId, tx)) return suppressed(tx);
           textHash = current.textHash;
           const { merge } = planDuplicateMerge(current, current);
           if (tag && kind !== current.kind) merge.kind = kind;
@@ -733,7 +759,7 @@ export function writeMethods(deps) {
           const state = pauseResult(await pause.get(tx, owner));
           if (state.paused || state.generation !== initialState.generation) return /** @type {const} */ ({ status: "paused" });
           const current = await scopedRow(memories, scope, id, tx);
-          if (current === null || !await visible(scope, id, tx)) return /** @type {const} */ ({ status: "not_found" });
+          if (current === null || !await admissible(scope, id, tx)) return /** @type {const} */ ({ status: "not_found" });
           if (current.revision !== expectedRevision || current.textHash !== previous.textHash ||
               current.text !== previous.text || current.createdAtMs !== previous.createdAtMs || current.historical) {
             return /** @type {const} */ ({ status: "conflict" });
@@ -803,6 +829,7 @@ export function writeMethods(deps) {
       const index = reportedIndex(result.status === "saved" ? result.indexRevision : start);
       if (result.status !== "saved" && result.status !== "unchanged") return { ...result, ...index };
       const item = await deliver(scope, id, result.revision, key);
+      if (item === undefined) return { status: "suppressed", ...index };
       return item ? { status: result.status, item, ...index } : { status: "not_found", ...index };
     }),
 
@@ -848,6 +875,7 @@ export function writeMethods(deps) {
       const index = reportedIndex(indexRevision);
       if (!("revision" in result)) return { status: result.status, ...index };
       const item = await deliver(scope, id, result.revision, null);
+      if (item === undefined) return { status: "suppressed", ...index };
       return item ? { status, item, ...index } : { status: "not_found", ...index };
     }, invalid),
   };

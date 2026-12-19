@@ -9,6 +9,8 @@ export interface MaskedAnchorPlan {
 /** Adapters can carry the outer store identity along with the text fact. */
 export type MaskedReadFact = TextFact & Partial<Pick<StoredFact, "factId" | "incarnation">>;
 export declare const interiorMaskGrams: ReadonlySet<string>;
+export declare function deliveryMaskFacts(stored: Iterable<StoredFact>, owner: Scope["owner"]):
+  Map<Scope["namespace"], StoredFact[]> | undefined;
 export declare function hasMaskEvidence(fact: TextFact): boolean;
 export declare function maskComparisonEvidence(text: string, preimages: Iterable<string>, unknownDigest: boolean): MaskComparisonEvidence;
 export declare function maskedAnchorFloor(denominator: number, bracketGrams: number, exactAnchors: number): number;

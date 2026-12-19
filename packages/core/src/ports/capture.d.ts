@@ -32,7 +32,7 @@ export type ClaimResult =
   | { status: "claimed"; token: string }
   | { status: "duplicate" }
   | { status: "processing" }
-  /** The capture was already admitted; core returns this stored result unchanged. */
+  /** The capture was already admitted; core projects this private result for delivery without rewriting the ledger. */
   | { status: "rawReplay"; result: FinishResult };
 
 /** Admission and lease of one capture. Runs inside UnitOfWork with pauseLock. */

@@ -125,6 +125,10 @@ export function createRelationStores(port, index, visibility) {
       return readMaskedProjection(maskedRead => access(tx, callerScope, {}, (db, scope) =>
         readSupersessions(db, scope, ids, visibility(db, scope, undefined, { maskedRead }))));
     },
+    predecessorsForRestore(tx, callerScope, id) {
+      return access(tx, callerScope, {}, (db, scope) => readSupersessions(db, scope, [id],
+        visibility(db, scope, undefined, { maskedRead: false })).get(id)?.supersedes ?? []);
+    },
     incomingCount(tx, callerScope, id) {
       return access(tx, callerScope, {}, (db, scope) => Number(db.prepare(`SELECT count(*) AS count
         FROM cairn_supersessions WHERE ${exactScope} AND replacement_id = ?`).get(...scopeKey(scope), id)?.count));

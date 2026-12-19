@@ -10,14 +10,14 @@ import { runOperation } from "./uow.mjs";
 /** @typedef {Awaited<ReturnType<SupersessionStore["read"]>>} View */
 
 /** @param {Query} query @param {string} owner @param {string | null} ns @param {readonly string[]} ids
- * @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey] */
-export async function readSupersessionViews(query, owner, ns, ids, hashSessionKey) {
+ * @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey] @param {import("./delivery-sources.mjs").DeliveryOptions | null} [options] null only for automatic restore */
+export async function readSupersessionViews(query, owner, ns, ids, hashSessionKey, options) {
   /** @type {Map<string, View>} */
   const views = new Map(ids.map(id => [id, { supersededBy: null, supersedes: [] }]));
   const batches = readRelationBatches(query, owner, ns, [...views.keys()],
     `SELECT previous_memory_id AS left_id, replacement_memory_id AS right_id
     FROM memory_supersessions WHERE user_id = $1
-      AND (previous_memory_id = ANY($3::text[]) OR replacement_memory_id = ANY($3::text[]))`, false, hashSessionKey);
+      AND (previous_memory_id = ANY($3::text[]) OR replacement_memory_id = ANY($3::text[]))`, false, hashSessionKey, undefined, options);
   for await (const { requested, edges, visible } of batches) {
     for (const { left_id: previous, right_id: replacement } of edges) {
       if (!visible.has(previous) || !visible.has(replacement)) continue;
@@ -31,14 +31,15 @@ export async function readSupersessionViews(query, owner, ns, ids, hashSessionKe
   return views;
 }
 
-/** @param {Pick<FactMatchPolicy, "hashSessionKey"> & {allowNonNullNamespace?: boolean}} [options] @returns {SupersessionStore} */
-export function createPostgresSupersessionStore({ allowNonNullNamespace = false, hashSessionKey } = {}) {
+/** @param {Pick<FactMatchPolicy, "hashSessionKey"> & import("./delivery-sources.mjs").DeliveryOptions & {allowNonNullNamespace?: boolean}} [options] @returns {SupersessionStore} */
+export function createPostgresSupersessionStore(options = {}) {
+  const { allowNonNullNamespace = false, hashSessionKey } = options;
   /** @type {NonNullable<SupersessionStore["readMany"]>} */
   async function readMany(tx, scope, ids) {
     guardOwner(tx, scope);
     const ns = namespaceKey(scope.namespace, allowNonNullNamespace);
     const requested = copyArray(ids).map(inputText);
-    return runOperation(tx, query => readSupersessionViews(query, tx.owner, ns, requested, hashSessionKey));
+    return runOperation(tx, query => readSupersessionViews(query, tx.owner, ns, requested, hashSessionKey, options));
   }
 
   return {
@@ -117,6 +118,14 @@ export function createPostgresSupersessionStore({ allowNonNullNamespace = false,
     },
 
     readMany,
+
+    async predecessorsForRestore(tx, scope, id) {
+      guardOwner(tx, scope, true);
+      const ns = namespaceKey(scope.namespace, allowNonNullNamespace);
+      const key = inputText(id);
+      return runOperation(tx, async query =>
+        (await readSupersessionViews(query, tx.owner, ns, [key], hashSessionKey, null)).get(key)?.supersedes ?? []);
+    },
 
     async incomingCount(tx, scope, replacementId) {
       guardOwner(tx, scope);

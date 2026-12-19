@@ -37,7 +37,7 @@ export interface VectorRow {
 
 /** Candidate ports return rows already filtered by the visibility predicate in the same snapshot. */
 export interface LexicalCandidates {
-  lexical(tx: Tx, scope: RetrievalScope, query: string, depth: number, options: CallOptions): Promise<{ rows: LexicalRow[]; matched: boolean }>;
+  lexical(tx: Tx, scope: RetrievalScope, query: string, depth: number, options: CallOptions): Promise<{ rows: LexicalRow[]; matched: boolean; coverage?: { complete: boolean } }>;
 }
 
 export interface VectorCandidates {
@@ -94,8 +94,13 @@ export interface VisibleRawCorrection {
 
 /** Final fence: re-checks refs in the same snapshot right before delivery; drops anything now hidden. */
 export interface VisibilityFence {
+  /** Delivery of incoming citations, in input order. Only true authorizes a marked source. */
+  visibleSources?(tx: Tx, scope: import("./common.d.ts").Scope,
+    sources: readonly import("./document-card.d.ts").DocumentCardSourceMessage[], prepared?: object): Promise<boolean[]>;
+  /** Original visibility for write admission, including restore. Never authorizes delivery. */
+  allowsMemoryWrite?(tx: Tx, scope: import("./common.d.ts").Scope, id: string, includeHistorical?: boolean): Promise<boolean>;
   /** The "read" intent includes historical memories that pass the other visibility checks. */
-  assertVisible(tx: Tx, scope: RetrievalScope, refs: readonly ItemRef[], intent?: "read"): Promise<ItemRef[]>;
+  assertVisible(tx: Tx, scope: RetrievalScope, refs: readonly ItemRef[], intent?: "read", prepared?: object): Promise<ItemRef[]>;
   /** Return current visible Raw rows whose versions match in this transaction. */
   readVisibleRaw?(tx: Tx, scope: RetrievalScope, refs: readonly ItemRef[],
     matchesVersion: RawVersionMatch): Promise<Omit<RawSegment, "score">[]>;
@@ -133,7 +138,7 @@ export interface HydrateItems {
 
 export interface ListRecent {
   /** (updatedAtUs desc, id desc); the cursor keeps the exact µs key. */
-  recent(tx: Tx, scope: RetrievalScope, page: { cursor: string | null; limit: number }): Promise<{ items: MemoryRow[]; nextCursor: string | null }>;
+  recent(tx: Tx, scope: RetrievalScope, page: { cursor: string | null; limit: number }): Promise<{ items: MemoryRow[]; nextCursor: string | null; coverage?: { complete: boolean } }>;
 }
 
 /** Paged raw export (export, migration). Only visible rows; same predicate as raw reads. */

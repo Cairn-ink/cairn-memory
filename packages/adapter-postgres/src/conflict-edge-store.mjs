@@ -11,8 +11,9 @@ import { runOperation } from "./uow.mjs";
 const TOUCHING = `user_id = $1 AND (left_memory_id = $3 OR right_memory_id = $3)
   AND EXISTS (SELECT 1 FROM memories WHERE user_id = $1 AND core_namespace IS NOT DISTINCT FROM $2 AND id = $3)`;
 
-/** @param {Pick<FactMatchPolicy, "hashSessionKey"> & {allowNonNullNamespace?: boolean}} [options] @returns {ConflictEdgeStore} */
-export function createPostgresConflictEdgeStore({ allowNonNullNamespace = false, hashSessionKey } = {}) {
+/** @param {Pick<FactMatchPolicy, "hashSessionKey"> & import("./delivery-sources.mjs").DeliveryOptions & {allowNonNullNamespace?: boolean}} [options] @returns {ConflictEdgeStore} */
+export function createPostgresConflictEdgeStore(options = {}) {
+  const { allowNonNullNamespace = false, hashSessionKey } = options;
   /** @type {NonNullable<ConflictEdgeStore["readMany"]>} */
   async function readMany(tx, scope, ids) {
     guardOwner(tx, scope);
@@ -25,7 +26,7 @@ export function createPostgresConflictEdgeStore({ allowNonNullNamespace = false,
         `SELECT left_memory_id AS left_id, right_memory_id AS right_id, left_revision, right_revision, relation, source
         FROM memory_conflicts WHERE user_id = $1
           AND (left_memory_id = ANY($3::text[]) OR right_memory_id = ANY($3::text[]))`, true, hashSessionKey,
-      visibilityFactReader(tx, run));
+      visibilityFactReader(tx, run), options);
       for await (const { requested, edges, visible } of batches) {
         for (const { left_id, right_id, left_revision, right_revision, relation, source } of edges) {
           const left = visible.get(left_id);

@@ -9,6 +9,7 @@ export type PostgresTopicOptions = {
   topicRetryAfterMs?: number;
   topicMaxAttempts?: number;
   hashSessionKey?: FactMatchPolicy["hashSessionKey"];
+  lineageSecret?: string;
   fingerprintKeys?: import("./raw-visibility.mjs").RawReadOptions["fingerprintKeys"];
   documentCards?: {
     readFileableCards(query: Query, owner: string, ids: readonly string[], sources?: Map<string, Links>,

@@ -148,6 +148,9 @@ async function runPendingCards({
     });
   }
 
+  /** @param {Tx} tx */
+  const readPending = tx => placement.pendingCards(tx, scope, { limit: 5, includeTitleSources: true, includeOfferState: true });
+
   /** @type {PendingCard[]} */
   let picked = [];
   /** @type {Set<string> | undefined} */
@@ -156,7 +159,7 @@ async function runPendingCards({
   /** @param {Tx} tx */
   async function readBatch(tx) {
     snapshotRead.step = 'pending';
-    const pending = await placement.pendingCards(tx, scope, { limit: 5, includeTitleSources: true, includeOfferState: true });
+    const pending = await readPending(tx);
     snapshotRead.step = 'transaction';
     if (!pending.length) return null;
     picked = pending;
@@ -276,10 +279,21 @@ async function runPendingCards({
   }
   if (!snapshot.cards.length) return { status: 'idle' };
 
-  /** @param {Tx} tx */
-  async function indexIsStale(tx) {
-    const { indexRevision } = await placement.catalog(tx, scope, { cursor: null, limit: 1 });
-    return indexRevision !== basedOn.indexRevision;
+  /** @param {Tx} tx @param {Awaited<ReturnType<typeof readCards>>} cards
+   * @param {Awaited<ReturnType<typeof visibleSources>>["visible"]} visible */
+  async function indexIsStale(tx, cards, visible) {
+    const page = await placement.catalog(tx, scope, { cursor: null, limit: 1 });
+    if (page.indexRevision !== basedOn.indexRevision) return true;
+    if (!page.ownerMarked) return false;
+    const pending = await readPending(tx);
+    const byId = new Map(pending.map(row => [row.cardId, row]));
+    if (cards.some(card => {
+      const row = byId.get(card.id);
+      return row?.contentHash !== card.contentHash ||
+        sourceEvidence(card, visible.get(card.id), row.titleSources) !== sources.get(card.id);
+    })) return true;
+    const current = await readClassificationCatalog(placement, tx, scope, catalogLimit);
+    return JSON.stringify(current.catalogView.map) !== JSON.stringify(catalogView.map);
   }
 
   let hashesChanged = false;
@@ -298,7 +312,7 @@ async function runPendingCards({
       const excluded = new Set(cards.filter(({ id }) => !visible.has(id) && !skipped.has(id)).map(({ id }) => id));
       newlyExcluded = basedOn.cards.filter(({ cardId }) => excluded.has(cardId));
       if (cards.length !== basedOn.cards.length || newlyExcluded.length || transientConflict) return 'revision_conflict';
-      return await indexIsStale(tx) ? 'topic_index_moved' : null;
+      return await indexIsStale(tx, cards, visible) ? 'topic_index_moved' : null;
     });
     if (conflict) {
       const error = new CoreError(conflict);
@@ -345,7 +359,8 @@ async function runPendingCards({
             if (skipped.size) return true;
             if (staleBatchErrors.has(error)) return;
             if (applyConflicts.has(error)) {
-              if (await indexIsStale(tx)) return;
+              const page = await placement.catalog(tx, scope, { cursor: null, limit: 1 });
+              if (page.indexRevision !== basedOn.indexRevision) return;
               const pending = await placement.pendingCards(tx, scope, { limit: 5, cardIds: ids, includeTitleSources: true });
               const byId = new Map(pending.map(card => [card.cardId, card]));
               if (cards.some(card => {

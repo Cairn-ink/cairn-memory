@@ -10,7 +10,7 @@ import { compareUtf8 } from "../utf8.mjs";
 import { entry, entryError, scopeOf, factReference, predecessorOf, spanReference, writeHookResult } from "./entry.mjs";
 import { pauseResult } from "./pause.mjs";
 import { runWriteWithLockRetry } from "./write-lock-retry.mjs";
-import { predecessorFact, restoreVisible, scopedRow, sourceOf, sourceWindowFacts } from "./writes.mjs";
+import { predecessorFact, restoreAllowed, restoreVisible, scopedRow, sourceOf, sourceWindowFacts } from "./writes.mjs";
 
 /** @import {Capability, Capabilities} from "../capabilities.mjs" */
 /** @import {ForgetStep} from "../privacy/forget-steps.mjs" */
@@ -205,7 +205,9 @@ export function forgetMethod({ storage, clock, config, hooks }) {
       if (typeof suppressions?.writeFact !== "function" || typeof memories.erase !== "function") {
         throw new CoreError("capability_unavailable");
       }
-      const predecessors = restorable && !row.historical ? (await restorable.read(tx, scope, id)).supersedes : [];
+      const predecessors = !restorable || row.historical ? []
+        : restorable.predecessorsForRestore ? await restorable.predecessorsForRestore(tx, scope, id)
+        : (await restorable.read(tx, scope, id)).supersedes;
       const removedSimilar = await similarCount(storage, tx, scope, row, key !== null);
 
       // lineage.resolve
@@ -373,13 +375,11 @@ export function forgetMethod({ storage, clock, config, hooks }) {
       }
       if (restorable?.restore && predecessors.length && !pauseResult(await pause.get(tx, owner)).paused) {
         const restore = restorable.restore.bind(restorable);
-        const selection = { owner, namespaces: [namespace] };
         const nowMs = clock.nowMs();
         for (const previousId of predecessors) {
           const previous = await scopedRow(memories, scope, previousId, tx);
           if (!previous?.historical || !autoRestorable(previous.text, row.text)) continue;
-          const visible = await fence.assertVisible(tx, selection, [{ type: "memory", id: previousId, namespace }], "read");
-          if (visible.some(ref => ref.type === "memory" && ref.id === previousId && ref.namespace === namespace)) {
+          if (await restoreAllowed(fence, tx, scope, previousId, true)) {
             const result = await restoreVisible(restore, fence, tx, scope, previousId, previous.revision, nowMs);
             if (result === null) await restorable.markHistorical(tx, scope, previousId, nowMs);
           }

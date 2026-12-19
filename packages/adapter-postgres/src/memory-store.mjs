@@ -47,9 +47,10 @@ function readIndexRevision(tx, committed) {
 }
 
 /** @param {Pick<FactMatchPolicy, "hashSessionKey"> & Pick<import("./raw-options.d.mts").RawOptions, "purgeCards">
- *   & {textMarks?: boolean, nearDuplicate?: boolean, allowNonNullNamespace?: boolean}} [options]
+ *   & import("./delivery-sources.mjs").DeliveryOptions & {textMarks?: boolean, nearDuplicate?: boolean, allowNonNullNamespace?: boolean}} [options]
  * @returns {MemoryStore} */
-export function createPostgresMemoryStore({ textMarks = false, nearDuplicate = true, allowNonNullNamespace = false, hashSessionKey, purgeCards } = {}) {
+export function createPostgresMemoryStore(options = {}) {
+  const { textMarks = false, nearDuplicate = true, allowNonNullNamespace = false, hashSessionKey, purgeCards } = options;
   const columns = textMarks ? CONTENT_COLUMNS + ", core_text_marks" : CONTENT_COLUMNS;
   return {
     async insert(tx, scope, row, receipts, nowMs) {
@@ -274,7 +275,7 @@ export function createPostgresMemoryStore({ textMarks = false, nearDuplicate = t
     async exportPage(tx, scope, page) {
       guardOwner(tx, scope);
       return memoryPage(tx, { owner: tx.owner, keys: [namespaceKey(scope.namespace, true)], clients: null, since: null, until: null, hasWindow: false },
-        page, true, hashSessionKey, textMarks);
+        page, true, hashSessionKey, textMarks, options);
     },
   };
 }

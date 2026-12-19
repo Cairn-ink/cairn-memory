@@ -147,10 +147,11 @@ export function createRationaleStore(port, matchFacts, ringKeys, findVisibleSour
         }
         return excerpt;
       };
+      const delivery = matchFacts.delivery?.(state, tx.owner);
       return Promise.all(guards.map(async ({ memoryId, revision }) => {
         const entry = entries?.get(memoryId);
         if (!entry || entry.row.historical) throw new CoreError("memory_not_found");
-        if (entry.row.revision !== revision || policy.hides(entry) || !entry.receipts.length) {
+        if (entry.row.revision !== revision || policy.hides(entry) || !entry.receipts.length || await delivery?.hides(entry)) {
           throw new CoreError("revision_conflict");
         }
         if (entry.receipts.length > RATIONALE_LIMITS.receipts) throw new CoreError("context_item_too_large");

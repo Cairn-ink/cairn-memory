@@ -57,10 +57,15 @@ export function createRawLineage(storeKey, hashSession, migratedRaw) {
     return db ? memoReadProofTag(db, storeKey, input, compute) : compute();
   }
 
+  /** @param {string} owner @param {string} client @param {string} id @param {Connection} [db] */
+  function messageTagFor(owner, client, id, db) {
+    return tag(["raw-lineage-id", owner, client, id], db);
+  }
+
   /** @param {string} owner @param {string} client @param {readonly CaptureMessage[]} messages @param {Connection} [db] @returns {Proof[]} */
   function proofs(owner, client, messages, db) {
     return messages.map(({ id, content }) => {
-      const messageTag = tag(["raw-lineage-id", owner, client, id], db);
+      const messageTag = messageTagFor(owner, client, id, db);
       if (content === "") return [messageTag, ""];
       const compute = () => tag(["raw-lineage-content", messageTag, content]);
       return [messageTag, db ? memoReadContentTag(db, storeKey, messageTag, content, compute) : compute()];
@@ -103,7 +108,8 @@ export function createRawLineage(storeKey, hashSession, migratedRaw) {
     let rowsForMessage;
     const fenced = rawFenceReader(db);
     return (/** @type {Scope} */ scope, /** @type {RawRow} */ { client, sessionId, message },
-      /** @type {(scope: Scope, row: RawRow) => boolean} */ visible) => {
+      /** @type {(scope: Scope, row: RawRow) => boolean} */ visible,
+      /** @type {(() => boolean) | undefined} */ unavailable = undefined) => {
       const [[messageTag, proof]] = proofs(scope.owner, client, [message], readMemoConnection(db));
       const direct = hash(scope, client, sessionId);
       const clientKey = JSON.stringify(client), namespace = scopeKey(scope)[1];
@@ -117,14 +123,18 @@ export function createRawLineage(storeKey, hashSession, migratedRaw) {
         rowsForMessage ??= visibilityStatement(db, "roots");
         const rows = rowsForMessage.all(...scopeKey(target), clientKey, JSON.stringify(message.id))
           .map(decodeRawRow).filter(row => hash(target, client, row.sessionId) === sessionHash);
-        if (rows.length !== 1 || rows[0].message.role !== message.role || !visible(target, rows[0])) return false;
+        if (rows.length !== 1 || (unavailable && rows[0].message.content !== message.content)) {
+          if (!unavailable?.()) return false;
+          continue;
+        }
+        if (rows[0].message.role !== message.role || !visible(target, rows[0])) return false;
       }
       return true;
     };
   }
 
   return {
-    proofs, anchorRows, receiptRootReader,
+    proofs, messageTagFor, anchorRows, receiptRootReader,
 
     /** @param {Connection} db @param {Scope} scope @param {Session} session @param {readonly CaptureMessage[]} messages */
     record(db, scope, session, messages) {
@@ -168,9 +178,10 @@ export function createRawLineage(storeKey, hashSession, migratedRaw) {
 
     /** @param {Connection} db @param {Scope} scope @param {RawRow} row
      * @param {(scope: Scope, row: RawRow) => boolean} visible
+     * @param {() => boolean} [unavailable]
      */
-    receiptRootsVisible(db, scope, row, visible) {
-      return receiptRootReader(db)(scope, row, visible);
+    receiptRootsVisible(db, scope, row, visible, unavailable) {
+      return receiptRootReader(db)(scope, row, visible, unavailable);
     },
   };
 }

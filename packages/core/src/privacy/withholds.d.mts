@@ -6,6 +6,8 @@ import type { SuppressionFact, TextDigest, TextFact } from "../suppression-fact.
 import type { FingerprintKey } from "./fingerprint.mjs";
 import type { MaskedAnchorPlan, MaskedReadFact } from "./mask-evidence.mjs";
 export type { MaskedAnchorPlan, MaskedReadFact } from "./mask-evidence.mjs";
+// Keep the owner marker available to adapter visibility readers independently of their judges.
+export { deliveryMaskFacts } from "./mask-evidence.mjs";
 
 /** Matches historical aliases by algorithm and value. Labelled MACs require the same domain. Invalid lists also withhold. */
 export declare function exactDigestMatch(a: readonly TextDigest[], b: readonly TextDigest[]): boolean;
