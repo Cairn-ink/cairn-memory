@@ -143,15 +143,18 @@ export function* scopesWithForgetTextFacts(db) {
 }
 
 /** @param {Connection} db @param {Scope} scope
- * @param {{onlyForgetText?: boolean}} [options] @returns {StoredFact[]}
+ * @param {{onlyForgetText?: boolean}} [options] @returns {StoredFact[] & {ownerMarked?: boolean}}
  */
 export function readFacts(db, scope, { onlyForgetText = false } = {}) {
   const rows = onlyForgetText
     ? db.prepare(`SELECT fact_id, incarnation, epoch, created_at_ms, action_id, body
       FROM cairn_suppression_facts WHERE owner_id = ? AND namespace_key = ?
       AND ${forgetTextFilter} ORDER BY length(epoch), epoch`).all(...scopeKey(scope))
-    : receiptPolicyRows(db, "facts", ...scopeKey(scope));
-  return rows.map(row => {
+    : receiptPolicyRows(db, "facts", ...scopeKey(scope), scope.owner);
+  // The left join carries the marker even for a namespace with no facts.
+  const marked = rows[0]?.owner_marked === 1;
+  if (rows[0]?.fact_id === null) rows.shift();
+  const facts = rows.map(row => {
     const { textPredecessor, ...body } = decodeJson(row.body);
     const fact = validateSuppressionFact({ ...body, owner: scope.owner, actionId: decodeJson(row.action_id) },
       { preimageByteLengths: "read" });
@@ -163,6 +166,8 @@ export function readFacts(db, scope, { onlyForgetText = false } = {}) {
     if (textPredecessor) textPredecessors.set(stored, textPredecessor);
     return stored;
   });
+  if (marked) Object.defineProperty(facts, "ownerMarked", { value: true });
+  return facts;
 }
 
 /** @param {StoredFact} stored @returns {stored is StoredFact<TextFact>} */
@@ -500,6 +505,7 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
   }
 
   return {
+    ownerMarked: all.ownerMarked === true,
     /** @param {Entry} entry @param {Set<string>} [deniedSources] */
     hides(entry, deniedSources) {
       if (!facts.length && !legacy.size) return false;

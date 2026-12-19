@@ -1,17 +1,19 @@
+import { explicitSaveAlias } from "@cairn-ink/core/routing";
 import { createCapturePreparation } from "../../core/src/privacy/capture-denials.mjs";
 import { allDigests, cleanContent, compareUtf8, CoreError, coreDigest, factHidesRow, tokenizeT1, RAW_FIND_DEPTH,
   legacyExactMac, PRIVACY_REDACTION_VERSIONS } from "@cairn-ink/core";
 import { fingerprintMemoryPassages, sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { forgetPassageMatcher, keyedForgetPassages, readTimeMaskedPassageWithholding } from "../../core/src/privacy/legacy-passages.mjs";
-import { hasMaskEvidence } from "../../core/src/privacy/mask-evidence.mjs";
+import { deliveryMaskFacts, hasMaskEvidence } from "../../core/src/privacy/mask-evidence.mjs";
 import { passageWithholding, readTimeMaskedTextWithholding, requiresLegacyMacDomain } from "../../core/src/privacy/withholds.mjs";
 import { redactDocumentText } from "../../core/src/routing/redaction.mjs";
+import { correctionDenials, correctionUnavailable, requireCorrectionKeys } from "../../core/src/raw-corrections/storage.mjs";
 import { appliedTextAtVersion } from "../../core/src/raw-corrections/applied.mjs";
 import { prepareMessageContent } from "../../core/src/service/capture.mjs";
 import { originalRaw, visibleRawCorrection, visibleRawCorrectionBatch } from "../../core/src/service/raw-correction-verdict.mjs";
 import { decodePayload, encodePayload } from "./cursor.mjs";
-import { purgeDeletedDocumentSources } from "./document-cards.mjs";
-import { addKeyedDigest, validateFact } from "./privacy.mjs";
+import { cardSourcesForgotten, createCardEmbeddingEraser, purgeDeletedDocumentSources } from "./document-cards.mjs";
+import { addKeyedDigest, deliveryDigesters, validateFact } from "./privacy.mjs";
 import { deleteRawCorrections, readMemoryCorrectionHistory } from "./raw-corrections.mjs";
 import { invalidateRationaleSources } from "./rationale.mjs";
 import { denyForgottenSource, hasForgottenSource, receiptAddressKey, sourceDenied } from "./receipt-read-safety.mjs";
@@ -416,47 +418,110 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
   }
 
   /** @param {Scope} scope @param {readonly StoredFact[]} facts */
-  function rawWithholdingEvidence(scope, facts, loadKeys = ringKeys) {
+  function rawWithholdingEvidence(scope, facts, loadKeys = ringKeys, strict = false) {
     const texts = facts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
-    const passage = forgetPassageMatcher(scope, texts);
-    const keyed = keyedForgetPassages(scope, texts, labels.legacyExactPrefix);
+    const onLimit = strict ? correctionUnavailable : undefined;
+    const passage = forgetPassageMatcher(scope, texts, { onLimit });
+    const keyed = keyedForgetPassages(scope, texts, labels.legacyExactPrefix, undefined, onLimit);
     /** @type {ReturnType<typeof ringKeys> | undefined} */
     let loaded;
     const load = () => loaded ??= loadKeys(scope.owner);
     const project = readEvidence(scope, facts, undefined, load);
     return { facts, project, async passage(/** @type {string} */ content) {
-      return passage?.(content) || (keyed && !!await keyed(content, await load()));
+      if (passage?.(content)) return true;
+      const result = keyed && await keyed(content, await load());
+      if (strict && result === "unavailable") correctionUnavailable();
+      return !!result;
     } };
   }
 
   /** @param {Scope} scope @param {readonly StoredFact[]} facts */
-  function rawWithholds(scope, facts, loadKeys = ringKeys) {
-    const { project, passage } = rawWithholdingEvidence(scope, facts, loadKeys);
-    return async (/** @type {RawEvidence} */ row) => {
+  function rawFactVerdict(scope, facts, loadKeys = ringKeys, strict = false) {
+    const { project, passage } = rawWithholdingEvidence(scope, facts, loadKeys, strict);
+    /** @param {RawEvidence} row @returns {Promise<"visible" | "withheld" | "unavailable">} */
+    return async row => {
       const candidate = await project(row);
-      return facts.some(stored => factHidesRow(stored, candidate, policy) !== false) || await passage(row.content) === true;
+      for (const stored of facts) {
+        const match = factHidesRow(stored, candidate, policy);
+        if (match === "ineligible") return "unavailable";
+        if (match) return "withheld";
+      }
+      return await passage(row.content) ? "withheld" : "visible";
     };
   }
 
-  /** @param {Scope["owner"]} owner */
-  function maskedKeyLoader(owner) {
+  /** @param {Scope} scope @param {readonly StoredFact[]} facts */
+  function rawWithholds(scope, facts, loadKeys = ringKeys) {
+    const verdict = rawFactVerdict(scope, facts, loadKeys);
+    return async (/** @type {RawEvidence} */ row) => await verdict(row) !== "visible";
+  }
+
+  /** @param {Tx} tx @param {IssuedRun} run @param {Scope} scope
+   * @param {Parameters<typeof correctionDenials>[0]} plans
+   * @param {Parameters<typeof correctionDenials>[1]} bases */
+  async function denyCorrectionSources(tx, run, scope, plans, bases) {
+    const { state } = run;
+    const facts = scopedFacts(state, scope).filter(({ fact }) => fact.kind === "text" && fact.origin === "forget");
+    let sources;
+    try {
+      const active = facts.length ? await ringKeys(scope.owner) : [];
+      requireCorrectionKeys(facts, active);
+      const verdict = facts.length ? rawFactVerdict(scope, facts, async () => active, true) : undefined;
+      sources = await correctionDenials(plans, bases, verdict);
+    } catch {
+      correctionUnavailable();
+    }
+    const hadDenials = state.forgottenSources.size > 0;
+    let changed = false;
+    for (const source of sources) {
+      if (denyForgottenSource(state, scope.namespace, source)) changed = true;
+    }
+    if (changed) {
+      if (eraseDeniedVectors && !hadDenials && state.rawAnchors.size) {
+        // The group accounts for every denied address. Resolve just its sessions once.
+        // Older denials are opaque hashes, so retain the exhaustive check in that case.
+        /** @type {Map<string, AnchorSession[]>} */
+        const candidates = new Map();
+        for (const source of sources) {
+          const anchor = state.rawAnchors.get(source.client)?.get(sessionSlot(scope.namespace, source));
+          if (!anchor) continue;
+          const key = JSON.stringify([source.client, source.messageId]);
+          const entries = candidates.get(key) ?? [];
+          entries.push(anchor);
+          candidates.set(key, entries);
+        }
+        const erase = createCardEmbeddingEraser(async (_tx, state, target) => card =>
+          cardSourcesForgotten(state, target, card, (state, scope, source) =>
+            cardSourceForgotten(state, scope, source, candidates.get(JSON.stringify([source.client, source.messageId])) ?? [])));
+        await erase(tx, scope, run, false);
+      } else {
+        await eraseDeniedVectors?.(tx, scope, run);
+      }
+      advanceInspectEpoch(state, scope.namespace);
+      advanceRawInspectEpoch(state);
+      advanceRevision(run);
+    }
+  }
+
+  /** @param {Scope["owner"]} owner @param {object} [prepared] */
+  function maskedKeyLoader(owner, prepared) {
     const load = async () => ({
       fingerprintKey: await keys.userKey(owner),
-      digesters: await keys.retainedDigesters?.(owner),
+      digesters: await deliveryDigesters(keys, owner, prepared),
     });
     /** @type {ReturnType<typeof load> | undefined} */
     let loaded;
     return () => loaded ??= load();
   }
 
-  /** @param {Scope["owner"]} owner */
-  function createRawReadRequest(owner) {
+  /** @param {Scope["owner"]} owner @param {object} [prepared] */
+  function createRawReadRequest(owner, prepared) {
     /** @type {Map<Namespace, ReturnType<typeof rawWithholdingEvidence>>} */
     const originalEvidence = new Map();
     /** @type {Map<Namespace, ReturnType<typeof maskedRawWithholding>>} */
     const maskedReaders = new Map();
     return {
-      loadKeys: maskedKeyLoader(owner),
+      loadKeys: maskedKeyLoader(owner, prepared),
       originalEvidence,
       /** @param {Namespace} namespace @param {() => ReturnType<typeof maskedRawWithholding>} prepare */
       maskedReader(namespace, prepare) {
@@ -468,7 +533,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
 
   /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {ReturnType<typeof maskedKeyLoader>} loadKeys
    * @param {boolean} [allOrigins] */
-  function maskedRawWithholding(scope, facts, loadKeys, allOrigins = false) {
+  function maskedRawWithholding(scope, facts, loadKeys, allOrigins = false, shareSpellings = false) {
     const textFacts = facts.flatMap(({ fact, factId, incarnation }) =>
       fact.kind === "text" && hasMaskEvidence(fact) ? [{ ...fact, factId, incarnation }] : []);
     if (!textFacts.length) return undefined;
@@ -479,7 +544,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     return async (/** @type {string} */ content) => {
       try {
         const readText = await (reader ??= readTimeMaskedTextWithholding(
-          scope, textFacts, loadKeys, { allOrigins: true, legacyPassages: false },
+          scope, textFacts, loadKeys, { allOrigins: true, legacyPassages: false, shareSpellings },
         ));
         const texts = [content];
         const detailed = await readText.detailed?.(texts);
@@ -491,7 +556,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
         // The SHA reader selects forget facts. A plan binds skips to these specific inputs.
         const passage = plan ? readTimeMaskedPassageWithholding(scope, textFacts, { fingerprintKey, plan, allOrigins })
           : unplannedPassage ??= readTimeMaskedPassageWithholding(scope, textFacts, { fingerprintKey, allOrigins });
-        return passage.detailed?.(texts) ?? (passage(texts) ? "masked" : "clear");
+        return passage.detailed?.(texts, detailed?.memo) ?? (passage(texts) ? "masked" : "clear");
       } catch {
         return "unavailable";
       }
@@ -499,19 +564,179 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
   }
 
   /** @param {State} state @param {Scope} scope */
-  function maskedStoredTextReader(state, scope, allOrigins = true) {
-    return maskedRawWithholding(scope, scopedFacts(state, scope), maskedKeyLoader(scope.owner), allOrigins);
+  function maskedStoredTextReader(state, scope, allOrigins = true, facts = scopedFacts(state, scope),
+    loadKeys = maskedKeyLoader(scope.owner), shareSpellings = false) {
+    return maskedRawWithholding(scope, facts, loadKeys, allOrigins, shareSpellings);
+  }
+
+  // One reader per port call. No verdict survives a write, key retry or fence.
+  // Receipt omission, fences and ordinary projection failures are not mask evidence.
+  /** @param {State} state @param {Scope["owner"]} owner @param {object} [prepared] */
+  function deliveryReader(state, owner, prepared) {
+    const masks = deliveryMaskFacts(state.facts.values(), owner);
+    if (!masks?.size) return;
+    const request = createRawReadRequest(owner, prepared);
+    /** @type {Map<string, Promise<MaskedReadOutcome>>} */
+    const verdicts = new Map();
+    /** @type {Map<string, RawEntry[]> | undefined} */
+    let admitted;
+    /** @type {Set<string> | undefined} */
+    let clients;
+
+    /** @param {Scope} target @param {RawEntry} row @returns {Promise<MaskedReadOutcome>} */
+    async function versions(target, row) {
+      if (!row.content || state.rawConflicts.has(row.ref.id)) return "unavailable";
+      const { namespace } = target;
+      const read = request.maskedReader(namespace, () => {
+        const facts = masks?.get(namespace) ?? [];
+        // Resolve every marked signing domain once for this namespace. A
+        // matching SHA digest cannot stand in for a missing retained signer.
+        const load = async () => {
+          const ring = await request.loadKeys();
+          const available = (/** @type {string} */ id, label = "core") =>
+            (label === "core" && ring.fingerprintKey?.id === id) ||
+            ring.digesters?.some(key => key.alg === "hmac" && key.keyId === id && key.label === label);
+          for (const { fact } of facts) {
+            if (fact.kind !== "text") continue;
+            if ((fact.text.keyId && !available(fact.text.keyId)) ||
+                fact.text.digests.some(d => d.keyId && !available(d.keyId, d.label ?? d.pipeline))) {
+              throw new CoreError("fingerprint_unavailable");
+            }
+          }
+          return ring;
+        };
+        /** @type {ReturnType<typeof load> | undefined} */
+        let ring;
+        const compare = maskedStoredTextReader(state, target, false, facts, () => ring ??= load(), true);
+        if (!compare) return;
+        // Only the comparison is shared. Every copy, version and lineage
+        // proof still has to resolve at its own address.
+        /** @type {Map<string, Promise<MaskedReadOutcome>>} */
+        const repeated = new Map();
+        return (/** @type {string} */ content) => {
+          if (content.length < 512) return compare(content);
+          const cached = repeated.get(content);
+          if (cached) return cached;
+          const result = compare(content);
+          if (repeated.size < 32) repeated.set(content, result);
+          return result;
+        };
+      });
+      if (!read) return "clear";
+      let outcome = await read(row.content);
+      if (outcome !== "clear" || !rawCorrections || state.rawRows.get(row.ref.id) !== row ||
+          !(state.rawCorrections.byRaw.has(row.ref.id) || state.rawCorrections.applied.has(row.ref.id))) return outcome;
+      const [history] = await readMemoryCorrectionHistory(state, target, [row]);
+      const valid = await visibleRawCorrection(row, history, async version => {
+        outcome = await read(version.content);
+        return outcome === "clear";
+      });
+      return valid || outcome !== "clear" ? outcome : "unavailable";
+    }
+
+    /** @param {Scope} target @param {DocumentCardSourceMessage} address */
+    function copies(target, address) {
+      const id = rawId(target, address, address.messageId);
+      const archived = state.rawRows.get(id);
+      if (!admitted) {
+        admitted = new Map();
+        for (const { key, messages } of state.claims.values()) {
+          for (const message of messages ?? []) {
+            const row = rawEntry(key.scope, key, message);
+            let rows = admitted.get(row.ref.id);
+            if (!rows) admitted.set(row.ref.id, rows = []);
+            rows.push(row);
+          }
+        }
+      }
+      const retained = admitted.get(id) ?? [];
+      return archived ? [archived, ...retained] : retained;
+    }
+
+    /** @param {Scope} target @param {DocumentCardSourceMessage} address */
+    function missingEvidence(target, address) {
+      const id = rawId(target, address, address.messageId);
+      return state.rawConflicts.has(id) || state.rawCorrections.byRaw.has(id) || state.rawCorrections.applied.has(id);
+    }
+
+    /** @param {DocumentCardSourceMessage} source */
+    function sourceAddresses(source) {
+      const alias = explicitSaveAlias(source);
+      const addresses = [source];
+      if (alias === "mcp") addresses.push({ ...source, client: alias });
+      if (alias === "non-mcp") {
+        clients ??= new Set([...Array.from(state.rawRows.values(), row => row.client),
+          ...Array.from(state.claims.values(), claim => claim.key.client)]);
+        for (const client of clients) if (client !== "mcp") addresses.push({ ...source, client });
+      }
+      return addresses;
+    }
+
+    /** @param {Scope} scope @param {DocumentCardSourceMessage} source @returns {Promise<MaskedReadOutcome>} */
+    async function resolve(scope, source) {
+      let found = false;
+      for (const address of sourceAddresses(source)) {
+        const rows = copies(scope, address);
+        if (!rows.length && missingEvidence(scope, address)) return "unavailable";
+        for (const row of rows) {
+          found = true;
+          const local = await versions(scope, row);
+          if (local !== "clear") return local;
+          const roots = await matchedLineageRoots(state, scope, row);
+          if (!roots) return "unavailable";
+          for (const { target, source: root, authenticated } of roots) {
+            if (!authenticated) return "unavailable";
+            for (const candidate of sourceAddresses(root)) {
+              const ancestors = copies(target, candidate);
+              // The proof matched the original spelling, never a correction or an alias.
+              if (candidate === root && !ancestors.some(copy => copy.content === row.content)) return "unavailable";
+              if (!ancestors.length && missingEvidence(target, candidate)) return "unavailable";
+              for (const ancestor of ancestors) {
+                const result = await versions(target, ancestor);
+                if (result !== "clear") return result;
+              }
+            }
+          }
+        }
+      }
+      if (!found && ("captureEventId" in source && source.captureEventId !== undefined ||
+          state.rawAnchors.get(source.client)?.get(sessionSlot(scope.namespace, source))?.messages.has(source.messageId))) {
+        return "unavailable";
+      }
+      return "clear";
+    }
+
+    /** @param {Scope} scope @param {readonly DocumentCardSourceMessage[]} sources @returns {Promise<MaskedReadOutcome>} */
+    async function check(scope, sources) {
+      try {
+        for (const source of sources) {
+          const id = JSON.stringify([rawId(scope, source, source.messageId),
+            "captureEventId" in source ? source.captureEventId : null]);
+          let pending = verdicts.get(id);
+          if (!pending) verdicts.set(id, pending = resolve(scope, source));
+          const verdict = await pending;
+          if (verdict !== "clear") return verdict;
+        }
+        return "clear";
+      } catch {
+        return "unavailable";
+      }
+    }
+    /** @param {import("./unit-of-work.mjs").Entry} entry */
+    const hides = async entry => await check(entry.row.scope, entry.receipts) !== "clear";
+    return { check, hides };
   }
 
   /** @param {State} state @param {Scope} scope */
   function maskedTopicSourceReader(state, scope) {
-    if (![...state.facts.values()].some(({ fact }) =>
-      fact.owner === scope.owner && fact.kind === "text" && hasMaskEvidence(fact))) return;
+    const sources = deliveryReader(state, scope.owner);
+    if (!sources && !deliveryMaskFacts(state.facts.values(), scope.owner)) return;
     const request = createRawReadRequest(scope.owner);
     const readExcerpt = maskedRawWithholding(scope, scopedFacts(state, scope), request.loadKeys, true);
     /** @param {readonly import("./receipt-read-safety.mjs").StoredReceipt[]} receipts */
     return async receipts => {
       try {
+        if (sources && await sources.check(scope, receipts) !== "clear") return false;
         for (const receipt of receipts) {
           if (readExcerpt && receipt.excerpt !== undefined && await readExcerpt(receipt.excerpt) !== "clear") return false;
           /** @type {SourceMaskCheck[]} */
@@ -758,6 +983,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
         if (root.namespace === scope.namespace && root.sessionId === sessionId) continue;
         if (!matchesAnchor(root, proofs)) continue;
         yield { target: { owner: scope.owner, namespace: root.namespace },
+          authenticated: !!proofs[0].digest && root.messages.get(messageId)?.has(proofs[0].digest),
           source: { client, sessionId: root.sessionId, messageId } };
       }
     })();
@@ -791,10 +1017,10 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     const roots = await matchedLineageRoots(state, scope, row);
     if (!roots) return "unavailable";
     let checked = 0;
-    for (const { target, source: root } of roots) {
-      if (++checked > limit) return "unavailable";
+    for (const { target, source: root, authenticated } of roots) {
+      if (!authenticated || ++checked > limit) return "unavailable";
       const ancestor = state.rawRows.get(rawId(target, root, root.messageId));
-      if (!ancestor?.content) return "unavailable";
+      if (!ancestor?.content || ancestor.content !== row.content) return "unavailable";
       const outcome = await checkVersions(target, ancestor);
       if (outcome && outcome !== "clear") return outcome;
     }
@@ -826,8 +1052,9 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     return true;
   }
 
-  /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source */
-  async function cardSourceForgotten(state, scope, source) {
+  /** @param {State} state @param {Scope} scope @param {DocumentCardSourceMessage} source
+   * @param {readonly AnchorSession[]} [candidates] */
+  async function cardSourceForgotten(state, scope, source, candidates) {
     const { client, messageId } = source;
     if (hasForgottenSource(state.forgottenSources, scope.namespace, source)) return true;
     const roots = state.rawAnchors.get(client);
@@ -836,7 +1063,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     if (!row) return false;
     const proofs = await captureProofs(scope, client, [{ id: messageId, content: row.content }]);
     if (!proofs) return true;
-    for (const root of roots.values()) {
+    for (const root of candidates ?? roots.values()) {
       if (state.forgottenSources.has(receiptAddressKey(root.namespace, { client, sessionId: root.sessionId, messageId })) &&
           matchesAnchor(root, proofs)) return true;
     }
@@ -1354,8 +1581,8 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
     }));
   }
 
-  return { raw, prepareSourceDenials, denyAdmissionSources, deniedModelPositions, createRawReadRequest, denyForgottenTextSources, cardSourceForgotten, findVisibleSource, visibleRawRows, appliedRows, readVisibleRawApplied,
-    maskedStoredTextReader, maskedTopicSourceReader, retainedCardMask,
+  return { raw, denyCorrectionSources, prepareSourceDenials, denyAdmissionSources, deniedModelPositions, createRawReadRequest, denyForgottenTextSources, cardSourceForgotten, findVisibleSource, visibleRawRows, appliedRows, readVisibleRawApplied,
+    deliveryReader, maskedStoredTextReader, maskedTopicSourceReader, retainedCardMask,
     captureProofs, hasRawFence, lineageFenced, sourceWithholding, sourceLineageVisible, findOriginalSource, lineageRootAddresses,
     amendmentSource, receiptSourcesVisible, seedClientlessRaw,
     counters: () => ({ rawKeyConflict, rawArchiveRefused }) };

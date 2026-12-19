@@ -93,7 +93,7 @@ export { createPostgresRawPorts } from "./raw.mjs";
 export type { RawOptions } from "./raw-options.mjs";
 
 export function createPostgresMemoryStore(
-  options?: SessionHashOptions & Pick<import("./raw-options.mjs").RawOptions, "purgeCards">
+  options?: MemoryReadOptions & Pick<import("./raw-options.mjs").RawOptions, "purgeCards">
     & { textMarks?: boolean; nearDuplicate?: boolean; allowNonNullNamespace?: boolean },
 ): MemoryStore;
 /** Use one deployment ID and an independent HMAC-SHA256 key of at least 32 bytes across replicas. */
@@ -202,7 +202,7 @@ export function readVisibility(
  */
 export function selectMemory(query: Connection["query"], owner: string, namespace: null, id: string): Promise<MemoryEntry | null>;
 
-type MemoryReadOptions = SessionHashOptions & { textMarks?: boolean; allowNonNullNamespace?: boolean };
+type MemoryReadOptions = SessionHashOptions & Partial<Pick<RawReadOptions, "fingerprintKeys" | "lineageSecret">> & { textMarks?: boolean; allowNonNullNamespace?: boolean };
 export function createPostgresMemoryCandidates(options?: MemoryReadOptions): { lexical: LexicalCandidates; vector: VectorCandidates };
 export function createPostgresRawReads(options: RawReadOptions): RawCandidates & ListRawMessages;
 export function createPostgresMemoryReads(options?: MemoryReadOptions | (MemoryReadOptions & RawReadOptions)): {
@@ -214,8 +214,8 @@ export function createPostgresMemoryReads(options?: MemoryReadOptions | (MemoryR
   receiptRoles: ReceiptRoleStore;
 };
 export function createPostgresPauseStore(): PauseStore;
-export function createPostgresSupersessionStore(options?: SessionHashOptions & { allowNonNullNamespace?: boolean }): SupersessionStore;
-export function createPostgresConflictEdgeStore(options?: SessionHashOptions & { allowNonNullNamespace?: boolean }): ConflictEdgeStore;
+export function createPostgresSupersessionStore(options?: MemoryReadOptions): SupersessionStore;
+export function createPostgresConflictEdgeStore(options?: MemoryReadOptions): ConflictEdgeStore;
 export { createPostgresQuantityLedgerStore } from "./quantity-ledger.mjs";
 declare const postgresTopicStore: typeof import("./topics.mjs").createPostgresTopicStore;
 export function createPostgresTopicStore(...options: Parameters<typeof postgresTopicStore>):

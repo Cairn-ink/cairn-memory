@@ -127,8 +127,13 @@ function isKind(stored, kind) {
 }
 
 /** @param {boolean} vectorSuppression @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey]
- * @param {"plain" | "hashed"} [sessionRefs] */
-export function createFactMatcher(vectorSuppression, hashSessionKey, sessionRefs = "plain") {
+ * @param {"plain" | "hashed"} [sessionRefs]
+ * @param {(state: State, owner: string, prepared?: object) => undefined | {
+ *   check(scope: Scope, sources: readonly import("@cairn-ink/core/ports").DocumentCardSourceMessage[]):
+ *     Promise<import("../../core/src/privacy/withholds.mjs").MaskedReadOutcome>,
+ *   hides(entry: Entry): Promise<boolean>
+ * }} [delivery] */
+export function createFactMatcher(vectorSuppression, hashSessionKey, sessionRefs = "plain", delivery) {
   /** @type {FactMatchPolicy} */
   const policy = { vectorSuppression, rowShingles: false, hashSessionKey };
   const capture = /** @type {const} */ ({ ...policy, mode: "capture" });
@@ -160,7 +165,7 @@ export function createFactMatcher(vectorSuppression, hashSessionKey, sessionRefs
   }
 
   /** @param {State["facts"]} facts @param {Scope} scope @param {ReadonlySet<string>} [forgottenSources] */
-  return function matchFacts(facts, scope, forgottenSources) {
+  function matchFacts(facts, scope, forgottenSources) {
     const scoped = [...facts.values()].filter(({ fact }) =>
       fact.owner === scope.owner && (fact.namespace ?? null) === scope.namespace);
     const texts = scoped.filter((stored) => isKind(stored, "text"));
@@ -296,5 +301,6 @@ export function createFactMatcher(vectorSuppression, hashSessionKey, sessionRefs
           (hasCandidates && (requiresLegacyMacDomain(fact.fact) || hasLegacyPassageDigest(fact.fact)));
       });
     }
-  };
+  }
+  return Object.assign(matchFacts, { delivery });
 }

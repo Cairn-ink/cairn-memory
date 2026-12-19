@@ -444,5 +444,8 @@ test("a masked archived excerpt stays eligible for address-only receipt reuse", 
   await f.addFact();
   assert.deepEqual(await reuse(), [retained.id]);
   assert.deepEqual(await rows(f, Object.keys(before)), before);
-  assert.deepEqual(await evidence(), []);
+  const slots = await read(tx => adapter.contextRead.evidence(tx, contextSet,
+    [{ type: "memory", scope, id, revision }], "current"));
+  assert.deepEqual(slots, [null]);
+  for (const marker of [id, hidden, retained.id, retained.excerpt]) assert.ok(!JSON.stringify(slots).includes(marker));
 });

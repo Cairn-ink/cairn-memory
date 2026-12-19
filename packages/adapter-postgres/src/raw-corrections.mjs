@@ -4,8 +4,14 @@ import { compareUtf8 } from "../../core/src/utf8.mjs";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import {
   copyCorrectionMembers, correctionAddress, correctionBatch, correctionLimit, correctionSession, correctionText,
-  correctionUuid, decodeCorrectionCursor, encodeCorrectionCursor, planCorrection, serializeCorrectionReceipt,
+  correctionDenials, correctionUnavailable, correctionUuid, decodeCorrectionCursor, encodeCorrectionCursor,
+  planCorrection, requireCorrectionKeys, serializeCorrectionReceipt,
 } from "../../core/src/raw-corrections/storage.mjs";
+import { refreshFinishRevisions } from "./capture-revisions.mjs";
+import { advanceIndex } from "./memory-rows.mjs";
+import { readVisibilityFacts } from "./memory-visibility.mjs";
+import { denyForgottenSources, dropSourceQuantities, forgetTextFacts } from "./raw-denials.mjs";
+import { rawFactVerdict } from "./raw-fact-verdict.mjs";
 import { createCaptureProofs } from "./capture-source.mjs";
 import { guardOwner, namespaceKey } from "./memory-input.mjs";
 import { runOperation } from "./uow.mjs";
@@ -41,17 +47,16 @@ const READ_CORRECTION_HISTORY = `
   ${HISTORY_JOINS}
   ORDER BY input.position`;
 const RAW_WITH_CORRECTIONS = `
-  SELECT r.id, r.content, COALESCE(history.steps, '[]'::jsonb) AS steps,
-    CASE WHEN a.raw_id IS NOT NULL THEN jsonb_build_object('text', a.applied_text, 'hash', a.applied_hash) END AS applied
+  SELECT r.id, r.content, (EXTRACT(EPOCH FROM r.occurred_at) * 1000)::double precision AS "occurredAtMs",
+    (SELECT fingerprint_key_id FROM core_owner_state WHERE user_id = $1) AS current_key,
+    ${HISTORY_COLUMNS},
+    (a.raw_id IS NULL OR (a.client, a.session_id, a.message_id) = (r.client, r.session_id, r.message_id))
+      AND NOT EXISTS (SELECT 1 FROM core_raw_corrections c WHERE c.user_id = r.user_id AND c.raw_id = r.id
+        AND (c.client, c.session_id, c.message_id) <> (r.client, r.session_id, r.message_id)) AS bound
   FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS input(address, position)
   LEFT JOIN raw_messages r ON r.user_id = $1 AND r.client = input.address->>'client'
     AND r.session_id = input.address->>'sessionId' AND r.message_id = input.address->>'messageId'
-  LEFT JOIN LATERAL (
-    SELECT jsonb_agg(step ORDER BY step.version) AS steps
-    FROM (SELECT ${STEP_COLUMNS} FROM core_raw_corrections c
-      WHERE c.user_id = $1 AND c.raw_id = r.id) step
-  ) history ON true
-  LEFT JOIN core_raw_applied_text a ON a.user_id = $1 AND a.raw_id = r.id
+  ${HISTORY_JOINS}
   ORDER BY input.position`;
 
 const INSERT_CORRECTION = `
@@ -67,7 +72,7 @@ const UPSERT_APPLIED = `
     applied_hash = excluded.applied_hash, version = excluded.version`;
 
 /** @param {Query} query @param {Scope} scope @param {readonly RawCorrectionAddress[]} addresses
- * @returns {Promise<Omit<RawWithCorrections, "applied_version" | "original_digests">[]>} */
+ * @returns {Promise<(RawWithCorrections & {occurredAtMs: number | null, current_key: string | null, bound: boolean})[]>} */
 async function readRaw(query, scope, addresses) {
   const { rows } = await query(RAW_WITH_CORRECTIONS, [scope.owner, JSON.stringify(addresses)]);
   return rows;
@@ -117,8 +122,8 @@ export async function deleteRawCorrections(query, owner, ids) {
   return counts;
 }
 
-/** @param {{lineageSecret?: string}} [options] @returns {RawCorrectionStore} */
-export function createPostgresRawCorrectionStore({ lineageSecret } = {}) {
+/** @param {Partial<Pick<import("./capture.d.mts").CaptureOptions, "lineageSecret" | "fingerprintKeys">>} [options] @returns {RawCorrectionStore} */
+export function createPostgresRawCorrectionStore({ lineageSecret, fingerprintKeys } = {}) {
   const captureProofs = lineageSecret === undefined ? null : createCaptureProofs(lineageSecret);
 
   return {
@@ -180,11 +185,10 @@ export function createPostgresRawCorrectionStore({ lineageSecret } = {}) {
 
     async write(tx, scope, input) {
       guardOwner(tx, scope, true);
-      namespaceKey(scope.namespace);
-      const target = { ...scope };
+      const target = { owner: tx.owner, namespace: namespaceKey(scope.namespace) };
       const givenGroupId = input?.groupId;
       const members = copyCorrectionMembers(input?.members);
-      return runOperation(tx, async (query) => {
+      return runOperation(tx, async (query, run) => {
         const owner = target.owner;
         await lockRaw(query, owner, members.map(({ rawId }) => rawId));
         const current = await readRaw(query, target, members.map(({ address }) => address));
@@ -203,6 +207,25 @@ export function createPostgresRawCorrectionStore({ lineageSecret } = {}) {
         }
         if (new Set(plans.map(({ step }) => step.correctionId)).size !== plans.length) throw new CoreError("invalid_input");
 
+        const facts = forgetTextFacts(target, await readVisibilityFacts(query, owner, { textOnly: true }));
+        let sources;
+        try {
+          const currentKey = current[0].current_key;
+          const ring = currentKey || facts.length ? await fingerprintKeys?.(owner) ?? [] : [];
+          const keys = ring.map(entry => "key" in entry ? entry.key : entry);
+          requireCorrectionKeys(facts, keys, currentKey);
+          const verdict = facts.length ? rawFactVerdict(target, facts, {
+            fingerprintKeys: () => keys, requireDigestKeys: true, onLimit: correctionUnavailable,
+          }) : undefined;
+          sources = await correctionDenials(plans, current.map((raw, i) => {
+            if (!raw.bound || raw.original_digests?.some(digest => digest !== plans[i].rawDigest)) correctionUnavailable();
+            return { original: raw.content, occurredAtMs: raw.occurredAtMs, history: raw.steps,
+              projection: raw.applied && { ...raw.applied, version: raw.applied_version ?? -1 } };
+          }), verdict);
+        } catch {
+          correctionUnavailable();
+        }
+
         for (const { rawId, address: { client, sessionId, messageId }, rawDigest, messageMac, contentMac, step,
           version, applied } of plans) {
           const { correctionId, start, end, after, createdAtMs, amends, state } = step;
@@ -218,6 +241,12 @@ export function createPostgresRawCorrectionStore({ lineageSecret } = {}) {
           } else {
             await query("DELETE FROM core_raw_applied_text WHERE user_id = $1 AND raw_id = $2", [owner, rawId]);
           }
+        }
+        if (await denyForgottenSources(query, target, sources)) {
+          await dropSourceQuantities(query, target, sources);
+          run.visibilityFacts?.delete(owner);
+          await advanceIndex(query, owner, run);
+          await refreshFinishRevisions(tx, query);
         }
         return { status: "written", members: plans.map(({ rawId, version, applied }) => ({ rawId, version, applied })) };
       });

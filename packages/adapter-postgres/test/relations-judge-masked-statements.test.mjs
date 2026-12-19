@@ -27,7 +27,8 @@ test("Postgres dispatch drops the middle statement and uses the sent candidate i
   const { raw } = createPostgresRawPorts(options);
   const storage = {
     name: "postgres", uow, memories, suppressions, conflicts,
-    ...createPostgresMemoryReads(options), ...createPostgresMemoryCandidates(options),
+    ...createPostgresMemoryReads({ ...options, fingerprintKeys: () => [] }),
+    ...createPostgresMemoryCandidates({ ...options, fingerprintKeys: () => [] }),
     pause: createPostgresPauseStore(), supersession: createPostgresSupersessionStore(options),
     capabilities: capabilities({ embeddingRequiredOnInsert: true, semanticRetrieval: true,
       supersession: true, conflictEdges: true }),

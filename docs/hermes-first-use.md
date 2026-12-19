@@ -20,7 +20,8 @@ The default walkthrough starts its own fresh synthetic database and strips the
 model key from the server environment. It does not test the installation's
 future user database, a Hermes profile or semantic relevance.
 
-A passing no-key report means five tools were discovered, a memory and receipt
+A passing no-key report means the eight default tools were discovered (the five
+memory tools and three context-read tools), a memory and receipt
 survived process restart, correction rejected a stale revision, forgetting
 removed the active memory, and recall honestly returned `model_not_configured`.
 It does **not** mean a chat model knows when to use those tools.

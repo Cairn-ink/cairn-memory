@@ -21,9 +21,16 @@ function guardPause(tx, owner, write) {
 /** @returns {PauseStore} */
 export function createPostgresPauseStore() {
   return {
-    async get(tx, owner) {
+    async get(tx, owner, includeSourceMasks) {
       guardPause(tx, owner);
       return runOperation(tx, async (query) => {
+        if (includeSourceMasks) {
+          const { rows: [row] } = await query(`SELECT p.*,
+            EXISTS (SELECT 1 FROM core_suppression_facts WHERE user_id = $1 AND kind = 'text'
+              AND (body -> 'text') ? 'maskedSpans') AS marked
+            FROM (SELECT 1) seed LEFT JOIN (${select}) p ON true`, [owner]);
+          return { ...pauseState(row.paused == null ? undefined : row), ownerMarked: row.marked };
+        }
         const { rows: [row] } = await query(select, [owner]);
         return pauseState(row);
       });

@@ -14,13 +14,22 @@ export function readPause(db, owner) {
 /** @typedef {Awaited<ReturnType<PauseStore["get"]>> & { cardGeneration?: number }} SweepPause */
 
 /** @param {Port} port @returns {Omit<PauseStore, "get"> & {
- *   get(...args: [...Parameters<PauseStore["get"]>, namespace?: string]): Promise<SweepPause>
+ *   get(tx: import("@cairn-ink/core/ports").Tx, owner: string, namespace?: string | true): Promise<SweepPause>
  * }} */
 export function createPauseStore(port) {
   return {
     get(tx, owner, namespace) {
       return port(tx, owner, { pauseLock: true }, db => {
         if (namespace === undefined) return readPause(db, owner);
+        if (namespace === true) {
+          const row = db.prepare(`SELECT p.paused, p.generation,
+            EXISTS (SELECT 1 FROM cairn_suppression_facts WHERE owner_id = scope.owner_id
+              AND json_extract(body, '$.kind') = 'text'
+              AND json_type(body, '$.text.maskedSpans') = 'integer'
+              AND json_extract(body, '$.text.maskedSpans') > 0) AS marked
+            FROM (SELECT ? AS owner_id) scope LEFT JOIN cairn_pause p USING (owner_id)`).get(ownerKey(owner));
+          return { paused: row?.paused === 1, generation: Number(row?.generation ?? 0), ownerMarked: row?.marked === 1 };
+        }
         // Keep the first-card check in the sweep's existing pause statement and snapshot.
         const row = db.prepare(`SELECT p.paused, p.generation, c.generation AS card_generation
           FROM (SELECT ? AS owner_id, ? AS namespace_key) AS scope

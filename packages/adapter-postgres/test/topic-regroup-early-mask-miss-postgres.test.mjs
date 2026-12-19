@@ -41,7 +41,7 @@ async function fixture({ pool, source }, owner) {
   const options = { lineageSecret: randomUUID() };
   const uow = createPostgresUnitOfWork(source);
   const write = work => uow.run(owner, { pauseLock: true }, work);
-  const placement = createPostgresTopicStore(options);
+  const placement = createPostgresTopicStore({ ...options, fingerprintKeys: () => [] });
   const memories = createPostgresMemoryStore(options);
   const suppressions = createPostgresSuppressionStore(options);
   const { raw } = createPostgresRawPorts(options);

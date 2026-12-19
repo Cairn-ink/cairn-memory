@@ -39,6 +39,7 @@ function cardEvidence(db, scope, id, intent, policy, receiptReadSafety, maskedRe
   /** @param {import("@cairn-ink/core/ports").DocumentCardSourceMessage} source */
   const visible = source => receiptReadSafety.cardEvidenceSourceVisible(db, scope, policy, source, maskedRead);
   if ((sourceMessage && !visible(sourceMessage)) || sentences.some(({ source }) => !visible(source))) return null;
+  if (sourceMemories.some(link => receiptReadSafety.deliveryHidden(db, scope, policy, link.id, maskedRead))) return null;
   const triggerMemoryRefs = sourceMemories.flatMap(({ id, revision }) => {
     const entry = readEntry(db, scope, id);
     return entry && (intent === "history" || !entry.row.historical) && !policy.hides(entry)
@@ -159,6 +160,8 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
           if (!policy) {
             policy = scopedSuppression(db, scope, hashSession);
             policies.set(scope.namespace, policy);
+            if (policy.ownerMarked) receiptReadSafety.primeDelivery(db, scope, policy,
+              refs.flatMap(ref => ref.type === "memory" && ref.scope.namespace === scope.namespace ? [ref.id] : []));
           }
           return policy;
         }
@@ -169,7 +172,7 @@ export function createContextReadStore(uow, port, hashSession, receiptReadSafety
           const entry = type === "memory" ? readEntry(db, scope, id) : undefined;
           if (!entry || (intent === "current" && entry.row.historical)) return null;
           const policy = policyFor(scope);
-          if (policy.hides(entry)) return null;
+          if (policy.hides(entry) || receiptReadSafety.deliveryHidden(db, scope, policy, id, maskedRead)) return null;
           const project = receiptProjector(db, scope, policy, receiptReadSafety, maskedRead);
           const stored = storedEvidence(db, scope, id);
           const qualification = stored?.qualification ? /** @type {ContextReadFields} */ (decodeJson(stored.qualification)) : null;
@@ -367,11 +370,17 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
   async function snapshot(tx, readSet, model, dimensions, options, stopped) {
     // The writer and reader have separate connections. The stamp covers both
     // our writer's commits and writes from other processes.
-    const key = await port(tx, readSet.owner, {}, db => JSON.stringify([
-      readSet.owner, readSet.namespaces, readSet.accessGenerations, model, dimensions,
-      namespaceCardGenerations(db, readSet), contextEpochs(db, readSet), db.prepare("PRAGMA data_version").get()?.data_version,
-    ]));
-    const progress = cache?.key === key ? cache.progress : (cache = { key, progress: start([], options) }).progress;
+    const key = await port(tx, readSet.owner, {}, db => {
+      const epochs = contextEpochs(db, readSet);
+      // A marker makes visibility depend on transient evidence. Never resume
+      // either a successful or a failed qualification in another snapshot.
+      if (epochs.marked) return null;
+      return JSON.stringify([
+        readSet.owner, readSet.namespaces, readSet.accessGenerations, model, dimensions,
+        namespaceCardGenerations(db, readSet), epochs, db.prepare("PRAGMA data_version").get()?.data_version,
+      ]);
+    });
+    const progress = key === null ? start([], options) : cache?.key === key ? cache.progress : (cache = { key, progress: start([], options) }).progress;
     await advance(tx, readSet, model, dimensions, options, stopped, progress);
     return progress;
   }

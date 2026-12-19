@@ -128,7 +128,11 @@ export interface PauseState {
 
 export interface PauseStore {
   /** Must be called inside a pauseLock run. */
-  get(tx: Tx, owner: OwnerId): Promise<PauseState & { explicitOnly?: boolean }>;
+  get(tx: Tx, owner: OwnerId, includeSourceMasks?: true): Promise<PauseState & {
+    explicitOnly?: boolean;
+    /** Owner-wide marker in the same snapshot, including when no pause row exists. */
+    ownerMarked?: boolean;
+  }>;
   set(tx: Tx, owner: OwnerId, paused: boolean): Promise<PauseState & { explicitOnly?: boolean }>;
 }
 
@@ -139,6 +143,8 @@ export interface FingerprintKeyProvider {
   userKeyForWrite?(tx: Tx): ReturnType<FingerprintKeyProvider["userKey"]>;
   /** Signers for non-current domains with live HMAC-only facts or retained Core shingle evidence for this owner. */
   retainedDigesters?(owner: OwnerId): Promise<ReadonlyArray<RetainedDigester>>;
+  /** A capture may reuse locally prepared signatures for the same owner and signing domains. */
+  captureDigesters?(owner: OwnerId): Promise<ReadonlyArray<RetainedDigester>>;
 }
 
 export interface RetainedDigester {

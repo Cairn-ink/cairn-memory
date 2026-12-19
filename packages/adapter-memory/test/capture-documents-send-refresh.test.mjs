@@ -259,8 +259,8 @@ for (const stage of ["card embedding", "verification"]) {
       const release = Promise.withResolvers();
       const { suppressions } = f.storage;
       const snapshot = suppressions.snapshot;
-      // The unprojected payload read occurs only inside the locked send refresh.
-      let remaining = stage === "verification" ? 2 : 1;
+      // For verification, skip the detection post-send read and the pre-sizing read to reach the locked send refresh.
+      let remaining = stage === "verification" ? 3 : 1;
       suppressions.snapshot = async (tx, target, candidates) => {
         if (armed && Object.keys(candidates).length === 0 && --remaining === 0) {
           entered.resolve();

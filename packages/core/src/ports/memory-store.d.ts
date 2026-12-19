@@ -149,6 +149,8 @@ export interface SupersessionStore {
   read(tx: Tx, scope: Scope, id: string): Promise<{ supersededBy: string | null; supersedes: string[] }>;
   /** Batched read for search pages; one round trip. Ids absent from the scope map to the empty answer. */
   readMany?(tx: Tx, scope: Scope, ids: readonly string[]): Promise<Map<string, { supersededBy: string | null; supersedes: string[] }>>;
+  /** Original-only predecessor selection for automatic restore inside forget. */
+  predecessorsForRestore?(tx: Tx, scope: Scope, id: string): Promise<string[]>;
   /** Incoming supersession edges of a replacement (core checks incoming + new > limit → supersession_limit). */
   incomingCount(tx: Tx, scope: Scope, replacementId: string): Promise<number>;
 }

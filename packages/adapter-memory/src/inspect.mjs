@@ -79,8 +79,11 @@ export function createInspectStore(related, { port, runSeed, readTokenIdentity, 
             (!after || row.updatedAtUs < after.updatedAtUs ||
               row.updatedAtUs === after.updatedAtUs && compareUtf8(row.id, after.id) > 0) && !policy.hides(entry);
         }).sort(({ row: a }, { row: b }) => compareSortKey(b.updatedAtUs, a.updatedAtUs) || compareUtf8(a.id, b.id));
+        const delivery = matchFacts.delivery?.(state, scope.owner);
         const page = [];
-        for (const entry of rows.slice(0, limit + 1)) {
+        for (const entry of rows) {
+          if (page.length > limit) break;
+          if (delivery && await delivery.hides(entry)) continue;
           page.push({
             ...metadata(state, entry, (await visibleReceipts(state, scope, entry, policy)).length),
             updatedAtUs: entry.row.updatedAtUs,
@@ -95,7 +98,9 @@ export function createInspectStore(related, { port, runSeed, readTokenIdentity, 
         const epoch = epochOf(state, scope, expectedEpoch);
         const entry = state.rows.get(scope.namespace)?.get(memoryId);
         const policy = matchFacts(state.facts, scope, state.forgottenSources);
-        if (!entry || policy.hides(entry)) return { epoch, item: null, nextAnchor: null };
+        if (!entry || policy.hides(entry) || await matchFacts.delivery?.(state, scope.owner)?.hides(entry)) {
+          return { epoch, item: null, nextAnchor: null };
+        }
         const retained = await visibleReceipts(state, scope, entry, policy);
         retained.sort((a, b) => a.createdAtMs - b.createdAtMs || compareUtf8(a.id, b.id));
 

@@ -136,6 +136,18 @@ test("receipt sources", { ...migrationDbTest, timeout: 120_000 }, async t => {
       return { oracle: expected, batched: batch.receipts.get(id) ?? [] };
     }));
     assert.deepEqual(batched, oracle, cause + " batched verdict equals oracle");
+    if (cause === "masked") {
+      assert.deepEqual(oracle, [], "retainedReceiptVisible fixture");
+      const candidates = createPostgresMemoryCandidates(options);
+      const result = await read("semantic", tx => candidates.vector.vector(tx, selection, vector, "fixture", 1));
+      assert.equal(item, undefined);
+      assert.equal(evidence, null);
+      assert.deepEqual(result.rows, []);
+      assert.equal(result.coverage.complete, true);
+      const json = JSON.stringify([item, evidence, oracle, batched, result]);
+      for (const marker of [id, content, "Maintenance schedule for ovens."]) assert.ok(!json.includes(marker));
+      return;
+    }
     assert.deepEqual(item.receipts, oracle, cause + " hydrate equals oracle");
     assert.equal(evidence.receiptCoverage.omitted, oracle.length > 16 ? null : oracle.length);
     const visible = oracle.some(source => source.messageId === receipt.messageId);

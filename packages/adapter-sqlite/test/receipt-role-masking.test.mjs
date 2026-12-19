@@ -51,7 +51,10 @@ for (const addressOnly of [false, true]) {
       assert.deepEqual(await roles(), ["assistant", "user"]);
       await seedFact(adapter, { ...scope, actionId: "mask", origin: "forget", kind: "text", mode: "exact",
         text: { digests: [await hostedV1Digest("The kiln contact is [REDACTED].")], maskedSpans: 1 } });
-      assert.deepEqual(await deliveryRoles(), ["assistant"]);
+      const slots = await read(tx => adapter.contextRead.evidence(tx, { ...selection, accessGenerations: [1] },
+        [{ type: "memory", scope, id, revision }], "current"));
+      assert.deepEqual(slots, [null]);
+      for (const marker of [id, text, clear, content]) assert.ok(!JSON.stringify(slots).includes(marker));
       assert.deepEqual(await roles(), ["assistant"], "A withheld SQLite receipt must not contribute its role");
     });
   }
