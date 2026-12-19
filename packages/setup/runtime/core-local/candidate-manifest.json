@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-26d7632967ac771f3729fb42ba6b60586b61de16bd00e8020c6a504dd81d4da7",
+  "engineId": "core-local-v1-d1fe16469f6991d641f459ab9c35135e75a9ede3fb3d887d4c0a37af99761c27",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3098488,
-    "sha256": "36d6034adf1a4856f678b394a09055e4ca976d5e9597d6259fa1a221d53a844b"
+    "bytes": 3099712,
+    "sha256": "cf2089ecec0ceb16d85c969ca3bdc8afeabb47f56ca3f5b072ed841aaa965b94"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -123,7 +123,7 @@
     "packages/core/src/privacy/fact-match.mjs": "ec9dcb0ec6dda9b031433696f8e660b685122836e83ad863a4bdc27fd4e381f3",
     "packages/core/src/privacy/fingerprint.mjs": "2c18d4cccae2f6fcaf40ec5e52493cff22d73e6fd5f5ff822f4a0c858ed12a77",
     "packages/core/src/privacy/forget-steps.mjs": "404cb33d80def660424d7ae312f548eca76ebefd6cb73eeb14ab75a40776db3f",
-    "packages/core/src/privacy/legacy-passages.mjs": "f28e5b6d130b6c63f44b3ba88ac300e83cfc44ddd9691a2e910e93b609ad23d1",
+    "packages/core/src/privacy/legacy-passages.mjs": "c7a4fe6b73bc671d111612e03a76235c7efac4712faf1422aa4de81faf8d5770",
     "packages/core/src/privacy/mask-evidence.mjs": "f7db4ac842772a8be61340f0fbf2cdf8b86f0a63146105191e1f6a3914b854dc",
     "packages/core/src/privacy/mask-spelling-memo.mjs": "d96632a9ff213456aeaebaec55e2cd331e221c80dc2c8ce90f539a4cf01e6a97",
     "packages/core/src/privacy/pause.mjs": "02b0f7615a67fda1f80ef499c490726f61ef050d3854c390526a71dcb6b3c830",
@@ -139,7 +139,7 @@
     "packages/core/src/rationale/relate.mjs": "e00c36b2f89947326940bc39998db12bc709177810ec5d31c6e4a1eff1d561f6",
     "packages/core/src/rationale/store-plan.mjs": "164b7e14b2694244d72ae1cd14f5dcf83bf62b5b5a6588e34d838a057bb8ebd3",
     "packages/core/src/raw-corrections/applied.mjs": "819095c1ed86269ccb37131df7eee1bf3bc0700e63a8519dc9ac2f94297d54cf",
-    "packages/core/src/raw-corrections/storage.mjs": "e5e9b8c523c663e38d8ad6c50cc57b45761025daad7f1c037c7e7b0beabb3f50",
+    "packages/core/src/raw-corrections/storage.mjs": "70a4bdc781d7652677092eeef5a0be572f8b18eca4963f7eb56afc32d1c5a32f",
     "packages/core/src/relations/generated/prompt.mjs": "e2810afca1f6952a98ae6d750c21547be9da0a6ba57268e3a286f19e3e2cd11f",
     "packages/core/src/relations/judge.mjs": "b35a25685a8e6d34d471cba65775cbcc79c1014583e9e7067c6285865449e60c",
     "packages/core/src/retrieval/bm25.mjs": "5f59680dafd3b7e6bdf4abd53239915fed7a9a5213b647680a49c8030d520e40",
@@ -160,7 +160,7 @@
     "packages/core/src/routing/redaction.mjs": "07c3523782953961f594d280293ee23d60be95ff17087eccbd22745b10cfc39e",
     "packages/core/src/routing/text.mjs": "c59b4c9281121a3f6c9a2da49b3d597fe92fd48707337f9de68c30098e45843a",
     "packages/core/src/routing/visibility.mjs": "3755994ae09453fe0b967292763c12a4c2f861871ea1ec4c12b396f96460ec2b",
-    "packages/core/src/service/capture-documents.mjs": "ac3a8a618897d177195e6354aabbb686cdeae784b5b57a9bdbae025dd9529bf5",
+    "packages/core/src/service/capture-documents.mjs": "bfb98b07a44970b543859060a0075560b430ae1e7ee8d352d4dc635674a1a384",
     "packages/core/src/service/capture.mjs": "f5b07cfce1e735fdcd7c95796253dd431d6d5bb4f7c86caa4892c7a579189db8",
     "packages/core/src/service/context-read-assembly-evidence.mjs": "bce1d05766fbf5971884503e8be06ba721acea1c70e81d24d4287c59522a87a2",
     "packages/core/src/service/context-read-evidence.mjs": "6b16fa77026abada9eaaa8579dddeb048efabc11070d5826c5ca7cb84c0f9707",

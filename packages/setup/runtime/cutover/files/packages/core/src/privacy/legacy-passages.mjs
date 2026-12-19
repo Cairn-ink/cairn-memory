@@ -248,8 +248,9 @@ async function retainedBoundary(signer, text, targets) {
 /** Compile the forget MAC domains once. A boundary match uses the same normalized
  * contiguous runs as the SHA scanner, including runs across line breaks.
  * @param {Scope} scope @param {readonly TextFact[]} facts @param {string} hostedPrefix
- * @param {readonly RetainedDigester[]} [retained] Capture supplies retained Core signers for exact facts. */
-export function keyedForgetPassages(scope, facts, hostedPrefix, retained) {
+ * @param {readonly RetainedDigester[]} [retained] Capture supplies retained Core signers for exact facts.
+ * @param {() => never} [onLimit] */
+export function keyedForgetPassages(scope, facts, hostedPrefix, retained, onLimit) {
   /** @type {Map<string, Map<string, Domain>>} */
   const domains = new Map();
   for (const fact of facts) {
@@ -272,7 +273,7 @@ export function keyedForgetPassages(scope, facts, hostedPrefix, retained) {
   if (!domains.size) return;
   /** @param {string} raw @param {readonly Signer[]} keys @param {boolean} [failClosed] */
   return async (raw, keys, failClosed = true) => {
-    if (raw.length > MAX_LEGACY_PASSAGE_TEXT_UNITS) return retained ? "unavailable" : failClosed;
+    if (raw.length > MAX_LEGACY_PASSAGE_TEXT_UNITS) return retained ? "unavailable" : onLimit?.() ?? failClosed;
     const clean = cleanContent(raw);
     const normalized = clean.normalize("NFKC");
     const core = redactCore(normalized);
@@ -299,6 +300,7 @@ export function keyedForgetPassages(scope, facts, hostedPrefix, retained) {
           const parts = sentencesOf(spelling);
           if (!parts) {
             if (retained) return "unavailable";
+            onLimit?.();
             if (failClosed) return true;
             continue;
           }
@@ -340,14 +342,14 @@ export function keyedForgetPassages(scope, facts, hostedPrefix, retained) {
   };
 }
 
-/** @param {Scope} scope @param {readonly TextFact[]} facts @param {{failClosed?: boolean}} [options] */
-export function forgetPassageMatcher(scope, facts, { failClosed } = {}) {
-  return scopedPassageMatcher(scope, facts, { failClosed });
+/** @param {Scope} scope @param {readonly TextFact[]} facts @param {{failClosed?: boolean, onLimit?: () => never}} [options] */
+export function forgetPassageMatcher(scope, facts, { failClosed, onLimit } = {}) {
+  return scopedPassageMatcher(scope, facts, { failClosed, onLimit });
 }
 
 /** @param {Scope} scope @param {readonly TextFact[]} facts
- * @param {{failClosed?: boolean, allOrigins?: boolean}} [options] */
-function scopedPassageMatcher(scope, facts, { failClosed = true, allOrigins = false } = {}) {
+ * @param {{failClosed?: boolean, onLimit?: () => never, allOrigins?: boolean}} [options] */
+function scopedPassageMatcher(scope, facts, { failClosed = true, onLimit, allOrigins = false } = {}) {
   const core = new Set();
   const hosted = new Set();
   for (const fact of facts) {
@@ -359,8 +361,8 @@ function scopedPassageMatcher(scope, facts, { failClosed = true, allOrigins = fa
   }
   const coreMatch = passageMatcher(core, raw => ({
     spellings: [redactCore(cleanContent(raw).normalize("NFKC"))], contextualSpelling: undefined,
-  }), failClosed);
-  const hostedMatch = passageMatcher(hosted, historicalSpellings, failClosed);
+  }), failClosed, onLimit);
+  const hostedMatch = passageMatcher(hosted, historicalSpellings, failClosed, onLimit);
   if (!coreMatch) return hostedMatch;
   if (!hostedMatch) return coreMatch;
   return raw => coreMatch(raw) || hostedMatch(raw);
@@ -469,20 +471,20 @@ export const readTimePassageWithholding = (scope, facts, { failClosed, fingerpri
 
 /** @param {ReadonlySet<string>} digests
  * @param {(raw: string) => {spellings: Iterable<string>, contextualSpelling?: string}} spellingsFor
- * @param {boolean} [failClosed]
+ * @param {boolean} [failClosed] @param {() => never} [onLimit]
  * @returns {((raw: string) => boolean) | undefined}
  */
-function passageMatcher(digests, spellingsFor, failClosed = true) {
+function passageMatcher(digests, spellingsFor, failClosed = true, onLimit) {
   if (digests.size === 0) return undefined;
   const prefixes = new Set([...digests].map(value => Number.parseInt(value.slice(0, 8), 16)));
 
   return raw => {
-    if (raw.length > MAX_LEGACY_PASSAGE_TEXT_UNITS) return failClosed;
+    if (raw.length > MAX_LEGACY_PASSAGE_TEXT_UNITS) return onLimit?.() ?? failClosed;
     const stream = new StreamingSha256();
     const copy = new StreamingSha256();
     /** @param {ReturnType<typeof sentencesOf>} sentences */
     function matches(sentences) {
-      if (sentences === null) return failClosed;
+      if (sentences === null) return onLimit?.() ?? failClosed;
       const starts = sentences.map(({ text }) => encoder.encode(text));
       const tails = sentences.map(({ text, spaceBefore }, i) => spaceBefore ? encoder.encode(" " + text) : starts[i]);
       const lastStart = lastDistinctStart(sentences);

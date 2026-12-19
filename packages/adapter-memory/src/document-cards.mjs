@@ -193,17 +193,24 @@ export function createCardEmbeddingWithholding(matchFacts, keys, fingerprintKeyE
     }), true) : undefined;
     return async (/** @type {CardWrite} */ card) => {
       if (state.forgottenSources.size && cardSourceForgotten) {
-        const rows = state.rows.get(scope.namespace);
-        const sources = [
-          ...(card.sourceMessage ? [card.sourceMessage] : []),
-          ...card.sentences.map(({ source }) => source),
-          ...card.sourceMemories.flatMap(({ id }) => rows?.get(id)?.receipts ?? []),
-        ];
-        for (const source of sources) if (await cardSourceForgotten(state, scope, source)) return true;
+        if (await cardSourcesForgotten(state, scope, card, cardSourceForgotten)) return true;
       }
       return withholds ? withholds(documentCardEmbeddingPayload(card)) : false;
     };
   };
+}
+
+/** @param {State} state @param {Scope} scope @param {CardWrite} card
+ * @param {(state: State, scope: Scope, source: DocumentCardSourceMessage) => Promise<boolean>} cardSourceForgotten */
+export async function cardSourcesForgotten(state, scope, card, cardSourceForgotten) {
+  const rows = state.rows.get(scope.namespace);
+  const sources = [
+    ...(card.sourceMessage ? [card.sourceMessage] : []),
+    ...card.sentences.map(({ source }) => source),
+    ...card.sourceMemories.flatMap(({ id }) => rows?.get(id)?.receipts ?? []),
+  ];
+  for (const source of sources) if (await cardSourceForgotten(state, scope, source)) return true;
+  return false;
 }
 
 /** @template {{card: CardWrite}} Row
