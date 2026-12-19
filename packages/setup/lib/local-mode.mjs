@@ -439,6 +439,11 @@ async function routeLocalCommand(options, selection, context) {
   if (options.cloud && localOwnership) return refusal('mode_conflict_local', detection, context);
   let local = options.local || union === 'local' || (!options.cloud && (localOwnership || Boolean(detection.descriptorError)));
   if (options.local && union === 'cloud') return refusal('mode_conflict_cloud', detection, context);
+  if (options.handoff && options.cloud && !local && !detection.descriptorError &&
+      (selection.client ? !states[selection.client].available : !Object.values(states).some(s => s.available))) {
+    // Desktop-only setup must not claim that the CLI memory installer ran.
+    return { handled: false, handoffDesktop: true };
+  }
   if (!Object.values(states).some(state => state.available)) { write(t('clients_missing')); return { handled: true, code: 0 }; }
   if (union === 'none' && !detection.descriptorError && !options.local && !options.cloud) {
     if (!interactive) return refusal('mode_required', detection, context);

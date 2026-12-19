@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { join, dirname, delimiter, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { spawn } from 'node:child_process';
-import { browserAuthorize, collectToken } from './auth.mjs';
+import { browserAuthorize, collectToken, recordInstallation, credentialCheck } from './auth.mjs';
 import { DEFAULT_CODEX_DAILY_CAP, PRIVACY_URL } from './constants.mjs';
 import { chooseIdentity, assertIdentityUnchanged, backupIdentity, restoreIdentity, reportBackups } from './identity-choice.mjs';
 import { confirmStopped } from './hosts.mjs';
@@ -548,6 +548,7 @@ export async function setupInstalledCodex(context) {
       hostsStopped: context.hostsStopped, progress: value => { phase = value; } });
     const dailyCap = context.dailyCap ?? previous?.dailyCap ?? DEFAULT_CODEX_DAILY_CAP;
     phase = 'authorization';
+    let reportClient = false;
     if (!currentCredential || flags.includes('--reauthorize')) {
       const save = async values => {
         let token = values.api_token;values.api_token=undefined;
@@ -558,6 +559,7 @@ export async function setupInstalledCodex(context) {
       };
       const result = await browserAuthorize(endpoint,{...authOptions,write,t,prompt,browse,save,signal,
         noBrowser:flags.includes('--no-browser'),noClipboard:flags.includes('--no-clipboard')});
+      reportClient = result.installation;
       if (result.unsupported) throw new SetupError('codex_browser_required',1,{url:endpoint+'/api/mcp'});
       const replaced = Boolean(currentCredential) && flags.includes('--reauthorize');
       if (!result.reported) write(t(replaced ? 'login_replaced' : 'connected_expiry',
@@ -637,6 +639,10 @@ export async function setupInstalledCodex(context) {
     phase = 'activation';
     if (!unchanged({text:hooksText,stat:(await snapshot(hooksPath)).stat},await snapshot(hooksPath))) throw new Error('hooks_changed');
     await privateWrite(path,JSON.stringify({...config,enabled:true}));
+    if (reportClient || (progress.wantsHandoff && currentCredential && !flags.includes('--reauthorize') &&
+        (await credentialCheck(endpoint,currentCredential,{...authOptions,signal}).catch(()=>null))?.installation)) {
+      await recordInstallation(endpoint,await readCredential(path,endpoint),'codex',{...authOptions,signal,progress,t,write});
+    }
     write(t(previous?'codex_hooks_updated':'codex_hooks_ready'));
     write(t(config.captureExec?'codex_exec_enabled':'codex_exec_skipped'));reportBackups(identityPlan,write,t);
     if(!context.coordinated){write(t('next_codex'));write(t('optional_mcp'));}

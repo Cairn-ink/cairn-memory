@@ -56,18 +56,34 @@ export async function credentialCheck(endpoint, token, { signal, request = reque
   const value = response.value;
   if (!value || value.valid !== true || !identifier(value.token_id) || !scopesValid(value.scopes ?? null) ||
       !(value.expires_at === null || date(value.expires_at))) throw new AuthError('protocol');
-  return value;
+  return response.installation ? { ...value, installation: true } : value;
+}
+
+// The server advertises this optional endpoint during the credential check.
+// Only report a host after it has persisted the configuration and ACK succeeded.
+// A delayed account indicator must never discard an already working login.
+export async function recordInstallation(endpoint, token, client, { request = requestJSON, signal, progress, t, write }) {
+  try {
+    const response = await request(new URL(`${base}/installed`, endpoint),
+      { token, body: { client }, signal, timeout: 3000 });
+    if (response.status === 200 && response.value?.installed === true && /^[a-f0-9]{64}$/u.test(response.value.owner)) {
+      if (progress.memoryOwner && progress.memoryOwner !== response.value.owner) progress.differentOwners = true;
+      progress.memoryOwner = response.value.owner;
+      return;
+    }
+  } catch { /* Never print raw transport errors. */ }
+  write(t('installation_unverified'));
 }
 
 // Clocks, sleep and transport are injected only by tests, never by CLI flags or
 // environment. Deadlines cannot be extended by a delayed HTTP response.
 export async function browserAuthorize(endpoint, {
-  authorization, write, browse, prompt, noBrowser, noClipboard, save, signal, progress = spinner, t = translator(detectLanguage()),
+  authorization, write, browse, prompt, noBrowser, noClipboard, save, afterAck, signal, progress = spinner, t = translator(detectLanguage()),
   copy = copyCode, tty = Boolean(process.stdout.isTTY), env = process.env,
   request = requestJSON, now = () => performance.now(), sleep = delay, jitter = Math.random,
 } = {}) {
   if (authorization) return authorization.authorize(endpoint, { write, browse, prompt, noBrowser, noClipboard,
-    save, signal, progress, t, copy, tty, env, request, now, sleep, jitter });
+    save, afterAck, signal, progress, t, copy, tty, env, request, now, sleep, jitter });
   let verifier = randomBytes(32).toString('base64url');
   let proof, token, receipt, grant, configured = false, ackStarted = false;
   let recoveryStart;
@@ -180,7 +196,7 @@ export async function browserAuthorize(endpoint, {
           if (signal?.aborted || error.code === 130) throw new AuthError('interrupted');
           throw new AuthError('configure');
         }
-        token = undefined;
+        if (!checked.installation || !afterAck) token = undefined;
         configured = true;
         if (signal?.aborted) throw new AuthError('interrupted');
         ackStarted = true;
@@ -192,7 +208,8 @@ export async function browserAuthorize(endpoint, {
             const ack = await post('ack', { ...proof, delivery_receipt: receipt }, { timeout: Math.min(15000, remaining()) });
             if (ack.status === 200 && ack.value?.delivered === true) {
               stop(); stop = () => {};
-              return { expiresAt: checked.expires_at };
+              if (checked.installation && afterAck) await afterAck(token);
+              return { expiresAt: checked.expires_at, ...(checked.installation && { installation: true }) };
             }
             const error = failure(ack);
             if (error.kind === 'failed_revoked' || error.state === 'failed_revoked') throw new AuthError('failed_revoked');
