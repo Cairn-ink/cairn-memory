@@ -1,7 +1,7 @@
 import { CoreError } from "../errors.mjs";
 import { sha256Hex } from "../privacy/fingerprint.mjs";
 import { compareUtf8 } from "../utf8.mjs";
-import { applyCorrectionStep } from "./applied.mjs";
+import { applyCorrectionStep, rebuildAppliedText } from "./applied.mjs";
 
 /** @import { RawCorrectionAddress, RawCorrectionWriteMember, VersionedRawCorrectionStep } from "../ports/raw-corrections.d.ts" */
 
@@ -121,4 +121,84 @@ export function decodeCorrectionCursor(cursor) {
   } catch {
     throw new CoreError("invalid_cursor");
   }
+}
+
+/** No comparison failure may expose provider diagnostics, content or a member index.
+ * @returns {never} */
+export function correctionUnavailable() {
+  throw new CoreError("ineligible");
+}
+
+/** @param {readonly import("../suppression-fact.mjs").StoredFact[]} facts
+ * @param {readonly import("../privacy/fingerprint.mjs").FingerprintKey[]} keys
+ * @param {string | null} [current] */
+export function requireCorrectionKeys(facts, keys, current = null) {
+  const ids = new Set(keys.filter(key => key?.signingKey).map(key => key.id));
+  if (current !== null && !ids.has(current)) correctionUnavailable();
+  for (const { fact } of facts) {
+    if (fact.kind !== "text") continue;
+    if (fact.text.digests.some(d => d.keyId !== null && !ids.has(d.keyId)) ||
+        (fact.mode === "full" && fact.text.shingles?.length && !ids.has(fact.text.keyId ?? ""))) {
+      correctionUnavailable();
+    }
+  }
+}
+
+/** @typedef {Awaited<ReturnType<typeof planCorrection>>} CorrectionPlan */
+/** @typedef {{original: string, occurredAtMs: number | null, history: VersionedRawCorrectionStep[],
+ * projection: {text: string, hash: string, version: number} | null}} CorrectionBase */
+/**
+ * Both stores supply version-ordered rows. Mirror appliedTextAtVersion's chain
+ * checks while retaining the active replacements between successive prefixes.
+ * @param {string} original @param {readonly VersionedRawCorrectionStep[]} steps @param {number} first
+ */
+function* replayCorrections(original, steps, first) {
+  /** @type {Map<string, VersionedRawCorrectionStep>} */
+  const active = new Map();
+  let version = 0;
+  for (const step of steps) {
+    if (step.version !== ++version) correctionUnavailable();
+    const { amends, state } = step;
+    if (state === "withdrawn" && (amends === null || step.after !== original.slice(step.start, step.end))) {
+      correctionUnavailable();
+    }
+    if (amends !== null && !active.delete(amends)) correctionUnavailable();
+    if (state !== "withdrawn") active.set(step.correctionId, step);
+    if (version >= first) yield { version, text: rebuildAppliedText(original, [...active.values()]) };
+  }
+}
+
+/**
+ * The stored projection is a consistency check, never a substitute for replay.
+ * Compare every prefix, even after a hit, before publishing any member of the group.
+ * @param {readonly CorrectionPlan[]} plans
+ * @param {readonly CorrectionBase[]} bases
+ * @param {(row: RawCorrectionAddress & {content: string, occurredAtMs: number | null}) =>
+ *   Promise<"visible" | "withheld" | "unavailable">} [verdict]
+ */
+export async function correctionDenials(plans, bases, verdict) {
+  const denied = [];
+  for (const [index, { address, step, applied }] of plans.entries()) {
+    const { original, occurredAtMs, history, projection } = bases[index];
+    if (!!projection !== history.some(s => s.state === "active") ||
+        (projection && (projection.version !== history.length || projection.hash !== await sha256Hex(projection.text)))) {
+      correctionUnavailable();
+    }
+    const steps = [...history, step];
+    let hit = false;
+    const check = async (/** @type {string} */ content) => {
+      const result = await verdict?.({ ...address, occurredAtMs, content });
+      if (result === "unavailable") correctionUnavailable();
+      if (result === "withheld") hit = true;
+    };
+    if (verdict) await check(applied?.text ?? original);
+    const first = verdict ? 1 : Math.max(1, history.length);
+    for (const { version, text } of replayCorrections(original, steps, first)) {
+      const expected = version === steps.length ? applied : projection;
+      if (version >= history.length && text !== (expected?.text ?? original)) correctionUnavailable();
+      if (verdict) await check(text);
+    }
+    if (hit) denied.push(address);
+  }
+  return denied;
 }

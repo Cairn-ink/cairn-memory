@@ -1,8 +1,9 @@
+import { writeNamespace } from "./validation.mjs";
 import { RAW_MESSAGE_MAX_UNITS } from "../../core/src/routing/card.mjs";
 import { compareUtf8, CoreError } from "@cairn-ink/core";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import {
-  compareCorrectionExportKeys, copyCorrectionMembers, correctionAddress, correctionBatch, correctionLimit, correctionSession,
+  compareCorrectionExportKeys, copyCorrectionMembers, correctionAddress, correctionDenials, correctionUnavailable, correctionBatch, correctionLimit, correctionSession,
   correctionText, correctionUuid, decodeCorrectionCursor, encodeCorrectionCursor, planCorrection, serializeCorrectionReceipt,
 } from "../../core/src/raw-corrections/storage.mjs";
 
@@ -76,8 +77,9 @@ function deleteBatch({ rows, byRaw, bySave, applied }, ids) {
 
 /** @param {import("./unit-of-work.mjs").Work["port"]} port
  * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["captureProofs"]} captureProofs
+ * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["denyCorrectionSources"]} [denyCorrectionSources]
  * @returns {RawCorrectionStore} */
-export function createMemoryRawCorrectionStore(port, captureProofs) {
+export function createMemoryRawCorrectionStore(port, captureProofs, denyCorrectionSources) {
   return {
     async component(tx, scope, input) {
       const address = correctionAddress(input);
@@ -126,7 +128,8 @@ export function createMemoryRawCorrectionStore(port, captureProofs) {
 
     write(tx, scope, input) {
       return port.write(tx, scope, "conditional", () => {
-        const { owner, namespace } = scope;
+        const owner = tx.owner;
+        const requested = writeNamespace(scope);
         const givenGroupId = input?.groupId;
         const members = copyCorrectionMembers(input?.members);
         return async (getState, _markDirty, run) => {
@@ -134,13 +137,21 @@ export function createMemoryRawCorrectionStore(port, captureProofs) {
           const { rows, byRaw, applied } = state.rawCorrections;
           const current = [];
           for (const [index, member] of members.entries()) {
-            const raw = findRaw(state, { owner, namespace }, member.address);
+            const raw = findRaw(state, { owner, namespace: requested }, member.address);
             const history = byRaw.get(member.rawId) ?? [];
             if (!raw || raw.ref.id !== member.rawId || history.length !== member.expectedVersion ||
                 await sha256Hex(raw.content) !== member.rawDigest) return { status: "stale", index };
-            current.push({ member, original: raw.content, history });
+            const namespace = raw.ref.namespace;
+            if (namespace !== requested) correctionUnavailable();
+            if (history.some(row => row.rawDigest !== member.rawDigest || row.namespace !== namespace ||
+                row.rawId !== member.rawId || row.address.client !== raw.client ||
+                row.address.sessionId !== raw.sessionId || row.address.messageId !== raw.messageId)) correctionUnavailable();
+            current.push({ member, namespace, original: raw.content, occurredAtMs: raw.occurredAtMs, history,
+              projection: applied.get(member.rawId) ?? null });
           }
 
+          // copyCorrectionMembers requires a nonempty group. All rows matched the same namespace.
+          const { namespace } = current[0];
           const groupId = correctionUuid(givenGroupId);
           const plans = await Promise.all(current.map(({ member, original, history }) => planCorrection(member, original, history)));
           if (plans.some(({ applied }) => applied && applied.text.length > RAW_MESSAGE_MAX_UNITS)) {
@@ -154,6 +165,17 @@ export function createMemoryRawCorrectionStore(port, captureProofs) {
             }
             rawIds.add(rawId);
             correctionIds.add(step.correctionId);
+          }
+          if (denyCorrectionSources) {
+            await denyCorrectionSources(tx, run, { owner, namespace }, plans, current);
+          } else {
+            // Standalone stores without an owner ring cannot certify a live text fact.
+            for (const { fact } of state.facts.values()) {
+              if (fact.kind === "text" && fact.origin === "forget" && (fact.namespace ?? null) === namespace) {
+                correctionUnavailable();
+              }
+            }
+            await correctionDenials(plans, current);
           }
           for (const plan of plans) {
             const { rawId, address, rawDigest, messageMac, contentMac, step, version, applied: projection } = plan;

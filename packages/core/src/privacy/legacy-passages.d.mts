@@ -1,5 +1,6 @@
 import type { MaskedSpellingMemo } from "./mask-spelling-memo.mjs";
 import type { Scope } from "../ports/common.d.ts";
+import type { RetainedDigester } from "../ports/privacy.d.ts";
 import type { TextFact } from "../suppression-fact.mjs";
 import type { FingerprintKey } from "./fingerprint.mjs";
 import type { MaskedAnchorPlan, MaskedReadFact } from "./mask-evidence.mjs";
@@ -16,10 +17,11 @@ export declare function legacyPassageMatcher(scope: Scope, facts: readonly TextF
   options?: { failClosed?: boolean }): ((raw: string) => boolean) | undefined;
 /** Returns the bounded sentence and line matcher for Raw forget facts. */
 export declare function forgetPassageMatcher(scope: Scope, facts: readonly TextFact[],
-  options?: { failClosed?: boolean }): ((raw: string) => boolean) | undefined;
+  options?: { failClosed?: boolean; onLimit?: () => never }): ((raw: string) => boolean) | undefined;
 export declare const MAX_BOUNDARY_SIGNATURES: number;
 export declare function keyedExactText(raw: string, key: FingerprintKey): Promise<TextFact["text"]>;
-export declare function keyedForgetPassages(scope: Scope, facts: readonly TextFact[], hostedPrefix: string):
+export declare function keyedForgetPassages(scope: Scope, facts: readonly TextFact[], hostedPrefix: string,
+  retained?: readonly RetainedDigester[], onLimit?: () => never):
   ((raw: string, keys: readonly FingerprintKey[], failClosed?: boolean) => Promise<boolean | "unavailable">) | undefined;
 export interface MaskedPassageOptions {
   /** Include marked edit facts as well as forget facts. Defaults to forget only. */

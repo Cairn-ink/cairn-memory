@@ -69,9 +69,7 @@ function utcDate(time) {
  * @param {FingerprintKey} key @param {readonly RetainedDigester[]} [digesters] */
 export function generatedExactMatcher(scope, facts, key, digesters = []) {
   if (!facts.some(fact => fact.origin === "forget" && fact.mode === "exact")) return;
-  /** @type {(...args: [...Parameters<typeof keyedForgetPassages>, readonly RetainedDigester[]]) => ReturnType<typeof keyedForgetPassages>} */
-  const compile = keyedForgetPassages;
-  const match = compile(scope, facts, "", digesters);
+  const match = keyedForgetPassages(scope, facts, "", digesters);
   if (!match) return;
   const keys = key ? [key] : [];
   return async (/** @type {Iterable<string>} */ texts) => {
