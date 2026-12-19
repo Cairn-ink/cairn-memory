@@ -2,11 +2,14 @@
 
 See [setup and boundaries](../integrations/hermes/cairn/README.md). This is a
 third-party `memory.provider: cairn` plugin, not a manual MCP config entry or a
-Hermes core change. The installed public core executes five default tools;
+Hermes core change. The plugin offers Hermes five tools by default, executed by
+the installed public core;
 explicit native `capture_qualification: source-bound-v2` adds submitted capture,
 and independent `classification_recovery: guarded-v1` adds admission inspection
-and explicit classification. The inventories are five, six, seven or eight tools
-for neither, capture, recovery or both settings. A v2-only optional
+and explicit classification. The plugin's inventories are five, six, seven or
+eight tools for neither, capture, recovery or both settings. The installed
+program lists three context-read tools as well by default; the plugin does not
+offer them to Hermes. A v2-only optional
 `capture_deadline_ms` string (1–110000) adds no tool. See the setup guide for
 configuration, restart and cost boundaries. Historical evidence below predates
 these opt-ins and does not certify semantic quality.
