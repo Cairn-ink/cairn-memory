@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **The new local engine now lists memories in a context read by relevance by default.** To go back to date order, add `"--context-read-order", "date"` yourself at the end of the `args` list of `cairn-local` (in `~/.claude.json` for Claude Code, or `~/.codex/config.toml` for Codex), then restart the tool. Remove these two entries before you run `setup --local` again or upgrade, and add them back afterwards. If you leave them in place, setup stops before replacing the entry. Your memories are unaffected.
 - Local searches can return linked document cards faster when both keyword and meaning search find the same cards.
 - Reads that bring linked document cards no longer recompute the same source checks for every card that cites the same message.
 - A few long document cards no longer keep the card index from finishing. Before, cards could stay out of search results and every read took longer. 0.7.4 is affected.

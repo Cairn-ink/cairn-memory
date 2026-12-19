@@ -30,7 +30,7 @@ export function createRegroupLocalProvider(options) {
 }
 
 export async function openStorage(database, localAuthority,
-  { model = null, embedder = null, provider, captureMessageMaxUnits, lexicalWarmup, contextReadLinkedCards, contextReadOrder } = {}) {
+  { model = null, embedder = null, provider, captureMessageMaxUnits, lexicalWarmup, contextReadLinkedCards, contextReadOrder = 'rank' } = {}) {
   if (provider && !documentCardsReady) throw new Error('cutover_model_configured');
   const storageClock = provider?.clock ?? (lexicalWarmup && localClock);
   // Every reader this host builds carries the same linked-card pick and compact order.
