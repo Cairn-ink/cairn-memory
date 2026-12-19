@@ -47,9 +47,10 @@ function advanceInspectEpoch(db, scope) {
 
 /** @param {Port} port @param {SessionHasher} hashSession @param {AnchorVisibility} anchorsVisible
  * @param {ReturnType<typeof import("./index-revisions.mjs").createIndexRevisions>["markDirty"]} markDirty
+ * @param {import("./inspect.mjs").ReceiptReadSafety} receiptReadSafety
  * @returns {ProceduralTagStore}
  */
-export function createProceduralTagStore(port, hashSession, anchorsVisible, markDirty) {
+export function createProceduralTagStore(port, hashSession, anchorsVisible, markDirty, receiptReadSafety) {
   return {
     write(tx, scope, id, tag) {
       return port(tx, scope?.owner, { write: true }, db => {
@@ -95,7 +96,7 @@ export function createProceduralTagStore(port, hashSession, anchorsVisible, mark
         validateId(id);
         const entry = readEntry(db, scope, id);
         const policy = scopedSuppression(db, scope, hashSession);
-        if (!entry || policy.hides(entry)) return null;
+        if (!entry || policy.hides(entry) || receiptReadSafety.deliveryHidden(db, scope, policy, id, maskedRead)) return null;
         const tag = readProceduralTag(db, scope, id);
         return tag?.positive && !anchorsVisible(db, scope, policy, id, tag.anchors, maskedRead) ? null : tag;
       }));

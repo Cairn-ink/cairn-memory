@@ -183,9 +183,9 @@ export function createInspectStore(port, hashSession, receiptReadSafety, visibil
           ORDER BY updated_at_us DESC, id ASC`).iterate(...scopeKey(scope), ...stateKey,
           ...(anchor ? [anchor.updatedAtUs, anchor.updatedAtUs, anchor.id] : []));
         const rows = [];
-        for (const record of scan) {
+        for (const record of receiptReadSafety.deliveryRows(db, scope, policy, scan, row => String(row.id))) {
           const entry = decodeEntry(scope, record);
-          if (policy.hides(entry)) continue;
+          if (policy.hides(entry) || receiptReadSafety.deliveryHidden(db, scope, policy, entry.row.id, maskedRead)) continue;
           const placed = memberships?.(entry.row.id);
           const filing = placed ? (placed.length ? "filed" : "unfiled") : storedEvidence(db, scope, entry.row.id)?.filing;
           rows.push({ ...metadata(db, entry.row, project, filing),
@@ -203,7 +203,7 @@ export function createInspectStore(port, hashSession, receiptReadSafety, visibil
         const policy = scopedSuppression(db, scope, hashSession);
         const project = receiptProjector(db, scope, policy, receiptReadSafety, maskedRead);
         const entry = readEntry(db, scope, memoryId);
-        if (!entry || policy.hides(entry)) return { epoch, item: null, nextAnchor: null };
+        if (!entry || policy.hides(entry) || receiptReadSafety.deliveryHidden(db, scope, policy, memoryId, maskedRead)) return { epoch, item: null, nextAnchor: null };
         const anchor = after ? resolveReceiptAnchor(db, scope, memoryId, after) : undefined;
         const rows = [];
         for (const row of visibleReceipts(db, scope, memoryId, project, anchor)) {

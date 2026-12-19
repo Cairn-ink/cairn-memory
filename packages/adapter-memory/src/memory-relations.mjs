@@ -56,7 +56,8 @@ export function eraseRelations(state, namespace, id) {
  */
 export function createRelationStores(port, matchFacts) {
   /** @param {State} state @param {Scope} scope @param {readonly string[]} ids */
-  function readSupersessions(state, scope, ids) {
+  async function readSupersessions(state, scope, ids, restoring = false) {
+    const delivery = restoring ? undefined : matchFacts.delivery?.(state, scope.owner);
     /** @type {Map<string, SupersessionView>} */
     const result = new Map(ids.map((id) => [id, { supersededBy: null, supersedes: [] }]));
     const rows = state.rows.get(scope.namespace);
@@ -68,6 +69,7 @@ export function createRelationStores(port, matchFacts) {
       const previousEntry = rows?.get(previous.id);
       const replacementEntry = rows?.get(replacement.id);
       if (!previousEntry || !replacementEntry || policy.hides(previousEntry) || policy.hides(replacementEntry)) continue;
+      if (delivery && (await delivery.hides(previousEntry) || await delivery.hides(replacementEntry))) continue;
       if (predecessor) predecessor.supersededBy = replacement.id;
       successor?.supersedes.push(previous.id);
     }
@@ -76,7 +78,8 @@ export function createRelationStores(port, matchFacts) {
   }
 
   /** @param {State} state @param {Scope} scope @param {readonly string[]} ids */
-  function readConflicts(state, scope, ids) {
+  async function readConflicts(state, scope, ids) {
+    const delivery = matchFacts.delivery?.(state, scope.owner);
     /** @type {Map<string, ConflictEdge[]>} */
     const result = new Map(ids.map((id) => [id, []]));
     const rows = state.rows.get(scope.namespace);
@@ -90,6 +93,7 @@ export function createRelationStores(port, matchFacts) {
       if (!leftEntry || !rightEntry || leftEntry.row.historical || rightEntry.row.historical ||
           leftEntry.row.revision !== left.revision || rightEntry.row.revision !== right.revision ||
           policy.hides(leftEntry) || policy.hides(rightEntry)) continue;
+      if (delivery && (await delivery.hides(leftEntry) || await delivery.hides(rightEntry))) continue;
       leftEdges?.push({ memoryId: right.id, revision: right.revision, relation, source });
       rightEdges?.push({ memoryId: left.id, revision: left.revision, relation, source });
     }
@@ -161,10 +165,13 @@ export function createRelationStores(port, matchFacts) {
       });
     },
     async read(tx, scope, id) {
-      return port(tx, scope, false, (state) => [...readSupersessions(state, scope, [id]).values()][0]);
+      return port(tx, scope, false, async state => [...(await readSupersessions(state, scope, [id])).values()][0]);
     },
     async readMany(tx, scope, ids) {
       return port(tx, scope, false, (state) => readSupersessions(state, scope, ids));
+    },
+    async predecessorsForRestore(tx, scope, id) {
+      return port(tx, scope, false, async state => (await readSupersessions(state, scope, [id], true)).get(id)?.supersedes ?? []);
     },
     async incomingCount(tx, scope, replacementId) {
       return port(tx, scope, false, (state) => {
@@ -205,7 +212,7 @@ export function createRelationStores(port, matchFacts) {
       });
     },
     async list(tx, scope, id) {
-      return port(tx, scope, false, (state) => [...readConflicts(state, scope, [id]).values()][0]);
+      return port(tx, scope, false, async state => [...(await readConflicts(state, scope, [id])).values()][0]);
     },
     async readMany(tx, scope, ids) {
       return port(tx, scope, false, (state) => readConflicts(state, scope, ids));

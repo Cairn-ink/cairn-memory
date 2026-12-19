@@ -34,18 +34,22 @@ function canonicalBinding(state, readSet, { types }, cards) {
 
 /** @param {State} state @param {ContextReadSet} readSet @param {ContextReadSelection} selection
  * @param {ReturnType<typeof import("./fact-match.mjs").createFactMatcher>} matchFacts */
-function documentsFor(state, readSet, selection, matchFacts) {
+async function documentsFor(state, readSet, selection, matchFacts) {
   if (!selection.types.includes("memory")) return [];
-  return readSet.namespaces.flatMap(namespace => {
+  const delivery = matchFacts.delivery?.(state, readSet.owner);
+  /** @type {Document[]} */
+  const result = [];
+  for (const namespace of readSet.namespaces) {
     const scope = { owner: readSet.owner, namespace };
     const policy = matchFacts(state.facts, scope, state.forgottenSources);
-    const rows = state.rows.get(namespace);
-    return rows ? [...rows.values()].filter(entry => eligible(entry, selection.intent, policy)).map(({ row }) => ({
-      ref: { type: /** @type {const} */ ("memory"), namespace, id: row.id },
-      qualified: { type: /** @type {const} */ ("memory"), scope, id: row.id, revision: row.revision },
-      text: row.text,
-    })) : [];
-  });
+    for (const entry of state.rows.get(namespace)?.values() ?? []) {
+      if (!eligible(entry, selection.intent, policy) || (delivery && await delivery.hides(entry))) continue;
+      const { row } = entry;
+      result.push({ ref: { type: "memory", namespace, id: row.id },
+        qualified: { type: "memory", scope, id: row.id, revision: row.revision }, text: row.text });
+    }
+  }
+  return result;
 }
 
 /** @param {Scope} scope @param {string} id @param {CardEntry} entry @returns {ContextCardRef} */
@@ -120,7 +124,7 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
   let incarnation = 0;
 
   /** @param {State} state @param {Tx} tx @param {ContextReadSet} readSet @param {ContextReadSelection} selection */
-  function observed(state, tx, readSet, selection) {
+  async function observed(state, tx, readSet, selection) {
     const key = projectionKey(readSet, selection);
     let selections = observations.get(tx);
     if (!selections) observations.set(tx, selections = new Map());
@@ -128,7 +132,14 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
       const current = projections.get(key);
       selections.set(key, current?.binding === canonicalBinding(state, readSet, selection, readsCards(selection)) ? current : undefined);
     }
-    return selections.get(key);
+    const publication = selections.get(key);
+    if (publication && matchFacts.delivery?.(state, readSet.owner)) {
+      // Keys and ancestor facts may change without a local revision change.
+      const { documents } = await collect(tx, state, readSet, selection);
+      if (documents.length !== publication.ids.size ||
+          documents.some(doc => !publication.ids.has(canonicalKey(doc)))) return;
+    }
+    return publication;
   }
 
   /** @param {Tx} tx @param {State} state @param {ContextReadSet} readSet @param {boolean} [forVectors] */
@@ -166,6 +177,15 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
     } };
   }
 
+  /** @param {Tx} tx @param {State} state @param {ContextReadSet} readSet @param {ContextReadSelection} selection */
+  async function collect(tx, state, readSet, selection) {
+    const memories = await documentsFor(state, readSet, selection, matchFacts);
+    const cards = readsCards(selection) ? (await visibleCards(tx, state, readSet)).map(({ ref, qualified, card }) => ({
+      ref, qualified, text: documentCardSearchText(card),
+    })) : [];
+    return { memories, cards, documents: [...memories, ...cards] };
+  }
+
   return {
     maintenanceAvailable: true,
     identity: readTokenIdentity,
@@ -178,14 +198,12 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
         const prior = projections.get(key);
         /** @type {Counters} */
         const idle = { canonicalRows: 0, sidecarRows: 0, textRows: 0, textUnits: 0, transformed: 0, removed: 0 };
-        if (prior?.binding === binding) return idle;
+        if (prior?.binding === binding && !matchFacts.delivery?.(state, readSet.owner)) return idle;
 
-        const memories = documentsFor(state, readSet, selection, matchFacts);
-        const cards = readsCards(selection) ? (await visibleCards(tx, state, readSet)).map(({ ref, qualified, card }) => ({
-          ref, qualified, text: documentCardSearchText(card),
-        })) : [];
+        const { documents, memories, cards } = await collect(tx, state, readSet, selection);
         if (signal?.aborted) throw new CoreError("index_unavailable");
-        const documents = [...memories, ...cards];
+        if (prior?.binding === binding && documents.length === prior.ids.size &&
+            documents.every(doc => prior.ids.has(canonicalKey(doc)))) return idle;
         const byType = Object.fromEntries(selection.types.map(type => {
           const count = type === "memory" ? memories.length : cards.length;
           return [type, { eligible: count, indexed: count }];
@@ -217,15 +235,15 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
       }));
     },
     async observeIndex(tx, readSet, selection) {
-      return port(tx, readSet, false, state => structuredClone(observed(state, tx, readSet, selection)?.observation ?? {
+      return port(tx, readSet, false, async state => structuredClone((await observed(state, tx, readSet, selection))?.observation ?? {
         indexState: "", ready: false, byType: {}, maintenance: {
           available: true, state: "rebuilding", buildState: "rebuilding", reason: null, progress: null,
         },
       }));
     },
     async lexical(tx, readSet, selection, query, depth, { signal }) {
-      return port(tx, readSet, false, state => {
-        const publication = observed(state, tx, readSet, selection);
+      return port(tx, readSet, false, async state => {
+        const publication = await observed(state, tx, readSet, selection);
         if (!publication || signal?.aborted) throw new CoreError("index_unavailable");
         const memories = publication.index.searchWithCount(query, depth);
         const cards = publication.cardIndex?.searchWithCount(query, depth);
@@ -292,6 +310,7 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
         }
         /** @type {(ContextEvidenceRow | null)[]} */
         const rows = [];
+        const delivery = matchFacts.delivery?.(state, readSet.owner);
         const request = archive?.createRawReadRequest(readSet.owner);
         /** @type {ReceiptReadSafety} */
         const readReceipt = (state, scope, receipt, key, policy) =>
@@ -306,7 +325,7 @@ export function createContextReadStore({ port, uow, enableContextEpochs, readTok
           }
           const entry = state.rows.get(scope.namespace)?.get(id);
           const policy = matchFacts(state.facts, scope, state.forgottenSources);
-          if (!entry || !eligible(entry, intent, policy)) {
+          if (!entry || !eligible(entry, intent, policy) || (delivery && await delivery.hides(entry))) {
             rows.push(null);
             continue;
           }

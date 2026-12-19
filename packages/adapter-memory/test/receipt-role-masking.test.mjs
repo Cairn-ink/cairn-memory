@@ -32,8 +32,9 @@ for (const inspect of [true, false]) {
       await adapter.harness.seedFact(scope.owner, { ...scope, actionId: "mask", origin: "forget", kind: "text", mode: "exact",
         text: { digests: [await hostedV1Digest("The kiln contact is [REDACTED].")], maskedSpans: 1 } });
       if (inspect) {
-        const { item } = await read(tx => adapter.inspect.item(tx, scope, id, { limit: 10 }));
-        assert.deepEqual(item.receipts.map(({ role }) => role), ["assistant"]);
+        const result = await read(tx => adapter.inspect.item(tx, scope, id, { limit: 10 }));
+        assert.equal(result.item, null);
+        for (const marker of [id, text, user.excerpt, content]) assert.ok(!JSON.stringify(result).includes(marker));
       }
       assert.deepEqual(await roles(), ["assistant"], "A withheld memory receipt must not contribute its role");
     });

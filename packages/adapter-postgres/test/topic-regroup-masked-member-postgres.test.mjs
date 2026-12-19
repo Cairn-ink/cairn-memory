@@ -42,8 +42,8 @@ async function fixture({ pool, source }, owner) {
   const options = { lineageSecret: randomUUID() };
   const uow = pg.createPostgresUnitOfWork(source);
   const memories = pg.createPostgresMemoryStore(options);
-  const documentCards = pg.createPostgresDocumentCardStore(options);
-  const openPlacement = () => pg.createPostgresTopicStore({ ...options, documentCards });
+  const documentCards = pg.createPostgresDocumentCardStore({ ...options, fingerprintKeys: () => [] });
+  const openPlacement = () => pg.createPostgresTopicStore({ ...options, documentCards, fingerprintKeys: () => [] });
   const placement = openPlacement();
   const suppressions = pg.createPostgresSuppressionStore(options);
   const { raw } = pg.createPostgresRawPorts(options);

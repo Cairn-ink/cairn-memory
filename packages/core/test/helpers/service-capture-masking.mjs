@@ -410,23 +410,31 @@ export function captureMaskingTests(test, kind, open) {
     assert.deepEqual(result.result.cards, []);
   });
 
-  test(`${kind}: save and correct admit a receipt for a masked-only Raw source`, async t => {
+  test(`${kind}: a save with a receipt for a masked-only Raw source is stored and returns suppressed, and correcting it returns not_found`, async t => {
     const f = await fixture(t, open);
     await f.mark();
     const { client, sessionId } = event;
     await f.service.importRawMessages(scope, [{ client, sessionId, messages: [hidden] }]);
     const receipt = { client, sessionId, eventId: hidden.id, role: hidden.role, occurredAtMs: hidden.occurredAtMs };
+    const insert = t.mock.method(f.storage.memories, "insert");
     const saved = await f.service.save(scope, clear.content, origin, "fact", { receipt });
-    assert.equal(saved.status, "saved");
-    const corrected = await f.service.correct(scope, saved.item.id, saved.item.revision,
-      "The desk opens every afternoon.", origin, { receipt });
-    assert.equal(corrected.status, "saved");
+    assert.equal(saved.status, "suppressed");
+    const { id } = await insert.mock.calls[0].result;
+    const row = await f.read(tx => f.storage.memories.get(tx, scope, id));
+    assert.equal(row.text, clear.content);
+    const replacement = "The desk opens every afternoon.";
+    const corrected = await f.service.correct(scope, id, row.revision, replacement, origin, { receipt });
+    assert.equal(corrected.status, "not_found");
+    assert.equal((await f.read(tx => f.storage.memories.get(tx, scope, id))).text, clear.content);
+    for (const marker of [id, clear.content, replacement, hidden.content]) {
+      assert.ok(!JSON.stringify([saved, corrected]).includes(marker));
+    }
     assert.deepEqual(await f.visible(), []);
   });
 }
 
 export function captureMaskingHooksTest(test, open, syntheticHooks) {
-  test("Memory: capture and predecessor hooks list a masked-only source", async t => {
+  test("Memory: the capture hook lists a masked-only source, and correcting a memory hidden by it calls no predecessor hook", async t => {
     let captureSources, affectedMessages;
     const f = await fixture(t, open, { keyed: true, hooks: syntheticHooks({
       async onCaptureFinish(_tx, context) { captureSources = context.sources; },
@@ -438,10 +446,19 @@ export function captureMaskingHooksTest(test, open, syntheticHooks) {
     assert.deepEqual(captureSources.map(({ messageId }) => messageId), [hidden.id]);
     const receipt = { client: event.client, sessionId: event.sessionId, eventId: hidden.id,
       role: hidden.role, occurredAtMs: hidden.occurredAtMs };
+    const insert = t.mock.method(f.storage.memories, "insert");
     const saved = await f.service.save(scope, clear.content, origin, "fact", { receipt });
-    assert.equal(saved.status, "saved");
-    assert.equal((await f.service.correct(scope, saved.item.id, saved.item.revision,
-      "The desk opens every afternoon.", origin, { receipt })).status, "saved");
-    assert.deepEqual(affectedMessages.map(({ messageId }) => messageId), [hidden.id]);
+    assert.equal(saved.status, "suppressed");
+    const { id } = await insert.mock.calls[0].result;
+    const row = await f.read(tx => f.storage.memories.get(tx, scope, id));
+    assert.equal(row.text, clear.content);
+    const replacement = "The desk opens every afternoon.";
+    const corrected = await f.service.correct(scope, id, row.revision, replacement, origin, { receipt });
+    assert.equal(corrected.status, "not_found");
+    assert.equal((await f.read(tx => f.storage.memories.get(tx, scope, id))).text, clear.content);
+    for (const marker of [id, clear.content, replacement, hidden.content]) {
+      assert.ok(!JSON.stringify([saved, corrected]).includes(marker));
+    }
+    assert.equal(affectedMessages, undefined);
   });
 }

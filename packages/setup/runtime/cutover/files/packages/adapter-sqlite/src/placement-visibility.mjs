@@ -24,9 +24,10 @@ export const exactScope = "owner_id = ? AND namespace_key = ?";
 export function createPlacementVisibility(hashSession, receiptReadSafety, migratedRaw) {
   /** @param {Connection} db @param {Scope} scope @param {ReturnType<typeof scopedSuppression>} [policy]
    * @template {ReceiptMaskRead | undefined} [M=undefined]
-   * @param {{ deniedSources?: Set<string>, allowCorrectedReceipts?: boolean, maskedRead?: M, reuseOriginal?: boolean, regroupText?: RegroupReceiptTextChecks }} [options]
+   * @param {{ deniedSources?: Set<string>, marker?: { ownerMarked: boolean }, allowCorrectedReceipts?: boolean, maskedRead?: M, reuseOriginal?: boolean, regroupText?: RegroupReceiptTextChecks }} [options]
    * @returns {M extends undefined ? DefaultVisibility : ScopedVisibility} */
-  return (db, scope, policy = scopedSuppression(db, scope, hashSession), { deniedSources, allowCorrectedReceipts = false, maskedRead, reuseOriginal = false, regroupText } = {}) => {
+  return (db, scope, policy = scopedSuppression(db, scope, hashSession), { marker, deniedSources, allowCorrectedReceipts = false, maskedRead, reuseOriginal = false, regroupText } = {}) => {
+    if (marker) marker.ownerMarked = policy.ownerMarked;
     /** @type {Map<string, MemoryRow | undefined>} */
     const seen = new Map();
     /** @type {Map<string, MemoryRow | undefined> | undefined} */
@@ -70,7 +71,8 @@ export function createPlacementVisibility(hashSession, receiptReadSafety, migrat
         if (withheld) row = undefined;
         // Both lanes use this projection's same original receipt and lineage evidence.
         original?.set(id, row);
-        if (row && readMask && pending.some(args => readMask(...args))) row = undefined;
+        if (row && readMask && (receiptReadSafety.deliveryHidden(db, scope, policy, id, readMask) ||
+            pending.some(args => readMask(...args)))) row = undefined;
       }
       if (cached) seen.set(id, row);
       return row;

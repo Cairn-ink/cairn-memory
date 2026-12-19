@@ -188,12 +188,12 @@ test("a row revised during embedding returns conflict at the write transaction's
   assert.equal(indexReads.length, 1);
 });
 
-test("a row lost at post-commit delivery returns not_found with the advanced index revision", async () => {
+test("a row lost at post-commit delivery returns suppressed with the advanced index revision", async () => {
   for (const index of ["both", "start"]) {
     const { correct, hooks, forget, mutations, indexReads } = setup({ index });
     hooks.beforeRun = (_, options) => { if (options.readOnly) forget(original); };
     const both = index === "both";
-    assert.deepEqual(await correct(newText), { status: "not_found", ...(both && { indexRevision: 15 }) });
+    assert.deepEqual(await correct(newText), { status: "suppressed", ...(both && { indexRevision: 15 }) });
     assert.deepEqual(mutations.map(({ method }) => method), ["suppressions.writeFact", "memories.replaceContent"]);
     assert.deepEqual(indexReads.map(([read]) => read), both ? ["start", "committed"] : ["start"]);
   }

@@ -1,3 +1,4 @@
+import { sourceCheck, sourceVerdicts } from "./delivery-sources.mjs";
 import { CoreError, prepareRowMatchFact } from "../../core/src/index.mjs";
 import { prepareTrustedRowMatcher } from "../../core/src/privacy/fact-match.mjs";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
@@ -5,7 +6,7 @@ import { buildDocumentCard, documentCardVisible } from "../../core/src/routing/i
 import { LIVE_CARD, PERSONAL_CARD, unionLinks } from "./document-card-rows.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { createCaptureProofs } from "./capture-source.mjs";
-import { createMaskedFactCheck, retainedDigester } from "./masked-judgment.mjs";
+import { createMaskedFactCheck, createRegroupReceiptCheck, deliveryMaskFacts, retainedDigester } from "./masked-judgment.mjs";
 import { CREATED_MS, readCandidate, selectVisibilityMemory, readReceipts, sourceAddressClientPredicates } from "./memory-rows.mjs";
 import { createRowFactCheck, needsTextMarks, readVisibility, readVisibilityFacts, rowFactCandidate, rowVisibilityPolicy } from "./memory-visibility.mjs";
 import { rawSpanFilter } from "./raw-import.mjs";
@@ -15,7 +16,7 @@ import { RAW_READ_COLUMNS, RAW_READ_FILTER, decodeRawSegment } from "./raw-read.
 import { prepareRawTextMatcher } from "./raw-purge.mjs";
 import { conversationSessionBatch, conversationSessions, rawSession } from "./raw-session.mjs";
 import { createRawScanFingerprints, verifyForgetGrams } from "./raw-text-fingerprints.mjs";
-import { cachedMaskVerdict, maskDigest, maskKeyRingDigest } from "./regroup-mask-cache.mjs";
+import { cachedMaskVerdict, maskDigest, maskKeyRingDigest, regroupMaskKeys } from "./regroup-mask-cache.mjs";
 import { createDeferredRawVisibility } from "./raw-visibility.mjs";
 
 /** @import { FingerprintKey, StoredFact, TextFact } from "../../core/src/index.mjs" */
@@ -501,6 +502,27 @@ export function createCardVisibility({
       }
     }
 
+    // Preserve the original memory states for the purge and regroup lanes.
+    // Transient verdicts travel in sourceDisposition, including on linked-only cards.
+    /** @type {Map<string, MaskedTextVerdict>} */
+    const dependencies = new Map();
+    const provider = fingerprintKeys || fingerprintKey ? async () => (await (keys ??= readKeys(owner))).keys : undefined;
+    const delivery = { fingerprintKeys: provider, lineageSecret, regroup: !!regroupCache };
+    /** @param {string[]} ids @param {DocumentCardSourceMessage[]} sources @param {StoredFact[]} policy */
+    async function checkDependencies(ids, sources, policy) {
+      if (action) return;
+      const marked = deliveryMaskFacts(policy, owner)?.get(scope.namespace);
+      if (!marked) return;
+      const pending = ids.filter(id => !dependencies.has(id));
+      const direct = sources.filter(source => !dependencies.has(sourceKey(source)));
+      if (!pending.length && !direct.length) return;
+      const check = regroupCache ? createRegroupReceiptCheck(scope, marked,
+        regroupMaskKeys(() => provider?.() ?? []), regroupCache) : sourceCheck(scope, marked, delivery);
+      if (!check) return;
+      const denied = await sourceVerdicts(query, scope, pending, check, delivery, direct);
+      for (const key of [...pending, ...direct.map(sourceKey)]) dependencies.set(key, denied.get(key) ?? "clear");
+    }
+
     const memoryHidden = new Map();
     /** @param {CardWrite[]} cards */
     async function prime(cards) {
@@ -537,6 +559,7 @@ export function createCardVisibility({
         }
       }
       await primeSources([...sources.values()], identities);
+      if (ids.length || sources.size) await checkDependencies(ids, [...sources.values()], await selected());
     }
 
     /** @param {DocumentCardSourceMessage} source */
@@ -571,6 +594,8 @@ export function createCardVisibility({
      */
     async function amendmentWithheld({ sourceMessage, sentence, quote }) {
       if (await withheld(sourceMessage, true) === true) return true;
+      await checkDependencies([], [sourceMessage], await selected());
+      if ((dependencies.get(sourceKey(sourceMessage)) ?? "clear") !== "clear") return true;
       if (storedTextCheck === undefined) {
         storedTextCheck = createMaskedFactCheck(scope, await facts(),
           async () => (await (keys ??= readKeys(owner))).keys, "card") ?? null;
@@ -678,14 +703,23 @@ export function createCardVisibility({
       };
     }
 
-    /** @param {CardWrite} card @param {boolean} [requireRaw] @returns {Promise<DocumentCardVisibilityInput>} */
-    async function input(card, requireRaw = true) {
+    /** @param {CardWrite} card @param {boolean} [requireRaw] @param {boolean} [deliver] @returns {Promise<DocumentCardVisibilityInput>} */
+    async function input(card, requireRaw = true, deliver = true) {
       const { id, origin, sourceMessage, title, body, sourceMemories } = card;
       const policy = await selected();
       const text = selectedText ??= textFacts(policy);
       /** @type {SourceEvidence[]} */
       const verdicts = [];
       for (const source of bindings(card)) verdicts.push(await sourceEvidence(source));
+      if (deliver && !action) {
+        const ids = sourceMemories.map(link => link.id);
+        const sources = bindings(card);
+        await checkDependencies(ids, sources, policy);
+        for (const key of [...ids, ...sources.map(sourceKey)]) {
+          const result = dependencies.get(key);
+          if (result && result !== "clear") verdicts.push([async () => result]);
+        }
+      }
       const blocked = verdicts.includes(true) || (sourceMessage !== null && text.length > 0 &&
         (await cardTextWithheld(title) || await cardTextWithheld(body)));
       const sourceWithheld = blocked ? true :
@@ -801,7 +835,7 @@ export function createCardVisibility({
     /** @param {CardWrite} card @param {typeof checkOriginal} [verify] @param {boolean} [delivery] */
     async function stored(card, verify = documentCardVisible, delivery = false) {
       // Get and list can return drafts that predate Raw or linked memories.
-      const evidence = await input(card);
+      const evidence = await input(card, true, delivery);
       if (evidence.sourceWithheld === true) return false;
       if (card.sourceMessage === null && !(await verify({
         ...evidence, sourceDisposition: undefined, maskedTextKeys: undefined,

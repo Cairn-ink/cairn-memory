@@ -13,7 +13,10 @@ const functionStarts = /^\s*(?:(?:export )?(?:async )?function (\w+)\(|async (\w
 const allowed = [
   "adapter-memory/src/raw-corrections.mjs:forAddresses:readMemoryCorrectionHistory",
   "adapter-memory/src/raw.mjs:appliedRows:readMemoryCorrectionHistory",
+  "adapter-memory/src/raw.mjs:versions:readMemoryCorrectionHistory",
   "adapter-memory/src/raw.mjs:visibleRows:readMemoryCorrectionHistory",
+  "adapter-postgres/src/delivery-sources.mjs:<module>:selectPostgresCorrectionHistory",
+  "adapter-postgres/src/delivery-sources.mjs:appendHistory:decodePostgresCorrectionHistory",
   "adapter-postgres/src/document-card-visibility.mjs:primeSources:decodePostgresCorrectionHistory",
   "adapter-postgres/src/document-card-visibility.mjs:primeSources:selectPostgresCorrectionHistory",
   "adapter-postgres/src/raw-corrections.mjs:forAddresses:readPostgresCorrectionHistory",

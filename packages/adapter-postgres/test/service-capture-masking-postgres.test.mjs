@@ -38,7 +38,7 @@ async function open(t, { capabilities: requested, hooks }, { readableKey = () =>
     return owner === scope.owner && key ? [key] : [];
   };
   const contextRead = requested.contextRead ? pg.createPostgresContextReadStore({
-    storeId: randomUUID(), cursorKey: randomBytes(32), hashSessionKey }) : undefined;
+    storeId: randomUUID(), cursorKey: randomBytes(32), hashSessionKey, fingerprintKeys }) : undefined;
   const options = { lineageSecret: randomUUID(), now: clock.nowMs, hashSessionKey, nearDuplicate: false, fingerprintKeys };
   const capture = pg.createPostgresCapturePorts(options);
   const memories = pg.createPostgresMemoryStore(options);
@@ -156,7 +156,15 @@ async function keyedCapture(t) {
   // Evidence that would come from the masked-only message: a memory with its receipt and a router card from it.
   const saved = await service.save(scope, "Kiln maintenance happens monthly.", memorySource, "fact", {
     receipt: { client: event.client, sessionId: event.sessionId, messageId: hidden.id, role: "user", occurredAtMs: 1 } });
-  assert.equal(saved.status, "saved");
+  assert.equal(saved.status, "suppressed");
+  const { rows: retained } = await pool.query(`SELECT m.id, m.text FROM memories m
+    JOIN core_memory_receipts r ON (r.user_id, r.memory_id) = (m.user_id, m.id)
+    WHERE m.user_id = $1 AND r.client = $2 AND r.session_id = $3 AND r.message_id = $4`,
+  [scope.owner, event.client, event.sessionId, hidden.id]);
+  assert.equal(retained.length, 1);
+  const [{ id: savedId, text }] = retained;
+  assert.equal(text, "Kiln maintenance happens monthly.");
+  for (const marker of [savedId, text, hidden.content]) assert.ok(!JSON.stringify(saved).includes(marker));
   const control = await service.save(scope, "Kiln shelves are cleaned weekly.", memorySource, "fact");
   assert.equal(control.status, "saved");
   async function routerCard(message) {
@@ -175,7 +183,7 @@ async function keyedCapture(t) {
   const clearCard = await routerCard(turn[1]);
   const hostedRead = pg.createHostedContextRead(service);
   return {
-    storage, stored, card, clearCard, savedId: saved.item.id, controlId: control.item.id,
+    storage, stored, card, clearCard, savedId, controlId: control.item.id,
     loseKey() { keyReadable = false; },
     listed: () => settle(service.listRawMessages(scope, { limit: 10 })
       .then(({ items }) => items.map(({ messageId }) => messageId).sort())),

@@ -578,9 +578,10 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
 
   /** @param {Tx} tx @param {Scope} callerScope @param {TopicPage} query */
   async function catalog(tx, callerScope, query) {
+    const marker = { ownerMarked: false };
     const { indexRevision, catalog, scope } = await readPlacement(tx, callerScope, (db, scope, maskedRead) => {
       const deniedSources = new Set();
-      const visible = visibility(db, scope, undefined, { maskedRead, deniedSources });
+      const visible = visibility(db, scope, undefined, { maskedRead, deniedSources, marker });
       const denied = new Set();
       const catalog = prepareTopicCatalog(db, scope, visible, cardVisibility, undefined, false, undefined,
         { sources: deniedSources, topics: denied });
@@ -592,7 +593,9 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
     });
     await catalog.verify();
     const result = topicPage(catalog.topics.sort(compareCatalogTopics), query, scope, "catalog", null, indexRevision);
-    return { ...result, exhausted: result.nextCursor === null, indexRevision };
+    const snapshot = { ...result, exhausted: result.nextCursor === null, indexRevision };
+    if (marker.ownerMarked) Object.defineProperty(snapshot, "ownerMarked", { value: true });
+    return snapshot;
   }
 
   return {

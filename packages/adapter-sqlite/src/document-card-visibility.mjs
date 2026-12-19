@@ -153,7 +153,7 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
       // Card text comes from its source turn, so a forgotten source withholds it through every lineage root.
       const addressVisible = receiptReadSafety.cardSourceVisible(db, scope, policy, address, markersWithhold,
         maskedRead, regroupText);
-      if (!addressVisible) return true;
+      if (!addressVisible || receiptReadSafety.deliveryHidden(db, scope, policy, source, maskedRead)) return true;
       if (!row) return null;
       let count = 0;
       for (const record of receipts.iterate(...scopeKey(scope), sourceKey(source), maxLinks + 1)) {
@@ -189,7 +189,7 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
         verdict = { hidden, checks: pending };
         verdicts.set(key, verdict);
       }
-      if (verdict.hidden === false) checks?.push(...verdict.checks);
+      if (verdict.hidden !== true) checks?.push(...verdict.checks);
       return verdict.hidden;
     }
 

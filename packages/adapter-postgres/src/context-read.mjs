@@ -154,7 +154,7 @@ export function createPostgresContextReadStore(config) {
           for (let start = 0; start < rows.length; start += admissionBatch) {
             const refs = copyRefs(rows.slice(start, start + admissionBatch).map(({ id }) =>
               ({ type: "memory", id, namespace: null })));
-            const visible = await visibleRefs(query, scope, refs, historical, hashSessionKey, run.visibilityFacts, readFact, textMarks);
+            const visible = await visibleRefs(query, scope, refs, historical, hashSessionKey, run.visibilityFacts, readFact, textMarks, config);
             for (const { memory: { id, scope, revision } } of visible) {
               const score = scores.get(id);
               if (score === undefined || !Number.isFinite(score)) throw new CoreError("index_unavailable");
@@ -178,7 +178,7 @@ export function createPostgresContextReadStore(config) {
       const references = copyRefs(requested.filter(ref => ref !== null));
       return runOperation(tx, async (query, run) => {
         const readFact = visibilityFactReader(tx, run);
-        const { rows: visible, visibility } = await visibleSelection(query, selection, references, intent === "history", hashSessionKey, undefined, readFact, textMarks);
+        const { rows: visible, visibility } = await visibleSelection(query, selection, references, intent === "history", hashSessionKey, undefined, readFact, textMarks, config);
         const memories = new Map(visible.map(({ memory }) => [memory.id, memory]));
         const receiptCounts = new Map();
         if (memories.size && visibility) {
