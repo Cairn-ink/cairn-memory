@@ -39,8 +39,17 @@ const sign = crypto.subtle.sign.bind(crypto.subtle);
 crypto.subtle.sign = (...args) => { if (work) work.signs++; return sign(...args); };
 const probe = Symbol.for("cairn.qualification.mask");
 globalThis[probe] = name => { if (work) work[name]++; };
-globalThis[Symbol.for("cairn.qualification.sqlite")] = (sql, key, result) => {
-  if (!work || !["get", "all", "iterate", "run"].includes(key)) return;
+// SQLite statements carry the tree they came from. Only the sampled tree counts:
+// the other tree's background work (for example a vector cache rebuild after
+// seeding) must not land in this sample.
+let sampling = null, activity = 0;
+const treeUrl = root => pathToFileURL(root).href;
+const roots = new Set([treeUrl(base), treeUrl(head)]), strangers = new Set();
+globalThis[Symbol.for("cairn.qualification.sqliteRow")] = origin => { if (work && origin === sampling) work.rows++; };
+globalThis[Symbol.for("cairn.qualification.sqlite")] = (sql, key, result, origin) => {
+  activity++;
+  if (!roots.has(origin)) strangers.add(origin);
+  if (!work || origin !== sampling || !["get", "all", "iterate", "run"].includes(key)) return;
   statement(sql);
   if (key !== "iterate") work.rows += key === "all" ? result.length : Number(!!result);
 };
@@ -67,11 +76,13 @@ const hooks = registerHooks({
     }
     if (url.endsWith("/adapter-sqlite/src/port-scope.mjs")) {
       const anchor = "const result = Reflect.apply(invoke, target, args);";
+      const origin = JSON.stringify(url.split("/packages/")[0]);
       const input = Buffer.from(loaded.source).toString();
       assert.ok(input.includes(anchor));
       return { ...loaded, source: input.replace("const result = iterator.next();",
-        "const result = iterator.next(); if (!result.done) " + counter("rows")).replace(anchor, anchor +
-        'globalThis[Symbol.for("cairn.qualification.sqlite")](sql, key, result);') };
+        "const result = iterator.next(); if (!result.done) " +
+        'globalThis[Symbol.for("cairn.qualification.sqliteRow")](' + origin + ');').replace(anchor, anchor +
+        'globalThis[Symbol.for("cairn.qualification.sqlite")](sql, key, result, ' + origin + ');') };
     }
     if (!url.endsWith("/privacy/withholds.mjs")) return loaded;
     const input = Buffer.from(loaded.source).toString();
@@ -260,7 +271,7 @@ async function fixture(root, shape, owner) {
     }
   }
   if (db) await db.pool.query("ANALYZE");
-  return { oracle, routes: {
+  return { oracle, root, routes: {
     list: () => service.recent(scope, page),
     lexical: () => read(tx => storage.lexical.lexical(tx, selection, query, 10)),
     vector: () => read(tx => storage.vector.vector(tx, selection, vector, embedding.model, 10)),
@@ -294,7 +305,19 @@ function summary(samples) {
   return { p50: percentile(times, 0.5), p95: percentile(times, 0.95), mean };
 }
 
-async function sample(op) {
+// Wait until no storage statement runs for one window, so background work started
+// by seeding or by the previous sample finishes outside every measurement.
+async function quiesce() {
+  for (let window = 0; window < 400; window++) {
+    const seen = activity;
+    await sleep(25);
+    if (activity === seen) return;
+  }
+  throw new Error("Background storage work did not settle");
+}
+async function sample(op, root) {
+  await quiesce();
+  sampling = treeUrl(root);
   const start = process.cpuUsage();
   observed.clear();
   work = metric();
@@ -322,7 +345,7 @@ try {
         const samples = [[], []];
         for (let i = -2; i < repetitions; i++) {
           for (const side of (i % 2 === 0 ? [0, 1] : [1, 0])) {
-            const current = await sample(trees[side].routes[route]);
+            const current = await sample(trees[side].routes[route], trees[side].root);
             if (i >= 0) samples[side].push(current);
           }
         }
@@ -352,5 +375,6 @@ try {
   hooks.deregister();
   crypto.subtle.sign = sign;
 }
+assert.equal(strangers.size, 0, "SQLite statements came from a root other than the two trees");
 console.log(json({ adapter, count, failures }));
 if (failures.length) process.exitCode = 1;
