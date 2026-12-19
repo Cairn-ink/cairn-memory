@@ -49,8 +49,16 @@ const receiptSQL = {
     FROM cairn_capture_claims JOIN cairn_capture_outbox USING (owner_id, client_key, event_key)
     WHERE owner_id = ? AND namespace_key = ? AND client_key = ? AND session_key = ? AND status = 'done'
     LIMIT CAST(? AS INTEGER)`,
-  facts: `SELECT fact_id, incarnation, epoch, created_at_ms, action_id, body
-    FROM cairn_suppression_facts WHERE owner_id = ? AND namespace_key = ?
+  facts: `WITH scoped AS (
+      SELECT fact_id, incarnation, epoch, created_at_ms, action_id, body
+      FROM cairn_suppression_facts WHERE owner_id = ? AND namespace_key = ?
+      ORDER BY length(epoch), epoch)
+    SELECT fact_id, incarnation, epoch, created_at_ms, action_id, body,
+      EXISTS (SELECT 1 FROM cairn_suppression_facts WHERE owner_id = ?
+        AND json_extract(body, '$.kind') = 'text'
+        AND json_type(body, '$.text.maskedSpans') = 'integer'
+        AND json_extract(body, '$.text.maskedSpans') > 0) AS owner_marked
+    FROM (SELECT 1) LEFT JOIN scoped ON true
     ORDER BY length(epoch), epoch`,
   denials: "SELECT fingerprint FROM cairn_legacy_denials WHERE owner_id = ? AND namespace_key = ?",
   select: `SELECT COALESCE(MAX(ordinal), 0) AS last FROM cairn_receipts

@@ -1,3 +1,4 @@
+export declare const deliveryMaskFacts: typeof import("../../core/src/privacy/mask-evidence.mjs").deliveryMaskFacts;
 import type { FingerprintKey, StoredFact } from "../../core/src/index.mjs";
 import type { Scope } from "../../core/src/ports/index.d.ts";
 import type { Connection } from "./driver.mjs";
@@ -25,7 +26,7 @@ export function retainedDigester(key: FingerprintKey): import("../../core/src/po
 /** A masked comparison over facts a reader already loaded; undefined when none is marked.
  * The first loaded key is the owner's active key. */
 export function createMaskedFactCheck(scope: Scope, facts: readonly StoredFact[],
-  loadKeys: () => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>, surface: MaskedTextSurface):
+  loadKeys: () => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>, surface: MaskedTextSurface | "delivery"):
   MaskedTextJudge | undefined;
 
 export function createRegroupReceiptCheck(scope: Scope, facts: readonly StoredFact[],

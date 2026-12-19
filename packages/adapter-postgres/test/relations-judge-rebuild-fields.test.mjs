@@ -28,7 +28,8 @@ async function checkRanks(t, phase) {
   const { raw } = createPostgresRawPorts(options);
   const storage = {
     name: "postgres", uow, memories, suppressions, conflicts,
-    ...createPostgresMemoryReads(options), ...createPostgresMemoryCandidates(options),
+    ...createPostgresMemoryReads({ ...options, fingerprintKeys: () => [] }),
+    ...createPostgresMemoryCandidates({ ...options, fingerprintKeys: () => [] }),
     pause: createPostgresPauseStore(), supersession: createPostgresSupersessionStore(options),
     capabilities: capabilities({ embeddingRequiredOnInsert: true, semanticRetrieval: true,
       supersession: true, conflictEdges: true }),
@@ -69,7 +70,7 @@ async function checkRanks(t, phase) {
   const incarnation = await sha256Hex(factIncarnationBody(fact));
   const mask = () => write(tx => suppressions.writeFact(tx, fact, incarnation));
 
-  async function judge(maskAt) {
+  async function judge(maskAt, expected = 1) {
     const requests = [];
     let firstSizing;
     const service = createMemoryService({
@@ -94,27 +95,29 @@ async function checkRanks(t, phase) {
     });
     await service.judgeRelations(scope, subject);
     assert.equal(maskAt, undefined);
-    assert.equal(requests.length, 1);
+    assert.equal(requests.length, expected);
     return { request: requests[0], firstSizing };
   }
 
   // Empty verdicts leave the same rows available for both controls.
   const { request: discovery } = await judge();
-  const { request: sent, firstSizing } = await judge(phase);
+  // The first candidate cites the masked turn, so its whole dependent is withheld.
+  // A mask that lands before the model call leaves no dispatch (model requalification).
+  const { request: sent, firstSizing } = await judge(phase, 0);
   const { request: masked } = await judge();
   assert.equal(firstSizing, modelRequestText(discovery.system, discovery.input, discovery.maxOutputTokens));
-  assert.equal(JSON.stringify(sent), JSON.stringify(masked));
+  assert.equal(sent, undefined);
   assert.deepEqual(discovery.input.candidates.map(row => [row.content, row.speakers, row.statedOrder]),
     [[first, ["assistant"], 2], [second, [], 1]]);
-  discovery.input.candidates[0].statedOrder = 1;
-  discovery.input.candidates[1].statedOrder = 2;
-  assert.deepEqual(sent, discovery);
+  assert.deepEqual(masked.input.candidates.map(row => [row.content, row.speakers, row.statedOrder]),
+    [[second, [], 1]]);
+  assert.ok(!JSON.stringify(masked).includes(first));
 }
 
-test("Postgres dispatch rebuilds when only candidate ranks change", migrationDbTest, async t => {
+test("Postgres sends no request when a candidate's Raw receipt is masked at dispatch, and the next run judges the survivor alone", migrationDbTest, async t => {
   await checkRanks(t, "dispatch");
 });
 
-test("Postgres pre-send ranks survivors by their latest still visible receipt times", migrationDbTest, async t => {
+test("Postgres sends no request when a candidate's Raw receipt is masked at pre-send, and the next run judges the survivor alone", migrationDbTest, async t => {
   await checkRanks(t, "pre-send");
 });

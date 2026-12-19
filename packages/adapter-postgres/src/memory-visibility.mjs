@@ -4,7 +4,7 @@ import {
   validateSuppressionFact,
 } from "../../core/src/index.mjs";
 import { prepareTrustedIncomingMatcher, prepareTrustedRowMatchFact, prepareTrustedRowMatcher } from "../../core/src/privacy/fact-match.mjs";
-import { saveVisibilityContext } from "../../core/src/privacy/withholds.mjs";
+import { deliveryMaskFacts, saveVisibilityContext } from "../../core/src/privacy/withholds.mjs";
 import { factBody } from "../../core/src/suppression-fact.mjs";
 import { factSlot, matchesDecodedFactSlot } from "./facts.mjs";
 import { CREATED_AT_US, CREATED_MS, deniedMemorySourcesSql, MATCH_COLUMNS, readReceipts, storageHash, TEXT_HASH, WRITE_TIME_US } from "./memory-rows.mjs";
@@ -581,5 +581,10 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDenie
     return visibilityForFacts(selected, loadReceipts, hashSessionKey);
   }
 
-  return { check, blocks, blocksSession, candidateColumns, selectedFacts, restrictTo };
+  /** @param {string} owner */
+  function sourceMasks(owner) {
+    return deliveryMaskFacts(selectedFacts([...byNamespace.keys()]), owner);
+  }
+
+  return { check, blocks, blocksSession, candidateColumns, selectedFacts, restrictTo, sourceMasks };
 }

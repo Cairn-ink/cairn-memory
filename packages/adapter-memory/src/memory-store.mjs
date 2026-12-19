@@ -442,15 +442,21 @@ export function createMemoryStore(port, capabilities, newId, matchFacts = create
     },
 
     async exportPage(tx, scope, page) {
-      return port(tx, scope, false, (state) => {
+      return port(tx, scope, false, async state => {
         const { cursor, limit } = page;
         validateLimit(limit);
         const after = cursor === null ? null : decodeCursor(cursor);
         const selection = { owner: tx.owner, namespace: scope.namespace };
         const policy = matchFacts(state.facts, selection, state.forgottenSources);
-        const rows = entriesIn(state.rows.get(selection.namespace))
-          .filter((entry) => (!after || newestFirst(entry.row, after) > 0) && !policy.hides(entry))
-          .map(({ row }) => row).sort(newestFirst);
+        const delivery = matchFacts.delivery?.(state, tx.owner);
+        const candidates = entriesIn(state.rows.get(selection.namespace))
+          .filter(entry => (!after || newestFirst(entry.row, after) > 0) && !policy.hides(entry))
+          .sort((a, b) => newestFirst(a.row, b.row));
+        const rows = [];
+        for (const entry of candidates) {
+          if (!delivery || !await delivery.hides(entry)) rows.push(entry.row);
+          if (rows.length > limit) break;
+        }
         const items = rows.slice(0, limit).map(copyPublicRow);
         const last = items.at(-1);
         return {

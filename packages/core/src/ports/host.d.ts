@@ -793,7 +793,7 @@ export interface MemoryService {
   >;
   restore(scope: Scope, id: string, expectedRevision: Revision, source: SourceRef): Promise<
     { status: "restored" | "unchanged"; item: MemoryRow; indexRevision?: number } |
-    { status: "not_found" | "conflict" | "paused" | "invalid"; indexRevision?: number }
+    { status: "suppressed" | "not_found" | "conflict" | "paused" | "invalid"; indexRevision?: number }
   >;
   /** The optional guard compares the memory row revision. */
   forget(scope: Scope, id: string, source: SourceRef, options: { expectedRevision?: Revision }): Promise<

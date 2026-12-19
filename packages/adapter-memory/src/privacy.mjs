@@ -311,8 +311,14 @@ export function createFactStore(port, runSeed, options, matchFacts = createFactM
 /** @param {UnitOfWork["port"]} port @returns {import("@cairn-ink/core/ports").PauseStore} */
 export function createPauseStore(port) {
   return {
-    async get(tx, owner) {
-      return port(tx, { owner }, false, (state) => ({ ...state.pause }), true);
+    async get(tx, owner, includeSourceMasks) {
+      return port(tx, { owner }, false, state => {
+        if (!includeSourceMasks) return { ...state.pause };
+        for (const { fact } of state.facts.values()) {
+          if (fact.kind === "text" && hasMaskEvidence(fact)) return { ...state.pause, ownerMarked: true };
+        }
+        return { ...state.pause, ownerMarked: false };
+      }, true);
     },
     async set(tx, owner, paused) {
       return port.write(tx, { owner }, "conditional", () => {
@@ -328,6 +334,28 @@ export function createPauseStore(port) {
       }, true);
     },
   };
+}
+
+// The array is an opaque capability for one capture. A caller cannot supply
+// digest values. Only signatures returned by this provider enter the cache.
+/** @type {WeakMap<object, {owner: string, provider: object, domains: Map<string, Map<string, string>>}>} */
+const signatures = new WeakMap();
+
+/** @param {RetainedDigester} signer */
+const domain = ({ alg, keyId, label }) => JSON.stringify([alg, keyId, label]);
+
+/** @param {import("@cairn-ink/core/ports").FingerprintKeyProvider} provider
+ * @param {string} owner @param {object} [prepared] */
+export async function deliveryDigesters(provider, owner, prepared) {
+  const active = await provider.retainedDigesters?.(owner);
+  const cached = prepared && signatures.get(prepared);
+  if (!cached || cached.owner !== owner || cached.provider !== provider) return active;
+  return active?.map(signer => {
+    const values = cached.domains.get(domain(signer));
+    return { ...signer, async mac(/** @type {string} */ text) {
+      return values?.get(text) ?? signer.mac(text);
+    } };
+  });
 }
 
 /** @param {boolean} enabled @param {Options["fingerprint"]} config
@@ -393,6 +421,20 @@ export function createFingerprintProvider(enabled, config, { rotateRowDigests, k
     },
     retainedDigesters(owner) {
       return digestersForDomains(owner, keyedDomains(owner, true));
+    },
+    async captureDigesters(owner) {
+      const domains = new Map();
+      const prepared = (await keys.retainedDigesters?.(owner) ?? []).map(signer => {
+        const values = new Map();
+        domains.set(domain(signer), values);
+        return { ...signer, async mac(/** @type {string} */ text) {
+          const value = await signer.mac(text);
+          values.set(text, value);
+          return value;
+        } };
+      });
+      signatures.set(prepared, { owner, provider: keys, domains });
+      return prepared;
     },
   };
 

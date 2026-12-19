@@ -68,14 +68,16 @@ test("Memory projects topic titles and pending title sources through the masked 
     assert.deepEqual(await read(tx => placement.forMemories(tx, scope, [clear.memoryId])), [
       { memoryId: clear.memoryId, topics: [{ id: topic.id, title: null }] },
     ]);
-    assert.deepEqual(await read(tx => placement.forCards(tx, scope, [filedCard.id])), [
-      { cardId: filedCard.id, topics: [{ id: topic.id, title: null }] },
-    ]);
+    const annotations = await read(tx => placement.forCards(tx, scope, [filedCard.id]));
+    assert.deepEqual(annotations, []);
+    for (const marker of [filedCard.id, hidden.memoryId, body, rawText]) assert.ok(!JSON.stringify(annotations).includes(marker));
   });
   await t.test("regroup model snapshot and pending card title sources", async () => {
     const state = await snapshot();
     for (const row of [...state.topics, ...state.islands]) assert.deepEqual([row.title, row.titleSources], [null, []]);
-    assert.deepEqual((await pending())[0].titleSources, [{ id: clear.memoryId, revision: clear.revision }]);
+    const cards = await pending();
+    assert.deepEqual(cards, []);
+    for (const marker of [card.id, hidden.memoryId, body, rawText]) assert.ok(!JSON.stringify(cards).includes(marker));
   });
   assert.deepEqual((await adapter.harness.dump())[0].topics, before);
 });

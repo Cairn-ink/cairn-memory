@@ -776,8 +776,39 @@ export function captureMethods(deps) {
       const run = captureLockRetry(uow, owner, clock, signal);
       /** @param {Tx} tx */
       const readAdmission = tx => load.call(capture, tx, { scope, client, sessionId, eventId });
+      const marked = new WeakSet();
+      /** @type {readonly RetainedDigester[] | undefined} */
+      let preparedSignatures;
       /** @param {Tx} tx */
-      const readPause = async tx => pauseResult(await pause.get(tx, owner));
+      const readPause = async tx => {
+        const state = await pause.get(tx, owner, true);
+        if (state.ownerMarked === true) marked.add(tx);
+        return pauseResult(state);
+      };
+
+      // Only the response is projected. Finish, linking, quantities and hooks
+      // require the original item positions and the private ledger result.
+      /** @param {Tx} tx @param {FinishResult} result @returns {Promise<FinishResult>} */
+      async function project(tx, result) {
+        const { namespace } = scope;
+        const refs = [...new Set(result.memories.map(memory => memory.id))]
+          .map(id => ({ type: /** @type {const} */ ("memory"), namespace, id }));
+        const visible = refs.length ? await storage.fence.assertVisible(tx, { owner, namespaces: [namespace] }, refs, "read", preparedSignatures) : [];
+        const revisions = new Map();
+        for (const ref of visible) {
+          if (ref.type !== "memory" || ref.namespace !== namespace) continue;
+          const row = await storage.memories.readRevision?.(tx, scope, ref.id);
+          if (row) revisions.set(ref.id, row.revision);
+        }
+        const memories = result.memories.filter(({ id, revision }) => revisions.get(id) === revision);
+        const cards = [];
+        for (const card of result.cards ?? []) {
+          if (await documents?.visibleWithEvidence(tx, scope, { type: "card", namespace, id: card.id })) cards.push(card);
+        }
+        return { ...result, memories, ...(result.cards && { cards }),
+          suppressedCount: result.suppressedCount + result.memories.length - memories.length,
+          duplicateCount: memories.filter(memory => memory.outcome !== "inserted").length };
+      }
       /** @param {Tx} tx @param {CaptureKey} key @param {readonly CaptureMessage[]} messages */
       const readEligible = async (tx, key, messages) => {
         const eligible = await capture.eligible(tx, key, messages);
@@ -788,8 +819,19 @@ export function captureMethods(deps) {
         }
         return positions;
       };
-      const preflight = await run(lock, readPause);
+      const preflight = await run(lock, async tx => ({ ...await readPause(tx), marked: marked.has(tx) }));
       if (preflight.paused) return { status: "paused" };
+      // A replay projects inside the claim transaction. Prepare the constant
+      // mask grams outside it, then require the live ring on each read.
+      if (preflight.marked && keys.captureDigesters) {
+        try {
+          preparedSignatures = await keys.captureDigesters(owner);
+          if (preparedSignatures.length) await retainedMaskEvidence(preparedSignatures).prepare([]);
+        } catch {
+          // Ordinary delivery handles a missing provider as unavailable.
+          preparedSignatures = undefined;
+        }
+      }
 
       // Status has no FinishResult. A later invocation can obtain it by rawReplay.
       async function resolveUnknownCommit() {
@@ -821,12 +863,13 @@ export function captureMethods(deps) {
           switch (claim.status) {
             case "rawReplay":
               if (document) return /** @type {const} */ ({ status: "duplicate" });
-              return /** @type {const} */ ({ status: "done", result: claim.result });
+              return /** @type {const} */ ({ status: "done",
+                result: marked.has(tx) ? await project(tx, claim.result) : claim.result });
             case "duplicate": case "processing": return { status: claim.status };
             case "claimed": {
               const positions = await readEligible(tx, key, messages);
               return { ...claim, key, positions: positions.filter(position => messages[position].content !== ""),
-                admittedMessages: messages };
+                admittedMessages: messages, marked: marked.has(tx) };
             }
             default: throw new CoreError("internal_error");
           }
@@ -841,19 +884,30 @@ export function captureMethods(deps) {
       let { token } = claimed;
       let archivePositions = claimed.positions;
       let modelPositions = archivePositions;
+      let documentPositions = archivePositions;
       /** @type {Map<string, NonNullable<FinishResult["cards"]>[number]> | undefined} */
       const writtenCards = document ? new Map() : undefined;
 
       // Augment the response after commit so adapter and hook results stay unchanged.
       /** @param {FinishResult} result @param {typeof writtenCards} [committedCards] */
-      function completedResult(result, committedCards) {
-        if (!document) return result;
-        const cards = [];
-        for (const { id } of admittedMessages) {
-          const card = committedCards?.get(id);
-          if (card) cards.push(card);
+      async function completedResult(result, committedCards) {
+        if (document) {
+          const cards = [];
+          for (const { id } of admittedMessages) {
+            const card = committedCards?.get(id);
+            if (card) cards.push(card);
+          }
+          result = { ...result, cards };
         }
-        return { ...result, cards };
+        if (!markedFinish || (!result.memories.length && !result.cards?.length)) return result;
+        // Recheck after optional post-commit work. Never retry a committed
+        // capture because its public projection could not be loaded.
+        try {
+          return await uow.run(owner, { readOnly: true }, tx => project(tx, result));
+        } catch {
+          return { ...result, memories: [], ...(result.cards && { cards: [] }),
+            suppressedCount: result.suppressedCount + result.memories.length, duplicateCount: 0 };
+        }
       }
 
       /** @param {Tx} tx */
@@ -911,10 +965,12 @@ export function captureMethods(deps) {
 
       /** @type {Set<string>} */
       const excludedSources = new Set();
+      let markedFinish = false;
       /** @type {WeakMap<import("../ports/index.d.ts").FinishResult, readonly import("../ports/index.d.ts").HostCaptureWrite[]> | undefined} */
       const hookWrites = hooks ? new WeakMap() : undefined;
       /** @param {Tx} tx @param {readonly FinishItem[]} items */
       async function finish(tx, items) {
+        markedFinish = marked.has(tx);
         // Snapshot the message IDs that identify admitted source positions before handing items to the adapter.
         const itemSourceIds = items.map(({ receipts }) => receipts.map(({ messageId }) => messageId));
         if (hooks) await hooks.port.beginCapture(tx, key);
@@ -990,14 +1046,16 @@ export function captureMethods(deps) {
             if (hooks) await finishHook(tx, finished, []);
             return finished;
           });
-          return result === null ? { status: "paused" } : { status: "done", result: completedResult(result) };
+          return result === null ? { status: "paused" } : { status: "done", result: await completedResult(result) };
         }
 
         // The outbox retains only the prepared text. Use it to derive the available historical spellings.
         const sources = admittedMessages.map(message => ({ message, originalContent: message.content }));
         // Retained signers omit the current Core key. Bind their evidence to that key's generation.
         const sourceKey = capabilities.fingerprintKey ? await keys.userKey(owner) : undefined;
-        const digesters = await keys.retainedDigesters?.(owner);
+        const digesters = claimed.marked && keys.captureDigesters
+          ? await keys.captureDigesters(owner) : await keys.retainedDigesters?.(owner);
+        if (claimed.marked) preparedSignatures = digesters;
         const sourceEvidence = await retainedSourceEvidence(sources, null, digesters);
         const masks = retainedMaskEvidence(digesters);
         if (digesters?.length) await masks.prepare(admittedMessages.map(message => message.content));
@@ -1059,10 +1117,21 @@ export function captureMethods(deps) {
             passages, writeKey, masks.lookups);
           // Finish rechecks passage eligibility on the previously screened subset.
           // It does not dispatch another copy or require a capture signing ring.
-          if (!dispatchTx || !forModel.length) return { allowed, forModel };
+          if (!dispatchTx || !forModel.length) return { allowed, forModel, forDocuments: forModel };
+          // Delivery can veto a send without changing the card's original
+          // admission. Preserve its position for the private router.
+          /** @param {number[]} forDocuments */
+          async function delivery(forDocuments) {
+            if (dispatchTx && marked.has(dispatchTx) && forDocuments.length) {
+              const addresses = forDocuments.map(i => ({ client, sessionId, messageId: admittedMessages[i].id }));
+              const visible = await storage.fence.visibleSources?.(dispatchTx, scope, addresses, preparedSignatures);
+              return { allowed, forDocuments, forModel: forDocuments.filter((_, i) => visible?.[i] === true) };
+            }
+            return { allowed, forDocuments, forModel: forDocuments };
+          }
           if (typeof capture.deniedModelPositions !== "function") {
             if (storage.durableSourceDenials === true) throw new CoreError("capability_unavailable");
-            return { allowed, forModel };
+            return delivery(forModel);
           }
           // Check the current transaction even when there are no passage facts.
           // A different event may have denied an otherwise safe queued copy.
@@ -1073,12 +1142,12 @@ export function captureMethods(deps) {
               throw new CoreError("internal_error");
             }
           }
-          return { allowed, forModel: forModel.filter((_, index) => !veto.has(index)) };
+          return delivery(forModel.filter((_, index) => !veto.has(index)));
         }
         /** @param {Tx} tx @param {number[]} requestedPositions @param {readonly number[]} [requestedModelPositions] */
         async function screenSourcePositions(tx, requestedPositions, requestedModelPositions) {
           const positions = await unchangedPositions(tx, requestedPositions);
-          if (!positions.length) return { allowed: positions, forModel: positions, passages: [] };
+          if (!positions.length) return { allowed: positions, forModel: positions, forDocuments: positions, passages: [] };
           const passages = await readSourcePassages(tx, positions);
           const writeKey = capabilities.fingerprintKey && passages.length ? await selectWriteKey(tx) : null;
           if (passages.length && sourceKey !== undefined && writeKey?.id !== sourceKey?.id) return null;
@@ -1097,24 +1166,27 @@ export function captureMethods(deps) {
         for (;;) {
           const dispatch = await runAtGeneration(async tx => {
             const screened = await screenSourcePositions(tx, archivePositions,
-              rawOnly ? [] : modelPositions);
+              rawOnly ? [] : documentPositions);
             if (screened === null) return abandonKeyMismatch(tx);
-            const { allowed, forModel } = screened;
-            if (!allowed.length || (!forModel.length && !rawOnly && !documents?.skipExtraction)) {
+            const { allowed, forDocuments } = screened;
+            const previous = new Set(modelPositions);
+            const forModel = screened.forModel.filter(position => previous.has(position));
+            if (!allowed.length || (!forModel.length && !rawOnly && !documents?.skipExtraction &&
+                !(documents?.documentCardsAvailable && forDocuments.length))) {
               checkCaptureAbort(signal);
               const result = await finishArchiveOnly(tx, allowed);
               if (hooks) await finishHook(tx, result, allowed);
               return { result };
             }
-            if (extraction && forModel.length === modelPositions.length) {
+            if (extraction && forModel.length && forModel.length === modelPositions.length) {
               checkCaptureAbort(signal);
               return { ...await capture.beginDispatch(tx, token), allowed };
             }
-            return screened;
+            return { ...screened, forModel };
           });
           if (dispatch === null) return { status: "paused" };
           if ("status" in dispatch) return dispatch;
-          if ("result" in dispatch) return { status: "done", result: dispatch.result && completedResult(dispatch.result) };
+          if ("result" in dispatch) return { status: "done", result: dispatch.result && await completedResult(dispatch.result) };
           archivePositions = dispatch.allowed;
           if ("token" in dispatch) {
             token = dispatch.token;
@@ -1123,10 +1195,11 @@ export function captureMethods(deps) {
 
           // Size only screened text, outside the lock. The next check can only shrink the batch.
           modelPositions = dispatch.forModel;
-          if (supplemental && documents?.skipExtraction) {
-            const completed = await supplemental.finishWithoutExtraction(archivePositions, modelPositions,
+          documentPositions = dispatch.forDocuments;
+          if (supplemental && (documents?.skipExtraction || (!rawOnly && !modelPositions.length))) {
+            const completed = await supplemental.finishWithoutExtraction(archivePositions, documentPositions,
               createCaptureDeadline(config.deadlines?.extract ?? DEFAULT_EXTRACT_MS, clock), dispatch.passages.length > 0);
-            return completed.status === "done" ? { status: "done", result: completedResult(completed.result, writtenCards) }
+            return completed.status === "done" ? { status: "done", result: await completedResult(completed.result, writtenCards) }
               : completed;
           }
           if (rawOnly) {
@@ -1295,7 +1368,7 @@ export function captureMethods(deps) {
           }
           const allowedByPassage = batch.length
             ? await screenWritePolicy(tx, batch, await readFacts(tx, batch)) : batch;
-          const screened = await screenSourcePositions(tx, sourcePositions.filter(position => eligible.has(position)), modelPositions);
+          const screened = await screenSourcePositions(tx, sourcePositions.filter(position => eligible.has(position)), documentPositions);
           if (screened === null) return abandonKeyMismatch(tx);
           const eligibleIds = new Set(screened.forModel.map(position => admittedMessages[position].id));
           const fromEligibleSources = allowedByPassage.filter(({ item }) =>
@@ -1313,7 +1386,7 @@ export function captureMethods(deps) {
         });
         if ("status" in embedded) return embedded;
         if (supplemental) {
-          const embeddingStopped = await supplemental.embed(deadline, preEmbed.forModel);
+          const embeddingStopped = await supplemental.embed(deadline, preEmbed.forDocuments);
           if (embeddingStopped) return embeddingStopped;
         }
 
@@ -1341,7 +1414,7 @@ export function captureMethods(deps) {
             if (sourceKey !== undefined && currentSourceKey?.id !== sourceKey?.id) return abandonKeyMismatch(tx);
           }
           const { allowed: allowedPositions, forModel } = await screenSourceText(undefined, stillCurrent, sourcePassages,
-            currentSourceKey, preEmbed.forModel);
+            currentSourceKey, preEmbed.forDocuments);
           // Every allowed position passed sourceUnchanged, so its admitted copy equals the stored content.
           const allowedMessages = allowedPositions.map(position => admittedMessages[position]);
           const allowedIds = new Set(forModel.map(position => admittedMessages[position].id));
@@ -1365,7 +1438,7 @@ export function captureMethods(deps) {
         if (completed.status === "failed") return completed;
         for (let i = 0; i < completed.withheld; i++) emitDiagnostic(diagnostics, "extract", "core_finish", "candidate_withheld");
         if (supplemental) await supplemental.afterCommit();
-        const result = completedResult(completed.result, writtenCards);
+        const result = await completedResult(completed.result, writtenCards);
         return { status: "done", result: droppedForLength === 0 ? result : {
           ...result, counters: { ...result.counters, masked_memory_too_long: droppedForLength },
         } };
@@ -1383,7 +1456,7 @@ export function captureMethods(deps) {
           else {
             try {
               const completed = await finishRaw?.(archivePositions, false);
-              if (completed?.status === "done") return { ...completed, result: completedResult(completed.result), code: failure.code };
+              if (completed?.status === "done") return { ...completed, result: await completedResult(completed.result), code: failure.code };
             } catch (fallbackError) {
               const fallback = entryError(fallbackError);
               if (fallback.code === "commit_outcome_unknown") return resolveUnknownCommit();

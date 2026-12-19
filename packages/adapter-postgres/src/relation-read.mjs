@@ -1,3 +1,4 @@
+import { deliveryRows } from "./delivery-sources.mjs";
 import { deniedMemorySourcesSql, memoryReceiptSourcesSql, readCandidate } from "./memory-rows.mjs";
 import { createVisibility, endpointEvidenceSql, scopedEvidenceSql, visibilityFactsSql } from "./memory-visibility.mjs";
 
@@ -13,8 +14,9 @@ const BATCH_SIZE = 500;
  * @param {Query} query @param {string} owner @param {string | null} namespace
  * @param {string[]} ids @param {string} edgeSql @param {boolean} currentness
  * @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey] @param {VisibilityFactReader} [readFact]
+ * @param {import("./delivery-sources.mjs").DeliveryOptions | null} [options] null only for automatic restore
  */
-export async function* readRelationBatches(query, owner, namespace, ids, edgeSql, currentness, hashSessionKey, readFact) {
+export async function* readRelationBatches(query, owner, namespace, ids, edgeSql, currentness, hashSessionKey, readFact, options = {}) {
   // Each batch uses one statement snapshot for its edges, endpoints, facts, and receipt sources.
   const sql = `WITH edges AS (${edgeSql}), edge_ids AS (
     SELECT left_id AS id FROM edges UNION SELECT right_id FROM edges
@@ -58,7 +60,8 @@ export async function* readRelationBatches(query, owner, namespace, ids, edgeSql
       }
     }
     const visibility = createVisibility(facts, owner, async () => receipts, hashSessionKey, deniedMemoryIds, readFact);
-    const checked = await visibility.check(endpoints);
+    const checked = options === null ? await visibility.check(endpoints)
+      : await deliveryRows(query, owner, visibility, await visibility.check(endpoints), options);
     const visible = new Map(checked.flatMap(({ memory, historical, hidden }) =>
       hidden ? [] : [[memory.id, { revision: memory.revision, historical }]]));
     yield { requested: new Set(batch), edges, visible };

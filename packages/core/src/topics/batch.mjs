@@ -92,17 +92,26 @@ async function runPendingBatch({ uow, scope, placement, memories, catalogLimit =
 
   const { snapshot, catalogView, basedOn } = batch;
   /** @param {Tx} tx */
-  const snapshotConflict = async (tx) => {
+  const snapshotConflict = async (tx, dispatch = false) => {
     for (const { memoryId, revision } of basedOn.memoryRevisions) {
       if ((await memories.readRevision(tx, scope, memoryId))?.revision !== revision) return 'revision_conflict';
     }
-    const { indexRevision } = await placement.catalog(tx, scope, { cursor: null, limit: 1 });
-    return indexRevision !== basedOn.indexRevision ? 'topic_index_moved' : null;
+    const page = await placement.catalog(tx, scope, { cursor: null, limit: 1 });
+    if (page.indexRevision !== basedOn.indexRevision) return 'topic_index_moved';
+    if (dispatch && page.ownerMarked) {
+      // A retained source may become unavailable without a change in revision.
+      const pending = await placement.pending(tx, scope, { limit: 5, includeOfferState: true });
+      if (basedOn.memoryRevisions.some(guard => !pending.some(row =>
+        row.memoryId === guard.memoryId && row.revision === guard.revision))) return 'revision_conflict';
+      const current = await readClassificationCatalog(placement, tx, scope, catalogLimit);
+      if (JSON.stringify(current.catalogView.map) !== JSON.stringify(catalogView.map)) return 'topic_index_moved';
+    }
+    return null;
   };
   let revisionsChanged = false;
   const indexMovedErrors = new WeakSet();
   const validateFresh = async () => {
-    const conflict = await uow.run(scope.owner, { readOnly: true }, snapshotConflict);
+    const conflict = await uow.run(scope.owner, { readOnly: true }, tx => snapshotConflict(tx, true));
     if (conflict) {
       revisionsChanged ||= conflict === 'revision_conflict';
       const error = new CoreError(conflict);

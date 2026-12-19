@@ -1,3 +1,4 @@
+import { MARKED_CARD_FACTS } from "./masked-judgment.mjs";
 import { CoreError, tokenizeT1 } from "../../core/src/index.mjs";
 import { DOCUMENT_CARD_SEARCH_TEXT_VERSION } from "../../core/src/routing/index.mjs";
 import { CARD_COLUMNS, LIVE_CARD, PERSONAL_CARD, cardRef, nonempty, readCard } from "./document-card-rows.mjs";
@@ -77,14 +78,34 @@ export function createPostgresDocumentCardCandidates(options = {}) {
       const version = DOCUMENT_CARD_SEARCH_TEXT_VERSION;
       const owner = tx.owner;
       return runOperation(tx, async query => {
-        const { rows: [counts] } = await query(`SELECT count(*)::text AS eligible,
+        const { rows: [counts] } = await query(`SELECT EXISTS (${MARKED_CARD_FACTS}) AS marked, count(*)::text AS eligible,
           count(*) FILTER (WHERE c.embedding IS NOT NULL AND c.embedding_model = $2
             AND c.embedding_text_version = $3 AND c.embedding_content_hash = c.content_hash)::text AS embedded
           FROM document_cards c WHERE ${LIVE_PERSONAL}`, [owner, requestedModel, version]);
-        const eligible = Number(counts.eligible), embedded = matchesDimension ? Number(counts.embedded) : 0;
+        const reader = visibility(query, { owner, namespace: null });
+        let eligible = Number(counts.eligible), embedded = matchesDimension ? Number(counts.embedded) : 0;
+        if (counts.marked) {
+          eligible = embedded = 0;
+          let after = "";
+          for (;;) {
+            const { rows } = await query(`SELECT ${CARD_COLUMNS},
+                c.embedding IS NOT NULL AND c.embedding_model = $2 AND c.embedding_text_version = $3
+                  AND c.embedding_content_hash = c.content_hash AS embedded
+              FROM document_cards c WHERE ${LIVE_PERSONAL} AND c.id COLLATE "C" > $4
+              ORDER BY c.id COLLATE "C" LIMIT 128`, [owner, requestedModel, version, after]);
+            const cards = rows.map(row => readCard(row, owner));
+            await reader.prime(cards.flatMap(card => card ? [card] : []));
+            for (const [i, card] of cards.entries()) {
+              if (!card || !await reader.visible(card)) continue;
+              eligible++;
+              if (matchesDimension && rows[i].embedded) embedded++;
+            }
+            if (rows.length < 128) break;
+            after = rows.at(-1).id;
+          }
+        }
         const coverage = { eligible, embedded, complete: embedded === eligible };
         if (!embedded) return { rows: [], coverage };
-        const reader = visibility(query, { owner, namespace: null });
         // The distance of a zero vector is defined as 1, as in memory retrieval.
         const distance = vector.some(value => value !== 0)
           ? "CASE WHEN vector_norm(c.embedding) = 0 THEN 1 ELSE c.embedding <=> $8::vector END"

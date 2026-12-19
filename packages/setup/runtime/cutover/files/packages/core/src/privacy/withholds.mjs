@@ -8,6 +8,8 @@ import { anchorPlanBinding, hasMaskEvidence, interiorMaskGrams, maskedAnchorFloo
 import { maskResultsFor, ReadSpellings, rememberMaskSpellings } from "./mask-spelling-memo.mjs";
 import { PRIVACY_REDACTION_VERSIONS } from "./redact.mjs";
 import { KEYLESS_MASK_WORK_UNITS, maskedComparisonTexts, prepareCoreText } from "./text.mjs";
+// Keep the owner marker available to adapter visibility readers independently of their judges.
+export { deliveryMaskFacts } from "./mask-evidence.mjs";
 
 /** @import { Scope } from "../ports/common.d.ts" */
 /** @import { RetainedDigester } from "../ports/privacy.d.ts" */

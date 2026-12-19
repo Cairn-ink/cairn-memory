@@ -196,7 +196,10 @@ test("multilingual Raw, receipts, cards, amendments and title sources preserve t
       assert.equal(visible.has(row.address.messageId), allowed);
       assert.equal(visible.has(row.proof.messageId), allowed);
       const { item, witness, originalWithheld, disposition, amendment } = actual.results[i];
-      assert.equal(item.item.receipts.length, Number(allowed));
+      if (!originalOnly && i < 2) {
+        assert.equal(item.item, null);
+        for (const marker of [row.id, row.content, row.address.messageId]) assert.ok(!JSON.stringify(item).includes(marker));
+      } else assert.equal(item.item.receipts.length, Number(allowed));
       assert.equal(witness.item.placements[0]?.title, allowed ? `工作清冊 ${i}` : null, `title ${i}`);
       assert.equal(originalWithheld, i === 2);
       assert.equal(disposition, !originalOnly && i === 0 ? "masked-only" :

@@ -181,7 +181,7 @@ test("forget, import denial and archive leave masked-only addresses stored and u
 });
 
 for (const operation of ["forget", "correct"]) {
-  test(`the ${operation} hook retains a masked predecessor source`, async () => {
+  test(`${operation} of a memory with a masked-only predecessor source: forget reports it to the hook, correct returns not_found`, async () => {
     let affected;
     const hook = operation === "forget" ? "onForget" : "onCorrect";
     const f = fixture({ hostWriteHooks: syntheticHooks({
@@ -193,8 +193,14 @@ for (const operation of ["forget", "correct"]) {
     await f.addFact(await f.shingleFact("forget"));
     const result = operation === "forget" ? await f.service.forget(scope, item.id, origin)
       : await f.service.correct(scope, item.id, item.revision, replacement, origin);
-    assert.equal(result.status, operation === "forget" ? "forgotten" : "saved");
-    assert.deepEqual(affected.map(({ client, sessionId, messageId }) => ({ client, sessionId, messageId })), [address]);
+    assert.equal(result.status, operation === "forget" ? "forgotten" : "not_found");
+    if (operation === "correct") {
+      const [owner] = await f.storage.harness.dump();
+      assert.equal(owner.rows.find(({ row }) => row.id === item.id).row.text, retainedText);
+      for (const marker of [item.id, retainedText, replacement, rawText]) assert.ok(!JSON.stringify(result).includes(marker));
+    }
+    if (operation === "correct") assert.equal(affected, undefined);
+    else assert.deepEqual(affected.map(({ client, sessionId, messageId }) => ({ client, sessionId, messageId })), [address]);
   });
 }
 
@@ -223,16 +229,23 @@ test("the capture hook verifies a masked-only source in its own namespace", asyn
   assert.deepEqual(verified, [source]);
 });
 
-test("receipt write admission allows save and correct through a masked-only source", async () => {
+test("a save through a masked-only source is stored and returns suppressed, and correcting it returns not_found", async () => {
   const f = fixture();
   assert.deepEqual(await f.archive(rawText), { archived: 1 });
   await f.addFact(await f.shingleFact("forget"));
   const saved = await f.service.save(scope, retainedText, origin, "fact", { receipt });
-  assert.equal(saved.status, "saved");
-  assert.equal((await f.service.correct(scope, saved.item.id, saved.item.revision, replacement, origin, { receipt })).status,
-    "saved");
+  assert.equal(saved.status, "suppressed");
+  const [{ rows: [{ row }] }] = await f.storage.harness.dump();
+  assert.equal(row.text, retainedText);
+  const corrected = await f.service.correct(scope, row.id, row.revision, replacement, origin, { receipt });
+  assert.equal(corrected.status, "not_found");
   const [owner] = await f.storage.harness.dump();
-  assert.equal(owner.rows.find(({ row }) => row.id === saved.item.id).receipts[0].messageId, address.messageId);
+  const stored = owner.rows.find(entry => entry.row.id === row.id);
+  assert.equal(stored.row.text, retainedText);
+  assert.equal(stored.receipts[0].messageId, address.messageId);
+  for (const marker of [row.id, retainedText, replacement, rawText]) {
+    assert.ok(!JSON.stringify([saved, corrected]).includes(marker));
+  }
 });
 
 test("document capture keeps a masked-only source", async () => {
@@ -267,8 +280,18 @@ test("Context Read withholds the delivered excerpt and the router card hides", a
   assert.deepEqual(await excerpts(), [rawText]);
   assert.equal((await f.service.readCard(scope, card.id)).status, "found");
   await f.addFact(await f.shingleFact("forget"));
-  await t.test("Context Read receipt", async () => assert.deepEqual((await evidence()).provenance.sources, []));
-  await t.test("Context Read excerpt", async () => assert.deepEqual(await excerpts(), []));
+  await t.test("Context Read receipt", async () => {
+    await assert.rejects(f.service.fetchEvidence(readSet, { refs: [ref], intent: "current" }), error => {
+      assert.equal(error.code, "evidence_unavailable");
+      for (const marker of [item.id, rawText, retainedText]) assert.ok(!JSON.stringify(error).includes(marker));
+      return true;
+    });
+  });
+  await t.test("Context Read excerpt", async () => {
+    const slots = await f.read(tx => f.storage.contextRead.evidence(tx, readSet, [ref], "current"));
+    assert.deepEqual(slots, [null]);
+    for (const marker of [item.id, rawText, retainedText]) assert.ok(!JSON.stringify(slots).includes(marker));
+  });
   await t.test("router card source", async () => assert.equal((await f.service.readCard(scope, card.id)).status, "not_found"));
 });
 
@@ -316,7 +339,11 @@ test("keyless work exhaustion does not deny the address or refuse a cited save",
   assert.deepEqual(await f.archive(overCap), { archived: 1 });
   const [owner] = await f.storage.harness.dump();
   assert.equal(owner.rawRows[0].content, overCap);
-  assert.equal((await f.service.save(scope, retainedText, origin, "fact", { receipt })).status, "saved");
+  const saved = await f.service.save(scope, retainedText, origin, "fact", { receipt });
+  assert.equal(saved.status, "suppressed");
+  const [{ rows: [{ row }] }] = await f.storage.harness.dump();
+  assert.equal(row.text, retainedText);
+  for (const marker of [row.id, retainedText, overCap]) assert.ok(!JSON.stringify(saved).includes(marker));
 });
 
 test("keyless work exhaustion hides the entire stored Raw turn", async () => {

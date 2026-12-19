@@ -54,13 +54,13 @@ export function createMemoryAdapter(options = {}) {
   const now = () => clock() + clockOffset;
   const work = createUnitOfWork(nativeErrorMap, now, flags.placement);
   const { uow, port, dump, runSeed, setWriteTime, rowsMissingKeyedDigest } = work;
-  const matchFacts = createFactMatcher(flags.vectorSuppression, options.hashSessionKey, sessionRefs);
   const { keys, ringKeys, labels, retainedDigestersForFacts, setFingerprintSecret, setRetainedDigestFixture } =
     createFingerprintProvider(flags.fingerprintKey, options.fingerprint, work);
   /** @type {ReturnType<typeof createCardEmbeddingEraser>} */
   const eraseDeniedVectors = (tx, scope, run) => eraseCardEmbeddings(tx, scope, run, false);
   const rawPorts = createRawPorts(work, keys, ringKeys, labels, options.hashSessionKey, flags.rationaleEdges, flags.documentCards,
     flags.documentCards ? eraseDeniedVectors : undefined, flags.rawCorrections);
+  const matchFacts = createFactMatcher(flags.vectorSuppression, options.hashSessionKey, sessionRefs, rawPorts.deliveryReader);
   const archive = flags.rawArchive ? rawPorts : undefined;
   const hooks = flags.hostWriteHooks ? createMemoryHostWriteHooks(work, archive) : undefined;
   const { receiptReadSafety, receiptWithheld } = createReceiptReadSafety(ringKeys, archive?.receiptSourcesVisible,

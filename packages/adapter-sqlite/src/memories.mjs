@@ -2,6 +2,7 @@ import { compareSortKey, compareUtf8, CoreError } from "@cairn-ink/core";
 import { eraseContextDocuments } from "./context-lexical.mjs";
 import { attachReceipts, clearReceipts, decodeEntry, insertMemory, LIVE_SCOPE, MEMORY_COLUMNS, readEntry, receiptSourceAddresses, suppressReceiptSources } from "./memory-rows.mjs";
 import { clearProceduralTag, deleteProceduralTag } from "./procedural-tags.mjs";
+import { readMaskedProjection } from "./masked-read.mjs";
 import { recordTextReplacement, scopedSuppression } from "./suppressions.mjs";
 import {
   copyReceipts, encodeContent, invalidInput, scopeKey, validateBatch, validateId, validateMerge, validateSource, writeTime,
@@ -179,13 +180,14 @@ export function touchDuplicate(db, scope, id, receipts, merge, nowMs, checkRepla
 
 /** @param {Port} port @param {SessionHasher} hashSession
  * @param {ReturnType<typeof import("./index-revisions.mjs").createIndexRevisions>} index
+ * @param {import("./inspect.mjs").ReceiptReadSafety} receiptReadSafety
  * @param {ReturnType<typeof import("./placement-visibility.mjs").createTitleScrubber>} [scrubTitles]
  * @param {ReturnType<typeof import("./document-cards.mjs").createDocumentCards>["purgeErasedMemory"]} [purgeCardSources]
  * @param {ReturnType<typeof import("./document-card-visibility.mjs").createCardVisibility>["recordReceiptWithdrawals"]} [recordReceiptWithdrawals]
  * @param {(db: Connection, owner: string) => void} [eraseWithheldSourceVectors]
  * @returns {MemoryStore}
  */
-export function createMemoryStore(port, hashSession, index, scrubTitles, purgeCardSources, recordReceiptWithdrawals,
+export function createMemoryStore(port, hashSession, index, receiptReadSafety, scrubTitles, purgeCardSources, recordReceiptWithdrawals,
   eraseWithheldSourceVectors) {
   /** @param {Tx} tx @param {Scope} scope @param {string} id */
   function liveRow(tx, scope, id) {
@@ -310,7 +312,7 @@ export function createMemoryStore(port, hashSession, index, scrubTitles, purgeCa
     },
 
     exportPage(tx, scope, { cursor, limit }) {
-      return port(tx, scope?.owner, {}, db => {
+      return readMaskedProjection(maskedRead => port(tx, scope?.owner, {}, db => {
         if (!Number.isSafeInteger(limit) || limit < 1) invalidInput();
         const key = cursor === null ? null : decodeCursor(cursor);
         const bounds = key && key.time <= maxSqlInteger ? [key.time, key.id] : [];
@@ -320,9 +322,9 @@ export function createMemoryStore(port, hashSession, index, scrubTitles, purgeCa
         /** @type {Entry["row"][]} */
         const items = [];
         let nextCursor = null;
-        for (const record of rows.iterate(...scopeKey(scope), ...bounds)) {
+        for (const record of receiptReadSafety.deliveryRows(db, scope, policy, rows.iterate(...scopeKey(scope), ...bounds), row => String(row.id))) {
           const entry = decodeEntry(scope, record);
-          if (policy.hides(entry)) continue;
+          if (policy.hides(entry) || receiptReadSafety.deliveryHidden(db, scope, policy, entry.row.id, maskedRead)) continue;
           if (items.length === limit) {
             const last = items[items.length - 1];
             nextCursor = encodeCursor(last.updatedAtUs, last.id);
@@ -331,7 +333,7 @@ export function createMemoryStore(port, hashSession, index, scrubTitles, purgeCa
           items.push(entry.row);
         }
         return { items, nextCursor };
-      });
+      }));
     },
   };
 }

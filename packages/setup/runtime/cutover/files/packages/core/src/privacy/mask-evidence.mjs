@@ -23,6 +23,25 @@ export function hasMaskEvidence(fact) {
   return spans !== undefined && Number.isSafeInteger(spans) && spans > 0;
 }
 
+// Presence is owner-wide. Only forget facts can veto a dependent through
+// a source. Other origins still activate the independent excerpt readers.
+/** @param {Iterable<import("../index.mjs").StoredFact>} stored @param {Scope["owner"]} owner */
+export function deliveryMaskFacts(stored, owner) {
+  /** @type {Map<Scope["namespace"], import("../index.mjs").StoredFact[]> | undefined} */
+  let scopes;
+  for (const item of stored) {
+    const { fact } = item;
+    if (fact.owner !== owner || fact.kind !== "text" || !hasMaskEvidence(fact)) continue;
+    scopes ??= new Map();
+    if (fact.origin !== "forget") continue;
+    const namespace = fact.namespace ?? null;
+    let facts = scopes.get(namespace);
+    if (!facts) scopes.set(namespace, facts = []);
+    facts.push(item);
+  }
+  return scopes;
+}
+
 /** @param {string} text @param {Iterable<string>} preimages @param {boolean} unknownDigest */
 export function maskComparisonEvidence(text, preimages, unknownDigest) {
   const normalized = normalizeForHash(text);

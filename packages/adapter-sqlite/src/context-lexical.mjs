@@ -2,7 +2,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { compareCanonical, CoreError, scoreBM25, termFrequencies, tokenizeT1 } from "@cairn-ink/core";
 import { documentCardSearchText, visibleDocumentCardRows } from "@cairn-ink/core/routing";
 import { contextDeadline, contextEpochs, namespaceCardGenerations } from "./context-read-state.mjs";
-import { hasOwnerMaskedFacts } from "./masked-read.mjs";
+import { readMaskedProjection } from "./masked-read.mjs";
 import { keepBest } from "./keep-best.mjs";
 import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS } from "./memory-rows.mjs";
 import { exactScope } from "./placement-visibility.mjs";
@@ -13,7 +13,7 @@ import { scopedSuppression } from "./suppressions.mjs";
  * ItemRef, Scope, Tx } from "@cairn-ink/core/ports" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @import { SessionHasher } from "./suppressions.mjs" */
-/** @typedef {ReturnType<typeof contextEpochs>} Epochs */
+/** @typedef {ReturnType<typeof contextEpochs> & {hidden?: Set<string>, hiddenLength?: number, cards?: {hidden: Set<string>, hiddenLength: number}}} Epochs */
 /** @typedef {{ fence: string, incarnation: string, sequence: number, base_sequence: number, checkpoint: number,
  * phase: number, last_id: string, eligible: number, total_length: number, published: 0 | 1, rebuilt: 0 | 1,
  * pendingRemovals: number }} Generation */
@@ -249,8 +249,70 @@ export async function visibleSqliteCardRows(loadCards, tx, scope, candidates, st
 }
 
 /** @param {Port} port @param {SessionHasher} hashSession @param {string} storeKey @param {() => number} monotonicMs
- * @param {LoadCards} [loadCards] @param {string} [unicodeVersion] */
-export function createContextLexical(port, hashSession, storeKey, monotonicMs, loadCards, unicodeVersion = process.versions.unicode) {
+ * @param {LoadCards} [loadCards] @param {string} [unicodeVersion] @param {import("./inspect.mjs").ReceiptReadSafety} [safety] */
+export function createContextLexical(port, hashSession, storeKey, monotonicMs, loadCards, unicodeVersion = process.versions.unicode, safety) {
+  // Keep the durable posting list independent of transient mask failures.
+  // Compute the live corpus statistics and posting exclusions together, in
+  // the read snapshot. A recovered source needs no index rebuild.
+  /** @param {Tx} tx @param {ContextReadSet} readSet @param {ContextReadSelection} selection
+   * @returns {Promise<Epochs>} */
+  async function deliveryEpochs(tx, readSet, selection, stopped = () => false) {
+    const epochs = await readMaskedProjection(check => port(tx, readSet.owner, {}, db => {
+      const epochs = contextEpochs(db, readSet);
+      if (!epochs.marked || !selection.types.includes("memory")) return epochs;
+      if (!safety) throw new CoreError("index_unavailable");
+      const hidden = new Set();
+      let hiddenLength = 0;
+      const key = projectionKey(readSet, selection);
+      const ids = db.prepare(`SELECT id, token_length FROM cairn_context_documents
+        WHERE projection = ? AND namespace_key = ? ORDER BY id`);
+      for (const namespace of readSet.namespaces) {
+        const scope = { owner: readSet.owner, namespace };
+        const ns = scopeKey(scope)[1];
+        const policy = scopedSuppression(db, scope, hashSession);
+        for (const row of safety.deliveryRows(db, scope, policy, ids.iterate(key, ns), row => String(row.id))) {
+          if (!safety.deliveryHidden(db, scope, policy, String(row.id), check)) continue;
+          hidden.add(JSON.stringify([ns, row.id]));
+          hiddenLength += Number(row.token_length);
+        }
+      }
+      return { ...epochs, hidden, hiddenLength };
+    }));
+    if (!epochs.marked || !loadCards || !readsCards(selection)) return epochs;
+    const key = cardProjectionKey(readSet, selection, unicodeVersion);
+    const hidden = new Set();
+    let hiddenLength = 0;
+    for (const namespace of readSet.namespaces) {
+      const scope = { owner: readSet.owner, namespace };
+      const ns = scopeKey(scope)[1];
+      let after = "";
+      for (;;) {
+        if (stopped()) throw new CoreError("index_unavailable");
+        const page = await port(tx, readSet.owner, {}, db => db.prepare(`SELECT id, token_length
+          FROM cairn_context_documents WHERE projection = ? AND namespace_key = ? AND id > ?
+          ORDER BY id LIMIT ?`).all(key, ns, after, CARD_POSTING_BATCH).map(row => ({
+            ref: { type: /** @type {const} */ ("card"), namespace, id: String(row.id) }, length: Number(row.token_length),
+          })));
+        if (!page.length) break;
+        // Corpus statistics use the batch judge for one immutable scope.
+        // The ranked prefix has its own delivery fence below.
+        const inputs = await loadCards(tx, scope, page.map(row => row.ref), { stopped });
+        const byId = new Map(page.map(({ ref }, i) => [ref.id, inputs[i]]));
+        const { rows } = await visibleDocumentCardRows(page, ref => stopped() ? null : byId.get(ref.id) ?? null, tx.readOnly);
+        if (stopped()) throw new CoreError("index_unavailable");
+        const visible = new Set(rows.map(row => row.ref.id));
+        for (const { ref, length } of page) {
+          if (visible.has(ref.id)) continue;
+          hidden.add(JSON.stringify([ns, ref.id]));
+          hiddenLength += length;
+        }
+        if (page.length < CARD_POSTING_BATCH) break;
+        after = page[page.length - 1].ref.id;
+      }
+    }
+    return { ...epochs, cards: { hidden, hiddenLength } };
+  }
+
   const secret = Buffer.from(storeKey, "hex");
   /** @param {string} term */
   const termKey = term => createHmac("sha256", secret).update("context-term-v1\0").update(term).digest("hex");
@@ -453,8 +515,8 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
 
   /** @type {ContextReadStore["observeIndex"]} */
   async function observeIndex(tx, readSet, selection) {
+    const epochs = await deliveryEpochs(tx, readSet, selection);
     return port(tx, readSet.owner, {}, db => {
-      const epochs = contextEpochs(db, readSet);
       const memory = generation(db, projectionKey(readSet, selection));
       const captured = fence(epochs, readSet, selection);
       const memoryReady = published(memory, captured);
@@ -480,10 +542,12 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
         maintenance.reason = current.rebuilt ? "missing" : null;
       }
       const byType = Object.fromEntries(selection.types.filter(type => type !== "card" || !cardPending).map(type => {
-        const count = type === "memory" ? memory.eligible : card?.eligible ?? 0;
+        const count = type === "memory" ? memory.eligible - (epochs.hidden?.size ?? 0) : (card?.eligible ?? 0) - (epochs.cards?.hidden.size ?? 0);
         return [type, { eligible: count, indexed: count }];
       }));
       const stamp = publicationStamp(memory);
+      if (epochs.hidden?.size) stamp.push(sha256(JSON.stringify([...epochs.hidden])));
+      if (epochs.cards?.hidden.size) stamp.push(sha256(JSON.stringify([...epochs.cards.hidden])));
       const binding = cards ? [stamp, cardReady ? publicationStamp(card) : ["rebuilding", capturedCardFence]] : stamp;
       return { ready: true, byType, maintenance, ...(cardPending && { cardPending: true }),
         indexState: sha256(JSON.stringify(binding)) };
@@ -491,8 +555,8 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
   }
 
   /** @param {Connection} db @param {string} owner @param {string} key @param {Generation} current
-   * @param {string[]} terms @param {number} depth @param {() => boolean} stopped @param {boolean} cards */
-  function search(db, owner, key, current, terms, depth, stopped, cards) {
+   * @param {string[]} terms @param {number} depth @param {() => boolean} stopped @param {boolean} cards @param {Pick<Epochs, "hidden" | "hiddenLength">} [epochs] */
+  function search(db, owner, key, current, terms, depth, stopped, cards, epochs) {
     const byTerm = db.prepare(`SELECT d.namespace_key, d.id, d.revision, d.token_length, frequency${cards ? ", c.body_revision" : ""}
       FROM cairn_context_terms JOIN cairn_context_documents d USING (projection, namespace_key, id)
       ${cards ? `JOIN cairn_document_cards c ON c.owner_id = ? AND c.namespace_key = d.namespace_key
@@ -501,12 +565,18 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
     const keys = cards ? [owner, key] : [key];
     /** @type {Map<string, Match>} */
     const matches = new Map();
+    /** @type {Map<string, ItemRef>} */
+    const excluded = new Map();
     const df = new Map();
     for (const term of terms) {
       let count = 0;
       for (const row of byTerm.iterate(...keys, term)) {
         if (stopped()) throw new CoreError("index_unavailable");
         const address = JSON.stringify([row.namespace_key, row.id]);
+        if (epochs?.hidden?.has(address)) {
+          if (cards) excluded.set(address, { type: "card", namespace: decodeJson(row.namespace_key), id: String(row.id) });
+          continue;
+        }
         let doc = matches.get(address);
         if (!doc) {
           const namespace = /** @type {Scope["namespace"]} */ (decodeJson(row.namespace_key));
@@ -534,7 +604,8 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
     const order = (a, b) => b.item.score - a.item.score || compareCanonical(a.item, b.item)
       || a.ordinal - b.ordinal;
     const bounded = Number.isFinite(depth);
-    const stats = { N: current.eligible, totalLength: current.total_length, df };
+    const stats = { N: current.eligible - (epochs?.hidden?.size ?? 0),
+      totalLength: current.total_length - (epochs?.hiddenLength ?? 0), df };
     for (const doc of matches.values()) {
       if (stopped()) throw new CoreError("index_unavailable");
       const score = scoreBM25(terms, doc, stats);
@@ -548,19 +619,20 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
       heap.sort(order);
       for (const { item } of heap) ranked.push(item);
     }
-    return { ranked, matched: matches.size };
+    return { ranked, matched: matches.size, excluded };
   }
 
   /** @type {ContextReadStore["lexical"]} */
   async function lexical(tx, readSet, selection, query, depth, options) {
+    const epochs = await deliveryEpochs(tx, readSet, selection, contextDeadline(options, monotonicMs));
     const snapshot = await port(tx, readSet.owner, {}, db => {
-      const stopped = contextDeadline(options, monotonicMs), epochs = contextEpochs(db, readSet);
+      const stopped = contextDeadline(options, monotonicMs);
       const key = projectionKey(readSet, selection), current = generation(db, key);
       if (!published(current, fence(epochs, readSet, selection)) || options.signal?.aborted) {
         throw new CoreError("index_unavailable");
       }
       const terms = [...new Set(tokenizeT1(query))].map(termKey);
-      const memory = search(db, readSet.owner, key, current, terms, depth, stopped, false);
+      const memory = search(db, readSet.owner, key, current, terms, depth, stopped, false, epochs);
       if (!loadCards || !readsCards(selection)) return { memory };
       const cardKey = cardProjectionKey(readSet, selection, unicodeVersion), card = generation(db, cardKey);
       if (!published(card, cardFence(db, readSet, epochs))) return { memory };
@@ -568,11 +640,10 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
       const now = monotonicMs();
       const cardStopped = mixed ? contextDeadline({ ...options,
         deadlineAtMs: now + Math.min(250, ((options.deadlineAtMs ?? Infinity) - now) / 3) }, monotonicMs) : stopped;
-      const qualify = hasOwnerMaskedFacts(db, readSet.owner);
       try {
         if (cardStopped()) throw new CoreError("index_unavailable");
-        const cards = search(db, readSet.owner, cardKey, card, terms, qualify ? Infinity : depth, cardStopped, true);
-        return { memory, cards, mixed, qualify, cardStopped };
+        const cards = search(db, readSet.owner, cardKey, card, terms, depth, cardStopped, true, epochs.cards);
+        return { memory, cards, mixed, cardStopped };
       } catch (error) {
         if (!mixed || !(error instanceof CoreError) || error.code !== "index_unavailable" || !cardStopped()) throw error;
         return { memory, cardTimedOut: true };
@@ -580,35 +651,32 @@ export function createContextLexical(port, hashSession, storeKey, monotonicMs, l
     });
     /** @param {MatchResult[]} rows */
     const resultRows = rows => rows.map(({ qualified: ref, score }) => ({ ref, score }));
-    const { memory, cards, mixed, qualify, cardStopped, cardTimedOut } = snapshot;
+    const { memory, cards, mixed, cardStopped, cardTimedOut } = snapshot;
     const memoryRows = resultRows(memory.ranked);
     if (cardTimedOut) return { rows: memoryRows, matched: null, cardTimedOut: true };
     if (!cards || !loadCards || !cardStopped) return { rows: memoryRows, matched: memory.matched };
 
-    let cardRows = cards.ranked;
-    let cardMatches = /** @type {number | null} */ (cards.matched);
-    if (qualify) {
-      cards.ranked.sort((a, b) => b.score - a.score || compareCanonical(a, b));
-      cardRows = [];
-      let examined = 0;
-      while (examined < cards.ranked.length && cardRows.length < depth && !cardStopped()) {
-        const { namespace } = cards.ranked[examined].ref;
-        const limit = Math.min(examined + depth - cardRows.length, examined + CARD_POSTING_BATCH, cards.ranked.length);
-        let end = examined + 1;
-        while (end < limit && cards.ranked[end].ref.namespace === namespace) end++;
-        const { rows } = await visibleSqliteCardRows(loadCards, tx, { owner: readSet.owner, namespace },
-          cards.ranked.slice(examined, end), cardStopped);
-        cardRows.push(...rows);
-        examined = end;
+    const cardRows = cards.ranked;
+    if (epochs.cards) {
+      // Check both sides of the cutoff against individual card proofs.
+      // A disagreement with the batch judge invalidates the scores as
+      // well as the page. Never promote an excluded posting on a retry.
+      for (const namespace of readSet.namespaces) {
+        const scope = { owner: readSet.owner, namespace };
+        const winners = cardRows.filter(row => row.ref.namespace === namespace);
+        const excluded = [...cards.excluded.values()].filter(ref => ref.namespace === namespace);
+        const candidates = [...winners, ...excluded.map(ref => ({ ref }))];
+        for (let start = 0; start < candidates.length; start += CARD_POSTING_BATCH) {
+          const page = candidates.slice(start, start + CARD_POSTING_BATCH);
+          const { rows } = await visibleSqliteCardRows(loadCards, tx, scope, page, cardStopped);
+          if (cardStopped() && mixed) return { rows: memoryRows, matched: null, cardTimedOut: true };
+          if (cardStopped() || rows.length !== Math.min(page.length, Math.max(0, winners.length - start)) ||
+              rows.some((row, i) => row !== page[i])) throw new CoreError("index_unavailable");
+        }
       }
-      if (cardStopped()) {
-        if (mixed) return { rows: memoryRows, matched: null, cardTimedOut: true };
-        throw new CoreError("index_unavailable");
-      }
-      cardMatches = examined === cards.ranked.length ? cardRows.length : null;
     }
     const ranked = [...memory.ranked, ...cardRows].sort((a, b) => b.score - a.score || compareCanonical(a, b));
-    return { rows: resultRows(ranked.slice(0, depth)), matched: cardMatches === null ? null : memory.matched + cardMatches,
+    return { rows: resultRows(ranked.slice(0, depth)), matched: memory.matched + cards.matched,
       ...(mixed && cardRows.length && { memoryRows }) };
   }
   return { reconcile, reconcileCards, observeIndex, lexical };

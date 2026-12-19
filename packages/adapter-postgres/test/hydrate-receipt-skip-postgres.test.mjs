@@ -19,7 +19,8 @@ const sha256Hex = text => createHash("sha256").update(text).digest("hex");
 
 // Visibility predicates and snapshot versions also reference receipt rows.
 const delivery = sql => /SELECT memory_id, client, session_id, message_id, role,|SELECT message_id FROM core_memory_receipts/i.test(sql);
-const rawRead = sql => /\braw_messages\b/i.test(sql);
+const verdict = sql => /^WITH delivery_citations AS MATERIALIZED .*?FROM raw_messages r/s.test(sql);
+const rawRead = sql => /\braw_messages\b/i.test(sql) && !verdict(sql);
 
 test("Postgres hydrates receipt sources only for consumers", migrationDbTest, async t => {
   const { pool, source } = await migrationDatabase(t);
@@ -49,7 +50,7 @@ test("Postgres hydrates receipt sources only for consumers", migrationDbTest, as
   const service = config => createMemoryService({
     storage: {
       name: "postgres", uow, keys, memories, raw, suppressions, pause: createPostgresPauseStore(),
-      ...createPostgresMemoryReads(options), ...createPostgresMemoryCandidates(),
+      ...createPostgresMemoryReads(options), ...createPostgresMemoryCandidates(options),
       capabilities: capabilities({ fingerprintKey: true, rawArchive: true, documentCards: true,
         nearDuplicate: false, embeddingRequiredOnInsert: true }),
       documentCards: { ...cards, hideWhere(tx, scope, selector, ...args) {
@@ -106,6 +107,7 @@ test("Postgres hydrates receipt sources only for consumers", migrationDbTest, as
     assert.deepEqual(items.map(identity), seed.map(identity).reverse());
     assert.equal(units.flat().some(delivery), false);
     assert.equal(units.flat().some(rawRead), false);
+    assert.deepEqual(units.map(sql => sql.filter(verdict).length), [1]);
   });
 
   units.length = 0;
@@ -117,6 +119,7 @@ test("Postgres hydrates receipt sources only for consumers", migrationDbTest, as
     assert.deepEqual(result.sourceDates, { firstMs: 1, lastMs: 2 });
     assert.deepEqual(units.map(sql => sql.some(delivery)), [false, true]);
     assert.deepEqual(units.map(sql => sql.some(rawRead)), [false, true]);
+    assert.deepEqual(units.map(sql => sql.filter(verdict).length), [1, 1]);
   });
 
   await t.test("readReceipts false skips both units' receipt work", async () => {
@@ -125,6 +128,7 @@ test("Postgres hydrates receipt sources only for consumers", migrationDbTest, as
     assert.deepEqual(await omit.read(scope, ref), { ...result, receipts: [], sourceDates: null });
     assert.equal(units.flat().some(delivery), false);
     assert.equal(units.flat().some(rawRead), false);
+    assert.deepEqual(units.map(sql => sql.filter(verdict).length), [1, 1]);
   });
 
   await t.test("forget still invalidates cards for both receipt addresses and erases their Raw turns", async () => {
