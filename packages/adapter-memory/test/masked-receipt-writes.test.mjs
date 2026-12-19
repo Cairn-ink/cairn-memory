@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createMemoryService } from "../../core/src/service/index.mjs";
 import { clock, features } from "../../core/test/helpers/masked-dependents.mjs";
-import { createMemoryAdapter } from "../src/index.mjs";
 
 const author = { kind: "mcp", client: null, sessionId: null };
 const token = "quartzfinchviolet";
@@ -164,7 +163,10 @@ export function receiptTests(options, make) {
 }
 
 // Other adapters import the same scenarios with their own storage fixtures.
+// Their CI jobs install only their own package, so the memory adapter is
+// loaded here and never by the shared part of this file.
 if (process.argv[1] === import.meta.filename) {
+  const { createMemoryAdapter } = await import("../src/index.mjs");
   receiptTests({}, () => {
     const scope = { owner: "copies", namespace: null };
     const storage = createMemoryAdapter({ now: clock.nowMs, capabilities: { ...features, rawArchive: true } });
