@@ -26,7 +26,7 @@ export async function sharedAuthorization({ stored, endpoint: existingEndpoint, 
     const checked = await credentialCheck(stored.endpoint,stored.token,{...authOptions,signal});
     // The credential endpoint validates scoped replies. Legacy endpoints may
     // omit scopes/expiry or return 404/501; that must not invalidate a saved login.
-    current = { ...stored, expiresAt: checked?.expires_at };
+    current = { ...stored, expiresAt: checked?.expires_at, installation: checked?.installation };
   }
   const conflict = () => new SetupError(newGrant ? 'authorization_delivered_endpoint_conflict' : 'authorization_endpoint_conflict', 2);
   return {
@@ -37,10 +37,11 @@ export async function sharedAuthorization({ stored, endpoint: existingEndpoint, 
       if (current) {
         if (current.endpoint !== endpoint) throw conflict();
         await options.save({ api_endpoint: endpoint, api_token: current.token });
+        if (current.installation && options.afterAck) await options.afterAck(current.token);
         if (!newGrant && !reported) options.write(options.t(current.expiresAt ? 'authorization_reused' : 'credential_kept',
           { date: current.expiresAt ? new Date(current.expiresAt).toLocaleDateString(options.t.locale) : '' }));
         reported = true;
-        return { expiresAt: current.expiresAt, reported: true };
+        return { expiresAt: current.expiresAt, reported: true, ...(current.installation && { installation: true }) };
       }
       const result = await browserAuthorize(endpoint, { ...options, save: async (values, timeout) => {
         const token = values.api_token;
@@ -48,7 +49,7 @@ export async function sharedAuthorization({ stored, endpoint: existingEndpoint, 
         current = { endpoint, token };
         newGrant = true;
       } });
-      if (!result.unsupported) current.expiresAt = result.expiresAt;
+      if (!result.unsupported) Object.assign(current, { expiresAt: result.expiresAt, installation: result.installation });
       return result;
     },
   };

@@ -128,7 +128,8 @@ export async function requestJSON(url, { body, token, signal, timeout = 15000, e
             finally { buffer.fill(0); }
           } catch { finish(new AuthError('protocol')); }
           for (const chunk of chunks) chunk.fill(0);
-          finish(null, { status, value, retryAfter: response.headers['retry-after'] });
+          finish(null, { status, value, retryAfter: response.headers['retry-after'],
+            ...(response.headers['x-cairn-installation'] === '1' && { installation: true }) });
         });
       });
       request.once('error', fail);

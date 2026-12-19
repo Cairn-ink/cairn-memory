@@ -1,4 +1,4 @@
-import { collectToken } from './auth.mjs';
+import { collectToken, browserAuthorize, recordInstallation } from './auth.mjs';
 import { DEFAULT_ENDPOINT } from './constants.mjs';
 import { selectEndpoint } from './options.mjs';
 import { constants, accessSync } from 'node:fs';
@@ -223,6 +223,8 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
     const hasHeader = typeof header === 'string' && /^Bearer [^\s\x00-\x1f\x7f]+$/u.test(header);
     const credential = hasHeader || (typeof envName === 'string' && Boolean(process.env[envName]));
     const usable = transport?.type === 'streamable_http' && validURL(transport.url);
+    if (!inspectOnly && action === 'setup' && usable && progress.wantsHandoff)
+      progress.endpoint = new URL(transport.url).origin;
     write(t('codex_user_status', { state: present ? t('configured') : t('absent') }));
     if (present) {
       write(t('codex_connection', { state: usable ? t('compatible_endpoint') : t('inspect_config') }));
@@ -328,24 +330,35 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
       await validate('cairn-synthetic-config-check');
       write(t('codex_endpoint_save', { url: endpoint + '/api/mcp' }));
       write(t('codex_plaintext'));
-      write(t('create_pat', { url: new URL('/settings/tokens', endpoint).href }));
-      if (!flags.includes('--no-browser')) await browse(write, new URL('/settings/tokens', endpoint).href);
-      const token = await collectToken({prompt,write,t});
-      await validate(token);
-      try { lock = await open(lockPath, 'wx', 0o600); }
-      catch (error) {
-        if (error.code === 'EEXIST') throw new SetupError('codex_lock',2,{path:lockPath});
-        throw error;
-      }
-      if (!unchanged(before, await snapshot(configPath))) throw fail('codex_concurrent');
-      stage = join(home, `.cairn-config-${process.pid}-${Date.now()}.tmp`);
-      await privateWrite(stage, candidate(token));
-      if (!unchanged(before, await snapshot(configPath))) throw fail('codex_changed');
-      await rename(stage, configPath); stage = null;
-      const saved = await get({ env: { CODEX_HOME: home } });
-      if (!saved.enabled || saved.transport.url !== endpoint + '/api/mcp' ||
-          saved.transport.http_headers?.Authorization !== 'Bearer ' + token) {
-        throw fail('codex_saved_unverified');
+      const commit = async token => {
+        await validate(token);
+        try { lock = await open(lockPath, 'wx', 0o600); }
+        catch (error) {
+          if (error.code === 'EEXIST') throw new SetupError('codex_lock',2,{path:lockPath});
+          throw error;
+        }
+        if (!unchanged(before, await snapshot(configPath))) throw fail('codex_concurrent');
+        stage = join(home, `.cairn-config-${process.pid}-${Date.now()}.tmp`);
+        await privateWrite(stage, candidate(token));
+        if (!unchanged(before, await snapshot(configPath))) throw fail('codex_changed');
+        await rename(stage, configPath); stage = null;
+        const saved = await get({ env: { CODEX_HOME: home } });
+        if (!saved.enabled || saved.transport.url !== endpoint + '/api/mcp' ||
+            saved.transport.http_headers?.Authorization !== 'Bearer ' + token) {
+          throw fail('codex_saved_unverified');
+        }
+      };
+      if (progress.wantsHandoff && !flags.includes('--manual-token')) {
+        progress.endpoint = endpoint;
+        const result = await browserAuthorize(endpoint, { ...authOptions, write, t, prompt, browse, signal,
+          save: async values => { try { await commit(values.api_token); } finally { values.api_token = undefined; } },
+          afterAck: token => recordInstallation(endpoint, token, 'codex', { ...authOptions, signal, progress, t, write }),
+          noBrowser: flags.includes('--no-browser'), noClipboard: flags.includes('--no-clipboard') });
+        if (result.unsupported) throw new SetupError('codex_browser_required', 1, { url: endpoint + '/api/mcp' });
+      } else {
+        write(t('create_pat', { url: new URL('/settings/tokens', endpoint).href }));
+        if (!flags.includes('--no-browser')) await browse(write, new URL('/settings/tokens', endpoint).href);
+        await commit(await collectToken({ prompt, write, t }));
       }
       write(t('codex_saved'));
     } finally {
