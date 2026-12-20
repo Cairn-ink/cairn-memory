@@ -12,6 +12,16 @@ const MAX_FINGERPRINT_ENTRIES = 4_096;
 const MAX_FINGERPRINT_UTF16 = 1_048_576;
 const MAX_SCAN_FINGERPRINT_UTF16 = 12 * MAX_FINGERPRINT_UTF16;
 
+// Keep the successful signatures only for the lifetime of this scan's filter.
+// Two filters with equal strings can belong to different signing keys.
+/** @type {WeakMap<ReadonlySet<string>, {signer: CryptoKey, macs: ReadonlyMap<string, string>}>} */
+const verifiedSignatures = new WeakMap();
+
+/** @param {ReadonlySet<string> | undefined} grams */
+export function verifiedForgetSignatures(grams) {
+  return grams && verifiedSignatures.get(grams);
+}
+
 /** @param {readonly StoredFact[]} facts @param {readonly FingerprintKey[]} keys
  * @param {ForgetFactTexts} texts */
 export async function verifyForgetGrams(facts, keys, texts) {
@@ -19,7 +29,9 @@ export async function verifyForgetGrams(facts, keys, texts) {
   if (first?.kind !== "text") return undefined;
   const key = keys.find(({ id }) => id === first.text.keyId);
   // An ID shared by different signers cannot prove coverage for every comparison.
-  if (!key || keys.some(candidate => candidate.id === key.id && candidate.signingKey !== key.signingKey)) return undefined;
+  if (!key) return undefined;
+  const signer = key.signingKey;
+  if (keys.some(candidate => candidate.id === key.id && candidate.signingKey !== signer)) return undefined;
 
   /** @type {Map<string, string>} */
   const macByGram = new Map();
@@ -39,7 +51,7 @@ export async function verifyForgetGrams(facts, keys, texts) {
         }
       }
       const unsigned = [...grams].filter(gram => !macByGram.has(gram));
-      const signed = await signShingleGrams(unsigned, key, coreFingerprintLabels);
+      const signed = await signShingleGrams(unsigned, { id: key.id, signingKey: signer }, coreFingerprintLabels);
       for (const [index, gram] of unsigned.entries()) macByGram.set(gram, signed[index]);
       const covered = new Set([...grams].map(gram => macByGram.get(gram)));
       if (!fact.text.shingles.every(shingle => covered.has(shingle))) return undefined;
@@ -47,7 +59,20 @@ export async function verifyForgetGrams(facts, keys, texts) {
   } catch {
     return undefined;
   }
-  return new Set(macByGram.keys());
+  const filter = new Set(macByGram.keys());
+  if (filter.size <= MAX_FINGERPRINT_ENTRIES) verifiedSignatures.set(filter, { signer, macs: macByGram });
+  return filter;
+}
+
+/** @param {Set<string>} selected @param {FingerprintKey} key @param {FingerprintLabels} labels
+ * @param {ReadonlySet<string>} [grams] */
+function selectedSignatures(selected, key, labels, grams) {
+  const verified = verifiedForgetSignatures(grams);
+  if (verified && verified.signer === key.signingKey) {
+    const values = [...selected].map(gram => verified.macs.get(gram));
+    if (values.every(value => value !== undefined)) return Promise.resolve(values);
+  }
+  return signShingleGrams(selected, key, labels);
 }
 
 /** @param {string} content @param {(grams?: ReadonlySet<string>) => number} gramDomain
@@ -106,7 +131,7 @@ function rowFingerprints(content, gramDomain, reserve, defaultGrams) {
       // Shingle MACs use the signing key directly. Only the legacy exact MAC uses a label prefix.
       return remember(forKey(key), `shingles:${gramDomain(grams)}:${normalized}`, () => {
         const selected = shingleGrams(normalized, grams);
-        return { result: signShingleGrams(selected, key, labels), resultUnits: 64 * selected.size };
+        return { result: selectedSignatures(selected, key, labels, grams), resultUnits: 64 * selected.size };
       });
     },
   };
@@ -115,7 +140,7 @@ function rowFingerprints(content, gramDomain, reserve, defaultGrams) {
 /** @param {string} normalized @param {FingerprintKey} key @param {FingerprintLabels} labels
  * @param {ReadonlySet<string>} grams */
 export function signFilteredShingles(normalized, key, labels, grams) {
-  return signShingleGrams(shingleGrams(normalized, grams), key, labels);
+  return selectedSignatures(shingleGrams(normalized, grams), key, labels, grams);
 }
 
 /** Give independently verified filters the same domain when they cover the same grams. */

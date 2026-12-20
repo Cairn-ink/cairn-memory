@@ -15,7 +15,7 @@ test("Postgres forget retries a denial shingle that is still pending when purge 
   const author = { kind: "mcp", client: null, sessionId: null };
   const content = "abcdefghijkl password: fixture-value zzzz";
   const key = await userFingerprintKey("fixture-signing-seed", scope.owner, HOSTED_FINGERPRINT_LABELS);
-  let denialPass = false;
+  let scan;
   let siblingKeyReads = 0;
   let siblingFailures = 0;
   const denialKey = { id: key.id, get signingKey() {
@@ -27,11 +27,11 @@ test("Postgres forget retries a denial shingle that is still pending when purge 
   } };
   const options = { lineageSecret: "fixture", nearDuplicate: false };
   const suppressions = createPostgresSuppressionStore({ ...options, fingerprintKeys: () => {
-    denialPass = true;
+    scan = "denial";
     return [denialKey];
   } });
   const { raw } = createPostgresRawPorts({ ...options, fingerprintKeys: () => {
-    denialPass = false;
+    scan = "purge";
     return [{ key, pipeline: "core" }];
   } });
   const api = createMemoryService({
@@ -63,6 +63,7 @@ test("Postgres forget retries a denial shingle that is still pending when purge 
 
   const pending = Promise.withResolvers();
   let denialSigns = 0;
+  let purgeSigns = 0;
   let purgeStarted = false;
   let pendingRejected = false;
   let retried = false;
@@ -70,13 +71,16 @@ test("Postgres forget retries a denial shingle that is still pending when purge 
   const sign = crypto.subtle.sign.bind(crypto.subtle);
   t.mock.method(crypto.subtle, "sign", (algorithm, signingKey, bytes) => {
     const value = Buffer.from(bytes).toString();
-    // The first sign verifies the gram filter. The next ends the original spelling's batch.
-    if (denialPass && value === "zzzz" && ++denialSigns === 2) {
+    // A verified filter reuses its fulfilled signatures. Fail verification on
+    // both scans to exercise pending signatures in the unfiltered fallback.
+    const attempt = scan && value === "zzzz" && (scan === "denial" ? ++denialSigns : ++purgeSigns);
+    if (attempt === 1) return Promise.reject(new Error("Fixture unavailable filter"));
+    if (scan === "denial" && attempt === 2) {
       // The next spelling finds its cache first, then fails to get its signer.
       siblingKeyReads = 2;
       return pending.promise;
     }
-    if (!denialPass && value === purgeExact && !purgeStarted) {
+    if (scan === "purge" && value === purgeExact && !purgeStarted) {
       purgeStarted = true;
       // Purge starts the exact MAC and shingle lookup in the same turn.
       queueMicrotask(() => {
