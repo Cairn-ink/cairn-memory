@@ -34,7 +34,7 @@ export function createPostgresMemoryCandidates(options = {}) {
         if (!tokenizeT1(text).length) return { rows: [], matched: false };
         const namespaces = selection.keys.map(key => key === null ? null : JSON.parse(key));
         return runOperation(tx, async (query, run) => {
-          const visibility = await readVisibility(query, selection.owner, hashSessionKey, run.visibilityFacts);
+          const visibility = await readVisibility(query, selection.owner, hashSessionKey, run.visibilityFacts, undefined, true);
           const columns = visibility.candidateColumns(namespaces, { textMarks });
           const result = [];
           const marked = visibility.sourceMasks(selection.owner)?.size;
@@ -90,7 +90,7 @@ export function createPostgresMemoryCandidates(options = {}) {
             await restoreSort();
             return query(text, values);
           } : query;
-          const visibility = await readVisibility(visibilityQuery, selection.owner, hashSessionKey, run.visibilityFacts);
+          const visibility = await readVisibility(visibilityQuery, selection.owner, hashSessionKey, run.visibilityFacts, undefined, true);
           const facts = visibility.selectedFacts(namespaces);
           const { rows: [counts] } = await query(`SELECT count(*)::text AS eligible,
             count(*) FILTER (WHERE $7::boolean AND embedding_model = $8)::text AS embedded

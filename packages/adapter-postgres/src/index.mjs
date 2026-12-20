@@ -1,3 +1,4 @@
+import { readVisibility as engineReadVisibility } from "./memory-visibility.mjs";
 export { createPostgresUnitOfWork, query } from "./uow.mjs";
 export { createPostgresFingerprintKeyProvider } from "./fingerprint-keys.mjs";
 export { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
@@ -7,7 +8,16 @@ export { certifyPostgresLegacyTopicTitles } from "./certify-legacy-topic-titles.
 export { lockOwnerForWrite } from "./uow.mjs";
 export { denyForgetFactSources, reconcilePostgresForgottenSources } from "./reconcile-forgotten-sources.mjs";
 export { canonicalDigests, factSlot } from "./facts.mjs";
-export { legacySuppressionToFact, legacySuppressionsToFacts, readVisibility } from "./memory-visibility.mjs";
+export { legacySuppressionToFact, legacySuppressionsToFacts } from "./memory-visibility.mjs";
+/**
+ * Public: always frozen facts. Row-check decoding stays inside the engine's own units of work.
+ * @param {Parameters<typeof engineReadVisibility>[0]} query @param {string} owner
+ * @param {Parameters<typeof engineReadVisibility>[2]} [hashSessionKey] @param {Parameters<typeof engineReadVisibility>[3]} [cache]
+ * @param {Parameters<typeof engineReadVisibility>[4]} [readFact]
+ */
+export function readVisibility(query, owner, hashSessionKey, cache, readFact) {
+  return engineReadVisibility(query, owner, hashSessionKey, cache, readFact, false);
+}
 export { selectMemory } from "./memory-rows.mjs";
 export { createPostgresSuppressionStore } from "./suppression-store.mjs";
 export { createPostgresTopicStore } from "./topics.mjs";

@@ -133,7 +133,7 @@ export function createPostgresContextReadStore(config) {
       const limit = Math.min(maxPool, depth * poolOverfetch);
       return readWithinDeadline(tx, options, monotonicMs, async (query, run, limitStatement) => {
         if (!tokenizeT1(text).length) return { rows: [], matched: 0 };
-        const readFact = visibilityFactReader(tx, run);
+        const readFact = visibilityFactReader(tx, run, true);
         const admitted = [];
         /** @type {{ id: string, score: number } | undefined} */
         let after;
@@ -177,7 +177,7 @@ export function createPostgresContextReadStore(config) {
         readSet.namespaces.includes(scope.namespace) ? { type, id, namespace: scope.namespace } : null);
       const references = copyRefs(requested.filter(ref => ref !== null));
       return runOperation(tx, async (query, run) => {
-        const readFact = visibilityFactReader(tx, run);
+        const readFact = visibilityFactReader(tx, run, true);
         const { rows: visible, visibility } = await visibleSelection(query, selection, references, intent === "history", hashSessionKey, undefined, readFact, textMarks, config);
         const memories = new Map(visible.map(({ memory }) => [memory.id, memory]));
         const receiptCounts = new Map();
