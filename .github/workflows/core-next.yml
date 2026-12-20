@@ -1,13 +1,13 @@
 name: core-next
 on:
   push:
-    branches: [core-next, "release/**"]
+    branches: [main, core-next, "release/**"]
   pull_request:
-    branches: [core-next, "release/**"]
+    branches: [main, core-next, "release/**"]
 permissions:
   contents: read
 # A new push to a pull request cancels that pull request's older run. Each push
-# run (core-next, release/**) gets its own group, so post-merge CI is never
+# run (main, core-next, release/**) gets its own group, so post-merge CI is never
 # cancelled or held behind another run.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('{0}-pr-{1}', github.workflow, github.event.pull_request.number || github.ref) || format('{0}-push-{1}', github.workflow, github.run_id) }}
@@ -188,8 +188,11 @@ jobs:
           npm test 2>&1 | tee "$RUNNER_TEMP/adapter.log"
           if grep -Eq '^(# |ℹ )skipped [1-9]' "$RUNNER_TEMP/adapter.log"; then echo "database tests skipped" >&2; exit 1; fi
   # main's core shards, core gate and mcp job, so changes meet them here before core-next is promoted.
+  # On main (push to main, or a pull request into main) ci.yml runs the same shards and its core job runs
+  # the same gate, so these three jobs are skipped there and run only for core-next and release branches.
   core-shard-22-16-0:
     name: core-shard-22-16-0 (${{ matrix.shard }})
+    if: (github.base_ref || github.ref_name) != 'main'
     strategy:
       fail-fast: false
       matrix:
@@ -201,6 +204,7 @@ jobs:
       shard: ${{ matrix.shard }}
   core-shard-24-22-1:
     name: core-shard-24-22-1 (${{ matrix.shard }})
+    if: (github.base_ref || github.ref_name) != 'main'
     strategy:
       fail-fast: false
       matrix:
@@ -213,7 +217,7 @@ jobs:
   core-shards:
     name: core-shards (${{ matrix.node-version }})
     needs: [core-shard-22-16-0, core-shard-24-22-1]
-    if: always()
+    if: always() && (github.base_ref || github.ref_name) != 'main'
     permissions: { contents: read, actions: read }
     runs-on: ubuntu-latest
     strategy:
