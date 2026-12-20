@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { coreDigest, factIncarnationBody } from "../../core/src/index.mjs";
+import { withSaveVisibility } from "../../core/src/privacy/withholds.mjs";
 import {
   createPostgresMemoryReads, createPostgresSuppressionStore, createPostgresUnitOfWork, query,
   readVisibility as publicReadVisibility,
@@ -9,7 +10,7 @@ import {
 import { readEntry } from "../src/memory-rows.mjs";
 import { factSlot } from "../src/facts.mjs";
 import {
-  decodeVisibilityFacts, prepareRowVisibilityFact, readVisibility, visibilityFactReader, visibilityFactsSql,
+  decodeVisibilityFacts, prepareRowVisibilityFact, readVisibility, ROW_CHECKS, visibilityFactReader, visibilityFactsSql,
 } from "../src/memory-visibility.mjs";
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 
@@ -26,7 +27,23 @@ const vector = (axis, seed) => Array.from({ length: 1536 }, (_, i) => i === axis
 
 async function setup(t) {
   const { pool, source } = await migrationDatabase(t);
-  const { run } = createPostgresUnitOfWork(source);
+  /** @type {any[]} Core fact rows as the driver returned them to visibility reads. */
+  const factRows = [];
+  const { run } = createPostgresUnitOfWork({
+    async connect() {
+      const connection = await source.connect();
+      return {
+        ...connection,
+        async query(/** @type {any} */ sql, /** @type {any} */ values) {
+          const result = await connection.query(sql, values);
+          if (typeof sql === "string" && sql.startsWith("WITH owner_state AS")) {
+            factRows.push(...(result.rows ?? []).filter((/** @type {any} */ row) => !row.legacy && row.body?.text?.embedding));
+          }
+          return result;
+        },
+      };
+    },
+  });
   await pool.query("INSERT INTO users (id) VALUES ($1)", [owner]);
   await pool.query("INSERT INTO core_owner_state (user_id, legacy_facts_ready) VALUES ($1, true)", [owner]);
   // Each memory has its own text, so only a vector can hide it.
@@ -47,7 +64,7 @@ async function setup(t) {
   await pool.query(`INSERT INTO suppressions (id, user_id, kind, origin, text_hash, embedding, created_at)
     VALUES ('legacy-text', $1, 'text', 'forget', $2, $3, now())`,
   [owner, (await coreDigest("a legacy sentence")).value, JSON.stringify(vector(1, 13))]);
-  return { pool, run };
+  return { pool, run, factRows };
 }
 
 /** @param {any} tx */
@@ -67,7 +84,7 @@ const textFacts = facts => facts.filter(({ fact }) => fact.kind === "text" && fa
 test("row checks compare vectors without writing to the unfrozen embeddings", migrationDbTest, async (t) => {
   const { run } = await setup(t);
   await run(owner, { readOnly: true }, async (tx) => {
-    const visibility = await readVisibility(bound(tx), owner, undefined, new Map(), undefined, true);
+    const visibility = await readVisibility(bound(tx), owner, undefined, new Map(), undefined, ROW_CHECKS);
     const facts = textFacts(visibility.selectedFacts([null]));
     assert.deepEqual(facts.map(({ factId }) => factId === "legacy-text" ? "legacy" : "core").sort(), ["core", "legacy"]);
     const before = facts.map(({ fact }) => [...fact.text.embedding]);
@@ -94,8 +111,8 @@ test("frozen readers never receive row-check facts from a shared cache", migrati
   const { run } = await setup(t);
   await run(owner, { readOnly: true }, async (tx) => {
     const cache = new Map();
-    const rows = textFacts((await readVisibility(bound(tx), owner, undefined, cache, undefined, true)).selectedFacts([null]));
-    const frozen = textFacts((await readVisibility(bound(tx), owner, undefined, cache, undefined, false)).selectedFacts([null]));
+    const rows = textFacts((await readVisibility(bound(tx), owner, undefined, cache, undefined, ROW_CHECKS)).selectedFacts([null]));
+    const frozen = textFacts((await readVisibility(bound(tx), owner, undefined, cache)).selectedFacts([null]));
     assert.equal(rows.length, 2);
     assert.equal(frozen.length, 2);
     for (const { fact } of rows) assert.equal(Object.isFrozen(fact.text.embedding), false);
@@ -105,11 +122,11 @@ test("frozen readers never receive row-check facts from a shared cache", migrati
     const { rows: found } = await query(tx, visibilityFactsSql({ rowEvidence: true }), [owner]);
     const unit = /** @type {any} */ ({ preparedVisibilityFacts: new Map() });
     for (const row of found.filter(row => row.kind === "text" || row.legacy)) {
-      const row1 = visibilityFactReader(tx, unit, true)(row, owner).stored;
-      const plain = visibilityFactReader(tx, unit, false)(row, owner).stored;
+      const row1 = visibilityFactReader(tx, unit, ROW_CHECKS)(row, owner).stored;
+      const plain = visibilityFactReader(tx, unit)(row, owner).stored;
       assert.notEqual(plain, row1);
       assert.ok(Object.isFrozen(plain.fact.text.embedding));
-      assert.equal(visibilityFactReader(tx, unit, true)(row, owner).stored, row1);
+      assert.equal(visibilityFactReader(tx, unit, ROW_CHECKS)(row, owner).stored, row1);
     }
   });
 });
@@ -123,6 +140,11 @@ test("ports hide by vector in row checks, and the public reader still freezes", 
     assert.deepEqual(await fence.assertVisible(tx, selection, refs), [ref("far")]);
     const visibility = await publicReadVisibility(bound(tx), owner);
     for (const { fact } of textFacts(visibility.selectedFacts([null]))) assert.ok(Object.isFrozen(fact.text.embedding));
+    // The public export cannot opt in: only the engine's own token selects row-check decoding.
+    for (const mode of [true, "rows", { rowChecks: true }]) {
+      const opted = await publicReadVisibility(bound(tx), owner, undefined, new Map(), undefined, /** @type {any} */ (mode));
+      for (const { fact } of textFacts(opted.selectedFacts([null]))) assert.ok(Object.isFrozen(fact.text.embedding), String(mode));
+    }
     assert.deepEqual(await checkAll(tx, visibility), { far: false, "near-core": true, "near-legacy": true });
   });
 });
@@ -136,12 +158,53 @@ test("a stored embedding the strict check rejects still fails row checks closed"
         WHERE user_id = $1 AND kind = 'text'`, [owner, path, value]);
       assert.equal(rowCount, 1);
       const { hydrate } = createPostgresMemoryReads();
-      for (const rows of [true, false]) {
-        await assert.rejects(run(owner, { readOnly: true }, tx => readVisibility(bound(tx), owner, undefined, new Map(), undefined, rows)),
-          { code: "invalid_input" }, `${label} rows=${rows}`);
+      for (const mode of [ROW_CHECKS, undefined]) {
+        await assert.rejects(run(owner, { readOnly: true }, tx => readVisibility(bound(tx), owner, undefined, new Map(), undefined, mode)),
+          { code: "invalid_input" }, `${label} ${mode ? "row checks" : "frozen"}`);
       }
       await assert.rejects(run(owner, { readOnly: true }, tx => hydrate.hydrate(tx, selection, [ref("near-core")], "read")));
     });
+  }
+});
+
+test("row checks still validate every other field strictly", migrationDbTest, async (t) => {
+  // Row-check facts are registered as trusted in a save context, so decoding is their only validation.
+  for (const [label, sql] of [
+    ["core digests", `UPDATE core_suppression_facts SET body = jsonb_set(body, '{text,digests}', '"not-an-array"'::jsonb)
+      WHERE user_id = $1 AND kind = 'text'`],
+    ["legacy key id", `UPDATE suppressions SET key_id = repeat('k', 65) WHERE user_id = $1 AND id = 'legacy-text'`],
+  ]) {
+    await t.test(label, async (t) => {
+      const { pool, run } = await setup(t);
+      assert.equal((await pool.query(sql, [owner])).rowCount, 1);
+      for (const mode of [ROW_CHECKS, undefined]) {
+        await assert.rejects(run(owner, { readOnly: true }, tx => readVisibility(bound(tx), owner, undefined, new Map(), undefined, mode)),
+          { code: "invalid_input" }, `${label} ${mode ? "row checks" : "frozen"}`);
+      }
+      const { hydrate } = createPostgresMemoryReads();
+      await assert.rejects(run(owner, { readOnly: true }, tx => hydrate.hydrate(tx, selection, [ref("far")], "read")));
+    });
+  }
+});
+
+test("a save-context write check through row checks leaves the decoded embeddings unchanged", migrationDbTest, async (t) => {
+  const { run, factRows } = await setup(t);
+  const { fence } = createPostgresMemoryReads();
+  const scope = { owner, namespace: null };
+  const allowed = await run(owner, {}, withSaveVisibility(null, async (tx) => {
+    const result = {};
+    for (const id of ["far", "near-core", "near-legacy"]) result[id] = await fence.allowsMemoryWrite(tx, scope, id);
+    return result;
+  }));
+  assert.deepEqual(allowed, { far: true, "near-core": false, "near-legacy": false });
+  assert.ok(factRows.length > 0, "the core fact's driver row was captured");
+  // The row-check decoder keeps the driver's own array, so these are the arrays the checks compared against.
+  for (const row of factRows) {
+    const live = row.body.text.embedding;
+    assert.equal(Object.isFrozen(live), false);
+    const expected = vector(0, 11);
+    assert.equal(live.length, expected.length);
+    for (let i = 0; i < live.length; i++) assert.ok(Object.is(live[i], expected[i]), `element ${i}`);
   }
 });
 

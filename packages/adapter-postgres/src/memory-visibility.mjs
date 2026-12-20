@@ -354,6 +354,12 @@ function prepareVisibilityFact(row, owner) {
 /** Readers whose facts may carry an unfrozen embedding: row checks only. */
 const rowReaders = new WeakSet();
 
+/**
+ * Opt-in for row-check decoding (see decodeVisibilityFact). Only engine modules import it; the package
+ * index does not export it, so no caller of the public readVisibility can ask for unfrozen facts.
+ */
+export const ROW_CHECKS = Object.freeze({ rowChecks: true });
+
 /** @param {VisibilityFactReader} reader */
 function rowReader(reader) {
   rowReaders.add(reader);
@@ -389,9 +395,10 @@ function sameFactProjection(row, previous) {
     sameJson(row.body, previous.body);
 }
 
-/** @param {Tx} tx @param {Run} run @param {boolean} [rows] Row checks only (see decodeVisibilityFact).
+/** @param {Tx} tx @param {Run} run @param {typeof ROW_CHECKS} [mode] Row checks only (see decodeVisibilityFact).
  * @returns {VisibilityFactReader} */
-export function visibilityFactReader(tx, run, rows = false) {
+export function visibilityFactReader(tx, run, mode) {
+  const rows = mode === ROW_CHECKS;
   const context = saveVisibilityContext(tx);
   /** @type {VisibilityFactReader} */
   const reader = (row, owner) => {
@@ -506,21 +513,21 @@ export function rowVisibilityPolicy(hashSessionKey) {
 
 /** @param {Query} query @param {string} owner @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey]
  * @param {VisibilityFactsCache} [cache] @param {VisibilityFactReader} [readFact]
- * @param {boolean} [rows] Without readFact: decode for row checks only (see decodeVisibilityFact). The package
- * exports this function as is; its callers get frozen facts unless they pass rows, and only engine code makes
- * row readers. */
-export async function readVisibility(query, owner, hashSessionKey, cache, readFact, rows = false) {
+ * @param {typeof ROW_CHECKS} [mode] Without readFact: decode for row checks only (see decodeVisibilityFact).
+ * The package exports this function as is but not ROW_CHECKS or any row reader, so its public callers
+ * always get frozen facts. */
+export async function readVisibility(query, owner, hashSessionKey, cache, readFact, mode) {
   // The reader decides whether facts may carry an unfrozen embedding; the cache keeps the two apart.
-  const rowMode = readFact === undefined ? rows : rowReaders.has(readFact);
+  const rowMode = readFact === undefined ? mode === ROW_CHECKS : rowReaders.has(readFact);
   let entry = cache?.get(owner);
   if (cache && entry === undefined) cache.set(owner, entry = {});
-  const mode = rowMode ? "rows" : "frozen";
-  let facts = entry?.[mode];
+  const slot = rowMode ? "rows" : "frozen";
+  let facts = entry?.[slot];
   if (facts === undefined) {
     const reader = readFact ?? (rowMode ? prepareRowVisibilityFact : prepareVisibilityFact);
     facts = query(visibilityFactsSql({ rowEvidence: true }), [owner])
       .then(({ rows: found }) => prepareVisibilityFacts(found, owner, reader));
-    if (entry) entry[mode] = facts;
+    if (entry) entry[slot] = facts;
   }
   return visibilityForFacts(await facts, ids => readReceipts(query, owner, ids), hashSessionKey, async ids => {
     if (!ids.length) return new Set();
