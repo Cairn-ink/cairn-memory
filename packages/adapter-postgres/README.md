@@ -404,6 +404,13 @@ and keyed containment can prove a match. Inconclusive evidence preserves the
 stored row. A scrub keeps the hosted ledger's object or encoded-string
 representation and retains the message positions and their IDs.
 
+A live forget still scans the owner's Raw messages and capture events. It
+records source denials before fencing and reads current rows again for
+erasure. When the original text accounts for the stored SHA digests, the
+scan compares normalized sentence runs directly. Unknown spellings keep
+the exhaustive check. Each scan can reuse up to 4,096 verified shingle
+signatures under the same signing key. This evidence stays in memory.
+
 Ledger updates share a statement across events. A batch ends at 2,000
 source addresses or 1,048,576 UTF-16 units of replacement JSON. A single
 larger event runs alone. All batches stay in the owner's write transaction.

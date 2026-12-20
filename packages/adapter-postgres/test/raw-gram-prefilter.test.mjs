@@ -9,7 +9,8 @@ import { redactHostedCurrent, redactV1 } from "../../core/src/privacy/redact.mjs
 import { normalizeForHash, prepareCoreText } from "../../core/src/privacy/text.mjs";
 import { HOSTED_FINGERPRINT_LABELS as labels } from "../src/fingerprint-labels.mjs";
 import { forgottenSourceFilter, prepareRawTextMatcher } from "../src/raw-purge.mjs";
-import { createRawScanFingerprints, verifyForgetGrams } from "../src/raw-text-fingerprints.mjs";
+import { createRawScanFingerprints, verifiedForgetSignatures, verifyForgetGrams } from "../src/raw-text-fingerprints.mjs";
+import { keyedForgetPassages } from "../../core/src/privacy/legacy-passages.mjs";
 
 const scope = { owner: "owner", namespace: null };
 const client = "fixture";
@@ -195,7 +196,31 @@ test("key guards stop verification before signing a fact under another key or a 
   assert.equal(counts.calls - start, 0);
 });
 
-test("the verified scan signs each needed gram once per row spelling across both consumers", async t => {
+test("verified signatures stay with their signer and cover every boundary probe", async t => {
+  const key = await keyFor();
+  const other = { ...await keyFor(), id: key.id };
+  const text = "First line. Rain fell。";
+  const stored = await storedFact(key, "current", text, undefined, [await coreDigest(text, key)]);
+  const grams = await verifyForgetGrams([stored], [key], new Map([[stored.factId, text]]));
+  const proof = verifiedForgetSignatures(grams);
+  const expected = await passageShingles(text, other, labels);
+  const counts = countSigns(t);
+  const row = createRawScanFingerprints(grams)(text);
+  assert.deepEqual(await row.shingles(normalizeForHash(text), key, labels), stored.fact.text.shingles);
+  assert.equal(counts.calls, 0);
+  assert.deepEqual(await row.shingles(normalizeForHash(text), other, labels), expected);
+  assert.equal(counts.calls, expected.length);
+  for (const evidence of [proof, { ...proof, signer: other.signingKey }, { ...proof, macs: new Map() }]) {
+    const match = keyedForgetPassages(scope, [stored.fact], labels.legacyExactPrefix);
+    counts.calls = 0;
+    assert.equal(await match("Before. First line. Rain fell。After.", [key], false, evidence), true);
+    const before = counts.calls;
+    assert.equal(await match("An unrelated sentence.", [key], false, evidence), false);
+    assert.equal(counts.calls === before, evidence === proof);
+  }
+});
+
+test("the verified scan signs shared grams once across all rows and spellings", async t => {
   const rowCount = 8;
   const bytesPerRow = 1024;
   const texts = ["mossy arch displays the bronze map", "mossy arch beside a stone staircase"];
@@ -236,8 +261,8 @@ test("the verified scan signs each needed gram once per row spelling across both
   assert.equal(baselineCalls, oldGrams + rowCount * 7);
   assert.ok(baselineCalls >= 0.8 * estimate && baselineCalls <= estimate);
   assert.ok(matchingGrams > 0);
-  const limit = rowCount * spellingCount + grams.size + matchingGrams;
-  assert.ok(counts.calls <= limit);
+  const limit = rowCount * spellingCount + grams.size;
+  assert.equal(counts.calls, limit);
   t.diagnostic(`HMAC signs across ${rowCount} rows of ${bytesPerRow} bytes: ${baselineCalls} unfiltered, ` +
     `${counts.calls} filtered, ${grams.size} verification, ${matchingGrams} matching grams, ${limit} bound`);
 });

@@ -235,11 +235,18 @@ export function refusedImportSourceFilter(scope, facts, fingerprintKeys) {
   };
 }
 
+/** @param {readonly StoredFact[]} facts @param {ForgetFactTexts} [texts] */
+function currentForgetText(facts, texts) {
+  const id = facts.length === 1 && facts[0].factId;
+  return id ? texts?.get(id) : undefined;
+}
+
 /** @param {Query} query @param {Scope} scope @param {readonly StoredFact[]} facts @param {ReadKeys} keys
  * @param {RecordDenials} [record] @param {ForgetFactTexts} [forgetTexts] @param {RawScanFingerprints} [scanFingerprints] */
 export async function denyWithheldRawText(query, scope, facts, keys, record, forgetTexts, scanFingerprints) {
   const denies = forgottenSourceFilter(scope, facts, {
-    ...keys, scanFingerprints, verifyGrams: forgetTexts && (signers => verifyForgetGrams(facts, signers, forgetTexts)),
+    ...keys, scanFingerprints, forgetText: currentForgetText(facts, forgetTexts),
+    verifyGrams: forgetTexts && (signers => verifyForgetGrams(facts, signers, forgetTexts)),
   });
   if (!denies) return 0;
   const raw = await scanRawText(query, scope, { denies, record });
@@ -265,6 +272,7 @@ export async function purgeRawText(query, scope, facts, options, deletedSources,
   /** @type {LedgerMatch | undefined} */
   const matchesForget = matchForget && (({ content, legacy_fingerprint }) => matchForget(content, legacy_fingerprint));
   const denies = forgottenSourceFilter(scope, facts, { fingerprintKeys: signers, scanFingerprints,
+    forgetText: currentForgetText(facts, options.forgetTexts),
     verifyGrams: grams && (() => Promise.resolve(grams)) });
   // Preserve an archived visible verdict if physical erasure removes the row before the ledger scan.
   /** @type {Set<string>} */
