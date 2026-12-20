@@ -7,6 +7,11 @@ import { observeHostedPause, withHostedPauseGate } from '../hosted-pause.mjs';
 import { hostedTargetId } from '../transport-hosted.mjs';
 
 for (const alias of [false, true]) test(`host-created readable root preserves pause authority (alias=${alias})`, async t => {
+  // This test checks authority, not budgets (hosted-pause-deadline covers
+  // those). Hold the clock still so first-use setup on a busy runner cannot
+  // spend the default 250 ms gate window.
+  const at = performance.now();
+  t.mock.method(performance, 'now', () => at);
   const ws = createTestWorkspace(t), directory = join(ws.path, 'host-data');
   await mkdir(directory, { mode: 0o755 });
   const root = alias ? join(ws.path, 'profile') : directory;

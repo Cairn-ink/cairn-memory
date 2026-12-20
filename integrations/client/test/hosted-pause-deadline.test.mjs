@@ -56,13 +56,17 @@ test('holder checks may consume 350 ms when the caller still has admission budge
 
 test('exhausted caller deadline still forbids a start', async t => {
   const config = await fixture(t), at = performance.now();
+  // Virtual clock: only the holder moves time, so slow lock setup on a busy
+  // runner cannot spend the 100 ms budget before the holder runs.
+  let now = at;
+  t.mock.method(performance, 'now', () => now);
   let starts = 0;
   await assert.rejects(withHostedPauseGate(config, 0, async guard => {
-    await delay(180);
+    now += 180;
     return startIfActive(config.root, 'initial', () => { starts++; }, { guard });
   }, { deadlineMs: at + 100 }), /pause_unavailable/);
   assert.equal(starts, 0);
-  t.diagnostic(JSON.stringify({ stage: 'expired-holder', elapsed: performance.now() - at, starts }));
+  t.diagnostic(JSON.stringify({ stage: 'expired-holder', elapsed: now - at, starts }));
 });
 
 test('an already expired acquisition starts no work even on an idle gate', async t => {
