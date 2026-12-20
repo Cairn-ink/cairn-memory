@@ -131,9 +131,9 @@ export function openSqliteUnitOfWork(filename) {
   return { uow, port, close };
 }
 
-/** @param {string} filename */
-export function openAdapterUnitOfWork(filename) {
-  return openUnitOfWork(filename, false);
+/** @param {string} filename @param {(db: PortConnection) => void} [beforeCommit] */
+export function openAdapterUnitOfWork(filename, beforeCommit) {
+  return openUnitOfWork(filename, false, beforeCommit);
 }
 
 /** @param {string} filename */
@@ -149,8 +149,8 @@ export function scheduleVectorWarmup(work) {
   });
 }
 
-/** @param {string} filename @param {boolean} migration */
-function openUnitOfWork(filename, migration) {
+/** @param {string} filename @param {boolean} migration @param {(db: PortConnection) => void} [beforeCommit] */
+function openUnitOfWork(filename, migration, beforeCommit) {
   if (typeof filename !== "string" || !filename || filename === ":memory:") throw new CoreError("invalid_input");
   if (runContext.getStore()) throw new CoreError("internal_error");
 
@@ -330,6 +330,11 @@ function openUnitOfWork(filename, migration) {
    * @param {DatabaseSync} db @param {bigint | null} before
    */
   function commit(db, before) {
+    if (db === writer && beforeCommit) {
+      const scope = sqlitePortScope(db, operation => operation());
+      try { beforeCommit(scope.connection); }
+      finally { scope.revoke(); }
+    }
     const after = before === null ? null : vectorCacheEpoch(db);
     let publish;
     if (after !== null && after !== before && prepareVectorChange) {

@@ -1,3 +1,4 @@
+import { recordRemoval } from "./alias-removal.mjs";
 import { decodeJson, scrubAttestedReceipts } from "./memory-rows.mjs";
 import { forgetTextFacts, rawFactPolicy } from "./raw-facts.mjs";
 import { decodeRawRow, rawRows, rawSessionKey, rawSessionWhere } from "./raw-rows.mjs";
@@ -165,6 +166,7 @@ export function receiptSourceDenier(db, scope, forget = false) {
   return (/** @type {Session} */ session, /** @type {string} */ messageId) => {
     const source = { ...session, messageId };
     const fingerprint = forget ? forgottenReceiptAddressDenial(source) : receiptAddressDenial(source);
+    recordRemoval(db, scope, source, fingerprint);
     const inserted = Number(insert.run(...keys, fingerprint).changes) > 0;
     if (forget && source.client !== "mcp" && source.sessionId.startsWith("mcp-save:")) {
       // Only physical Raw can use this digest to match an arbitrary logical client.

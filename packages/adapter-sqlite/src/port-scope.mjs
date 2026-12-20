@@ -60,7 +60,8 @@ const receiptSQL = {
         AND json_extract(body, '$.text.maskedSpans') > 0) AS owner_marked
     FROM (SELECT 1) LEFT JOIN scoped ON true
     ORDER BY length(epoch), epoch`,
-  denials: "SELECT fingerprint FROM cairn_legacy_denials WHERE owner_id = ? AND namespace_key = ?",
+  denials: `SELECT fingerprint FROM cairn_legacy_denials WHERE owner_id = ? AND namespace_key = ?
+    UNION ALL SELECT 'alias-fence-v1:' || session_hash FROM cairn_raw_fences WHERE owner_id = ? AND namespace_key = ?`,
   select: `SELECT COALESCE(MAX(ordinal), 0) AS last FROM cairn_receipts
     WHERE owner_id = ? AND namespace_key = ? AND memory_id = ?`,
   insert: `INSERT INTO cairn_receipts (owner_id, namespace_key, memory_id, ordinal, source_key, body)

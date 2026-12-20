@@ -1,3 +1,4 @@
+import { recordRemoval } from "./alias-removal.mjs";
 import { CoreError, forgetPassageMatcher } from "@cairn-ink/core";
 import { assertCaptureRaw, captureKey, copyBatch, copyMessages, leasedOutbox, restoreDenials } from "./capture.mjs";
 import { cardSourceConflictKey } from "./document-card-visibility.mjs";
@@ -366,6 +367,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
   /** @param {Connection} db @param {import("@cairn-ink/core/ports").Scope} scope
    * @param {import("./raw-rows.mjs").Session} session */
   function addFence(db, scope, session) {
+    recordRemoval(db, scope, session);
     const hashes = migratedRaw?.fenceHashes(scope, session) ?? [hashSession(scope, session.client, session.sessionId)];
     const insert = db.prepare(`INSERT INTO cairn_raw_fences (owner_id, namespace_key, session_hash)
       VALUES (?, ?, ?) ON CONFLICT DO NOTHING`);

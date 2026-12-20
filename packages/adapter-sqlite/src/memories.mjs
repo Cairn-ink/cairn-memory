@@ -1,3 +1,4 @@
+import { replacementKeys } from "./alias-removal.mjs";
 import { compareSortKey, compareUtf8, CoreError } from "@cairn-ink/core";
 import { eraseContextDocuments } from "./context-lexical.mjs";
 import { attachReceipts, clearReceipts, decodeEntry, insertMemory, LIVE_SCOPE, MEMORY_COLUMNS, readEntry, receiptSourceAddresses, suppressReceiptSources } from "./memory-rows.mjs";
@@ -280,6 +281,7 @@ export function createMemoryStore(port, hashSession, index, receiptReadSafety, s
             JSON.stringify({ ...body, textVersions, withdrawnRawSpans }), ...scopeKey(scope), id);
         clearProceduralTag(db, scope, id);
         if (evidence !== null) {
+          replacementKeys(db, scope, id, receiptSourceAddresses(db, scope, id));
           recordReceiptWithdrawals?.(db, scope, id);
           clearReceipts(db, scope, id);
           attachReceipts(db, scope, id, evidence, nowMs);

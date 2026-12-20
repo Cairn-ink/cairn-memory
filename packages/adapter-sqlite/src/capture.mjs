@@ -223,11 +223,11 @@ function insertClaim(db, key, status, expires, positions, proofs) {
 /** @param {Connection} db @param {CaptureKey} key @param {SessionHasher} hashSession */
 function sourcePolicy(db, key, hashSession) {
   const { scope, client } = key;
-  const facts = readFacts(db, scope);
+  const { facts, aliasRemoved } = scopedSuppression(db, scope, hashSession);
   const policy = rawFactPolicy(scope, key, facts, hashSession);
   return {
     blockedSession: blocksRawSession(scope, client, policy.sessionKeyHash, facts),
-    blocks: (/** @type {SourcePosition} */ position) => policy.refusesSource(position, true),
+    blocks: (/** @type {SourcePosition} */ position) => aliasRemoved({ ...key, messageId: position.id }) || policy.refusesSource(position, true),
   };
 }
 

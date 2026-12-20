@@ -4,7 +4,8 @@ import { CoreError } from "@cairn-ink/core";
 import { toSqliteError } from "../errors.mjs";
 import { assertMigrationComplete, assertServingFilename } from "../migrate/guard.mjs";
 import { readMigratedControls } from "../migrate/capture-controls.mjs";
-import { repairMigratedReceiptDenials } from "../suppressions.mjs";
+import { recoverAliases } from "../alias-removal.mjs";
+import { olderStoreClients, sessionHasher, repairMigratedReceiptDenials } from "../suppressions.mjs";
 import { openAdapterUnitOfWork } from "../uow.mjs";
 import { CONTEXT_READ_TABLES, installContextReadSchema } from "./context-read.mjs";
 import { DOCUMENT_CARD_TABLES, DOCUMENT_CARD_VECTOR_TABLE } from "./document-cards.mjs";
@@ -118,7 +119,11 @@ export async function openStorage(filename) {
   } catch (error) {
     throw toSqliteError(error);
   }
-  const connection = openAdapterUnitOfWork(filename);
+  /** @type {ReturnType<typeof sessionHasher> | undefined} */
+  let repair;
+  const connection = openAdapterUnitOfWork(filename, db => {
+    if (repair && !recoverAliases(db, repair, olderStoreClients)) repair = undefined;
+  });
   const owner = "schema";
   try {
     const identity = await connection.uow.run(owner, {}, (tx) =>
@@ -128,6 +133,7 @@ export async function openStorage(filename) {
         if (existing) {
           const { version, migrated, ...identity } = existing;
           if (migrated) repairMigratedReceiptDenials(db);
+          repair = sessionHasher(identity.sessionHashKey, identity.legacyRawHashing);
           return { ...identity, supportsCardVectors: version !== vectorlessVersion,
             supportsTopicTitleProvenance: version === SQLITE_PHYSICAL_VERSION };
         }

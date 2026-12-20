@@ -1,3 +1,4 @@
+import { aliasPolicy } from "./alias-removal.mjs";
 import { receiptPolicyRows } from "./port-scope.mjs";
 import { createHmac } from "node:crypto";
 import { compareUtf8, CoreError, factBlocksIncoming, factBody, factHidesRow, hasLegacyPassageDigest, missingMaskComparisonEvidence, validateSuppressionFact } from "@cairn-ink/core";
@@ -248,7 +249,7 @@ export function memoryCorrectionEvidence(facts, entry, { id, revision }) {
 
 /** @param {Connection} db @param {Scope} scope */
 export function readLegacyDenials(db, scope) {
-  return new Set(receiptPolicyRows(db, "denials", ...scopeKey(scope)).map(row => String(row.fingerprint)));
+  return new Set(receiptPolicyRows(db, "denials", ...scopeKey(scope), ...scopeKey(scope)).map(row => String(row.fingerprint)));
 }
 
 /** @param {import("node:sqlite").SQLOutputValue} body
@@ -369,7 +370,7 @@ const clientQueries = [
 ];
 
 /** @param {Connection} db @param {string} owner */
-function olderStoreClients(db, owner) {
+export function olderStoreClients(db, owner) {
   const clients = new Set(localClients);
   /** @param {string} sql */
   function collect(sql) {
@@ -391,9 +392,9 @@ function olderStoreClients(db, owner) {
 }
 
 /** @param {Connection} db @param {Scope} scope @param {SessionHasher} hashSession
- * @param {ReadonlySet<string>} [forgetFactIds]
+ * @param {ReadonlySet<string>} [forgetFactIds] @param {boolean} [physical]
  */
-export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
+export function scopedSuppression(db, scope, hashSession, forgetFactIds, physical = false) {
   const all = readFacts(db, scope);
   const facts = !forgetFactIds ? all : all.filter(({ fact, factId }) =>
     fact.origin === "forget" && forgetFactIds.has(factId));
@@ -405,6 +406,7 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
     fact.origin === "forget" && (fact.kind === "identity" || (fact.kind === "text" && fact.sourceMemory))
       ? [fact.actionId] : []) : []);
   const legacy = forgetFactIds ? new Set() : readLegacyDenials(db, scope);
+  const aliasRemoved = physical ? () => false : aliasPolicy(scope, legacy, hashSession);
   const hasLegacyReceipts = [...legacy].some(key => key.startsWith("rs1:"));
   const hasForgottenMemories = [...legacy].some(key => key.startsWith("forgotten-memory:"));
   const hasForgottenSources = [...legacy].some(key => key.startsWith(FORGOTTEN_RECEIPT_PREFIX));
@@ -474,18 +476,12 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
 
   /** @param {Parameters<typeof forgottenReceiptAddressDenial>[0]} receipt */
   function withholdsForgottenSource(receipt) {
-    if (withholdsForgottenTextSource(receipt)) return true;
+    if (aliasRemoved(receipt) || withholdsForgottenTextSource(receipt)) return true;
     if (!hasForgottenMemories) return false;
     if (legacy.has(forgottenSharerReceiptDenial(receipt))) return true;
     const alias = forgottenMemoryAliasDenial(receipt);
-    if (!alias) return false;
-    if (legacy.has(alias)) return true;
-    if (receipt.client !== "mcp") return false;
-    archivedClients ??= olderStoreClients(db, scope.owner);
-    return archivedClients.some(client => legacy.has(forgottenSharerReceiptDenial({ ...receipt, client })));
+    return alias !== undefined && legacy.has(alias);
   }
-  /** @type {string[] | undefined} */
-  let archivedClients;
 
   // Withdrawing a sharer's receipt does not withdraw the independent memory.
   /** @param {Parameters<typeof forgottenReceiptAddressDenial>[0]} receipt */
@@ -533,6 +529,7 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
     facts,
     legacy,
     hasReceiptDenial,
+    aliasRemoved,
     withholdsForgottenSource,
     // Ordinary archives can survive a migrated sharer's receipt withdrawal.
     /** @param {Parameters<typeof forgottenReceiptAddressDenial>[0]} source */

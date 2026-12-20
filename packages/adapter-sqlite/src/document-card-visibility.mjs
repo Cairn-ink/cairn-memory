@@ -80,8 +80,8 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
   }
 
   /** @param {Connection} db @param {Scope} scope @param {boolean} originalOnly @param {RegroupMaskCache} [cache] */
-  function sources(db, scope, originalOnly, cache) {
-    const policy = scopedSuppression(db, scope, hashSession);
+  function sources(db, scope, originalOnly, cache, physical = false) {
+    const policy = scopedSuppression(db, scope, hashSession, undefined, physical);
     const regroupText = cache?.receiptText;
     const visibleMemory = memoryVisibility(db, scope, policy, { regroupText });
     const visibleCitation = memoryVisibility(db, scope, policy, { allowCorrectedReceipts: true, regroupText });
@@ -258,7 +258,7 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
     },
     /** @param {Connection} db @param {Scope} scope @template {boolean} [O=false] @param {O} originalOnly */
     vectorSourceReader(db, scope, originalOnly = /** @type {O} */ (false)) {
-      const { withheld, memoryState } = sources(db, scope, originalOnly);
+      const { withheld, memoryState } = sources(db, scope, originalOnly, undefined, originalOnly);
       /** @param {Pick<CardWrite, "sourceMessage" | "sentences" | "sourceMemories">} card @param {MaskCheck[]} checks */
       const sourceWithheld = (card, checks) =>
         (card.sourceMessage !== null && withheld(card.sourceMessage, checks) === true) ||

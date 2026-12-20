@@ -2,6 +2,7 @@
 // scoped to the deferred source graph.
 export const adapterImports = {
   "adapter.mjs": { core: "assertAdapterCapabilities capabilities CoreError" },
+  "alias-removal.mjs": { routing: "explicitSaveAlias" },
   "capture-finish.mjs": { core: "CoreError decideWrite planDuplicateMerge" },
   "capture.mjs": { core: "CoreError isErrorCode" },
   "context-lexical.mjs": { crypto: "createHmac randomUUID", core: "compareCanonical CoreError scoreBM25 termFrequencies tokenizeT1",
