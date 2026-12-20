@@ -277,4 +277,37 @@ for (const mode of ['excerpt', 'whole']) {
     }
     for (const args of pages) await assert.rejects(fetch(args), { code: 'evidence_unavailable' });
   });
+
+  test('C-b2 ' + mode + ' core suppresses the forgotten authored body', async t => {
+    const { storage, id, read, find, fetch, saveAndForget, visibleCard } = await authoredCard(t, mode);
+    const before = await read();
+    const { pages } = await visibleCard(before);
+    const card = await storage.uow.run(owner, { readOnly: true }, tx => storage.documentCards.get(tx, scope, id));
+    assert.equal(card?.id, id);
+    const writer = await openStorage(join(createTestWorkspace(t).path, 'writer.sqlite'));
+    t.after(writer.close);
+    const write = t.mock.method(writer.storage.suppressions, 'writeFact');
+    await saveAndForget(authoredBody, writer.service);
+    const fact = write.mock.calls.map(call => call.arguments[1])
+      .find(row => row.origin === 'forget' && row.kind === 'text');
+    assert.ok(fact);
+    await seedFact(storage, fact);
+
+    // Bypass SQLite's get filter for this card alone to isolate core's
+    // authoredTextVisibility verdict with live visibilityInputs and forget fact.
+    const original = storage.documentCards.get;
+    t.mock.method(storage.documentCards, 'get', async function (...args) {
+      const [, callerScope, cardId] = args;
+      if (cardId === id && callerScope.owner === owner && callerScope.namespace === scope.namespace) return card;
+      return original.apply(this, args);
+    });
+    const after = await read();
+    for (const [label, result] of [['pack', after], ['find', await find()]]) {
+      const wire = JSON.stringify(result);
+      assert.ok(!wire.includes(id), 'forgotten card id reached ' + label);
+      for (const marker of [observation, ...authoredSentences]) assert.ok(!wire.includes(marker));
+    }
+    assert.deepEqual(after.assembly.items, before.assembly.items.slice(0, 1));
+    for (const args of pages) await assert.rejects(fetch(args), { code: 'evidence_unavailable' });
+  });
 }
