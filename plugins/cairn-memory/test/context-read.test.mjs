@@ -78,15 +78,16 @@ const specCompactReply = {
 };
 
 // Install in the real hook child before the hook imports its modules.
-function installRecallProbes({ directoryProbe, failScrypt, firstPauseUntil, firstPauseAt, cacheLookupDone,
+function installRecallProbes({ directoryProbe, failScrypt, firstPauseUntil, clockAt, firstPauseAt, cacheLookupDone,
   contextReplyUntil, cacheAccess, fifo, statePath }) {
   const event = (kind, details = {}) => process.send?.({ kind, ms: performance.now(), ...details });
-  // Virtual clock: from the first pause reply on, the hook's clock reads
-  // exactly firstPauseAt, so its budget checks do not depend on runner speed.
-  let frozenAt;
-  if (firstPauseAt !== undefined) {
+  // Virtual clock: before the hook loads, its clock is set to clockAt, and it
+  // reads firstPauseAt from the first pause reply on. Budget checks then see
+  // the same instants on any runner; the hook's real timers still bound the child.
+  let virtualNow = clockAt;
+  if (clockAt !== undefined || firstPauseAt !== undefined) {
     const now = performance.now.bind(performance);
-    performance.now = () => frozenAt ?? now();
+    performance.now = () => virtualNow ?? now();
   }
   const crypto = process.getBuiltinModule("node:crypto");
   const fs = process.getBuiltinModule("node:fs/promises");
@@ -209,7 +210,7 @@ function installRecallProbes({ directoryProbe, failScrypt, firstPauseUntil, firs
         if (firstPauseAt !== undefined && !observed) {
           observed = true;
           const response = await fetch(url, options);
-          frozenAt = firstPauseAt;
+          virtualNow = firstPauseAt;
           return response;
         }
         if (firstPauseUntil && !observed) {
@@ -1182,9 +1183,10 @@ test("context-read never creates or changes recall quota state even during a quo
   assert.equal(await privateRead(f.quotaPath), quota);
 });
 
-// Hold the hook input until the state lookup has settled, so the route never
-// depends on whether the lookup beats the route tick on a busy runner.
-const settledLookup = { probes: { cacheLookupDone: true }, holdInputUntil: "cache-lookup-done" };
+// Runner speed cannot change the route: the hook input waits until the state
+// lookup has settled (instead of racing the route tick), and the hook's clock
+// stays at 100 ms after process start (instead of real elapsed time).
+const settledLookup = { probes: { cacheLookupDone: true, clockAt: 100 }, holdInputUntil: "cache-lookup-done" };
 
 test("state is closed, content-free, and account-bound on the same endpoint", async t => {
   const f = await fixture(t);
@@ -1347,8 +1349,8 @@ test("a pause wait leaving under 250 ms at dispatch records a skip and still del
   const f = await fixture(t);
   await f.seed({ failure_streak: 2 });
   f.replies[recall] = () => fallbackResponse;
-  // The clock reads 1960 from the first pause reply on: under 250 ms remain for
-  // context-read, while the fallback still has its 1300 ms reserve.
+  // The clock moves from 100 to 1960 at the first pause reply: under 250 ms
+  // remain for context-read, while the fallback still has its 1300 ms reserve.
   const { stdout, events } = await f.run({ ...settledLookup,
     probes: { ...settledLookup.probes, firstPauseAt: 1960 } });
   assert.deepEqual(f.routes(), [pause, pause, recall]);

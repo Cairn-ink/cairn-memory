@@ -9,9 +9,14 @@ import { hostedTargetId } from '../transport-hosted.mjs';
 for (const alias of [false, true]) test(`host-created readable root preserves pause authority (alias=${alias})`, async t => {
   // This test checks authority, not budgets (hosted-pause-deadline covers
   // those). Hold the clock still so first-use setup on a busy runner cannot
-  // spend the default 250 ms gate window.
+  // spend the default 250 ms gate window. A frozen clock never ends a lock
+  // poll, so a read budget fails instead of hanging.
   const at = performance.now();
-  t.mock.method(performance, 'now', () => at);
+  let reads = 0;
+  t.mock.method(performance, 'now', () => {
+    if (++reads > 500) throw new Error('virtual_clock_read_budget');
+    return at;
+  });
   const ws = createTestWorkspace(t), directory = join(ws.path, 'host-data');
   await mkdir(directory, { mode: 0o755 });
   const root = alias ? join(ws.path, 'profile') : directory;
@@ -37,6 +42,7 @@ for (const alias of [false, true]) test(`host-created readable root preserves pa
   await chmod(file, 0o644);
   await assert.rejects(withHostedPauseGate(config, 1, () => { starts++; }), /state_permissions/);
   assert.equal(starts, 2, 'authority_files_remain_private');
+  t.diagnostic(JSON.stringify({ alias, clockReads: reads }));
 });
 
 for (const mode of [0o775, 0o777]) test(`writable host root fails closed (${mode.toString(8)})`, async t => {
