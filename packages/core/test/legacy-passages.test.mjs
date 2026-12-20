@@ -200,8 +200,12 @@ test("a verified forget agrees with the hash matcher on generated sentence runs"
     if (round % 2) stored.text.digests = [await coreDigest(target)];
     const original = forgetPassageMatcher(scope, [stored]);
     const verified = forgetPassageMatcher(scope, [stored], { forgetText: target });
+    const twice = [...parts.slice(0, start + 1), ...parts.slice(start)];
     for (const raw of [join(parts), join([...parts].reverse()), `${pick(ends)} ${join(parts)}`, join(parts).toUpperCase(),
-      join(parts.slice(0, start)), `${sentence()} ${target}${pick(gaps)}${sentence()}`]) {
+      join(parts.slice(0, start)), `${sentence()} ${target}${pick(gaps)}${sentence()}`,
+      // Duplicate sentences, repeated targets, empty and punctuation-only segments, leading and trailing breaks.
+      join(twice), `${target} ${target}${pick(gaps)}${target}`, `\n\n${join(parts)}\n`, `. . ${join(parts)} 。。`,
+      `${join(parts.slice(0, start))} ... ${target}`, ` ${pick(gaps)}${target}`]) {
       const before = finish.mock.callCount();
       const decision = verified(raw);
       if (finish.mock.callCount() === before) verifiedRuns++;
@@ -209,5 +213,5 @@ test("a verified forget agrees with the hash matcher on generated sentence runs"
     }
   }
   // The comparison is only meaningful if the verified path actually ran without hashing.
-  assert.ok(verifiedRuns > 600, `verified path ran ${verifiedRuns} times`);
+  assert.ok(verifiedRuns > 1000, `verified path ran ${verifiedRuns} times`);
 });
