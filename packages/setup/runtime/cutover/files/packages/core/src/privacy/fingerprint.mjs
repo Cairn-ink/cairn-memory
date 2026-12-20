@@ -15,9 +15,12 @@ export const coreFingerprintLabels = Object.freeze({
   keyIdDomain: "core-key-id", shingleKeyPrefix: "core-shingles:", legacyExactPrefix: "core-exact:",
 });
 
+const hexBytes = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, "0"));
 /** @param {ArrayBuffer} bytes */
 function toHex(bytes) {
-  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  let hex = "";
+  for (const byte of new Uint8Array(bytes)) hex += hexBytes[byte];
+  return hex;
 }
 
 /** @param {string} text */
@@ -43,6 +46,15 @@ function signingKey(bytes) {
 /** @param {CryptoKey} key @param {string} text */
 function sign(key, text) {
   return globalThis.crypto.subtle.sign("HMAC", key, encoder.encode(text));
+}
+
+/** @param {CryptoKey} key @param {string} text @param {Set<string>} targets */
+export async function signBoundary(key, text, targets) {
+  try {
+    return targets.has(toHex(await sign(key, text)));
+  } catch {
+    throw new CoreError("fingerprint_unavailable");
+  }
 }
 
 /** @param {CryptoKey} key */

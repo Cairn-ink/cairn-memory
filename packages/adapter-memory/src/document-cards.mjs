@@ -1,10 +1,11 @@
 import { allDigests, coreDigest, CoreError, compareUtf8 } from "@cairn-ink/core";
 import { collectCardEmbeddingBacklog, createTextWithholding, DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardEmbeddingPayload, documentCardVisible,
   usableCardEmbedding, validateCardEmbeddingTarget } from "@cairn-ink/core/routing";
+import { cardSourceDenied, sourceDenied } from "./receipt-read-safety.mjs";
 import { hasReplacedCitation, memoryCorrectionEvidence } from "./privacy.mjs";
 import { createCardVisibility, hasMaskedCardFacts } from "./retrieval.mjs";
 import { dropCardMemberships, dropCardPlacement, retireCardTitles } from "./topics.mjs";
-import { recordCardWrite } from "./unit-of-work.mjs";
+import { assertCaptureCardSources, recordCardWrite } from "./unit-of-work.mjs";
 import { copyScope, readEmbedding, snapshotArray, validateCardId, validateTime, writeNamespace, writeTime } from "./validation.mjs";
 
 /** @import { CardPlacementVisibility, DocumentCardAmendment, DocumentCardHideOptions, DocumentCardHideSelector, DocumentCardSourceMessage,
@@ -151,6 +152,17 @@ function hideMatching(state, namespace, match, reason, { purge = false, retainTe
   return { hidden, changed };
 }
 
+// A finished capture links its primary card to the extracted memory. A
+// sentence citing the same turn does not inherit that link.
+/** @param {State} state @param {Scope["namespace"]} namespace @param {string} sourceMemoryId
+ * @param {(source: DocumentCardSourceMessage) => boolean} captured */
+export function purgeMemoryCards(state, namespace, sourceMemoryId, captured) {
+  const linked = selectorMatcher({ sourceMemoryId });
+  return hideMatching(state, namespace, {
+    card: card => linked.card(card) || (card.sourceMessage != null && captured(card.sourceMessage)),
+  }, "forget", { purge: true });
+}
+
 /** @param {State} state @param {Scope["namespace"]} namespace
  * @param {(source: DocumentCardSourceMessage, text: string, wholeMessage: boolean) => boolean} isDeleted */
 export function purgeDeletedDocumentSources(state, namespace, isDeleted) {
@@ -181,17 +193,24 @@ export function createCardEmbeddingWithholding(matchFacts, keys, fingerprintKeyE
     }), true) : undefined;
     return async (/** @type {CardWrite} */ card) => {
       if (state.forgottenSources.size && cardSourceForgotten) {
-        const rows = state.rows.get(scope.namespace);
-        const sources = [
-          ...(card.sourceMessage ? [card.sourceMessage] : []),
-          ...card.sentences.map(({ source }) => source),
-          ...card.sourceMemories.flatMap(({ id }) => rows?.get(id)?.receipts ?? []),
-        ];
-        for (const source of sources) if (await cardSourceForgotten(state, scope, source)) return true;
+        if (await cardSourcesForgotten(state, scope, card, cardSourceForgotten)) return true;
       }
       return withholds ? withholds(documentCardEmbeddingPayload(card)) : false;
     };
   };
+}
+
+/** @param {State} state @param {Scope} scope @param {CardWrite} card
+ * @param {(state: State, scope: Scope, source: DocumentCardSourceMessage) => Promise<boolean>} cardSourceForgotten */
+export async function cardSourcesForgotten(state, scope, card, cardSourceForgotten) {
+  const rows = state.rows.get(scope.namespace);
+  const sources = [
+    ...(card.sourceMessage ? [card.sourceMessage] : []),
+    ...card.sentences.map(({ source }) => source),
+    ...card.sourceMemories.flatMap(({ id }) => rows?.get(id)?.receipts ?? []),
+  ];
+  for (const source of sources) if (await cardSourceForgotten(state, scope, source)) return true;
+  return false;
 }
 
 /** @template {{card: CardWrite}} Row
@@ -256,6 +275,21 @@ export function createForgottenReceiptCheck(matchFacts, ringKeys) {
   };
 }
 
+/** An amendment from a capture must cite a non-empty slot of that capture's stored outbox in the same session,
+ * with no durable denial on the address and no Raw deletion fence on the session.
+ * @param {State} state @param {Scope} scope @param {import("@cairn-ink/core/ports").CaptureKey} capture
+ * @param {import("@cairn-ink/core/ports").DocumentCardSourceMessage | null | undefined} source */
+function amendmentSourceDenied(state, scope, capture, source) {
+  const { namespace } = scope;
+  if (!source || source.client !== capture.client || source.sessionId !== capture.sessionId ||
+      capture.scope?.owner !== scope.owner || capture.scope.namespace !== namespace) return true;
+  const claim = state.claims.get(JSON.stringify([capture.client, capture.eventId]));
+  if (!claim || claim.key.scope.namespace !== namespace || claim.key.sessionId !== capture.sessionId ||
+      !claim.messages?.some(message => message?.id === source.messageId && typeof message.content === "string" &&
+        message.content !== "")) return true;
+  return sourceDenied(state, namespace, source) || state.rawFences.has(JSON.stringify([namespace, source.client, source.sessionId]));
+}
+
 /** @param {Port} port @param {() => number} now
  * @param {CardVisibilityInputs["cardVisibilityInput"]} buildVisibilityInput
  * @param {CardVisibilityInputs["amendmentWithheld"]} amendmentWithheld
@@ -272,7 +306,9 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
    * @param {ReturnType<typeof cardVisible.forScope>} [check] */
   async function readStoredCard(tx, state, scope, entry, readAmendment, check) {
     const card = entry?.card;
-    if (!card || hasFutureCitation(state, scope.namespace, card.sourceMemories)) return null;
+    if (!card || cardSourceDenied(state, scope.namespace, card) || hasFutureCitation(state, scope.namespace, card.sourceMemories)) return null;
+    // Unchanged citations and direct router cards also inherit durable source denials.
+    if (state.forgottenSources.size && await (await readWithholding(tx, state, scope, false))(card)) return null;
     if (hasReplacedCitation(state, card)) {
       if (check ? !await check(card) : !await cardVisible(tx, state, scope, card)) return null;
     } else {
@@ -286,13 +322,16 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
       }
     }
     if (hasMaskedCardFacts(state, scope, [{ card }])) {
-      const disposition = await cardVisible.dispositionForScope?.(tx, state, scope)?.(card);
+      const disposition = await buildVisibilityInput.storedMask(state, scope, card);
       if (disposition === "masked-only" || disposition === "unavailable") return null;
     }
     const record = readCard(entry);
-    if (record && readAmendment) {
+    if (record) {
       const amendments = [];
-      for (const amendment of record.amendments) if (await readAmendment(amendment)) amendments.push(amendment);
+      for (const amendment of record.amendments) {
+        if (sourceDenied(state, scope.namespace, amendment.sourceMessage)) continue;
+        if (!readAmendment || await readAmendment(amendment)) amendments.push(amendment);
+      }
       record.amendments = amendments;
     }
     return record;
@@ -494,6 +533,8 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
             textVersion: DOCUMENT_CARD_SEARCH_TEXT_VERSION, contentHash: copy.contentHash };
         }
         return async (getState, _markDirty, run) => {
+          // A capture finished in this transaction may cite only its lease's unchanged, non-empty messages.
+          assertCaptureCardSources(run, [copy.sourceMessage, ...(copy.sentences ?? []).map(sentence => sentence.source)]);
           const state = getState();
           const cards = state.documentCards.get(namespace) ?? new Map();
           const previous = cards.get(copy.id);
@@ -565,15 +606,18 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
       });
     },
 
-    async amend(tx, callerScope, cardId, amendment) {
+    async amend(tx, callerScope, cardId, amendment, options) {
       const scope = copyScope(callerScope);
       return port.write(tx, scope, "conditional", () => {
         validateCardId(cardId);
         const copy = structuredClone(amendment);
         requireString(copy?.amendmentId);
+        const capture = options?.capture && structuredClone(options.capture);
         return (getState, _markDirty, run) => {
-          const entry = getState().documentCards.get(scope.namespace)?.get(cardId);
+          const state = getState();
+          const entry = state.documentCards.get(scope.namespace)?.get(cardId);
           if (!entry?.card) return { status: "hidden_card" };
+          if (capture && amendmentSourceDenied(state, scope, capture, copy.sourceMessage)) return { status: "hidden_card" };
           const amendments = entry.amendments ??= new Map();
           if (amendments.has(copy.amendmentId)) return { status: "unchanged" };
           amendments.set(copy.amendmentId, copy);

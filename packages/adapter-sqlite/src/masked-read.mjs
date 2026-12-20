@@ -6,7 +6,7 @@ import { ownerKey, sha256 } from "./storage-values.mjs";
 /** @import { RegroupMaskPreparation } from "../../core/src/topics/regroup.d.mts" */
 /** @import { MaskedReadOutcome } from "@cairn-ink/core/routing" */
 /** @typedef {(maskRead?: object) => Promise<MaskedReadOutcome>} MaskCheck */
-/** @typedef {(scope: Scope, facts: readonly StoredFact[], content: string, allPassageOrigins?: boolean, evidence?: readonly unknown[]) => boolean} MaskRead */
+/** @typedef {(scope: Scope, facts: readonly StoredFact[], content: string, allPassageOrigins?: boolean, evidence?: readonly unknown[], unavailable?: true) => boolean} MaskRead */
 
 // Leave room for multiple facts and sources per topic while bounding owner retention.
 export const REGROUP_MASK_OWNERS = 16;
@@ -269,7 +269,13 @@ export function createReceiptMaskKey() {
  * @returns {MaskRead}
  */
 export function collectMaskedReads(checks, readers, cache, keyFor) {
-  return (scope, facts, content, allOrigins = false, evidence) => {
+  return (scope, facts, content, allOrigins = false, evidence, unavailable) => {
+    // A synchronous rejection here would turn an outage into an original
+    // source denial. Preserve its disposition for the placement writer.
+    if (unavailable) {
+      checks.push(async () => "unavailable");
+      return false;
+    }
     const read = readers(scope, facts, allOrigins);
     if (read) {
       const key = keyFor?.(scope, facts, content, allOrigins, evidence);
@@ -306,28 +312,46 @@ export function withMaskRead(mode, evaluate, hidden, immediateIfSettled) {
 
 /** The projection can stop at a visible quota. Revisit it in the same transaction
  * when a hidden candidate frees a slot, using only results for the same evidence.
- * @template T @param {(masked: MaskRead) => Promise<T>} project
+ * @template T @param {(masked: MaskRead, takeChecks: () => () => Promise<boolean>) => Promise<T>} project
  * @param {RegroupMaskCache} [cache] @returns {Promise<T>}
  */
 export async function readMaskedProjection(project, cache) {
   const readers = createMaskReaders();
+  // Reopening a synchronous port can produce a fresh array for the same
+  // facts. Intern those arrays only for this projection and snapshot.
+  /** @type {Map<string, readonly StoredFact[]>} */
+  const groups = new Map();
+  /** @type {WeakMap<readonly StoredFact[], readonly StoredFact[]>} */
+  const interned = new WeakMap();
+  // A prepared reader already binds owner, namespace, the complete fact
+  // group and origin policy. Reuse that identity for plain comparisons.
+  /** @type {Map<Function, number>} */
+  const identities = new Map();
   const keyFor = cache && createReceiptMaskKey();
   /** @type {Map<string, boolean>} */
   const resolved = new Map();
   /** @type {Map<string, MaskCheck>} */
   const pending = new Map();
   /** @type {MaskRead} */
-  const masked = (scope, facts, content, allOrigins = false, evidence) => {
-    const read = readers(scope, facts, allOrigins);
+  const masked = (scope, facts, content, allOrigins = false, evidence, unavailable) => {
+    // Boolean projections can withhold immediately without caching the outage.
+    if (unavailable) return true;
+    let group = interned.get(facts);
+    if (!group) {
+      const cohort = maskDigest(facts);
+      group = groups.get(cohort) ?? facts;
+      groups.set(cohort, group);
+      interned.set(facts, group);
+    }
+    const read = readers(scope, group, allOrigins);
     if (!read) return false;
     const factKey = keyFor?.(scope, facts, content, allOrigins, evidence);
     if (cache && factKey) {
       const prior = cache.get(scope.owner, factKey);
       if (prior !== undefined) return prior !== "clear";
     }
-    const key = factKey ? JSON.stringify([scope.owner, factKey]) :
-      JSON.stringify([scope.owner, scope.namespace, allOrigins, facts.map(({ factId, incarnation, fact }) =>
-        [factId, incarnation, fact.kind === "text" ? fact.text : null]), content]);
+    if (!identities.has(read)) identities.set(read, identities.size);
+    const key = factKey ? JSON.stringify([scope.owner, factKey]) : identities.get(read) + ":" + content;
     if (resolved.has(key)) return resolved.get(key) === true;
     if (!pending.has(key)) pending.set(key, async () => {
       const verdict = await read(content);
@@ -336,8 +360,21 @@ export async function readMaskedProjection(project, cache) {
     });
     return false;
   };
+  // A forward-only scan can detach one row's checks before advancing.
+  // The returned function runs after the port has released the connection.
+  function takeChecks() {
+    const checks = [...pending];
+    pending.clear();
+    return async () => {
+      for (const [key, check] of checks) {
+        if (!resolved.has(key)) resolved.set(key, await check() !== "clear");
+        if (resolved.get(key)) return false;
+      }
+      return true;
+    };
+  }
   while (true) {
-    const result = await project(masked);
+    const result = await project(masked, takeChecks);
     let changed = false;
     for (const [key, check] of pending) {
       const hidden = await check() !== "clear";

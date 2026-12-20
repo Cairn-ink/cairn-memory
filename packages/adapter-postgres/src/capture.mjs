@@ -1,5 +1,6 @@
+import { createCapturePreparation, createWithheldMarker } from "../../core/src/privacy/capture-denials.mjs";
 import { CoreError, isErrorCode } from "../../core/src/index.mjs";
-import { copyFinishItems, finishMemories, readIndexRevision, trackFinish } from "./capture-finish.mjs";
+import { copyFinishItems, finishMemories, readIndexRevision, refreshFinishRevisions, trackFinish } from "./capture-finish.mjs";
 import {
   clockMs, copyKey, copyMessages, copyPositions, copyScope, decodeOutboxMessages, hostedTime, identifier, jsonbSource, pgText, readFailure,
   readInput, readLease, readSelection, readToken,
@@ -8,8 +9,11 @@ import { pauseLockedWrite } from "./capture-lock.mjs";
 import { createCaptureProofs, filterSources, hasRawFence } from "./capture-source.mjs";
 import { hostCaptureEffects } from "./host-write-context.mjs";
 import { copyReceipts, guardOwner, inputText, namespaceKey } from "./memory-input.mjs";
-import { canonicalReceiptId, decodeReceipts, FORGOTTEN_MESSAGE_IDS, memoryReceiptsSql } from "./memory-rows.mjs";
+import { advanceIndex, canonicalReceiptId, decodeReceipts, FORGOTTEN_MESSAGE_IDS, memoryReceiptsSql,
+  sourceAddressClientPredicates } from "./memory-rows.mjs";
 import { createPostgresMemoryStore } from "./memory-store.mjs";
+import { readVisibilityFacts } from "./memory-visibility.mjs";
+import { denyForgottenSources, forgottenSourceFilter, readArchivedSources } from "./raw-purge.mjs";
 import { conversationSessions } from "./raw-session.mjs";
 import { assertReceiptSource } from "./receipt-source.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
@@ -19,6 +23,7 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
 /** @import { Receipt } from "../../core/src/ports/common.d.ts" */
 /** @import { Tx } from "../../core/src/ports/unit-of-work.d.ts" */
 /** @import { CaptureOptions } from "./capture.d.mts" */
+/** @import { Run } from "./uow.mjs" */
 /** @import { Connection } from "./driver.mjs" */
 /** @typedef {Required<CaptureClaim> & SourceFilter & Required<CaptureFinish>} CapturePorts */
 /** @typedef {Connection["query"]} Query */
@@ -28,6 +33,7 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
  *   legacy_failed: boolean, raw_archive_from: number | null,
  *   core_lease_expires_at_ms: string | null, core_lease_sources: {
  *     times: (number | null)[], proofs: Awaited<ReturnType<ReturnType<typeof createCaptureProofs>>>,
+ *     roles?: CaptureMessage["role"][],
  *     unmatchableIdPositions?: number[]
  *   } | null
  * }} CaptureRow */
@@ -44,7 +50,7 @@ const LEGACY_FAILED = `core_payload_digest IS NULL AND status <> 'completed' AND
 const SELECT_EVENT = `SELECT session_id, status, raw_archive_from, core_namespace, core_payload_digest, core_admitted,
     core_failure_code, core_result, core_lease_expires_at_ms::text, core_lease_sources, ${LEGACY_FAILED} AS legacy_failed
   FROM capture_events WHERE ${IDENTITY}`;
-const LOAD = `SELECT raw_request, core_payload_digest, core_outbox_metadata FROM capture_events
+const LOAD = `SELECT core_failure_code, raw_request, core_payload_digest, core_outbox_metadata FROM capture_events
   WHERE ${IDENTITY} AND session_id = $4 AND core_namespace IS NOT DISTINCT FROM $5 AND core_admitted`;
 const LOCK_LEASE_SOURCE = `SELECT session_id, core_namespace, core_payload_digest, core_admitted,
     core_lease_token, core_lease_expires_at_ms::text, core_lease_sources, raw_request, core_outbox_metadata
@@ -137,10 +143,146 @@ export async function blankForgottenMessages(query, { scope, client, sessionId }
   }
 }
 
-/** @param {Query} query @param {CaptureKey} key @param {boolean} fenced @param {CaptureMessage[]} [batch]
+/** A missing domain is a retryable configuration problem, never evidence about a source.
+ * @param {readonly import("../../core/src/index.mjs").TextFact[]} facts
+ * @param {readonly import("../../core/src/privacy/fingerprint.mjs").FingerprintKey[]} keys */
+function requireForgetSigners(facts, keys) {
+  const ids = new Set(keys.filter(key => key?.signingKey).map(key => key.id));
+  for (const fact of facts) {
+    if (fact.text.digests.some(d => d.keyId !== null && !ids.has(d.keyId)) ||
+        (fact.mode === "full" && !!fact.text.shingles?.length && !ids.has(fact.text.keyId ?? ""))) {
+      throw Object.assign(new CoreError("fingerprint_unavailable"), { detail: "missing_forget_signer" });
+    }
+  }
+}
+
+const preparations = createCapturePreparation();
+const withheld = createWithheldMarker();
+
+/** @param {object} token @param {CaptureKey} key @param {CaptureMessage[]} batch
+ * @param {Parameters<typeof preparations.restore>[3]} snapshot */
+export function preparedArchive(token, key, batch, snapshot) {
+  return preparations.restore(token, key, batch, snapshot);
+}
+
+/** @param {Query} query @param {CaptureKey} key @param {CaptureOptions["fingerprintKeys"]} fingerprintKeys */
+async function captureForgetFilter(query, { scope }, fingerprintKeys) {
+  const facts = await readVisibilityFacts(query, scope.owner, { textOnly: true });
+  const texts = facts.flatMap(({ fact }) => fact.kind === "text" && fact.origin === "forget" &&
+    (fact.namespace ?? null) === scope.namespace ? [fact] : []);
+  if (!texts.length) return;
+  const keyed = texts.some(fact => fact.text.digests.some(digest => digest.keyId !== null) ||
+    (fact.mode === "full" && !!fact.text.shingles?.length));
+  let keys;
+  try {
+    keys = keyed ? (await fingerprintKeys?.(scope.owner) ?? []).map(entry => {
+      const { id, signingKey } = "key" in entry ? entry.key : entry;
+      return { id, signingKey };
+    }) : [];
+  } catch {
+    throw new CoreError("fingerprint_unavailable");
+  }
+  requireForgetSigners(texts, keys);
+  const denies = forgottenSourceFilter(scope, facts, { throwOnKeyFailure: true, fingerprintKeys: () => keys });
+  if (!denies) throw new CoreError("internal_error");
+  return { denies, facts: texts, keys };
+}
+
+/** @param {Tx} tx @param {Query} query @param {Run} run @param {CaptureKey} key
+ * @param {CaptureMessage[]} batch @param {NonNullable<Awaited<ReturnType<typeof captureForgetFilter>>>} snapshot
+ * @param {object} [preparation] */
+async function denyAdmissionSources(tx, query, run, key, batch, snapshot, preparation) {
+  const { denies } = snapshot;
+  const marker = withheld.take(tx, key, batch);
+  const prepared = marker && !marker.verified ? undefined :
+    await preparations.restore(preparation, key, marker?.copies ?? batch, snapshot);
+  const copies = batch.filter(({ content }, index) => content !== "" || marker?.marked.has(index));
+  if (!copies.length) return;
+  // Use the private post-scrub snapshot, before wire IDs and times were substituted.
+  const { scope, client, sessionId } = key;
+  const ids = [...new Set(copies.map(({ id }) => id).filter(id => id && pgText(id)))];
+  const winners = await readArchivedSources(query, key, ids);
+  const blocked = new Set();
+  for (const [index, { id: messageId, content, occurredAtMs }] of batch.entries()) {
+    const marked = marker?.marked.has(index);
+    if (!content && !marked) continue;
+    const original = marked && marker ? marker.copies[index].content : content;
+    const hidden = prepared ? prepared.has(index) : await denies({ client, sessionId, messageId, content: original, occurredAtMs });
+    if (hidden && !winners.has(messageId)) blocked.add(identifier(messageId));
+  }
+  for (const [id, row] of winners) if (await denies(row)) blocked.add(id);
+  const sources = Array.from(blocked, messageId => ({ client, sessionId, messageId }));
+  if (await denyForgottenSources(query, scope, sources)) {
+    await advanceIndex(query, scope.owner, run);
+    await refreshFinishRevisions(tx, query);
+  }
+}
+
+/** An amendment from a capture must cite a non-empty slot of that capture's stored outbox in the same session,
+ * with no durable denial on the address and no Raw deletion fence on the session.
+ * @param {Query} query @param {CaptureKey} capture @param {{client: string, sessionId: string, messageId: string} | null} source */
+export async function amendmentSourceDenied(query, capture, source) {
+  if (!source || source.client !== capture.client || source.sessionId !== capture.sessionId) return true;
+  const { rows: [row] } = await query(`SELECT session_id, core_namespace, core_admitted, raw_request, core_outbox_metadata
+    FROM capture_events WHERE ${IDENTITY}`, [capture.scope.owner, capture.client, capture.eventId]);
+  if (!row || row.session_id !== capture.sessionId || (row.core_namespace ?? null) !== (capture.scope.namespace ?? null)) return true;
+  // A missing or unreadable outbox slot is no evidence: refuse.
+  let slots = null;
+  try { slots = row.core_admitted ? decodeOutboxMessages(row.raw_request, row.core_outbox_metadata) : null; } catch { return true; }
+  if (!slots?.some(message => message?.id === source.messageId && typeof message.content === "string" &&
+      message.content !== "")) return true;
+  const session = { scope: capture.scope, client: capture.client, sessionId: capture.sessionId };
+  return (await deniedAddresses(query, session, [source.messageId])).size > 0 || await hasRawFence(query, session);
+}
+
+/** What a capture finished in a transaction may still write: its lease's message IDs and its unchanged,
+ * non-empty messages.
+ * @typedef {{session: string, leaseIds: ReadonlySet<string>, messages: ReadonlyArray<Pick<CaptureMessage, "id" | "role" | "content">>}} CaptureSources */
+/** @type {WeakMap<Tx, Map<string, CaptureSources>>} */
+const boundSources = new WeakMap();
+
+/** @param {{scope: Scope, client: string, eventId: string}} key */
+function captureEventKey({ scope, client, eventId }) {
+  return JSON.stringify([scope.owner, scope.namespace, client, eventId]);
+}
+
+/** A Raw message for a capture finished in this transaction must be one of its lease's unchanged, non-empty messages.
+ * @param {Tx} tx @param {{scope: Scope, client: string, eventId: string}} key
+ * @param {ReadonlyArray<Pick<CaptureMessage, "id" | "role" | "content">>} messages */
+export function assertCaptureRaw(tx, key, messages) {
+  const bound = boundSources.get(tx)?.get(captureEventKey(key));
+  if (bound && messages.some(message => !bound.messages.some(({ id, role, content }) =>
+    id === message.id && role === message.role && content === message.content))) throw new CoreError("suppressed");
+}
+
+/** A card or sentence source that names a message of a capture finished in this transaction must be one of
+ * its lease's unchanged, non-empty messages.
+ * @param {Tx} tx @param {ReadonlyArray<{client: string, sessionId: string, messageId: string} | null | undefined>} sources */
+export function assertCaptureCardSources(tx, sources) {
+  for (const bound of boundSources.get(tx)?.values() ?? []) {
+    for (const source of sources) {
+      if (source && JSON.stringify([source.client, source.sessionId]) === bound.session && bound.leaseIds.has(source.messageId) &&
+          !bound.messages.some(({ id }) => id === source.messageId)) throw new CoreError("suppressed");
+    }
+  }
+}
+
+/** @param {Query} query @param {Pick<CaptureKey, "scope" | "client" | "sessionId">} source @param {string[]} ids */
+async function deniedAddresses(query, { scope, client, sessionId }, ids) {
+  const { rows } = await query(`SELECT message_id FROM public.core_forgotten_sources d
+    WHERE d.user_id = $1 AND d.session_id = $3 AND d.message_id = ANY($4::text[])
+      AND d.core_namespace IS NOT DISTINCT FROM $5 AND (${deniedClients})`,
+  [scope.owner, client, sessionId, ids, namespaceKey(scope.namespace, true)]);
+  return new Set(rows.map(row => row.message_id));
+}
+
+const deniedClients = sourceAddressClientPredicates("d.client", "$2::text", "$3::text").join(" OR ");
+
+/** @param {Tx} tx @param {Run} run @param {CaptureOptions["fingerprintKeys"]} fingerprintKeys
+ * @param {Query} query @param {CaptureKey} key @param {boolean} fenced @param {CaptureMessage[]} [batch] @param {object} [preparation]
  * @returns {Promise<CaptureRow | null | undefined>} Null when a fence refuses a new event.
  */
-async function reserveEvent(query, key, fenced, batch) {
+async function reserveEvent(tx, run, fingerprintKeys, query, key, fenced, batch, preparation) {
   const params = identity(key);
   const select = SELECT_EVENT + " FOR UPDATE";
   const { rows: [existing] } = await query(select, params);
@@ -150,10 +292,15 @@ async function reserveEvent(query, key, fenced, batch) {
   // Keep the caller's digest for redelivery and scrub the copied outbox before persisting it.
   if (batch?.length) await blankForgottenMessages(query, key, batch);
   const { raw, metadata } = encodeRequest(key, batch ?? []);
+  // A direct claim also reserves an event. Refuse an unwired ring before either insert.
+  const snapshot = await captureForgetFilter(query, key, fingerprintKeys);
   const { rows } = await query(INSERT_EVENT, [
     ...params, key.sessionId, key.scope.namespace, key.payloadDigest, raw, batch !== undefined, metadata,
   ]);
-  if (rows.length) return undefined;
+  if (rows.length) {
+    if (batch && snapshot) await denyAdmissionSources(tx, query, run, key, batch, snapshot, preparation);
+    return undefined;
+  }
   // The existing ledger can also be written by the hosted producer.
   const { rows: [concurrent] } = await query(select, params);
   if (!concurrent) throw new CoreError("storage_busy");
@@ -173,13 +320,20 @@ async function requireLiveToken(query, owner, token, now, columns = "") {
 
 /** @param {CaptureOptions} options @returns {CapturePorts} */
 export function createPostgresCapturePorts(options) {
-  const { now = Date.now, lineageSecret, hashSessionKey, nearDuplicate, allowNonNullNamespace } = options ?? {};
+  const { now = Date.now, lineageSecret, fingerprintKeys, hashSessionKey, textMarks, nearDuplicate, allowNonNullNamespace } = options ?? {};
   const captureProofs = createCaptureProofs(lineageSecret);
-  const memories = createPostgresMemoryStore({ nearDuplicate, allowNonNullNamespace, hashSessionKey });
+  const memories = createPostgresMemoryStore({ textMarks, nearDuplicate, allowNonNullNamespace, hashSessionKey });
   /** @type {WeakMap<Tx, Map<string, { lease: string, positions: Set<number> }>>} */
   const selections = new WeakMap();
+  // Only the opaque handle travels by identity. The writer validates it
+  // against its private copies of the complete event, facts and ring.
+  /** @type {WeakMap<readonly CaptureMessage[], object>} */
+  const byBatch = new WeakMap();
 
   return {
+    prepareAtClaim: true,
+    bindSourceCopies: withheld.bind,
+
     async retainedReceiptIds(tx, scope, memoryId, receipts) {
       guardOwner(tx, scope);
       const namespace = namespaceKey(scope.namespace, allowNonNullNamespace);
@@ -203,9 +357,9 @@ export function createPostgresCapturePorts(options) {
         const copy = copyKey(tx, key);
         const batch = copyMessages(messages);
         const leaseMs = readLease(options);
-        return async (query) => {
+        return async (query, run) => {
           const fenced = await hasRawFence(query, copy);
-          const row = await reserveEvent(query, copy, fenced);
+          const row = await reserveEvent(tx, run, fingerprintKeys, query, copy, fenced);
           if (row === null) return { status: "duplicate" };
           if (row) {
             const retry = storedRetry(row, copy);
@@ -218,6 +372,11 @@ export function createPostgresCapturePorts(options) {
           const source = row?.core_admitted ? await loadAdmission(query, copy, row.core_namespace) : null;
           if (row?.core_admitted && !source) throw new CoreError("internal_error");
           if (fenced && !isBlankOutbox(source?.messages)) return { status: "duplicate" };
+          // A forget may have arrived after the event was queued.
+          if (row) {
+            const snapshot = await captureForgetFilter(query, source?.key ?? copy, fingerprintKeys);
+            if (source && snapshot) await denyAdmissionSources(tx, query, run, source.key, source.messages, snapshot, options.preparation);
+          }
           const stored = source?.messages ?? batch;
           const times = stored.map(({ occurredAtMs }) => occurredAtMs);
           const proofs = await captureProofs(copy, stored);
@@ -228,7 +387,7 @@ export function createPostgresCapturePorts(options) {
           const token = crypto.randomUUID();
           await query(SET_LEASE, [
             ...identity(copy), token, (current + BigInt(leaseMs)).toString(),
-            JSON.stringify({ times, proofs, unmatchableIdPositions }),
+            JSON.stringify({ times, proofs, roles: source?.messages.map(message => message.role), unmatchableIdPositions }),
           ]);
           return { status: "claimed", token };
         };
@@ -277,21 +436,46 @@ export function createPostgresCapturePorts(options) {
           if (row.status !== "pending" || !row.core_lease_sources) throw new CoreError("stale_admission");
           const scope = { owner: tx.owner, namespace: row.core_namespace };
           const source = { kind: /** @type {const} */ ("capture"), client: row.client, sessionId: row.session_id };
-          const { proofs, times, unmatchableIdPositions } =
+          const { proofs, times, roles, unmatchableIdPositions } =
             /** @type {NonNullable<CaptureRow["core_lease_sources"]>} */ (row.core_lease_sources);
           const current = row.core_admitted ? decodeOutboxMessages(row.raw_request, row.core_outbox_metadata) : null;
+          const leaseSource = { scope, ...source };
           if (current) {
             const currentProofs = await captureProofs({ scope, client: row.client }, current);
             const blankIds = new Set(current.filter(({ content }) => !content).map(({ id }) => id));
             if ((batch.length > 0 && isBlankOutbox(current)) ||
                 !proofs || !currentProofs || proofs.length !== currentProofs.length ||
-                currentProofs.some((proof, i) => proof.message_mac !== proofs[i].message_mac || proof.content_mac !== proofs[i].content_mac) ||
+                currentProofs.some((proof, i) => proof.message_mac !== proofs[i].message_mac ||
+                  current[i].role !== roles?.[i] || current[i].occurredAtMs !== times[i]) ||
                 batch.some(({ receipts }) => receipts.some((receipt) => receipt.client === source.client &&
                   receipt.sessionId === source.sessionId && blankIds.has(receipt.messageId)))) {
               throw new CoreError("suppressed");
             }
+            const changed = current.flatMap((message, i) =>
+              currentProofs[i].content_mac === proofs[i].content_mac ? [] : [{ message, i }]);
+            // Raw and card writes later in this transaction may cite only the lease's valid messages: the checks
+            // above fixed ID, role and time, so these are the slots whose content is unchanged and not cleared.
+            const bound = boundSources.get(tx) ?? new Map();
+            bound.set(captureEventKey({ scope, client: row.client, eventId: row.event_id }), {
+              session: JSON.stringify([row.client, row.session_id]), leaseIds: new Set(current.map(({ id }) => id)),
+              messages: current.flatMap((message, i) => message.content && currentProofs[i].content_mac === proofs[i].content_mac
+                ? [{ id: message.id, role: message.role, content: message.content }] : []),
+            });
+            boundSources.set(tx, bound);
+            if (changed.length) {
+              const key = selectionIdentity({ ...leaseSource, eventId: row.event_id, payloadDigest: row.core_payload_digest });
+              const selected = selections.get(tx)?.get(key)?.positions;
+              // Only a cleared slot can pass, never when every slot was cleared, and never when no position survives.
+              if (!selected?.size || isBlankOutbox(current) ||
+                  changed.some(({ message, i }) => message.content !== "" || selected?.has(i) || !pgText(message.id))) {
+                throw new CoreError("suppressed");
+              }
+              const denied = await deniedAddresses(query, leaseSource, changed.map(({ message }) => message.id));
+              if (changed.some(({ message }) => !denied.has(message.id)) && !await hasRawFence(query, leaseSource)) {
+                throw new CoreError("suppressed");
+              }
+            }
           }
-          const leaseSource = { scope, ...source };
           if (batch.length || await hasRawFence(query, leaseSource)) {
             await filterSources(query, leaseSource, [], proofs, "assert", captureProofs, hashSessionKey,
               !batch.length && isBlankOutbox(current), current ?? undefined);
@@ -369,13 +553,49 @@ export function createPostgresCapturePorts(options) {
       });
     },
 
-    async admit(tx, key, messages) {
+    async prepareSourceDenials(tx, key, messages) {
+      requireLiveRun(tx);
+      const copy = copyKey(tx, key);
+      const batch = copyMessages(messages);
+      if (batch.length > 24) throw new CoreError("invalid_input");
+      const token = await runOperation(tx, async query => {
+        const snapshot = await captureForgetFilter(query, copy, fingerprintKeys);
+        if (!snapshot) return;
+        const { client, sessionId } = copy;
+        return preparations.prepare(copy, batch, snapshot, ({ id: messageId, content, occurredAtMs }) =>
+          snapshot.denies({ client, sessionId, messageId, content, occurredAtMs }));
+      });
+      if (token) byBatch.set(messages, token);
+      return token;
+    },
+
+    async deniedModelPositions(tx, key, messages, preparation) {
+      requireLiveRun(tx);
+      const copy = copyKey(tx, key);
+      const batch = copyMessages(messages);
+      return runOperation(tx, async query => {
+        const { scope, client, sessionId } = copy;
+        const ids = batch.map(({ id }) => identifier(id));
+        const blocked = await deniedAddresses(query, copy, ids);
+        // A safe archive protects the address, never a conflicting copy's model input.
+        const snapshot = await captureForgetFilter(query, copy, fingerprintKeys);
+        const prepared = snapshot && await preparations.restore(preparation, copy, batch, snapshot);
+        const veto = [];
+        for (const [index, { id: messageId, content, occurredAtMs }] of batch.entries()) {
+          if (blocked.has(messageId) ||
+              (prepared?.has(index) ?? await snapshot?.denies({ client, sessionId, messageId, content, occurredAtMs }))) veto.push(index);
+        }
+        return veto;
+      });
+    },
+
+    async admit(tx, key, messages, preparation) {
       return pauseLockedWrite(tx, () => {
         const copy = copyKey(tx, key);
         const batch = copyMessages(messages);
-        return async (query) => {
+        return async (query, run) => {
           const fenced = batch.some(({ content }) => content !== "") && await hasRawFence(query, copy);
-          const row = await reserveEvent(query, copy, fenced, batch);
+          const row = await reserveEvent(tx, run, fingerprintKeys, query, copy, fenced, batch, preparation ?? byBatch.get(messages));
           if (row === null) return { status: "duplicate" };
           if (!row) return { status: "admitted" };
           const retry = storedRetry(row, copy);
@@ -519,5 +739,6 @@ async function loadAdmission(query, selection, namespace) {
   if (!row) return null;
   const { raw_request: raw, core_payload_digest: payloadDigest, core_outbox_metadata: extra } = row;
   return { key: { ...selection, scope: { owner: selection.scope.owner, namespace }, payloadDigest },
-    messages: decodeOutboxMessages(raw, extra) };
+    messages: decodeOutboxMessages(raw, extra),
+    ...(row.core_failure_code === "capture_explicit_only" && { terminalCode: row.core_failure_code }) };
 }

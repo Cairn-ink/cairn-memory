@@ -217,11 +217,11 @@ async function mutantAdapter(name, before, after) {
 
 const incoming = "const incoming = { scope, passages };";
 
-test("the old exact-only snapshot fails the keyed case and the core capture pin", async () => {
+test("the old exact-only snapshot fails the keyed case and core still withholds the containing output", async () => {
   const createAdapter = await mutantAdapter("exact-only snapshot", incoming, `${incoming}
     return stored.filter((fact) => factBlocksIncoming(fact, incoming, capture) !== false);`);
   await assert.rejects(runCase(memoryFactory(createAdapter), keyed), /Snapshot must retain the full fact/);
-  await assert.rejects(assertCaptureWithholds(createAdapter), /Core capture finish inserted the containing output/);
+  await assertCaptureWithholds(createAdapter);
 });
 
 test("an unfiltered snapshot passes the no-key case through core's exact-only rule and fails K-SNAP-F1", async () => {

@@ -23,8 +23,8 @@ test("Postgres regroup writer verdict guard", { skip, timeout: 900_000 }, async 
   const db = await migrationDatabase(t);
   const uow = pg.createPostgresUnitOfWork(db.source);
   const options = { lineageSecret: randomUUID() };
-  const documentCards = pg.createPostgresDocumentCardStore(options);
-  const placement = pg.createPostgresTopicStore({ ...options, documentCards });
+  const documentCards = pg.createPostgresDocumentCardStore({ ...options, fingerprintKeys: () => [] });
+  const placement = pg.createPostgresTopicStore({ ...options, documentCards, fingerprintKeys: () => [] });
   const memories = pg.createPostgresMemoryStore(options);
   const suppressions = pg.createPostgresSuppressionStore(options);
   const { raw } = pg.createPostgresRawPorts(options);

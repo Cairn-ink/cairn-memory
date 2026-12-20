@@ -26,6 +26,8 @@ export interface MemoryServiceConfig {
   /** Relative stage deadlines in milliseconds. */
   readonly deadlines?: Readonly<Partial<Record<ModelStage, number>>>;
   readonly rowShingles?: boolean;
+  /** Hosts that never show receipts can set this to false to omit receipts and source dates from read. Defaults to true. */
+  readonly readReceipts?: boolean;
   /** Opt in to capture-time cards and, separately, post-commit amendments. Requires documentCards storage. */
   readonly documentCards?: { readonly enabled: boolean; readonly amendments?: boolean };
   /** Opt in to quantity extraction and persistence. Requires quantityLedger storage and a model. */
@@ -89,7 +91,10 @@ export interface MemoryServiceDeps {
   readonly contextReadFormat?: ContextReadBlockFormatter;
   /** Installed local mixed Context Read can attach cards ranked by the question and picked by receipt session. */
   readonly contextReadLinkedCards?: "session";
+  /** Render fitted compact items by date (default) or candidate rank. */
+  readonly contextReadOrder?: "date" | "rank";
   /** Capture emits extract/core_finish/candidate_withheld once per core-filtered candidate after commit.
+   * It emits capture/core_validation/capture_message_oversize once per omitted message on acceptance.
    * It emits extract/core_validation/ungrounded_extraction_quantity once per ungrounded ledger record. */
   readonly diagnostics?: (e: DiagnosticEvent) => void;
   /** Content-free timings arrive on a later task after find settles. Observer errors are ignored.
@@ -102,7 +107,7 @@ export interface CaptureRunner {
   runCapture(
     scope: Scope,
     capture: { client: string; sessionId: string; eventId: string },
-    options?: { signal?: AbortSignal; document?: boolean },
+    options?: { signal?: AbortSignal; document?: boolean; retryableTimeout?: boolean; archiveMessageIds?: readonly string[] },
   ): Promise<{ status: "done" | "duplicate" | "processing" | "paused" | "failed"; code?: string; result?: FinishResult }>;
 }
 

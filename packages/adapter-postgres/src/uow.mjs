@@ -5,7 +5,8 @@ import { toPostgresError } from "./errors.mjs";
 import { isReadStatement } from "./read-only.mjs";
 import { LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT, LOCK_TIMEOUT, READ_BEGIN, READ_START_BATCH, WRITE_START_BATCH } from "./statement-batches.mjs";
 
-/** @import { OwnerId, Tx, UnitOfWork, UnitOfWorkOptions } from "../../core/src/index.mjs" */
+/** @import { OwnerId, Tx } from "../../core/src/index.mjs" */
+/** @import { PostgresRunOptions, PostgresUnitOfWork } from "./index.mjs" */
 /** @import { Connection, ConnectionSource } from "./driver.mjs" */
 /** @import { PreparedVisibilityFacts, VisibilityFactsCache } from "./memory-visibility.mjs" */
 /** @import { RawFingerprintMemo } from "./raw-text-fingerprints.mjs" */
@@ -22,6 +23,25 @@ const PAUSE_LOCK = `SELECT pg_advisory_xact_lock(${PAUSE_LOCK_KEY})`;
 const SHARED_PAUSE_LOCK = `SELECT pg_advisory_lock_shared(${PAUSE_LOCK_KEY})`;
 const SHARED_PAUSE_UNLOCK = `SELECT pg_advisory_unlock_shared(${PAUSE_LOCK_KEY}) AS value`;
 const OWNER_LOCK = "SELECT pg_advisory_xact_lock(hashtext('w3:' || $1))";
+// The same key as OWNER_LOCK. OWNER_LOCK stays a plain literal because a lock-order test reads it from this file.
+const OWNER_LOCK_KEY = "hashtext('w3:' || $1)";
+
+/** In the caller's transaction, take the pause lock first, then the owner lock.
+ * @param {Connection["query"]} query @param {string} owner */
+export async function lockOwnerForWrite(query, owner) {
+  await query(PAUSE_LOCK, [owner]);
+  await query(OWNER_LOCK, [owner]);
+}
+
+/** @param {Connection["query"]} query @param {string} owner */
+export async function requireOwnerLocks(query, owner) {
+  // Single-bigint advisory keys occupy classid and objid, with objsubid 1.
+  const { rows } = await query(`SELECT 1 FROM pg_catalog.pg_locks
+    WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted AND mode = 'ExclusiveLock'
+      AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint)
+        IN (${PAUSE_LOCK_KEY}, ${OWNER_LOCK_KEY}::bigint)`, [owner]);
+  if (rows.length !== 2) throw new CoreError("invalid_state");
+}
 
 /** @type {WeakMap<Tx, Run>} */
 const liveRuns = new WeakMap();
@@ -198,7 +218,7 @@ async function releaseConnection(connection, reusable) {
  * DISCARD ALL leaves the pseudorandom state set by setseed intact. Owner data
  * and transaction correctness are independent of that state.
  * @param {ConnectionSource} source
- * @returns {UnitOfWork}
+ * @returns {PostgresUnitOfWork}
  */
 export function createPostgresUnitOfWork(source) {
   return {
@@ -224,12 +244,16 @@ export function createPostgresUnitOfWork(source) {
    * The core contract forbids nested runs for the same owner.
    * @template T
    * @param {OwnerId} owner
-   * @param {UnitOfWorkOptions} options
+   * @param {PostgresRunOptions} options
    * @param {(tx: Tx) => Promise<T>} fn
    * @param {typeof toPostgresError} [mapError]
    */
-  async function run(owner, { pauseLock, readOnly = false }, fn, mapError) {
+  async function run(owner, { pauseLock, readOnly = false, lockTimeoutMs }, fn, mapError) {
     assertOutsideHostWriteHook();
+    if (lockTimeoutMs !== undefined &&
+        (!Number.isInteger(lockTimeoutMs) || lockTimeoutMs < 1 || lockTimeoutMs > 5000)) {
+      throw new CoreError("invalid_input");
+    }
     const callbackFailure = { caught: false, error: /** @type {unknown} */ (undefined) };
     try {
       const connection = await source.connect();
@@ -259,6 +283,9 @@ export function createPostgresUnitOfWork(source) {
             await connection.query(readOnly ? READ_BEGIN : "BEGIN");
             await connection.query(LOCAL_LOCK_TIMEOUT);
             await connection.query(LOCAL_STATEMENT_TIMEOUT);
+          }
+          if (lockTimeoutMs !== undefined) {
+            await connection.query(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`);
           }
           if (!readOnly) {
             if (pauseLock) await connection.query(PAUSE_LOCK, [owner]);

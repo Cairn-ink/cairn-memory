@@ -1,4 +1,4 @@
-import type { CoreError, FactMatchIncoming, FactMatchPolicy, FingerprintKey, FingerprintKeyProvider, StoredFact, Tx, UnitOfWork } from "../../core/src/index.mjs";
+import type { CoreError, FactMatchIncoming, FactMatchPolicy, FingerprintKey, FingerprintKeyProvider, StoredFact, Tx, UnitOfWork, UnitOfWorkOptions } from "../../core/src/index.mjs";
 import type { SourceRef } from "../../core/src/ports/common.d.ts";
 import type {
   ConflictEdgeStore, ContextAssemblyValue, ContextCompactAssemblyItem, ContextReadFormatRef, ContextReadStore, DuplicateQuery,
@@ -17,7 +17,14 @@ export function createPostgresFingerprintKeyProvider(secret?: string | null, opt
   stagedSecrets?: readonly string[];
 }): Required<FingerprintKeyProvider> & { publish(owner: string, keyId: string): Promise<void> };
 
-export function createPostgresUnitOfWork(source: ConnectionSource): UnitOfWork;
+export interface PostgresRunOptions extends UnitOfWorkOptions {
+  /** Transaction-local lock wait limit in whole milliseconds, from 1 through 5000. */
+  lockTimeoutMs?: number;
+}
+export interface PostgresUnitOfWork extends UnitOfWork {
+  run<T>(owner: Tx["owner"], options: PostgresRunOptions, fn: (tx: Tx) => Promise<T>): Promise<T>;
+}
+export function createPostgresUnitOfWork(source: ConnectionSource): PostgresUnitOfWork;
 export function query(tx: Tx, text: string, values?: unknown[]): Promise<QueryResult>;
 export function requireEmbedding(row: InsertRow): NonNullable<InsertRow["embedding"]>;
 type StoredSourceKind = Exclude<SourceRef["kind"], "capture">;
@@ -73,22 +80,24 @@ type SessionHashOptions = Pick<FactMatchPolicy, "hashSessionKey">;
 export function createPostgresSuppressionStore(
   options?: SessionHashOptions & Pick<FactMatchPolicy, "vectorSuppression"> &
     Pick<import("./raw-visibility.mjs").RawReadOptions, "fingerprintKeys"> & {
+      textMarks?: boolean;
       sessionRefs?: "plain" | "hashed";
       allowNonNullNamespace?: boolean;
       lineageSecret?: string;
     },
 ): SuppressionStore;
 export { createPostgresCapturePorts, type CaptureOptions } from "./capture.mjs";
-export { reconcilePostgresForgottenSources } from "./reconcile-forgotten-sources.mjs";
+export { lockOwnerForWrite } from "./uow.mjs";
+export { denyForgetFactSources, reconcilePostgresForgottenSources } from "./reconcile-forgotten-sources.mjs";
 export { createPostgresRawPorts } from "./raw.mjs";
 export type { RawOptions } from "./raw-options.mjs";
 
 export function createPostgresMemoryStore(
-  options?: SessionHashOptions & Pick<import("./raw-options.mjs").RawOptions, "purgeCards">
-    & { nearDuplicate?: boolean; allowNonNullNamespace?: boolean },
+  options?: MemoryReadOptions & Pick<import("./raw-options.mjs").RawOptions, "purgeCards">
+    & { textMarks?: boolean; nearDuplicate?: boolean; allowNonNullNamespace?: boolean },
 ): MemoryStore;
 /** Use one deployment ID and an independent HMAC-SHA256 key of at least 32 bytes across replicas. */
-export function createPostgresContextReadStore(config: { storeId: string; cursorKey: Uint8Array; monotonicMs?: () => number } & SessionHashOptions & Partial<Pick<RawReadOptions, "lineageSecret" | "fingerprintKeys">>): ContextReadStore;
+export function createPostgresContextReadStore(config: { textMarks?: boolean; storeId: string; cursorKey: Uint8Array; monotonicMs?: () => number } & SessionHashOptions & Partial<Pick<RawReadOptions, "lineageSecret" | "fingerprintKeys">>): ContextReadStore;
 export interface HostedContextReadInput {
   query: string;
   maxItems: number;
@@ -171,6 +180,7 @@ interface MemoryVisibilityCheck {
     exact?: boolean;
     distance?: boolean;
     skipEmbedding?: boolean;
+    textMarks?: boolean;
   }): string;
   check<T extends MemoryEntry | CandidateEntry>(entries: readonly T[], includeReceipts?: boolean):
     Promise<(T & { evidence: Receipt[]; hidden: boolean })[]>;
@@ -192,10 +202,11 @@ export function readVisibility(
  */
 export function selectMemory(query: Connection["query"], owner: string, namespace: null, id: string): Promise<MemoryEntry | null>;
 
-type MemoryReadOptions = SessionHashOptions & { allowNonNullNamespace?: boolean };
+type MemoryReadOptions = SessionHashOptions & Partial<Pick<RawReadOptions, "fingerprintKeys" | "lineageSecret">> & { textMarks?: boolean; allowNonNullNamespace?: boolean };
 export function createPostgresMemoryCandidates(options?: MemoryReadOptions): { lexical: LexicalCandidates; vector: VectorCandidates };
 export function createPostgresRawReads(options: RawReadOptions): RawCandidates & ListRawMessages;
 export function createPostgresMemoryReads(options?: MemoryReadOptions | (MemoryReadOptions & RawReadOptions)): {
+  durableSourceDenials: true;
   recent: ListRecent;
   snapshot: ReadSnapshot;
   hydrate: HydrateItems;
@@ -203,8 +214,8 @@ export function createPostgresMemoryReads(options?: MemoryReadOptions | (MemoryR
   receiptRoles: ReceiptRoleStore;
 };
 export function createPostgresPauseStore(): PauseStore;
-export function createPostgresSupersessionStore(options?: SessionHashOptions & { allowNonNullNamespace?: boolean }): SupersessionStore;
-export function createPostgresConflictEdgeStore(options?: SessionHashOptions & { allowNonNullNamespace?: boolean }): ConflictEdgeStore;
+export function createPostgresSupersessionStore(options?: MemoryReadOptions): SupersessionStore;
+export function createPostgresConflictEdgeStore(options?: MemoryReadOptions): ConflictEdgeStore;
 export { createPostgresQuantityLedgerStore } from "./quantity-ledger.mjs";
 declare const postgresTopicStore: typeof import("./topics.mjs").createPostgresTopicStore;
 export function createPostgresTopicStore(...options: Parameters<typeof postgresTopicStore>):
@@ -216,3 +227,19 @@ export { createPostgresDocumentCardCandidates } from "./document-card-candidates
 export type { DocumentCardOptions } from "./document-card-visibility.mjs";
 export { createPostgresImportStore } from "./undo-import.mjs";
 export { createPostgresRawCorrectionStore } from "./raw-corrections.mjs";
+
+export type TextMarkWorkOptions = { owner: string } & (
+  /** Absolute wall clock deadline in milliseconds since the Unix epoch. */
+  { deadlineMs: number; signal?: never } | { signal: AbortSignal; deadlineMs?: never }
+);
+export interface TextMarkWorkResult {
+  status: "done" | "more" | "busy" | "paused" | "noop";
+  /** 0/1 scheduling hint. One means schedule another attempt. */
+  remaining: number;
+  timing: { elapsedMs: number; steps: number; rowCaps: number[]; maxWriteLockMs: number; maxFailedWriteLockMs: number };
+}
+/** Failures carry code text_mark_connection (retryable) or text_mark_invalid_data. */
+export function advanceTextMarkWork(uow: PostgresUnitOfWork, options: TextMarkWorkOptions): Promise<TextMarkWorkResult>;
+export function listTextMarkWorkOwners(uow: PostgresUnitOfWork, options: {
+  limit: number; after?: string | null; scanLimit?: number;
+}): Promise<{ owners: string[]; next: string | null }>;

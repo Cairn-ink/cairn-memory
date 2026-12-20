@@ -1,3 +1,4 @@
+import { receiptPolicyRows } from "./port-scope.mjs";
 import { createHmac } from "node:crypto";
 import { compareUtf8, CoreError, factBlocksIncoming, factBody, factHidesRow, hasLegacyPassageDigest, missingMaskComparisonEvidence, validateSuppressionFact } from "../../core/src/index.mjs";
 import { scrubMigratedReceiptCards } from "./document-cards.mjs";
@@ -78,6 +79,7 @@ function copyFact(input) {
     case "identity":
       return { ...base, kind, memoryId: fact.memoryId, throughRevision: fact.throughRevision };
     case "text": {
+      const { sentenceMacs } = /** @type {import("../../core/src/suppression-fact.mjs").TextFact["text"]} */ (fact.text);
       const { digests, embedding, shingles, keyId, preimageByteLengths,
         maskedSpans, bracketGrams, exactAnchors } = fact.text;
       const source = fact.sourceMemory;
@@ -90,6 +92,7 @@ function copyFact(input) {
           embedding: embedding == null ? embedding : [...embedding],
           shingles: shingles == null ? shingles : [...shingles],
           keyId,
+          ...(sentenceMacs && { sentenceMacs: structuredClone(sentenceMacs) }),
           ...(preimageByteLengths && { preimageByteLengths }),
           ...(maskedSpans !== undefined && { maskedSpans }),
           ...(bracketGrams !== undefined && { bracketGrams }),
@@ -140,14 +143,18 @@ export function* scopesWithForgetTextFacts(db) {
 }
 
 /** @param {Connection} db @param {Scope} scope
- * @param {{onlyForgetText?: boolean}} [options] @returns {StoredFact[]}
+ * @param {{onlyForgetText?: boolean}} [options] @returns {StoredFact[] & {ownerMarked?: boolean}}
  */
 export function readFacts(db, scope, { onlyForgetText = false } = {}) {
-  const rows = db.prepare(`SELECT fact_id, incarnation, epoch, created_at_ms, action_id, body
-    FROM cairn_suppression_facts WHERE owner_id = ? AND namespace_key = ?
-      ${onlyForgetText ? `AND ${forgetTextFilter}` : ""} ORDER BY length(epoch), epoch`)
-    .all(...scopeKey(scope));
-  return rows.map(row => {
+  const rows = onlyForgetText
+    ? db.prepare(`SELECT fact_id, incarnation, epoch, created_at_ms, action_id, body
+      FROM cairn_suppression_facts WHERE owner_id = ? AND namespace_key = ?
+      AND ${forgetTextFilter} ORDER BY length(epoch), epoch`).all(...scopeKey(scope))
+    : receiptPolicyRows(db, "facts", ...scopeKey(scope), scope.owner);
+  // The left join carries the marker even for a namespace with no facts.
+  const marked = rows[0]?.owner_marked === 1;
+  if (rows[0]?.fact_id === null) rows.shift();
+  const facts = rows.map(row => {
     const { textPredecessor, ...body } = decodeJson(row.body);
     const fact = validateSuppressionFact({ ...body, owner: scope.owner, actionId: decodeJson(row.action_id) },
       { preimageByteLengths: "read" });
@@ -159,6 +166,8 @@ export function readFacts(db, scope, { onlyForgetText = false } = {}) {
     if (textPredecessor) textPredecessors.set(stored, textPredecessor);
     return stored;
   });
+  if (marked) Object.defineProperty(facts, "ownerMarked", { value: true });
+  return facts;
 }
 
 /** @param {StoredFact} stored @returns {stored is StoredFact<TextFact>} */
@@ -239,8 +248,7 @@ export function memoryCorrectionEvidence(facts, entry, { id, revision }) {
 
 /** @param {Connection} db @param {Scope} scope */
 export function readLegacyDenials(db, scope) {
-  return new Set(db.prepare("SELECT fingerprint FROM cairn_legacy_denials WHERE owner_id = ? AND namespace_key = ?")
-    .all(...scopeKey(scope)).map(row => String(row.fingerprint)));
+  return new Set(receiptPolicyRows(db, "denials", ...scopeKey(scope)).map(row => String(row.fingerprint)));
 }
 
 /** @param {import("node:sqlite").SQLOutputValue} body
@@ -461,7 +469,7 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
     });
     const retained = row.historical && legacyHash === "sha256:" + historyHash ? historyHash : undefined;
     const sourceDenied = hasForgottenSources && receipts.some(withholdsForgottenTextSource);
-    return { applicable, legacyDenied: sourceDenied || legacyText(aliases, retained) || blocksReceipts(receipts, true) };
+    return { applicable, sourceDenied, legacyDenied: sourceDenied || legacyText(aliases, retained) || blocksReceipts(receipts, true) };
   }
 
   /** @param {Parameters<typeof forgottenReceiptAddressDenial>[0]} receipt */
@@ -497,10 +505,12 @@ export function scopedSuppression(db, scope, hashSession, forgetFactIds) {
   }
 
   return {
-    /** @param {Entry} entry */
-    hides(entry) {
+    ownerMarked: all.ownerMarked === true,
+    /** @param {Entry} entry @param {Set<string>} [deniedSources] */
+    hides(entry, deniedSources) {
       if (!facts.length && !legacy.size) return false;
-      const { applicable, legacyDenied } = classify(entry);
+      const { applicable, legacyDenied, sourceDenied } = classify(entry);
+      if (sourceDenied) deniedSources?.add(entry.row.id);
       return legacyDenied || applicable.length > 0;
     },
 

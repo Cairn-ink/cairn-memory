@@ -4,10 +4,12 @@ import type { Links } from "./document-card-rows.mjs";
 import type { Query } from "./memory-rows.mjs";
 
 export type PostgresTopicOptions = {
+  textMarks?: boolean;
   now?: () => number;
   topicRetryAfterMs?: number;
   topicMaxAttempts?: number;
   hashSessionKey?: FactMatchPolicy["hashSessionKey"];
+  lineageSecret?: string;
   fingerprintKeys?: import("./raw-visibility.mjs").RawReadOptions["fingerprintKeys"];
   documentCards?: {
     readFileableCards(query: Query, owner: string, ids: readonly string[], sources?: Map<string, Links>,

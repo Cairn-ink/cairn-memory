@@ -99,6 +99,9 @@ jobs:
           exit 0
   macos-cutover:
     runs-on: macos-latest
+    # A test process that never exits would otherwise hold the job until the
+    # 6-hour default. Finished macOS cutover jobs have taken at most about 17 minutes.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -113,6 +116,9 @@ jobs:
       - run: node --test packages/setup/test/local-cutover*.test.mjs
   linux-cutover:
     runs-on: ubuntu-latest
+    # A test process that never exits would otherwise hold the job until the
+    # 6-hour default. Finished Linux cutover jobs have taken at most about 20 minutes.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -139,7 +145,7 @@ jobs:
     services:
       postgres:
         # The hosted service's Postgres flavour: PostgreSQL 17 with pgvector 0.8.x and PGroonga 3.2.5.
-        image: supabase/postgres:17.12.0.002
+        image: ghcr.io/supabase/postgres:17.12.0.002@sha256:0b64586fb84124b9070525a6528616594a1aa84a75d84cd4c3d43acc8de3ba92
         env:
           POSTGRES_PASSWORD: ci-only-password
         ports:

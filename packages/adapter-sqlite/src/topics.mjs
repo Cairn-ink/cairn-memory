@@ -144,22 +144,28 @@ function writeCardProvenance(db, scope, id, sources) {
 
 /** @param {Connection} db @param {ReturnType<typeof scopeKey>} keys
  * @param {ScopedVisibility} visible @param {string[]} [ids]
+ * @param {{sources: Set<string>, topics: Set<string>}} [denied]
  */
-function hiddenTopicTitles(db, keys, visible, ids) {
+function hiddenTopicTitles(db, keys, visible, ids, denied) {
   const selection = ids ? " AND topic_id IN (SELECT value FROM json_each(?))" : "";
   return new Set(db.prepare(`SELECT topic_id, memory_id, revision FROM cairn_topic_sources WHERE ${exactScope}${selection}`)
     .all(...keys, ...(ids ? [JSON.stringify(ids)] : []))
-    .filter(({ memory_id, revision }) => current(visible, String(memory_id))?.revision !== revision)
+    .filter(({ topic_id, memory_id, revision }) => {
+      const row = current(visible, String(memory_id));
+      if (denied?.sources.has(String(memory_id))) denied.topics.add(String(topic_id));
+      return row?.revision !== revision;
+    })
     .map(({ topic_id }) => topic_id));
 }
 
 /** Prepare all SQL evidence inside the scoped read snapshot.
  * @param {Connection} db @param {Scope} scope @param {ScopedVisibility} visible
  * @param {CardVisibility} [cardVisibility] @param {string[]} [ids] @param {boolean} [originalOnly] @param {RegroupMaskCache} [cache]
+ * @param {{sources: Set<string>, topics: Set<string>}} [denied]
  */
-export function prepareTopicCatalog(db, scope, visible, cardVisibility, ids, originalOnly = false, cache) {
+export function prepareTopicCatalog(db, scope, visible, cardVisibility, ids, originalOnly = false, cache, denied) {
   const keys = scopeKey(scope);
-  const hidden = hiddenTopicTitles(db, keys, visible);
+  const hidden = hiddenTopicTitles(db, keys, visible, undefined, denied);
   const selection = ids ? " AND id IN (SELECT value FROM json_each(?))" : "";
   /** @type {Topic[]} */
   const topics = db.prepare(`SELECT id, level, title, parent_ids FROM cairn_topics WHERE ${exactScope}${selection}`)
@@ -572,14 +578,24 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
 
   /** @param {Tx} tx @param {Scope} callerScope @param {TopicPage} query */
   async function catalog(tx, callerScope, query) {
-    const { indexRevision, catalog, scope } = await readPlacement(tx, callerScope, (db, scope, maskedRead) => ({
-      indexRevision: index.start(db, tx),
-      catalog: prepareTopicCatalog(db, scope, visibility(db, scope, undefined, { maskedRead }), cardVisibility),
-      scope,
-    }));
+    const marker = { ownerMarked: false };
+    const { indexRevision, catalog, scope } = await readPlacement(tx, callerScope, (db, scope, maskedRead) => {
+      const deniedSources = new Set();
+      const visible = visibility(db, scope, undefined, { maskedRead, deniedSources, marker });
+      const denied = new Set();
+      const catalog = prepareTopicCatalog(db, scope, visible, cardVisibility, undefined, false, undefined,
+        { sources: deniedSources, topics: denied });
+      if (denied.size) {
+        catalog.topics = catalog.topics.filter(topic => !denied.has(topic.id));
+        for (const topic of catalog.topics) topic.parentIds = topic.parentIds.filter(id => !denied.has(id));
+      }
+      return { indexRevision: index.start(db, tx), catalog, scope };
+    });
     await catalog.verify();
     const result = topicPage(catalog.topics.sort(compareCatalogTopics), query, scope, "catalog", null, indexRevision);
-    return { ...result, exhausted: result.nextCursor === null, indexRevision };
+    const snapshot = { ...result, exhausted: result.nextCursor === null, indexRevision };
+    if (marker.ownerMarked) Object.defineProperty(snapshot, "ownerMarked", { value: true });
+    return snapshot;
   }
 
   return {

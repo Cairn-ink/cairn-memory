@@ -170,8 +170,8 @@ export function checkChangeCandidates({ changes, listedCards, captureMessages, c
   });
 }
 
-/** @type {typeof checkChangeCandidates} */
-function checkChangeCandidatesFromCapture({ changes, listedCards, captureMessages, captureSession }) {
+/** @param {Parameters<typeof checkChangeCandidates>[0]} input @param {Map<CheckedChange, string>} [rawValues] */
+function checkChangeCandidatesFromCapture({ changes, listedCards, captureMessages, captureSession }, rawValues) {
   const byId = new Map(listedCards.map(card => [card.id, card]));
   /** @type {CheckedChange[]} */
   const candidates = [];
@@ -214,10 +214,12 @@ function checkChangeCandidatesFromCapture({ changes, listedCards, captureMessage
         accepted = true;
         const newValue = redactAmendmentText(value);
         if (nonblank(newValue)) {
-          candidates.push({
+          const candidate = {
             card, quote: verbatimQuote, verbatimQuote, newValue,
             sourceMessage: { client: captureSession.client, sessionId: captureSession.sessionId, messageId: message.id },
-          });
+          };
+          candidates.push(candidate);
+          rawValues?.set(candidate, value);
         } else {
           drops.redaction_unavailable = (drops.redaction_unavailable ?? 0) + 1;
         }
@@ -277,7 +279,9 @@ function isTimeout(error) {
   }
 }
 
-/** @type {typeof import("./amendments.mjs").detectCardAmendments} */
+/** @param {Parameters<typeof import("./amendments.mjs").detectCardAmendments>[0] & {
+ *   beforeVerify?: (texts: readonly string[]) => Promise<boolean>
+ * }} options */
 export async function detectCardAmendments(options) {
   /** @type {AmendmentCounters} */
   const counters = {};
@@ -348,9 +352,12 @@ export async function detectCardAmendments(options) {
     if (!record(output)) return fail("detect_malformed_output");
     meter("detect", output.usage);
     if (!hasKeys(output, ["changes"], ["usage"]) || !Array.isArray(output.changes)) return fail("detect_malformed_output");
+    // Keep the original model spelling private to the screening callback.
+    /** @type {Map<CheckedChange, string> | undefined} */
+    const rawValues = options.beforeVerify ? new Map() : undefined;
     const { candidates, drops } = checkChangeCandidatesFromCapture({
       changes: output.changes, listedCards, captureMessages: conversation.messages, captureSession: conversation,
-    });
+    }, rawValues);
     Object.assign(counters, drops);
 
     stage = "verify";
@@ -367,6 +374,13 @@ export async function detectCardAmendments(options) {
         continue;
       }
 
+      // An earlier verification may have allowed a forget to commit. Refresh
+      // before constructing the next request or calling the model token counter.
+      const raw = rawValues?.get(candidate);
+      if (options.beforeVerify && (raw === undefined || !await options.beforeVerify([raw, newValue, quote]))) {
+        count("verify_skipped_ineligible");
+        continue;
+      }
       const verifyRequest = buildVerifyRequest({ card, sessionDate: conversation.date, quote, newValue });
       let fits;
       try { fits = requestFits(verifyRequest, countTokens, inputLimit); }

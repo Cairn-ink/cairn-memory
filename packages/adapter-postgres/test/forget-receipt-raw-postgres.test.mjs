@@ -91,7 +91,7 @@ async function fixture(t, keyed, overrides) {
       name: "postgres", uow, keys, memories, quantityLedger, raw, sessionLineage,
       hostWriteHookPort: overrides && createPostgresHostWriteHookPort({ context, rawVisibility: rawOptions }),
       ...reads,
-      capture: createPostgresCapturePorts({ ...readOptions, lineageSecret: rawOptions.lineageSecret,
+      capture: createPostgresCapturePorts({ ...readOptions, fingerprintKeys: rawOptions.fingerprintKeys, lineageSecret: rawOptions.lineageSecret,
         nearDuplicate: false, now: () => now }),
       pause: createPostgresPauseStore(),
       suppressions: createPostgresSuppressionStore({ ...readOptions, lineageSecret: rawOptions.lineageSecret,

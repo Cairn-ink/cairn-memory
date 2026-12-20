@@ -1,7 +1,7 @@
 import { compareUtf8, rankScores, scoreBM25, termFrequencies, tokenizeT1 } from "@cairn-ink/core";
 import { currentMemoryReceipts } from "./context-read.mjs";
 import { rawId } from "./raw.mjs";
-import { receiptAddressKey } from "./receipt-read-safety.mjs";
+import { receiptAddressKey, sourceDenied } from "./receipt-read-safety.mjs";
 
 /** @import { ContextEvidenceRow, ContextMemoryRef, ContextRawReadStore, ContextRawTurn, ContextReadSet, ContextReadStore,
  * DocumentCardSourceMessage, Receipt, Scope } from "@cairn-ink/core/ports" */
@@ -98,7 +98,7 @@ function checkLineage(state, links, sourceLineageVisible, readQualified, retains
   /** @param {Scope} scope @param {RawEntry} row @param {QueueMaskCheck} [queueMaskCheck] */
   return async (scope, row, queueMaskCheck) => {
     if (!row.content ||
-        (state.receiptDenials.size && state.receiptDenials.has(await receiptAddressKey(scope.namespace, row))) ||
+        sourceDenied(state, scope.namespace, row, true) ||
         !await sourceLineageVisible(state, scope, row, { ...options, queueMaskCheck })) return false;
     // A possible receipt link must still point to a qualified current Memory.
     // Missing ancestry is a denial.
@@ -143,7 +143,8 @@ function markersWithhold(state, scope, row) {
 /** @param {Archive} archive
  * @param {ReturnType<typeof import("./fact-match.mjs").createFactMatcher>} matchFacts
  * @param {Parameters<typeof currentMemoryReceipts>[3]} receiptReadSafety */
-export function createCardRawSourceChecks({ findVisibleSource, findOriginalSource, sourceLineageVisible, lineageRootAddresses, appliedRows },
+export function createCardRawSourceChecks({ findVisibleSource, findOriginalSource, sourceLineageVisible, lineageRootAddresses, appliedRows,
+  retainedCardMask },
   matchFacts, receiptReadSafety) {
   /** @param {State} state @param {Scope} scope @param {RawEntry} row @param {QueueMaskCheck} [queueMaskCheck] */
   async function lineageVisible(state, scope, row, queueMaskCheck) {
@@ -172,13 +173,17 @@ export function createCardRawSourceChecks({ findVisibleSource, findOriginalSourc
     const checks = [];
     /** @type {QueueMaskCheck} */
     const queueMaskCheck = check => { checks.push(check); };
+    if (masksOnly) {
+      return async () => {
+        const outcome = await retainedCardMask(state, scope, source, MAX_RECEIPT_SCAN);
+        return outcome === "clear" ? undefined : outcome === "masked" ? /** @type {const} */ ("masked-only") : outcome;
+      };
+    }
     const row = await findVisibleSource(state, scope, source, { queueMaskCheck });
-    // Conflict and withdrawal markers invalidate whole-message evidence for cards.
-    if (!row || markersWithhold(state, scope, row)) return false;
-    const qualified = await lineageVisible(state, scope, row, queueMaskCheck) &&
+    const qualified = !!row && !markersWithhold(state, scope, row) &&
+      await lineageVisible(state, scope, row, queueMaskCheck) &&
       (await appliedRows(state, scope.owner, [row], queueMaskCheck)).length === 1;
-    // An unqualified sentence can still carry a Raw or ancestor mask.
-    if (!qualified && !masksOnly) return false;
+    if (!qualified) return false;
     if (!checks.length) return qualified;
     return async () => {
       for (const check of checks) {
@@ -196,7 +201,7 @@ export function createCardRawSourceChecks({ findVisibleSource, findOriginalSourc
     const row = await findOriginalSource(state, scope, source);
     if (!row) return addressMarkersWithhold(state, scope, source, false);
     for await (const { target, source: root, hasRow } of lineageRootAddresses(state, scope, row)) {
-      if (addressMarkersWithhold(state, target, root, hasRow)) return true;
+      if (sourceDenied(state, target.namespace, root) || addressMarkersWithhold(state, target, root, hasRow)) return true;
     }
     return false;
   }

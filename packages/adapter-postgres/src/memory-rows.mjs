@@ -1,3 +1,4 @@
+import { attachTextMarks } from "./text-marks.mjs";
 import { allDigests, CoreError } from "../../core/src/index.mjs";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { readSourceKind } from "./memory-metadata.mjs";
@@ -78,7 +79,9 @@ export function readMemory(row, owner) {
 
 /** @param {any} row @param {string} owner */
 export function readEntry(row, owner) {
-  return { memory: readMemory(row, owner), digests: /** @type {TextDigest[] | null} */ (row.core_digests),
+  const memory = readMemory(row, owner);
+  attachTextMarks(memory, row.core_text_marks);
+  return { memory, digests: /** @type {TextDigest[] | null} */ (row.core_digests),
     ...physicalSource(row) };
 }
 
@@ -103,23 +106,34 @@ export function readCandidate(row, owner) {
     text: /** @type {string | undefined} */ (row.text ?? undefined),
     embedding: row.embedding == null ? undefined : { vector: /** @type {number[]} */ (JSON.parse(row.embedding)) },
   };
+  attachTextMarks(memory, row.core_text_marks);
   return { memory, digests: /** @type {TextDigest[] | null} */ (row.core_digests), ...physicalSource(row) };
 }
 
+/** @param {boolean} textMarks */
+export function visibilityColumns(textMarks) {
+  return textMarks ? MEMORY_COLUMNS + ", core_text_marks" : MEMORY_COLUMNS;
+}
+
 /** @param {Query} query @param {string} owner @param {string | null} namespace @param {string} id */
-export async function selectMemory(query, owner, namespace, id) {
-  const { rows: [row] } = await query(`SELECT ${MEMORY_COLUMNS} FROM memories
+export function selectMemory(query, owner, namespace, id) {
+  return selectVisibilityMemory(query, owner, namespace, id, false);
+}
+
+/** @param {Query} query @param {string} owner @param {string | null} namespace @param {string} id @param {boolean} textMarks */
+export async function selectVisibilityMemory(query, owner, namespace, id, textMarks) {
+  const { rows: [row] } = await query(`SELECT ${visibilityColumns(textMarks)} FROM memories
     WHERE user_id = $1 AND core_namespace IS NOT DISTINCT FROM $2 AND id = $3`, [owner, namespace, id]);
   return row ? readEntry(row, owner) : null;
 }
 
-/** @param {Query} query @param {string} owner @param {Run} run @param {{perCall?: boolean}} [options] */
+/** @param {Query} query @param {string} owner @param {Run} [run] @param {{perCall?: boolean}} [options] */
 export async function advanceIndex(query, owner, run, { perCall = false } = {}) {
-  if (run.indexStart !== undefined && !perCall) return;
+  if (run?.indexStart !== undefined && !perCall) return;
   const { rows: [row] } = await query(`INSERT INTO core_owner_state (user_id, index_revision) VALUES ($1, 1)
     ON CONFLICT (user_id) DO UPDATE SET index_revision = core_owner_state.index_revision + 1
     RETURNING index_revision::text`, [owner]);
-  run.indexStart ??= BigInt(row.index_revision) - 1n;
+  if (run) run.indexStart ??= BigInt(row.index_revision) - 1n;
 }
 
 /** @param {string} ids SQL expression returning the selected memory IDs as text[]. */

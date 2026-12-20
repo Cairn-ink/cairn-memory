@@ -1,5 +1,6 @@
 import type { DocumentSentence, DocumentVector } from "../routing/index.mjs";
 import type { DocumentCardVisibilityInput } from "../routing/visibility.mjs";
+import type { CaptureKey } from "./capture.d.ts";
 import type { ForgetFactTexts } from "./privacy.d.ts";
 import type { ItemRef, Revision, Scope } from "./common.d.ts";
 import type { ContextReadSet } from "./host.d.ts";
@@ -117,8 +118,11 @@ export interface DocumentCardStore<Card extends StoredDocumentCardRecord = Docum
    * Insert in a short transaction after rechecking card and source visibility and pause generation.
    * An amendment id already recorded (including a hidden one) is unchanged. A hidden or
    * tombstoned card returns "hidden_card". Only insertion advances the owner index revision.
+   * With `options.capture`, the amendment comes from that capture: its source must be a non-empty slot of
+   * the capture's stored outbox in the same session, with no durable denial on the address and no Raw
+   * deletion fence on the session. Otherwise nothing is written and the result is "hidden_card".
    */
-  amend(tx: Tx, scope: Scope, cardId: string, amendment: DocumentCardAmendment): Promise<{
+  amend(tx: Tx, scope: Scope, cardId: string, amendment: DocumentCardAmendment, options?: { capture?: CaptureKey }): Promise<{
     status: "inserted" | "unchanged" | "hidden_card";
   }>;
   /** A purged amendment retains its ID and reason, with its sentence and quote erased. */
@@ -228,6 +232,8 @@ export interface DocumentCardStore<Card extends StoredDocumentCardRecord = Docum
    */
   visibilityInputs?(tx: Tx, scope: Scope, refs: readonly ItemRef[],
     options?: { requireRaw?: boolean; newCard?: DocumentCardVisibilityInput; linkedCardProof?: "ref" | "page" }): Promise<Array<(DocumentCardVisibilityInput & {
+      /** All verdict inputs come from this transaction's snapshot or fixed store-opening values. */
+      snapshotOnly?: boolean;
       /** Stored card and body revisions from this snapshot, when available. */
       version?: { revision: Revision; bodyRevision: Revision };
     }) | null>>;

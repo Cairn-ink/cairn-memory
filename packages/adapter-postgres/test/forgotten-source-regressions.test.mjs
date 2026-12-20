@@ -32,7 +32,7 @@ function rawTextQueries({ archived, outbox }) {
     if (sql.startsWith("SELECT id, octet_length(content)")) {
       return { rows: archived && values[1] === null ? [{ id: archived.id, payload_bytes: archived.content.length }] : [] };
     }
-    if (sql.startsWith("SELECT r.id, r.content,")) return { rows: [archived] };
+    if (sql.includes("FROM (SELECT r.user_id, r.id, r.content,")) return { rows: [{ ...archived, steps: [], applied: null }] };
     if (sql.startsWith("SELECT client, session_id, event_id,")) {
       return { rows: outbox && values[1] === null ? [outbox] : [] };
     }
@@ -45,8 +45,9 @@ function rawTextQueries({ archived, outbox }) {
     }
     if (sql.startsWith("DELETE FROM raw_messages")) {
       writes.push("delete");
-      return { rows: [{ ...address }] };
+      return { rows: [{ id: archived.id, ...address }] };
     }
+    if (sql.startsWith("WITH corrections AS")) return { rows: [{ corrections: 0, applied: 0 }] };
     if (sql.startsWith("UPDATE capture_events SET raw_request")) {
       assert.deepEqual(JSON.parse(values[3]).messages, [{ id: address.messageId, content: "" }]);
       writes.push("blank");

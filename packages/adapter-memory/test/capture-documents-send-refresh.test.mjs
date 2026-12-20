@@ -100,7 +100,7 @@ test("an exact forget in the card pre-send gate preserves the routing limit", as
   assert.ok(f.embeddings[0].every(text => !text.includes(schedule)));
   const cards = await f.read(tx => f.storage.documentCards.list(tx, scope));
   assert.deepEqual(cards.map(({ sourceMessage }) => sourceMessage.messageId).sort(),
-    plans.slice(1, 4).map(({ id }) => id).sort());
+    plans.slice(1, 5).map(({ id }) => id).sort());
 });
 
 test("an exact forget of a truncated title in the card pre-send gate prevents embedding and storage", async () => {
@@ -259,8 +259,8 @@ for (const stage of ["card embedding", "verification"]) {
       const release = Promise.withResolvers();
       const { suppressions } = f.storage;
       const snapshot = suppressions.snapshot;
-      // The unprojected payload read occurs only inside the locked send refresh.
-      let remaining = stage === "verification" ? 2 : 1;
+      // For verification, skip the detection post-send read and the pre-sizing read to reach the locked send refresh.
+      let remaining = stage === "verification" ? 3 : 1;
       suppressions.snapshot = async (tx, target, candidates) => {
         if (armed && Object.keys(candidates).length === 0 && --remaining === 0) {
           entered.resolve();

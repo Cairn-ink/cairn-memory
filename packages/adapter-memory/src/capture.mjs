@@ -1,8 +1,9 @@
+import { createWithheldMarker } from "../../core/src/privacy/capture-denials.mjs";
 import { hostCaptureEffects } from "./host-write-context.mjs";
 import { hostAttachments, hostReceipt } from "../../core/src/service/entry.mjs";
 import { cleanContent, CoreError, decideWrite, planDuplicateMerge, receiptExcerpt } from "@cairn-ink/core";
-import { receiptAddressKey, receiptAddressWithdrawn } from "./receipt-read-safety.mjs";
-import { indexRevisionAfterRun } from "./unit-of-work.mjs";
+import { receiptAddressKey, sourceDenied } from "./receipt-read-safety.mjs";
+import { captureEventKey, indexRevisionAfterRun } from "./unit-of-work.mjs";
 import { admissionScope, copyCaptureFailure, copyCaptureMessages, copyCaptureSelection,
   copyFinishItems, copyReceipts, snapshotArray, validateTime, writeNamespace, writeTime } from "./validation.mjs";
 
@@ -12,9 +13,10 @@ import { admissionScope, copyCaptureFailure, copyCaptureMessages, copyCaptureSel
 /** @typedef {import("@cairn-ink/core/ports").SourceRef} SourceRef */
 /** @typedef {import("@cairn-ink/core/ports").Tx} Tx */
 /** @typedef {import("./unit-of-work.mjs").State} State */
-/** @typedef {Pick<ReturnType<typeof import("./raw.mjs").createRawPorts>, "captureProofs" | "hasRawFence" | "lineageFenced">} RawLineage */
+/** @typedef {Pick<ReturnType<typeof import("./raw.mjs").createRawPorts>, "captureProofs" | "hasRawFence" | "lineageFenced" |
+ * "prepareSourceDenials" | "denyAdmissionSources" | "deniedModelPositions">} RawLineage */
 /** @typedef {{status: "leased", expiresAtMs: number, token: string, dispatched: boolean,
- * messageIds: readonly string[], occurredAtMs: ReadonlyArray<number | null>,
+ * roles: readonly CaptureMessage["role"][], messageIds: readonly string[], occurredAtMs: ReadonlyArray<number | null>,
  * proofs?: readonly import("./raw.mjs").CaptureProof[] | null}} Lease */
 /** @typedef {{key: CaptureKey, messages?: CaptureMessage[], messageIds?: readonly string[]} & (Lease | {status: "pending"} |
  * {status: "finished", result: FinishResult} |
@@ -73,14 +75,28 @@ function copyResult(stored, pending) {
  * @param {() => number} now
  * @param {ReturnType<typeof import("./fact-match.mjs").createFactMatcher>} matchFacts
  * @param {boolean} embeddingRequiredOnInsert
- * @param {RawLineage | undefined} lineage
- * @param {{contextRead: boolean, documentCards: boolean, inspect: boolean}} flags
- * @returns {import("./index.d.mts").MemoryAdapter["capture"]}
+ * @param {RawLineage} privacy
+ * @param {{rawArchive: boolean, contextRead: boolean, documentCards: boolean, inspect: boolean}} flags
+ * @returns {import("./index.d.mts").MemoryAdapter["capture"] & import("../../core/src/ports/capture.d.ts").SourceFilter}
  */
 export function createCapturePorts(port, { memories, finishWrites, readWritePolicy }, now, matchFacts, embeddingRequiredOnInsert,
-  lineage, { contextRead: retainReceipts, documentCards, inspect }) {
+  privacy, { rawArchive, contextRead: retainReceipts, documentCards, inspect }) {
+  const lineage = rawArchive ? privacy : undefined;
   /** @type {WeakMap<Tx, Map<string, Set<number>>>} */
   const selections = new WeakMap();
+  // Only the opaque handle travels by identity. The writer validates it
+  // against its private copies of the complete event, facts and ring.
+  /** @type {WeakMap<readonly CaptureMessage[], object>} */
+  const byBatch = new WeakMap();
+  const withheld = createWithheldMarker();
+  /** Positions whose slot no longer holds what the lease saw: other content, ID, role or time.
+   * @param {{key: CaptureKey, messages?: CaptureMessage[]} & Lease} claim @returns {Promise<Set<number> | null>} */
+  async function changedSlots({ key, messages, proofs, roles, messageIds, occurredAtMs }) {
+    const current = messages && proofs ? await privacy.captureProofs(key.scope, key.client, messages) : null;
+    if (!messages || !proofs || !current) return null;
+    return new Set(Array.from(messages.keys()).filter(i => current[i]?.digest !== proofs[i]?.digest ||
+      messages[i].id !== messageIds[i] || messages[i].role !== roles[i] || messages[i].occurredAtMs !== occurredAtMs[i]));
+  }
   return {
     async claim(tx, key, messages, options) {
       const scope = admissionScope(tx, key);
@@ -109,11 +125,12 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
           const admitted = previous?.messages;
           const batch = admitted ?? copied;
           // An admitted event is claimed with its stored outbox, so its proofs come from those messages.
-          const proofMetadata = lineage && { proofs: await lineage.captureProofs(copy.scope, copy.client, batch) };
+          const proofMetadata = { proofs: await privacy.captureProofs(copy.scope, copy.client, batch) };
           if (previous?.status === "leased") state.activeTokens.delete(previous.token);
           state.claims.set(identity, {
             key: previous?.key ?? copy, messages: admitted, status: "leased", token,
             expiresAtMs: nowMs + leaseMs, dispatched: false,
+            roles: batch.map(message => message.role),
             messageIds: batch.map(({ id }) => id),
             occurredAtMs: batch.map(({ occurredAtMs }) => occurredAtMs),
             ...proofMetadata,
@@ -168,6 +185,10 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
           const { identity, claim } = liveClaim(state, token, nowMs);
           const { scope, client, sessionId, eventId } = claim.key;
           const selected = selections.get(tx)?.get(identity);
+          // Core withdraws a changed or cleared slot before finish. A selected position or receipt that
+          // still cites one fails the batch.
+          const changed = await changedSlots(claim);
+          if (changed && selected && Array.from(selected).some(position => changed.has(position))) throw new CoreError("suppressed");
           /** @type {Map<string, number | null>} */
           const positions = new Map();
           for (const [position, id] of claim.messageIds.entries()) {
@@ -177,8 +198,20 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
             for (const receipt of receipts) {
               const position = positions.get(receipt.messageId);
               if (receipt.client !== client || receipt.sessionId !== sessionId ||
-                  position == null || !selected?.has(position)) throw new CoreError("suppressed");
+                  position == null || !selected?.has(position) || changed?.has(position) ||
+                  claim.messages?.[position]?.content === "") throw new CoreError("suppressed");
             }
+          }
+          // Raw and card writes later in this transaction may cite only the lease's valid messages: unchanged since
+          // the lease and not cleared. Without a proof, only the selected ones. A direct claim without an outbox binds nothing.
+          if (claim.messages) {
+            run.captureSources.set(captureEventKey(scope.namespace, client, eventId), {
+              session: JSON.stringify([client, sessionId]),
+              leaseIds: new Set([...claim.messageIds, ...claim.messages.map(({ id }) => id)]),
+              messages: claim.messages.flatMap((message, position) =>
+                message?.content && (changed ? !changed.has(position) : selected?.has(position))
+                  ? [{ id: message.id, role: message.role, content: message.content }] : []),
+            });
           }
           /** @type {SourceRef} */
           const source = { kind: "capture", client, sessionId };
@@ -292,7 +325,7 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
         const namespace = writeNamespace(scope);
         const stored = state.rows.get(namespace)?.get(memoryId)?.receipts ?? [];
         return copyReceipts(receipts).map(source => {
-          if (receiptAddressWithdrawn(state, namespace, source)) return null;
+          if (sourceDenied(state, namespace, source, false, { receipt: true })) return null;
           const { client, sessionId, messageId, role, occurredAtMs, excerpt } = source;
           return stored.find(receipt => receipt.client === client && receipt.sessionId === sessionId &&
             receipt.messageId === messageId && receipt.role === role && receipt.occurredAtMs === occurredAtMs &&
@@ -351,12 +384,28 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
       });
     },
 
-    async admit(tx, key, messages) {
+    async prepareSourceDenials(tx, key, messages) {
+      const scope = admissionScope(tx, key);
+      const token = await port.read(tx, scope, getState =>
+        privacy.prepareSourceDenials(getState(), scope.copyKey(), copyCaptureMessages(messages)));
+      if (token) byBatch.set(messages, token);
+      return token;
+    },
+
+    bindSourceCopies: withheld.bind,
+
+    async deniedModelPositions(tx, key, messages, preparation) {
+      const scope = admissionScope(tx, key);
+      return port.read(tx, scope, getState =>
+        privacy.deniedModelPositions(getState(), scope.copyKey(), copyCaptureMessages(messages), preparation));
+    },
+
+    async admit(tx, key, messages, /** @type {object | undefined} */ preparation = undefined) {
       const scope = admissionScope(tx, key);
       return port.capture(tx, scope, () => {
         const copy = scope.copyKey();
         const batch = copyCaptureMessages(messages);
-        return (getState, run) => {
+        return async (getState, run) => {
           const state = getState();
           const identity = captureIdentity(copy.client, copy.eventId);
           const previous = state.claims.get(identity);
@@ -371,6 +420,7 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
           }
           if (previous) return { status: "duplicate" };
           state.claims.set(identity, { key: copy, messages: batch, messageIds: batch.map(({ id }) => id), status: "pending" });
+          await privacy.denyAdmissionSources(tx, run, copy, batch, preparation ?? byBatch.get(messages), withheld.take(tx, copy, batch));
           run.stateWritten = true;
           return { status: "admitted" };
         };
@@ -383,7 +433,9 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
         const { scope: { namespace }, client, eventId, sessionId } = copyCaptureSelection(selection, tx.owner, scope.namespace);
         const row = getState().claims.get(captureIdentity(client, eventId));
         if (!row?.messages || row.key.scope.namespace !== namespace || row.key.sessionId !== sessionId) return null;
-        return structuredClone({ key: row.key, messages: row.messages });
+        return structuredClone({ key: row.key, messages: row.messages,
+          ...(row.status === "abandoned" && !row.failure.retryable && row.failure.code === "capture_explicit_only" &&
+            { terminalCode: row.failure.code }) });
       });
     },
 

@@ -156,7 +156,7 @@ async function fixture({ pool, source: connection }, owner, active, retained) {
     documentCards, capture, rawCorrections };
 }
 
-test("Postgres hides masked-only Raw and card sources, preserving their write paths", {
+test("Postgres hides masked-only Raw and card sources, and a correct through them returns not_found and leaves the row unchanged", {
   ...migrationDbTest, timeout: 120_000,
 }, async t => {
   const db = await migrationDatabase(t);
@@ -199,7 +199,7 @@ test("Postgres hides masked-only Raw and card sources, preserving their write pa
 
       await t.test("search, list and the Raw evidence fence", async () => {
         assert.deepEqual((await f.search()).segments, []);
-        assert.deepEqual((await f.list()).items.map(row => row.messageId), ["masked-history"]);
+        assert.deepEqual((await f.list()).items.map(row => row.messageId), []);
         assert.deepEqual(await f.visible([target, control]), []);
         assert.deepEqual(await f.read(tx => f.fence.readVisibleRaw(tx, { ...f.scope, namespaces: [null] }, [target])), []);
       });
@@ -282,11 +282,24 @@ test("Postgres hides masked-only Raw and card sources, preserving their write pa
           assert.deepEqual(await f.visible([await f.ref(op)]), []);
           const receipt = { ...f.session(op), eventId: op, role: "user", occurredAtMs: 1 };
           const saved = await f.service.save(f.scope, note, source, "fact", { receipt });
-          assert.equal(saved.status, "saved");
-          const result = op === "forget" ? await f.service.forget(f.scope, saved.item.id, source) :
-            await f.service.correct(f.scope, saved.item.id, saved.item.revision, "The lantern moved to the hallway.", source);
-          assert.equal(result.status, op === "forget" ? "forgotten" : "saved");
-          assert.deepEqual(f.effects[op].map(({ client, sessionId, messageId }) => ({ client, sessionId, messageId })),
+          assert.equal(saved.status, "suppressed");
+          const { rows } = await db.pool.query(`SELECT m.id, m.revision, m.text FROM memories m
+            JOIN core_memory_receipts r ON (r.user_id, r.memory_id) = (m.user_id, m.id)
+            WHERE m.user_id = $1 AND r.session_id = $2 AND r.message_id = $2`, [mode, op]);
+          assert.equal(rows.length, 1);
+          const [{ id, revision, text }] = rows;
+          assert.equal(text, note);
+          for (const marker of [id, note, maskedOnly]) assert.ok(!JSON.stringify(saved).includes(marker));
+          const result = op === "forget" ? await f.service.forget(f.scope, id, source) :
+            await f.service.correct(f.scope, id, revision, "The lantern moved to the hallway.", source);
+          assert.equal(result.status, op === "forget" ? "forgotten" : "not_found");
+          if (op === "correct") {
+            const { rows: [corrected] } = await db.pool.query("SELECT text, revision FROM memories WHERE user_id = $1 AND id = $2", [mode, id]);
+            assert.equal(corrected.text, note);
+            assert.equal(corrected.revision, revision);
+            for (const marker of [id, note, "The lantern moved to the hallway.", maskedOnly]) assert.ok(!JSON.stringify(result).includes(marker));
+            assert.equal(f.effects[op], undefined);
+          } else assert.deepEqual(f.effects[op].map(({ client, sessionId, messageId }) => ({ client, sessionId, messageId })),
             [f.address(op)]);
         }
       });

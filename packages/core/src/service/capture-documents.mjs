@@ -6,13 +6,13 @@ import { reconcileLedgerQuantities } from "../ledger/index.mjs";
 import { QUANTITY_TEXT_FIELDS } from "../ledger/quantities.mjs";
 import { readReceiptNumbers, roundReceiptNumber } from "../ledger/receipt-numbers.mjs";
 import { sha256Hex } from "../privacy/fingerprint.mjs";
-import { prepareMaskedShaRead } from "../privacy/legacy-passages.mjs";
+import { forgetPassageMatcher, keyedForgetPassages, prepareMaskedShaRead } from "../privacy/legacy-passages.mjs";
 import { hasMaskEvidence } from "../privacy/mask-evidence.mjs";
 import { receiptExcerpt, maskMemoryText } from "../privacy/text.mjs";
-import { createTextWithholding, prepareMaskedTextRead } from "../privacy/withholds.mjs";
+import { createTextWithholding, prepareCardEvidence, prepareMaskedTextRead } from "../privacy/withholds.mjs";
 import {
-  buildDocumentCard, buildVerifyRequest, cardPassageTexts, checkChangeCandidates, detectCardAmendments, detectCardExcerpts,
-  documentCardEmbeddingPayload, documentCardEmbeddingText, documentCardMemoryLinks, documentCardVisible, routeDocumentMessages,
+  buildDocumentCard, cardPassageTexts, checkChangeCandidates, detectCardAmendments, detectCardExcerpts,
+  documentCardEmbeddingPayload, documentCardEmbeddingText, documentCardMemoryLinks, documentCardVisible, explicitSaveAlias, routeDocumentMessages,
 } from "../routing/index.mjs";
 import { redactDocumentText } from "../routing/redaction.mjs";
 import { pauseResult } from "./pause.mjs";
@@ -32,14 +32,16 @@ import { validWriteEmbedding } from "./writes.mjs";
 /**
  * @typedef {{
  *   key: CaptureKey,
+ *   dispatchPreparation?: object,
  *   messages: CaptureMessage[],
  *   excludedSources: Set<string>,
+ *   inWindow: (message: CaptureMessage) => boolean,
  *   sourceKey: FingerprintKey | undefined,
  *   readSourcePassages: (tx: Tx, positions: number[]) => Promise<import("../ports/privacy.d.ts").SuppressionSnapshot["passages"]>,
  *   unchangedPositions: (tx: Tx, positions: number[]) => Promise<number[]>,
  *   selectWriteKey: (tx: Tx) => Promise<FingerprintKey>,
- *   filterSources: (positions: number[], passages: import("../ports/privacy.d.ts").SuppressionSnapshot["passages"],
- *     writeKey: FingerprintKey) => Promise<{allowed: number[], forModel: number[]}>,
+ *   filterSources: (tx: Tx | undefined, positions: number[], passages: import("../ports/privacy.d.ts").SuppressionSnapshot["passages"],
+ *     writeKey: FingerprintKey, requested?: readonly number[]) => Promise<{allowed: number[], forModel: number[], forDocuments: number[]}>,
  *   abandonKeyMismatch: (tx: Tx) => Promise<KeyMismatch>,
  *   readEligible: (tx: Tx, key: CaptureKey, messages: readonly CaptureMessage[]) => Promise<number[]>,
  *   runAtGeneration: <T>(work: (tx: Tx) => Promise<T>, deadline?: CaptureDeadline) => Promise<T | null>,
@@ -59,6 +61,26 @@ function utcDate(time) {
   if (time === null || Math.abs(time) > 8.64e15) return null;
   const date = new Date(time).toISOString().split("T")[0];
   return date.length === 10 ? date : null;
+}
+
+/** @import { RetainedDigester } from "../ports/privacy.d.ts" */
+/** @import { TextFact } from "../suppression-fact.mjs" */
+
+/** @param {CaptureKey["scope"]} scope @param {readonly TextFact[]} facts
+ * @param {FingerprintKey} key @param {readonly RetainedDigester[]} [digesters] */
+export function generatedExactMatcher(scope, facts, key, digesters = []) {
+  if (!facts.some(fact => fact.origin === "forget" && fact.mode === "exact")) return;
+  const match = keyedForgetPassages(scope, facts, "", digesters);
+  if (!match) return;
+  const keys = key ? [key] : [];
+  return async (/** @type {Iterable<string>} */ texts) => {
+    try {
+      for (const text of texts) if (await match(text, keys) !== false) return true;
+      return false;
+    } catch {
+      return true;
+    }
+  };
 }
 
 /** @param {CaptureKey} key @param {CaptureMessage} message */
@@ -135,12 +157,13 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
 
   /**
    * @param {Tx} tx @param {CaptureKey["scope"]} scope
-   * @param {{allOrigins?: boolean, card?: boolean}} [options]
+   * @param {{allOrigins?: boolean, card?: boolean, prepared?: object}} [options]
    * @returns {Promise<(texts: readonly string[], legacyTexts?: readonly string[]) => Promise<boolean>>}
    */
-  async function readTextWithholding(tx, scope, { allOrigins = false, card = false } = {}) {
+  async function readTextWithholding(tx, scope, { allOrigins = false, card = false, prepared } = {}) {
     const textFacts = (await suppressions.snapshot(tx, scope, {})).passages.map(({ fact }) => fact);
     const loadKeys = async () => ({
+      generated: true,
       fingerprintKey: capabilities.fingerprintKey
         ? await (keys.userKeyForWrite ? keys.userKeyForWrite(tx) : keys.userKey(scope.owner)) : null,
       digesters: await keys.retainedDigesters?.(scope.owner),
@@ -148,12 +171,20 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     /** @type {ReturnType<typeof loadKeys> | undefined} */
     let loadedKeys;
     const getKeys = () => loadedKeys ??= loadKeys();
-    const original = await createTextWithholding(scope, textFacts, getKeys, allOrigins);
-    if (!textFacts.some(hasMaskEvidence)) return original;
+    const original = await createTextWithholding(scope, textFacts, getKeys, allOrigins, prepared);
+    const forgotten = forgetPassageMatcher(scope, textFacts);
+    const loaded = await loadedKeys;
+    const exact = loaded && generatedExactMatcher(scope, textFacts, loaded.fingerprintKey, loaded.digesters);
+    const withholds = async (/** @type {readonly string[]} */ texts, legacyTexts = texts) => {
+      if (forgotten && texts.some(forgotten)) return true;
+      if (exact && await exact(new Set(texts))) return true;
+      return original(texts, legacyTexts);
+    };
+    if (!textFacts.some(hasMaskEvidence)) return withholds;
     const masked = await prepareMaskedTextRead(scope, textFacts, getKeys,
       { allOrigins: card || allOrigins, legacyPassages: !card });
     return async (texts, legacyTexts = texts) => {
-      if (await original(texts, legacyTexts)) return true;
+      if (await withholds(texts, legacyTexts)) return true;
       const { outcome, plan } = await masked(texts, legacyTexts, card);
       return outcome !== "clear" || (card && prepareMaskedShaRead(scope, textFacts,
         { allOrigins: true, fingerprintKey: (await loadedKeys)?.fingerprintKey, plan })(legacyTexts) !== "clear");
@@ -170,8 +201,10 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
    * @param {Set<string> | undefined} screenedForEmbedding
    * @param {Set<string> | undefined} withheldEmbeddings
    * @param {WrittenCards | undefined} writtenCards
+   * @param {object | undefined} prepared
+   * @param {CaptureContext["inWindow"]} inWindow
    */
-  async function write(tx, key, messages, items, result, vectors, quantities, screenedForEmbedding, withheldEmbeddings, writtenCards) {
+  async function write(tx, key, messages, items, result, vectors, quantities, screenedForEmbedding, withheldEmbeddings, writtenCards, prepared, inWindow) {
     const { scope, client, sessionId } = key;
     const allowed = await screenReceipts(tx, key, messages);
     if (!allowed.length) return allowed;
@@ -186,7 +219,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     }));
     const canonicalSessionKey = cards && sessionKey({ client, sessionId });
     if (cards && canonicalSessionKey) {
-      const cardSources = allowed.filter(({ id }) => !ambiguous.has(id) && (!embedder || screenedForEmbedding?.has(id)));
+      const cardSources = allowed.filter(inWindow).filter(({ id }) => !ambiguous.has(id) && (!embedder || screenedForEmbedding?.has(id)));
       const chosen = writtenCards ? cardSources
         : routeDocumentMessages(cardSources).chosen.map(({ position }) => cardSources[position]);
       /** @type {ReturnType<typeof readTextWithholding> | undefined} */
@@ -195,7 +228,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
         const { card } = await buildDocumentCard(message, { scope, client, canonicalSessionKey });
         if (!card) continue;
         // Whole-source and extracted-memory checks can miss an exact forget of the title or a sentence.
-        const withholds = await (textWithholding ??= readTextWithholding(tx, scope, { card: true }));
+        const withholds = await (textWithholding ??= readTextWithholding(tx, scope, { card: true, prepared }));
         if (await withholds(cardPassageTexts(card), card.title ? [card.body, card.title] : [card.body])) continue;
         const sourceMessage = { client, sessionId, messageId: message.id };
         const sourceMemories = documentCardMemoryLinks(sourceMessage, written);
@@ -357,7 +390,6 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       checkAbort(caller);
       const earlier = readOnly ? await uow.run(owner, { readOnly }, readEarlier) : await run({ readOnly }, readEarlier);
       const byCard = new Map(earlier.map(card => [card.id, card]));
-      const byMessage = new Map(messages.map(message => [message.id, message]));
       /** @type {CaptureMessage[]} */
       let sentMessages = [];
       /** @type {Parameters<typeof checkChangeCandidates>[0]["listedCards"]} */
@@ -385,12 +417,14 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
             return false;
           }
         }
-        return true;
+        return withholds;
       }
 
       /** @param {Tx} tx */
       async function refreshDetection(tx) {
-        const state = pauseResult(await pause.get(tx, owner));
+        const stored = await pause.get(tx, owner);
+        if (stored.explicitOnly && explicitSaveAlias(key) === undefined) throw new CoreError("capture_explicit_only");
+        const state = pauseResult(stored);
         if (state.paused || state.generation !== generation) throw new CoreError("capture_paused");
         return detectionEligible(tx);
       }
@@ -434,57 +468,43 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       }
 
       const capture = { scope, client, sessionId, date: dates[0], messages };
-      /** @type {readonly unknown[]} */
-      let changes = [];
-      /** @type {ReturnType<typeof checkChangeCandidates>["candidates"] | undefined} */
-      let candidates;
-      /** @type {{cardId: string, message: CaptureMessage} | undefined} */
-      let target;
+      /** @type {readonly string[]} */
+      let selected = [];
+      /** @param {readonly string[]} texts @param {CaptureDeadline} [deadline] */
+      const eligibleChange = (texts, deadline) => run({ pauseLock: true }, async tx => {
+        const withholds = await refreshDetection(tx);
+        return !!withholds && texts.length > 0 && !await withholds(texts);
+      }, { deadline });
+      const screening = {
+        async beforeVerify(/** @type {readonly string[]} */ texts) {
+          selected = texts;
+          return eligibleChange(texts);
+        },
+      };
       const { amendments, counters } = await detectCardAmendments({
-        capture, cards: earlier,
+        capture, cards: earlier, ...screening,
         limits: { timeoutMs },
         onDetectInputs(turns, listed) {
           const included = new Set(turns.map(({ id }) => id));
           sentMessages = messages.filter(({ id }) => included.has(id));
           listedCards = listed;
         },
-        async canVerify(id, source) {
-          const message = byMessage.get(source.messageId);
-          if (!message) return false;
-          target = { cardId: id, message };
-          return true;
-        },
         model: {
           countTokens: model.countTokens.bind(model),
           detectChanges: async (request, options) => {
             const result = await guarded(options?.signal, signal => detectChanges.call(model, request, { signal }), {
-              eligible: deadline => run({ pauseLock: true }, refreshDetection, { deadline }),
+              eligible: deadline => run({ pauseLock: true }, async tx => !!await refreshDetection(tx), { deadline }),
               skip: () => {
                 emitDiagnostic(diagnostics, "amendment", "core_call", "verify_skipped_ineligible");
                 return { changes: [] };
               },
             });
-            if (Array.isArray(result?.changes)) changes = result.changes;
-            return result;
+            return Array.isArray(result?.changes) && result.changes.length ? structuredClone(result) : result;
           },
           verifyChange(request, options) {
-            const selected = target;
-            target = undefined;
-            const card = selected && byCard.get(selected.cardId);
-            // Match the validated fields to the wire request so multiline text needs no parsing.
-            candidates ??= checkChangeCandidates({
-              changes, listedCards, captureMessages: messages, captureSession: capture,
-            }).candidates;
-            const texts = candidates.filter(candidate => candidate.card.id === selected?.cardId &&
-              candidate.sourceMessage.messageId === selected.message.id &&
-              buildVerifyRequest({ ...candidate, sessionDate: capture.date }).input === request.input)
-              .flatMap(({ quote, newValue }) => [quote, newValue]);
+            const texts = selected;
             return guarded(options?.signal, signal => verifyChange.call(model, request, { signal }), {
-              eligible: deadline => run({ pauseLock: true }, async tx => {
-                if (!card || !texts.length || !await refreshDetection(tx)) return false;
-                const withholds = await readTextWithholding(tx, scope, { allOrigins: true, card: true });
-                return !await withholds([card.body, ...sentenceTexts(card), ...texts]);
-              }, { deadline }),
+              eligible: deadline => eligibleChange(texts, deadline),
               skip: () => {
                 emitDiagnostic(diagnostics, "amendment", "core_call", "verify_skipped_ineligible");
                 return { applies: false, line: "" };
@@ -501,13 +521,15 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       if (amendments.length) {
         try {
           await run({ pauseLock: true }, async tx => {
-            const state = pauseResult(await pause.get(tx, owner));
+            const stored = await pause.get(tx, owner);
+            if (stored.explicitOnly && explicitSaveAlias(key) === undefined) return;
+            const state = pauseResult(stored);
             if (state.paused || state.generation !== generation || caller?.aborted) return;
-            if (!await detectionEligible(tx)) {
+            const withholds = await detectionEligible(tx);
+            if (!withholds) {
               emitDiagnostic(diagnostics, "amendment", "core_finish", "verify_skipped_ineligible");
               return;
             }
-            const withholds = await readTextWithholding(tx, scope, { allOrigins: true, card: true });
             let publishing = false;
             for (const { cardId, amendment } of amendments) {
               const card = byCard.get(cardId);
@@ -517,7 +539,9 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
               }
               if (!publishing) checkAbort(caller);
               publishing = true;
-              await cards.amend(tx, scope, cardId, amendment);
+              // The adapter refuses only this amendment when its source no longer qualifies. The capture stays done.
+              const outcome = await cards.amend(tx, scope, cardId, amendment, { capture: key });
+              if (outcome?.status === "hidden_card") emitDiagnostic(diagnostics, "amendment", "core_finish", "amendment_refused");
             }
           });
         } catch {
@@ -531,7 +555,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
 
   /** @param {CaptureContext} context */
   function forCapture(context) {
-    const { key, messages, excludedSources, sourceKey, readSourcePassages, unchangedPositions, selectWriteKey,
+    const { key, messages, inWindow, excludedSources, sourceKey, readSourcePassages, unchangedPositions, selectWriteKey,
       filterSources, abandonKeyMismatch, readEligible, runAtGeneration, finish, finishHook, assertSendGeneration, generation,
       signal, writtenCards, run } = context;
     const { capture } = storage;
@@ -547,30 +571,36 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     let vectors;
     /** @type {readonly CaptureMessage[] | undefined} */
     let finishedMessages;
+    /** @type {object | undefined} */
+    let preparedCards;
 
-    /** @param {ExtractedCandidate[]} candidates @param {{item: Pick<FinishItem, "receipts">}[]} prepared */
-    function trackQuantities(candidates, prepared) {
+    /** @param {ExtractedCandidate[]} candidates @param {({item: Pick<FinishItem, "receipts">} | null)[]} prepared
+     * @param {FinishItem[]} survivors */
+    function trackQuantities(candidates, prepared, survivors) {
       if (!quantities) return;
+      const kept = new Set(survivors.map(item => item.receipts));
       for (const [index, candidate] of candidates.entries()) {
-        if (candidate.quantities?.length) quantities.set(prepared[index].item.receipts, candidate.quantities);
+        const receipts = prepared[index]?.item.receipts;
+        if (receipts && kept.has(receipts) && candidate.quantities?.length) quantities.set(receipts, candidate.quantities);
       }
     }
 
-    /** @param {Tx} tx @param {number[]} positions */
-    async function currentSources(tx, positions) {
+    /** @param {Tx} tx @param {number[]} positions @param {number[]} [finishPositions] */
+    async function currentSources(tx, positions, finishPositions) {
       const passages = await readSourcePassages(tx, positions);
       const writeKey = capabilities.fingerprintKey && passages.length ? await selectWriteKey(tx) : null;
       if (capabilities.fingerprintKey && passages.length && sourceKey !== undefined && writeKey?.id !== sourceKey?.id) {
         return null;
       }
-      return filterSources(positions, passages, writeKey);
+      if (finishPositions) return filterSources(undefined, positions, passages, writeKey, finishPositions);
+      return filterSources(tx, positions, passages, writeKey);
     }
 
     /** @param {number[]} positions */
     const allowedMessages = positions => positions.map(position => messages[position]).filter(({ id }) => !excludedSources.has(id));
 
     /** @param {Tx} tx @param {number[]} positions */
-    async function screenEmbeddingSources(tx, positions) {
+    async function screenEmbeddingSources(tx, positions, routing = false) {
       const eligible = new Set(await readEligible(tx, key, messages));
       // Erasure can blank a stored slot while the runner still holds the admitted copy.
       const unchanged = await unchangedPositions(tx, positions.filter(position => eligible.has(position)));
@@ -579,14 +609,14 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       if (allowed === null) return abandonKeyMismatch(tx);
       if (allowed.allowed.length) await capture.assertEligible(tx, key, allowed.allowed);
       if (archive && await archive.archiveAllowed(tx, key) !== true) return [];
-      return screenReceipts(tx, key, allowedMessages(allowed.forModel), !!archive);
+      return screenReceipts(tx, key, allowedMessages(routing ? allowed.forDocuments : allowed.forModel).filter(inWindow), !!archive);
     }
 
     /** @param {CaptureDeadline} deadline @param {number[]} positions */
     async function embed(deadline, positions) {
       if (!cards || !embedder) return;
       const transport = transportFor(signal, deadline);
-      const screened = await awaitRefresh(transport, () => runAtGeneration(tx => screenEmbeddingSources(tx, positions), deadline));
+      const screened = await awaitRefresh(transport, () => runAtGeneration(tx => screenEmbeddingSources(tx, positions, true), deadline));
       if (screened === null) return /** @type {const} */ ({ status: "paused" });
       if ("status" in screened) return screened;
       // Keep the router's input independent of the send-time payload checks.
@@ -678,13 +708,13 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     async function finishDocuments(tx, allowed, items, result) {
       if (allowed.length) {
         finishedMessages = await write(tx, key, allowed, items, result, vectors, quantities,
-          screenedForEmbedding, withheldEmbeddings, writtenCards);
+          screenedForEmbedding, withheldEmbeddings, writtenCards, preparedCards, inWindow);
       }
     }
 
     async function afterCommit() {
       if (!finishedMessages?.length) return;
-      await amend(key, finishedMessages, generation, assertSendGeneration, signal, async (tx, sources) => {
+      await amend(key, finishedMessages.filter(inWindow), generation, assertSendGeneration, signal, async (tx, sources) => {
         const positions = sources.map(message => messages.indexOf(message));
         const eligible = new Set(await readEligible(tx, key, messages));
         return positions.every(position => eligible.has(position)) &&
@@ -693,8 +723,8 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       }, run);
     }
 
-    /** @param {number[]} positions @param {CaptureDeadline} deadline */
-    async function finishWithoutExtraction(positions, deadline) {
+    /** @param {number[]} positions @param {number[]} modelPositions @param {CaptureDeadline} deadline @param {boolean} checkCards */
+    async function finishWithoutExtraction(positions, modelPositions, deadline, checkCards) {
       const preEmbed = await runAtGeneration(async tx => {
         const eligible = new Set(await readEligible(tx, key, messages));
         return positions.filter(position => eligible.has(position));
@@ -703,20 +733,34 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       const embeddingStopped = await embed(deadline, preEmbed);
       if (embeddingStopped) return embeddingStopped;
 
+      if (checkCards && cards && !capabilities.fingerprintKey && !embedder) {
+        const { scope, client } = key;
+        const canonicalSessionKey = sessionKey(key);
+        if (canonicalSessionKey) {
+          const texts = [];
+          for (const message of allowedMessages(modelPositions).filter(inWindow)) {
+            checkAbort(signal, deadline);
+            const { card } = await buildDocumentCard(message, { scope, client, canonicalSessionKey });
+            if (card) texts.push(...cardPassageTexts(card));
+          }
+          preparedCards = await prepareCardEvidence(texts);
+        }
+      }
+
       const result = await runAtGeneration(async tx => {
         checkAbort(signal, deadline);
         // The card write and the Raw archive map positions back to the admitted copy, so withdraw a
         // blanked or changed slot first. A post-commit amendment check reads Raw instead.
         const unchanged = await unchangedPositions(tx, preEmbed);
         await capture.assertEligible(tx, key, unchanged);
-        const allowed = await currentSources(tx, unchanged);
+        const allowed = await currentSources(tx, unchanged, modelPositions);
         if (allowed === null) return abandonKeyMismatch(tx);
         checkAbort(signal, deadline);
         const result = await finish(tx, []);
-        const rawMessages = allowedMessages(allowed.allowed);
+        const rawMessages = allowedMessages(allowed.allowed).filter(inWindow);
         const documentMessages = allowedMessages(allowed.forModel);
         if (archive && rawMessages.length && await archive.archiveAllowed(tx, key) === true) {
-          await archive.archive(tx, key, rawMessages);
+          await archive.archive(tx, key, rawMessages, context.dispatchPreparation);
           await finishDocuments(tx, documentMessages, [], result);
         } else if (!archive) {
           await finishDocuments(tx, documentMessages, [], result);
@@ -733,6 +777,6 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     return { trackQuantities, embed, finishDocuments, afterCommit, finishWithoutExtraction };
   }
 
-  return { captureUnavailable, documentCardsAvailable: !!cards, skipExtraction, forCapture,
+  return { captureUnavailable, documentCardsAvailable: !!cards, skipExtraction, forCapture, visibleWithEvidence,
     extractionSpec: ledger ? extractionSpec : undefined, validateExtraction: ledger ? validateExtraction : undefined };
 }

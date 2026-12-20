@@ -10,7 +10,7 @@ import { cosineDistance } from "./cosine.mjs";
 import { decodePayload, decodeSortKey, encodePayload, newestFirst } from "./cursor.mjs";
 import { createFactMatcher } from "./fact-match.mjs";
 import { memoryCorrectionEvidence } from "./privacy.mjs";
-import { receiptAddressWithdrawn } from "./receipt-read-safety.mjs";
+import { cardSourceDenied, sourceDenied } from "./receipt-read-safety.mjs";
 import { matchesMemoryFilters, withinWindow } from "./retrieval-window.mjs";
 import { copyPublicRow } from "./unit-of-work.mjs";
 import { copyReadScope, copyRefs, readEmbedding, validateLimit } from "./validation.mjs";
@@ -138,9 +138,10 @@ async function passage(text, key) {
  * @param {RawSourceWithholding} [rawSourceWithholding]
  * @param {ReturnType<typeof import("./document-cards.mjs").createForgottenReceiptCheck>} [forgottenReceiptCheck]
  * @param {ReturnType<typeof import("./privacy.mjs").createFingerprintProvider>["retainedDigestersForFacts"]} [retainedDigestersForFacts]
- * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["maskedStoredTextReader"]} [maskedStoredTextReader] */
+ * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["maskedStoredTextReader"]} [maskedStoredTextReader]
+ * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["cardSourceForgotten"]} [cardSourceForgotten] */
 export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, rawSourceWithholding, forgottenReceiptCheck,
-  retainedDigestersForFacts, maskedStoredTextReader) {
+  retainedDigestersForFacts, maskedStoredTextReader, cardSourceForgotten) {
   const { sourceVisible: rawSourceVisible, sentenceSourceMarked } = typeof cardRawSources === "function"
     ? { sourceVisible: cardRawSources } : cardRawSources ?? {};
   /** @type {WeakMap<Tx, Promise<FingerprintKey | null>>} */
@@ -155,6 +156,67 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
     return key;
   }
 
+  /** @param {Tx} tx @param {State} state @param {Scope} scope */
+  function maskedTextKeys(tx, state, scope) {
+    return async () => {
+      const fingerprintKey = await fingerprintKeyFor(tx);
+      const digesters = await retainedDigestersForFacts?.(scope.owner, state.facts);
+      return { fingerprintKey, ...(digesters !== undefined && { digesters }) };
+    };
+  }
+
+  // Placement needs original-hidden records. Evaluate masks independently for the card and each amendment.
+  /** @param {State} state @param {Scope} scope
+   * @param {CardWrite | Pick<import("@cairn-ink/core/ports").DocumentCardAmendment, "sourceMessage" | "sentence" | "quote">} record
+   * @returns {Promise<DocumentCardTransientDisposition | undefined>} */
+  async function storedMask(state, scope, record) {
+    try {
+      const sources = "body" in record ? (record.sentences ?? []).map(({ source }) => source) : [];
+      if (record.sourceMessage) sources.unshift(record.sourceMessage);
+      for (const source of sources) {
+        const check = await rawSourceVisible?.(state, scope, source, { masksOnly: true });
+        if (typeof check === "function") {
+          const disposition = await check();
+          if (disposition) return disposition;
+        }
+      }
+      const delivery = matchFacts.delivery?.(state, scope.owner);
+      if (delivery) {
+        if ("body" in record) {
+          const rows = state.rows.get(scope.namespace);
+          for (const { id } of record.sourceMemories) {
+            for (const receipt of rows?.get(id)?.receipts ?? []) sources.push(receipt);
+          }
+        }
+        const verdict = await delivery.check(scope, sources);
+        if (verdict !== "clear") return verdict === "masked" ? "masked-only" : "unavailable";
+      }
+      const read = maskedStoredTextReader?.(state, scope);
+      if (!read) return;
+      const texts = new Set();
+      if ("body" in record) {
+        const lines = record.body.split("\n");
+        texts.add(record.body);
+        if (record.title) {
+          texts.add(record.title);
+          texts.add(record.title + "\n" + lines[0]);
+        }
+        for (const line of lines) texts.add(line.trim());
+        for (const { start, end } of record.sentences ?? []) texts.add(record.body.slice(start, end));
+      } else {
+        texts.add(record.sentence);
+        texts.add(record.quote);
+      }
+      for (const text of texts) {
+        if (!text) continue;
+        const outcome = await read(text);
+        if (outcome !== "clear") return outcome === "masked" ? "masked-only" : "unavailable";
+      }
+    } catch {
+      return "unavailable";
+    }
+  }
+
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {CardWrite} card
    * @param {boolean} [requireRaw] @param {State["facts"]} [purgeFacts]
    * @param {ReturnType<ReturnType<typeof createFactMatcher>>} [sharedPolicy]
@@ -162,6 +224,12 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
    * @returns {Promise<DocumentCardVisibilityInput | null>} */
   async function cardVisibilityInput(tx, state, scope, card, requireRaw = false, purgeFacts, sharedPolicy, linkedCardProof) {
     const definiteOnly = purgeFacts !== undefined;
+    if (!definiteOnly && cardSourceDenied(state, scope.namespace, card)) return null;
+    // Fence and candidate checks also authorize cards without hydrating the stored record.
+    if (!definiteOnly && state.forgottenSources.size && cardSourceForgotten) {
+      if (card.sourceMessage && await cardSourceForgotten(state, scope, card.sourceMessage)) return null;
+      for (const { source } of card.sentences) if (await cardSourceForgotten(state, scope, source)) return null;
+    }
     const policy = sharedPolicy ?? matchFacts(purgeFacts ?? state.facts, scope, state.forgottenSources);
     const rows = state.rows.get(scope.namespace);
     const checkReceipt = definiteOnly ? undefined : forgottenReceiptCheck?.(state, scope);
@@ -203,12 +271,17 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
       const sourceChecks = [];
       if (linkedCardProof || (!definiteOnly && rawSourceVisible && card.sentences?.length &&
           hasMaskedCardFacts(state, scope, [{ card }]))) {
+        // The primary is skipped by sentence deduplication, even for a one-turn card.
+        if (linkedCardProof && sourceMessage && sourceDenied(state, scope.namespace, sourceMessage, true, { receipt: true })) {
+          return null;
+        }
         const seen = new Set(sourceMessage ? [JSON.stringify([sourceMessage.client, sourceMessage.sessionId, sourceMessage.messageId])] : []);
         for (const { source } of card.sentences) {
           const key = JSON.stringify([source.client, source.sessionId, source.messageId]);
           if (seen.has(key)) continue;
           if (!rawSourceVisible) return null;
           if (linkedCardProof) {
+            if (sourceDenied(state, scope.namespace, source, true, { receipt: true })) return null;
             const verdict = await rawSourceVisible(state, scope, source);
             if (!verdict) return null;
             if (typeof verdict === "function") sourceChecks.push(verdict);
@@ -258,6 +331,19 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
           }
         }
       }
+      const delivery = !definiteOnly && matchFacts.delivery?.(state, scope.owner);
+      if (delivery) {
+        sourceChecks.push(async () => {
+          const sources = card.sentences.map(({ source }) => source);
+          if (sourceMessage) sources.push(sourceMessage);
+          for (const link of card.sourceMemories) {
+            const entry = rows?.get(link.id);
+            if (entry) for (const receipt of entry.receipts) sources.push(receipt);
+          }
+          const result = await delivery.check(scope, sources);
+          return result === "clear" ? undefined : result === "masked" ? "masked-only" : result;
+        });
+      }
       if (sourceChecks.length) {
         sourceDisposition = async () => {
           for (const check of sourceChecks) {
@@ -284,13 +370,7 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
       requestedScope: scope, memoryStates,
       sourceWithheld, textFacts, fingerprintKey,
       ...(sourceDisposition !== undefined && { sourceDisposition }),
-      ...(maskMarked && {
-        maskedTextKeys: async () => {
-          const fingerprintKey = await fingerprintKeyFor(tx);
-          const digesters = await retainedDigestersForFacts?.(scope.owner, state.facts);
-          return { fingerprintKey, ...(digesters !== undefined && { digesters }) };
-        },
-      }),
+      ...(maskMarked && { maskedTextKeys: maskedTextKeys(tx, state, scope) }),
     };
   }
 
@@ -328,26 +408,30 @@ export function createCardVisibilityInputs(matchFacts, keys, cardRawSources, raw
 
   /** @param {State} state @param {Scope} scope */
   function amendmentMaskReader(state, scope) {
-    if (![...state.facts.values()].some(({ fact }) =>
-      fact.owner === scope.owner && fact.kind === "text" && hasMaskEvidence(fact))) return;
-    const read = maskedStoredTextReader?.(state, scope);
-    /** @param {Pick<import("@cairn-ink/core/ports").DocumentCardAmendment, "sourceMessage" | "sentence" | "quote">} amendment */
-    return async ({ sourceMessage, sentence, quote }) => {
+    const marked = [...state.facts.values()].some(({ fact }) =>
+      fact.owner === scope.owner && fact.kind === "text" && hasMaskEvidence(fact));
+    if (!marked && !state.forgottenSources.size) return;
+    /** @param {import("@cairn-ink/core/ports").DocumentCardAmendment} amendment */
+    return async amendment => {
       try {
+        const { sourceMessage } = amendment;
+        if (state.forgottenSources.size && await cardSourceForgotten?.(state, scope, sourceMessage)) return false;
+        if (!marked) return true;
         const source = await rawSourceVisible?.(state, scope, sourceMessage);
-        if (typeof source === "function" && await source()) return false;
-        return !read || (await read(sentence) === "clear" && await read(quote) === "clear");
+        if (source === false || (typeof source === "function" && await source())) return false;
+        // Extra stored fields such as body must not select the card mask path.
+        return !await storedMask(state, scope, { sourceMessage, sentence: amendment.sentence, quote: amendment.quote });
       } catch {
         return false;
       }
     };
   }
 
-  return { cardVisibilityInput: Object.assign(cardVisibilityInput, { forScope }), amendmentWithheld, amendmentMaskReader };
+  return { cardVisibilityInput: Object.assign(cardVisibilityInput, { forScope, storedMask }), amendmentWithheld, amendmentMaskReader };
 }
 
 /** @param {State} state @param {Scope} scope
- * @param {Iterable<{card: Pick<CardWrite, "sourceMessage" | "sentences"> | null}>} candidates */
+ * @param {Iterable<{card: Pick<CardWrite, "sourceMessage" | "sentences"> & Partial<Pick<CardWrite, "sourceMemories">> | null}>} candidates */
 export function hasMaskedCardFacts(state, { owner, namespace }, candidates) {
   /** @type {Set<Scope["namespace"]>} */
   const marked = new Set();
@@ -361,6 +445,7 @@ export function hasMaskedCardFacts(state, { owner, namespace }, candidates) {
   // A matching Raw ancestor can carry masked evidence from its own namespace.
   for (const { card } of candidates) {
     if (!card) continue;
+    if (card.sourceMemories?.length) return true;
     const sources = (card.sentences ?? []).map(({ source }) => source);
     if (card.sourceMessage) sources.push(card.sourceMessage);
     for (const { client, messageId } of sources) {
@@ -494,7 +579,8 @@ export function createDocumentCardCandidates(port, cardVisible, readWithholding)
  * @param {ReturnType<typeof createCardVisibility>} [cardVisible]
  * @param {ReturnType<typeof import("./raw.mjs").createRawPorts>["readVisibleRawApplied"]} [readVisibleRawApplied]
  * @param {ReturnType<typeof import("./receipt-read-safety.mjs").createReceiptReadSafety>} [receiptSafety]
- * @returns {Pick<StorageAdapter, "lexical" | "vector" | "fence" | "snapshot" | "hydrate" | "recent" | "receiptRoles">}
+ * @returns {Pick<StorageAdapter, "lexical" | "vector" | "fence" | "snapshot" | "hydrate" | "recent" | "receiptRoles">
+ *   & { fence: import("../../core/src/ports/retrieval.d.ts").VisibilityFence }}
  */
 export function createRetrievalPorts(port, capabilities, matchFacts = createFactMatcher(capabilities.vectorSuppression),
   visibleRawRows, cardVisible = createCardVisibility(createCardVisibilityInputs(matchFacts, {
@@ -517,7 +603,7 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
         const roles = new Set();
         let latestAtMs = null;
         for (const receipt of entry.receipts) {
-          if (receiptAddressWithdrawn(state, target.namespace, receipt)) continue;
+          if (sourceDenied(state, target.namespace, receipt)) continue;
           const key = entry.receiptKeys?.get(receipt);
           const visible = capabilities.inspect || capabilities.contextRead
             ? await receiptSafety.receiptReadSafety(state, target, receipt, key, policy)
@@ -554,13 +640,15 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
   }
 
   /** @param {State} state @param {RetrievalScope} scope */
-  function visibleRows(state, scope) {
+  async function visibleRows(state, scope) {
+    const delivery = matchFacts.delivery?.(state, scope.owner);
     /** @type {Row[]} */
     const rows = [];
     for (const [namespace, policy] of policies(state, scope)) {
       const entries = state.rows.get(namespace);
       if (!entries) continue;
       for (const entry of entries.values()) {
+        if (delivery && await delivery.hides(entry)) continue;
         if (!entry.row.historical && matchesMemoryFilters(scope, entry.row) && !policy.hides(entry)) rows.push(entry.row);
       }
     }
@@ -581,16 +669,28 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
     }
   }
 
+  /** Internal receipt-role queries deliberately use visibleRefs directly.
+   * @param {State} state @param {RetrievalScope} scope @param {readonly ItemRef[]} refs @param {boolean} historical
+   * @param {object} [prepared] */
+  async function deliveredRefs(state, scope, refs, historical, prepared) {
+    const candidates = visibleRefs(state, scope, refs, historical);
+    const delivery = matchFacts.delivery?.(state, scope.owner, prepared);
+    if (!delivery) return Array.from(candidates);
+    const result = [];
+    for (const candidate of candidates) if (!await delivery.hides(candidate.entry)) result.push(candidate);
+    return result;
+  }
+
   /** @type {import("@cairn-ink/core/ports").VectorCandidates} */
   const vector = {
     async vector(tx, scope, query, model, depth, _options) {
-      return port.read(tx, scope, (getState) => {
+      return port.read(tx, scope, async (getState) => {
         const selection = copyReadScope(tx.owner, scope);
         validateLimit(depth);
         const queryVector = readEmbedding(query);
         if (typeof model !== "string" || !model) throw new CoreError("invalid_input");
 
-        const visible = visibleRows(getState(), selection);
+        const visible = await visibleRows(getState(), selection);
         const rows = [];
         for (const row of visible) {
           const { embedding } = row;
@@ -618,14 +718,14 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
     ...(capabilities.semanticRetrieval ? { vector } : {}),
     lexical: {
       async lexical(tx, scope, query, depth) {
-        return port.read(tx, scope, (getState) => {
+        return port.read(tx, scope, async (getState) => {
           const selection = copyReadScope(tx.owner, scope);
           validateLimit(depth);
           if (typeof query !== "string") throw new CoreError("invalid_input");
           const terms = tokenizeT1(query);
           if (terms.length === 0) return { rows: [], matched: false };
 
-          const documents = visibleRows(getState(), selection).map((row) => ({
+          const documents = (await visibleRows(getState(), selection)).map((row) => ({
             ref: memoryRef(row), updatedAtUs: row.updatedAtUs, text: row.text,
           }));
           const rows = rankLexical(documents, terms, depth);
@@ -657,13 +757,13 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
     ...(receiptRoles && { receiptRoles }),
     hydrate: {
       async hydrate(tx, scope, refs, intent) {
-        return port.read(tx, scope, (getState) => {
+        return port.read(tx, scope, async (getState) => {
           const selection = copyReadScope(tx.owner, scope);
           if (intent !== "recall" && intent !== "read" && intent !== "export") throw new CoreError("invalid_input");
           const references = copyRefs(refs);
           const state = getState();
-          return Array.from(visibleRefs(state, selection, references, intent !== "recall"), ({ ref, entry }) => {
-            const receipts = entry.receipts.filter(receipt => !receiptAddressWithdrawn(state, ref.namespace, receipt))
+          return Array.from(await deliveredRefs(state, selection, references, intent !== "recall"), ({ ref, entry }) => {
+            const receipts = entry.receipts.filter(receipt => !sourceDenied(state, ref.namespace, receipt, false, { receipt: true }))
               .map(({ client, sessionId, messageId, role, occurredAtMs }) => ({ client, sessionId, messageId, role, occurredAtMs }));
             return { ref, memory: copyPublicRow(entry.row), receipts, sourceDates: sourceDates(receipts) };
           });
@@ -671,14 +771,29 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
       },
     },
     fence: {
+      async visibleSources(tx, scope, sources, prepared) {
+        return port.read(tx, scope, async getState => {
+          const reader = matchFacts.delivery?.(getState(), scope.owner, prepared);
+          const visible = [];
+          for (const source of sources) visible.push(!reader || await reader.check(scope, [source]) === "clear");
+          return visible;
+        });
+      },
+      async allowsMemoryWrite(tx, scope, id, includeHistorical = false) {
+        return port.read(tx, scope, getState => {
+          const namespace = scope.namespace;
+          const selection = { owner: tx.owner, namespaces: [namespace] };
+          return !visibleRefs(getState(), selection, [{ type: "memory", namespace, id }], includeHistorical).next().done;
+        });
+      },
       ...(readVisibleRawApplied && {
         async readVisibleRawApplied(tx, scope, refs, corrections) {
           return await port.read(tx, scope, getState =>
             readVisibleRawApplied(getState(), copyReadScope(tx.owner, scope), refs, corrections));
         },
       }),
-      async assertVisible(tx, scope, refs, intent) {
-        return port.read(tx, scope, (getState) => {
+      async assertVisible(tx, scope, refs, intent, prepared) {
+        return port.read(tx, scope, async (getState) => {
           const selection = copyReadScope(tx.owner, scope);
           const references = copyRefs(refs);
           const state = getState();
@@ -687,7 +802,7 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
             ? () => visibleRawRows(state, selection, references).then(rows => rows.map(({ ref }) => ({ ...ref })))
             : undefined;
           if (!capabilities.documentCards || !references.some(({ type }) => type === "card")) {
-            const visible = Array.from(visibleRefs(state, selection, references, includeHistorical), ({ ref }) => ref);
+            const visible = Array.from(await deliveredRefs(state, selection, references, includeHistorical, prepared), ({ ref }) => ref);
             if (!rawFence) return visible;
             return rawFence().then(raw => [...visible, ...raw]);
           }
@@ -698,7 +813,7 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
             for (const ref of references) {
               if (ref.type === "memory") {
                 // Memory refs keep the shared rule: read intent, source/time filters and fact policy.
-                for (const { ref: shown } of visibleRefs(state, selection, [ref], includeHistorical)) visible.push(shown);
+                for (const { ref: shown } of await deliveredRefs(state, selection, [ref], includeHistorical)) visible.push(shown);
               } else if (ref.type === "card") {
                 const { namespace, id } = ref;
                 const check = byNamespace.get(namespace);
@@ -724,13 +839,13 @@ export function createRetrievalPorts(port, capabilities, matchFacts = createFact
     },
     recent: {
       async recent(tx, scope, page) {
-        return port.read(tx, scope, (getState) => {
+        return port.read(tx, scope, async (getState) => {
           const selection = copyReadScope(tx.owner, scope);
           if (!page || typeof page !== "object") throw new CoreError("invalid_input");
           const { cursor, limit } = page;
           validateLimit(limit);
           const after = cursor === null ? null : recentAfter(cursor);
-          const rows = visibleRows(getState(), selection).filter((row) => !after || recentOrder(row, after) > 0).sort(recentOrder);
+          const rows = (await visibleRows(getState(), selection)).filter((row) => !after || recentOrder(row, after) > 0).sort(recentOrder);
           const items = rows.slice(0, limit).map(copyPublicRow);
           const last = items.at(-1);
           return {

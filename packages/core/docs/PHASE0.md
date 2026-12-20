@@ -114,7 +114,8 @@ Each addendum is additive unless it says what it supersedes. Adapters written ag
    - Adapters must apply the window and client filters inside the lexical, vector, recent, and raw candidate queries before any depth or pool cut. State tokens bind the window as they bind clients.
 9. **Capture admission, status and Raw import.** The four new port methods are optional. Core raises `capability_unavailable` when a needed method is missing.
    - `CaptureClaim.admit(tx, key, messages)` stores the prepared messages as the admission row, which is the outbox. It runs under the pause lock without taking a lease. It returns `admitted`, `duplicate`, `processing`, or `rawReplay` with the stored `FinishResult`. The dedupe identity is `(owner, client, eventId)` across namespaces. The same `payloadDigest` replays the first admission. A different digest throws `event_payload_conflict`. Core never falls back to `claim` for admission.
-   - Admission validates 1–24 messages, with ids of 1–200 UTF-16 units and content of 1–20,000 UTF-16 units per message before preparation. Core normalizes content and applies union redaction before computing the payload digest. Inside the pause-locked write, core checks source eligibility with the message times and matches the suppression snapshot's text facts. Each withheld message keeps its original position as `{ id, role, content: "", occurredAtMs }` in both the outbox and the lineage call. An all-withheld batch still gets an admission row so `runCapture` can finish it with no items and clear the pending event.
+   - Admission validates 1–24 messages with unique ids of 1–200 UTF-16 units and nonempty, well-formed content. Before preparation and suppression, core leaves out messages over the configured limit (default 20,000 UTF-16 units). If none fit, admission fails with `invalid_input`. An accepted event can therefore cover fewer messages than submitted. Core normalizes and applies union redaction to the remaining messages before computing the payload digest. Each omitted slot contributes its original position and a hash of its id, role and time. Its content never enters the digest.
+   - Inside the pause-locked write, core checks source eligibility with the message times and matches the suppression snapshot's text facts. Each withheld message keeps its position among the remaining messages as `{ id, role, content: "", occurredAtMs }` in both the outbox and the lineage call. An all-withheld batch still gets an admission row so `runCapture` can finish it with no items and clear the pending event.
    - `CaptureClaim.load(tx, { scope, client, sessionId, eventId })` returns the stored `{ key, messages }` for the runner, or null if absent.
    - `CaptureClaim.status(tx, scope, eventId, client?)` reads a single event without writing. It returns `unknown` for an absent event. With no client, any pending row yields `pending`, otherwise any failed row yields `failed` with its code, otherwise the event is `done`. Failures expose only codes. `MemoryService.captureStatus(scope, eventId, options?)` accepts an optional `{ client?: string }`.
    - `RawCapture.importArchive(tx, scope, { client, sessionId }, messages)` returns `{ archived, existing, withheld }`. It checks session, window, lineage and text eligibility internally and fails closed. It counts refusals per message without storing them. Existing message ids are conflict-ignored.
@@ -1938,10 +1939,12 @@ Fusion still refuses `cardWeights` with the MOC preset.
 
 ## Addendum 54 — Capture admission digest keeps whitespace
 
-This addendum amends the capture admission contract in lines 112–113.
-Every new admission uses the v2 digest of the exact prepared content after normalization and redaction.
+This addendum amends the capture admission contract in item 9.
+The v2 digest covers the exact prepared content of the remaining messages after normalization and redaction.
+Changing only the content of an omitted message leaves the digest unchanged as long as it still exceeds the limit.
+Changing its position, id, role or time, or replaying only the remaining messages, changes the digest.
 Payloads that differ only in prepared whitespace conflict against v2 admissions for the same event.
-On `event_payload_conflict`, core retries once in a new transaction with the legacy digest if it differs from v2.
+Core skips the legacy retry for batches with omissions. Otherwise, on `event_payload_conflict`, core retries once in a new transaction with the legacy digest if it differs from v2.
 The legacy retry can only replay. If it would create an admission, core rolls back and returns the original conflict.
 Identical payloads still replay legacy admissions in any namespace.
 
@@ -1995,3 +1998,65 @@ delivers lexical memories with `mode: "lexical"` and
 `degraded: "semantic_unavailable"`.
 `internal.coverage` follows the filled-horizon convention, so a capped scan
 that fills the horizon reports `complete`.
+
+## Addendum 57 — Memory reads may skip receipt delivery (2026-12-15)
+
+`MemoryServiceConfig.readReceipts` defaults to `true`. Setting it to `false`
+changes only `read` results with `status: "found"`. They return
+`receipts: []` and `sourceDates: null`.
+`find`, `recall`, `recent`, `exportMemories` and `sessionStart` keep their
+existing results.
+
+Core passes the optional `{ receipts: false }` hint to `hydrate` from
+`hydrateMemoryRows` and the `read` existence check. The delivery hydrate in
+`read` passes it only when `readReceipts` is `false`. Context Read semantic
+qualification passes the hint through `hydrateMemoryRows` and uses only
+memory state. Context Read evidence and coverage never pass the hint.
+Forget card sources, capture documents and the relation judge also keep
+their receipts and never pass the hint.
+
+Core discards receipts even if the adapter ignores the hint. An adapter
+that honors it avoids only the cost and errors of the receipt delivery
+work it skips. Every receipt-dependent memory visibility check still runs,
+including checks for forgotten addresses and session suppression. Errors
+in those checks still fail the read.
+
+## Addendum 58 — Repeatable Context Read token counters (2026-12-16)
+
+`ContextReadTokenCounter.repeatable` is optional and off by default. Only
+the exact value `true` enables it (`src/ports/host.d.ts:533`,
+`src/service/context-read.mjs:138`, `test/context-read-counter-repeatable.test.mjs:99`).
+
+The host promises that `count` always returns the same non-negative integer
+for the same text and never fails. If supplied, `compactBlockParts` always
+yields the same parts in the same order for the same text and never fails,
+and the counts of its parts add up to the count of the whole text for any
+text, not only formatted blocks: with the flag, core also splits card
+bodies before counting them. Skipping or repeating either call has no
+observable effect.
+
+Within one read, core may then reuse the count of an identical block
+instead of formatting and counting it again, count the packed baseline
+before a card trial instead of after it, and stop counting parts once their
+sum exceeds the limit being checked (`src/service/context-read-pack.mjs:47,69,96,189`).
+The number of host calls can go down or up; with a splitter, an
+unreserved card body is split into parts instead of counted whole. For the same clock and signal
+observations, the selected items, the result, the logical `counterCalls`
+count and the per-candidate traces stay the same. Timing values may change
+(`test/context-read-counter-repeatable.test.mjs:86`).
+
+Without the flag, core makes the same counter and splitter calls in the
+same order as before. When such a failure propagates, a `count` failure
+fails the read with `token_count_unavailable` and a plain exception during
+splitter traversal fails it with `internal_error`, as before
+(`src/service/context-read-pack.mjs:169,198`, `src/service/entry.mjs:36`,
+`test/context-read-counter-repeatable.test.mjs:55`). With or without the
+flag, if the deadline has passed or the call is aborted when a count or
+splitter fails during optional card work, core discards the card work and
+keeps the memory pack for delivery under Addendum 55
+(`src/service/context-read.mjs:349`). Hosted reads still follow Addendum
+56's timeout and caller-abort rules.
+
+The local host opts in for `o200k_base` (`packaging/core-local/adapter-slot.mjs:48`).
+Its `compactBlockParts` also cuts long spans at more boundaries. The comment
+above it explains why counts still add exactly (`packaging/core-local/wire-tools.mjs:16`).

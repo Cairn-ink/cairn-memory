@@ -160,6 +160,11 @@ const concurrentIndexes = {
     table: "raw_messages",
     definition: 'CREATE INDEX raw_messages_user_time_id_idx ON public.raw_messages USING btree (user_id, occurred_at, id COLLATE "C")',
   },
+  "0036_core_text_marks_pending_idx.concurrent.sql": {
+    name: "memories_core_text_marks_pending_idx",
+    table: "memories",
+    definition: "CREATE INDEX memories_core_text_marks_pending_idx ON public.memories USING btree (user_id, id) WHERE ((core_text_marks IS NULL) OR (jsonb_typeof((core_text_marks -> 'revision'::text)) IS DISTINCT FROM 'number'::text) OR ((core_text_marks ->> 'revision'::text) IS DISTINCT FROM (revision)::text))",
+  },
 };
 
 async function readMigrations() {
@@ -262,8 +267,6 @@ function postgresFactory(wrapSuppressions = (store) => store, {
       const nearDuplicate = requested.nearDuplicate !== false;
       let elapsed = 0;
       const now = () => (hostedTopicFixtures ? 1 : Date.now()) + elapsed;
-      const capture = createPostgresCapturePorts({ lineageSecret, hashSessionKey, nearDuplicate,
-        allowNonNullNamespace: true, now });
       const semanticRetrieval = requested.semanticRetrieval !== false;
       const rawArchive = requested.rawArchive === true;
       const fingerprintKey = requested.fingerprintKey === true;
@@ -302,6 +305,10 @@ function postgresFactory(wrapSuppressions = (store) => store, {
           return key ? [key] : [];
         },
       };
+      const capture = createPostgresCapturePorts({ ...rawOptions, nearDuplicate, allowNonNullNamespace: true, now,
+        fingerprintKeys: async owner => Promise.all(stagedSecrets.map(secret =>
+          userFingerprintKey(secret, owner, HOSTED_FINGERPRINT_LABELS))),
+      });
       const suppressions = wrapSuppressions(createPostgresSuppressionStore({
         ...rawOptions, sessionRefs: "hashed", vectorSuppression: true, allowNonNullNamespace: true,
       }));

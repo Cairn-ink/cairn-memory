@@ -1,3 +1,4 @@
+import { deliveryRows } from "./delivery-sources.mjs";
 import { compareSortKey, compareUtf8, CoreError, tokenizeT1 } from "../../core/src/index.mjs";
 import { copyReadScope, guardOwner, inputText, invalid } from "./memory-input.mjs";
 import { SUPPRESSION_DISTANCE, SUPPRESSION_DISTANCE_TOLERANCE } from "../../core/src/privacy/fact-match.mjs";
@@ -19,9 +20,10 @@ const MAX_COVERAGE_DENIAL_CHECKS = 1000;
 const SUPPRESSION_CUTOFF = SUPPRESSION_DISTANCE + SUPPRESSION_DISTANCE_TOLERANCE;
 const NEWEST = 'updated_at DESC, id COLLATE "C" DESC';
 
-/** @param {Pick<import("../../core/src/index.mjs").FactMatchPolicy, "hashSessionKey"> & {allowNonNullNamespace?: boolean}} [options]
+/** @param {Pick<import("../../core/src/index.mjs").FactMatchPolicy, "hashSessionKey"> & import("./delivery-sources.mjs").DeliveryOptions & {textMarks?: boolean, allowNonNullNamespace?: boolean}} [options]
  * @returns {{ lexical: LexicalCandidates, vector: VectorCandidates }} */
-export function createPostgresMemoryCandidates({ hashSessionKey, allowNonNullNamespace = false } = {}) {
+export function createPostgresMemoryCandidates(options = {}) {
+  const { hashSessionKey, textMarks = false, allowNonNullNamespace = false } = options;
   return {
     lexical: {
       async lexical(tx, scope, queryText, depth) {
@@ -33,15 +35,23 @@ export function createPostgresMemoryCandidates({ hashSessionKey, allowNonNullNam
         const namespaces = selection.keys.map(key => key === null ? null : JSON.parse(key));
         return runOperation(tx, async (query, run) => {
           const visibility = await readVisibility(query, selection.owner, hashSessionKey, run.visibilityFacts);
-          const columns = visibility.candidateColumns(namespaces);
+          const columns = visibility.candidateColumns(namespaces, { textMarks });
           const result = [];
-          const batchSize = Math.min(BATCH_SIZE, depth);
-          for (let offset = 0; result.length < depth; offset += batchSize) {
+          const marked = visibility.sourceMasks(selection.owner)?.size;
+          const budget = { remaining: MAX_COVERAGE_DENIAL_CHECKS, exhausted: false };
+          const delivery = marked ? { ...options, budget } : options;
+          for (let offset = 0; result.length < depth;) {
+            const remaining = marked ? MAX_COVERAGE_DENIAL_CHECKS - offset : Infinity;
+            const batchSize = Math.min(BATCH_SIZE, marked && offset ? Infinity : depth, remaining);
+            if (!batchSize) return { rows: result, matched: result.length > 0, coverage: { complete: false } };
             const { rows } = await query(`SELECT ${columns}, pgroonga_score(tableoid, ctid) AS score
               FROM memories WHERE ${MEMORY_FILTER} AND text &@~ pgroonga_query_escape($7)
               ORDER BY score DESC, ${NEWEST} LIMIT $8 OFFSET $9`,
             [...memoryScopeParams(selection, false), text, batchSize, offset]);
-            const checked = await visibility.check(rows.map(row => readCandidate(row, selection.owner)));
+            const checked = await deliveryRows(query, selection.owner, visibility,
+              await visibility.check(rows.map(row => readCandidate(row, selection.owner))), delivery, run.visibilityFacts);
+            if (budget.exhausted) return { rows: result, matched: result.length > 0, coverage: { complete: false } };
+            offset += rows.length;
             for (const [i, { memory, hidden }] of checked.entries()) {
               if (hidden) continue;
               result.push({ ref: { type: /** @type {const} */ ("memory"), id: memory.id, namespace: memory.scope.namespace },
@@ -109,6 +119,35 @@ export function createPostgresMemoryCandidates({ hashSessionKey, allowNonNullNam
               if (matchesDimension && row.embedding_model === model) embedded--;
             }
           }
+          // The ranked pool need not visit every cited memory. Qualify coverage
+          // separately, including references without an embedding for this model.
+          const masks = visibility.sourceMasks(selection.owner);
+          const budget = { remaining: MAX_COVERAGE_DENIAL_CHECKS, exhausted: false };
+          const delivery = masks?.size ? { ...options, budget } : options;
+          if (masks?.size && namespaces.some(ns => masks.has(ns) || masks.has(null))) {
+            // Read only the narrow citation keys and one lookahead. No
+            // address checks can complete an oversized corpus, so decide
+            // that before fetching any archives or retained admissions.
+            const { rows } = await visibilityQuery(`SELECT id, core_namespace, embedding_model FROM memories m
+              WHERE ${MEMORY_FILTER} AND EXISTS (SELECT 1 FROM core_memory_receipts r
+                WHERE r.user_id = m.user_id AND r.memory_id = m.id AND r.forgotten_at IS NULL)
+              LIMIT $7`, [...params, MAX_COVERAGE_DENIAL_CHECKS + 1]);
+            if (rows.length > MAX_COVERAGE_DENIAL_CHECKS) {
+              return { rows: [], coverage: { eligible: 0, embedded: 0, complete: false } };
+            }
+            const checked = await deliveryRows(visibilityQuery, selection.owner, visibility,
+              rows.map(({ id, core_namespace }) => ({
+                memory: { id, scope: { owner: selection.owner, namespace: core_namespace === null ? null : JSON.parse(core_namespace) } },
+                hidden: hiddenIds.has(id),
+              })), delivery, run.visibilityFacts);
+            if (budget.exhausted) return { rows: [], coverage: { eligible: 0, embedded: 0, complete: false } };
+            for (const [i, { memory, hidden }] of checked.entries()) {
+              if (!hidden || hiddenIds.has(memory.id)) continue;
+              hiddenIds.add(memory.id);
+              eligible--;
+              if (matchesDimension && rows[i].embedding_model === model) embedded--;
+            }
+          }
           // A larger gap may conservatively leave coverage incomplete. Bounding the
           // receipt probes keeps this fallback from making a broad read expensive.
           if (gap > 0 && gap <= MAX_COVERAGE_DENIAL_CHECKS) {
@@ -132,7 +171,7 @@ export function createPostgresMemoryCandidates({ hashSessionKey, allowNonNullNam
               embedding: vector.length === VECTOR_DIMENSION && norm > 0 && Number.isFinite(norm)
                 ? JSON.stringify(vector.map(x => x / norm)) : null }];
           });
-          const columns = visibility.candidateColumns(namespaces, { skipEmbedding: true });
+          const columns = visibility.candidateColumns(namespaces, { skipEmbedding: true, textMarks });
           const pageSize = Math.min(depth * 4, MAX_VECTOR_OVERFETCH);
           const preferIndex = embedded > pageSize * MAX_VECTOR_PAGES;
           const zeroQuery = values.every(value => value === 0);
@@ -200,7 +239,9 @@ export function createPostgresMemoryCandidates({ hashSessionKey, allowNonNullNam
               }
               const pending = rows.filter(row => !seen.has(row.id) && Number.isFinite(row.distance));
               const denied = new Set(pending.filter(row => row.source_denied).map(row => row.id));
-              const checked = await visibility.check(pending.map(row => readCandidate(row, selection.owner)), false, denied);
+              const checked = await deliveryRows(visibilityQuery, selection.owner, visibility,
+                await visibility.check(pending.map(row => readCandidate(row, selection.owner)), false, denied), delivery, run.visibilityFacts);
+              if (budget.exhausted) return false;
               for (const [i, { memory, hidden }] of checked.entries()) {
                 seen.add(memory.id);
                 if (hidden || pending[i].vector_hidden) {
@@ -286,7 +327,7 @@ export function createPostgresMemoryCandidates({ hashSessionKey, allowNonNullNam
               }
             }
           }
-          const complete = eligible === embedded && (preferIndex && !zeroQuery
+          const complete = !budget.exhausted && eligible === embedded && (preferIndex && !zeroQuery
             ? annFilled || annExhausted
             : checkedDepth && result.length >= Math.min(depth, embedded));
           return {

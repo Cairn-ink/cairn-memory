@@ -123,11 +123,14 @@ export function createPostgresRawReads(options) {
       /** @type {Map<string, string>} */
       const witnesses = new Map();
       const depth = start === undefined ? limit : RAW_FIND_DEPTH;
-      const batchSize = Math.min(BATCH_SIZE, limit);
+      const batchSize = Math.min(BATCH_SIZE, depth);
       for (let offset = 0; segments.length < depth; offset += batchSize) {
         const { rows } = await query(RANKED_RAW, [...params(selection, visibility), text, batchSize, offset]);
         const byId = new Map(rows.map(row => [row.id, row]));
-        const originals = await visibility.visibleBatch(rows.map(segment));
+        const originals = [];
+        for (const row of rows.map(segment)) {
+          if (await visibility.visible(row)) originals.push(row);
+        }
         const checked = await visiblePostgresRawCorrections(query, selection.owner, originals, visibility);
         for (const { original, text: content, appliedVersion } of checked) {
           const stored = byId.get(original.ref.id);

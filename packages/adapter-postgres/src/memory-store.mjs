@@ -1,3 +1,4 @@
+import { encodeTextMarks } from "./text-marks.mjs";
 import { compareUtf8, CoreError, NEAR_DUPLICATE_DISTANCE } from "../../core/src/index.mjs";
 import { pauseLockedWrite } from "./capture-lock.mjs";
 import {
@@ -19,9 +20,14 @@ import { runOperation } from "./uow.mjs";
 const CONTENT_COLUMNS = "text, kind, origin, confidence, embedding, embedding_model, source_kind, source_client, source_session_id, core_digests";
 const TARGET = "user_id = $1 AND core_namespace IS NOT DISTINCT FROM $2 AND id = $3";
 
-/** @param {Awaited<ReturnType<typeof copyContent>>} content @param {unknown} digests */
-function contentValues({ text, kind, origin, confidence, vector, model, source }, digests) {
-  return [text, kind, origin, confidence, vector, model, source.kind, source.client, source.sessionId, JSON.stringify(digests)];
+/** @param {Awaited<ReturnType<typeof copyContent>>} content @param {number} revision @param {boolean} textMarks */
+async function contentValues(content, revision, textMarks) {
+  const { text, kind, origin, confidence, vector, model, source } = content;
+  const digests = await contentDigests(content);
+  const values = [text, kind, origin, confidence, vector, model, source.kind, source.client, source.sessionId, JSON.stringify(digests)];
+  // Only the adapter-generated digests are known to be unkeyed aliases of stored text.
+  if (textMarks) values.push(await encodeTextMarks(text, revision, content.digests == null ? digests : undefined));
+  return values;
 }
 
 /** @param {Tx} tx @param {boolean} committed */
@@ -41,9 +47,11 @@ function readIndexRevision(tx, committed) {
 }
 
 /** @param {Pick<FactMatchPolicy, "hashSessionKey"> & Pick<import("./raw-options.d.mts").RawOptions, "purgeCards">
- *   & {nearDuplicate?: boolean, allowNonNullNamespace?: boolean}} [options]
+ *   & import("./delivery-sources.mjs").DeliveryOptions & {textMarks?: boolean, nearDuplicate?: boolean, allowNonNullNamespace?: boolean}} [options]
  * @returns {MemoryStore} */
-export function createPostgresMemoryStore({ nearDuplicate = true, allowNonNullNamespace = false, hashSessionKey, purgeCards } = {}) {
+export function createPostgresMemoryStore(options = {}) {
+  const { textMarks = false, nearDuplicate = true, allowNonNullNamespace = false, hashSessionKey, purgeCards } = options;
+  const columns = textMarks ? CONTENT_COLUMNS + ", core_text_marks" : CONTENT_COLUMNS;
   return {
     async insert(tx, scope, row, receipts, nowMs) {
       guardOwner(tx, scope, true);
@@ -65,13 +73,13 @@ export function createPostgresMemoryStore({ nearDuplicate = true, allowNonNullNa
       return runOperation(tx, async (query, run) => {
         const owner = tx.owner;
         const id = crypto.randomUUID();
-        const digests = await contentDigests(content);
+        const valuesToWrite = await contentValues(content, 1, textMarks);
         const { rows } = await query(`INSERT INTO memories (user_id, id, core_namespace, text_hash,
-          created_at, core_created_at_ms, updated_at, ${CONTENT_COLUMNS})
+          created_at, core_created_at_ms, updated_at, ${columns})
           VALUES ($1, $2, $3, $4, COALESCE(${timestampUs("$5")}, '-infinity'::timestamptz), $6,
-            ${timestampUs("$7")}, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+            ${timestampUs("$7")}, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17${textMarks ? ", $18" : ""})
           ON CONFLICT (user_id, text_hash) DO NOTHING RETURNING id`,
-        [owner, id, ns, storageHash(content.textHash), created.us, created.exact, updatedAtUs.toString(), ...contentValues(content, digests)]);
+        [owner, id, ns, storageHash(content.textHash), created.us, created.exact, updatedAtUs.toString(), ...valuesToWrite]);
         if (!rows.length) throw new CoreError("memory_conflict");
         await attachReceipts(query, owner, id, evidence);
         await advanceIndex(query, owner, run);
@@ -148,10 +156,10 @@ export function createPostgresMemoryStore({ nearDuplicate = true, allowNonNullNa
         if (collisions.length) throw new CoreError("memory_conflict");
 
         const revision = memory.revision + 1;
-        const digests = await contentDigests(content);
+        const valuesToWrite = await contentValues(content, revision, textMarks);
         await query(`UPDATE memories SET text_hash = $4, revision = $5,
-          updated_at = ${timestampUs("$6")}, (${CONTENT_COLUMNS}) = ($7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-          WHERE ${TARGET}`, [...values, storedHash, revision, us.toString(), ...contentValues(content, digests)]);
+          updated_at = ${timestampUs("$6")}, (${columns}) = ($7, $8, $9, $10, $11, $12, $13, $14, $15, $16${textMarks ? ", $17" : ""})
+          WHERE ${TARGET}`, [...values, storedHash, revision, us.toString(), ...valuesToWrite]);
         if (evidence !== null) {
           await deleteActiveReceipts(query, owner, key);
           await attachReceipts(query, owner, key, evidence);
@@ -234,7 +242,7 @@ export function createPostgresMemoryStore({ nearDuplicate = true, allowNonNullNa
       return runOperation(tx, async (query, run) => {
         const visibility = await readVisibility(query, tx.owner, hashSessionKey, run.visibilityFacts, visibilityFactReader(tx, run));
         const { matches, visible } = await duplicateMatches(query, selection, ns, visibility, queries, nearDuplicate, nearDistance,
-          excluded, approximateNear);
+          excluded, approximateNear, textMarks);
         return matches.map(group => group.filter(match => match.kind === "prior" || visible.has(match.id)));
       });
     },
@@ -257,7 +265,7 @@ export function createPostgresMemoryStore({ nearDuplicate = true, allowNonNullNa
         const blockedPositions = queries.flatMap((item, i) => visibility.blocks(selection, item, mode, sourceMemory) ? [i] : []);
         const near = nearDuplicate && options?.nearDuplicate !== false;
         const { matches, visible } = await duplicateMatches(query, selection, ns, visibility, queries, near, NEAR_DUPLICATE_DISTANCE,
-          excluded, approximateNear);
+          excluded, approximateNear, textMarks);
         const hiddenIds = [...new Set(matches.flatMap(group => group.flatMap(match =>
           match.kind === "stored" && !visible.has(match.id) ? [match.id] : [])))].sort(compareUtf8);
         return { matches, blockedPositions, blockedSession, hiddenIds };
@@ -267,7 +275,7 @@ export function createPostgresMemoryStore({ nearDuplicate = true, allowNonNullNa
     async exportPage(tx, scope, page) {
       guardOwner(tx, scope);
       return memoryPage(tx, { owner: tx.owner, keys: [namespaceKey(scope.namespace, true)], clients: null, since: null, until: null, hasWindow: false },
-        page, true, hashSessionKey);
+        page, true, hashSessionKey, textMarks, options);
     },
   };
 }

@@ -1,6 +1,8 @@
 import { readMaskedProjection, resolveMaskedRows } from "./masked-read.mjs";
 import { compareSortKey, compareUtf8, CoreError, createBM25, rankScores, scoreBM25, termFrequencies, tokenizeT1 } from "@cairn-ink/core";
 import { addressReceipt } from "./context-raw-read.mjs";
+import { readMemoConnection } from "./read-memo.mjs";
+import { keepBest } from "./keep-best.mjs";
 import { contextDeadline } from "./context-read-state.mjs";
 import { receiptProjector, visibleReceipts } from "./inspect.mjs";
 import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS, readEntry, receiptSourceAddresses } from "./memory-rows.mjs";
@@ -8,6 +10,8 @@ import { compareNamespaces, compareStrings, createSnapshotToken, validateSnapsho
 import { invalidInput, ownerKey, scopeKey } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
 import { scheduleVectorWarmup } from "./uow.mjs";
+
+export { keepBest };
 
 /** @import { CallOptions, ContextReadStore, HydratedItem, ItemRef, MemoryRow, Namespace, RetrievalScope, Role, StorageAdapter, UnitOfWork, VectorCandidates, VectorRow } from "@cairn-ink/core/ports" */
 /** @import { ReceiptReadSafety } from "./inspect.mjs" */
@@ -17,7 +21,7 @@ import { scheduleVectorWarmup } from "./uow.mjs";
 /** @typedef {Pick<MemoryRow, "id" | "updatedAtUs"> & {scope: { namespace: Namespace }}} RecentKey */
 /** @typedef {Omit<VectorRow, "updatedAtUs"> & {revision: number, updatedAtUs?: bigint}} VectorCandidate */
 /** @typedef {{ epoch: bigint, status: "building" | "ready" | "oversize", cursor: string[] | null,
- * scopes: Map<string, Map<string, number>>, models: Map<string, number>, keyUnits: number, entries: number,
+ * markedOwners: Set<string>, scopes: Map<string, Map<string, number>>, models: Map<string, number>, keyUnits: number, entries: number,
  * revisions: Float64Array, modelIds: Uint32Array, inverseNorms: Float64Array,
  * offsets: Uint32Array, lengths: Uint32Array, segments: Uint32Array,
  * slabs: Uint8Array[], allocated: number, used: number }} CacheGeneration */
@@ -28,6 +32,8 @@ const typedArrayTag = Object.getOwnPropertyDescriptor(typedArrayPrototype, Symbo
 const maxSqlInteger = 9223372036854775807n;
 const vectorPoolSize = 400;
 const vectorReadMs = 800;
+const recentBudget = 1024;
+const recentBatch = 128;
 const warmBatchSize = 128;
 const warmSliceMs = 8;
 const slabSize = 512 * 1024;
@@ -330,7 +336,7 @@ function approximateDistance(query, inverseNorm, cache, slot) {
 /** @param {bigint} epoch @param {number} [capacity] @returns {CacheGeneration} */
 function emptyGeneration(epoch, capacity = maxCacheEntries) {
   return {
-    epoch, status: "building", cursor: null, scopes: new Map(), models: new Map(), keyUnits: 0, entries: 0,
+    epoch, status: "building", cursor: null, markedOwners: new Set(), scopes: new Map(), models: new Map(), keyUnits: 0, entries: 0,
     revisions: new Float64Array(capacity), modelIds: new Uint32Array(capacity),
     inverseNorms: new Float64Array(capacity), offsets: new Uint32Array(capacity),
     lengths: new Uint32Array(capacity), segments: new Uint32Array(capacity),
@@ -346,6 +352,8 @@ export function createVectorCache(uow, port, hashSession, now) {
   let generation;
   let latestEpoch = 0n;
   let startupFill = true;
+  // A direct probe and vector lookup in the same snapshot share one try.
+  const attempted = new WeakSet();
   let scheduled = false;
   let closed = false;
 
@@ -373,6 +381,7 @@ export function createVectorCache(uow, port, hashSession, now) {
         currentKey = JSON.stringify([owner, namespaceKey]);
         scope = { owner, namespace: JSON.parse(namespaceKey) };
         policy = scopedSuppression(db, scope, hashSession);
+        if (policy.ownerMarked) current.markedOwners.add(owner);
       }
       current.cursor = [owner, namespaceKey, id];
       examined++;
@@ -490,76 +499,86 @@ export function createVectorCache(uow, port, hashSession, now) {
       if (readOnly && epoch > generation.epoch) publishCommitted(epoch);
       return undefined;
     },
-    /** @param {Connection} db @param {CallOptions} options @param {() => number} monotonicMs */
-    completeStartup(db, options, monotonicMs) {
-      if (!startupFill || closed || (generation && generation.status !== "building")) return;
+    /** @param {Connection} db @param {object} tx
+     * @param {CallOptions & { priorFillCause?: "timeout" | "unavailable" }} options @param {() => number} monotonicMs */
+    completeStartup(db, tx, options, monotonicMs) {
+      /** @param {"timeout" | "unavailable"} reason */
+      const incomplete = reason => {
+        options.onDiagnostic?.({ version: 1, layer: "storage", stage: "memory_vector_fill", reason });
+        return undefined;
+      };
+      // A ranking miss after preflight shares its outcome, never another allowance.
+      if (options.priorFillCause) return incomplete(options.priorFillCause);
+      if (!startupFill) return;
+      if (closed || (generation && generation.status !== "building")) return incomplete("unavailable");
+      if (attempted.has(tx)) return incomplete("timeout");
+      attempted.add(tx);
       const started = monotonicMs();
       const allowance = Math.min(250, Math.max(0, (options.deadlineAtMs ?? Infinity) - started) / 3);
       const stopped = contextDeadline({ ...options, deadlineAtMs: started + allowance }, monotonicMs);
-      if (stopped()) return;
+      if (stopped()) return incomplete("timeout");
       const current = generationFor(db);
-      if (!current) return;
-      startupFill = false;
+      if (!current) return incomplete("unavailable");
       try {
         while (current.status === "building" && !stopped()) fill(db, current, stopped);
       } catch (error) {
         generation = undefined;
+        incomplete("unavailable");
         throw error;
       }
-      if (current.status === "ready") return current;
+      if (current.status === "building") return incomplete("timeout");
+      startupFill = false;
+      return current.status === "ready" ? current : incomplete("unavailable");
     },
   };
 }
 
 /** @param {Port} port @param {ReturnType<typeof createVectorCache> | undefined} cache
- * @param {() => number} monotonicMs @returns {NonNullable<ContextReadStore["memoryVectorsStoredForTarget"]>} */
-export function createMemoryVectorProbe(port, cache, monotonicMs) {
+ * @param {() => number} monotonicMs @param {SessionHasher} hashSession @param {ReceiptReadSafety} receiptReadSafety
+ * @returns {NonNullable<ContextReadStore["memoryVectorsStoredForTarget"]>} */
+export function createMemoryVectorProbe(port, cache, monotonicMs, hashSession, receiptReadSafety) {
   return async (tx, { owner, namespaces }, options) => {
     if (!options?.target) throw new CoreError("invalid_input");
     const stopped = contextDeadline(options, monotonicMs);
     const { target: { model, dimensions }, depth } = options;
     if (!tx.readOnly || stopped()) return false;
-    return port(tx, owner, {}, db => {
+    return readMaskedProjection(maskedRead => port(tx, owner, {}, db => {
       const selection = readSet(tx.owner, { owner, namespaces });
       validateLimit(depth);
-      const generation = cache?.read(db, tx.readOnly) ?? cache?.completeStartup(db, options, monotonicMs);
+      const generation = cache?.read(db, tx.readOnly) ?? cache?.completeStartup(db, tx, options, monotonicMs);
       const modelId = generation?.models.get(model);
       if (!generation || modelId === undefined) return false;
       let eligible = 0;
-      const covered = scanVectorSlots(db, selection, generation, stopped, (_id, _namespace, slot) => {
+      const hidden = vectorFilter(db, owner, generation, hashSession, receiptReadSafety, maskedRead);
+      const covered = scanVectorSlots(db, selection, generation, stopped, (id, namespace, slot) => {
+        if (hidden?.(id, namespace)) return true;
         eligible++;
         return matchesVectorTarget(generation, slot, modelId, dimensions);
       });
       return covered && eligible > 0 && vectorCoverage(eligible, eligible, depth).complete && !stopped();
-    });
+    }));
   };
 }
 
-/** @template T @param {T[]} heap @param {T} item @param {number} depth @param {(a: T, b: T) => number} order */
-export function keepBest(heap, item, depth, order) {
-  // The worst retained candidate is at the root.
-  if (heap.length < depth) {
-    let index = heap.length;
-    heap.push(item);
-    while (index > 0) {
-      const parent = Math.floor((index - 1) / 2);
-      if (order(item, heap[parent]) <= 0) break;
-      heap[index] = heap[parent];
-      index = parent;
+// The cache holds original visibility only. Resolve source eligibility against
+// live evidence before counting, truncating the pool or choosing a fallback.
+/** @param {Connection} db @param {string} owner @param {CacheGeneration} generation
+ * @param {SessionHasher} hashSession @param {ReceiptReadSafety} receiptReadSafety
+ * @param {import("./masked-read.mjs").MaskRead} check */
+function vectorFilter(db, owner, generation, hashSession, receiptReadSafety, check) {
+  if (!generation.markedOwners.has(owner)) return;
+  /** @type {Map<Namespace, ReturnType<typeof scopedSuppression>>} */
+  const policies = new Map();
+  return (/** @type {string} */ id, /** @type {Namespace} */ namespace) => {
+    const scope = { owner, namespace };
+    let policy = policies.get(namespace);
+    if (!policy) {
+      policies.set(namespace, policy = scopedSuppression(db, scope, hashSession));
+      const entries = generation.scopes.get(JSON.stringify(scopeKey(scope)));
+      if (entries) receiptReadSafety.primeDelivery(db, scope, policy, entries.keys());
     }
-    heap[index] = item;
-  } else if (order(item, heap[0]) < 0) {
-    let index = 0;
-    while (2 * index + 1 < heap.length) {
-      const left = 2 * index + 1;
-      const right = left + 1;
-      const child = right < heap.length && order(heap[right], heap[left]) > 0 ? right : left;
-      if (order(heap[child], item) <= 0) break;
-      heap[index] = heap[child];
-      index = child;
-    }
-    heap[index] = item;
-  }
+    return receiptReadSafety.deliveryHidden(db, scope, policy, id, check);
+  };
 }
 
 /** @param {Connection} db @param {Entry} entry @param {ReturnType<typeof scopedSuppression>} policy
@@ -581,7 +600,8 @@ function hydrateRow(db, { row }, policy, lineageHash) {
  * @param {ReturnType<typeof createVectorCache> | undefined} cache @param {() => number} now @param {() => number} monotonicMs
  * @param {ReceiptReadSafety} receiptReadSafety
  * @param {(tx: import("@cairn-ink/core/ports").Tx, scope: RetrievalScope, refs: readonly ItemRef[]) => Promise<ItemRef[]>} [visibleCardRefs]
- * @returns {Pick<StorageAdapter, "lexical" | "vector" | "fence" | "snapshot" | "hydrate" | "recent" | "receiptRoles">}
+ * @returns {Pick<StorageAdapter, "lexical" | "vector" | "fence" | "snapshot" | "hydrate" | "recent" | "receiptRoles">
+ *   & { fence: import("../../core/src/ports/retrieval.d.ts").VisibilityFence }}
  */
 export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows, cache, now, monotonicMs, receiptReadSafety, visibleCardRefs) {
   const stateToken = createSnapshotToken(storeKey);
@@ -629,9 +649,10 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
   }
 
   /** @param {Connection} db @param {RetrievalScope} selection @param {RecentKey | null} after
+   * @param {import("./masked-read.mjs").MaskRead} maskedRead
    * @param {number} perNamespaceLimit
    */
-  function* visibleRows(db, selection, after = null, perNamespaceLimit = Infinity) {
+  function* visibleRows(db, selection, maskedRead, after = null, perNamespaceLimit = Infinity) {
     // Bind the exact time when SQLite can represent it. The remaining keyset
     // comparison also handles equal times across namespaces.
     const timeBound = after && after.updatedAtUs <= maxSqlInteger ? [after.updatedAtUs] : [];
@@ -644,11 +665,11 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
       const scope = { owner: selection.owner, namespace };
       const policy = scopedSuppression(db, scope, hashSession);
       let remaining = perNamespaceLimit;
-      for (const record of rows.iterate(...scopeKey(scope), ...timeBound)) {
+      for (const record of receiptReadSafety.deliveryRows(db, scope, policy, rows.iterate(...scopeKey(scope), ...timeBound), row => String(row.id))) {
         const entry = decodeEntry(scope, record);
         if (after && recentOrder(entry.row, after) <= 0) continue;
         if (!matchesFilters(selection, entry.row)) continue;
-        if (policy.hides(entry)) continue;
+        if (policy.hides(entry) || receiptReadSafety.deliveryHidden(db, scope, policy, entry.row.id, maskedRead)) continue;
         yield entry.row;
         if (--remaining === 0) break;
       }
@@ -657,12 +678,14 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
 
   /** @param {Connection} db @param {RetrievalScope} selection @param {readonly ItemRef[]} refs
    * @param {boolean} includeHistorical
+   * @param {import("./masked-read.mjs").MaskRead} [maskedRead]
    */
-  function* visibleRefs(db, selection, refs, includeHistorical) {
+  function* visibleRefs(db, selection, refs, includeHistorical, maskedRead) {
     const namespaces = new Set(selection.namespaces);
     /** @type {Map<Namespace, ReturnType<typeof scopedSuppression>>} */
     const policies = new Map();
-    for (const [position, ref] of copyArray(refs).entries()) {
+    const references = copyArray(refs);
+    for (const [position, ref] of references.entries()) {
       if (!ref || typeof ref !== "object") invalidInput();
       const { type, id, namespace } = ref;
       if ((type !== "memory" && type !== "raw" && type !== "card") ||
@@ -677,26 +700,32 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
       if (!policy) {
         policy = scopedSuppression(db, scope, hashSession);
         policies.set(namespace, policy);
+        if (maskedRead && policy.ownerMarked) receiptReadSafety.primeDelivery(db, scope, policy,
+          references.flatMap(other => other?.type === "memory" && other.namespace === namespace ? [other.id] : []));
       }
-      if (!policy.hides(entry)) yield { entry, policy, position };
+      if (!policy.hides(entry) && !(maskedRead && receiptReadSafety.deliveryHidden(db, scope, policy, id, maskedRead))) {
+        yield { entry, policy, position };
+      }
     }
   }
 
   /** @type {VectorCandidates} */
   const vector = {
     vector(tx, scope, query, model, depth, options = {}) {
-      return port(tx, scope?.owner, {}, db => {
+      let stopAt = 0;
+      return readMaskedProjection(maskedRead => port(tx, scope?.owner, {}, db => {
         const selection = readSet(tx.owner, scope);
         validateLimit(depth);
         if (typedArrayTag?.call(query) !== "Float32Array" || !query.length || typeof model !== "string" || !model) invalidInput();
         const values = Array.from(new Float32Array(query));
         const scale = vectorScale(values);
         if (!Number.isFinite(scale)) invalidInput();
-        const snapshot = cache?.read(db, tx.readOnly) ?? (tx.readOnly ? cache?.completeStartup(db, options, monotonicMs) : undefined);
+        const snapshot = cache?.read(db, tx.readOnly) ?? (tx.readOnly ? cache?.completeStartup(db, tx, options, monotonicMs) : undefined);
         if (!snapshot) return incompleteVector();
         const generation = snapshot;
         const modelId = generation.models.get(model);
-        const stopAt = now() + vectorReadMs;
+        stopAt ||= now() + vectorReadMs;
+        const hidden = vectorFilter(db, selection.owner, generation, hashSession, receiptReadSafety, maskedRead);
         const scaled = scale ? values.map(value => value / scale) : [];
         const norm = scaled.reduce((sum, value) => sum + value * value, 0);
         const inverseNorm = norm ? 1 / Math.sqrt(norm) : 0;
@@ -723,6 +752,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
 
         /** @param {string} id @param {Namespace} namespace @param {number} slot */
         function consider(id, namespace, slot) {
+          if (hidden?.(id, namespace)) return;
           eligible++;
           if (!norm || !matchesVectorTarget(generation, slot, modelId, scaled.length)) return;
           embedded++;
@@ -766,7 +796,7 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
           compareUtf8(b.ref.id, a.ref.id) ||
           (namespaceOrder.get(a.ref.namespace) ?? 0) - (namespaceOrder.get(b.ref.namespace) ?? 0));
         return { rows: rows.slice(0, depth), coverage: vectorCoverage(eligible, embedded, depth) };
-      });
+      }));
     },
   };
 
@@ -774,30 +804,61 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
     ...(cache ? { vector } : {}),
     lexical: {
       lexical(tx, scope, query, depth) {
-        return port(tx, scope?.owner, {}, db => {
+        // A hidden citation changes the BM25 corpus. On a read-only replay
+        // only its source verdict can have changed. Keep the filtered document
+        // fields, never the connection, policy or a writer's provisional rows.
+        /** @type {{ ref: ReturnType<typeof memoryRef>, text: string, updatedAtUs: bigint }[] | undefined} */
+        let corpus;
+        /** @type {string[]} */
+        let terms;
+        return readMaskedProjection(maskedRead => port(tx, scope?.owner, {}, db => {
+          if (corpus) {
+            const policies = new Map();
+            return corpus.filter(({ ref: { id, namespace } }) => {
+              const target = { owner: tx.owner, namespace };
+              let policy = policies.get(namespace);
+              if (!policy) policies.set(namespace, policy = scopedSuppression(db, target, hashSession));
+              return !receiptReadSafety.deliveryHidden(db, target, policy, id, maskedRead);
+            });
+          }
           const selection = readSet(tx.owner, scope);
           validateLimit(depth);
           if (typeof query !== "string") invalidInput();
-          const terms = tokenizeT1(query);
-          if (terms.length === 0) return { rows: [], matched: false };
-
-          const documents = Array.from(visibleRows(db, selection), row =>
+          terms = tokenizeT1(query);
+          if (terms.length === 0) return [];
+          const documents = Array.from(visibleRows(db, selection, maskedRead), row =>
             ({ ref: memoryRef(row), updatedAtUs: row.updatedAtUs, text: row.text }));
-          const rows = rankLexical(documents, terms, depth);
+          if (readMemoConnection(db)) corpus = documents;
+          return documents;
+        })).then(documents => {
+          const rows = documents.length ? rankLexical(documents, terms, depth) : [];
           return { rows, matched: rows.length > 0 };
         });
       },
     },
     fence: {
+      async visibleSources(tx, scope, sources) {
+        return readMaskedProjection(maskedRead => port(tx, scope.owner, {}, db => {
+          const policy = scopedSuppression(db, scope, hashSession);
+          return sources.map(source => !receiptReadSafety.deliveryHidden(db, scope, policy, source, maskedRead));
+        }));
+      },
+      allowsMemoryWrite(tx, scope, id, includeHistorical = false) {
+        return port(tx, scope.owner, {}, db => {
+          const namespace = scope.namespace;
+          const selection = { owner: tx.owner, namespaces: [namespace] };
+          return !visibleRefs(db, selection, [{ type: "memory", namespace, id }], includeHistorical).next().done;
+        });
+      },
       async assertVisible(tx, scope, refs, intent) {
         // Core supplies a new read transaction for the final delivery check.
-        const { selection, references, visible, raw: candidates } = await port(tx, scope?.owner, {}, db => {
+        const { selection, references, visible, raw: candidates } = await readMaskedProjection(maskedRead => port(tx, scope?.owner, {}, db => {
           const selection = readSet(tx.owner, scope);
           const references = copyArray(refs);
-          const visible = Array.from(visibleRefs(db, selection, references, intent === "read"), ({ entry }) => memoryRef(entry.row));
+          const visible = Array.from(visibleRefs(db, selection, references, intent === "read", maskedRead), ({ entry }) => memoryRef(entry.row));
           const raw = visibleRawRows(db, selection, references);
           return { selection, references, visible, raw };
-        });
+        }));
         const raw = (await resolveMaskedRows(candidates)).map(({ ref: { type, id, namespace } }) => ({ type, id, namespace }));
         if (!visibleCardRefs || !references.some(ref => ref.type === "card")) return [...visible, ...raw];
         const cards = await visibleCardRefs(tx, selection, references);
@@ -835,26 +896,79 @@ export function createRetrievalPorts(port, hashSession, storeKey, visibleRawRows
     },
     hydrate: {
       hydrate(tx, scope, refs, intent) {
-        return port(tx, scope?.owner, {}, db => {
+        return readMaskedProjection(maskedRead => port(tx, scope?.owner, {}, db => {
           const selection = readSet(tx.owner, scope);
           if (intent !== "recall" && intent !== "read" && intent !== "export") invalidInput();
           const lineageHash = visibleCardRefs && intent === "read" && !tx.readOnly ? hashSession : undefined;
-          return Array.from(visibleRefs(db, selection, refs, intent !== "recall"),
+          return Array.from(visibleRefs(db, selection, refs, intent !== "recall", maskedRead),
             ({ entry, policy }) => hydrateRow(db, entry, policy, lineageHash));
-        });
+        }));
       },
     },
     recent: {
       recent(tx, scope, page) {
-        return port(tx, scope?.owner, {}, db => {
-          const selection = readSet(tx.owner, scope);
+        return readMaskedProjection(async (maskedRead, takeChecks) => {
+          const selection = await port(tx, scope?.owner, {}, () => readSet(tx.owner, scope));
           if (!page || typeof page !== "object") invalidInput();
           const { cursor, limit } = page;
           validateLimit(limit);
           const after = cursor === null ? null : decodeRecent(cursor);
-          // Each namespace is already ordered by the first two sort keys.
-          // Only its first limit + 1 visible rows can affect the merged page.
-          const rows = Array.from(visibleRows(db, selection, after, limit + 1)).sort(recentOrder);
+          const rows = [];
+          let remaining = recentBudget;
+          for (const namespace of selection.namespaces) {
+            if (namespace === "") continue;
+            const target = { owner: selection.owner, namespace };
+            let needed = limit + 1;
+            /** @type {RecentKey | null} */
+            let position = after;
+            while (needed > 0) {
+              const start = position;
+              const batch = await port(tx, selection.owner, {}, db => {
+                const policy = scopedSuppression(db, target, hashSession);
+                const bound = start && start.updatedAtUs <= maxSqlInteger ? start : null;
+                const size = Math.min(recentBatch, remaining);
+                // A tied key in a later namespace still belongs to the page.
+                const op = bound && compareNamespaces(namespace, bound.scope.namespace) > 0 ? "<=" : "<";
+                const statement = db.prepare(`SELECT ${MEMORY_COLUMNS} FROM cairn_memories AS m WHERE ${LIVE_SCOPE}
+                  AND historical = 0 ${bound ? `AND (updated_at_us, id) ${op} (?, ?)` : ""}
+                  ORDER BY updated_at_us DESC, id DESC${policy.ownerMarked ? " LIMIT ?" : ""}`);
+                const stream = statement.iterate(...scopeKey(target), ...(bound ? [bound.updatedAtUs, bound.id] : []),
+                  ...(policy.ownerMarked ? [size + 1] : []));
+                const candidates = [];
+                let more = false;
+                let scanned = 0;
+                for (const record of receiptReadSafety.deliveryRows(db, target, policy, stream, row => String(row.id))) {
+                  if (policy.ownerMarked && scanned === size) { more = true; break; }
+                  const entry = decodeEntry(target, record);
+                  position = entry.row;
+                  scanned++;
+                  if (!matchesFilters(selection, entry.row) || policy.hides(entry)) continue;
+                  // Each row detaches its queue. Sharing the synchronous
+                  // collector would reuse a provisional clear for a sibling.
+                  const hidden = receiptReadSafety.deliveryHidden(db, target, policy, entry.row.id, maskedRead.bind(null));
+                  const visible = takeChecks();
+                  if (!hidden) candidates.push({ row: entry.row, visible });
+                  if (!policy.ownerMarked && candidates.length >= needed) break;
+                }
+                return { candidates, more, cost: policy.ownerMarked ? scanned : 0 };
+              });
+              remaining -= batch.cost;
+              for (const { row, visible } of batch.candidates) {
+                if (!await visible()) continue;
+                rows.push(row);
+                if (--needed === 0) break;
+              }
+              if (!batch.more) break;
+              if (!remaining && needed) {
+                // Only a single ordered stream can certify its prefix without
+                // inspecting the other namespaces.
+                const items = selection.namespaces.length === 1 ? rows.slice(0, limit) : [];
+                const last = items.at(-1);
+                return { items, nextCursor: last ? encodeRecent(last) : null, coverage: { complete: false } };
+              }
+            }
+          }
+          rows.sort(recentOrder);
           const items = rows.slice(0, limit);
           const last = items.at(-1);
           return { items, nextCursor: last && rows.length > limit ? encodeRecent(last) : null };

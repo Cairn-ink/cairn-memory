@@ -24,7 +24,7 @@ import { memoryCorrectionEvidence, readFacts, scopedSuppression } from "./suppre
 /** @import { MigratedCaptureControls } from "./migrate/capture-controls.mjs" */
 /** @import { PlacementVisibility } from "./placement-visibility.mjs" */
 /** @import { RegroupMaskCache } from "./masked-read.mjs" */
-/** @typedef {DocumentCardVisibilityInput & { regroupMaskContext?: string }} CardEvidence */
+/** @typedef {DocumentCardVisibilityInput & { regroupMaskContext?: string, snapshotOnly?: boolean }} CardEvidence */
 /** @import { MaskCheck } from "./masked-read.mjs" */
 /** @import { ReceiptMaskRead } from "./receipt-read-safety.mjs" */
 /** @import { RawRow } from "./raw-rows.mjs" */
@@ -153,7 +153,7 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
       // Card text comes from its source turn, so a forgotten source withholds it through every lineage root.
       const addressVisible = receiptReadSafety.cardSourceVisible(db, scope, policy, address, markersWithhold,
         maskedRead, regroupText);
-      if (!addressVisible) return true;
+      if (!addressVisible || receiptReadSafety.deliveryHidden(db, scope, policy, source, maskedRead)) return true;
       if (!row) return null;
       let count = 0;
       for (const record of receipts.iterate(...scopeKey(scope), sourceKey(source), maxLinks + 1)) {
@@ -189,7 +189,7 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
         verdict = { hidden, checks: pending };
         verdicts.set(key, verdict);
       }
-      if (verdict.hidden === false) checks?.push(...verdict.checks);
+      if (verdict.hidden !== true) checks?.push(...verdict.checks);
       return verdict.hidden;
     }
 
@@ -273,6 +273,15 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
     inputReader(db, scope, originalOnly = false, cache) {
       const { policy, withheld, memoryState } = sources(db, scope, originalOnly, cache);
       const facts = textFacts(policy.facts);
+      // Snapshot-only for find. document-cards.mjs:253–290 reads the active card,
+      // text, bindings and links. Lines 83–217 above read suppression facts, Raw,
+      // fences, lineage, memory revisions, corrections and receipt turns on that db.
+      // Lines 220–225 bind the requested scope and a null fingerprint key. Deferred
+      // source checks use the same facts and no keys (masked-read.mjs:179–220,354–360).
+      // schema/open.mjs:28–36,82–85,124–141 fixes the session key and migration
+      // flags at open. adapter.mjs:63–78 binds the hasher (suppressions.mjs:45–49)
+      // and namespace controls (migrate/capture-controls.mjs:30–45,76–80).
+      const snapshotOnly = true;
       const maskedTextKeys = !originalOnly && facts.some(({ text }) => text.maskedSpans !== undefined)
         ? async () => ({ fingerprintKey: null }) : undefined;
       const regroupMaskContext = cache && maskedTextKeys ? maskDigest([scope.namespace, policy.facts]) : undefined;
@@ -289,7 +298,7 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
         const sourceWithheld = raw.includes(true) || matchesText;
         if (!sourceWithheld && raw.includes(null)) return null;
         const memoryStates = new Map(card.sourceMemories.map(link => [link.id, memoryState(link, checks)]));
-        return { ...input(scope, card, memoryStates, facts, sourceWithheld),
+        return { ...input(scope, card, memoryStates, facts, sourceWithheld), snapshotOnly,
           ...(regroupMaskContext && { regroupMaskContext }), ...(maskedTextKeys && { maskedTextKeys }), ...(!sourceWithheld && checks.length && { sourceDisposition: sourceDisposition(checks) }) };
       };
     },

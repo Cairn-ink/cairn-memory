@@ -128,6 +128,8 @@ export interface TopicStore {
     nextCursor: string | null;
     exhausted: boolean;
     indexRevision: number;
+    /** Snapshot-local signal to requalify pending items and their catalog before dispatch. */
+    ownerMarked?: boolean;
   }>;
   /**
    * Replaces memberships atomically and records unfiled outcomes at the guarded revision.

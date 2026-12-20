@@ -5,7 +5,8 @@ import {
 import { refreshFinishRevisions } from "./capture-finish.mjs";
 import { checkSourceLineage, createCaptureProofs, filterSources } from "./capture-source.mjs";
 import { pauseLockedWrite } from "./capture-lock.mjs";
-import { blankForgottenMessages, terminateDirectClaims } from "./capture.mjs";
+import { deleteRawCorrections } from "./raw-corrections.mjs";
+import { assertCaptureRaw, blankForgottenMessages, preparedArchive, terminateDirectClaims } from "./capture.mjs";
 import { toPostgresError } from "./errors.mjs";
 import { namespaceKey } from "./memory-input.mjs";
 import { advanceIndex, FORGOTTEN_MESSAGE_IDS } from "./memory-rows.mjs";
@@ -14,7 +15,7 @@ import { archiveCandidates, rawMessageStorable } from "./raw-archive.mjs";
 import { createImportTextFilter, copyWithheldPositions, rawSpanFilter } from "./raw-import.mjs";
 import { LATE_PROVEN_CLOSURE, MAX_LINEAGE_SESSIONS, MAX_LINEAGE_VERTICES, PROVEN_CLOSURE } from "./raw-lineage-query.mjs";
 import {
-  denyForgottenSources, dropSourceQuantities, forgottenSourceFilter, purgeRawText, RAW_SOURCE_COLUMNS,
+  archiveDenialKeys, denyForgottenSources, dropSourceQuantities, readArchivedSources, forgottenSourceFilter, purgeRawText, RAW_SOURCE_COLUMNS,
   refusedImportSourceFilter, scrubLedger,
 } from "./raw-purge.mjs";
 import { conversationSessions, rawSession } from "./raw-session.mjs";
@@ -77,9 +78,10 @@ async function changeSessions(query, scope, sessions, statement, deletedSources)
   if (!sessions.length) return 0;
   const target = sessions.map(({ client, sessionId }) => ({ client, session_id: sessionId,
     ...(statement === SUPPRESS && { id: crypto.randomUUID() }) }));
-  const { rows } = await query(statement === DELETE ? `${DELETE} RETURNING ${deletedSources ? RAW_SOURCE_COLUMNS : "1"}` : statement,
+  const { rows } = await query(statement === DELETE ? `${DELETE} RETURNING r.id${deletedSources ? ", " + RAW_SOURCE_COLUMNS : ""}` : statement,
     [scope.owner, JSON.stringify(target)]);
-  if (deletedSources) for (const row of rows) deletedSources.push(row);
+  if (statement === DELETE) await deleteRawCorrections(query, scope.owner, rows.map(row => row.id));
+  if (deletedSources) for (const { id, ...source } of rows) deletedSources.push(source);
   return rows.length;
 }
 
@@ -172,19 +174,9 @@ function importDenialCandidates(batch, forgotten, denies) {
   return candidates;
 }
 
-/** @param {Query} query @param {{scope: Scope} & Session} source @param {string[]} ids */
-async function readImportedRows(query, { scope, client, sessionId }, ids) {
-  // The hosted Raw table only archives personal turns.
-  if (scope.namespace !== null) return new Map();
-  const { rows } = await query(`SELECT r.content, ${RAW_SOURCE_COLUMNS} FROM raw_messages r
-    WHERE r.user_id = $1 AND r.client = $2 AND r.session_id = $3 AND r.message_id = ANY($4::text[])`,
-  [scope.owner, client, sessionId, ids]);
-  return new Map(rows.map(row => [row.messageId, row]));
-}
-
 /** @param {Session} source @param {readonly CaptureMessage[]} batch
  * @param {Set<number>} forgotten @param {ReturnType<typeof forgottenSourceFilter>} denies
- * @param {Map<string, number[]>} candidates @param {Awaited<ReturnType<typeof readImportedRows>>} storedById
+ * @param {Map<string, number[]>} candidates @param {Awaited<ReturnType<typeof readArchivedSources>>} storedById
  * @param {readonly string[]} [originals]
  * @param {ReturnType<typeof refusedImportSourceFilter>} [recovery] */
 async function findImportDenials({ client, sessionId }, batch, forgotten, denies, candidates, storedById, originals, recovery) {
@@ -223,7 +215,7 @@ async function findImportDenials({ client, sessionId }, batch, forgotten, denies
 }
 
 /** @param {Session} session @param {readonly CaptureMessage[]} batch @param {Map<string, number[]>} candidates
- * @param {Awaited<ReturnType<typeof readImportedRows>>} storedById @param {readonly string[] | undefined} originals
+ * @param {Awaited<ReturnType<typeof readArchivedSources>>} storedById @param {readonly string[] | undefined} originals
  * @param {NonNullable<ReturnType<typeof refusedImportSourceFilter>>} recovery */
 async function recoverImportDenials(session, batch, candidates, storedById, originals, recovery) {
   const deniedSources = [];
@@ -247,9 +239,7 @@ async function recoverImportDenials(session, batch, candidates, storedById, orig
 /** @param {RawOptions} options @returns {{ raw: PostgresRaw, sessionLineage: SessionLineageStore }} */
 export function createPostgresRawPorts(options) {
   const { lineageSecret, hashSessionKey, fingerprintKeys, purgeCards } = options ?? {};
-  /** @param {string} owner */
-  const readKeys = async owner => (await fingerprintKeys?.(owner) ?? []).map(({ key }) => key);
-  const denialKeys = { fingerprintKeys: readKeys, throwOnKeyFailure: true };
+  const denialKeys = archiveDenialKeys(fingerprintKeys);
   const captureProofs = createCaptureProofs(lineageSecret);
   /** @type {WeakMap<ProvenClosure, {tx: Tx, sessions: readonly Session[]}>} */
   const proven = new WeakMap();
@@ -314,16 +304,29 @@ export function createPostgresRawPorts(options) {
         await checkSourceLineage(query, capture, captureProofs, hashSessionKey) === "allowed");
     },
 
-    archive(tx, key, messages) {
+    archive(tx, key, messages, preparation) {
       return pauseLockedWrite(tx, () => {
         const capture = copyKey(tx, key);
         rawScope(capture.scope);
         const batch = copyArchiveMessages(messages);
         return async (query, run) => {
           if (!batch.length) return { archived: 0 };
+          // A capture finished in this transaction archives only its lease's unchanged, non-empty messages.
+          assertCaptureRaw(tx, capture, batch);
           const { candidates, withheld, facts } = await archiveCandidates(query, capture, batch, captureProofs, hashSessionKey);
           const records = candidates.map(({ message, occurredAt }) => archiveRecord(message, occurredAt));
-          const denies = forgottenSourceFilter(capture.scope, facts, denialKeys);
+          let denies = forgottenSourceFilter(capture.scope, facts, denialKeys);
+          if (preparation && denies && new Set(batch.map(m => m.id)).size === batch.length &&
+              batch.every(m => m.content && m.content.length <= 20_000)) {
+            const texts = facts.flatMap(({ fact }) => fact.kind === "text" && fact.origin === "forget" &&
+              (fact.namespace ?? null) === capture.scope.namespace ? [fact] : []);
+            const keys = await denialKeys.fingerprintKeys?.(capture.scope.owner) ?? [];
+            const prepared = await preparedArchive(preparation, capture, batch, { facts: texts, keys });
+            if (prepared) {
+              const denied = new Set(Array.from(prepared, i => batch[i].id));
+              denies = async source => denied.has(source.messageId);
+            }
+          }
           return { archived: await archiveRecords(tx, query, run, capture, records, denies), ...(withheld > 0 && { withheld }) };
         };
       });
@@ -363,7 +366,7 @@ export function createPostgresRawPorts(options) {
           }
           const archived = await archiveRecords(tx, query, run, source, eligible.map(({ row }) => row));
           if (!eligible.length && !candidates.size) return counts;
-          const storedById = await readImportedRows(query, source, denies ? [...candidates.keys()] :
+          const storedById = await readArchivedSources(query, source, denies ? [...candidates.keys()] :
             [...candidates.keys(), ...eligible.map(({ row }) => row.message_id)]);
           if (candidates.size) {
             const sources = await findImportDenials(source, batch, forgotten, denies, candidates, storedById);
@@ -392,7 +395,7 @@ export function createPostgresRawPorts(options) {
           const denies = recovery?.denies;
           const candidates = importDenialCandidates(batch, forgotten, denies);
           if (!candidates.size) return { denied: 0 };
-          const storedById = await readImportedRows(query, source, [...candidates.keys()]);
+          const storedById = await readArchivedSources(query, source, [...candidates.keys()]);
           let sources;
           try {
             sources = await findImportDenials(source, batch, forgotten, denies, candidates, storedById, originals, recovery);

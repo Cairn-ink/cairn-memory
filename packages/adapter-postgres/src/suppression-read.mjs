@@ -4,9 +4,9 @@ import { finishedReceiptMessages } from "./capture-finish.mjs";
 import { copyMessages } from "./capture-input.mjs";
 import { createCaptureProofs } from "./capture-source.mjs";
 import { copyReceipts, inputText } from "./memory-input.mjs";
-import { readReceipts, selectMemory } from "./memory-rows.mjs";
+import { readReceipts, selectVisibilityMemory } from "./memory-rows.mjs";
 import {
-  createRowFactCheck, readPreparedVisibilityFacts, rowFactCandidate, rowVisibilityPolicy, usesSource, visibilityFactReader,
+  createRowFactCheck, needsTextMarks, readPreparedVisibilityFacts, rowFactCandidate, rowVisibilityPolicy, usesSource, visibilityFactReader,
 } from "./memory-visibility.mjs";
 import { assertReceiptSource } from "./receipt-source.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
@@ -172,8 +172,8 @@ async function legacyFacts(query, scope, readFact, textOnly = false) {
   return scope.namespace === null ? facts : [];
 }
 
-/** @param {Pick<FactMatchPolicy, "hashSessionKey" | "vectorSuppression"> & {allowNonNullNamespace?: boolean, lineageSecret?: string}} options */
-export function createSuppressionReads({ hashSessionKey, allowNonNullNamespace = false, lineageSecret }) {
+/** @param {Pick<FactMatchPolicy, "hashSessionKey" | "vectorSuppression"> & {textMarks?: boolean, allowNonNullNamespace?: boolean, lineageSecret?: string}} options */
+export function createSuppressionReads({ textMarks = false, hashSessionKey, allowNonNullNamespace = false, lineageSecret }) {
   const policy = rowVisibilityPolicy(hashSessionKey);
   const capture = /** @type {const} */ ({ hashSessionKey, mode: "capture" });
   const captureProofs = lineageSecret === undefined ? undefined : createCaptureProofs(lineageSecret);
@@ -299,7 +299,13 @@ export function createSuppressionReads({ hashSessionKey, allowNonNullNamespace =
         const readFact = visibilityFactReader(tx, run);
         const legacy = await legacyFacts(query, scoped, readFact);
         const namespace = scoped.namespace === null ? null : JSON.stringify(scoped.namespace);
-        const entry = await selectMemory(query, scoped.owner, namespace, memoryId);
+        // TARGET_FACTS depends on row existence. Probe SHA demand without decoding
+        // unrelated facts or changing classification for a missing target.
+        const marks = textMarks && (needsTextMarks(legacy.map(({ stored }) => stored)) ||
+          (await query(`SELECT 1 FROM core_suppression_facts f WHERE ${FACT_SCOPE} AND f.kind = 'text'
+            AND jsonb_path_exists(f.body, '$.text.digests[*] ? (@.alg == "sha256")') LIMIT 1`,
+          [scoped.owner, scoped.namespace])).rows.length > 0);
+        const entry = await selectVisibilityMemory(query, scoped.owner, namespace, memoryId, marks);
         const { rows } = await query(TARGET_FACTS, [scoped.owner, scoped.namespace, memoryId, entry !== null]);
         const entries = decodeFacts(rows, scoped, readFact);
         if (entry) entries.push(...legacy);

@@ -54,13 +54,13 @@ export function createMemoryAdapter(options = {}) {
   const now = () => clock() + clockOffset;
   const work = createUnitOfWork(nativeErrorMap, now, flags.placement);
   const { uow, port, dump, runSeed, setWriteTime, rowsMissingKeyedDigest } = work;
-  const matchFacts = createFactMatcher(flags.vectorSuppression, options.hashSessionKey, sessionRefs);
   const { keys, ringKeys, labels, retainedDigestersForFacts, setFingerprintSecret, setRetainedDigestFixture } =
     createFingerprintProvider(flags.fingerprintKey, options.fingerprint, work);
   /** @type {ReturnType<typeof createCardEmbeddingEraser>} */
   const eraseDeniedVectors = (tx, scope, run) => eraseCardEmbeddings(tx, scope, run, false);
   const rawPorts = createRawPorts(work, keys, ringKeys, labels, options.hashSessionKey, flags.rationaleEdges, flags.documentCards,
     flags.documentCards ? eraseDeniedVectors : undefined, flags.rawCorrections);
+  const matchFacts = createFactMatcher(flags.vectorSuppression, options.hashSessionKey, sessionRefs, rawPorts.deliveryReader);
   const archive = flags.rawArchive ? rawPorts : undefined;
   const hooks = flags.hostWriteHooks ? createMemoryHostWriteHooks(work, archive) : undefined;
   const { receiptReadSafety, receiptWithheld } = createReceiptReadSafety(ringKeys, archive?.receiptSourcesVisible,
@@ -77,7 +77,7 @@ export function createMemoryAdapter(options = {}) {
   const forgottenReceiptCheck = createForgottenReceiptCheck(matchFacts, ringKeys);
   const { cardVisibilityInput, amendmentWithheld, amendmentMaskReader } = createCardVisibilityInputs(matchFacts, keys,
     cardRawSources, archive?.sourceWithholding, forgottenReceiptCheck, retainedDigestersForFacts,
-    rawPorts.maskedStoredTextReader);
+    rawPorts.maskedStoredTextReader, rawPorts.cardSourceForgotten);
   const cardVisible = createCardVisibility(cardVisibilityInput);
   const documentCards = flags.documentCards ? handleWriteRejections(
     createDocumentCardStore(port, now, cardVisibilityInput, amendmentWithheld, flags.documentCardSearch,
@@ -99,10 +99,11 @@ export function createMemoryAdapter(options = {}) {
   const adapter = {
     name: "memory",
     capabilities: flags,
+    durableSourceDenials: true,
     ...(hooks && { hostWriteHookPort: hooks.port }),
     uow,
     memories: handleWriteRejections(store.memories, ["insert", "touchDuplicate", "replaceContent", "erase"]),
-    capture: handleWriteRejections(createCapturePorts(port, store, now, matchFacts, flags.embeddingRequiredOnInsert, archive, flags),
+    capture: handleWriteRejections(createCapturePorts(port, store, now, matchFacts, flags.embeddingRequiredOnInsert, rawPorts, flags),
       ["admit", "claim", "beginDispatch", "abandon", "finish", "assertEligible"]),
     suppressions: handleWriteRejections({ ...suppressions,
       async receiptWithheld(tx, scope, receipt, admitted) {
@@ -129,7 +130,7 @@ export function createMemoryAdapter(options = {}) {
       })
       : contextRead }),
     ...(flags.rawCorrections && {
-      rawCorrections: handleWriteRejections(createMemoryRawCorrectionStore(port, rawPorts.captureProofs),
+      rawCorrections: handleWriteRejections(createMemoryRawCorrectionStore(port, rawPorts.captureProofs, rawPorts.denyCorrectionSources),
         ["write", "recordReceipt", "deleteFor"]),
     }),
     ...(archive && { raw: handleWriteRejections(archive.raw,

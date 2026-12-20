@@ -1,3 +1,5 @@
+import { finishedInRun } from "./capture-revisions.mjs";
+export { readIndexRevision, refreshFinishRevisions } from "./capture-revisions.mjs";
 import { hostCaptureEffects } from "./host-write-context.mjs";
 import { hostAttachments } from "../../core/src/service/entry.mjs";
 import { readHostReceipts } from "./host-write-hooks.mjs";
@@ -17,9 +19,6 @@ import { archiveCandidates, rawMessageStorable } from "./raw-archive.mjs";
 /** @typedef {{scope: Scope, client: string, sessionId: string, eventId: string,
  *   messages: readonly CaptureMessage[], result: FinishResult, signer: Signer,
  *   hashSessionKey: RawOptions["hashSessionKey"]}} FinishedCapture */
-
-/** @type {WeakMap<Tx, FinishedCapture[]>} */
-const finishedInRun = new WeakMap();
 
 /** @param {Tx} tx @param {FinishedCapture} finish */
 export function trackFinish(tx, finish) {
@@ -47,18 +46,6 @@ export async function finishedReceiptMessages(query, tx, scope, receipt, excerpt
   return messages;
 }
 
-/** @param {Tx} tx @param {Query} query */
-export async function refreshFinishRevisions(tx, query) {
-  const finishes = finishedInRun.get(tx);
-  if (!finishes || hostCaptureEffects.get(tx)) return;
-  const revision = await readIndexRevision(query, tx.owner);
-  for (const { client, eventId, result } of finishes) {
-    await query(`UPDATE capture_events SET core_result = jsonb_set(core_result, '{indexRevision}', to_jsonb($4::bigint))
-      WHERE user_id = $1 AND client = $2 AND event_id = $3`, [tx.owner, client, eventId, revision]);
-    result.indexRevision = revision;
-  }
-}
-
 /** @param {readonly FinishItem[]} items */
 export function copyFinishItems(items) {
   return copyArray(items).map((item) => {
@@ -72,14 +59,6 @@ export function copyFinishItems(items) {
     const { model, vector, digests: copiedDigests } = copyContent(row);
     return { row: { ...row, digests: copiedDigests, embedding: { model, vector: JSON.parse(vector) } }, receipts: copyReceipts(item.receipts) };
   });
-}
-
-/** @param {Query} query @param {string} owner */
-export async function readIndexRevision(query, owner) {
-  const { rows: [row] } = await query("SELECT index_revision::text FROM core_owner_state WHERE user_id = $1", [owner]);
-  const revision = Number(row?.index_revision ?? 0);
-  if (!Number.isSafeInteger(revision) || revision < 0) throw new CoreError("internal_error");
-  return revision;
 }
 
 /** @param {Tx} tx @param {Scope} scope @param {SourceRef} source

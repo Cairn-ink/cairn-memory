@@ -17,7 +17,8 @@ const preload = fileURLToPath(new URL('./local-oneshot.mjs', import.meta.url));
 const driver = fileURLToPath(new URL('./local-host.mjs', import.meta.url));
 const childPreload = fileURLToPath(new URL('./local-host-child.mjs', import.meta.url));
 const sha = value => createHash('sha256').update(value).digest('hex');
-const rows = path => existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean).map(JSON.parse) : [];
+// A live writer may be mid-row; every writer ends a row with '\n', so only the unterminated tail is skipped.
+const rows = path => existsSync(path) ? readFileSync(path, 'utf8').split('\n').slice(0, -1).filter(Boolean).map(JSON.parse) : [];
 const walk = (path, prefix = '') => readdirSync(path, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
   ? walk(join(path, entry.name), prefix + entry.name + '/') : [prefix + entry.name]).sort();
 export const ok = result => { assert.equal(result.ok, true, JSON.stringify(result)); return result.value; };

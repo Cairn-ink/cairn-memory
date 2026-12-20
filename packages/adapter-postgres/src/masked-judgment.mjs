@@ -1,3 +1,4 @@
+export { deliveryMaskFacts } from "../../core/src/privacy/mask-evidence.mjs";
 import { readTimeMaskedPassageWithholding } from "../../core/src/privacy/legacy-passages.mjs";
 import { readTimeMaskedTextWithholding } from "../../core/src/privacy/withholds.mjs";
 import { CoreError } from "../../core/src/errors.mjs";
@@ -94,22 +95,27 @@ function maskedKeyRing(facts, keys) {
  * @param {Scope} scope
  * @param {ReturnType<typeof markedTextFacts>} facts
  * @param {() => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>} loadKeys
- * @param {MaskedTextSurface} surface
+ * @param {MaskedTextSurface | "delivery"} surface
  * @returns {Promise<MaskedTextJudge>}
  */
 async function prepareOwner(scope, facts, loadKeys, surface) {
   try {
     const ring = maskedKeyRing(facts, await loadKeys());
-    const raw = surface === "raw";
+    const delivery = surface === "delivery";
+    const raw = surface === "raw" || delivery;
+    /** @type {ReturnType<typeof readTimeMaskedPassageWithholding> | undefined} */
+    let unplanned;
     const readText = await readTimeMaskedTextWithholding(scope, facts, async () => ring,
-      raw ? { allOrigins: true, legacyPassages: false } : { allOrigins: true });
+      raw ? { allOrigins: true, legacyPassages: false, shareSpellings: delivery } : { allOrigins: true });
     return async texts => {
       try {
         const shaInputs = texts;
-        const { outcome, plan } = await readText.detailed(texts, shaInputs);
+        const { outcome, plan, memo } = await readText.detailed(texts, shaInputs);
         if (!raw || outcome !== "clear") return outcome;
-        const readPassage = readTimeMaskedPassageWithholding(scope, facts, { fingerprintKey: ring.fingerprintKey, plan });
-        return readPassage.detailed(shaInputs);
+        const readPassage = plan || !delivery
+          ? readTimeMaskedPassageWithholding(scope, facts, { fingerprintKey: ring.fingerprintKey, plan })
+          : (unplanned ??= readTimeMaskedPassageWithholding(scope, facts, { fingerprintKey: ring.fingerprintKey }));
+        return readPassage.detailed(shaInputs, memo);
       } catch {
         return "unavailable";
       }
@@ -146,7 +152,7 @@ export function createMaskedTextJudgment({ fingerprintKeys }) {
  * A masked comparison over facts a reader has already loaded, or undefined when none is marked.
  * @param {Scope} scope @param {readonly StoredFact[]} facts
  * @param {() => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>} loadKeys
- * @param {MaskedTextSurface} surface
+ * @param {MaskedTextSurface | "delivery"} surface
  * @returns {MaskedTextJudge | undefined}
  */
 export function createMaskedFactCheck(scope, facts, loadKeys, surface) {

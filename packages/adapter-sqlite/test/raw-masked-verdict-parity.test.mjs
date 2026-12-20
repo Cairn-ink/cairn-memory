@@ -219,7 +219,12 @@ test("seeded Raw, receipt, card and amendment decisions agree with full comparis
         assert.equal(visible.has("proof-" + address.messageId), allowed, address.messageId);
         assert.equal(card, allowed, address.messageId);
         assert.equal(originalWithheld, originalHit, address.messageId);
-        assert.equal(item.item?.receipts.length, Number(allowed), address.messageId);
+        if (!originalOnly && (maskedHit || unavailable)) {
+          assert.equal(item.item, null, address.messageId);
+          for (const marker of [rows[index].memory.id, message.content, address.messageId]) {
+            assert.ok(!JSON.stringify(item).includes(marker));
+          }
+        } else assert.equal(item.item?.receipts.length, Number(allowed), address.messageId);
         assert.equal(amendment, allowed, address.messageId);
         assert.equal(disposition, !originalOnly && maskedHit ? "masked-only" :
           !originalOnly && unavailable ? "unavailable" : undefined, address.messageId);

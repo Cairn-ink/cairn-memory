@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.7.7 — 2026-12-20
+
+- **Setup has a new opt-in option, `--handoff`. It lets Claude Code and Codex send one-off tasks to other assistants through Cairn and get their replies.** It is available only to accounts on the early-access list. Without `--handoff`, setup installs no handoff tool and no reply hooks.
+- When the Cairn service supports it, a browser sign-in now tells your Cairn account which tool was connected (the tool name only), so the website can show it as connected. If that report fails, setup prints one line and the sign-in still succeeds.
+- **The new local engine now lists memories in a context read by relevance by default.** To go back to date order, add `"--context-read-order", "date"` yourself at the end of the `args` list of `cairn-local` (in `~/.claude.json` for Claude Code, or `~/.codex/config.toml` for Codex), then restart the tool. Remove these two entries before you run `setup --local` again or upgrade, and add them back afterwards. If you leave them in place, setup stops before replacing the entry. Your memories are unaffected.
+- Fixed: on the new local engine, after you forget text, the memories, topic titles and cards made from a conversation turn that contains it are hidden at once, in every read and before any text is sent to a model. Before, they could stay visible, including when a copy of that turn arrived after the forget.
+- Fixed: automatic memory no longer saves, or sends to a model, a generated memory that repeats text you forgot word for word. A reworded version is not detected.
+- When a captured conversation contains a message longer than 20,000 characters, the other messages are now kept. The long message is skipped and not stored. Before, the whole batch was lost.
+- The local program now refuses a `--session` value that starts with `mcp-save:`. That prefix is reserved for saves.
+- Local searches can return linked document cards faster when both keyword and meaning search find the same cards.
+- Reads that bring linked document cards no longer recompute the same source checks for every card that cites the same message.
+- A few long document cards no longer keep the card index from finishing. Before, cards could stay out of search results and every read took longer. 0.7.4 is affected.
+- A read whose card step was stopped by its time limit now says that some cards may be missing.
+- If the time limit expires while formatting the reply, a card that disappears can no longer prevent delivery of valid memories.
+- On slow computers, the first memory read after startup now tells you if meaning search could miss stored memories. Later reads can continue preparing them.
+- Reads that bring along long linked document cards spend much less time counting tokens before they reply.
+- On slow computers, preparing cards for meaning search no longer starts over when a read runs out of time. The cards already checked are kept.
+- Adding a card to the card index now spends less time checking its sources while it holds the store's write lock.
+- Known limits:
+  - Known limitation: if you have forgotten any text, then memories and cards that come from a very long conversation turn may also be hidden, even when that turn does not contain the forgotten text, because Cairn could not finish checking it in time.
+
 ## 0.3.13 — 2026-12-15: new installs start with automatic memory off
 
 - New installs of the Claude Code plugin start with automatic memory off. While it is off, the plugin's hooks send nothing to Cairn. Turn on **Automatic memory** in the plugin's settings and enter a Cairn token, or run `npx @cairn-ink/memory setup` (0.7.6 or later), which turns it on for you. `/cairn-memory:status` says when it is off. If you already used automatic memory with a Cairn token before 0.3.13, it stays on: the first session after the update saves the setting as on, once, and automatic memory works again from the session after that. That first session runs without it. If you later turn it off, it stays off.

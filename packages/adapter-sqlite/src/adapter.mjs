@@ -1,5 +1,5 @@
 import { assertAdapterCapabilities, capabilities, CoreError } from "@cairn-ink/core";
-import { createCapturePorts } from "./capture.mjs";
+import { amendmentSourceCheck, assertCaptureCardSources, createCapturePorts } from "./capture.mjs";
 import { createContextLexical } from "./context-lexical.mjs";
 import { createContextRawRead, reconcileRawInventory } from "./context-raw-read.mjs";
 import { createContextCardVector, createContextReadStore } from "./context-read.mjs";
@@ -78,7 +78,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
   const cardVisibility = createCardVisibility(hashSessionKey, receiptReadSafety, visibility, migratedRaw, captureControls);
   // Privacy operations continue to cover disk-resident cards when the port is disabled.
   const cards = createDocumentCards(port, index, cardVisibility, now ?? Date.now, clearCardPlacement, supportsCardVectors,
-    migratedRaw && hashSessionKey, () => cardVector?.clear());
+    migratedRaw && hashSessionKey, () => cardVector?.clear(), amendmentSourceCheck(hashSessionKey), assertCaptureCardSources);
   const documentCards = flags.documentCards ? handleWriteRejections(
     /** @type {Required<typeof cards.store>} */ (cards.store),
     ["put", "linkMemories", "amend", "hideAmendment", "hide", "hideWhere", "purgeById", "markStale",
@@ -103,22 +103,25 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     identityForFind };
   const proceduralTags = createProceduralTagStore(port, hashSessionKey, (db, scope, policy, id, anchors, maskedRead) =>
     withMaskRead(maskedRead, mode => anchorsVisible(db, scope, id, receiptProjector(db, scope, policy, receiptReadSafety, mode),
-      anchors), null), index.markDirty);
+      anchors), null), index.markDirty, receiptReadSafety);
   const contextSources = flags.contextRawRead || (flags.contextRead && loadCards)
     ? createContextRawRead(port, hashSessionKey, sessionHashKey, lineage, receiptReadSafety, monotonicMs,
       migratedRaw, captureControls, loadCards && cardSourceConflictKey) : undefined;
   const rawContext = flags.contextRawRead ? contextSources?.raw : undefined;
   const contextRead = flags.contextRead ? createContextReadStore(uow, port, hashSessionKey, receiptReadSafety, inspect.identity,
-    createContextLexical(port, hashSessionKey, sessionHashKey, monotonicMs, loadCards), sessionHashKey, monotonicMs, rawContext,
+    createContextLexical(port, hashSessionKey, sessionHashKey, monotonicMs, loadCards, undefined, receiptReadSafety), sessionHashKey, monotonicMs, rawContext,
     loadCards && contextSources?.documentCardAmendmentSource) : undefined;
   const vectorClock = () => performance.now();
   const vectorCache = flags.semanticRetrieval ? createVectorCache(uow, port, hashSessionKey, vectorClock) : undefined;
+  const keys = { async userKey(/** @type {string} */ _owner) { return null; } };
   const adapter = {
     name: "sqlite",
     capabilities: flags,
+    durableSourceDenials: true,
     uow: { run: index.run },
-    capture: createCapturePorts(port, hashSessionKey, index, lineage, receiptReadSafety, now, migratedRaw, captureControls, preserveArrivalRefusal),
-    memories: createMemoryStore(port, hashSessionKey, index, scrubTitles, cards.purgeErasedMemory,
+    capture: createCapturePorts(port, hashSessionKey, index, lineage, receiptReadSafety, keys, now, migratedRaw, captureControls,
+      preserveArrivalRefusal, eraseWithheldSourceVectors),
+    memories: createMemoryStore(port, hashSessionKey, index, receiptReadSafety, scrubTitles, cards.purgeErasedMemory,
       cardVisibility.recordReceiptWithdrawals, eraseWithheldSourceVectors),
     ...(placement && { placement }),
     ...(supersession && { supersession }),
@@ -127,7 +130,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     proceduralTags,
     inspect,
     ...(contextRead && { contextRead: { ...contextRead, identityForFind,
-      memoryVectorsStoredForTarget: createMemoryVectorProbe(port, vectorCache, monotonicMs),
+      memoryVectorsStoredForTarget: createMemoryVectorProbe(port, vectorCache, monotonicMs, hashSessionKey, receiptReadSafety),
       cardVectorsStored: cardVector?.cardVectorsStored ?? (async () => false),
       ...(cardVector && { cardVectorsStoredForTarget: cardVector.cardVectorsStoredForTarget }),
       ...(cardVector && { cardVector: cardVector.cardVector }) } }),
@@ -148,7 +151,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     suppressions: createSuppressionStore(port, hashSessionKey, index.markDirty, migratedRaw, captureControls, scrubTitles,
       cards.purgeForgottenSpan, eraseWithheldSourceVectors),
     pause: createPauseStore(port),
-    keys: { async userKey(/** @type {string} */ _owner) { return null; } },
+    keys,
     hashSessionKey,
     async close() {
       // Searches keep no tokens once closing starts; the map is dropped again after the close, belt and braces.

@@ -7,6 +7,7 @@
   "exports": {
     ".": { "types": "./src/index.d.mts", "default": "./src/index.mjs" },
     "./factory": { "types": "./src/factory.d.ts" },
+    "./scope-switch-forget": "./src/scope-switch-forget-cases.mjs",
     "./topics-hosted": {
       "types": "./src/topics-hosted-cases.d.mts",
       "default": "./src/topics-hosted-cases.mjs"
@@ -41,14 +42,18 @@
     "./document-card-embedding": "./src/document-card-embedding-cases.mjs",
     "./card-proof-root-markers": "./src/card-proof-root-marker-cases.mjs",
     "./capture-documents-support": "./src/capture-documents-support.mjs",
+    "./capture-window": "./src/capture-window-cases.mjs",
+    "./capture-races": "./src/capture-races.mjs",
     "./forgotten-source-memories": "./src/forgotten-source-memories-cases.mjs",
     "./host-forget-raw": "./src/host-forget-raw.mjs",
     "./host-write-hooks": "./src/host-write-hooks-cases.mjs",
     "./raw-correction-store": "./src/raw-correction-store-cases.mjs",
+    "./raw-correction-forget": "./src/raw-correction-forget-cases.mjs",
     "./raw-correction-versions": "./src/raw-correction-version-cases.mjs",
     "./raw-correction-read": "./src/raw-correction-read-cases.mjs",
     "./raw-correction-withdrawn": "./src/raw-correction-withdrawn-case.mjs",
     "./raw-import-controls": "./src/raw-import-controls-case.mjs",
+    "./mask-sequence": "./src/mask-sequence-cases.mjs",
     "./receipt-role": "./src/receipt-role-cases.mjs",
     "./node-test": { "types": "./src/node-test.d.mts", "default": "./src/node-test.mjs" }
   },

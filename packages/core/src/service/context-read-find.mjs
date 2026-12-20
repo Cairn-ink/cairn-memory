@@ -24,12 +24,21 @@ import { embedRecallQuery } from "./recall.mjs";
 /** @typedef {{v: 1, r: string, b: string, c: string, a: string, g: string, e: number, p: number, q?: string}} Cursor */
 /** @typedef {ReturnType<typeof readTokenSigner>} Signer */
 /** @typedef {Awaited<ReturnType<EmbedQuery["embedQuery"]>>} Embedding */
-/** @typedef {{ result?: Promise<EmbeddingAttempt>, preflight?: Promise<boolean>, attempt?: EmbeddingAttempt }} QueryEmbedding */
-/** @typedef {{ embedding: Embedding, elapsed: number } | { cause: "unavailable" | "timeout", elapsed: number }} EmbeddingAttempt */
+/** @typedef {{ result?: Promise<EmbeddingAttempt>, preflight?: Promise<boolean>, attempt?: EmbeddingAttempt,
+ * fillCause?: "timeout" | "unavailable" }} QueryEmbedding */
+/** @typedef {{ embedding: Embedding, elapsed: number } | { cause: "unavailable" | "timeout", elapsed: number, skipped?: boolean }} EmbeddingAttempt */
 /** @typedef {{ ref: ItemRef, score: number, qualified: ContextMemoryRef }} SemanticMemoryRow */
 /** @typedef {Awaited<ReturnType<NonNullable<ContextReadStore["cardVector"]>>>} CardVectorResult */
 /** @typedef {Pick<ReadContractStorage<StoredDocumentCardRecord>, "contextRead" | "fence" | "uow" | "capabilities" | "documentCards"> &
  * Partial<Pick<ReadContractStorage, "vector" | "hydrate">>} Storage */
+
+// Preserve the entire qualified JSON ref, including revisions and future fields.
+/** @param {ContextReadRef} ref @param {FindCandidatesInput["intent"]} intent */
+function cardVerdictKey(ref, intent) {
+  return JSON.stringify([ref, intent], (_, value) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+}
 
 const RANKING_LIMIT = 128;
 const RANKING_TTL_MS = 300_000;
@@ -123,8 +132,12 @@ async function attemptEmbedding(embedQuery, gate, owner, query, now, options, pr
     if (signal.aborted) onAbort();
     else signal.addEventListener("abort", onAbort, { once: true });
   });
+  let skipped = false;
   async function request() {
-    if (preflight && !await preflight({ signal, deadlineAtMs })) return;
+    if (preflight && !await preflight({ signal, deadlineAtMs })) {
+      skipped = true;
+      return;
+    }
     await gate?.assertOpen(owner, "dispatch");
     if (signal.aborted || now() >= deadlineAtMs) return;
     return embedRecallQuery(embedQuery, owner, prepareCoreText(query), { signal, deadlineAtMs });
@@ -136,7 +149,7 @@ async function attemptEmbedding(embedQuery, gate, owner, query, now, options, pr
     if (signal.aborted || ended >= deadlineAtMs) return { cause: "timeout", elapsed };
     if (embedding && typeof embedding.model === "string" && embedding.model &&
         embedding.vector instanceof Float32Array && embedding.vector.length > 0) return { embedding, elapsed };
-    return { cause: "unavailable", elapsed };
+    return { cause: "unavailable", elapsed, skipped };
   } catch (error) {
     const ended = now();
     const timeout = signal.aborted || ended >= deadlineAtMs || (error instanceof CoreError && error.code === "model_timeout");
@@ -225,6 +238,15 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
     return { semanticRequested, memoryVector, cardVector, queryEmbedder };
   }
 
+  // Preflight and ranking can run in different transactions, including during assembly.
+  // Keep the fill outcome on the query memo shared by those two phases.
+  /** @param {QueryEmbedding} memo @returns {NonNullable<CallOptions["onDiagnostic"]>} */
+  function observeFill(memo) {
+    return ({ stage, reason }) => {
+      if (stage === "memory_vector_fill" && (reason === "timeout" || reason === "unavailable")) memo.fillCause = reason;
+    };
+  }
+
   /** @param {ContextReadSet} readSet @param {NonNullable<typeof queryTarget>} target
    * @param {boolean} memoryVector @param {boolean} cardVector @param {number} depth */
   function targetPreflight(readSet, target, memoryVector, cardVector, depth) {
@@ -247,7 +269,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
    * @param {(options: CallOptions) => Promise<boolean>} [preflight] */
   function startEmbedding(memo, queryEmbedder, owner, query, options, preflight) {
     return memo.result ??= attemptEmbedding(queryEmbedder, gate, owner, query, now, options,
-      preflight && (call => memo.preflight = preflight(call)))
+      preflight && (call => memo.preflight = preflight({ ...call, onDiagnostic: observeFill(memo) })))
       .then(attempt => { memo.attempt = attempt; return attempt; });
   }
 
@@ -267,9 +289,19 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
   }
 
   /** @param {Tx} tx @param {ContextReadSet} readSet @param {ContextReadRef} ref
-   * @param {FindCandidatesInput["intent"]} intent @param {Generations | undefined} generations */
-  async function visibleCard(tx, readSet, ref, intent, generations) {
-    if (cardsEnabled) return !!await contextCardVerdict(documentCards, tx, ref);
+   * @param {FindCandidatesInput["intent"]} intent @param {Generations | undefined} generations
+   * @param {Set<string>} [visible] @param {CallOptions} [options] */
+  async function visibleCard(tx, readSet, ref, intent, generations, visible, options) {
+    if (cardsEnabled) {
+      if (!visible || !options) return !!await contextCardVerdict(documentCards, tx, ref);
+      const key = cardVerdictKey(ref, intent);
+      if (visible.has(key)) return true;
+      let snapshotOnly = false;
+      const verdict = await contextCardVerdict(documentCards, tx, ref, undefined, undefined, undefined, undefined,
+        safe => { snapshotOnly = safe; });
+      if (verdict && snapshotOnly && !expired(options)) visible.add(key);
+      return !!verdict;
+    }
     if (!store) return false;
     const [row] = await store.evidence(tx, readSet, [ref], intent ?? "current");
     const lineageEnabled = generations?.[namespaceSlot(readSet, ref.scope)]?.lineage !== undefined;
@@ -277,8 +309,8 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
   }
 
   /** @param {Tx} tx @param {ContextReadSet} readSet @param {Embedding} embedding @param {number} horizon
-   * @param {CallOptions} options */
-  async function semanticCardCandidates(tx, readSet, { vector, model }, horizon, options) {
+   * @param {CallOptions} options @param {Set<string>} [visible] */
+  async function semanticCardCandidates(tx, readSet, { vector, model }, horizon, options, visible) {
     const result = await store?.cardVector?.(tx, readSet, vector, model, horizon, options);
     if (!result?.coverage.embedded) return;
     const candidates = result.coverage.complete ? result.rows.filter(({ ref, distance }) =>
@@ -291,7 +323,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
       if (expired(options)) return;
       const ref = itemRef(qualified);
       const key = canonicalKey(ref);
-      if (seen.has(key) || !await visibleCard(tx, readSet, qualified, "current", generations)) continue;
+      if (seen.has(key) || !await visibleCard(tx, readSet, qualified, "current", generations, visible, options)) continue;
       seen.add(key);
       rows.push({ ref, score: 1 - distance, qualified });
     }
@@ -357,19 +389,26 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
     /** @param {EmbeddingAttempt} attempt */
     function recordEmbedding(attempt) {
       diagnostics.trace.timings.embeddingMs = attempt.elapsed;
+      // Failed preflight skips the model. Only the fill failed in this case.
+      if ("cause" in attempt && attempt.skipped && memo.fillCause) return;
       if ("cause" in attempt) diagnostics.channels.semantic = { state: "unavailable", causes: [attempt.cause] };
       else diagnostics.trace.embedder = attempt.embedding.model;
     }
 
     let cardSemanticTimedOut = false;
-    /** @param {Tx} tx @param {boolean} [allowCards] */
-    async function readSemantic(tx, allowCards = true) {
+    /** @param {Tx} tx @param {boolean} [allowCards] @param {Set<string>} [visible] */
+    async function readSemantic(tx, allowCards = true, visible) {
       const attempt = memo.attempt;
       if (!attempt || "cause" in attempt) return;
       let memory;
       let card;
       try {
-        if (memoryVector) memory = await semanticCandidates(storage, tx, readSet, attempt.embedding, channelHorizon, portOptions);
+        if (memoryVector) {
+          // Always check this snapshot. Only a cache miss reasserts the prior cause.
+          const lookup = { ...portOptions, onDiagnostic: observeFill(memo), priorFillCause: memo.fillCause };
+          if (memo.fillCause) delete memo.fillCause;
+          memory = await semanticCandidates(storage, tx, readSet, attempt.embedding, channelHorizon, lookup);
+        }
       } catch {
         diagnostics.channels.semantic = { state: "unavailable", causes: ["unavailable"] };
       }
@@ -377,7 +416,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
         const cardOptions = mixed ? cardWorkOptions(portOptions) : portOptions;
         if (!cardQueryTarget ||
             await store?.cardVectorsStoredForTarget?.(tx, readSet, { ...cardOptions, target: cardQueryTarget }).catch(() => false) === true) {
-          card = await semanticCardCandidates(tx, readSet, attempt.embedding, channelHorizon, cardOptions).catch(() => undefined);
+          card = await semanticCardCandidates(tx, readSet, attempt.embedding, channelHorizon, cardOptions, visible).catch(() => undefined);
           if (card && !cardQueryTarget) {
             hybridRequested = true;
             diagnostics.trace.requested = "hybrid";
@@ -558,6 +597,9 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
       const lexicalRows = lexical.rows.map(qualify);
       const hasCardHits = lexicalRows.some(({ ref }) => ref.type === "card");
       const generations = forAssembly || (!cardsEnabled && hasCardHits) ? await store.snapshotState(tx, readSet, types) : undefined;
+      // One attempt, one snapshot. Cursor validation and hydration check independently.
+      /** @type {Set<string> | undefined} */
+      const visible = cardsEnabled ? new Set() : undefined;
       let accepted = lexicalRows;
       let cardLexicalTimedOut = lexical.cardTimedOut === true;
       if (hasCardHits) {
@@ -565,13 +607,13 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
         accepted = [];
         for (const row of lexicalRows) {
           if (mixed && expired(cardOptions)) break;
-          if (row.ref.type !== "card" || await visibleCard(tx, readSet, row.qualified, intent, generations)) accepted.push(row);
+          if (row.ref.type !== "card" || await visibleCard(tx, readSet, row.qualified, intent, generations, visible, cardOptions)) accepted.push(row);
         }
         if (mixed && expired(cardOptions)) cardLexicalTimedOut = true;
       }
       // A changed snapshot can still rank memories using the query vector and fresh rows.
       const semanticResult = !memoryVector && (!reuseEmbedding || pendingLexical && !sameSnapshot)
-        ? undefined : await readSemantic(tx, !cardLexicalTimedOut);
+        ? undefined : await readSemantic(tx, !cardLexicalTimedOut, visible);
       const cardTimedOut = cardLexicalTimedOut || cardSemanticTimedOut;
       if (cardTimedOut) {
         accepted = (lexical.memoryRows ?? lexical.rows.filter(({ ref }) => ref.type === "memory")).map(qualify);
@@ -594,6 +636,14 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
       if (cardLexicalTimedOut) diagnostics.channels.lexical = { state: "ready", causes: ["timeout"] };
       if (cardSemanticTimedOut) {
         diagnostics.channels.semantic = { state: semanticState === "ready" ? "ready" : "timeout", causes: ["timeout"] };
+      }
+      if (memo.fillCause) {
+        diagnostics.coverage.status = "partial";
+        const { state, causes } = diagnostics.channels.semantic;
+        diagnostics.channels.semantic = {
+          state: state === "ready" ? "ready" : memo.fillCause,
+          causes: state === "absent" ? [memo.fillCause] : [...new Set([...causes, memo.fillCause])],
+        };
       }
       if (compact) diagnostics.coverage.omitted.horizon = fused.unionSize - items.length;
       if (semanticResult?.memory || semanticResult?.card) {

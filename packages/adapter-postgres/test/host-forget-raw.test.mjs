@@ -91,8 +91,8 @@ test("omitting Postgres hooks preserves forget bytes and the Raw deletion query 
     assert.deepEqual(await f.rawRows(), []);
     const deletes = f.trace.filter(sql => /^DELETE FROM raw_messages/u.test(sql));
     assert.equal(deletes.length, 2);
-    assert.match(deletes[0], /RETURNING client, session_id AS "sessionId", message_id AS "messageId"$/u);
-    assert.match(deletes[1], /RETURNING 1$/u);
+    assert.match(deletes[0], /RETURNING r\.id, client, session_id AS "sessionId", message_id AS "messageId"$/u);
+    assert.match(deletes[1], /RETURNING r\.id$/u);
     return JSON.stringify({ result, trace: f.trace });
   }
   assert.equal(await run(true), await run(false));

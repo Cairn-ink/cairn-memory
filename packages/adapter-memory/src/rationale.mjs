@@ -2,6 +2,7 @@ import {
   allDigests, compareUtf8, coreDigest, coreFingerprintLabels, CoreError, cutRationaleText,
   factBlocksIncoming, passageShingles, RATIONALE_LIMITS,
 } from "@cairn-ink/core";
+import { sourceDenied } from "./receipt-read-safety.mjs";
 import { addKeyedDigest } from "./privacy.mjs";
 import { snapshotArray, validateLimit, validateMemoryId, writeNamespace } from "./validation.mjs";
 
@@ -146,14 +147,18 @@ export function createRationaleStore(port, matchFacts, ringKeys, findVisibleSour
         }
         return excerpt;
       };
+      const delivery = matchFacts.delivery?.(state, tx.owner);
       return Promise.all(guards.map(async ({ memoryId, revision }) => {
         const entry = entries?.get(memoryId);
         if (!entry || entry.row.historical) throw new CoreError("memory_not_found");
-        if (entry.row.revision !== revision || policy.hides(entry) || !entry.receipts.length) {
+        if (entry.row.revision !== revision || policy.hides(entry) || !entry.receipts.length || await delivery?.hides(entry)) {
           throw new CoreError("revision_conflict");
         }
         if (entry.receipts.length > RATIONALE_LIMITS.receipts) throw new CoreError("context_item_too_large");
         const receipts = await Promise.all(entry.receipts.map(async receipt => {
+          if (sourceDenied(state, namespace, receipt, true, { receipt: true })) {
+            throw new CoreError("revision_conflict");
+          }
           const key = sourceMessageKey(receipt);
           if (findVisibleSource) {
             const raw = await findVisibleSource(state, target, receipt);

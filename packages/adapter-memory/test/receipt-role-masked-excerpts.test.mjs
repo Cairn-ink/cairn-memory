@@ -101,7 +101,8 @@ for (const lane of ["original", "masked"]) {
         status = error.code;
       }
       assert.deepEqual({ roles, status, historical: await f.historical(), dispatched: f.requests },
-        { roles: [], status: "invalid_model_output", historical: false, dispatched: ["assistant"] });
+        f.applied ? { roles: lane === "original" ? undefined : [], status: "skipped", historical: false, dispatched: [] } :
+          { roles: [], status: "invalid_model_output", historical: false, dispatched: ["assistant"] });
     });
   }
 

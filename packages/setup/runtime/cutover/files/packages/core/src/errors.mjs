@@ -20,6 +20,7 @@ export const ERROR_KINDS = Object.freeze([
  */
 export const ERROR_CODES = Object.freeze({
   invalid_input: "invalid_input",
+  invalid_state: "invalid_input",
   invalid_cursor: "invalid_input",
   invalid_window: "invalid_input",
   invalid_model_output: "invalid_input",
@@ -30,6 +31,7 @@ export const ERROR_CODES = Object.freeze({
   cursor_stale: "conflict",
   snapshot_stale: "conflict",
   fact_conflict: "conflict",
+  capture_explicit_only: "paused",
   capture_paused: "paused",
   capture_evidence_closed: "paused",
   suppressed: "denied",
